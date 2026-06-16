@@ -1,0 +1,91 @@
+package tui
+
+import parallelworks "github.com/parallelworks/sdk/go/v7"
+
+// --- BubbleTea message types for the agent TUI ---
+
+// agentStreamChunkMsg delivers a text chunk during streaming.
+type agentStreamChunkMsg struct {
+	Content string
+}
+
+// agentToolStartMsg signals a tool is about to execute.
+type agentToolStartMsg struct {
+	Name string
+	Args string
+}
+
+// agentToolEndMsg signals a tool finished executing.
+type agentToolEndMsg struct {
+	Name    string
+	Result  string
+	IsError bool
+}
+
+// modelsLoadedMsg delivers the list of available models.
+type modelsLoadedMsg struct {
+	Models []parallelworks.ModelEntry
+}
+
+// modelsErrMsg signals an error fetching models.
+type modelsErrMsg struct {
+	Err error
+}
+
+// allocationsLoadedMsg delivers the list of allocations the user can access.
+type allocationsLoadedMsg struct {
+	Allocations []parallelworks.Allocation
+}
+
+// allocationsErrMsg signals an error fetching allocations.
+type allocationsErrMsg struct {
+	Err error
+}
+
+// agentTurnDoneMsg signals the full turn is complete.
+type agentTurnDoneMsg struct {
+	Content    string
+	Iterations int
+}
+
+// agentErrorMsg signals an error in the agent loop.
+type agentErrorMsg struct {
+	Err error
+}
+
+// AskOption is one selectable choice in a structured AskUserQuestion.
+type AskOption struct {
+	Label       string
+	Description string
+}
+
+// AskUserRequestMsg is sent when the agent needs user input. When Options is
+// empty the TUI prompts for free text; otherwise it shows a selectable list.
+type AskUserRequestMsg struct {
+	Question    string
+	Header      string
+	MultiSelect bool
+	Options     []AskOption
+	Response    chan<- string
+}
+
+// ConfirmResult holds the user's decision from a permission prompt.
+type ConfirmResult struct {
+	Allowed     bool
+	AllowDir    bool   // true = whitelist this directory for the session
+	DenyMessage string // optional message from user explaining why denied
+}
+
+// ConfirmRequestMsg is sent when a dangerous command needs confirmation.
+type ConfirmRequestMsg struct {
+	Command string
+	Reason  string
+	Result  chan<- ConfirmResult
+}
+
+var confirmOptions = []string{
+	"Yes, allow this command",
+	"Yes, and allow all edits in this directory",
+	"No, deny this command",
+	"No, and provide feedback to the agent",
+}

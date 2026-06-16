@@ -1,0 +1,131 @@
+package code
+
+import (
+	"strings"
+	"testing"
+
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+func TestUsageTracker(t *testing.T) {
+	tracker := &UsageTracker{}
+
+	tracker.AddUsage("sonnet", &parallelworks.Usage{
+		PromptTokens:     1000,
+		CompletionTokens: 500,
+		TotalTokens:      1500,
+	})
+
+	if tracker.TotalInputTokens != 1000 {
+		t.Errorf("TotalInputTokens = %d, want 1000", tracker.TotalInputTokens)
+	}
+	if tracker.TotalOutputTokens != 500 {
+		t.Errorf("TotalOutputTokens = %d, want 500", tracker.TotalOutputTokens)
+	}
+	if tracker.Turns != 1 {
+		t.Errorf("Turns = %d, want 1", tracker.Turns)
+	}
+
+	// Add another turn.
+	tracker.AddUsage("sonnet", &parallelworks.Usage{
+		PromptTokens:     2000,
+		CompletionTokens: 1000,
+		TotalTokens:      3000,
+	})
+
+	if tracker.TotalInputTokens != 3000 {
+		t.Errorf("TotalInputTokens = %d, want 3000", tracker.TotalInputTokens)
+	}
+	if tracker.Turns != 2 {
+		t.Errorf("Turns = %d, want 2", tracker.Turns)
+	}
+
+	// Cost is priced from platform rates installed via SetPricing.
+	tracker.SetPricing(map[string]ModelPricing{
+		"sonnet": {InputPerToken: 0.000003, OutputPerToken: 0.000015},
+	})
+	cost := tracker.EstimateCost()
+	if cost <= 0 {
+		t.Errorf("EstimateCost = %f, want > 0", cost)
+	}
+
+	// Test nil usage.
+	tracker.AddUsage("sonnet", nil)
+	if tracker.Turns != 2 {
+		t.Error("nil usage should not increment turns")
+	}
+}
+
+// Cost is priced per-model from platform rates: a model with no rate (custom or
+// session provider) contributes no fabricated cost.
+func TestUsageTrackerUnknownModelNoCost(t *testing.T) {
+	u := &UsageTracker{}
+	u.SetPricing(map[string]ModelPricing{
+		"org:acme/sonnet": {InputPerToken: 0.000003, OutputPerToken: 0.000015},
+	})
+
+	// A model absent from the pricing map contributes nothing.
+	u.AddUsage("user:bob/custom-model", &parallelworks.Usage{PromptTokens: 100000, CompletionTokens: 50000})
+	if c := u.EstimateCost(); c != 0 {
+		t.Errorf("unpriced model should contribute no cost, got $%.4f", c)
+	}
+
+	// A priced org model alongside it still contributes its own cost.
+	u.AddUsage("org:acme/sonnet", &parallelworks.Usage{PromptTokens: 1000, CompletionTokens: 1000})
+	if c := u.EstimateCost(); c <= 0 {
+		t.Errorf("priced model tokens should still be charged, got $%.4f", c)
+	}
+}
+
+// Compaction keys off the live context size, not the lifetime cumulative total,
+// so it must not keep firing on every turn once the cumulative total crosses the
+// threshold while the current context is small.
+func TestShouldCompactUsesLiveContext(t *testing.T) {
+	u := &UsageTracker{}
+	u.AddUsage("sonnet", &parallelworks.Usage{PromptTokens: 120_000, CompletionTokens: 1000})
+	if !ShouldCompact(u, 100_000) {
+		t.Error("expected compaction when the live context exceeds the threshold")
+	}
+	// Post-compaction: a small context, but cumulative is now 125K.
+	u.AddUsage("sonnet", &parallelworks.Usage{PromptTokens: 5_000, CompletionTokens: 500})
+	if ShouldCompact(u, 100_000) {
+		t.Error("must not compact when the live context is small, even though cumulative tokens exceed the threshold")
+	}
+}
+
+// The status bar leads with live context (shrinks after compaction), not just
+// the cumulative total — so a user can see how full the context is.
+func TestStatusLineShowsLiveContext(t *testing.T) {
+	u := &UsageTracker{}
+	u.AddUsage("sonnet", &parallelworks.Usage{PromptTokens: 120_000, CompletionTokens: 1000})
+	// After compaction the live context drops while the cumulative keeps climbing.
+	u.AddUsage("sonnet", &parallelworks.Usage{PromptTokens: 5_000, CompletionTokens: 500})
+
+	line := u.StatusLine()
+	if !strings.Contains(line, "5.0K ctx") {
+		t.Errorf("status line should lead with live context 5.0K ctx, got %q", line)
+	}
+	if !strings.Contains(line, "126.5K total") {
+		t.Errorf("status line should show cumulative 126.5K total, got %q", line)
+	}
+}
+
+func TestFormatTokens(t *testing.T) {
+	tests := []struct {
+		n    int64
+		want string
+	}{
+		{0, "0"},
+		{999, "999"},
+		{1000, "1.0K"},
+		{1500, "1.5K"},
+		{1000000, "1.0M"},
+		{2500000, "2.5M"},
+	}
+	for _, tt := range tests {
+		got := formatTokens(tt.n)
+		if got != tt.want {
+			t.Errorf("formatTokens(%d) = %q, want %q", tt.n, got, tt.want)
+		}
+	}
+}

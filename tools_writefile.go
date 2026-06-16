@@ -1,0 +1,67 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// WriteFileTool writes content to a file, creating parent directories as needed.
+type WriteFileTool struct {
+	workspace string
+}
+
+type writeFileArgs struct {
+	Path    string `json:"path"`
+	Content string `json:"content"`
+}
+
+func (t *WriteFileTool) Name() string { return "WriteFile" }
+
+func (t *WriteFileTool) Description() string {
+	return "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Parent directories are created automatically."
+}
+
+func (t *WriteFileTool) Parameters() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"path": map[string]any{
+				"type":        "string",
+				"description": "File path (absolute or relative to workspace)",
+			},
+			"content": map[string]any{
+				"type":        "string",
+				"description": "The content to write to the file",
+			},
+		},
+		"required": []string{"path", "content"},
+	}
+}
+
+func (t *WriteFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, error) {
+	args, err := parseArgs[writeFileArgs](rawArgs)
+	if err != nil {
+		return "", err
+	}
+	if args.Path == "" {
+		return "", fmt.Errorf("path is required")
+	}
+
+	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
+	if err != nil {
+		return "", err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {
+		return "", fmt.Errorf("create directories: %w", err)
+	}
+
+	if err := atomicWrite(resolved, []byte(args.Content)); err != nil {
+		return "", err
+	}
+
+	return fmt.Sprintf("Wrote %d bytes to %s", len(args.Content), args.Path), nil
+}

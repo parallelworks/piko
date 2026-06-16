@@ -1,0 +1,469 @@
+package tui
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// stubAgent is a no-op AgentRunner for exercising the TUI's view/update layer.
+type stubAgent struct {
+	mode     string
+	sessions []SessionInfo
+	files    []string
+}
+
+func (s *stubAgent) RunTurnStreaming(context.Context, string) <-chan any {
+	ch := make(chan any)
+	close(ch)
+	return ch
+}
+func (s *stubAgent) Model() string                   { return "me:test/model" }
+func (s *stubAgent) SetModel(string)                 {}
+func (s *stubAgent) Allocation() string              { return "" }
+func (s *stubAgent) SetAllocation(string)            {}
+func (s *stubAgent) UsageStatusLine() string         { return "0 tokens" }
+func (s *stubAgent) SaveModelPreference(string)      {}
+func (s *stubAgent) SaveAllocationPreference(string) {}
+func (s *stubAgent) PermissionModeString() string    { return s.mode }
+func (s *stubAgent) CyclePermissionMode() string     { return s.mode }
+func (s *stubAgent) HandleSlashCommand(context.Context, string, string) (string, error) {
+	return "ok", nil
+}
+func (s *stubAgent) ResolveCustomCommand(string, string) (string, bool) { return "", false }
+func (s *stubAgent) ResumableSessions() []SessionInfo                   { return s.sessions }
+func (s *stubAgent) ResumeSession(string) error                         { return nil }
+func (s *stubAgent) ConversationHistory() []HistoryItem {
+	return []HistoryItem{{Kind: "user", Text: "prior question"}}
+}
+func (s *stubAgent) SearchFiles(query string) []string {
+	var out []string
+	for _, f := range s.files {
+		if query == "" || strings.Contains(f, query) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func sized(t *testing.T, m Model, w, h int) Model {
+	t.Helper()
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+	return updated.(Model)
+}
+
+func TestViewDoesNotPanicAcrossStates(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	for _, st := range []agentState{
+		stateReady, stateStreaming, stateToolExec, stateAskUser,
+		stateConfirm, stateLoadingAllocations,
+	} {
+		m.state = st
+		if out := m.View(); out == "" {
+			t.Errorf("View() empty in state %d", st)
+		}
+	}
+}
+
+func TestViewReadyShowsInputAndStatus(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	m.state = stateReady
+	out := m.View()
+
+	if !strings.Contains(out, "accept edits on") {
+		t.Errorf("ready view missing permission badge:\n%s", out)
+	}
+	if !strings.Contains(out, "me:test/model") {
+		t.Errorf("ready view missing model in status bar:\n%s", out)
+	}
+	if !strings.Contains(out, "╭") {
+		t.Errorf("ready view missing rounded input border:\n%s", out)
+	}
+}
+
+func TestSlashPalette(t *testing.T) {
+	cmds := []SlashCommandInfo{
+		{Name: "clear", Description: "Clear"},
+		{Name: "compact", Description: "Compact"},
+		{Name: "cost", Description: "Cost"},
+		{Name: "help", Description: "Help"},
+	}
+	m := NewModel(Config{Agent: &stubAgent{mode: "read-only"}, Commands: cmds})
+	m = sized(t, m, 80, 24)
+
+	m.textarea.SetValue("hello")
+	if m.paletteActive() {
+		t.Error("palette should be inactive for normal text")
+	}
+
+	m.textarea.SetValue("/co")
+	got := m.filteredCommands()
+	if len(got) != 2 || got[0].Name != "compact" || got[1].Name != "cost" {
+		t.Errorf("filteredCommands(/co) = %+v, want [compact cost]", got)
+	}
+	if !m.paletteActive() {
+		t.Error("palette should be active while typing /co")
+	}
+	if !strings.Contains(m.View(), "compact") {
+		t.Errorf("palette not rendered in view:\n%s", m.View())
+	}
+
+	m.textarea.SetValue("/co ")
+	if m.paletteActive() {
+		t.Error("palette should deactivate once a space is typed")
+	}
+}
+
+func TestResumePicker(t *testing.T) {
+	sessions := []SessionInfo{
+		{Id: "s1", Title: "fix the parser", Subtitle: "me:test/model · 12 msgs · Jun 1 10:00"},
+		{Id: "s2", Title: "add tests", Subtitle: "me:test/model · 4 msgs · May 31 09:00"},
+	}
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits", sessions: sessions}, ResumePicker: true})
+	m = sized(t, m, 100, 30)
+
+	if m.state != stateSessionSelect {
+		t.Fatalf("ResumePicker should start in session-select, got state %d", m.state)
+	}
+	if len(m.sessionList) != 2 {
+		t.Fatalf("session list not loaded: %+v", m.sessionList)
+	}
+	out := m.View()
+	if !strings.Contains(out, "Resume a session") || !strings.Contains(out, "fix the parser") {
+		t.Errorf("session picker not rendered:\n%s", out)
+	}
+	// No line may reach the terminal width in the picker either.
+	for _, ln := range strings.Split(out, "\n") {
+		if ansi.StringWidth(ln) >= 100 {
+			t.Errorf("session picker line too wide: %q", ln)
+		}
+	}
+}
+
+func TestFilePicker(t *testing.T) {
+	files := []string{"cmd/cli/main.go", "packages/web/index.tsx", "README.md"}
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits", files: files}})
+	m = sized(t, m, 100, 30)
+
+	if q, ok := atQuery("explain @web"); !ok || q != "web" {
+		t.Fatalf("atQuery = (%q,%v), want (web,true)", q, ok)
+	}
+	if _, ok := atQuery("email a@b done"); ok {
+		t.Error("atQuery should be false when the @token is not at the end")
+	}
+
+	m.textarea.SetValue("explain @web")
+	m.refreshFileMatches()
+	if !m.filePickerActive() {
+		t.Fatalf("file picker should be active, matches=%v", m.fileMatches)
+	}
+	if len(m.fileMatches) != 1 || m.fileMatches[0] != "packages/web/index.tsx" {
+		t.Errorf("matches = %v, want [packages/web/index.tsx]", m.fileMatches)
+	}
+	if !strings.Contains(m.View(), "packages/web/index.tsx") {
+		t.Errorf("file picker not rendered:\n%s", m.View())
+	}
+
+	m.insertFileSelection()
+	if got := m.textarea.Value(); got != "explain @packages/web/index.tsx " {
+		t.Errorf("after select value = %q", got)
+	}
+}
+
+func TestRenderEditDiff(t *testing.T) {
+	edit := renderEditDiff("EditFile", `{"path":"a.go","old_string":"foo\nbar","new_string":"baz"}`, 80)
+	plain := ansi.Strip(edit)
+	if !strings.Contains(plain, "- foo") || !strings.Contains(plain, "- bar") || !strings.Contains(plain, "+ baz") {
+		t.Errorf("edit diff missing +/- lines:\n%s", plain)
+	}
+
+	write := ansi.Strip(renderEditDiff("WriteFile", `{"path":"new.txt","content":"line1\nline2"}`, 80))
+	if !strings.Contains(write, "+ line1") || !strings.Contains(write, "+ line2") || strings.Contains(write, "- ") {
+		t.Errorf("write diff should be all additions:\n%s", write)
+	}
+
+	if d := renderEditDiff("ReadFile", `{"path":"x"}`, 80); d != "" {
+		t.Errorf("non-edit tool should produce no diff, got %q", d)
+	}
+	if d := renderEditDiff("EditFile", "not json", 80); d != "" {
+		t.Errorf("unparseable args should produce no diff, got %q", d)
+	}
+}
+
+func TestRenderHistory(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	out := ansi.Strip(m.renderHistory([]HistoryItem{
+		{Kind: "user", Text: "hello"},
+		{Kind: "assistant", Text: "## Heading\n\nworld"},
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"a.go"}`},
+		{Kind: "tool_result", Text: "file contents"},
+	}))
+	for _, want := range []string{"hello", "world", "ReadFile"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("history render missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestResumeHistoryRendersOnStartup(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}, ResumeHistory: true})
+	if !m.resumePending {
+		t.Fatal("resumePending should be set when ResumeHistory is true")
+	}
+	updated, cmd := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	mm := updated.(Model)
+	if mm.resumePending {
+		t.Error("resumePending should clear after the first resize")
+	}
+	if cmd == nil {
+		t.Error("expected a command to print the resumed history")
+	}
+}
+
+func TestAskModalSingleSelect(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	ch := make(chan string, 1)
+
+	updated, _ := m.Update(AskUserRequestMsg{
+		Question: "Pick one",
+		Header:   "Choice",
+		Options:  []AskOption{{Label: "Alpha"}, {Label: "Beta"}},
+		Response: ch,
+	})
+	m = updated.(Model)
+	if m.state != stateAskUser {
+		t.Fatalf("expected ask state, got %d", m.state)
+	}
+	if !strings.Contains(ansi.Strip(m.View()), "Alpha") {
+		t.Errorf("option not rendered:\n%s", ansi.Strip(m.View()))
+	}
+
+	for _, k := range []tea.KeyMsg{{Type: tea.KeyDown}, {Type: tea.KeyEnter}} {
+		u, _ := m.handleKey(k)
+		m = u.(Model)
+	}
+	select {
+	case ans := <-ch:
+		if ans != "Beta" {
+			t.Errorf("answer = %q, want Beta", ans)
+		}
+	default:
+		t.Error("no answer sent")
+	}
+}
+
+func TestAskModalMultiSelect(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	ch := make(chan string, 1)
+
+	updated, _ := m.Update(AskUserRequestMsg{
+		Question:    "Pick many",
+		MultiSelect: true,
+		Options:     []AskOption{{Label: "A"}, {Label: "B"}, {Label: "C"}},
+		Response:    ch,
+	})
+	m = updated.(Model)
+
+	space := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}}
+	for _, k := range []tea.KeyMsg{space, {Type: tea.KeyDown}, {Type: tea.KeyDown}, space, {Type: tea.KeyEnter}} {
+		u, _ := m.handleKey(k)
+		m = u.(Model)
+	}
+	select {
+	case ans := <-ch:
+		if ans != "A, C" {
+			t.Errorf("answer = %q, want 'A, C'", ans)
+		}
+	default:
+		t.Error("no answer sent")
+	}
+}
+
+func TestInterruptCancelsTurn(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	m.cancelTurn = cancel
+	m.state = stateStreaming
+
+	updated, _ := m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	mm := updated.(Model)
+
+	select {
+	case <-ctx.Done():
+	default:
+		t.Error("turn context should be cancelled after Esc interrupt")
+	}
+	if mm.cancelTurn != nil {
+		t.Error("cancelTurn should be cleared after interrupt")
+	}
+	if mm.state != stateReady {
+		t.Errorf("state should be ready after interrupt, got %d", mm.state)
+	}
+}
+
+func TestViewHasNoFullWidthSeparators(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "read-only"}})
+	m = sized(t, m, 80, 24)
+	m.state = stateToolExec
+	// A long run of ─ would indicate the old separator bleed source returned.
+	if strings.Contains(m.View(), strings.Repeat("─", 40)) {
+		t.Error("tool-exec view contains a full-width ─ separator")
+	}
+}
+
+// TestViewNeverWraps guards the resize invariant: no live-region line may reach
+// the terminal width, or the inline renderer miscounts rows and corrupts on
+// resize. Checked across several widths and states, including a long streaming
+// buffer and a wide tool name.
+func TestViewNeverWraps(t *testing.T) {
+	for _, w := range []int{40, 80, 120, 200} {
+		m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+		m = sized(t, m, w, 30)
+		m.streamBuf = strings.Repeat("word ", 200)
+		for _, st := range []agentState{stateReady, stateStreaming, stateToolExec, stateConfirm} {
+			m.state = st
+			m.currentTool = strings.Repeat("ToolName", 40)
+			for _, ln := range strings.Split(m.View(), "\n") {
+				if vw := ansi.StringWidth(ln); vw >= w {
+					t.Errorf("width=%d state=%d: line width %d >= terminal width\n%q", w, st, vw, ln)
+				}
+			}
+		}
+	}
+}
+
+func TestConfirmPromptSurvivesLateToolStart(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	updated, _ := m.Update(agentStartedMsg{events: make(chan any, 4)})
+	m = updated.(Model)
+
+	resp := make(chan ConfirmResult, 1)
+	updated, _ = m.Update(ConfirmRequestMsg{Command: "gh pr list", Reason: "shell command", Result: resp})
+	m = updated.(Model)
+	if m.state != stateConfirm {
+		t.Fatalf("state = %d, want stateConfirm", m.state)
+	}
+
+	// A buffered tool_start arriving after the prompt must not clobber the menu.
+	updated, _ = m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"gh pr list"}`})
+	m = updated.(Model)
+	if m.state != stateConfirm {
+		t.Fatalf("late tool_start clobbered the confirm prompt: state = %d", m.state)
+	}
+	if !strings.Contains(m.View(), "Yes, allow this command") {
+		t.Error("confirm menu no longer rendered")
+	}
+
+	// The prompt must still be answerable.
+	updated, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	select {
+	case r := <-resp:
+		if !r.Allowed {
+			t.Error("enter on first option should approve")
+		}
+	default:
+		t.Error("no confirm result sent after answering")
+	}
+	if m.state != stateToolExec {
+		t.Errorf("state after approval = %d, want stateToolExec", m.state)
+	}
+}
+
+func TestConfirmPromptSurvivesLateChunk(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	updated, _ := m.Update(agentStartedMsg{events: make(chan any, 4)})
+	m = updated.(Model)
+
+	resp := make(chan ConfirmResult, 1)
+	updated, _ = m.Update(ConfirmRequestMsg{Command: "ls", Reason: "shell command", Result: resp})
+	m = updated.(Model)
+
+	updated, _ = m.Update(agentStreamChunkMsg{Content: "late text"})
+	m = updated.(Model)
+	if m.state != stateConfirm {
+		t.Errorf("late chunk clobbered the confirm prompt: state = %d", m.state)
+	}
+	if m.streamBuf != "late text" {
+		t.Errorf("streamBuf = %q, want late chunk buffered", m.streamBuf)
+	}
+}
+
+func TestStaleConfirmAfterInterruptIsDenied(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	// No active turn (agentEvents nil), as after an Esc interrupt.
+	resp := make(chan ConfirmResult, 1)
+	updated, _ := m.Update(ConfirmRequestMsg{Command: "ls", Reason: "shell command", Result: resp})
+	m = updated.(Model)
+	if m.state == stateConfirm {
+		t.Error("stale confirm should not open a prompt")
+	}
+	select {
+	case r := <-resp:
+		if r.Allowed {
+			t.Error("stale confirm must be denied")
+		}
+	default:
+		t.Error("stale confirm left the agent waiting (no denial sent)")
+	}
+}
+
+func TestStreamedTextCommittedOnToolStart(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	updated, _ := m.Update(agentStartedMsg{events: make(chan any, 4)})
+	m = updated.(Model)
+
+	updated, _ = m.Update(agentStreamChunkMsg{Content: "let me check the router config"})
+	m = updated.(Model)
+
+	updated, cmd := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"ls"}`})
+	m = updated.(Model)
+	if m.streamBuf != "" {
+		t.Errorf("streamBuf should be flushed to the transcript on tool start, got %q", m.streamBuf)
+	}
+	if !m.turnTextCommitted {
+		t.Error("turnTextCommitted should be set after flushing streamed text")
+	}
+	if m.state != stateToolExec {
+		t.Errorf("state = %d, want stateToolExec", m.state)
+	}
+	if cmd == nil {
+		t.Error("expected commands to print the flushed text and tool header")
+	}
+}
+
+func TestEmptyFinalResponseAfterMidTurnCommit(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	updated, _ := m.Update(agentStartedMsg{events: make(chan any, 4)})
+	m = updated.(Model)
+	m.turnTextCommitted = true // text was flushed at a tool boundary this turn
+
+	updated, _ = m.Update(agentTurnDoneMsg{Content: ""})
+	m = updated.(Model)
+	if m.state != stateReady {
+		t.Errorf("state = %d, want stateReady", m.state)
+	}
+	if m.turnTextCommitted {
+		t.Error("turnTextCommitted should reset at turn end")
+	}
+}

@@ -1,0 +1,165 @@
+package code
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+)
+
+// A nil ConfirmDangerous (e.g. one-shot mode, where there is no way to prompt)
+// must fail closed: a destructive command is blocked, not executed.
+func TestBashFailsClosedWithoutConfirmer(t *testing.T) {
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		// ConfirmDangerous deliberately nil.
+	}
+	args, _ := json.Marshal(bashArgs{Command: "rm -rf /tmp/pw-code-test-doesnotexist"})
+	result, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result, "cannot prompt") {
+		t.Errorf("expected fail-closed block, got: %s", result)
+	}
+}
+
+// accept-edits must prompt for every shell command the allowlist hasn't
+// pre-approved — not only destructive ones. A benign-looking command that can
+// still do anything (e.g. `curl … | sh`) must surface the confirmation.
+func TestBashAcceptEditsPromptsForBenignCommand(t *testing.T) {
+	prompted := false
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		ConfirmDangerous: func(command, reason string) (bool, string) {
+			prompted = true
+			return false, ""
+		},
+	}
+	args, _ := json.Marshal(bashArgs{Command: "echo hello"})
+	result, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !prompted {
+		t.Error("expected accept-edits to prompt for a benign shell command")
+	}
+	if !strings.Contains(result, "denied") {
+		t.Errorf("expected denial when the prompt is declined, got: %s", result)
+	}
+}
+
+// bypass mode never prompts: the command runs without confirmation.
+func TestBashBypassNeverPrompts(t *testing.T) {
+	prompted := false
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    permissions.NewEngine(permissions.ModeBypass, nil),
+		ConfirmDangerous: func(command, reason string) (bool, string) {
+			prompted = true
+			return false, ""
+		},
+	}
+	args, _ := json.Marshal(bashArgs{Command: "echo hello"})
+	result, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompted {
+		t.Error("bypass mode must never prompt")
+	}
+	if !strings.Contains(result, "hello") {
+		t.Errorf("expected the command to run in bypass mode, got: %s", result)
+	}
+}
+
+// An allowlisted command is pre-approved and must not prompt in accept-edits.
+func TestBashAcceptEditsAllowlistSkipsPrompt(t *testing.T) {
+	prompted := false
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(echo:*)"})),
+		ConfirmDangerous: func(command, reason string) (bool, string) {
+			prompted = true
+			return false, ""
+		},
+	}
+	args, _ := json.Marshal(bashArgs{Command: "echo hello"})
+	result, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompted {
+		t.Error("an allowlisted command must not prompt in accept-edits")
+	}
+	if !strings.Contains(result, "hello") {
+		t.Errorf("expected the allowlisted command to run, got: %s", result)
+	}
+}
+
+// A command that backgrounds a long-lived child must still honor the timeout:
+// the process group is killed and Wait returns promptly rather than hanging on
+// the child holding the output pipe.
+func TestBashTimeoutKillsBackgroundedChild(t *testing.T) {
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    permissions.NewEngine(permissions.ModeBypass, nil),
+	}
+	// Background a 60s sleep that inherits the pipe, then the shell returns. With a
+	// 1s timeout the whole group must be killed well before the sleep finishes.
+	timeout := 1000
+	args, _ := json.Marshal(bashArgs{Command: "sleep 60 & echo started", Timeout: &timeout})
+
+	start := time.Now()
+	if _, err := tool.Execute(t.Context(), args); err != nil {
+		t.Fatal(err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Errorf("Execute hung on a backgrounded child: took %s", elapsed)
+	}
+}
+
+// A foreground command that exits 0 but backgrounds a child holding the output
+// pipe (no timeout) must still be reported as success — the WaitDelay expiry
+// must not surface as "Exit code: -1".
+func TestBashBackgroundedChildSuccessNotReportedAsError(t *testing.T) {
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    permissions.NewEngine(permissions.ModeBypass, nil),
+	}
+	// Default 120s timeout; the foreground exits immediately, the child lingers
+	// past WaitDelay, so Run returns ErrWaitDelay which must be treated as success.
+	args, _ := json.Marshal(bashArgs{Command: "echo done & sleep 5 & true"})
+
+	out, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "Exit code") {
+		t.Errorf("a foreground-success command must not report an exit code, got: %q", out)
+	}
+}
+
+// Feedback attached to a denial is surfaced to the agent in the tool result so
+// it can adapt.
+func TestBashDenyFeedbackSurfaced(t *testing.T) {
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		ConfirmDangerous: func(command, reason string) (bool, string) {
+			return false, "please do not delete that"
+		},
+	}
+	args, _ := json.Marshal(bashArgs{Command: "rm -rf /tmp/pw-code-test-doesnotexist"})
+	result, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result, "please do not delete that") {
+		t.Errorf("expected denial feedback in result, got: %s", result)
+	}
+}

@@ -1,0 +1,19 @@
+package tui
+
+import "github.com/charmbracelet/lipgloss"
+
+var (
+	boldStyle       = lipgloss.NewStyle().Bold(true)
+	userPrefixStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("4"))
+	aiPrefixStyle   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("2"))
+	toolNameStyle   = lipgloss.NewStyle().Bold(true)
+	toolDotStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("4")) // blue status dot
+	toolGutterStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	toolArgsStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	toolResultStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	errorStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Bold(true)
+	dimStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	statusBarStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	slashCmdStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
+	successStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+)
