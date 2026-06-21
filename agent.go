@@ -13,6 +13,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/lib"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -644,7 +645,7 @@ func (a *Agent) ResumableSessions() []tui.SessionInfo {
 		out = append(out, tui.SessionInfo{
 			Id:       s.Id,
 			Title:    title,
-			Subtitle: fmt.Sprintf("%s · %d msgs · %s", s.Model, s.Messages, s.UpdatedAt.Format("Jan 2 15:04")),
+			Subtitle: fmt.Sprintf("%s · %d msgs · %s", s.Model, s.Messages, lib.RelativeTime(s.UpdatedAt)),
 		})
 	}
 	return out
