@@ -1,6 +1,11 @@
 package tui
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/x/ansi"
+)
 
 func TestSummarizeToolArgs(t *testing.T) {
 	tests := []struct {
@@ -20,6 +25,22 @@ func TestSummarizeToolArgs(t *testing.T) {
 				t.Errorf("summarizeToolArgs(%s) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestSummarizeToolArgsHyperlinkURL(t *testing.T) {
+	longURL := "https://example.com/very/long/path/segment/that/exceeds/the/fifty/rune/display/budget?q=1"
+	got := summarizeToolArgs(`{"url":` + `"` + longURL + `"}`)
+
+	if !strings.Contains(got, ansi.SetHyperlink(longURL)) {
+		t.Errorf("expected OSC 8 hyperlink targeting full URL, got %q", got)
+	}
+	if !strings.Contains(got, ansi.ResetHyperlink()) {
+		t.Errorf("expected OSC 8 reset closing the hyperlink, got %q", got)
+	}
+	// Visible text (escape codes stripped) must still be truncated.
+	if visible := ansi.Strip(got); !strings.Contains(visible, "...") {
+		t.Errorf("expected truncated visible text, got %q", visible)
 	}
 }
 

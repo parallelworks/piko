@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 // summarizeToolArgs renders a tool call's JSON arguments as a compact
@@ -46,15 +48,24 @@ func summarizeToolArgs(argsJSON string) string {
 		add(k)
 	}
 
-	return clip(strings.Join(parts, ", "), 100)
+	// ansi.Truncate counts display width (escape codes are zero-width) and never
+	// splits a sequence, so the OSC 8 hyperlink emitted for url args survives.
+	return ansi.Truncate(strings.Join(parts, ", "), 100, "...")
 }
 
 func formatArgKV(k string, v any) string {
-	if vs, ok := v.(string); ok {
-		vs = clip(strings.ReplaceAll(vs, "\n", " "), 50)
-		return fmt.Sprintf("%s: %q", k, vs)
+	vs, ok := v.(string)
+	if !ok {
+		return fmt.Sprintf("%s: %v", k, v)
 	}
-	return fmt.Sprintf("%s: %v", k, v)
+	display := fmt.Sprintf("%q", clip(strings.ReplaceAll(vs, "\n", " "), 50))
+	if k == "url" && (strings.HasPrefix(vs, "http://") || strings.HasPrefix(vs, "https://")) {
+		// Target the full URL with an OSC 8 hyperlink so cmd+click follows it.
+		// Otherwise the terminal linkifies the visible text, which ends in a
+		// truncation ellipsis and resolves to a broken link.
+		display = ansi.SetHyperlink(vs) + display + ansi.ResetHyperlink()
+	}
+	return fmt.Sprintf("%s: %s", k, display)
 }
 
 // clip shortens s to at most max runes, appending an ellipsis when truncated. It
