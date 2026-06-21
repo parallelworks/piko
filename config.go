@@ -76,4 +76,7 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.CompactAt > 0 {
 		base.CompactAt = override.CompactAt
 	}
+	if override.IncludeCoAuthoredBy != nil {
+		base.IncludeCoAuthoredBy = override.IncludeCoAuthoredBy
+	}
 }

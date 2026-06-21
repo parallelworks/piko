@@ -22,12 +22,19 @@ type Settings struct {
 
 // CodeSettings holds configuration for the pw code agent.
 type CodeSettings struct {
-	Model          string   `json:"model,omitempty"`
-	Allocation     string   `json:"allocation,omitempty"`
-	PermissionMode string   `json:"permissionMode,omitempty"`
-	AllowedTools   []string `json:"allowedTools,omitempty"`
-	MaxTurnTokens  int64    `json:"maxTurnTokens,omitempty"`
-	CompactAt      int64    `json:"compactAt,omitempty"`
+	Model               string   `json:"model,omitempty"`
+	Allocation          string   `json:"allocation,omitempty"`
+	PermissionMode      string   `json:"permissionMode,omitempty"`
+	AllowedTools        []string `json:"allowedTools,omitempty"`
+	MaxTurnTokens       int64    `json:"maxTurnTokens,omitempty"`
+	CompactAt           int64    `json:"compactAt,omitempty"`
+	IncludeCoAuthoredBy *bool    `json:"includeCoAuthoredBy,omitempty"`
+}
+
+// AttributionEnabled reports whether pw code should append its attribution to
+// commits and pull requests. It defaults to true when unset.
+func (c CodeSettings) AttributionEnabled() bool {
+	return c.IncludeCoAuthoredBy == nil || *c.IncludeCoAuthoredBy
 }
 
 // FilePath returns the path to ~/pw/settings.json.
