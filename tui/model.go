@@ -243,7 +243,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.resumePending {
 			m.resumePending = false
 			if hist := m.renderHistory(m.agent.ConversationHistory()); hist != "" {
-				return m, tea.Println(hist)
+				return m, printMessage(hist)
 			}
 		}
 		return m, nil
@@ -296,11 +296,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmds []tea.Cmd
 		if strings.TrimSpace(m.streamBuf) != "" {
 			rendered := RenderMarkdown(m.streamBuf, m.contentWidth())
-			cmds = append(cmds, tea.Println(aiPrefixStyle.Render(m.agent.Model())+"\n"+rendered))
+			cmds = append(cmds, printMessage(aiPrefixStyle.Render(m.agent.Model())+"\n"+rendered))
 			m.turnTextCommitted = true
 		}
 		m.streamBuf = ""
-		cmds = append(cmds, tea.Println(header))
+		cmds = append(cmds, printMessage(header))
 		// Same guard as above: never clobber a pending confirm/ask prompt.
 		if m.state != stateConfirm && m.state != stateAskUser {
 			m.state = stateToolExec
@@ -345,14 +345,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmds []tea.Cmd
 		if content != "" {
 			rendered := RenderMarkdown(content, m.contentWidth())
-			cmds = append(cmds, tea.Println(aiPrefixStyle.Render(m.agent.Model())+"\n"+rendered))
+			cmds = append(cmds, printMessage(aiPrefixStyle.Render(m.agent.Model())+"\n"+rendered))
 		} else if !m.turnTextCommitted {
-			cmds = append(cmds, tea.Println(dimStyle.Render("  (empty response from model)")))
+			cmds = append(cmds, printMessage(dimStyle.Render("  (empty response from model)")))
 		}
 		m.turnTextCommitted = false
 		usage := m.agent.UsageStatusLine()
-		cmds = append(cmds, tea.Println(dimStyle.Render(fmt.Sprintf("  [%s · %d iterations]", usage, msg.Iterations))))
-		return m, tea.Batch(cmds...)
+		cmds = append(cmds, printMessage(dimStyle.Render(fmt.Sprintf("  [%s · %d iterations]", usage, msg.Iterations))))
+		return m, tea.Sequence(cmds...)
 
 	case agentErrorMsg:
 		// Ignore a stale error from a turn the user already interrupted, so the
@@ -365,7 +365,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.releaseTurn()
 		m.state = stateReady
 		m.textarea.Focus()
-		return m, tea.Println(errorStyle.Render("Agent error: " + msg.Err.Error()))
+		return m, printMessage(errorStyle.Render("Agent error: " + msg.Err.Error()))
 
 	case modelsLoadedMsg:
 		m.modelListAll = msg.Models
@@ -378,14 +378,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case modelsErrMsg:
 		m.state = stateReady
 		m.textarea.Focus()
-		return m, tea.Println(errorStyle.Render("Error fetching models: " + msg.Err.Error()))
+		return m, printMessage(errorStyle.Render("Error fetching models: " + msg.Err.Error()))
 
 	case allocationsLoadedMsg:
 		if len(msg.Allocations) == 0 {
 			m.state = stateReady
 			m.pendingPrompt = ""
 			m.textarea.Focus()
-			return m, tea.Println(errorStyle.Render("No allocations available. Contact your org admin to get access to an allocation."))
+			return m, printMessage(errorStyle.Render("No allocations available. Contact your org admin to get access to an allocation."))
 		}
 		m.allocationList = msg.Allocations
 		m.allocationCursor = 0
@@ -396,7 +396,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state = stateReady
 		m.pendingPrompt = ""
 		m.textarea.Focus()
-		return m, tea.Println(errorStyle.Render("Error fetching allocations: " + msg.Err.Error()))
+		return m, printMessage(errorStyle.Render("Error fetching allocations: " + msg.Err.Error()))
 
 	case AskUserRequestMsg:
 		m.state = stateAskUser
@@ -433,7 +433,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			dimStyle.Render("  Mode          ") + m.agent.PermissionModeString() + "\n" +
 			dimStyle.Render("  Reason        ") + msg.Reason + "\n" +
 			dimStyle.Render("  Command       ") + msg.Command
-		return m, tea.Batch(tea.Println(promptText), readNextAgentEvent(m.agentEvents))
+		return m, tea.Batch(printMessage(promptText), readNextAgentEvent(m.agentEvents))
 	}
 
 	return m, nil
@@ -473,21 +473,21 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					m.confirmCh = nil
 				}
 				m.state = stateToolExec
-				return m, tea.Println(successStyle.Render("  Approved."))
+				return m, printMessage(successStyle.Render("  Approved."))
 			case 1: // Yes, allow all edits in this directory
 				if m.confirmCh != nil {
 					m.confirmCh <- ConfirmResult{Allowed: true, AllowDir: true}
 					m.confirmCh = nil
 				}
 				m.state = stateToolExec
-				return m, tea.Println(successStyle.Render("  Approved (directory whitelisted for session)."))
+				return m, printMessage(successStyle.Render("  Approved (directory whitelisted for session)."))
 			case 2: // No, deny
 				if m.confirmCh != nil {
 					m.confirmCh <- ConfirmResult{Allowed: false}
 					m.confirmCh = nil
 				}
 				m.state = stateToolExec
-				return m, tea.Println(dimStyle.Render("  Denied."))
+				return m, printMessage(dimStyle.Render("  Denied."))
 			case 3: // No, with feedback
 				// Switch to free-text input so the user can explain the denial.
 				// askOther must be set or handleAskKey routes keystrokes to the
@@ -515,7 +515,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 						confirmCh <- ConfirmResult{Allowed: false, DenyMessage: feedback}
 					}
 				}()
-				return m, tea.Println(dimStyle.Render("  Denied. Type feedback:"))
+				return m, printMessage(dimStyle.Render("  Denied. Type feedback:"))
 			}
 			return m, nil
 		case "esc":
@@ -525,7 +525,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.confirmCh = nil
 			}
 			m.state = stateToolExec
-			return m, tea.Println(dimStyle.Render("  Denied."))
+			return m, printMessage(dimStyle.Render("  Denied."))
 		}
 		return m, nil
 	}
@@ -624,7 +624,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "shift+tab":
 		if m.state == stateReady {
 			newMode := m.agent.CyclePermissionMode()
-			return m, tea.Println(dimStyle.Render("Permission mode: " + newMode))
+			return m, printMessage(dimStyle.Render("Permission mode: " + newMode))
 		}
 		return m, nil
 
@@ -677,7 +677,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 			result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 			if err != nil {
-				return m, tea.Println(errorStyle.Render("Error: " + err.Error()))
+				return m, printMessage(errorStyle.Render("Error: " + err.Error()))
 			}
 			// /clear wipes the screen and re-shows the banner, like a fresh start.
 			if cmdName == "clear" {
@@ -685,10 +685,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				if m.banner != "" {
 					seq = append(seq, tea.Println(m.banner))
 				}
-				seq = append(seq, tea.Println(dimStyle.Render(result)))
+				seq = append(seq, printMessage(dimStyle.Render(result)))
 				return m, tea.Sequence(seq...)
 			}
-			return m, tea.Println(result)
+			return m, printMessage(result)
 		}
 
 		return m.startTurn(userPrefixStyle.Render("you")+"\n"+text, text)
@@ -788,7 +788,7 @@ func (m Model) handleModelSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if chats.IsOrgModel(selected.ID) && m.agent.Allocation() == "" {
 				m.state = stateLoadingAllocations
 				return m, tea.Batch(
-					tea.Println(dimStyle.Render("Model: "+selected.ID)),
+					printMessage(dimStyle.Render("Model: "+selected.ID)),
 					m.spinner.Tick,
 					fetchAllocationsCmd(m.ctx, m.client),
 				)
@@ -796,7 +796,7 @@ func (m Model) handleModelSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 			m.state = stateReady
 			m.textarea.Focus()
-			return m, tea.Println(dimStyle.Render("Model: " + selected.ID))
+			return m, printMessage(dimStyle.Render("Model: " + selected.ID))
 		}
 		return m, nil
 	case "backspace":
@@ -855,7 +855,7 @@ func (m Model) handleAllocationSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				turnCtx, cancel := context.WithCancel(m.ctx)
 				m.cancelTurn = cancel
 				return m, tea.Batch(
-					tea.Println(dimStyle.Render("Allocation: "+selected.Name)),
+					printMessage(dimStyle.Render("Allocation: "+selected.Name)),
 					m.spinner.Tick,
 					runAgentTurn(m.agent, turnCtx, prompt),
 				)
@@ -863,7 +863,7 @@ func (m Model) handleAllocationSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 			m.state = stateReady
 			m.textarea.Focus()
-			return m, tea.Println(dimStyle.Render("Allocation: " + selected.Name))
+			return m, printMessage(dimStyle.Render("Allocation: " + selected.Name))
 		}
 		return m, nil
 	}
@@ -889,7 +889,7 @@ func (m Model) startTurn(echo, prompt string) (tea.Model, tea.Cmd) {
 		m.pendingPrompt = prompt
 		m.textarea.Blur()
 		m.state = stateLoadingAllocations
-		return m, tea.Batch(tea.Println(echo), m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
+		return m, tea.Batch(printMessage(echo), m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
 	}
 	m.state = stateStreaming
 	m.streamBuf = ""
@@ -897,7 +897,7 @@ func (m Model) startTurn(echo, prompt string) (tea.Model, tea.Cmd) {
 	m.textarea.Blur()
 	turnCtx, cancel := context.WithCancel(m.ctx)
 	m.cancelTurn = cancel
-	return m, tea.Batch(tea.Println(echo), m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt))
+	return m, tea.Batch(printMessage(echo), m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt))
 }
 
 // releaseTurn cancels and clears the in-flight turn's context, freeing its
@@ -917,15 +917,21 @@ func (m *Model) interruptTurn() tea.Cmd {
 	var cmds []tea.Cmd
 	if strings.TrimSpace(m.streamBuf) != "" {
 		rendered := RenderMarkdown(m.streamBuf, m.contentWidth())
-		cmds = append(cmds, tea.Println(aiPrefixStyle.Render(m.agent.Model())+"\n"+rendered))
+		cmds = append(cmds, printMessage(aiPrefixStyle.Render(m.agent.Model())+"\n"+rendered))
 	}
 	m.streamBuf = ""
 	m.turnTextCommitted = false
 	m.agentEvents = nil
 	m.state = stateReady
 	m.textarea.Focus()
-	cmds = append(cmds, tea.Println(dimStyle.Render("  (interrupted)")))
-	return tea.Batch(cmds...)
+	cmds = append(cmds, printMessage(dimStyle.Render("  (interrupted)")))
+	return tea.Sequence(cmds...)
+}
+
+// printMessage commits one transcript message preceded by a blank line so
+// consecutive messages render with a visible gap between them.
+func printMessage(s string) tea.Cmd {
+	return tea.Println("\n" + s)
 }
 
 func readNextAgentEvent(ch <-chan any) tea.Cmd {

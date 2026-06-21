@@ -36,13 +36,13 @@ func (m Model) handleSessionSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.state = stateReady
 		m.textarea.Focus()
 		if err := m.agent.ResumeSession(sel.Id); err != nil {
-			return m, tea.Println(errorStyle.Render("Failed to resume session: " + err.Error()))
+			return m, printMessage(errorStyle.Render("Failed to resume session: " + err.Error()))
 		}
 		banner := dimStyle.Render("⏷ Resumed session — ") + sel.Title
 		if history := m.renderHistory(m.agent.ConversationHistory()); history != "" {
-			return m, tea.Println(banner + "\n\n" + history)
+			return m, printMessage(banner + "\n\n" + history)
 		}
-		return m, tea.Println(banner)
+		return m, printMessage(banner)
 	}
 	return m, nil
 }
@@ -91,26 +91,38 @@ func (m Model) sessionPickerView() string {
 }
 
 // renderHistory formats a resumed conversation for printing into the transcript.
+// Each message is separated by a blank line, except a tool result, which hugs
+// its preceding tool call — matching the live transcript's spacing.
 func (m Model) renderHistory(items []HistoryItem) string {
-	var parts []string
+	var b strings.Builder
 	for _, it := range items {
+		var part string
 		switch it.Kind {
 		case "user":
-			parts = append(parts, userPrefixStyle.Render("you")+"\n"+it.Text)
+			part = userPrefixStyle.Render("you") + "\n" + it.Text
 		case "assistant":
-			parts = append(parts, aiPrefixStyle.Render(m.agent.Model())+"\n"+RenderMarkdown(it.Text, m.contentWidth()))
+			part = aiPrefixStyle.Render(m.agent.Model()) + "\n" + RenderMarkdown(it.Text, m.contentWidth())
 		case "tool_call":
-			line := "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(it.ToolName)
+			part = "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(it.ToolName)
 			if s := summarizeToolArgs(it.ToolArgs); s != "" {
-				line += toolArgsStyle.Render("(" + s + ")")
+				part += toolArgsStyle.Render("(" + s + ")")
 			}
 			if diff := renderEditDiff(it.ToolName, it.ToolArgs, m.lineW()); diff != "" {
-				line += "\n" + diff
+				part += "\n" + diff
 			}
-			parts = append(parts, line)
 		case "tool_result":
-			parts = append(parts, "    "+toolGutterStyle.Render("⎿")+" "+toolResultStyle.Render(summarizeToolResult(it.Text)))
+			part = "    " + toolGutterStyle.Render("⎿") + " " + toolResultStyle.Render(summarizeToolResult(it.Text))
+		default:
+			continue
 		}
+		if b.Len() > 0 {
+			if it.Kind == "tool_result" {
+				b.WriteString("\n")
+			} else {
+				b.WriteString("\n\n")
+			}
+		}
+		b.WriteString(part)
 	}
-	return strings.Join(parts, "\n")
+	return b.String()
 }

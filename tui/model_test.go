@@ -211,6 +211,30 @@ func TestRenderHistory(t *testing.T) {
 	}
 }
 
+func TestRenderHistorySpacing(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	out := ansi.Strip(m.renderHistory([]HistoryItem{
+		{Kind: "user", Text: "first"},
+		{Kind: "assistant", Text: "second"},
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"a.go"}`},
+		{Kind: "tool_result", Text: "third"},
+	}))
+
+	if !strings.Contains(out, "first\n\n") {
+		t.Errorf("expected a blank line between the user and assistant messages:\n%q", out)
+	}
+	if !strings.Contains(out, "second\n\n") {
+		t.Errorf("expected a blank line between the assistant message and the tool call:\n%q", out)
+	}
+	if !strings.Contains(out, "\n    ⎿ third") {
+		t.Errorf("tool result should directly follow its tool call:\n%q", out)
+	}
+	if strings.Contains(out, "\n\n    ⎿ third") {
+		t.Errorf("there should be no blank line between a tool call and its result:\n%q", out)
+	}
+}
+
 func TestResumeHistoryRendersOnStartup(t *testing.T) {
 	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}, ResumeHistory: true})
 	if !m.resumePending {
