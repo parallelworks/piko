@@ -2,6 +2,7 @@ package code
 
 import (
 	"testing"
+	"time"
 
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -55,5 +56,41 @@ func TestRepairToolCallPairingDropsOrphanToolMessage(t *testing.T) {
 	}
 	if len(out) != 2 {
 		t.Errorf("expected user+assistant to remain, got %d messages", len(out))
+	}
+}
+
+// The /sessions message count reflects how many messages the user sent, not the
+// total assistant and tool turns that followed.
+func TestListSessionsCountsUserMessagesOnly(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads USERPROFILE on Windows
+
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	msgs := []parallelworks.ChatMessage{
+		{Role: "user", Content: "first"},
+		{Role: "assistant", Content: "thinking", ToolCalls: []parallelworks.ToolCall{{ID: idPtr("c1"), Function: parallelworks.FunctionCall{Name: "Bash"}}}},
+		{Role: "tool", ToolCallID: idPtr("c1"), Content: "ok"},
+		{Role: "assistant", Content: "done"},
+		{Role: "user", Content: "second"},
+	}
+	for _, m := range msgs {
+		if err := AppendMessage(id, m); err != nil {
+			t.Fatalf("AppendMessage: %v", err)
+		}
+	}
+
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("expected 1 session, got %d", len(summaries))
+	}
+	if summaries[0].Messages != 2 {
+		t.Errorf("expected 2 user messages, got %d", summaries[0].Messages)
 	}
 }

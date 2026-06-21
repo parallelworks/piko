@@ -261,8 +261,10 @@ func ListSessions() ([]SessionSummary, error) {
 		}
 
 		preview := ""
+		userMessages := 0
 		for _, msg := range messages {
 			if msg.Role == "user" {
+				userMessages++
 				if s, ok := msg.Content.(string); ok {
 					preview = s
 					if len(preview) > 80 {
@@ -278,7 +280,7 @@ func ListSessions() ([]SessionSummary, error) {
 			Model:     session.Model,
 			Workspace: session.Workspace,
 			UpdatedAt: session.UpdatedAt,
-			Messages:  len(messages),
+			Messages:  userMessages,
 			Preview:   preview,
 		})
 	}
