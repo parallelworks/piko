@@ -1,10 +1,13 @@
-// Package settings provides loading and saving of CLI settings from ~/pw/settings.json.
+// Package settings loads and saves CLI settings at ~/.config/pw/settings.json,
+// migrating the legacy ~/pw/settings.json on first access.
 package settings
 
 import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"github.com/parallelworks/core/internal/paths"
 )
 
 const (
@@ -12,7 +15,7 @@ const (
 	settingsFileName = "settings.json"
 )
 
-// Settings is the top-level structure for ~/pw/settings.json.
+// Settings is the top-level structure for the settings file.
 // Each CLI feature stores its config under a dedicated key.
 type Settings struct {
 	Code *CodeSettings `json:"code,omitempty"`
@@ -37,8 +40,20 @@ func (c CodeSettings) AttributionEnabled() bool {
 	return c.IncludeCoAuthoredBy == nil || *c.IncludeCoAuthoredBy
 }
 
-// FilePath returns the path to ~/pw/settings.json.
+// FilePath returns the settings file path, migrating the legacy
+// ~/pw/settings.json into place on first access.
 func FilePath() (string, error) {
+	newPath, err := paths.ConfigFile(settingsFileName)
+	if err != nil {
+		return "", err
+	}
+	if legacy, err := legacyFilePath(); err == nil {
+		_, _ = paths.MigrateOnce(legacy, newPath)
+	}
+	return newPath, nil
+}
+
+func legacyFilePath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
@@ -46,14 +61,15 @@ func FilePath() (string, error) {
 	return filepath.Join(home, pwDirName, settingsFileName), nil
 }
 
-// Load reads the full settings from ~/pw/settings.json.
+// Load reads the full settings, falling back to the legacy location if a
+// migration could not complete.
 func Load() (*Settings, error) {
 	path, err := FilePath()
 	if err != nil {
 		return &Settings{}, nil
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := readSettingsFile(path)
 	if err != nil {
 		return &Settings{}, nil // file doesn't exist yet
 	}
@@ -63,6 +79,21 @@ func Load() (*Settings, error) {
 		return &Settings{}, nil
 	}
 	return &s, nil
+}
+
+func readSettingsFile(path string) ([]byte, error) {
+	data, err := os.ReadFile(path)
+	if err == nil {
+		return data, nil
+	}
+	if !os.IsNotExist(err) {
+		return nil, err
+	}
+	legacy, lerr := legacyFilePath()
+	if lerr != nil {
+		return nil, err
+	}
+	return os.ReadFile(legacy)
 }
 
 // Save writes settings to ~/pw/settings.json. It overlays only the keys that
@@ -76,7 +107,7 @@ func Save(s *Settings) error {
 
 	// Start from the current file's raw keys so unmodeled sections survive.
 	raw := map[string]json.RawMessage{}
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := readSettingsFile(path); err == nil {
 		_ = json.Unmarshal(data, &raw)
 	}
 
@@ -98,10 +129,7 @@ func Save(s *Settings) error {
 		return err
 	}
 
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
+	// FilePath already created the parent dir (via paths.ConfigFile).
 	return os.WriteFile(path, data, 0o644)
 }
 

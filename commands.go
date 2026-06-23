@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/parallelworks/core/internal/paths"
 )
 
 // CustomCommand is a user-defined slash command loaded from a markdown file.
@@ -17,13 +19,21 @@ type CustomCommand struct {
 }
 
 // commandDirs returns the directories scanned for custom command files, in
-// precedence order (project first, then user, then a Claude Code fallback).
+// precedence order (project, then user, then a Claude Code fallback). The legacy
+// ~/.pw/code/commands is migrated on first access and kept as a read fallback.
 func commandDirs(workspace string) []string {
 	var dirs []string
 	if workspace != "" {
 		dirs = append(dirs, filepath.Join(workspace, ".pw", "code", "commands"))
 	}
-	if home, err := os.UserHomeDir(); err == nil {
+	home, homeErr := os.UserHomeDir()
+	if newDir, err := paths.ConfigFile("code", "commands"); err == nil {
+		if homeErr == nil {
+			_, _ = paths.MigrateDir(filepath.Join(home, ".pw", "code", "commands"), newDir)
+		}
+		dirs = append(dirs, newDir)
+	}
+	if homeErr == nil {
 		dirs = append(dirs, filepath.Join(home, ".pw", "code", "commands"))
 		dirs = append(dirs, filepath.Join(home, ".claude", "commands"))
 	}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -50,13 +51,17 @@ type SessionSummary struct {
 	Preview   string    `json:"preview"`
 }
 
-// SessionDir returns the path to the sessions directory: ~/pw/code-sessions/.
+// SessionDir returns the sessions directory, migrating the legacy
+// ~/pw/code-sessions on first access.
 func SessionDir() (string, error) {
-	home, err := os.UserHomeDir()
+	base, err := paths.StateDir()
 	if err != nil {
-		return "", fmt.Errorf("get home dir: %w", err)
+		return "", fmt.Errorf("get state dir: %w", err)
 	}
-	dir := filepath.Join(home, "pw", "code-sessions")
+	dir := filepath.Join(base, "code-sessions")
+	if home, herr := os.UserHomeDir(); herr == nil {
+		_, _ = paths.MigrateDir(filepath.Join(home, "pw", "code-sessions"), dir)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("create session dir: %w", err)
 	}
