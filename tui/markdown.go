@@ -16,9 +16,7 @@ var (
 	mdDark          bool
 )
 
-// trailingPad matches a trailing run of styled whitespace — glamour pads every
-// line out to the wrap width with individually-ANSI-wrapped spaces, which bleeds
-// visually (and into adjacent printed lines). We strip it per line.
+// trailingPad strips glamour's per-line padding (individually ANSI-wrapped spaces that bleed into adjacent printed lines).
 var trailingPad = regexp.MustCompile(`(?:\x1b\[[0-9;]*m|[ \t])+$`)
 
 // DetectColorScheme queries the terminal for dark/light background.
@@ -27,10 +25,7 @@ func DetectColorScheme() {
 	mdDark = lipgloss.HasDarkBackground()
 }
 
-// markdownStyle returns a glamour style derived from the dark/light theme but
-// with heading markdown markers (## , ### …) stripped and the document margin
-// removed, for a clean look. The built-in themes render
-// headings with their literal hash markers and indent the whole document.
+// markdownStyle strips heading hash markers and the document margin from the built-in glamour theme.
 func markdownStyle(dark bool) ansi.StyleConfig {
 	cfg := styles.LightStyleConfig
 	if dark {

@@ -63,8 +63,6 @@ type AgentRunner interface {
 	// ResumeSession loads the given session into the agent (messages, model,
 	// conversation id) so the conversation continues where it left off.
 	ResumeSession(id string) error
-	// ConversationHistory returns the current conversation as display items,
-	// used to re-render a resumed session into the transcript.
 	ConversationHistory() []HistoryItem
 	// SearchFiles returns workspace files matching query for the @ file picker.
 	SearchFiles(query string) []string
@@ -116,9 +114,7 @@ type Model struct {
 
 	state     agentState
 	streamBuf string
-	// turnTextCommitted records that streamed text was already flushed to the
-	// transcript at a tool boundary this turn, so an empty final response isn't
-	// reported as "(empty response from model)".
+	// turnTextCommitted: streamed text was already flushed at a tool boundary, so an empty final response isn't "(empty response from model)".
 	turnTextCommitted bool
 
 	currentTool     string
@@ -249,9 +245,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinner.TickMsg:
-		// Keep the tick chain alive for the whole turn — including while a confirm
-		// or ask modal is up (agentEvents is still set) — so the spinner doesn't
-		// freeze for the rest of the turn after a modal.
+		// Keep tick alive through confirm/ask modals so the spinner doesn't freeze mid-turn.
 		if m.agentEvents != nil || m.state == stateLoadingAllocations || m.state == stateLoadingModels {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
@@ -265,9 +259,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(m.agentEvents))
 
 	case agentStreamChunkMsg:
-		// A late buffered event after an interrupt (agentEvents cleared) must not
-		// revive the turn or reschedule a read on a nil channel (which blocks
-		// forever).
+		// Ignore late events after an interrupt; rescheduling a read on nil blocks forever.
 		if m.agentEvents == nil {
 			return m, nil
 		}
@@ -290,9 +282,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if summary := summarizeToolArgs(msg.Args); summary != "" {
 			header += toolArgsStyle.Render("(" + summary + ")")
 		}
-		// Commit text streamed before this tool call to the transcript. The live
-		// region is about to switch to the tool spinner, and without the flush
-		// the text vanishes from the screen until the whole turn completes.
+		// Flush streamed text before switching the live region to the tool spinner, or it vanishes until the turn completes.
 		var cmds []tea.Cmd
 		if strings.TrimSpace(m.streamBuf) != "" {
 			rendered := RenderMarkdown(m.streamBuf, m.contentWidth())
@@ -325,8 +315,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(tea.Println(line), readNextAgentEvent(m.agentEvents))
 
 	case agentTurnDoneMsg:
-		// A late event after an interrupt (agentEvents cleared) must not revive the
-		// turn — matches the guard on the chunk/tool handlers above.
 		if m.agentEvents == nil {
 			return m, nil
 		}
@@ -489,9 +477,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.state = stateToolExec
 				return m, printMessage(dimStyle.Render("  Denied."))
 			case 3: // No, with feedback
-				// Switch to free-text input so the user can explain the denial.
-				// askOther must be set or handleAskKey routes keystrokes to the
-				// (empty) option list and swallows them.
+				// askOther must be set or handleAskKey swallows keystrokes into the empty option list.
 				confirmCh := m.confirmCh
 				m.confirmCh = nil
 				m.state = stateAskUser
@@ -909,9 +895,7 @@ func (m *Model) releaseTurn() {
 	}
 }
 
-// interruptTurn cancels the in-flight turn and returns to ready. Any text already
-// streamed is committed to the transcript first, so an interrupt does not discard
-// the partial response.
+// interruptTurn cancels the in-flight turn; commits any streamed text to the transcript before clearing.
 func (m *Model) interruptTurn() tea.Cmd {
 	m.releaseTurn()
 	var cmds []tea.Cmd
@@ -1127,10 +1111,7 @@ func (m Model) View() string {
 
 	b.WriteString(m.renderStatusBar())
 
-	// Truncate every live-region line to just under the terminal width. Lines
-	// that reach or exceed the width wrap, which makes the inline renderer
-	// miscount rows and leave ghost frames on resize. Committed scrollback is
-	// rendered separately and is unaffected.
+	// Truncate live-region lines to just under the terminal width; overflow wraps and miscounts rows, leaving ghost frames on resize.
 	w := m.lineW()
 	lines := strings.Split(b.String(), "\n")
 	for i, ln := range lines {

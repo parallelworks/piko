@@ -103,11 +103,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 	return fmt.Sprintf("HTTP %d\n\n%s", resp.StatusCode, result), nil
 }
 
-// ssrfSafeTransport returns an http.Transport whose dialer rejects connections to
-// loopback, private, link-local (incl. the 169.254.169.254 cloud-metadata
-// endpoint), and unspecified addresses. Checking the resolved IP at dial time —
-// rather than just parsing the hostname — covers redirect hops and defeats a
-// hostname that resolves to an internal IP.
+// ssrfSafeTransport rejects loopback, private, and link-local addresses at dial time, covering redirect hops and DNS rebinding.
 func ssrfSafeTransport() *http.Transport {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	return &http.Transport{

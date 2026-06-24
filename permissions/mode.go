@@ -1,7 +1,3 @@
-// Package permissions implements the four permission modes
-// (read-only, accept-edits, bypass-permissions, plan), an allowlist matcher for
-// pre-approving specific tool invocations, and the decision engine that gates
-// every tool call.
 package permissions
 
 // Mode is one of the four permission modes.

@@ -76,9 +76,6 @@ var Cmd = &cobra.Command{
 		# Use an org provider with a budget allocation
 		pw code --allocation my-allocation org:openai/gpt-5.2
 	`),
-	// Up to two positionals: `--resume <id> <model>` lands the id and the model
-	// as separate args (--resume uses NoOptDefVal, so pflag never consumes its
-	// value). run() reclaims the id and then enforces a single remaining model.
 	Args: cobra.MaximumNArgs(2),
 	Run:  run,
 }
@@ -101,8 +98,7 @@ func init() {
 // resumePickSentinel is the value of --resume when given without an argument.
 const resumePickSentinel = "\x00pick"
 
-// sessionIdPattern matches the NewSessionId format (date-time-hex). The suffix
-// width is a range so ids written before the entropy widening still parse.
+// sessionIdPattern matches the NewSessionId format; suffix width is a range so older IDs still parse.
 var sessionIdPattern = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-fA-F]{4,8}$`)
 
 // isSessionRef reports whether s looks like a session reference (a session id or
@@ -111,9 +107,6 @@ func isSessionRef(s string) bool {
 	return s == "latest" || sessionIdPattern.MatchString(s)
 }
 
-// resolveWorkspace resolves the workspace directory — the given path, or the
-// current directory when empty — to an absolute path, verifying it exists and is
-// a directory.
 func resolveWorkspace(flag string) (string, error) {
 	ws := flag
 	if ws == "" {
@@ -142,10 +135,7 @@ func resolveWorkspace(flag string) (string, error) {
 }
 
 func run(cmd *cobra.Command, args []string) {
-	// `--resume` uses NoOptDefVal so it can be given without a value (to open the
-	// picker). A side effect is that a space-separated id (`--resume <id>`) lands
-	// as a positional arg instead of the flag value, so re-claim it as the resume
-	// target before positionals are treated as the model.
+	// `--resume` with NoOptDefVal causes a space-separated id to land as a positional; reclaim it before treating remaining args as the model.
 	if flagResume == resumePickSentinel && len(args) > 0 && isSessionRef(args[0]) {
 		flagResume = args[0]
 		args = args[1:]
@@ -340,9 +330,7 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 		},
 	})
 
-	// Restore messages from a resumed session before prepending the system
-	// prompt — SetMessages replaces the whole history, and the system prompt is
-	// never persisted, so prepending afterward is what keeps it.
+	// Restore before prepending the system prompt: SetMessages replaces the whole history and the prompt is not persisted.
 	if len(resumeMessages) > 0 {
 		agent.SetMessages(resumeMessages)
 	}
@@ -442,9 +430,7 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 
 	resumedHistory := false
 	if len(resumeMessages) > 0 {
-		// Re-load through ResumeSession so the system prompt is preserved and the
-		// model/conversation id are restored; SetMessages alone would overwrite
-		// the system prompt and leave the prior conversation undisplayed.
+		// ResumeSession restores model/conversation id and rebuilds the system prompt; SetMessages alone would lose both.
 		if err := agent.ResumeSession(sessionId); err == nil {
 			resumedHistory = true
 		} else {

@@ -56,10 +56,7 @@ func isPlanFile(p string) bool {
 	return false
 }
 
-// extractPath pulls the "path", "file_path", or "url" argument from raw tool
-// args — the comparable value an allowlist entry matches against. WebFetch sends
-// its target as "url", so reading only path/file_path would make a configured
-// WebFetch(...) allowlist entry never match a real call.
+// extractPath pulls the "path", "file_path", or "url" field from raw tool args; WebFetch uses "url" so all three are checked.
 func extractPath(args json.RawMessage) string {
 	var m struct {
 		Path     string `json:"path"`

@@ -48,9 +48,6 @@ type agentChatRequest struct {
 	StreamOptions *streamOptions       `json:"stream_options,omitempty"`
 }
 
-// streamOptions mirrors the OpenAI-compatible stream_options object. The ingress
-// gateway forwards include_usage to the provider so the final chunk carries token
-// usage.
 type streamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
 }
@@ -63,8 +60,6 @@ type agentChatMessage struct {
 	ToolCallID *string                  `json:"tool_call_id,omitempty"`
 }
 
-// startStream initiates a streaming chat completion request and returns a
-// channel of events. The caller reads events until Done or Err.
 func startStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, convId string, allocation string) <-chan streamEvent {
 	ch := make(chan streamEvent, 64)
 
@@ -94,9 +89,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			Tools:         tools,
 			StreamOptions: &streamOptions{IncludeUsage: true},
 		}
-		// Some OpenAI-compatible providers only emit tool_calls in streaming mode
-		// when tool_choice is explicitly "auto"; absent the field they return
-		// narration and the agent loop exits after one turn.
+		// Some providers only emit tool_calls when tool_choice is "auto"; absent the field they return narration and the loop exits after one turn.
 		if len(tools) > 0 {
 			reqBody.ToolChoice = "auto"
 		}
@@ -135,10 +128,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			Msg("pw code: stream response received")
 		respConvId := resp.Header.Get("X-Conversation-Id")
 
-		// Only an event-stream (or a content-type-less response) is parseable by the
-		// SSE reader. Anything else — notably a 200 application/json body from a
-		// provider that ignored stream:true, or a JSON error — would yield a silent
-		// empty reply, so surface the body as an error instead.
+		// A non-event-stream body (e.g. a provider ignoring stream:true) would yield a silent empty reply; surface it as an error instead.
 		contentType := resp.Header.Get("Content-Type")
 		if contentType != "" && !bytes.Contains([]byte(contentType), []byte("text/event-stream")) {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4000))
@@ -193,9 +183,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 				ch <- evt
 			}
 
-			// Usage is reported on a terminal chunk whose choices array is empty
-			// (OpenAI-compatible style), so capture it independently of the
-			// per-choice loop, which would otherwise never run for that chunk.
+			// Usage arrives on a terminal chunk with an empty choices array, so capture it outside the per-choice loop.
 			if chunk.Usage != nil {
 				ch <- streamEvent{ConvId: respConvId, Usage: chunk.Usage}
 			}

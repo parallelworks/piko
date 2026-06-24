@@ -15,12 +15,7 @@ const (
 	DefaultPreserveMessages = 4
 )
 
-// ShouldCompact returns true if the live context window exceeds the token
-// threshold. A threshold of 0 uses DefaultCompactThreshold, so the compactAt
-// setting takes effect when configured. It reads the most recent context size,
-// not the cumulative session total — otherwise compaction would fire on every
-// turn forever once the lifetime total crossed the threshold, even though each
-// post-compaction context is small.
+// ShouldCompact checks the live context window (not the cumulative total) against the threshold; 0 uses DefaultCompactThreshold.
 func ShouldCompact(usage *UsageTracker, threshold int64) bool {
 	if threshold <= 0 {
 		threshold = DefaultCompactThreshold
@@ -43,11 +38,7 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 		msgStart = 1
 	}
 
-	// Split into "old" (to summarize) and "recent" (to preserve). A "tool"
-	// message must immediately follow its assistant tool_calls message, so if the
-	// preserved window would begin on an orphaned tool result (its assistant turn
-	// is being summarized away) advance the boundary past it — otherwise the next
-	// request is rejected with a dangling tool result.
+	// Advance the boundary past any orphaned tool result at the split point — a tool message must follow its assistant turn or the next request is rejected.
 	recentStart := len(messages) - DefaultPreserveMessages
 	for recentStart < len(messages) && messages[recentStart].Role == "tool" {
 		recentStart++

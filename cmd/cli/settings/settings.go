@@ -96,9 +96,7 @@ func readSettingsFile(path string) ([]byte, error) {
 	return os.ReadFile(legacy)
 }
 
-// Save writes settings to ~/pw/settings.json. It overlays only the keys that
-// Settings models onto the existing file, so top-level keys written by other
-// features (or future versions) are preserved rather than dropped.
+// Save overlays only modeled keys so unknown top-level keys from other features are preserved.
 func Save(s *Settings) error {
 	path, err := FilePath()
 	if err != nil {

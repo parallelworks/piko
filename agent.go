@@ -151,9 +151,7 @@ func (a *Agent) Usage() *UsageTracker {
 
 const maxIterationsPerTurn = 50
 
-// isToolsUnsupportedError reports whether err is an HTTP 400 from the gateway,
-// the signal that the provider rejected the tools payload (no function-calling
-// support). Transient errors (429/5xx, network) are not treated as such.
+// isToolsUnsupportedError reports whether the provider rejected the tools payload; gates on 400 so transient errors don't permanently strip tools.
 func isToolsUnsupportedError(err error) bool {
 	var apiErr *parallelworks.APIError
 	if errors.As(err, &apiErr) {
@@ -162,16 +160,12 @@ func isToolsUnsupportedError(err error) bool {
 	return false
 }
 
-// turnEmitter delivers streaming output from the agentic loop. Any field may be nil.
 type turnEmitter struct {
 	onChunk     func(string)
 	onToolStart func(name, args string)
 	onToolEnd   func(name, result string, isError bool)
 }
 
-// runTurn appends the user prompt and executes the full agentic loop (tool calls
-// and re-submissions) until the model stops, delivering streaming text and tool
-// events through emit. Returns the final text response.
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter) (string, error) {
 	a.iterations = 0
 	a.ensurePricing(ctx)
@@ -211,11 +205,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		result := collectStream(startStream(ctx, a.client, a.model, a.messages, toolDefs, a.convId, a.allocation), emit.onChunk)
 
 		if result.Err != nil {
-			// A 400 on the first call usually means the model/provider rejected the
-			// tools payload (no function-calling support) — retry once without tools.
-			// Gate on 400 specifically so a transient 429/5xx or network blip doesn't
-			// permanently strip tools for the session. Skip on context cancellation
-			// (user interrupt), and only disable tools if the no-tools retry succeeds.
 			if a.iterations == 1 && !a.disableTools && len(toolDefs) > 0 && ctx.Err() == nil && isToolsUnsupportedError(result.Err) {
 				if emit.onChunk != nil {
 					emit.onChunk("*Tool calling failed for this model. Retrying in chat-only mode...*\n\n")
@@ -285,8 +274,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	}
 }
 
-// compactAndSave auto-compacts the history when usage crosses the threshold and
-// stamps the session's updated-at timestamp.
 func (a *Agent) compactAndSave(ctx context.Context) {
 	if ShouldCompact(a.usage, a.compactAt) {
 		originalCount := len(a.messages)
@@ -307,9 +294,6 @@ func (a *Agent) compactAndSave(ctx context.Context) {
 	}
 }
 
-// RunTurn sends a user prompt and executes the full agentic loop, delivering
-// streaming text and tool events through the agent's callbacks. Returns the
-// final text response.
 func (a *Agent) RunTurn(ctx context.Context, userPrompt string) (string, error) {
 	a.interacted = true
 	return a.runTurn(ctx, userPrompt, turnEmitter{
@@ -377,9 +361,7 @@ func (a *Agent) CyclePermissionMode() string {
 	return a.engine.Mode().String()
 }
 
-// SetPermissionMode parses a mode name, applies it, and persists it. Returns the
-// canonical mode name and whether the name was valid. This is the persisting path
-// (the --permission-mode flag is one-off and does not persist).
+// SetPermissionMode parses, applies, and persists a mode name; the --permission-mode flag is one-off and does not persist.
 func (a *Agent) SetPermissionMode(name string) (mode string, ok bool) {
 	m, valid := permissions.ParseMode(name)
 	if !valid {
@@ -442,11 +424,7 @@ func (a *Agent) UsageStatusLine() string {
 	return a.usage.StatusLine()
 }
 
-// ensurePricing resolves per-model pricing from the platform so EstimateCost can
-// price usage. Org-provider models carry platform-configured rates; custom and
-// session providers don't, so they stay absent and contribute no cost. Runs once
-// per session (retrying on a later turn if the lookup fails), and is non-fatal —
-// an unpriced session just shows no cost estimate.
+// ensurePricing resolves per-model pricing once per session; non-fatal — models without a rate contribute no cost.
 func (a *Agent) ensurePricing(ctx context.Context) {
 	if a.pricingLoaded {
 		return
@@ -487,17 +465,12 @@ type AgentStreamEvent struct {
 	Iters   int
 }
 
-// RunTurnStreaming runs a turn and sends real-time AgentStreamEvent values
-// through the returned channel.
 func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string) <-chan any {
 	a.interacted = true
 	ch := make(chan any, 64)
 
-	// Serialize turns: capture the prior turn's done signal and publish this one's.
-	// A just-interrupted turn appends an interruption marker as it exits; waiting on
-	// prevDone guarantees that marker lands before this turn's prompt. Without it a
-	// fast resubmit could interleave them, and the model would resume the abandoned
-	// task instead of answering the new prompt.
+	// Wait for any prior turn's done signal so its interruption marker lands before this prompt;
+	// without it a fast resubmit could interleave turns and resume the abandoned task.
 	a.turnMu.Lock()
 	prevDone := a.turnDone
 	done := make(chan struct{})
@@ -510,16 +483,13 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string) <-chan 
 		if prevDone != nil {
 			<-prevDone
 		}
-		// Confirm prompts ride the same channel as tool events so the TUI sees
-		// them strictly in order. Sending them out-of-band (prog.Send) can race
-		// ahead of a buffered tool_start, which then clobbers the confirm menu
-		// and leaves this goroutine blocked on an answer that can never come.
+		// Confirm prompts ride the same channel as tool events so the TUI sees them strictly in order;
+		// out-of-band delivery can race ahead of a buffered tool_start and leave the goroutine blocked.
 		if a.confirmDangerous != nil {
 			a.turnConfirm = turnConfirmFunc(ctx, ch, a.ApprovePathsFromCommand)
 			defer func() { a.turnConfirm = nil }()
 		}
-		// Send abandons on context cancellation (e.g. the user pressed Esc and the
-		// TUI stopped draining) so a full buffer never parks this goroutine forever.
+		// Abandon sends on context cancellation so a full buffer never parks this goroutine.
 		send := func(ev AgentStreamEvent) {
 			select {
 			case ch <- ev:
@@ -539,9 +509,7 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string) <-chan 
 		}
 		content, err := a.runTurn(ctx, userPrompt, emit)
 		if err != nil {
-			// A cancelled context means the user interrupted this turn. Record it in
-			// the history so the next prompt starts fresh instead of the model
-			// resuming the abandoned task.
+			// Record an interruption marker so the next prompt starts fresh.
 			if ctx.Err() != nil {
 				a.recordInterruption()
 			}
@@ -554,10 +522,7 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string) <-chan 
 	return ch
 }
 
-// recordInterruption marks the conversation when the user aborts a turn, so the
-// next prompt is treated as a fresh request rather than a continuation. It first
-// closes any tool calls left without a result — an interrupt can land before the
-// tool loop records them — so the history stays valid for the next request.
+// recordInterruption closes dangling tool calls (interrupt can land before the tool loop records results) then appends the interruption marker.
 func (a *Agent) recordInterruption() {
 	if n := len(a.messages); n > 0 {
 		if last := a.messages[n-1]; last.Role == "assistant" && len(last.ToolCalls) > 0 {
@@ -576,8 +541,6 @@ func (a *Agent) recordInterruption() {
 	})
 }
 
-// appendMessage adds a message to the in-memory history and persists it to the
-// session file when one is active.
 func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
 	a.messages = append(a.messages, msg)
 	if a.sessionId != "" {
@@ -585,9 +548,7 @@ func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
 	}
 }
 
-// turnConfirmFunc builds a confirm callback that routes the request through the
-// turn's event channel and honors cancellation on both the send and the reply,
-// so a lost or abandoned prompt can never block the agent goroutine forever.
+// turnConfirmFunc routes confirm requests through the turn channel with cancellation on both send and reply.
 func turnConfirmFunc(ctx context.Context, events chan<- any, approveDirs func(command string)) func(command, reason string) (bool, string) {
 	return func(command, reason string) (bool, string) {
 		resp := make(chan tui.ConfirmResult, 1)
@@ -616,8 +577,6 @@ func (e AgentStreamEvent) GetResult() string  { return e.Result }
 func (e AgentStreamEvent) GetIsError() bool   { return e.IsError }
 func (e AgentStreamEvent) GetIters() int      { return e.Iters }
 
-// ApprovePathsFromCommand extracts target directories from a bash command
-// and adds them to the bash tool's approved paths for this session.
 func (a *Agent) ApprovePathsFromCommand(command string) {
 	for _, t := range a.tools.tools {
 		if bash, ok := t.(*BashTool); ok {
@@ -651,9 +610,7 @@ func (a *Agent) ResumableSessions() []tui.SessionInfo {
 	return out
 }
 
-// ResumeSession loads a saved session into the agent so the conversation
-// continues with full context. The system prompt is rebuilt (it is not stored
-// in the session file).
+// ResumeSession loads a saved session into the agent; the system prompt is rebuilt rather than stored.
 func (a *Agent) ResumeSession(id string) error {
 	session, messages, err := LoadSession(id)
 	if err != nil {
@@ -671,14 +628,11 @@ func (a *Agent) ResumeSession(id string) error {
 	return nil
 }
 
-// Interacted reports whether this run had a turn or resumed a session, i.e. there
-// is a conversation worth resuming.
 func (a *Agent) Interacted() bool {
 	return a.interacted
 }
 
-// ConversationHistory returns the current conversation as display items, used to
-// re-render a resumed session into the transcript. The system message is omitted.
+// ConversationHistory returns the current conversation as display items, omitting the system message.
 func (a *Agent) ConversationHistory() []tui.HistoryItem {
 	var items []tui.HistoryItem
 	for _, msg := range a.messages {
@@ -699,9 +653,7 @@ func (a *Agent) ConversationHistory() []tui.HistoryItem {
 	return items
 }
 
-// SearchFiles returns workspace files matching query for the @ file picker. The
-// full file list is walked once and cached, then filtered in memory so typing
-// stays responsive in large repositories.
+// SearchFiles returns workspace files matching query; the full list is walked once and cached to keep typing responsive.
 func (a *Agent) SearchFiles(query string) []string {
 	a.fileListOnce.Do(func() {
 		a.fileList = ListWorkspaceFiles(a.workspace)
@@ -765,9 +717,6 @@ func (a *Agent) expandFileRefs(prompt string) string {
 	return b.String()
 }
 
-// ResolveCustomCommand returns the resolved prompt for a user-defined slash
-// command, with argument placeholders substituted, or ok=false if name is not a
-// custom command.
 func (a *Agent) ResolveCustomCommand(name, args string) (string, bool) {
 	cmd, ok := a.customCommands[name]
 	if !ok {

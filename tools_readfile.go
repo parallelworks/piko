@@ -89,9 +89,7 @@ func (t *ReadFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (stri
 		limit = *args.Limit
 	}
 
-	// bufio.Reader (not Scanner) so a single line longer than any fixed buffer —
-	// e.g. a minified bundle, which passes the NUL binary check — is truncated
-	// rather than failing the whole read with bufio.ErrTooLong.
+	// bufio.Reader instead of Scanner so an over-long line (e.g. minified bundle) is truncated rather than failing with ErrTooLong.
 	reader := bufio.NewReader(f)
 	var buf bytes.Buffer
 	lineNum := 0

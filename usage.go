@@ -8,24 +8,17 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-// UsageTracker accumulates token usage and cost across conversation turns. Its
-// counters are written from the agent turn goroutine and read from the TUI
-// render loop, so all access goes through the mutex.
+// UsageTracker accumulates token usage and cost; written from the agent goroutine and read from the TUI, all access under a mutex.
 type UsageTracker struct {
 	mu                sync.Mutex
 	TotalInputTokens  int64
 	TotalOutputTokens int64
-	// LastInputTokens is the prompt-token count of the most recent API call —
-	// i.e. the current live context-window size, which (unlike the cumulative
-	// total) drops after a compaction. Compaction decisions read this.
+	// LastInputTokens is the live context-window size (drops after compaction, unlike the cumulative total).
 	LastInputTokens int64
 	Turns           int
-	// byModel keeps per-model token tallies so cost is priced against the model
-	// that actually produced each turn, not whichever model is current.
+	// byModel tallies tokens per model so cost is priced against the model that produced each turn.
 	byModel map[string]*modelTokens
-	// pricing maps a fully-qualified model id to its platform-configured rate.
-	// Populated from the model-list API: org-provider models carry rates, custom
-	// and session providers don't, so a model absent here contributes no cost.
+	// pricing maps model id to platform-configured rate; absent models (custom/session providers) contribute no cost.
 	pricing map[string]ModelPricing
 }
 
@@ -84,10 +77,6 @@ func (u *UsageTracker) LiveContextTokens() int64 {
 	return u.LastInputTokens
 }
 
-// EstimateCost returns the estimated session cost in USD, pricing each model's
-// tokens against its platform rate. Tokens from a model with no known rate
-// (custom and session providers) contribute nothing rather than being charged a
-// fabricated rate.
 func (u *UsageTracker) EstimateCost() float64 {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -119,9 +108,7 @@ func (u *UsageTracker) Summary() string {
 	return b.String()
 }
 
-// StatusLine returns a compact one-line summary for the status bar. It leads
-// with the live context size — what compaction shrinks and auto-compaction keys
-// off — followed by the cumulative session total and estimated cost.
+// StatusLine returns a compact one-line summary: live context size (what compaction shrinks), total, and estimated cost.
 func (u *UsageTracker) StatusLine() string {
 	in, out, _ := u.snapshot()
 	total := in + out

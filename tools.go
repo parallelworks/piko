@@ -76,7 +76,6 @@ func (r *ToolRegistry) Definitions() []parallelworks.Tool {
 	return defs
 }
 
-// Execute gates a tool call through the permission engine, then dispatches it.
 func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall) (string, error) {
 	t, ok := r.tools[call.Function.Name]
 	if !ok {
@@ -88,9 +87,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	if !d.Allow {
 		return fmt.Sprintf("Error: %s", d.Reason), nil
 	}
-	// Bash owns its own confirmation prompt (it consults the engine and its
-	// command classifier inside Execute), so the registry doesn't re-handle the
-	// engine's NeedsConfirm for it here.
+	// Bash handles NeedsConfirm internally, so the registry does not re-handle it here.
 	result, err := t.Execute(ctx, args)
 	if err != nil {
 		return fmt.Sprintf("Error executing %s: %s", call.Function.Name, err.Error()), nil
@@ -111,10 +108,7 @@ func parseArgs[T any](raw json.RawMessage) (T, error) {
 	return args, nil
 }
 
-// atomicWrite writes data to path via a temp file and rename, so a failed write
-// never leaves a partially-written file in place. An existing file's permission
-// bits are preserved (a rename replaces the inode, so editing e.g. an executable
-// script must not silently strip its +x bit).
+// atomicWrite writes via temp-file rename; preserves permission bits because a rename replaces the inode and would otherwise strip +x.
 func atomicWrite(path string, data []byte) error {
 	perm := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {

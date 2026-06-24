@@ -7,9 +7,7 @@ import (
 	"syscall"
 )
 
-// setProcessGroup starts the command in its own process group so the whole group
-// (the shell plus any children it spawns, including backgrounded ones) can be
-// killed together.
+// setProcessGroup puts the command in its own process group so the shell and all children (including backgrounded) can be killed together.
 func setProcessGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 }

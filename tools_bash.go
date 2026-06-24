@@ -19,10 +19,7 @@ import (
 type BashTool struct {
 	workspace string
 	engine    *permissions.Engine
-	// ConfirmDangerous is called when a destructive or out-of-workspace command is
-	// detected. It returns whether to proceed and an optional feedback message the
-	// user attached when denying, which is surfaced to the agent. If nil, such
-	// commands are blocked (fail closed).
+	// ConfirmDangerous is called for destructive or out-of-workspace commands; nil means fail closed.
 	ConfirmDangerous func(command, reason string) (allowed bool, feedback string)
 
 	// approvedDirs tracks directories the user has approved for out-of-workspace writes.
@@ -87,13 +84,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 				validation.Reason, mode), nil
 		}
 
-		// Resolve a single confirmation decision for this command. The classifier
-		// flags destructive and out-of-workspace commands; on top of that, the
-		// engine requires confirming every shell command the allowlist hasn't
-		// pre-approved in accept-edits mode (it returns NeedsConfirm there), so a
-		// benign-looking but arbitrary command like `curl … | sh` still prompts.
-		// The branches are mutually exclusive (ValidateBashCommand returns on the
-		// first match), so there is at most one prompt.
+		// At most one confirmation: destructive/out-of-workspace from the classifier, or every non-allowlisted shell command in accept-edits mode from the engine.
 		needConfirm := false
 		reason := ""
 		denyLabel := "Error: user denied command execution"
@@ -156,9 +147,7 @@ func (t *BashTool) runForeground(ctx context.Context, command string, timeout ti
 	cmd := exec.CommandContext(cmdCtx, "bash", "-c", command)
 	cmd.Dir = t.workspace
 	setProcessGroup(cmd)
-	// On timeout/cancel, kill the whole process group rather than just the shell,
-	// so backgrounded children die too. WaitDelay bounds how long Wait blocks on a
-	// child still holding the output pipe, so a `… &` can't defeat the timeout.
+	// Kill the whole process group on cancel so backgrounded children don't outlive the timeout.
 	cmd.Cancel = func() error { return killProcessGroup(cmd) }
 	cmd.WaitDelay = 2 * time.Second
 
@@ -167,9 +156,7 @@ func (t *BashTool) runForeground(ctx context.Context, command string, timeout ti
 	cmd.Stderr = &stderr
 
 	err := cmd.Run()
-	// ErrWaitDelay means the foreground process exited successfully but a
-	// backgrounded child kept the output pipe open past WaitDelay; the command
-	// itself succeeded, so don't report it as a failure with a -1 exit code.
+	// ErrWaitDelay: foreground process succeeded but a background child held the pipe open; not a failure.
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
 	}

@@ -9,9 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// summarizeToolArgs renders a tool call's JSON arguments as a compact
-// argument summary, e.g. `pattern: "admin", output_mode: "count"`.
-// Large/noisy fields (file contents, edit bodies) are omitted.
+// summarizeToolArgs renders a compact argument summary, omitting large/noisy fields like file contents.
 func summarizeToolArgs(argsJSON string) string {
 	var m map[string]any
 	if err := json.Unmarshal([]byte(argsJSON), &m); err != nil || len(m) == 0 {

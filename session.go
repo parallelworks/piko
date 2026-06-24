@@ -76,10 +76,7 @@ func sessionFilePath(sessionId string) (string, error) {
 	return filepath.Join(dir, sessionId+".jsonl"), nil
 }
 
-// NewSessionId generates a session ID from a timestamp plus a random suffix.
-// The suffix uses crypto/rand rather than the clock, so two sessions created in
-// the same second don't collide on a filename and merge their JSONL via the
-// append-mode writes.
+// NewSessionId generates a session ID; crypto/rand suffix prevents same-second collisions that would merge JSONL files.
 func NewSessionId() string {
 	prefix := time.Now().Format("20060102-150405")
 	var b [4]byte
@@ -121,11 +118,7 @@ func AppendMessage(sessionId string, msg parallelworks.ChatMessage) error {
 	return appendJSONL(path, entry)
 }
 
-// PersistCompaction records a compaction marker and then re-appends the
-// post-compaction history. LoadSession resets the loaded messages when it sees a
-// compaction entry, so the surviving summary and preserved tail must be written
-// after the marker or a resumed session loses everything before it. The system
-// message is rebuilt on resume and is intentionally not persisted.
+// PersistCompaction writes the compaction marker then re-appends the surviving history; messages must come after the marker so a resume sees them.
 func PersistCompaction(sessionId string, compacted []parallelworks.ChatMessage, summary string, originalCount int) {
 	if sessionId == "" {
 		return
@@ -200,13 +193,7 @@ func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, error
 	return session, repairToolCallPairing(messages), nil
 }
 
-// repairToolCallPairing drops dangling tool-call references so a resumed history
-// is a valid request. Interrupting a turn (Ctrl+C) persists the assistant
-// tool_calls message before the matching tool results are written, leaving an
-// assistant message whose tool_calls have no responses; the OpenAI-compatible
-// API then rejects every subsequent request. It strips assistant tool_calls that
-// have no following tool message, and drops tool messages no surviving
-// assistant call references (e.g. from truncated/malformed lines).
+// repairToolCallPairing drops unmatched tool calls and orphaned tool results left by a Ctrl+C interrupt, which would cause the API to reject every subsequent request.
 func repairToolCallPairing(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
 	answered := map[string]bool{}
 	for _, m := range messages {

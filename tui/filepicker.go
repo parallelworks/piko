@@ -9,9 +9,7 @@ import (
 // maxFileRows caps how many file matches the @ picker shows at once.
 const maxFileRows = 8
 
-// atQuery extracts the @file query currently being typed: the run of non-space
-// characters after the last "@", where the "@" is at the start of the input or
-// preceded by whitespace. Returns ok=false when no such token is at the end.
+// atQuery returns the @file token being typed (non-space run after the last "@" preceded by whitespace), or ok=false.
 func atQuery(input string) (string, bool) {
 	i := strings.LastIndex(input, "@")
 	if i < 0 {
@@ -29,9 +27,7 @@ func atQuery(input string) (string, bool) {
 	return q, true
 }
 
-// refreshFileMatches recomputes the cached @ file matches when the query changes.
-// Called from the input update path so the filesystem walk happens at most once
-// per distinct query rather than on every render.
+// refreshFileMatches recomputes file matches only when the query changes, so the walk runs at most once per distinct query.
 func (m *Model) refreshFileMatches() {
 	q, ok := atQuery(m.textarea.Value())
 	if !ok {

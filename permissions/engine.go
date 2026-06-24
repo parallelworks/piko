@@ -21,9 +21,6 @@ const (
 	CapBash
 )
 
-// CapabilityFor maps a tool name to its capability. This is the single source
-// of truth for how the engine classifies a tool; plan-mode gating in
-// plan_mode.go is the only other place tool names are special-cased.
 func CapabilityFor(tool string) Capability {
 	switch tool {
 	case "WriteFile", "EditFile", "NotebookEdit":
@@ -57,12 +54,8 @@ func (e *Engine) Mode() Mode { return e.mode }
 // (e.g. the tool registry) observe the change without rebuilding.
 func (e *Engine) SetMode(m Mode) { e.mode = m }
 
-// Decide reports whether a tool call is allowed and whether the caller must
-// confirm with the user first. args is the raw tool-call arguments, used for
-// allowlist glob matching and plan-mode plan-file detection.
 func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
-	// Plan mode's hard constraints win over the allowlist (Bash stays denied
-	// even if allowlisted), so it is checked first.
+	// Plan mode's hard constraints (Bash denied even if allowlisted) take precedence over the allowlist.
 	if e.mode == ModePlan {
 		return decidePlan(tool, args)
 	}

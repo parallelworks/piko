@@ -16,10 +16,7 @@ var (
 
 const maxDiffLines = 40
 
-// renderEditDiff renders a colored +/- diff block for EditFile/WriteFile tool
-// calls, indented under the ⎿ gutter. Returns "" when the tool is not a file
-// edit or the args do not parse. width bounds each line so it does not wrap in
-// scrollback.
+// renderEditDiff renders a +/- diff for EditFile/WriteFile under the ⎿ gutter; returns "" for non-file-edit tools.
 func renderEditDiff(toolName, argsJSON string, width int) string {
 	var del, add string
 	switch toolName {

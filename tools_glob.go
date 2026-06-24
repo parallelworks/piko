@@ -126,9 +126,6 @@ func (t *GlobTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, 
 
 const maxFileListSize = 8000
 
-// ListWorkspaceFiles walks the workspace once and returns all workspace-relative
-// file paths, skipping the usual noise and dot directories. Intended to be
-// cached and filtered in memory (see RankFiles).
 func ListWorkspaceFiles(workspace string) []string {
 	var files []string
 	_ = filepath.Walk(workspace, func(path string, info os.FileInfo, err error) error {
@@ -153,9 +150,6 @@ func ListWorkspaceFiles(workspace string) []string {
 	return files
 }
 
-// RankFiles filters files to those containing query (case-insensitive) and ranks
-// basename matches and shorter paths first, capped at limit. Empty query returns
-// the first files.
 func RankFiles(files []string, query string, limit int) []string {
 	q := strings.ToLower(query)
 	type scored struct {
