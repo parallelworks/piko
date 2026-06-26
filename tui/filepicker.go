@@ -43,10 +43,10 @@ func (m *Model) refreshFileMatches() {
 	}
 }
 
-// filePickerActive reports whether the @ file picker should show and steer keys.
+// filePickerActive reports whether the @ file picker shows and steers keys; dormant while browsing history.
 func (m Model) filePickerActive() bool {
 	_, ok := atQuery(m.textarea.Value())
-	return m.state == stateReady && ok && len(m.fileMatches) > 0
+	return !m.browsingHistory() && m.state == stateReady && ok && len(m.fileMatches) > 0
 }
 
 // insertFileSelection replaces the trailing @query with the chosen path.

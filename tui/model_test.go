@@ -14,6 +14,8 @@ type stubAgent struct {
 	mode     string
 	sessions []SessionInfo
 	files    []string
+	history  []string // returned by LoadInputHistory
+	appended []string // captures AppendInputHistory calls
 }
 
 func (s *stubAgent) RunTurnStreaming(context.Context, string) <-chan any {
@@ -39,6 +41,8 @@ func (s *stubAgent) ResumeSession(string) error                         { return
 func (s *stubAgent) ConversationHistory() []HistoryItem {
 	return []HistoryItem{{Kind: "user", Text: "prior question"}}
 }
+func (s *stubAgent) LoadInputHistory() []string  { return s.history }
+func (s *stubAgent) AppendInputHistory(t string) { s.appended = append(s.appended, t) }
 func (s *stubAgent) SearchFiles(query string) []string {
 	var out []string
 	for _, f := range s.files {
@@ -489,5 +493,181 @@ func TestEmptyFinalResponseAfterMidTurnCommit(t *testing.T) {
 	}
 	if m.turnTextCommitted {
 		t.Error("turnTextCommitted should reset at turn end")
+	}
+}
+
+func pressKey(t *testing.T, m Model, k tea.KeyMsg) Model {
+	t.Helper()
+	u, _ := m.handleKey(k)
+	return u.(Model)
+}
+
+func TestInputHistoryRecall(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewModel(Config{Agent: stub})
+	m = sized(t, m, 80, 24)
+
+	m.recordHistory("first")
+	m.recordHistory("second")
+	if len(stub.appended) != 2 || stub.appended[1] != "second" {
+		t.Fatalf("recordHistory should persist each new prompt, got %v", stub.appended)
+	}
+
+	m.textarea.SetValue("draft") // half-typed input, preserved across recall
+	up := tea.KeyMsg{Type: tea.KeyUp}
+	down := tea.KeyMsg{Type: tea.KeyDown}
+
+	steps := []struct {
+		key  tea.KeyMsg
+		want string
+	}{
+		{up, "second"},
+		{up, "first"},
+		{up, "first"}, // clamps at the oldest entry
+		{down, "second"},
+		{down, "draft"}, // restores the draft past the newest entry
+	}
+	for i, s := range steps {
+		m = pressKey(t, m, s.key)
+		if got := m.textarea.Value(); got != s.want {
+			t.Fatalf("step %d: textarea = %q, want %q", i, got, s.want)
+		}
+	}
+}
+
+func TestInputHistoryDedup(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", history: []string{"old"}}
+	m := NewModel(Config{Agent: stub})
+	m = sized(t, m, 80, 24)
+	if len(m.inputHistory) != 1 || m.inputHistory[0] != "old" {
+		t.Fatalf("NewModel should load persisted history, got %v", m.inputHistory)
+	}
+
+	m.recordHistory("same")
+	m.recordHistory("same") // consecutive duplicate
+	if got := m.inputHistory; len(got) != 2 {
+		t.Fatalf("consecutive dup should not grow history, got %v", got)
+	}
+	if len(stub.appended) != 1 {
+		t.Errorf("dup should not be persisted twice, got %v", stub.appended)
+	}
+}
+
+func TestInputHistorySeedsFromResume(t *testing.T) {
+	// stubAgent.ConversationHistory returns one user message ("prior question").
+	stub := &stubAgent{mode: "accept-edits", history: []string{"old"}}
+	m := NewModel(Config{Agent: stub, ResumeHistory: true})
+
+	want := []string{"old", "prior question"}
+	if len(m.inputHistory) != len(want) {
+		t.Fatalf("seeded history = %v, want %v", m.inputHistory, want)
+	}
+	for i := range want {
+		if m.inputHistory[i] != want[i] {
+			t.Errorf("history[%d] = %q, want %q", i, m.inputHistory[i], want[i])
+		}
+	}
+	if m.historyIdx != len(want) {
+		t.Errorf("historyIdx = %d, want %d (resting on the draft)", m.historyIdx, len(want))
+	}
+}
+
+func TestInputHistoryNavPastSlashCommand(t *testing.T) {
+	// A recalled "/command" must not trap navigation in the slash palette.
+	stub := &stubAgent{mode: "accept-edits", history: []string{"alpha", "/model"}}
+	m := NewModel(Config{Agent: stub, Commands: []SlashCommandInfo{{Name: "model"}, {Name: "clear"}}})
+	m = sized(t, m, 80, 24)
+
+	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	if m.textarea.Value() != "/model" {
+		t.Fatalf("Up should recall /model, got %q", m.textarea.Value())
+	}
+	if m.paletteActive() {
+		t.Error("palette must stay dormant while browsing a recalled slash command")
+	}
+
+	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	if m.textarea.Value() != "alpha" {
+		t.Fatalf("second Up should reach alpha, not stay trapped on /model, got %q", m.textarea.Value())
+	}
+
+	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyDown})
+	if m.textarea.Value() != "/model" {
+		t.Fatalf("Down should walk forward to /model, got %q", m.textarea.Value())
+	}
+
+	// Editing the recalled command exits browsing and re-enables the palette.
+	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyBackspace})
+	if m.browsingHistory() {
+		t.Error("editing a recalled entry should exit history browsing")
+	}
+	if !m.paletteActive() {
+		t.Errorf("palette should reactivate after editing the recalled command; value=%q", m.textarea.Value())
+	}
+}
+
+func TestInputHistoryEscExitsBrowsing(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", history: []string{"alpha", "beta"}}
+	m := NewModel(Config{Agent: stub})
+	m = sized(t, m, 80, 24)
+
+	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	if !m.browsingHistory() {
+		t.Fatal("should be browsing history after Up")
+	}
+
+	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.textarea.Value() != "" {
+		t.Errorf("Esc should clear the input, got %q", m.textarea.Value())
+	}
+	if m.browsingHistory() {
+		t.Error("Esc should exit history browsing, leaving the cursor on the draft")
+	}
+
+	// Up after Esc re-recalls the newest entry rather than skipping it.
+	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	if m.textarea.Value() != "beta" {
+		t.Errorf("Up after Esc should recall the newest entry, got %q", m.textarea.Value())
+	}
+}
+
+func TestInputHistoryMultilineRecall(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", history: []string{"older", "line1\nline2"}}
+	m := NewModel(Config{Agent: stub})
+	m = sized(t, m, 80, 24)
+
+	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	if m.textarea.Value() != "line1\nline2" {
+		t.Fatalf("Up should recall the multi-line entry, got %q", m.textarea.Value())
+	}
+	// Cursor lands on the last line, so the next Up moves within the entry, not to older.
+	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	if m.textarea.Value() != "line1\nline2" {
+		t.Errorf("Up on the last line should move the cursor, not recall; got %q", m.textarea.Value())
+	}
+	// Now on the first line, Up recalls the older entry.
+	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	if m.textarea.Value() != "older" {
+		t.Errorf("Up on the first line should recall the older entry, got %q", m.textarea.Value())
+	}
+}
+
+func TestInputHistoryUpIgnoredMidText(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	m.recordHistory("recalled")
+
+	m.textarea.SetValue("line one\nline two") // cursor rests on the last line
+	if m.textarea.Line() == 0 {
+		t.Fatal("precondition: cursor should be below the first line")
+	}
+
+	idxBefore := m.historyIdx
+	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	if got := m.textarea.Value(); got != "line one\nline two" {
+		t.Errorf("Up below the first line should move the cursor, not recall; value = %q", got)
+	}
+	if m.historyIdx != idxBefore {
+		t.Errorf("historyIdx changed on a no-op Up: %d -> %d", idxBefore, m.historyIdx)
 	}
 }

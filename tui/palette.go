@@ -29,9 +29,9 @@ func (m Model) filteredCommands() []SlashCommandInfo {
 	return out
 }
 
-// paletteActive reports whether the slash palette should be shown and steer keys.
+// paletteActive reports whether the slash palette shows and steers keys; dormant while browsing history.
 func (m Model) paletteActive() bool {
-	return m.state == stateReady && isSlashTyping(m.textarea.Value()) && len(m.filteredCommands()) > 0
+	return !m.browsingHistory() && m.state == stateReady && isSlashTyping(m.textarea.Value()) && len(m.filteredCommands()) > 0
 }
 
 // paletteView renders the command palette overlay shown above the input box.

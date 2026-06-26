@@ -653,6 +653,16 @@ func (a *Agent) ConversationHistory() []tui.HistoryItem {
 	return items
 }
 
+// LoadInputHistory returns prompts previously submitted in this workspace.
+func (a *Agent) LoadInputHistory() []string {
+	return LoadInputHistory(a.workspace)
+}
+
+// AppendInputHistory persists a submitted prompt for this workspace.
+func (a *Agent) AppendInputHistory(text string) {
+	_ = AppendInputHistory(a.workspace, text)
+}
+
 // SearchFiles returns workspace files matching query; the full list is walked once and cached to keep typing responsive.
 func (a *Agent) SearchFiles(query string) []string {
 	a.fileListOnce.Do(func() {

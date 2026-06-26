@@ -317,16 +317,17 @@ func LatestSessionId() string {
 	return sessions[0].Id
 }
 
-func appendJSONL(path string, entry SessionMessage) error {
+// appendJSONL appends v as one JSON line.
+func appendJSONL(path string, v any) error {
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
-		return fmt.Errorf("open session file: %w", err)
+		return fmt.Errorf("open jsonl file: %w", err)
 	}
 	defer f.Close()
 
-	data, err := json.Marshal(entry)
+	data, err := json.Marshal(v)
 	if err != nil {
-		return fmt.Errorf("marshal session entry: %w", err)
+		return fmt.Errorf("marshal jsonl entry: %w", err)
 	}
 	data = append(data, '\n')
 

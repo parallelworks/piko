@@ -66,6 +66,11 @@ type AgentRunner interface {
 	ConversationHistory() []HistoryItem
 	// SearchFiles returns workspace files matching query for the @ file picker.
 	SearchFiles(query string) []string
+
+	// LoadInputHistory returns prompts previously submitted in this workspace.
+	LoadInputHistory() []string
+	// AppendInputHistory persists a submitted prompt for recall in later runs.
+	AppendInputHistory(text string)
 }
 
 // HistoryItem is one renderable entry of the conversation, used when a resumed
@@ -163,6 +168,11 @@ type Model struct {
 	fileQuery   string
 	fileCursor  int
 
+	// Input history recall; historyIdx == len(inputHistory) is the live draft.
+	inputHistory []string
+	historyIdx   int
+	historyDraft string
+
 	width    int
 	height   int
 	quitting bool
@@ -204,6 +214,11 @@ func NewModel(cfg Config) Model {
 		baseCtx = context.Background()
 	}
 
+	history := cfg.Agent.LoadInputHistory()
+	if cfg.ResumeHistory {
+		history = seedFromConversation(history, cfg.Agent.ConversationHistory())
+	}
+
 	return Model{
 		agent:         cfg.Agent,
 		client:        cfg.Client,
@@ -215,6 +230,8 @@ func NewModel(cfg Config) Model {
 		sessionList:   sessions,
 		textarea:      ta,
 		spinner:       sp,
+		inputHistory:  history,
+		historyIdx:    len(history),
 	}
 }
 
@@ -584,9 +601,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		switch m.state {
 		case stateReady:
-			// Clear input buffer.
+			// Clear the input and exit history browsing so the recall cursor doesn't desync.
 			if strings.TrimSpace(m.textarea.Value()) != "" {
 				m.textarea.Reset()
+				m.historyIdx = len(m.inputHistory)
+				m.historyDraft = ""
 			}
 		case stateStreaming, stateToolExec:
 			// Cancel the in-flight turn so the HTTP stream and any running tool
@@ -622,6 +641,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if text == "" {
 			return m, nil
 		}
+		m.recordHistory(text)
 		m.textarea.Reset()
 
 		// Check for slash command.
@@ -681,15 +701,104 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.state == stateReady {
+		// Up/Down recall history; fall through to the textarea mid-line so multi-line editing works.
+		switch msg.String() {
+		case "up":
+			if m.historyPrev() {
+				return m, nil
+			}
+		case "down":
+			if m.historyNext() {
+				return m, nil
+			}
+		}
 		// Typing changes the palette filter; restart the selection at the top.
 		m.paletteCursor = 0
+		browsing := m.browsingHistory()
+		before := ""
+		if browsing {
+			before = m.textarea.Value()
+		}
 		var cmd tea.Cmd
 		m.textarea, cmd = m.textarea.Update(msg)
+		// Editing a recalled entry turns it into the live draft, re-enabling the palette.
+		if browsing && m.textarea.Value() != before {
+			m.historyIdx = len(m.inputHistory)
+			m.historyDraft = ""
+		}
 		m.refreshFileMatches()
 		return m, cmd
 	}
 
 	return m, nil
+}
+
+// appendHistory adds text unless it duplicates the last entry (bash ignoredups).
+func appendHistory(hist []string, text string) []string {
+	if n := len(hist); n > 0 && hist[n-1] == text {
+		return hist
+	}
+	return append(hist, text)
+}
+
+// seedFromConversation appends a resumed conversation's user prompts, skipping any already in hist.
+func seedFromConversation(hist []string, items []HistoryItem) []string {
+	seen := make(map[string]bool, len(hist))
+	for _, h := range hist {
+		seen[h] = true
+	}
+	for _, it := range items {
+		if it.Kind == "user" && !seen[it.Text] {
+			seen[it.Text] = true
+			hist = append(hist, it.Text)
+		}
+	}
+	return hist
+}
+
+// browsingHistory reports whether the input shows a recalled entry, not the live draft.
+func (m Model) browsingHistory() bool {
+	return m.historyIdx < len(m.inputHistory)
+}
+
+// recordHistory stores and persists a new prompt, then resets the recall cursor to the draft.
+func (m *Model) recordHistory(text string) {
+	prev := len(m.inputHistory)
+	m.inputHistory = appendHistory(m.inputHistory, text)
+	if len(m.inputHistory) > prev {
+		m.agent.AppendInputHistory(text)
+	}
+	m.historyIdx = len(m.inputHistory)
+	m.historyDraft = ""
+}
+
+// historyPrev recalls the previous input, or returns false off the first line so the textarea moves the cursor.
+func (m *Model) historyPrev() bool {
+	if len(m.inputHistory) == 0 || m.textarea.Line() != 0 {
+		return false
+	}
+	if m.historyIdx == len(m.inputHistory) {
+		m.historyDraft = m.textarea.Value()
+	}
+	if m.historyIdx > 0 {
+		m.historyIdx--
+	}
+	m.textarea.SetValue(m.inputHistory[m.historyIdx])
+	return true
+}
+
+// historyNext walks forward through history, restoring the draft past the newest entry.
+func (m *Model) historyNext() bool {
+	if m.historyIdx >= len(m.inputHistory) || m.textarea.Line() != m.textarea.LineCount()-1 {
+		return false
+	}
+	m.historyIdx++
+	if m.historyIdx == len(m.inputHistory) {
+		m.textarea.SetValue(m.historyDraft)
+	} else {
+		m.textarea.SetValue(m.inputHistory[m.historyIdx])
+	}
+	return true
 }
 
 func (m *Model) filterModels() {

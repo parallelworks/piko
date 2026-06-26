@@ -38,6 +38,8 @@ func (m Model) handleSessionSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if err := m.agent.ResumeSession(sel.Id); err != nil {
 			return m, printMessage(errorStyle.Render("Failed to resume session: " + err.Error()))
 		}
+		m.inputHistory = seedFromConversation(m.inputHistory, m.agent.ConversationHistory())
+		m.historyIdx = len(m.inputHistory)
 		banner := dimStyle.Render("⏷ Resumed session — ") + sel.Title
 		if history := m.renderHistory(m.agent.ConversationHistory()); history != "" {
 			return m, printMessage(banner + "\n\n" + history)
