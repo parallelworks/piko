@@ -13,6 +13,8 @@ const (
 	DefaultCompactThreshold = 100_000
 	// DefaultPreserveMessages is how many recent messages to keep after compaction.
 	DefaultPreserveMessages = 4
+	// compactSummaryMarker prefixes the synthetic summary message; lets sessions written before IsCompactSummary still be excluded from user counts.
+	compactSummaryMarker = "[Conversation summary from automatic compaction]"
 )
 
 // ShouldCompact checks the live context window (not the cumulative total) against the threshold; 0 uses DefaultCompactThreshold.
@@ -68,12 +70,21 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 	}
 	compacted = append(compacted, parallelworks.ChatMessage{
 		Role: "user",
-		Content: fmt.Sprintf("[Conversation summary from automatic compaction]\n\n%s\n\n[End of summary. The conversation continues below with the most recent messages.]",
-			summary),
+		Content: fmt.Sprintf("%s\n\n%s\n\n[End of summary. The conversation continues below with the most recent messages.]",
+			compactSummaryMarker, summary),
 	})
 	compacted = append(compacted, recentMessages...)
 
 	return compacted, summary, nil
+}
+
+// isCompactSummaryMessage reports whether a message is the synthetic compaction summary, inferred from content for the flattened ChatMessage and pre-flag sessions.
+func isCompactSummaryMessage(msg parallelworks.ChatMessage) bool {
+	if msg.Role != "user" {
+		return false
+	}
+	s, ok := msg.Content.(string)
+	return ok && strings.HasPrefix(s, compactSummaryMarker)
 }
 
 func buildSummaryPrompt(messages []parallelworks.ChatMessage) string {

@@ -32,6 +32,8 @@ type SessionMessage struct {
 	Message    *parallelworks.ChatMessage `json:"message,omitempty"`
 	Compaction *SessionCompaction         `json:"compaction,omitempty"`
 	Timestamp  time.Time                  `json:"timestamp"`
+	// IsCompactSummary marks a synthetic summary injected by compaction; it has Role "user" but is not a message the user sent.
+	IsCompactSummary bool `json:"isCompactSummary,omitempty"`
 }
 
 // SessionCompaction records when a compaction occurred.
@@ -104,15 +106,20 @@ func SaveSession(session *Session) error {
 
 // AppendMessage appends a message to the session file.
 func AppendMessage(sessionId string, msg parallelworks.ChatMessage) error {
+	return appendMessage(sessionId, msg, false)
+}
+
+func appendMessage(sessionId string, msg parallelworks.ChatMessage, isCompactSummary bool) error {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
 		return err
 	}
 
 	entry := SessionMessage{
-		Type:      "message",
-		Message:   &msg,
-		Timestamp: time.Now(),
+		Type:             "message",
+		Message:          &msg,
+		Timestamp:        time.Now(),
+		IsCompactSummary: isCompactSummary,
 	}
 
 	return appendJSONL(path, entry)
@@ -128,7 +135,7 @@ func PersistCompaction(sessionId string, compacted []parallelworks.ChatMessage, 
 		if msg.Role == "system" {
 			continue
 		}
-		_ = AppendMessage(sessionId, msg)
+		_ = appendMessage(sessionId, msg, isCompactSummaryMessage(msg))
 	}
 }
 
@@ -148,8 +155,8 @@ func AppendCompaction(sessionId string, compaction SessionCompaction) error {
 	return appendJSONL(path, entry)
 }
 
-// LoadSession reads all messages from a session file.
-func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, error) {
+// loadSessionEntries reads the session header and the surviving message entries (those after the last compaction), preserving each entry's flags.
+func loadSessionEntries(sessionId string) (*Session, []SessionMessage, error) {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
 		return nil, nil, err
@@ -161,7 +168,7 @@ func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, error
 	}
 
 	var session *Session
-	var messages []parallelworks.ChatMessage
+	var messages []SessionMessage
 
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		if line == "" {
@@ -177,7 +184,7 @@ func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, error
 			session = entry.Session
 		case "message":
 			if entry.Message != nil {
-				messages = append(messages, *entry.Message)
+				messages = append(messages, entry)
 			}
 		case "compaction":
 			// On compaction, the messages after it are the preserved ones.
@@ -188,6 +195,21 @@ func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, error
 
 	if session == nil {
 		return nil, nil, fmt.Errorf("session file has no header")
+	}
+
+	return session, messages, nil
+}
+
+// LoadSession reads all messages from a session file.
+func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, error) {
+	session, entries, err := loadSessionEntries(sessionId)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	messages := make([]parallelworks.ChatMessage, 0, len(entries))
+	for _, entry := range entries {
+		messages = append(messages, *entry.Message)
 	}
 
 	return session, repairToolCallPairing(messages), nil
@@ -247,21 +269,23 @@ func ListSessions() ([]SessionSummary, error) {
 		}
 
 		sessionId := strings.TrimSuffix(entry.Name(), ".jsonl")
-		session, messages, err := LoadSession(sessionId)
+		session, entries, err := loadSessionEntries(sessionId)
 		if err != nil {
 			continue
 		}
 
 		preview := ""
 		userMessages := 0
-		for _, msg := range messages {
-			if msg.Role == "user" {
-				userMessages++
-				if s, ok := msg.Content.(string); ok {
-					preview = s
-					if len(preview) > 80 {
-						preview = preview[:80] + "..."
-					}
+		for _, entry := range entries {
+			msg := *entry.Message
+			if msg.Role != "user" || entry.IsCompactSummary || isCompactSummaryMessage(msg) {
+				continue
+			}
+			userMessages++
+			if s, ok := msg.Content.(string); ok {
+				preview = s
+				if len(preview) > 80 {
+					preview = preview[:80] + "..."
 				}
 			}
 		}

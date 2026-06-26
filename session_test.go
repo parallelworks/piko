@@ -1,6 +1,7 @@
 package code
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -92,5 +93,48 @@ func TestListSessionsCountsUserMessagesOnly(t *testing.T) {
 	}
 	if summaries[0].Messages != 2 {
 		t.Errorf("expected 2 user messages, got %d", summaries[0].Messages)
+	}
+}
+
+// Each compaction injects a synthetic summary with Role "user". The /sessions
+// count must exclude those summaries so it still reflects only the messages the
+// user actually sent, no matter how many times the session was compacted.
+func TestListSessionsExcludesCompactionSummaries(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	if err := AppendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "real one"}); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+
+	const compactions = 3
+	for i := 0; i < compactions; i++ {
+		// Mirror the shape CompactMessages produces: a marker-prefixed summary
+		// followed by the surviving real messages.
+		summary := fmt.Sprintf("summary %d", i)
+		compacted := []parallelworks.ChatMessage{
+			{Role: "user", Content: compactSummaryMarker + "\n\n" + summary + "\n\n[End of summary. The conversation continues below with the most recent messages.]"},
+			{Role: "user", Content: fmt.Sprintf("real %d", i)},
+		}
+		PersistCompaction(id, compacted, summary, 10)
+	}
+
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("expected 1 session, got %d", len(summaries))
+	}
+	// After the final compaction the surviving history is its summary + "real 2";
+	// the summary must not be counted, leaving the single real user message.
+	if summaries[0].Messages != 1 {
+		t.Errorf("expected 1 user message excluding %d compaction summaries, got %d", compactions, summaries[0].Messages)
 	}
 }
