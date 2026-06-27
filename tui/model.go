@@ -5,11 +5,11 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/key"
-	"github.com/charmbracelet/bubbles/spinner"
-	"github.com/charmbracelet/bubbles/textarea"
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -187,10 +187,13 @@ func NewModel(cfg Config) Model {
 	ta.ShowLineNumbers = false
 	ta.Prompt = ""
 	ta.CharLimit = 0
-	ta.MaxHeight = 6
-	ta.SetHeight(3)
+	// Sized by visual rows, so soft-wrapped pastes expand the box too.
+	ta.DynamicHeight = true
+	ta.MinHeight = minInputHeight
+	ta.MaxHeight = maxInputHeight
+	// A legacy terminal can't distinguish shift+enter from enter, so ctrl+j and alt+enter are fallbacks.
 	ta.KeyMap.InsertNewline = key.NewBinding(
-		key.WithKeys("shift+enter", "alt+enter"),
+		key.WithKeys("shift+enter", "alt+enter", "ctrl+j"),
 	)
 	ta.Focus()
 
@@ -245,8 +248,20 @@ func (m Model) Init() tea.Cmd {
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
-	case tea.KeyMsg:
+	case tea.KeyPressMsg:
 		return m.handleKey(msg)
+
+	case tea.PasteMsg:
+		// v2 delivers bracketed paste as its own message; forward it or paste is dropped.
+		if m.state != stateReady && (m.state != stateAskUser || !m.askOther) {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.textarea, cmd = m.textarea.Update(msg)
+		if m.state == stateReady {
+			m.refreshFileMatches()
+		}
+		return m, cmd
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -444,7 +459,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
 		// While a turn is running, ctrl+c stops it (matching the status bar);
@@ -616,11 +631,18 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "ctrl+d":
-		if m.state == stateReady {
+		if m.state != stateReady {
+			return m, nil
+		}
+		// Ctrl+D is EOF on an empty prompt, else forward-delete — many Delete keys emit Ctrl+D.
+		if m.textarea.Value() == "" {
 			m.quitting = true
 			return m, tea.Quit
 		}
-		return m, nil
+		var cmd tea.Cmd
+		m.textarea, cmd = m.textarea.Update(msg)
+		m.refreshFileMatches()
+		return m, cmd
 
 	case "ctrl+l":
 		// Conventional screen redraw — clears the view but keeps the conversation.
@@ -821,7 +843,7 @@ func (m *Model) filterModels() {
 	}
 }
 
-func (m Model) handleModelSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	total := len(m.modelList)
 	switch msg.String() {
 	case "esc":
@@ -915,7 +937,7 @@ func (m Model) handleModelSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m Model) handleAllocationSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		m.state = stateReady
@@ -1093,9 +1115,9 @@ func fetchAllocationsCmd(ctx context.Context, client *parallelworks.Client) tea.
 	}
 }
 
-func (m Model) View() string {
+func (m Model) View() tea.View {
 	if m.quitting {
-		return ""
+		return tea.NewView("")
 	}
 
 	var b strings.Builder
@@ -1226,7 +1248,7 @@ func (m Model) View() string {
 	for i, ln := range lines {
 		lines[i] = ansi.Truncate(ln, w, "")
 	}
-	return strings.Join(lines, "\n")
+	return tea.NewView(strings.Join(lines, "\n"))
 }
 
 // lineW is the maximum width a live-region line may occupy without wrapping.
@@ -1236,6 +1258,11 @@ func (m Model) lineW() int {
 	}
 	return m.width - 1
 }
+
+const (
+	minInputHeight = 3
+	maxInputHeight = 10
+)
 
 // inputView renders the textarea inside a rounded border.
 func (m Model) inputView() string {

@@ -1,13 +1,14 @@
 package tui
 
 import (
+	"os"
 	"regexp"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
-	"github.com/charmbracelet/lipgloss"
 )
 
 var (
@@ -22,7 +23,7 @@ var trailingPad = regexp.MustCompile(`(?:\x1b\[[0-9;]*m|[ \t])+$`)
 // DetectColorScheme queries the terminal for dark/light background.
 // Must be called BEFORE starting the BubbleTea program.
 func DetectColorScheme() {
-	mdDark = lipgloss.HasDarkBackground()
+	mdDark = lipgloss.HasDarkBackground(os.Stdin, os.Stdout)
 }
 
 // markdownStyle strips heading hash markers and the document margin from the built-in glamour theme.

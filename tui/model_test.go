@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -67,7 +67,7 @@ func TestViewDoesNotPanicAcrossStates(t *testing.T) {
 		stateConfirm, stateLoadingAllocations,
 	} {
 		m.state = st
-		if out := m.View(); out == "" {
+		if out := m.View().Content; out == "" {
 			t.Errorf("View() empty in state %d", st)
 		}
 	}
@@ -77,7 +77,7 @@ func TestViewReadyShowsInputAndStatus(t *testing.T) {
 	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sized(t, m, 80, 24)
 	m.state = stateReady
-	out := m.View()
+	out := m.View().Content
 
 	if !strings.Contains(out, "accept edits on") {
 		t.Errorf("ready view missing permission badge:\n%s", out)
@@ -113,8 +113,8 @@ func TestSlashPalette(t *testing.T) {
 	if !m.paletteActive() {
 		t.Error("palette should be active while typing /co")
 	}
-	if !strings.Contains(m.View(), "compact") {
-		t.Errorf("palette not rendered in view:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "compact") {
+		t.Errorf("palette not rendered in view:\n%s", m.View().Content)
 	}
 
 	m.textarea.SetValue("/co ")
@@ -137,7 +137,7 @@ func TestResumePicker(t *testing.T) {
 	if len(m.sessionList) != 2 {
 		t.Fatalf("session list not loaded: %+v", m.sessionList)
 	}
-	out := m.View()
+	out := m.View().Content
 	if !strings.Contains(out, "Resume a session") || !strings.Contains(out, "fix the parser") {
 		t.Errorf("session picker not rendered:\n%s", out)
 	}
@@ -169,8 +169,8 @@ func TestFilePicker(t *testing.T) {
 	if len(m.fileMatches) != 1 || m.fileMatches[0] != "packages/web/index.tsx" {
 		t.Errorf("matches = %v, want [packages/web/index.tsx]", m.fileMatches)
 	}
-	if !strings.Contains(m.View(), "packages/web/index.tsx") {
-		t.Errorf("file picker not rendered:\n%s", m.View())
+	if !strings.Contains(m.View().Content, "packages/web/index.tsx") {
+		t.Errorf("file picker not rendered:\n%s", m.View().Content)
 	}
 
 	m.insertFileSelection()
@@ -269,11 +269,11 @@ func TestAskModalSingleSelect(t *testing.T) {
 	if m.state != stateAskUser {
 		t.Fatalf("expected ask state, got %d", m.state)
 	}
-	if !strings.Contains(ansi.Strip(m.View()), "Alpha") {
-		t.Errorf("option not rendered:\n%s", ansi.Strip(m.View()))
+	if !strings.Contains(ansi.Strip(m.View().Content), "Alpha") {
+		t.Errorf("option not rendered:\n%s", ansi.Strip(m.View().Content))
 	}
 
-	for _, k := range []tea.KeyMsg{{Type: tea.KeyDown}, {Type: tea.KeyEnter}} {
+	for _, k := range []tea.KeyPressMsg{{Code: tea.KeyDown}, {Code: tea.KeyEnter}} {
 		u, _ := m.handleKey(k)
 		m = u.(Model)
 	}
@@ -300,8 +300,8 @@ func TestAskModalMultiSelect(t *testing.T) {
 	})
 	m = updated.(Model)
 
-	space := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{' '}}
-	for _, k := range []tea.KeyMsg{space, {Type: tea.KeyDown}, {Type: tea.KeyDown}, space, {Type: tea.KeyEnter}} {
+	space := tea.KeyPressMsg{Code: tea.KeySpace}
+	for _, k := range []tea.KeyPressMsg{space, {Code: tea.KeyDown}, {Code: tea.KeyDown}, space, {Code: tea.KeyEnter}} {
 		u, _ := m.handleKey(k)
 		m = u.(Model)
 	}
@@ -323,7 +323,7 @@ func TestInterruptCancelsTurn(t *testing.T) {
 	m.cancelTurn = cancel
 	m.state = stateStreaming
 
-	updated, _ := m.handleKey(tea.KeyMsg{Type: tea.KeyEsc})
+	updated, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
 	mm := updated.(Model)
 
 	select {
@@ -344,7 +344,7 @@ func TestViewHasNoFullWidthSeparators(t *testing.T) {
 	m = sized(t, m, 80, 24)
 	m.state = stateToolExec
 	// A long run of ─ would indicate the old separator bleed source returned.
-	if strings.Contains(m.View(), strings.Repeat("─", 40)) {
+	if strings.Contains(m.View().Content, strings.Repeat("─", 40)) {
 		t.Error("tool-exec view contains a full-width ─ separator")
 	}
 }
@@ -361,7 +361,7 @@ func TestViewNeverWraps(t *testing.T) {
 		for _, st := range []agentState{stateReady, stateStreaming, stateToolExec, stateConfirm} {
 			m.state = st
 			m.currentTool = strings.Repeat("ToolName", 40)
-			for _, ln := range strings.Split(m.View(), "\n") {
+			for _, ln := range strings.Split(m.View().Content, "\n") {
 				if vw := ansi.StringWidth(ln); vw >= w {
 					t.Errorf("width=%d state=%d: line width %d >= terminal width\n%q", w, st, vw, ln)
 				}
@@ -390,12 +390,12 @@ func TestConfirmPromptSurvivesLateToolStart(t *testing.T) {
 	if m.state != stateConfirm {
 		t.Fatalf("late tool_start clobbered the confirm prompt: state = %d", m.state)
 	}
-	if !strings.Contains(m.View(), "Yes, allow this command") {
+	if !strings.Contains(m.View().Content, "Yes, allow this command") {
 		t.Error("confirm menu no longer rendered")
 	}
 
 	// The prompt must still be answerable.
-	updated, _ = m.handleKey(tea.KeyMsg{Type: tea.KeyEnter})
+	updated, _ = m.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updated.(Model)
 	select {
 	case r := <-resp:
@@ -496,7 +496,7 @@ func TestEmptyFinalResponseAfterMidTurnCommit(t *testing.T) {
 	}
 }
 
-func pressKey(t *testing.T, m Model, k tea.KeyMsg) Model {
+func pressKey(t *testing.T, m Model, k tea.KeyPressMsg) Model {
 	t.Helper()
 	u, _ := m.handleKey(k)
 	return u.(Model)
@@ -514,11 +514,11 @@ func TestInputHistoryRecall(t *testing.T) {
 	}
 
 	m.textarea.SetValue("draft") // half-typed input, preserved across recall
-	up := tea.KeyMsg{Type: tea.KeyUp}
-	down := tea.KeyMsg{Type: tea.KeyDown}
+	up := tea.KeyPressMsg{Code: tea.KeyUp}
+	down := tea.KeyPressMsg{Code: tea.KeyDown}
 
 	steps := []struct {
-		key  tea.KeyMsg
+		key  tea.KeyPressMsg
 		want string
 	}{
 		{up, "second"},
@@ -578,7 +578,7 @@ func TestInputHistoryNavPastSlashCommand(t *testing.T) {
 	m := NewModel(Config{Agent: stub, Commands: []SlashCommandInfo{{Name: "model"}, {Name: "clear"}}})
 	m = sized(t, m, 80, 24)
 
-	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.textarea.Value() != "/model" {
 		t.Fatalf("Up should recall /model, got %q", m.textarea.Value())
 	}
@@ -586,18 +586,18 @@ func TestInputHistoryNavPastSlashCommand(t *testing.T) {
 		t.Error("palette must stay dormant while browsing a recalled slash command")
 	}
 
-	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.textarea.Value() != "alpha" {
 		t.Fatalf("second Up should reach alpha, not stay trapped on /model, got %q", m.textarea.Value())
 	}
 
-	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyDown})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	if m.textarea.Value() != "/model" {
 		t.Fatalf("Down should walk forward to /model, got %q", m.textarea.Value())
 	}
 
 	// Editing the recalled command exits browsing and re-enables the palette.
-	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyBackspace})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
 	if m.browsingHistory() {
 		t.Error("editing a recalled entry should exit history browsing")
 	}
@@ -611,12 +611,12 @@ func TestInputHistoryEscExitsBrowsing(t *testing.T) {
 	m := NewModel(Config{Agent: stub})
 	m = sized(t, m, 80, 24)
 
-	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
 	if !m.browsingHistory() {
 		t.Fatal("should be browsing history after Up")
 	}
 
-	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
 	if m.textarea.Value() != "" {
 		t.Errorf("Esc should clear the input, got %q", m.textarea.Value())
 	}
@@ -625,7 +625,7 @@ func TestInputHistoryEscExitsBrowsing(t *testing.T) {
 	}
 
 	// Up after Esc re-recalls the newest entry rather than skipping it.
-	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.textarea.Value() != "beta" {
 		t.Errorf("Up after Esc should recall the newest entry, got %q", m.textarea.Value())
 	}
@@ -636,17 +636,17 @@ func TestInputHistoryMultilineRecall(t *testing.T) {
 	m := NewModel(Config{Agent: stub})
 	m = sized(t, m, 80, 24)
 
-	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.textarea.Value() != "line1\nline2" {
 		t.Fatalf("Up should recall the multi-line entry, got %q", m.textarea.Value())
 	}
 	// Cursor lands on the last line, so the next Up moves within the entry, not to older.
-	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.textarea.Value() != "line1\nline2" {
 		t.Errorf("Up on the last line should move the cursor, not recall; got %q", m.textarea.Value())
 	}
 	// Now on the first line, Up recalls the older entry.
-	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.textarea.Value() != "older" {
 		t.Errorf("Up on the first line should recall the older entry, got %q", m.textarea.Value())
 	}
@@ -663,7 +663,7 @@ func TestInputHistoryUpIgnoredMidText(t *testing.T) {
 	}
 
 	idxBefore := m.historyIdx
-	m = pressKey(t, m, tea.KeyMsg{Type: tea.KeyUp})
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
 	if got := m.textarea.Value(); got != "line one\nline two" {
 		t.Errorf("Up below the first line should move the cursor, not recall; value = %q", got)
 	}

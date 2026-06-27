@@ -3,12 +3,12 @@ package tui
 import (
 	"strings"
 
-	tea "github.com/charmbracelet/bubbletea"
+	tea "charm.land/bubbletea/v2"
 )
 
 // handleAskKey drives the AskUserQuestion modal: a free-text entry when there
 // are no options (or "Other" was chosen), otherwise a navigable option list.
-func (m Model) handleAskKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+func (m Model) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.askOther {
 		switch msg.String() {
 		case "enter":
@@ -45,7 +45,7 @@ func (m Model) handleAskKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.askCursor++
 		}
 		return m, nil
-	case " ":
+	case " ", "space":
 		if m.askMultiSelect && m.askCursor < otherIdx {
 			m.askSelected[m.askCursor] = !m.askSelected[m.askCursor]
 		}

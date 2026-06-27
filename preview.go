@@ -1,6 +1,6 @@
 package code
 
-import "github.com/charmbracelet/lipgloss"
+import "charm.land/lipgloss/v2"
 
 // previewServiceName returns the banner name; \x1b[0m resets dim styling so "(Preview)" renders as bright green.
 func previewServiceName() string {
