@@ -53,7 +53,7 @@ func TestInputHistoryPerWorkspaceIsolation(t *testing.T) {
 func TestInputHistoryLoadCap(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	ws := "/capped"
-	for i := 0; i < maxInputHistory+50; i++ {
+	for i := range maxInputHistory + 50 {
 		if err := AppendInputHistory(ws, fmt.Sprintf("p%d", i)); err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +74,7 @@ func TestInputHistoryLoadCap(t *testing.T) {
 func TestInputHistoryCompactsOversizedFile(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	ws := "/compact"
-	for i := 0; i < 2*maxInputHistory+10; i++ {
+	for i := range 2*maxInputHistory + 10 {
 		if err := AppendInputHistory(ws, fmt.Sprintf("p%d", i)); err != nil {
 			t.Fatal(err)
 		}

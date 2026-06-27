@@ -7,7 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"strings"
 
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -252,7 +252,7 @@ func (a *toolCallAccumulator) Complete() []parallelworks.ToolCall {
 	for idx := range a.calls {
 		indices = append(indices, idx)
 	}
-	sort.Slice(indices, func(i, j int) bool { return indices[i] < indices[j] })
+	slices.Sort(indices)
 
 	result := make([]parallelworks.ToolCall, 0, len(indices))
 	for _, idx := range indices {

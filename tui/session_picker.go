@@ -57,21 +57,12 @@ func (m Model) sessionPickerView() string {
 		return out + dimStyle.Render("  No saved sessions. Press esc to go back.") + "\n"
 	}
 
-	maxVisible := m.height - 5
-	if maxVisible < 1 {
-		maxVisible = 1
-	}
-	start := m.sessionCursor - maxVisible/2
-	if start < 0 {
-		start = 0
-	}
+	maxVisible := max(m.height-5, 1)
+	start := max(m.sessionCursor-maxVisible/2, 0)
 	end := start + maxVisible
 	if end > len(m.sessionList) {
 		end = len(m.sessionList)
-		start = end - maxVisible
-		if start < 0 {
-			start = 0
-		}
+		start = max(end-maxVisible, 0)
 	}
 
 	if start > 0 {

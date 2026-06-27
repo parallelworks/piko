@@ -42,10 +42,7 @@ func renderEditDiff(toolName, argsJSON string, width int) string {
 	}
 
 	const indent = "      "
-	limit := width - len(indent)
-	if limit < 8 {
-		limit = 8
-	}
+	limit := max(width-len(indent), 8)
 
 	var lines []string
 	for _, l := range splitLines(del) {

@@ -72,10 +72,10 @@ func parseCommandFile(name, content, source string) CustomCommand {
 	cmd := CustomCommand{Name: name, Source: source, Description: "Custom command"}
 	body := content
 	if rest, ok := strings.CutPrefix(content, "---\n"); ok {
-		if end := strings.Index(rest, "\n---"); end >= 0 {
-			frontmatter := rest[:end]
-			body = strings.TrimPrefix(rest[end+len("\n---"):], "\n")
-			for _, line := range strings.Split(frontmatter, "\n") {
+		if before, after, ok := strings.Cut(rest, "\n---"); ok {
+			frontmatter := before
+			body = strings.TrimPrefix(after, "\n")
+			for line := range strings.SplitSeq(frontmatter, "\n") {
 				key, val, found := strings.Cut(line, ":")
 				if !found {
 					continue

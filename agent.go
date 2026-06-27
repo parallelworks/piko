@@ -701,7 +701,7 @@ func (a *Agent) expandFileRefs(prompt string) string {
 	var b strings.Builder
 	b.WriteString(prompt)
 	seen := map[string]bool{}
-	for _, field := range strings.Fields(prompt) {
+	for field := range strings.FieldsSeq(prompt) {
 		if !strings.HasPrefix(field, "@") || len(field) == 1 {
 			continue
 		}

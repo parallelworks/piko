@@ -68,7 +68,7 @@ func (r *ToolRegistry) Definitions() []parallelworks.Tool {
 			Type: "function",
 			Function: parallelworks.Function{
 				Name:        t.Name(),
-				Description: strPtr(t.Description()),
+				Description: new(t.Description()),
 				Parameters:  t.Parameters(),
 			},
 		})
@@ -93,10 +93,6 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		return fmt.Sprintf("Error executing %s: %s", call.Function.Name, err.Error()), nil
 	}
 	return result, nil
-}
-
-func strPtr(s string) *string {
-	return &s
 }
 
 // parseArgs unmarshals a tool's raw JSON arguments into T.

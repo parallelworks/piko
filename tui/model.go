@@ -1346,10 +1346,7 @@ func (m Model) renderStatusBar() string {
 		left = "↑/↓: navigate · enter: select · esc: deny"
 	}
 
-	gap := m.lineW() - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 2 {
-		gap = 2
-	}
+	gap := max(m.lineW()-lipgloss.Width(left)-lipgloss.Width(right), 2)
 	return statusBarStyle.Render(left + strings.Repeat(" ", gap) + right)
 }
 
@@ -1357,9 +1354,6 @@ func (m Model) contentWidth() int {
 	if m.width <= 0 {
 		return 76 // width not yet known (before the first WindowSizeMsg)
 	}
-	w := m.width - 4
-	if w < 20 {
-		w = 20
-	}
+	w := max(m.width-4, 20)
 	return w
 }

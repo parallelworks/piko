@@ -142,7 +142,7 @@ func TestResumePicker(t *testing.T) {
 		t.Errorf("session picker not rendered:\n%s", out)
 	}
 	// No line may reach the terminal width in the picker either.
-	for _, ln := range strings.Split(out, "\n") {
+	for ln := range strings.SplitSeq(out, "\n") {
 		if ansi.StringWidth(ln) >= 100 {
 			t.Errorf("session picker line too wide: %q", ln)
 		}
@@ -361,7 +361,7 @@ func TestViewNeverWraps(t *testing.T) {
 		for _, st := range []agentState{stateReady, stateStreaming, stateToolExec, stateConfirm} {
 			m.state = st
 			m.currentTool = strings.Repeat("ToolName", 40)
-			for _, ln := range strings.Split(m.View().Content, "\n") {
+			for ln := range strings.SplitSeq(m.View().Content, "\n") {
 				if vw := ansi.StringWidth(ln); vw >= w {
 					t.Errorf("width=%d state=%d: line width %d >= terminal width\n%q", w, st, vw, ln)
 				}

@@ -122,10 +122,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 
 	timeout := 120 * time.Second
 	if args.Timeout != nil && *args.Timeout > 0 {
-		timeout = time.Duration(*args.Timeout) * time.Millisecond
-		if timeout > 10*time.Minute {
-			timeout = 10 * time.Minute
-		}
+		timeout = min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
 	}
 
 	return t.runForeground(ctx, args.Command, timeout)

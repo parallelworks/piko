@@ -109,7 +109,7 @@ func splitBashSegments(cmd string) []string {
 	cmd = strings.ReplaceAll(cmd, ";", "\n")
 	cmd = strings.ReplaceAll(cmd, "|", "\n")
 	var segs []string
-	for _, s := range strings.Split(cmd, "\n") {
+	for s := range strings.SplitSeq(cmd, "\n") {
 		if s = strings.TrimSpace(s); s != "" {
 			segs = append(segs, s)
 		}

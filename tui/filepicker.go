@@ -78,10 +78,7 @@ func (m Model) filePickerView() string {
 	if cursor >= maxFileRows {
 		start = cursor - maxFileRows + 1
 	}
-	end := start + maxFileRows
-	if end > len(m.fileMatches) {
-		end = len(m.fileMatches)
-	}
+	end := min(start+maxFileRows, len(m.fileMatches))
 
 	pathStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
 	selStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))

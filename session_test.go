@@ -8,8 +8,6 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-func idPtr(s string) *string { return &s }
-
 // A session interrupted mid-tool-call leaves an assistant tool_calls message with
 // no matching tool responses. repairToolCallPairing must strip the dangling
 // tool_calls (keeping the assistant text) so the resumed history is a valid
@@ -17,9 +15,9 @@ func idPtr(s string) *string { return &s }
 func TestRepairToolCallPairingStripsDangling(t *testing.T) {
 	messages := []parallelworks.ChatMessage{
 		{Role: "user", Content: "hi"},
-		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: idPtr("call_1"), Function: parallelworks.FunctionCall{Name: "ReadFile"}}}},
-		{Role: "tool", ToolCallID: idPtr("call_1"), Content: "ok"},
-		{Role: "assistant", Content: "working...", ToolCalls: []parallelworks.ToolCall{{ID: idPtr("call_2"), Function: parallelworks.FunctionCall{Name: "Bash"}}}},
+		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new("call_1"), Function: parallelworks.FunctionCall{Name: "ReadFile"}}}},
+		{Role: "tool", ToolCallID: new("call_1"), Content: "ok"},
+		{Role: "assistant", Content: "working...", ToolCalls: []parallelworks.ToolCall{{ID: new("call_2"), Function: parallelworks.FunctionCall{Name: "Bash"}}}},
 	}
 
 	out := repairToolCallPairing(messages)
@@ -44,7 +42,7 @@ func TestRepairToolCallPairingStripsDangling(t *testing.T) {
 func TestRepairToolCallPairingDropsOrphanToolMessage(t *testing.T) {
 	messages := []parallelworks.ChatMessage{
 		{Role: "user", Content: "hi"},
-		{Role: "tool", ToolCallID: idPtr("ghost"), Content: "stale"},
+		{Role: "tool", ToolCallID: new("ghost"), Content: "stale"},
 		{Role: "assistant", Content: "answer"},
 	}
 
@@ -73,8 +71,8 @@ func TestListSessionsCountsUserMessagesOnly(t *testing.T) {
 	}
 	msgs := []parallelworks.ChatMessage{
 		{Role: "user", Content: "first"},
-		{Role: "assistant", Content: "thinking", ToolCalls: []parallelworks.ToolCall{{ID: idPtr("c1"), Function: parallelworks.FunctionCall{Name: "Bash"}}}},
-		{Role: "tool", ToolCallID: idPtr("c1"), Content: "ok"},
+		{Role: "assistant", Content: "thinking", ToolCalls: []parallelworks.ToolCall{{ID: new("c1"), Function: parallelworks.FunctionCall{Name: "Bash"}}}},
+		{Role: "tool", ToolCallID: new("c1"), Content: "ok"},
 		{Role: "assistant", Content: "done"},
 		{Role: "user", Content: "second"},
 	}
@@ -114,7 +112,7 @@ func TestListSessionsExcludesCompactionSummaries(t *testing.T) {
 	}
 
 	const compactions = 3
-	for i := 0; i < compactions; i++ {
+	for i := range compactions {
 		// Mirror the shape CompactMessages produces: a marker-prefixed summary
 		// followed by the surviving real messages.
 		summary := fmt.Sprintf("summary %d", i)

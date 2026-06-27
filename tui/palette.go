@@ -50,10 +50,7 @@ func (m Model) paletteView() string {
 	if cursor >= maxPaletteRows {
 		start = cursor - maxPaletteRows + 1
 	}
-	end := start + maxPaletteRows
-	if end > len(cmds) {
-		end = len(cmds)
-	}
+	end := min(start+maxPaletteRows, len(cmds))
 
 	nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
 	selStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))

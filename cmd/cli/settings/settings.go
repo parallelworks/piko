@@ -4,6 +4,7 @@ package settings
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -118,9 +119,7 @@ func Save(s *Settings) error {
 	if err := json.Unmarshal(modeled, &modeledMap); err != nil {
 		return err
 	}
-	for k, v := range modeledMap {
-		raw[k] = v
-	}
+	maps.Copy(raw, modeledMap)
 
 	data, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
