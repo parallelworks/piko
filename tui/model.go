@@ -195,6 +195,11 @@ func NewModel(cfg Config) Model {
 	ta.KeyMap.InsertNewline = key.NewBinding(
 		key.WithKeys("shift+enter", "alt+enter", "ctrl+j"),
 	)
+	// The default cursor-line background is a hardcoded ANSI block that's illegible on light or custom terminal palettes.
+	styles := textarea.DefaultStyles(mdDark)
+	styles.Focused.CursorLine = styles.Focused.CursorLine.UnsetBackground()
+	styles.Blurred.CursorLine = styles.Blurred.CursorLine.UnsetBackground()
+	ta.SetStyles(styles)
 	ta.Focus()
 
 	sp := spinner.New()
