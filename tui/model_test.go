@@ -347,7 +347,7 @@ func TestViewHasNoFullWidthSeparators(t *testing.T) {
 	// bleed source returned. The rounded input box (now shown mid-turn so the
 	// user can queue messages) legitimately draws ─ between its corners, so
 	// skip any line carrying a box corner.
-	for _, ln := range strings.Split(m.View().Content, "\n") {
+	for ln := range strings.SplitSeq(m.View().Content, "\n") {
 		if strings.ContainsAny(ln, "╭╮╰╯") {
 			continue
 		}
