@@ -461,6 +461,101 @@ func TestStaleConfirmAfterInterruptIsDenied(t *testing.T) {
 	}
 }
 
+func TestCtrlCArmsThenQuitsOnEmptyPrompt(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	m.state = stateReady
+
+	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+
+	updated, _ := m.handleKey(ctrlC)
+	m = updated.(Model)
+	if m.quitting {
+		t.Fatal("first ctrl+c on an empty prompt must not quit")
+	}
+	if !m.exitArmed {
+		t.Fatal("first ctrl+c should arm exit")
+	}
+	if !strings.Contains(m.View().Content, "press ctrl+c again to exit") {
+		t.Errorf("armed status hint missing:\n%s", m.View().Content)
+	}
+
+	updated, _ = m.handleKey(ctrlC)
+	m = updated.(Model)
+	if !m.quitting {
+		t.Error("second ctrl+c should quit")
+	}
+}
+
+func TestCtrlCClearsNonEmptyInput(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	m.state = stateReady
+	m.textarea.SetValue("half-written prompt")
+
+	updated, _ := m.handleKey(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = updated.(Model)
+	if m.quitting {
+		t.Error("ctrl+c with text in the input must clear it, not quit")
+	}
+	if strings.TrimSpace(m.textarea.Value()) != "" {
+		t.Errorf("input not cleared, got %q", m.textarea.Value())
+	}
+	if m.exitArmed {
+		t.Error("clearing input should not arm exit")
+	}
+}
+
+func TestCtrlCExitGuardDisarmedByOtherKey(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	m.state = stateReady
+
+	ctrlC := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+
+	updated, _ := m.handleKey(ctrlC)
+	m = updated.(Model)
+	if !m.exitArmed {
+		t.Fatal("first ctrl+c should arm exit")
+	}
+
+	// A stray keystroke must reset the guard so it can't accumulate into a quit.
+	updated, _ = m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = updated.(Model)
+	if m.exitArmed {
+		t.Fatal("a non-ctrl+c key should disarm exit")
+	}
+
+	updated, _ = m.handleKey(ctrlC)
+	m = updated.(Model)
+	if m.quitting {
+		t.Error("ctrl+c after the guard was reset should re-arm, not quit")
+	}
+	if !m.exitArmed {
+		t.Error("ctrl+c after a reset should re-arm exit")
+	}
+}
+
+func TestCtrlCInterruptsTurnWithoutQuitting(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	updated, _ := m.Update(agentStartedMsg{events: make(chan any, 4)})
+	m = updated.(Model)
+	if m.state != stateStreaming {
+		t.Fatalf("state = %d, want stateStreaming", m.state)
+	}
+
+	updated, _ = m.handleKey(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = updated.(Model)
+	if m.quitting {
+		t.Error("ctrl+c during a turn should interrupt it, not quit")
+	}
+	if m.state != stateReady {
+		t.Errorf("state after interrupt = %d, want stateReady", m.state)
+	}
+}
+
 func TestStreamedTextCommittedOnToolStart(t *testing.T) {
 	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sized(t, m, 80, 24)

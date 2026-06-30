@@ -180,6 +180,9 @@ type Model struct {
 	width    int
 	height   int
 	quitting bool
+	// exitArmed is set after a first ctrl+c on an empty idle prompt; the next
+	// ctrl+c quits. Any other key disarms it.
+	exitArmed bool
 }
 
 // NewModel creates a new agent TUI model.
@@ -478,13 +481,32 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	// Any key other than a follow-up ctrl+c cancels a pending exit confirmation.
+	if msg.String() != "ctrl+c" {
+		m.exitArmed = false
+	}
+
 	switch msg.String() {
 	case "ctrl+c":
-		// While a turn is running, ctrl+c stops it (matching the status bar);
-		// otherwise it quits.
+		// While a turn is running, ctrl+c stops it (matching the status bar).
 		if m.state == stateStreaming || m.state == stateToolExec {
 			cmd := m.interruptTurn()
 			return m, cmd
+		}
+		// A single ctrl+c shouldn't discard the session: at the idle prompt the
+		// first press clears a non-empty input, and on an empty prompt it arms
+		// exit so a deliberate second press is required to quit.
+		if m.state == stateReady {
+			if strings.TrimSpace(m.textarea.Value()) != "" {
+				m.textarea.Reset()
+				m.historyIdx = len(m.inputHistory)
+				m.historyDraft = ""
+				return m, nil
+			}
+			if !m.exitArmed {
+				m.exitArmed = true
+				return m, nil
+			}
 		}
 		m.releaseTurn()
 		m.quitting = true
@@ -1413,7 +1435,11 @@ func (m Model) renderStatusBar() string {
 	var left string
 	switch m.state {
 	case stateReady:
-		left = "esc: clear · ctrl+c: quit · /help"
+		if m.exitArmed {
+			left = "press ctrl+c again to exit"
+		} else {
+			left = "esc: clear · ctrl+c: quit · /help"
+		}
 	case stateStreaming, stateToolExec:
 		if n := len(m.queued); n > 0 {
 			left = fmt.Sprintf("ctrl+c: stop · %d queued · ↑: edit", n)
