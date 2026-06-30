@@ -144,6 +144,10 @@ type Model struct {
 	// an allocation; we run the picker first, then send this prompt.
 	pendingPrompt string
 
+	// queued holds messages the user submitted while a turn was running. They
+	// are sent one per turn, in order, as each turn completes.
+	queued []string
+
 	// Agent event channel for real-time streaming
 	agentEvents <-chan any
 
@@ -377,7 +381,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.turnTextCommitted = false
 		usage := m.agent.UsageStatusLine()
 		cmds = append(cmds, printMessage(dimStyle.Render(fmt.Sprintf("  [%s · %d iterations]", usage, msg.Iterations))))
-		return m, tea.Sequence(cmds...)
+
+		return m.drainQueue(cmds)
 
 	case agentErrorMsg:
 		// Ignore a stale error from a turn the user already interrupted, so the
@@ -390,7 +395,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.releaseTurn()
 		m.state = stateReady
 		m.textarea.Focus()
-		return m, printMessage(errorStyle.Render("Agent error: " + msg.Err.Error()))
+		// Don't auto-fire queued messages into a failing turn; drop them so the
+		// user can react to the error first.
+		var cmds []tea.Cmd
+		cmds = append(cmds, printMessage(errorStyle.Render("Agent error: "+msg.Err.Error())))
+		if len(m.queued) > 0 {
+			m.queued = nil
+			cmds = append(cmds, printMessage(dimStyle.Render("  (discarded queued messages)")))
+		}
+		return m, tea.Sequence(cmds...)
 
 	case modelsLoadedMsg:
 		m.modelListAll = msg.Models
@@ -661,73 +674,29 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "enter":
-		if m.state != stateReady {
-			return m, nil
-		}
 		text := strings.TrimSpace(m.textarea.Value())
 		if text == "" {
 			return m, nil
 		}
 		m.recordHistory(text)
 		m.textarea.Reset()
-
-		// Check for slash command.
-		if strings.HasPrefix(text, "/") {
-			parts := strings.SplitN(text[1:], " ", 2)
-			cmdName := parts[0]
-			cmdArgs := ""
-			if len(parts) > 1 {
-				cmdArgs = strings.TrimSpace(parts[1])
-			}
-
-			// Special: /model opens model selector.
-			if cmdName == "model" && cmdArgs == "" {
-				m.textarea.Blur()
-				m.state = stateLoadingModels
-				return m, tea.Batch(m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
-			}
-			// Special: /allocation opens allocation selector.
-			if cmdName == "allocation" && cmdArgs == "" {
-				m.textarea.Blur()
-				m.state = stateLoadingAllocations
-				return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
-			}
-			// Special: /resume opens the session picker.
-			if cmdName == "resume" {
-				m.sessionList = m.agent.ResumableSessions()
-				m.sessionCursor = 0
-				m.textarea.Blur()
-				m.state = stateSessionSelect
-				return m, nil
-			}
-
-			// Custom (user-defined) command: resolve its template and run it as a
-			// turn, echoing the invocation rather than the expanded prompt.
-			if prompt, ok := m.agent.ResolveCustomCommand(cmdName, cmdArgs); ok {
-				echo := slashCmdStyle.Render("/"+cmdName) + " " + dimStyle.Render(cmdArgs)
-				return m.startTurn(echo, prompt)
-			}
-
-			result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
-			if err != nil {
-				return m, printMessage(errorStyle.Render("Error: " + err.Error()))
-			}
-			// /clear wipes the screen and re-shows the banner, like a fresh start.
-			if cmdName == "clear" {
-				seq := []tea.Cmd{tea.ClearScreen}
-				if m.banner != "" {
-					seq = append(seq, tea.Println(m.banner))
-				}
-				seq = append(seq, printMessage(dimStyle.Render(result)))
-				return m, tea.Sequence(seq...)
-			}
-			return m, printMessage(result)
+		// While the agent is busy, Enter queues the message instead of dropping
+		// it; queued messages are sent automatically as each turn completes.
+		if m.state == stateStreaming || m.state == stateToolExec {
+			m.queued = append(m.queued, text)
+			return m, nil
 		}
-
-		return m.startTurn(userPrefixStyle.Render("you")+"\n"+text, text)
+		if m.state != stateReady {
+			return m, nil
+		}
+		return m.submitMessage(text)
 	}
 
-	if m.state == stateReady {
+	// Typing flows to the input box when idle (where it also drives history
+	// recall, the slash palette, and the @ file picker) or while a turn runs
+	// (composing a queued message).
+	switch m.state {
+	case stateReady:
 		// Up/Down recall history; fall through to the textarea mid-line so multi-line editing works.
 		switch msg.String() {
 		case "up":
@@ -754,6 +723,20 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.historyDraft = ""
 		}
 		m.refreshFileMatches()
+		return m, cmd
+	case stateStreaming, stateToolExec:
+		// Up on an empty input pulls the most recently queued message back into
+		// the box to edit or drop it, the way Claude Code recalls a queued line.
+		// Guard on empty input so it never clobbers a message being composed.
+		if msg.String() == "up" && len(m.queued) > 0 && strings.TrimSpace(m.textarea.Value()) == "" {
+			m.textarea.SetValue(m.queued[len(m.queued)-1])
+			m.queued = m.queued[:len(m.queued)-1]
+			return m, nil
+		}
+		// Mid-turn keystrokes compose a queued message. The palette and @ picker
+		// only show when idle, so skip the file walk here.
+		var cmd tea.Cmd
+		m.textarea, cmd = m.textarea.Update(msg)
 		return m, cmd
 	}
 
@@ -862,7 +845,7 @@ func (m Model) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.modelList = nil
 		m.modelListAll = nil
 		m.textarea.Focus()
-		return m, nil
+		return m.drainQueue(nil)
 	// Navigation uses arrows/pgup/pgdn/home/end only — j/k/g/G are deliberately
 	// not bound here so those letters can be typed into the type-ahead filter.
 	case "up":
@@ -918,7 +901,7 @@ func (m Model) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 			m.state = stateReady
 			m.textarea.Focus()
-			return m, printMessage(dimStyle.Render("Model: " + selected.ID))
+			return m.drainQueue([]tea.Cmd{printMessage(dimStyle.Render("Model: " + selected.ID))})
 		}
 		return m, nil
 	case "backspace":
@@ -949,7 +932,7 @@ func (m Model) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cm
 		m.allocationList = nil
 		m.pendingPrompt = ""
 		m.textarea.Focus()
-		return m, nil
+		return m.drainQueue(nil)
 	case "up", "k":
 		if m.allocationCursor > 0 {
 			m.allocationCursor--
@@ -985,7 +968,7 @@ func (m Model) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cm
 
 			m.state = stateReady
 			m.textarea.Focus()
-			return m, printMessage(dimStyle.Render("Allocation: " + selected.Name))
+			return m.drainQueue([]tea.Cmd{printMessage(dimStyle.Render("Allocation: " + selected.Name))})
 		}
 		return m, nil
 	}
@@ -1004,6 +987,90 @@ func runAgentTurn(agent AgentRunner, ctx context.Context, prompt string) tea.Cmd
 	}
 }
 
+// submitMessage routes one line of user input: slash commands run their
+// action, everything else starts (or defers, via startTurn) an agent turn.
+// text must already be trimmed and non-empty.
+func (m Model) submitMessage(text string) (tea.Model, tea.Cmd) {
+	if strings.HasPrefix(text, "/") {
+		parts := strings.SplitN(text[1:], " ", 2)
+		cmdName := parts[0]
+		cmdArgs := ""
+		if len(parts) > 1 {
+			cmdArgs = strings.TrimSpace(parts[1])
+		}
+
+		// Special: /model opens model selector.
+		if cmdName == "model" && cmdArgs == "" {
+			m.textarea.Blur()
+			m.state = stateLoadingModels
+			return m, tea.Batch(m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
+		}
+		// Special: /allocation opens allocation selector.
+		if cmdName == "allocation" && cmdArgs == "" {
+			m.textarea.Blur()
+			m.state = stateLoadingAllocations
+			return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
+		}
+		// Special: /resume opens the session picker.
+		if cmdName == "resume" {
+			m.sessionList = m.agent.ResumableSessions()
+			m.sessionCursor = 0
+			m.textarea.Blur()
+			m.state = stateSessionSelect
+			return m, nil
+		}
+
+		// Custom (user-defined) command: resolve its template and run it as a
+		// turn, echoing the invocation rather than the expanded prompt.
+		if prompt, ok := m.agent.ResolveCustomCommand(cmdName, cmdArgs); ok {
+			echo := slashCmdStyle.Render("/"+cmdName) + " " + dimStyle.Render(cmdArgs)
+			return m.startTurn(echo, prompt)
+		}
+
+		result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
+		if err != nil {
+			return m, printMessage(errorStyle.Render("Error: " + err.Error()))
+		}
+		// /clear wipes the screen and re-shows the banner, like a fresh start.
+		if cmdName == "clear" {
+			seq := []tea.Cmd{tea.ClearScreen}
+			if m.banner != "" {
+				seq = append(seq, tea.Println(m.banner))
+			}
+			seq = append(seq, printMessage(dimStyle.Render(result)))
+			return m, tea.Sequence(seq...)
+		}
+		return m, printMessage(result)
+	}
+
+	return m.startTurn(userPrefixStyle.Render("you")+"\n"+text, text)
+}
+
+// drainQueue pops queued messages into fresh turns while the agent is idle.
+// A queued slash command like /help completes synchronously without starting a
+// turn (so no agentTurnDoneMsg fires to drain the rest); looping here keeps the
+// queue moving until a message starts a turn or opens a picker, or it empties.
+func (m Model) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
+	var model tea.Model = m
+	for {
+		cur, ok := model.(Model)
+		if !ok || cur.state != stateReady || len(cur.queued) == 0 {
+			break
+		}
+		next := cur.queued[0]
+		cur.queued = cur.queued[1:]
+		var cmd tea.Cmd
+		model, cmd = cur.submitMessage(next)
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	if len(cmds) == 0 {
+		return model, nil
+	}
+	return model, tea.Sequence(cmds...)
+}
+
 // startTurn prints echo, then either defers for an allocation pick (org models
 // without an allocation) or starts a cancellable agent turn with prompt.
 func (m Model) startTurn(echo, prompt string) (tea.Model, tea.Cmd) {
@@ -1016,7 +1083,8 @@ func (m Model) startTurn(echo, prompt string) (tea.Model, tea.Cmd) {
 	m.state = stateStreaming
 	m.streamBuf = ""
 	m.turnTextCommitted = false
-	m.textarea.Blur()
+	// The input box stays focused during the turn so the user can compose and
+	// queue follow-up messages while the agent works.
 	turnCtx, cancel := context.WithCancel(m.ctx)
 	m.cancelTurn = cancel
 	return m, tea.Batch(printMessage(echo), m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt))
@@ -1044,7 +1112,14 @@ func (m *Model) interruptTurn() tea.Cmd {
 	m.agentEvents = nil
 	m.state = stateReady
 	m.textarea.Focus()
-	cmds = append(cmds, printMessage(dimStyle.Render("  (interrupted)")))
+	// Stopping the turn drops anything queued behind it — the user is bailing
+	// out, not lining up more work.
+	if len(m.queued) > 0 {
+		m.queued = nil
+		cmds = append(cmds, printMessage(dimStyle.Render("  (interrupted — discarded queued messages)")))
+	} else {
+		cmds = append(cmds, printMessage(dimStyle.Render("  (interrupted)")))
+	}
 	return tea.Sequence(cmds...)
 }
 
@@ -1215,12 +1290,13 @@ func (m Model) View() tea.View {
 	}
 
 	switch m.state {
-	case stateReady:
+	case stateReady, stateStreaming, stateToolExec:
 		if m.paletteActive() {
 			b.WriteString(m.paletteView())
 		} else if m.filePickerActive() {
 			b.WriteString(m.filePickerView())
 		}
+		b.WriteString(m.queuedView())
 		b.WriteString(m.inputView() + "\n")
 	case stateAskUser:
 		b.WriteString(m.askModalView())
@@ -1262,6 +1338,18 @@ func (m Model) lineW() int {
 		return 1
 	}
 	return m.width - 1
+}
+
+func (m Model) queuedView() string {
+	if len(m.queued) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for _, q := range m.queued {
+		preview := strings.ReplaceAll(q, "\n", " ")
+		b.WriteString(dimStyle.Render("  ↳ "+preview) + "\n")
+	}
+	return b.String()
 }
 
 const (
@@ -1327,7 +1415,11 @@ func (m Model) renderStatusBar() string {
 	case stateReady:
 		left = "esc: clear · ctrl+c: quit · /help"
 	case stateStreaming, stateToolExec:
-		left = "ctrl+c: stop"
+		if n := len(m.queued); n > 0 {
+			left = fmt.Sprintf("ctrl+c: stop · %d queued · ↑: edit", n)
+		} else {
+			left = "ctrl+c: stop · enter: queue a message"
+		}
 	case stateModelSelect:
 		left = "type to filter · ↑/↓ pgup/pgdn · enter · esc"
 	case stateAllocationSelect:

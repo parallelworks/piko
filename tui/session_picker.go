@@ -13,7 +13,7 @@ func (m Model) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		m.sessionList = nil
 		m.sessionCursor = 0
 		m.textarea.Focus()
-		return m, nil
+		return m.drainQueue(nil)
 	case "up", "k":
 		if m.sessionCursor > 0 {
 			m.sessionCursor--
@@ -28,7 +28,7 @@ func (m Model) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		if len(m.sessionList) == 0 {
 			m.state = stateReady
 			m.textarea.Focus()
-			return m, nil
+			return m.drainQueue(nil)
 		}
 		sel := m.sessionList[m.sessionCursor]
 		m.sessionList = nil
@@ -36,15 +36,15 @@ func (m Model) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		m.state = stateReady
 		m.textarea.Focus()
 		if err := m.agent.ResumeSession(sel.Id); err != nil {
-			return m, printMessage(errorStyle.Render("Failed to resume session: " + err.Error()))
+			return m.drainQueue([]tea.Cmd{printMessage(errorStyle.Render("Failed to resume session: " + err.Error()))})
 		}
 		m.inputHistory = seedFromConversation(m.inputHistory, m.agent.ConversationHistory())
 		m.historyIdx = len(m.inputHistory)
 		banner := dimStyle.Render("⏷ Resumed session — ") + sel.Title
 		if history := m.renderHistory(m.agent.ConversationHistory()); history != "" {
-			return m, printMessage(banner + "\n\n" + history)
+			return m.drainQueue([]tea.Cmd{printMessage(banner + "\n\n" + history)})
 		}
-		return m, printMessage(banner)
+		return m.drainQueue([]tea.Cmd{printMessage(banner)})
 	}
 	return m, nil
 }

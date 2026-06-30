@@ -343,9 +343,17 @@ func TestViewHasNoFullWidthSeparators(t *testing.T) {
 	m := NewModel(Config{Agent: &stubAgent{mode: "read-only"}})
 	m = sized(t, m, 80, 24)
 	m.state = stateToolExec
-	// A long run of ─ would indicate the old separator bleed source returned.
-	if strings.Contains(m.View().Content, strings.Repeat("─", 40)) {
-		t.Error("tool-exec view contains a full-width ─ separator")
+	// A long run of ─ outside the input box would indicate the old separator
+	// bleed source returned. The rounded input box (now shown mid-turn so the
+	// user can queue messages) legitimately draws ─ between its corners, so
+	// skip any line carrying a box corner.
+	for _, ln := range strings.Split(m.View().Content, "\n") {
+		if strings.ContainsAny(ln, "╭╮╰╯") {
+			continue
+		}
+		if strings.Contains(ln, strings.Repeat("─", 40)) {
+			t.Errorf("tool-exec view contains a full-width ─ separator:\n%q", ln)
+		}
 	}
 }
 
@@ -358,6 +366,7 @@ func TestViewNeverWraps(t *testing.T) {
 		m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 		m = sized(t, m, w, 30)
 		m.streamBuf = strings.Repeat("word ", 200)
+		m.queued = []string{strings.Repeat("queued ", 100)}
 		for _, st := range []agentState{stateReady, stateStreaming, stateToolExec, stateConfirm} {
 			m.state = st
 			m.currentTool = strings.Repeat("ToolName", 40)
@@ -475,6 +484,206 @@ func TestStreamedTextCommittedOnToolStart(t *testing.T) {
 	}
 	if cmd == nil {
 		t.Error("expected commands to print the flushed text and tool header")
+	}
+}
+
+func TestQueueMessageWhileStreaming(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	updated, _ := m.Update(agentStartedMsg{events: make(chan any, 4)})
+	m = updated.(Model)
+	if m.state != stateStreaming {
+		t.Fatalf("state = %d, want stateStreaming", m.state)
+	}
+
+	m.textarea.SetValue("do this next")
+	updated, _ = m.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(Model)
+
+	if len(m.queued) != 1 || m.queued[0] != "do this next" {
+		t.Fatalf("queued = %v, want [do this next]", m.queued)
+	}
+	if strings.TrimSpace(m.textarea.Value()) != "" {
+		t.Errorf("textarea should clear after queueing, got %q", m.textarea.Value())
+	}
+	if m.state != stateStreaming {
+		t.Errorf("queueing must not change the turn state, got %d", m.state)
+	}
+}
+
+func TestQueuedMessageFlushesOnTurnDone(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	updated, _ := m.Update(agentStartedMsg{events: make(chan any, 4)})
+	m = updated.(Model)
+	m.queued = []string{"second task", "third task"}
+
+	updated, cmd := m.Update(agentTurnDoneMsg{Content: "done"})
+	m = updated.(Model)
+
+	if m.state != stateStreaming {
+		t.Fatalf("a queued message should start a fresh turn; state = %d", m.state)
+	}
+	if len(m.queued) != 1 || m.queued[0] != "third task" {
+		t.Fatalf("queue should drain exactly one message, got %v", m.queued)
+	}
+	if cmd == nil {
+		t.Error("expected commands to print the response and start the next turn")
+	}
+}
+
+func TestQueuedSlashCommandFlushes(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	updated, _ := m.Update(agentStartedMsg{events: make(chan any, 4)})
+	m = updated.(Model)
+	m.queued = []string{"/model"}
+
+	updated, _ = m.Update(agentTurnDoneMsg{Content: "done"})
+	m = updated.(Model)
+
+	// "/model" routes through the same path as a typed command, opening the picker.
+	if m.state != stateLoadingModels {
+		t.Errorf("queued /model should open the model picker; state = %d", m.state)
+	}
+	if len(m.queued) != 0 {
+		t.Errorf("queue should be drained, got %v", m.queued)
+	}
+}
+
+// A queued slash command that completes synchronously (e.g. /help) must not
+// strand the messages queued behind it — the drain keeps going to the next one.
+func TestQueuedNonTurnSlashCommandDrainsRest(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	updated, _ := m.Update(agentStartedMsg{events: make(chan any, 4)})
+	m = updated.(Model)
+	m.queued = []string{"/help", "do this"}
+
+	updated, _ = m.Update(agentTurnDoneMsg{Content: "done"})
+	m = updated.(Model)
+
+	if m.state != stateStreaming {
+		t.Fatalf("drain should run /help then start a turn for the next message; state = %d", m.state)
+	}
+	if len(m.queued) != 0 {
+		t.Fatalf("queue should be fully drained, got %v", m.queued)
+	}
+}
+
+// A queued slash command that opens a picker holds the rest of the queue until
+// the picker closes, then drains it rather than stranding it.
+func TestQueuedPickerCommandDrainsAfterClose(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	updated, _ := m.Update(agentStartedMsg{events: make(chan any, 4)})
+	m = updated.(Model)
+	m.queued = []string{"/model", "do this"}
+
+	updated, _ = m.Update(agentTurnDoneMsg{Content: "done"})
+	m = updated.(Model)
+	updated, _ = m.Update(modelsLoadedMsg{})
+	m = updated.(Model)
+
+	if m.state != stateModelSelect {
+		t.Fatalf("queued /model should open the model picker; state = %d", m.state)
+	}
+	if len(m.queued) != 1 || m.queued[0] != "do this" {
+		t.Fatalf("the rest of the queue should wait behind the picker, got %v", m.queued)
+	}
+
+	updated, _ = m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = updated.(Model)
+
+	if m.state != stateStreaming {
+		t.Fatalf("closing the picker should drain the waiting message into a turn; state = %d", m.state)
+	}
+	if len(m.queued) != 0 {
+		t.Fatalf("queue should be drained after the picker closes, got %v", m.queued)
+	}
+}
+
+func TestInterruptDiscardsQueue(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	_, cancel := context.WithCancel(t.Context())
+	m.cancelTurn = cancel
+	m.state = stateStreaming
+	m.queued = []string{"queued one", "queued two"}
+
+	updated, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = updated.(Model)
+
+	if len(m.queued) != 0 {
+		t.Errorf("interrupt should discard queued messages, got %v", m.queued)
+	}
+	if m.state != stateReady {
+		t.Errorf("state after interrupt = %d, want stateReady", m.state)
+	}
+}
+
+func TestErrorDiscardsQueue(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+
+	updated, _ := m.Update(agentStartedMsg{events: make(chan any, 4)})
+	m = updated.(Model)
+	m.queued = []string{"queued one"}
+
+	updated, _ = m.Update(agentErrorMsg{Err: context.DeadlineExceeded})
+	m = updated.(Model)
+
+	if len(m.queued) != 0 {
+		t.Errorf("an errored turn should discard queued messages, got %v", m.queued)
+	}
+	if m.state != stateReady {
+		t.Errorf("state after error = %d, want stateReady", m.state)
+	}
+}
+
+func TestUpArrowRecallsMostRecentQueued(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	m.state = stateStreaming
+	m.queued = []string{"first", "second"}
+
+	// Empty input → up pulls the last queued message back into the box.
+	updated, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyUp})
+	m = updated.(Model)
+	if len(m.queued) != 1 || m.queued[0] != "first" {
+		t.Fatalf("up on empty input should pop the last queued, got %v", m.queued)
+	}
+	if got := m.textarea.Value(); got != "second" {
+		t.Fatalf("recalled message should populate the input, got %q", got)
+	}
+
+	// With text present, up edits the textarea and leaves the queue alone.
+	m.textarea.SetValue("abc")
+	updated, _ = m.handleKey(tea.KeyPressMsg{Code: tea.KeyUp})
+	m = updated.(Model)
+	if len(m.queued) != 1 {
+		t.Errorf("up with text present must not touch the queue, got %v", m.queued)
+	}
+}
+
+func TestQueuedMessagesRenderInStreamingView(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	m.state = stateStreaming
+	m.queued = []string{"render me please"}
+
+	out := ansi.Strip(m.View().Content)
+	if !strings.Contains(out, "render me please") {
+		t.Errorf("queued message not shown in the streaming view:\n%s", out)
+	}
+	if !strings.Contains(out, "1 queued") {
+		t.Errorf("status bar should reflect the queued count:\n%s", out)
 	}
 }
 
