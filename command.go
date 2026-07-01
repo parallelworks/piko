@@ -68,7 +68,7 @@ var Cmd = &cobra.Command{
 		pw code -c <conversation-id> alice:openai/gpt-5.2
 
 		# Resume a local session
-		pw code --resume latest alice:openai/gpt-5.2
+		pw code -r latest alice:openai/gpt-5.2
 
 		# Read-only mode
 		pw code --permission-mode read-only alice:openai/gpt-5.2
@@ -89,7 +89,7 @@ func init() {
 	Cmd.Flags().StringSliceVar(&flagAllowedTools, "allowedTools", nil, "Tools pre-approved without prompting, e.g. ReadFile or 'Bash(git status:*)'")
 	Cmd.Flags().StringVarP(&flagContinue, "continue", "c", "", "Continue a server-side conversation by ID")
 	Cmd.Flags().StringVarP(&flagOutputFormat, "output", "o", "text", "Output format: text, json")
-	Cmd.Flags().StringVar(&flagResume, "resume", "", "Resume a local session: pass a session ID or 'latest', or use --resume alone to pick from a list")
+	Cmd.Flags().StringVarP(&flagResume, "resume", "r", "", "Resume a local session: pass a session ID or 'latest', or use --resume alone to pick from a list")
 	// Allow `--resume` with no value to open the interactive session picker.
 	Cmd.Flags().Lookup("resume").NoOptDefVal = resumePickSentinel
 	Cmd.Flags().BoolVar(&flagNoTools, "no-tools", false, "Disable tool calling (chat-only mode)")
@@ -352,7 +352,7 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 		if agent.ConvId() != "" {
 			fmt.Printf("\n%s\n", agent.Usage().StatusLine())
 			fmt.Printf("Session: %s\n", sessionId)
-			fmt.Printf("Resume:  %s code --resume %s -m %s\n", lib.ProgramName(), sessionId, flagModel)
+			fmt.Printf("Resume:  %s code -r %s -m %s\n", lib.ProgramName(), sessionId, flagModel)
 		}
 	}
 	return nil
@@ -483,7 +483,7 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 	// On exit, tell the user how to pick this conversation back up — whenever a
 	// turn ran or a session was resumed this run.
 	if agent.Interacted() {
-		fmt.Printf("\nResume this conversation:  %s code --resume %s\n", lib.ProgramName(), agent.SessionId())
+		fmt.Printf("\nResume this conversation:  %s code -r %s\n", lib.ProgramName(), agent.SessionId())
 	}
 	return nil
 }
