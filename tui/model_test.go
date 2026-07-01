@@ -194,21 +194,25 @@ func TestFilePicker(t *testing.T) {
 }
 
 func TestRenderEditDiff(t *testing.T) {
-	edit := renderEditDiff("EditFile", `{"path":"a.go","old_string":"foo\nbar","new_string":"baz"}`, 80)
+	edit := renderEditDiff("EditFile", `{"path":"a.go","old_string":"foo\nbar","new_string":"baz"}`, 80, 0)
 	plain := ansi.Strip(edit)
 	if !strings.Contains(plain, "- foo") || !strings.Contains(plain, "- bar") || !strings.Contains(plain, "+ baz") {
 		t.Errorf("edit diff missing +/- lines:\n%s", plain)
 	}
 
-	write := ansi.Strip(renderEditDiff("WriteFile", `{"path":"new.txt","content":"line1\nline2"}`, 80))
-	if !strings.Contains(write, "+ line1") || !strings.Contains(write, "+ line2") || strings.Contains(write, "- ") {
-		t.Errorf("write diff should be all additions:\n%s", write)
+	// A new file renders line-numbered content with no +/- markers.
+	write := ansi.Strip(renderEditDiff("WriteFile", `{"path":"new.txt","content":"line1\nline2"}`, 80, 0))
+	if !strings.Contains(write, "1  line1") || !strings.Contains(write, "2  line2") {
+		t.Errorf("write diff should be line-numbered content:\n%s", write)
+	}
+	if strings.Contains(write, "+ ") || strings.Contains(write, "- ") {
+		t.Errorf("new file should have no +/- markers:\n%s", write)
 	}
 
-	if d := renderEditDiff("ReadFile", `{"path":"x"}`, 80); d != "" {
+	if d := renderEditDiff("ReadFile", `{"path":"x"}`, 80, 0); d != "" {
 		t.Errorf("non-edit tool should produce no diff, got %q", d)
 	}
-	if d := renderEditDiff("EditFile", "not json", 80); d != "" {
+	if d := renderEditDiff("EditFile", "not json", 80, 0); d != "" {
 		t.Errorf("unparseable args should produce no diff, got %q", d)
 	}
 }

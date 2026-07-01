@@ -1,0 +1,338 @@
+package tui
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/charmbracelet/x/ansi"
+)
+
+var (
+	bgRe = regexp.MustCompile(`48;2;\d+;\d+;\d+`)
+	fgRe = regexp.MustCompile(`38;2;\d+;\d+;\d+`)
+)
+
+func editArgs(t *testing.T, old, new string) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]string{"path": "a.go", "old_string": old, "new_string": new})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func writeArgs(t *testing.T, path, content string) string {
+	t.Helper()
+	b, err := json.Marshal(map[string]string{"path": path, "content": content})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func setDark(t *testing.T, dark bool) {
+	t.Helper()
+	prev := mdDark
+	mdDark = dark
+	t.Cleanup(func() { mdDark = prev })
+}
+
+// diffLine returns the first rendered line whose visible text (after the indent)
+// starts with prefix, e.g. "- ", "+ ", or "ctx". Only valid for unnumbered diffs.
+func diffLine(out, prefix string) string {
+	for ln := range strings.SplitSeq(out, "\n") {
+		if strings.HasPrefix(strings.TrimLeft(ansi.Strip(ln), " "), prefix) {
+			return ln
+		}
+	}
+	return ""
+}
+
+// rawLineWith returns the first rendered line (ANSI intact) whose visible text contains substr.
+func rawLineWith(out, substr string) string {
+	for ln := range strings.SplitSeq(out, "\n") {
+		if strings.Contains(ansi.Strip(ln), substr) {
+			return ln
+		}
+	}
+	return ""
+}
+
+func distinct(re *regexp.Regexp, s string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range re.FindAllString(s, -1) {
+		if !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func TestSplitTokens(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"max(width-6, 8)", []string{"max", "(", "width", "-", "6", ", ", "8", ")"}},
+		{"cd_1", []string{"cd_1"}},
+		{"a == b", []string{"a", " == ", "b"}},
+		{"", nil},
+	}
+	for _, c := range cases {
+		got := splitTokens(c.in)
+		if strings.Join(got, "\x00") != strings.Join(c.want, "\x00") {
+			t.Errorf("splitTokens(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestWordSegments(t *testing.T) {
+	o, n := wordSegments("max(width-6, 8)", "max(width-4, 8)")
+	// Only the "6" -> "4" token differs.
+	for i, tok := range o.toks {
+		if want := tok == "6"; o.changed[i] != want {
+			t.Errorf("old token %q changed=%v, want %v", tok, o.changed[i], want)
+		}
+	}
+	for i, tok := range n.toks {
+		if want := tok == "4"; n.changed[i] != want {
+			t.Errorf("new token %q changed=%v, want %v", tok, n.changed[i], want)
+		}
+	}
+
+	// Pure insertion: every new-only token is flagged, the shared one is not.
+	o, n = wordSegments("foo", "foo bar")
+	if len(o.changed) != 1 || o.changed[0] {
+		t.Errorf("removed side should be unchanged, got %+v", o)
+	}
+	if got := n.toks; len(got) != 3 || got[0] != "foo" {
+		t.Fatalf("new tokens = %q", got)
+	}
+	if n.changed[0] || !n.changed[1] || !n.changed[2] {
+		t.Errorf("new changed flags = %v, want [false true true]", n.changed)
+	}
+}
+
+// runeMask must line up one flag per rune of the reconstructed line.
+func TestRuneMask(t *testing.T) {
+	o, _ := wordSegments("width-6", "width-4")
+	line := strings.Join(o.toks, "")
+	mask := o.runeMask()
+	if len(mask) != len([]rune(line)) {
+		t.Fatalf("mask len %d != line runes %d", len(mask), len([]rune(line)))
+	}
+	// The trailing "6" (last rune) is the only change.
+	for i := range mask {
+		if want := i == len([]rune(line))-1; mask[i] != want {
+			t.Errorf("rune %d (%q) changed=%v, want %v", i, string([]rune(line)[i]), mask[i], want)
+		}
+	}
+}
+
+// A line shared by old_string and new_string renders once as a dim context line,
+// never duplicated as a red removal and a green addition.
+func TestRenderEditDiffContext(t *testing.T) {
+	out := renderEditDiff("EditFile", editArgs(t, "alpha\nfoo\nbeta", "alpha\nbar\nbeta"), 80, 0)
+
+	counts := map[string]int{}
+	for ln := range strings.SplitSeq(ansi.Strip(out), "\n") {
+		counts[strings.TrimSpace(ln)]++
+	}
+	if counts["alpha"] != 1 || counts["beta"] != 1 {
+		t.Errorf("shared lines should appear once as context; got alpha=%d beta=%d\n%s",
+			counts["alpha"], counts["beta"], ansi.Strip(out))
+	}
+	if counts["- foo"] != 1 || counts["+ bar"] != 1 {
+		t.Errorf("changed lines missing; got -foo=%d +bar=%d\n%s",
+			counts["- foo"], counts["+ bar"], ansi.Strip(out))
+	}
+	for _, bad := range []string{"- alpha", "+ alpha", "- beta", "+ beta"} {
+		if counts[bad] != 0 {
+			t.Errorf("context line wrongly colored: %q\n%s", bad, ansi.Strip(out))
+		}
+	}
+}
+
+// The changed token carries the brighter "word" background; the rest of the line
+// carries the base block background — so each changed line has >= 2 backgrounds.
+func TestRenderEditDiffWordHighlight(t *testing.T) {
+	setDark(t, true)
+	out := renderEditDiff("EditFile", editArgs(t, "limit := max(width-6, 8)", "limit := max(width-4, 8)"), 80, 0)
+
+	if got := distinct(bgRe, diffLine(out, "- ")); len(got) < 2 {
+		t.Errorf("removed line should have base + word backgrounds, got %d: %v", len(got), got)
+	}
+	if got := distinct(bgRe, diffLine(out, "+ ")); len(got) < 2 {
+		t.Errorf("added line should have base + word backgrounds, got %d: %v", len(got), got)
+	}
+}
+
+// Code on the diff background is syntax-highlighted, so a changed line shows more
+// than one foreground color.
+func TestRenderEditDiffSyntax(t *testing.T) {
+	setDark(t, true)
+	out := renderEditDiff("EditFile", editArgs(t, "return foo(1)", "return bar(2)"), 80, 0)
+	if got := distinct(fgRe, diffLine(out, "- ")); len(got) < 2 {
+		t.Errorf("expected multiple syntax foregrounds, got %d: %v", len(got), got)
+	}
+}
+
+// A tab-indented change must still pad the block to exactly the width: lipgloss
+// expands tabs to spaces, so the measurement has to expand them too.
+func TestRenderEditDiffBlockWidth(t *testing.T) {
+	setDark(t, true)
+	out := renderEditDiff("EditFile", editArgs(t, "\tfoo(1)", "\tfoo(2)"), 60, 0)
+	for ln := range strings.SplitSeq(out, "\n") {
+		if !bgRe.MatchString(ln) { // only background-filled block lines are padded
+			continue
+		}
+		if w := ansi.StringWidth(ansi.Strip(ln)); w != 60 {
+			t.Errorf("block line width = %d, want 60:\n%q", w, ln)
+		}
+	}
+}
+
+// Context lines have no background; only changed lines get one. Toggling the
+// terminal theme changes the chosen colors.
+func TestRenderEditDiffTheme(t *testing.T) {
+	args := editArgs(t, "ctx\nfoo", "ctx\nbar")
+
+	setDark(t, true)
+	darkDel := diffLine(renderEditDiff("EditFile", args, 80, 0), "- ")
+
+	setDark(t, false)
+	light := renderEditDiff("EditFile", args, 80, 0)
+	lightDel := diffLine(light, "- ")
+
+	darkBg, lightBg := distinct(bgRe, darkDel), distinct(bgRe, lightDel)
+	if len(darkBg) == 0 || len(lightBg) == 0 || darkBg[0] == lightBg[0] {
+		t.Errorf("themes should pick different removed backgrounds: dark=%v light=%v", darkBg, lightBg)
+	}
+	if ctx := diffLine(light, "ctx"); bgRe.MatchString(ctx) {
+		t.Errorf("context line should have no background:\n%q", ctx)
+	}
+}
+
+// A new file (WriteFile) renders a 1..N line-number gutter with no +/- markers and
+// no diff background — just numbered, syntax-highlighted content.
+func TestRenderWriteFileNumbered(t *testing.T) {
+	setDark(t, true)
+	out := renderEditDiff("WriteFile", writeArgs(t, "hello.go", "package main\nfunc main() {}"), 80, 0)
+	plain := ansi.Strip(out)
+
+	if !strings.Contains(plain, "1  package") || !strings.Contains(plain, "2  func") {
+		t.Errorf("missing 1..N line-number gutter:\n%s", plain)
+	}
+	if strings.Contains(plain, "+ ") || strings.Contains(plain, "- ") {
+		t.Errorf("new file should have no +/- markers:\n%s", plain)
+	}
+	for ln := range strings.SplitSeq(out, "\n") {
+		if strings.Contains(ansi.Strip(ln), "package") && bgRe.MatchString(ln) {
+			t.Errorf("new-file content should have no background:\n%q", ln)
+		}
+	}
+}
+
+// An EditFile with a known start line renders real file line numbers alongside the
+// still-colored +/- diff.
+func TestRenderEditFileNumbered(t *testing.T) {
+	setDark(t, true)
+	out := renderEditDiff("EditFile", editArgs(t, "x := 1\ny := 2", "x := 3\ny := 4"), 80, 41)
+	plain := ansi.Strip(out)
+
+	for _, n := range []string{"41", "42"} { // hunk spans file lines 41..42
+		if !strings.Contains(plain, n) {
+			t.Errorf("missing line number %s:\n%s", n, plain)
+		}
+	}
+	if !strings.Contains(plain, "- x := 1") || !strings.Contains(plain, "+ x := 3") {
+		t.Errorf("numbered edit lost its +/- lines:\n%s", plain)
+	}
+	if len(distinct(bgRe, out)) == 0 {
+		t.Error("numbered edit diff lost its red/green backgrounds")
+	}
+	// The gutter shares the changed line's background: after the plain indent, the
+	// removed line opens with a background SGR that covers the line number.
+	del := rawLineWith(out, "- x := 1")
+	if after := strings.TrimPrefix(del, diffIndent); !regexp.MustCompile(`^\x1b\[[0-9;]*48;2;`).MatchString(after) {
+		t.Errorf("line-number gutter not covered by the diff background:\n%q", del)
+	}
+}
+
+// A WriteFile larger than maxDiffLines renders exactly maxDiffLines lines plus an
+// accurate "… +N more lines" indicator.
+func TestRenderWriteFileDiffTruncates(t *testing.T) {
+	lines := make([]string, maxDiffLines+15)
+	for i := range lines {
+		lines[i] = "line " + strconv.Itoa(i)
+	}
+	content := strings.Join(lines, "\n")
+	out := renderEditDiff("WriteFile", writeArgs(t, "a.go", content), 80, 0)
+
+	// maxDiffLines content lines + 1 "... more lines" line.
+	got := strings.Split(ansi.Strip(out), "\n")
+	if len(got) != maxDiffLines+1 {
+		t.Fatalf("got %d visible lines, want %d", len(got), maxDiffLines+1)
+	}
+	if !strings.Contains(got[len(got)-1], "+15 more lines") {
+		t.Errorf("last line = %q, want it to mention +15 more lines", got[len(got)-1])
+	}
+}
+
+func TestCapDiffLines(t *testing.T) {
+	cases := []struct {
+		in      string
+		max     int
+		pre     string
+		dropped int
+	}{
+		{"a\nb\nc", 2, "a\nb", 1},
+		{"a\nb\nc\n", 2, "a\nb", 2},  // trailing newline counts c as a line
+		{"a\nb\nc", 5, "a\nb\nc", 0}, // under cap
+		{"a\nb\nc", 3, "a\nb\nc", 0}, // exactly cap
+		{"", 5, "", 0},
+		{"only", 5, "only", 0},
+	}
+	for _, c := range cases {
+		pre, dropped := capDiffLines(c.in, c.max)
+		if pre != c.pre || dropped != c.dropped {
+			t.Errorf("capDiffLines(%q, %d) = (%q, %d), want (%q, %d)",
+				c.in, c.max, pre, dropped, c.pre, c.dropped)
+		}
+		// prefix must split into <= max lines.
+		if n := len(splitLines(pre)); n > c.max {
+			t.Errorf("prefix %q splits into %d lines, want <= %d", pre, n, c.max)
+		}
+	}
+}
+
+// diffStartLine reports the hunk's file line only when new_string is unambiguous.
+func TestDiffStartLine(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "f.go"), []byte("line1\nline2\nUNIQUE_NEW\nline4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := func(new string) string {
+		b, _ := json.Marshal(map[string]string{"path": "f.go", "old_string": "x", "new_string": new})
+		return string(b)
+	}
+	if got := diffStartLine(dir, "EditFile", args("UNIQUE_NEW")); got != 3 {
+		t.Errorf("unique new_string start line = %d, want 3", got)
+	}
+	if got := diffStartLine(dir, "EditFile", args("line")); got != 0 {
+		t.Errorf("non-unique new_string should give 0, got %d", got)
+	}
+	if got := diffStartLine(dir, "WriteFile", args("UNIQUE_NEW")); got != 0 {
+		t.Errorf("non-EditFile should give 0, got %d", got)
+	}
+	if got := diffStartLine(dir, "EditFile", `{"path":"missing.go","new_string":"UNIQUE_NEW"}`); got != 0 {
+		t.Errorf("unreadable file should give 0, got %d", got)
+	}
+}

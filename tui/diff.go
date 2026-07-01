@@ -3,68 +3,481 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"image/color"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"charm.land/lipgloss/v2"
+	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v2/styles"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/pmezard/go-difflib/difflib"
 )
 
-var (
-	diffAddStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("2")) // green
-	diffDelStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("1")) // red
+const (
+	maxDiffLines = 40
+	diffIndent   = "      "
+	diffContext  = 3
 )
 
-const maxDiffLines = 40
+// fg is the fallback text color, used only where syntax highlighting supplies none.
+type diffSide struct {
+	bg, wordBg, fg color.Color
+}
 
-// renderEditDiff renders a +/- diff for EditFile/WriteFile under the ⎿ gutter; returns "" for non-file-edit tools.
-func renderEditDiff(toolName, argsJSON string, width int) string {
-	var del, add string
+type diffPalette struct {
+	ctxFg, sepFg color.Color
+	del, add     diffSide
+}
+
+// Backgrounds are deliberately dark/desaturated so syntax-highlighted code stays legible on top.
+func diffStyles() diffPalette {
+	c := lipgloss.Color
+	if mdDark {
+		return diffPalette{
+			ctxFg: c("#7d8590"),
+			sepFg: c("#484f58"),
+			del:   diffSide{bg: c("#3a2024"), wordBg: c("#6e2b31"), fg: c("#ecc4c7")},
+			add:   diffSide{bg: c("#1a2e22"), wordBg: c("#2b5237"), fg: c("#bfe3c6")},
+		}
+	}
+	return diffPalette{
+		ctxFg: c("#6e7781"),
+		sepFg: c("#afb8c1"),
+		del:   diffSide{bg: c("#ffebe9"), wordBg: c("#ffc9c2"), fg: c("#82071e")},
+		add:   diffSide{bg: c("#e6ffec"), wordBg: c("#abf2bc"), fg: c("#116329")},
+	}
+}
+
+// renderEditDiff renders the diff shown under a tool block. EditFile produces a +/- diff
+// (line-numbered when startLine > 0); WriteFile shows the new file's contents numbered 1..N
+// with no +/- marker or background. startLine is ignored for WriteFile.
+func renderEditDiff(toolName, argsJSON string, width, startLine int) string {
+	b := &diffBuilder{pal: diffStyles(), limit: max(width-len(diffIndent), 8)}
+
 	switch toolName {
 	case "EditFile":
 		var a struct {
+			Path      string `json:"path"`
 			OldString string `json:"old_string"`
 			NewString string `json:"new_string"`
 		}
 		if json.Unmarshal([]byte(argsJSON), &a) != nil {
 			return ""
 		}
-		del, add = a.OldString, a.NewString
+		b.lineDiff(startLine, splitLines(a.OldString), splitLines(a.NewString),
+			highlightLines(a.OldString, a.Path), highlightLines(a.NewString, a.Path))
 	case "WriteFile":
 		var a struct {
+			Path    string `json:"path"`
 			Content string `json:"content"`
 		}
 		if json.Unmarshal([]byte(argsJSON), &a) != nil {
 			return ""
 		}
-		add = a.Content
+		// Only the first maxDiffLines are shown; cap the input so the lexer and
+		// render loop don't traverse the whole file.
+		content, dropped := capDiffLines(a.Content, maxDiffLines)
+		b.more = dropped
+		lines := splitLines(content)
+		b.gutterW = len(strconv.Itoa(max(len(lines), 1)))
+		hl := highlightLines(content, a.Path)
+		for k, l := range lines {
+			b.numberedLine(k+1, l, lineFg(hl, k, l))
+		}
 	default:
 		return ""
 	}
+	return b.String()
+}
 
-	const indent = "      "
-	limit := max(width-len(indent), 8)
+type diffBuilder struct {
+	pal   diffPalette
+	limit int
+	lines []string
+	// gutterW is the width of the line-number column; 0 means no gutter.
+	gutterW int
+	// Set when a path early-stops so String() can report the dropped line count.
+	more int
+}
 
-	var lines []string
-	for _, l := range splitLines(del) {
-		lines = append(lines, indent+diffDelStyle.Render(ansi.Truncate("- "+l, limit, "…")))
-	}
-	for _, l := range splitLines(add) {
-		lines = append(lines, indent+diffAddStyle.Render(ansi.Truncate("+ "+l, limit, "…")))
-	}
-	if len(lines) == 0 {
+func (b *diffBuilder) String() string {
+	if len(b.lines) == 0 {
 		return ""
 	}
-
-	more := 0
-	if len(lines) > maxDiffLines {
-		more = len(lines) - maxDiffLines
-		lines = lines[:maxDiffLines]
+	more := b.more
+	if len(b.lines) > maxDiffLines {
+		more += len(b.lines) - maxDiffLines
+		b.lines = b.lines[:maxDiffLines]
 	}
-	out := strings.Join(lines, "\n")
+	out := strings.Join(b.lines, "\n")
 	if more > 0 {
-		out += "\n" + indent + dimStyle.Render(fmt.Sprintf("… +%d more lines", more))
+		out += "\n" + moreLinesNote(more, "")
 	}
 	return out
+}
+
+func (b *diffBuilder) add(rendered string) { b.lines = append(b.lines, diffIndent+rendered) }
+
+// dim renders text in the context/gutter color.
+func (b *diffBuilder) dim(s string) string {
+	return lipgloss.NewStyle().Foreground(b.pal.ctxFg).Render(s)
+}
+
+// gutter renders the right-aligned line number plus a two-space separator in the given
+// style, or "" when unnumbered. Changed lines pass the diff-block style so the number sits
+// on the same red/green background; context and new-file lines pass a dim, background-less style.
+func (b *diffBuilder) gutter(num int, style lipgloss.Style) string {
+	if b.gutterW == 0 {
+		return ""
+	}
+	return style.Render(fmt.Sprintf("%*d  ", b.gutterW, num))
+}
+
+// dimGutter is the background-less gutter style for context and new-file lines.
+func (b *diffBuilder) dimGutter() lipgloss.Style {
+	return lipgloss.NewStyle().Foreground(b.pal.ctxFg)
+}
+
+// codeLimit is the width available for line content after the gutter.
+func (b *diffBuilder) codeLimit() int {
+	if b.gutterW == 0 {
+		return b.limit
+	}
+	return max(b.limit-b.gutterW-2, 8)
+}
+
+func (b *diffBuilder) lineDiff(startLine int, oldLines, newLines []string, oldHL, newHL [][]string) {
+	if startLine > 0 {
+		b.gutterW = len(strconv.Itoa(startLine + max(len(oldLines), len(newLines)) - 1))
+	}
+	groups := difflib.NewMatcher(oldLines, newLines).GetGroupedOpCodes(diffContext)
+	for gi, group := range groups {
+		if gi > 0 {
+			b.add(lipgloss.NewStyle().Foreground(b.pal.sepFg).Render("⋮"))
+		}
+		for _, op := range group {
+			switch op.Tag {
+			case 'e':
+				for k := 0; k < op.I2-op.I1; k++ {
+					i, j := op.I1+k, op.J1+k
+					b.ctxLine(startLine+j, oldLines[i])
+				}
+			case 'd':
+				for i := op.I1; i < op.I2; i++ {
+					b.codeLine(startLine+i, "- ", oldLines[i], nil, lineFg(oldHL, i, oldLines[i]), b.pal.del)
+				}
+			case 'i':
+				for j := op.J1; j < op.J2; j++ {
+					b.codeLine(startLine+j, "+ ", newLines[j], nil, lineFg(newHL, j, newLines[j]), b.pal.add)
+				}
+			case 'r':
+				b.replace(startLine, op, oldLines, newLines, oldHL, newHL)
+			}
+		}
+	}
+}
+
+// Word-level emphasis needs equal line counts to pair rows; unequal hunks fall back to whole-line blocks.
+func (b *diffBuilder) replace(startLine int, op difflib.OpCode, oldLines, newLines []string, oldHL, newHL [][]string) {
+	n := op.I2 - op.I1
+	if n != op.J2-op.J1 {
+		for i := op.I1; i < op.I2; i++ {
+			b.codeLine(startLine+i, "- ", oldLines[i], nil, lineFg(oldHL, i, oldLines[i]), b.pal.del)
+		}
+		for j := op.J1; j < op.J2; j++ {
+			b.codeLine(startLine+j, "+ ", newLines[j], nil, lineFg(newHL, j, newLines[j]), b.pal.add)
+		}
+		return
+	}
+	delMask := make([][]bool, n)
+	addMask := make([][]bool, n)
+	for k := range n {
+		o, a := wordSegments(oldLines[op.I1+k], newLines[op.J1+k])
+		delMask[k], addMask[k] = o.runeMask(), a.runeMask()
+	}
+	for k := range n {
+		i := op.I1 + k
+		b.codeLine(startLine+i, "- ", oldLines[i], delMask[k], lineFg(oldHL, i, oldLines[i]), b.pal.del)
+	}
+	for k := range n {
+		j := op.J1 + k
+		b.codeLine(startLine+j, "+ ", newLines[j], addMask[k], lineFg(newHL, j, newLines[j]), b.pal.add)
+	}
+}
+
+// ctxLine renders an unchanged context line: dim, no background, no syntax color.
+func (b *diffBuilder) ctxLine(num int, line string) {
+	b.add(b.gutter(num, b.dimGutter()) + b.dim(ansi.Truncate("  "+line, b.codeLimit(), "…")))
+}
+
+// codeLine renders one +/- changed line as a full-width background block, with syntax
+// foreground (fg, per-rune hex; "" falls back to side.fg) and side.wordBg on the runes in mask.
+func (b *diffBuilder) codeLine(num int, prefix, line string, mask []bool, fg []string, side diffSide) {
+	limit := b.codeLimit()
+	block, w := styledRuns(prefix+line, prepend(fg, len(prefix)), prepend(mask, len(prefix)), func(hex string, changed bool) lipgloss.Style {
+		s := lipgloss.NewStyle().Background(side.bg).Foreground(side.fg)
+		if changed {
+			s = s.Background(side.wordBg)
+		}
+		if hex != "" {
+			s = s.Foreground(lipgloss.Color(hex))
+		}
+		return s
+	})
+	if w > limit {
+		block = ansi.Truncate(block, limit, "…")
+	} else if w < limit {
+		block += lipgloss.NewStyle().Background(side.bg).Render(strings.Repeat(" ", limit-w))
+	}
+	// The gutter shares the block's background so a changed line reads as one continuous mark.
+	b.add(b.gutter(num, lipgloss.NewStyle().Background(side.bg).Foreground(side.fg)) + block)
+}
+
+// numberedLine renders a WriteFile content line: gutter + syntax-highlighted code, no marker,
+// no background.
+func (b *diffBuilder) numberedLine(num int, line string, fg []string) {
+	body, w := styledRuns(line, fg, nil, func(hex string, _ bool) lipgloss.Style {
+		s := lipgloss.NewStyle()
+		if hex != "" {
+			s = s.Foreground(lipgloss.Color(hex))
+		}
+		return s
+	})
+	if limit := b.codeLimit(); w > limit {
+		body = ansi.Truncate(body, limit, "…")
+	}
+	b.add(b.gutter(num, b.dimGutter()) + body)
+}
+
+// styledRuns renders line rune-by-rune, coalescing runs that share the same (fg hex, changed)
+// pair and styling each via style(). Returns the rendered string and its visible width.
+func styledRuns(line string, fg []string, mask []bool, style func(hex string, changed bool) lipgloss.Style) (string, int) {
+	runes := []rune(line)
+	var sb strings.Builder
+	w := 0
+	for i := 0; i < len(runes); {
+		hex, changed := runeStyle(fg, mask, i)
+		j := i + 1
+		for j < len(runes) {
+			if h, c := runeStyle(fg, mask, j); h != hex || c != changed {
+				break
+			}
+			j++
+		}
+		seg := string(runes[i:j])
+		sb.WriteString(style(hex, changed).Render(seg))
+		w += ansi.StringWidth(seg)
+		i = j
+	}
+	return sb.String(), w
+}
+
+// prepend shifts a per-rune slice right by n (the prefix has no syntax/emphasis of its own).
+func prepend[T any](s []T, n int) []T {
+	if s == nil {
+		return nil
+	}
+	out := make([]T, n+len(s))
+	copy(out[n:], s)
+	return out
+}
+
+func runeStyle(fg []string, mask []bool, i int) (hex string, changed bool) {
+	if i < len(fg) {
+		hex = fg[i]
+	}
+	if i < len(mask) {
+		changed = mask[i]
+	}
+	return hex, changed
+}
+
+// moreLinesNote is the dim "… +N more lines" footer shared by the diff cap and the
+// full-screen renderer's collapse (which passes hint " (ctrl+o)").
+func moreLinesNote(more int, hint string) string {
+	return diffIndent + dimStyle.Render(fmt.Sprintf("… +%d more lines%s", more, hint))
+}
+
+// diffStartLine returns the 1-based file line where an EditFile hunk begins, or 0 when it
+// can't be determined unambiguously (non-EditFile, unreadable file, or new_string not unique).
+// Returning 0 makes the renderer omit line numbers rather than show a wrong one.
+func diffStartLine(workspace, toolName, argsJSON string) int {
+	if toolName != "EditFile" {
+		return 0
+	}
+	var a struct {
+		Path      string `json:"path"`
+		NewString string `json:"new_string"`
+	}
+	if json.Unmarshal([]byte(argsJSON), &a) != nil || a.Path == "" || a.NewString == "" {
+		return 0
+	}
+	p := a.Path
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(workspace, p)
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return 0
+	}
+	content := string(data)
+	if strings.Count(content, a.NewString) != 1 {
+		return 0
+	}
+	return strings.Count(content[:strings.Index(content, a.NewString)], "\n") + 1
+}
+
+// wseg pairs tokens with a parallel changed flag (index-aligned).
+type wseg struct {
+	toks    []string
+	changed []bool
+}
+
+func (s *wseg) push(toks []string, changed bool) {
+	for _, t := range toks {
+		s.toks = append(s.toks, t)
+		s.changed = append(s.changed, changed)
+	}
+}
+
+// runeMask expands the per-token flags to a per-rune mask aligned with the line's runes.
+func (s wseg) runeMask() []bool {
+	var m []bool
+	for i, t := range s.toks {
+		for range t {
+			m = append(m, s.changed[i])
+		}
+	}
+	return m
+}
+
+func wordSegments(oldLine, newLine string) (wseg, wseg) {
+	a, c := splitTokens(oldLine), splitTokens(newLine)
+	var o, n wseg
+	for _, op := range difflib.NewMatcher(a, c).GetOpCodes() {
+		switch op.Tag {
+		case 'e':
+			o.push(a[op.I1:op.I2], false)
+			n.push(c[op.J1:op.J2], false)
+		case 'd':
+			o.push(a[op.I1:op.I2], true)
+		case 'i':
+			n.push(c[op.J1:op.J2], true)
+		case 'r':
+			o.push(a[op.I1:op.I2], true)
+			n.push(c[op.J1:op.J2], true)
+		}
+	}
+	return o, n
+}
+
+// Splitting into word/non-word runs makes word-level diffs highlight whole identifiers, not single characters.
+func splitTokens(s string) []string {
+	var toks []string
+	var cur strings.Builder
+	curWord := false
+	for _, r := range s {
+		w := r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+		if cur.Len() > 0 && w != curWord {
+			toks = append(toks, cur.String())
+			cur.Reset()
+		}
+		curWord = w
+		cur.WriteRune(r)
+	}
+	if cur.Len() > 0 {
+		toks = append(toks, cur.String())
+	}
+	return toks
+}
+
+// highlightLines returns per-line, per-rune foreground hex aligned with splitLines(src),
+// or nil (callers fall back to plain fg) when no lexer matches or tokenisation desyncs.
+func highlightLines(src, path string) [][]string {
+	lexer := lexers.Match(path)
+	if lexer == nil {
+		return nil
+	}
+	styleName := "github"
+	if mdDark {
+		styleName = "github-dark"
+	}
+	style := styles.Get(styleName)
+
+	expanded := strings.ReplaceAll(src, "\t", "    ")
+	er := []rune(expanded)
+	flat := perRuneHex(chroma.Coalesce(lexer), style, expanded)
+	// chroma's EnsureNL may append a trailing newline, so flat can be one longer.
+	if len(flat) < len(er) {
+		return nil
+	}
+	flat = flat[:len(er)]
+
+	trimmed := []rune(strings.TrimRight(expanded, "\n"))
+	lines := [][]string{}
+	cur := []string{}
+	for i, r := range trimmed {
+		if r == '\n' {
+			lines = append(lines, cur)
+			cur = []string{}
+			continue
+		}
+		cur = append(cur, flat[i])
+	}
+	return append(lines, cur)
+}
+
+// perRuneHex returns one foreground hex per rune of src, "" where the token type has no color.
+func perRuneHex(lexer chroma.Lexer, style *chroma.Style, src string) []string {
+	it, err := lexer.Tokenise(nil, src)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(src))
+	for _, tok := range it.Tokens() {
+		hex := ""
+		if e := style.Get(tok.Type); e.Colour.IsSet() {
+			hex = e.Colour.String()
+		}
+		for range tok.Value {
+			out = append(out, hex)
+		}
+	}
+	return out
+}
+
+// lineFg returns line k's per-rune fg, or nil when the highlight data is absent or its length
+// doesn't match the line (a desync guard).
+func lineFg(hl [][]string, k int, line string) []string {
+	if hl == nil || k < 0 || k >= len(hl) || len(hl[k]) != len([]rune(line)) {
+		return nil
+	}
+	return hl[k]
+}
+
+func capDiffLines(s string, max int) (prefix string, dropped int) {
+	if s == "" {
+		return s, 0
+	}
+	from := 0
+	for n := 0; n < max && from < len(s); n++ {
+		i := strings.IndexByte(s[from:], '\n')
+		if i < 0 {
+			return s, 0 // fewer than max lines
+		}
+		from += i + 1
+	}
+	if from >= len(s) {
+		return s, 0
+	}
+	prefix = strings.TrimRight(s[:from], "\n")
+	dropped = strings.Count(s[from:], "\n") + 1
+	return prefix, dropped
 }
 
 func splitLines(s string) []string {
@@ -72,5 +485,8 @@ func splitLines(s string) []string {
 	if s == "" {
 		return nil
 	}
+	// lipgloss.Render expands tabs to 4 spaces, but ansi.StringWidth counts a tab
+	// as width 0 — expand up front so the block-padding math matches what's drawn.
+	s = strings.ReplaceAll(s, "\t", "    ")
 	return strings.Split(s, "\n")
 }

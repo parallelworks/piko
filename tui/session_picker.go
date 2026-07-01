@@ -100,7 +100,7 @@ func (m Model) renderHistory(items []HistoryItem) string {
 			if s := summarizeToolArgs(it.ToolArgs); s != "" {
 				part += toolArgsStyle.Render("(" + s + ")")
 			}
-			if diff := renderEditDiff(it.ToolName, it.ToolArgs, m.lineW()); diff != "" {
+			if diff := renderEditDiff(it.ToolName, it.ToolArgs, m.lineW(), 0); diff != "" {
 				part += "\n" + diff
 			}
 		case "tool_result":

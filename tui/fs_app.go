@@ -27,6 +27,7 @@ type FSModel struct {
 	ctx        context.Context
 	cancelTurn context.CancelFunc
 	banner     string
+	workspace  string
 
 	state agentState
 
@@ -156,6 +157,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		client:      cfg.Client,
 		ctx:         baseCtx,
 		banner:      cfg.Banner,
+		workspace:   cfg.Workspace,
 		state:       initialState,
 		sessionList: sessions,
 		spinner:     sp,
@@ -330,6 +332,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lastTool.result = msg.Result
 			m.lastTool.isError = msg.IsError
 			m.lastTool.done = true
+			m.lastTool.startLine = diffStartLine(m.workspace, m.lastTool.name, m.lastTool.args)
 			m.lastTool.collapsed = m.lastTool.collapsible(m.contentWidth())
 		}
 		m.rebuild()

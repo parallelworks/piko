@@ -462,6 +462,7 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 		ResumePicker:  resumePicker,
 		ResumeHistory: resumedHistory,
 		Banner:        bannerStr,
+		Workspace:     ws,
 	}
 
 	var m tea.Model

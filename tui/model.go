@@ -102,6 +102,7 @@ type Config struct {
 	ResumePicker  bool               // start in the session-resume picker
 	ResumeHistory bool               // render the agent's loaded conversation on start
 	Banner        string             // re-shown on /clear
+	Workspace     string             // workspace root, for resolving edited-file paths to line numbers
 }
 
 // SlashCommandInfo describes a slash command for the palette overlay.
@@ -120,6 +121,7 @@ type Model struct {
 	cancelTurn    context.CancelFunc // cancels the in-flight turn, if any
 	resumePending bool               // render the agent's loaded history on first resize
 	banner        string             // re-shown on /clear
+	workspace     string             // workspace root, for resolving edited-file paths to line numbers
 
 	state     agentState
 	streamBuf string
@@ -234,6 +236,7 @@ func NewModel(cfg Config) Model {
 		ctx:           baseCtx,
 		resumePending: cfg.ResumeHistory,
 		banner:        cfg.Banner,
+		workspace:     cfg.Workspace,
 		state:         initialState,
 		sessionList:   sessions,
 		spinner:       sp,
@@ -350,7 +353,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			line = gutter + errorStyle.Render(summary)
 		} else {
 			line = gutter + toolResultStyle.Render(summary)
-			if diff := renderEditDiff(msg.Name, m.currentToolArgs, m.lineW()); diff != "" {
+			startLine := diffStartLine(m.workspace, msg.Name, m.currentToolArgs)
+			if diff := renderEditDiff(msg.Name, m.currentToolArgs, m.lineW(), startLine); diff != "" {
 				line += "\n" + diff
 			}
 		}

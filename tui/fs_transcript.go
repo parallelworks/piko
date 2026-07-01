@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -71,6 +70,8 @@ type toolItem struct {
 	isError   bool
 	done      bool
 	collapsed bool
+	// startLine is the 1-based file line the diff begins at (0 = unknown → no gutter).
+	startLine int
 }
 
 func (t *toolItem) render(width int) []string {
@@ -82,12 +83,12 @@ func (t *toolItem) render(width int) []string {
 	// Collapse truncates the diff only; the result line is always kept so the
 	// outcome stays visible in a collapsed block.
 	var diff []string
-	if d := renderEditDiff(t.name, t.args, width); d != "" {
+	if d := renderEditDiff(t.name, t.args, width, t.startLine); d != "" {
 		diff = strings.Split(d, "\n")
 	}
 	if t.collapsed && len(diff) > fsToolBodyLines {
 		more := len(diff) - fsToolBodyLines
-		diff = append(diff[:fsToolBodyLines:fsToolBodyLines], "      "+dimStyle.Render(fmt.Sprintf("… +%d more lines (ctrl+o)", more)))
+		diff = append(diff[:fsToolBodyLines:fsToolBodyLines], moreLinesNote(more, " (ctrl+o)"))
 	}
 
 	out := append([]string{header}, diff...)
@@ -107,7 +108,7 @@ func (t *toolItem) render(width int) []string {
 // toggle; used to seed the default collapse state and to skip no-op toggles.
 // Measure at the same width render() uses so the seed and the click gate agree.
 func (t *toolItem) collapsible(width int) bool {
-	if diff := renderEditDiff(t.name, t.args, width); diff != "" {
+	if diff := renderEditDiff(t.name, t.args, width, t.startLine); diff != "" {
 		return len(strings.Split(diff, "\n")) > fsToolBodyLines
 	}
 	return false
