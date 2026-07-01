@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
 
 // stubAgent is a no-op AgentRunner for exercising the TUI's view/update layer.
@@ -31,7 +32,11 @@ func (s *stubAgent) UsageStatusLine() string         { return "0 tokens" }
 func (s *stubAgent) SaveModelPreference(string)      {}
 func (s *stubAgent) SaveAllocationPreference(string) {}
 func (s *stubAgent) PermissionModeString() string    { return s.mode }
-func (s *stubAgent) CyclePermissionMode() string     { return s.mode }
+func (s *stubAgent) CyclePermissionMode() string {
+	m, _ := permissions.ParseMode(s.mode)
+	s.mode = m.Cycle().String()
+	return s.mode
+}
 func (s *stubAgent) HandleSlashCommand(context.Context, string, string) (string, error) {
 	return "ok", nil
 }
@@ -804,6 +809,41 @@ func pressKey(t *testing.T, m Model, k tea.KeyPressMsg) Model {
 	t.Helper()
 	u, _ := m.handleKey(k)
 	return u.(Model)
+}
+
+func TestShiftTabCyclesPermissionMidTurn(t *testing.T) {
+	shiftTab := tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+	if shiftTab.String() != "shift+tab" {
+		t.Fatalf("shift+tab constructs as %q, want shift+tab", shiftTab.String())
+	}
+
+	stub := &stubAgent{mode: "read-only"}
+	m := NewModel(Config{Agent: stub})
+	m = sized(t, m, 80, 24)
+
+	for _, tc := range []struct {
+		state agentState
+		want  string
+	}{
+		{stateReady, "accept-edits"},
+		{stateStreaming, "bypass-permissions"},
+		{stateToolExec, "plan"},
+		{stateReady, "read-only"},
+	} {
+		m.state = tc.state
+		m = pressKey(t, m, shiftTab)
+		if stub.mode != tc.want {
+			t.Errorf("shift+tab in state %d: mode = %q, want %q", tc.state, stub.mode, tc.want)
+		}
+	}
+
+	// A modal picker owns its keys — shift+tab must not cycle there.
+	stub.mode = "read-only"
+	m.state = stateModelSelect
+	m = pressKey(t, m, shiftTab)
+	if stub.mode != "read-only" {
+		t.Errorf("shift+tab in model-select should not cycle, mode = %q", stub.mode)
+	}
 }
 
 func TestInputHistoryRecall(t *testing.T) {

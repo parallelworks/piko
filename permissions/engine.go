@@ -1,6 +1,9 @@
 package permissions
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"sync/atomic"
+)
 
 // Decision is the result of Engine.Decide for a single tool invocation.
 type Decision struct {
@@ -33,8 +36,9 @@ func CapabilityFor(tool string) Capability {
 }
 
 // Engine decides whether a tool call is permitted under the current mode.
+// mode is atomic: written from the TUI goroutine, read during tool decisions.
 type Engine struct {
-	mode  Mode
+	mode  atomic.Int32
 	allow *Allowlist
 }
 
@@ -44,19 +48,23 @@ func NewEngine(mode Mode, allow *Allowlist) *Engine {
 	if allow == nil {
 		allow = &Allowlist{}
 	}
-	return &Engine{mode: mode, allow: allow}
+	e := &Engine{allow: allow}
+	e.mode.Store(int32(mode))
+	return e
 }
 
 // Mode returns the current mode.
-func (e *Engine) Mode() Mode { return e.mode }
+func (e *Engine) Mode() Mode { return Mode(e.mode.Load()) }
 
 // SetMode changes the current mode. Callers holding the same *Engine pointer
 // (e.g. the tool registry) observe the change without rebuilding.
-func (e *Engine) SetMode(m Mode) { e.mode = m }
+func (e *Engine) SetMode(m Mode) { e.mode.Store(int32(m)) }
 
 func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
+	mode := e.Mode()
+
 	// Plan mode's hard constraints (Bash denied even if allowlisted) take precedence over the allowlist.
-	if e.mode == ModePlan {
+	if mode == ModePlan {
 		return decidePlan(tool, args)
 	}
 
@@ -65,7 +73,7 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 		return Decision{Allow: true}
 	}
 
-	switch e.mode {
+	switch mode {
 	case ModeBypass:
 		return Decision{Allow: true}
 
