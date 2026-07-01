@@ -191,7 +191,10 @@ func run(cmd *cobra.Command, args []string) error {
 	allowedTools := append(append([]string{}, settings.AllowedTools...), flagAllowedTools...)
 
 	// Get authenticated SDK client.
-	sdkClient := lib.GetSDKClient()
+	sdkClient, err := lib.GetSDKClient()
+	if err != nil {
+		return err
+	}
 
 	// --resume with no argument opens the interactive session picker.
 	resumePicker := flagResume == resumePickSentinel
