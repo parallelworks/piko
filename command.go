@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -23,7 +24,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/lib/templates"
 	"github.com/parallelworks/core/internal/banner"
 	parallelworks "github.com/parallelworks/sdk/go/v7" //nolint:revive // needed for ChatMessage type
-	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 )
 
@@ -77,7 +77,7 @@ var Cmd = &cobra.Command{
 		pw code --allocation my-allocation org:openai/gpt-5.2
 	`),
 	Args: cobra.MaximumNArgs(2),
-	Run:  run,
+	RunE: run,
 }
 
 func init() {
@@ -134,7 +134,7 @@ func resolveWorkspace(flag string) (string, error) {
 	return ws, nil
 }
 
-func run(cmd *cobra.Command, args []string) {
+func run(cmd *cobra.Command, args []string) error {
 	// `--resume` with NoOptDefVal causes a space-separated id to land as a positional; reclaim it before treating remaining args as the model.
 	if flagResume == resumePickSentinel && len(args) > 0 && isSessionRef(args[0]) {
 		flagResume = args[0]
@@ -143,7 +143,7 @@ func run(cmd *cobra.Command, args []string) {
 
 	// At most one positional remains after the resume reclaim — the model id.
 	if len(args) > 1 {
-		log.Fatal().Msgf("too many arguments: expected at most a model id, got %d", len(args))
+		return fmt.Errorf("too many arguments: expected at most a model id, got %d", len(args))
 	}
 
 	// Resolve model from positional arg or flag.
@@ -154,7 +154,7 @@ func run(cmd *cobra.Command, args []string) {
 	// Resolve and validate the workspace (defaults to the current directory).
 	ws, err := resolveWorkspace(flagWorkspace)
 	if err != nil {
-		log.Fatal().Msg(err.Error())
+		return err
 	}
 
 	// Load config files.
@@ -176,16 +176,16 @@ func run(cmd *cobra.Command, args []string) {
 	}
 
 	if flagModel != "" && !strings.Contains(flagModel, "/") {
-		log.Fatal().Msgf("Invalid model format %q. Expected 'owner:provider/model-name'", flagModel)
+		return fmt.Errorf("invalid model format %q. Expected 'owner:provider/model-name'", flagModel)
 	}
 
 	mode, ok := permissions.ParseMode(flagPermissionMode)
 	if !ok {
-		log.Fatal().Msgf("Invalid permission mode %q. Must be: read-only, accept-edits, bypass-permissions, plan", flagPermissionMode)
+		return fmt.Errorf("invalid permission mode %q. Must be: read-only, accept-edits, bypass-permissions, plan", flagPermissionMode)
 	}
 
 	if flagOutputFormat != "text" && flagOutputFormat != "json" {
-		log.Fatal().Msgf("Invalid output format %q. Must be: text, json", flagOutputFormat)
+		return fmt.Errorf("invalid output format %q. Must be: text, json", flagOutputFormat)
 	}
 
 	allowedTools := append(append([]string{}, settings.AllowedTools...), flagAllowedTools...)
@@ -204,12 +204,12 @@ func run(cmd *cobra.Command, args []string) {
 		if sessionId == "latest" {
 			sessionId = LatestSessionId()
 			if sessionId == "" {
-				log.Fatal().Msg("No saved sessions found")
+				return errors.New("no saved sessions found")
 			}
 		}
 		session, msgs, err := LoadSession(sessionId)
 		if err != nil {
-			log.Fatal().Err(err).Msg("Failed to load session")
+			return err
 		}
 		resumeSessionId = session.Id
 		resumeMessages = msgs
@@ -229,17 +229,16 @@ func run(cmd *cobra.Command, args []string) {
 	// One-shot mode with prompt flag.
 	if flagPrompt != "" {
 		if flagModel == "" {
-			log.Fatal().Msg("Model is required for one-shot mode. Specify as positional arg or --model flag.")
+			return errors.New("model is required for one-shot mode. Specify as positional arg or --model flag.")
 		}
 		if chats.IsOrgModel(flagModel) && flagAllocation == "" {
-			log.Fatal().Msgf("An allocation is required for org provider models. Use --allocation to specify one. Run '%s code' without --prompt to browse available allocations interactively.", lib.ProgramName())
+			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s code' without --prompt to browse available allocations interactively.", lib.ProgramName())
 		}
-		runOneShot(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, resumeSessionId, resumeMessages)
-		return
+		return runOneShot(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, resumeSessionId, resumeMessages)
 	}
 
 	// Interactive TUI mode.
-	runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, resumeSessionId, resumeMessages, resumePicker)
+	return runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, resumeSessionId, resumeMessages, resumePicker)
 }
 
 // ChatMessageAlias is re-exported for session loading.
@@ -280,7 +279,7 @@ func slashCommandInfos(custom map[string]CustomCommand) []tui.SlashCommandInfo {
 	return infos
 }
 
-func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeMessages []ChatMessageAlias) {
+func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeMessages []ChatMessageAlias) error {
 	if sessionId == "" {
 		sessionId = NewSessionId()
 		now := time.Now()
@@ -339,7 +338,7 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 
 	content, err := agent.RunTurn(ctx, flagPrompt)
 	if err != nil {
-		log.Fatal().Err(err).Msg("Agent error")
+		return err
 	}
 
 	if flagOutputFormat == "json" {
@@ -352,9 +351,10 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 			fmt.Printf("Resume:  %s code --resume %s -m %s\n", lib.ProgramName(), sessionId, flagModel)
 		}
 	}
+	return nil
 }
 
-func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeMessages []ChatMessageAlias, resumePicker bool) {
+func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeMessages []ChatMessageAlias, resumePicker bool) error {
 	if sessionId == "" {
 		sessionId = NewSessionId()
 		// In picker mode, don't persist a stub session yet — the user may resume
@@ -457,7 +457,7 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 
 	prog = tea.NewProgram(m, tea.WithContext(ctx))
 	if _, err := prog.Run(); err != nil {
-		log.Fatal().Err(err).Msg("Error running agent TUI")
+		return err
 	}
 
 	// On exit, tell the user how to pick this conversation back up — whenever a
@@ -465,6 +465,7 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 	if agent.Interacted() {
 		fmt.Printf("\nResume this conversation:  %s code --resume %s\n", lib.ProgramName(), agent.SessionId())
 	}
+	return nil
 }
 
 // JSONOutput is the structured output for --output json mode.
