@@ -1,0 +1,812 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/viewport"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// FSModel is the full-screen (alt-screen) renderer for pw code. It shares the
+// agent contract, event messages, and rendering helpers with the inline Model
+// but owns a scrollable transcript instead of committing to native scrollback.
+type FSModel struct {
+	composer
+	client *parallelworks.Client
+
+	ctx        context.Context
+	cancelTurn context.CancelFunc
+	banner     string
+
+	state agentState
+
+	// Transcript items are pointers so streamed text, tool results, and collapse
+	// state can be mutated in place and re-rendered.
+	items     []transcriptItem
+	streaming *assistantItem
+	lastTool  *toolItem
+	follow    bool
+	mdDirty   bool
+	tickArmed bool
+
+	turnStart        time.Time // when the current turn began, for the activity indicator
+	turnCount        int       // varies the activity word across turns
+	turnProducedText bool      // any assistant text committed this turn (else show an empty-response notice)
+
+	vp      viewport.Model
+	spinner spinner.Model
+
+	width  int
+	height int
+
+	agentEvents <-chan any
+
+	allocationList   []parallelworks.Allocation
+	allocationCursor int
+
+	sessionList   []SessionInfo
+	sessionCursor int
+
+	pendingPrompt string
+	queued        []string
+
+	askQuestion    string
+	askHeader      string
+	askOptions     []AskOption
+	askMultiSelect bool
+	askCursor      int
+	askSelected    map[int]bool
+	askOther       bool
+	askResponseCh  chan<- string
+	confirmCh      chan<- ConfirmResult
+	confirmCursor  int
+
+	searching     bool
+	searchQuery   string
+	searchMatches []int      // content line indices containing the query (for jump nav)
+	searchRanges  [][][2]int // per-line display-column match ranges (for highlighting)
+	searchIdx     int
+
+	// mouse text selection
+	mouseOn    bool
+	selecting  bool
+	selShown   bool // a selection is rendered (during a drag, or until the next click)
+	selAnchor  cell
+	selCursor  cell
+	selText    string // text captured at selection time; a mismatch means the rows shifted
+	copyNote   string
+	baseLines  []string     // rendered transcript lines before search/selection overlays
+	plainLines []string     // ANSI-stripped visible (truncated) lines, for search/link mapping
+	plainFull  []string     // ANSI-stripped untruncated lines, for selection copy
+	lineLinks  [][]linkSpan // per-line OSC 8 hyperlink column spans
+	lineOwner  []int        // per content line → items index (-1 for blank separators)
+
+	footerCache string // footer rendered once by relayout, reused by View
+	reflowGen   int    // guards debounced resize reflows against stale timers
+
+	quitting   bool
+	exitArmed  bool
+	exitArmGen int
+}
+
+// NewFullscreenModel creates the full-screen agent TUI model.
+func NewFullscreenModel(cfg Config) FSModel {
+	DetectColorScheme()
+
+	ta := textarea.New()
+	ta.Placeholder = "Type a message (or /help for commands)..."
+	ta.ShowLineNumbers = false
+	ta.Prompt = ""
+	ta.CharLimit = 0
+	ta.DynamicHeight = true
+	ta.MinHeight = minInputHeight
+	ta.MaxHeight = maxInputHeight
+	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
+	styles := textarea.DefaultStyles(mdDark)
+	styles.Focused.CursorLine = styles.Focused.CursorLine.UnsetBackground()
+	styles.Blurred.CursorLine = styles.Blurred.CursorLine.UnsetBackground()
+	ta.SetStyles(styles)
+	ta.Focus()
+
+	sp := spinner.New()
+	sp.Spinner = spinner.Dot
+	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
+
+	vp := viewport.New()
+
+	baseCtx := cfg.Ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+
+	initialState := stateReady
+	var sessions []SessionInfo
+	if cfg.ResumePicker {
+		ta.Blur()
+		initialState = stateSessionSelect
+		sessions = cfg.Agent.ResumableSessions()
+	} else if cfg.Agent.Model() == "" {
+		ta.Blur()
+		initialState = stateLoadingModels
+	}
+
+	history := cfg.Agent.LoadInputHistory()
+	if cfg.ResumeHistory {
+		history = seedFromConversation(history, cfg.Agent.ConversationHistory())
+	}
+
+	m := FSModel{
+		composer: composer{
+			agent:        cfg.Agent,
+			textarea:     ta,
+			commands:     cfg.Commands,
+			inputHistory: history,
+			historyIdx:   len(history),
+		},
+		client:      cfg.Client,
+		ctx:         baseCtx,
+		banner:      cfg.Banner,
+		state:       initialState,
+		sessionList: sessions,
+		spinner:     sp,
+		vp:          vp,
+		follow:      true,
+		mouseOn:     !mouseDisabled(),
+	}
+	if cfg.Banner != "" {
+		m.items = append(m.items, &bannerItem{text: cfg.Banner})
+	}
+	if cfg.ResumeHistory {
+		m.seedHistory(cfg.Agent.ConversationHistory())
+	}
+	return m
+}
+
+func (m FSModel) Init() tea.Cmd {
+	cmds := []tea.Cmd{textarea.Blink}
+	if m.agent.Model() == "" && !m.startingInPicker() {
+		cmds = append(cmds, m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
+	}
+	return tea.Batch(cmds...)
+}
+
+func (m FSModel) startingInPicker() bool {
+	return m.state == stateSessionSelect
+}
+
+// Update dispatches to update and then relayouts so the viewport height tracks
+// the current footer (input box, pickers, status line).
+func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	next, cmd := m.update(msg)
+	fm, ok := next.(FSModel)
+	if !ok {
+		return next, cmd
+	}
+	// Any state with mouse reporting off (a picker or modal) will never deliver a
+	// button-release, so drop an in-progress drag on entry — otherwise the next
+	// hover after returning to ready would extend a phantom selection.
+	if fm.mouseMode() == tea.MouseModeNone {
+		fm.selecting = false
+		fm.selShown = false
+	}
+	// Pure hover motion (no drag in progress) can't change the layout and fires
+	// continuously under MouseModeAllMotion, so skip the relayout for it.
+	if _, isMotion := msg.(tea.MouseMotionMsg); isMotion && !fm.selecting {
+		return fm, cmd
+	}
+	fm.relayout()
+	return fm, cmd
+}
+
+func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		return m.handleKey(msg)
+
+	case tea.PasteMsg:
+		if m.state != stateReady && (m.state != stateAskUser || !m.askOther) {
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.textarea, cmd = m.textarea.Update(msg)
+		if m.state == stateReady {
+			m.refreshFileMatches()
+		}
+		return m, cmd
+
+	case tea.WindowSizeMsg:
+		first := m.width == 0
+		m.width = msg.Width
+		m.height = msg.Height
+		m.textarea.SetWidth(max(msg.Width-6, 12))
+		// Rewrapping at a new width shifts every line, invalidating a selection's
+		// stored rows.
+		m.clearSelection()
+		// Reflow immediately on the first size (so resumed content wraps right
+		// away), but debounce subsequent resizes so a drag doesn't re-run glamour
+		// on every intermediate width.
+		if first {
+			m.reflowMarkdown()
+		}
+		m.rebuild()
+		m.reflowGen++
+		gen := m.reflowGen
+		return m, tea.Tick(reflowDebounce, func(time.Time) tea.Msg { return fsReflowMsg{gen: gen} })
+
+	case fsReflowMsg:
+		if msg.gen == m.reflowGen {
+			m.reflowMarkdown()
+			m.rebuild()
+		}
+		return m, nil
+
+	case tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		return m.handleMouse(msg)
+
+	case spinner.TickMsg:
+		if m.agentEvents != nil || m.state == stateLoadingAllocations || m.state == stateLoadingModels {
+			var cmd tea.Cmd
+			m.spinner, cmd = m.spinner.Update(msg)
+			return m, cmd
+		}
+		return m, nil
+
+	case fsBatchTickMsg:
+		m.tickArmed = false
+		if m.mdDirty {
+			m.mdDirty = false
+			m.refreshStreaming()
+			m.rebuild()
+		}
+		return m, nil
+
+	case fsCopiedMsg:
+		if msg.err != nil {
+			m.copyNote = "copy unavailable"
+		} else {
+			m.copyNote = fmt.Sprintf("copied %d chars", msg.n)
+		}
+		return m, nil
+
+	case exitDisarmMsg:
+		if m.exitArmed && msg.gen == m.exitArmGen {
+			m.exitArmed = false
+		}
+		return m, nil
+
+	case agentStartedMsg:
+		// If the turn was interrupted before this late start arrived, cancelTurn
+		// is already cleared; ignore it so the UI doesn't re-enter streaming.
+		if m.cancelTurn == nil {
+			return m, nil
+		}
+		m.agentEvents = msg.events
+		m.state = stateStreaming
+		m.turnStart = time.Now()
+		m.turnCount++
+		m.turnProducedText = false
+		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(m.agentEvents))
+
+	case agentStreamChunkMsg:
+		if m.agentEvents == nil {
+			return m, nil
+		}
+		m.appendStream(msg.Content)
+		if m.state != stateConfirm && m.state != stateAskUser {
+			m.state = stateStreaming
+		}
+		return m, tea.Batch(m.armTick(), readNextAgentEvent(m.agentEvents))
+
+	case agentToolStartMsg:
+		if m.agentEvents == nil {
+			return m, nil
+		}
+		m.finalizeStreaming()
+		t := &toolItem{name: msg.Name, args: msg.Args}
+		t.collapsed = t.collapsible(m.contentWidth())
+		m.items = append(m.items, t)
+		m.lastTool = t
+		if m.state != stateConfirm && m.state != stateAskUser {
+			m.state = stateToolExec
+		}
+		m.rebuild()
+		return m, readNextAgentEvent(m.agentEvents)
+
+	case agentToolEndMsg:
+		if m.agentEvents == nil {
+			return m, nil
+		}
+		if m.lastTool != nil {
+			m.lastTool.result = msg.Result
+			m.lastTool.isError = msg.IsError
+			m.lastTool.done = true
+			m.lastTool.collapsed = m.lastTool.collapsible(m.contentWidth())
+		}
+		m.rebuild()
+		return m, readNextAgentEvent(m.agentEvents)
+
+	case agentTurnDoneMsg:
+		if m.agentEvents == nil {
+			return m, nil
+		}
+		if m.streaming != nil && strings.TrimSpace(m.streaming.raw) == "" && msg.Content != "" {
+			m.streaming.raw = msg.Content
+		}
+		m.finalizeStreaming()
+		m.currentToolReset()
+		m.agentEvents = nil
+		m.turnStart = time.Time{}
+		m.releaseTurn()
+		m.state = stateReady
+		m.textarea.Focus()
+		if !m.turnProducedText {
+			m.addNotice("  (empty response from model)", dimStyle)
+		}
+		m.addNotice(fmt.Sprintf("  [%s · %d iterations]", m.agent.UsageStatusLine(), msg.Iterations), dimStyle)
+		m.rebuild()
+		return m.drainQueue(nil)
+
+	case agentErrorMsg:
+		if m.agentEvents == nil {
+			return m, nil
+		}
+		m.finalizeStreaming()
+		m.agentEvents = nil
+		m.turnStart = time.Time{}
+		m.releaseTurn()
+		m.state = stateReady
+		m.textarea.Focus()
+		m.addNotice("Agent error: "+msg.Err.Error(), errorStyle)
+		if len(m.queued) > 0 {
+			m.queued = nil
+			m.addNotice("  (discarded queued messages)", dimStyle)
+		}
+		m.rebuild()
+		return m, nil
+
+	case modelsLoadedMsg:
+		m.modelListAll = msg.Models
+		m.modelList = msg.Models
+		m.modelFilter = ""
+		m.modelCursor = 0
+		m.state = stateModelSelect
+		return m, nil
+
+	case modelsErrMsg:
+		m.state = stateReady
+		m.textarea.Focus()
+		m.addNotice("Error fetching models: "+msg.Err.Error(), errorStyle)
+		m.rebuild()
+		return m, nil
+
+	case allocationsLoadedMsg:
+		if len(msg.Allocations) == 0 {
+			m.state = stateReady
+			m.pendingPrompt = ""
+			m.textarea.Focus()
+			m.addNotice("No allocations available. Contact your org admin to get access to an allocation.", errorStyle)
+			m.rebuild()
+			return m, nil
+		}
+		m.allocationList = msg.Allocations
+		m.allocationCursor = 0
+		m.state = stateAllocationSelect
+		return m, nil
+
+	case allocationsErrMsg:
+		m.state = stateReady
+		m.pendingPrompt = ""
+		m.textarea.Focus()
+		m.addNotice("Error fetching allocations: "+msg.Err.Error(), errorStyle)
+		m.rebuild()
+		return m, nil
+
+	case AskUserRequestMsg:
+		m.state = stateAskUser
+		m.askQuestion = msg.Question
+		m.askHeader = msg.Header
+		m.askOptions = msg.Options
+		m.askMultiSelect = msg.MultiSelect
+		m.askResponseCh = msg.Response
+		m.askCursor = 0
+		m.askSelected = map[int]bool{}
+		m.askOther = len(msg.Options) == 0
+		if m.askOther {
+			m.textarea.SetValue("")
+			m.textarea.Placeholder = "Answer the question above..."
+			m.textarea.Focus()
+		} else {
+			m.textarea.Blur()
+		}
+		return m, nil
+
+	case ConfirmRequestMsg:
+		if m.agentEvents == nil {
+			msg.Result <- ConfirmResult{Allowed: false}
+			return m, nil
+		}
+		m.state = stateConfirm
+		m.confirmCh = msg.Result
+		m.confirmCursor = 0
+		m.addNotice(
+			errorStyle.Render("Permission approval required")+"\n"+
+				dimStyle.Render("  Tool          ")+"Bash\n"+
+				dimStyle.Render("  Mode          ")+m.agent.PermissionModeString()+"\n"+
+				dimStyle.Render("  Reason        ")+msg.Reason+"\n"+
+				dimStyle.Render("  Command       ")+msg.Command,
+			lipgloss.NewStyle(),
+		)
+		m.rebuild()
+		return m, readNextAgentEvent(m.agentEvents)
+	}
+
+	return m, nil
+}
+
+// clearSelection drops any active mouse selection; the transcript changed, so a
+// selection anchored to old line indices would highlight the wrong text.
+func (m *FSModel) clearSelection() {
+	m.selecting = false
+	m.selShown = false
+}
+
+func (m *FSModel) appendStream(chunk string) {
+	if m.streaming == nil {
+		m.streaming = &assistantItem{model: m.agent.Model(), streaming: true}
+		m.items = append(m.items, m.streaming)
+	}
+	m.streaming.raw += chunk
+	m.mdDirty = true
+}
+
+// renderAssistant (re)renders an assistant message's markdown at width w. While
+// streaming, a code fence left open mid-stream is shown as dim preformatted text
+// to avoid flicker; the final render does the proper highlight.
+func renderAssistant(a *assistantItem, w int) {
+	if a.raw == "" {
+		a.rendered = ""
+		return
+	}
+	if a.streaming && strings.Count(a.raw, "```")%2 == 1 {
+		a.rendered = dimStyle.Render(a.raw)
+		return
+	}
+	a.rendered = RenderMarkdown(a.raw, w)
+}
+
+// refreshStreaming re-renders only the in-flight assistant message.
+func (m *FSModel) refreshStreaming() {
+	if m.streaming != nil {
+		renderAssistant(m.streaming, m.contentWidth())
+	}
+}
+
+func (m *FSModel) finalizeStreaming() {
+	if m.streaming == nil {
+		return
+	}
+	if strings.TrimSpace(m.streaming.raw) == "" {
+		// Drop an empty streaming placeholder so it leaves no blank block.
+		m.items = m.dropItem(m.streaming)
+		m.streaming = nil
+		return
+	}
+	m.streaming.streaming = false
+	renderAssistant(m.streaming, m.contentWidth())
+	m.turnProducedText = true
+	m.streaming = nil
+}
+
+// reflowMarkdown re-renders every assistant message at the current width, so a
+// resize — or the first size after a resumed session was seeded at the fallback
+// width — rewraps the transcript to fill the window.
+func (m *FSModel) reflowMarkdown() {
+	w := m.contentWidth()
+	for _, it := range m.items {
+		if a, ok := it.(*assistantItem); ok {
+			renderAssistant(a, w)
+		}
+	}
+}
+
+func (m *FSModel) dropItem(target transcriptItem) []transcriptItem {
+	out := m.items[:0:0]
+	for _, it := range m.items {
+		if it != target {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func (m *FSModel) currentToolReset() { m.lastTool = nil }
+
+func (m *FSModel) addNotice(text string, style lipgloss.Style) {
+	m.items = append(m.items, &noticeItem{text: text, style: style})
+}
+
+// armTick schedules a markdown batch tick if one isn't already pending.
+func (m *FSModel) armTick() tea.Cmd {
+	if m.tickArmed {
+		return nil
+	}
+	m.tickArmed = true
+	return tea.Tick(30*time.Millisecond, func(time.Time) tea.Msg { return fsBatchTickMsg{} })
+}
+
+// rebuild re-renders every transcript item into the viewport content, keeping
+// the view pinned to the bottom when following the tail.
+func (m *FSModel) rebuild() {
+	w := m.contentWidth()
+	var lines []string
+	var owners []int
+	for i, it := range m.items {
+		if i > 0 {
+			lines = append(lines, "")
+			owners = append(owners, -1)
+		}
+		rendered := it.render(w)
+		lines = append(lines, rendered...)
+		for range rendered {
+			owners = append(owners, i)
+		}
+	}
+	m.lineOwner = owners
+	maxW := m.lineW()
+	m.baseLines = make([]string, len(lines))
+	m.plainLines = make([]string, len(lines))
+	m.plainFull = make([]string, len(lines))
+	m.lineLinks = make([][]linkSpan, len(lines))
+	for i, ln := range lines {
+		m.plainFull[i] = ansi.Strip(ln)
+		ln = ansi.Truncate(ln, maxW, "…")
+		m.baseLines[i] = ln
+		m.plainLines[i] = ansi.Strip(ln)
+		m.lineLinks[i] = extractLinkSpans(ln)
+	}
+	m.refreshSearch()
+	m.applyOverlays()
+}
+
+// applyOverlays paints search matches and the active mouse selection onto the
+// base transcript lines and pushes the result to the viewport. It is cheap
+// enough to call on every drag motion without re-rendering the items.
+func (m *FSModel) applyOverlays() {
+	out := make([]string, len(m.baseLines))
+	copy(out, m.baseLines)
+
+	if m.searching && m.searchQuery != "" {
+		curLine := -1
+		if len(m.searchMatches) > 0 && m.searchIdx < len(m.searchMatches) {
+			curLine = m.searchMatches[m.searchIdx]
+		}
+		for i := range out {
+			if i < len(m.searchRanges) && len(m.searchRanges[i]) > 0 {
+				// The current match stands out (reverse); the rest are underlined.
+				on := underlineOn
+				if i == curLine {
+					on = reverseOn
+				}
+				out[i] = highlightRanges(out[i], m.searchRanges[i], on)
+			}
+		}
+	}
+
+	// A completed selection whose captured text no longer matches the content at
+	// its rows means the transcript re-wrapped (streaming, reflow, item changes);
+	// drop it rather than paint the highlight onto the wrong text. Skipped during
+	// an active drag, when selText isn't set yet.
+	if m.selShown && !m.selecting && m.selectionText(m.selAnchor, m.selCursor) != m.selText {
+		m.selShown = false
+	}
+
+	if m.selShown {
+		a, b := m.selAnchor, m.selCursor
+		if a.row > b.row || (a.row == b.row && a.col > b.col) {
+			a, b = b, a
+		}
+		for row := max(a.row, 0); row <= b.row && row < len(out); row++ {
+			start, end := 0, ansi.StringWidth(m.plainLines[row])
+			if row == a.row {
+				start = a.col
+			}
+			if row == b.row {
+				end = b.col
+			}
+			if end > start {
+				out[row] = highlightRanges(out[row], [][2]int{{start, end}}, reverseOn)
+			}
+		}
+	}
+
+	m.vp.SetContent(strings.Join(out, "\n"))
+	if m.follow {
+		m.vp.GotoBottom()
+	}
+}
+
+// relayout keeps the viewport sized to whatever space the footer leaves.
+func (m *FSModel) relayout() {
+	if m.width <= 0 || m.height <= 0 {
+		return
+	}
+	// Render the footer once here and let View reuse it, rather than building it
+	// twice per frame (measure + draw).
+	m.footerCache = m.footerView()
+	m.vp.SetWidth(m.width)
+	m.vp.SetHeight(max(m.height-lipgloss.Height(m.footerCache), 1))
+	if m.follow {
+		m.vp.GotoBottom()
+	}
+}
+
+func (m FSModel) contentWidth() int {
+	if m.width <= 0 {
+		return 76
+	}
+	return max(m.width-2, 20)
+}
+
+func (m FSModel) lineW() int {
+	if m.width < 2 {
+		return 1
+	}
+	return m.width - 1
+}
+
+func (m *FSModel) releaseTurn() {
+	if m.cancelTurn != nil {
+		m.cancelTurn()
+		m.cancelTurn = nil
+	}
+}
+
+func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
+	m.releaseTurn()
+	m.finalizeStreaming()
+	m.agentEvents = nil
+	m.turnStart = time.Time{}
+	m.state = stateReady
+	m.textarea.Focus()
+	if len(m.queued) > 0 {
+		m.queued = nil
+		m.addNotice("  (interrupted — discarded queued messages)", dimStyle)
+	} else {
+		m.addNotice("  (interrupted)", dimStyle)
+	}
+	m.rebuild()
+	return m, nil
+}
+
+func (m FSModel) startTurn(echoUser, prompt string) (tea.Model, tea.Cmd) {
+	if echoUser != "" {
+		m.items = append(m.items, &userItem{text: echoUser})
+	}
+	m.follow = true
+	if chats.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
+		m.pendingPrompt = prompt
+		m.textarea.Blur()
+		m.state = stateLoadingAllocations
+		m.rebuild()
+		return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
+	}
+	m.state = stateStreaming
+	turnCtx, cancel := context.WithCancel(m.ctx)
+	m.cancelTurn = cancel
+	m.rebuild()
+	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt))
+}
+
+func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
+	if strings.HasPrefix(text, "/") {
+		parts := strings.SplitN(text[1:], " ", 2)
+		cmdName := parts[0]
+		cmdArgs := ""
+		if len(parts) > 1 {
+			cmdArgs = strings.TrimSpace(parts[1])
+		}
+		switch {
+		case cmdName == "model" && cmdArgs == "":
+			m.textarea.Blur()
+			m.state = stateLoadingModels
+			return m, tea.Batch(m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
+		case cmdName == "allocation" && cmdArgs == "":
+			m.textarea.Blur()
+			m.state = stateLoadingAllocations
+			return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
+		case cmdName == "resume":
+			m.sessionList = m.agent.ResumableSessions()
+			m.sessionCursor = 0
+			m.textarea.Blur()
+			m.state = stateSessionSelect
+			return m, nil
+		}
+
+		if prompt, ok := m.agent.ResolveCustomCommand(cmdName, cmdArgs); ok {
+			echo := "/" + cmdName + " " + cmdArgs
+			return m.startTurn(echo, prompt)
+		}
+
+		result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
+		if err != nil {
+			m.addNotice("Error: "+err.Error(), errorStyle)
+			m.rebuild()
+			return m, nil
+		}
+		if cmdName == "clear" {
+			m.clearSelection()
+			m.items = nil
+			m.streaming = nil
+			m.lastTool = nil
+			if m.banner != "" {
+				m.items = append(m.items, &bannerItem{text: m.banner})
+			}
+			m.addNotice(result, dimStyle)
+			m.follow = true
+			m.rebuild()
+			return m, nil
+		}
+		m.addNotice(result, lipgloss.NewStyle())
+		m.rebuild()
+		return m, nil
+	}
+
+	return m.startTurn(text, text)
+}
+
+func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
+	var model tea.Model = m
+	for {
+		cur, ok := model.(FSModel)
+		if !ok || cur.state != stateReady || len(cur.queued) == 0 {
+			break
+		}
+		next := cur.queued[0]
+		cur.queued = cur.queued[1:]
+		var cmd tea.Cmd
+		model, cmd = cur.submitMessage(next)
+		if cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	if len(cmds) == 0 {
+		return model, nil
+	}
+	return model, tea.Batch(cmds...)
+}
+
+// seedHistory converts a resumed conversation into transcript items.
+func (m *FSModel) seedHistory(items []HistoryItem) {
+	for _, it := range items {
+		switch it.Kind {
+		case "user":
+			m.items = append(m.items, &userItem{text: it.Text})
+		case "assistant":
+			a := &assistantItem{model: m.agent.Model(), raw: it.Text}
+			a.rendered = RenderMarkdown(it.Text, m.contentWidth())
+			m.items = append(m.items, a)
+		case "tool_call":
+			t := &toolItem{name: it.ToolName, args: it.ToolArgs}
+			t.collapsed = t.collapsible(m.contentWidth())
+			m.items = append(m.items, t)
+			m.lastTool = t
+		case "tool_result":
+			if m.lastTool != nil {
+				m.lastTool.result = it.Text
+				m.lastTool.done = true
+				m.lastTool.collapsed = m.lastTool.collapsible(m.contentWidth())
+			}
+		}
+	}
+	m.lastTool = nil
+}

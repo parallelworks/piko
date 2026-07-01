@@ -1,0 +1,667 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+	"unicode/utf8"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+func sizedFS(t *testing.T, m FSModel, w, h int) FSModel {
+	t.Helper()
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+	return updated.(FSModel)
+}
+
+func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	for _, st := range []agentState{
+		stateReady, stateStreaming, stateToolExec, stateAskUser,
+		stateConfirm, stateLoadingAllocations, stateModelSelect, stateSessionSelect,
+	} {
+		m.state = st
+		v := m.View()
+		if v.Content == "" {
+			t.Errorf("View() empty in state %d", st)
+		}
+		if !v.AltScreen {
+			t.Errorf("View() not alt-screen in state %d", st)
+		}
+	}
+}
+
+func TestFSMouseModeGatedByModal(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+
+	m.state = stateStreaming
+	if got := m.View().MouseMode; got != tea.MouseModeAllMotion {
+		t.Errorf("streaming MouseMode = %v, want AllMotion", got)
+	}
+
+	m.state = stateModelSelect
+	if got := m.View().MouseMode; got != tea.MouseModeNone {
+		t.Errorf("modal MouseMode = %v, want None", got)
+	}
+}
+
+// TestFSViewNeverExceedsBounds is the full-screen analog of the inline
+// TestViewNeverWraps: no line may exceed the width and the frame may not exceed
+// the height.
+func TestFSViewNeverExceedsBounds(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	for _, dim := range [][2]int{{80, 24}, {40, 12}, {120, 40}, {30, 8}} {
+		w, h := dim[0], dim[1]
+		m = sizedFS(t, m, w, h)
+		m.state = stateReady
+		lines := strings.Split(m.View().Content, "\n")
+		if len(lines) > h {
+			t.Errorf("%dx%d: view has %d lines, exceeds height", w, h, len(lines))
+		}
+		for i, ln := range lines {
+			if got := ansi.StringWidth(ln); got > w {
+				t.Errorf("%dx%d: line %d width %d exceeds %d: %q", w, h, i, got, w, ansi.Strip(ln))
+			}
+		}
+	}
+}
+
+func TestFSIncrementalMarkdown(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+
+	ch := make(chan any)
+	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	for _, chunk := range []string{"# Title\n\n", "**bold** ", "text"} {
+		next, _ := m.Update(agentStreamChunkMsg{Content: chunk})
+		m = next.(FSModel)
+	}
+	// Before the batch tick, nothing is re-rendered yet.
+	ticked, _ := m.Update(fsBatchTickMsg{})
+	m = ticked.(FSModel)
+
+	if m.streaming == nil {
+		t.Fatal("streaming item missing after chunks")
+	}
+	plain := ansi.Strip(m.streaming.rendered)
+	if !strings.Contains(plain, "Title") || !strings.Contains(plain, "bold") {
+		t.Errorf("streaming markdown not rendered: %q", plain)
+	}
+}
+
+func TestFSFencedCodeGuard(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	// An unterminated code fence must not panic and must keep the code text.
+	next, _ := m.Update(agentStreamChunkMsg{Content: "```go\nfmt.Println(1)"})
+	m = next.(FSModel)
+	ticked, _ := m.Update(fsBatchTickMsg{})
+	m = ticked.(FSModel)
+
+	if m.streaming == nil || !strings.Contains(ansi.Strip(m.streaming.rendered), "Println") {
+		t.Errorf("fenced-code guard dropped content: %+v", m.streaming)
+	}
+}
+
+func TestFSCollapseToggle(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	var big strings.Builder
+	for range 30 {
+		big.WriteString("line\n")
+	}
+	args := `{"content":"` + strings.ReplaceAll(big.String(), "\n", `\n`) + `"}`
+	s, _ := m.Update(agentToolStartMsg{Name: "WriteFile", Args: args})
+	m = s.(FSModel)
+	e, _ := m.Update(agentToolEndMsg{Name: "WriteFile", Result: "ok"})
+	m = e.(FSModel)
+
+	if m.lastTool == nil || !m.lastTool.collapsed {
+		t.Fatalf("large tool block should start collapsed: %+v", m.lastTool)
+	}
+	collapsedLines := len(m.lastTool.render(m.contentWidth()))
+
+	k, _ := m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	m = k.(FSModel)
+	if m.lastTool.collapsed {
+		t.Error("ctrl+o did not expand the tool block")
+	}
+	if got := len(m.lastTool.render(m.contentWidth())); got <= collapsedLines {
+		t.Errorf("expanded block (%d lines) not larger than collapsed (%d)", got, collapsedLines)
+	}
+}
+
+func TestFSDragSelectCopy(t *testing.T) {
+	var captured string
+	orig := clipboardWrite
+	clipboardWrite = func(s string) error { captured = s; return nil }
+	defer func() { clipboardWrite = orig }()
+
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.items = []transcriptItem{&noticeItem{text: "hello world", style: lipgloss.NewStyle()}}
+	m.follow = true
+	m.rebuild()
+
+	click, _ := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	m = click.(FSModel)
+	motion, _ := m.Update(tea.MouseMotionMsg{X: 5, Y: 0, Button: tea.MouseLeft})
+	m = motion.(FSModel)
+	// The selection is visibly highlighted during the drag.
+	if !strings.Contains(m.View().Content, reverseOn) {
+		t.Error("drag selection not highlighted")
+	}
+	_, cmd := m.Update(tea.MouseReleaseMsg{X: 5, Y: 0, Button: tea.MouseLeft})
+	if cmd == nil {
+		t.Fatal("release produced no copy command")
+	}
+	cmd()
+
+	if captured != "hello" {
+		t.Errorf("copied %q, want %q", captured, "hello")
+	}
+}
+
+func TestFSSearchHighlight(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.items = []transcriptItem{&noticeItem{text: "the quick brown fox", style: lipgloss.NewStyle()}}
+	m.follow = true
+	m.rebuild()
+
+	k, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
+	m = k.(FSModel)
+	for _, r := range "brown" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r})
+		m = u.(FSModel)
+	}
+	if !strings.Contains(m.View().Content, reverseOn) {
+		t.Errorf("search did not highlight the match:\n%q", m.View().Content)
+	}
+
+	// Escape clears the highlight.
+	esc, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = esc.(FSModel)
+	if strings.Contains(m.View().Content, reverseOn) {
+		t.Error("search highlight not cleared on esc")
+	}
+}
+
+func TestFSLinkExtraction(t *testing.T) {
+	styled := "see " + ansi.SetHyperlink("https://example.com/x") + "link" + ansi.ResetHyperlink() + " end"
+	spans := extractLinkSpans(styled)
+	if len(spans) != 1 {
+		t.Fatalf("got %d spans, want 1", len(spans))
+	}
+	if spans[0].url != "https://example.com/x" {
+		t.Errorf("url = %q", spans[0].url)
+	}
+	// "see " is 4 columns, "link" is 4 wide.
+	if spans[0].start != 4 || spans[0].end != 8 {
+		t.Errorf("span cols = [%d,%d), want [4,8)", spans[0].start, spans[0].end)
+	}
+}
+
+func TestFSActivityIndicator(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", inTok: 2300, outTok: 850}})
+	m = sizedFS(t, m, 80, 24)
+
+	// Idle: no activity line.
+	if strings.Contains(m.View().Content, "esc to interrupt") {
+		t.Error("activity line shown while idle")
+	}
+
+	ch := make(chan any)
+	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	out := m.View().Content
+	if !strings.Contains(out, "esc to interrupt") {
+		t.Errorf("activity line missing while streaming:\n%s", out)
+	}
+	if !strings.Contains(out, "↑2.3k ↓850 tokens") {
+		t.Errorf("activity line missing token counts:\n%s", out)
+	}
+	// The rotating word should be one of the whimsical set.
+	found := false
+	for _, w := range activityWords {
+		if strings.Contains(out, w) {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Errorf("activity line missing a status word:\n%s", out)
+	}
+}
+
+func TestInlineCodeIsForegroundOnly(t *testing.T) {
+	DetectColorScheme()
+	out := RenderMarkdown("use `TodoWrite` now", 40)
+	// glamour's default inline-code background block (236) must be gone.
+	if strings.Contains(out, "48;5;236") {
+		t.Errorf("inline code still renders a background block:\n%q", out)
+	}
+	if !strings.Contains(ansi.Strip(out), "TodoWrite") {
+		t.Errorf("inline code word missing: %q", ansi.Strip(out))
+	}
+}
+
+func TestFSHighlightUniformOverStyledSpan(t *testing.T) {
+	// A line with an inline-code span (its own fg color) fully highlighted.
+	code := "\x1b[38;5;117m"
+	line := "call " + code + "TodoWrite" + sgrReset + " now"
+	out := highlightRanges(line, [][2]int{{0, ansi.StringWidth(ansi.Strip(line))}}, reverseOn)
+
+	if !strings.Contains(out, reverseOn) {
+		t.Error("expected reverse-video highlight")
+	}
+	// The span's own color must be suppressed inside the highlight so the whole
+	// selection inverts uniformly instead of showing a mismatched block.
+	if strings.Contains(out, code) {
+		t.Errorf("styled span's color leaked into a full highlight:\n%q", out)
+	}
+	// The visible text must survive intact.
+	if got := ansi.Strip(out); got != "call TodoWrite now" {
+		t.Errorf("highlight altered text: %q", got)
+	}
+}
+
+func TestFSHighlightRestoresStyleAfterRange(t *testing.T) {
+	// Highlight only the first word; the colored span after must keep its color.
+	code := "\x1b[38;5;117m"
+	line := "hi " + code + "code" + sgrReset
+	out := highlightRanges(line, [][2]int{{0, 2}}, reverseOn)
+	if !strings.Contains(out, code) {
+		t.Errorf("color outside the highlight was dropped:\n%q", out)
+	}
+	if got := ansi.Strip(out); got != "hi code" {
+		t.Errorf("text altered: %q", got)
+	}
+}
+
+func fsMaxWidth(lines []string) int {
+	w := 0
+	for _, l := range lines {
+		if x := ansi.StringWidth(l); x > w {
+			w = x
+		}
+	}
+	return w
+}
+
+func TestFSReflowOnResize(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m.items = []transcriptItem{&assistantItem{model: "m", raw: strings.Repeat("word ", 50)}}
+
+	m = sizedFS(t, m, 40, 20)
+	narrow := fsMaxWidth(m.plainLines)
+	m = sizedFS(t, m, 120, 20)
+	// The resize reflow is debounced; fire its timer.
+	r, _ := m.Update(fsReflowMsg{gen: m.reflowGen})
+	m = r.(FSModel)
+	wide := fsMaxWidth(m.plainLines)
+
+	if wide <= narrow {
+		t.Errorf("markdown did not reflow wider on resize: narrow=%d wide=%d", narrow, wide)
+	}
+	if wide <= 76 {
+		t.Errorf("wide render still capped near the fallback width: %d", wide)
+	}
+}
+
+func TestFSExitDisarm(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+
+	k, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = k.(FSModel)
+	if !m.exitArmed {
+		t.Fatal("first ctrl+c did not arm exit")
+	}
+	if cmd == nil {
+		t.Error("arming exit did not schedule an auto-disarm timer")
+	}
+
+	// A stale timer (older generation) must not disarm a fresh arming.
+	s, _ := m.Update(exitDisarmMsg{gen: m.exitArmGen - 1})
+	m = s.(FSModel)
+	if !m.exitArmed {
+		t.Error("stale disarm cleared the exit prompt")
+	}
+
+	d, _ := m.Update(exitDisarmMsg{gen: m.exitArmGen})
+	m = d.(FSModel)
+	if m.exitArmed {
+		t.Error("matching disarm did not clear the exit prompt")
+	}
+}
+
+func TestSliceColsWideRunes(t *testing.T) {
+	// 你好 is 2 runes but 4 display columns; world is 5.
+	if got := sliceCols("你好world", 0, 4); got != "你好" {
+		t.Errorf("sliceCols [0,4) = %q, want 你好", got)
+	}
+	if got := sliceCols("你好world", 4, 9); got != "world" {
+		t.Errorf("sliceCols [4,9) = %q, want world", got)
+	}
+	if got := sliceCols("abc", 1, -1); got != "bc" {
+		t.Errorf("sliceCols end<0 = %q, want bc", got)
+	}
+}
+
+func TestFSCollapsedKeepsResult(t *testing.T) {
+	tl := &toolItem{
+		name:      "WriteFile",
+		args:      `{"content":"` + strings.Repeat("x\\n", 30) + `"}`,
+		result:    "wrote the file",
+		done:      true,
+		collapsed: true,
+	}
+	joined := strings.Join(tl.render(80), "\n")
+	if !strings.Contains(joined, "wrote the file") {
+		t.Errorf("collapsed block dropped the result line:\n%s", ansi.Strip(joined))
+	}
+	if !strings.Contains(joined, "more lines (ctrl+o)") {
+		t.Error("collapsed block missing the +N more note")
+	}
+}
+
+func TestFSEmptyResponseNotice(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+	done, _ := m.Update(agentTurnDoneMsg{Content: "", Iterations: 1})
+	m = done.(FSModel)
+	if !strings.Contains(m.View().Content, "empty response") {
+		t.Errorf("turn with no output showed no empty-response notice:\n%s", ansi.Strip(m.View().Content))
+	}
+}
+
+func TestFSSearchCurrentMatchDistinct(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.items = []transcriptItem{
+		&noticeItem{text: "alpha match one", style: lipgloss.NewStyle()},
+		&noticeItem{text: "beta match two", style: lipgloss.NewStyle()},
+	}
+	m.rebuild()
+
+	k, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
+	m = k.(FSModel)
+	for _, r := range "match" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r})
+		m = u.(FSModel)
+	}
+	content := m.View().Content
+	if !strings.Contains(content, reverseOn) {
+		t.Error("current match should be reverse-highlighted")
+	}
+	if !strings.Contains(content, underlineOn) {
+		t.Error("other matches should be underlined, distinct from the current one")
+	}
+}
+
+func TestFSSelectionSurvivesStreamButClearsOnResize(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.items = []transcriptItem{&noticeItem{text: "select me please", style: lipgloss.NewStyle()}}
+	m.rebuild()
+
+	c, _ := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	m = c.(FSModel)
+	mo, _ := m.Update(tea.MouseMotionMsg{X: 6, Y: 0, Button: tea.MouseLeft})
+	m = mo.(FSModel)
+	rel, _ := m.Update(tea.MouseReleaseMsg{X: 6, Y: 0, Button: tea.MouseLeft})
+	m = rel.(FSModel)
+	if !m.selShown {
+		t.Fatal("drag did not produce a shown selection")
+	}
+
+	// Streaming appends below, so a selection of prior content must survive — you
+	// can select/copy while the agent streams.
+	m.cancelTurn = func() {}
+	s, _ := m.Update(agentStartedMsg{events: make(chan any)})
+	m = s.(FSModel)
+	ch, _ := m.Update(agentStreamChunkMsg{Content: "new streamed text"})
+	m = ch.(FSModel)
+	if !m.selShown {
+		t.Error("selection was wrongly cleared by streaming (should survive an append)")
+	}
+
+	// A resize rewraps every line, so the selection's stored rows are invalid.
+	r, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = r.(FSModel)
+	if m.selShown {
+		t.Error("selection was not cleared on resize")
+	}
+}
+
+func firstReverseLine(content string) int {
+	for i, ln := range strings.Split(content, "\n") {
+		if strings.Contains(ln, reverseOn) {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestFSSearchNavMovesCurrentMatch(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.items = []transcriptItem{
+		&noticeItem{text: "aaa match", style: lipgloss.NewStyle()},
+		&noticeItem{text: "bbb match", style: lipgloss.NewStyle()},
+	}
+	m.rebuild()
+	k, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
+	m = k.(FSModel)
+	for _, r := range "match" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r})
+		m = u.(FSModel)
+	}
+	before := firstReverseLine(m.vp.GetContent())
+
+	e, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = e.(FSModel)
+	after := firstReverseLine(m.vp.GetContent())
+
+	if after < 0 || after == before {
+		t.Errorf("current-match highlight did not move on next: was line %d, now %d", before, after)
+	}
+}
+
+func TestFSClickInBlankPaddingIsNoop(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 40)
+	var big strings.Builder
+	for range 30 {
+		big.WriteString("x\\n")
+	}
+	tl := &toolItem{name: "WriteFile", args: `{"content":"` + big.String() + `"}`, result: "ok", done: true, collapsed: true}
+	m.items = []transcriptItem{tl}
+	m.rebuild()
+
+	pad := len(m.plainLines) + 1 // a blank row below the transcript, still above the footer
+	if pad >= m.vp.Height() {
+		t.Skip("no blank padding at this size")
+	}
+	c, _ := m.Update(tea.MouseClickMsg{X: 2, Y: pad, Button: tea.MouseLeft})
+	m = c.(FSModel)
+	rel, _ := m.Update(tea.MouseReleaseMsg{X: 2, Y: pad, Button: tea.MouseLeft})
+	_ = rel.(FSModel)
+	if !tl.collapsed {
+		t.Error("clicking blank padding toggled the last tool block")
+	}
+}
+
+func TestFSClickTogglesToolBlock(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	var big strings.Builder
+	for range 30 {
+		big.WriteString("x\\n")
+	}
+	tl := &toolItem{name: "WriteFile", args: `{"content":"` + big.String() + `"}`, result: "ok", done: true, collapsed: true}
+	m.items = []transcriptItem{tl}
+	m.rebuild()
+
+	// A click (no drag) on the tool block's header row toggles it open.
+	c, _ := m.Update(tea.MouseClickMsg{X: 2, Y: 0, Button: tea.MouseLeft})
+	m = c.(FSModel)
+	rel, _ := m.Update(tea.MouseReleaseMsg{X: 2, Y: 0, Button: tea.MouseLeft})
+	_ = rel.(FSModel)
+	if tl.collapsed {
+		t.Error("clicking the tool block did not expand it")
+	}
+}
+
+func TestFSSelectionClearsWhenTextChanges(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	note := &noticeItem{text: "hello world", style: lipgloss.NewStyle()}
+	m.items = []transcriptItem{note}
+	m.rebuild()
+
+	c, _ := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	m = c.(FSModel)
+	mo, _ := m.Update(tea.MouseMotionMsg{X: 5, Y: 0, Button: tea.MouseLeft})
+	m = mo.(FSModel)
+	rel, _ := m.Update(tea.MouseReleaseMsg{X: 5, Y: 0, Button: tea.MouseLeft})
+	m = rel.(FSModel)
+	if !m.selShown {
+		t.Fatal("no selection after drag")
+	}
+
+	// The selected line's content changes (a re-wrap analog); the highlight must
+	// not repaint onto the now-different text.
+	note.text = "goodbye world"
+	m.rebuild()
+	if m.selShown {
+		t.Error("selection was not cleared after the text under it changed")
+	}
+}
+
+func TestFSDragClearedOnModalEntry(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.items = []transcriptItem{&noticeItem{text: "drag me", style: lipgloss.NewStyle()}}
+	m.rebuild()
+
+	c, _ := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	m = c.(FSModel)
+	mo, _ := m.Update(tea.MouseMotionMsg{X: 4, Y: 0, Button: tea.MouseLeft})
+	m = mo.(FSModel)
+	if !m.selecting {
+		t.Fatal("not in a drag after click+motion")
+	}
+
+	ch := make(chan string, 1)
+	a, _ := m.Update(AskUserRequestMsg{Question: "?", Response: ch})
+	m = a.(FSModel)
+	if m.selecting {
+		t.Error("drag state not cleared when a modal took over the mouse")
+	}
+}
+
+func TestFSSearchAcceptsMultibyte(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.items = []transcriptItem{&noticeItem{text: "visit the café now", style: lipgloss.NewStyle()}}
+	m.rebuild()
+
+	k, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
+	m = k.(FSModel)
+	// The "é" arrives via Key.Text (a multibyte character).
+	for _, kp := range []tea.KeyPressMsg{{Code: 'c'}, {Code: 'a'}, {Code: 'f'}, {Text: "é"}} {
+		u, _ := m.Update(kp)
+		m = u.(FSModel)
+	}
+	if m.searchQuery != "café" {
+		t.Errorf("searchQuery = %q, want café", m.searchQuery)
+	}
+	if len(m.searchMatches) == 0 {
+		t.Error("multibyte query matched nothing in a line that contains it")
+	}
+}
+
+func TestFSSearchBackspaceMultibyte(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	k, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
+	m = k.(FSModel)
+	for _, kp := range []tea.KeyPressMsg{{Code: 'c'}, {Code: 'a'}, {Code: 'f'}, {Text: "é"}} {
+		u, _ := m.Update(kp)
+		m = u.(FSModel)
+	}
+	b, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m = b.(FSModel)
+	if m.searchQuery != "caf" {
+		t.Errorf("backspace over multibyte gave %q, want caf", m.searchQuery)
+	}
+	if !utf8.ValidString(m.searchQuery) {
+		t.Errorf("backspace left invalid UTF-8: %q", m.searchQuery)
+	}
+}
+
+func TestFSResumePickerNoModelFetchesModels(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", emptyModel: true}, ResumePicker: true})
+	m = sizedFS(t, m, 80, 24)
+	if m.state != stateSessionSelect {
+		t.Fatalf("expected the session picker, got state %d", m.state)
+	}
+	esc, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = esc.(FSModel)
+	if m.state != stateLoadingModels {
+		t.Errorf("escaping the resume picker with no model should fetch models, got state %d", m.state)
+	}
+}
+
+func TestFSPickerEntryClearsDrag(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.items = []transcriptItem{&noticeItem{text: "drag me", style: lipgloss.NewStyle()}}
+	m.rebuild()
+	c, _ := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	m = c.(FSModel)
+	mo, _ := m.Update(tea.MouseMotionMsg{X: 4, Y: 0, Button: tea.MouseLeft})
+	m = mo.(FSModel)
+	if !m.selecting {
+		t.Fatal("not in a drag")
+	}
+	// A keyboard-triggered model picker opens; mouse reporting goes off.
+	u, _ := m.Update(modelsLoadedMsg{Models: nil})
+	m = u.(FSModel)
+	if m.selecting {
+		t.Error("drag state not cleared entering the model picker")
+	}
+}
+
+func TestFSResumeSeedsTranscript(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}, ResumeHistory: true})
+	m = sizedFS(t, m, 80, 24)
+	if !strings.Contains(m.View().Content, "prior question") {
+		t.Errorf("resumed history not seeded into transcript:\n%s", m.View().Content)
+	}
+}

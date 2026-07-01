@@ -40,6 +40,18 @@ func markdownStyle(dark bool) ansi.StyleConfig {
 	cfg.H6.Prefix = ""
 	zero := uint(0)
 	cfg.Document.Margin = &zero
+
+	// Inline code: color the word instead of glamour's padded background block,
+	// matching how Codex/Claude render `code` spans.
+	codeColor := "31" // deep sky blue on light backgrounds
+	if dark {
+		codeColor = "117" // light sky blue on dark backgrounds
+	}
+	cfg.Code.BackgroundColor = nil
+	cfg.Code.Prefix = ""
+	cfg.Code.Suffix = ""
+	cfg.Code.Color = &codeColor
+
 	return cfg
 }
 

@@ -1,0 +1,24 @@
+pw code                                                                        
+                                                                               
+you                                                                            
+add error handling to the config loader                                        
+                                                                               
+me:test/model                                                                  
+I'll guard the parse and return the error.                                     
+                                                                               
+  ● EditFile(file_path: "config.go")                                           
+      - return cfg                                                             
+      + if err != nil {                                                        
+      +     return nil, err                                                    
+      + }                                                                      
+      + return cfg, nil                                                        
+    ⎿ ok                                                                       
+                                                                               
+                                                                               
+Approach
+Which auth method should we use?
+
+> OAuth  — Delegate to the provider
+  JWT  — Self-issued tokens
+  Write my own answer…
+↑/↓ move · enter select · esc cancel                              me:test/model

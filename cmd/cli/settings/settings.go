@@ -33,6 +33,9 @@ type CodeSettings struct {
 	MaxTurnTokens       int64    `json:"maxTurnTokens,omitempty"`
 	CompactAt           int64    `json:"compactAt,omitempty"`
 	IncludeCoAuthoredBy *bool    `json:"includeCoAuthoredBy,omitempty"`
+	// Fullscreen selects the full-screen (alt-screen) renderer. nil means the
+	// user has not been asked yet, so the first interactive launch prompts once.
+	Fullscreen *bool `json:"fullscreen,omitempty"`
 }
 
 // AttributionEnabled reports whether pw code should append its attribution to
@@ -166,4 +169,9 @@ func SaveCodeAllocation(allocation string) {
 // SaveCodePermissionMode persists the last-chosen permission mode for pw code.
 func SaveCodePermissionMode(mode string) {
 	updateCode(func(c *CodeSettings) { c.PermissionMode = mode })
+}
+
+// SaveCodeFullscreen persists the full-screen renderer preference for pw code.
+func SaveCodeFullscreen(enabled bool) {
+	updateCode(func(c *CodeSettings) { c.Fullscreen = &enabled })
 }

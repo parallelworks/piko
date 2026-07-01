@@ -1,0 +1,149 @@
+package tui
+
+import (
+	"strings"
+
+	"charm.land/bubbles/v2/textarea"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// composer holds the shared message-input state — the textarea, input-history
+// recall, the slash-command palette, the @ file picker, and the model
+// type-ahead filter — plus the helpers that drive them. Both the inline Model
+// and the full-screen FSModel embed it so this logic lives in one place.
+type composer struct {
+	agent    AgentRunner
+	textarea textarea.Model
+	commands []SlashCommandInfo
+
+	paletteCursor int
+
+	fileMatches []string
+	fileQuery   string
+	fileCursor  int
+
+	inputHistory []string
+	historyIdx   int
+	historyDraft string
+
+	modelListAll []parallelworks.ModelEntry
+	modelList    []parallelworks.ModelEntry
+	modelCursor  int
+	modelFilter  string
+}
+
+func (c *composer) filterModels() {
+	if c.modelFilter == "" {
+		c.modelList = c.modelListAll
+	} else {
+		lower := strings.ToLower(c.modelFilter)
+		filtered := make([]parallelworks.ModelEntry, 0)
+		for _, model := range c.modelListAll {
+			if strings.Contains(strings.ToLower(model.ID), lower) {
+				filtered = append(filtered, model)
+			} else if model.Name != nil && strings.Contains(strings.ToLower(*model.Name), lower) {
+				filtered = append(filtered, model)
+			}
+		}
+		c.modelList = filtered
+	}
+	if c.modelCursor >= len(c.modelList) || c.modelCursor < 0 {
+		c.modelCursor = 0
+	}
+}
+
+// browsingHistory reports whether the input shows a recalled entry, not the live draft.
+func (c composer) browsingHistory() bool {
+	return c.historyIdx < len(c.inputHistory)
+}
+
+// recordHistory stores and persists a new prompt, then resets the recall cursor to the draft.
+func (c *composer) recordHistory(text string) {
+	prev := len(c.inputHistory)
+	c.inputHistory = appendHistory(c.inputHistory, text)
+	if len(c.inputHistory) > prev {
+		c.agent.AppendInputHistory(text)
+	}
+	c.historyIdx = len(c.inputHistory)
+	c.historyDraft = ""
+}
+
+// historyPrev recalls the previous input, or returns false off the first line so the textarea moves the cursor.
+func (c *composer) historyPrev() bool {
+	if len(c.inputHistory) == 0 || c.textarea.Line() != 0 {
+		return false
+	}
+	if c.historyIdx == len(c.inputHistory) {
+		c.historyDraft = c.textarea.Value()
+	}
+	if c.historyIdx > 0 {
+		c.historyIdx--
+	}
+	c.textarea.SetValue(c.inputHistory[c.historyIdx])
+	return true
+}
+
+// historyNext walks forward through history, restoring the draft past the newest entry.
+func (c *composer) historyNext() bool {
+	if c.historyIdx >= len(c.inputHistory) || c.textarea.Line() != c.textarea.LineCount()-1 {
+		return false
+	}
+	c.historyIdx++
+	if c.historyIdx == len(c.inputHistory) {
+		c.textarea.SetValue(c.historyDraft)
+	} else {
+		c.textarea.SetValue(c.inputHistory[c.historyIdx])
+	}
+	return true
+}
+
+// filteredCommands returns the commands whose name prefix-matches the partial
+// slash command currently typed.
+func (c composer) filteredCommands() []SlashCommandInfo {
+	return filterCommands(c.commands, c.textarea.Value())
+}
+
+// paletteTyping reports whether the input is a slash command still being typed
+// with matches to show; callers add the ready-state gate.
+func (c composer) paletteTyping() bool {
+	return !c.browsingHistory() && isSlashTyping(c.textarea.Value()) && len(c.filteredCommands()) > 0
+}
+
+// refreshFileMatches recomputes file matches only when the query changes, so the walk runs at most once per distinct query.
+func (c *composer) refreshFileMatches() {
+	q, ok := atQuery(c.textarea.Value())
+	if !ok {
+		c.fileMatches = nil
+		c.fileQuery = ""
+		c.fileCursor = 0
+		return
+	}
+	if q != c.fileQuery || c.fileMatches == nil {
+		c.fileQuery = q
+		c.fileMatches = c.agent.SearchFiles(q)
+		c.fileCursor = 0
+	}
+}
+
+// filePickerTyping reports whether an @ file reference with matches is being
+// typed; callers add the ready-state gate.
+func (c composer) filePickerTyping() bool {
+	_, ok := atQuery(c.textarea.Value())
+	return !c.browsingHistory() && ok && len(c.fileMatches) > 0
+}
+
+// insertFileSelection replaces the trailing @query with the chosen path.
+func (c *composer) insertFileSelection() {
+	if c.fileCursor >= len(c.fileMatches) {
+		return
+	}
+	val := c.textarea.Value()
+	i := strings.LastIndex(val, "@")
+	if i < 0 {
+		return
+	}
+	c.textarea.SetValue(val[:i] + "@" + c.fileMatches[c.fileCursor] + " ")
+	c.fileMatches = nil
+	c.fileQuery = ""
+	c.fileCursor = 0
+}

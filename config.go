@@ -79,4 +79,7 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.IncludeCoAuthoredBy != nil {
 		base.IncludeCoAuthoredBy = override.IncludeCoAuthoredBy
 	}
+	if override.Fullscreen != nil {
+		base.Fullscreen = override.Fullscreen
+	}
 }

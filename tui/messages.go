@@ -1,6 +1,24 @@
 package tui
 
-import parallelworks "github.com/parallelworks/sdk/go/v7"
+import (
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// exitConfirmTimeout is how long the "press ctrl+c again to exit" prompt stays
+// armed before it auto-disarms, matching Claude Code's brief window.
+const exitConfirmTimeout = 2 * time.Second
+
+// exitDisarmMsg clears a pending exit confirmation. gen guards against a stale
+// timer disarming a newer arming.
+type exitDisarmMsg struct{ gen int }
+
+// disarmExitCmd fires exitDisarmMsg after the confirm window elapses.
+func disarmExitCmd(gen int) tea.Cmd {
+	return tea.Tick(exitConfirmTimeout, func(time.Time) tea.Msg { return exitDisarmMsg{gen: gen} })
+}
 
 // --- BubbleTea message types for the agent TUI ---
 

@@ -12,11 +12,14 @@ import (
 
 // stubAgent is a no-op AgentRunner for exercising the TUI's view/update layer.
 type stubAgent struct {
-	mode     string
-	sessions []SessionInfo
-	files    []string
-	history  []string // returned by LoadInputHistory
-	appended []string // captures AppendInputHistory calls
+	mode       string
+	sessions   []SessionInfo
+	files      []string
+	history    []string // returned by LoadInputHistory
+	appended   []string // captures AppendInputHistory calls
+	inTok      int64
+	outTok     int64
+	emptyModel bool // Model() returns "" (unselected)
 }
 
 func (s *stubAgent) RunTurnStreaming(context.Context, string) <-chan any {
@@ -24,11 +27,17 @@ func (s *stubAgent) RunTurnStreaming(context.Context, string) <-chan any {
 	close(ch)
 	return ch
 }
-func (s *stubAgent) Model() string                   { return "me:test/model" }
+func (s *stubAgent) Model() string {
+	if s.emptyModel {
+		return ""
+	}
+	return "me:test/model"
+}
 func (s *stubAgent) SetModel(string)                 {}
 func (s *stubAgent) Allocation() string              { return "" }
 func (s *stubAgent) SetAllocation(string)            {}
 func (s *stubAgent) UsageStatusLine() string         { return "0 tokens" }
+func (s *stubAgent) UsageTokens() (int64, int64)     { return s.inTok, s.outTok }
 func (s *stubAgent) SaveModelPreference(string)      {}
 func (s *stubAgent) SaveAllocationPreference(string) {}
 func (s *stubAgent) PermissionModeString() string    { return s.mode }

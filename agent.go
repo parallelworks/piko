@@ -424,6 +424,12 @@ func (a *Agent) UsageStatusLine() string {
 	return a.usage.StatusLine()
 }
 
+// UsageTokens returns cumulative input and output token counts.
+func (a *Agent) UsageTokens() (int64, int64) {
+	in, out, _ := a.usage.snapshot()
+	return in, out
+}
+
 // ensurePricing resolves per-model pricing once per session; non-fatal — models without a rate contribute no cost.
 func (a *Agent) ensurePricing(ctx context.Context) {
 	if a.pricingLoaded {

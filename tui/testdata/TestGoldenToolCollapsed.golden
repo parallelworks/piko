@@ -1,0 +1,24 @@
+    ⎿ ok                                                                       
+                                                                               
+  ● WriteFile                                                                  
+      + line                                                                   
+      + line                                                                   
+      + line                                                                   
+      + line                                                                   
+      + line                                                                   
+      + line                                                                   
+      + line                                                                   
+      + line                                                                   
+      + line                                                                   
+      + line                                                                   
+      + line                                                                   
+      + line                                                                   
+      … +18 more lines (ctrl+o)                                                
+    ⎿ wrote the file                                                           
+╭──────────────────────────────────────────────────────────────────────────╮
+│Type a message (or /help for commands)...                                 │
+│                                                                          │
+│                                                                          │
+╰──────────────────────────────────────────────────────────────────────────╯
+  ⏵⏵ accept edits on (shift+tab to cycle)
+esc: clear · ctrl+f: find · ctrl+o: expand · ctrl+r: follow · /help  me:test/mo

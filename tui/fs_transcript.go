@@ -1,0 +1,114 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+
+	"charm.land/lipgloss/v2"
+)
+
+// transcriptItem is one renderable entry in the full-screen transcript. render
+// returns display lines at the given content width. Items are stored as
+// pointers so the model can mutate them in place (streaming text, tool results,
+// collapse state) and re-render.
+type transcriptItem interface {
+	render(width int) []string
+}
+
+// fsToolBodyLines caps a collapsed tool block's body before the "+N more" note.
+const fsToolBodyLines = 12
+
+type bannerItem struct{ text string }
+
+func (b *bannerItem) render(int) []string {
+	return strings.Split(b.text, "\n")
+}
+
+type noticeItem struct {
+	text  string
+	style lipgloss.Style
+}
+
+func (n *noticeItem) render(int) []string {
+	lines := strings.Split(n.text, "\n")
+	for i, l := range lines {
+		lines[i] = n.style.Render(l)
+	}
+	return lines
+}
+
+type userItem struct{ text string }
+
+func (u *userItem) render(int) []string {
+	out := []string{userPrefixStyle.Render("you")}
+	return append(out, strings.Split(u.text, "\n")...)
+}
+
+// assistantItem accumulates streamed markdown source in raw and caches the
+// glamour render in rendered; the model refreshes rendered as text streams in.
+type assistantItem struct {
+	model     string
+	raw       string
+	rendered  string
+	streaming bool
+}
+
+func (a *assistantItem) render(int) []string {
+	body := a.rendered
+	if body == "" {
+		body = a.raw
+	}
+	out := []string{aiPrefixStyle.Render(a.model)}
+	return append(out, strings.Split(body, "\n")...)
+}
+
+// toolItem renders a Claude Code-style tool block: `● Name(args)` header, an
+// optional +/- diff, and a `⎿ result` gutter line once the tool finishes.
+type toolItem struct {
+	name      string
+	args      string
+	result    string
+	isError   bool
+	done      bool
+	collapsed bool
+}
+
+func (t *toolItem) render(width int) []string {
+	header := "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(t.name)
+	if s := summarizeToolArgs(t.args); s != "" {
+		header += toolArgsStyle.Render("(" + s + ")")
+	}
+
+	// Collapse truncates the diff only; the result line is always kept so the
+	// outcome stays visible in a collapsed block.
+	var diff []string
+	if d := renderEditDiff(t.name, t.args, width); d != "" {
+		diff = strings.Split(d, "\n")
+	}
+	if t.collapsed && len(diff) > fsToolBodyLines {
+		more := len(diff) - fsToolBodyLines
+		diff = append(diff[:fsToolBodyLines:fsToolBodyLines], "      "+dimStyle.Render(fmt.Sprintf("… +%d more lines (ctrl+o)", more)))
+	}
+
+	out := append([]string{header}, diff...)
+	if t.done {
+		gutter := "    " + toolGutterStyle.Render("⎿") + " "
+		summary := summarizeToolResult(t.result)
+		if t.isError {
+			out = append(out, gutter+errorStyle.Render(summary))
+		} else {
+			out = append(out, gutter+toolResultStyle.Render(summary))
+		}
+	}
+	return out
+}
+
+// collapsible reports whether the diff is long enough to warrant a Ctrl+O
+// toggle; used to seed the default collapse state and to skip no-op toggles.
+// Measure at the same width render() uses so the seed and the click gate agree.
+func (t *toolItem) collapsible(width int) bool {
+	if diff := renderEditDiff(t.name, t.args, width); diff != "" {
+		return len(strings.Split(diff, "\n")) > fsToolBodyLines
+	}
+	return false
+}

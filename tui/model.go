@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
@@ -41,6 +42,9 @@ type AgentRunner interface {
 	Allocation() string
 	SetAllocation(allocation string)
 	UsageStatusLine() string
+	// UsageTokens returns cumulative input and output token counts for the
+	// live activity indicator's ↑/↓ display.
+	UsageTokens() (input, output int64)
 
 	// SaveModelPreference persists the model choice for next time.
 	SaveModelPreference(model string)
@@ -109,7 +113,7 @@ type SlashCommandInfo struct {
 
 // Model is the BubbleTea model for the interactive coding agent.
 type Model struct {
-	agent  AgentRunner
+	composer
 	client *parallelworks.Client
 
 	ctx           context.Context    // base context for agent turns
@@ -122,16 +126,13 @@ type Model struct {
 	// turnTextCommitted: streamed text was already flushed at a tool boundary, so an empty final response isn't "(empty response from model)".
 	turnTextCommitted bool
 
+	turnStart time.Time // when the current turn began, for the activity indicator
+	turnCount int       // varies the activity word across turns
+
 	currentTool     string
 	currentToolArgs string
 
-	textarea textarea.Model
-	spinner  spinner.Model
-
-	modelListAll []parallelworks.ModelEntry // full list
-	modelList    []parallelworks.ModelEntry // filtered list
-	modelCursor  int
-	modelFilter  string
+	spinner spinner.Model
 
 	// Allocation selection state
 	allocationList   []parallelworks.Allocation
@@ -163,26 +164,13 @@ type Model struct {
 	confirmCh      chan<- ConfirmResult
 	confirmCursor  int // selected option in confirm menu
 
-	// Slash command palette
-	commands      []SlashCommandInfo
-	paletteCursor int
-
-	// @ file picker
-	fileMatches []string
-	fileQuery   string
-	fileCursor  int
-
-	// Input history recall; historyIdx == len(inputHistory) is the live draft.
-	inputHistory []string
-	historyIdx   int
-	historyDraft string
-
 	width    int
 	height   int
 	quitting bool
 	// exitArmed is set after a first ctrl+c on an empty idle prompt; the next
-	// ctrl+c quits. Any other key disarms it.
-	exitArmed bool
+	// ctrl+c quits. Any other key, or a short timeout, disarms it.
+	exitArmed  bool
+	exitArmGen int
 }
 
 // NewModel creates a new agent TUI model.
@@ -235,18 +223,20 @@ func NewModel(cfg Config) Model {
 	}
 
 	return Model{
-		agent:         cfg.Agent,
+		composer: composer{
+			agent:        cfg.Agent,
+			textarea:     ta,
+			commands:     cfg.Commands,
+			inputHistory: history,
+			historyIdx:   len(history),
+		},
 		client:        cfg.Client,
-		commands:      cfg.Commands,
 		ctx:           baseCtx,
 		resumePending: cfg.ResumeHistory,
 		banner:        cfg.Banner,
 		state:         initialState,
 		sessionList:   sessions,
-		textarea:      ta,
 		spinner:       sp,
-		inputHistory:  history,
-		historyIdx:    len(history),
 	}
 }
 
@@ -297,9 +287,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case exitDisarmMsg:
+		if m.exitArmed && msg.gen == m.exitArmGen {
+			m.exitArmed = false
+		}
+		return m, nil
+
 	case agentStartedMsg:
 		m.agentEvents = msg.events
 		m.state = stateStreaming
+		m.turnStart = time.Now()
+		m.turnCount++
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(m.agentEvents))
 
 	case agentStreamChunkMsg:
@@ -370,6 +368,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.streamBuf = ""
 		m.currentTool = ""
 		m.agentEvents = nil
+		m.turnStart = time.Time{}
 		m.releaseTurn()
 		m.state = stateReady
 		m.textarea.Focus()
@@ -395,6 +394,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.streamBuf = ""
 		m.agentEvents = nil
+		m.turnStart = time.Time{}
 		m.releaseTurn()
 		m.state = stateReady
 		m.textarea.Focus()
@@ -505,7 +505,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			if !m.exitArmed {
 				m.exitArmed = true
-				return m, nil
+				m.exitArmGen++
+				return m, disarmExitCmd(m.exitArmGen)
 			}
 		}
 		m.releaseTurn()
@@ -790,71 +791,6 @@ func seedFromConversation(hist []string, items []HistoryItem) []string {
 	return hist
 }
 
-// browsingHistory reports whether the input shows a recalled entry, not the live draft.
-func (m Model) browsingHistory() bool {
-	return m.historyIdx < len(m.inputHistory)
-}
-
-// recordHistory stores and persists a new prompt, then resets the recall cursor to the draft.
-func (m *Model) recordHistory(text string) {
-	prev := len(m.inputHistory)
-	m.inputHistory = appendHistory(m.inputHistory, text)
-	if len(m.inputHistory) > prev {
-		m.agent.AppendInputHistory(text)
-	}
-	m.historyIdx = len(m.inputHistory)
-	m.historyDraft = ""
-}
-
-// historyPrev recalls the previous input, or returns false off the first line so the textarea moves the cursor.
-func (m *Model) historyPrev() bool {
-	if len(m.inputHistory) == 0 || m.textarea.Line() != 0 {
-		return false
-	}
-	if m.historyIdx == len(m.inputHistory) {
-		m.historyDraft = m.textarea.Value()
-	}
-	if m.historyIdx > 0 {
-		m.historyIdx--
-	}
-	m.textarea.SetValue(m.inputHistory[m.historyIdx])
-	return true
-}
-
-// historyNext walks forward through history, restoring the draft past the newest entry.
-func (m *Model) historyNext() bool {
-	if m.historyIdx >= len(m.inputHistory) || m.textarea.Line() != m.textarea.LineCount()-1 {
-		return false
-	}
-	m.historyIdx++
-	if m.historyIdx == len(m.inputHistory) {
-		m.textarea.SetValue(m.historyDraft)
-	} else {
-		m.textarea.SetValue(m.inputHistory[m.historyIdx])
-	}
-	return true
-}
-
-func (m *Model) filterModels() {
-	if m.modelFilter == "" {
-		m.modelList = m.modelListAll
-	} else {
-		lower := strings.ToLower(m.modelFilter)
-		filtered := make([]parallelworks.ModelEntry, 0)
-		for _, model := range m.modelListAll {
-			if strings.Contains(strings.ToLower(model.ID), lower) {
-				filtered = append(filtered, model)
-			} else if model.Name != nil && strings.Contains(strings.ToLower(*model.Name), lower) {
-				filtered = append(filtered, model)
-			}
-		}
-		m.modelList = filtered
-	}
-	if m.modelCursor >= len(m.modelList) || m.modelCursor < 0 {
-		m.modelCursor = 0
-	}
-}
-
 func (m Model) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	total := len(m.modelList)
 	switch msg.String() {
@@ -1134,6 +1070,7 @@ func (m *Model) interruptTurn() tea.Cmd {
 	m.streamBuf = ""
 	m.turnTextCommitted = false
 	m.agentEvents = nil
+	m.turnStart = time.Time{}
 	m.state = stateReady
 	m.textarea.Focus()
 	// Stopping the turn drops anything queued behind it — the user is bailing
@@ -1231,11 +1168,10 @@ func (m Model) View() tea.View {
 		if m.streamBuf != "" {
 			b.WriteString(aiPrefixStyle.Render(m.agent.Model()) + "\n")
 			b.WriteString(ansi.Hardwrap(m.streamBuf, m.lineW(), false) + "\n")
-		} else {
-			b.WriteString(m.spinner.View() + " Thinking...\n")
 		}
+		b.WriteString(m.activityView() + "\n")
 	case stateToolExec:
-		b.WriteString(m.spinner.View() + " Running " + toolNameStyle.Render(m.currentTool) + "...\n")
+		b.WriteString(m.activityView() + "\n")
 	case stateLoadingAllocations:
 		b.WriteString(m.spinner.View() + " Fetching allocations...\n")
 	case stateLoadingModels:
@@ -1473,6 +1409,12 @@ func (m Model) renderStatusBar() string {
 
 	gap := max(m.lineW()-lipgloss.Width(left)-lipgloss.Width(right), 2)
 	return statusBarStyle.Render(left + strings.Repeat(" ", gap) + right)
+}
+
+// activityView is the animated "it's working" line shown during a turn.
+func (m Model) activityView() string {
+	in, out := m.agent.UsageTokens()
+	return renderActivity(m.spinner.View(), m.turnStart, m.turnCount, in, out, len(m.queued))
 }
 
 func (m Model) contentWidth() int {

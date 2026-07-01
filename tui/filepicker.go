@@ -27,58 +27,33 @@ func atQuery(input string) (string, bool) {
 	return q, true
 }
 
-// refreshFileMatches recomputes file matches only when the query changes, so the walk runs at most once per distinct query.
-func (m *Model) refreshFileMatches() {
-	q, ok := atQuery(m.textarea.Value())
-	if !ok {
-		m.fileMatches = nil
-		m.fileQuery = ""
-		m.fileCursor = 0
-		return
-	}
-	if q != m.fileQuery || m.fileMatches == nil {
-		m.fileQuery = q
-		m.fileMatches = m.agent.SearchFiles(q)
-		m.fileCursor = 0
-	}
-}
-
 // filePickerActive reports whether the @ file picker shows and steers keys; dormant while browsing history.
 func (m Model) filePickerActive() bool {
-	_, ok := atQuery(m.textarea.Value())
-	return !m.browsingHistory() && m.state == stateReady && ok && len(m.fileMatches) > 0
-}
-
-// insertFileSelection replaces the trailing @query with the chosen path.
-func (m *Model) insertFileSelection() {
-	if m.fileCursor >= len(m.fileMatches) {
-		return
-	}
-	val := m.textarea.Value()
-	i := strings.LastIndex(val, "@")
-	if i < 0 {
-		return
-	}
-	m.textarea.SetValue(val[:i] + "@" + m.fileMatches[m.fileCursor] + " ")
-	m.fileMatches = nil
-	m.fileQuery = ""
-	m.fileCursor = 0
+	return m.state == stateReady && m.filePickerTyping()
 }
 
 // filePickerView renders the @ file picker overlay shown above the input box.
 func (m Model) filePickerView() string {
-	if len(m.fileMatches) == 0 {
+	return renderFilePickerList(m.fileMatches, m.fileCursor)
+}
+
+// renderFilePickerList renders the @ file picker for the given matches and
+// cursor. Shared by the inline and full-screen renderers.
+func renderFilePickerList(matches []string, cursor int) string {
+	if len(matches) == 0 {
 		return ""
 	}
-	cursor := m.fileCursor
-	if cursor >= len(m.fileMatches) {
-		cursor = len(m.fileMatches) - 1
+	if cursor >= len(matches) {
+		cursor = len(matches) - 1
+	}
+	if cursor < 0 {
+		cursor = 0
 	}
 	start := 0
 	if cursor >= maxFileRows {
 		start = cursor - maxFileRows + 1
 	}
-	end := min(start+maxFileRows, len(m.fileMatches))
+	end := min(start+maxFileRows, len(matches))
 
 	pathStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
 	selStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
@@ -86,9 +61,9 @@ func (m Model) filePickerView() string {
 	var b strings.Builder
 	for i := start; i < end; i++ {
 		if i == cursor {
-			b.WriteString("  " + selStyle.Render("› "+m.fileMatches[i]))
+			b.WriteString("  " + selStyle.Render("› "+matches[i]))
 		} else {
-			b.WriteString("    " + pathStyle.Render(m.fileMatches[i]))
+			b.WriteString("    " + pathStyle.Render(matches[i]))
 		}
 		b.WriteString("\n")
 	}

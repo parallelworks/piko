@@ -240,8 +240,9 @@ func run(cmd *cobra.Command, args []string) error {
 		return runOneShot(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, resumeSessionId, resumeMessages)
 	}
 
-	// Interactive TUI mode.
-	return runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, resumeSessionId, resumeMessages, resumePicker)
+	// Interactive TUI mode. Offer the full-screen renderer once, then remember it.
+	fullscreen := resolveFullscreenChoice(settings.Fullscreen)
+	return runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, resumeSessionId, resumeMessages, resumePicker, fullscreen)
 }
 
 // ChatMessageAlias is re-exported for session loading.
@@ -357,7 +358,7 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 	return nil
 }
 
-func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeMessages []ChatMessageAlias, resumePicker bool) error {
+func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeMessages []ChatMessageAlias, resumePicker, fullscreen bool) error {
 	if sessionId == "" {
 		sessionId = NewSessionId()
 		// In picker mode, don't persist a stub session yet — the user may resume
@@ -412,7 +413,7 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 			}
 			return result.Allowed, result.DenyMessage
 		},
-		func(question, header string, multiSelect bool, options []tui.AskOption) (string, error) {
+		func(ctx context.Context, question, header string, multiSelect bool, options []tui.AskOption) (string, error) {
 			if prog == nil {
 				return "", fmt.Errorf("interactive input not available")
 			}
@@ -424,7 +425,14 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 				Options:     options,
 				Response:    ch,
 			})
-			return <-ch, nil
+			// Unblock on turn cancellation (interrupt/shutdown) so the agent
+			// goroutine never parks on an answer that will never come.
+			select {
+			case ans := <-ch:
+				return ans, nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
 		},
 	)
 
@@ -446,7 +454,7 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 	banner.Print(&bannerBuf, previewServiceName(), build.Version)
 	bannerStr := strings.TrimRight(bannerBuf.String(), "\n")
 
-	m := tui.NewModel(tui.Config{
+	cfg := tui.Config{
 		Ctx:           ctx,
 		Client:        sdkClient,
 		Agent:         agent,
@@ -454,9 +462,17 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 		ResumePicker:  resumePicker,
 		ResumeHistory: resumedHistory,
 		Banner:        bannerStr,
-	})
+	}
 
-	fmt.Fprintln(os.Stdout, bannerStr)
+	var m tea.Model
+	if fullscreen {
+		// The alt-screen renderer seeds the banner into the transcript; a stdout
+		// print here would be wiped the moment the alt-screen swaps in.
+		m = tui.NewFullscreenModel(cfg)
+	} else {
+		m = tui.NewModel(cfg)
+		fmt.Fprintln(os.Stdout, bannerStr)
+	}
 
 	prog = tea.NewProgram(m, tea.WithContext(ctx))
 	if _, err := prog.Run(); err != nil {

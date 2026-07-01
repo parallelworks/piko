@@ -16,12 +16,12 @@ func isSlashTyping(input string) bool {
 		!strings.ContainsAny(input, " \n\t")
 }
 
-// filteredCommands returns the commands whose name prefix-matches the partial
-// slash command currently typed.
-func (m Model) filteredCommands() []SlashCommandInfo {
-	q := strings.ToLower(strings.TrimPrefix(m.textarea.Value(), "/"))
-	out := make([]SlashCommandInfo, 0, len(m.commands))
-	for _, c := range m.commands {
+// filterCommands returns the commands whose name prefix-matches the partial
+// slash command in value (a leading "/" is stripped).
+func filterCommands(cmds []SlashCommandInfo, value string) []SlashCommandInfo {
+	q := strings.ToLower(strings.TrimPrefix(value, "/"))
+	out := make([]SlashCommandInfo, 0, len(cmds))
+	for _, c := range cmds {
 		if q == "" || strings.HasPrefix(c.Name, q) {
 			out = append(out, c)
 		}
@@ -31,16 +31,20 @@ func (m Model) filteredCommands() []SlashCommandInfo {
 
 // paletteActive reports whether the slash palette shows and steers keys; dormant while browsing history.
 func (m Model) paletteActive() bool {
-	return !m.browsingHistory() && m.state == stateReady && isSlashTyping(m.textarea.Value()) && len(m.filteredCommands()) > 0
+	return m.state == stateReady && m.paletteTyping()
 }
 
 // paletteView renders the command palette overlay shown above the input box.
 func (m Model) paletteView() string {
-	cmds := m.filteredCommands()
+	return renderPaletteList(m.filteredCommands(), m.paletteCursor)
+}
+
+// renderPaletteList renders the slash-command palette for the given filtered
+// commands and cursor. Shared by the inline and full-screen renderers.
+func renderPaletteList(cmds []SlashCommandInfo, cursor int) string {
 	if len(cmds) == 0 {
 		return ""
 	}
-	cursor := m.paletteCursor
 	if cursor >= len(cmds) {
 		cursor = len(cmds) - 1
 	}
