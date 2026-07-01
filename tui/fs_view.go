@@ -57,6 +57,9 @@ func (m FSModel) footerView() string {
 
 	switch m.state {
 	case stateReady, stateStreaming, stateToolExec:
+		if m.scrolledUp() {
+			b.WriteString(m.jumpToBottomView() + "\n")
+		}
 		if m.state == stateStreaming || m.state == stateToolExec {
 			b.WriteString(m.activityView() + "\n")
 		}
@@ -85,6 +88,23 @@ func (m FSModel) footerView() string {
 	}
 	b.WriteString(m.statusLine())
 	return b.String()
+}
+
+const jumpPillLabel = " Jump to bottom (ctrl+end) ↓ "
+
+// scrolledUp reports whether the transcript has left the tail, which shows the
+// jump-to-bottom pill.
+func (m FSModel) scrolledUp() bool {
+	return !m.follow && !m.vp.AtBottom()
+}
+
+func (m FSModel) jumpToBottomView() string {
+	return strings.Repeat(" ", m.jumpPillPad()) + jumpPillStyle.Render(jumpPillLabel)
+}
+
+// jumpPillPad centers the pill; the mouse handler reuses it to hit-test clicks.
+func (m FSModel) jumpPillPad() int {
+	return max((m.lineW()-lipgloss.Width(jumpPillLabel))/2, 0)
 }
 
 // fsPickerRows caps how many rows a footer picker shows so the transcript above

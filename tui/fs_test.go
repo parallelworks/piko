@@ -148,6 +148,66 @@ func TestFSCollapseToggle(t *testing.T) {
 	}
 }
 
+func TestFSJumpToBottom(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	for range 40 {
+		m.items = append(m.items, &noticeItem{text: "filler line", style: lipgloss.NewStyle()})
+	}
+	m.rebuild()
+
+	up, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	m = up.(FSModel)
+	if !m.scrolledUp() {
+		t.Fatal("pgup did not leave the tail")
+	}
+	pill := strings.TrimSpace(jumpPillLabel)
+	if !strings.Contains(ansi.Strip(m.View().Content), pill) {
+		t.Error("jump pill not shown while scrolled up")
+	}
+
+	k, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl})
+	m = k.(FSModel)
+	if !m.follow || !m.vp.AtBottom() {
+		t.Errorf("ctrl+end did not re-follow the tail: follow=%v atBottom=%v", m.follow, m.vp.AtBottom())
+	}
+	if strings.Contains(ansi.Strip(m.View().Content), pill) {
+		t.Error("jump pill still shown after ctrl+end")
+	}
+
+	up2, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	m = up2.(FSModel)
+	click, _ := m.Update(tea.MouseClickMsg{X: m.jumpPillPad() + 1, Y: m.vp.Height(), Button: tea.MouseLeft})
+	m = click.(FSModel)
+	if !m.follow || !m.vp.AtBottom() {
+		t.Error("clicking the pill did not re-follow the tail")
+	}
+}
+
+func TestFSJumpToTop(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	for range 40 {
+		m.items = append(m.items, &noticeItem{text: "filler line", style: lipgloss.NewStyle()})
+	}
+	m.rebuild()
+
+	k, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl})
+	m = k.(FSModel)
+	if m.follow || !m.vp.AtTop() {
+		t.Errorf("ctrl+home did not jump to the top: follow=%v atTop=%v", m.follow, m.vp.AtTop())
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), strings.TrimSpace(jumpPillLabel)) {
+		t.Error("jump pill not shown after ctrl+home")
+	}
+
+	k2, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl})
+	m = k2.(FSModel)
+	if !m.follow || !m.vp.AtBottom() {
+		t.Errorf("ctrl+end after ctrl+home did not re-follow: follow=%v atBottom=%v", m.follow, m.vp.AtBottom())
+	}
+}
+
 func TestFSDragSelectCopy(t *testing.T) {
 	var captured string
 	orig := clipboardWrite

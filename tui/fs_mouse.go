@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/lib"
@@ -73,6 +74,14 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseClickMsg:
+		if e.Mouse().Button == tea.MouseLeft && m.scrolledUp() && e.Mouse().Y == m.vp.Height() {
+			pad := m.jumpPillPad()
+			if x := e.Mouse().X; x >= pad && x < pad+lipgloss.Width(jumpPillLabel) {
+				m.follow = true
+				m.vp.GotoBottom()
+				return m, nil
+			}
+		}
 		// Only clicks on real transcript content act: not the footer (input box /
 		// status line, at or below vp height) and not the blank padding a short
 		// transcript leaves above it.

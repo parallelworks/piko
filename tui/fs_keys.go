@@ -132,6 +132,22 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.vp.ScrollDown(max(m.vp.Height()/2, 1))
 			m.follow = m.vp.AtBottom()
 			return m, nil
+		case "ctrl+end":
+			// Only while scrolled up; at the tail the textarea keeps its
+			// input-end binding.
+			if m.scrolledUp() {
+				m.follow = true
+				m.vp.GotoBottom()
+				return m, nil
+			}
+		case "ctrl+home":
+			// Mirror of ctrl+end: at the top the textarea keeps its
+			// input-begin binding.
+			if !m.vp.AtTop() {
+				m.follow = false
+				m.vp.GotoTop()
+				return m, nil
+			}
 		}
 	}
 
