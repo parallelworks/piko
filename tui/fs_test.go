@@ -665,3 +665,40 @@ func TestFSResumeSeedsTranscript(t *testing.T) {
 		t.Errorf("resumed history not seeded into transcript:\n%s", m.View().Content)
 	}
 }
+
+func TestFSShiftTabCyclesPermissionMidTurn(t *testing.T) {
+	shiftTab := tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+	if shiftTab.String() != "shift+tab" {
+		t.Fatalf("shift+tab constructs as %q, want shift+tab", shiftTab.String())
+	}
+
+	stub := &stubAgent{mode: "read-only"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	for _, tc := range []struct {
+		state agentState
+		want  string
+	}{
+		{stateReady, "accept-edits"},
+		{stateStreaming, "bypass-permissions"},
+		{stateToolExec, "plan"},
+		{stateReady, "read-only"},
+	} {
+		m.state = tc.state
+		u, _ := m.Update(shiftTab)
+		m = u.(FSModel)
+		if stub.mode != tc.want {
+			t.Errorf("shift+tab in state %d: mode = %q, want %q", tc.state, stub.mode, tc.want)
+		}
+	}
+
+	// A modal picker owns its keys — shift+tab must not cycle there.
+	stub.mode = "read-only"
+	m.state = stateModelSelect
+	u, _ := m.Update(shiftTab)
+	m = u.(FSModel)
+	if stub.mode != "read-only" {
+		t.Errorf("shift+tab in model-select should not cycle, mode = %q", stub.mode)
+	}
+}
