@@ -40,7 +40,7 @@ type FSModel struct {
 	tickArmed bool
 
 	turnStart        time.Time // when the current turn began, for the activity indicator
-	turnCount        int       // varies the activity word across turns
+	turnWord         string    // status word for the current turn, picked once at turn start
 	turnProducedText bool      // any assistant text committed this turn (else show an empty-response notice)
 
 	vp      viewport.Model
@@ -281,7 +281,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.agentEvents = msg.events
 		m.state = stateStreaming
 		m.turnStart = time.Now()
-		m.turnCount++
+		m.turnWord = randomActivityWord()
 		m.turnProducedText = false
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(m.agentEvents))
 

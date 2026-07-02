@@ -128,7 +128,7 @@ type Model struct {
 	turnTextCommitted bool
 
 	turnStart time.Time // when the current turn began, for the activity indicator
-	turnCount int       // varies the activity word across turns
+	turnWord  string    // status word for the current turn, picked once at turn start
 
 	currentTool     string
 	currentToolArgs string
@@ -281,7 +281,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.agentEvents = msg.events
 		m.state = stateStreaming
 		m.turnStart = time.Now()
-		m.turnCount++
+		m.turnWord = randomActivityWord()
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(m.agentEvents))
 
 	case agentStreamChunkMsg:
@@ -1387,7 +1387,7 @@ func (m Model) renderStatusBar() string {
 // activityView is the animated "it's working" line shown during a turn.
 func (m Model) activityView() string {
 	in, out := m.agent.UsageTokens()
-	return renderActivity(m.spinner.View(), m.turnStart, m.turnCount, in, out, len(m.queued))
+	return renderActivity(m.spinner.View(), m.turnStart, m.turnWord, in, out, len(m.queued))
 }
 
 func (m Model) contentWidth() int {

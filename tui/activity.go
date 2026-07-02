@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 var activityStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("13"))
 
 // activityWords are the whimsical present-participle status words shown while
-// the agent works, rotating over the course of a turn.
+// the agent works; one is picked per turn.
 var activityWords = []string{
 	"Thinking", "Cogitating", "Pondering", "Percolating", "Ruminating",
 	"Noodling", "Conjuring", "Simmering", "Marinating", "Tinkering",
@@ -24,24 +25,20 @@ var activityWords = []string{
 	"Transmuting", "Wibbling", "Crunching", "Forging", "Cooking",
 }
 
-// activityWord returns the status word for a turn, rotating roughly every few
-// seconds. seed varies the starting word so consecutive turns differ.
-func activityWord(start time.Time, seed int) string {
-	if seed < 0 {
-		seed = -seed
-	}
-	idx := seed
-	if !start.IsZero() {
-		idx += int(time.Since(start).Seconds()) / 3
-	}
-	return activityWords[idx%len(activityWords)]
+// randomActivityWord picks the status word for a turn. Chosen once when the
+// turn starts and held until it ends.
+func randomActivityWord() string {
+	return activityWords[rand.IntN(len(activityWords))]
 }
 
-// renderActivity builds the animated "it's working" line: spinner, rotating
+// renderActivity builds the animated "it's working" line: spinner, status
 // word, elapsed seconds, ↑/↓ token counts, and an interrupt hint. Shared by the
 // inline and full-screen renderers.
-func renderActivity(spinner string, start time.Time, seed int, in, out int64, queued int) string {
-	line := spinner + activityStyle.Render(activityWord(start, seed)) + activityStyle.Render("…")
+func renderActivity(spinner string, start time.Time, word string, in, out int64, queued int) string {
+	if word == "" {
+		word = activityWords[0]
+	}
+	line := spinner + activityStyle.Render(word) + activityStyle.Render("…")
 	var meta []string
 	if !start.IsZero() {
 		meta = append(meta, fmt.Sprintf("%ds", int(time.Since(start).Seconds())))

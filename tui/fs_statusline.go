@@ -10,7 +10,7 @@ import (
 // activityView is the animated "it's working" line shown during a turn.
 func (m FSModel) activityView() string {
 	in, out := m.agent.UsageTokens()
-	return renderActivity(m.spinner.View(), m.turnStart, m.turnCount, in, out, len(m.queued))
+	return renderActivity(m.spinner.View(), m.turnStart, m.turnWord, in, out, len(m.queued))
 }
 
 func (m FSModel) permissionLine() string {
