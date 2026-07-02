@@ -22,7 +22,6 @@ type Session struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	Model     string    `json:"model"`
 	Workspace string    `json:"workspace"`
-	ConvId    string    `json:"conv_id,omitempty"`
 }
 
 // SessionMessage is a single message entry in the session JSONL file.

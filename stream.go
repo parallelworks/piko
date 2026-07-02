@@ -18,7 +18,6 @@ import (
 type StreamResult struct {
 	Content   string
 	ToolCalls []parallelworks.ToolCall
-	ConvId    string
 	Usage     *parallelworks.Usage
 	Err       error
 }
@@ -31,8 +30,6 @@ type streamEvent struct {
 	ToolCallDeltas []parallelworks.ToolCall
 	// Usage stats (final chunk only)
 	Usage *parallelworks.Usage
-	// Conversation ID from response header
-	ConvId string
 	// Stream completed
 	Done bool
 	// Error
@@ -60,7 +57,7 @@ type agentChatMessage struct {
 	ToolCallID *string                  `json:"tool_call_id,omitempty"`
 }
 
-func startStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, convId string, allocation string) <-chan streamEvent {
+func startStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation string) <-chan streamEvent {
 	ch := make(chan streamEvent, 64)
 
 	go func() {
@@ -106,10 +103,8 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			Int("bodySize", len(jsonBody)).
 			Msg("pw code: sending chat completion request")
 
-		headers := map[string]string{"X-Persist": "true"}
-		if convId != "" {
-			headers["X-Conversation-Id"] = convId
-		}
+		// pw code intentionally omits X-Persist/X-Conversation-Id: its sessions are local-only and must not surface in the web chats UI (usage/cost is metered server-side regardless).
+		headers := map[string]string{}
 		if allocation != "" {
 			headers["X-Allocation"] = allocation
 		}
@@ -126,14 +121,13 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			Int("status", resp.StatusCode).
 			Str("contentType", resp.Header.Get("Content-Type")).
 			Msg("pw code: stream response received")
-		respConvId := resp.Header.Get("X-Conversation-Id")
 
 		// A non-event-stream body (e.g. a provider ignoring stream:true) would yield a silent empty reply; surface it as an error instead.
 		contentType := resp.Header.Get("Content-Type")
 		if contentType != "" && !bytes.Contains([]byte(contentType), []byte("text/event-stream")) {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4000))
 			log.Debug().Str("contentType", contentType).Str("body", string(body)).Msg("pw code: non-event-stream response")
-			ch <- streamEvent{Err: fmt.Errorf("expected an event-stream response, got content-type %q: %s", contentType, strings.TrimSpace(string(body))), ConvId: respConvId}
+			ch <- streamEvent{Err: fmt.Errorf("expected an event-stream response, got content-type %q: %s", contentType, strings.TrimSpace(string(body)))}
 			return
 		}
 
@@ -143,12 +137,12 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			chunk, err := reader.Next()
 			if errors.Is(err, io.EOF) {
 				log.Debug().Int("chunks", chunkCount).Msg("pw code: stream completed")
-				ch <- streamEvent{Done: true, ConvId: respConvId}
+				ch <- streamEvent{Done: true}
 				return
 			}
 			if err != nil {
 				log.Debug().Err(err).Int("chunks", chunkCount).Msg("pw code: stream error")
-				ch <- streamEvent{Err: err, ConvId: respConvId}
+				ch <- streamEvent{Err: err}
 				return
 			}
 			chunkCount++
@@ -160,7 +154,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			}
 
 			for _, choice := range chunk.Choices {
-				evt := streamEvent{ConvId: respConvId}
+				var evt streamEvent
 
 				if choice.Delta != nil {
 					// Text content
@@ -185,7 +179,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 
 			// Usage arrives on a terminal chunk with an empty choices array, so capture it outside the per-choice loop.
 			if chunk.Usage != nil {
-				ch <- streamEvent{ConvId: respConvId, Usage: chunk.Usage}
+				ch <- streamEvent{Usage: chunk.Usage}
 			}
 		}
 	}()
@@ -271,11 +265,9 @@ func collectStream(ch <-chan streamEvent, onContent func(string)) StreamResult {
 	for evt := range ch {
 		if evt.Err != nil {
 			result.Err = evt.Err
-			result.ConvId = evt.ConvId
 			break
 		}
 		if evt.Done {
-			result.ConvId = evt.ConvId
 			break
 		}
 
@@ -292,9 +284,6 @@ func collectStream(ch <-chan streamEvent, onContent func(string)) StreamResult {
 
 		if evt.Usage != nil {
 			result.Usage = evt.Usage
-		}
-		if evt.ConvId != "" {
-			result.ConvId = evt.ConvId
 		}
 	}
 

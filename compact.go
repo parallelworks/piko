@@ -55,7 +55,7 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 		{Role: "user", Content: summaryPrompt},
 	}
 
-	ch := startStream(ctx, client, model, summaryMessages, nil, "", allocation)
+	ch := startStream(ctx, client, model, summaryMessages, nil, allocation)
 	result := collectStream(ch, nil)
 	if result.Err != nil {
 		return messages, "", fmt.Errorf("compaction stream error: %w", result.Err)

@@ -34,7 +34,6 @@ var (
 	flagWorkspace      string
 	flagPermissionMode string
 	flagAllowedTools   []string
-	flagContinue       string
 	flagOutputFormat   string
 	flagResume         string // local session resume
 	flagNoTools        bool
@@ -64,9 +63,6 @@ var Cmd = &cobra.Command{
 		# JSON output for automation
 		pw code -p "list Go files" -o json alice:openai/gpt-5.2
 
-		# Continue a server-side conversation
-		pw code -c <conversation-id> alice:openai/gpt-5.2
-
 		# Resume a local session
 		pw code -r latest alice:openai/gpt-5.2
 
@@ -87,7 +83,6 @@ func init() {
 	Cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
 	Cmd.Flags().StringVar(&flagPermissionMode, "permission-mode", "", "Permission mode: read-only, accept-edits, bypass-permissions, plan")
 	Cmd.Flags().StringSliceVar(&flagAllowedTools, "allowedTools", nil, "Tools pre-approved without prompting, e.g. ReadFile or 'Bash(git status:*)'")
-	Cmd.Flags().StringVarP(&flagContinue, "continue", "c", "", "Continue a server-side conversation by ID")
 	Cmd.Flags().StringVarP(&flagOutputFormat, "output", "o", "text", "Output format: text, json")
 	Cmd.Flags().StringVarP(&flagResume, "resume", "r", "", "Resume a local session: pass a session ID or 'latest', or use --resume alone to pick from a list")
 	// Allow `--resume` with no value to open the interactive session picker.
@@ -219,9 +214,6 @@ func run(cmd *cobra.Command, args []string) error {
 		if flagModel == "" {
 			flagModel = session.Model
 		}
-		if flagContinue == "" {
-			flagContinue = session.ConvId
-		}
 		fmt.Printf("Resuming session %s (%d messages)\n", resumeSessionId, len(resumeMessages))
 	}
 
@@ -300,7 +292,6 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 		Client:        sdkClient,
 		Model:         flagModel,
 		Allocation:    flagAllocation,
-		ConvId:        flagContinue,
 		Workspace:     ws,
 		Mode:          mode,
 		AllowedTools:  allowedTools,
@@ -349,11 +340,9 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 		printJSONOutput(agent, content)
 	} else {
 		fmt.Println()
-		if agent.ConvId() != "" {
-			fmt.Printf("\n%s\n", agent.Usage().StatusLine())
-			fmt.Printf("Session: %s\n", sessionId)
-			fmt.Printf("Resume:  %s code -r %s -m %s\n", lib.ProgramName(), sessionId, flagModel)
-		}
+		fmt.Printf("\n%s\n", agent.Usage().StatusLine())
+		fmt.Printf("Session: %s\n", sessionId)
+		fmt.Printf("Resume:  %s code -r %s -m %s\n", lib.ProgramName(), sessionId, flagModel)
 	}
 	return nil
 }
@@ -383,7 +372,6 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 		Client:         sdkClient,
 		Model:          flagModel,
 		Allocation:     flagAllocation,
-		ConvId:         flagContinue,
 		Workspace:      ws,
 		Mode:           mode,
 		AllowedTools:   allowedTools,
@@ -492,7 +480,6 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 type JSONOutput struct {
 	Message    string    `json:"message"`
 	Model      string    `json:"model"`
-	ConvId     string    `json:"conv_id,omitempty"`
 	SessionId  string    `json:"session_id"`
 	Iterations int       `json:"iterations"`
 	Usage      JSONUsage `json:"usage"`
@@ -511,7 +498,6 @@ func printJSONOutput(agent *Agent, content string) {
 	output := JSONOutput{
 		Message:    content,
 		Model:      agent.Model(),
-		ConvId:     agent.ConvId(),
 		SessionId:  agent.sessionId,
 		Iterations: agent.Iterations(),
 		Usage: JSONUsage{

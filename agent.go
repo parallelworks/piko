@@ -22,7 +22,6 @@ type Agent struct {
 	client        *parallelworks.Client
 	model         string
 	allocation    string
-	convId        string
 	workspace     string
 	messages      []parallelworks.ChatMessage
 	tools         *ToolRegistry
@@ -59,7 +58,6 @@ type AgentConfig struct {
 	Client         *parallelworks.Client
 	Model          string
 	Allocation     string
-	ConvId         string
 	Workspace      string
 	Mode           permissions.Mode
 	AllowedTools   []string
@@ -82,7 +80,6 @@ func NewAgent(cfg AgentConfig) *Agent {
 		client:           cfg.Client,
 		model:            cfg.Model,
 		allocation:       cfg.Allocation,
-		convId:           cfg.ConvId,
 		workspace:        cfg.Workspace,
 		engine:           permissions.NewEngine(cfg.Mode, permissions.NewAllowlist(cfg.AllowedTools)),
 		usage:            &UsageTracker{},
@@ -202,14 +199,14 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		if a.disableTools {
 			toolDefs = nil
 		}
-		result := collectStream(startStream(ctx, a.client, a.model, a.messages, toolDefs, a.convId, a.allocation), emit.onChunk)
+		result := collectStream(startStream(ctx, a.client, a.model, a.messages, toolDefs, a.allocation), emit.onChunk)
 
 		if result.Err != nil {
 			if a.iterations == 1 && !a.disableTools && len(toolDefs) > 0 && ctx.Err() == nil && isToolsUnsupportedError(result.Err) {
 				if emit.onChunk != nil {
 					emit.onChunk("*Tool calling failed for this model. Retrying in chat-only mode...*\n\n")
 				}
-				retry := collectStream(startStream(ctx, a.client, a.model, a.messages, nil, a.convId, a.allocation), emit.onChunk)
+				retry := collectStream(startStream(ctx, a.client, a.model, a.messages, nil, a.allocation), emit.onChunk)
 				if retry.Err == nil {
 					a.disableTools = true
 					result = retry
@@ -220,9 +217,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			}
 		}
 
-		if result.ConvId != "" {
-			a.convId = result.ConvId
-		}
 		a.usage.AddUsage(a.model, result.Usage)
 
 		assistantMsg := parallelworks.ChatMessage{
@@ -289,7 +283,6 @@ func (a *Agent) compactAndSave(ctx context.Context) {
 			UpdatedAt: time.Now(),
 			Model:     a.model,
 			Workspace: a.workspace,
-			ConvId:    a.convId,
 		})
 	}
 }
@@ -306,11 +299,6 @@ func (a *Agent) RunTurn(ctx context.Context, userPrompt string) (string, error) 
 // Iterations returns how many streaming iterations the last turn took.
 func (a *Agent) Iterations() int {
 	return a.iterations
-}
-
-// ConvId returns the current conversation ID.
-func (a *Agent) ConvId() string {
-	return a.convId
 }
 
 // SessionId returns the current local session ID, which changes when a different
@@ -623,7 +611,6 @@ func (a *Agent) ResumeSession(id string) error {
 		return err
 	}
 	a.sessionId = session.Id
-	a.convId = session.ConvId
 	if session.Model != "" {
 		a.model = session.Model
 	}
@@ -688,7 +675,6 @@ func (a *Agent) RenameSession(name string) error {
 	}
 	session.Name = name
 	session.Model = a.model
-	session.ConvId = a.convId
 	session.UpdatedAt = time.Now()
 	return SaveSession(session)
 }
