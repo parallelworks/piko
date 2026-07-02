@@ -8,6 +8,7 @@ import (
 )
 
 type allowEntry struct {
+	raw     string // the rule as written, e.g. "Bash(git status:*)"
 	tool    string // "Bash", "ReadFile", ...
 	pattern string // inner glob, e.g. "git status:*"; empty for whole-tool entries
 	whole   bool   // true for plain "ReadFile" entries (whitelist every call)
@@ -37,7 +38,7 @@ func ParseEntry(s string) (allowEntry, error) {
 	}
 	open := strings.IndexByte(s, '(')
 	if open < 0 {
-		return allowEntry{tool: s, whole: true}, nil
+		return allowEntry{raw: s, tool: s, whole: true}, nil
 	}
 	if !strings.HasSuffix(s, ")") {
 		return allowEntry{}, fmt.Errorf("malformed allowlist entry %q: missing closing paren", s)
@@ -46,7 +47,16 @@ func ParseEntry(s string) (allowEntry, error) {
 	if tool == "" {
 		return allowEntry{}, fmt.Errorf("malformed allowlist entry %q: empty tool name", s)
 	}
-	return allowEntry{tool: tool, pattern: s[open+1 : len(s)-1]}, nil
+	return allowEntry{raw: s, tool: tool, pattern: s[open+1 : len(s)-1]}, nil
+}
+
+// Entries returns the raw rule strings, in order.
+func (a *Allowlist) Entries() []string {
+	out := make([]string, len(a.entries))
+	for i, e := range a.entries {
+		out[i] = e.raw
+	}
+	return out
 }
 
 // Matches reports whether any entry pre-approves this tool invocation. For Bash every sub-command must be individually allowlisted to prevent smuggling via compound commands.

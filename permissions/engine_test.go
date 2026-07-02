@@ -103,3 +103,19 @@ func TestSetModeReflected(t *testing.T) {
 		t.Fatal("EditFile should be allowed after switching to accept-edits")
 	}
 }
+
+func TestSetAllowlistSwapsLive(t *testing.T) {
+	e := NewEngine(ModeAcceptEdits, nil)
+	args := json.RawMessage(`{"command":"git status"}`)
+	if d := e.Decide("Bash", args); !d.NeedsConfirm {
+		t.Fatalf("expected confirm before allowlisting, got %+v", d)
+	}
+	e.SetAllowlist(NewAllowlist([]string{"Bash(git status:*)"}))
+	if d := e.Decide("Bash", args); !d.Allow || d.NeedsConfirm {
+		t.Fatalf("expected pre-approval after allowlisting, got %+v", d)
+	}
+	e.SetAllowlist(nil)
+	if d := e.Decide("Bash", args); !d.NeedsConfirm {
+		t.Fatalf("expected confirm after clearing allowlist, got %+v", d)
+	}
+}

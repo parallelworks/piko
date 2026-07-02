@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -330,22 +331,48 @@ func (a *Agent) PermissionModeString() string {
 	return a.engine.Mode().String()
 }
 
-// CyclePermissionMode advances to the next permission mode and returns its name.
-// The registry shares the same engine pointer, so no rebuild is needed.
+// CyclePermissionMode advances to the next permission mode, persists it as the
+// last-chosen mode, and returns its name. The registry shares the same engine
+// pointer, so no rebuild is needed.
 func (a *Agent) CyclePermissionMode() string {
 	a.engine.SetMode(a.engine.Mode().Cycle())
-	return a.engine.Mode().String()
+	mode := a.engine.Mode().String()
+	SaveLastPermissionMode(mode)
+	return mode
 }
 
-// SetPermissionMode parses, applies, and persists a mode name; the --permission-mode flag is one-off and does not persist.
-func (a *Agent) SetPermissionMode(name string) (mode string, ok bool) {
-	m, valid := permissions.ParseMode(name)
-	if !valid {
-		return "", false
+// AllowedRules returns the allow rules in effect for this session.
+func (a *Agent) AllowedRules() []string {
+	return a.engine.Allowlist().Entries()
+}
+
+// AddAllowedRule applies an allow rule to the session and persists it to user
+// settings.
+func (a *Agent) AddAllowedRule(rule string) error {
+	rule = strings.TrimSpace(rule)
+	if _, err := permissions.ParseEntry(rule); err != nil {
+		return err
 	}
-	a.engine.SetMode(m)
-	SaveLastPermissionMode(m.String())
-	return m.String(), true
+	rules := a.AllowedRules()
+	if slices.Contains(rules, rule) {
+		return fmt.Errorf("rule already in the allowlist: %s", rule)
+	}
+	a.engine.SetAllowlist(permissions.NewAllowlist(append(rules, rule)))
+	AddSavedAllowRule(rule)
+	return nil
+}
+
+// RemoveAllowedRule drops an allow rule from the session and user settings,
+// reporting whether it was present.
+func (a *Agent) RemoveAllowedRule(rule string) bool {
+	rules := a.AllowedRules()
+	i := slices.Index(rules, rule)
+	if i < 0 {
+		return false
+	}
+	a.engine.SetAllowlist(permissions.NewAllowlist(slices.Delete(rules, i, i+1)))
+	RemoveSavedAllowRule(rule)
+	return true
 }
 
 // Tools returns the tool registry.

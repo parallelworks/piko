@@ -171,6 +171,11 @@ func SaveCodePermissionMode(mode string) {
 	updateCode(func(c *CodeSettings) { c.PermissionMode = mode })
 }
 
+// SaveCodeAllowedTools persists the allowed tool rules for pw code.
+func SaveCodeAllowedTools(tools []string) {
+	updateCode(func(c *CodeSettings) { c.AllowedTools = tools })
+}
+
 // SaveCodeFullscreen persists the full-screen renderer preference for pw code.
 func SaveCodeFullscreen(enabled bool) {
 	updateCode(func(c *CodeSettings) { c.Fullscreen = &enabled })

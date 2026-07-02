@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
@@ -43,6 +44,26 @@ func SaveLastAllocation(allocation string) {
 // settings package.
 func SaveLastPermissionMode(mode string) {
 	settings.SaveCodePermissionMode(mode)
+}
+
+// AddSavedAllowRule appends an allow rule to the user-level settings file.
+func AddSavedAllowRule(rule string) {
+	saved := settings.LoadCode().AllowedTools
+	if slices.Contains(saved, rule) {
+		return
+	}
+	settings.SaveCodeAllowedTools(append(saved, rule))
+}
+
+// RemoveSavedAllowRule drops an allow rule from the user-level settings file.
+// Rules that came from project settings or the --allowedTools flag are not
+// stored there, so removing them only lasts for the session.
+func RemoveSavedAllowRule(rule string) {
+	saved := settings.LoadCode().AllowedTools
+	filtered := slices.DeleteFunc(slices.Clone(saved), func(s string) bool { return s == rule })
+	if len(filtered) != len(saved) {
+		settings.SaveCodeAllowedTools(filtered)
+	}
 }
 
 func loadLocalCodeSettings(path string) *settings.CodeSettings {

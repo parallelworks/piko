@@ -2,6 +2,7 @@ package permissions
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -105,4 +106,13 @@ func TestMatchesCompound(t *testing.T) {
 func jsonStr(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func TestEntries(t *testing.T) {
+	a := NewAllowlist([]string{"ReadFile", "Bash(git status:*)", "Bash(broken"})
+	got := a.Entries()
+	want := []string{"ReadFile", "Bash(git status:*)"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Entries() = %v, want %v", got, want)
+	}
 }

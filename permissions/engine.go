@@ -36,20 +36,19 @@ func CapabilityFor(tool string) Capability {
 }
 
 // Engine decides whether a tool call is permitted under the current mode.
-// mode is atomic: written from the TUI goroutine, read during tool decisions.
+// mode and allow are atomic: written from the TUI goroutine, read during tool
+// decisions on the turn goroutine.
 type Engine struct {
 	mode  atomic.Int32
-	allow *Allowlist
+	allow atomic.Pointer[Allowlist]
 }
 
 // NewEngine builds an engine for the given mode. A nil allowlist is treated as
 // empty.
 func NewEngine(mode Mode, allow *Allowlist) *Engine {
-	if allow == nil {
-		allow = &Allowlist{}
-	}
-	e := &Engine{allow: allow}
+	e := &Engine{}
 	e.mode.Store(int32(mode))
+	e.SetAllowlist(allow)
 	return e
 }
 
@@ -60,6 +59,18 @@ func (e *Engine) Mode() Mode { return Mode(e.mode.Load()) }
 // (e.g. the tool registry) observe the change without rebuilding.
 func (e *Engine) SetMode(m Mode) { e.mode.Store(int32(m)) }
 
+// Allowlist returns the current allowlist.
+func (e *Engine) Allowlist() *Allowlist { return e.allow.Load() }
+
+// SetAllowlist swaps the allowlist wholesale; an in-flight decision keeps
+// reading the one it loaded.
+func (e *Engine) SetAllowlist(a *Allowlist) {
+	if a == nil {
+		a = &Allowlist{}
+	}
+	e.allow.Store(a)
+}
+
 func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 	mode := e.Mode()
 
@@ -69,7 +80,7 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 	}
 
 	// An allowlist match pre-approves the call in any non-plan mode.
-	if e.allow.Matches(tool, args) {
+	if e.allow.Load().Matches(tool, args) {
 		return Decision{Allow: true}
 	}
 
