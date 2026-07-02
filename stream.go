@@ -109,7 +109,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			headers["X-Allocation"] = allocation
 		}
 
-		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/chat/completions", bytes.NewReader(jsonBody), headers)
+		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/chat/completions", bytes.NewReader(jsonBody), headers, parallelworks.WithStreamRetry())
 		if err != nil {
 			log.Debug().Err(err).Msg("pw code: stream request failed")
 			ch <- streamEvent{Err: fmt.Errorf("%w", err)}
