@@ -28,9 +28,11 @@ type Agent struct {
 	engine        *permissions.Engine
 	usage         *UsageTracker
 	sessionId     string
-	iterations    int   // tool call iterations in current turn
-	compactAt     int64 // auto-compaction token threshold (0 = default)
-	maxTurnTokens int64 // per-turn token budget (0 = unlimited)
+	session       *Session // in-memory header state; see sessionHeader
+	headerSaved   bool     // the session file is known to exist on disk
+	iterations    int      // tool call iterations in current turn
+	compactAt     int64    // auto-compaction token threshold (0 = default)
+	maxTurnTokens int64    // per-turn token budget (0 = unlimited)
 
 	disableTools bool // set to true if model doesn't support tool calling
 	interacted   bool // a turn ran or a session was resumed this run
@@ -173,10 +175,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		Role:    "user",
 		Content: a.expandFileRefs(userPrompt),
 	}
-	a.messages = append(a.messages, userMsg)
-	if a.sessionId != "" {
-		_ = AppendMessage(a.sessionId, userMsg)
-	}
+	a.appendMessage(userMsg)
 
 	for {
 		a.iterations++
@@ -226,10 +225,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		if len(result.ToolCalls) > 0 {
 			assistantMsg.ToolCalls = result.ToolCalls
 		}
-		a.messages = append(a.messages, assistantMsg)
-		if a.sessionId != "" {
-			_ = AppendMessage(a.sessionId, assistantMsg)
-		}
+		a.appendMessage(assistantMsg)
 
 		if len(result.ToolCalls) == 0 {
 			a.compactAndSave(ctx)
@@ -260,10 +256,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				Content:    resultText,
 				ToolCallID: tc.ID,
 			}
-			a.messages = append(a.messages, toolMsg)
-			if a.sessionId != "" {
-				_ = AppendMessage(a.sessionId, toolMsg)
-			}
+			a.appendMessage(toolMsg)
 		}
 	}
 }
@@ -278,12 +271,7 @@ func (a *Agent) compactAndSave(ctx context.Context) {
 		}
 	}
 	if a.sessionId != "" {
-		_ = SaveSession(&Session{
-			Id:        a.sessionId,
-			UpdatedAt: time.Now(),
-			Model:     a.model,
-			Workspace: a.workspace,
-		})
+		_ = a.saveHeader()
 	}
 }
 
@@ -538,6 +526,7 @@ func (a *Agent) recordInterruption() {
 func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
 	a.messages = append(a.messages, msg)
 	if a.sessionId != "" {
+		a.ensureSessionHeader()
 		_ = AppendMessage(a.sessionId, msg)
 	}
 }
@@ -580,6 +569,69 @@ func (a *Agent) ApprovePathsFromCommand(command string) {
 	}
 }
 
+// ensureSessionHeader creates the session file before its first entry; nothing
+// is persisted at startup so launches where nothing is sent leave no session behind.
+func (a *Agent) ensureSessionHeader() {
+	if a.headerSaved {
+		return
+	}
+	exists, err := sessionFileExists(a.sessionId)
+	if err != nil {
+		return
+	}
+	if exists {
+		a.headerSaved = true
+		return
+	}
+	_ = a.saveHeader()
+}
+
+// saveHeader persists the current header and records that the file now exists.
+func (a *Agent) saveHeader() error {
+	if err := SaveSession(a.sessionHeader()); err != nil {
+		return err
+	}
+	a.headerSaved = true
+	return nil
+}
+
+// sessionHeader is the single source for header writes: headers are append-only
+// and last-write-wins on load, so every save must carry all fields or it would
+// clobber Name/CreatedAt written by an earlier one.
+func (a *Agent) sessionHeader() *Session {
+	if a.session == nil {
+		if s, _, err := LoadSession(a.sessionId); err == nil {
+			a.session = s
+		} else {
+			a.session = &Session{Id: a.sessionId}
+		}
+	}
+	a.session.Id = a.sessionId
+	a.session.Model = a.model
+	a.session.Workspace = a.workspace
+	if a.session.CreatedAt.IsZero() {
+		a.session.CreatedAt = time.Now()
+	}
+	a.session.UpdatedAt = time.Now()
+	return a.session
+}
+
+// SeedSessionHeader adopts an already-loaded header so later saves don't re-read
+// it from disk; the file is known to exist, so the header is marked saved.
+func (a *Agent) SeedSessionHeader(session *Session) {
+	a.session = session
+	a.headerSaved = true
+}
+
+// HasSavedSession reports whether the current session has a file on disk.
+func (a *Agent) HasSavedSession() bool {
+	if a.sessionId == "" {
+		return false
+	}
+	exists, _ := sessionFileExists(a.sessionId)
+	return exists
+}
+
 // ResumableSessions lists saved sessions for the resume picker, newest first.
 func (a *Agent) ResumableSessions() []tui.SessionInfo {
 	summaries, err := ListSessions()
@@ -604,13 +656,36 @@ func (a *Agent) ResumableSessions() []tui.SessionInfo {
 	return out
 }
 
+// WaitForTurn blocks until any in-flight turn goroutine has finished. A slash
+// command that mutates session state must call this first: after an interrupt
+// the TUI returns to ready while the turn goroutine is still draining, and its
+// trailing writes (the interruption marker) would otherwise land in whatever
+// session the command switched to.
+func (a *Agent) WaitForTurn() {
+	a.turnMu.Lock()
+	done := a.turnDone
+	a.turnMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
 // ResumeSession loads a saved session into the agent; the system prompt is rebuilt rather than stored.
 func (a *Agent) ResumeSession(id string) error {
 	session, messages, err := LoadSession(id)
 	if err != nil {
 		return err
 	}
+	a.ResumeLoadedSession(session, messages)
+	return nil
+}
+
+// ResumeLoadedSession adopts an already-loaded session and its messages, so a
+// caller that just read the file (e.g. the resume path) doesn't parse it twice.
+func (a *Agent) ResumeLoadedSession(session *Session, messages []parallelworks.ChatMessage) {
+	a.WaitForTurn()
 	a.sessionId = session.Id
+	a.SeedSessionHeader(session)
 	if session.Model != "" {
 		a.model = session.Model
 	}
@@ -618,7 +693,6 @@ func (a *Agent) ResumeSession(id string) error {
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.usage = &UsageTracker{}
 	a.interacted = true
-	return nil
 }
 
 func (a *Agent) Interacted() bool {
@@ -669,14 +743,9 @@ func (a *Agent) RenameSession(name string) error {
 	if a.sessionId == "" {
 		return fmt.Errorf("no active session to rename")
 	}
-	session, _, err := LoadSession(a.sessionId)
-	if err != nil {
-		session = &Session{Id: a.sessionId, CreatedAt: time.Now(), Workspace: a.workspace}
-	}
-	session.Name = name
-	session.Model = a.model
-	session.UpdatedAt = time.Now()
-	return SaveSession(session)
+	a.WaitForTurn()
+	a.sessionHeader().Name = name
+	return a.saveHeader()
 }
 
 // contentString extracts the text of a message whose Content is a plain string.

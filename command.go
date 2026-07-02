@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"syscall"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/core/cmd/cli/build"
@@ -197,6 +196,7 @@ func run(cmd *cobra.Command, args []string) error {
 	// Handle local session resume by ID or 'latest' (the picker is in the TUI).
 	var resumeSessionId string
 	var resumeMessages []ChatMessageAlias
+	var resumeSession *Session
 	if flagResume != "" && !resumePicker {
 		sessionId := flagResume
 		if sessionId == "latest" {
@@ -210,6 +210,7 @@ func run(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		resumeSessionId = session.Id
+		resumeSession = session
 		resumeMessages = msgs
 		if flagModel == "" {
 			flagModel = session.Model
@@ -221,6 +222,11 @@ func run(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	sessionId := resumeSessionId
+	if sessionId == "" {
+		sessionId = NewSessionId()
+	}
+
 	// One-shot mode with prompt flag.
 	if flagPrompt != "" {
 		if flagModel == "" {
@@ -229,12 +235,12 @@ func run(cmd *cobra.Command, args []string) error {
 		if chats.IsOrgModel(flagModel) && flagAllocation == "" {
 			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s code' without --prompt to browse available allocations interactively.", lib.ProgramName())
 		}
-		return runOneShot(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, resumeSessionId, resumeMessages)
+		return runOneShot(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages)
 	}
 
 	// Interactive TUI mode. Offer the full-screen renderer once, then remember it.
 	fullscreen := resolveFullscreenChoice(settings.Fullscreen)
-	return runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, resumeSessionId, resumeMessages, resumePicker, fullscreen)
+	return runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages, resumePicker, fullscreen)
 }
 
 // ChatMessageAlias is re-exported for session loading.
@@ -275,19 +281,7 @@ func slashCommandInfos(custom map[string]CustomCommand) []tui.SlashCommandInfo {
 	return infos
 }
 
-func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeMessages []ChatMessageAlias) error {
-	if sessionId == "" {
-		sessionId = NewSessionId()
-		now := time.Now()
-		_ = SaveSession(&Session{
-			Id:        sessionId,
-			CreatedAt: now,
-			UpdatedAt: now,
-			Model:     flagModel,
-			Workspace: ws,
-		})
-	}
-
+func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeSession *Session, resumeMessages []ChatMessageAlias) error {
 	agent := NewAgent(AgentConfig{
 		Client:        sdkClient,
 		Model:         flagModel,
@@ -328,6 +322,11 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 	if len(resumeMessages) > 0 {
 		agent.SetMessages(resumeMessages)
 	}
+	// Seed the loaded header so the turn-end write reuses it rather than
+	// re-reading the whole transcript from disk.
+	if resumeSession != nil {
+		agent.SeedSessionHeader(resumeSession)
+	}
 	sysPrompt := BuildSystemPrompt(ws, mode, agent.Tools())
 	agent.SetSystemPrompt(sysPrompt)
 
@@ -347,23 +346,7 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 	return nil
 }
 
-func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeMessages []ChatMessageAlias, resumePicker, fullscreen bool) error {
-	if sessionId == "" {
-		sessionId = NewSessionId()
-		// In picker mode, don't persist a stub session yet — the user may resume
-		// an existing one. The file is created lazily on the first message.
-		if !resumePicker {
-			now := time.Now()
-			_ = SaveSession(&Session{
-				Id:        sessionId,
-				CreatedAt: now,
-				UpdatedAt: now,
-				Model:     flagModel,
-				Workspace: ws,
-			})
-		}
-	}
-
+func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeSession *Session, resumeMessages []ChatMessageAlias, resumePicker, fullscreen bool) error {
 	var prog *tea.Program
 
 	customCmds := LoadCustomCommands(ws)
@@ -428,13 +411,12 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 	agent.SetSystemPrompt(sysPrompt)
 
 	resumedHistory := false
-	if len(resumeMessages) > 0 {
-		// ResumeSession restores model/conversation id and rebuilds the system prompt; SetMessages alone would lose both.
-		if err := agent.ResumeSession(sessionId); err == nil {
-			resumedHistory = true
-		} else {
-			agent.SetMessages(resumeMessages)
-		}
+	if resumeSession != nil {
+		// Reuse the header/messages run() already loaded rather than parsing the
+		// transcript a second time; this also restores the model and rebuilds the
+		// system prompt, which a bare SetMessages would lose.
+		agent.ResumeLoadedSession(resumeSession, resumeMessages)
+		resumedHistory = true
 	}
 
 	// Render the banner once, both to print at startup and to re-show on /clear.
@@ -469,8 +451,9 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 	}
 
 	// On exit, tell the user how to pick this conversation back up — whenever a
-	// turn ran or a session was resumed this run.
-	if agent.Interacted() {
+	// turn ran or a session was resumed this run. After /clear the fresh session
+	// has no file until a message is sent, so there is nothing to resume.
+	if agent.Interacted() && agent.HasSavedSession() {
 		fmt.Printf("\nResume this conversation:  %s code -r %s\n", lib.ProgramName(), agent.SessionId())
 	}
 	return nil

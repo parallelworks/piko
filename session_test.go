@@ -2,11 +2,23 @@ package code
 
 import (
 	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
+
+// setTestHome isolates the user home and state dirs; XDG_STATE_HOME must be
+// overridden too since paths.StateDir prefers it over HOME.
+func setTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads USERPROFILE on Windows
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+	return home
+}
 
 // A session interrupted mid-tool-call leaves an assistant tool_calls message with
 // no matching tool responses. repairToolCallPairing must strip the dangling
@@ -61,9 +73,7 @@ func TestRepairToolCallPairingDropsOrphanToolMessage(t *testing.T) {
 // The /sessions message count reflects how many messages the user sent, not the
 // total assistant and tool turns that followed.
 func TestListSessionsCountsUserMessagesOnly(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads USERPROFILE on Windows
+	setTestHome(t)
 
 	id := NewSessionId()
 	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
@@ -98,9 +108,7 @@ func TestListSessionsCountsUserMessagesOnly(t *testing.T) {
 // count must exclude those summaries so it still reflects only the messages the
 // user actually sent, no matter how many times the session was compacted.
 func TestListSessionsExcludesCompactionSummaries(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	setTestHome(t)
 
 	id := NewSessionId()
 	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
@@ -134,5 +142,108 @@ func TestListSessionsExcludesCompactionSummaries(t *testing.T) {
 	// the summary must not be counted, leaving the single real user message.
 	if summaries[0].Messages != 1 {
 		t.Errorf("expected 1 user message excluding %d compaction summaries, got %d", compactions, summaries[0].Messages)
+	}
+}
+
+// A launch where nothing was ever sent leaves a header-only file (from older
+// versions that persisted the session at startup). Those must not appear in
+// listings, while a session the user explicitly named is kept even when empty.
+func TestListSessionsSkipsEmptyUnnamedSessions(t *testing.T) {
+	setTestHome(t)
+
+	stubId := NewSessionId()
+	if err := SaveSession(&Session{Id: stubId, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	namedId := NewSessionId()
+	if err := SaveSession(&Session{Id: namedId, Name: "keeper", Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+
+	activeId := NewSessionId()
+	if err := SaveSession(&Session{Id: activeId, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	if err := AppendMessage(activeId, parallelworks.ChatMessage{Role: "user", Content: "hello"}); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	listed := make(map[string]bool, len(summaries))
+	for _, s := range summaries {
+		listed[s.Id] = true
+	}
+	if listed[stubId] {
+		t.Error("header-only session should be hidden")
+	}
+	if !listed[namedId] {
+		t.Error("named session should be listed even without messages")
+	}
+	if !listed[activeId] {
+		t.Error("session with messages should be listed")
+	}
+}
+
+// A crash between the compaction marker and the message re-append leaves zero
+// surviving entries; such a session still has history and must stay listed.
+func TestListSessionsKeepsCompactionTailSessions(t *testing.T) {
+	setTestHome(t)
+
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	if err := AppendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hello"}); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+	if err := AppendCompaction(id, SessionCompaction{Summary: "s", OriginalCount: 1}); err != nil {
+		t.Fatalf("AppendCompaction: %v", err)
+	}
+
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].Id != id {
+		t.Fatalf("compaction-tail session should stay listed, got %+v", summaries)
+	}
+}
+
+// A file whose header write failed or was interrupted must still be loadable
+// and listed rather than stranding the transcript.
+func TestHeaderlessSessionFileIsRecoverable(t *testing.T) {
+	setTestHome(t)
+
+	id := NewSessionId()
+	if err := AppendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "orphan"}); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+
+	session, msgs, err := LoadSession(id)
+	if err != nil {
+		t.Fatalf("LoadSession should synthesize a missing header: %v", err)
+	}
+	if session.Id != id {
+		t.Errorf("healed header id = %q, want %q", session.Id, id)
+	}
+	if len(msgs) != 1 {
+		t.Errorf("expected the orphaned message to survive, got %d", len(msgs))
+	}
+	// The mtime stands in for both timestamps; a zero CreatedAt would persist as
+	// year 1 on the next save.
+	if session.CreatedAt.IsZero() {
+		t.Error("healed header should populate CreatedAt from the file mtime")
+	}
+
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].Id != id {
+		t.Fatalf("headerless session should be listed, got %+v", summaries)
 	}
 }

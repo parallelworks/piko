@@ -8,7 +8,7 @@ import (
 )
 
 func TestInputHistoryRoundTrip(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	setTestHome(t)
 	ws := "/work/space"
 
 	if got := LoadInputHistory(ws); got != nil {
@@ -34,7 +34,7 @@ func TestInputHistoryRoundTrip(t *testing.T) {
 }
 
 func TestInputHistoryPerWorkspaceIsolation(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	setTestHome(t)
 	if err := AppendInputHistory("/ws/a", "alpha"); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestInputHistoryPerWorkspaceIsolation(t *testing.T) {
 }
 
 func TestInputHistoryLoadCap(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	setTestHome(t)
 	ws := "/capped"
 	for i := range maxInputHistory + 50 {
 		if err := AppendInputHistory(ws, fmt.Sprintf("p%d", i)); err != nil {
@@ -72,7 +72,7 @@ func TestInputHistoryLoadCap(t *testing.T) {
 }
 
 func TestInputHistoryCompactsOversizedFile(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	setTestHome(t)
 	ws := "/compact"
 	for i := range 2*maxInputHistory + 10 {
 		if err := AppendInputHistory(ws, fmt.Sprintf("p%d", i)); err != nil {

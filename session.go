@@ -3,7 +3,9 @@ package code
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -75,6 +77,23 @@ func sessionFilePath(sessionId string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, sessionId+".jsonl"), nil
+}
+
+// sessionFileExists reports whether the session's JSONL file is on disk. A
+// non-ErrNotExist stat error is returned so callers can tell "absent" apart
+// from "couldn't tell".
+func sessionFileExists(sessionId string) (bool, error) {
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // NewSessionId generates a session ID; crypto/rand suffix prevents same-second collisions that would merge JSONL files.
@@ -154,20 +173,25 @@ func AppendCompaction(sessionId string, compaction SessionCompaction) error {
 	return appendJSONL(path, entry)
 }
 
-// loadSessionEntries reads the session header and the surviving message entries (those after the last compaction), preserving each entry's flags.
-func loadSessionEntries(sessionId string) (*Session, []SessionMessage, error) {
+// loadSessionEntries reads the session header and the surviving message entries
+// (those after the last compaction), preserving each entry's flags. hasContent
+// reports whether the file ever held a message or compaction line — surviving
+// entries alone can't distinguish an untouched stub from a file whose tail is a
+// compaction marker.
+func loadSessionEntries(sessionId string) (*Session, []SessionMessage, bool, error) {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, false, err
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read session file: %w", err)
+		return nil, nil, false, fmt.Errorf("read session file: %w", err)
 	}
 
 	var session *Session
 	var messages []SessionMessage
+	hasContent := false
 
 	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
 		if line == "" {
@@ -184,24 +208,36 @@ func loadSessionEntries(sessionId string) (*Session, []SessionMessage, error) {
 		case "message":
 			if entry.Message != nil {
 				messages = append(messages, entry)
+				hasContent = true
 			}
 		case "compaction":
 			// On compaction, the messages after it are the preserved ones.
 			// Reset messages to just keep what follows.
 			messages = nil
+			hasContent = true
 		}
 	}
 
 	if session == nil {
-		return nil, nil, fmt.Errorf("session file has no header")
+		if !hasContent {
+			return nil, nil, false, fmt.Errorf("session file has no header")
+		}
+		// A failed or interrupted header write must not strand the transcript;
+		// synthesize a header so the session stays loadable and listed. The file
+		// mtime is the best available stand-in for both timestamps.
+		session = &Session{Id: sessionId}
+		if info, err := os.Stat(path); err == nil {
+			session.CreatedAt = info.ModTime()
+			session.UpdatedAt = info.ModTime()
+		}
 	}
 
-	return session, messages, nil
+	return session, messages, hasContent, nil
 }
 
 // LoadSession reads all messages from a session file.
 func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, error) {
-	session, entries, err := loadSessionEntries(sessionId)
+	session, entries, _, err := loadSessionEntries(sessionId)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -268,8 +304,14 @@ func ListSessions() ([]SessionSummary, error) {
 		}
 
 		sessionId := strings.TrimSuffix(entry.Name(), ".jsonl")
-		session, entries, err := loadSessionEntries(sessionId)
+		session, entries, hasContent, err := loadSessionEntries(sessionId)
 		if err != nil {
+			continue
+		}
+
+		// Header-only files are launches where nothing was ever sent; hide them
+		// unless the user explicitly named one.
+		if !hasContent && session.Name == "" {
 			continue
 		}
 

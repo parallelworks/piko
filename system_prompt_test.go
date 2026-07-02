@@ -19,9 +19,7 @@ func newTestRegistry(ws string) *ToolRegistry {
 }
 
 func TestBuildSystemPromptIncludesAttributionByDefault(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads USERPROFILE on Windows
+	setTestHome(t)
 
 	ws := t.TempDir()
 	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, newTestRegistry(ws))
@@ -31,9 +29,7 @@ func TestBuildSystemPromptIncludesAttributionByDefault(t *testing.T) {
 }
 
 func TestBuildSystemPromptOmitsAttributionWhenDisabled(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	setTestHome(t)
 
 	ws := t.TempDir()
 	cfgDir := filepath.Join(ws, ".pw", "code")
