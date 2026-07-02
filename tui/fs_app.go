@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
@@ -104,20 +103,7 @@ type FSModel struct {
 func NewFullscreenModel(cfg Config) FSModel {
 	DetectColorScheme()
 
-	ta := textarea.New()
-	ta.Placeholder = "Type a message (or /help for commands)..."
-	ta.ShowLineNumbers = false
-	ta.Prompt = ""
-	ta.CharLimit = 0
-	ta.DynamicHeight = true
-	ta.MinHeight = minInputHeight
-	ta.MaxHeight = maxInputHeight
-	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
-	styles := textarea.DefaultStyles(mdDark)
-	styles.Focused.CursorLine = styles.Focused.CursorLine.UnsetBackground()
-	styles.Blurred.CursorLine = styles.Blurred.CursorLine.UnsetBackground()
-	ta.SetStyles(styles)
-	ta.Focus()
+	ta := newInputTextarea()
 
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
@@ -230,7 +216,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		first := m.width == 0
 		m.width = msg.Width
 		m.height = msg.Height
-		m.textarea.SetWidth(max(msg.Width-6, 12))
+		m.textarea.SetWidth(max(m.width, 12))
 		// Rewrapping at a new width shifts every line, invalidating a selection's
 		// stored rows.
 		m.clearSelection()

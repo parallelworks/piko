@@ -1,24 +1,24 @@
-I'll guard the parse and return the error.                                     
-                                                                               
-  ● EditFile(file_path: "config.go")                                           
-      - return cfg                                                             
-      + if err != nil {                                                        
-      +     return nil, err                                                    
-      + }                                                                      
-      + return cfg, nil                                                        
-    ⎿ ok                                                                       
-                                                                               
-  ● WriteFile(path: "greet.go")                                                
-      1  package main                                                          
-      2                                                                        
-      3  func greet() {                                                        
-      4      println("hi")                                                     
-      5  }                                                                     
-    ⎿ Wrote 5 lines                                                            
-╭──────────────────────────────────────────────────────────────────────────╮
-│Type a message (or /help for commands)...                                 │
-│                                                                          │
-│                                                                          │
-╰──────────────────────────────────────────────────────────────────────────╯
+                                                                                
+me:test/model                                                                   
+I'll guard the parse and return the error.                                      
+                                                                                
+  ● EditFile(file_path: "config.go")                                            
+      - return cfg                                                              
+      + if err != nil {                                                         
+      +     return nil, err                                                     
+      + }                                                                       
+      + return cfg, nil                                                         
+    ⎿ ok                                                                        
+                                                                                
+  ● WriteFile(path: "greet.go")                                                 
+      1  package main                                                           
+      2                                                                         
+      3  func greet() {                                                         
+      4      println("hi")                                                      
+      5  }                                                                      
+    ⎿ Wrote 5 lines                                                             
+────────────────────────────────────────────────────────────────────────────────
+> Type a message (or /help for commands)...                                     
+────────────────────────────────────────────────────────────────────────────────
   ⏵⏵ accept edits on (shift+tab to cycle)
-esc: clear · ctrl+f: find · ctrl+o: expand · ctrl+r: follow · /help  me:test/mo
+esc: clear · ctrl+f: find · ctrl+o: expand · ctrl+r: follow · /help  me:test/mod

@@ -1,24 +1,24 @@
-    ⎿ ok                                                                       
-                                                                               
-  ● WriteFile                                                                  
-       1  line                                                                 
-       2  line                                                                 
-       3  line                                                                 
-       4  line                                                                 
-       5  line                                                                 
-       6  line                                                                 
-       7  line                                                                 
-       8  line                                                                 
-       9  line                                                                 
-      10  line                                                                 
-      11  line                                                                 
-      12  line                                                                 
-      … +18 more lines (ctrl+o)                                                
-    ⎿ wrote the file                                                           
-╭──────────────────────────────────────────────────────────────────────────╮
-│Type a message (or /help for commands)...                                 │
-│                                                                          │
-│                                                                          │
-╰──────────────────────────────────────────────────────────────────────────╯
+      + }                                                                       
+      + return cfg, nil                                                         
+    ⎿ ok                                                                        
+                                                                                
+  ● WriteFile                                                                   
+       1  line                                                                  
+       2  line                                                                  
+       3  line                                                                  
+       4  line                                                                  
+       5  line                                                                  
+       6  line                                                                  
+       7  line                                                                  
+       8  line                                                                  
+       9  line                                                                  
+      10  line                                                                  
+      11  line                                                                  
+      12  line                                                                  
+      … +18 more lines (ctrl+o)                                                 
+    ⎿ wrote the file                                                            
+────────────────────────────────────────────────────────────────────────────────
+> Type a message (or /help for commands)...                                     
+────────────────────────────────────────────────────────────────────────────────
   ⏵⏵ accept edits on (shift+tab to cycle)
-esc: clear · ctrl+f: find · ctrl+o: expand · ctrl+r: follow · /help  me:test/mo
+esc: clear · ctrl+f: find · ctrl+o: expand · ctrl+r: follow · /help  me:test/mod

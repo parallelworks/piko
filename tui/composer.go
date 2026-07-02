@@ -3,9 +3,48 @@ package tui
 import (
 	"strings"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
+
+const (
+	minInputHeight = 1
+	maxInputHeight = 10
+)
+
+func newInputTextarea() textarea.Model {
+	ta := textarea.New()
+	ta.Placeholder = "Type a message (or /help for commands)..."
+	ta.ShowLineNumbers = false
+	ta.CharLimit = 0
+	// Sized by visual rows, so soft-wrapped pastes expand the input too.
+	ta.DynamicHeight = true
+	ta.MinHeight = minInputHeight
+	ta.MaxHeight = maxInputHeight
+	ta.SetPromptFunc(2, func(info textarea.PromptInfo) string {
+		if info.LineNumber == 0 {
+			return "> "
+		}
+		return "  "
+	})
+	// A legacy terminal can't distinguish shift+enter from enter, so ctrl+j and alt+enter are fallbacks.
+	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
+	// The default cursor-line background is a hardcoded ANSI block that's illegible on light or custom terminal palettes.
+	styles := textarea.DefaultStyles(mdDark)
+	styles.Focused.CursorLine = styles.Focused.CursorLine.UnsetBackground()
+	styles.Blurred.CursorLine = styles.Blurred.CursorLine.UnsetBackground()
+	ta.SetStyles(styles)
+	ta.Focus()
+	return ta
+}
+
+// inputBoxView renders the input between edge-to-edge rules, growing a row per
+// line of content.
+func (c composer) inputBoxView(width int) string {
+	rule := dimStyle.Render(strings.Repeat("─", max(width, 1)))
+	return rule + "\n" + c.textarea.View() + "\n" + rule
+}
 
 // composer holds the shared message-input state — the textarea, input-history
 // recall, the slash-command palette, the @ file picker, and the model

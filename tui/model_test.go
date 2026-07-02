@@ -99,8 +99,12 @@ func TestViewReadyShowsInputAndStatus(t *testing.T) {
 	if !strings.Contains(out, "me:test/model") {
 		t.Errorf("ready view missing model in status bar:\n%s", out)
 	}
-	if !strings.Contains(out, "╭") {
-		t.Errorf("ready view missing rounded input border:\n%s", out)
+	stripped := ansi.Strip(out)
+	if !strings.Contains(stripped, strings.Repeat("─", 40)) {
+		t.Errorf("ready view missing input rules:\n%s", out)
+	}
+	if !strings.Contains(stripped, "> Type a message") {
+		t.Errorf("ready view missing input prompt:\n%s", out)
 	}
 }
 
@@ -362,14 +366,14 @@ func TestViewHasNoFullWidthSeparators(t *testing.T) {
 	m = sized(t, m, 80, 24)
 	m.state = stateToolExec
 	// A long run of ─ outside the input box would indicate the old separator
-	// bleed source returned. The rounded input box (now shown mid-turn so the
-	// user can queue messages) legitimately draws ─ between its corners, so
-	// skip any line carrying a box corner.
+	// bleed source returned. The input box's edge-to-edge rules are lines of
+	// nothing but ─, so skip those.
 	for ln := range strings.SplitSeq(m.View().Content, "\n") {
-		if strings.ContainsAny(ln, "╭╮╰╯") {
+		plain := ansi.Strip(ln)
+		if plain != "" && strings.TrimRight(plain, "─") == "" {
 			continue
 		}
-		if strings.Contains(ln, strings.Repeat("─", 40)) {
+		if strings.Contains(plain, strings.Repeat("─", 40)) {
 			t.Errorf("tool-exec view contains a full-width ─ separator:\n%q", ln)
 		}
 	}

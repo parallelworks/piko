@@ -24,7 +24,10 @@ func (m FSModel) View() tea.View {
 		content += "\n" + footer
 	}
 	// Guard against any single line exceeding the width, which corrupts the grid.
-	w := m.lineW()
+	// A line exactly equal to the width fits the alt-screen grid, so cap at the
+	// full width (not width-1 like the inline renderer) to let the input rules
+	// span edge to edge.
+	w := max(m.width, 1)
 	lines := strings.Split(content, "\n")
 	for i, ln := range lines {
 		lines[i] = ansi.Truncate(ln, w, "")
@@ -267,10 +270,5 @@ func (m FSModel) queuedView() string {
 }
 
 func (m FSModel) inputView() string {
-	w := max(m.width-4, 12)
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("8")).
-		Width(w)
-	return box.Render(m.textarea.View())
+	return m.inputBoxView(m.width)
 }

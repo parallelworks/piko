@@ -6,7 +6,6 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
@@ -179,25 +178,7 @@ type Model struct {
 func NewModel(cfg Config) Model {
 	DetectColorScheme()
 
-	ta := textarea.New()
-	ta.Placeholder = "Type a message (or /help for commands)..."
-	ta.ShowLineNumbers = false
-	ta.Prompt = ""
-	ta.CharLimit = 0
-	// Sized by visual rows, so soft-wrapped pastes expand the box too.
-	ta.DynamicHeight = true
-	ta.MinHeight = minInputHeight
-	ta.MaxHeight = maxInputHeight
-	// A legacy terminal can't distinguish shift+enter from enter, so ctrl+j and alt+enter are fallbacks.
-	ta.KeyMap.InsertNewline = key.NewBinding(
-		key.WithKeys("shift+enter", "alt+enter", "ctrl+j"),
-	)
-	// The default cursor-line background is a hardcoded ANSI block that's illegible on light or custom terminal palettes.
-	styles := textarea.DefaultStyles(mdDark)
-	styles.Focused.CursorLine = styles.Focused.CursorLine.UnsetBackground()
-	styles.Blurred.CursorLine = styles.Blurred.CursorLine.UnsetBackground()
-	ta.SetStyles(styles)
-	ta.Focus()
+	ta := newInputTextarea()
 
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
@@ -271,7 +252,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.textarea.SetWidth(msg.Width - 6)
+		m.textarea.SetWidth(max(m.lineW(), 12))
 		// Render a resumed conversation once, after the width is known.
 		if m.resumePending {
 			m.resumePending = false
@@ -1316,19 +1297,8 @@ func (m Model) queuedView() string {
 	return b.String()
 }
 
-const (
-	minInputHeight = 3
-	maxInputHeight = 10
-)
-
-// inputView renders the textarea inside a rounded border.
 func (m Model) inputView() string {
-	w := max(m.width-4, 12)
-	box := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(lipgloss.Color("8")).
-		Width(w)
-	return box.Render(m.textarea.View())
+	return m.inputBoxView(m.lineW())
 }
 
 func (m Model) renderPermissionLine() string {
