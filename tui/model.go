@@ -678,8 +678,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// New mode applies to the next tool decision, not the in-flight tool.
 		switch m.state {
 		case stateReady, stateStreaming, stateToolExec:
-			newMode := m.agent.CyclePermissionMode()
-			return m, printMessage(dimStyle.Render("Permission mode: " + newMode))
+			m.agent.CyclePermissionMode()
 		}
 		return m, nil
 
