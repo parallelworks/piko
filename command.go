@@ -422,6 +422,9 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 	// Render the banner once, both to print at startup and to re-show on /clear.
 	var bannerBuf bytes.Buffer
 	banner.Print(&bannerBuf, previewServiceName(), build.Version)
+	if repoLine := gitRepoBanner(ws); repoLine != "" {
+		fmt.Fprintln(&bannerBuf, repoLine)
+	}
 	bannerStr := strings.TrimRight(bannerBuf.String(), "\n")
 
 	cfg := tui.Config{
