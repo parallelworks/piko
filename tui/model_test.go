@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -12,20 +13,27 @@ import (
 
 // stubAgent is a no-op AgentRunner for exercising the TUI's view/update layer.
 type stubAgent struct {
-	mode       string
-	sessions   []SessionInfo
-	files      []string
-	history    []string // returned by LoadInputHistory
-	appended   []string // captures AppendInputHistory calls
-	inTok      int64
-	outTok     int64
-	emptyModel bool // Model() returns "" (unselected)
+	mode        string
+	sessions    []SessionInfo
+	files       []string
+	history     []string          // returned by LoadInputHistory
+	appended    []string          // captures AppendInputHistory calls
+	savedImages []ImageAttachment // captures SaveImageAttachment calls
+	inTok       int64
+	outTok      int64
+	emptyModel  bool // Model() returns "" (unselected)
 }
 
-func (s *stubAgent) RunTurnStreaming(context.Context, string) <-chan any {
+func (s *stubAgent) RunTurnStreaming(context.Context, string, ...ImageAttachment) <-chan any {
 	ch := make(chan any)
 	close(ch)
 	return ch
+}
+
+func (s *stubAgent) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
+	path := fmt.Sprintf("/tmp/stub/image-%d.png", seq)
+	s.savedImages = append(s.savedImages, ImageAttachment{Path: path, Mime: mime, Data: data})
+	return path, nil
 }
 func (s *stubAgent) Model() string {
 	if s.emptyModel {

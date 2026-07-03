@@ -52,9 +52,53 @@ type streamOptions struct {
 // agentChatMessage is a simplified message type for serialization.
 type agentChatMessage struct {
 	Role       string                   `json:"role"`
-	Content    string                   `json:"content,omitempty"`
+	Content    any                      `json:"content,omitempty"`
 	ToolCalls  []parallelworks.ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID *string                  `json:"tool_call_id,omitempty"`
+}
+
+// contentPart is one element of a multimodal message content array, in
+// OpenAI-compatible form.
+type contentPart struct {
+	Type     string        `json:"type"`
+	Text     string        `json:"text,omitempty"`
+	ImageURL *imageURLPart `json:"image_url,omitempty"`
+}
+
+type imageURLPart struct {
+	URL string `json:"url"`
+}
+
+// toAgentChatMessages converts SDK messages to the simplified serialization
+// format, passing multimodal content arrays through.
+func toAgentChatMessages(messages []parallelworks.ChatMessage) []agentChatMessage {
+	simpleMessages := make([]agentChatMessage, len(messages))
+	for i, msg := range messages {
+		var content any
+		switch v := msg.Content.(type) {
+		case string:
+			// Empty content stays nil so omitempty keeps dropping the field.
+			if v != "" {
+				content = v
+			}
+		case []contentPart:
+			if len(v) > 0 {
+				content = v
+			}
+		case []any:
+			// Multimodal content reloaded from the session JSONL.
+			if len(v) > 0 {
+				content = v
+			}
+		}
+		simpleMessages[i] = agentChatMessage{
+			Role:       msg.Role,
+			Content:    content,
+			ToolCalls:  msg.ToolCalls,
+			ToolCallID: msg.ToolCallID,
+		}
+	}
+	return simpleMessages
 }
 
 func startStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation string) <-chan streamEvent {
@@ -63,21 +107,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 	go func() {
 		defer close(ch)
 
-		// Convert SDK messages to simple serialization format.
-		simpleMessages := make([]agentChatMessage, len(messages))
-		for i, msg := range messages {
-			content := ""
-			switch v := msg.Content.(type) {
-			case string:
-				content = v
-			}
-			simpleMessages[i] = agentChatMessage{
-				Role:       msg.Role,
-				Content:    content,
-				ToolCalls:  msg.ToolCalls,
-				ToolCallID: msg.ToolCallID,
-			}
-		}
+		simpleMessages := toAgentChatMessages(messages)
 
 		reqBody := agentChatRequest{
 			Model:         model,

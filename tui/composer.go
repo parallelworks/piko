@@ -65,6 +65,11 @@ type composer struct {
 	historyIdx   int
 	historyDraft string
 
+	// images holds pasted images keyed by their "[Image #N]" placeholder until
+	// a submit consumes them; imageSeq numbers pastes per session.
+	images   map[string]ImageAttachment
+	imageSeq int
+
 	modelListAll []parallelworks.ModelEntry
 	modelList    []parallelworks.ModelEntry
 	modelCursor  int

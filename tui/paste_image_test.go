@@ -1,0 +1,189 @@
+package tui
+
+import (
+	"bytes"
+	"image"
+	"image/png"
+	"strings"
+	"testing"
+)
+
+func newTestComposer() *composer {
+	return &composer{agent: &stubAgent{}, textarea: newInputTextarea()}
+}
+
+func tinyPNG(t *testing.T) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4))); err != nil {
+		t.Fatalf("png.Encode: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestAttachImageInsertsNumberedPlaceholder(t *testing.T) {
+	c := newTestComposer()
+	data := tinyPNG(t)
+
+	if err := c.attachImage(data, "image/png"); err != nil {
+		t.Fatalf("attachImage: %v", err)
+	}
+	if err := c.attachImage(data, "image/png"); err != nil {
+		t.Fatalf("attachImage: %v", err)
+	}
+
+	if got := c.textarea.Value(); got != "[Image #1] [Image #2] " {
+		t.Errorf("textarea = %q", got)
+	}
+	if len(c.images) != 2 {
+		t.Errorf("expected 2 pending images, got %d", len(c.images))
+	}
+	stub := c.agent.(*stubAgent)
+	if len(stub.savedImages) != 2 || stub.savedImages[0].Mime != "image/png" {
+		t.Errorf("images not saved through the agent: %+v", stub.savedImages)
+	}
+}
+
+func TestTakeImagesAppearanceOrderAndDedupe(t *testing.T) {
+	c := newTestComposer()
+	c.images = map[string]ImageAttachment{
+		"[Image #1]": {Placeholder: "[Image #1]", Path: "/p/1.png", Mime: "image/png", Data: []byte{1}},
+		"[Image #2]": {Placeholder: "[Image #2]", Path: "/p/2.png", Mime: "image/png", Data: []byte{2}},
+	}
+
+	atts := c.takeImages("compare [Image #2] with [Image #1] and [Image #2] again")
+
+	if len(atts) != 2 {
+		t.Fatalf("expected 2 attachments, got %d", len(atts))
+	}
+	if atts[0].Placeholder != "[Image #2]" || atts[1].Placeholder != "[Image #1]" {
+		t.Errorf("wrong order: %q, %q", atts[0].Placeholder, atts[1].Placeholder)
+	}
+	if len(c.images) != 0 {
+		t.Errorf("consumed images should leave the map, got %d entries", len(c.images))
+	}
+}
+
+func TestTakeImagesDeletedPlaceholderDropsImage(t *testing.T) {
+	c := newTestComposer()
+	c.images = map[string]ImageAttachment{
+		"[Image #1]": {Placeholder: "[Image #1]", Path: "/p/1.png", Data: []byte{1}},
+		"[Image #2]": {Placeholder: "[Image #2]", Path: "/p/2.png", Data: []byte{2}},
+	}
+
+	atts := c.takeImages("only [Image #2] survives")
+
+	if len(atts) != 1 || atts[0].Placeholder != "[Image #2]" {
+		t.Fatalf("expected only [Image #2], got %+v", atts)
+	}
+	if _, ok := c.images["[Image #1]"]; !ok {
+		t.Error("unsent image should stay pending")
+	}
+}
+
+func TestTakeImagesNoPlaceholders(t *testing.T) {
+	c := newTestComposer()
+	if atts := c.takeImages("no images here"); atts != nil {
+		t.Errorf("expected nil, got %+v", atts)
+	}
+}
+
+func TestLinkifyImagePlaceholders(t *testing.T) {
+	atts := []ImageAttachment{{Placeholder: "[Image #1]", Path: "/cache/pw/code-images/s1/image-1.png"}}
+
+	got := linkifyImagePlaceholders("see [Image #1] here", atts)
+
+	matches := osc8Re.FindStringSubmatch(got)
+	if matches == nil {
+		t.Fatalf("output %q does not contain a parseable OSC 8 link", got)
+	}
+	if matches[1] != "file:///cache/pw/code-images/s1/image-1.png" {
+		t.Errorf("link target = %q", matches[1])
+	}
+	if matches[2] != "[Image #1]" {
+		t.Errorf("link text = %q", matches[2])
+	}
+	if !strings.HasPrefix(got, "see ") || !strings.HasSuffix(got, " here") {
+		t.Errorf("surrounding text mangled: %q", got)
+	}
+}
+
+func TestSeedImageCounter(t *testing.T) {
+	c := newTestComposer()
+	c.seedImageCounter([]HistoryItem{
+		{Kind: "user", Text: "look at [Image #3]"},
+		{Kind: "assistant", Text: "I see [Image #3] and mention [Image #7]"},
+		{Kind: "user", Text: "no images"},
+	})
+	if c.imageSeq != 7 {
+		t.Fatalf("imageSeq = %d, want 7", c.imageSeq)
+	}
+
+	if err := c.attachImage(tinyPNG(t), "image/png"); err != nil {
+		t.Fatalf("attachImage: %v", err)
+	}
+	if got := c.textarea.Value(); got != "[Image #8] " {
+		t.Errorf("next paste should be #8, got %q", got)
+	}
+}
+
+func TestPruneImagesKeepsDraftAndQueuedReferences(t *testing.T) {
+	c := newTestComposer()
+	c.images = map[string]ImageAttachment{
+		"[Image #1]": {Placeholder: "[Image #1]"},
+		"[Image #2]": {Placeholder: "[Image #2]"},
+		"[Image #3]": {Placeholder: "[Image #3]"},
+	}
+
+	c.pruneImages("queued still wants [Image #1]", "draft mentions [Image #2]")
+
+	if _, ok := c.images["[Image #1]"]; !ok {
+		t.Error("queued reference should be kept")
+	}
+	if _, ok := c.images["[Image #2]"]; !ok {
+		t.Error("draft reference should be kept")
+	}
+	if _, ok := c.images["[Image #3]"]; ok {
+		t.Error("unreferenced image should be pruned")
+	}
+}
+
+func TestRestoreImagesMakesThemConsumableAgain(t *testing.T) {
+	c := newTestComposer()
+	c.images = map[string]ImageAttachment{"[Image #1]": {Placeholder: "[Image #1]", Data: []byte{1}}}
+
+	atts := c.takeImages("send [Image #1]")
+	if len(atts) != 1 || len(c.images) != 0 {
+		t.Fatalf("takeImages should consume the entry, got %d atts, %d left", len(atts), len(c.images))
+	}
+
+	c.restoreImages(atts)
+	again := c.takeImages("send [Image #1]")
+	if len(again) != 1 || again[0].Placeholder != "[Image #1]" {
+		t.Fatalf("restored image should be consumable again, got %+v", again)
+	}
+}
+
+func TestResetImagesDropsPendingAndCounter(t *testing.T) {
+	c := newTestComposer()
+	if err := c.attachImage(tinyPNG(t), "image/png"); err != nil {
+		t.Fatalf("attachImage: %v", err)
+	}
+	c.resetImages()
+	if len(c.images) != 0 || c.imageSeq != 0 {
+		t.Fatalf("resetImages should clear state, got %d entries, seq %d", len(c.images), c.imageSeq)
+	}
+}
+
+func TestAttachImageExitsHistoryBrowsing(t *testing.T) {
+	c := newTestComposer()
+	c.inputHistory = []string{"old prompt"}
+	c.historyIdx = 0 // browsing the recalled entry
+
+	if err := c.attachImage(tinyPNG(t), "image/png"); err != nil {
+		t.Fatalf("attachImage: %v", err)
+	}
+	if c.browsingHistory() {
+		t.Error("pasting into a recalled entry should convert it to the live draft")
+	}
+}

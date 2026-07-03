@@ -247,3 +247,56 @@ func TestHeaderlessSessionFileIsRecoverable(t *testing.T) {
 		t.Fatalf("headerless session should be listed, got %+v", summaries)
 	}
 }
+
+// A multimodal user message (text + pasted image) must survive the JSONL
+// round-trip: the reloaded []any content keeps the image part for replay to the
+// provider, and the text stays extractable for previews.
+func TestMultimodalMessageRoundTrip(t *testing.T) {
+	setTestHome(t)
+
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	msg := parallelworks.ChatMessage{
+		Role: "user",
+		Content: []contentPart{
+			{Type: "text", Text: "describe [Image #1]"},
+			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,aGk="}},
+		},
+	}
+	if err := AppendMessage(id, msg); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+
+	_, messages, err := LoadSession(id)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if len(messages) != 1 {
+		t.Fatalf("expected 1 message, got %d", len(messages))
+	}
+	if got := contentText(messages[0].Content); got != "describe [Image #1]" {
+		t.Errorf("contentText = %q, want the text part", got)
+	}
+	parts, ok := messages[0].Content.([]any)
+	if !ok || len(parts) != 2 {
+		t.Fatalf("reloaded content should be a 2-part array, got %T", messages[0].Content)
+	}
+	img, ok := parts[1].(map[string]any)
+	if !ok || img["type"] != "image_url" {
+		t.Fatalf("second part should be an image_url part, got %v", parts[1])
+	}
+	url, _ := img["image_url"].(map[string]any)
+	if url["url"] != "data:image/png;base64,aGk=" {
+		t.Errorf("image data URL lost in round-trip: %v", url)
+	}
+
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].Preview != "describe [Image #1]" {
+		t.Errorf("preview should use the text part, got %+v", summaries)
+	}
+}

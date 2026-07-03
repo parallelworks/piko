@@ -323,7 +323,7 @@ func ListSessions() ([]SessionSummary, error) {
 				continue
 			}
 			userMessages++
-			if s, ok := msg.Content.(string); ok {
+			if s := contentText(msg.Content); s != "" {
 				preview = s
 				if len(preview) > 80 {
 					preview = preview[:80] + "..."

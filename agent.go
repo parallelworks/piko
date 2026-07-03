@@ -2,6 +2,7 @@ package code
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -35,8 +37,10 @@ type Agent struct {
 	compactAt     int64    // auto-compaction token threshold (0 = default)
 	maxTurnTokens int64    // per-turn token budget (0 = unlimited)
 
-	disableTools bool // set to true if model doesn't support tool calling
-	interacted   bool // a turn ran or a session was resumed this run
+	disableTools    bool // set to true if model doesn't support tool calling
+	disableToolsCfg bool // chat-only mode requested at startup; survives model switches
+	stripImages     bool // current model rejected image parts; downgrade at send until the model changes
+	interacted      bool // a turn ran or a session was resumed this run
 
 	customCommands map[string]CustomCommand
 
@@ -90,6 +94,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		compactAt:        cfg.CompactAt,
 		maxTurnTokens:    cfg.MaxTurnTokens,
 		disableTools:     cfg.DisableTools,
+		disableToolsCfg:  cfg.DisableTools,
 		customCommands:   cfg.CustomCommands,
 		onContent:        cfg.OnContent,
 		onToolStart:      cfg.OnToolStart,
@@ -151,11 +156,90 @@ func (a *Agent) Usage() *UsageTracker {
 
 const maxIterationsPerTurn = 50
 
-// isToolsUnsupportedError reports whether the provider rejected the tools payload; gates on 400 so transient errors don't permanently strip tools.
-func isToolsUnsupportedError(err error) bool {
+// isBadRequestError reports whether the provider rejected the request payload
+// outright, as opposed to a transient failure.
+func isBadRequestError(err error) bool {
 	var apiErr *parallelworks.APIError
-	if errors.As(err, &apiErr) {
-		return apiErr.StatusCode == http.StatusBadRequest
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest
+}
+
+// retryDowngrades handles a 400 that may mean the model can't accept tools or
+// images: it retries progressively reduced request shapes (no tools, no
+// images, neither) and latches the capability flags of the shape that worked,
+// so later turns send that shape pre-flight. Image removal is wire-only —
+// history keeps its images for a later vision model.
+func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoing []parallelworks.ChatMessage, toolDefs []parallelworks.Tool, emit turnEmitter) StreamResult {
+	stripped, hadImages := withoutImageParts(a.messages)
+	dropTools := a.iterations == 1 && !a.disableTools && len(toolDefs) > 0
+	dropImages := hadImages && !a.stripImages
+
+	type attempt struct {
+		msgs   []parallelworks.ChatMessage
+		tools  []parallelworks.Tool
+		notice string
+		latch  func()
+	}
+	var attempts []attempt
+	if dropTools {
+		attempts = append(attempts, attempt{outgoing, nil,
+			"*Tool calling failed for this model. Retrying in chat-only mode...*\n\n",
+			func() { a.disableTools = true }})
+	}
+	if dropImages {
+		attempts = append(attempts, attempt{stripped, toolDefs,
+			"*This model rejected image input. Retrying without images...*\n\n",
+			func() { a.stripImages = true }})
+	}
+	if dropTools && dropImages {
+		attempts = append(attempts, attempt{stripped, nil,
+			"*Retrying without images or tools...*\n\n",
+			func() { a.disableTools = true; a.stripImages = true }})
+	}
+
+	for _, at := range attempts {
+		if ctx.Err() != nil {
+			break
+		}
+		if emit.onChunk != nil {
+			emit.onChunk(at.notice)
+		}
+		retry := collectStream(startStream(ctx, a.client, a.model, at.msgs, at.tools, a.allocation), emit.onChunk)
+		if retry.Err == nil {
+			at.latch()
+			return retry
+		}
+	}
+	return failed
+}
+
+// withoutImageParts returns a copy of messages with image parts downgraded to
+// their text, and whether any were removed.
+func withoutImageParts(messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, bool) {
+	stripped := false
+	out := slices.Clone(messages)
+	for i := range out {
+		if hasImagePart(out[i].Content) {
+			out[i].Content = contentText(out[i].Content)
+			stripped = true
+		}
+	}
+	return out, stripped
+}
+
+func hasImagePart(c any) bool {
+	switch v := c.(type) {
+	case []contentPart:
+		for _, p := range v {
+			if p.Type == "image_url" {
+				return true
+			}
+		}
+	case []any:
+		for _, part := range v {
+			if pm, ok := part.(map[string]any); ok && pm["type"] == "image_url" {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -166,17 +250,35 @@ type turnEmitter struct {
 	onToolEnd   func(name, result string, isError bool)
 }
 
-func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter) (string, error) {
+func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter, images []tui.ImageAttachment) (string, error) {
 	a.iterations = 0
 	a.ensurePricing(ctx)
 	startIn, startOut, _ := a.usage.snapshot()
 	turnStartTokens := startIn + startOut
 
+	expanded := a.expandFileRefs(userPrompt)
+	var content any = expanded
+	if len(images) > 0 {
+		parts := []contentPart{{Type: "text", Text: expanded}}
+		for _, img := range images {
+			parts = append(parts, contentPart{
+				Type:     "image_url",
+				ImageURL: &imageURLPart{URL: "data:" + img.Mime + ";base64," + base64.StdEncoding.EncodeToString(img.Data)},
+			})
+		}
+		content = parts
+	}
 	userMsg := parallelworks.ChatMessage{
 		Role:    "user",
-		Content: a.expandFileRefs(userPrompt),
+		Content: content,
 	}
 	a.appendMessage(userMsg)
+
+	if a.stripImages && emit.onChunk != nil {
+		if _, withheld := withoutImageParts(a.messages); withheld {
+			emit.onChunk("*Images in this conversation are withheld — this model doesn't accept image input.*\n\n")
+		}
+	}
 
 	for {
 		a.iterations++
@@ -199,18 +301,15 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		if a.disableTools {
 			toolDefs = nil
 		}
-		result := collectStream(startStream(ctx, a.client, a.model, a.messages, toolDefs, a.allocation), emit.onChunk)
+		outgoing := a.messages
+		if a.stripImages {
+			outgoing, _ = withoutImageParts(a.messages)
+		}
+		result := collectStream(startStream(ctx, a.client, a.model, outgoing, toolDefs, a.allocation), emit.onChunk)
 
 		if result.Err != nil {
-			if a.iterations == 1 && !a.disableTools && len(toolDefs) > 0 && ctx.Err() == nil && isToolsUnsupportedError(result.Err) {
-				if emit.onChunk != nil {
-					emit.onChunk("*Tool calling failed for this model. Retrying in chat-only mode...*\n\n")
-				}
-				retry := collectStream(startStream(ctx, a.client, a.model, a.messages, nil, a.allocation), emit.onChunk)
-				if retry.Err == nil {
-					a.disableTools = true
-					result = retry
-				}
+			if ctx.Err() == nil && isBadRequestError(result.Err) {
+				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, emit)
 			}
 			if result.Err != nil {
 				return "", fmt.Errorf("stream error: %w", result.Err)
@@ -276,13 +375,13 @@ func (a *Agent) compactAndSave(ctx context.Context) {
 	}
 }
 
-func (a *Agent) RunTurn(ctx context.Context, userPrompt string) (string, error) {
+func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...tui.ImageAttachment) (string, error) {
 	a.interacted = true
 	return a.runTurn(ctx, userPrompt, turnEmitter{
 		onChunk:     a.onContent,
 		onToolStart: a.onToolStart,
 		onToolEnd:   a.onToolEnd,
-	})
+	}, images)
 }
 
 // Iterations returns how many streaming iterations the last turn took.
@@ -296,6 +395,30 @@ func (a *Agent) SessionId() string {
 	return a.sessionId
 }
 
+// SaveImageAttachment writes a pasted image into the session's cache folder so
+// the transcript placeholder can link to it.
+func (a *Agent) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
+	ext := "png"
+	if s, ok := strings.CutPrefix(mime, "image/"); ok && s != "" {
+		if s == "jpeg" {
+			s = "jpg"
+		}
+		ext = s
+	}
+	session := a.sessionId
+	if session == "" {
+		session = "unsaved"
+	}
+	path, err := paths.CacheFile("code-images", session, fmt.Sprintf("image-%d.%s", seq, ext))
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
 // Model returns the current model.
 func (a *Agent) Model() string {
 	return a.model
@@ -304,6 +427,9 @@ func (a *Agent) Model() string {
 // SetModel updates the model for subsequent turns.
 func (a *Agent) SetModel(model string) {
 	a.model = model
+	// A different model may accept the tools or images the previous one rejected.
+	a.disableTools = a.disableToolsCfg
+	a.stripImages = false
 }
 
 // SaveModelPreference persists the model choice to user config.
@@ -474,7 +600,7 @@ type AgentStreamEvent struct {
 	Iters   int
 }
 
-func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string) <-chan any {
+func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...tui.ImageAttachment) <-chan any {
 	a.interacted = true
 	ch := make(chan any, 64)
 
@@ -516,7 +642,7 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string) <-chan 
 				send(AgentStreamEvent{Type: "tool_end", Name: name, Result: result, IsError: isError})
 			},
 		}
-		content, err := a.runTurn(ctx, userPrompt, emit)
+		content, err := a.runTurn(ctx, userPrompt, emit, images)
 		if err != nil {
 			// Record an interruption marker so the next prompt starts fresh.
 			if ctx.Err() != nil {
@@ -719,6 +845,8 @@ func (a *Agent) ResumeLoadedSession(session *Session, messages []parallelworks.C
 	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(a.workspace, a.engine.Mode(), a.tools)}
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.usage = &UsageTracker{}
+	a.disableTools = a.disableToolsCfg
+	a.stripImages = false
 	a.interacted = true
 }
 
@@ -732,16 +860,16 @@ func (a *Agent) ConversationHistory() []tui.HistoryItem {
 	for _, msg := range a.messages {
 		switch msg.Role {
 		case "user":
-			items = append(items, tui.HistoryItem{Kind: "user", Text: contentString(msg.Content)})
+			items = append(items, tui.HistoryItem{Kind: "user", Text: contentText(msg.Content)})
 		case "assistant":
-			if text := contentString(msg.Content); strings.TrimSpace(text) != "" {
+			if text := contentText(msg.Content); strings.TrimSpace(text) != "" {
 				items = append(items, tui.HistoryItem{Kind: "assistant", Text: text})
 			}
 			for _, tc := range msg.ToolCalls {
 				items = append(items, tui.HistoryItem{Kind: "tool_call", ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments})
 			}
 		case "tool":
-			items = append(items, tui.HistoryItem{Kind: "tool_result", Text: contentString(msg.Content)})
+			items = append(items, tui.HistoryItem{Kind: "tool_result", Text: contentText(msg.Content)})
 		}
 	}
 	return items
@@ -775,10 +903,32 @@ func (a *Agent) RenameSession(name string) error {
 	return a.saveHeader()
 }
 
-// contentString extracts the text of a message whose Content is a plain string.
-func contentString(c any) string {
-	if s, ok := c.(string); ok {
-		return s
+// contentText extracts the concatenated text parts of a message Content, which
+// may be a plain string, []contentPart, or the []any shape after JSONL reload.
+func contentText(c any) string {
+	switch v := c.(type) {
+	case string:
+		return v
+	case []contentPart:
+		var b strings.Builder
+		for _, p := range v {
+			if p.Type == "text" {
+				b.WriteString(p.Text)
+			}
+		}
+		return b.String()
+	case []any:
+		var b strings.Builder
+		for _, part := range v {
+			pm, ok := part.(map[string]any)
+			if !ok || pm["type"] != "text" {
+				continue
+			}
+			if s, ok := pm["text"].(string); ok {
+				b.WriteString(s)
+			}
+		}
+		return b.String()
 	}
 	return ""
 }

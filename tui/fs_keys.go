@@ -181,6 +181,15 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "ctrl+l":
 		return m, tea.ClearScreen
 
+	case "ctrl+v":
+		// Intercepts the textarea's text-paste binding to also handle images;
+		// pasteImageCmd falls back to the text clipboard itself.
+		switch m.state {
+		case stateReady, stateStreaming, stateToolExec:
+			return m, pasteImageCmd()
+		}
+		return m, nil
+
 	case "shift+tab":
 		// New mode applies to the next tool decision, not the in-flight tool.
 		switch m.state {
@@ -586,7 +595,14 @@ func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.
 	case "esc":
 		m.state = stateReady
 		m.allocationList = nil
+		// Give the deferred message back instead of dropping it: its echo is
+		// already in the transcript and its images left the pending map.
+		if m.pendingPrompt != "" {
+			m.textarea.SetValue(m.pendingPrompt)
+			m.restoreImages(m.pendingImages)
+		}
 		m.pendingPrompt = ""
+		m.pendingImages = nil
 		m.textarea.Focus()
 		return m.drainQueue(nil)
 	case "up", "k":
@@ -609,13 +625,15 @@ func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.
 
 			if m.pendingPrompt != "" {
 				prompt := m.pendingPrompt
+				images := m.pendingImages
 				m.pendingPrompt = ""
+				m.pendingImages = nil
 				m.textarea.Blur()
 				m.state = stateStreaming
 				turnCtx, cancel := context.WithCancel(m.ctx)
 				m.cancelTurn = cancel
 				m.rebuild()
-				return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt))
+				return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images))
 			}
 
 			m.state = stateReady
@@ -660,6 +678,10 @@ func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 		}
 		m.inputHistory = seedFromConversation(m.inputHistory, m.agent.ConversationHistory())
 		m.historyIdx = len(m.inputHistory)
+		// Pending pastes belong to the previous session; drop them so recalled
+		// prompts can't attach them into this one.
+		m.resetImages()
+		m.seedImageCounter(m.agent.ConversationHistory())
 		m.clearSelection()
 		m.items = nil
 		if m.banner != "" {

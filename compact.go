@@ -98,11 +98,7 @@ func buildSummaryPrompt(messages []parallelworks.ChatMessage) string {
 	b.WriteString("--- Conversation to summarize ---\n\n")
 
 	for _, msg := range messages {
-		content := ""
-		switch v := msg.Content.(type) {
-		case string:
-			content = v
-		}
+		content := contentText(msg.Content)
 		if content == "" {
 			continue
 		}

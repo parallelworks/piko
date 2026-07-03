@@ -58,6 +58,7 @@ type FSModel struct {
 	sessionCursor int
 
 	pendingPrompt string
+	pendingImages []ImageAttachment
 	queued        []string
 
 	askQuestion    string
@@ -156,6 +157,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 	}
 	if cfg.ResumeHistory {
 		m.seedHistory(cfg.Agent.ConversationHistory())
+		m.seedImageCounter(cfg.Agent.ConversationHistory())
 	}
 	return m
 }
@@ -211,6 +213,33 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshFileMatches()
 		}
 		return m, cmd
+
+	case clipboardImageMsg:
+		if m.state != stateReady && m.state != stateStreaming && m.state != stateToolExec {
+			return m, nil
+		}
+		if notice := clipboardNotice(msg); notice != "" {
+			m.addNotice(notice, dimStyle)
+			m.rebuild()
+			return m, nil
+		}
+		if msg.text != "" {
+			m.textarea.InsertString(msg.text)
+			m.noteBufferEdited()
+			if m.state == stateReady {
+				m.refreshFileMatches()
+			}
+			return m, nil
+		}
+		if err := m.attachImage(msg.data, msg.mime); err != nil {
+			m.addNotice("Could not attach image: "+err.Error(), errorStyle)
+			m.rebuild()
+			return m, nil
+		}
+		if m.state == stateReady {
+			m.refreshFileMatches()
+		}
+		return m, nil
 
 	case tea.WindowSizeMsg:
 		first := m.width == 0
@@ -677,13 +706,14 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m FSModel) startTurn(echoUser, prompt string) (tea.Model, tea.Cmd) {
+func (m FSModel) startTurn(echoUser, prompt string, images []ImageAttachment) (tea.Model, tea.Cmd) {
 	if echoUser != "" {
 		m.items = append(m.items, &userItem{text: echoUser})
 	}
 	m.follow = true
 	if chats.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
 		m.pendingPrompt = prompt
+		m.pendingImages = images
 		m.textarea.Blur()
 		m.state = stateLoadingAllocations
 		m.rebuild()
@@ -693,7 +723,7 @@ func (m FSModel) startTurn(echoUser, prompt string) (tea.Model, tea.Cmd) {
 	turnCtx, cancel := context.WithCancel(m.ctx)
 	m.cancelTurn = cancel
 	m.rebuild()
-	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt))
+	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images))
 }
 
 func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
@@ -723,7 +753,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 
 		if prompt, ok := m.agent.ResolveCustomCommand(cmdName, cmdArgs); ok {
 			echo := "/" + cmdName + " " + cmdArgs
-			return m.startTurn(echo, prompt)
+			return m.startTurn(echo, prompt, nil)
 		}
 
 		result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
@@ -733,6 +763,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if cmdName == "clear" {
+			m.resetImages()
 			m.clearSelection()
 			m.items = nil
 			m.streaming = nil
@@ -750,7 +781,9 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	return m.startTurn(text, text)
+	images := m.takeImages(text)
+	m.pruneImages(append(m.queued, m.textarea.Value())...)
+	return m.startTurn(linkifyImagePlaceholders(text, images), text, images)
 }
 
 func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {

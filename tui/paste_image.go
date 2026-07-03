@@ -1,0 +1,177 @@
+package tui
+
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/atotto/clipboard"
+	"github.com/parallelworks/core/cmd/cli/lib"
+)
+
+const (
+	maxPasteImageBytes = 5 << 20
+	maxPasteImageDim   = 8000
+)
+
+// ImageAttachment is one pasted image travelling with a submitted prompt.
+type ImageAttachment struct {
+	Placeholder string // "[Image #1]"
+	Path        string // session cache file, linked for click-to-open
+	Mime        string
+	Data        []byte
+}
+
+var imagePlaceholderRe = regexp.MustCompile(`\[Image #(\d+)\]`)
+
+// clipboardImageMsg delivers the result of a ctrl+v clipboard read.
+type clipboardImageMsg struct {
+	data []byte
+	mime string
+	text string // text-clipboard fallback when no image is present
+	err  error
+}
+
+// clipboardReadText is a package var so tests can stub the clipboard.
+var clipboardReadText = clipboard.ReadAll
+
+// pasteImageCmd reads the clipboard off the UI thread: an image when present,
+// otherwise falling back to text so ctrl+v still pastes like the textarea did.
+func pasteImageCmd() tea.Cmd {
+	return func() tea.Msg {
+		data, mime, err := lib.ReadClipboardImage()
+		if err == nil {
+			return clipboardImageMsg{data: data, mime: mime}
+		}
+		if text, terr := clipboardReadText(); terr == nil && text != "" {
+			return clipboardImageMsg{text: text}
+		}
+		return clipboardImageMsg{err: err}
+	}
+}
+
+// attachImage caches the pasted image and inserts its placeholder at the cursor.
+func (c *composer) attachImage(data []byte, mime string) error {
+	fitted, err := lib.FitImage(data, maxPasteImageBytes, maxPasteImageDim)
+	if err != nil {
+		return err
+	}
+	seq := c.imageSeq + 1
+	path, err := c.agent.SaveImageAttachment(seq, fitted, mime)
+	if err != nil {
+		return err
+	}
+	c.imageSeq = seq
+	placeholder := fmt.Sprintf("[Image #%d]", seq)
+	if c.images == nil {
+		c.images = map[string]ImageAttachment{}
+	}
+	c.images[placeholder] = ImageAttachment{Placeholder: placeholder, Path: path, Mime: mime, Data: fitted}
+	c.textarea.InsertString(placeholder + " ")
+	c.noteBufferEdited()
+	return nil
+}
+
+// noteBufferEdited keeps recall/palette state in sync after a programmatic
+// buffer change, mirroring what the typing path does for keystrokes.
+func (c *composer) noteBufferEdited() {
+	c.paletteCursor = 0
+	if c.browsingHistory() {
+		c.historyIdx = len(c.inputHistory)
+		c.historyDraft = ""
+	}
+}
+
+// takeImages consumes the pending images whose placeholders survive in the
+// submitted text, in order of appearance; a deleted placeholder drops its image.
+func (c *composer) takeImages(text string) []ImageAttachment {
+	if len(c.images) == 0 {
+		return nil
+	}
+	var atts []ImageAttachment
+	for _, ph := range imagePlaceholderRe.FindAllString(text, -1) {
+		img, ok := c.images[ph]
+		if !ok {
+			continue
+		}
+		atts = append(atts, img)
+		delete(c.images, ph)
+	}
+	return atts
+}
+
+// pruneImages drops pending images whose placeholder no longer appears in any
+// of the given texts (the live draft plus queued messages), freeing pastes the
+// user deleted before submitting.
+func (c *composer) pruneImages(keep ...string) {
+	if len(c.images) == 0 {
+		return
+	}
+	live := map[string]bool{}
+	for _, text := range keep {
+		for _, ph := range imagePlaceholderRe.FindAllString(text, -1) {
+			live[ph] = true
+		}
+	}
+	for ph := range c.images {
+		if !live[ph] {
+			delete(c.images, ph)
+		}
+	}
+}
+
+// restoreImages re-registers attachments whose placeholders return to the
+// input, e.g. when a deferred send is cancelled.
+func (c *composer) restoreImages(atts []ImageAttachment) {
+	for _, att := range atts {
+		if c.images == nil {
+			c.images = map[string]ImageAttachment{}
+		}
+		c.images[att.Placeholder] = att
+	}
+}
+
+// resetImages discards all pending pastes, e.g. on /clear or session switch.
+func (c *composer) resetImages() {
+	c.images = nil
+	c.imageSeq = 0
+}
+
+// linkifyImagePlaceholders wraps each sent placeholder in an OSC 8 file:// link
+// so the transcript entry is clickable.
+func linkifyImagePlaceholders(text string, atts []ImageAttachment) string {
+	for _, att := range atts {
+		if att.Path == "" {
+			continue
+		}
+		text = strings.ReplaceAll(text, att.Placeholder, hyperlink("file://"+att.Path, att.Placeholder))
+	}
+	return text
+}
+
+// seedImageCounter advances numbering past any placeholders in resumed history
+// so new pastes never reuse an existing number.
+func (c *composer) seedImageCounter(items []HistoryItem) {
+	for _, it := range items {
+		for _, match := range imagePlaceholderRe.FindAllStringSubmatch(it.Text, -1) {
+			if n, err := strconv.Atoi(match[1]); err == nil && n > c.imageSeq {
+				c.imageSeq = n
+			}
+		}
+	}
+}
+
+// clipboardNotice renders the user-facing text for a failed paste, or "" when
+// the message carries content to insert instead.
+func clipboardNotice(msg clipboardImageMsg) string {
+	if msg.err == nil {
+		return ""
+	}
+	if errors.Is(msg.err, lib.ErrNoClipboardImage) {
+		return "Clipboard has no image or text."
+	}
+	return msg.err.Error()
+}

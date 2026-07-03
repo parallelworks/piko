@@ -61,9 +61,14 @@ func formatArgKV(k string, v any) string {
 		// Target the full URL with an OSC 8 hyperlink so cmd+click follows it.
 		// Otherwise the terminal linkifies the visible text, which ends in a
 		// truncation ellipsis and resolves to a broken link.
-		display = ansi.SetHyperlink(vs) + display + ansi.ResetHyperlink()
+		display = hyperlink(vs, display)
 	}
 	return fmt.Sprintf("%s: %s", k, display)
+}
+
+// hyperlink wraps text in an OSC 8 link so terminals make it clickable.
+func hyperlink(uri, text string) string {
+	return ansi.SetHyperlink(uri) + text + ansi.ResetHyperlink()
 }
 
 // clip shortens s to at most max runes, appending an ellipsis when truncated. It

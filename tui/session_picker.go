@@ -40,6 +40,10 @@ func (m Model) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		}
 		m.inputHistory = seedFromConversation(m.inputHistory, m.agent.ConversationHistory())
 		m.historyIdx = len(m.inputHistory)
+		// Pending pastes belong to the previous session; drop them so recalled
+		// prompts can't attach them into this one.
+		m.resetImages()
+		m.seedImageCounter(m.agent.ConversationHistory())
 		banner := dimStyle.Render("⏷ Resumed session — ") + sel.Title
 		if history := m.renderHistory(m.agent.ConversationHistory()); history != "" {
 			return m.drainQueue([]tea.Cmd{printMessage(banner + "\n\n" + history)})

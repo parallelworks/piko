@@ -35,7 +35,10 @@ const (
 type AgentRunner interface {
 	// RunTurnStreaming runs a turn and sends real-time events.
 	// Events are AgentStreamEvent structs with Type, Content, Name, Args, Result, IsError, Iters fields.
-	RunTurnStreaming(ctx context.Context, prompt string) <-chan any
+	RunTurnStreaming(ctx context.Context, prompt string, images ...ImageAttachment) <-chan any
+	// SaveImageAttachment writes a pasted image into the session's cache folder
+	// and returns the file path the transcript placeholder links to.
+	SaveImageAttachment(seq int, data []byte, mime string) (string, error)
 	Model() string
 	SetModel(model string)
 	Allocation() string
@@ -145,6 +148,7 @@ type Model struct {
 	// pendingPrompt is set when the user tried to send a message that requires
 	// an allocation; we run the picker first, then send this prompt.
 	pendingPrompt string
+	pendingImages []ImageAttachment
 
 	// queued holds messages the user submitted while a turn was running. They
 	// are sent one per turn, in order, as each turn completes.
@@ -205,7 +209,7 @@ func NewModel(cfg Config) Model {
 		history = seedFromConversation(history, cfg.Agent.ConversationHistory())
 	}
 
-	return Model{
+	m := Model{
 		composer: composer{
 			agent:        cfg.Agent,
 			textarea:     ta,
@@ -222,6 +226,10 @@ func NewModel(cfg Config) Model {
 		sessionList:   sessions,
 		spinner:       sp,
 	}
+	if cfg.ResumeHistory {
+		m.seedImageCounter(cfg.Agent.ConversationHistory())
+	}
+	return m
 }
 
 func (m Model) Init() tea.Cmd {
@@ -248,6 +256,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refreshFileMatches()
 		}
 		return m, cmd
+
+	case clipboardImageMsg:
+		if m.state != stateReady && m.state != stateStreaming && m.state != stateToolExec {
+			return m, nil
+		}
+		if notice := clipboardNotice(msg); notice != "" {
+			return m, printMessage(dimStyle.Render(notice))
+		}
+		if msg.text != "" {
+			m.textarea.InsertString(msg.text)
+			m.noteBufferEdited()
+			if m.state == stateReady {
+				m.refreshFileMatches()
+			}
+			return m, nil
+		}
+		if err := m.attachImage(msg.data, msg.mime); err != nil {
+			return m, printMessage(errorStyle.Render("Could not attach image: " + err.Error()))
+		}
+		if m.state == stateReady {
+			m.refreshFileMatches()
+		}
+		return m, nil
 
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
@@ -674,6 +705,15 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// Conventional screen redraw — clears the view but keeps the conversation.
 		return m, tea.ClearScreen
 
+	case "ctrl+v":
+		// Intercepts the textarea's text-paste binding to also handle images;
+		// pasteImageCmd falls back to the text clipboard itself.
+		switch m.state {
+		case stateReady, stateStreaming, stateToolExec:
+			return m, pasteImageCmd()
+		}
+		return m, nil
+
 	case "shift+tab":
 		// New mode applies to the next tool decision, not the in-flight tool.
 		switch m.state {
@@ -874,7 +914,14 @@ func (m Model) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cm
 	case "esc":
 		m.state = stateReady
 		m.allocationList = nil
+		// Give the deferred message back instead of dropping it: its echo is
+		// already in the transcript and its images left the pending map.
+		if m.pendingPrompt != "" {
+			m.textarea.SetValue(m.pendingPrompt)
+			m.restoreImages(m.pendingImages)
+		}
 		m.pendingPrompt = ""
+		m.pendingImages = nil
 		m.textarea.Focus()
 		return m.drainQueue(nil)
 	case "up", "k":
@@ -897,7 +944,9 @@ func (m Model) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cm
 			// If a prompt was queued waiting for an allocation, send it now.
 			if m.pendingPrompt != "" {
 				prompt := m.pendingPrompt
+				images := m.pendingImages
 				m.pendingPrompt = ""
+				m.pendingImages = nil
 				m.state = stateStreaming
 				m.streamBuf = ""
 				m.textarea.Blur()
@@ -906,7 +955,7 @@ func (m Model) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cm
 				return m, tea.Batch(
 					printMessage(dimStyle.Render("Allocation: "+selected.Name)),
 					m.spinner.Tick,
-					runAgentTurn(m.agent, turnCtx, prompt),
+					runAgentTurn(m.agent, turnCtx, prompt, images),
 				)
 			}
 
@@ -924,9 +973,9 @@ type agentStartedMsg struct {
 	events <-chan any
 }
 
-func runAgentTurn(agent AgentRunner, ctx context.Context, prompt string) tea.Cmd {
+func runAgentTurn(agent AgentRunner, ctx context.Context, prompt string, images []ImageAttachment) tea.Cmd {
 	return func() tea.Msg {
-		events := agent.RunTurnStreaming(ctx, prompt)
+		events := agent.RunTurnStreaming(ctx, prompt, images...)
 		return agentStartedMsg{events: events}
 	}
 }
@@ -968,7 +1017,7 @@ func (m Model) submitMessage(text string) (tea.Model, tea.Cmd) {
 		// turn, echoing the invocation rather than the expanded prompt.
 		if prompt, ok := m.agent.ResolveCustomCommand(cmdName, cmdArgs); ok {
 			echo := slashCmdStyle.Render("/"+cmdName) + " " + dimStyle.Render(cmdArgs)
-			return m.startTurn(echo, prompt)
+			return m.startTurn(echo, prompt, nil)
 		}
 
 		result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
@@ -977,6 +1026,7 @@ func (m Model) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 		// /clear wipes the screen and re-shows the banner, like a fresh start.
 		if cmdName == "clear" {
+			m.resetImages()
 			seq := []tea.Cmd{tea.ClearScreen}
 			if m.banner != "" {
 				seq = append(seq, tea.Println(m.banner))
@@ -987,7 +1037,9 @@ func (m Model) submitMessage(text string) (tea.Model, tea.Cmd) {
 		return m, printMessage(result)
 	}
 
-	return m.startTurn(userPrefixStyle.Render("you")+"\n"+text, text)
+	images := m.takeImages(text)
+	m.pruneImages(append(m.queued, m.textarea.Value())...)
+	return m.startTurn(userPrefixStyle.Render("you")+"\n"+linkifyImagePlaceholders(text, images), text, images)
 }
 
 // drainQueue pops queued messages into fresh turns while the agent is idle.
@@ -1017,9 +1069,10 @@ func (m Model) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 
 // startTurn prints echo, then either defers for an allocation pick (org models
 // without an allocation) or starts a cancellable agent turn with prompt.
-func (m Model) startTurn(echo, prompt string) (tea.Model, tea.Cmd) {
+func (m Model) startTurn(echo, prompt string, images []ImageAttachment) (tea.Model, tea.Cmd) {
 	if chats.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
 		m.pendingPrompt = prompt
+		m.pendingImages = images
 		m.textarea.Blur()
 		m.state = stateLoadingAllocations
 		return m, tea.Batch(printMessage(echo), m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
@@ -1031,7 +1084,7 @@ func (m Model) startTurn(echo, prompt string) (tea.Model, tea.Cmd) {
 	// queue follow-up messages while the agent works.
 	turnCtx, cancel := context.WithCancel(m.ctx)
 	m.cancelTurn = cancel
-	return m, tea.Batch(printMessage(echo), m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt))
+	return m, tea.Batch(printMessage(echo), m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images))
 }
 
 // releaseTurn cancels and clears the in-flight turn's context, freeing its

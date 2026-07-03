@@ -2,6 +2,10 @@ package code
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -293,5 +297,217 @@ func TestClearStartsUnpersistedSession(t *testing.T) {
 	}
 	if session.Name != "" {
 		t.Errorf("old session name leaked into the new session: %q", session.Name)
+	}
+}
+
+// A 400 from a non-vision model must strip images on the wire only: retry now,
+// strip pre-flight later, keep history's images for a post-switch vision model.
+func TestRunTurnRetriesWithoutImagesWhenProviderRejectsThem(t *testing.T) {
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		if strings.Contains(string(body), "image_url") && strings.Contains(string(body), "glm-4.6") {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"code":"1210","message":"messages.content.type is invalid, allowed values: ['text']"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"a red square\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "glm-4.6",
+		DisableTools: true,
+		OnContent:    func(s string) { streamed.WriteString(s) },
+	})
+	agent.pricingLoaded = true
+
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", tui.ImageAttachment{
+		Placeholder: "[Image #1]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng"),
+	})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if content != "a red square" {
+		t.Errorf("content = %q", content)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("expected the failed request and one retry, got %d requests", len(requests))
+	}
+	if strings.Contains(requests[1], "image_url") {
+		t.Error("retry request still contains image content")
+	}
+	if !strings.Contains(requests[1], "whats this picture of [Image #1]") {
+		t.Error("retry request lost the prompt text")
+	}
+	if !strings.Contains(streamed.String(), "rejected image input") {
+		t.Errorf("user was not told about the downgrade: %q", streamed.String())
+	}
+	if _, ok := agent.messages[0].Content.([]contentPart); !ok {
+		t.Errorf("history must keep its images, got %T", agent.messages[0].Content)
+	}
+
+	// A later turn with a new image on the same model strips pre-flight: no
+	// failed request, and the user is told the image was withheld.
+	if _, err := agent.RunTurn(t.Context(), "and [Image #2]?", tui.ImageAttachment{
+		Placeholder: "[Image #2]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng2"),
+	}); err != nil {
+		t.Fatalf("second RunTurn: %v", err)
+	}
+	if len(requests) != 3 {
+		t.Fatalf("second turn should send exactly 1 request, got %d total", len(requests))
+	}
+	if strings.Contains(requests[2], "image_url") {
+		t.Error("second turn should strip images pre-flight")
+	}
+	if !strings.Contains(streamed.String(), "withheld") {
+		t.Errorf("user was not told the new image was withheld: %q", streamed.String())
+	}
+
+	// Switching to a vision model re-sends the full history's images — the
+	// paste-on-wrong-model-then-switch flow must not lose them.
+	agent.SetModel("gpt-5-mini")
+	if _, err := agent.RunTurn(t.Context(), "now describe both"); err != nil {
+		t.Fatalf("post-switch RunTurn: %v", err)
+	}
+	if len(requests) != 4 {
+		t.Fatalf("post-switch turn should send exactly 1 request, got %d total", len(requests))
+	}
+	if !strings.Contains(requests[3], "image_url") {
+		t.Error("post-switch request should carry the history's images again")
+	}
+}
+
+// A 400 on a turn with no image content anywhere must surface as-is, not retry.
+func TestRunTurnBadRequestWithoutImagesDoesNotRetry(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"message":"bad request"}`)
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "glm-4.6",
+		DisableTools: true,
+	})
+	agent.pricingLoaded = true
+
+	if _, err := agent.RunTurn(t.Context(), "hello"); err == nil {
+		t.Fatal("expected the 400 to surface")
+	}
+	if requests != 1 {
+		t.Errorf("expected exactly 1 request, got %d", requests)
+	}
+}
+
+func TestWithoutImageParts(t *testing.T) {
+	messages := []parallelworks.ChatMessage{
+		{Role: "user", Content: "plain text"},
+		{Role: "user", Content: []contentPart{
+			{Type: "text", Text: "see [Image #1]"},
+			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,x"}},
+		}},
+		{Role: "user", Content: []any{
+			map[string]any{"type": "text", "text": "reloaded [Image #2]"},
+			map[string]any{"type": "image_url", "image_url": map[string]any{"url": "u"}},
+		}},
+	}
+
+	stripped, hadImages := withoutImageParts(messages)
+	if !hadImages {
+		t.Fatal("expected images to be stripped")
+	}
+	if stripped[0].Content != "plain text" {
+		t.Errorf("string content must be untouched, got %v", stripped[0].Content)
+	}
+	if stripped[1].Content != "see [Image #1]" {
+		t.Errorf("parts content should collapse to text, got %v", stripped[1].Content)
+	}
+	if stripped[2].Content != "reloaded [Image #2]" {
+		t.Errorf("reloaded content should collapse to text, got %v", stripped[2].Content)
+	}
+	if _, ok := messages[1].Content.([]contentPart); !ok {
+		t.Errorf("original messages must keep their images, got %T", messages[1].Content)
+	}
+	if _, again := withoutImageParts(stripped); again {
+		t.Error("second pass should find nothing to strip")
+	}
+}
+
+// A model that rejects both tool payloads and image parts must recover via the
+// combined no-images no-tools retry, latching both downgrades for later turns.
+func TestRunTurnComposesToolAndImageDowngrades(t *testing.T) {
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		strict := strings.Contains(string(body), `"model":"strict-model"`)
+		if strict && (strings.Contains(string(body), "image_url") || strings.Contains(string(body), `"tools"`)) {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"message":"no tools or images"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL),
+		Model:  "strict-model",
+	})
+	agent.pricingLoaded = true
+
+	content, err := agent.RunTurn(t.Context(), "look at [Image #1]", tui.ImageAttachment{
+		Placeholder: "[Image #1]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng"),
+	})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if content != "ok" {
+		t.Errorf("content = %q", content)
+	}
+	if len(requests) != 4 {
+		t.Fatalf("expected original + no-tools + no-images + neither, got %d requests", len(requests))
+	}
+	last := requests[3]
+	if strings.Contains(last, "image_url") || strings.Contains(last, `"tools"`) {
+		t.Errorf("final retry should drop both tools and images: %s", last)
+	}
+	if !agent.disableTools || !agent.stripImages {
+		t.Errorf("both downgrades should latch, got disableTools=%v stripImages=%v", agent.disableTools, agent.stripImages)
+	}
+
+	if _, err := agent.RunTurn(t.Context(), "again"); err != nil {
+		t.Fatalf("second RunTurn: %v", err)
+	}
+	if len(requests) != 5 {
+		t.Fatalf("latched turn should send exactly 1 request, got %d total", len(requests))
+	}
+
+	// Switching models clears both latches: the history's image and the tool
+	// definitions go back on the wire.
+	agent.SetModel("capable-model")
+	if _, err := agent.RunTurn(t.Context(), "and now"); err != nil {
+		t.Fatalf("post-switch RunTurn: %v", err)
+	}
+	if len(requests) != 6 {
+		t.Fatalf("post-switch turn should send exactly 1 request, got %d total", len(requests))
+	}
+	if !strings.Contains(requests[5], "image_url") || !strings.Contains(requests[5], `"tools"`) {
+		t.Error("post-switch request should carry images and tools again")
 	}
 }
