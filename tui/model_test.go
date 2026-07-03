@@ -116,6 +116,65 @@ func TestViewReadyShowsInputAndStatus(t *testing.T) {
 	}
 }
 
+func TestQuestionMarkTogglesShortcuts(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	m.state = stateReady
+
+	q := tea.KeyPressMsg{Code: '?', Text: "?"}
+
+	// ? on an empty prompt opens the grid instead of typing a literal character.
+	updated, _ := m.handleKey(q)
+	m = updated.(Model)
+	if !m.showShortcuts {
+		t.Fatal("? at an empty prompt should open the shortcuts grid")
+	}
+	if m.textarea.Value() != "" {
+		t.Errorf("? should not be typed while opening the grid, got %q", m.textarea.Value())
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), "to cycle mode") {
+		t.Errorf("open grid missing shortcut rows:\n%s", m.View().Content)
+	}
+
+	// ? again collapses it.
+	updated, _ = m.handleKey(q)
+	m = updated.(Model)
+	if m.showShortcuts {
+		t.Fatal("second ? should collapse the shortcuts grid")
+	}
+
+	// With text in the input, ? is a literal character and never opens the grid.
+	m.textarea.SetValue("what is this")
+	updated, _ = m.handleKey(q)
+	m = updated.(Model)
+	if m.showShortcuts {
+		t.Fatal("? with text in the input must not open the grid")
+	}
+	if !strings.HasSuffix(m.textarea.Value(), "?") {
+		t.Errorf("? should be typed into a non-empty input, got %q", m.textarea.Value())
+	}
+}
+
+func TestShortcutsGridClosesOnEscAndTyping(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	m.state = stateReady
+
+	m.showShortcuts = true
+	updated, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = updated.(Model)
+	if m.showShortcuts {
+		t.Fatal("esc should close the shortcuts grid")
+	}
+
+	m.showShortcuts = true
+	updated, _ = m.handleKey(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	m = updated.(Model)
+	if m.showShortcuts {
+		t.Fatal("typing should dismiss the shortcuts grid")
+	}
+}
+
 func TestSlashPalette(t *testing.T) {
 	cmds := []SlashCommandInfo{
 		{Name: "clear", Description: "Clear"},

@@ -63,8 +63,8 @@ func (m FSModel) statusLine() string {
 	case stateReady:
 		if m.exitArmed {
 			left = "press ctrl+c again to exit"
-		} else {
-			left = "esc: clear · ctrl+f: find · ctrl+o: expand · ctrl+r: follow · /help"
+		} else if strings.TrimSpace(m.textarea.Value()) == "" {
+			left = shortcutHint
 		}
 	case stateStreaming, stateToolExec:
 		if n := len(m.queued); n > 0 {

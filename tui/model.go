@@ -671,6 +671,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "esc":
+		if m.showShortcuts {
+			m.showShortcuts = false
+			return m, nil
+		}
 		switch m.state {
 		case stateReady:
 			// Clear the input and exit history browsing so the recall cursor doesn't desync.
@@ -722,6 +726,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "?":
+		// At an empty prompt ? opens the shortcuts grid; with text it's a literal
+		// character, so fall through to the textarea.
+		if m.state == stateReady && strings.TrimSpace(m.textarea.Value()) == "" {
+			m.showShortcuts = !m.showShortcuts
+			return m, nil
+		}
+
 	case "enter":
 		text := strings.TrimSpace(m.textarea.Value())
 		if text == "" {
@@ -746,6 +758,8 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// (composing a queued message).
 	switch m.state {
 	case stateReady:
+		// Any key that edits or navigates the input dismisses the shortcuts grid.
+		m.showShortcuts = false
 		// Up/Down recall history; fall through to the textarea mid-line so multi-line editing works.
 		switch msg.String() {
 		case "up":
@@ -1313,12 +1327,15 @@ func (m Model) View() tea.View {
 		}
 	}
 
-	// Permission indicator — below the message box.
-	if m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec {
-		b.WriteString(m.renderPermissionLine() + "\n")
+	if m.state == stateReady && m.showShortcuts {
+		b.WriteString("\n" + shortcutsGrid(inlineShortcuts, m.lineW()))
+	} else {
+		// Permission indicator — below the message box.
+		if m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec {
+			b.WriteString(m.renderPermissionLine() + "\n")
+		}
+		b.WriteString(m.renderStatusBar())
 	}
-
-	b.WriteString(m.renderStatusBar())
 
 	// Truncate live-region lines to just under the terminal width; overflow wraps and miscounts rows, leaving ghost frames on resize.
 	w := m.lineW()
@@ -1401,8 +1418,8 @@ func (m Model) renderStatusBar() string {
 	case stateReady:
 		if m.exitArmed {
 			left = "press ctrl+c again to exit"
-		} else {
-			left = "esc: clear · ctrl+c: quit · /help"
+		} else if strings.TrimSpace(m.textarea.Value()) == "" {
+			left = shortcutHint
 		}
 	case stateStreaming, stateToolExec:
 		if n := len(m.queued); n > 0 {

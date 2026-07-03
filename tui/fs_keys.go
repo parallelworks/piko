@@ -153,6 +153,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	switch msg.String() {
 	case "esc":
+		if m.showShortcuts {
+			m.showShortcuts = false
+			return m, nil
+		}
 		switch m.state {
 		case stateReady:
 			if strings.TrimSpace(m.textarea.Value()) != "" {
@@ -198,6 +202,14 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "?":
+		// At an empty prompt ? opens the shortcuts grid; with text it's a literal
+		// character, so fall through to the textarea.
+		if m.state == stateReady && strings.TrimSpace(m.textarea.Value()) == "" {
+			m.showShortcuts = !m.showShortcuts
+			return m, nil
+		}
+
 	case "enter":
 		text := strings.TrimSpace(m.textarea.Value())
 		if text == "" {
@@ -217,6 +229,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	switch m.state {
 	case stateReady:
+		// Any key that edits or navigates the input dismisses the shortcuts grid.
+		m.showShortcuts = false
 		switch msg.String() {
 		case "up":
 			if m.historyPrev() {

@@ -21,4 +21,4 @@ I'll guard the parse and return the error.
 > fix the flaky login test                                                      
 ────────────────────────────────────────────────────────────────────────────────
   ⏵⏵ accept edits on (shift+tab to cycle)
-esc: clear · ctrl+f: find · ctrl+o: expand · ctrl+r: follow · /help  me:test/mod
+                                                                  me:test/model

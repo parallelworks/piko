@@ -86,6 +86,11 @@ func (m FSModel) footerView() string {
 		}
 	}
 
+	if m.state == stateReady && m.showShortcuts {
+		b.WriteString("\n" + shortcutsGrid(fullscreenShortcuts, m.width))
+		return b.String()
+	}
+
 	if m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec {
 		b.WriteString(m.permissionLine() + "\n")
 	}

@@ -55,6 +55,8 @@ type composer struct {
 	textarea textarea.Model
 	commands []SlashCommandInfo
 
+	showShortcuts bool // the ? keybindings grid is expanded
+
 	paletteCursor int
 
 	fileMatches []string

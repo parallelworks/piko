@@ -21,4 +21,4 @@ log line 25
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
   ⏵⏵ accept edits on (shift+tab to cycle)
-esc: clear · ctrl+f: find · ctrl+o: expand · ctrl+r: follow · /help  me:test/mod
+? for shortcuts                                                   me:test/model
