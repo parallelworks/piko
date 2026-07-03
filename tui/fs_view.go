@@ -25,8 +25,7 @@ func (m FSModel) View() tea.View {
 	}
 	// Guard against any single line exceeding the width, which corrupts the grid.
 	// A line exactly equal to the width fits the alt-screen grid, so cap at the
-	// full width (not width-1 like the inline renderer) to let the input rules
-	// span edge to edge.
+	// full width to let the input rules span edge to edge.
 	w := max(m.width, 1)
 	lines := strings.Split(content, "\n")
 	for i, ln := range lines {
@@ -54,6 +53,8 @@ func (m FSModel) footerView() string {
 		b.WriteString(m.allocationSelectView())
 	case stateSessionSelect:
 		b.WriteString(m.fsSessionPickerView())
+	case stateSettings:
+		b.WriteString(m.settingsView(m.settingsCursor, m.width, m.height))
 	case stateAskUser:
 		b.WriteString(m.fsAskModalView())
 	}
@@ -137,7 +138,7 @@ func (m FSModel) fsPickerRows() int {
 
 func (m FSModel) modelSelectView() string {
 	total := len(m.modelList)
-	header := boldStyle.Render("Select a model") + dimStyle.Render(fmt.Sprintf(" (%d/%d)", m.modelCursor+1, total))
+	header := panelHeader("Select a model", m.width) + dimStyle.Render(fmt.Sprintf(" (%d/%d)", m.modelCursor+1, total))
 	if m.modelFilter != "" {
 		header += "  " + slashCmdStyle.Render("filter: "+m.modelFilter)
 	}
@@ -169,12 +170,13 @@ func (m FSModel) modelSelectView() string {
 	if end < total {
 		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more below", total-end)) + "\n")
 	}
+	b.WriteString(dimStyle.Render("  type to filter · ↑/↓ pgup/pgdn · enter · esc") + "\n")
 	return b.String()
 }
 
 func (m FSModel) allocationSelectView() string {
 	var b strings.Builder
-	b.WriteString(boldStyle.Render("Select an allocation") + "\n")
+	b.WriteString(panelHeader("Select an allocation", m.width) + "\n")
 	for i, alloc := range m.allocationList {
 		usage := ""
 		if alloc.Used != nil {
@@ -187,11 +189,12 @@ func (m FSModel) allocationSelectView() string {
 			b.WriteString("  " + name + "\n")
 		}
 	}
+	b.WriteString(dimStyle.Render("  ↑/↓ navigate · enter select · esc cancel") + "\n")
 	return b.String()
 }
 
 func (m FSModel) fsSessionPickerView() string {
-	out := boldStyle.Render("Resume a session") + "\n"
+	out := panelHeader("Resume a session", m.width) + "\n"
 	if len(m.sessionList) == 0 {
 		return out + dimStyle.Render("  No saved sessions. Press esc to go back.") + "\n"
 	}
@@ -216,6 +219,7 @@ func (m FSModel) fsSessionPickerView() string {
 	if end < len(m.sessionList) {
 		out += dimStyle.Render("  ↓ more below") + "\n"
 	}
+	out += dimStyle.Render("  ↑/↓ navigate · enter resume · esc cancel") + "\n"
 	return out
 }
 

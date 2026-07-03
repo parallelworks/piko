@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -22,6 +23,7 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 	for _, st := range []agentState{
 		stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser,
 		stateConfirm, stateLoadingAllocations, stateModelSelect, stateSessionSelect,
+		stateSettings,
 	} {
 		m.state = st
 		v := m.View()
@@ -761,5 +763,156 @@ func TestFSShiftTabCyclesPermissionMidTurn(t *testing.T) {
 	m = u.(FSModel)
 	if stub.mode != "read-only" {
 		t.Errorf("shift+tab in model-select should not cycle, mode = %q", stub.mode)
+	}
+}
+
+func TestFSSettingsMenu(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", attribution: true}
+	m := NewFullscreenModel(Config{Agent: agent})
+	m = sizedFS(t, m, 100, 30)
+
+	// Drive through Update (not submitMessage directly) so relayout refreshes the
+	// cached footer the full-screen View reuses.
+	m.textarea.SetValue("/settings")
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(FSModel)
+	if m.state != stateSettings {
+		t.Fatalf("expected stateSettings, got %d", m.state)
+	}
+	out := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Settings", "Search", "Permission mode", "Co-authored-by trailer", "Auto-scroll", "Reduce motion", "Model", "Allocation"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("settings view missing %q:\n%s", want, out)
+		}
+	}
+
+	// The search box owns focus on open.
+	if !m.searchFocused {
+		t.Fatalf("search box should be focused when settings opens")
+	}
+
+	// Auto-scroll (full-screen only) defaults on; filter to it, drop into the list,
+	// toggle it off, and confirm both the persisted setting and live follow flip.
+	if !m.follow {
+		t.Fatalf("follow should start enabled")
+	}
+	m = fsType(t, m, "auto")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if agent.AutoScrollEnabled() {
+		t.Errorf("auto-scroll toggle did not persist off")
+	}
+	if m.follow {
+		t.Errorf("auto-scroll toggle did not update the live follow flag")
+	}
+
+	// First esc clears the filter and stays open; second esc returns to ready.
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.state != stateSettings {
+		t.Fatalf("first esc should clear the filter, not close; state=%d", m.state)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.state != stateReady {
+		t.Errorf("expected stateReady after esc, got %d", m.state)
+	}
+
+	// A picker launched from settings returns to the menu on esc, not the prompt.
+	m.textarea.SetValue("/settings")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = fsType(t, m, "model")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.pickerReturn != stateSettings {
+		t.Errorf("launching a picker from settings should set pickerReturn=stateSettings")
+	}
+	m.state = stateModelSelect
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.state != stateSettings {
+		t.Errorf("esc from a settings-launched picker should return to settings, got %d", m.state)
+	}
+}
+
+// fsKey drives one key press through the full-screen model's Update loop.
+func fsKey(t *testing.T, m FSModel, k tea.KeyPressMsg) FSModel {
+	t.Helper()
+	u, _ := m.Update(k)
+	return u.(FSModel)
+}
+
+// fsType feeds each rune of s through Update (e.g. into the settings filter).
+func fsType(t *testing.T, m FSModel, s string) FSModel {
+	t.Helper()
+	for _, r := range s {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: r})
+	}
+	return m
+}
+
+// TestFSSettingsFreezesTranscript verifies opening a footer overlay does not
+// scroll the transcript: the top stays fixed while the growing banner covers the
+// bottom rows.
+func TestFSSettingsFreezesTranscript(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: agent})
+	m = sizedFS(t, m, 80, 20)
+	for i := range 40 {
+		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
+	}
+	m.follow = true
+	m.rebuild()
+	m.relayout()
+	before := m.vp.YOffset()
+	if before == 0 {
+		t.Fatalf("test needs a scrolled transcript; YOffset is 0")
+	}
+
+	m.textarea.SetValue("/settings")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.state != stateSettings {
+		t.Fatalf("expected stateSettings, got %d", m.state)
+	}
+	if got := m.vp.YOffset(); got != before {
+		t.Errorf("opening settings scrolled the transcript: YOffset %d → %d", before, got)
+	}
+}
+
+// TestFSPaletteFreezesTranscript verifies the slash palette does not scroll the
+// transcript up: the footer grows over the bottom rows while the top stays fixed.
+func TestFSPaletteFreezesTranscript(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: agent, Commands: []SlashCommandInfo{{Name: "model"}, {Name: "clear"}}})
+	m = sizedFS(t, m, 80, 20)
+	for i := range 40 {
+		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
+	}
+	m.follow = true
+	m.rebuild()
+	m.relayout()
+	before := m.vp.YOffset()
+	if before == 0 {
+		t.Fatalf("test needs a scrolled transcript; YOffset is 0")
+	}
+
+	m.textarea.SetValue("/")
+	if !m.paletteActive() {
+		t.Fatalf("typing / should activate the slash palette")
+	}
+	m.relayout()
+	if got := m.vp.YOffset(); got != before {
+		t.Errorf("opening the slash palette scrolled the transcript: YOffset %d → %d", before, got)
+	}
+}
+
+func TestTrimLastRune(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"", ""},
+		{"ab", "a"},
+		{"café", "caf"},
+		{"日本", "日"},
+		{"🎉", ""},
+	} {
+		if got := trimLastRune(tc.in); got != tc.want {
+			t.Errorf("trimLastRune(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }

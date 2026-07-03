@@ -33,12 +33,29 @@ type CodeSettings struct {
 	MaxTurnTokens       int64    `json:"maxTurnTokens,omitempty"`
 	CompactAt           int64    `json:"compactAt,omitempty"`
 	IncludeCoAuthoredBy *bool    `json:"includeCoAuthoredBy,omitempty"`
+	// AutoScroll keeps the full-screen transcript pinned to the bottom as output
+	// streams. nil defaults to on.
+	AutoScroll *bool `json:"autoScroll,omitempty"`
+	// ReduceMotion disables the working-spinner animation. nil defaults to off.
+	ReduceMotion *bool `json:"reduceMotion,omitempty"`
 }
 
 // AttributionEnabled reports whether pw code should append its attribution to
 // commits and pull requests. It defaults to true when unset.
 func (c CodeSettings) AttributionEnabled() bool {
 	return c.IncludeCoAuthoredBy == nil || *c.IncludeCoAuthoredBy
+}
+
+// AutoScrollEnabled reports whether the full-screen transcript follows new
+// output. It defaults to true when unset.
+func (c CodeSettings) AutoScrollEnabled() bool {
+	return c.AutoScroll == nil || *c.AutoScroll
+}
+
+// ReduceMotionEnabled reports whether spinner animation should be suppressed. It
+// defaults to false when unset.
+func (c CodeSettings) ReduceMotionEnabled() bool {
+	return c.ReduceMotion != nil && *c.ReduceMotion
 }
 
 // FilePath returns the settings file path, migrating the legacy
@@ -171,4 +188,20 @@ func SaveCodePermissionMode(mode string) {
 // SaveCodeAllowedTools persists the allowed tool rules for pw code.
 func SaveCodeAllowedTools(tools []string) {
 	updateCode(func(c *CodeSettings) { c.AllowedTools = tools })
+}
+
+// SaveCodeIncludeCoAuthoredBy persists whether pw code appends its co-authored-by
+// trailer to commits and pull requests.
+func SaveCodeIncludeCoAuthoredBy(enabled bool) {
+	updateCode(func(c *CodeSettings) { c.IncludeCoAuthoredBy = &enabled })
+}
+
+// SaveCodeAutoScroll persists the full-screen auto-scroll (follow) preference.
+func SaveCodeAutoScroll(enabled bool) {
+	updateCode(func(c *CodeSettings) { c.AutoScroll = &enabled })
+}
+
+// SaveCodeReduceMotion persists the reduce-motion (spinner animation) preference.
+func SaveCodeReduceMotion(enabled bool) {
+	updateCode(func(c *CodeSettings) { c.ReduceMotion = &enabled })
 }

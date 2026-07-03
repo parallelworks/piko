@@ -46,6 +46,21 @@ func SaveLastPermissionMode(mode string) {
 	settings.SaveCodePermissionMode(mode)
 }
 
+// SaveLastIncludeCoAuthoredBy persists the co-authored-by trailer preference.
+func SaveLastIncludeCoAuthoredBy(enabled bool) {
+	settings.SaveCodeIncludeCoAuthoredBy(enabled)
+}
+
+// SaveLastAutoScroll persists the full-screen auto-scroll preference.
+func SaveLastAutoScroll(enabled bool) {
+	settings.SaveCodeAutoScroll(enabled)
+}
+
+// SaveLastReduceMotion persists the reduce-motion preference.
+func SaveLastReduceMotion(enabled bool) {
+	settings.SaveCodeReduceMotion(enabled)
+}
+
 // AddSavedAllowRule appends an allow rule to the user-level settings file.
 func AddSavedAllowRule(rule string) {
 	saved := settings.LoadCode().AllowedTools
@@ -99,5 +114,11 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	}
 	if override.IncludeCoAuthoredBy != nil {
 		base.IncludeCoAuthoredBy = override.IncludeCoAuthoredBy
+	}
+	if override.AutoScroll != nil {
+		base.AutoScroll = override.AutoScroll
+	}
+	if override.ReduceMotion != nil {
+		base.ReduceMotion = override.ReduceMotion
 	}
 }

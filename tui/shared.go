@@ -24,6 +24,7 @@ const (
 	stateAskUser
 	stateConfirm
 	stateSessionSelect
+	stateSettings
 )
 
 // AgentRunner is the interface the TUI uses to drive the agent.
@@ -53,6 +54,14 @@ type AgentRunner interface {
 	PermissionModeString() string
 	// CyclePermissionMode advances to the next permission mode.
 	CyclePermissionMode() string
+
+	// Interactive settings menu preferences.
+	AttributionEnabled() bool
+	SetAttribution(enabled bool)
+	AutoScrollEnabled() bool
+	SetAutoScroll(enabled bool)
+	ReduceMotionEnabled() bool
+	SetReduceMotion(enabled bool)
 
 	// RunShellCommand runs a `!` shell command locally in the workspace,
 	// records it and its output into the conversation, and returns the output

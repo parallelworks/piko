@@ -69,6 +69,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.state == stateSessionSelect {
 		return m.handleSessionSelectKey(msg)
 	}
+	if m.state == stateSettings {
+		return m.handleSettingsKey(msg)
+	}
 	if m.state == stateAskUser {
 		return m.handleAskKey(msg)
 	}
@@ -548,9 +551,13 @@ func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 			m.filterModels()
 			return m, nil
 		}
-		m.state = stateReady
 		m.modelList = nil
 		m.modelListAll = nil
+		if m.pickerReturn == stateSettings {
+			m.enterSettings()
+			return m, nil
+		}
+		m.state = stateReady
 		m.textarea.Focus()
 		return m.drainQueue(nil)
 	case "up":
@@ -594,6 +601,11 @@ func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 				m.rebuild()
 				return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
 			}
+			if m.pickerReturn == stateSettings {
+				m.enterSettings()
+				m.rebuild()
+				return m, nil
+			}
 			m.state = stateReady
 			m.textarea.Focus()
 			m.rebuild()
@@ -619,10 +631,117 @@ func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	return m, nil
 }
 
+func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	rows := m.filteredSettings()
+	switch msg.String() {
+	case "esc":
+		if m.settingsFilter != "" {
+			m.settingsFilter = ""
+			m.searchFocused = true
+			m.clampSettingsCursor()
+			return m, nil
+		}
+		m.state = stateReady
+		m.textarea.Focus()
+		return m.drainQueue(nil)
+	case "up":
+		// From the top row, focus returns to the search box.
+		if !m.searchFocused {
+			if m.settingsCursor == 0 {
+				m.searchFocused = true
+			} else {
+				m.settingsCursor--
+			}
+		}
+		return m, nil
+	case "down":
+		if m.searchFocused {
+			m.searchFocused = false
+			m.settingsCursor = 0
+		} else if m.settingsCursor < len(rows)-1 {
+			m.settingsCursor++
+		}
+		return m, nil
+	case "enter":
+		if m.searchFocused {
+			m.searchFocused = false
+			m.settingsCursor = 0
+			return m, nil
+		}
+		return m.activateSettingsRow(rows)
+	case " ", "space":
+		// A space types into the focused search box; on a row it toggles.
+		if m.searchFocused {
+			m.settingsFilter += " "
+			m.clampSettingsCursor()
+			return m, nil
+		}
+		return m.activateSettingsRow(rows)
+	case "backspace":
+		if m.searchFocused && m.settingsFilter != "" {
+			m.settingsFilter = trimLastRune(m.settingsFilter)
+			m.clampSettingsCursor()
+		}
+		return m, nil
+	}
+
+	// Printable runes only edit the filter while the search box has focus.
+	if m.searchFocused {
+		if t := typedRune(msg); t != "" {
+			m.settingsFilter += t
+			m.clampSettingsCursor()
+		}
+	}
+	return m, nil
+}
+
+// activateSettingsRow applies the row under the cursor, opening a picker when the
+// row is a launcher.
+func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
+	if len(rows) == 0 || m.settingsCursor >= len(rows) {
+		return m, nil
+	}
+	switch m.settingsActivate(rows[m.settingsCursor]) {
+	case settingsOpenModel:
+		return m.openModelPicker()
+	case settingsOpenAllocation:
+		return m.openAllocationPicker()
+	case settingsSyncFollow:
+		m.follow = m.agent.AutoScrollEnabled()
+		if m.follow {
+			m.vp.GotoBottom()
+		}
+	}
+	return m, nil
+}
+
+// enterSettings opens the settings menu with a fresh, unfiltered view.
+func (m *FSModel) enterSettings() {
+	m.pickerReturn = stateReady
+	m.settingsFilter = ""
+	m.settingsCursor = 0
+	m.searchFocused = true
+	m.state = stateSettings
+	m.textarea.Blur()
+}
+
+// openModelPicker blurs the input and fetches the model list.
+func (m FSModel) openModelPicker() (tea.Model, tea.Cmd) {
+	m.textarea.Blur()
+	m.state = stateLoadingModels
+	return m, tea.Batch(m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
+}
+
+// openAllocationPicker blurs the input and fetches the allocation list.
+func (m FSModel) openAllocationPicker() (tea.Model, tea.Cmd) {
+	m.textarea.Blur()
+	m.state = stateLoadingAllocations
+	return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
+}
+
 func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
-		m.state = stateReady
 		m.allocationList = nil
 		// Give the deferred message back instead of dropping it: its echo is
 		// already in the transcript and its images left the pending map.
@@ -632,6 +751,11 @@ func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.
 		}
 		m.pendingPrompt = ""
 		m.pendingImages = nil
+		if m.pickerReturn == stateSettings {
+			m.enterSettings()
+			return m, nil
+		}
+		m.state = stateReady
 		m.textarea.Focus()
 		return m.drainQueue(nil)
 	case "up", "k":
@@ -665,6 +789,11 @@ func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.
 				return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images))
 			}
 
+			if m.pickerReturn == stateSettings {
+				m.enterSettings()
+				m.rebuild()
+				return m, nil
+			}
 			m.state = stateReady
 			m.textarea.Focus()
 			m.rebuild()

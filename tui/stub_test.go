@@ -21,6 +21,10 @@ type stubAgent struct {
 	inTok       int64
 	outTok      int64
 	emptyModel  bool // Model() returns "" (unselected)
+
+	attribution        bool
+	autoScrollDisabled bool // AutoScrollEnabled defaults on, so track the off state
+	reduceMotion       bool
 }
 
 func (s *stubAgent) RunShellCommand(_ context.Context, command string) (string, error) {
@@ -61,6 +65,12 @@ func (s *stubAgent) CyclePermissionMode() string {
 	s.mode = m.Cycle().String()
 	return s.mode
 }
+func (s *stubAgent) AttributionEnabled() bool  { return s.attribution }
+func (s *stubAgent) SetAttribution(v bool)     { s.attribution = v }
+func (s *stubAgent) AutoScrollEnabled() bool   { return !s.autoScrollDisabled }
+func (s *stubAgent) SetAutoScroll(v bool)      { s.autoScrollDisabled = !v }
+func (s *stubAgent) ReduceMotionEnabled() bool { return s.reduceMotion }
+func (s *stubAgent) SetReduceMotion(v bool)    { s.reduceMotion = v }
 func (s *stubAgent) HandleSlashCommand(context.Context, string, string) (string, error) {
 	return "ok", nil
 }

@@ -16,9 +16,8 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-// FSModel is the full-screen (alt-screen) renderer for pw code. It shares the
-// agent contract, event messages, and rendering helpers with the inline Model
-// but owns a scrollable transcript instead of committing to native scrollback.
+// FSModel is the full-screen (alt-screen) renderer for pw code. It owns a
+// scrollable transcript rather than committing to native terminal scrollback.
 type FSModel struct {
 	composer
 	client *parallelworks.Client
@@ -148,6 +147,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 			commands:     cfg.Commands,
 			inputHistory: history,
 			historyIdx:   len(history),
+			reduceMotion: cfg.Agent.ReduceMotionEnabled(),
 		},
 		client:      cfg.Client,
 		ctx:         baseCtx,
@@ -157,7 +157,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		sessionList: sessions,
 		spinner:     sp,
 		vp:          vp,
-		follow:      true,
+		follow:      cfg.Agent.AutoScrollEnabled(),
 		mouseOn:     !mouseDisabled(),
 	}
 	if cfg.Banner != "" {
@@ -703,8 +703,28 @@ func (m *FSModel) relayout() {
 	m.footerCache = m.footerView()
 	m.vp.SetWidth(m.width)
 	m.vp.SetHeight(max(m.height-lipgloss.Height(m.footerCache), 1))
-	if m.follow {
+	// While the settings menu (or the slash palette / @ picker) is up the transcript
+	// is frozen: skip the bottom-pin so the growing footer covers the bottom rows
+	// without scrolling the chat the user was reading. Pinning resumes on close.
+	if m.follow && !m.transcriptFrozen() {
 		m.vp.GotoBottom()
+	}
+}
+
+// transcriptFrozen reports whether a user-opened menu owns the screen, so the
+// transcript must not auto-scroll while you navigate it. The live conversation
+// (including `!` shell exec) and the agent-driven prompts (ask, confirm) keep the
+// default bottom-pin so recent output stays in view; the slash palette / @ file
+// picker freeze since they grow the footer as you type in stateReady.
+func (m FSModel) transcriptFrozen() bool {
+	if m.paletteActive() || m.filePickerActive() {
+		return true
+	}
+	switch m.state {
+	case stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser, stateConfirm:
+		return false
+	default:
+		return true
 	}
 }
 
@@ -825,18 +845,17 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 		switch {
 		case cmdName == "model" && cmdArgs == "":
-			m.textarea.Blur()
-			m.state = stateLoadingModels
-			return m, tea.Batch(m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
+			return m.openModelPicker()
 		case cmdName == "allocation" && cmdArgs == "":
-			m.textarea.Blur()
-			m.state = stateLoadingAllocations
-			return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
+			return m.openAllocationPicker()
 		case cmdName == "resume":
 			m.sessionList = m.agent.ResumableSessions()
 			m.sessionCursor = 0
 			m.textarea.Blur()
 			m.state = stateSessionSelect
+			return m, nil
+		case cmdName == "settings":
+			m.enterSettings()
 			return m, nil
 		}
 

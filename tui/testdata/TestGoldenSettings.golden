@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+add error handling to the config loader                                         
+                                                                                
+me:test/model                                                                   
+I'll guard the parse and return the error.                                      
+                                                                                
+  ● EditFile(file_path: "config.go")                                            
+      - return cfg                                                              
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Settings
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ ⌕  Search settings…                                                          │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  Permission mode          accept-edits
+  Co-authored-by trailer   off
+  Auto-scroll              on
+  Reduce motion            off
+  Model                    me:test/model  →
+  Allocation                 →
+  type to filter · ↓/enter list · esc close
+                                                                  me:test/model

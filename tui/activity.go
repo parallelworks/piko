@@ -31,12 +31,19 @@ func randomActivityWord() string {
 	return activityWords[rand.IntN(len(activityWords))]
 }
 
+// staticActivityGlyph replaces the animated spinner when reduce-motion is on.
+var staticActivityGlyph = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Render("●") + " "
+
 // renderActivity builds the animated "it's working" line: spinner, status
-// word, elapsed seconds, ↑/↓ token counts, and an interrupt hint. Shared by the
-// inline and full-screen renderers.
-func renderActivity(spinner string, start time.Time, word string, in, out int64, queued int) string {
+// word, elapsed seconds, ↑/↓ token counts, and an interrupt hint. When
+// reduceMotion is set the spinner frame is a static glyph instead of the
+// animated one.
+func renderActivity(spinner string, reduceMotion bool, start time.Time, word string, in, out int64, queued int) string {
 	if word == "" {
 		word = activityWords[0]
+	}
+	if reduceMotion {
+		spinner = staticActivityGlyph
 	}
 	line := spinner + activityStyle.Render(word) + activityStyle.Render("…")
 	var meta []string

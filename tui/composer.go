@@ -73,8 +73,7 @@ func (c *composer) openAskInput(chat bool) {
 
 // composer holds the shared message-input state — the textarea, input-history
 // recall, the slash-command palette, the @ file picker, and the model
-// type-ahead filter — plus the helpers that drive them. Both the inline Model
-// and the full-screen FSModel embed it so this logic lives in one place.
+// type-ahead filter — plus the helpers that drive them. FSModel embeds it.
 type composer struct {
 	agent    AgentRunner
 	textarea textarea.Model
@@ -105,6 +104,19 @@ type composer struct {
 	modelList    []parallelworks.ModelEntry
 	modelCursor  int
 	modelFilter  string
+
+	settingsCursor int
+	settingsFilter string
+	// searchFocused is true when the settings search box has focus (typing edits
+	// the filter); false when focus is on the row list (arrows navigate rows).
+	searchFocused bool
+	// pickerReturn is the state to return to when a model/allocation picker
+	// closes: stateSettings when launched from the settings menu, else the zero
+	// value (stateReady).
+	pickerReturn agentState
+	// reduceMotion caches the spinner-animation preference so renderActivity
+	// avoids a disk read per frame; refreshed when toggled in the menu.
+	reduceMotion bool
 }
 
 func (c *composer) filterModels() {

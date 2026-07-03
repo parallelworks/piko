@@ -10,7 +10,7 @@ import (
 // activityView is the animated "it's working" line shown during a turn.
 func (m FSModel) activityView() string {
 	in, out := m.agent.UsageTokens()
-	return renderActivity(m.spinner.View(), m.turnStart, m.turnWord, in, out, len(m.queued))
+	return renderActivity(m.spinner.View(), m.reduceMotion, m.turnStart, m.turnWord, in, out, len(m.queued))
 }
 
 // shellActivityView is the "running a ! shell command" line.
@@ -79,12 +79,8 @@ func (m FSModel) statusLine() string {
 		}
 	case stateShellExec:
 		left = "esc: interrupt"
-	case stateModelSelect:
-		left = "type to filter · ↑/↓ pgup/pgdn · enter · esc"
-	case stateAllocationSelect:
-		left = "↑/↓ navigate · enter select · esc cancel"
-	case stateSessionSelect:
-		left = "↑/↓ navigate · enter resume · esc cancel"
+	case stateModelSelect, stateAllocationSelect, stateSessionSelect, stateSettings:
+		left = "" // these menus render their key hint under the panel, not here
 	case stateLoadingAllocations:
 		left = "fetching allocations..."
 	case stateLoadingModels:

@@ -15,10 +15,10 @@ I'll guard the parse and return the error.
     ⎿ ok                                                                        
                                                                                 
                                                                                 
-                                                                                
-                                                                                
-                                                                                
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
 Select a model (1/2)
 > GPT-5.2 (me:openai/gpt-5.2)
   me:anthropic/claude-sonnet-5
-type to filter · ↑/↓ pgup/pgdn · enter · esc                      me:test/model
+  type to filter · ↑/↓ pgup/pgdn · enter · esc
+                                                                  me:test/model

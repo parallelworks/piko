@@ -19,4 +19,21 @@ var (
 	slashCmdStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
 	shellPrefixStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("5")).Bold(true) // magenta ! shell prompt
 	successStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	caretStyle       = lipgloss.NewStyle().Reverse(true) // block caret for text inputs
+
+	// Accent rule atop footer panels (settings, pickers) — matches the focused
+	// search-box border so the panel edge reads clearly against the transcript.
+	panelRuleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
+
+	// Full-width bordered search input for the settings panel — the panel's only
+	// border. Focused shows an accent border; blurred dims to signal that focus
+	// has moved to the row list.
+	searchBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("8")).
+			Padding(0, 1)
+	searchBoxFocusedStyle = lipgloss.NewStyle().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(lipgloss.Color("12")).
+				Padding(0, 1)
 )

@@ -501,6 +501,51 @@ func (a *Agent) RemoveAllowedRule(rule string) bool {
 	return true
 }
 
+// AttributionEnabled reports whether pw code appends its co-authored-by trailer.
+func (a *Agent) AttributionEnabled() bool {
+	return LoadSettings(a.workspace).AttributionEnabled()
+}
+
+// SetAttribution persists the co-authored-by preference and rebuilds the system
+// prompt so the change applies to the current session, not just the next launch.
+func (a *Agent) SetAttribution(enabled bool) {
+	SaveLastIncludeCoAuthoredBy(enabled)
+	a.rebuildSystemPrompt()
+}
+
+// AutoScrollEnabled reports whether the full-screen transcript follows new
+// output. It defaults to true when unset.
+func (a *Agent) AutoScrollEnabled() bool {
+	return LoadSettings(a.workspace).AutoScrollEnabled()
+}
+
+// SetAutoScroll persists the auto-scroll (follow) preference.
+func (a *Agent) SetAutoScroll(enabled bool) {
+	SaveLastAutoScroll(enabled)
+}
+
+// ReduceMotionEnabled reports whether spinner animation is suppressed. It
+// defaults to false when unset.
+func (a *Agent) ReduceMotionEnabled() bool {
+	return LoadSettings(a.workspace).ReduceMotionEnabled()
+}
+
+// SetReduceMotion persists the reduce-motion preference.
+func (a *Agent) SetReduceMotion(enabled bool) {
+	SaveLastReduceMotion(enabled)
+}
+
+// rebuildSystemPrompt regenerates the system prompt from current settings,
+// replacing the existing system message in place (or prepending one if absent).
+func (a *Agent) rebuildSystemPrompt() {
+	prompt := BuildSystemPrompt(a.workspace, a.engine.Mode(), a.tools)
+	if len(a.messages) > 0 && a.messages[0].Role == "system" {
+		a.messages[0].Content = prompt
+		return
+	}
+	a.SetSystemPrompt(prompt)
+}
+
 // Tools returns the tool registry.
 func (a *Agent) Tools() *ToolRegistry {
 	return a.tools
