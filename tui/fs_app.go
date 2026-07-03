@@ -28,6 +28,10 @@ type FSModel struct {
 	banner     string
 	workspace  string
 
+	shellCancel  context.CancelFunc // cancels the in-flight `!` shell command, if any
+	shellCommand string             // the `!` command currently running, for the activity line
+	shellGen     int                // increments per `!` command so a late result from an interrupted one is ignored
+
 	state agentState
 
 	// Transcript items are pointers so streamed text, tool results, and collapse
@@ -275,7 +279,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMouse(msg)
 
 	case spinner.TickMsg:
-		if m.agentEvents != nil || m.state == stateLoadingAllocations || m.state == stateLoadingModels {
+		if m.agentEvents != nil || m.state == stateShellExec || m.state == stateLoadingAllocations || m.state == stateLoadingModels {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			return m, cmd
@@ -381,6 +385,22 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addNotice("  (empty response from model)", dimStyle)
 		}
 		m.addNotice(fmt.Sprintf("  [%s · %d iterations]", m.agent.UsageStatusLine(), msg.Iterations), dimStyle)
+		m.rebuild()
+		return m.drainQueue(nil)
+
+	case shellResultMsg:
+		// Drop a result from an interrupted command: state has left stateShellExec,
+		// or a newer command (higher gen) has since started.
+		if m.state != stateShellExec || msg.gen != m.shellGen {
+			return m, nil
+		}
+		m.releaseShell()
+		m.state = stateReady
+		m.textarea.Focus()
+		if out := strings.TrimRight(msg.output, "\n"); out != "" {
+			m.items = append(m.items, &shellOutputItem{output: out})
+		}
+		m.follow = true
 		m.rebuild()
 		return m.drainQueue(nil)
 
@@ -730,6 +750,16 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// interruptShell cancels the in-flight `!` shell command and returns to the prompt.
+func (m FSModel) interruptShell() (tea.Model, tea.Cmd) {
+	m.releaseShell()
+	m.state = stateReady
+	m.textarea.Focus()
+	m.addNotice("  (interrupted)", dimStyle)
+	m.rebuild()
+	return m, nil
+}
+
 func (m FSModel) startTurn(echoUser, prompt string, images []ImageAttachment) (tea.Model, tea.Cmd) {
 	if echoUser != "" {
 		m.items = append(m.items, &userItem{text: echoUser})
@@ -750,7 +780,41 @@ func (m FSModel) startTurn(echoUser, prompt string, images []ImageAttachment) (t
 	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images))
 }
 
+// startShell echoes and runs a `!` shell command locally; RunShellCommand records
+// it and its output into the conversation for the agent's next turn.
+func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {
+	m.items = append(m.items, &shellEchoItem{command: command})
+	m.follow = true
+	m.state = stateShellExec
+	m.shellCommand = command
+	m.shellGen++
+	m.turnStart = time.Now()
+	shellCtx, cancel := context.WithCancel(m.ctx)
+	m.shellCancel = cancel
+	m.rebuild()
+	return m, tea.Batch(m.spinner.Tick, runShellCmd(m.agent, shellCtx, m.shellGen, command))
+}
+
+// releaseShell cancels and clears the in-flight shell command's context.
+func (m *FSModel) releaseShell() {
+	if m.shellCancel != nil {
+		m.shellCancel()
+		m.shellCancel = nil
+	}
+	m.shellCommand = ""
+	m.turnStart = time.Time{}
+}
+
 func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
+	// A leading `!` is always shell mode, never a message to the model; a bare `!`
+	// (empty command) is a no-op, matching the shell-mode hint shown while typing.
+	if strings.HasPrefix(text, "!") {
+		command, ok := parseShellCmd(text)
+		if !ok {
+			return m, nil
+		}
+		return m.startShell(command)
+	}
 	m.lastSent = text
 	if strings.HasPrefix(text, "/") {
 		parts := strings.SplitN(text[1:], " ", 2)

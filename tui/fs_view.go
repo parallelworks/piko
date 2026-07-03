@@ -79,6 +79,11 @@ func (m FSModel) footerView() string {
 			b.WriteString(escAgainHintView(m.width) + "\n")
 		}
 		b.WriteString(m.inputView() + "\n")
+	case stateShellExec:
+		if m.scrolledUp() {
+			b.WriteString(m.jumpToBottomView() + "\n")
+		}
+		b.WriteString(m.shellActivityView() + "\n")
 	case stateConfirm:
 		for i, opt := range confirmOptions {
 			if i == m.confirmCursor {
@@ -94,7 +99,10 @@ func (m FSModel) footerView() string {
 		return b.String()
 	}
 
-	if m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec {
+	switch {
+	case m.state == stateReady && isShellPrefix(m.textarea.Value()):
+		b.WriteString(shellHintLine() + "\n")
+	case m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec:
 		b.WriteString(m.permissionLine() + "\n")
 	}
 	b.WriteString(m.statusLine())
@@ -238,5 +246,8 @@ func (m FSModel) queuedView() string {
 }
 
 func (m FSModel) inputView() string {
+	if isShellPrefix(m.textarea.Value()) {
+		m.textarea.SetPromptFunc(2, shellPromptFunc)
+	}
 	return m.inputBoxView(m.width)
 }

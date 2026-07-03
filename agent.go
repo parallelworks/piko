@@ -885,6 +885,53 @@ func (a *Agent) AppendInputHistory(text string) {
 	_ = AppendInputHistory(a.workspace, text)
 }
 
+// shellShortcutTimeout bounds a `!` shell command; a hung command is killed
+// rather than freezing the session indefinitely.
+const shellShortcutTimeout = 2 * time.Minute
+
+// userShell is the shell a `!` shortcut runs the user's command in — their login
+// shell ($SHELL, e.g. zsh), falling back to bash when it's unset.
+func userShell() string {
+	if sh := os.Getenv("SHELL"); sh != "" {
+		return sh
+	}
+	return "bash"
+}
+
+// RunShellCommand runs a user-invoked `!` shell command directly in the user's
+// login shell in the workspace, bypassing the model and the permission engine
+// (the user typed it, so there's nothing to approve). The command and its output
+// are recorded as a user message so the model sees them on the next turn. It
+// returns the output for the TUI to display.
+func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, error) {
+	// Join the turn-serialization protocol: appendMessage is not concurrency-safe,
+	// so a later turn or /clear must wait for this command's write, and this
+	// command must wait for any prior turn (it can outlive a UI interrupt).
+	a.turnMu.Lock()
+	prevDone := a.turnDone
+	done := make(chan struct{})
+	a.turnDone = done
+	a.turnMu.Unlock()
+	defer close(done)
+	if prevDone != nil {
+		<-prevDone
+	}
+
+	output, err := runShellCommand(ctx, a.workspace, userShell(), command, shellShortcutTimeout)
+
+	// An interrupted command is dropped from the display; keep the transcript
+	// consistent by not recording it either.
+	if ctx.Err() != nil {
+		return output, err
+	}
+	a.interacted = true
+	a.appendMessage(parallelworks.ChatMessage{
+		Role:    "user",
+		Content: fmt.Sprintf("<shell-input>%s</shell-input>\n<shell-stdout>%s</shell-stdout>", command, output),
+	})
+	return output, err
+}
+
 // SearchFiles returns workspace files matching query; the full list is walked once and cached to keep typing responsive.
 func (a *Agent) SearchFiles(query string) []string {
 	a.fileListOnce.Do(func() {

@@ -43,6 +43,21 @@ func (u *userItem) render(int) []string {
 	return append(out, strings.Split(u.text, "\n")...)
 }
 
+// shellEchoItem is the `! command` line echoed when a shell shortcut runs.
+type shellEchoItem struct{ command string }
+
+func (b *shellEchoItem) render(int) []string {
+	return []string{shellPrefixStyle.Render("!") + " " + b.command}
+}
+
+// shellOutputItem holds a shell shortcut's output. Lines render raw so ANSI the
+// command emitted (e.g. colored git output) survives reflow.
+type shellOutputItem struct{ output string }
+
+func (b *shellOutputItem) render(int) []string {
+	return strings.Split(b.output, "\n")
+}
+
 // assistantItem accumulates streamed markdown source in raw and caches the
 // glamour render in rendered; the model refreshes rendered as text streams in.
 type assistantItem struct {

@@ -138,11 +138,19 @@ func denyMessage(base, feedback string) string {
 }
 
 func (t *BashTool) runForeground(ctx context.Context, command string, timeout time.Duration) (string, error) {
+	return runShellCommand(ctx, t.workspace, "bash", command, timeout)
+}
+
+// runShellCommand runs command with the given shell binary (e.g. "bash", or the
+// user's $SHELL) in workspace, folding stdout, stderr, and the exit code into
+// one formatted string; the returned error is always nil (failures are in the
+// string).
+func runShellCommand(ctx context.Context, workspace, shell, command string, timeout time.Duration) (string, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(cmdCtx, "bash", "-c", command)
-	cmd.Dir = t.workspace
+	cmd := exec.CommandContext(cmdCtx, shell, "-c", command)
+	cmd.Dir = workspace
 	setProcessGroup(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the timeout.
 	cmd.Cancel = func() error { return killProcessGroup(cmd) }

@@ -16,9 +16,19 @@ type stubAgent struct {
 	history     []string          // returned by LoadInputHistory
 	appended    []string          // captures AppendInputHistory calls
 	savedImages []ImageAttachment // captures SaveImageAttachment calls
+	shellRan    []string          // captures RunShellCommand calls
+	shellOutput string            // returned by RunShellCommand (default "stub-output")
 	inTok       int64
 	outTok      int64
 	emptyModel  bool // Model() returns "" (unselected)
+}
+
+func (s *stubAgent) RunShellCommand(_ context.Context, command string) (string, error) {
+	s.shellRan = append(s.shellRan, command)
+	if s.shellOutput != "" {
+		return s.shellOutput, nil
+	}
+	return "stub-output", nil
 }
 
 func (s *stubAgent) RunTurnStreaming(context.Context, string, ...ImageAttachment) <-chan any {

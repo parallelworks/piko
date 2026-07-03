@@ -51,6 +51,15 @@ func (c composer) inputBoxView(width int) string {
 	return rule + "\n" + c.textarea.View() + "\n" + rule
 }
 
+// shellPromptFunc swaps the input's leading "> " for a magenta "! " so a `!`
+// shell shortcut being typed reads as shell mode.
+func shellPromptFunc(info textarea.PromptInfo) string {
+	if info.LineNumber == 0 {
+		return shellPrefixStyle.Render("!") + " "
+	}
+	return "  "
+}
+
 // openAskInput readies the textarea for a free-text ask answer or discussion.
 func (c *composer) openAskInput(chat bool) {
 	c.textarea.SetValue("")

@@ -27,6 +27,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.state == stateStreaming || m.state == stateToolExec {
 			return m.interruptTurn()
 		}
+		if m.state == stateShellExec {
+			return m.interruptShell()
+		}
 		// An open question or permission prompt belongs to a running turn too —
 		// stop the turn, don't exit the whole session.
 		if m.state == stateAskUser {
@@ -116,7 +119,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	// Full-screen transcript controls, only in the interactive states.
-	if m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec {
+	if m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec || m.state == stateShellExec {
 		switch msg.String() {
 		case "ctrl+r":
 			m.follow = !m.follow
@@ -185,6 +188,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 		case stateStreaming, stateToolExec:
 			return m.interruptTurn()
+		case stateShellExec:
+			return m.interruptShell()
 		}
 		return m, nil
 

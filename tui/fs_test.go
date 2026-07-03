@@ -20,7 +20,7 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	for _, st := range []agentState{
-		stateReady, stateStreaming, stateToolExec, stateAskUser,
+		stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser,
 		stateConfirm, stateLoadingAllocations, stateModelSelect, stateSessionSelect,
 	} {
 		m.state = st

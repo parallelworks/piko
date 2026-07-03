@@ -13,6 +13,11 @@ func (m FSModel) activityView() string {
 	return renderActivity(m.spinner.View(), m.turnStart, m.turnWord, in, out, len(m.queued))
 }
 
+// shellActivityView is the "running a ! shell command" line.
+func (m FSModel) shellActivityView() string {
+	return renderShellActivity(m.spinner.View(), m.turnStart, m.shellCommand)
+}
+
 func (m FSModel) permissionLine() string {
 	perm := m.agent.PermissionModeString()
 	var indicator string
@@ -72,6 +77,8 @@ func (m FSModel) statusLine() string {
 		} else {
 			left = "ctrl+c: stop · enter: queue a message"
 		}
+	case stateShellExec:
+		left = "esc: interrupt"
 	case stateModelSelect:
 		left = "type to filter · ↑/↓ pgup/pgdn · enter · esc"
 	case stateAllocationSelect:

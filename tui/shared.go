@@ -16,6 +16,7 @@ const (
 	stateReady agentState = iota
 	stateStreaming
 	stateToolExec
+	stateShellExec
 	stateModelSelect
 	stateAllocationSelect
 	stateLoadingAllocations
@@ -52,6 +53,11 @@ type AgentRunner interface {
 	PermissionModeString() string
 	// CyclePermissionMode advances to the next permission mode.
 	CyclePermissionMode() string
+
+	// RunShellCommand runs a `!` shell command locally in the workspace,
+	// records it and its output into the conversation, and returns the output
+	// for display.
+	RunShellCommand(ctx context.Context, command string) (string, error)
 
 	// Slash command support
 	HandleSlashCommand(ctx context.Context, name, args string) (string, error)

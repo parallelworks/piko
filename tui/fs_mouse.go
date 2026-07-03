@@ -50,7 +50,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 		return tea.MouseModeNone
 	}
 	switch m.state {
-	case stateReady, stateStreaming, stateToolExec:
+	case stateReady, stateStreaming, stateToolExec, stateShellExec:
 		return tea.MouseModeAllMotion
 	default:
 		return tea.MouseModeNone
