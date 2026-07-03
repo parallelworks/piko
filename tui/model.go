@@ -176,6 +176,10 @@ type Model struct {
 	// ctrl+c quits. Any other key, or a short timeout, disarms it.
 	exitArmed  bool
 	exitArmGen int
+	// clearArmed is set after a first esc on a non-empty prompt; the next esc
+	// clears the input. Any other key, or a short timeout, disarms it.
+	clearArmed  bool
+	clearArmGen int
 }
 
 // NewModel creates a new agent TUI model.
@@ -305,6 +309,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case exitDisarmMsg:
 		if m.exitArmed && msg.gen == m.exitArmGen {
 			m.exitArmed = false
+		}
+		return m, nil
+
+	case clearDisarmMsg:
+		if m.clearArmed && msg.gen == m.clearArmGen {
+			m.clearArmed = false
 		}
 		return m, nil
 
@@ -501,6 +511,10 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if msg.String() != "ctrl+c" {
 		m.exitArmed = false
 	}
+	// Likewise, any key but a second esc cancels a pending clear confirmation.
+	if msg.String() != "esc" {
+		m.clearArmed = false
+	}
 
 	switch msg.String() {
 	case "ctrl+c":
@@ -677,11 +691,18 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		switch m.state {
 		case stateReady:
-			// Clear the input and exit history browsing so the recall cursor doesn't desync.
+			// First esc arms the clear and shows the hint; the second one clears
+			// the input and exits history browsing so the recall cursor stays in sync.
 			if strings.TrimSpace(m.textarea.Value()) != "" {
+				if !m.clearArmed {
+					m.clearArmed = true
+					m.clearArmGen++
+					return m, disarmClearCmd(m.clearArmGen)
+				}
 				m.textarea.Reset()
 				m.historyIdx = len(m.inputHistory)
 				m.historyDraft = ""
+				m.clearArmed = false
 			}
 		case stateStreaming, stateToolExec:
 			// Cancel the in-flight turn so the HTTP stream and any running tool
@@ -1308,6 +1329,9 @@ func (m Model) View() tea.View {
 			b.WriteString(m.filePickerView())
 		}
 		b.WriteString(m.queuedView())
+		if m.clearArmed {
+			b.WriteString(escAgainHintView(m.lineW()) + "\n")
+		}
 		b.WriteString(m.inputView() + "\n")
 	case stateAskUser:
 		b.WriteString(m.askModalView())
@@ -1352,6 +1376,16 @@ func (m Model) lineW() int {
 		return 1
 	}
 	return m.width - 1
+}
+
+// clearHint is shown right-aligned above the input while a clear is armed.
+const clearHint = "Esc again to clear"
+
+// escAgainHintView right-aligns the clear confirmation hint to the input width,
+// shared by both renderers.
+func escAgainHintView(width int) string {
+	pad := max(width-lipgloss.Width(clearHint), 0)
+	return strings.Repeat(" ", pad) + dimStyle.Render(clearHint)
 }
 
 func (m Model) queuedView() string {

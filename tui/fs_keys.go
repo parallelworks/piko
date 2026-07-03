@@ -13,6 +13,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if msg.String() != "ctrl+c" {
 		m.exitArmed = false
 	}
+	if msg.String() != "esc" {
+		m.clearArmed = false
+	}
 	m.copyNote = "" // a transient copy confirmation clears on the next keystroke
 
 	if m.searching {
@@ -159,10 +162,17 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		switch m.state {
 		case stateReady:
+			// First esc arms the clear and shows the hint; the second one clears.
 			if strings.TrimSpace(m.textarea.Value()) != "" {
+				if !m.clearArmed {
+					m.clearArmed = true
+					m.clearArmGen++
+					return m, disarmClearCmd(m.clearArmGen)
+				}
 				m.textarea.Reset()
 				m.historyIdx = len(m.inputHistory)
 				m.historyDraft = ""
+				m.clearArmed = false
 			}
 		case stateStreaming, stateToolExec:
 			return m.interruptTurn()

@@ -20,6 +20,15 @@ func disarmExitCmd(gen int) tea.Cmd {
 	return tea.Tick(exitConfirmTimeout, func(time.Time) tea.Msg { return exitDisarmMsg{gen: gen} })
 }
 
+// clearDisarmMsg clears a pending "esc again to clear" confirmation. gen guards
+// against a stale timer disarming a newer arming.
+type clearDisarmMsg struct{ gen int }
+
+// disarmClearCmd fires clearDisarmMsg after the confirm window elapses.
+func disarmClearCmd(gen int) tea.Cmd {
+	return tea.Tick(exitConfirmTimeout, func(time.Time) tea.Msg { return clearDisarmMsg{gen: gen} })
+}
+
 // --- BubbleTea message types for the agent TUI ---
 
 // agentStreamChunkMsg delivers a text chunk during streaming.

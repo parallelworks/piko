@@ -75,6 +75,9 @@ func (m FSModel) footerView() string {
 			b.WriteString(renderFilePickerList(m.fileMatches, m.fileCursor))
 		}
 		b.WriteString(m.queuedView())
+		if m.clearArmed {
+			b.WriteString(escAgainHintView(m.width) + "\n")
+		}
 		b.WriteString(m.inputView() + "\n")
 	case stateConfirm:
 		for i, opt := range confirmOptions {

@@ -95,9 +95,11 @@ type FSModel struct {
 	footerCache string // footer rendered once by relayout, reused by View
 	reflowGen   int    // guards debounced resize reflows against stale timers
 
-	quitting   bool
-	exitArmed  bool
-	exitArmGen int
+	quitting    bool
+	exitArmed   bool
+	exitArmGen  int
+	clearArmed  bool
+	clearArmGen int
 }
 
 // NewFullscreenModel creates the full-screen agent TUI model.
@@ -298,6 +300,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case exitDisarmMsg:
 		if m.exitArmed && msg.gen == m.exitArmGen {
 			m.exitArmed = false
+		}
+		return m, nil
+
+	case clearDisarmMsg:
+		if m.clearArmed && msg.gen == m.clearArmGen {
+			m.clearArmed = false
 		}
 		return m, nil
 

@@ -1044,18 +1044,76 @@ func TestInputHistoryEscExitsBrowsing(t *testing.T) {
 		t.Fatal("should be browsing history after Up")
 	}
 
+	// First esc arms the clear (input untouched); the second clears it.
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !m.clearArmed {
+		t.Fatal("first Esc on a non-empty input should arm the clear, not clear it")
+	}
+	if m.textarea.Value() != "beta" {
+		t.Errorf("first Esc should leave the input intact, got %q", m.textarea.Value())
+	}
+
 	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
 	if m.textarea.Value() != "" {
-		t.Errorf("Esc should clear the input, got %q", m.textarea.Value())
+		t.Errorf("second Esc should clear the input, got %q", m.textarea.Value())
 	}
 	if m.browsingHistory() {
-		t.Error("Esc should exit history browsing, leaving the cursor on the draft")
+		t.Error("second Esc should exit history browsing, leaving the cursor on the draft")
 	}
 
 	// Up after Esc re-recalls the newest entry rather than skipping it.
 	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
 	if m.textarea.Value() != "beta" {
 		t.Errorf("Up after Esc should recall the newest entry, got %q", m.textarea.Value())
+	}
+}
+
+func TestEscArmsThenClearsInput(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	m.state = stateReady
+	m.textarea.SetValue("half-written prompt")
+
+	// First esc arms the clear and shows the hint, but keeps the input.
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !m.clearArmed {
+		t.Fatal("first esc should arm the clear")
+	}
+	if m.textarea.Value() != "half-written prompt" {
+		t.Errorf("first esc should not clear the input, got %q", m.textarea.Value())
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), clearHint) {
+		t.Errorf("armed hint missing:\n%s", m.View().Content)
+	}
+
+	// Second esc clears the input and disarms.
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.clearArmed {
+		t.Error("second esc should disarm")
+	}
+	if strings.TrimSpace(m.textarea.Value()) != "" {
+		t.Errorf("second esc should clear the input, got %q", m.textarea.Value())
+	}
+}
+
+func TestEscArmDisarmedByOtherKey(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	m.state = stateReady
+	m.textarea.SetValue("keep me")
+
+	m = pressKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !m.clearArmed {
+		t.Fatal("first esc should arm the clear")
+	}
+
+	// Any other key disarms, so a later lone esc re-arms instead of clearing.
+	m = pressKey(t, m, tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if m.clearArmed {
+		t.Fatal("a non-esc key should disarm the clear")
+	}
+	if !strings.Contains(m.textarea.Value(), "keep me") {
+		t.Errorf("input should be intact after disarm, got %q", m.textarea.Value())
 	}
 }
 
