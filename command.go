@@ -384,11 +384,11 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 			}
 			return result.Allowed, result.DenyMessage
 		},
-		func(ctx context.Context, question, header string, multiSelect bool, options []tui.AskOption) (string, error) {
+		func(ctx context.Context, question, header string, multiSelect bool, options []tui.AskOption) (tui.AskAnswer, error) {
 			if prog == nil {
-				return "", fmt.Errorf("interactive input not available")
+				return tui.AskAnswer{}, fmt.Errorf("interactive input not available")
 			}
-			ch := make(chan string, 1)
+			ch := make(chan tui.AskAnswer, 1)
 			prog.Send(tui.AskUserRequestMsg{
 				Question:    question,
 				Header:      header,
@@ -402,7 +402,7 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 			case ans := <-ch:
 				return ans, nil
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return tui.AskAnswer{}, ctx.Err()
 			}
 		},
 	)

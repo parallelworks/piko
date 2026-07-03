@@ -346,8 +346,9 @@ func TestResumeHistoryRendersOnStartup(t *testing.T) {
 func TestAskModalSingleSelect(t *testing.T) {
 	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sized(t, m, 80, 24)
-	ch := make(chan string, 1)
+	ch := make(chan AskAnswer, 1)
 
+	m.agentEvents = make(chan any) // a live turn is waiting on the answer
 	updated, _ := m.Update(AskUserRequestMsg{
 		Question: "Pick one",
 		Header:   "Choice",
@@ -368,19 +369,199 @@ func TestAskModalSingleSelect(t *testing.T) {
 	}
 	select {
 	case ans := <-ch:
-		if ans != "Beta" {
-			t.Errorf("answer = %q, want Beta", ans)
+		if ans.Text != "Beta" {
+			t.Errorf("answer = %q, want Beta", ans.Text)
 		}
 	default:
 		t.Error("no answer sent")
 	}
 }
 
+func TestAskModalDigitJump(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	ch := make(chan AskAnswer, 1)
+
+	m.agentEvents = make(chan any) // a live turn is waiting on the answer
+	updated, _ := m.Update(AskUserRequestMsg{
+		Question: "Pick one",
+		Header:   "Choice",
+		Options:  []AskOption{{Label: "Alpha"}, {Label: "Beta"}},
+		Response: ch,
+	})
+	m = updated.(Model)
+
+	for _, k := range []tea.KeyPressMsg{{Code: '2'}, {Code: tea.KeyEnter}} {
+		u, _ := m.handleKey(k)
+		m = u.(Model)
+	}
+	select {
+	case ans := <-ch:
+		if ans.Text != "Beta" {
+			t.Errorf("answer = %q, want Beta", ans.Text)
+		}
+	default:
+		t.Error("no answer sent")
+	}
+}
+
+func TestAskModalChatAboutThis(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	ch := make(chan AskAnswer, 1)
+
+	m.agentEvents = make(chan any) // a live turn is waiting on the answer
+	updated, _ := m.Update(AskUserRequestMsg{
+		Question: "Pick one",
+		Header:   "Choice",
+		Options:  []AskOption{{Label: "Alpha"}, {Label: "Beta"}},
+		Response: ch,
+	})
+	m = updated.(Model)
+	if !strings.Contains(ansi.Strip(m.View().Content), "Chat about this") {
+		t.Fatalf("chat row not rendered:\n%s", ansi.Strip(m.View().Content))
+	}
+
+	// "4" jumps to the chat row (options are 1-2, write-my-own is 3), enter opens
+	// free text, and the typed message comes back flagged as chat.
+	for _, k := range []tea.KeyPressMsg{{Code: '4'}, {Code: tea.KeyEnter}} {
+		u, _ := m.handleKey(k)
+		m = u.(Model)
+	}
+	if !m.askOther || !m.askChat {
+		t.Fatalf("expected chat free-text mode, askOther=%v askChat=%v", m.askOther, m.askChat)
+	}
+	m.textarea.SetValue("why do you need this?")
+	u, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u.(Model)
+
+	select {
+	case ans := <-ch:
+		if !ans.Chat || ans.Text != "why do you need this?" {
+			t.Errorf("answer = %+v, want chat with message", ans)
+		}
+	default:
+		t.Error("no answer sent")
+	}
+}
+
+func TestAskModalEscInterruptsTurn(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	ch := make(chan AskAnswer, 1)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	m.cancelTurn = cancel
+
+	m.agentEvents = make(chan any) // a live turn is waiting on the answer
+	updated, _ := m.Update(AskUserRequestMsg{
+		Question: "Pick one",
+		Header:   "Choice",
+		Options:  []AskOption{{Label: "Alpha"}, {Label: "Beta"}},
+		Response: ch,
+	})
+	m = updated.(Model)
+
+	u, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = u.(Model)
+
+	select {
+	case <-ctx.Done():
+	default:
+		t.Error("esc on a question should cancel the turn context")
+	}
+	select {
+	case ans := <-ch:
+		t.Errorf("esc should not answer the question, got %+v", ans)
+	default:
+	}
+	if m.state != stateReady {
+		t.Errorf("state = %d, want ready after esc interrupt", m.state)
+	}
+	if m.askResponseCh != nil || m.askOptions != nil {
+		t.Error("ask state not cleared after esc interrupt")
+	}
+}
+
+func TestAskModalCtrlCInterruptsTurn(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	ch := make(chan AskAnswer, 1)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	m.cancelTurn = cancel
+
+	m.agentEvents = make(chan any)
+	updated, _ := m.Update(AskUserRequestMsg{
+		Question: "Pick one",
+		Options:  []AskOption{{Label: "Alpha"}},
+		Response: ch,
+	})
+	m = updated.(Model)
+
+	u, _ := m.handleKey(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = u.(Model)
+
+	if m.state != stateReady {
+		t.Errorf("state = %d, want ready — ctrl+c on a question must stop the turn, not exit the session", m.state)
+	}
+	select {
+	case <-ctx.Done():
+	default:
+		t.Error("ctrl+c on a question should cancel the turn context")
+	}
+}
+
+func TestAskRequestAfterInterruptAutoDismissed(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	ch := make(chan AskAnswer, 1)
+
+	// agentEvents is nil: the turn was already interrupted.
+	updated, _ := m.Update(AskUserRequestMsg{Question: "Pick one", Response: ch})
+	m = updated.(Model)
+
+	if m.state == stateAskUser {
+		t.Error("question for a dead turn should not open the modal")
+	}
+	select {
+	case <-ch:
+	default:
+		t.Error("question for a dead turn should be answered immediately so nothing is left waiting")
+	}
+}
+
+func TestAskModalEscKeepsMidTurnDraft(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	ch := make(chan AskAnswer, 1)
+	_, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m.cancelTurn = cancel
+	m.lastSent = "fix the login test"
+	m.textarea.SetValue("also update the docs")
+
+	m.agentEvents = make(chan any)
+	updated, _ := m.Update(AskUserRequestMsg{
+		Question: "Pick one",
+		Options:  []AskOption{{Label: "Alpha"}},
+		Response: ch,
+	})
+	m = updated.(Model)
+
+	u, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = u.(Model)
+	if got := m.textarea.Value(); got != "also update the docs" {
+		t.Errorf("input after esc = %q, want the mid-turn draft kept (not the previous message restored)", got)
+	}
+}
+
 func TestAskModalMultiSelect(t *testing.T) {
 	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sized(t, m, 80, 24)
-	ch := make(chan string, 1)
+	ch := make(chan AskAnswer, 1)
 
+	m.agentEvents = make(chan any) // a live turn is waiting on the answer
 	updated, _ := m.Update(AskUserRequestMsg{
 		Question:    "Pick many",
 		MultiSelect: true,
@@ -396,8 +577,8 @@ func TestAskModalMultiSelect(t *testing.T) {
 	}
 	select {
 	case ans := <-ch:
-		if ans != "A, C" {
-			t.Errorf("answer = %q, want 'A, C'", ans)
+		if ans.Text != "A, C" {
+			t.Errorf("answer = %q, want %q", ans.Text, "A, C")
 		}
 	default:
 		t.Error("no answer sent")
@@ -425,6 +606,39 @@ func TestInterruptCancelsTurn(t *testing.T) {
 	}
 	if mm.state != stateReady {
 		t.Errorf("state should be ready after interrupt, got %d", mm.state)
+	}
+}
+
+func TestInterruptRestoresLastSent(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	_, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m.cancelTurn = cancel
+	m.state = stateStreaming
+	m.lastSent = "fix the flaky login test"
+
+	updated, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	mm := updated.(Model)
+	if got := mm.textarea.Value(); got != "fix the flaky login test" {
+		t.Errorf("input after interrupt = %q, want the interrupted message", got)
+	}
+}
+
+func TestInterruptKeepsTypedDraft(t *testing.T) {
+	m := NewModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sized(t, m, 80, 24)
+	_, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m.cancelTurn = cancel
+	m.state = stateStreaming
+	m.lastSent = "fix the flaky login test"
+	m.textarea.SetValue("actually try this instead")
+
+	updated, _ := m.handleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	mm := updated.(Model)
+	if got := mm.textarea.Value(); got != "actually try this instead" {
+		t.Errorf("input after interrupt = %q, want the in-progress draft kept", got)
 	}
 }
 

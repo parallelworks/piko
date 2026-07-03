@@ -84,12 +84,16 @@ func (m FSModel) statusLine() string {
 		left = "fetching models..."
 	case stateAskUser:
 		switch {
-		case m.askOther:
+		case m.askFeedback:
+			left = "enter: submit · esc: deny without feedback"
+		case m.askOther && len(m.askOptions) > 0:
 			left = "enter: submit · esc: back"
+		case m.askOther:
+			left = "enter: submit · esc: interrupt"
 		case m.askMultiSelect:
-			left = "↑/↓ move · space toggle · enter confirm · esc cancel"
+			left = "↑/↓ move · space toggle · enter confirm · esc interrupt"
 		default:
-			left = "↑/↓ move · enter select · esc cancel"
+			left = "↑/↓ move · enter select · esc interrupt"
 		}
 	case stateConfirm:
 		left = "↑/↓: navigate · enter: select · esc: deny"

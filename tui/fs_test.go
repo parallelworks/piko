@@ -637,7 +637,8 @@ func TestFSDragClearedOnModalEntry(t *testing.T) {
 		t.Fatal("not in a drag after click+motion")
 	}
 
-	ch := make(chan string, 1)
+	ch := make(chan AskAnswer, 1)
+	m.agentEvents = make(chan any)
 	a, _ := m.Update(AskUserRequestMsg{Question: "?", Response: ch})
 	m = a.(FSModel)
 	if m.selecting {

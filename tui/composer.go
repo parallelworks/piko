@@ -39,11 +39,27 @@ func newInputTextarea() textarea.Model {
 	return ta
 }
 
+// ruleLine is a full-width dim horizontal rule.
+func ruleLine(width int) string {
+	return dimStyle.Render(strings.Repeat("─", max(width, 1)))
+}
+
 // inputBoxView renders the input between edge-to-edge rules, growing a row per
 // line of content.
 func (c composer) inputBoxView(width int) string {
-	rule := dimStyle.Render(strings.Repeat("─", max(width, 1)))
+	rule := ruleLine(width)
 	return rule + "\n" + c.textarea.View() + "\n" + rule
+}
+
+// openAskInput readies the textarea for a free-text ask answer or discussion.
+func (c *composer) openAskInput(chat bool) {
+	c.textarea.SetValue("")
+	if chat {
+		c.textarea.Placeholder = "Type a message to discuss..."
+	} else {
+		c.textarea.Placeholder = "Type your answer..."
+	}
+	c.textarea.Focus()
 }
 
 // composer holds the shared message-input state — the textarea, input-history
@@ -54,6 +70,10 @@ type composer struct {
 	agent    AgentRunner
 	textarea textarea.Model
 	commands []SlashCommandInfo
+
+	// lastSent is the most recently submitted message; an interrupted turn
+	// restores it to the input so the user can edit and resend.
+	lastSent string
 
 	showShortcuts bool // the ? keybindings grid is expanded
 
@@ -96,6 +116,16 @@ func (c *composer) filterModels() {
 	if c.modelCursor >= len(c.modelList) || c.modelCursor < 0 {
 		c.modelCursor = 0
 	}
+}
+
+// restoreLastSent puts the interrupted turn's message back in the input for
+// editing and resending, unless the user already typed a new draft.
+func (c *composer) restoreLastSent() {
+	if strings.TrimSpace(c.textarea.Value()) != "" || c.lastSent == "" {
+		return
+	}
+	c.textarea.SetValue(c.lastSent)
+	c.textarea.MoveToEnd()
 }
 
 // browsingHistory reports whether the input shows a recalled entry, not the live draft.

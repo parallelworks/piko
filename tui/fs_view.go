@@ -212,47 +212,7 @@ func (m FSModel) fsSessionPickerView() string {
 }
 
 func (m FSModel) fsAskModalView() string {
-	var b strings.Builder
-	header := m.askHeader
-	if header == "" {
-		header = "Question"
-	}
-	b.WriteString(toolNameStyle.Render(header) + "\n")
-	b.WriteString(m.askQuestion + "\n\n")
-	if m.askOther {
-		b.WriteString(m.inputView() + "\n")
-		return b.String()
-	}
-	for i, opt := range m.askOptions {
-		b.WriteString(m.fsAskRow(i, opt.Label, m.askMultiSelect && m.askSelected[i], opt.Description))
-	}
-	b.WriteString(m.fsAskRow(len(m.askOptions), "Write my own answer…", false, ""))
-	return b.String()
-}
-
-func (m FSModel) fsAskRow(i int, label string, checked bool, desc string) string {
-	cursor := "  "
-	if i == m.askCursor {
-		cursor = "> "
-	}
-	box := ""
-	if m.askMultiSelect && i < len(m.askOptions) {
-		if checked {
-			box = "[x] "
-		} else {
-			box = "[ ] "
-		}
-	}
-	line := cursor + box + label
-	if i == m.askCursor {
-		line = boldStyle.Render(line)
-	} else if i == len(m.askOptions) {
-		line = dimStyle.Render(line)
-	}
-	if desc != "" {
-		line += dimStyle.Render("  — " + desc)
-	}
-	return line + "\n"
+	return renderAskPrompt(m.askHeader, m.askQuestion, m.askOptions, m.askMultiSelect, m.askCursor, m.askSelected, m.askOther, m.inputView(), m.width)
 }
 
 func (m FSModel) searchBarView() string {

@@ -16,6 +16,7 @@ func TestSummarizeToolArgs(t *testing.T) {
 		{"grep priority order", `{"output_mode":"count","pattern":"admin"}`, `pattern: "admin", output_mode: "count"`},
 		{"command", `{"command":"git status"}`, `command: "git status"`},
 		{"omits content", `{"path":"a.txt","content":"a very long file body that should not appear"}`, `path: "a.txt"`},
+		{"ask user question", `{"question":"Pick one","header":"Choice","multiSelect":true,"options":[{"label":"A","description":"first"}]}`, `question: "Pick one", header: "Choice", multiSelect: true`},
 		{"empty", `{}`, ""},
 		{"invalid json", `not json`, ""},
 	}

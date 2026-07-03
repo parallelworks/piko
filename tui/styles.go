@@ -15,6 +15,7 @@ var (
 	dimStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	statusBarStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	jumpPillStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("8"))
+	askChipStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("5")).Bold(true)
 	slashCmdStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
 	successStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 )

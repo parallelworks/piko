@@ -68,7 +68,9 @@ type FSModel struct {
 	askCursor      int
 	askSelected    map[int]bool
 	askOther       bool
-	askResponseCh  chan<- string
+	askChat        bool
+	askFeedback    bool
+	askResponseCh  chan<- AskAnswer
 	confirmCh      chan<- ConfirmResult
 	confirmCursor  int
 
@@ -438,13 +440,22 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case AskUserRequestMsg:
+		// A question surfacing after the turn was interrupted has no turn to
+		// answer it — dismiss immediately so nothing is left waiting.
+		if m.agentEvents == nil {
+			msg.Response <- AskAnswer{}
+			return m, nil
+		}
+		// The prompt owns the keyboard now; a transcript search left open during
+		// the turn would silently swallow its keys.
+		m.closeSearch()
+		m.resetAsk()
 		m.state = stateAskUser
 		m.askQuestion = msg.Question
 		m.askHeader = msg.Header
 		m.askOptions = msg.Options
 		m.askMultiSelect = msg.MultiSelect
 		m.askResponseCh = msg.Response
-		m.askCursor = 0
 		m.askSelected = map[int]bool{}
 		m.askOther = len(msg.Options) == 0
 		if m.askOther {
@@ -461,6 +472,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			msg.Result <- ConfirmResult{Allowed: false}
 			return m, nil
 		}
+		m.closeSearch()
 		m.state = stateConfirm
 		m.confirmCh = msg.Result
 		m.confirmCursor = 0
@@ -704,10 +716,14 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	m.turnStart = time.Time{}
 	m.state = stateReady
 	m.textarea.Focus()
+	// With nothing queued, restore the interrupted message for editing;
+	// restoring it over discarded queued text would revive a stale prompt in
+	// place of the user's newest intent.
 	if len(m.queued) > 0 {
 		m.queued = nil
 		m.addNotice("  (interrupted — discarded queued messages)", dimStyle)
 	} else {
+		m.restoreLastSent()
 		m.addNotice("  (interrupted)", dimStyle)
 	}
 	m.rebuild()
@@ -735,6 +751,7 @@ func (m FSModel) startTurn(echoUser, prompt string, images []ImageAttachment) (t
 }
 
 func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
+	m.lastSent = text
 	if strings.HasPrefix(text, "/") {
 		parts := strings.SplitN(text[1:], " ", 2)
 		cmdName := parts[0]

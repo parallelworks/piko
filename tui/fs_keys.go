@@ -27,6 +27,15 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.state == stateStreaming || m.state == stateToolExec {
 			return m.interruptTurn()
 		}
+		// An open question or permission prompt belongs to a running turn too —
+		// stop the turn, don't exit the whole session.
+		if m.state == stateAskUser {
+			return m.cancelAsk()
+		}
+		if m.state == stateConfirm {
+			m.replyConfirm(ConfirmResult{Allowed: false})
+			return m.interruptTurn()
+		}
 		if m.state == stateReady {
 			if strings.TrimSpace(m.textarea.Value()) != "" {
 				m.textarea.Reset()
@@ -279,14 +288,18 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *FSModel) closeSearch() {
+	m.searching = false
+	m.searchQuery = ""
+	m.searchMatches = nil
+	m.searchIdx = 0
+	m.applyOverlays()
+}
+
 func (m FSModel) handleSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
-		m.searching = false
-		m.searchQuery = ""
-		m.searchMatches = nil
-		m.searchIdx = 0
-		m.applyOverlays()
+		m.closeSearch()
 		return m, nil
 	case "enter", "down", "ctrl+n":
 		if len(m.searchMatches) > 0 {
@@ -400,15 +413,14 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case 3:
 			confirmCh := m.confirmCh
 			m.confirmCh = nil
+			m.resetAsk()
 			m.state = stateAskUser
 			m.askQuestion = "Provide feedback for the agent:"
-			m.askHeader = ""
-			m.askOptions = nil
+			m.askHeader = "Feedback"
 			m.askMultiSelect = false
-			m.askCursor = 0
-			m.askSelected = map[int]bool{}
 			m.askOther = true
-			feedbackCh := make(chan string, 1)
+			m.askFeedback = true
+			feedbackCh := make(chan AskAnswer, 1)
 			m.askResponseCh = feedbackCh
 			m.textarea.SetValue("")
 			m.textarea.Placeholder = "Type feedback for why this was denied..."
@@ -416,7 +428,7 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			go func() {
 				feedback := <-feedbackCh
 				if confirmCh != nil {
-					confirmCh <- ConfirmResult{Allowed: false, DenyMessage: feedback}
+					confirmCh <- ConfirmResult{Allowed: false, DenyMessage: feedback.Text}
 				}
 			}()
 			m.addNotice("  Denied. Type feedback:", dimStyle)
@@ -442,23 +454,19 @@ func (m *FSModel) replyConfirm(r ConfirmResult) {
 
 func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.askOther {
-		switch msg.String() {
-		case "enter":
-			answer := strings.TrimSpace(m.textarea.Value())
-			if answer == "" {
-				return m, nil
-			}
+		switch ev, answer := applyAskOtherKey(msg.String(), m.textarea.Value(), len(m.askOptions) > 0, m.askChat); ev {
+		case askSubmit:
 			m.submitAsk(answer)
 			m.rebuild()
 			return m, nil
-		case "esc":
-			if len(m.askOptions) > 0 {
-				m.askOther = false
-				m.textarea.Blur()
-				return m, nil
-			}
-			m.submitAsk("")
-			m.rebuild()
+		case askBack:
+			m.askOther = false
+			m.askChat = false
+			m.textarea.Blur()
+			return m, nil
+		case askCancel:
+			return m.cancelAsk()
+		case askNone:
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -466,72 +474,64 @@ func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	otherIdx := len(m.askOptions)
-	switch msg.String() {
-	case "up", "k":
-		if m.askCursor > 0 {
-			m.askCursor--
-		}
-		return m, nil
-	case "down", "j":
-		if m.askCursor < otherIdx {
-			m.askCursor++
-		}
-		return m, nil
-	case " ", "space":
-		if m.askMultiSelect && m.askCursor < otherIdx {
-			m.askSelected[m.askCursor] = !m.askSelected[m.askCursor]
-		}
-		return m, nil
-	case "enter":
-		if m.askCursor == otherIdx {
-			m.askOther = true
-			m.textarea.SetValue("")
-			m.textarea.Placeholder = "Type your answer..."
-			m.textarea.Focus()
-			return m, nil
-		}
-		if m.askMultiSelect {
-			var labels []string
-			for i, opt := range m.askOptions {
-				if m.askSelected[i] {
-					labels = append(labels, opt.Label)
-				}
-			}
-			if len(labels) == 0 {
-				labels = append(labels, m.askOptions[m.askCursor].Label)
-			}
-			m.submitAsk(strings.Join(labels, ", "))
-			m.rebuild()
-			return m, nil
-		}
-		m.submitAsk(m.askOptions[m.askCursor].Label)
+	switch ev, answer := applyAskListKey(msg.String(), m.askOptions, m.askMultiSelect, &m.askCursor, m.askSelected); ev {
+	case askSubmit:
+		m.submitAsk(answer)
 		m.rebuild()
 		return m, nil
-	case "esc":
-		m.submitAsk("")
-		m.rebuild()
-		return m, nil
+	case askFreeText:
+		m.askOther = true
+		m.askChat = answer.Chat
+		m.openAskInput(answer.Chat)
+	case askCancel:
+		return m.cancelAsk()
 	}
 	return m, nil
 }
 
-func (m *FSModel) submitAsk(answer string) {
+// cancelAsk abandons the question by interrupting the whole turn (Claude Code
+// parity) — answering "dismissed" invites the model to immediately re-ask. Esc
+// on the deny-feedback prompt keeps the plain denial instead: the permission
+// decision was already made, only its explanation is being abandoned.
+func (m FSModel) cancelAsk() (tea.Model, tea.Cmd) {
+	if m.askFeedback {
+		m.submitAsk(AskAnswer{})
+		m.rebuild()
+		return m, nil
+	}
+	if m.askOther {
+		// Discard the partial answer; a draft typed before the question appeared
+		// only exists in list mode, where the box is untouched.
+		m.textarea.Reset()
+	}
+	m.resetAsk()
+	return m.interruptTurn()
+}
+
+func (m *FSModel) submitAsk(answer AskAnswer) {
 	if m.askResponseCh != nil {
 		m.askResponseCh <- answer
 		m.askResponseCh = nil
 	}
 	m.textarea.Reset()
-	m.textarea.Placeholder = "Type a message (or /help for commands)..."
-	m.askOptions = nil
-	m.askSelected = nil
-	m.askOther = false
+	m.resetAsk()
 	m.state = stateToolExec
-	echo := answer
+	echo := answer.Text
 	if echo == "" {
 		echo = "(dismissed)"
 	}
 	m.items = append(m.items, &userItem{text: echo})
+}
+
+func (m *FSModel) resetAsk() {
+	m.askResponseCh = nil
+	m.askOptions = nil
+	m.askSelected = nil
+	m.askCursor = 0
+	m.askOther = false
+	m.askChat = false
+	m.askFeedback = false
+	m.textarea.Placeholder = "Type a message (or /help for commands)..."
 }
 
 func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {

@@ -28,13 +28,13 @@ func summarizeToolArgs(argsJSON string) string {
 	}
 
 	// Salient keys first, in a stable order, then the rest alphabetically.
-	for _, k := range []string{"command", "pattern", "path", "file_path", "glob", "url", "query", "output_mode"} {
+	for _, k := range []string{"command", "pattern", "path", "file_path", "glob", "url", "query", "output_mode", "question", "header"} {
 		add(k)
 	}
 	var rest []string
 	for k := range m {
 		switch k {
-		case "content", "new_string", "old_string", "edits":
+		case "content", "new_string", "old_string", "edits", "options":
 			continue // too large to inline
 		}
 		if !seen[k] {

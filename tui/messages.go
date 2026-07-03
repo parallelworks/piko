@@ -86,6 +86,14 @@ type AskOption struct {
 	Description string
 }
 
+// AskAnswer is the user's response to an AskUserQuestion prompt. Chat means the
+// user chose to discuss the question instead of answering it, with Text carrying
+// their message. Empty Text without Chat means the prompt was dismissed.
+type AskAnswer struct {
+	Text string
+	Chat bool
+}
+
 // AskUserRequestMsg is sent when the agent needs user input. When Options is
 // empty the TUI prompts for free text; otherwise it shows a selectable list.
 type AskUserRequestMsg struct {
@@ -93,7 +101,7 @@ type AskUserRequestMsg struct {
 	Header      string
 	MultiSelect bool
 	Options     []AskOption
-	Response    chan<- string
+	Response    chan<- AskAnswer
 }
 
 // ConfirmResult holds the user's decision from a permission prompt.

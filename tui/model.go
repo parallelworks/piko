@@ -165,7 +165,9 @@ type Model struct {
 	askCursor      int
 	askSelected    map[int]bool
 	askOther       bool // free-text entry chosen from the option list
-	askResponseCh  chan<- string
+	askChat        bool // "chat about this" chosen: free text goes back as discussion, not an answer
+	askFeedback    bool // deny-feedback prompt: esc must answer (empty) — its channel reader cannot be interrupted
+	askResponseCh  chan<- AskAnswer
 	confirmCh      chan<- ConfirmResult
 	confirmCursor  int // selected option in confirm menu
 
@@ -466,13 +468,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, printMessage(errorStyle.Render("Error fetching allocations: " + msg.Err.Error()))
 
 	case AskUserRequestMsg:
+		// A question surfacing after the turn was interrupted has no turn to
+		// answer it — dismiss immediately so nothing is left waiting.
+		if m.agentEvents == nil {
+			msg.Response <- AskAnswer{}
+			return m, nil
+		}
+		m.resetAsk()
 		m.state = stateAskUser
 		m.askQuestion = msg.Question
 		m.askHeader = msg.Header
 		m.askOptions = msg.Options
 		m.askMultiSelect = msg.MultiSelect
 		m.askResponseCh = msg.Response
-		m.askCursor = 0
 		m.askSelected = map[int]bool{}
 		m.askOther = len(msg.Options) == 0 // no options → straight to free text
 		if m.askOther {
@@ -522,6 +530,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.state == stateStreaming || m.state == stateToolExec {
 			cmd := m.interruptTurn()
 			return m, cmd
+		}
+		// An open question or permission prompt belongs to a running turn too —
+		// stop the turn, don't exit the whole session.
+		if m.state == stateAskUser {
+			return m.cancelAsk()
+		}
+		if m.state == stateConfirm {
+			return m.cancelConfirm()
 		}
 		// A single ctrl+c shouldn't discard the session: at the idle prompt the
 		// first press clears a non-empty input, and on an empty prompt it arms
@@ -583,15 +599,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				// askOther must be set or handleAskKey swallows keystrokes into the empty option list.
 				confirmCh := m.confirmCh
 				m.confirmCh = nil
+				m.resetAsk()
 				m.state = stateAskUser
 				m.askQuestion = "Provide feedback for the agent:"
-				m.askHeader = ""
-				m.askOptions = nil
+				m.askHeader = "Feedback"
 				m.askMultiSelect = false
-				m.askCursor = 0
-				m.askSelected = map[int]bool{}
 				m.askOther = true
-				feedbackCh := make(chan string, 1)
+				m.askFeedback = true
+				feedbackCh := make(chan AskAnswer, 1)
 				m.askResponseCh = feedbackCh
 				m.textarea.SetValue("")
 				m.textarea.Placeholder = "Type feedback for why this was denied..."
@@ -601,7 +616,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				go func() {
 					feedback := <-feedbackCh
 					if confirmCh != nil {
-						confirmCh <- ConfirmResult{Allowed: false, DenyMessage: feedback}
+						confirmCh <- ConfirmResult{Allowed: false, DenyMessage: feedback.Text}
 					}
 				}()
 				return m, printMessage(dimStyle.Render("  Denied. Type feedback:"))
@@ -1019,6 +1034,7 @@ func runAgentTurn(agent AgentRunner, ctx context.Context, prompt string, images 
 // action, everything else starts (or defers, via startTurn) an agent turn.
 // text must already be trimmed and non-empty.
 func (m Model) submitMessage(text string) (tea.Model, tea.Cmd) {
+	m.lastSent = text
 	if strings.HasPrefix(text, "/") {
 		parts := strings.SplitN(text[1:], " ", 2)
 		cmdName := parts[0]
@@ -1131,6 +1147,16 @@ func (m *Model) releaseTurn() {
 	}
 }
 
+// cancelConfirm denies the pending command and stops the turn.
+func (m Model) cancelConfirm() (tea.Model, tea.Cmd) {
+	if m.confirmCh != nil {
+		m.confirmCh <- ConfirmResult{Allowed: false}
+		m.confirmCh = nil
+	}
+	cmd := m.interruptTurn()
+	return m, cmd
+}
+
 // interruptTurn cancels the in-flight turn; commits any streamed text to the transcript before clearing.
 func (m *Model) interruptTurn() tea.Cmd {
 	m.releaseTurn()
@@ -1146,11 +1172,14 @@ func (m *Model) interruptTurn() tea.Cmd {
 	m.state = stateReady
 	m.textarea.Focus()
 	// Stopping the turn drops anything queued behind it — the user is bailing
-	// out, not lining up more work.
+	// out, not lining up more work. With nothing queued, restore the interrupted
+	// message for editing; restoring it over discarded queued text would revive
+	// a stale prompt in place of the user's newest intent.
 	if len(m.queued) > 0 {
 		m.queued = nil
 		cmds = append(cmds, printMessage(dimStyle.Render("  (interrupted — discarded queued messages)")))
 	} else {
+		m.restoreLastSent()
 		cmds = append(cmds, printMessage(dimStyle.Render("  (interrupted)")))
 	}
 	return tea.Sequence(cmds...)
@@ -1473,12 +1502,16 @@ func (m Model) renderStatusBar() string {
 		left = "fetching models..."
 	case stateAskUser:
 		switch {
-		case m.askOther:
+		case m.askFeedback:
+			left = "enter: submit · esc: deny without feedback"
+		case m.askOther && len(m.askOptions) > 0:
 			left = "enter: submit · esc: back"
+		case m.askOther:
+			left = "enter: submit · esc: interrupt"
 		case m.askMultiSelect:
-			left = "↑/↓ move · space toggle · enter confirm · esc cancel"
+			left = "↑/↓ move · space toggle · enter confirm · esc interrupt"
 		default:
-			left = "↑/↓ move · enter select · esc cancel"
+			left = "↑/↓ move · enter select · esc interrupt"
 		}
 	case stateConfirm:
 		left = "↑/↓: navigate · enter: select · esc: deny"

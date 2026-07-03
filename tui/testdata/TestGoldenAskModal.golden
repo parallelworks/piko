@@ -1,8 +1,3 @@
-pw code                                                                         
-                                                                                
-you                                                                             
-add error handling to the config loader                                         
-                                                                                
 me:test/model                                                                   
 I'll guard the parse and return the error.                                      
                                                                                 
@@ -13,12 +8,17 @@ I'll guard the parse and return the error.
       + }                                                                       
       + return cfg, nil                                                         
     ⎿ ok                                                                        
-                                                                                
-                                                                                
-Approach
+
+────────────────────────────────────────────────────────────────────────────────
+ Approach 
+
 Which auth method should we use?
 
-> OAuth  — Delegate to the provider
-  JWT  — Self-issued tokens
-  Write my own answer…
-↑/↓ move · enter select · esc cancel                              me:test/model
+> 1. OAuth
+     Delegate to the provider
+  2. JWT
+     Self-issued tokens
+  3. Write my own answer…
+────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+↑/↓ move · enter select · esc interrupt                           me:test/model
