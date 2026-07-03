@@ -1,0 +1,219 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+type agentState int
+
+const (
+	stateReady agentState = iota
+	stateStreaming
+	stateToolExec
+	stateModelSelect
+	stateAllocationSelect
+	stateLoadingAllocations
+	stateLoadingModels
+	stateAskUser
+	stateConfirm
+	stateSessionSelect
+)
+
+// AgentRunner is the interface the TUI uses to drive the agent.
+// Implemented by *code.Agent — avoids import cycle.
+type AgentRunner interface {
+	// RunTurnStreaming runs a turn and sends real-time events.
+	// Events are AgentStreamEvent structs with Type, Content, Name, Args, Result, IsError, Iters fields.
+	RunTurnStreaming(ctx context.Context, prompt string, images ...ImageAttachment) <-chan any
+	// SaveImageAttachment writes a pasted image into the session's cache folder
+	// and returns the file path the transcript placeholder links to.
+	SaveImageAttachment(seq int, data []byte, mime string) (string, error)
+	Model() string
+	SetModel(model string)
+	Allocation() string
+	SetAllocation(allocation string)
+	UsageStatusLine() string
+	// UsageTokens returns cumulative input and output token counts for the
+	// live activity indicator's ↑/↓ display.
+	UsageTokens() (input, output int64)
+
+	// SaveModelPreference persists the model choice for next time.
+	SaveModelPreference(model string)
+	// SaveAllocationPreference persists the allocation choice for next time.
+	SaveAllocationPreference(allocation string)
+
+	// PermissionModeString returns the current permission mode as a string.
+	PermissionModeString() string
+	// CyclePermissionMode advances to the next permission mode.
+	CyclePermissionMode() string
+
+	// Slash command support
+	HandleSlashCommand(ctx context.Context, name, args string) (string, error)
+	// ResolveCustomCommand returns the resolved prompt for a user-defined slash
+	// command, or ok=false if name is a built-in / unknown command.
+	ResolveCustomCommand(name, args string) (string, bool)
+
+	// ResumableSessions lists saved sessions for the resume picker.
+	ResumableSessions() []SessionInfo
+	// ResumeSession loads the given session into the agent (messages, model,
+	// conversation id) so the conversation continues where it left off.
+	ResumeSession(id string) error
+	ConversationHistory() []HistoryItem
+	// SearchFiles returns workspace files matching query for the @ file picker.
+	SearchFiles(query string) []string
+
+	// LoadInputHistory returns prompts previously submitted in this workspace.
+	LoadInputHistory() []string
+	// AppendInputHistory persists a submitted prompt for recall in later runs.
+	AppendInputHistory(text string)
+}
+
+// HistoryItem is one renderable entry of the conversation, used when a resumed
+// session is redrawn into the transcript.
+type HistoryItem struct {
+	Kind     string // "user", "assistant", "tool_call", "tool_result"
+	Text     string
+	ToolName string
+	ToolArgs string
+}
+
+// SessionInfo describes a saved session for the resume picker.
+type SessionInfo struct {
+	Id       string
+	Title    string // first user message preview
+	Subtitle string // model · message count · timestamp
+}
+
+// Config holds parameters for creating a new agent TUI.
+type Config struct {
+	Ctx           context.Context // base context; turns derive cancellable children
+	Client        *parallelworks.Client
+	Agent         AgentRunner
+	Commands      []SlashCommandInfo // for the slash palette, pre-sorted by name
+	ResumePicker  bool               // start in the session-resume picker
+	ResumeHistory bool               // render the agent's loaded conversation on start
+	Banner        string             // re-shown on /clear
+	Workspace     string             // workspace root, for resolving edited-file paths to line numbers
+}
+
+// SlashCommandInfo describes a slash command for the palette overlay.
+type SlashCommandInfo struct {
+	Name        string
+	Usage       string
+	Description string
+}
+
+// appendHistory adds text unless it duplicates the last entry (bash ignoredups).
+func appendHistory(hist []string, text string) []string {
+	if n := len(hist); n > 0 && hist[n-1] == text {
+		return hist
+	}
+	return append(hist, text)
+}
+
+// seedFromConversation appends a resumed conversation's user prompts, skipping any already in hist.
+func seedFromConversation(hist []string, items []HistoryItem) []string {
+	seen := make(map[string]bool, len(hist))
+	for _, h := range hist {
+		seen[h] = true
+	}
+	for _, it := range items {
+		if it.Kind == "user" && !seen[it.Text] {
+			seen[it.Text] = true
+			hist = append(hist, it.Text)
+		}
+	}
+	return hist
+}
+
+type agentStartedMsg struct {
+	events <-chan any
+}
+
+func runAgentTurn(agent AgentRunner, ctx context.Context, prompt string, images []ImageAttachment) tea.Cmd {
+	return func() tea.Msg {
+		events := agent.RunTurnStreaming(ctx, prompt, images...)
+		return agentStartedMsg{events: events}
+	}
+}
+
+func readNextAgentEvent(ch <-chan any) tea.Cmd {
+	return func() tea.Msg {
+		if ch == nil {
+			return nil
+		}
+		evt, ok := <-ch
+		if !ok {
+			return nil
+		}
+
+		// Confirm requests arrive on the same channel as tool events so they
+		// are processed strictly in order with the tool_start that caused them.
+		if cm, ok := evt.(ConfirmRequestMsg); ok {
+			return cm
+		}
+
+		// Type-assert the AgentStreamEvent and convert to TUI messages.
+		type streamEvt interface {
+			GetType() string
+			GetContent() string
+			GetName() string
+			GetArgs() string
+			GetResult() string
+			GetIsError() bool
+			GetIters() int
+		}
+
+		if e, ok := evt.(streamEvt); ok {
+			switch e.GetType() {
+			case "chunk":
+				return agentStreamChunkMsg{Content: e.GetContent()}
+			case "tool_start":
+				return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs()}
+			case "tool_end":
+				return agentToolEndMsg{Name: e.GetName(), Result: e.GetResult(), IsError: e.GetIsError()}
+			case "done":
+				return agentTurnDoneMsg{Content: e.GetContent(), Iterations: e.GetIters()}
+			case "error":
+				return agentErrorMsg{Err: fmt.Errorf("%s", e.GetContent())}
+			}
+		}
+
+		return nil
+	}
+}
+
+func fetchModelsCmd(ctx context.Context, client *parallelworks.Client) tea.Cmd {
+	return func() tea.Msg {
+		resp, err := client.ListAiChatModels(ctx)
+		if err != nil {
+			return modelsErrMsg{Err: err}
+		}
+		return modelsLoadedMsg{Models: resp.Data}
+	}
+}
+
+func fetchAllocationsCmd(ctx context.Context, client *parallelworks.Client) tea.Cmd {
+	return func() tea.Msg {
+		resp, err := client.ListUserAllocations(ctx)
+		if err != nil {
+			return allocationsErrMsg{Err: err}
+		}
+		return allocationsLoadedMsg{Allocations: *resp}
+	}
+}
+
+// clearHint is shown right-aligned above the input while a clear is armed.
+const clearHint = "Esc again to clear"
+
+// escAgainHintView right-aligns the clear confirmation hint to the input width.
+func escAgainHintView(width int) string {
+	pad := max(width-lipgloss.Width(clearHint), 0)
+	return strings.Repeat(" ", pad) + dimStyle.Render(clearHint)
+}

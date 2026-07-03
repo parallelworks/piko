@@ -27,18 +27,7 @@ func atQuery(input string) (string, bool) {
 	return q, true
 }
 
-// filePickerActive reports whether the @ file picker shows and steers keys; dormant while browsing history.
-func (m Model) filePickerActive() bool {
-	return m.state == stateReady && m.filePickerTyping()
-}
-
-// filePickerView renders the @ file picker overlay shown above the input box.
-func (m Model) filePickerView() string {
-	return renderFilePickerList(m.fileMatches, m.fileCursor)
-}
-
-// renderFilePickerList renders the @ file picker for the given matches and
-// cursor. Shared by the inline and full-screen renderers.
+// renderFilePickerList renders the @ file picker for the given matches and cursor.
 func renderFilePickerList(matches []string, cursor int) string {
 	if len(matches) == 0 {
 		return ""

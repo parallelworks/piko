@@ -238,9 +238,8 @@ func run(cmd *cobra.Command, args []string) error {
 		return runOneShot(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages)
 	}
 
-	// Interactive TUI mode. Offer the full-screen renderer once, then remember it.
-	fullscreen := resolveFullscreenChoice(settings.Fullscreen)
-	return runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages, resumePicker, fullscreen)
+	// Interactive TUI mode.
+	return runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages, resumePicker)
 }
 
 // ChatMessageAlias is re-exported for session loading.
@@ -346,7 +345,7 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 	return nil
 }
 
-func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeSession *Session, resumeMessages []ChatMessageAlias, resumePicker, fullscreen bool) error {
+func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeSession *Session, resumeMessages []ChatMessageAlias, resumePicker bool) error {
 	var prog *tea.Program
 
 	customCmds := LoadCustomCommands(ws)
@@ -438,15 +437,9 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 		Workspace:     ws,
 	}
 
-	var m tea.Model
-	if fullscreen {
-		// The alt-screen renderer seeds the banner into the transcript; a stdout
-		// print here would be wiped the moment the alt-screen swaps in.
-		m = tui.NewFullscreenModel(cfg)
-	} else {
-		m = tui.NewModel(cfg)
-		fmt.Fprintln(os.Stdout, bannerStr)
-	}
+	// The alt-screen renderer seeds the banner into the transcript itself (via
+	// cfg.Banner) rather than printing to stdout, which the alt-screen would wipe.
+	m := tui.NewFullscreenModel(cfg)
 
 	prog = tea.NewProgram(m, tea.WithContext(ctx))
 	if _, err := prog.Run(); err != nil {

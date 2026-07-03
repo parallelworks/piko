@@ -29,18 +29,8 @@ func filterCommands(cmds []SlashCommandInfo, value string) []SlashCommandInfo {
 	return out
 }
 
-// paletteActive reports whether the slash palette shows and steers keys; dormant while browsing history.
-func (m Model) paletteActive() bool {
-	return m.state == stateReady && m.paletteTyping()
-}
-
-// paletteView renders the command palette overlay shown above the input box.
-func (m Model) paletteView() string {
-	return renderPaletteList(m.filteredCommands(), m.paletteCursor)
-}
-
 // renderPaletteList renders the slash-command palette for the given filtered
-// commands and cursor. Shared by the inline and full-screen renderers.
+// commands and cursor.
 func renderPaletteList(cmds []SlashCommandInfo, cursor int) string {
 	if len(cmds) == 0 {
 		return ""

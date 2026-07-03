@@ -16,20 +16,8 @@ type shortcut struct {
 	desc string
 }
 
-// inlineShortcuts lists the keys the inline renderer binds. Slash commands are
-// left out — / for commands and the input placeholder already cover them.
-var inlineShortcuts = []shortcut{
-	{"/", "for commands"},
-	{"@", "for file paths"},
-	{"shift+enter", "for newline"},
-	{"↑/↓", "for history"},
-	{"shift+tab", "to cycle mode"},
-	{"ctrl+l", "to clear screen"},
-	{"esc", "to clear input"},
-	{"ctrl+v", "to paste images"},
-}
-
-// fullscreenShortcuts adds the scrollback controls only the full-screen renderer binds.
+// fullscreenShortcuts lists the keys shown in the ? shortcuts grid, including
+// the scrollback controls (expand tools, follow output, search).
 var fullscreenShortcuts = []shortcut{
 	{"/", "for commands"},
 	{"@", "for file paths"},
