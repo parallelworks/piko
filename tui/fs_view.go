@@ -164,7 +164,7 @@ func (m FSModel) modelSelectView() string {
 	if end < total {
 		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more below", total-end)) + "\n")
 	}
-	b.WriteString(dimStyle.Render("  type to filter · ↑/↓ pgup/pgdn · enter · esc") + "\n")
+	b.WriteString(dimStyle.Render("  type to filter · ↑/↓ select · enter · esc") + "\n")
 	return b.String()
 }
 

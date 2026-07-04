@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 func sizedFS(t *testing.T, m FSModel, w, h int) FSModel {
@@ -45,18 +46,22 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 		t.Errorf("streaming MouseMode = %v, want AllMotion", got)
 	}
 
-	m.state = stateModelSelect
-	if got := m.View().MouseMode; got != tea.MouseModeNone {
-		t.Errorf("modal MouseMode = %v, want None", got)
-	}
-
-	// Agent-driven prompts report the wheel (to scroll the transcript behind them)
-	// but not drag motion.
-	for _, st := range []agentState{stateConfirm, stateAskUser} {
+	// Overlays (prompts, the settings menu, and the pickers) report the wheel so it
+	// scrolls the transcript behind them, but not drag motion.
+	for _, st := range []agentState{
+		stateConfirm, stateAskUser,
+		stateSettings, stateModelSelect, stateAllocationSelect, stateSessionSelect,
+	} {
 		m.state = st
 		if got := m.View().MouseMode; got != tea.MouseModeCellMotion {
-			t.Errorf("prompt state %d MouseMode = %v, want CellMotion", st, got)
+			t.Errorf("overlay state %d MouseMode = %v, want CellMotion", st, got)
 		}
+	}
+
+	// A transient loading spinner has no list to navigate, so the mouse stays off.
+	m.state = stateLoadingModels
+	if got := m.View().MouseMode; got != tea.MouseModeNone {
+		t.Errorf("loading MouseMode = %v, want None", got)
 	}
 }
 
@@ -1017,6 +1022,71 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 	m = click.(FSModel)
 	if m.selecting {
 		t.Error("clicking during a prompt started a transcript selection")
+	}
+}
+
+// TestFSModelPickerPageKeysScrollTranscript verifies pgup/pgdn scroll the
+// transcript behind the model picker instead of paging the option cursor, while
+// the arrows still drive the list.
+func TestFSModelPickerPageKeysScrollTranscript(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 20)
+	for i := range 40 {
+		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
+	}
+	m.state = stateModelSelect
+	m.modelListAll = make([]parallelworks.ModelEntry, 30)
+	for i := range m.modelListAll {
+		m.modelListAll[i] = parallelworks.ModelEntry{ID: fmt.Sprintf("model-%d", i)}
+	}
+	m.modelList = m.modelListAll
+	m.modelCursor = 10
+	m.follow = true
+	m.rebuild()
+	m.relayout()
+	bottom := m.vp.YOffset()
+	if bottom == 0 {
+		t.Fatal("need a scrolled transcript; YOffset is 0")
+	}
+
+	up := fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
+	if up.vp.YOffset() >= bottom {
+		t.Errorf("pgup did not scroll the transcript up (%d → %d)", bottom, up.vp.YOffset())
+	}
+	if up.modelCursor != 10 {
+		t.Errorf("pgup paged the model cursor to %d, want 10 (arrows-only)", up.modelCursor)
+	}
+	down := fsKey(t, up, tea.KeyPressMsg{Code: tea.KeyDown})
+	if down.modelCursor != 11 {
+		t.Errorf("down arrow did not move the model cursor: got %d, want 11", down.modelCursor)
+	}
+}
+
+// TestFSSessionPickerPageKeysScrollTranscript verifies pgup/pgdn scroll the
+// transcript behind the resume-session picker without moving its cursor.
+func TestFSSessionPickerPageKeysScrollTranscript(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 20)
+	for i := range 40 {
+		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
+	}
+	m.state = stateSessionSelect
+	m.sessionList = []SessionInfo{{Id: "a", Title: "one"}, {Id: "b", Title: "two"}}
+	m.sessionCursor = 1
+	m.follow = true
+	m.rebuild()
+	m.relayout()
+	bottom := m.vp.YOffset()
+	if bottom == 0 {
+		t.Fatal("need a scrolled transcript; YOffset is 0")
+	}
+
+	up := fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
+	if up.vp.YOffset() >= bottom {
+		t.Errorf("pgup did not scroll the transcript up (%d → %d)", bottom, up.vp.YOffset())
+	}
+	if up.sessionCursor != 1 {
+		t.Errorf("pgup moved the session cursor to %d, want 1", up.sessionCursor)
 	}
 }
 

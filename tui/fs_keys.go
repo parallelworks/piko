@@ -123,6 +123,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Full-screen transcript controls, only in the interactive states.
 	if m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec || m.state == stateShellExec {
+		if m.pageTranscript(msg.String()) {
+			return m, nil
+		}
 		switch msg.String() {
 		case "ctrl+r":
 			m.follow = !m.follow
@@ -141,14 +144,6 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.searchQuery = ""
 			m.searchMatches = nil
 			m.searchIdx = 0
-			return m, nil
-		case "pgup":
-			m.vp.ScrollUp(max(m.vp.Height()/2, 1))
-			m.follow = false
-			return m, nil
-		case "pgdown":
-			m.vp.ScrollDown(max(m.vp.Height()/2, 1))
-			m.follow = m.vp.AtBottom()
 			return m, nil
 		case "ctrl+end":
 			// Only while scrolled up; at the tail the textarea keeps its
@@ -392,7 +387,27 @@ func (m *FSModel) gotoSearchMatch() {
 	m.vp.SetYOffset(m.searchMatches[m.searchIdx])
 }
 
+// pageTranscript scrolls the transcript half a screen on pgup/pgdn so the chat
+// stays scrollable behind an overlay (arrows drive the overlay's own list). It
+// reports whether the key was a page key.
+func (m *FSModel) pageTranscript(key string) bool {
+	switch key {
+	case "pgup":
+		m.vp.ScrollUp(max(m.vp.Height()/2, 1))
+		m.follow = false
+	case "pgdown":
+		m.vp.ScrollDown(max(m.vp.Height()/2, 1))
+		m.follow = m.vp.AtBottom()
+	default:
+		return false
+	}
+	return true
+}
+
 func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.pageTranscript(msg.String()) {
+		return m, nil
+	}
 	switch msg.String() {
 	case "up", "k":
 		if m.confirmCursor > 0 {
@@ -469,14 +484,7 @@ func (m *FSModel) replyConfirm(r ConfirmResult) {
 }
 
 func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "pgup":
-		m.vp.ScrollUp(max(m.vp.Height()/2, 1))
-		m.follow = false
-		return m, nil
-	case "pgdown":
-		m.vp.ScrollDown(max(m.vp.Height()/2, 1))
-		m.follow = m.vp.AtBottom()
+	if m.pageTranscript(msg.String()) {
 		return m, nil
 	}
 
@@ -562,6 +570,9 @@ func (m *FSModel) resetAsk() {
 }
 
 func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.pageTranscript(msg.String()) {
+		return m, nil
+	}
 	total := len(m.modelList)
 	switch msg.String() {
 	case "esc":
@@ -587,23 +598,6 @@ func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	case "down":
 		if m.modelCursor < total-1 {
 			m.modelCursor++
-		}
-		return m, nil
-	case "pgup", "ctrl+u":
-		m.modelCursor = max(m.modelCursor-10, 0)
-		return m, nil
-	case "pgdown", "ctrl+f":
-		if total == 0 {
-			return m, nil
-		}
-		m.modelCursor = min(m.modelCursor+10, total-1)
-		return m, nil
-	case "home":
-		m.modelCursor = 0
-		return m, nil
-	case "end":
-		if total > 0 {
-			m.modelCursor = total - 1
 		}
 		return m, nil
 	case "enter":
@@ -651,6 +645,9 @@ func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 }
 
 func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.pageTranscript(msg.String()) {
+		return m, nil
+	}
 	rows := m.filteredSettings()
 	switch msg.String() {
 	case "esc":
@@ -759,6 +756,9 @@ func (m FSModel) openAllocationPicker() (tea.Model, tea.Cmd) {
 }
 
 func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.pageTranscript(msg.String()) {
+		return m, nil
+	}
 	switch msg.String() {
 	case "esc":
 		m.allocationList = nil
@@ -824,6 +824,9 @@ func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.
 }
 
 func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.pageTranscript(msg.String()) {
+		return m, nil
+	}
 	switch msg.String() {
 	case "esc":
 		m.sessionList = nil
