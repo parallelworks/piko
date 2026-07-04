@@ -52,6 +52,10 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	switch m.state {
 	case stateReady, stateStreaming, stateToolExec, stateShellExec:
 		return tea.MouseModeAllMotion
+	case stateAskUser, stateConfirm:
+		// Wheel scrolls the transcript behind the prompt; no drag motion, so the
+		// prompt's keys and native select aren't fought over.
+		return tea.MouseModeCellMotion
 	default:
 		return tea.MouseModeNone
 	}
@@ -61,8 +65,9 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !m.mouseOn {
 		return m, nil
 	}
-	switch e := msg.(type) {
-	case tea.MouseWheelMsg:
+	// The wheel scrolls the transcript even under an overlay, so handle it before
+	// the selection gate below (which is live-states-only).
+	if e, ok := msg.(tea.MouseWheelMsg); ok {
 		switch e.Mouse().Button {
 		case tea.MouseWheelUp:
 			m.vp.ScrollUp(3)
@@ -72,7 +77,13 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.follow = m.vp.AtBottom()
 		}
 		return m, nil
-
+	}
+	// Selection only runs where drag motion is reported (AllMotion); under a
+	// wheel-only overlay clicks stay inert.
+	if m.mouseMode() != tea.MouseModeAllMotion {
+		return m, nil
+	}
+	switch e := msg.(type) {
 	case tea.MouseClickMsg:
 		if e.Mouse().Button == tea.MouseLeft && m.scrolledUp() && e.Mouse().Y == m.vp.Height() {
 			pad := m.jumpPillPad()

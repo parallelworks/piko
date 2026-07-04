@@ -99,7 +99,7 @@ func (m FSModel) statusLine() string {
 			left = "↑/↓ move · enter select · esc interrupt"
 		}
 	case stateConfirm:
-		left = "↑/↓: navigate · enter: select · esc: deny"
+		left = "" // the key hint renders under the prompt, not in the status line
 	}
 
 	gap := max(m.lineW()-lipgloss.Width(left)-lipgloss.Width(right), 2)

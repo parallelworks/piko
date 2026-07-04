@@ -76,6 +76,8 @@ type FSModel struct {
 	askResponseCh  chan<- AskAnswer
 	confirmCh      chan<- ConfirmResult
 	confirmCursor  int
+	confirmCommand string
+	confirmReason  string
 
 	searching     bool
 	searchQuery   string
@@ -190,10 +192,10 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return next, cmd
 	}
-	// Any state with mouse reporting off (a picker or modal) will never deliver a
-	// button-release, so drop an in-progress drag on entry — otherwise the next
-	// hover after returning to ready would extend a phantom selection.
-	if fm.mouseMode() == tea.MouseModeNone {
+	// A non-AllMotion state (picker, modal, or wheel-only prompt) never delivers
+	// the button-release that ends a drag, so drop an in-progress one on entry —
+	// otherwise the next hover after returning to ready extends a phantom selection.
+	if fm.mouseMode() != tea.MouseModeAllMotion {
 		fm.selecting = false
 		fm.selShown = false
 	}
@@ -496,14 +498,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state = stateConfirm
 		m.confirmCh = msg.Result
 		m.confirmCursor = 0
-		m.addNotice(
-			errorStyle.Render("Permission approval required")+"\n"+
-				dimStyle.Render("  Tool          ")+"Bash\n"+
-				dimStyle.Render("  Mode          ")+m.agent.PermissionModeString()+"\n"+
-				dimStyle.Render("  Reason        ")+msg.Reason+"\n"+
-				dimStyle.Render("  Command       ")+msg.Command,
-			lipgloss.NewStyle(),
-		)
+		m.confirmCommand = msg.Command
+		m.confirmReason = msg.Reason
 		m.rebuild()
 		return m, readNextAgentEvent(m.agentEvents)
 	}

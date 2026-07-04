@@ -1,8 +1,3 @@
-pw code                                                                         
-                                                                                
-you                                                                             
-add error handling to the config loader                                         
-                                                                                
 me:test/model                                                                   
 I'll guard the parse and return the error.                                      
                                                                                 
@@ -13,12 +8,17 @@ I'll guard the parse and return the error.
       + }                                                                       
       + return cfg, nil                                                         
     ⎿ ok                                                                        
-                                                                                
-Permission approval required                                                    
-  Tool          Bash                                                            
-  Command       rm -rf build                                                    
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Permission approval required
+  Tool          Bash
+  Mode          accept-edits
+  Reason        shell command
+  Command       rm -rf build
+
 > Yes, allow this command
   Yes, and allow all edits in this directory
   No, deny this command
   No, and provide feedback to the agent
-↑/↓: navigate · enter: select · esc: deny                         me:test/model
+  ↑/↓ navigate · enter select · esc deny
+                                                                  me:test/model

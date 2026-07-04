@@ -404,6 +404,14 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.confirmCursor++
 		}
 		return m, nil
+	case "pgup":
+		m.vp.ScrollUp(max(m.vp.Height()/2, 1))
+		m.follow = false
+		return m, nil
+	case "pgdown":
+		m.vp.ScrollDown(max(m.vp.Height()/2, 1))
+		m.follow = m.vp.AtBottom()
+		return m, nil
 	case "enter":
 		switch m.confirmCursor {
 		case 0:
@@ -461,6 +469,17 @@ func (m *FSModel) replyConfirm(r ConfirmResult) {
 }
 
 func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "pgup":
+		m.vp.ScrollUp(max(m.vp.Height()/2, 1))
+		m.follow = false
+		return m, nil
+	case "pgdown":
+		m.vp.ScrollDown(max(m.vp.Height()/2, 1))
+		m.follow = m.vp.AtBottom()
+		return m, nil
+	}
+
 	if m.askOther {
 		switch ev, answer := applyAskOtherKey(msg.String(), m.textarea.Value(), len(m.askOptions) > 0, m.askChat); ev {
 		case askSubmit:

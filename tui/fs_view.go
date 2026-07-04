@@ -57,6 +57,8 @@ func (m FSModel) footerView() string {
 		b.WriteString(m.settingsView(m.settingsCursor, m.width, m.height))
 	case stateAskUser:
 		b.WriteString(m.fsAskModalView())
+	case stateConfirm:
+		b.WriteString(m.confirmView(m.width))
 	}
 
 	switch m.state {
@@ -85,14 +87,6 @@ func (m FSModel) footerView() string {
 			b.WriteString(m.jumpToBottomView() + "\n")
 		}
 		b.WriteString(m.shellActivityView() + "\n")
-	case stateConfirm:
-		for i, opt := range confirmOptions {
-			if i == m.confirmCursor {
-				b.WriteString(boldStyle.Render("> "+opt) + "\n")
-			} else {
-				b.WriteString(dimStyle.Render("  "+opt) + "\n")
-			}
-		}
 	}
 
 	if m.state == stateReady && m.showShortcuts {
@@ -221,6 +215,27 @@ func (m FSModel) fsSessionPickerView() string {
 	}
 	out += dimStyle.Render("  ↑/↓ navigate · enter resume · esc cancel") + "\n"
 	return out
+}
+
+const confirmHint = "↑/↓ navigate · enter select · esc deny"
+
+// confirmView keeps the whole prompt in one footer panel so transcript content
+// can't wedge between its details and its options.
+func (m FSModel) confirmView(width int) string {
+	var body strings.Builder
+	body.WriteString(dimStyle.Render("  Tool          ") + "Bash\n")
+	body.WriteString(dimStyle.Render("  Mode          ") + m.agent.PermissionModeString() + "\n")
+	body.WriteString(dimStyle.Render("  Reason        ") + m.confirmReason + "\n")
+	body.WriteString(dimStyle.Render("  Command       ") + m.confirmCommand + "\n")
+	body.WriteString("\n")
+	for i, opt := range confirmOptions {
+		if i == m.confirmCursor {
+			body.WriteString(boldStyle.Render("> "+opt) + "\n")
+		} else {
+			body.WriteString(dimStyle.Render("  "+opt) + "\n")
+		}
+	}
+	return panelView("Permission approval required", body.String(), confirmHint, width)
 }
 
 func (m FSModel) fsAskModalView() string {

@@ -49,6 +49,15 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 	if got := m.View().MouseMode; got != tea.MouseModeNone {
 		t.Errorf("modal MouseMode = %v, want None", got)
 	}
+
+	// Agent-driven prompts report the wheel (to scroll the transcript behind them)
+	// but not drag motion.
+	for _, st := range []agentState{stateConfirm, stateAskUser} {
+		m.state = st
+		if got := m.View().MouseMode; got != tea.MouseModeCellMotion {
+			t.Errorf("prompt state %d MouseMode = %v, want CellMotion", st, got)
+		}
+	}
 }
 
 // TestFSViewNeverExceedsBounds is the full-screen analog of the inline
@@ -900,6 +909,114 @@ func TestFSPaletteFreezesTranscript(t *testing.T) {
 	m.relayout()
 	if got := m.vp.YOffset(); got != before {
 		t.Errorf("opening the slash palette scrolled the transcript: YOffset %d → %d", before, got)
+	}
+}
+
+// TestFSConfirmPromptIsSelfContained verifies the permission prompt renders as one
+// footer panel: its details never leak into the transcript, and the command and
+// options show in the panel.
+func TestFSConfirmPromptIsSelfContained(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+
+	ch := make(chan any)
+	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	resp := make(chan ConfirmResult, 1)
+	updated, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell command", Result: resp})
+	m = updated.(FSModel)
+
+	if m.state != stateConfirm {
+		t.Fatalf("state = %d, want stateConfirm", m.state)
+	}
+	if transcript := strings.Join(m.plainFull, "\n"); strings.Contains(transcript, "Permission approval required") {
+		t.Errorf("permission prompt leaked into the transcript scrollback:\n%s", transcript)
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Permission approval required", "rm -rf build", "Yes, allow this command"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("confirm panel missing %q", want)
+		}
+	}
+}
+
+// TestFSPromptPageKeysScrollTranscript verifies pgup/pgdn scroll the transcript
+// behind an agent-driven prompt instead of moving its option cursor.
+func TestFSPromptPageKeysScrollTranscript(t *testing.T) {
+	for _, st := range []agentState{stateConfirm, stateAskUser} {
+		m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+		m = sizedFS(t, m, 80, 20)
+		for i := range 40 {
+			m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
+		}
+		m.state = st
+		m.confirmCursor = 1
+		m.askCursor = 1
+		m.follow = true
+		m.rebuild()
+		m.relayout()
+		bottom := m.vp.YOffset()
+		if bottom == 0 {
+			t.Fatalf("state %d: need a scrolled transcript; YOffset is 0", st)
+		}
+
+		up := fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
+		if up.vp.YOffset() >= bottom {
+			t.Errorf("state %d: pgup did not scroll the transcript up (%d → %d)", st, bottom, up.vp.YOffset())
+		}
+		if up.follow {
+			t.Errorf("state %d: pgup left follow enabled", st)
+		}
+		if up.confirmCursor != 1 || up.askCursor != 1 {
+			t.Errorf("state %d: pgup moved an option cursor (confirm=%d ask=%d)", st, up.confirmCursor, up.askCursor)
+		}
+
+		down := up
+		for range 10 {
+			if down.vp.AtBottom() {
+				break
+			}
+			down = fsKey(t, down, tea.KeyPressMsg{Code: tea.KeyPgDown})
+		}
+		if !down.vp.AtBottom() || !down.follow {
+			t.Errorf("state %d: paging back to the tail did not re-follow: atBottom=%v follow=%v", st, down.vp.AtBottom(), down.follow)
+		}
+	}
+}
+
+// TestFSPromptWheelScrollsTranscript verifies the wheel scrolls the transcript
+// behind a prompt while clicks stay inert (no accidental selection).
+func TestFSPromptWheelScrollsTranscript(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 20)
+	for i := range 40 {
+		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
+	}
+	m.state = stateConfirm
+	m.confirmCursor = 2
+	m.follow = true
+	m.rebuild()
+	m.relayout()
+	bottom := m.vp.YOffset()
+	if bottom == 0 {
+		t.Fatal("need a scrolled transcript; YOffset is 0")
+	}
+
+	up, _ := m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	m = up.(FSModel)
+	if m.vp.YOffset() >= bottom {
+		t.Errorf("wheel-up did not scroll the transcript (%d → %d)", bottom, m.vp.YOffset())
+	}
+	if m.confirmCursor != 2 {
+		t.Errorf("wheel-up moved the option cursor to %d", m.confirmCursor)
+	}
+
+	click, _ := m.Update(tea.MouseClickMsg{X: 2, Y: 0, Button: tea.MouseLeft})
+	m = click.(FSModel)
+	if m.selecting {
+		t.Error("clicking during a prompt started a transcript selection")
 	}
 }
 
