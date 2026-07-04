@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -212,10 +213,10 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 
 	out, err := cmd.Output()
 	if err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
-			return "No matches found.", nil
-		}
-		if exitErr, ok := err.(*exec.ExitError); ok {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			if exitErr.ExitCode() == 1 {
+				return "No matches found.", nil
+			}
 			return fmt.Sprintf("ripgrep error (exit %d): %s", exitErr.ExitCode(), string(exitErr.Stderr)), nil
 		}
 		return "", err
