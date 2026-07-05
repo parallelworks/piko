@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/cmd/cli/lib/env"
 )
 
 // clipboardWrite is a package var so tests can stub the clipboard.
@@ -34,7 +34,7 @@ type linkSpan struct {
 // wheel scrolling both go through mouse tracking, and enabling tracking takes
 // over the terminal's native drag-select — so a way to opt out matters.
 func mouseDisabled() bool {
-	if v := os.Getenv("PW_CODE_MOUSE"); v != "" {
+	if v := env.CodeMouse(); v != "" {
 		if b, err := strconv.ParseBool(v); err == nil {
 			return !b
 		}

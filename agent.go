@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/cmd/cli/lib/env"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -937,7 +938,7 @@ const shellShortcutTimeout = 2 * time.Minute
 // userShell is the shell a `!` shortcut runs the user's command in — their login
 // shell ($SHELL, e.g. zsh), falling back to bash when it's unset.
 func userShell() string {
-	if sh := os.Getenv("SHELL"); sh != "" {
+	if sh := env.Shell(); sh != "" {
 		return sh
 	}
 	return "bash"
