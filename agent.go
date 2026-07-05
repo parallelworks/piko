@@ -15,8 +15,8 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/internal/env"
 	"github.com/parallelworks/core/cmd/cli/lib"
-	"github.com/parallelworks/core/cmd/cli/lib/env"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )

@@ -9,8 +9,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/internal/env"
 	"github.com/parallelworks/core/cmd/cli/lib"
-	"github.com/parallelworks/core/cmd/cli/lib/env"
 )
 
 // clipboardWrite is a package var so tests can stub the clipboard.
