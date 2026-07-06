@@ -8,8 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // ReadFileTool reads file contents with optional offset and limit.
@@ -50,35 +53,50 @@ func (t *ReadFileTool) Parameters() map[string]any {
 	}
 }
 
-func (t *ReadFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, error) {
+func (t *ReadFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
+	res, err := t.ExecuteResult(ctx, rawArgs)
+	return res.Text, err
+}
+
+func (t *ReadFileTool) ExecuteResult(_ context.Context, rawArgs json.RawMessage) (ToolResult, error) {
 	args, err := parseArgs[readFileArgs](rawArgs)
 	if err != nil {
-		return "", err
+		return ToolResult{}, err
 	}
 	if args.Path == "" {
-		return "", errors.New("path is required")
+		return ToolResult{}, errors.New("path is required")
 	}
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 	if err != nil {
-		return "", err
+		return ToolResult{}, err
 	}
 
 	f, err := os.Open(resolved)
 	if err != nil {
-		return "", fmt.Errorf("open file: %w", err)
+		return ToolResult{}, fmt.Errorf("open file: %w", err)
 	}
 	defer f.Close()
 
-	// Check for binary content.
 	header := make([]byte, 512)
 	n, _ := f.Read(header)
-	if n > 0 && isBinary(header[:n]) {
-		return fmt.Sprintf("Error: %s appears to be a binary file", args.Path), nil
+	if n > 0 {
+		// An image is returned as an image the model can view, not text.
+		if strings.HasPrefix(http.DetectContentType(header[:n]), "image/") {
+			if img, ok := readFittedImage(resolved); ok {
+				return ToolResult{
+					Text:   fmt.Sprintf("Read image %s (attached below).", args.Path),
+					Images: []tui.ImageAttachment{img},
+				}, nil
+			}
+		}
+		if isBinary(header[:n]) {
+			return TextResult(fmt.Sprintf("Error: %s appears to be a binary file", args.Path)), nil
+		}
 	}
 	// Seek back to the beginning.
 	if _, err := f.Seek(0, 0); err != nil {
-		return "", fmt.Errorf("seek: %w", err)
+		return ToolResult{}, fmt.Errorf("seek: %w", err)
 	}
 
 	offset := 0
@@ -112,7 +130,7 @@ func (t *ReadFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (stri
 		}
 		if readErr != nil {
 			if readErr != io.EOF {
-				return "", fmt.Errorf("read file: %w", readErr)
+				return ToolResult{}, fmt.Errorf("read file: %w", readErr)
 			}
 			break
 		}
@@ -123,9 +141,9 @@ func (t *ReadFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (stri
 	}
 
 	if buf.Len() == 0 {
-		return "(empty file)", nil
+		return TextResult("(empty file)"), nil
 	}
-	return buf.String(), nil
+	return TextResult(buf.String()), nil
 }
 
 // maxLineBytes caps a single rendered line so an over-long line (e.g. minified

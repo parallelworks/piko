@@ -143,6 +143,40 @@ func TestSearchFilesBrowsesParent(t *testing.T) {
 	}
 }
 
+func TestMultimodalContent(t *testing.T) {
+	if got := multimodalContent("hi", nil); got != "hi" {
+		t.Errorf("no images should return the plain string, got %#v", got)
+	}
+	imgs := []tui.ImageAttachment{{Mime: "image/png", Data: []byte("x")}}
+	parts, ok := multimodalContent("look", imgs).([]contentPart)
+	if !ok {
+		t.Fatalf("with images should return []contentPart, got %T", multimodalContent("look", imgs))
+	}
+	if len(parts) != 2 || parts[0].Type != "text" || parts[1].Type != "image_url" {
+		t.Fatalf("unexpected parts: %#v", parts)
+	}
+	if !strings.HasPrefix(parts[1].ImageURL.URL, "data:image/png;base64,") {
+		t.Errorf("bad data URL: %q", parts[1].ImageURL.URL)
+	}
+}
+
+func TestWithoutImagePartsStripsToolRole(t *testing.T) {
+	msgs := []parallelworks.ChatMessage{{
+		Role: "tool",
+		Content: []contentPart{
+			{Type: "text", Text: "img"},
+			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,x"}},
+		},
+	}}
+	out, stripped := withoutImageParts(msgs)
+	if !stripped {
+		t.Fatal("expected image parts stripped from a tool-role message")
+	}
+	if _, isStr := out[0].Content.(string); !isStr {
+		t.Errorf("tool content should downgrade to string, got %T", out[0].Content)
+	}
+}
+
 func TestResolveFileRefsExpandsTilde(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

@@ -30,6 +30,12 @@ type ToolResult struct {
 // TextResult wraps a plain-text tool result.
 func TextResult(text string) ToolResult { return ToolResult{Text: text} }
 
+// resultTool is an optional interface a tool can implement to return richer
+// output (e.g. images) than the text-only Execute. The registry prefers it.
+type resultTool interface {
+	ExecuteResult(ctx context.Context, args json.RawMessage) (ToolResult, error)
+}
+
 // ToolRegistry holds all registered tools and dispatches execution.
 type ToolRegistry struct {
 	tools     map[string]ToolImpl
@@ -100,6 +106,13 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		return TextResult(fmt.Sprintf("Error: %s", d.Reason)), nil
 	}
 	// Bash handles NeedsConfirm internally, so the registry does not re-handle it here.
+	if rt, ok := t.(resultTool); ok {
+		res, err := rt.ExecuteResult(ctx, args)
+		if err != nil {
+			return TextResult(fmt.Sprintf("Error executing %s: %s", call.Function.Name, err.Error())), nil
+		}
+		return res, nil
+	}
 	result, err := t.Execute(ctx, args)
 	if err != nil {
 		return TextResult(fmt.Sprintf("Error executing %s: %s", call.Function.Name, err.Error())), nil

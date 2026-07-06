@@ -259,20 +259,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 
 	expanded, refImages := a.resolveFileRefs(userPrompt)
 	images = append(images, refImages...)
-	var content any = expanded
-	if len(images) > 0 {
-		parts := []contentPart{{Type: "text", Text: expanded}}
-		for _, img := range images {
-			parts = append(parts, contentPart{
-				Type:     "image_url",
-				ImageURL: &imageURLPart{URL: "data:" + img.Mime + ";base64," + base64.StdEncoding.EncodeToString(img.Data)},
-			})
-		}
-		content = parts
-	}
 	userMsg := parallelworks.ChatMessage{
 		Role:    "user",
-		Content: content,
+		Content: multimodalContent(expanded, images),
 	}
 	a.appendMessage(userMsg)
 
@@ -355,7 +344,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 
 			toolMsg := parallelworks.ChatMessage{
 				Role:       "tool",
-				Content:    resultText,
+				Content:    multimodalContent(resultText, toolResult.Images),
 				ToolCallID: tc.ID,
 			}
 			a.appendMessage(toolMsg)
@@ -1156,12 +1145,23 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
 // The mime is taken from the fitted bytes since FitImage re-encodes oversized
 // images to PNG.
 func (a *Agent) loadImageRef(ref string) (tui.ImageAttachment, bool) {
-	full := resolveWorkspacePath(a.workspace, ref)
-	fi, err := os.Stat(full)
+	img, ok := readFittedImage(resolveWorkspacePath(a.workspace, ref))
+	if !ok {
+		return tui.ImageAttachment{}, false
+	}
+	img.Placeholder = "@" + ref
+	return img, true
+}
+
+// readFittedImage reads an image file at an absolute path and fits it to the
+// model's budget, returning ok=false if it is not a readable image. The mime is
+// taken from the fitted bytes since FitImage re-encodes oversized images to PNG.
+func readFittedImage(path string) (tui.ImageAttachment, bool) {
+	fi, err := os.Stat(path)
 	if err != nil || fi.IsDir() || fi.Size() > maxRefImageReadBytes {
 		return tui.ImageAttachment{}, false
 	}
-	data, err := os.ReadFile(full)
+	data, err := os.ReadFile(path)
 	if err != nil || !strings.HasPrefix(http.DetectContentType(data), "image/") {
 		return tui.ImageAttachment{}, false
 	}
@@ -1169,12 +1169,25 @@ func (a *Agent) loadImageRef(ref string) (tui.ImageAttachment, bool) {
 	if err != nil {
 		return tui.ImageAttachment{}, false
 	}
-	return tui.ImageAttachment{
-		Placeholder: "@" + ref,
-		Path:        full,
-		Mime:        http.DetectContentType(fitted),
-		Data:        fitted,
-	}, true
+	return tui.ImageAttachment{Path: path, Mime: http.DetectContentType(fitted), Data: fitted}, true
+}
+
+// multimodalContent builds a ChatMessage Content value: a plain string when
+// there are no images, else an OpenAI-style parts array with the text followed
+// by image_url data URLs. Used for both user messages and image-bearing tool
+// results.
+func multimodalContent(text string, images []tui.ImageAttachment) any {
+	if len(images) == 0 {
+		return text
+	}
+	parts := []contentPart{{Type: "text", Text: text}}
+	for _, img := range images {
+		parts = append(parts, contentPart{
+			Type:     "image_url",
+			ImageURL: &imageURLPart{URL: "data:" + img.Mime + ";base64," + base64.StdEncoding.EncodeToString(img.Data)},
+		})
+	}
+	return parts
 }
 
 // expandTilde resolves a leading ~ or ~/ to the user's home directory so an
