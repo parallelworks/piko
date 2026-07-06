@@ -257,7 +257,8 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	startIn, startOut, _ := a.usage.snapshot()
 	turnStartTokens := startIn + startOut
 
-	expanded := a.expandFileRefs(userPrompt)
+	expanded, refImages := a.resolveFileRefs(userPrompt)
+	images = append(images, refImages...)
 	var content any = expanded
 	if len(images) > 0 {
 		parts := []contentPart{{Type: "text", Text: expanded}}
@@ -1026,11 +1027,26 @@ func contentText(c any) string {
 	return ""
 }
 
-// expandFileRefs appends the contents of any @path references in the prompt that
-// point at readable workspace files, so the model receives the file content.
-func (a *Agent) expandFileRefs(prompt string) string {
+const (
+	maxRefImageReadBytes = 25 << 20 // refuse to slurp an absurd file for an @image ref
+	maxRefImageBytes     = 5 << 20  // per-image budget sent to the model (mirrors the paste path)
+	maxRefImageDim       = 8000
+)
+
+var imageRefExts = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+}
+
+// resolveFileRefs handles @path references in the prompt. Image files are read,
+// size-fitted, and returned as attachments so the model receives them as images;
+// other readable workspace files have their contents inlined as text. Image refs
+// may point outside the workspace (e.g. @../shot.png or @~/Downloads/shot.png)
+// because the user is explicitly attaching a file, whereas text refs stay
+// workspace-bounded.
+func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
 	var b strings.Builder
 	b.WriteString(prompt)
+	var images []tui.ImageAttachment
 	seen := map[string]bool{}
 	for field := range strings.FieldsSeq(prompt) {
 		if !strings.HasPrefix(field, "@") || len(field) == 1 {
@@ -1041,6 +1057,14 @@ func (a *Agent) expandFileRefs(prompt string) string {
 			continue
 		}
 		seen[ref] = true
+
+		if imageRefExts[strings.ToLower(filepath.Ext(ref))] {
+			if img, ok := a.loadImageRef(ref); ok {
+				images = append(images, img)
+			}
+			continue
+		}
+
 		full := filepath.Join(a.workspace, ref)
 		if rel, err := filepath.Rel(a.workspace, full); err != nil || strings.HasPrefix(rel, "..") {
 			continue // outside the workspace
@@ -1055,7 +1079,51 @@ func (a *Agent) expandFileRefs(prompt string) string {
 		}
 		fmt.Fprintf(&b, "\n\n--- Contents of @%s ---\n%s", ref, string(data))
 	}
-	return b.String()
+	return b.String(), images
+}
+
+// loadImageRef reads an @path image reference and fits it to the model's budget.
+// The mime is taken from the fitted bytes since FitImage re-encodes oversized
+// images to PNG.
+func (a *Agent) loadImageRef(ref string) (tui.ImageAttachment, bool) {
+	full := expandTilde(ref)
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(a.workspace, full)
+	}
+	fi, err := os.Stat(full)
+	if err != nil || fi.IsDir() || fi.Size() > maxRefImageReadBytes {
+		return tui.ImageAttachment{}, false
+	}
+	data, err := os.ReadFile(full)
+	if err != nil || !strings.HasPrefix(http.DetectContentType(data), "image/") {
+		return tui.ImageAttachment{}, false
+	}
+	fitted, err := lib.FitImage(data, maxRefImageBytes, maxRefImageDim)
+	if err != nil {
+		return tui.ImageAttachment{}, false
+	}
+	return tui.ImageAttachment{
+		Placeholder: "@" + ref,
+		Path:        full,
+		Mime:        http.DetectContentType(fitted),
+		Data:        fitted,
+	}, true
+}
+
+// expandTilde resolves a leading ~ or ~/ to the user's home directory so an
+// image ref like @~/Downloads/shot.png works.
+func expandTilde(p string) string {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	return filepath.Join(home, p[2:])
 }
 
 func (a *Agent) ResolveCustomCommand(name, args string) (string, bool) {

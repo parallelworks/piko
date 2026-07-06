@@ -1,11 +1,18 @@
 package code
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +21,108 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
+
+func writeTestPNG(t *testing.T, path string) {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResolveFileRefsAttachesImages(t *testing.T) {
+	ws := t.TempDir()
+	writeTestPNG(t, filepath.Join(ws, "shot.png"))
+	if err := os.WriteFile(filepath.Join(ws, "notes.txt"), []byte("hello notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.png")
+	writeTestPNG(t, outside)
+
+	a := &Agent{workspace: ws}
+	text, imgs := a.resolveFileRefs("look at @shot.png @notes.txt @" + outside)
+
+	if len(imgs) != 2 {
+		t.Fatalf("want 2 image attachments (in-workspace + outside), got %d", len(imgs))
+	}
+	for _, im := range imgs {
+		if !strings.HasPrefix(im.Mime, "image/") || len(im.Data) == 0 {
+			t.Errorf("bad attachment: mime=%q bytes=%d", im.Mime, len(im.Data))
+		}
+	}
+	if !strings.Contains(text, "Contents of @notes.txt") || !strings.Contains(text, "hello notes") {
+		t.Errorf("text ref should be inlined, got: %q", text)
+	}
+	if strings.Contains(text, "Contents of @shot.png") {
+		t.Errorf("image ref must not be inlined as text, got: %q", text)
+	}
+}
+
+func TestResolveFileRefsAttachesNonPNGFormats(t *testing.T) {
+	ws := t.TempDir()
+
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "shot.jpg"), jpg.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var g bytes.Buffer
+	if err := gif.Encode(&g, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "anim.gif"), g.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &Agent{workspace: ws}
+	_, imgs := a.resolveFileRefs("look at @shot.jpg and @anim.gif")
+
+	if len(imgs) != 2 {
+		t.Fatalf("want 2 attachments (jpeg + gif), got %d — a decoder is likely unregistered", len(imgs))
+	}
+	for _, im := range imgs {
+		if !strings.HasPrefix(im.Mime, "image/") || len(im.Data) == 0 {
+			t.Errorf("bad attachment: mime=%q bytes=%d", im.Mime, len(im.Data))
+		}
+	}
+}
+
+func TestResolveFileRefsExpandsTilde(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeTestPNG(t, filepath.Join(home, "crystal.jpeg"))
+
+	a := &Agent{workspace: t.TempDir()}
+	_, imgs := a.resolveFileRefs("attach @~/crystal.jpeg")
+	if len(imgs) != 1 {
+		t.Fatalf("want 1 image from ~ ref, got %d", len(imgs))
+	}
+	if !strings.HasPrefix(imgs[0].Mime, "image/") || len(imgs[0].Data) == 0 {
+		t.Errorf("bad attachment: mime=%q bytes=%d", imgs[0].Mime, len(imgs[0].Data))
+	}
+}
+
+func TestResolveFileRefsOutsideTextRefRejected(t *testing.T) {
+	ws := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("top secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{workspace: ws}
+	text, imgs := a.resolveFileRefs("read @" + outside)
+	if len(imgs) != 0 {
+		t.Fatalf("text file should not attach as image, got %d", len(imgs))
+	}
+	if strings.Contains(text, "top secret") {
+		t.Error("outside-workspace text ref must not be inlined")
+	}
+}
 
 func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 	events := make(chan any, 1)
