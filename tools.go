@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -17,6 +18,17 @@ type ToolImpl interface {
 	Parameters() map[string]any // JSON Schema "properties" object
 	Execute(ctx context.Context, args json.RawMessage) (string, error)
 }
+
+// ToolResult is a tool's output: text the model reads, plus optional images it
+// can view. Text-only tools are wrapped by the registry via TextResult; image
+// content is populated by image-returning tools (see #16724).
+type ToolResult struct {
+	Text   string
+	Images []tui.ImageAttachment
+}
+
+// TextResult wraps a plain-text tool result.
+func TextResult(text string) ToolResult { return ToolResult{Text: text} }
 
 // ToolRegistry holds all registered tools and dispatches execution.
 type ToolRegistry struct {
@@ -76,23 +88,23 @@ func (r *ToolRegistry) Definitions() []parallelworks.Tool {
 	return defs
 }
 
-func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall) (string, error) {
+func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall) (ToolResult, error) {
 	t, ok := r.tools[call.Function.Name]
 	if !ok {
-		return fmt.Sprintf("Error: unknown tool %q", call.Function.Name), nil
+		return TextResult(fmt.Sprintf("Error: unknown tool %q", call.Function.Name)), nil
 	}
 
 	args := json.RawMessage(call.Function.Arguments)
 	d := r.engine.Decide(call.Function.Name, args)
 	if !d.Allow {
-		return fmt.Sprintf("Error: %s", d.Reason), nil
+		return TextResult(fmt.Sprintf("Error: %s", d.Reason)), nil
 	}
 	// Bash handles NeedsConfirm internally, so the registry does not re-handle it here.
 	result, err := t.Execute(ctx, args)
 	if err != nil {
-		return fmt.Sprintf("Error executing %s: %s", call.Function.Name, err.Error()), nil
+		return TextResult(fmt.Sprintf("Error executing %s: %s", call.Function.Name, err.Error())), nil
 	}
-	return result, nil
+	return TextResult(result), nil
 }
 
 // parseArgs unmarshals a tool's raw JSON arguments into T.

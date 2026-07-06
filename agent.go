@@ -344,7 +344,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 
 			toolResult, err := a.tools.Execute(ctx, tc)
 			isError := err != nil
-			resultText := toolResult
+			resultText := toolResult.Text
 			if err != nil {
 				resultText = fmt.Sprintf("Error: %s", err.Error())
 			}
