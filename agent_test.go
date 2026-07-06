@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,6 +94,55 @@ func TestResolveFileRefsAttachesNonPNGFormats(t *testing.T) {
 	}
 }
 
+func TestSearchFilesBrowsesPaths(t *testing.T) {
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "Downloads"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "Downloads", "crystal.jpeg"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "Downloads", "notes.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+
+	a := &Agent{workspace: t.TempDir()}
+
+	// Listing home surfaces the directory with a trailing slash (so selecting it keeps browsing).
+	if got := a.SearchFiles("~/"); !slices.Contains(got, "~/Downloads/") {
+		t.Errorf("~/ should list Downloads/, got %v", got)
+	}
+	// Browsing into the directory filters by the partial basename, keeps the ~ form.
+	got := a.SearchFiles("~/Downloads/cr")
+	if !slices.Contains(got, "~/Downloads/crystal.jpeg") {
+		t.Errorf("~/Downloads/cr should match crystal.jpeg, got %v", got)
+	}
+	if slices.Contains(got, "~/Downloads/notes.txt") {
+		t.Errorf("~/Downloads/cr should not match notes.txt, got %v", got)
+	}
+}
+
+func TestSearchFilesBrowsesParent(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "proj")
+	if err := os.Mkdir(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "shared"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &Agent{workspace: ws}
+	got := a.SearchFiles("..") // #16705: bare @.. must list the folder above
+	if !slices.Contains(got, "../shared/") {
+		t.Errorf("@.. should list ../shared/, got %v", got)
+	}
+	if !slices.Contains(got, "../proj/") {
+		t.Errorf("@.. should list ../proj/ (the workspace itself), got %v", got)
+	}
+}
+
 func TestResolveFileRefsExpandsTilde(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -105,6 +155,45 @@ func TestResolveFileRefsExpandsTilde(t *testing.T) {
 	}
 	if !strings.HasPrefix(imgs[0].Mime, "image/") || len(imgs[0].Data) == 0 {
 		t.Errorf("bad attachment: mime=%q bytes=%d", imgs[0].Mime, len(imgs[0].Data))
+	}
+}
+
+func TestResolveFileRefsMultipleRefsInOneMessage(t *testing.T) {
+	ws := t.TempDir()
+	writeTestPNG(t, filepath.Join(ws, "a.png"))
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "b.jpg"), jpg.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "notes.txt"), []byte("hello notes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &Agent{workspace: ws}
+	// Refs written in prose with trailing commas/period, a duplicate (deduped),
+	// and a mix of two images + a text file in one message.
+	text, imgs := a.resolveFileRefs("compare @a.png, @b.jpg, and @a.png, plus @notes.txt.")
+	if len(imgs) != 2 {
+		t.Fatalf("want 2 images (a.png, b.jpg; duplicate a.png deduped), got %d", len(imgs))
+	}
+	if !strings.Contains(text, "hello notes") {
+		t.Errorf("text ref @notes.txt not inlined alongside the images: %q", text)
+	}
+}
+
+func TestResolveFileRefsAbsoluteTextRefNotReRooted(t *testing.T) {
+	ws := t.TempDir()
+	// A workspace file whose basename collides with an absolute path.
+	if err := os.WriteFile(filepath.Join(ws, "README.md"), []byte("workspace readme"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{workspace: ws}
+	text, _ := a.resolveFileRefs("see @/README.md")
+	if strings.Contains(text, "workspace readme") {
+		t.Error("@/README.md (absolute) must not be re-rooted into the workspace's README.md")
 	}
 }
 

@@ -979,12 +979,80 @@ func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, er
 	return output, err
 }
 
-// SearchFiles returns workspace files matching query; the full list is walked once and cached to keep typing responsive.
+// SearchFiles returns matches for the @ picker. A path-like query (~, /, ./,
+// ../) browses the filesystem so out-of-workspace paths like @~/Downloads are
+// discoverable; anything else fuzzy-matches the workspace file list, which is
+// walked once and cached to keep typing responsive.
 func (a *Agent) SearchFiles(query string) []string {
+	if isPathLikeQuery(query) {
+		return listPathCompletions(query, a.workspace)
+	}
 	a.fileListOnce.Do(func() {
 		a.fileList = ListWorkspaceFiles(a.workspace)
 	})
 	return RankFiles(a.fileList, query, 12)
+}
+
+func isPathLikeQuery(q string) bool {
+	return q == ".." ||
+		strings.HasPrefix(q, "~") ||
+		strings.HasPrefix(q, "/") ||
+		strings.HasPrefix(q, "./") ||
+		strings.HasPrefix(q, "../")
+}
+
+// listPathCompletions lists the directory named by a path-like @ query, filtered
+// by the partial basename, so the picker can browse the filesystem. The returned
+// paths keep the query's typed form (~ unexpanded) so submit-time resolution
+// re-expands them; directories get a trailing slash so selecting one keeps
+// browsing inward.
+func listPathCompletions(query, workspace string) []string {
+	var dirPrefix, partial string
+	if slash := strings.LastIndex(query, "/"); slash >= 0 {
+		dirPrefix = query[:slash+1]
+		partial = query[slash+1:]
+	} else {
+		dirPrefix = query + "/"
+	}
+
+	realDir := "/"
+	if trimmed := strings.TrimSuffix(dirPrefix, "/"); trimmed != "" {
+		realDir = resolveWorkspacePath(workspace, trimmed)
+	}
+	entries, err := os.ReadDir(realDir)
+	if err != nil {
+		return nil
+	}
+	lowerPartial := strings.ToLower(partial)
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") && !strings.HasPrefix(partial, ".") {
+			continue
+		}
+		if !strings.HasPrefix(strings.ToLower(name), lowerPartial) {
+			continue
+		}
+		entry := dirPrefix + name
+		if e.IsDir() {
+			entry += "/"
+		}
+		out = append(out, entry)
+	}
+	slices.SortStableFunc(out, func(a, b string) int {
+		ad, bd := strings.HasSuffix(a, "/"), strings.HasSuffix(b, "/")
+		if ad != bd {
+			if ad {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+	if len(out) > 50 {
+		out = out[:50]
+	}
+	return out
 }
 
 // RenameSession assigns a user-facing label to the current session.
@@ -1052,8 +1120,10 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
 		if !strings.HasPrefix(field, "@") || len(field) == 1 {
 			continue
 		}
-		ref := strings.TrimPrefix(field, "@")
-		if seen[ref] {
+		// Trim trailing prose punctuation so "look at @a.png, @b.png." resolves
+		// both refs; the picker inserts clean paths, so only hand-typed refs hit this.
+		ref := strings.TrimRight(strings.TrimPrefix(field, "@"), ",.;:!?)]}")
+		if ref == "" || seen[ref] {
 			continue
 		}
 		seen[ref] = true
@@ -1065,7 +1135,7 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
 			continue
 		}
 
-		full := filepath.Join(a.workspace, ref)
+		full := resolveWorkspacePath(a.workspace, ref)
 		if rel, err := filepath.Rel(a.workspace, full); err != nil || strings.HasPrefix(rel, "..") {
 			continue // outside the workspace
 		}
@@ -1086,10 +1156,7 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
 // The mime is taken from the fitted bytes since FitImage re-encodes oversized
 // images to PNG.
 func (a *Agent) loadImageRef(ref string) (tui.ImageAttachment, bool) {
-	full := expandTilde(ref)
-	if !filepath.IsAbs(full) {
-		full = filepath.Join(a.workspace, full)
-	}
+	full := resolveWorkspacePath(a.workspace, ref)
 	fi, err := os.Stat(full)
 	if err != nil || fi.IsDir() || fi.Size() > maxRefImageReadBytes {
 		return tui.ImageAttachment{}, false
@@ -1124,6 +1191,16 @@ func expandTilde(p string) string {
 		return home
 	}
 	return filepath.Join(home, p[2:])
+}
+
+// resolveWorkspacePath expands a leading ~ and resolves a still-relative path
+// against the workspace root.
+func resolveWorkspacePath(workspace, p string) string {
+	p = expandTilde(p)
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(workspace, p)
+	}
+	return p
 }
 
 func (a *Agent) ResolveCustomCommand(name, args string) (string, bool) {

@@ -239,7 +239,15 @@ func (c *composer) insertFileSelection() {
 	if i < 0 {
 		return
 	}
-	c.textarea.SetValue(val[:i] + "@" + c.fileMatches[c.fileCursor] + " ")
+	sel := c.fileMatches[c.fileCursor]
+	if strings.HasSuffix(sel, "/") {
+		// A directory: insert without a trailing space and re-open the picker on
+		// its contents so the user keeps browsing inward.
+		c.textarea.SetValue(val[:i] + "@" + sel)
+		c.refreshFileMatches()
+		return
+	}
+	c.textarea.SetValue(val[:i] + "@" + sel + " ")
 	c.fileMatches = nil
 	c.fileQuery = ""
 	c.fileCursor = 0

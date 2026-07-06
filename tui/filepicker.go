@@ -9,22 +9,16 @@ import (
 // maxFileRows caps how many file matches the @ picker shows at once.
 const maxFileRows = 8
 
-// atQuery returns the @file token being typed (non-space run after the last "@" preceded by whitespace), or ok=false.
+// atQuery returns the @file token being typed: the trailing whitespace-delimited
+// word when it starts with "@", or ok=false. Keying off the whole word (not the
+// last "@") means a "@" inside the token — e.g. a directory named "cache@2" —
+// doesn't defeat detection.
 func atQuery(input string) (string, bool) {
-	i := strings.LastIndex(input, "@")
-	if i < 0 {
+	word := input[strings.LastIndexAny(input, " \t\n")+1:]
+	if !strings.HasPrefix(word, "@") {
 		return "", false
 	}
-	if i > 0 {
-		if prev := input[i-1]; prev != ' ' && prev != '\t' && prev != '\n' {
-			return "", false
-		}
-	}
-	q := input[i+1:]
-	if strings.ContainsAny(q, " \t\n") {
-		return "", false
-	}
-	return q, true
+	return word[1:], true
 }
 
 // renderFilePickerList renders the @ file picker for the given matches and cursor.
