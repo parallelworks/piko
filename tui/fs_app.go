@@ -337,6 +337,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.finalizeStreaming()
+		if hiddenTranscriptTool(msg.Name) {
+			// Clear lastTool so the matching tool_end can't finalize a prior tool's item.
+			m.lastTool = nil
+			m.rebuild()
+			return m, readNextAgentEvent(m.agentEvents)
+		}
 		t := &toolItem{name: msg.Name, args: msg.Args}
 		t.collapsed = t.collapsible(m.contentWidth())
 		m.items = append(m.items, t)
@@ -905,20 +911,38 @@ func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 
 // seedHistory converts a resumed conversation into transcript items.
 func (m *FSModel) seedHistory(items []HistoryItem) {
+	// A hidden tool call's answer arrives in the following tool_result; hold its
+	// question until then to render the pair as one answered-question block.
+	pendingQuestion := ""
+	answerPending := false
 	for _, it := range items {
 		switch it.Kind {
 		case "user":
+			answerPending = false
 			m.items = append(m.items, &userItem{text: it.Text})
 		case "assistant":
+			answerPending = false
 			a := &assistantItem{model: m.agent.Model(), raw: it.Text}
 			a.rendered = RenderMarkdown(it.Text, m.contentWidth())
 			m.items = append(m.items, a)
 		case "tool_call":
+			if hiddenTranscriptTool(it.ToolName) {
+				pendingQuestion = askQuestionFromArgs(it.ToolArgs)
+				answerPending = true
+				m.lastTool = nil
+				continue
+			}
+			answerPending = false
 			t := &toolItem{name: it.ToolName, args: it.ToolArgs}
 			t.collapsed = t.collapsible(m.contentWidth())
 			m.items = append(m.items, t)
 			m.lastTool = t
 		case "tool_result":
+			if answerPending {
+				answerPending = false
+				m.items = append(m.items, &askAnswerItem{question: pendingQuestion, answer: it.Text})
+				continue
+			}
 			if m.lastTool != nil {
 				m.lastTool.result = it.Text
 				m.lastTool.done = true

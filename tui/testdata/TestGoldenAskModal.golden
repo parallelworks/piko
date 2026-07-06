@@ -8,9 +8,9 @@ I'll guard the parse and return the error.
       + }                                                                       
       + return cfg, nil                                                         
     ⎿ ok                                                                        
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-────────────────────────────────────────────────────────────────────────────────
- Approach 
+Approach
 
 Which auth method should we use?
 

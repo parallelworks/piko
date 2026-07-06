@@ -43,6 +43,19 @@ func (u *userItem) render(int) []string {
 	return append(out, strings.Split(u.text, "\n")...)
 }
 
+// askAnswerItem renders an answered AskUserQuestion, standing in for the suppressed raw tool call.
+type askAnswerItem struct {
+	question string
+	answer   string
+}
+
+func (a *askAnswerItem) render(int) []string {
+	header := "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render("User answered the question:")
+	q := clip(strings.ReplaceAll(a.question, "\n", " "), 100)
+	line := "    " + toolGutterStyle.Render("⎿") + " " + toolResultStyle.Render("· "+q+" → "+a.answer)
+	return []string{header, line}
+}
+
 // shellEchoItem is the `! command` line echoed when a shell shortcut runs.
 type shellEchoItem struct{ command string }
 

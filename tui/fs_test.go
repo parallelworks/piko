@@ -665,6 +665,84 @@ func TestFSDragClearedOnModalEntry(t *testing.T) {
 	}
 }
 
+func toolItemCount(items []transcriptItem) int {
+	n := 0
+	for _, it := range items {
+		if _, ok := it.(*toolItem); ok {
+			n++
+		}
+	}
+	return n
+}
+
+func findAskAnswer(items []transcriptItem) *askAnswerItem {
+	for _, it := range items {
+		if a, ok := it.(*askAnswerItem); ok {
+			return a
+		}
+	}
+	return nil
+}
+
+func TestFSHidesAskUserQuestionToolCall(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	s, _ := m.Update(agentToolStartMsg{Name: "AskUserQuestion", Args: `{"question":"Which auth method?"}`})
+	m = s.(FSModel)
+	if n := toolItemCount(m.items); n != 0 {
+		t.Fatalf("AskUserQuestion should not append a tool block; got %d", n)
+	}
+	if m.lastTool != nil {
+		t.Fatal("lastTool should be cleared for a hidden tool")
+	}
+
+	respCh := make(chan AskAnswer, 1)
+	a, _ := m.Update(AskUserRequestMsg{Question: "Which auth method?", Header: "Auth", Response: respCh, Options: []AskOption{{Label: "OAuth"}, {Label: "JWT"}}})
+	m = a.(FSModel)
+	m.submitAsk(AskAnswer{Text: "OAuth"})
+
+	// A late tool_end must not resurrect a tool block.
+	e, _ := m.Update(agentToolEndMsg{Name: "AskUserQuestion", Result: "OAuth"})
+	m = e.(FSModel)
+
+	if n := toolItemCount(m.items); n != 0 {
+		t.Fatalf("no tool block should exist after the answer; got %d", n)
+	}
+	ans := findAskAnswer(m.items)
+	if ans == nil {
+		t.Fatal("expected an askAnswerItem for the answered question")
+	}
+	if ans.question != "Which auth method?" || ans.answer != "OAuth" {
+		t.Fatalf("unexpected answer block: %+v", ans)
+	}
+}
+
+func TestFSSeedHistoryRendersAnsweredQuestion(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.seedHistory([]HistoryItem{
+		{Kind: "assistant", Text: "Let me confirm."},
+		{Kind: "tool_call", ToolName: "AskUserQuestion", ToolArgs: `{"question":"Which auth method?","header":"Auth"}`},
+		{Kind: "tool_result", Text: "OAuth"},
+	})
+
+	if n := toolItemCount(m.items); n != 0 {
+		t.Fatalf("resumed AskUserQuestion should not render a tool block; got %d", n)
+	}
+	ans := findAskAnswer(m.items)
+	if ans == nil {
+		t.Fatal("expected an askAnswerItem on resume")
+	}
+	if ans.question != "Which auth method?" || ans.answer != "OAuth" {
+		t.Fatalf("unexpected resumed answer block: %+v", ans)
+	}
+}
+
 func TestFSSearchAcceptsMultibyte(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)

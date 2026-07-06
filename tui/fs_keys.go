@@ -548,14 +548,22 @@ func (m *FSModel) submitAsk(answer AskAnswer) {
 		m.askResponseCh <- answer
 		m.askResponseCh = nil
 	}
+	feedback := m.askFeedback
+	question := m.askQuestion
 	m.textarea.Reset()
 	m.resetAsk()
 	m.state = stateToolExec
-	echo := answer.Text
-	if echo == "" {
-		echo = "(dismissed)"
+	// Feedback and free-text "discuss" replies read as ordinary user turns; only a
+	// direct answer to a structured question gets the question→answer block.
+	if feedback || answer.Chat {
+		echo := answer.Text
+		if echo == "" {
+			echo = "(dismissed)"
+		}
+		m.items = append(m.items, &userItem{text: echo})
+		return
 	}
-	m.items = append(m.items, &userItem{text: echo})
+	m.items = append(m.items, &askAnswerItem{question: question, answer: answer.Text})
 }
 
 func (m *FSModel) resetAsk() {

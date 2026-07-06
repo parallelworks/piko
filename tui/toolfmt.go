@@ -9,6 +9,18 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+var hiddenTranscriptTools = map[string]bool{"AskUserQuestion": true}
+
+func hiddenTranscriptTool(name string) bool { return hiddenTranscriptTools[name] }
+
+func askQuestionFromArgs(argsJSON string) string {
+	var a struct {
+		Question string `json:"question"`
+	}
+	_ = json.Unmarshal([]byte(argsJSON), &a)
+	return a.Question
+}
+
 // summarizeToolArgs renders a compact argument summary, omitting large/noisy fields like file contents.
 func summarizeToolArgs(argsJSON string) string {
 	var m map[string]any

@@ -82,17 +82,13 @@ func applyAskOtherKey(key, typed string, hasOptions, chat bool) (askEvent, AskAn
 	return askTyping, AskAnswer{}
 }
 
-// renderAskPrompt renders an agent question set off from the chat transcript: a
-// highlighted header chip, the question in bold, and numbered options with
-// their descriptions beneath — or the free-text input when other is active.
-// A rule separates the "chat about this" escape hatch from the answer rows.
+// renderAskPrompt renders an agent question as a footer panel.
 func renderAskPrompt(header, question string, options []AskOption, multiSelect bool, cursor int, selected map[int]bool, other bool, inputView string, width int) string {
 	if header == "" {
 		header = "Question"
 	}
 	var b strings.Builder
-	b.WriteString("\n" + ruleLine(width) + "\n")
-	b.WriteString(askChipStyle.Render(" "+header+" ") + "\n\n")
+	b.WriteString(panelHeader(header, width) + "\n\n")
 	b.WriteString(boldStyle.Render(question) + "\n\n")
 
 	if other {
