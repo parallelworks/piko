@@ -1058,7 +1058,7 @@ func listPathCompletions(query, workspace string) []string {
 // RenameSession assigns a user-facing label to the current session.
 func (a *Agent) RenameSession(name string) error {
 	if a.sessionId == "" {
-		return fmt.Errorf("no active session to rename")
+		return errors.New("no active session to rename")
 	}
 	a.WaitForTurn()
 	a.sessionHeader().Name = name

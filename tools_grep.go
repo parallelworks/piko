@@ -113,7 +113,7 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		return "", err
 	}
 	if args.Pattern == "" {
-		return "", fmt.Errorf("pattern is required")
+		return "", errors.New("pattern is required")
 	}
 
 	searchPath := t.workspace
@@ -336,7 +336,7 @@ func (t *GrepTool) executeFallback(args grepArgs, searchPath, outputMode string,
 					continue
 				}
 				if emitted >= headLimit {
-					return fmt.Errorf("limit reached")
+					return errors.New("limit reached")
 				}
 
 				switch outputMode {

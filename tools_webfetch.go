@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -50,11 +51,11 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 		return "", err
 	}
 	if args.URL == "" {
-		return "", fmt.Errorf("url is required")
+		return "", errors.New("url is required")
 	}
 
 	if !strings.HasPrefix(args.URL, "http://") && !strings.HasPrefix(args.URL, "https://") {
-		return "", fmt.Errorf("url must start with http:// or https://")
+		return "", errors.New("url must start with http:// or https://")
 	}
 
 	client := &http.Client{
@@ -64,7 +65,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 		// an internal address.
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
-				return fmt.Errorf("stopped after 10 redirects")
+				return errors.New("stopped after 10 redirects")
 			}
 			return nil
 		},

@@ -2,6 +2,7 @@ package permissions
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
@@ -34,7 +35,7 @@ func NewAllowlist(raw []string) *Allowlist {
 func ParseEntry(s string) (allowEntry, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return allowEntry{}, fmt.Errorf("empty allowlist entry")
+		return allowEntry{}, errors.New("empty allowlist entry")
 	}
 	open := strings.IndexByte(s, '(')
 	if open < 0 {

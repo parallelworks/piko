@@ -70,7 +70,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		return "", err
 	}
 	if args.Command == "" {
-		return "", fmt.Errorf("command is required")
+		return "", errors.New("command is required")
 	}
 
 	mode := t.engine.Mode()

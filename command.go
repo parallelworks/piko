@@ -385,7 +385,7 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 		},
 		func(ctx context.Context, question, header string, multiSelect bool, options []tui.AskOption) (tui.AskAnswer, error) {
 			if prog == nil {
-				return tui.AskAnswer{}, fmt.Errorf("interactive input not available")
+				return tui.AskAnswer{}, errors.New("interactive input not available")
 			}
 			ch := make(chan tui.AskAnswer, 1)
 			prog.Send(tui.AskUserRequestMsg{

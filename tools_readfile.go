@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -55,7 +56,7 @@ func (t *ReadFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (stri
 		return "", err
 	}
 	if args.Path == "" {
-		return "", fmt.Errorf("path is required")
+		return "", errors.New("path is required")
 	}
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)

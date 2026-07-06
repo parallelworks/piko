@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -61,7 +62,7 @@ func (t *GlobTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, 
 		return "", err
 	}
 	if args.Pattern == "" {
-		return "", fmt.Errorf("pattern is required")
+		return "", errors.New("pattern is required")
 	}
 
 	baseDir := t.workspace
@@ -98,7 +99,7 @@ func (t *GlobTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, 
 			matches = append(matches, relPath)
 		}
 		if len(matches) > maxGlobResults {
-			return fmt.Errorf("too many results")
+			return errors.New("too many results")
 		}
 		return nil
 	})

@@ -220,7 +220,7 @@ func loadSessionEntries(sessionId string) (*Session, []SessionMessage, bool, err
 
 	if session == nil {
 		if !hasContent {
-			return nil, nil, false, fmt.Errorf("session file has no header")
+			return nil, nil, false, errors.New("session file has no header")
 		}
 		// A failed or interrupted header write must not strand the transcript;
 		// synthesize a header so the session stays loadable and listed. The file

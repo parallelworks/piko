@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -57,13 +58,13 @@ func (t *EditFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (stri
 		return "", err
 	}
 	if args.Path == "" {
-		return "", fmt.Errorf("path is required")
+		return "", errors.New("path is required")
 	}
 	if args.OldString == "" {
-		return "", fmt.Errorf("old_string is required")
+		return "", errors.New("old_string is required")
 	}
 	if args.OldString == args.NewString {
-		return "", fmt.Errorf("old_string and new_string are identical")
+		return "", errors.New("old_string and new_string are identical")
 	}
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)

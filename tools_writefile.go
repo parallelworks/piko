@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func (t *WriteFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (str
 		return "", err
 	}
 	if args.Path == "" {
-		return "", fmt.Errorf("path is required")
+		return "", errors.New("path is required")
 	}
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
