@@ -297,14 +297,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case fsCopiedMsg:
-		if msg.err != nil {
-			m.copyNote = "copy unavailable"
-		} else {
-			m.copyNote = fmt.Sprintf("copied %d chars", msg.n)
-		}
-		return m, nil
-
 	case exitDisarmMsg:
 		if m.exitArmed && msg.gen == m.exitArmGen {
 			m.exitArmed = false

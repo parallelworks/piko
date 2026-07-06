@@ -1,20 +1,20 @@
 package tui
 
 import (
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/internal/env"
 	"github.com/parallelworks/core/cmd/cli/lib"
 )
 
-// clipboardWrite is a package var so tests can stub the clipboard.
-var clipboardWrite = clipboard.WriteAll
+// setClipboard is a package var so tests can capture the copied text.
+var setClipboard = tea.SetClipboard
 
 // cell is a coordinate into the transcript content: row is the content line
 // index, col is the display column within that line.
@@ -144,7 +144,11 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if strings.TrimSpace(text) == "" {
 			return m, nil
 		}
-		return m, copyCmd(text)
+		// OSC 52 targets the user's own terminal, so copy survives SSH where a
+		// pbcopy/xclip shell-out would hit the remote host or fail outright. It
+		// gives no success signal, so the note is optimistic.
+		m.copyNote = fmt.Sprintf("copied %d chars", len([]rune(text)))
+		return m, setClipboard(text)
 	}
 	return m, nil
 }
@@ -240,15 +244,6 @@ func (m FSModel) linkAt(c cell) string {
 		}
 	}
 	return ""
-}
-
-func copyCmd(text string) tea.Cmd {
-	return func() tea.Msg {
-		if err := clipboardWrite(text); err != nil {
-			return fsCopiedMsg{err: err}
-		}
-		return fsCopiedMsg{n: len([]rune(text))}
-	}
 }
 
 // osc8Re matches an OSC 8 hyperlink: ESC ] 8 ; params ; URI (BEL|ST) TEXT ESC ] 8 ; ; (BEL|ST).

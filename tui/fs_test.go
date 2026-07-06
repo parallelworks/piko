@@ -226,9 +226,9 @@ func TestFSJumpToTop(t *testing.T) {
 
 func TestFSDragSelectCopy(t *testing.T) {
 	var captured string
-	orig := clipboardWrite
-	clipboardWrite = func(s string) error { captured = s; return nil }
-	defer func() { clipboardWrite = orig }()
+	orig := setClipboard
+	setClipboard = func(s string) tea.Cmd { captured = s; return orig(s) }
+	defer func() { setClipboard = orig }()
 
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
@@ -244,14 +244,17 @@ func TestFSDragSelectCopy(t *testing.T) {
 	if !strings.Contains(m.View().Content, reverseOn) {
 		t.Error("drag selection not highlighted")
 	}
-	_, cmd := m.Update(tea.MouseReleaseMsg{X: 5, Y: 0, Button: tea.MouseLeft})
+	rel, cmd := m.Update(tea.MouseReleaseMsg{X: 5, Y: 0, Button: tea.MouseLeft})
+	m = rel.(FSModel)
 	if cmd == nil {
 		t.Fatal("release produced no copy command")
 	}
-	cmd()
 
 	if captured != "hello" {
 		t.Errorf("copied %q, want %q", captured, "hello")
+	}
+	if m.copyNote != "copied 5 chars" {
+		t.Errorf("copyNote = %q, want %q", m.copyNote, "copied 5 chars")
 	}
 }
 
