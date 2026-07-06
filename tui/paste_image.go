@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
+	"github.com/parallelworks/core/cmd/cli/internal/env"
 	"github.com/parallelworks/core/cmd/cli/lib"
 )
 
@@ -171,7 +172,17 @@ func clipboardNotice(msg clipboardImageMsg) string {
 		return ""
 	}
 	if errors.Is(msg.err, lib.ErrNoClipboardImage) {
+		if overSSH() {
+			return "No image in clipboard — you're over SSH. Copy it over (scp) and use @path."
+		}
 		return "Clipboard has no image or text."
 	}
 	return msg.err.Error()
+}
+
+// overSSH reports whether pw code is running inside an SSH session, where the
+// local clipboard is unreachable. sshd sets these on the session; the pwtty web
+// terminal starts its PTY directly, so they stay unset there.
+func overSSH() bool {
+	return env.SSHConnection() != "" || env.SSHTTY() != ""
 }
