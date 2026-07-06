@@ -202,14 +202,16 @@ func (m FSModel) fsSessionPickerView() string {
 	if start > 0 {
 		out += dimStyle.Render("  ↑ more above") + "\n"
 	}
+	var sb strings.Builder
 	for i := start; i < end; i++ {
 		s := m.sessionList[i]
 		if i == m.sessionCursor {
-			out += boldStyle.Render("> "+s.Title) + dimStyle.Render("  ·  "+s.Subtitle) + "\n"
+			sb.WriteString(boldStyle.Render("> "+s.Title) + dimStyle.Render("  ·  "+s.Subtitle) + "\n")
 		} else {
-			out += "  " + s.Title + dimStyle.Render("  ·  "+s.Subtitle) + "\n"
+			sb.WriteString("  " + s.Title + dimStyle.Render("  ·  "+s.Subtitle) + "\n")
 		}
 	}
+	out += sb.String()
 	if end < len(m.sessionList) {
 		out += dimStyle.Render("  ↓ more below") + "\n"
 	}

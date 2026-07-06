@@ -2,6 +2,7 @@ package code
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -127,5 +128,5 @@ func formatTokens(n int64) string {
 	if n >= 1_000 {
 		return fmt.Sprintf("%.1fK", float64(n)/1_000.0)
 	}
-	return fmt.Sprintf("%d", n)
+	return strconv.FormatInt(n, 10)
 }
