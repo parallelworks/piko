@@ -27,7 +27,7 @@ func ShouldCompact(usage *UsageTracker, threshold int64) bool {
 
 // CompactMessages asks the LLM to summarize old messages, keeping recent ones.
 // Returns the compacted message list and the summary text.
-func CompactMessages(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, allocation string) ([]parallelworks.ChatMessage, string, error) {
+func CompactMessages(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, allocation string, useResponses bool) ([]parallelworks.ChatMessage, string, error) {
 	if len(messages) <= DefaultPreserveMessages+1 {
 		return messages, "", nil // nothing to compact
 	}
@@ -55,7 +55,7 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 		{Role: "user", Content: summaryPrompt},
 	}
 
-	ch := startStream(ctx, client, model, summaryMessages, nil, allocation)
+	ch := startTurnStream(ctx, client, model, summaryMessages, nil, allocation, useResponses)
 	result := collectStream(ch, nil)
 	if result.Err != nil {
 		return messages, "", fmt.Errorf("compaction stream error: %w", result.Err)

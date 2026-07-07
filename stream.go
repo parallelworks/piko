@@ -19,7 +19,10 @@ type StreamResult struct {
 	Content   string
 	ToolCalls []parallelworks.ToolCall
 	Usage     *parallelworks.Usage
-	Err       error
+	// Raw Responses API output items for cross-turn reasoning replay
+	// (Responses transport only).
+	ResponsesOutput []any
+	Err             error
 }
 
 // streamEvent is a single event emitted from the SSE goroutine.
@@ -30,6 +33,8 @@ type streamEvent struct {
 	ToolCallDeltas []parallelworks.ToolCall
 	// Usage stats (final chunk only)
 	Usage *parallelworks.Usage
+	// Raw Responses output items (terminal event only)
+	ResponsesOutput []any
 	// Stream completed
 	Done bool
 	// Error
@@ -314,6 +319,9 @@ func collectStream(ch <-chan streamEvent, onContent func(string)) StreamResult {
 
 		if evt.Usage != nil {
 			result.Usage = evt.Usage
+		}
+		if len(evt.ResponsesOutput) > 0 {
+			result.ResponsesOutput = evt.ResponsesOutput
 		}
 	}
 

@@ -58,7 +58,8 @@ type Agent struct {
 	turnMu   sync.Mutex
 	turnDone chan struct{} // closed when the active turn goroutine exits; gates the next turn
 
-	pricingLoaded bool // set once per-model pricing has been resolved from the platform
+	pricingLoaded   bool            // set once per-model pricing has been resolved from the platform
+	responsesModels map[string]bool // model IDs the gateway serves via the native Responses API
 }
 
 // AgentConfig holds initialization parameters for a new Agent.
@@ -181,6 +182,17 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 		latch  func()
 	}
 	var attempts []attempt
+	// On the Responses transport, replayed reasoning items are the most likely
+	// 400 cause (e.g. items produced by a different model); retry without them
+	// first, and keep them stripped in the later fallbacks so a combined
+	// failure (reasoning + tools/images) is still salvageable.
+	if a.modelUsesResponses(ctx) && hasResponsesOutput(outgoing) {
+		attempts = append(attempts, attempt{withoutResponsesOutput(outgoing), toolDefs,
+			"*Retrying without cached reasoning...*\n\n",
+			func() { a.clearResponsesOutput() }})
+		outgoing = withoutResponsesOutput(outgoing)
+		stripped = withoutResponsesOutput(stripped)
+	}
 	if dropTools {
 		attempts = append(attempts, attempt{outgoing, nil,
 			"*Tool calling failed for this model. Retrying in chat-only mode...*\n\n",
@@ -204,7 +216,7 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 		if emit.onChunk != nil {
 			emit.onChunk(at.notice)
 		}
-		retry := collectStream(startStream(ctx, a.client, a.model, at.msgs, at.tools, a.allocation), emit.onChunk)
+		retry := collectStream(startTurnStream(ctx, a.client, a.model, at.msgs, at.tools, a.allocation, a.modelUsesResponses(ctx)), emit.onChunk)
 		if retry.Err == nil {
 			at.latch()
 			return retry
@@ -296,7 +308,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		if a.stripImages {
 			outgoing, _ = withoutImageParts(a.messages)
 		}
-		result := collectStream(startStream(ctx, a.client, a.model, outgoing, toolDefs, a.allocation), emit.onChunk)
+		result := collectStream(startTurnStream(ctx, a.client, a.model, outgoing, toolDefs, a.allocation, a.modelUsesResponses(ctx)), emit.onChunk)
 
 		if result.Err != nil {
 			if ctx.Err() == nil && isBadRequestError(result.Err) {
@@ -315,6 +327,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		}
 		if len(result.ToolCalls) > 0 {
 			assistantMsg.ToolCalls = result.ToolCalls
+		}
+		if len(result.ResponsesOutput) > 0 {
+			assistantMsg.ResponsesOutput = result.ResponsesOutput
 		}
 		a.appendMessage(assistantMsg)
 
@@ -355,7 +370,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 func (a *Agent) compactAndSave(ctx context.Context) {
 	if ShouldCompact(a.usage, a.compactAt) {
 		originalCount := len(a.messages)
-		compacted, summary, err := CompactMessages(ctx, a.client, a.model, a.messages, a.allocation)
+		compacted, summary, err := CompactMessages(ctx, a.client, a.model, a.messages, a.allocation, a.modelUsesResponses(ctx))
 		if err == nil {
 			a.messages = compacted
 			PersistCompaction(a.sessionId, compacted, summary, originalCount)
@@ -417,10 +432,23 @@ func (a *Agent) Model() string {
 
 // SetModel updates the model for subsequent turns.
 func (a *Agent) SetModel(model string) {
+	if model != a.model {
+		// Encrypted reasoning items are scoped to the provider/model that
+		// produced them; a different model must get plain chat-shaped history.
+		a.clearResponsesOutput()
+	}
 	a.model = model
 	// A different model may accept the tools or images the previous one rejected.
 	a.disableTools = a.disableToolsCfg
 	a.stripImages = false
+}
+
+// clearResponsesOutput drops cached Responses output items from the in-memory
+// history, down-converting it to plain chat shape.
+func (a *Agent) clearResponsesOutput() {
+	for i := range a.messages {
+		a.messages[i].ResponsesOutput = nil
+	}
 }
 
 // SaveModelPreference persists the model choice to user config.
@@ -605,7 +633,11 @@ func (a *Agent) ensurePricing(ctx context.Context) {
 		return
 	}
 	pricing := make(map[string]ModelPricing)
+	responsesModels := make(map[string]bool)
 	for _, m := range resp.Data {
+		if m.SupportsResponses != nil && *m.SupportsResponses {
+			responsesModels[m.ID] = true
+		}
 		if m.UsageNotSupported != nil && *m.UsageNotSupported {
 			continue
 		}
@@ -621,7 +653,16 @@ func (a *Agent) ensurePricing(ctx context.Context) {
 		}
 	}
 	a.usage.SetPricing(pricing)
+	a.responsesModels = responsesModels
 	a.pricingLoaded = true
+}
+
+// modelUsesResponses reports whether the active model should be reached over
+// the native Responses API. Unknown models (or a failed models fetch) fall
+// back to chat completions.
+func (a *Agent) modelUsesResponses(ctx context.Context) bool {
+	a.ensurePricing(ctx)
+	return a.responsesModels[a.model]
 }
 
 // AgentStreamEvent is an event emitted during a streaming agent turn.
