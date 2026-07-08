@@ -210,6 +210,7 @@ func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepA
 
 	cmd := exec.CommandContext(ctx, rgPath, rgArgs...)
 	cmd.Dir = t.workspace
+	cmd.Env = childEnv()
 
 	out, err := cmd.Output()
 	if err != nil {

@@ -42,9 +42,10 @@ type FSModel struct {
 	mdDirty   bool
 	tickArmed bool
 
-	turnStart        time.Time // when the current turn began, for the activity indicator
-	turnWord         string    // status word for the current turn, picked once at turn start
-	turnProducedText bool      // any assistant text committed this turn (else show an empty-response notice)
+	turnStart         time.Time // when the current turn began, for the activity indicator
+	turnWord          string    // status word for the current turn, picked once at turn start
+	turnProducedText  bool      // any assistant text committed this turn (else show an empty-response notice)
+	repaintedThisTurn bool      // whether this turn already forced a stray-write repaint
 
 	vp      viewport.Model
 	spinner spinner.Model
@@ -320,6 +321,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.turnStart = time.Now()
 		m.turnWord = randomActivityWord()
 		m.turnProducedText = false
+		m.repaintedThisTurn = false
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(m.agentEvents))
 
 	case agentStreamChunkMsg:
@@ -365,7 +367,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lastTool.collapsed = m.lastTool.collapsible(m.contentWidth())
 		}
 		m.rebuild()
-		return m, readNextAgentEvent(m.agentEvents)
+		return m, tea.Batch(m.repaintStrayWrites(), readNextAgentEvent(m.agentEvents))
 
 	case agentTurnDoneMsg:
 		if m.agentEvents == nil {
@@ -402,7 +404,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.follow = true
 		m.rebuild()
-		return m.drainQueue(nil)
+		model, cmd := m.drainQueue(nil)
+		return model, tea.Batch(clearStrayWrites(), cmd)
 
 	case agentErrorMsg:
 		if m.agentEvents == nil {
@@ -579,6 +582,21 @@ func (m *FSModel) dropItem(target transcriptItem) []transcriptItem {
 		}
 	}
 	return out
+}
+
+// clearStrayWrites forces a full-screen repaint. A subprocess may write straight
+// to the terminal (e.g. macOS malloc diagnostics under MallocStackLogging), and
+// Bubble Tea's diff renderer leaves such writes until a repaint (like a resize).
+func clearStrayWrites() tea.Cmd { return tea.ClearScreen }
+
+// repaintStrayWrites gates clearStrayWrites to once per turn, so a turn with
+// several tool results repaints only once.
+func (m *FSModel) repaintStrayWrites() tea.Cmd {
+	if m.repaintedThisTurn {
+		return nil
+	}
+	m.repaintedThisTurn = true
+	return clearStrayWrites()
 }
 
 func (m *FSModel) currentToolReset() { m.lastTool = nil }
@@ -876,11 +894,11 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.addNotice(result, dimStyle)
 			m.follow = true
 			m.rebuild()
-			return m, nil
+			return m, clearStrayWrites()
 		}
 		m.addNotice(result, lipgloss.NewStyle())
 		m.rebuild()
-		return m, nil
+		return m, clearStrayWrites()
 	}
 
 	images := m.takeImages(text)

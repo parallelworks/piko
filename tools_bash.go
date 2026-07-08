@@ -151,6 +151,7 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 
 	cmd := exec.CommandContext(cmdCtx, shell, "-c", command)
 	cmd.Dir = workspace
+	cmd.Env = childEnv()
 	setProcessGroup(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the timeout.
 	cmd.Cancel = func() error { return killProcessGroup(cmd) }

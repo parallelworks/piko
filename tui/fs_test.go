@@ -164,6 +164,49 @@ func TestFSCollapseToggle(t *testing.T) {
 	}
 }
 
+func TestRepaintStrayWritesGating(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+
+	cmd := m.repaintStrayWrites()
+	if cmd == nil || cmd() != tea.ClearScreen() {
+		t.Fatal("first repaint of a turn should force a ClearScreen")
+	}
+	if !m.repaintedThisTurn {
+		t.Fatal("repaintedThisTurn should be set after repainting")
+	}
+	if m.repaintStrayWrites() != nil {
+		t.Error("a second repaint in the same turn should be a no-op")
+	}
+
+	m.repaintedThisTurn = false // a new turn re-arms it
+	if m.repaintStrayWrites() == nil {
+		t.Error("repaint should re-arm on a new turn")
+	}
+}
+
+// A subprocess can print straight to the terminal (e.g. macOS malloc
+// diagnostics); the first tool result of a turn forces a full repaint to clear
+// them, and a new turn re-arms that.
+func TestFSToolEndForcesRepaintOncePerTurn(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+	if m.repaintedThisTurn {
+		t.Fatal("turn start should clear repaintedThisTurn")
+	}
+
+	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"echo hi"}`})
+	m = s.(FSModel)
+	e, _ := m.Update(agentToolEndMsg{Name: "Bash", Result: "hi"})
+	m = e.(FSModel)
+	if !m.repaintedThisTurn {
+		t.Error("first tool end of a turn should force a stray-write repaint")
+	}
+}
+
 func TestFSJumpToBottom(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)

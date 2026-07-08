@@ -736,7 +736,8 @@ func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
 			m.vp.GotoBottom()
 		}
 	}
-	return m, nil
+	// Toggling attribution rebuilds the system prompt, which shells out to git.
+	return m, clearStrayWrites()
 }
 
 // enterSettings opens the settings menu with a fresh, unfiltered view.
@@ -879,7 +880,8 @@ func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 		m.seedHistory(m.agent.ConversationHistory())
 		m.follow = true
 		m.rebuild()
-		return m.drainQueue(nil)
+		model, cmd := m.drainQueue(nil)
+		return model, tea.Batch(clearStrayWrites(), cmd)
 	}
 	return m, nil
 }
