@@ -1,0 +1,121 @@
+package mcp
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"text/tabwriter"
+
+	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/spf13/cobra"
+)
+
+func newListCmd() *cobra.Command {
+	var scope, workspace, output string
+	cmd := &cobra.Command{
+		Use:     "list [flags]",
+		Aliases: []string{"ls"},
+		Short:   "List configured MCP servers across config files",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runList(cmd, scope, workspace, output)
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&scope, "scope", "", "Only show one config file: user, project, agents, or local")
+	f.StringVarP(&workspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
+	f.StringVarP(&output, "output", "o", "text", "Output format: text, json")
+	return cmd
+}
+
+// serverEntry is one server with its source file, for get/list output.
+type serverEntry struct {
+	Name   string                   `json:"name"`
+	Scope  string                   `json:"scope"`
+	File   string                   `json:"file"`
+	Active bool                     `json:"active"`
+	Config settings.MCPServerConfig `json:"config"`
+}
+
+// collectServers returns every configured server (optionally restricted to one
+// scope) in load-precedence order, with Active set per the effective file.
+func collectServers(workspace, scope string) ([]serverEntry, error) {
+	if scope != "" {
+		if _, err := scopePath(scope, workspace); err != nil {
+			return nil, err
+		}
+	}
+	locs, err := locations(workspace)
+	if err != nil {
+		return nil, err
+	}
+	all := loadAll(locs)
+	eff := effectiveIndex(all)
+
+	var out []serverEntry
+	for i, loc := range locs {
+		if scope != "" && loc.Scope != scope {
+			continue
+		}
+		names := make([]string, 0, len(all[i]))
+		for n := range all[i] {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			out = append(out, serverEntry{
+				Name:   n,
+				Scope:  loc.Scope,
+				File:   loc.Path,
+				Active: i == eff,
+				Config: all[i][n],
+			})
+		}
+	}
+	return out, nil
+}
+
+func runList(cmd *cobra.Command, scope, workspaceFlag, output string) error {
+	workspace, err := resolveWorkspace(workspaceFlag)
+	if err != nil {
+		return err
+	}
+	entries, err := collectServers(workspace, scope)
+	if err != nil {
+		return err
+	}
+
+	if output == "json" {
+		if entries == nil {
+			entries = []serverEntry{} // marshal as [], not null
+		}
+		data, err := json.MarshalIndent(entries, "", "  ")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(cmd.OutOrStdout(), string(data))
+		return nil
+	}
+
+	if len(entries) == 0 {
+		fmt.Fprintln(cmd.OutOrStdout(), "No MCP servers configured. Add one with: pw code mcp add")
+		return nil
+	}
+	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
+	lastFile := ""
+	for _, e := range entries {
+		if e.File != lastFile {
+			if lastFile != "" {
+				fmt.Fprintln(w)
+			}
+			status := "shadowed"
+			if e.Active {
+				status = "active"
+			}
+			fmt.Fprintf(w, "%s\t%s\t(%s)\n", e.Scope, e.File, status)
+			lastFile = e.File
+		}
+		fmt.Fprintf(w, "  %s\t%s\t%s\n", e.Name, e.Config.EffectiveType(), serverTarget(e.Config))
+	}
+	return w.Flush()
+}

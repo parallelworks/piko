@@ -12,6 +12,7 @@ var (
 	toolArgsStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	toolResultStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	errorStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Bold(true)
+	warnStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true) // yellow — non-fatal warnings
 	dimStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	statusBarStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	jumpPillStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("8"))

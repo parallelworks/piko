@@ -1,0 +1,538 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+)
+
+// MCPServerInfo is one MCP server's state for the /mcp browser.
+type MCPServerInfo struct {
+	Name       string
+	Connected  bool
+	Connecting bool // a connect/reconnect is in flight
+	Disabled   bool
+	Err        string   // failure reason, when not connected
+	Transport  string   // "stdio", "http", or "sse"
+	Command    string   // stdio command
+	Args       []string // stdio args
+	URL        string   // http/sse endpoint
+	ConfigPath string   // settings file this server is configured in
+	Tools      []MCPToolInfo
+	Prompts    []MCPPromptInfo
+}
+
+// MCPPromptInfo describes one prompt exposed by an MCP server, runnable as a
+// slash command.
+type MCPPromptInfo struct {
+	Name        string // short name, e.g. "pr_review"
+	FullName    string // command name, e.g. "mcp__github__pr_review"
+	Description string
+	Args        []string // declared argument names, in order
+}
+
+// MCPToolInfo describes one tool exposed by an MCP server.
+type MCPToolInfo struct {
+	Name        string // short name, e.g. "list_services"
+	FullName    string // namespaced, e.g. "mcp__parallelworks-dev__list_services"
+	Description string
+	Parameters  map[string]any // JSON Schema
+}
+
+// mcpRefreshMsg re-reads MCP server state after an action (reconnect/disable).
+type mcpRefreshMsg struct{}
+
+func mcpReconnectCmd(agent AgentRunner, name string) tea.Cmd {
+	return func() tea.Msg {
+		agent.ReconnectMCPServer(name)
+		return mcpRefreshMsg{}
+	}
+}
+
+func mcpSetEnabledCmd(agent AgentRunner, name string, enabled bool) tea.Cmd {
+	return func() tea.Msg {
+		agent.SetMCPServerEnabled(name, enabled)
+		return mcpRefreshMsg{}
+	}
+}
+
+// mcpStatusNotice formats the one-line connect/fail announcement for a server.
+func mcpStatusNotice(msg MCPStatusMsg) string {
+	if msg.Err != nil {
+		return "  " + warnStyle.Render("✗ MCP "+msg.Server+" failed") + dimStyle.Render(" — run /mcp for details")
+	}
+	line := fmt.Sprintf("✓ MCP %s connected — %d tool(s)", msg.Server, msg.ToolCount)
+	if msg.PromptCount > 0 {
+		line += fmt.Sprintf(", %d prompt(s)", msg.PromptCount)
+	}
+	return "  " + dimStyle.Render(line)
+}
+
+// mcpPromptResultMsg delivers a rendered MCP prompt command, ready to run as a
+// turn (or the error rendering it). gen guards against a cancelled fetch's late
+// result starting a turn the user no longer expects.
+type mcpPromptResultMsg struct {
+	echo   string // the /command invocation to echo as the user message
+	prompt string
+	err    error
+	gen    int
+}
+
+// fetchMCPPromptCmd renders /name args via the server's prompts/get off the UI
+// goroutine.
+func fetchMCPPromptCmd(ctx context.Context, agent AgentRunner, name, args string, gen int) tea.Cmd {
+	return func() tea.Msg {
+		echo := "/" + name
+		if args != "" {
+			echo += " " + args
+		}
+		prompt, err := agent.ResolveMCPPrompt(ctx, name, args)
+		return mcpPromptResultMsg{echo: echo, prompt: prompt, err: err, gen: gen}
+	}
+}
+
+// confirmToolLabel derives the tool name for a permission prompt; the confirm
+// channel is shared by Bash and MCP tools (MCP previews start with mcp__).
+func confirmToolLabel(command string) string {
+	if strings.HasPrefix(command, "mcp__") {
+		tool, _, _ := strings.Cut(command, " ")
+		return tool
+	}
+	if strings.HasPrefix(command, "ReadFile ") {
+		return "ReadFile"
+	}
+	return "Bash"
+}
+
+// mcpBrowser is the /mcp browser shared by the inline and full-screen TUIs.
+// Depths: 0 server list, 1 server detail + actions, 2 tool list, 3 tool detail.
+type mcpBrowser struct {
+	servers      []MCPServerInfo
+	serverCursor int
+	actionCursor int
+	toolCursor   int
+	depth        int
+}
+
+func (b *mcpBrowser) open(servers []MCPServerInfo) {
+	b.servers = servers
+	b.serverCursor, b.actionCursor, b.toolCursor, b.depth = 0, 0, 0, 0
+}
+
+func (b *mcpBrowser) reset() {
+	b.open(nil)
+}
+
+// refresh re-reads server state after an action and clamps the cursors.
+func (b *mcpBrowser) refresh(agent AgentRunner) {
+	b.servers = agent.MCPServers()
+	if b.serverCursor >= len(b.servers) {
+		b.serverCursor = max(0, len(b.servers)-1)
+	}
+	if s := b.current(); s != nil {
+		if n := len(b.actions(s)); b.actionCursor >= n {
+			b.actionCursor = max(0, n-1)
+		}
+		if b.toolCursor >= len(s.Tools) {
+			b.toolCursor = max(0, len(s.Tools)-1)
+		}
+	}
+}
+
+// handleMCPSelectKey routes browser keys for the full-screen TUI.
+func (m FSModel) handleMCPSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	// pgup/pgdn scroll the transcript behind the browser, matching the other pickers.
+	if m.pageTranscript(msg.String()) {
+		return m, nil
+	}
+	closed, cmd := m.mcp.handleKey(msg, m.agent)
+	if closed {
+		m.state = stateReady
+		m.textarea.Focus()
+		return m.drainQueue(nil)
+	}
+	return m, cmd
+}
+
+// handleKey drives the browser; closed reports it should be dismissed.
+func (b *mcpBrowser) handleKey(msg tea.KeyPressMsg, agent AgentRunner) (closed bool, cmd tea.Cmd) {
+	switch msg.String() {
+	case "esc", "left", "h":
+		if b.depth > 0 {
+			b.depth--
+			return false, nil
+		}
+		b.reset()
+		return true, nil
+	case "q":
+		b.reset()
+		return true, nil
+	case "up", "k":
+		switch b.depth {
+		case 0:
+			if b.serverCursor > 0 {
+				b.serverCursor--
+			}
+		case 1:
+			if b.actionCursor > 0 {
+				b.actionCursor--
+			}
+		case 2:
+			if b.toolCursor > 0 {
+				b.toolCursor--
+			}
+		}
+		return false, nil
+	case "down", "j":
+		switch b.depth {
+		case 0:
+			if b.serverCursor < len(b.servers)-1 {
+				b.serverCursor++
+			}
+		case 1:
+			if s := b.current(); s != nil && b.actionCursor < len(b.actions(s))-1 {
+				b.actionCursor++
+			}
+		case 2:
+			if b.toolCursor < len(b.currentTools())-1 {
+				b.toolCursor++
+			}
+		}
+		return false, nil
+	case "enter", "right", "l":
+		switch b.depth {
+		case 0:
+			b.actionCursor = 0
+			b.depth = 1
+			return false, nil
+		case 1:
+			return false, b.activateAction(agent)
+		case 2:
+			if len(b.currentTools()) > 0 {
+				b.depth = 3
+			}
+			return false, nil
+		}
+		return false, nil
+	}
+	return false, nil
+}
+
+func (b *mcpBrowser) activateAction(agent AgentRunner) tea.Cmd {
+	s := b.current()
+	if s == nil {
+		return nil
+	}
+	actions := b.actions(s)
+	if b.actionCursor < 0 || b.actionCursor >= len(actions) {
+		return nil
+	}
+	// Optimistically reflect the action so the UI transitions instantly; the
+	// command's mcpRefreshMsg later replaces it with the real result.
+	switch actions[b.actionCursor] {
+	case "View tools":
+		b.toolCursor = 0
+		b.depth = 2
+		return nil
+	case "Reconnect":
+		s.Connecting, s.Connected, s.Disabled, s.Err, s.Tools = true, false, false, "", nil
+		b.actionCursor = 0
+		return mcpReconnectCmd(agent, s.Name)
+	case "Enable":
+		s.Connecting, s.Connected, s.Disabled, s.Err, s.Tools = true, false, false, "", nil
+		b.actionCursor = 0
+		return mcpSetEnabledCmd(agent, s.Name, true)
+	case "Disable":
+		s.Connecting, s.Connected, s.Disabled, s.Err, s.Tools = false, false, true, "", nil
+		b.actionCursor = 0
+		return mcpSetEnabledCmd(agent, s.Name, false)
+	}
+	return nil
+}
+
+func (b *mcpBrowser) current() *MCPServerInfo {
+	if b.serverCursor < 0 || b.serverCursor >= len(b.servers) {
+		return nil
+	}
+	return &b.servers[b.serverCursor]
+}
+
+func (b *mcpBrowser) currentTools() []MCPToolInfo {
+	if s := b.current(); s != nil {
+		return s.Tools
+	}
+	return nil
+}
+
+// actions returns the action menu for a server.
+func (b *mcpBrowser) actions(s *MCPServerInfo) []string {
+	var a []string
+	if s.Connected && len(s.Tools) > 0 {
+		a = append(a, "View tools")
+	}
+	a = append(a, "Reconnect")
+	if s.Disabled {
+		a = append(a, "Enable")
+	} else {
+		a = append(a, "Disable")
+	}
+	return a
+}
+
+func (b *mcpBrowser) hint() string {
+	switch b.depth {
+	case 0:
+		return "↑/↓ to navigate · Enter to open · Esc to close"
+	case 1:
+		return "↑/↓ to navigate · Enter to select · Esc to back"
+	case 2:
+		return "↑/↓ to navigate · Enter for details · Esc to back"
+	default:
+		return "Esc to back"
+	}
+}
+
+// view renders the browser at line width w.
+func (b *mcpBrowser) view(w int) string {
+	if len(b.servers) == 0 {
+		return boldStyle.Render("MCP servers") + "\n\n" +
+			dimStyle.Render("  No MCP servers configured. Press esc to close.") + "\n"
+	}
+	switch b.depth {
+	case 0:
+		return b.serverListView(w)
+	case 1:
+		return b.serverDetailView(w)
+	case 2:
+		return b.toolListView(w)
+	default:
+		return b.toolDetailView(w)
+	}
+}
+
+func (b *mcpBrowser) serverListView(w int) string {
+	var out strings.Builder
+	out.WriteString(boldStyle.Render("MCP servers"))
+	out.WriteString("\n\n")
+	for i, s := range b.servers {
+		marker := "  "
+		if i == b.serverCursor {
+			marker = "> "
+		}
+		name := marker + s.Name
+		if i == b.serverCursor {
+			name = boldStyle.Render(name)
+		}
+		// Clamp so a narrow terminal can't go negative and select the verbose
+		// detail-view variant (maxErr < 0 is that sentinel).
+		status := mcpStatusText(s, max(w-lipgloss.Width(marker+s.Name)-1, 8))
+		out.WriteString(name)
+		out.WriteByte(' ')
+		out.WriteString(status)
+		out.WriteByte('\n')
+	}
+	return out.String()
+}
+
+// serverDetailView shows a server's status and config, then its action menu.
+func (b *mcpBrowser) serverDetailView(w int) string {
+	s := b.current()
+	if s == nil {
+		return ""
+	}
+	var out strings.Builder
+	out.WriteString("  " + boldStyle.Render(s.Name+" MCP Server") + "\n\n")
+	out.WriteString(mcpField("Status", mcpStatusText(*s, -1)))
+	if s.Transport != "" {
+		out.WriteString(mcpField("Transport", dimStyle.Render(s.Transport)))
+	}
+	if s.Command != "" {
+		out.WriteString(mcpField("Command", dimStyle.Render(s.Command)))
+		if len(s.Args) > 0 {
+			out.WriteString(mcpField("Args", dimStyle.Render(strings.Join(s.Args, " "))))
+		}
+	}
+	if s.URL != "" {
+		out.WriteString(mcpField("URL", dimStyle.Render(s.URL)))
+	}
+	loc := s.ConfigPath
+	if loc == "" {
+		loc = "(unknown)"
+	}
+	out.WriteString(mcpField("Config location", dimStyle.Render(loc)))
+	if s.Connected {
+		out.WriteString("  " + boldStyle.Render("Tools: ") + dimStyle.Render(fmt.Sprintf("%d tools", len(s.Tools))) + "\n")
+		if n := len(s.Prompts); n > 0 {
+			out.WriteString("  " + boldStyle.Render("Prompts: ") + dimStyle.Render(fmt.Sprintf("%d prompts — run /mcp__%s__<name>", n, s.Name)) + "\n")
+		}
+	}
+
+	// Show the full error for a failed (not merely disabled) server.
+	if !s.Connected && !s.Disabled && s.Err != "" {
+		out.WriteString("\n  " + boldStyle.Render("Error:") + "\n")
+		out.WriteString(errorStyle.Render(mcpWrap(s.Err, w, 2)) + "\n")
+	}
+
+	out.WriteString("\n")
+	for i, act := range b.actions(s) {
+		cursor := "  "
+		if i == b.actionCursor {
+			cursor = "> "
+		}
+		if i == b.actionCursor {
+			out.WriteString(boldStyle.Render(cursor+act) + "\n")
+		} else {
+			out.WriteString(cursor + act + "\n")
+		}
+	}
+	return out.String()
+}
+
+// mcpField renders "  Label:           value" with a bold label and the value as passed.
+func mcpField(label, value string) string {
+	return "  " + boldStyle.Render(fmt.Sprintf("%-17s", label+":")) + value + "\n"
+}
+
+func (b *mcpBrowser) toolListView(w int) string {
+	s := b.current()
+	if s == nil {
+		return ""
+	}
+	var out strings.Builder
+	out.WriteString(boldStyle.Render("MCP · " + s.Name))
+	out.WriteString("\n\n")
+	if len(s.Tools) == 0 {
+		out.WriteString(dimStyle.Render("  No tools. Press esc to go back."))
+		out.WriteString("\n")
+		return out.String()
+	}
+	for i, t := range s.Tools {
+		marker := "  "
+		name := marker + t.Name
+		if i == b.toolCursor {
+			marker = "> "
+			name = boldStyle.Render(marker + t.Name)
+		}
+		out.WriteString(name)
+		out.WriteString("\n")
+		if t.Description != "" {
+			out.WriteString(dimStyle.Render(indentLines(wrapText(t.Description, w-4), "    ")))
+			out.WriteString("\n")
+		}
+	}
+	return out.String()
+}
+
+func (b *mcpBrowser) toolDetailView(w int) string {
+	s := b.current()
+	if s == nil || b.toolCursor >= len(s.Tools) {
+		return ""
+	}
+	t := s.Tools[b.toolCursor]
+
+	var out strings.Builder
+	out.WriteString("  " + boldStyle.Render(t.Name) + "\n")
+	out.WriteString("  " + dimStyle.Render(s.Name) + "\n\n")
+	out.WriteString("  " + boldStyle.Render("Tool name: ") + dimStyle.Render(t.Name) + "\n")
+	out.WriteString("  " + boldStyle.Render("Full name: ") + dimStyle.Render(t.FullName) + "\n\n")
+
+	out.WriteString("  " + boldStyle.Render("Description:") + "\n")
+	if t.Description != "" {
+		out.WriteString(dimStyle.Render(mcpWrap(t.Description, w, 2)) + "\n")
+	} else {
+		out.WriteString("  " + dimStyle.Render("(none)") + "\n")
+	}
+
+	out.WriteString("\n  " + boldStyle.Render("Parameters:") + "\n")
+	out.WriteString(mcpParamsView(t.Parameters, w))
+	return out.String()
+}
+
+// mcpParamsView lists a tool's JSON-Schema parameters as "● name: type", truncating descriptions to width.
+func mcpParamsView(schema map[string]any, w int) string {
+	props, _ := schema["properties"].(map[string]any)
+	if len(props) == 0 {
+		return "    " + dimStyle.Render("(none)") + "\n"
+	}
+	required := map[string]bool{}
+	if req, ok := schema["required"].([]any); ok {
+		for _, r := range req {
+			if name, ok := r.(string); ok {
+				required[name] = true
+			}
+		}
+	}
+	names := make([]string, 0, len(props))
+	for n := range props {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+
+	var out strings.Builder
+	for _, n := range names {
+		p, _ := props[n].(map[string]any)
+		typ, _ := p["type"].(string)
+		pdesc, _ := p["description"].(string)
+		line := "    " + toolDotStyle.Render("●") + " " + boldStyle.Render(n)
+		if typ != "" {
+			line += ": " + dimStyle.Render(typ)
+		}
+		if required[n] {
+			line += boldStyle.Render(" (required)")
+		}
+		descW := w - lipgloss.Width("    ● "+n+": "+typ+" (required)") - 3
+		if pdesc != "" && descW > 8 {
+			line += dimStyle.Render(" — " + truncateLine(pdesc, descW))
+		}
+		out.WriteString(line + "\n")
+	}
+	return out.String()
+}
+
+// mcpStatusText renders a server's status; maxErr < 0 selects the verbose
+// (detail-view) connected/error variants.
+func mcpStatusText(s MCPServerInfo, maxErr int) string {
+	switch {
+	case s.Connecting:
+		return dimStyle.Render("… connecting")
+	case s.Disabled:
+		return dimStyle.Render("⊘ disabled")
+	case s.Connected:
+		if maxErr < 0 {
+			return successStyle.Render("✔ connected")
+		}
+		return dimStyle.Render(fmt.Sprintf("✔ %d tools", len(s.Tools)))
+	case s.Err != "":
+		if maxErr < 0 {
+			return warnStyle.Render("✗ failed")
+		}
+		if maxErr < 8 {
+			maxErr = 8
+		}
+		return errorStyle.Render("✗ " + truncateLine(mcpShortError(s.Err), maxErr))
+	default:
+		return dimStyle.Render("… connecting")
+	}
+}
+
+// mcpShortError reduces a wrapped Go error to its root cause (the last
+// ": "-delimited segment), e.g. "connection refused".
+func mcpShortError(msg string) string {
+	if i := strings.LastIndex(msg, ": "); i >= 0 {
+		return msg[i+2:]
+	}
+	return msg
+}
+
+// mcpWrap word-wraps text to width w with a left indent.
+func mcpWrap(text string, w, indent int) string {
+	w -= indent
+	if w < 20 {
+		w = 20
+	}
+	return indentLines(wrapText(text, w), strings.Repeat(" ", indent))
+}

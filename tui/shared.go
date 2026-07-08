@@ -25,6 +25,8 @@ const (
 	stateConfirm
 	stateSessionSelect
 	stateSettings
+	stateLoadingPrompt // an MCP prompt command is being rendered server-side
+	stateMCPSelect
 )
 
 // AgentRunner is the interface the TUI uses to drive the agent.
@@ -87,6 +89,16 @@ type AgentRunner interface {
 	LoadInputHistory() []string
 	// AppendInputHistory persists a submitted prompt for recall in later runs.
 	AppendInputHistory(text string)
+
+	// MCP server management for the /mcp browser.
+	MCPServers() []MCPServerInfo
+	ReconnectMCPServer(name string)
+	SetMCPServerEnabled(name string, enabled bool)
+	// MCPPromptCommands returns palette entries for connected servers' prompts.
+	MCPPromptCommands() []SlashCommandInfo
+	// ResolveMCPPrompt renders the MCP prompt behind /mcp__<server>__<prompt>
+	// with space-separated args into prompt text (blocking).
+	ResolveMCPPrompt(ctx context.Context, name, args string) (string, error)
 }
 
 // HistoryItem is one renderable entry of the conversation, used when a resumed

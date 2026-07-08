@@ -53,7 +53,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	case stateReady, stateStreaming, stateToolExec, stateShellExec:
 		return tea.MouseModeAllMotion
 	case stateAskUser, stateConfirm,
-		stateSettings, stateModelSelect, stateAllocationSelect, stateSessionSelect:
+		stateSettings, stateModelSelect, stateAllocationSelect, stateSessionSelect, stateMCPSelect:
 		// Overlays report the wheel so it scrolls the transcript behind them, but no
 		// drag motion, so their own keys and native select aren't fought over.
 		return tea.MouseModeCellMotion

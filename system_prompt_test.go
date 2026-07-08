@@ -32,7 +32,7 @@ func TestBuildSystemPromptOmitsAttributionWhenDisabled(t *testing.T) {
 	setTestHome(t)
 
 	ws := t.TempDir()
-	cfgDir := filepath.Join(ws, ".pw", "code")
+	cfgDir := filepath.Join(ws, ".agents")
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}

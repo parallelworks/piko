@@ -22,6 +22,17 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleSearchKey(msg)
 	}
 
+	// Esc or ctrl+c cancels an in-flight MCP prompt fetch; the generation bump
+	// makes the late result a no-op.
+	if m.state == stateLoadingPrompt && (msg.String() == "esc" || msg.String() == "ctrl+c") {
+		m.mcpPromptGen++
+		m.state = stateReady
+		m.textarea.Focus()
+		m.addNotice("  (mcp prompt cancelled)", dimStyle)
+		m.rebuild()
+		return m.drainQueue(nil)
+	}
+
 	switch msg.String() {
 	case "ctrl+c":
 		if m.state == stateStreaming || m.state == stateToolExec {
@@ -68,6 +79,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.state == stateSessionSelect {
 		return m.handleSessionSelectKey(msg)
+	}
+	if m.state == stateMCPSelect {
+		return m.handleMCPSelectKey(msg)
 	}
 	if m.state == stateSettings {
 		return m.handleSettingsKey(msg)

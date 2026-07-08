@@ -47,12 +47,20 @@ func (m FSModel) footerView() string {
 		b.WriteString(m.spinner.View() + " Fetching allocations...\n")
 	case stateLoadingModels:
 		b.WriteString(m.spinner.View() + " Fetching models...\n")
+	case stateLoadingPrompt:
+		b.WriteString(m.spinner.View() + " Running MCP prompt...\n")
 	case stateModelSelect:
 		b.WriteString(m.modelSelectView())
 	case stateAllocationSelect:
 		b.WriteString(m.allocationSelectView())
 	case stateSessionSelect:
 		b.WriteString(m.fsSessionPickerView())
+	case stateMCPSelect:
+		// Lead with the accent rule so the panel reads like the other footer menus.
+		// Clamp the body so a tall view (long tool list/detail) leaves the transcript some room.
+		b.WriteString(panelRule(m.width) + "\n\n")
+		b.WriteString(clampLines(m.mcp.view(m.lineW()), max(3, m.height-7)) + "\n")
+		b.WriteString(dimStyle.Render("  "+m.mcp.hint()) + "\n")
 	case stateSettings:
 		b.WriteString(m.settingsView(m.settingsCursor, m.width, m.height))
 	case stateAskUser:
@@ -224,12 +232,12 @@ const confirmHint = "↑/↓ navigate · enter select · esc deny"
 // confirmView keeps the whole prompt in one footer panel so transcript content
 // can't wedge between its details and its options.
 func (m FSModel) confirmView(width int) string {
-	tool, command := "Bash", m.confirmCommand
+	command := m.confirmCommand
 	if path, ok := strings.CutPrefix(command, "ReadFile "); ok {
-		tool, command = "ReadFile", path
+		command = path
 	}
 	var body strings.Builder
-	body.WriteString(dimStyle.Render("  Tool          ") + tool + "\n")
+	body.WriteString(dimStyle.Render("  Tool          ") + confirmToolLabel(m.confirmCommand) + "\n")
 	body.WriteString(dimStyle.Render("  Mode          ") + m.agent.PermissionModeString() + "\n")
 	body.WriteString(dimStyle.Render("  Reason        ") + m.confirmReason + "\n")
 	body.WriteString(dimStyle.Render("  Command       ") + command + "\n")

@@ -80,6 +80,15 @@ type agentErrorMsg struct {
 	Err error
 }
 
+// MCPStatusMsg announces the outcome of connecting to one MCP server, sent as
+// servers resolve in the background.
+type MCPStatusMsg struct {
+	Server      string
+	ToolCount   int
+	PromptCount int
+	Err         error
+}
+
 // AskOption is one selectable choice in a structured AskUserQuestion.
 type AskOption struct {
 	Label       string

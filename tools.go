@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
@@ -37,11 +39,15 @@ type resultTool interface {
 	ExecuteResult(ctx context.Context, args json.RawMessage) (ToolResult, error)
 }
 
-// ToolRegistry holds all registered tools and dispatches execution.
+// ToolRegistry holds all registered tools and dispatches execution. Tools may
+// be added concurrently (e.g. MCP servers connecting in the background), so the
+// tools map is guarded by mu.
 type ToolRegistry struct {
-	tools     map[string]ToolImpl
-	workspace string
-	engine    *permissions.Engine
+	mu               sync.RWMutex
+	tools            map[string]ToolImpl
+	workspace        string
+	engine           *permissions.Engine
+	confirmDangerous func(command, reason string) (allowed bool, feedback string)
 }
 
 // ToolRegistryConfig holds options for creating a tool registry.
@@ -50,15 +56,17 @@ type ToolRegistryConfig struct {
 	Engine           *permissions.Engine
 	ConfirmDangerous func(command, reason string) (allowed bool, feedback string)
 	AskUser          AskUserFunc
-	AddDirs          []string // extra directories approved for outside-workspace reads
+	ExtraTools       []ToolImpl // tools from external sources (e.g. MCP servers)
+	AddDirs          []string   // extra directories approved for outside-workspace reads
 }
 
 // NewToolRegistry creates a registry with all built-in tools.
 func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	r := &ToolRegistry{
-		tools:     make(map[string]ToolImpl),
-		workspace: cfg.Workspace,
-		engine:    cfg.Engine,
+		tools:            make(map[string]ToolImpl),
+		workspace:        cfg.Workspace,
+		engine:           cfg.Engine,
+		confirmDangerous: cfg.ConfirmDangerous,
 	}
 	r.register(&BashTool{
 		workspace:        cfg.Workspace,
@@ -78,11 +86,35 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	r.register(&AskUserTool{askUser: cfg.AskUser})
 	r.register(&TodoWriteTool{})
 	r.register(&WebFetchTool{})
+	for _, t := range cfg.ExtraTools {
+		r.register(t)
+	}
 	return r
 }
 
 func (r *ToolRegistry) register(t ToolImpl) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.tools[t.Name()] = t
+}
+
+// AddTools registers tools discovered after construction (e.g. from MCP servers
+// that finished connecting in the background). Safe to call concurrently.
+func (r *ToolRegistry) AddTools(tools []ToolImpl) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, t := range tools {
+		r.tools[t.Name()] = t
+	}
+}
+
+// RemoveTools unregisters tools by name (e.g. when an MCP server is disabled).
+func (r *ToolRegistry) RemoveTools(names []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, n := range names {
+		delete(r.tools, n)
+	}
 }
 
 // approvedDirSet canonicalizes --add-dir entries into the approved-dirs set.
@@ -103,6 +135,8 @@ func approvedDirSet(dirs []string) map[string]bool {
 
 // Definitions returns the tool definitions in OpenAI function-calling format.
 func (r *ToolRegistry) Definitions() []parallelworks.Tool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
 	defs := make([]parallelworks.Tool, 0, len(r.tools))
 	for _, t := range r.tools {
 		defs = append(defs, parallelworks.Tool{
@@ -118,7 +152,9 @@ func (r *ToolRegistry) Definitions() []parallelworks.Tool {
 }
 
 func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall) (ToolResult, error) {
+	r.mu.RLock()
 	t, ok := r.tools[call.Function.Name]
+	r.mu.RUnlock()
 	if !ok {
 		return TextResult(fmt.Sprintf("Error: unknown tool %q", call.Function.Name)), nil
 	}
@@ -128,7 +164,16 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	if !d.Allow {
 		return TextResult(fmt.Sprintf("Error: %s", d.Reason)), nil
 	}
-	// Bash handles NeedsConfirm internally, so the registry does not re-handle it here.
+	// Bash handles its own NeedsConfirm internally; MCP tools confirm here.
+	if d.NeedsConfirm && strings.HasPrefix(call.Function.Name, permissions.MCPToolPrefix) {
+		if r.confirmDangerous == nil {
+			return TextResult(fmt.Sprintf("Error: %s requires confirmation but cannot prompt in this mode — re-run with --allowedTools %s or --permission-mode bypass-permissions.", call.Function.Name, call.Function.Name)), nil
+		}
+		allowed, feedback := r.confirmDangerous(mcpConfirmPreview(call.Function.Name, args), d.Reason)
+		if !allowed {
+			return TextResult(denyMessage("Error: user denied MCP tool call", feedback)), nil
+		}
+	}
 	if rt, ok := t.(resultTool); ok {
 		res, err := rt.ExecuteResult(ctx, args)
 		if err != nil {
@@ -141,6 +186,19 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		return TextResult(fmt.Sprintf("Error executing %s: %s", call.Function.Name, err.Error())), nil
 	}
 	return TextResult(result), nil
+}
+
+// mcpConfirmPreview renders a short tool-name + truncated-args label for the confirmation prompt.
+func mcpConfirmPreview(name string, args json.RawMessage) string {
+	a := strings.TrimSpace(string(args))
+	if a == "" || a == "{}" {
+		return name
+	}
+	const max = 200
+	if len(a) > max {
+		a = a[:max] + "…"
+	}
+	return name + " " + a
 }
 
 // parseArgs unmarshals a tool's raw JSON arguments into T.

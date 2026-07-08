@@ -25,6 +25,14 @@ type stubAgent struct {
 	attribution        bool
 	autoScrollDisabled bool // AutoScrollEnabled defaults on, so track the off state
 	reduceMotion       bool
+
+	mcpServers     []MCPServerInfo
+	reconnected    []string        // captures ReconnectMCPServer calls
+	enabled        map[string]bool // captures SetMCPServerEnabled calls
+	mcpPromptCmds  []SlashCommandInfo
+	promptText     string   // returned by ResolveMCPPrompt
+	promptErr      error    // returned by ResolveMCPPrompt
+	promptResolved []string // captures ResolveMCPPrompt invocations as "name|args"
 }
 
 func (s *stubAgent) RunShellCommand(_ context.Context, command string) (string, error) {
@@ -90,4 +98,20 @@ func (s *stubAgent) SearchFiles(query string) []string {
 		}
 	}
 	return out
+}
+
+func (s *stubAgent) MCPServers() []MCPServerInfo { return s.mcpServers }
+func (s *stubAgent) ReconnectMCPServer(name string) {
+	s.reconnected = append(s.reconnected, name)
+}
+func (s *stubAgent) SetMCPServerEnabled(name string, enabled bool) {
+	if s.enabled == nil {
+		s.enabled = map[string]bool{}
+	}
+	s.enabled[name] = enabled
+}
+func (s *stubAgent) MCPPromptCommands() []SlashCommandInfo { return s.mcpPromptCmds }
+func (s *stubAgent) ResolveMCPPrompt(_ context.Context, name, args string) (string, error) {
+	s.promptResolved = append(s.promptResolved, name+"|"+args)
+	return s.promptText, s.promptErr
 }

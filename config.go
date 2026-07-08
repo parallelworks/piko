@@ -9,25 +9,50 @@ import (
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
-// LoadSettings loads code agent settings from ~/pw/settings.json
-// and optional workspace-local overrides.
+// LoadSettings loads code-agent settings — global (~/.config/agents/settings.json)
+// then workspace overrides — with MCP servers also read from <workspace>/.mcp.json.
+// Project files prefer <workspace>/.agents/, falling back to legacy <workspace>/.pw/code/.
 func LoadSettings(workspace string) settings.CodeSettings {
-	// Load from ~/pw/settings.json.
 	base := settings.LoadCode()
 
-	// Project-level override: <workspace>/.pw/code/settings.json
-	projectPath := filepath.Join(workspace, ".pw", "code", "settings.json")
-	if proj := loadLocalCodeSettings(projectPath); proj != nil {
+	// MCP servers from the cross-tool standard <workspace>/.mcp.json.
+	if mcp := loadLocalCodeSettings(filepath.Join(workspace, ".mcp.json")); mcp != nil {
+		mergeCodeSettings(&base, mcp)
+	}
+	if proj := loadLocalCodeSettings(projectSettingsPath(workspace, "settings.json")); proj != nil {
 		mergeCodeSettings(&base, proj)
 	}
-
-	// Local override: <workspace>/.pw/code/settings.local.json
-	localPath := filepath.Join(workspace, ".pw", "code", "settings.local.json")
-	if local := loadLocalCodeSettings(localPath); local != nil {
+	if local := loadLocalCodeSettings(projectSettingsPath(workspace, "settings.local.json")); local != nil {
 		mergeCodeSettings(&base, local)
 	}
 
 	return base
+}
+
+// projectSettingsPath returns the effective workspace config file for name:
+// <workspace>/.agents/<name> when present, else the legacy <workspace>/.pw/code/<name>.
+func projectSettingsPath(workspace, name string) string {
+	return settings.ProjectSettingsPath(workspace, name)
+}
+
+// MCPConfigPath returns the file that supplies the effective mcpServers map
+// (local > project > .mcp.json > global precedence), or "" when none configure any.
+func MCPConfigPath(workspace string) string {
+	for _, p := range []string{
+		projectSettingsPath(workspace, "settings.local.json"),
+		projectSettingsPath(workspace, "settings.json"),
+		filepath.Join(workspace, ".mcp.json"),
+	} {
+		if s := loadLocalCodeSettings(p); s != nil && len(s.MCPServers) > 0 {
+			return p
+		}
+	}
+	if base := settings.LoadCode(); len(base.MCPServers) > 0 {
+		if p, err := settings.FilePath(); err == nil {
+			return p
+		}
+	}
+	return ""
 }
 
 // SaveLastModel persists the last-used model via the shared settings package.
@@ -114,6 +139,9 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	}
 	if override.IncludeCoAuthoredBy != nil {
 		base.IncludeCoAuthoredBy = override.IncludeCoAuthoredBy
+	}
+	if len(override.MCPServers) > 0 {
+		base.MCPServers = override.MCPServers
 	}
 	if override.AutoScroll != nil {
 		base.AutoScroll = override.AutoScroll

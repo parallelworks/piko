@@ -24,6 +24,7 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 	for _, st := range []agentState{
 		stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser,
 		stateConfirm, stateLoadingAllocations, stateModelSelect, stateSessionSelect,
+		stateMCPSelect,
 		stateSettings,
 	} {
 		m.state = st
@@ -50,7 +51,7 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 	// scrolls the transcript behind them, but not drag motion.
 	for _, st := range []agentState{
 		stateConfirm, stateAskUser,
-		stateSettings, stateModelSelect, stateAllocationSelect, stateSessionSelect,
+		stateSettings, stateModelSelect, stateAllocationSelect, stateSessionSelect, stateMCPSelect,
 	} {
 		m.state = st
 		if got := m.View().MouseMode; got != tea.MouseModeCellMotion {

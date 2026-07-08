@@ -17,10 +17,12 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/mcp"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/lib"
 	"github.com/parallelworks/core/cmd/cli/lib/templates"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/banner"
 	parallelworks "github.com/parallelworks/sdk/go/v7" //nolint:revive // needed for ChatMessage type
 	"github.com/spf13/cobra"
@@ -77,6 +79,7 @@ var Cmd = &cobra.Command{
 }
 
 func init() {
+	Cmd.AddCommand(mcp.Cmd)
 	Cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model ID, e.g. alice:openai/gpt-5.2 or org:openai/gpt-5.2 (run 'pw ai models ls' to list)")
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
 	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "One-shot prompt (non-interactive)")
@@ -237,11 +240,11 @@ func run(cmd *cobra.Command, args []string) error {
 		if chats.IsOrgModel(flagModel) && flagAllocation == "" {
 			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s code' without --prompt to browse available allocations interactively.", lib.ProgramName())
 		}
-		return runOneShot(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages)
+		return runOneShot(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages, settings.MCPServers)
 	}
 
 	// Interactive TUI mode.
-	return runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages, resumePicker)
+	return runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages, resumePicker, settings.MCPServers)
 }
 
 // ChatMessageAlias is re-exported for session loading.
@@ -282,7 +285,7 @@ func slashCommandInfos(custom map[string]CustomCommand) []tui.SlashCommandInfo {
 	return infos
 }
 
-func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeSession *Session, resumeMessages []ChatMessageAlias) error {
+func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeSession *Session, resumeMessages []ChatMessageAlias, mcpServers map[string]settings.MCPServerConfig) error {
 	agent := NewAgent(AgentConfig{
 		Client:        sdkClient,
 		Model:         flagModel,
@@ -295,6 +298,8 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 		CompactAt:     compactAt,
 		MaxTurnTokens: maxTurnTokens,
 		DisableTools:  flagNoTools,
+		MCPServers:    mcpServers,
+		MCPConfigPath: MCPConfigPath(ws),
 		OnContent: func(chunk string) {
 			if flagOutputFormat == "text" {
 				fmt.Print(chunk)
@@ -319,6 +324,7 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 			}
 		},
 	})
+	defer agent.Close()
 
 	// Restore before prepending the system prompt: SetMessages replaces the whole history and the prompt is not persisted.
 	if len(resumeMessages) > 0 {
@@ -329,6 +335,13 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 	if resumeSession != nil {
 		agent.SeedSessionHeader(resumeSession)
 	}
+	// One-shot has a single turn, so connect MCP servers synchronously — otherwise their tools wouldn't be ready in time.
+	// No TUI here, so report failures to stderr.
+	agent.ConnectMCP(ctx, func(server string, _, _ int, err error) {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "MCP server %q failed: %v\n", server, err)
+		}
+	})
 	sysPrompt := BuildSystemPrompt(ws, mode, agent.Tools())
 	agent.SetSystemPrompt(sysPrompt)
 
@@ -348,7 +361,7 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 	return nil
 }
 
-func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeSession *Session, resumeMessages []ChatMessageAlias, resumePicker bool) error {
+func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeSession *Session, resumeMessages []ChatMessageAlias, resumePicker bool, mcpServers map[string]settings.MCPServerConfig) error {
 	var prog *tea.Program
 
 	customCmds := LoadCustomCommands(ws)
@@ -366,7 +379,10 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 		MaxTurnTokens:  maxTurnTokens,
 		DisableTools:   flagNoTools,
 		CustomCommands: customCmds,
+		MCPServers:     mcpServers,
+		MCPConfigPath:  MCPConfigPath(ws),
 	})
+	defer agent.Close()
 
 	// Set callbacks after agent creation (they reference both agent and prog).
 	agent.SetCallbacks(AgentCallbacks{})
@@ -446,6 +462,13 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 	m := tui.NewFullscreenModel(cfg)
 
 	prog = tea.NewProgram(m, tea.WithContext(ctx))
+
+	// Connect MCP servers in the background (with retry) so startup isn't
+	// blocked; each server's tools appear and its status is announced as it resolves.
+	agent.ConnectMCPBackground(ctx, func(server string, toolCount, promptCount int, err error) {
+		prog.Send(tui.MCPStatusMsg{Server: server, ToolCount: toolCount, PromptCount: promptCount, Err: err})
+	})
+
 	if _, err := prog.Run(); err != nil {
 		return err
 	}

@@ -1,0 +1,147 @@
+package mcp
+
+import (
+	"bytes"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/settings"
+)
+
+// fixtureWorkspace writes servers at the user and project scopes; local scope
+// is left empty so .mcp.json is the effective file.
+func fixtureWorkspace(t *testing.T) string {
+	t.Helper()
+	ws := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	global, err := settings.FilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.UpsertMCPServerAt(global, "globalsrv", settings.MCPServerConfig{Command: "gcmd"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.UpsertMCPServerAt(filepath.Join(ws, ".mcp.json"), "projsrv", settings.MCPServerConfig{URL: "https://p.test/mcp", Type: "http"}); err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
+func TestCollectServers(t *testing.T) {
+	ws := fixtureWorkspace(t)
+
+	entries, err := collectServers(ws, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 servers, got %+v", entries)
+	}
+	byName := map[string]serverEntry{}
+	for _, e := range entries {
+		byName[e.Name] = e
+	}
+	if e := byName["globalsrv"]; e.Scope != scopeUser || e.Active {
+		t.Errorf("globalsrv should be user-scope and shadowed: %+v", e)
+	}
+	if e := byName["projsrv"]; e.Scope != scopeProject || !e.Active {
+		t.Errorf("projsrv should be project-scope and active: %+v", e)
+	}
+
+	// Scope filter narrows to one file; invalid scope errors.
+	entries, err = collectServers(ws, scopeUser)
+	if err != nil || len(entries) != 1 || entries[0].Name != "globalsrv" {
+		t.Errorf("user filter: %+v, %v", entries, err)
+	}
+	if _, err := collectServers(ws, "bogus"); err == nil {
+		t.Error("invalid scope should error")
+	}
+}
+
+// execMCP runs one invocation on a fresh command tree (cobra executes from the
+// tree root, and pflag keeps parse state per tree).
+func execMCP(out *bytes.Buffer, args ...string) error {
+	if out == nil {
+		out = &bytes.Buffer{}
+	}
+	cmd := NewCmd()
+	cmd.SetOut(out)
+	cmd.SetErr(out)
+	cmd.SetArgs(args)
+	return cmd.Execute()
+}
+
+func TestListCommandJSON(t *testing.T) {
+	ws := fixtureWorkspace(t)
+
+	var out bytes.Buffer
+	if err := execMCP(&out, "list", "-w", ws, "-o", "json"); err != nil {
+		t.Fatal(err)
+	}
+	var entries []serverEntry
+	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+		t.Fatalf("invalid JSON output: %v\n%s", err, out.String())
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries, got %d", len(entries))
+	}
+}
+
+func TestGetCommand(t *testing.T) {
+	ws := fixtureWorkspace(t)
+
+	var out bytes.Buffer
+	if err := execMCP(&out, "get", "-w", ws, "projsrv"); err != nil {
+		t.Fatal(err)
+	}
+	var entry serverEntry
+	if err := json.Unmarshal(out.Bytes(), &entry); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, out.String())
+	}
+	if entry.Name != "projsrv" || !entry.Active || entry.Config.URL != "https://p.test/mcp" {
+		t.Errorf("unexpected entry: %+v", entry)
+	}
+
+	if err := execMCP(nil, "get", "-w", ws, "nosuch"); err == nil || !strings.Contains(err.Error(), "no MCP server named") {
+		t.Errorf("expected not-found error, got %v", err)
+	}
+}
+
+func TestRemoveCommand(t *testing.T) {
+	ws := fixtureWorkspace(t)
+	// Define the same name at two scopes to exercise disambiguation.
+	if err := settings.UpsertMCPServerAt(filepath.Join(ws, ".agents", "settings.json"), "projsrv", settings.MCPServerConfig{Command: "dup"}); err != nil {
+		t.Fatal(err)
+	}
+
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := execMCP(&out, append([]string{"remove"}, args...)...)
+		return out.String(), err
+	}
+
+	// Ambiguous without --scope on a non-TTY.
+	if _, err := run("-w", ws, "projsrv"); err == nil || !strings.Contains(err.Error(), "multiple files") {
+		t.Fatalf("expected disambiguation error, got %v", err)
+	}
+
+	// --scope removes from exactly that file.
+	out, err := run("-w", ws, "--scope", "agents", "projsrv")
+	if err != nil || !strings.Contains(out, "Removed MCP server") {
+		t.Fatalf("scoped remove failed: %v\n%s", err, out)
+	}
+	if servers, _ := settings.LoadMCPServersFrom(filepath.Join(ws, ".mcp.json")); servers["projsrv"].URL == "" {
+		t.Error("wrong file modified: .mcp.json entry should survive")
+	}
+
+	// Now unambiguous.
+	if _, err := run("-w", ws, "projsrv"); err != nil {
+		t.Fatalf("unambiguous remove failed: %v", err)
+	}
+	if _, err := run("-w", ws, "projsrv"); err == nil {
+		t.Error("removing a gone server should error")
+	}
+}

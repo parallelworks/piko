@@ -19,17 +19,19 @@ type CustomCommand struct {
 }
 
 // commandDirs returns the directories scanned for custom command files, in
-// precedence order (project, then user, then a Claude Code fallback). The legacy
-// ~/.pw/code/commands is migrated on first access and kept as a read fallback.
+// precedence order: project, then user, then a Claude Code drop-in fallback. The
+// legacy ~/.config/pw/code/commands is migrated to the agents dir on first access;
+// the older .pw/code/commands dirs stay readable as fallbacks.
 func commandDirs(workspace string) []string {
 	var dirs []string
 	if workspace != "" {
+		dirs = append(dirs, filepath.Join(workspace, ".agents", "commands"))
 		dirs = append(dirs, filepath.Join(workspace, ".pw", "code", "commands"))
 	}
 	home, homeErr := os.UserHomeDir()
-	if newDir, err := paths.ConfigFile("code", "commands"); err == nil {
-		if homeErr == nil {
-			_, _ = paths.MigrateDir(filepath.Join(home, ".pw", "code", "commands"), newDir)
+	if newDir, err := paths.ConfigFileFor("agents", "commands"); err == nil {
+		if oldDir, derr := paths.ConfigFile("code", "commands"); derr == nil {
+			_, _ = paths.MigrateDir(oldDir, newDir)
 		}
 		dirs = append(dirs, newDir)
 	}

@@ -1,0 +1,93 @@
+package mcp
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/huh"
+	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/spf13/cobra"
+)
+
+func newRemoveCmd() *cobra.Command {
+	var scope, workspace string
+	cmd := &cobra.Command{
+		Use:     "remove [flags] <name>",
+		Aliases: []string{"rm"},
+		Short:   "Remove an MCP server",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runRemove(cmd, args[0], scope, workspace)
+		},
+	}
+	f := cmd.Flags()
+	f.StringVar(&scope, "scope", "", "Config file to remove from: user, project, agents, or local")
+	f.StringVarP(&workspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
+	return cmd
+}
+
+func runRemove(cmd *cobra.Command, name, scope, workspaceFlag string) error {
+	workspace, err := resolveWorkspace(workspaceFlag)
+	if err != nil {
+		return err
+	}
+	entries, err := collectServers(workspace, scope)
+	if err != nil {
+		return err
+	}
+	var defining []serverEntry
+	for _, e := range entries {
+		if e.Name == name {
+			defining = append(defining, e)
+		}
+	}
+	if len(defining) == 0 {
+		if scope != "" {
+			return fmt.Errorf("no MCP server named %q in the %s config file", name, scope)
+		}
+		return fmt.Errorf("no MCP server named %q found", name)
+	}
+
+	targets := defining
+	if len(defining) > 1 {
+		if !isInteractiveTerminal() {
+			var files []string
+			for _, e := range defining {
+				files = append(files, fmt.Sprintf("%s (%s)", e.Scope, e.File))
+			}
+			return fmt.Errorf("%q is defined in multiple files: %s — pass --scope to pick one", name, strings.Join(files, ", "))
+		}
+		const all = "all of them"
+		opts := make([]huh.Option[string], 0, len(defining)+1)
+		for _, e := range defining {
+			opts = append(opts, huh.NewOption(fmt.Sprintf("%s (%s)", e.Scope, e.File), e.Scope))
+		}
+		opts = append(opts, huh.NewOption(all, all))
+		choice := ""
+		if err := promptErr(huh.NewSelect[string]().
+			Title(fmt.Sprintf("%q is defined in multiple files. Remove from:", name)).
+			Options(opts...).
+			Value(&choice).Run()); err != nil {
+			return err
+		}
+		if choice != all {
+			targets = nil
+			for _, e := range defining {
+				if e.Scope == choice {
+					targets = append(targets, e)
+				}
+			}
+		}
+	}
+
+	for _, e := range targets {
+		removed, err := settings.RemoveMCPServerAt(e.File, name)
+		if err != nil {
+			return err
+		}
+		if removed {
+			fmt.Fprintf(cmd.OutOrStdout(), "Removed MCP server %q from %s\n", name, e.File)
+		}
+	}
+	return nil
+}

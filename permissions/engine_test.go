@@ -17,6 +17,8 @@ func TestCapabilityFor(t *testing.T) {
 		"WebFetch":     CapRead,
 		"Skill":        CapRead,
 		"lsp_hover":    CapRead,
+
+		"mcp__example__sample_tool": CapMCP,
 	}
 	for tool, want := range cases {
 		if got := CapabilityFor(tool); got != want {
@@ -57,6 +59,11 @@ func TestEngineDecide(t *testing.T) {
 		{"plan/edit-plansdir", ModePlan, "EditFile", `{"path":"docs/plans/x.md"}`, true, false, ""},
 		{"plan/edit-src", ModePlan, "EditFile", `{"path":"src/main.go"}`, false, false, "plan files"},
 		{"plan/write-planmd", ModePlan, "WriteFile", `{"file_path":"plan.md"}`, true, false, ""},
+
+		{"ro/mcp", ModeReadOnly, "mcp__x__t", `{}`, false, false, "read-only"},
+		{"ae/mcp", ModeAcceptEdits, "mcp__x__t", `{}`, true, true, "MCP tool"},
+		{"bypass/mcp", ModeBypass, "mcp__x__t", `{}`, true, false, ""},
+		{"plan/mcp", ModePlan, "mcp__x__t", `{}`, false, false, "plan mode"},
 	}
 	e := NewEngine(ModeReadOnly, nil)
 	for _, tt := range tests {
@@ -90,6 +97,16 @@ func TestDecideAllowlistIgnoredInPlan(t *testing.T) {
 	e := NewEngine(ModePlan, NewAllowlist([]string{"Bash(git status:*)"}))
 	if d := e.Decide("Bash", json.RawMessage(`{"command":"git status"}`)); d.Allow {
 		t.Errorf("plan mode must deny Bash even when allowlisted, got %+v", d)
+	}
+}
+
+func TestDecideAllowlistMCP(t *testing.T) {
+	e := NewEngine(ModeAcceptEdits, NewAllowlist([]string{"mcp__example__sample_tool"}))
+	if d := e.Decide("mcp__example__sample_tool", json.RawMessage(`{}`)); !d.Allow || d.NeedsConfirm {
+		t.Errorf("allowlisted MCP tool: got %+v, want allowed without confirm", d)
+	}
+	if d := e.Decide("mcp__example__other", json.RawMessage(`{}`)); !d.Allow || !d.NeedsConfirm {
+		t.Errorf("non-allowlisted MCP tool in accept-edits should need confirm, got %+v", d)
 	}
 }
 

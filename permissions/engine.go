@@ -2,6 +2,7 @@ package permissions
 
 import (
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 )
 
@@ -22,13 +23,20 @@ const (
 	CapEdit
 	// CapBash covers tools that execute shell commands.
 	CapBash
+	// CapMCP covers tools provided by external MCP servers.
+	CapMCP
 )
 
+// MCPToolPrefix namespaces tools discovered from MCP servers: mcp__<server>__<tool>.
+const MCPToolPrefix = "mcp__"
+
 func CapabilityFor(tool string) Capability {
-	switch tool {
-	case "WriteFile", "EditFile", "NotebookEdit":
+	switch {
+	case strings.HasPrefix(tool, MCPToolPrefix):
+		return CapMCP
+	case tool == "WriteFile" || tool == "EditFile" || tool == "NotebookEdit":
 		return CapEdit
-	case "Bash":
+	case tool == "Bash":
 		return CapBash
 	default:
 		return CapRead
@@ -101,6 +109,9 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 		case CapBash:
 			// Bash surfaces a confirmation in accept-edits mode.
 			return Decision{Allow: true, NeedsConfirm: true, Reason: "shell command"}
+		case CapMCP:
+			// External MCP tools require confirmation unless allowlisted.
+			return Decision{Allow: true, NeedsConfirm: true, Reason: "MCP tool"}
 		}
 	}
 	return Decision{Allow: false, Reason: "unknown permission mode"}

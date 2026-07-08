@@ -13,10 +13,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/internal/env"
 	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -45,6 +47,16 @@ type Agent struct {
 	interacted      bool // a turn ran or a session was resumed this run
 
 	customCommands map[string]CustomCommand
+
+	mcpManager   *mcpclient.Manager            // nil when no MCP servers are configured
+	mcpMu        sync.Mutex                    // guards mcpTools, mcpPrompts, mcpStatus, and the tools-registry swap
+	mcpTools     []ToolImpl                    // tools discovered from MCP servers, reused across registry rebuilds
+	mcpPrompts   map[string][]mcpclient.Prompt // prompts discovered from MCP servers, invocable as slash commands
+	mcpStatus    map[string]*tui.MCPServerInfo // per-server connection state for /mcp
+	mcpGen       map[string]int                // per-server action counter; a stale reconnect won't override a newer action
+	mcpConnMu    map[string]*sync.Mutex        // per-server dial+apply lock (guarded by mcpMu); a stale path can only close its own session
+	mcpInitDone  chan struct{}                 // closed when the initial MCP connect round finishes; nil when no servers
+	mcpReadyOnce sync.Once                     // guards closing mcpInitDone exactly once
 
 	fileList     []string  // cached workspace file list for the @ picker
 	fileListOnce sync.Once // guards the one-time workspace walk
@@ -77,6 +89,8 @@ type AgentConfig struct {
 	CompactAt      int64 // auto-compaction token threshold (0 = default)
 	MaxTurnTokens  int64 // per-turn token budget (0 = unlimited)
 	CustomCommands map[string]CustomCommand
+	MCPServers     map[string]settings.MCPServerConfig
+	MCPConfigPath  string // settings file the MCP servers came from (for /mcp display)
 
 	OnContent        func(string)
 	OnToolStart      func(name string, args string)
@@ -108,6 +122,27 @@ func NewAgent(cfg AgentConfig) *Agent {
 		askUser:          cfg.AskUser,
 	}
 
+	// Servers connect later via ConnectMCP so startup never blocks; failures
+	// surface via the status callback and /mcp, never to the TUI-corrupting stderr.
+	if len(cfg.MCPServers) > 0 {
+		a.mcpManager = mcpclient.NewManager(cfg.MCPServers, nil)
+		a.mcpInitDone = make(chan struct{})
+		a.mcpGen = make(map[string]int, len(cfg.MCPServers))
+		a.mcpConnMu = make(map[string]*sync.Mutex, len(cfg.MCPServers))
+		a.mcpPrompts = make(map[string][]mcpclient.Prompt, len(cfg.MCPServers))
+		a.mcpStatus = make(map[string]*tui.MCPServerInfo, len(cfg.MCPServers))
+		for name, sc := range cfg.MCPServers {
+			a.mcpStatus[name] = &tui.MCPServerInfo{
+				Name:       name,
+				Transport:  sc.EffectiveType(),
+				Command:    sc.Command,
+				Args:       sc.Args,
+				URL:        sc.URL,
+				ConfigPath: cfg.MCPConfigPath,
+			}
+		}
+	}
+
 	a.tools = NewToolRegistry(ToolRegistryConfig{
 		Workspace:        cfg.Workspace,
 		Engine:           a.engine,
@@ -117,6 +152,317 @@ func NewAgent(cfg AgentConfig) *Agent {
 	})
 
 	return a
+}
+
+// mcpStatusFunc is called once per server as it resolves, with its tool and
+// prompt counts and any error.
+type mcpStatusFunc func(server string, toolCount, promptCount int, err error)
+
+// mcpTurnReadyWait bounds how long the first turn waits for the initial MCP
+// connect round so a slow/dead server can't stall a prompt for long.
+const mcpTurnReadyWait = 3 * time.Second
+
+// ConnectMCP connects to the configured MCP servers synchronously (initial
+// round only) and registers their tools. Used by one-shot mode, whose single
+// turn needs the tools ready before it runs.
+func (a *Agent) ConnectMCP(ctx context.Context, onStatus mcpStatusFunc) {
+	a.connectMCPOnce(ctx, onStatus)
+}
+
+// ConnectMCPBackground connects without blocking: it runs the initial round and
+// then retries any failed servers with backoff, registering tools and reporting
+// status as servers come online.
+func (a *Agent) ConnectMCPBackground(ctx context.Context, onStatus mcpStatusFunc) {
+	if a.mcpManager == nil {
+		a.markMCPReady()
+		return
+	}
+	go func() {
+		failed := a.connectMCPOnce(ctx, onStatus)
+		a.retryMCP(ctx, failed, onStatus)
+	}()
+}
+
+// connectMCPOnce runs one guarded connect attempt per server concurrently,
+// registers the tools of those that succeed, and returns the names that failed.
+func (a *Agent) connectMCPOnce(ctx context.Context, onStatus mcpStatusFunc) []string {
+	defer a.markMCPReady()
+	if a.mcpManager == nil {
+		return nil
+	}
+	var (
+		wg     sync.WaitGroup
+		mu     sync.Mutex // serializes onStatus and guards failed
+		failed []string
+	)
+	report := func(server string, toolCount, promptCount int, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if onStatus != nil {
+			onStatus(server, toolCount, promptCount, err)
+		}
+	}
+	for _, name := range a.mcpManager.Names() {
+		wg.Add(1)
+		go func(name string) {
+			defer wg.Done()
+			r, applied := a.connectServerGuarded(ctx, name, a.currentMCPGen(name), report)
+			if applied && r.Err != nil {
+				mu.Lock()
+				failed = append(failed, name)
+				mu.Unlock()
+			}
+		}(name)
+	}
+	wg.Wait()
+	return failed
+}
+
+// retryMCP re-attempts the given servers with increasing backoff until they
+// connect or the schedule is exhausted, reporting status only on success.
+func (a *Agent) retryMCP(ctx context.Context, servers []string, onStatus mcpStatusFunc) {
+	reportSuccess := func(server string, toolCount, promptCount int, err error) {
+		if err == nil && onStatus != nil {
+			onStatus(server, toolCount, promptCount, err)
+		}
+	}
+	pending := servers
+	for _, delay := range []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second, 30 * time.Second} {
+		if len(pending) == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		var stillFailed []string
+		for _, name := range pending {
+			// A superseding user action (reconnect/disable) drops the server from the schedule.
+			r, applied := a.connectServerGuarded(ctx, name, a.currentMCPGen(name), reportSuccess)
+			if applied && r.Err != nil {
+				stillFailed = append(stillFailed, name)
+			}
+		}
+		pending = stillFailed
+	}
+}
+
+// serverConnMu returns the per-server connect lock, creating it on first use.
+func (a *Agent) serverConnMu(name string) *sync.Mutex {
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
+	mu := a.mcpConnMu[name]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		a.mcpConnMu[name] = mu
+	}
+	return mu
+}
+
+// connectServerGuarded dials and applies one server under its connect lock, so
+// a superseded attempt only ever closes the session it opened. onStatus fires
+// only when the result was applied.
+func (a *Agent) connectServerGuarded(ctx context.Context, name string, gen int, onStatus mcpStatusFunc) (r mcpclient.ServerResult, applied bool) {
+	mu := a.serverConnMu(name)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if a.currentMCPGen(name) != gen {
+		return mcpclient.ServerResult{Server: name}, false // superseded before dialing
+	}
+	r = a.mcpManager.ConnectServer(ctx, name)
+
+	a.mcpMu.Lock()
+	stale := a.mcpGen[name] != gen
+	if info := a.mcpStatus[name]; !stale && info != nil && info.Disabled {
+		stale = true // disabled while dialing; don't silently re-enable
+	}
+	if !stale {
+		a.applyMCPResultLocked(name, r)
+	}
+	a.mcpMu.Unlock()
+
+	if stale {
+		if r.Err == nil {
+			_ = a.mcpManager.CloseServer(name) // with the lock held this can only be our own session
+		}
+		return r, false
+	}
+	if onStatus != nil {
+		onStatus(name, len(r.Tools), len(r.Prompts), r.Err)
+	}
+	return r, true
+}
+
+// MCPServers returns the state of every configured MCP server, sorted by name, for the /mcp browser.
+func (a *Agent) MCPServers() []tui.MCPServerInfo {
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
+	out := make([]tui.MCPServerInfo, 0, len(a.mcpStatus))
+	for _, s := range a.mcpStatus {
+		out = append(out, *s)
+	}
+	slices.SortFunc(out, func(a, b tui.MCPServerInfo) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// applyMCPResultLocked records a connect result and registers its tools. Caller holds mcpMu.
+func (a *Agent) applyMCPResultLocked(name string, r mcpclient.ServerResult) {
+	info := a.mcpStatus[name]
+	if info == nil {
+		info = &tui.MCPServerInfo{Name: name}
+		a.mcpStatus[name] = info
+	}
+	info.Connecting = false
+	if r.Err == nil {
+		// Replace any prior registration for this server; appending would leave
+		// duplicates (and possibly closed-session tools) after a connect race.
+		prefix := permissions.MCPToolPrefix + name + "__"
+		var stale []string
+		kept := a.mcpTools[:0]
+		for _, t := range a.mcpTools {
+			if strings.HasPrefix(t.Name(), prefix) {
+				stale = append(stale, t.Name())
+			} else {
+				kept = append(kept, t)
+			}
+		}
+		a.mcpTools = kept
+		a.tools.RemoveTools(stale)
+
+		impls := make([]ToolImpl, len(r.Tools))
+		infos := make([]tui.MCPToolInfo, len(r.Tools))
+		for i, t := range r.Tools {
+			impls[i] = t
+			full := t.Name()
+			infos[i] = tui.MCPToolInfo{
+				Name:        strings.TrimPrefix(full, "mcp__"+name+"__"),
+				FullName:    full,
+				Description: t.Description(),
+				Parameters:  t.Parameters(),
+			}
+		}
+		a.mcpTools = append(a.mcpTools, impls...)
+		a.tools.AddTools(impls)
+		a.mcpPrompts[name] = r.Prompts
+		pinfos := make([]tui.MCPPromptInfo, len(r.Prompts))
+		for i, p := range r.Prompts {
+			args := make([]string, len(p.Arguments))
+			for j, arg := range p.Arguments {
+				args[j] = arg.Name
+			}
+			pinfos[i] = tui.MCPPromptInfo{
+				Name:        p.Name,
+				FullName:    "mcp__" + name + "__" + p.Name,
+				Description: p.Description,
+				Args:        args,
+			}
+		}
+		info.Connected, info.Disabled, info.Err, info.Tools, info.Prompts = true, false, "", infos, pinfos
+	} else {
+		delete(a.mcpPrompts, name)
+		info.Connected, info.Err, info.Tools, info.Prompts = false, r.Err.Error(), nil, nil
+	}
+}
+
+// nextMCPGen bumps and returns a server's action generation, superseding any in-flight action.
+func (a *Agent) nextMCPGen(name string) int {
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
+	a.mcpGen[name]++
+	return a.mcpGen[name]
+}
+
+func (a *Agent) currentMCPGen(name string) int {
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
+	return a.mcpGen[name]
+}
+
+// ReconnectMCPServer re-attempts the connection to one server, replacing its
+// tools (blocking). A newer superseding action discards the result and closes
+// the freshly opened session.
+func (a *Agent) ReconnectMCPServer(name string) {
+	if a.mcpManager == nil {
+		return
+	}
+	gen := a.nextMCPGen(name)
+	a.removeMCPServerTools(name)
+	a.mcpMu.Lock()
+	if info := a.mcpStatus[name]; info != nil && a.mcpGen[name] == gen {
+		info.Connecting, info.Connected, info.Disabled, info.Err, info.Tools = true, false, false, "", nil
+	}
+	a.mcpMu.Unlock()
+
+	a.connectServerGuarded(context.Background(), name, gen, nil)
+}
+
+// SetMCPServerEnabled disables a server (closing its session and removing its
+// tools) or re-enables it (reconnecting).
+func (a *Agent) SetMCPServerEnabled(name string, enabled bool) {
+	if a.mcpManager == nil {
+		return
+	}
+	if enabled {
+		a.ReconnectMCPServer(name)
+		return
+	}
+	a.nextMCPGen(name) // supersede any in-flight reconnect
+	_ = a.mcpManager.CloseServer(name)
+	a.removeMCPServerTools(name)
+	a.mcpMu.Lock()
+	if info := a.mcpStatus[name]; info != nil {
+		info.Connecting, info.Connected, info.Disabled, info.Err, info.Tools, info.Prompts = false, false, true, "", nil, nil
+	}
+	a.mcpMu.Unlock()
+}
+
+// removeMCPServerTools unregisters all of one server's tools and prompts.
+func (a *Agent) removeMCPServerTools(name string) {
+	prefix := permissions.MCPToolPrefix + name + "__"
+	a.mcpMu.Lock()
+	var names []string
+	kept := a.mcpTools[:0]
+	for _, t := range a.mcpTools {
+		if strings.HasPrefix(t.Name(), prefix) {
+			names = append(names, t.Name())
+		} else {
+			kept = append(kept, t)
+		}
+	}
+	a.mcpTools = kept
+	delete(a.mcpPrompts, name)
+	a.mcpMu.Unlock()
+	a.tools.RemoveTools(names)
+}
+
+// markMCPReady signals that the initial connect round has finished.
+func (a *Agent) markMCPReady() {
+	if a.mcpInitDone != nil {
+		a.mcpReadyOnce.Do(func() { close(a.mcpInitDone) })
+	}
+}
+
+// waitMCPReady briefly blocks until the initial MCP connect round finishes, so
+// the first turn can use tools from servers that connect quickly.
+func (a *Agent) waitMCPReady(ctx context.Context) {
+	if a.mcpInitDone == nil {
+		return
+	}
+	select {
+	case <-a.mcpInitDone:
+	case <-ctx.Done():
+	case <-time.After(mcpTurnReadyWait):
+	}
+}
+
+// Close releases resources held by the agent, including any MCP server sessions.
+func (a *Agent) Close() error {
+	if a.mcpManager != nil {
+		return a.mcpManager.Close()
+	}
+	return nil
 }
 
 // SetSystemPrompt prepends a system message to the conversation.
@@ -268,6 +614,7 @@ type turnEmitter struct {
 }
 
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter, images []tui.ImageAttachment) (string, error) {
+	a.waitMCPReady(ctx) // let fast MCP servers register before the first turn builds its tool list
 	a.iterations = 0
 	a.ensurePricing(ctx)
 	startIn, startOut, _ := a.usage.snapshot()
@@ -594,13 +941,17 @@ func (a *Agent) SetInteractiveCallbacks(confirm func(command, reason string) (al
 	a.confirmDangerous = confirm
 	a.askUser = ask
 
-	// Re-create the tool registry with the new callbacks, reusing the same
-	// engine so the current mode and allowlist are preserved.
+	// Rebuild the registry with the new callbacks, reusing the engine to keep
+	// mode/allowlist and re-seeding MCP tools; the lock guards against a
+	// concurrent background ConnectMCP.
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
 	a.tools = NewToolRegistry(ToolRegistryConfig{
 		Workspace:        a.workspace,
 		Engine:           a.engine,
 		ConfirmDangerous: a.confirm,
 		AskUser:          ask,
+		ExtraTools:       append([]ToolImpl(nil), a.mcpTools...),
 		AddDirs:          a.addDirs,
 	})
 }

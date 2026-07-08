@@ -61,6 +61,10 @@ type FSModel struct {
 	sessionList   []SessionInfo
 	sessionCursor int
 
+	mcp mcpBrowser
+	// mcpPromptGen invalidates a cancelled prompt fetch's late result
+	mcpPromptGen int
+
 	pendingPrompt string
 	pendingImages []ImageAttachment
 	queued        []string
@@ -282,7 +286,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMouse(msg)
 
 	case spinner.TickMsg:
-		if m.agentEvents != nil || m.state == stateShellExec || m.state == stateLoadingAllocations || m.state == stateLoadingModels {
+		if m.agentEvents != nil || m.state == stateShellExec || m.state == stateLoadingAllocations || m.state == stateLoadingModels || m.state == stateLoadingPrompt {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			return m, cmd
@@ -461,6 +465,32 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.addNotice("Error fetching allocations: "+msg.Err.Error(), errorStyle)
 		m.rebuild()
 		return m, nil
+
+	case MCPStatusMsg:
+		m.commands = mergeMCPPromptCommands(m.commands, m.agent.MCPPromptCommands())
+		m.addNotice(mcpStatusNotice(msg), lipgloss.NewStyle())
+		m.rebuild()
+		return m, nil
+
+	case mcpRefreshMsg:
+		m.commands = mergeMCPPromptCommands(m.commands, m.agent.MCPPromptCommands())
+		if m.state == stateMCPSelect {
+			m.mcp.refresh(m.agent)
+		}
+		return m, nil
+
+	case mcpPromptResultMsg:
+		if m.state != stateLoadingPrompt || msg.gen != m.mcpPromptGen {
+			return m, nil // cancelled or superseded; drop the stale result
+		}
+		if msg.err != nil {
+			m.state = stateReady
+			m.textarea.Focus()
+			m.addNotice("Error: "+msg.err.Error(), errorStyle)
+			m.rebuild()
+			return m, nil
+		}
+		return m.startTurn(msg.echo, msg.prompt, nil)
 
 	case AskUserRequestMsg:
 		// A question surfacing after the turn was interrupted has no turn to
@@ -866,14 +896,28 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.textarea.Blur()
 			m.state = stateSessionSelect
 			return m, nil
+		case cmdName == "mcp" && cmdArgs == "":
+			m.mcp.open(m.agent.MCPServers())
+			m.textarea.Blur()
+			m.state = stateMCPSelect
+			return m, nil
 		case cmdName == "settings":
 			m.enterSettings()
 			return m, nil
 		}
 
+		// Checked before MCP prompts so an mcp__-named user command stays reachable.
 		if prompt, ok := m.agent.ResolveCustomCommand(cmdName, cmdArgs); ok {
 			echo := "/" + cmdName + " " + cmdArgs
 			return m.startTurn(echo, prompt, nil)
+		}
+
+		// MCP prompt command: render it server-side, then run it as a turn.
+		if strings.HasPrefix(cmdName, "mcp__") {
+			m.textarea.Blur()
+			m.state = stateLoadingPrompt
+			m.mcpPromptGen++
+			return m, tea.Batch(m.spinner.Tick, fetchMCPPromptCmd(m.ctx, m.agent, cmdName, cmdArgs, m.mcpPromptGen))
 		}
 
 		result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
