@@ -82,7 +82,7 @@ func init() {
 	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "One-shot prompt (non-interactive)")
 	Cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
 	Cmd.Flags().StringVar(&flagPermissionMode, "permission-mode", "", "Permission mode: read-only, accept-edits, bypass-permissions, plan")
-	Cmd.Flags().StringSliceVar(&flagAllowedTools, "allowedTools", nil, "Tools pre-approved without prompting, e.g. ReadFile or 'Bash(git status:*)'")
+	Cmd.Flags().StringSliceVar(&flagAllowedTools, "allowedTools", nil, "Tools pre-approved without prompting, e.g. ReadFile, 'Bash(git status:*)', or 'ReadFile(/data/**)' to allow reads outside the workspace")
 	Cmd.Flags().StringSliceVar(&flagAddDirs, "add-dir", nil, "Directories outside the workspace the agent may read without prompting (repeatable)")
 	Cmd.Flags().StringVarP(&flagOutputFormat, "output", "o", "text", "Output format: text, json")
 	Cmd.Flags().StringVarP(&flagResume, "resume", "r", "", "Resume a local session: pass a session ID or 'latest', or use --resume alone to pick from a list")

@@ -71,6 +71,34 @@ func TestMatches(t *testing.T) {
 	})
 }
 
+func TestMatchesResolvedPath(t *testing.T) {
+	tests := []struct {
+		name  string
+		entry string
+		tool  string
+		path  string
+		want  bool
+	}{
+		{"whole-entry-never-matches", "ReadFile", "ReadFile", "/home/u/.ssh/id_rsa", false},
+		{"scoped-recursive", "ReadFile(/data/**)", "ReadFile", "/data/sub/deep/file.txt", true},
+		{"scoped-dir-itself", "ReadFile(/data/**)", "ReadFile", "/data", true},
+		{"scoped-prefix-collision", "ReadFile(/data/**)", "ReadFile", "/database/file.txt", false},
+		{"scoped-single-level", "ReadFile(/data/*)", "ReadFile", "/data/file.txt", true},
+		{"scoped-single-level-no-descend", "ReadFile(/data/*)", "ReadFile", "/data/sub/file.txt", false},
+		{"scoped-exact", "ReadFile(/etc/hosts)", "ReadFile", "/etc/hosts", true},
+		{"scoped-other-path", "ReadFile(/data/**)", "ReadFile", "/home/u/x.txt", false},
+		{"tool-mismatch", "ReadFile(/data/**)", "Grep", "/data/file.txt", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a := NewAllowlist([]string{tt.entry})
+			if got := a.MatchesResolvedPath(tt.tool, tt.path); got != tt.want {
+				t.Errorf("MatchesResolvedPath = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestMatchesCompound covers the compound-command bypass: a prefix entry must not
 // approve a chained command whose other segments aren't allowlisted.
 func TestMatchesCompound(t *testing.T) {

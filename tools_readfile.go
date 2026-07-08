@@ -78,7 +78,7 @@ func (t *ReadFileTool) ExecuteResult(_ context.Context, rawArgs json.RawMessage)
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 	if err != nil {
-		if msg, ok := t.authorizeOutsideRead(resolved, rawArgs); !ok {
+		if msg, ok := t.authorizeOutsideRead(resolved); !ok {
 			return TextResult(msg), nil
 		}
 	}
@@ -158,7 +158,7 @@ func (t *ReadFileTool) ExecuteResult(_ context.Context, rawArgs json.RawMessage)
 }
 
 // authorizeOutsideRead decides whether a resolved path outside the workspace may be read.
-func (t *ReadFileTool) authorizeOutsideRead(path string, rawArgs json.RawMessage) (string, bool) {
+func (t *ReadFileTool) authorizeOutsideRead(path string) (string, bool) {
 	if dirSetContains(t.approvedDirs, path) {
 		return "", true
 	}
@@ -169,7 +169,9 @@ func (t *ReadFileTool) authorizeOutsideRead(path string, rawArgs json.RawMessage
 		case permissions.ModePlan:
 			// Plan mode's hard constraints take precedence over the allowlist.
 		default:
-			if t.engine.Allowlist().Matches(t.Name(), rawArgs) {
+			// Only a path-scoped entry (e.g. ReadFile(/data/**)) widens the read
+			// scope; a bare ReadFile entry must not become a filesystem-wide grant.
+			if t.engine.Allowlist().MatchesResolvedPath(t.Name(), path) {
 				return "", true
 			}
 		}

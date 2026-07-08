@@ -80,6 +80,23 @@ func (a *Allowlist) Matches(tool string, args json.RawMessage) bool {
 	return false
 }
 
+// MatchesResolvedPath reports whether a path-scoped entry pre-approves the
+// canonical resolved path for this tool. Whole-tool entries deliberately do
+// not match: they suppress prompts for in-policy calls but must not widen a
+// tool's filesystem scope (e.g. a bare ReadFile entry saved before
+// outside-workspace reads existed must not become a filesystem-wide grant).
+func (a *Allowlist) MatchesResolvedPath(tool, path string) bool {
+	for _, e := range a.entries {
+		if e.tool != tool || e.whole {
+			continue
+		}
+		if matchPattern(e.pattern, path) {
+			return true
+		}
+	}
+	return false
+}
+
 // matchesBash requires every sub-command to be individually allowlisted; command substitution is never auto-approved.
 func (a *Allowlist) matchesBash(command string) bool {
 	if strings.Contains(command, "$(") || strings.Contains(command, "`") {
@@ -139,11 +156,15 @@ func commandString(tool string, args json.RawMessage) string {
 	return extractPath(args)
 }
 
-// ":*" suffix matches any arguments for a prefix; otherwise path.Match with exact-equality fallback.
+// ":*" suffix matches any arguments for a prefix; "/**" matches a directory
+// and everything under it; otherwise path.Match with exact-equality fallback.
 func matchPattern(pattern, value string) bool {
 	value = strings.TrimSpace(value)
 	if prefix, ok := strings.CutSuffix(pattern, ":*"); ok {
 		return value == prefix || strings.HasPrefix(value, prefix+" ")
+	}
+	if prefix, ok := strings.CutSuffix(pattern, "/**"); ok {
+		return value == prefix || strings.HasPrefix(value, prefix+"/")
 	}
 	if ok, err := path.Match(pattern, value); err == nil && ok {
 		return true

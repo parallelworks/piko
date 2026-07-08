@@ -106,7 +106,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		}
 	})
 
-	t.Run("allowlist grant reads silently", func(t *testing.T) {
+	t.Run("bare ReadFile allowlist entry does not widen the read scope", func(t *testing.T) {
 		tool := &ReadFileTool{
 			workspace: ws,
 			engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"ReadFile"})),
@@ -115,8 +115,43 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if !strings.Contains(res.Text, "outside the workspace") {
+			t.Errorf("a whole-tool entry must not grant filesystem-wide reads, got %q", res.Text)
+		}
+	})
+
+	t.Run("path-scoped allowlist entry reads silently", func(t *testing.T) {
+		scoped := "ReadFile(" + canonicalizePath(outside) + "/**)"
+		tool := &ReadFileTool{
+			workspace: ws,
+			engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{scoped})),
+		}
+		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
+		if err != nil {
+			t.Fatal(err)
+		}
 		if !strings.Contains(res.Text, "secret notes") {
 			t.Errorf("expected file contents, got %q", res.Text)
+		}
+	})
+
+	t.Run("path-scoped allowlist entry does not match other paths", func(t *testing.T) {
+		scoped := "ReadFile(" + canonicalizePath(outside) + "/**)"
+		other := t.TempDir()
+		otherFile := filepath.Join(other, "x.txt")
+		if err := os.WriteFile(otherFile, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		tool := &ReadFileTool{
+			workspace: ws,
+			engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{scoped})),
+		}
+		res, err := tool.ExecuteResult(t.Context(), rawArgs(otherFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, "outside the workspace") {
+			t.Errorf("a scoped grant must not match paths outside its prefix, got %q", res.Text)
 		}
 	})
 
@@ -175,9 +210,10 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 	})
 
 	t.Run("plan mode ignores the allowlist for outside reads", func(t *testing.T) {
+		scoped := "ReadFile(" + canonicalizePath(outside) + "/**)"
 		tool := &ReadFileTool{
 			workspace: ws,
-			engine:    permissions.NewEngine(permissions.ModePlan, permissions.NewAllowlist([]string{"ReadFile"})),
+			engine:    permissions.NewEngine(permissions.ModePlan, permissions.NewAllowlist([]string{scoped})),
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
 		if err != nil {
