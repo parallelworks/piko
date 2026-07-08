@@ -27,6 +27,7 @@ type Agent struct {
 	model         string
 	allocation    string
 	workspace     string
+	addDirs       []string
 	messages      []parallelworks.ChatMessage
 	tools         *ToolRegistry
 	engine        *permissions.Engine
@@ -70,6 +71,7 @@ type AgentConfig struct {
 	Workspace      string
 	Mode           permissions.Mode
 	AllowedTools   []string
+	AddDirs        []string // extra directories approved for outside-workspace reads
 	SessionId      string
 	DisableTools   bool  // chat-only mode, no function calling
 	CompactAt      int64 // auto-compaction token threshold (0 = default)
@@ -90,6 +92,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		model:            cfg.Model,
 		allocation:       cfg.Allocation,
 		workspace:        cfg.Workspace,
+		addDirs:          cfg.AddDirs,
 		engine:           permissions.NewEngine(cfg.Mode, permissions.NewAllowlist(cfg.AllowedTools)),
 		usage:            &UsageTracker{},
 		sessionId:        cfg.SessionId,
@@ -110,6 +113,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		Engine:           a.engine,
 		ConfirmDangerous: cfg.ConfirmDangerous,
 		AskUser:          cfg.AskUser,
+		AddDirs:          cfg.AddDirs,
 	})
 
 	return a
@@ -597,6 +601,7 @@ func (a *Agent) SetInteractiveCallbacks(confirm func(command, reason string) (al
 		Engine:           a.engine,
 		ConfirmDangerous: a.confirm,
 		AskUser:          ask,
+		AddDirs:          a.addDirs,
 	})
 }
 
@@ -791,6 +796,16 @@ func (e AgentStreamEvent) GetIsError() bool   { return e.IsError }
 func (e AgentStreamEvent) GetIters() int      { return e.Iters }
 
 func (a *Agent) ApprovePathsFromCommand(command string) {
+	// An outside-workspace read approval must not become a Bash write approval.
+	if path, ok := strings.CutPrefix(command, readFileConfirmPrefix); ok {
+		for _, t := range a.tools.tools {
+			if rf, ok := t.(*ReadFileTool); ok {
+				rf.approveDir(filepath.Dir(path))
+				return
+			}
+		}
+		return
+	}
 	for _, t := range a.tools.tools {
 		if bash, ok := t.(*BashTool); ok {
 			bash.recordApprovedPaths(command)

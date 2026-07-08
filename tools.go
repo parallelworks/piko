@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
@@ -49,6 +50,7 @@ type ToolRegistryConfig struct {
 	Engine           *permissions.Engine
 	ConfirmDangerous func(command, reason string) (allowed bool, feedback string)
 	AskUser          AskUserFunc
+	AddDirs          []string // extra directories approved for outside-workspace reads
 }
 
 // NewToolRegistry creates a registry with all built-in tools.
@@ -63,7 +65,12 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		engine:           cfg.Engine,
 		ConfirmDangerous: cfg.ConfirmDangerous,
 	})
-	r.register(&ReadFileTool{workspace: cfg.Workspace})
+	r.register(&ReadFileTool{
+		workspace:    cfg.Workspace,
+		engine:       cfg.Engine,
+		confirm:      cfg.ConfirmDangerous,
+		approvedDirs: approvedDirSet(cfg.AddDirs),
+	})
 	r.register(&WriteFileTool{workspace: cfg.Workspace})
 	r.register(&EditFileTool{workspace: cfg.Workspace})
 	r.register(&GlobTool{workspace: cfg.Workspace})
@@ -76,6 +83,22 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 
 func (r *ToolRegistry) register(t ToolImpl) {
 	r.tools[t.Name()] = t
+}
+
+// approvedDirSet canonicalizes --add-dir entries into the approved-dirs set.
+func approvedDirSet(dirs []string) map[string]bool {
+	if len(dirs) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(dirs))
+	for _, d := range dirs {
+		abs, err := filepath.Abs(d)
+		if err != nil {
+			continue
+		}
+		set[canonicalizePath(abs)] = true
+	}
+	return set
 }
 
 // Definitions returns the tool definitions in OpenAI function-calling format.

@@ -217,13 +217,7 @@ func (t *BashTool) isPathApproved(command string) bool {
 			continue
 		}
 		cleaned := filepath.Clean(p)
-		approved := false
-		for dir := range t.approvedDirs {
-			if cleaned == dir || strings.HasPrefix(cleaned, dir+string(filepath.Separator)) {
-				approved = true
-				break
-			}
-		}
+		approved := dirSetContains(t.approvedDirs, cleaned)
 		if !approved {
 			// Check if ~/ was approved.
 			if referencesHomeDir(command) {

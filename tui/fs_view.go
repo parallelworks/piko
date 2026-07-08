@@ -224,11 +224,15 @@ const confirmHint = "↑/↓ navigate · enter select · esc deny"
 // confirmView keeps the whole prompt in one footer panel so transcript content
 // can't wedge between its details and its options.
 func (m FSModel) confirmView(width int) string {
+	tool, command := "Bash", m.confirmCommand
+	if path, ok := strings.CutPrefix(command, "ReadFile "); ok {
+		tool, command = "ReadFile", path
+	}
 	var body strings.Builder
-	body.WriteString(dimStyle.Render("  Tool          ") + "Bash\n")
+	body.WriteString(dimStyle.Render("  Tool          ") + tool + "\n")
 	body.WriteString(dimStyle.Render("  Mode          ") + m.agent.PermissionModeString() + "\n")
 	body.WriteString(dimStyle.Render("  Reason        ") + m.confirmReason + "\n")
-	body.WriteString(dimStyle.Render("  Command       ") + m.confirmCommand + "\n")
+	body.WriteString(dimStyle.Render("  Command       ") + command + "\n")
 	body.WriteString("\n")
 	for i, opt := range confirmOptions {
 		if i == m.confirmCursor {

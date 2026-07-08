@@ -120,7 +120,7 @@ type ConfirmRequestMsg struct {
 
 var confirmOptions = []string{
 	"Yes, allow this command",
-	"Yes, and allow all edits in this directory",
+	"Yes, and allow this directory for the session",
 	"No, deny this command",
 	"No, and provide feedback to the agent",
 }

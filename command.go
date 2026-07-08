@@ -33,6 +33,7 @@ var (
 	flagWorkspace      string
 	flagPermissionMode string
 	flagAllowedTools   []string
+	flagAddDirs        []string
 	flagOutputFormat   string
 	flagResume         string // local session resume
 	flagNoTools        bool
@@ -82,6 +83,7 @@ func init() {
 	Cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
 	Cmd.Flags().StringVar(&flagPermissionMode, "permission-mode", "", "Permission mode: read-only, accept-edits, bypass-permissions, plan")
 	Cmd.Flags().StringSliceVar(&flagAllowedTools, "allowedTools", nil, "Tools pre-approved without prompting, e.g. ReadFile or 'Bash(git status:*)'")
+	Cmd.Flags().StringSliceVar(&flagAddDirs, "add-dir", nil, "Directories outside the workspace the agent may read without prompting (repeatable)")
 	Cmd.Flags().StringVarP(&flagOutputFormat, "output", "o", "text", "Output format: text, json")
 	Cmd.Flags().StringVarP(&flagResume, "resume", "r", "", "Resume a local session: pass a session ID or 'latest', or use --resume alone to pick from a list")
 	// Allow `--resume` with no value to open the interactive session picker.
@@ -288,6 +290,7 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 		Workspace:     ws,
 		Mode:          mode,
 		AllowedTools:  allowedTools,
+		AddDirs:       flagAddDirs,
 		SessionId:     sessionId,
 		CompactAt:     compactAt,
 		MaxTurnTokens: maxTurnTokens,
@@ -357,6 +360,7 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 		Workspace:      ws,
 		Mode:           mode,
 		AllowedTools:   allowedTools,
+		AddDirs:        flagAddDirs,
 		SessionId:      sessionId,
 		CompactAt:      compactAt,
 		MaxTurnTokens:  maxTurnTokens,
