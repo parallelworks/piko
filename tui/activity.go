@@ -49,7 +49,7 @@ func renderActivity(spinner string, reduceMotion bool, start time.Time, word str
 	line := spinner + activityStyle.Render(word) + activityStyle.Render("…")
 	var meta []string
 	if !start.IsZero() {
-		meta = append(meta, fmt.Sprintf("%ds", int(time.Since(start).Seconds())))
+		meta = append(meta, time.Since(start).Truncate(time.Second).String())
 	}
 	if in > 0 || out > 0 {
 		meta = append(meta, fmt.Sprintf("↑%s ↓%s tokens", compactCount(in), compactCount(out)))
@@ -66,7 +66,7 @@ func renderShellActivity(spinner string, start time.Time, command string) string
 	line := spinner + shellPrefixStyle.Render("!") + " " + command
 	var meta []string
 	if !start.IsZero() {
-		meta = append(meta, fmt.Sprintf("%ds", int(time.Since(start).Seconds())))
+		meta = append(meta, time.Since(start).Truncate(time.Second).String())
 	}
 	meta = append(meta, "esc to interrupt")
 	return line + dimStyle.Render("  ("+strings.Join(meta, " · ")+")")
