@@ -1228,3 +1228,95 @@ func TestTrimLastRune(t *testing.T) {
 		}
 	}
 }
+
+func withInlineAuthPrompt(t *testing.T) {
+	t.Helper()
+	orig := authPromptCmd
+	authPromptCmd = func(agent AgentRunner) tea.Cmd {
+		return func() tea.Msg {
+			result, err := agent.ReauthenticateWithCredential("stub-secret")
+			return authResultMsg{result: result, err: err}
+		}
+	}
+	t.Cleanup(func() { authPromptCmd = orig })
+}
+
+// TestFSAuthUsesSecurePrompt verifies /auth invokes the shared auth prompt path
+// instead of opening a TUI-owned credential input.
+func TestFSAuthUsesSecurePrompt(t *testing.T) {
+	withInlineAuthPrompt(t)
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+
+	mm, cmd := m.submitMessage("/auth")
+	m = mm.(FSModel)
+	if cmd == nil {
+		t.Fatal("expected /auth to return a secure prompt command")
+	}
+	if m.state != stateReady {
+		t.Fatalf("expected stateReady while external prompt runs, got %v", m.state)
+	}
+
+	u, _ := m.Update(cmd())
+	m = u.(FSModel)
+	if agent.reauthCount != 1 {
+		t.Fatalf("expected one re-authentication, got %d", agent.reauthCount)
+	}
+	if agent.reauthCred != "stub-secret" {
+		t.Fatalf("expected secure prompt credential to be used, got %q", agent.reauthCred)
+	}
+	if len(agent.appended) != 0 {
+		t.Fatalf("/auth should not be persisted to input history, got %v", agent.appended)
+	}
+}
+
+// TestFSAuthInlineCredentialNotStored verifies inline credentials are ignored
+// and not persisted through the normal prompt history path.
+func TestFSAuthInlineCredentialNotStored(t *testing.T) {
+	withInlineAuthPrompt(t)
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+
+	secret := "my-secret-token"
+	m.textarea.SetValue("/auth " + secret)
+	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u.(FSModel)
+	if cmd == nil {
+		t.Fatal("expected /auth with inline args to still open secure prompt")
+	}
+	if len(agent.appended) != 0 {
+		t.Fatalf("inline /auth should not be persisted to input history, got %v", agent.appended)
+	}
+	view := m.View().Content
+	if strings.Contains(view, secret) {
+		t.Errorf("inline /auth leaked plaintext in view:\n%s", view)
+	}
+}
+
+// TestFSAuthPasteInlineCredentialNotStored verifies a pasted inline credential
+// is wiped and routed to the secure prompt before it can be submitted.
+func TestFSAuthPasteInlineCredentialNotStored(t *testing.T) {
+	withInlineAuthPrompt(t)
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+
+	secret := "tok_pasted_secret_value"
+	u, cmd := m.Update(tea.PasteMsg{Content: "/auth " + secret})
+	m = u.(FSModel)
+	if cmd == nil {
+		t.Fatal("expected pasted inline /auth to open secure prompt")
+	}
+	if len(agent.appended) != 0 {
+		t.Fatalf("pasted inline /auth should not be persisted to input history, got %v", agent.appended)
+	}
+	view := m.View().Content
+	if strings.Contains(view, secret) {
+		t.Errorf("pasted credential leaked plaintext:\n%s", view)
+	}
+	if m.textarea.Value() != "" {
+		t.Fatalf("expected pasted inline credential to be cleared, got %q", m.textarea.Value())
+	}
+}

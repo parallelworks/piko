@@ -223,10 +223,6 @@ func run(cmd *cobra.Command, args []string) error {
 		fmt.Printf("Resuming session %s (%d messages)\n", resumeSessionId, len(resumeMessages))
 	}
 
-	// Cancel in-flight work on Ctrl+C (one-shot) or SIGTERM.
-	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	sessionId := resumeSessionId
 	if sessionId == "" {
 		sessionId = NewSessionId()
@@ -234,6 +230,10 @@ func run(cmd *cobra.Command, args []string) error {
 
 	// One-shot mode with prompt flag.
 	if flagPrompt != "" {
+		// One-shot mode has no TUI key handling, so Ctrl+C should cancel the
+		// in-flight request directly.
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
 		if flagModel == "" {
 			return errors.New("model is required for one-shot mode. Specify as positional arg or --model flag.")
 		}
@@ -244,6 +244,11 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 
 	// Interactive TUI mode.
+	// The TUI handles Ctrl+C as a key while it owns the terminal. The outer
+	// context only listens for termination signals so Ctrl+C in a released
+	// terminal prompt can cancel that prompt without tearing down the session.
+	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM)
+	defer stop()
 	return runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages, resumePicker, settings.MCPServers)
 }
 

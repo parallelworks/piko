@@ -226,6 +226,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.textarea, cmd = m.textarea.Update(msg)
 		if m.state == stateReady {
 			m.refreshFileMatches()
+			if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
+				return nm, c
+			}
 		}
 		return m, cmd
 
@@ -410,6 +413,20 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		model, cmd := m.drainQueue(nil)
 		return model, tea.Batch(clearStrayWrites(), cmd)
+
+	case authResultMsg:
+		m.state = stateReady
+		m.textarea.Focus()
+		if msg.err != nil {
+			m.addNotice("Re-authentication failed: "+msg.err.Error(), errorStyle)
+		} else if msg.result == "Re-authentication cancelled." {
+			m.addNotice(msg.result, dimStyle)
+		} else {
+			m.addNotice(msg.result, successStyle)
+		}
+		m.follow = true
+		m.rebuild()
+		return m, nil
 
 	case agentErrorMsg:
 		if m.agentEvents == nil {
@@ -904,6 +921,8 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		case cmdName == "settings":
 			m.enterSettings()
 			return m, nil
+		case cmdName == "auth":
+			return m.handleAuthCommand(cmdArgs)
 		}
 
 		// Checked before MCP prompts so an mcp__-named user command stays reachable.

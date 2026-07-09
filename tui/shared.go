@@ -76,6 +76,12 @@ type AgentRunner interface {
 	// command, or ok=false if name is a built-in / unknown command.
 	ResolveCustomCommand(name, args string) (string, bool)
 
+	// Reauthenticate prompts for and applies a new token/API key mid-session.
+	Reauthenticate() (string, error)
+	// ReauthenticateWithCredential applies a token/API key captured by the
+	// secure prompt subprocess.
+	ReauthenticateWithCredential(credential string) (string, error)
+
 	// ResumableSessions lists saved sessions for the resume picker.
 	ResumableSessions() []SessionInfo
 	// ResumeSession loads the given session into the agent (messages, model,

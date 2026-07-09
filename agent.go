@@ -71,6 +71,8 @@ type Agent struct {
 	turnMu   sync.Mutex
 	turnDone chan struct{} // closed when the active turn goroutine exits; gates the next turn
 
+	clientMu sync.Mutex // guards a.client swaps during re-authentication
+
 	pricingLoaded   bool            // set once per-model pricing has been resolved from the platform
 	responsesModels map[string]bool // model IDs the gateway serves via the native Responses API
 }
@@ -515,6 +517,60 @@ func isBadRequestError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest
 }
 
+func isUnauthorizedError(err error) bool {
+	var apiErr *parallelworks.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized
+}
+
+// currentClient returns the active SDK client under the client lock.
+func (a *Agent) currentClient() *parallelworks.Client {
+	a.clientMu.Lock()
+	defer a.clientMu.Unlock()
+	return a.client
+}
+
+// Reauthenticate prompts for a fresh token/API key using the shared CLI secret
+// prompt, persists it, then swaps in a rebuilt SDK client so subsequent turns
+// use the new credential.
+func (a *Agent) Reauthenticate() (string, error) {
+	subject, err := lib.PromptAndAuthenticateCredential("")
+	return a.finishReauthentication(subject, err)
+}
+
+// ReauthenticateWithCredential applies a credential obtained from the secure
+// prompt subprocess. It exists so the TUI can use Bubble Tea's ExecProcess
+// path, preserving normal Ctrl-C behavior during password entry.
+func (a *Agent) ReauthenticateWithCredential(credential string) (string, error) {
+	subject, err := lib.AuthenticateWithCredential(credential, "")
+	return a.finishReauthentication(subject, err)
+}
+
+func (a *Agent) finishReauthentication(subject string, err error) (string, error) {
+	if errors.Is(err, lib.ErrNoCredentialProvided) {
+		return "Re-authentication cancelled.", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("authentication failed: %w", err)
+	}
+
+	newClient, err := lib.GetSDKClient()
+	if err != nil {
+		return "", fmt.Errorf("failed to rebuild client after re-authentication: %w", err)
+	}
+	a.clientMu.Lock()
+	a.client = newClient
+	a.clientMu.Unlock()
+
+	// Clear cached pricing/transport flags so they re-resolve for the new account.
+	a.pricingLoaded = false
+	a.responsesModels = nil
+
+	if subject == "" {
+		return "Re-authenticated successfully. You can continue chatting.", nil
+	}
+	return fmt.Sprintf("Re-authenticated as %s. You can continue chatting.", subject), nil
+}
+
 // retryDowngrades handles a 400 that may mean the model can't accept tools or
 // images: it retries progressively reduced request shapes (no tools, no
 // images, neither) and latches the capability flags of the shape that worked,
@@ -566,7 +622,7 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 		if emit.onChunk != nil {
 			emit.onChunk(at.notice)
 		}
-		retry := collectStream(startTurnStream(ctx, a.client, a.model, at.msgs, at.tools, a.allocation, a.modelUsesResponses(ctx)), emit.onChunk)
+		retry := collectStream(startTurnStream(ctx, a.currentClient(), a.model, at.msgs, at.tools, a.allocation, a.modelUsesResponses(ctx)), emit.onChunk)
 		if retry.Err == nil {
 			at.latch()
 			return retry
@@ -659,13 +715,20 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		if a.stripImages {
 			outgoing, _ = withoutImageParts(a.messages)
 		}
-		result := collectStream(startTurnStream(ctx, a.client, a.model, outgoing, toolDefs, a.allocation, a.modelUsesResponses(ctx)), emit.onChunk)
+		result := collectStream(startTurnStream(ctx, a.currentClient(), a.model, outgoing, toolDefs, a.allocation, a.modelUsesResponses(ctx)), emit.onChunk)
 
 		if result.Err != nil {
 			if ctx.Err() == nil && isBadRequestError(result.Err) {
 				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, emit)
 			}
 			if result.Err != nil {
+				// 401 means expired/invalid credentials; the SDK won't retry, so nudge /auth.
+				if ctx.Err() == nil && isUnauthorizedError(result.Err) {
+					if emit.onChunk != nil {
+						emit.onChunk("\n⚠️ Authentication failed: your token or API key is expired or invalid.\nRun `/auth` to re-authenticate without leaving this session.\n")
+					}
+					return "", fmt.Errorf("authentication expired or invalid (run /auth to re-authenticate): %w", result.Err)
+				}
 				return "", fmt.Errorf("stream error: %w", result.Err)
 			}
 		}
@@ -721,7 +784,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 func (a *Agent) compactAndSave(ctx context.Context) {
 	if ShouldCompact(a.usage, a.compactAt) {
 		originalCount := len(a.messages)
-		compacted, summary, err := CompactMessages(ctx, a.client, a.model, a.messages, a.allocation, a.modelUsesResponses(ctx))
+		compacted, summary, err := CompactMessages(ctx, a.currentClient(), a.model, a.messages, a.allocation, a.modelUsesResponses(ctx))
 		if err == nil {
 			a.messages = compacted
 			PersistCompaction(a.sessionId, compacted, summary, originalCount)
@@ -984,7 +1047,7 @@ func (a *Agent) ensurePricing(ctx context.Context) {
 	if a.pricingLoaded {
 		return
 	}
-	resp, err := a.client.ListAiChatModels(ctx)
+	resp, err := a.currentClient().ListAiChatModels(ctx)
 	if err != nil {
 		return
 	}

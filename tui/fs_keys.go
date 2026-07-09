@@ -251,7 +251,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if text == "" {
 			return m, nil
 		}
-		m.recordHistory(text)
+		if !isAuthSlashCommand(text) {
+			m.recordHistory(text)
+		}
 		m.textarea.Reset()
 		if m.state == stateStreaming || m.state == stateToolExec {
 			m.queued = append(m.queued, text)
@@ -290,6 +292,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.historyDraft = ""
 		}
 		m.refreshFileMatches()
+		if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
+			return nm, c
+		}
 		return m, cmd
 	case stateStreaming, stateToolExec:
 		if msg.String() == "up" && len(m.queued) > 0 && strings.TrimSpace(m.textarea.Value()) == "" {
@@ -776,6 +781,39 @@ func (m FSModel) openAllocationPicker() (tea.Model, tea.Cmd) {
 	m.textarea.Blur()
 	m.state = stateLoadingAllocations
 	return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
+}
+
+// handleAuthCommand applies /auth through the shared secure prompt. Inline
+// credentials are ignored so secrets never enter chat history or command recall.
+func (m FSModel) handleAuthCommand(args string) (tea.Model, tea.Cmd) {
+	if strings.TrimSpace(args) != "" {
+		m.addNotice("Inline credentials are not supported; opening secure authentication prompt.", dimStyle)
+	}
+	m.follow = true
+	m.rebuild()
+	return m, authPromptCmd(m.agent)
+}
+
+// maybeStartAuthPromptFromInput routes a typed or pasted "/auth " into the
+// secure terminal prompt before any secret can be submitted or recorded.
+func (m FSModel) maybeStartAuthPromptFromInput() (tea.Model, tea.Cmd) {
+	v := m.textarea.Value()
+	if len(v) < 6 || v[:6] != "/auth " {
+		return m, nil
+	}
+	m.textarea.Reset()
+	m.textarea.Blur()
+	if strings.TrimSpace(v[6:]) != "" {
+		m.addNotice("Inline credentials are not supported; opening secure authentication prompt.", dimStyle)
+	}
+	m.follow = true
+	m.rebuild()
+	return m, authPromptCmd(m.agent)
+}
+
+func isAuthSlashCommand(text string) bool {
+	text = strings.TrimSpace(text)
+	return text == "/auth" || strings.HasPrefix(text, "/auth ")
 }
 
 func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
