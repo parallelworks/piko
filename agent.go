@@ -508,8 +508,6 @@ func (a *Agent) Usage() *UsageTracker {
 	return a.usage
 }
 
-const maxIterationsPerTurn = 50
-
 // isBadRequestError reports whether the provider rejected the request payload
 // outright, as opposed to a transient failure.
 func isBadRequestError(err error) bool {
@@ -692,9 +690,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 
 	for {
 		a.iterations++
-		if a.iterations > maxIterationsPerTurn {
-			return "", fmt.Errorf("exceeded maximum iterations (%d) per turn — possible infinite loop", maxIterationsPerTurn)
-		}
 		if a.maxTurnTokens > 0 {
 			curIn, curOut, _ := a.usage.snapshot()
 			if (curIn+curOut)-turnStartTokens > a.maxTurnTokens {
