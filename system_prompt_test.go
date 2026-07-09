@@ -48,3 +48,52 @@ func TestBuildSystemPromptOmitsAttributionWhenDisabled(t *testing.T) {
 		t.Error("expected no attribution instruction when includeCoAuthoredBy is false")
 	}
 }
+
+func TestBuildSystemPromptIncludesAgentsInstructions(t *testing.T) {
+	setTestHome(t)
+
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("follow the shared project rules"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, newTestRegistry(ws))
+	if !strings.Contains(prompt, "# Project Instructions") {
+		t.Fatal("expected project instructions section")
+	}
+	if !strings.Contains(prompt, "follow the shared project rules") {
+		t.Fatal("expected AGENTS.md content in system prompt")
+	}
+}
+
+func TestBuildSystemPromptIgnoresClaudeInstructions(t *testing.T) {
+	setTestHome(t)
+
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "CLAUDE.md"), []byte("claude-only rule"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, newTestRegistry(ws))
+	if strings.Contains(prompt, "claude-only rule") {
+		t.Fatal("expected CLAUDE.md to be ignored")
+	}
+}
+
+func TestCollectInstructionFilesPrefersAgentsOverride(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte("base rule"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "AGENTS.override.md"), []byte("override rule"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	instructions := collectInstructionFiles(ws)
+	if !strings.Contains(instructions, "override rule") {
+		t.Fatal("expected AGENTS.override.md content")
+	}
+	if strings.Contains(instructions, "base rule") {
+		t.Fatal("expected AGENTS.md to be skipped when AGENTS.override.md exists in the same directory")
+	}
+}
