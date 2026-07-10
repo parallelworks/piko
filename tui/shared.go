@@ -72,6 +72,10 @@ type AgentRunner interface {
 
 	// Slash command support
 	HandleSlashCommand(ctx context.Context, name, args string) (string, error)
+	// RecordCommandOutput records an informational slash command and its output
+	// into the conversation so the model can reference it on the next turn.
+	// No-op for commands whose output isn't worth sharing with the model.
+	RecordCommandOutput(name, args, output string)
 	// ResolveCustomCommand returns the resolved prompt for a user-defined slash
 	// command, or ok=false if name is a built-in / unknown command.
 	ResolveCustomCommand(name, args string) (string, bool)

@@ -121,23 +121,69 @@ func (t *toolItem) render(width int) []string {
 
 	out := append([]string{header}, diff...)
 	if t.done {
-		gutter := "    " + toolGutterStyle.Render("⎿") + " "
-		summary := summarizeToolResult(t.result)
-		if t.isError {
-			out = append(out, gutter+errorStyle.Render(summary))
+		// Edit tools already show the change as a diff, so their gutter stays a
+		// one-line summary. Every other tool records its full output in the
+		// transcript, collapsed to fsToolBodyLines until expanded with Ctrl+O.
+		if len(diff) > 0 {
+			out = append(out, t.resultGutter()+t.resultStyle().Render(summarizeToolResult(t.result)))
 		} else {
-			out = append(out, gutter+toolResultStyle.Render(summary))
+			out = append(out, t.resultBody()...)
 		}
 	}
 	return out
 }
 
-// collapsible reports whether the diff is long enough to warrant a Ctrl+O
-// toggle; used to seed the default collapse state and to skip no-op toggles.
-// Measure at the same width render() uses so the seed and the click gate agree.
+func (t *toolItem) resultStyle() lipgloss.Style {
+	if t.isError {
+		return errorStyle
+	}
+	return toolResultStyle
+}
+
+func (t *toolItem) resultGutter() string {
+	return "    " + toolGutterStyle.Render("⎿") + " "
+}
+
+// resultBody renders a tool's full recorded output under the ⎿ gutter, aligning
+// continuation lines and collapsing to fsToolBodyLines with a "+N more" note.
+func (t *toolItem) resultBody() []string {
+	style := t.resultStyle()
+	result := strings.TrimRight(t.result, "\n")
+	if strings.TrimSpace(result) == "" {
+		return []string{t.resultGutter() + style.Render("(no output)")}
+	}
+
+	lines := strings.Split(result, "\n")
+	more := 0
+	if t.collapsed && len(lines) > fsToolBodyLines {
+		more = len(lines) - fsToolBodyLines
+		lines = lines[:fsToolBodyLines]
+	}
+
+	out := make([]string, 0, len(lines)+1)
+	for i, l := range lines {
+		prefix := diffIndent
+		if i == 0 {
+			prefix = t.resultGutter()
+		}
+		out = append(out, prefix+style.Render(l))
+	}
+	if more > 0 {
+		out = append(out, moreLinesNote(more, " (ctrl+o)"))
+	}
+	return out
+}
+
+// collapsible reports whether the diff or recorded output is long enough to
+// warrant a Ctrl+O toggle; used to seed the default collapse state and to skip
+// no-op toggles. Measure at the same width render() uses so the seed and the
+// click gate agree.
 func (t *toolItem) collapsible(width int) bool {
 	if diff := renderEditDiff(t.name, t.args, width, t.startLine); diff != "" {
 		return len(strings.Split(diff, "\n")) > fsToolBodyLines
+	}
+	if result := strings.TrimRight(t.result, "\n"); strings.TrimSpace(result) != "" {
+		return len(strings.Split(result, "\n")) > fsToolBodyLines
 	}
 	return false
 }

@@ -10,20 +10,21 @@ import (
 
 // stubAgent is a no-op AgentRunner for exercising the TUI's view/update layer.
 type stubAgent struct {
-	mode           string
-	sessions       []SessionInfo
-	resumedSession string
-	files          []string
-	history        []string          // returned by LoadInputHistory
-	appended       []string          // captures AppendInputHistory calls
-	savedImages    []ImageAttachment // captures SaveImageAttachment calls
-	shellRan       []string          // captures RunShellCommand calls
-	shellOutput    string            // returned by RunShellCommand (default "stub-output")
-	inTok          int64
-	outTok         int64
-	emptyModel     bool   // Model() returns "" (unselected)
-	reauthCount    int    // captures Reauthenticate calls
-	reauthCred     string // captures ReauthenticateWithCredential input
+	mode             string
+	sessions         []SessionInfo
+	resumedSession   string
+	files            []string
+	history          []string          // returned by LoadInputHistory
+	appended         []string          // captures AppendInputHistory calls
+	savedImages      []ImageAttachment // captures SaveImageAttachment calls
+	shellRan         []string          // captures RunShellCommand calls
+	shellOutput      string            // returned by RunShellCommand (default "stub-output")
+	recordedCommands []string          // captures RecordCommandOutput calls
+	inTok            int64
+	outTok           int64
+	emptyModel       bool   // Model() returns "" (unselected)
+	reauthCount      int    // captures Reauthenticate calls
+	reauthCred       string // captures ReauthenticateWithCredential input
 
 	attribution        bool
 	autoScrollDisabled bool // AutoScrollEnabled defaults on, so track the off state
@@ -84,6 +85,9 @@ func (s *stubAgent) ReduceMotionEnabled() bool { return s.reduceMotion }
 func (s *stubAgent) SetReduceMotion(v bool)    { s.reduceMotion = v }
 func (s *stubAgent) HandleSlashCommand(context.Context, string, string) (string, error) {
 	return "ok", nil
+}
+func (s *stubAgent) RecordCommandOutput(name, args, output string) {
+	s.recordedCommands = append(s.recordedCommands, name+" "+args+" => "+output)
 }
 func (s *stubAgent) ResolveCustomCommand(string, string) (string, bool) { return "", false }
 func (s *stubAgent) Reauthenticate() (string, error) {

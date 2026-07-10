@@ -1433,6 +1433,25 @@ func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, er
 	return output, err
 }
 
+// RecordCommandOutput records an informational slash command and its output as a
+// user message so the model can reference it on the next turn. Commands not
+// marked Record, and empty output, are ignored. Runs synchronously from the TUI
+// event loop while no turn is active, so it appends directly.
+func (a *Agent) RecordCommandOutput(name, args, output string) {
+	if !SlashCommands()[name].Record || strings.TrimSpace(output) == "" {
+		return
+	}
+	cmd := "/" + name
+	if args != "" {
+		cmd += " " + args
+	}
+	a.interacted = true
+	a.appendMessage(parallelworks.ChatMessage{
+		Role:    "user",
+		Content: fmt.Sprintf("<command-input>%s</command-input>\n<command-stdout>%s</command-stdout>", cmd, output),
+	})
+}
+
 // SearchFiles returns matches for the @ picker. A path-like query (~, /, ./,
 // ../) browses the filesystem so out-of-workspace paths like @~/Downloads are
 // discoverable; anything else fuzzy-matches the workspace file list, which is

@@ -959,6 +959,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m, clearStrayWrites()
 		}
+		m.agent.RecordCommandOutput(cmdName, cmdArgs, result)
 		m.addNotice(result, lipgloss.NewStyle())
 		m.rebuild()
 		return m, clearStrayWrites()

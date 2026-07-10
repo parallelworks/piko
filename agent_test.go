@@ -313,6 +313,37 @@ func TestRecordInterruptionAppendsMarker(t *testing.T) {
 	}
 }
 
+func TestRecordCommandOutputRecordsInformationalCommand(t *testing.T) {
+	a := &Agent{}
+	a.RecordCommandOutput("cost", "", "Total: 1,234 tokens ($0.05)")
+
+	if len(a.messages) != 1 {
+		t.Fatalf("expected 1 recorded message, got %d", len(a.messages))
+	}
+	m := a.messages[0]
+	if m.Role != "user" {
+		t.Errorf("role = %q, want user", m.Role)
+	}
+	s, _ := m.Content.(string)
+	if !strings.Contains(s, "<command-input>/cost</command-input>") {
+		t.Errorf("content missing command-input tag: %q", s)
+	}
+	if !strings.Contains(s, "Total: 1,234 tokens") {
+		t.Errorf("content missing command output: %q", s)
+	}
+}
+
+func TestRecordCommandOutputSkipsControlAndEmpty(t *testing.T) {
+	a := &Agent{}
+	a.RecordCommandOutput("clear", "", "Conversation cleared") // not marked Record
+	a.RecordCommandOutput("help", "", "usage: ...")            // not marked Record
+	a.RecordCommandOutput("cost", "", "   ")                   // empty output
+
+	if len(a.messages) != 0 {
+		t.Fatalf("expected no recorded messages, got %d", len(a.messages))
+	}
+}
+
 func TestRecordInterruptionClosesDanglingToolCalls(t *testing.T) {
 	id1, id2 := "call_1", "call_2"
 	a := &Agent{messages: []parallelworks.ChatMessage{
