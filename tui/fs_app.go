@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -219,6 +220,21 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 
 	case tea.PasteMsg:
+		if path, ok := imagePasteMarkerPath(msg.Content); ok {
+			switch m.state {
+			case stateReady, stateStreaming, stateToolExec:
+				if err := m.attachImageFile(path); err != nil {
+					m.addNotice("Could not attach image: "+err.Error(), errorStyle)
+					m.rebuild()
+					return m, nil
+				}
+				_ = os.Remove(path)
+				if m.state == stateReady {
+					m.refreshFileMatches()
+				}
+			}
+			return m, nil
+		}
 		if m.state != stateReady && (m.state != stateAskUser || !m.askOther) {
 			return m, nil
 		}

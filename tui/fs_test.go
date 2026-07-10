@@ -38,6 +38,14 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 	}
 }
 
+func TestFSViewSetsWindowTitle(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+
+	if got := m.View().WindowTitle; got != "pw code" {
+		t.Fatalf("window title = %q, want pw code", got)
+	}
+}
+
 func TestFSMouseModeGatedByModal(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)

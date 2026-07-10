@@ -3,6 +3,8 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +18,9 @@ import (
 const (
 	maxPasteImageBytes = 5 << 20
 	maxPasteImageDim   = 8000
+
+	maxPasteImageReadBytes = 25 << 20
+	imagePasteMarkerPrefix = "PW_IMAGE_PASTE:"
 )
 
 // ImageAttachment is one pasted image travelling with a submitted prompt.
@@ -74,6 +79,33 @@ func (c *composer) attachImage(data []byte, mime string) error {
 	c.textarea.InsertString(placeholder + " ")
 	c.noteBufferEdited()
 	return nil
+}
+
+func (c *composer) attachImageFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Size() > maxPasteImageReadBytes {
+		return fmt.Errorf("image is larger than %d bytes", maxPasteImageReadBytes)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	mime := http.DetectContentType(data)
+	if !strings.HasPrefix(mime, "image/") {
+		return fmt.Errorf("file is %s, not an image", mime)
+	}
+	return c.attachImage(data, mime)
+}
+
+func imagePasteMarkerPath(content string) (string, bool) {
+	path, ok := strings.CutPrefix(strings.TrimSpace(content), imagePasteMarkerPrefix)
+	if !ok || path == "" {
+		return "", false
+	}
+	return path, true
 }
 
 // noteBufferEdited keeps recall/palette state in sync after a programmatic
@@ -175,7 +207,13 @@ func clipboardNotice(msg clipboardImageMsg) string {
 		if overSSH() {
 			return "No image in clipboard — you're over SSH. Copy it over (scp) and use @path."
 		}
+		if overWebTerminal() {
+			return "Use the browser paste shortcut to paste images in the web terminal, or attach a copied file with @path."
+		}
 		return "Clipboard has no image or text."
+	}
+	if overWebTerminal() && strings.Contains(msg.err.Error(), "clipboard access requires") {
+		return "Use the browser paste shortcut to paste images in the web terminal, or attach a copied file with @path."
 	}
 	return msg.err.Error()
 }
@@ -185,4 +223,8 @@ func clipboardNotice(msg clipboardImageMsg) string {
 // terminal starts its PTY directly, so they stay unset there.
 func overSSH() bool {
 	return env.SSHConnection() != "" || env.SSHTTY() != ""
+}
+
+func overWebTerminal() bool {
+	return env.Pwtty() != ""
 }

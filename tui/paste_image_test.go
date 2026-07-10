@@ -2,11 +2,14 @@ package tui
 
 import (
 	"bytes"
+	"errors"
 	"image"
 	"image/png"
+	"os"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/core/cmd/cli/lib"
 )
 
@@ -25,6 +28,16 @@ func TestClipboardNoticeLocal(t *testing.T) {
 	got := clipboardNotice(clipboardImageMsg{err: lib.ErrNoClipboardImage})
 	if strings.Contains(got, "SSH") {
 		t.Errorf("local notice must not mention SSH: %q", got)
+	}
+}
+
+func TestClipboardNoticeWebTerminal(t *testing.T) {
+	t.Setenv("SSH_CONNECTION", "")
+	t.Setenv("SSH_TTY", "")
+	t.Setenv("PWTTY", "1")
+	got := clipboardNotice(clipboardImageMsg{err: errors.New("clipboard access requires xclip or wl-clipboard")})
+	if !strings.Contains(got, "browser paste") || !strings.Contains(got, "@path") {
+		t.Errorf("web terminal notice = %q, want browser paste + @path guidance", got)
 	}
 }
 
@@ -61,6 +74,25 @@ func TestAttachImageInsertsNumberedPlaceholder(t *testing.T) {
 	stub := c.agent.(*stubAgent)
 	if len(stub.savedImages) != 2 || stub.savedImages[0].Mime != "image/png" {
 		t.Errorf("images not saved through the agent: %+v", stub.savedImages)
+	}
+}
+
+func TestImagePasteMarkerAttachesFile(t *testing.T) {
+	path := t.TempDir() + "/shot.png"
+	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	m := FSModel{composer: *newTestComposer(), state: stateReady}
+
+	u, _ := m.update(tea.PasteMsg{Content: imagePasteMarkerPrefix + path})
+	got := u.(FSModel)
+
+	if got.textarea.Value() != "[Image #1] " {
+		t.Fatalf("textarea = %q, want image placeholder", got.textarea.Value())
+	}
+	stub := got.agent.(*stubAgent)
+	if len(stub.savedImages) != 1 || stub.savedImages[0].Mime != "image/png" {
+		t.Fatalf("image not attached through agent: %+v", stub.savedImages)
 	}
 }
 

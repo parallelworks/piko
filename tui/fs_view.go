@@ -34,6 +34,7 @@ func (m FSModel) View() tea.View {
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
 	v.MouseMode = m.mouseMode()
+	v.WindowTitle = "pw code"
 	return v
 }
 
