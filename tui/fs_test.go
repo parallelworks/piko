@@ -876,6 +876,32 @@ func TestFSResumeSeedsTranscript(t *testing.T) {
 	}
 }
 
+// TestFSResumeTranscriptOmitsRecordedBlocks covers the transcript render path:
+// recorded command/shell blocks must not appear as raw message bubbles in a
+// resumed session, while real prompts still do.
+func TestFSResumeTranscriptOmitsRecordedBlocks(t *testing.T) {
+	agent := &stubAgent{
+		mode: "accept-edits",
+		convHistory: []HistoryItem{
+			{Kind: "user", Text: "real prompt"},
+			{Kind: "user", Text: "<command-input>/cost</command-input>\n<command-stdout>Token Usage: 0</command-stdout>"},
+			{Kind: "user", Text: "<shell-input>ls</shell-input>\n<shell-stdout>file.txt</shell-stdout>"},
+		},
+	}
+	m := NewFullscreenModel(Config{Agent: agent, ResumeHistory: true})
+	m = sizedFS(t, m, 80, 24)
+
+	view := m.View().Content
+	if !strings.Contains(view, "real prompt") {
+		t.Errorf("real prompt missing from resumed transcript:\n%s", view)
+	}
+	for _, marker := range []string{"command-input", "command-stdout", "shell-input", "Token Usage"} {
+		if strings.Contains(view, marker) {
+			t.Errorf("recorded block leaked into resumed transcript (%q):\n%s", marker, view)
+		}
+	}
+}
+
 func TestFSShiftTabCyclesPermissionMidTurn(t *testing.T) {
 	shiftTab := tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
 	if shiftTab.String() != "shift+tab" {
@@ -1326,5 +1352,56 @@ func TestFSAuthPasteInlineCredentialNotStored(t *testing.T) {
 	}
 	if m.textarea.Value() != "" {
 		t.Fatalf("expected pasted inline credential to be cleared, got %q", m.textarea.Value())
+	}
+}
+
+func TestSeedFromConversationSkipsRecordedBlocks(t *testing.T) {
+	items := []HistoryItem{
+		{Kind: "user", Text: "real prompt"},
+		{Kind: "user", Text: "<command-input>/cost</command-input>\n<command-stdout>Token Usage: 0</command-stdout>"},
+		{Kind: "user", Text: "<shell-input>ls</shell-input>\n<shell-stdout>file.txt</shell-stdout>"},
+		{Kind: "assistant", Text: "an answer"},
+		{Kind: "user", Text: "another prompt"},
+	}
+	got := seedFromConversation(nil, items)
+	want := []string{"real prompt", "another prompt"}
+	if len(got) != len(want) {
+		t.Fatalf("seedFromConversation = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("seedFromConversation[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// TestFSResumeSkipsRecordedBlocksFromHistory covers the resume path: recorded
+// command/shell blocks stored as user messages must not resurface in up-arrow
+// recall, while real typed prompts still do.
+func TestFSResumeSkipsRecordedBlocksFromHistory(t *testing.T) {
+	agent := &stubAgent{
+		mode: "accept-edits",
+		convHistory: []HistoryItem{
+			{Kind: "user", Text: "real prompt"},
+			{Kind: "user", Text: "<command-input>/cost</command-input>\n<command-stdout>Token Usage: 0</command-stdout>"},
+			{Kind: "user", Text: "<shell-input>ls</shell-input>\n<shell-stdout>file.txt</shell-stdout>"},
+		},
+	}
+	m := NewFullscreenModel(Config{Agent: agent, ResumeHistory: true})
+	m = sizedFS(t, m, 80, 24)
+
+	for _, h := range m.inputHistory {
+		if strings.HasPrefix(h, "<command-input>") || strings.HasPrefix(h, "<shell-input>") {
+			t.Errorf("recorded block leaked into recall history: %q (all: %v)", h, m.inputHistory)
+		}
+	}
+	found := false
+	for _, h := range m.inputHistory {
+		if h == "real prompt" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("real prompt missing from recall history, got %v", m.inputHistory)
 	}
 }

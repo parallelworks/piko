@@ -12,6 +12,7 @@ import (
 type stubAgent struct {
 	mode             string
 	sessions         []SessionInfo
+	convHistory      []HistoryItem // returned by ConversationHistory when set
 	resumedSession   string
 	files            []string
 	history          []string          // returned by LoadInputHistory
@@ -102,6 +103,9 @@ func (s *stubAgent) ReauthenticateWithCredential(credential string) (string, err
 func (s *stubAgent) ResumableSessions() []SessionInfo { return s.sessions }
 func (s *stubAgent) ResumeSession(id string) error    { s.resumedSession = id; return nil }
 func (s *stubAgent) ConversationHistory() []HistoryItem {
+	if s.convHistory != nil {
+		return s.convHistory
+	}
 	return []HistoryItem{{Kind: "user", Text: "prior question"}}
 }
 func (s *stubAgent) LoadInputHistory() []string  { return s.history }

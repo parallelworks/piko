@@ -154,19 +154,29 @@ func appendHistory(hist []string, text string) []string {
 	return append(hist, text)
 }
 
-// seedFromConversation appends a resumed conversation's user prompts, skipping any already in hist.
+// seedFromConversation appends a resumed conversation's typed user prompts,
+// skipping recorded command/shell blocks and any already in hist.
 func seedFromConversation(hist []string, items []HistoryItem) []string {
 	seen := make(map[string]bool, len(hist))
 	for _, h := range hist {
 		seen[h] = true
 	}
 	for _, it := range items {
-		if it.Kind == "user" && !seen[it.Text] {
-			seen[it.Text] = true
-			hist = append(hist, it.Text)
+		if it.Kind != "user" || isRecordedBlock(it.Text) || seen[it.Text] {
+			continue
 		}
+		seen[it.Text] = true
+		hist = append(hist, it.Text)
 	}
 	return hist
+}
+
+// isRecordedBlock reports whether a user message is a recorded slash-command or
+// shell block persisted for the model rather than a prompt the user typed, so it
+// never resurfaces in up-arrow recall.
+func isRecordedBlock(text string) bool {
+	t := strings.TrimSpace(text)
+	return strings.HasPrefix(t, "<command-input>") || strings.HasPrefix(t, "<shell-input>")
 }
 
 type agentStartedMsg struct {

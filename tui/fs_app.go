@@ -1017,6 +1017,9 @@ func (m *FSModel) seedHistory(items []HistoryItem) {
 		switch it.Kind {
 		case "user":
 			answerPending = false
+			if isRecordedBlock(it.Text) {
+				continue
+			}
 			m.items = append(m.items, &userItem{text: it.Text})
 		case "assistant":
 			answerPending = false
