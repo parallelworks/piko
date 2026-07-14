@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -85,11 +87,11 @@ type composer struct {
 
 	showShortcuts bool // the ? keybindings grid is expanded
 
-	paletteCursor int
+	palettePicker picker
 
 	fileMatches []string
 	fileQuery   string
-	fileCursor  int
+	filePicker  picker
 
 	inputHistory []string
 	historyIdx   int
@@ -102,10 +104,9 @@ type composer struct {
 
 	modelListAll []parallelworks.ModelEntry
 	modelList    []parallelworks.ModelEntry
-	modelCursor  int
-	modelFilter  string
+	modelPicker  picker
 
-	settingsCursor int
+	settingsPicker picker
 	settingsFilter string
 	// searchFocused is true when the settings search box has focus (typing edits
 	// the filter); false when focus is on the row list (arrows navigate rows).
@@ -119,11 +120,52 @@ type composer struct {
 	reduceMotion bool
 }
 
+// sortModelsByProvider returns the models stably regrouped so same-provider
+// entries are contiguous, providers in first-appearance order. The picker rows
+// group by adjacency and the cursor keys walk modelList order, so a provider
+// split across the API response would otherwise render as duplicate groups
+// with an inflated provider count.
+func sortModelsByProvider(models []parallelworks.ModelEntry) []parallelworks.ModelEntry {
+	rank := make(map[string]int, len(models))
+	for _, model := range models {
+		p := providerLabel(model)
+		if _, ok := rank[p]; !ok {
+			rank[p] = len(rank)
+		}
+	}
+	sorted := slices.Clone(models)
+	slices.SortStableFunc(sorted, func(a, b parallelworks.ModelEntry) int {
+		return rank[providerLabel(a)] - rank[providerLabel(b)]
+	})
+	return sorted
+}
+
+// providerLabel is the group heading for a model: its Provider, falling back to
+// OwnedBy, then "Other".
+func providerLabel(model parallelworks.ModelEntry) string {
+	if model.Provider != nil && *model.Provider != "" {
+		return *model.Provider
+	}
+	if model.OwnedBy != "" {
+		return model.OwnedBy
+	}
+	return "Other"
+}
+
+// modelShortName is the segment of the model ID after the last "/", the clean
+// name shown under a provider header.
+func modelShortName(model parallelworks.ModelEntry) string {
+	if i := strings.LastIndex(model.ID, "/"); i >= 0 && i < len(model.ID)-1 {
+		return model.ID[i+1:]
+	}
+	return model.ID
+}
+
 func (c *composer) filterModels() {
-	if c.modelFilter == "" {
+	if c.modelPicker.filter == "" {
 		c.modelList = c.modelListAll
 	} else {
-		lower := strings.ToLower(c.modelFilter)
+		lower := strings.ToLower(c.modelPicker.filter)
 		filtered := make([]parallelworks.ModelEntry, 0)
 		for _, model := range c.modelListAll {
 			if strings.Contains(strings.ToLower(model.ID), lower) {
@@ -134,9 +176,30 @@ func (c *composer) filterModels() {
 		}
 		c.modelList = filtered
 	}
-	if c.modelCursor >= len(c.modelList) || c.modelCursor < 0 {
-		c.modelCursor = 0
+	c.modelPicker.setRows(len(c.modelList), func(i int) string { return providerLabel(c.modelList[i]) })
+}
+
+// modelPickerHeader is the title line for the model picker.
+func (c composer) modelPickerHeader() string {
+	return boldStyle.Render("Select a model") +
+		dimStyle.Render(fmt.Sprintf("  %d models · %d providers", len(c.modelList), countProviders(c.modelPicker.rows)))
+}
+
+// modelRenderItem renders one model row: the friendly name (falling back to the
+// short name), then the full model ID dimmed so the exact identifier stays
+// visible. The cursor row keeps the ❯ pointer, bold, and an underline on the
+// name as a clickability affordance.
+func (c composer) modelRenderItem(itemIdx int, selected bool) string {
+	model := c.modelList[itemIdx]
+	name := modelShortName(model)
+	if model.Name != nil && *model.Name != "" && *model.Name != model.ID {
+		name = *model.Name
 	}
+	id := dimStyle.Render("  " + model.ID)
+	if !selected {
+		return pickerNoPointer + name + id
+	}
+	return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(name) + id
 }
 
 // restoreLastSent puts the interrupted turn's message back in the input for
@@ -212,13 +275,13 @@ func (c *composer) refreshFileMatches() {
 	if !ok {
 		c.fileMatches = nil
 		c.fileQuery = ""
-		c.fileCursor = 0
+		c.filePicker.setFilter("")
 		return
 	}
 	if q != c.fileQuery || c.fileMatches == nil {
 		c.fileQuery = q
 		c.fileMatches = c.agent.SearchFiles(q)
-		c.fileCursor = 0
+		c.filePicker.setFilter(q)
 	}
 }
 
@@ -231,7 +294,7 @@ func (c composer) filePickerTyping() bool {
 
 // insertFileSelection replaces the trailing @query with the chosen path.
 func (c *composer) insertFileSelection() {
-	if c.fileCursor >= len(c.fileMatches) {
+	if c.filePicker.cursor >= len(c.fileMatches) {
 		return
 	}
 	val := c.textarea.Value()
@@ -239,7 +302,7 @@ func (c *composer) insertFileSelection() {
 	if i < 0 {
 		return
 	}
-	sel := c.fileMatches[c.fileCursor]
+	sel := c.fileMatches[c.filePicker.cursor]
 	if strings.HasSuffix(sel, "/") {
 		// A directory: insert without a trailing space and re-open the picker on
 		// its contents so the user keeps browsing inward.
@@ -250,5 +313,5 @@ func (c *composer) insertFileSelection() {
 	c.textarea.SetValue(val[:i] + "@" + sel + " ")
 	c.fileMatches = nil
 	c.fileQuery = ""
-	c.fileCursor = 0
+	c.filePicker.setFilter("")
 }

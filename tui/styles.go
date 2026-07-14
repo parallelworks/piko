@@ -2,6 +2,13 @@ package tui
 
 import "charm.land/lipgloss/v2"
 
+// pickerPointer marks the highlighted row in the interactive pickers;
+// pickerNoPointer keeps unselected rows aligned (both two columns wide).
+const (
+	pickerPointer   = "❯ "
+	pickerNoPointer = "  "
+)
+
 var (
 	boldStyle        = lipgloss.NewStyle().Bold(true)
 	userPrefixStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("4"))

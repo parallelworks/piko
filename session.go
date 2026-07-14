@@ -324,7 +324,9 @@ func ListSessions() ([]SessionSummary, error) {
 			}
 			userMessages++
 			if s := contentText(msg.Content); s != "" {
-				preview = s
+				// Collapse newlines and indentation into single spaces so a
+				// multi-line first message reads as one clean preview line.
+				preview = strings.Join(strings.Fields(s), " ")
 				if len(preview) > 80 {
 					preview = preview[:80] + "..."
 				}

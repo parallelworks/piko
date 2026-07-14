@@ -92,42 +92,40 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if m.paletteActive() {
 		cmds := m.filteredCommands()
+		m.palettePicker.setRows(len(cmds), func(int) string { return "" })
 		switch msg.String() {
 		case "up", "ctrl+p":
-			if m.paletteCursor > 0 {
-				m.paletteCursor--
-			}
+			m.palettePicker.moveUp()
+			m.palettePicker.followCursor(maxPaletteRows)
 			return m, nil
 		case "down", "ctrl+n":
-			if m.paletteCursor < len(cmds)-1 {
-				m.paletteCursor++
-			}
+			m.palettePicker.moveDown()
+			m.palettePicker.followCursor(maxPaletteRows)
 			return m, nil
 		case "tab":
-			if m.paletteCursor < len(cmds) {
-				m.textarea.SetValue("/" + cmds[m.paletteCursor].Name + " ")
-				m.paletteCursor = 0
+			if m.palettePicker.cursor < len(cmds) {
+				m.textarea.SetValue("/" + cmds[m.palettePicker.cursor].Name + " ")
+				m.palettePicker.cursor = 0
 			}
 			return m, nil
 		case "enter":
-			if m.paletteCursor < len(cmds) {
-				m.textarea.SetValue("/" + cmds[m.paletteCursor].Name)
-				m.paletteCursor = 0
+			if m.palettePicker.cursor < len(cmds) {
+				m.textarea.SetValue("/" + cmds[m.palettePicker.cursor].Name)
+				m.palettePicker.cursor = 0
 			}
 		}
 	}
 
 	if m.filePickerActive() {
+		m.filePicker.setRows(len(m.fileMatches), func(int) string { return "" })
 		switch msg.String() {
 		case "up", "ctrl+p":
-			if m.fileCursor > 0 {
-				m.fileCursor--
-			}
+			m.filePicker.moveUp()
+			m.filePicker.followCursor(maxFileRows)
 			return m, nil
 		case "down", "ctrl+n":
-			if m.fileCursor < len(m.fileMatches)-1 {
-				m.fileCursor++
-			}
+			m.filePicker.moveDown()
+			m.filePicker.followCursor(maxFileRows)
 			return m, nil
 		case "tab", "enter":
 			m.insertFileSelection()
@@ -279,7 +277,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		m.paletteCursor = 0
+		m.palettePicker.setFilter("")
 		browsing := m.browsingHistory()
 		before := ""
 		if browsing {
@@ -429,14 +427,10 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	switch msg.String() {
 	case "up", "k":
-		if m.confirmCursor > 0 {
-			m.confirmCursor--
-		}
+		m.confirmPicker.moveUp()
 		return m, nil
 	case "down", "j":
-		if m.confirmCursor < len(confirmOptions)-1 {
-			m.confirmCursor++
-		}
+		m.confirmPicker.moveDown()
 		return m, nil
 	case "pgup":
 		m.vp.ScrollUp(max(m.vp.Height()/2, 1))
@@ -447,44 +441,7 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.follow = m.vp.AtBottom()
 		return m, nil
 	case "enter":
-		switch m.confirmCursor {
-		case 0:
-			m.replyConfirm(ConfirmResult{Allowed: true})
-			m.state = stateToolExec
-			m.addNotice("  Approved.", successStyle)
-		case 1:
-			m.replyConfirm(ConfirmResult{Allowed: true, AllowDir: true})
-			m.state = stateToolExec
-			m.addNotice("  Approved (directory whitelisted for session).", successStyle)
-		case 2:
-			m.replyConfirm(ConfirmResult{Allowed: false})
-			m.state = stateToolExec
-			m.addNotice("  Denied.", dimStyle)
-		case 3:
-			confirmCh := m.confirmCh
-			m.confirmCh = nil
-			m.resetAsk()
-			m.state = stateAskUser
-			m.askQuestion = "Provide feedback for the agent:"
-			m.askHeader = "Feedback"
-			m.askMultiSelect = false
-			m.askOther = true
-			m.askFeedback = true
-			feedbackCh := make(chan AskAnswer, 1)
-			m.askResponseCh = feedbackCh
-			m.textarea.SetValue("")
-			m.textarea.Placeholder = "Type feedback for why this was denied..."
-			m.textarea.Focus()
-			go func() {
-				feedback := <-feedbackCh
-				if confirmCh != nil {
-					confirmCh <- ConfirmResult{Allowed: false, DenyMessage: feedback.Text}
-				}
-			}()
-			m.addNotice("  Denied. Type feedback:", dimStyle)
-		}
-		m.rebuild()
-		return m, nil
+		return m.confirmSelection()
 	case "esc":
 		m.replyConfirm(ConfirmResult{Allowed: false})
 		m.state = stateToolExec
@@ -492,6 +449,49 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		return m, nil
 	}
+	return m, nil
+}
+
+// confirmSelection applies the permission option at the picker cursor, shared by
+// the Enter key and a picker click.
+func (m FSModel) confirmSelection() (tea.Model, tea.Cmd) {
+	switch m.confirmPicker.cursor {
+	case 0:
+		m.replyConfirm(ConfirmResult{Allowed: true})
+		m.state = stateToolExec
+		m.addNotice("  Approved.", successStyle)
+	case 1:
+		m.replyConfirm(ConfirmResult{Allowed: true, AllowDir: true})
+		m.state = stateToolExec
+		m.addNotice("  Approved (directory whitelisted for session).", successStyle)
+	case 2:
+		m.replyConfirm(ConfirmResult{Allowed: false})
+		m.state = stateToolExec
+		m.addNotice("  Denied.", dimStyle)
+	case 3:
+		confirmCh := m.confirmCh
+		m.confirmCh = nil
+		m.resetAsk()
+		m.state = stateAskUser
+		m.askQuestion = "Provide feedback for the agent:"
+		m.askHeader = "Feedback"
+		m.askMultiSelect = false
+		m.askOther = true
+		m.askFeedback = true
+		feedbackCh := make(chan AskAnswer, 1)
+		m.askResponseCh = feedbackCh
+		m.textarea.SetValue("")
+		m.textarea.Placeholder = "Type feedback for why this was denied..."
+		m.textarea.Focus()
+		go func() {
+			feedback := <-feedbackCh
+			if confirmCh != nil {
+				confirmCh <- ConfirmResult{Allowed: false, DenyMessage: feedback.Text}
+			}
+		}()
+		m.addNotice("  Denied. Type feedback:", dimStyle)
+	}
+	m.rebuild()
 	return m, nil
 }
 
@@ -528,7 +528,7 @@ func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	switch ev, answer := applyAskListKey(msg.String(), m.askOptions, m.askMultiSelect, &m.askCursor, m.askSelected); ev {
+	switch ev, answer := applyAskListKey(msg.String(), m.askOptions, m.askMultiSelect, &m.askPicker.cursor, m.askSelected); ev {
 	case askSubmit:
 		m.submitAsk(answer)
 		m.rebuild()
@@ -539,6 +539,22 @@ func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.openAskInput(answer.Chat)
 	case askCancel:
 		return m.cancelAsk()
+	}
+	return m, nil
+}
+
+// confirmAskSelection acts on the option at the ask picker cursor, shared by the
+// Enter key path and a picker click.
+func (m FSModel) confirmAskSelection() (tea.Model, tea.Cmd) {
+	switch ev, answer := applyAskListKey("enter", m.askOptions, m.askMultiSelect, &m.askPicker.cursor, m.askSelected); ev {
+	case askSubmit:
+		m.submitAsk(answer)
+		m.rebuild()
+		return m, nil
+	case askFreeText:
+		m.askOther = true
+		m.askChat = answer.Chat
+		m.openAskInput(answer.Chat)
 	}
 	return m, nil
 }
@@ -589,7 +605,7 @@ func (m *FSModel) resetAsk() {
 	m.askResponseCh = nil
 	m.askOptions = nil
 	m.askSelected = nil
-	m.askCursor = 0
+	m.askPicker = picker{}
 	m.askOther = false
 	m.askChat = false
 	m.askFeedback = false
@@ -600,16 +616,14 @@ func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	if m.pageTranscript(msg.String()) {
 		return m, nil
 	}
-	total := len(m.modelList)
 	switch msg.String() {
 	case "esc":
-		if m.modelFilter != "" {
-			m.modelFilter = ""
-			m.filterModels()
-			return m, nil
+		if m.modelPicker.filter != "" {
+			return m.applyModelFilter(""), nil
 		}
 		m.modelList = nil
 		m.modelListAll = nil
+		m.modelPicker = picker{}
 		if m.pickerReturn == stateSettings {
 			m.enterSettings()
 			return m, nil
@@ -618,57 +632,63 @@ func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		m.textarea.Focus()
 		return m.drainQueue(nil)
 	case "up":
-		if m.modelCursor > 0 {
-			m.modelCursor--
-		}
+		m.modelPicker.moveUp()
+		m.modelPicker.followCursor(m.fsPickerRows())
 		return m, nil
 	case "down":
-		if m.modelCursor < total-1 {
-			m.modelCursor++
-		}
+		m.modelPicker.moveDown()
+		m.modelPicker.followCursor(m.fsPickerRows())
 		return m, nil
 	case "enter":
-		if len(m.modelList) > 0 {
-			selected := m.modelList[m.modelCursor]
-			m.agent.SetModel(selected.ID)
-			m.agent.SaveModelPreference(selected.ID)
-			m.modelList = nil
-			m.modelListAll = nil
-			m.modelFilter = ""
-			m.addNotice("Model: "+selected.ID, dimStyle)
-			if chats.IsOrgModel(selected.ID) && m.agent.Allocation() == "" {
-				m.state = stateLoadingAllocations
-				m.rebuild()
-				return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
-			}
-			if m.pickerReturn == stateSettings {
-				m.enterSettings()
-				m.rebuild()
-				return m, nil
-			}
-			m.state = stateReady
-			m.textarea.Focus()
-			m.rebuild()
-			return m.drainQueue(nil)
-		}
-		return m, nil
+		return m.confirmModelSelectionFS()
 	case "backspace":
-		if len(m.modelFilter) > 0 {
-			m.modelFilter = m.modelFilter[:len(m.modelFilter)-1]
-			m.filterModels()
+		if m.modelPicker.filter != "" {
+			return m.applyModelFilter(trimLastRune(m.modelPicker.filter)), nil
 		}
 		return m, nil
 	}
 
-	if len(msg.String()) == 1 {
-		ch := msg.String()[0]
-		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_' || ch == '/' || ch == ':' || ch == '.' {
-			m.modelFilter += string(ch)
-			m.filterModels()
-			return m, nil
-		}
+	if t := typedRune(msg); t != "" {
+		return m.applyModelFilter(m.modelPicker.filter + t), nil
 	}
 	return m, nil
+}
+
+// applyModelFilter sets the type-ahead text, re-runs the filter, and resets the
+// picker to the top of the narrowed list so the best matches are in view.
+func (m FSModel) applyModelFilter(filter string) FSModel {
+	m.modelPicker.setFilter(filter)
+	m.filterModels()
+	return m
+}
+
+// confirmModelSelectionFS applies the model at the picker cursor and advances,
+// shared by the Enter key and a picker click so both select and confirm identically.
+func (m FSModel) confirmModelSelectionFS() (tea.Model, tea.Cmd) {
+	if m.modelPicker.cursor < 0 || m.modelPicker.cursor >= len(m.modelList) {
+		return m, nil
+	}
+	selected := m.modelList[m.modelPicker.cursor]
+	m.agent.SetModel(selected.ID)
+	m.agent.SaveModelPreference(selected.ID)
+	m.modelList = nil
+	m.modelListAll = nil
+	m.modelPicker = picker{}
+	m.addNotice("Model: "+selected.ID, dimStyle)
+	if chats.IsOrgModel(selected.ID) && m.agent.Allocation() == "" {
+		m.state = stateLoadingAllocations
+		m.rebuild()
+		return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
+	}
+	if m.pickerReturn == stateSettings {
+		m.enterSettings()
+		m.rebuild()
+		return m, nil
+	}
+	m.state = stateReady
+	m.textarea.Focus()
+	m.rebuild()
+	return m.drainQueue(nil)
 }
 
 func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -681,7 +701,7 @@ func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.settingsFilter != "" {
 			m.settingsFilter = ""
 			m.searchFocused = true
-			m.clampSettingsCursor()
+			m.refreshSettingsRows()
 			return m, nil
 		}
 		m.state = stateReady
@@ -690,25 +710,27 @@ func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "up":
 		// From the top row, focus returns to the search box.
 		if !m.searchFocused {
-			if m.settingsCursor == 0 {
+			if m.settingsPicker.cursor == 0 {
 				m.searchFocused = true
 			} else {
-				m.settingsCursor--
+				m.settingsPicker.moveUp()
+				m.settingsPicker.followCursor(settingsMaxRows(m.height))
 			}
 		}
 		return m, nil
 	case "down":
 		if m.searchFocused {
 			m.searchFocused = false
-			m.settingsCursor = 0
-		} else if m.settingsCursor < len(rows)-1 {
-			m.settingsCursor++
+			m.settingsPicker.cursor = 0
+		} else {
+			m.settingsPicker.moveDown()
+			m.settingsPicker.followCursor(settingsMaxRows(m.height))
 		}
 		return m, nil
 	case "enter":
 		if m.searchFocused {
 			m.searchFocused = false
-			m.settingsCursor = 0
+			m.settingsPicker.cursor = 0
 			return m, nil
 		}
 		return m.activateSettingsRow(rows)
@@ -716,14 +738,14 @@ func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// A space types into the focused search box; on a row it toggles.
 		if m.searchFocused {
 			m.settingsFilter += " "
-			m.clampSettingsCursor()
+			m.refreshSettingsRows()
 			return m, nil
 		}
 		return m.activateSettingsRow(rows)
 	case "backspace":
 		if m.searchFocused && m.settingsFilter != "" {
 			m.settingsFilter = trimLastRune(m.settingsFilter)
-			m.clampSettingsCursor()
+			m.refreshSettingsRows()
 		}
 		return m, nil
 	}
@@ -732,7 +754,7 @@ func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.searchFocused {
 		if t := typedRune(msg); t != "" {
 			m.settingsFilter += t
-			m.clampSettingsCursor()
+			m.refreshSettingsRows()
 		}
 	}
 	return m, nil
@@ -741,10 +763,10 @@ func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 // activateSettingsRow applies the row under the cursor, opening a picker when the
 // row is a launcher.
 func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
-	if len(rows) == 0 || m.settingsCursor >= len(rows) {
+	if len(rows) == 0 || m.settingsPicker.cursor >= len(rows) {
 		return m, nil
 	}
-	switch m.settingsActivate(rows[m.settingsCursor]) {
+	switch m.settingsActivate(rows[m.settingsPicker.cursor]) {
 	case settingsOpenModel:
 		return m.openModelPicker()
 	case settingsOpenAllocation:
@@ -763,7 +785,8 @@ func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
 func (m *FSModel) enterSettings() {
 	m.pickerReturn = stateReady
 	m.settingsFilter = ""
-	m.settingsCursor = 0
+	m.settingsPicker = picker{}
+	m.refreshSettingsRows()
 	m.searchFocused = true
 	m.state = stateSettings
 	m.textarea.Blur()
@@ -822,7 +845,11 @@ func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.
 	}
 	switch msg.String() {
 	case "esc":
+		if m.allocationFilter != "" {
+			return m.applyAllocationFilter(""), nil
+		}
 		m.allocationList = nil
+		m.allocationListAll = nil
 		// Give the deferred message back instead of dropping it: its echo is
 		// already in the transcript and its images left the pending map.
 		if m.pendingPrompt != "" {
@@ -838,50 +865,71 @@ func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.
 		m.state = stateReady
 		m.textarea.Focus()
 		return m.drainQueue(nil)
-	case "up", "k":
-		if m.allocationCursor > 0 {
-			m.allocationCursor--
-		}
+	case "up":
+		m.allocationPicker.moveUp()
+		m.allocationPicker.followCursor(m.fsPickerRows())
 		return m, nil
-	case "down", "j":
-		if m.allocationCursor < len(m.allocationList)-1 {
-			m.allocationCursor++
-		}
+	case "down":
+		m.allocationPicker.moveDown()
+		m.allocationPicker.followCursor(m.fsPickerRows())
 		return m, nil
 	case "enter":
-		if len(m.allocationList) > 0 {
-			selected := m.allocationList[m.allocationCursor]
-			m.agent.SetAllocation(selected.Name)
-			m.agent.SaveAllocationPreference(selected.Name)
-			m.allocationList = nil
-			m.addNotice("Allocation: "+selected.Name, dimStyle)
-
-			if m.pendingPrompt != "" {
-				prompt := m.pendingPrompt
-				images := m.pendingImages
-				m.pendingPrompt = ""
-				m.pendingImages = nil
-				m.textarea.Blur()
-				m.state = stateStreaming
-				turnCtx, cancel := context.WithCancel(m.ctx)
-				m.cancelTurn = cancel
-				m.rebuild()
-				return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images))
-			}
-
-			if m.pickerReturn == stateSettings {
-				m.enterSettings()
-				m.rebuild()
-				return m, nil
-			}
-			m.state = stateReady
-			m.textarea.Focus()
-			m.rebuild()
-			return m.drainQueue(nil)
+		return m.confirmAllocationSelection()
+	case "backspace":
+		if m.allocationFilter != "" {
+			return m.applyAllocationFilter(trimLastRune(m.allocationFilter)), nil
 		}
 		return m, nil
 	}
+	if t := typedRune(msg); t != "" {
+		return m.applyAllocationFilter(m.allocationFilter + t), nil
+	}
 	return m, nil
+}
+
+// applyAllocationFilter sets the filter text and re-runs the allocation filter.
+func (m FSModel) applyAllocationFilter(filter string) FSModel {
+	m.allocationFilter = filter
+	m.allocationPicker.setFilter(filter)
+	m.filterAllocations()
+	return m
+}
+
+// confirmAllocationSelection applies the allocation at the picker cursor, shared
+// by the Enter key and a picker click.
+func (m FSModel) confirmAllocationSelection() (tea.Model, tea.Cmd) {
+	if m.allocationPicker.cursor < 0 || m.allocationPicker.cursor >= len(m.allocationList) {
+		return m, nil
+	}
+	selected := m.allocationList[m.allocationPicker.cursor]
+	m.agent.SetAllocation(selected.Name)
+	m.agent.SaveAllocationPreference(selected.Name)
+	m.allocationList = nil
+	m.allocationListAll = nil
+	m.addNotice("Allocation: "+selected.Name, dimStyle)
+
+	if m.pendingPrompt != "" {
+		prompt := m.pendingPrompt
+		images := m.pendingImages
+		m.pendingPrompt = ""
+		m.pendingImages = nil
+		m.textarea.Blur()
+		m.state = stateStreaming
+		turnCtx, cancel := context.WithCancel(m.ctx)
+		m.cancelTurn = cancel
+		m.rebuild()
+		return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images))
+	}
+
+	if m.pickerReturn == stateSettings {
+		m.enterSettings()
+		m.rebuild()
+		return m, nil
+	}
+	m.state = stateReady
+	m.textarea.Focus()
+	m.rebuild()
+	return m.drainQueue(nil)
 }
 
 func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -890,52 +938,78 @@ func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 	}
 	switch msg.String() {
 	case "esc":
+		if m.sessionFilter != "" {
+			return m.applySessionFilter(""), nil
+		}
 		m.sessionList = nil
-		m.sessionCursor = 0
+		m.sessionListAll = nil
 		return m.leaveSessionPicker()
-	case "up", "k":
-		if m.sessionCursor > 0 {
-			m.sessionCursor--
-		}
+	case "up":
+		m.sessionPicker.moveUp()
+		m.sessionPicker.followCursor(m.fsPickerRows())
 		return m, nil
-	case "down", "j":
-		if m.sessionCursor < len(m.sessionList)-1 {
-			m.sessionCursor++
-		}
+	case "down":
+		m.sessionPicker.moveDown()
+		m.sessionPicker.followCursor(m.fsPickerRows())
 		return m, nil
 	case "enter":
-		if len(m.sessionList) == 0 {
-			return m.leaveSessionPicker()
+		return m.confirmSessionSelection()
+	case "backspace":
+		if m.sessionFilter != "" {
+			return m.applySessionFilter(trimLastRune(m.sessionFilter)), nil
 		}
-		sel := m.sessionList[m.sessionCursor]
-		m.sessionList = nil
-		m.sessionCursor = 0
-		m.state = stateReady
-		m.textarea.Focus()
-		if err := m.agent.ResumeSession(sel.Id); err != nil {
-			m.addNotice("Failed to resume session: "+err.Error(), errorStyle)
-			m.rebuild()
-			return m.drainQueue(nil)
-		}
-		m.inputHistory = seedFromConversation(m.inputHistory, m.agent.ConversationHistory())
-		m.historyIdx = len(m.inputHistory)
-		// Pending pastes belong to the previous session; drop them so recalled
-		// prompts can't attach them into this one.
-		m.resetImages()
-		m.seedImageCounter(m.agent.ConversationHistory())
-		m.clearSelection()
-		m.items = nil
-		if m.banner != "" {
-			m.items = append(m.items, &bannerItem{text: m.banner})
-		}
-		m.addNotice("⏷ Resumed session — "+sel.Title, dimStyle)
-		m.seedHistory(m.agent.ConversationHistory())
-		m.follow = true
+		return m, nil
+	}
+	if t := typedRune(msg); t != "" {
+		return m.applySessionFilter(m.sessionFilter + t), nil
+	}
+	return m, nil
+}
+
+// applySessionFilter sets the filter text and re-runs the session filter.
+func (m FSModel) applySessionFilter(filter string) FSModel {
+	m.sessionFilter = filter
+	m.sessionPicker.setFilter(filter)
+	m.filterSessions()
+	return m
+}
+
+// confirmSessionSelection resumes the session at the picker cursor, shared by
+// the Enter key and a picker click.
+func (m FSModel) confirmSessionSelection() (tea.Model, tea.Cmd) {
+	if len(m.sessionList) == 0 {
+		return m.leaveSessionPicker()
+	}
+	if m.sessionPicker.cursor < 0 || m.sessionPicker.cursor >= len(m.sessionList) {
+		return m, nil
+	}
+	sel := m.sessionList[m.sessionPicker.cursor]
+	m.sessionList = nil
+	m.sessionListAll = nil
+	m.state = stateReady
+	m.textarea.Focus()
+	if err := m.agent.ResumeSession(sel.Id); err != nil {
+		m.addNotice("Failed to resume session: "+err.Error(), errorStyle)
 		m.rebuild()
 		model, cmd := m.drainQueue(nil)
 		return model, tea.Batch(clearStrayWrites(), cmd)
 	}
-	return m, nil
+	m.inputHistory = seedFromConversation(m.inputHistory, m.agent.ConversationHistory())
+	m.historyIdx = len(m.inputHistory)
+	// Pending pastes belong to the previous session; drop them so recalled
+	// prompts can't attach them into this one.
+	m.resetImages()
+	m.seedImageCounter(m.agent.ConversationHistory())
+	m.clearSelection()
+	m.items = nil
+	if m.banner != "" {
+		m.items = append(m.items, &bannerItem{text: m.banner})
+	}
+	m.addNotice("⏷ Resumed session — "+sel.Title, dimStyle)
+	m.seedHistory(m.agent.ConversationHistory())
+	m.follow = true
+	m.rebuild()
+	return m.drainQueue(nil)
 }
 
 // leaveSessionPicker returns to the ready prompt after the resume picker is

@@ -13,7 +13,7 @@ type stubAgent struct {
 	mode             string
 	sessions         []SessionInfo
 	convHistory      []HistoryItem // returned by ConversationHistory when set
-	resumedSession   string
+	resumedSession   string        // captures the last ResumeSession call
 	files            []string
 	history          []string          // returned by LoadInputHistory
 	appended         []string          // captures AppendInputHistory calls
@@ -24,6 +24,8 @@ type stubAgent struct {
 	inTok            int64
 	outTok           int64
 	emptyModel       bool   // Model() returns "" (unselected)
+	setModel         string // captures the last SetModel call
+	setAllocation    string // captures the last SetAllocation call
 	reauthCount      int    // captures Reauthenticate calls
 	reauthCred       string // captures ReauthenticateWithCredential input
 
@@ -65,9 +67,9 @@ func (s *stubAgent) Model() string {
 	}
 	return "me:test/model"
 }
-func (s *stubAgent) SetModel(string)                 {}
+func (s *stubAgent) SetModel(m string)               { s.setModel = m }
 func (s *stubAgent) Allocation() string              { return "" }
-func (s *stubAgent) SetAllocation(string)            {}
+func (s *stubAgent) SetAllocation(a string)          { s.setAllocation = a }
 func (s *stubAgent) UsageStatusLine() string         { return "0 tokens" }
 func (s *stubAgent) UsageTokens() (int64, int64)     { return s.inTok, s.outTok }
 func (s *stubAgent) SaveModelPreference(string)      {}

@@ -18,6 +18,16 @@ func sizedFS(t *testing.T, m FSModel, w, h int) FSModel {
 	return updated.(FSModel)
 }
 
+// pickerRowY is the absolute screen row of a footer picker's row at the given
+// item offset, mirroring the click mapping (the "↑ more" hint shifts rows down).
+func pickerRowY(m FSModel, moreAbove, offset int) int {
+	y := m.pickerFirstRowY()
+	if moreAbove > 0 {
+		y++
+	}
+	return y + offset
+}
+
 func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
@@ -55,22 +65,465 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 		t.Errorf("streaming MouseMode = %v, want AllMotion", got)
 	}
 
-	// Overlays (prompts, the settings menu, and the pickers) report the wheel so it
-	// scrolls the transcript behind them, but not drag motion.
+	// Every overlay picker enables click/wheel/hover selection (AllMotion so hover
+	// motion is reported without a button held).
 	for _, st := range []agentState{
-		stateConfirm, stateAskUser,
-		stateSettings, stateModelSelect, stateAllocationSelect, stateSessionSelect, stateMCPSelect,
+		stateModelSelect, stateConfirm, stateAskUser,
+		stateSettings, stateAllocationSelect, stateSessionSelect,
 	} {
 		m.state = st
-		if got := m.View().MouseMode; got != tea.MouseModeCellMotion {
-			t.Errorf("overlay state %d MouseMode = %v, want CellMotion", st, got)
+		if got := m.View().MouseMode; got != tea.MouseModeAllMotion {
+			t.Errorf("picker state %d MouseMode = %v, want AllMotion", st, got)
 		}
 	}
 
-	// A transient loading spinner has no list to navigate, so the mouse stays off.
+	// A loading spinner takes no input, so mouse reporting stays off.
 	m.state = stateLoadingModels
 	if got := m.View().MouseMode; got != tea.MouseModeNone {
 		t.Errorf("loading MouseMode = %v, want None", got)
+	}
+}
+
+func fsPickerWithModels(t *testing.T, agent *stubAgent, models []parallelworks.ModelEntry) FSModel {
+	t.Helper()
+	m := NewFullscreenModel(Config{Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+	u, _ := m.Update(modelsLoadedMsg{Models: models})
+	m = u.(FSModel)
+	if m.state != stateModelSelect {
+		t.Fatalf("state = %v, want model select", m.state)
+	}
+	if len(m.modelPicker.rows) == 0 {
+		t.Fatal("modelRows not built when the picker opened")
+	}
+	return m
+}
+
+func TestFSModelPickerFilterNarrows(t *testing.T) {
+	openai, zai := "OpenAI", "Z.ai"
+	m := fsPickerWithModels(t, &stubAgent{mode: "accept-edits"}, []parallelworks.ModelEntry{
+		{ID: "org:OpenAI/gpt-5", Provider: &openai},
+		{ID: "org:OpenAI/gpt-5-codex", Provider: &openai},
+		{ID: "org:Z.ai/glm-5", Provider: &zai},
+	})
+	for _, r := range "glm" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r})
+		m = u.(FSModel)
+	}
+	if len(m.modelList) != 1 || m.modelList[0].ID != "org:Z.ai/glm-5" {
+		t.Fatalf("filter %q narrowed to %d models, want just glm-5", m.modelPicker.filter, len(m.modelList))
+	}
+	if m.modelPicker.cursor != 0 || m.modelPicker.scroll != 0 {
+		t.Errorf("filter should reset to top: cursor=%d scroll=%d", m.modelPicker.cursor, m.modelPicker.scroll)
+	}
+}
+
+// A filter that matches nothing keeps the picker and its filter line in place
+// and shows a no-results message rather than collapsing to a blank area.
+func TestFSModelPickerNoResultsMessage(t *testing.T) {
+	openai := "OpenAI"
+	m := fsPickerWithModels(t, &stubAgent{mode: "accept-edits"}, []parallelworks.ModelEntry{
+		{ID: "org:OpenAI/gpt-5", Provider: &openai},
+	})
+	for _, r := range "zzz" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r})
+		m = u.(FSModel)
+	}
+	if len(m.modelList) != 0 {
+		t.Fatalf("filter should match nothing, got %d models", len(m.modelList))
+	}
+	out := ansi.Strip(m.View().Content)
+	if !strings.Contains(out, "Filter: ") || !strings.Contains(out, "zzz") {
+		t.Errorf("filter line should stay in place:\n%s", out)
+	}
+	if !strings.Contains(out, "No models match") {
+		t.Errorf("no-results message should show:\n%s", out)
+	}
+}
+
+func TestFSModelPickerHoverAndClick(t *testing.T) {
+	openai := "OpenAI"
+	agent := &stubAgent{mode: "accept-edits"}
+	m := fsPickerWithModels(t, agent, []parallelworks.ModelEntry{
+		{ID: "org:OpenAI/gpt-5", Provider: &openai},
+		{ID: "org:OpenAI/gpt-5-codex", Provider: &openai},
+	})
+	// Rows drawn: [OpenAI header][gpt-5][gpt-5-codex]. Offset 2 is gpt-5-codex.
+	_, _, moreAbove := m.modelPicker.layout(m.fsPickerRows())
+	y := pickerRowY(m, moreAbove, 2)
+
+	mv, _ := m.Update(tea.MouseMotionMsg{Y: y})
+	m = mv.(FSModel)
+	if m.modelPicker.cursor != 1 {
+		t.Errorf("hover set cursor = %d, want 1 (gpt-5-codex)", m.modelPicker.cursor)
+	}
+	// click returns a cmd only incidentally; the observable effect is SetModel
+	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
+	if agent.setModel != "org:OpenAI/gpt-5-codex" {
+		t.Errorf("click set model = %q, want gpt-5-codex", agent.setModel)
+	}
+}
+
+func TestFSAllocationPickerHoverAndClick(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+	u, _ := m.Update(allocationsLoadedMsg{Allocations: []parallelworks.Allocation{
+		{Name: "alloc-a"}, {Name: "alloc-b"},
+	}})
+	m = u.(FSModel)
+	if m.state != stateAllocationSelect {
+		t.Fatalf("state = %v, want allocation select", m.state)
+	}
+	y := pickerRowY(m, 0, 1) // second allocation (flat list, no header)
+	mv, _ := m.Update(tea.MouseMotionMsg{Y: y})
+	m = mv.(FSModel)
+	if m.allocationPicker.cursor != 1 {
+		t.Errorf("hover set cursor = %d, want 1", m.allocationPicker.cursor)
+	}
+	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
+	if agent.setAllocation != "alloc-b" {
+		t.Errorf("click set allocation = %q, want alloc-b", agent.setAllocation)
+	}
+}
+
+func TestFSAllocationPickerFilter(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	u, _ := m.Update(allocationsLoadedMsg{Allocations: []parallelworks.Allocation{
+		{Name: "prod-east"}, {Name: "prod-west"}, {Name: "staging"},
+	}})
+	m = u.(FSModel)
+	for _, r := range "stag" {
+		k, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = k.(FSModel)
+	}
+	if len(m.allocationList) != 1 || m.allocationList[0].Name != "staging" {
+		t.Fatalf("filter narrowed to %d, want just staging", len(m.allocationList))
+	}
+}
+
+func TestFSSessionPickerHoverAndClick(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+	m.state = stateSessionSelect
+	m.setSessions([]SessionInfo{
+		{Id: "sess-a", Title: "one"}, {Id: "sess-b", Title: "two"},
+	})
+	m.agentEvents = nil
+	m.relayout()
+	y := pickerRowY(m, 0, 1) // second session
+	mv, _ := m.Update(tea.MouseMotionMsg{Y: y})
+	m = mv.(FSModel)
+	if m.sessionPicker.cursor != 1 {
+		t.Errorf("hover set cursor = %d, want 1", m.sessionPicker.cursor)
+	}
+	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
+	if agent.resumedSession != "sess-b" {
+		t.Errorf("click resumed session = %q, want sess-b", agent.resumedSession)
+	}
+}
+
+// A session preview built from a multi-line message must still render as one
+// screen row, or every row below it shifts and hover/click land on the wrong
+// item. This measures the second session's real rendered row rather than
+// deriving it from pickerFirstRowY, so a wrapped first row is caught.
+func TestFSSessionPickerMultilineTitleRowMapping(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.state = stateSessionSelect
+	m.setSessions([]SessionInfo{
+		{Id: "sess-a", Title: "spawning here means opening a fresh session\nArgument: ``", Subtitle: "model · 1 msgs · now"},
+		{Id: "sess-b", Title: "TARGET", Subtitle: "model · 2 msgs · now"},
+	})
+	m.agentEvents = nil
+	m.relayout()
+
+	row := -1
+	for i, ln := range strings.Split(m.vp.View()+"\n"+m.footerCache, "\n") {
+		if strings.Contains(ansi.Strip(ln), "TARGET") {
+			row = i
+			break
+		}
+	}
+	if row < 0 {
+		t.Fatal("TARGET row not rendered")
+	}
+	mv, _ := m.Update(tea.MouseMotionMsg{Y: row})
+	if got := mv.(FSModel).sessionPicker.cursor; got != 1 {
+		t.Errorf("hover at rendered row %d set cursor = %d, want 1 (a wrapped first row shifts it)", row, got)
+	}
+}
+
+func TestFSSessionPickerFilter(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.state = stateSessionSelect
+	m.setSessions([]SessionInfo{
+		{Id: "a", Title: "fix login", Subtitle: "gpt"},
+		{Id: "b", Title: "add tests", Subtitle: "claude"},
+	})
+	for _, r := range "login" {
+		k, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = k.(FSModel)
+	}
+	if len(m.sessionList) != 1 || m.sessionList[0].Id != "a" {
+		t.Fatalf("filter narrowed to %d, want just session a", len(m.sessionList))
+	}
+}
+
+func TestFSSettingsPickerClick(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+	m.enterSettings()
+	m.relayout()
+	// Rows: [Permission mode][Co-authored-by trailer][Auto-scroll]...
+	// Clicking the "Co-authored-by trailer" row (offset 1) toggles attribution.
+	before := agent.attribution
+	y := m.settingsFirstRowY() + 1
+	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
+	if agent.attribution == before {
+		t.Errorf("clicking the attribution row did not toggle it (still %v)", agent.attribution)
+	}
+}
+
+func TestFSConfirmPickerClick(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.agentEvents = make(chan any, 1)
+	result := make(chan ConfirmResult, 1)
+	u, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Result: result})
+	m = u.(FSModel)
+	if m.state != stateConfirm {
+		t.Fatalf("state = %v, want confirm", m.state)
+	}
+	// Option index 2 = "No, deny this command".
+	y := m.confirmFirstRowY() + 2
+	hv, _ := m.Update(tea.MouseMotionMsg{Y: y})
+	m = hv.(FSModel)
+	if m.confirmPicker.cursor != 2 {
+		t.Errorf("hover set confirm cursor = %d, want 2", m.confirmPicker.cursor)
+	}
+	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
+	select {
+	case r := <-result:
+		if r.Allowed {
+			t.Errorf("clicking deny returned Allowed=true")
+		}
+	default:
+		t.Error("clicking a confirm option produced no result")
+	}
+}
+
+func TestFSAskPickerClick(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.agentEvents = make(chan any, 1)
+	resp := make(chan AskAnswer, 1)
+	u, _ := m.Update(AskUserRequestMsg{
+		Question: "Which auth method?",
+		Options:  []AskOption{{Label: "OAuth", Description: "delegate"}, {Label: "JWT"}},
+		Response: resp,
+	})
+	m = u.(FSModel)
+	if m.state != stateAskUser || m.askOther {
+		t.Fatalf("state = %v askOther = %v, want ask list", m.state, m.askOther)
+	}
+	m.relayout()
+	// Rows: option 0 (OAuth) + its description line, then option 1 (JWT).
+	// The description line maps back to option 0.
+	descY := m.askFirstRowY() + 1
+	hv, _ := m.Update(tea.MouseMotionMsg{Y: descY})
+	m = hv.(FSModel)
+	if m.askPicker.cursor != 0 {
+		t.Errorf("hover on the description line set cursor = %d, want 0", m.askPicker.cursor)
+	}
+	jwtY := m.askFirstRowY() + 2 // OAuth, its desc, then JWT
+	_, _ = m.Update(tea.MouseClickMsg{Y: jwtY, Button: tea.MouseLeft})
+	select {
+	case a := <-resp:
+		if a.Text != "JWT" {
+			t.Errorf("clicking JWT returned %q, want JWT", a.Text)
+		}
+	default:
+		t.Error("clicking an ask option produced no answer")
+	}
+}
+
+// TestFSModelPickerPinnedHeaderClick scrolls the window mid-group so the
+// provider header is pinned to the top, then verifies a click still maps to the
+// right model: the pinned header occupies the first drawn row, and both the
+// render and the click hit-test run against the same drawn slice.
+func TestFSModelPickerPinnedHeaderClick(t *testing.T) {
+	openai := "OpenAI"
+	agent := &stubAgent{mode: "accept-edits"}
+	models := make([]parallelworks.ModelEntry, 30)
+	for i := range models {
+		id := fmt.Sprintf("org:OpenAI/gpt-%d", i)
+		models[i] = parallelworks.ModelEntry{ID: id, Provider: &openai}
+	}
+	m := fsPickerWithModels(t, agent, models)
+
+	// Scroll five rows down (wheel over the footer list) so the window opens on
+	// rows[5] (a model, mid-group).
+	listY := m.vp.Height() + 3
+	for range 5 {
+		u, _ := m.Update(tea.MouseWheelMsg{Y: listY, Button: tea.MouseWheelDown})
+		m = u.(FSModel)
+	}
+	start, _, moreAbove := m.modelPicker.layout(m.fsPickerRows())
+	if start != 5 {
+		t.Fatalf("scroll start = %d, want 5", start)
+	}
+	if m.modelPicker.rows[start].header != "" {
+		t.Fatalf("window should start mid-group (a model), got header %q", m.modelPicker.rows[start].header)
+	}
+
+	// Drawn rows: [pinned OpenAI header][rows[5]=gpt-4][rows[6]=gpt-5]...
+	// Offset 2 from the first drawn row is gpt-5.
+	y := pickerRowY(m, moreAbove, 2)
+	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
+	if agent.setModel != "org:OpenAI/gpt-5" {
+		t.Errorf("click set model = %q, want org:OpenAI/gpt-5", agent.setModel)
+	}
+}
+
+func TestRowAtClick(t *testing.T) {
+	visible := []pickerRow{
+		{header: "OpenAI"},
+		{itemIdx: 3},
+		{itemIdx: 4},
+		{header: "Anthropic"},
+		{itemIdx: 7},
+	}
+	const firstRowY = 5
+
+	// Header row → not selectable.
+	if _, ok := rowAtClick(firstRowY, firstRowY, visible); ok {
+		t.Error("click on a header row should not select")
+	}
+	// First model row.
+	if idx, ok := rowAtClick(firstRowY+1, firstRowY, visible); !ok || idx != 3 {
+		t.Errorf("rowAtClick(model row) = (%d,%v), want (3,true)", idx, ok)
+	}
+	// Model row after a second header.
+	if idx, ok := rowAtClick(firstRowY+4, firstRowY, visible); !ok || idx != 7 {
+		t.Errorf("rowAtClick(second group model) = (%d,%v), want (7,true)", idx, ok)
+	}
+	// Above the window (e.g. the "↑ more" hint line).
+	if _, ok := rowAtClick(firstRowY-1, firstRowY, visible); ok {
+		t.Error("click above the window should not select")
+	}
+	// Below the window.
+	if _, ok := rowAtClick(firstRowY+len(visible), firstRowY, visible); ok {
+		t.Error("click below the window should not select")
+	}
+}
+
+func TestFSModelPickerStickyScroll(t *testing.T) {
+	openai := "OpenAI"
+	models := make([]parallelworks.ModelEntry, 40)
+	for i := range models {
+		id := "org:OpenAI/m" + string(rune('a'+i%26)) + string(rune('a'+i/26))
+		models[i] = parallelworks.ModelEntry{ID: id, Provider: &openai}
+	}
+	m := fsPickerWithModels(t, &stubAgent{mode: "accept-edits"}, models)
+	if m.modelPicker.scroll != 0 {
+		t.Fatalf("initial scroll = %d, want 0", m.modelPicker.scroll)
+	}
+	// Walking down never scrolls by more than one row per step and always keeps
+	// the cursor within the visible window.
+	prev := m.modelPicker.scroll
+	for range len(models) - 1 {
+		u, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		m = u.(FSModel)
+		if m.modelPicker.scroll-prev > 1 {
+			t.Fatalf("scroll jumped from %d to %d (not sticky)", prev, m.modelPicker.scroll)
+		}
+		prev = m.modelPicker.scroll
+		start, end, _ := m.modelPicker.layout(m.fsPickerRows())
+		row := cursorDisplayRow(m.modelPicker.rows, m.modelPicker.cursor)
+		if row < start || row >= end {
+			t.Fatalf("cursor row %d outside window [%d,%d)", row, start, end)
+		}
+	}
+}
+
+// While the picker is open the wheel routes by cursor position: over the footer
+// list it moves the selection; over the transcript it scrolls the chat.
+func TestFSModelPickerWheelRoutesByRegion(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 20)
+	for i := range 40 {
+		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
+	}
+	openai := "OpenAI"
+	models := make([]parallelworks.ModelEntry, 30)
+	for i := range models {
+		models[i] = parallelworks.ModelEntry{ID: fmt.Sprintf("org:OpenAI/m%d", i), Provider: &openai}
+	}
+	u, _ := m.Update(modelsLoadedMsg{Models: models})
+	m = u.(FSModel)
+	m.follow = true
+	m.rebuild()
+	m.relayout()
+	bottom := m.vp.YOffset()
+	if bottom == 0 {
+		t.Fatal("need a scrolled transcript; YOffset is 0")
+	}
+
+	// Wheel over the footer list scrolls the list window, leaving the transcript put.
+	list, _ := m.Update(tea.MouseWheelMsg{Y: m.vp.Height() + 3, Button: tea.MouseWheelDown})
+	m = list.(FSModel)
+	if m.modelPicker.scroll == 0 {
+		t.Error("wheel over list did not scroll the list window")
+	}
+	if m.vp.YOffset() != bottom {
+		t.Errorf("wheel over list scrolled the transcript (%d → %d)", bottom, m.vp.YOffset())
+	}
+
+	// Wheel over the transcript scrolls the chat, leaving the list window put.
+	scroll := m.modelPicker.scroll
+	chat, _ := m.Update(tea.MouseWheelMsg{Y: 0, Button: tea.MouseWheelUp})
+	m = chat.(FSModel)
+	if m.vp.YOffset() >= bottom {
+		t.Errorf("wheel over transcript did not scroll up (%d → %d)", bottom, m.vp.YOffset())
+	}
+	if m.modelPicker.scroll != scroll {
+		t.Errorf("wheel over transcript moved the list window to %d, want %d", m.modelPicker.scroll, scroll)
+	}
+}
+
+// A wheel-only scroll (no hover motion) must never leave the selection
+// off-screen: Enter confirms the cursor, so the cursor has to stay visible.
+func TestFSModelPickerWheelKeepsSelectionVisible(t *testing.T) {
+	openai := "OpenAI"
+	models := make([]parallelworks.ModelEntry, 40)
+	for i := range models {
+		id := "org:OpenAI/m" + string(rune('a'+i%26)) + string(rune('a'+i/26))
+		models[i] = parallelworks.ModelEntry{ID: id, Provider: &openai}
+	}
+	agent := &stubAgent{mode: "accept-edits"}
+	m := fsPickerWithModels(t, agent, models)
+	listY := m.vp.Height() + 3
+	for range 25 {
+		u, _ := m.Update(tea.MouseWheelMsg{Y: listY, Button: tea.MouseWheelDown})
+		m = u.(FSModel)
+		start, end, _ := m.modelPicker.layout(m.fsPickerRows())
+		row := cursorDisplayRow(m.modelPicker.rows, m.modelPicker.cursor)
+		if row < start || row >= end {
+			t.Fatalf("cursor row %d outside window [%d,%d) after wheel scroll", row, start, end)
+		}
+	}
+	if m.modelPicker.scroll == 0 {
+		t.Fatal("wheel scroll did not move the window")
+	}
+	want := m.modelList[m.modelPicker.cursor].ID
+	_, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if agent.setModel != want {
+		t.Errorf("enter selected %q, want the visible cursor row %q", agent.setModel, want)
 	}
 }
 
@@ -1116,8 +1569,8 @@ func TestFSPromptPageKeysScrollTranscript(t *testing.T) {
 			m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 		}
 		m.state = st
-		m.confirmCursor = 1
-		m.askCursor = 1
+		m.confirmPicker.cursor = 1
+		m.askPicker.cursor = 1
 		m.follow = true
 		m.rebuild()
 		m.relayout()
@@ -1133,8 +1586,8 @@ func TestFSPromptPageKeysScrollTranscript(t *testing.T) {
 		if up.follow {
 			t.Errorf("state %d: pgup left follow enabled", st)
 		}
-		if up.confirmCursor != 1 || up.askCursor != 1 {
-			t.Errorf("state %d: pgup moved an option cursor (confirm=%d ask=%d)", st, up.confirmCursor, up.askCursor)
+		if up.confirmPicker.cursor != 1 || up.askPicker.cursor != 1 {
+			t.Errorf("state %d: pgup moved an option cursor (confirm=%d ask=%d)", st, up.confirmPicker.cursor, up.askPicker.cursor)
 		}
 
 		down := up
@@ -1159,7 +1612,7 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 	}
 	m.state = stateConfirm
-	m.confirmCursor = 2
+	m.confirmPicker.cursor = 2
 	m.follow = true
 	m.rebuild()
 	m.relayout()
@@ -1173,8 +1626,8 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 	if m.vp.YOffset() >= bottom {
 		t.Errorf("wheel-up did not scroll the transcript (%d → %d)", bottom, m.vp.YOffset())
 	}
-	if m.confirmCursor != 2 {
-		t.Errorf("wheel-up moved the option cursor to %d", m.confirmCursor)
+	if m.confirmPicker.cursor != 2 {
+		t.Errorf("wheel-up moved the option cursor to %d", m.confirmPicker.cursor)
 	}
 
 	click, _ := m.Update(tea.MouseClickMsg{X: 2, Y: 0, Button: tea.MouseLeft})
@@ -1198,8 +1651,8 @@ func TestFSModelPickerPageKeysScrollTranscript(t *testing.T) {
 	for i := range m.modelListAll {
 		m.modelListAll[i] = parallelworks.ModelEntry{ID: fmt.Sprintf("model-%d", i)}
 	}
-	m.modelList = m.modelListAll
-	m.modelCursor = 10
+	m.filterModels()
+	m.modelPicker.cursor = 10
 	m.follow = true
 	m.rebuild()
 	m.relayout()
@@ -1212,12 +1665,12 @@ func TestFSModelPickerPageKeysScrollTranscript(t *testing.T) {
 	if up.vp.YOffset() >= bottom {
 		t.Errorf("pgup did not scroll the transcript up (%d → %d)", bottom, up.vp.YOffset())
 	}
-	if up.modelCursor != 10 {
-		t.Errorf("pgup paged the model cursor to %d, want 10 (arrows-only)", up.modelCursor)
+	if up.modelPicker.cursor != 10 {
+		t.Errorf("pgup paged the model cursor to %d, want 10 (arrows-only)", up.modelPicker.cursor)
 	}
 	down := fsKey(t, up, tea.KeyPressMsg{Code: tea.KeyDown})
-	if down.modelCursor != 11 {
-		t.Errorf("down arrow did not move the model cursor: got %d, want 11", down.modelCursor)
+	if down.modelPicker.cursor != 11 {
+		t.Errorf("down arrow did not move the model cursor: got %d, want 11", down.modelPicker.cursor)
 	}
 }
 
@@ -1231,7 +1684,7 @@ func TestFSSessionPickerPageKeysScrollTranscript(t *testing.T) {
 	}
 	m.state = stateSessionSelect
 	m.sessionList = []SessionInfo{{Id: "a", Title: "one"}, {Id: "b", Title: "two"}}
-	m.sessionCursor = 1
+	m.sessionPicker.cursor = 1
 	m.follow = true
 	m.rebuild()
 	m.relayout()
@@ -1244,8 +1697,8 @@ func TestFSSessionPickerPageKeysScrollTranscript(t *testing.T) {
 	if up.vp.YOffset() >= bottom {
 		t.Errorf("pgup did not scroll the transcript up (%d → %d)", bottom, up.vp.YOffset())
 	}
-	if up.sessionCursor != 1 {
-		t.Errorf("pgup moved the session cursor to %d, want 1", up.sessionCursor)
+	if up.sessionPicker.cursor != 1 {
+		t.Errorf("pgup moved the session cursor to %d, want 1", up.sessionPicker.cursor)
 	}
 }
 

@@ -43,8 +43,8 @@ func mouseDisabled() bool {
 }
 
 // mouseMode reports the mouse mode for the current frame. AllMotion is needed so
-// drag-selection receives motion events while the button is held; a modal
-// overlay disables it so its own keys and native selection aren't fought over.
+// drag-selection and picker hover receive motion events without a button held;
+// the loading spinners and other non-interactive states disable it.
 func (m FSModel) mouseMode() tea.MouseMode {
 	if !m.mouseOn {
 		return tea.MouseModeNone
@@ -52,8 +52,12 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	switch m.state {
 	case stateReady, stateStreaming, stateToolExec, stateShellExec:
 		return tea.MouseModeAllMotion
-	case stateAskUser, stateConfirm,
-		stateSettings, stateModelSelect, stateAllocationSelect, stateSessionSelect, stateMCPSelect:
+	case stateModelSelect, stateAllocationSelect, stateSessionSelect,
+		stateSettings, stateAskUser, stateConfirm:
+		// Pickers report motion so hover highlights the row under the cursor and a
+		// wheel over the list scrolls its window.
+		return tea.MouseModeAllMotion
+	case stateMCPSelect:
 		// Overlays report the wheel so it scrolls the transcript behind them, but no
 		// drag motion, so their own keys and native select aren't fought over.
 		return tea.MouseModeCellMotion
@@ -62,9 +66,144 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	}
 }
 
+// isPickerState reports whether state shows an overlay picker that owns the mouse
+// for hover/click/wheel (as opposed to the transcript's own drag-select).
+func isPickerState(state agentState) bool {
+	switch state {
+	case stateModelSelect, stateAllocationSelect, stateSessionSelect,
+		stateSettings, stateAskUser, stateConfirm:
+		return true
+	default:
+		return false
+	}
+}
+
+// overlayPickerBinding returns the picker owning the mouse in the current state,
+// its click geometry, and the confirm closure a click runs, or ok=false when no
+// overlay picker is open. rowAt maps a screen row to a selectable item index.
+func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(y int) (int, bool), confirm func() (tea.Model, tea.Cmd), ok bool) {
+	// The confirm closures re-read the model at call time (not method values,
+	// which would bind a copy before the click updates the cursor).
+	switch m.state {
+	case stateModelSelect:
+		mv := m.fsPickerRows()
+		return &m.modelPicker, mv, func(y int) (int, bool) { return m.modelPicker.rowAtY(y, m.pickerFirstRowY(), mv) },
+			func() (tea.Model, tea.Cmd) { return m.confirmModelSelectionFS() }, true
+	case stateAllocationSelect:
+		mv := m.fsPickerRows()
+		return &m.allocationPicker, mv, func(y int) (int, bool) { return m.allocationPicker.rowAtY(y, m.pickerFirstRowY(), mv) },
+			func() (tea.Model, tea.Cmd) { return m.confirmAllocationSelection() }, true
+	case stateSessionSelect:
+		mv := m.fsPickerRows()
+		return &m.sessionPicker, mv, func(y int) (int, bool) { return m.sessionPicker.rowAtY(y, m.pickerFirstRowY(), mv) },
+			func() (tea.Model, tea.Cmd) { return m.confirmSessionSelection() }, true
+	case stateSettings:
+		mv := settingsMaxRows(m.height)
+		fy := m.settingsFirstRowY()
+		return &m.settingsPicker, mv, func(y int) (int, bool) { return m.settingsPicker.rowAtY(y, fy, mv) },
+			func() (tea.Model, tea.Cmd) { return m.activateSettingsFromClick() }, true
+	case stateConfirm:
+		mv := len(confirmOptions)
+		fy := m.confirmFirstRowY()
+		return &m.confirmPicker, mv, func(y int) (int, bool) { return m.confirmPicker.rowAtY(y, fy, mv) },
+			func() (tea.Model, tea.Cmd) { return m.confirmSelection() }, true
+	case stateAskUser:
+		if m.askOther {
+			return nil, 0, nil, nil, false
+		}
+		return &m.askPicker, len(m.askPicker.rows), m.askRowAtY, func() (tea.Model, tea.Cmd) { return m.confirmAskSelection() }, true
+	}
+	return nil, 0, nil, nil, false
+}
+
+// activateSettingsFromClick is the confirm closure for a settings row click: it
+// moves focus to the list (a click on a row leaves the search box) and applies
+// the row.
+func (m FSModel) activateSettingsFromClick() (tea.Model, tea.Cmd) {
+	m.searchFocused = false
+	return m.activateSettingsRow(m.filteredSettings())
+}
+
+// settingsFirstRowY is the screen row of the first settings row: the panel rule
+// (1) + blank (1) + title (1), then the bordered search box.
+func (m FSModel) settingsFirstRowY() int {
+	box := searchField(m.searchFocused, m.settingsFilter, m.width)
+	return m.vp.Height() + 3 + lipgloss.Height(box)
+}
+
+// askRowAtY maps a screen row to an ask option index, mirroring the line layout
+// renderAskPrompt produces (per-option description lines, plus the rule before
+// the final "Chat about this" row). A click on the rule or outside returns false.
+func (m FSModel) askRowAtY(y int) (int, bool) {
+	line := m.askFirstRowY()
+	for i, opt := range m.askOptions {
+		if y == line {
+			return i, true
+		}
+		line++
+		if opt.Description != "" {
+			if y == line {
+				return i, true
+			}
+			line++
+		}
+	}
+	otherIdx := len(m.askOptions)
+	if y == line {
+		return otherIdx, true
+	}
+	line++ // the rule before "Chat about this"
+	line++
+	if y == line {
+		return otherIdx + 1, true
+	}
+	return 0, false
+}
+
 func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !m.mouseOn {
 		return m, nil
+	}
+	if isPickerState(m.state) {
+		if p, mv, rowAt, confirm, ok := m.overlayPickerBinding(); ok {
+			switch e := msg.(type) {
+			case tea.MouseWheelMsg:
+				if e.Mouse().Y < m.vp.Height() {
+					switch e.Mouse().Button {
+					case tea.MouseWheelUp:
+						m.vp.ScrollUp(3)
+						m.follow = false
+					case tea.MouseWheelDown:
+						m.vp.ScrollDown(3)
+						m.follow = m.vp.AtBottom()
+					}
+					return m, nil
+				}
+				maxTop := max(0, len(p.rows)-mv)
+				switch e.Mouse().Button {
+				case tea.MouseWheelUp:
+					p.scroll = max(p.scroll-1, 0)
+				case tea.MouseWheelDown:
+					p.scroll = min(p.scroll+1, maxTop)
+				}
+				p.clampCursorToWindow(mv)
+				return m, nil
+			case tea.MouseMotionMsg:
+				if idx, hit := rowAt(e.Mouse().Y); hit {
+					p.cursor = idx
+				}
+				return m, nil
+			case tea.MouseClickMsg:
+				if e.Mouse().Button != tea.MouseLeft {
+					return m, nil
+				}
+				if idx, hit := rowAt(e.Mouse().Y); hit {
+					p.cursor = idx
+					return confirm()
+				}
+			}
+			return m, nil
+		}
 	}
 	// The wheel scrolls the transcript even under an overlay, so handle it before
 	// the selection gate below (which is live-states-only).

@@ -56,11 +56,15 @@ type FSModel struct {
 
 	agentEvents <-chan any
 
-	allocationList   []parallelworks.Allocation
-	allocationCursor int
+	allocationListAll []parallelworks.Allocation
+	allocationList    []parallelworks.Allocation
+	allocationPicker  picker
+	allocationFilter  string
 
-	sessionList   []SessionInfo
-	sessionCursor int
+	sessionListAll []SessionInfo
+	sessionList    []SessionInfo
+	sessionPicker  picker
+	sessionFilter  string
 
 	mcp mcpBrowser
 	// mcpPromptGen invalidates a cancelled prompt fetch's late result
@@ -74,14 +78,14 @@ type FSModel struct {
 	askHeader      string
 	askOptions     []AskOption
 	askMultiSelect bool
-	askCursor      int
+	askPicker      picker
 	askSelected    map[int]bool
 	askOther       bool
 	askChat        bool
 	askFeedback    bool
 	askResponseCh  chan<- AskAnswer
 	confirmCh      chan<- ConfirmResult
-	confirmCursor  int
+	confirmPicker  picker
 	confirmCommand string
 	confirmReason  string
 
@@ -157,17 +161,17 @@ func NewFullscreenModel(cfg Config) FSModel {
 			historyIdx:   len(history),
 			reduceMotion: cfg.Agent.ReduceMotionEnabled(),
 		},
-		client:      cfg.Client,
-		ctx:         baseCtx,
-		banner:      cfg.Banner,
-		workspace:   cfg.Workspace,
-		state:       initialState,
-		sessionList: sessions,
-		spinner:     sp,
-		vp:          vp,
-		follow:      cfg.Agent.AutoScrollEnabled(),
-		mouseOn:     !mouseDisabled(),
+		client:    cfg.Client,
+		ctx:       baseCtx,
+		banner:    cfg.Banner,
+		workspace: cfg.Workspace,
+		state:     initialState,
+		spinner:   sp,
+		vp:        vp,
+		follow:    cfg.Agent.AutoScrollEnabled(),
+		mouseOn:   !mouseDisabled(),
 	}
+	m.setSessions(sessions)
 	if cfg.Banner != "" {
 		m.items = append(m.items, &bannerItem{text: cfg.Banner})
 	}
@@ -198,16 +202,18 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return next, cmd
 	}
-	// A non-AllMotion state (picker, modal, or wheel-only prompt) never delivers
-	// the button-release that ends a drag, so drop an in-progress one on entry —
-	// otherwise the next hover after returning to ready extends a phantom selection.
-	if fm.mouseMode() != tea.MouseModeAllMotion {
+	// A picker or a non-AllMotion state never delivers the button-release that ends
+	// a transcript drag, so drop an in-progress one on entry — otherwise the next
+	// hover after returning to ready extends a phantom selection.
+	if isPickerState(fm.state) || fm.mouseMode() != tea.MouseModeAllMotion {
 		fm.selecting = false
 		fm.selShown = false
 	}
-	// Pure hover motion (no drag in progress) can't change the layout and fires
-	// continuously under MouseModeAllMotion, so skip the relayout for it.
-	if _, isMotion := msg.(tea.MouseMotionMsg); isMotion && !fm.selecting {
+	// Pure hover motion (no drag in progress) can't change the transcript layout
+	// and fires continuously under MouseModeAllMotion, so skip the relayout for
+	// it — except in a picker, where hover moves the highlighted row and the
+	// footer must re-render to show it.
+	if _, isMotion := msg.(tea.MouseMotionMsg); isMotion && !fm.selecting && !isPickerState(fm.state) {
 		return fm, cmd
 	}
 	fm.relayout()
@@ -463,10 +469,15 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case modelsLoadedMsg:
-		m.modelListAll = msg.Models
-		m.modelList = msg.Models
-		m.modelFilter = ""
-		m.modelCursor = 0
+		m.modelListAll = sortModelsByProvider(msg.Models)
+		m.modelPicker = picker{}
+		m.filterModels()
+		// Cancel any in-progress transcript drag so it doesn't linger behind the picker.
+		if m.selecting {
+			m.selecting = false
+			m.selShown = false
+			m.applyOverlays()
+		}
 		m.state = stateModelSelect
 		return m, nil
 
@@ -486,8 +497,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m, nil
 		}
-		m.allocationList = msg.Allocations
-		m.allocationCursor = 0
+		m.allocationListAll = msg.Allocations
+		m.allocationPicker = picker{}
+		m.allocationFilter = ""
+		m.filterAllocations()
 		m.state = stateAllocationSelect
 		return m, nil
 
@@ -543,6 +556,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.askMultiSelect = msg.MultiSelect
 		m.askResponseCh = msg.Response
 		m.askSelected = map[int]bool{}
+		m.askPicker.setRows(len(msg.Options)+2, func(int) string { return "" })
 		m.askOther = len(msg.Options) == 0
 		if m.askOther {
 			m.textarea.SetValue("")
@@ -561,7 +575,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.closeSearch()
 		m.state = stateConfirm
 		m.confirmCh = msg.Result
-		m.confirmCursor = 0
+		m.confirmPicker = picker{}
+		m.confirmPicker.setRows(len(confirmOptions), func(int) string { return "" })
 		m.confirmCommand = msg.Command
 		m.confirmReason = msg.Reason
 		m.rebuild()
@@ -569,6 +584,50 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+// filterAllocations narrows allocationListAll by a case-insensitive substring on
+// the allocation name and rebuilds the picker rows.
+func (m *FSModel) filterAllocations() {
+	if m.allocationFilter == "" {
+		m.allocationList = m.allocationListAll
+	} else {
+		lower := strings.ToLower(m.allocationFilter)
+		filtered := make([]parallelworks.Allocation, 0, len(m.allocationListAll))
+		for _, a := range m.allocationListAll {
+			if strings.Contains(strings.ToLower(a.Name), lower) {
+				filtered = append(filtered, a)
+			}
+		}
+		m.allocationList = filtered
+	}
+	m.allocationPicker.setRows(len(m.allocationList), func(int) string { return "" })
+}
+
+// setSessions seeds the resume picker's full list and builds its rows.
+func (m *FSModel) setSessions(sessions []SessionInfo) {
+	m.sessionListAll = sessions
+	m.sessionPicker = picker{}
+	m.sessionFilter = ""
+	m.filterSessions()
+}
+
+// filterSessions narrows sessionListAll by a case-insensitive substring on the
+// title or subtitle and rebuilds the picker rows.
+func (m *FSModel) filterSessions() {
+	if m.sessionFilter == "" {
+		m.sessionList = m.sessionListAll
+	} else {
+		lower := strings.ToLower(m.sessionFilter)
+		filtered := make([]SessionInfo, 0, len(m.sessionListAll))
+		for _, s := range m.sessionListAll {
+			if strings.Contains(strings.ToLower(s.Title), lower) || strings.Contains(strings.ToLower(s.Subtitle), lower) {
+				filtered = append(filtered, s)
+			}
+		}
+		m.sessionList = filtered
+	}
+	m.sessionPicker.setRows(len(m.sessionList), func(int) string { return "" })
 }
 
 // clearSelection drops any active mouse selection; the transcript changed, so a
@@ -923,9 +982,8 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m.openModelPicker()
 		case cmdName == "allocation" && cmdArgs == "":
 			return m.openAllocationPicker()
-		case cmdName == "resume":
-			m.sessionList = m.agent.ResumableSessions()
-			m.sessionCursor = 0
+		case cmdName == "resume" || cmdName == "sessions":
+			m.setSessions(m.agent.ResumableSessions())
 			m.textarea.Blur()
 			m.state = stateSessionSelect
 			return m, nil

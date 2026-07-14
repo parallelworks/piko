@@ -63,7 +63,7 @@ func (m FSModel) footerView() string {
 		b.WriteString(clampLines(m.mcp.view(m.lineW()), max(3, m.height-7)) + "\n")
 		b.WriteString(dimStyle.Render("  "+m.mcp.hint()) + "\n")
 	case stateSettings:
-		b.WriteString(m.settingsView(m.settingsCursor, m.width, m.height))
+		b.WriteString(m.settingsView(m.width, m.height))
 	case stateAskUser:
 		b.WriteString(m.fsAskModalView())
 	case stateConfirm:
@@ -82,9 +82,9 @@ func (m FSModel) footerView() string {
 			b.WriteString(m.searchBarView())
 		}
 		if m.paletteActive() {
-			b.WriteString(renderPaletteList(m.filteredCommands(), m.paletteCursor))
+			b.WriteString(renderPaletteList(m.filteredCommands(), &m.palettePicker, m.width))
 		} else if m.filePickerActive() {
-			b.WriteString(renderFilePickerList(m.fileMatches, m.fileCursor))
+			b.WriteString(renderFilePickerList(m.fileMatches, &m.filePicker, m.width))
 		}
 		b.WriteString(m.queuedView())
 		if m.clearArmed {
@@ -139,93 +139,99 @@ func (m FSModel) fsPickerRows() int {
 	return max(min(m.height-10, 15), 3)
 }
 
-func (m FSModel) modelSelectView() string {
-	total := len(m.modelList)
-	header := panelHeader("Select a model", m.width) + dimStyle.Render(fmt.Sprintf(" (%d/%d)", m.modelCursor+1, total))
-	if m.modelFilter != "" {
-		header += "  " + slashCmdStyle.Render("filter: "+m.modelFilter)
+// pickerFilterLine renders the type-ahead filter line shown under a picker's
+// header, kept as a fixed extra line so the click/hover Y-mapping stays a
+// constant offset from the header.
+func pickerFilterLine(filter string) string {
+	line := dimStyle.Render("Filter: ")
+	if filter == "" {
+		line += dimStyle.Render("type to narrow…")
+	} else {
+		line += boldStyle.Render(filter) + "▏"
 	}
-	var b strings.Builder
-	b.WriteString(header + "\n")
+	return "  " + line
+}
 
-	maxVisible := m.fsPickerRows()
-	start := max(m.modelCursor-maxVisible/2, 0)
-	end := start + maxVisible
-	if end > total {
-		end = total
-		start = max(end-maxVisible, 0)
-	}
-	if start > 0 {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↑ %d more above", start)) + "\n")
-	}
-	for i := start; i < end; i++ {
-		model := m.modelList[i]
-		name := model.ID
-		if model.Name != nil && *model.Name != "" && *model.Name != model.ID {
-			name = *model.Name + dimStyle.Render(" ("+model.ID+")")
-		}
-		if i == m.modelCursor {
-			b.WriteString(boldStyle.Render("> "+name) + "\n")
+func (m FSModel) modelSelectView() string {
+	var b strings.Builder
+	b.WriteString(panelRule(m.width) + "\n\n")
+	b.WriteString(m.modelPickerHeader() + "\n")
+	b.WriteString(pickerFilterLine(m.modelPicker.filter) + "\n")
+	if len(m.modelList) == 0 {
+		if m.modelPicker.filter != "" {
+			b.WriteString(dimStyle.Render(fmt.Sprintf("  No models match %q", m.modelPicker.filter)) + "\n")
 		} else {
-			b.WriteString("  " + name + "\n")
+			b.WriteString(dimStyle.Render("  No models available") + "\n")
 		}
+		return b.String()
 	}
-	if end < total {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more below", total-end)) + "\n")
-	}
-	b.WriteString(dimStyle.Render("  type to filter · ↑/↓ select · enter · esc") + "\n")
+	m.modelPicker.writeRows(&b, m.fsPickerRows(), m.width, m.modelRenderItem, func(h string) string {
+		return slashCmdStyle.Render("  " + h)
+	})
 	return b.String()
+}
+
+// pickerFirstRowY is the absolute screen row of the first drawn window row for a
+// picker whose panel is the accent rule (1) + blank (1) + a 1-line header + a
+// filter line (model, allocation, session): the footer starts just below the
+// viewport, then those four lines.
+func (m FSModel) pickerFirstRowY() int {
+	return m.vp.Height() + 4
 }
 
 func (m FSModel) allocationSelectView() string {
 	var b strings.Builder
-	b.WriteString(panelHeader("Select an allocation", m.width) + "\n")
-	for i, alloc := range m.allocationList {
+	b.WriteString(panelRule(m.width) + "\n\n")
+	b.WriteString(boldStyle.Render("Select an allocation") + "\n")
+	b.WriteString(pickerFilterLine(m.allocationPicker.filter) + "\n")
+	if len(m.allocationList) == 0 {
+		if m.allocationFilter != "" {
+			b.WriteString(dimStyle.Render(fmt.Sprintf("  No allocations match %q", m.allocationFilter)) + "\n")
+		} else {
+			b.WriteString(dimStyle.Render("  No allocations available") + "\n")
+		}
+		return b.String()
+	}
+	m.allocationPicker.writeRows(&b, m.fsPickerRows(), m.width, func(itemIdx int, selected bool) string {
+		alloc := m.allocationList[itemIdx]
 		usage := ""
 		if alloc.Used != nil {
 			usage = dimStyle.Render(fmt.Sprintf(" ($%.2f / $%.2f used)", *alloc.Used, alloc.Total))
 		}
-		name := alloc.Name + usage
-		if i == m.allocationCursor {
-			b.WriteString(boldStyle.Render("> "+name) + "\n")
-		} else {
-			b.WriteString("  " + name + "\n")
+		if selected {
+			return boldStyle.Render(pickerPointer+alloc.Name) + usage
 		}
-	}
-	b.WriteString(dimStyle.Render("  ↑/↓ navigate · enter select · esc cancel") + "\n")
+		return pickerNoPointer + alloc.Name + usage
+	}, nil)
 	return b.String()
 }
 
+// sessionTitleWidth caps the session preview so the model and timestamp
+// subtitle stays visible on the same row.
+const sessionTitleWidth = 40
+
 func (m FSModel) fsSessionPickerView() string {
-	out := panelHeader("Resume a session", m.width) + "\n"
+	var b strings.Builder
+	b.WriteString(panelRule(m.width) + "\n\n")
+	b.WriteString(boldStyle.Render("Resume a session") + "\n")
+	b.WriteString(pickerFilterLine(m.sessionPicker.filter) + "\n")
 	if len(m.sessionList) == 0 {
-		return out + dimStyle.Render("  No saved sessions. Press esc to go back.") + "\n"
-	}
-	maxVisible := m.fsPickerRows()
-	start := max(m.sessionCursor-maxVisible/2, 0)
-	end := start + maxVisible
-	if end > len(m.sessionList) {
-		end = len(m.sessionList)
-		start = max(end-maxVisible, 0)
-	}
-	if start > 0 {
-		out += dimStyle.Render("  ↑ more above") + "\n"
-	}
-	var sb strings.Builder
-	for i := start; i < end; i++ {
-		s := m.sessionList[i]
-		if i == m.sessionCursor {
-			sb.WriteString(boldStyle.Render("> "+s.Title) + dimStyle.Render("  ·  "+s.Subtitle) + "\n")
+		if m.sessionFilter != "" {
+			b.WriteString(dimStyle.Render(fmt.Sprintf("  No sessions match %q", m.sessionFilter)) + "\n")
 		} else {
-			sb.WriteString("  " + s.Title + dimStyle.Render("  ·  "+s.Subtitle) + "\n")
+			b.WriteString(dimStyle.Render("  No saved sessions. Press esc to go back.") + "\n")
 		}
+		return b.String()
 	}
-	out += sb.String()
-	if end < len(m.sessionList) {
-		out += dimStyle.Render("  ↓ more below") + "\n"
-	}
-	out += dimStyle.Render("  ↑/↓ navigate · enter resume · esc cancel") + "\n"
-	return out
+	m.sessionPicker.writeRows(&b, m.fsPickerRows(), m.width, func(itemIdx int, selected bool) string {
+		s := m.sessionList[itemIdx]
+		title := ansi.Truncate(s.Title, sessionTitleWidth, "…")
+		if selected {
+			return boldStyle.Render(pickerPointer+title) + dimStyle.Render("  ·  "+s.Subtitle)
+		}
+		return pickerNoPointer + title + dimStyle.Render("  ·  "+s.Subtitle)
+	}, nil)
+	return b.String()
 }
 
 const confirmHint = "↑/↓ navigate · enter select · esc deny"
@@ -244,7 +250,7 @@ func (m FSModel) confirmView(width int) string {
 	body.WriteString(dimStyle.Render("  Command       ") + command + "\n")
 	body.WriteString("\n")
 	for i, opt := range confirmOptions {
-		if i == m.confirmCursor {
+		if i == m.confirmPicker.cursor {
 			body.WriteString(boldStyle.Render("> "+opt) + "\n")
 		} else {
 			body.WriteString(dimStyle.Render("  "+opt) + "\n")
@@ -253,8 +259,23 @@ func (m FSModel) confirmView(width int) string {
 	return panelView("Permission approval required", body.String(), confirmHint, width)
 }
 
+// confirmFirstRowY is the screen row of the first confirm option: the footer
+// panel rule (1) + blank (1) + title (1) from panelHeader, then the four detail
+// lines and a blank spacer confirmView writes before the options.
+func (m FSModel) confirmFirstRowY() int {
+	return m.vp.Height() + 3 + 5
+}
+
 func (m FSModel) fsAskModalView() string {
-	return renderAskPrompt(m.askHeader, m.askQuestion, m.askOptions, m.askMultiSelect, m.askCursor, m.askSelected, m.askOther, m.inputView(), m.width)
+	return renderAskPrompt(m.askHeader, m.askQuestion, m.askOptions, m.askMultiSelect, m.askPicker.cursor, m.askSelected, m.askOther, m.inputView(), m.width)
+}
+
+// askFirstRowY is the screen row of the first ask option. renderAskPrompt writes
+// a leading blank line, a full-width rule, the header chip, a blank, then the
+// wrapped bold question and a blank before the options.
+func (m FSModel) askFirstRowY() int {
+	question := boldStyle.Render(m.askQuestion)
+	return m.vp.Height() + 4 + lipgloss.Height(question) + 1
 }
 
 func (m FSModel) searchBarView() string {

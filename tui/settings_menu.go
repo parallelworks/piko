@@ -79,14 +79,11 @@ func (c composer) filteredSettings() []settingRow {
 	return filtered
 }
 
-func (c *composer) clampSettingsCursor() {
-	n := len(c.filteredSettings())
-	if c.settingsCursor >= n {
-		c.settingsCursor = n - 1
-	}
-	if c.settingsCursor < 0 {
-		c.settingsCursor = 0
-	}
+// refreshSettingsRows rebuilds the settings picker's rows from the current
+// filter, clamping the cursor into range.
+func (c *composer) refreshSettingsRows() {
+	rows := c.filteredSettings()
+	c.settingsPicker.setRows(len(rows), func(int) string { return "" })
 }
 
 // settingsActivate applies the change for the given row, persisting to disk, and
@@ -114,9 +111,19 @@ func (c *composer) settingsActivate(row settingRow) settingsAction {
 	return settingsHandled
 }
 
+// settingsMaxRows is the row budget for the settings window, sized so the panel
+// (rule, title, bordered search box, hints, key hint, status line) fits the
+// terminal height.
+func settingsMaxRows(height int) int {
+	if height <= 0 {
+		return 3
+	}
+	return max(height-14, 3)
+}
+
 // settingsView renders the settings menu as a full-width footer panel — rule,
 // title, bordered search box, windowed rows, and the key hint.
-func (c composer) settingsView(cursor, width, height int) string {
+func (c composer) settingsView(width, height int) string {
 	var body strings.Builder
 	body.WriteString(searchField(c.searchFocused, c.settingsFilter, width) + "\n")
 
@@ -126,16 +133,9 @@ func (c composer) settingsView(cursor, width, height int) string {
 		return panelView("Settings", body.String(), settingsHint(c.searchFocused), width)
 	}
 
-	start, end := settingsWindow(cursor, len(rows), height)
-	if start > 0 {
-		body.WriteString(dimStyle.Render(fmt.Sprintf("  ↑ %d more", start)) + "\n")
-	}
-	for i := start; i < end; i++ {
-		body.WriteString(settingRowLine(rows[i], !c.searchFocused && i == cursor) + "\n")
-	}
-	if end < len(rows) {
-		body.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more", len(rows)-end)) + "\n")
-	}
+	c.settingsPicker.writeRows(&body, settingsMaxRows(height), width, func(itemIdx int, selected bool) string {
+		return settingRowLine(rows[itemIdx], !c.searchFocused && selected)
+	}, nil)
 	return panelView("Settings", body.String(), settingsHint(c.searchFocused), width)
 }
 
@@ -153,25 +153,6 @@ func settingRowLine(it settingRow, selected bool) string {
 		line += dimStyle.Render("  (" + it.note + ")")
 	}
 	return line
-}
-
-// settingsWindow returns the [start,end) slice of rows to show so the panel fits
-// the terminal height while keeping the cursor visible. The overhead accounts for
-// the top rule, title, bordered search box, hint, status line, and any more-rows
-// markers.
-func settingsWindow(cursor, total, height int) (int, int) {
-	maxRows := total
-	if height > 0 {
-		maxRows = max(height-14, 3)
-	}
-	if maxRows >= total {
-		return 0, total
-	}
-	start := max(cursor-maxRows/2, 0)
-	if start+maxRows > total {
-		start = total - maxRows
-	}
-	return start, start + maxRows
 }
 
 // settingsHint is the key hint shown under the settings menu; it reflects

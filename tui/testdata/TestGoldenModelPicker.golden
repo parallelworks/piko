@@ -13,12 +13,12 @@ I'll guard the parse and return the error.
       + }                                                                       
       + return cfg, nil                                                         
     ⎿ ok                                                                        
-                                                                                
-                                                                                
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Select a model (1/2)
-> GPT-5.2 (me:openai/gpt-5.2)
-  me:anthropic/claude-sonnet-5
-  type to filter · ↑/↓ select · enter · esc
-                                                                  me:test/model
+Select a model  2 models · 2 providers
+  Filter: type to narrow…
+  OpenAI
+❯ GPT-5.2  me:openai/gpt-5.2
+  Anthropic
+  claude-sonnet-5  me:anthropic/claude-sonnet-5
+type to filter · ↑/↓ or scroll · click or enter · esc             me:test/model

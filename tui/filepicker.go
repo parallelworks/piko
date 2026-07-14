@@ -21,34 +21,23 @@ func atQuery(input string) (string, bool) {
 	return word[1:], true
 }
 
-// renderFilePickerList renders the @ file picker for the given matches and cursor.
-func renderFilePickerList(matches []string, cursor int) string {
+// renderFilePickerList renders the @ file picker for the given matches, windowed
+// and hinted via the shared picker.
+func renderFilePickerList(matches []string, p *picker, width int) string {
 	if len(matches) == 0 {
 		return ""
 	}
-	if cursor >= len(matches) {
-		cursor = len(matches) - 1
-	}
-	if cursor < 0 {
-		cursor = 0
-	}
-	start := 0
-	if cursor >= maxFileRows {
-		start = cursor - maxFileRows + 1
-	}
-	end := min(start+maxFileRows, len(matches))
+	p.setRows(len(matches), func(int) string { return "" })
 
 	pathStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
 	selStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
 
 	var b strings.Builder
-	for i := start; i < end; i++ {
-		if i == cursor {
-			b.WriteString("  " + selStyle.Render("› "+matches[i]))
-		} else {
-			b.WriteString("    " + pathStyle.Render(matches[i]))
+	p.writeRows(&b, maxFileRows, width, func(itemIdx int, selected bool) string {
+		if selected {
+			return "  " + selStyle.Render("› "+matches[itemIdx])
 		}
-		b.WriteString("\n")
-	}
+		return "    " + pathStyle.Render(matches[itemIdx])
+	}, nil)
 	return b.String()
 }

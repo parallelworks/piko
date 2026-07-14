@@ -111,7 +111,7 @@ func imagePasteMarkerPath(content string) (string, bool) {
 // noteBufferEdited keeps recall/palette state in sync after a programmatic
 // buffer change, mirroring what the typing path does for keystrokes.
 func (c *composer) noteBufferEdited() {
-	c.paletteCursor = 0
+	c.palettePicker.setFilter("")
 	if c.browsingHistory() {
 		c.historyIdx = len(c.inputHistory)
 		c.historyDraft = ""

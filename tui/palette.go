@@ -45,36 +45,24 @@ func filterCommands(cmds []SlashCommandInfo, value string) []SlashCommandInfo {
 }
 
 // renderPaletteList renders the slash-command palette for the given filtered
-// commands and cursor.
-func renderPaletteList(cmds []SlashCommandInfo, cursor int) string {
+// commands, windowed and hinted via the shared picker.
+func renderPaletteList(cmds []SlashCommandInfo, p *picker, width int) string {
 	if len(cmds) == 0 {
 		return ""
 	}
-	if cursor >= len(cmds) {
-		cursor = len(cmds) - 1
-	}
-
-	// Window the list around the cursor so it never exceeds maxPaletteRows.
-	start := 0
-	if cursor >= maxPaletteRows {
-		start = cursor - maxPaletteRows + 1
-	}
-	end := min(start+maxPaletteRows, len(cmds))
+	p.setRows(len(cmds), func(int) string { return "" })
 
 	nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
 	selStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
 
 	var b strings.Builder
-	for i := start; i < end; i++ {
-		c := cmds[i]
+	p.writeRows(&b, maxPaletteRows, width, func(itemIdx int, selected bool) string {
+		c := cmds[itemIdx]
 		name := "/" + c.Name
-		if i == cursor {
-			b.WriteString("  " + selStyle.Render("› "+name))
-		} else {
-			b.WriteString("    " + nameStyle.Render(name))
+		if selected {
+			return "  " + selStyle.Render("› "+name) + dimStyle.Render("  "+c.Description)
 		}
-		b.WriteString(dimStyle.Render("  " + c.Description))
-		b.WriteString("\n")
-	}
+		return "    " + nameStyle.Render(name) + dimStyle.Render("  "+c.Description)
+	}, nil)
 	return b.String()
 }
