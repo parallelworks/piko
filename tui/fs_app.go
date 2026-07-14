@@ -983,7 +983,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m.openModelPicker()
 		case cmdName == "allocation" && cmdArgs == "":
 			return m.openAllocationPicker()
-		case cmdName == "resume" || cmdName == "sessions":
+		case cmdName == "resume":
 			m.setSessions(m.agent.ResumableSessions())
 			m.textarea.Blur()
 			m.state = stateSessionSelect

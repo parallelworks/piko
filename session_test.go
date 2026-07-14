@@ -70,7 +70,7 @@ func TestRepairToolCallPairingDropsOrphanToolMessage(t *testing.T) {
 	}
 }
 
-// The /sessions message count reflects how many messages the user sent, not the
+// The session message count reflects how many messages the user sent, not the
 // total assistant and tool turns that followed.
 func TestListSessionsCountsUserMessagesOnly(t *testing.T) {
 	setTestHome(t)
@@ -104,7 +104,7 @@ func TestListSessionsCountsUserMessagesOnly(t *testing.T) {
 	}
 }
 
-// Each compaction injects a synthetic summary with Role "user". The /sessions
+// Each compaction injects a synthetic summary with Role "user". The session
 // count must exclude those summaries so it still reflects only the messages the
 // user actually sent, no matter how many times the session was compacted.
 func TestListSessionsExcludesCompactionSummaries(t *testing.T) {
