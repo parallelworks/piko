@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 // stubAgent is a no-op AgentRunner for exercising the TUI's view/update layer.
@@ -23,11 +24,12 @@ type stubAgent struct {
 	recordedCommands []string          // captures RecordCommandOutput calls
 	inTok            int64
 	outTok           int64
-	emptyModel       bool   // Model() returns "" (unselected)
-	setModel         string // captures the last SetModel call
-	setAllocation    string // captures the last SetAllocation call
-	reauthCount      int    // captures Reauthenticate calls
-	reauthCred       string // captures ReauthenticateWithCredential input
+	emptyModel       bool                  // Model() returns "" (unselected)
+	setModel         string                // captures the last SetModel call
+	setAllocation    string                // captures the last SetAllocation call
+	reauthCount      int                   // captures Reauthenticate calls
+	reauthCred       string                // captures ReauthenticateWithCredential input
+	client           *parallelworks.Client // returned by CurrentClient
 
 	attribution        bool
 	autoScrollDisabled bool // AutoScrollEnabled defaults on, so track the off state
@@ -102,8 +104,9 @@ func (s *stubAgent) ReauthenticateWithCredential(credential string) (string, err
 	s.reauthCred = credential
 	return "stub reauth", nil
 }
-func (s *stubAgent) ResumableSessions() []SessionInfo { return s.sessions }
-func (s *stubAgent) ResumeSession(id string) error    { s.resumedSession = id; return nil }
+func (s *stubAgent) CurrentClient() *parallelworks.Client { return s.client }
+func (s *stubAgent) ResumableSessions() []SessionInfo     { return s.sessions }
+func (s *stubAgent) ResumeSession(id string) error        { s.resumedSession = id; return nil }
 func (s *stubAgent) ConversationHistory() []HistoryItem {
 	if s.convHistory != nil {
 		return s.convHistory

@@ -85,6 +85,9 @@ type AgentRunner interface {
 	// ReauthenticateWithCredential applies a token/API key captured by the
 	// secure prompt subprocess.
 	ReauthenticateWithCredential(credential string) (string, error)
+	// CurrentClient returns the agent's active SDK client, which is swapped in
+	// on re-authentication so the TUI can follow the freshly-authenticated one.
+	CurrentClient() *parallelworks.Client
 
 	// ResumableSessions lists saved sessions for the resume picker.
 	ResumableSessions() []SessionInfo

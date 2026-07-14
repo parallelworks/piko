@@ -1858,3 +1858,60 @@ func TestFSResumeSkipsRecordedBlocksFromHistory(t *testing.T) {
 		t.Errorf("real prompt missing from recall history, got %v", m.inputHistory)
 	}
 }
+
+func TestReauthSuccessAdoptsAgentClientNoPicker(t *testing.T) {
+	postAuth := parallelworks.NewClient("http://post-auth")
+	stub := &stubAgent{mode: "accept-edits", emptyModel: true, client: postAuth}
+	m := NewFullscreenModel(Config{
+		Client: parallelworks.NewClient("http://startup"),
+		Agent:  stub,
+	})
+	m = sizedFS(t, m, 80, 24)
+
+	updated, cmd := m.Update(authResultMsg{result: "Re-authenticated as user."})
+	m = updated.(FSModel)
+
+	if m.client != postAuth {
+		t.Errorf("client not swapped to agent's current client after re-auth")
+	}
+	if cmd != nil {
+		t.Errorf("re-auth with no model must not open the picker or refetch models")
+	}
+	if m.state != stateReady {
+		t.Errorf("re-auth with no model should leave the prompt ready, got state %d", m.state)
+	}
+}
+
+func TestReauthSuccessWithModelDoesNotRefetch(t *testing.T) {
+	postAuth := parallelworks.NewClient("http://post-auth")
+	stub := &stubAgent{mode: "accept-edits", client: postAuth}
+	m := NewFullscreenModel(Config{
+		Client: parallelworks.NewClient("http://startup"),
+		Agent:  stub,
+	})
+	m = sizedFS(t, m, 80, 24)
+
+	updated, cmd := m.Update(authResultMsg{result: "Re-authenticated as user."})
+	m = updated.(FSModel)
+
+	if m.client != postAuth {
+		t.Errorf("client not swapped to agent's current client after re-auth")
+	}
+	if cmd != nil {
+		t.Errorf("did not expect a refetch command when a model is already selected")
+	}
+}
+
+func TestReauthCancelledDoesNotSwapClient(t *testing.T) {
+	startup := parallelworks.NewClient("http://startup")
+	stub := &stubAgent{mode: "accept-edits", client: parallelworks.NewClient("http://post-auth")}
+	m := NewFullscreenModel(Config{Client: startup, Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	updated, _ := m.Update(authResultMsg{result: "Re-authentication cancelled."})
+	m = updated.(FSModel)
+
+	if m.client != startup {
+		t.Errorf("cancelled re-auth must not swap the client")
+	}
+}

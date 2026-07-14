@@ -445,6 +445,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.addNotice(msg.result, dimStyle)
 		} else {
 			m.addNotice(msg.result, successStyle)
+			m.client = m.agent.CurrentClient()
 		}
 		m.follow = true
 		m.rebuild()

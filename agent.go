@@ -527,6 +527,11 @@ func (a *Agent) currentClient() *parallelworks.Client {
 	return a.client
 }
 
+// CurrentClient exposes the active SDK client to the TUI.
+func (a *Agent) CurrentClient() *parallelworks.Client {
+	return a.currentClient()
+}
+
 // Reauthenticate prompts for a fresh token/API key using the shared CLI secret
 // prompt, persists it, then swaps in a rebuilt SDK client so subsequent turns
 // use the new credential.
