@@ -149,10 +149,7 @@ func settingRowLine(it settingRow, selected bool) string {
 	}
 	line := "  " + main
 	if selected {
-		pad := 24 - utf8.RuneCountInString(it.label)
-		if pad < 0 {
-			pad = 0
-		}
+		pad := max(24-utf8.RuneCountInString(it.label), 0)
 		rest := strings.Repeat(" ", pad) + " " + it.value
 		if it.arrow {
 			rest += "  →"
