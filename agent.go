@@ -1366,7 +1366,7 @@ func (a *Agent) ConversationHistory() []tui.HistoryItem {
 	for _, msg := range a.messages {
 		switch msg.Role {
 		case "user":
-			items = append(items, tui.HistoryItem{Kind: "user", Text: contentText(msg.Content)})
+			items = append(items, tui.HistoryItem{Kind: "user", Text: stripFileRefContents(contentText(msg.Content))})
 		case "assistant":
 			if text := contentText(msg.Content); strings.TrimSpace(text) != "" {
 				items = append(items, tui.HistoryItem{Kind: "assistant", Text: text})
@@ -1379,6 +1379,14 @@ func (a *Agent) ConversationHistory() []tui.HistoryItem {
 		}
 	}
 	return items
+}
+
+// stripFileRefContents collapses the @file bodies that resolveFileRefs inlines
+// into a prompt back to the bare @ref the user typed, for transcript display.
+// The model still receives the full contents; a.messages is unchanged.
+func stripFileRefContents(text string) string {
+	before, _, _ := strings.Cut(text, fileRefContentsMarker)
+	return before
 }
 
 // LoadInputHistory returns prompts previously submitted in this workspace.
@@ -1583,6 +1591,11 @@ var imageRefExts = map[string]bool{
 	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
 }
 
+// fileRefContentsMarker prefixes each @file body that resolveFileRefs inlines
+// into a prompt. The transcript strips from this marker on so a resumed session
+// shows the @ref the user typed, not the whole file (stripFileRefContents).
+const fileRefContentsMarker = "\n\n--- Contents of @"
+
 // resolveFileRefs handles @path references in the prompt. Image files are read,
 // size-fitted, and returned as attachments so the model receives them as images;
 // other readable workspace files have their contents inlined as text. Image refs
@@ -1625,7 +1638,7 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
 		if len(data) > maxRefBytes {
 			data = data[:maxRefBytes]
 		}
-		fmt.Fprintf(&b, "\n\n--- Contents of @%s ---\n%s", ref, string(data))
+		fmt.Fprintf(&b, fileRefContentsMarker+"%s ---\n%s", ref, string(data))
 	}
 	return b.String(), images
 }

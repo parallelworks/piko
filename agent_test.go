@@ -247,6 +247,59 @@ func TestResolveFileRefsOutsideTextRefRejected(t *testing.T) {
 	}
 }
 
+func TestConversationHistoryCollapsesInlinedFileContents(t *testing.T) {
+	ws := t.TempDir()
+	writeTestPNG(t, filepath.Join(ws, "shot.png"))
+	if err := os.WriteFile(filepath.Join(ws, "notes.txt"), []byte("SECRET FILE BODY"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{workspace: ws}
+	expanded, imgs := a.resolveFileRefs("compare @shot.png with @notes.txt please")
+	a.messages = []parallelworks.ChatMessage{
+		{Role: "user", Content: multimodalContent(expanded, imgs)},
+	}
+
+	items := a.ConversationHistory()
+	if len(items) != 1 || items[0].Kind != "user" {
+		t.Fatalf("history = %+v, want one user item", items)
+	}
+	disp := items[0].Text
+	if strings.Contains(disp, "SECRET FILE BODY") {
+		t.Errorf("transcript must not dump inlined file contents: %q", disp)
+	}
+	for _, ref := range []string{"@shot.png", "@notes.txt"} {
+		if !strings.Contains(disp, ref) {
+			t.Errorf("transcript dropped the %s the user typed: %q", ref, disp)
+		}
+	}
+
+	// The strip is display-only: the model still receives the inlined contents
+	// and the pasted image part in a.messages.
+	if !strings.Contains(contentText(a.messages[0].Content), "SECRET FILE BODY") {
+		t.Error("model message must retain the inlined file contents")
+	}
+	parts, ok := a.messages[0].Content.([]contentPart)
+	if !ok {
+		t.Fatalf("content = %T, want []contentPart carrying the image", a.messages[0].Content)
+	}
+	if !slices.ContainsFunc(parts, func(p contentPart) bool { return p.Type == "image_url" }) {
+		t.Error("image part must survive in the model message")
+	}
+}
+
+func TestStripFileRefContents(t *testing.T) {
+	cases := map[string]struct{ in, want string }{
+		"no refs":       {"just a prompt", "just a prompt"},
+		"one ref":       {"do @a.txt\n\n--- Contents of @a.txt ---\nbody", "do @a.txt"},
+		"multiple refs": {"do @a.txt @b.txt\n\n--- Contents of @a.txt ---\nA\n\n--- Contents of @b.txt ---\nB", "do @a.txt @b.txt"},
+	}
+	for name, tc := range cases {
+		if got := stripFileRefContents(tc.in); got != tc.want {
+			t.Errorf("%s: stripFileRefContents(%q) = %q, want %q", name, tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 	events := make(chan any, 1)
 	var approved []string
