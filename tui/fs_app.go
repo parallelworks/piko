@@ -96,18 +96,24 @@ type FSModel struct {
 	searchIdx     int
 
 	// mouse text selection
-	mouseOn    bool
-	selecting  bool
-	selShown   bool // a selection is rendered (during a drag, or until the next click)
-	selAnchor  cell
-	selCursor  cell
-	selText    string // text captured at selection time; a mismatch means the rows shifted
-	copyNote   string
-	baseLines  []string     // rendered transcript lines before search/selection overlays
-	plainLines []string     // ANSI-stripped visible (truncated) lines, for search/link mapping
-	plainFull  []string     // ANSI-stripped untruncated lines, for selection copy
-	lineLinks  [][]linkSpan // per-line OSC 8 hyperlink column spans
-	lineOwner  []int        // per content line → items index (-1 for blank separators)
+	mouseOn   bool
+	selecting bool
+	selShown  bool // a selection is rendered (during a drag, or until the next click)
+	selInput  bool // the active selection is in the input box, not the transcript
+	selAnchor cell
+	selCursor cell
+	selText   string // text captured at selection time; a mismatch means the rows shifted
+	copyNote  string
+	// input box screen bounds (refreshed by relayout) that map a footer drag onto the
+	// typed text: inputBoxTop is its top rule's screen row (-1 when not drawn),
+	// inputBoxLines the visible textarea row count.
+	inputBoxTop   int
+	inputBoxLines int
+	baseLines     []string     // rendered transcript lines before search/selection overlays
+	plainLines    []string     // ANSI-stripped visible (truncated) lines, for search/link mapping
+	plainFull     []string     // ANSI-stripped untruncated lines, for selection copy
+	lineLinks     [][]linkSpan // per-line OSC 8 hyperlink column spans
+	lineOwner     []int        // per content line → items index (-1 for blank separators)
 
 	footerCache string // footer rendered once by relayout, reused by View
 	reflowGen   int    // guards debounced resize reflows against stale timers
@@ -638,6 +644,7 @@ func (m *FSModel) filterSessions() {
 func (m *FSModel) clearSelection() {
 	m.selecting = false
 	m.selShown = false
+	m.selInput = false
 }
 
 func (m *FSModel) appendStream(chunk string) {
@@ -800,28 +807,16 @@ func (m *FSModel) applyOverlays() {
 	// A completed selection whose captured text no longer matches the content at
 	// its rows means the transcript re-wrapped (streaming, reflow, item changes);
 	// drop it rather than paint the highlight onto the wrong text. Skipped during
-	// an active drag, when selText isn't set yet.
-	if m.selShown && !m.selecting && m.selectionText(m.selAnchor, m.selCursor) != m.selText {
+	// an active drag, when selText isn't set yet. Input-box selections anchor to
+	// footer rows, not transcript rows, so they're painted by inputView instead.
+	if m.selShown && !m.selInput && !m.selecting && m.selectionText(m.selAnchor, m.selCursor) != m.selText {
 		m.selShown = false
 	}
 
-	if m.selShown {
-		a, b := m.selAnchor, m.selCursor
-		if a.row > b.row || (a.row == b.row && a.col > b.col) {
-			a, b = b, a
-		}
-		for row := max(a.row, 0); row <= b.row && row < len(out); row++ {
-			start, end := 0, ansi.StringWidth(m.plainLines[row])
-			if row == a.row {
-				start = a.col
-			}
-			if row == b.row {
-				end = b.col
-			}
-			if end > start {
-				out[row] = highlightRanges(out[row], [][2]int{{start, end}}, reverseOn)
-			}
-		}
+	if m.selShown && !m.selInput {
+		paintSelection(out, m.selAnchor, m.selCursor, 0, func(row int) int {
+			return ansi.StringWidth(m.plainLines[row])
+		})
 	}
 
 	m.vp.SetContent(strings.Join(out, "\n"))
@@ -837,9 +832,19 @@ func (m *FSModel) relayout() {
 	}
 	// Render the footer once here and let View reuse it, rather than building it
 	// twice per frame (measure + draw).
-	m.footerCache = m.footerView()
+	footer, inputTop := m.footerView()
+	m.footerCache = footer
 	m.vp.SetWidth(m.width)
 	m.vp.SetHeight(max(m.height-lipgloss.Height(m.footerCache), 1))
+	// The footer paints directly below the viewport, so its line 0 sits at screen
+	// row vp.Height(); the input box's screen row follows from its footer offset.
+	if inputTop < 0 {
+		m.inputBoxTop = -1
+		m.inputBoxLines = 0
+	} else {
+		m.inputBoxTop = m.vp.Height() + inputTop
+		m.inputBoxLines = lipgloss.Height(m.textarea.View())
+	}
 	// While the settings menu (or the slash palette / @ picker) is up the transcript
 	// is frozen: skip the bottom-pin so the growing footer covers the bottom rows
 	// without scrolling the chat the user was reading. Pinning resumes on close.

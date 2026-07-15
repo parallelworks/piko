@@ -46,11 +46,10 @@ func ruleLine(width int) string {
 	return dimStyle.Render(strings.Repeat("─", max(width, 1)))
 }
 
-// inputBoxView renders the input between edge-to-edge rules, growing a row per
-// line of content.
-func (c composer) inputBoxView(width int) string {
+// inputBoxView wraps the input body in edge-to-edge rules.
+func inputBoxView(width int, body string) string {
 	rule := ruleLine(width)
-	return rule + "\n" + c.textarea.View() + "\n" + rule
+	return rule + "\n" + body + "\n" + rule
 }
 
 // shellPromptFunc swaps the input's leading "> " for a magenta "! " so a `!`

@@ -16,11 +16,19 @@ import (
 // setClipboard is a package var so tests can capture the copied text.
 var setClipboard = tea.SetClipboard
 
-// cell is a coordinate into the transcript content: row is the content line
-// index, col is the display column within that line.
+// cell is a coordinate into selectable content: row is the line index, col is the
+// display column within that line.
 type cell struct {
 	row int
 	col int
+}
+
+// orderCells sorts two cells top-left first, so a bottom-up drag reads like top-down.
+func orderCells(a, b cell) (cell, cell) {
+	if a.row > b.row || (a.row == b.row && a.col > b.col) {
+		return b, a
+	}
+	return a, b
 }
 
 // linkSpan marks the display-column range of an OSC 8 hyperlink on one line.
@@ -233,6 +241,18 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+		// A drag in the input box selects typed text; inputView paints it, since these
+		// footer rows aren't part of the transcript overlay.
+		if e.Mouse().Button == tea.MouseLeft {
+			if c, ok := m.screenToInputCell(e.Mouse().X, e.Mouse().Y, false); ok {
+				m.selecting = true
+				m.selInput = true
+				m.selShown = false
+				m.selAnchor = c
+				m.selCursor = c
+				return m, nil
+			}
+		}
 		// Only clicks on real transcript content act: not the footer (input box /
 		// status line, at or below vp height) and not the blank padding a short
 		// transcript leaves above it.
@@ -241,6 +261,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.selecting = true
+		m.selInput = false
 		m.selShown = false
 		m.selAnchor = m.screenToCell(e.Mouse().X, e.Mouse().Y)
 		m.selCursor = m.selAnchor
@@ -248,7 +269,11 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.MouseMotionMsg:
-		if m.selecting {
+		if m.selecting && m.selInput {
+			c, _ := m.screenToInputCell(e.Mouse().X, e.Mouse().Y, true)
+			m.selCursor = c
+			m.selShown = m.selAnchor != m.selCursor
+		} else if m.selecting {
 			m.selCursor = m.screenToCell(e.Mouse().X, e.Mouse().Y)
 			m.selShown = m.selAnchor != m.selCursor
 			m.applyOverlays()
@@ -261,9 +286,17 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.selecting = false
 		anchor, cursor := m.selAnchor, m.selCursor
+		if m.selInput {
+			// The textarea owns its cursor, so a bare click does nothing — only a drag copies.
+			if anchor == cursor {
+				m.selShown = false
+				return m, nil
+			}
+			m.selShown = true
+			return m, m.copySelection(selectionTextLines(m.inputContentLines(), anchor, cursor))
+		}
 		if anchor == cursor {
-			// A click without a drag: follow a hyperlink under it, else expand or
-			// collapse a tool block it lands on.
+			// A bare click follows a hyperlink under it, else toggles a tool block.
 			m.selShown = false
 			m.applyOverlays()
 			if url := m.linkAt(cursor); url != "" {
@@ -277,19 +310,23 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.selShown = true
-		text := m.selectionText(anchor, cursor)
-		m.selText = text
+		cmd := m.copySelection(m.selectionText(anchor, cursor))
 		m.applyOverlays()
-		if strings.TrimSpace(text) == "" {
-			return m, nil
-		}
-		// OSC 52 targets the user's own terminal, so copy survives SSH where a
-		// pbcopy/xclip shell-out would hit the remote host or fail outright. It
-		// gives no success signal, so the note is optimistic.
-		m.copyNote = fmt.Sprintf("copied %d chars", len([]rune(text)))
-		return m, setClipboard(text)
+		return m, cmd
 	}
 	return m, nil
+}
+
+// copySelection copies the selection via OSC 52, which targets the user's own
+// terminal so it survives SSH where a pbcopy/xclip shell-out would hit the remote
+// host. No success signal comes back, so the "copied" note is optimistic.
+func (m *FSModel) copySelection(text string) tea.Cmd {
+	m.selText = text
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	m.copyNote = fmt.Sprintf("copied %d chars", len([]rune(text)))
+	return setClipboard(text)
 }
 
 // screenToCell maps a screen coordinate to a transcript content cell, accounting
@@ -303,36 +340,72 @@ func (m FSModel) screenToCell(x, y int) cell {
 	return cell{row: row, col: max(x, 0)}
 }
 
-// selectionText returns the plain text between two cells (inclusive of the
-// content they span), ordered so a bottom-up drag reads the same as top-down.
-func (m FSModel) selectionText(a, b cell) string {
-	if len(m.plainLines) == 0 {
-		return ""
+// inputPromptWidth is the display width of the input box's prompt prefix
+// ("> " / "  " / "! "), so a screen column maps past it onto the typed content.
+const inputPromptWidth = 2
+
+// screenToInputCell maps a screen point to an input-box cell (row = textarea row,
+// col = column past the prompt prefix). Reports false when nothing's selectable;
+// clamp pins an out-of-range row so a drag can run past the box edge.
+func (m FSModel) screenToInputCell(x, y int, clamp bool) (cell, bool) {
+	if m.inputBoxLines <= 0 || strings.TrimSpace(m.textarea.Value()) == "" {
+		return cell{}, false
 	}
-	if a.row > b.row || (a.row == b.row && a.col > b.col) {
-		a, b = b, a
+	top := m.inputBoxTop + 1 // first textarea row sits below the top rule
+	row := y - top
+	if row < 0 || row >= m.inputBoxLines {
+		if !clamp {
+			return cell{}, false
+		}
+		row = min(max(row, 0), m.inputBoxLines-1)
 	}
-	if a.row == b.row {
-		return sliceCols(m.lineAt(a.row), a.col, b.col)
-	}
-	var sb strings.Builder
-	sb.WriteString(sliceCols(m.lineAt(a.row), a.col, -1))
-	for r := a.row + 1; r < b.row; r++ {
-		sb.WriteString("\n")
-		sb.WriteString(m.lineAt(r))
-	}
-	sb.WriteString("\n")
-	sb.WriteString(sliceCols(m.lineAt(b.row), 0, b.col))
-	return sb.String()
+	return cell{row: row, col: max(x-inputPromptWidth, 0)}, true
 }
 
-func (m FSModel) lineAt(row int) string {
-	// plainFull holds the untruncated text so copying a line wider than the
-	// terminal yields the real content, not the visible "…"-truncated prefix.
-	if row < 0 || row >= len(m.plainFull) {
+// inputContentLines returns the visible input rows as plain text, prompt prefix
+// and trailing padding stripped so selection columns map onto the typed content.
+func (m FSModel) inputContentLines() []string {
+	if strings.TrimSpace(m.textarea.Value()) == "" {
+		return nil
+	}
+	raw := strings.Split(m.textarea.View(), "\n")
+	out := make([]string, len(raw))
+	for i, ln := range raw {
+		out[i] = strings.TrimRight(sliceCols(ansi.Strip(ln), inputPromptWidth, -1), " ")
+	}
+	return out
+}
+
+// selectionText returns the transcript text between two cells. plainFull holds
+// the untruncated lines so copying a line wider than the terminal yields the real
+// content, not the visible "…"-truncated prefix.
+func (m FSModel) selectionText(a, b cell) string {
+	return selectionTextLines(m.plainFull, a, b)
+}
+
+func selectionTextLines(lines []string, a, b cell) string {
+	if len(lines) == 0 {
 		return ""
 	}
-	return m.plainFull[row]
+	a, b = orderCells(a, b)
+	lineAt := func(row int) string {
+		if row < 0 || row >= len(lines) {
+			return ""
+		}
+		return lines[row]
+	}
+	if a.row == b.row {
+		return sliceCols(lineAt(a.row), a.col, b.col)
+	}
+	var sb strings.Builder
+	sb.WriteString(sliceCols(lineAt(a.row), a.col, -1))
+	for r := a.row + 1; r < b.row; r++ {
+		sb.WriteString("\n")
+		sb.WriteString(lineAt(r))
+	}
+	sb.WriteString("\n")
+	sb.WriteString(sliceCols(lineAt(b.row), 0, b.col))
+	return sb.String()
 }
 
 // sliceCols returns the substring of s spanning display columns [start,end);

@@ -78,6 +78,25 @@ func highlightRanges(styled string, ranges [][2]int, on string) string {
 	return b.String()
 }
 
+// paintSelection reverse-videos the selection between a and b onto styled lines in
+// place. colOff shifts columns past a prompt prefix (0 for the transcript,
+// inputPromptWidth for the input box); widthAt gives each row's width to bound it.
+func paintSelection(lines []string, a, b cell, colOff int, widthAt func(row int) int) {
+	a, b = orderCells(a, b)
+	for row := max(a.row, 0); row <= b.row && row < len(lines); row++ {
+		start, end := colOff, widthAt(row)
+		if row == a.row {
+			start = a.col + colOff
+		}
+		if row == b.row {
+			end = min(b.col+colOff, widthAt(row))
+		}
+		if end > start {
+			lines[row] = highlightRanges(lines[row], [][2]int{{start, end}}, reverseOn)
+		}
+	}
+}
+
 func isSGR(seq string) bool {
 	return len(seq) >= 3 && seq[0] == 0x1b && seq[1] == '[' && seq[len(seq)-1] == 'm'
 }

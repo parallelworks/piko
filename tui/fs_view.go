@@ -18,7 +18,7 @@ func (m FSModel) View() tea.View {
 	// before any relayout has run.
 	footer := m.footerCache
 	if footer == "" {
-		footer = m.footerView()
+		footer, _ = m.footerView()
 	}
 	if footer != "" {
 		content += "\n" + footer
@@ -39,9 +39,11 @@ func (m FSModel) View() tea.View {
 }
 
 // footerView renders everything below the transcript viewport: pickers, the
-// input box, the permission indicator, and the status line.
-func (m FSModel) footerView() string {
+// input box, the permission indicator, and the status line. The returned int is
+// the input box's footer-relative line offset (-1 when not drawn), for relayout.
+func (m FSModel) footerView() (string, int) {
 	var b strings.Builder
+	inputTop := -1
 
 	switch m.state {
 	case stateLoadingAllocations:
@@ -90,6 +92,7 @@ func (m FSModel) footerView() string {
 		if m.clearArmed {
 			b.WriteString(escAgainHintView(m.width) + "\n")
 		}
+		inputTop = strings.Count(b.String(), "\n")
 		b.WriteString(m.inputView() + "\n")
 	case stateShellExec:
 		if m.scrolledUp() {
@@ -100,7 +103,7 @@ func (m FSModel) footerView() string {
 
 	if m.state == stateReady && m.showShortcuts {
 		b.WriteString("\n" + shortcutsGrid(fullscreenShortcuts, m.width))
-		return b.String()
+		return b.String(), inputTop
 	}
 
 	switch {
@@ -110,7 +113,7 @@ func (m FSModel) footerView() string {
 		b.WriteString(m.permissionLine() + "\n")
 	}
 	b.WriteString(m.statusLine())
-	return b.String()
+	return b.String(), inputTop
 }
 
 const jumpPillLabel = " Jump to bottom (ctrl+end) ↓ "
@@ -293,5 +296,24 @@ func (m FSModel) inputView() string {
 	if isShellPrefix(m.textarea.Value()) {
 		m.textarea.SetPromptFunc(2, shellPromptFunc)
 	}
-	return m.inputBoxView(m.width)
+	body := m.textarea.View()
+	if m.selInput && m.selShown {
+		body = m.highlightInputSelection(body)
+	}
+	return inputBoxView(m.width, body)
+}
+
+// highlightInputSelection paints the active selection onto the rendered textarea
+// rows. The selText re-match drops a stale highlight once the input is edited
+// (skipped mid-drag, before selText is set) — the transcript's stale-guard.
+func (m FSModel) highlightInputSelection(body string) string {
+	a, b := orderCells(m.selAnchor, m.selCursor)
+	if !m.selecting && selectionTextLines(m.inputContentLines(), a, b) != m.selText {
+		return body
+	}
+	rows := strings.Split(body, "\n")
+	paintSelection(rows, a, b, inputPromptWidth, func(row int) int {
+		return ansi.StringWidth(ansi.Strip(rows[row]))
+	})
+	return strings.Join(rows, "\n")
 }

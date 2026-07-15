@@ -55,8 +55,9 @@ func TestBangSubmitEntersShellExec(t *testing.T) {
 	m.textarea.SetValue("!echo hi")
 	// While typing a ! shortcut, the shell-mode hint replaces the permission line.
 	// footerView renders fresh (View() would use the relayout footer cache).
-	if !strings.Contains(m.footerView(), "shell mode") {
-		t.Errorf("shell-mode hint not shown while typing !cmd:\n%s", m.footerView())
+	footer, _ := m.footerView()
+	if !strings.Contains(footer, "shell mode") {
+		t.Errorf("shell-mode hint not shown while typing !cmd:\n%s", footer)
 	}
 
 	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})

@@ -763,6 +763,70 @@ func TestFSDragSelectCopy(t *testing.T) {
 	}
 }
 
+func TestFSInputDragSelectCopy(t *testing.T) {
+	var captured string
+	orig := setClipboard
+	setClipboard = func(s string) tea.Cmd { captured = s; return orig(s) }
+	defer func() { setClipboard = orig }()
+
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.textarea.SetValue("fix the bug")
+	m.relayout() // recompute the input box bounds for the new value
+
+	if m.inputBoxTop < 0 || m.inputBoxLines != 1 {
+		t.Fatalf("input box bounds not tracked: top=%d lines=%d", m.inputBoxTop, m.inputBoxLines)
+	}
+	y := m.inputBoxTop + 1 // first textarea row, below the top rule
+
+	// Drag over "fix" — content starts past the 2-col "> " prompt prefix.
+	click, _ := m.Update(tea.MouseClickMsg{X: inputPromptWidth, Y: y, Button: tea.MouseLeft})
+	m = click.(FSModel)
+	if !m.selInput {
+		t.Fatal("click in input box did not start an input selection")
+	}
+	motion, _ := m.Update(tea.MouseMotionMsg{X: inputPromptWidth + 3, Y: y, Button: tea.MouseLeft})
+	m = motion.(FSModel)
+	if !strings.Contains(m.View().Content, reverseOn) {
+		t.Error("input drag selection not highlighted")
+	}
+	rel, cmd := m.Update(tea.MouseReleaseMsg{X: inputPromptWidth + 3, Y: y, Button: tea.MouseLeft})
+	m = rel.(FSModel)
+	if cmd == nil {
+		t.Fatal("release produced no copy command")
+	}
+	if captured != "fix" {
+		t.Errorf("copied %q, want %q", captured, "fix")
+	}
+	if m.copyNote != "copied 3 chars" {
+		t.Errorf("copyNote = %q, want %q", m.copyNote, "copied 3 chars")
+	}
+}
+
+func TestFSInputClickNoDragDoesNotCopy(t *testing.T) {
+	var copied bool
+	orig := setClipboard
+	setClipboard = func(s string) tea.Cmd { copied = true; return orig(s) }
+	defer func() { setClipboard = orig }()
+
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.textarea.SetValue("fix the bug")
+	m.relayout()
+	y := m.inputBoxTop + 1
+
+	click, _ := m.Update(tea.MouseClickMsg{X: inputPromptWidth, Y: y, Button: tea.MouseLeft})
+	m = click.(FSModel)
+	rel, cmd := m.Update(tea.MouseReleaseMsg{X: inputPromptWidth, Y: y, Button: tea.MouseLeft})
+	m = rel.(FSModel)
+	if cmd != nil || copied {
+		t.Error("a click without a drag in the input box should not copy")
+	}
+	if m.selShown {
+		t.Error("no selection should be shown after a bare click")
+	}
+}
+
 func TestFSSearchHighlight(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
