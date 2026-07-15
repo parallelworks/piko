@@ -139,24 +139,11 @@ func (m FSModel) fsPickerRows() int {
 	return max(min(m.height-10, 15), 3)
 }
 
-// pickerFilterLine renders the type-ahead filter line shown under a picker's
-// header, kept as a fixed extra line so the click/hover Y-mapping stays a
-// constant offset from the header.
-func pickerFilterLine(filter string) string {
-	line := dimStyle.Render("Filter: ")
-	if filter == "" {
-		line += dimStyle.Render("type to narrow…")
-	} else {
-		line += boldStyle.Render(filter) + "▏"
-	}
-	return "  " + line
-}
-
 func (m FSModel) modelSelectView() string {
 	var b strings.Builder
 	b.WriteString(panelRule(m.width) + "\n\n")
 	b.WriteString(m.modelPickerHeader() + "\n")
-	b.WriteString(pickerFilterLine(m.modelPicker.filter) + "\n")
+	b.WriteString(searchField(m.searchFocused, m.modelPicker.filter, "Search models…", m.width) + "\n")
 	if len(m.modelList) == 0 {
 		if m.modelPicker.filter != "" {
 			b.WriteString(dimStyle.Render(fmt.Sprintf("  No models match %q", m.modelPicker.filter)) + "\n")
@@ -165,25 +152,27 @@ func (m FSModel) modelSelectView() string {
 		}
 		return b.String()
 	}
-	m.modelPicker.writeRows(&b, m.fsPickerRows(), m.width, m.modelRenderItem, func(h string) string {
+	m.modelPicker.writeRows(&b, m.fsPickerRows(), m.width, func(itemIdx int, selected bool) string {
+		return m.modelRenderItem(itemIdx, selected && !m.searchFocused)
+	}, func(h string) string {
 		return slashCmdStyle.Render("  " + h)
 	})
 	return b.String()
 }
 
 // pickerFirstRowY is the absolute screen row of the first drawn window row for a
-// picker whose panel is the accent rule (1) + blank (1) + a 1-line header + a
-// filter line (model, allocation, session): the footer starts just below the
-// viewport, then those four lines.
+// picker whose panel is the accent rule (1) + blank (1) + a 1-line header
+// (model, allocation, session), then the bordered search box: the footer starts
+// just below the viewport, then those rows.
 func (m FSModel) pickerFirstRowY() int {
-	return m.vp.Height() + 4
+	return m.vp.Height() + 3 + lipgloss.Height(searchField(false, "", "", m.width))
 }
 
 func (m FSModel) allocationSelectView() string {
 	var b strings.Builder
 	b.WriteString(panelRule(m.width) + "\n\n")
 	b.WriteString(boldStyle.Render("Select an allocation") + "\n")
-	b.WriteString(pickerFilterLine(m.allocationPicker.filter) + "\n")
+	b.WriteString(searchField(m.searchFocused, m.allocationPicker.filter, "Search allocations…", m.width) + "\n")
 	if len(m.allocationList) == 0 {
 		if m.allocationFilter != "" {
 			b.WriteString(dimStyle.Render(fmt.Sprintf("  No allocations match %q", m.allocationFilter)) + "\n")
@@ -198,8 +187,8 @@ func (m FSModel) allocationSelectView() string {
 		if alloc.Used != nil {
 			usage = dimStyle.Render(fmt.Sprintf(" ($%.2f / $%.2f used)", *alloc.Used, alloc.Total))
 		}
-		if selected {
-			return boldStyle.Render(pickerPointer+alloc.Name) + usage
+		if selected && !m.searchFocused {
+			return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(alloc.Name) + usage
 		}
 		return pickerNoPointer + alloc.Name + usage
 	}, nil)
@@ -214,7 +203,7 @@ func (m FSModel) fsSessionPickerView() string {
 	var b strings.Builder
 	b.WriteString(panelRule(m.width) + "\n\n")
 	b.WriteString(boldStyle.Render("Resume a session") + "\n")
-	b.WriteString(pickerFilterLine(m.sessionPicker.filter) + "\n")
+	b.WriteString(searchField(m.searchFocused, m.sessionPicker.filter, "Search sessions…", m.width) + "\n")
 	if len(m.sessionList) == 0 {
 		if m.sessionFilter != "" {
 			b.WriteString(dimStyle.Render(fmt.Sprintf("  No sessions match %q", m.sessionFilter)) + "\n")
@@ -226,8 +215,8 @@ func (m FSModel) fsSessionPickerView() string {
 	m.sessionPicker.writeRows(&b, m.fsPickerRows(), m.width, func(itemIdx int, selected bool) string {
 		s := m.sessionList[itemIdx]
 		title := ansi.Truncate(s.Title, sessionTitleWidth, "…")
-		if selected {
-			return boldStyle.Render(pickerPointer+title) + dimStyle.Render("  ·  "+s.Subtitle)
+		if selected && !m.searchFocused {
+			return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(title) + dimStyle.Render("  ·  "+s.Subtitle)
 		}
 		return pickerNoPointer + title + dimStyle.Render("  ·  "+s.Subtitle)
 	}, nil)
@@ -251,7 +240,7 @@ func (m FSModel) confirmView(width int) string {
 	body.WriteString("\n")
 	for i, opt := range confirmOptions {
 		if i == m.confirmPicker.cursor {
-			body.WriteString(boldStyle.Render("> "+opt) + "\n")
+			body.WriteString(boldStyle.Render("> ") + boldStyle.Underline(true).Render(opt) + "\n")
 		} else {
 			body.WriteString(dimStyle.Render("  "+opt) + "\n")
 		}

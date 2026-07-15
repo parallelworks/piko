@@ -632,14 +632,29 @@ func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		m.textarea.Focus()
 		return m.drainQueue(nil)
 	case "up":
-		m.modelPicker.moveUp()
-		m.modelPicker.followCursor(m.fsPickerRows())
+		if m.searchFocused {
+			return m, nil
+		}
+		if m.modelPicker.cursor == 0 {
+			m.searchFocused = true
+		} else {
+			m.modelPicker.moveUp()
+			m.modelPicker.followCursor(m.fsPickerRows())
+		}
 		return m, nil
 	case "down":
+		if m.searchFocused {
+			m.searchFocused = false
+			return m, nil
+		}
 		m.modelPicker.moveDown()
 		m.modelPicker.followCursor(m.fsPickerRows())
 		return m, nil
 	case "enter":
+		if m.searchFocused {
+			m.searchFocused = false
+			return m, nil
+		}
 		return m.confirmModelSelectionFS()
 	case "backspace":
 		if m.modelPicker.filter != "" {
@@ -700,7 +715,6 @@ func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		if m.settingsFilter != "" {
 			m.settingsFilter = ""
-			m.searchFocused = true
 			m.refreshSettingsRows()
 			return m, nil
 		}
@@ -708,54 +722,41 @@ func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.textarea.Focus()
 		return m.drainQueue(nil)
 	case "up":
-		// From the top row, focus returns to the search box.
-		if !m.searchFocused {
-			if m.settingsPicker.cursor == 0 {
-				m.searchFocused = true
-			} else {
-				m.settingsPicker.moveUp()
-				m.settingsPicker.followCursor(settingsMaxRows(m.height))
-			}
+		if m.searchFocused {
+			return m, nil
+		}
+		if m.settingsPicker.cursor == 0 {
+			m.searchFocused = true
+		} else {
+			m.settingsPicker.moveUp()
+			m.settingsPicker.followCursor(settingsMaxRows(m.height))
 		}
 		return m, nil
 	case "down":
 		if m.searchFocused {
 			m.searchFocused = false
-			m.settingsPicker.cursor = 0
-		} else {
-			m.settingsPicker.moveDown()
-			m.settingsPicker.followCursor(settingsMaxRows(m.height))
+			return m, nil
 		}
+		m.settingsPicker.moveDown()
+		m.settingsPicker.followCursor(settingsMaxRows(m.height))
 		return m, nil
 	case "enter":
 		if m.searchFocused {
 			m.searchFocused = false
-			m.settingsPicker.cursor = 0
-			return m, nil
-		}
-		return m.activateSettingsRow(rows)
-	case " ", "space":
-		// A space types into the focused search box; on a row it toggles.
-		if m.searchFocused {
-			m.settingsFilter += " "
-			m.refreshSettingsRows()
 			return m, nil
 		}
 		return m.activateSettingsRow(rows)
 	case "backspace":
-		if m.searchFocused && m.settingsFilter != "" {
+		if m.settingsFilter != "" {
 			m.settingsFilter = trimLastRune(m.settingsFilter)
 			m.refreshSettingsRows()
 		}
 		return m, nil
 	}
 
-	// Printable runes only edit the filter while the search box has focus.
-	if m.searchFocused {
-		if t := typedRune(msg); t != "" {
-			m.settingsFilter += t
-			m.refreshSettingsRows()
-		}
+	if t := typedRune(msg); t != "" {
+		m.settingsFilter += t
+		m.refreshSettingsRows()
 	}
 	return m, nil
 }
@@ -787,7 +788,7 @@ func (m *FSModel) enterSettings() {
 	m.settingsFilter = ""
 	m.settingsPicker = picker{}
 	m.refreshSettingsRows()
-	m.searchFocused = true
+	m.searchFocused = false
 	m.state = stateSettings
 	m.textarea.Blur()
 }
@@ -866,14 +867,29 @@ func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.
 		m.textarea.Focus()
 		return m.drainQueue(nil)
 	case "up":
-		m.allocationPicker.moveUp()
-		m.allocationPicker.followCursor(m.fsPickerRows())
+		if m.searchFocused {
+			return m, nil
+		}
+		if m.allocationPicker.cursor == 0 {
+			m.searchFocused = true
+		} else {
+			m.allocationPicker.moveUp()
+			m.allocationPicker.followCursor(m.fsPickerRows())
+		}
 		return m, nil
 	case "down":
+		if m.searchFocused {
+			m.searchFocused = false
+			return m, nil
+		}
 		m.allocationPicker.moveDown()
 		m.allocationPicker.followCursor(m.fsPickerRows())
 		return m, nil
 	case "enter":
+		if m.searchFocused {
+			m.searchFocused = false
+			return m, nil
+		}
 		return m.confirmAllocationSelection()
 	case "backspace":
 		if m.allocationFilter != "" {
@@ -945,14 +961,29 @@ func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 		m.sessionListAll = nil
 		return m.leaveSessionPicker()
 	case "up":
-		m.sessionPicker.moveUp()
-		m.sessionPicker.followCursor(m.fsPickerRows())
+		if m.searchFocused {
+			return m, nil
+		}
+		if m.sessionPicker.cursor == 0 {
+			m.searchFocused = true
+		} else {
+			m.sessionPicker.moveUp()
+			m.sessionPicker.followCursor(m.fsPickerRows())
+		}
 		return m, nil
 	case "down":
+		if m.searchFocused {
+			m.searchFocused = false
+			return m, nil
+		}
 		m.sessionPicker.moveDown()
 		m.sessionPicker.followCursor(m.fsPickerRows())
 		return m, nil
 	case "enter":
+		if m.searchFocused {
+			m.searchFocused = false
+			return m, nil
+		}
 		return m.confirmSessionSelection()
 	case "backspace":
 		if m.sessionFilter != "" {

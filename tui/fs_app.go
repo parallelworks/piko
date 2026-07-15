@@ -479,6 +479,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selShown = false
 			m.applyOverlays()
 		}
+		m.searchFocused = false
 		m.state = stateModelSelect
 		return m, nil
 
@@ -502,6 +503,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.allocationPicker = picker{}
 		m.allocationFilter = ""
 		m.filterAllocations()
+		m.searchFocused = false
 		m.state = stateAllocationSelect
 		return m, nil
 
@@ -986,6 +988,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		case cmdName == "resume":
 			m.setSessions(m.agent.ResumableSessions())
 			m.textarea.Blur()
+			m.searchFocused = false
 			m.state = stateSessionSelect
 			return m, nil
 		case cmdName == "mcp" && cmdArgs == "":

@@ -117,17 +117,15 @@ func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(
 }
 
 // activateSettingsFromClick is the confirm closure for a settings row click: it
-// moves focus to the list (a click on a row leaves the search box) and applies
-// the row.
+// applies the row under the cursor.
 func (m FSModel) activateSettingsFromClick() (tea.Model, tea.Cmd) {
-	m.searchFocused = false
 	return m.activateSettingsRow(m.filteredSettings())
 }
 
 // settingsFirstRowY is the screen row of the first settings row: the panel rule
 // (1) + blank (1) + title (1), then the bordered search box.
 func (m FSModel) settingsFirstRowY() int {
-	box := searchField(m.searchFocused, m.settingsFilter, m.width)
+	box := searchField(m.searchFocused, m.settingsFilter, "Search settings…", m.width)
 	return m.vp.Height() + 3 + lipgloss.Height(box)
 }
 
@@ -191,6 +189,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tea.MouseMotionMsg:
 				if idx, hit := rowAt(e.Mouse().Y); hit {
 					p.cursor = idx
+					m.searchFocused = false
 				}
 				return m, nil
 			case tea.MouseClickMsg:
@@ -199,6 +198,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				if idx, hit := rowAt(e.Mouse().Y); hit {
 					p.cursor = idx
+					m.searchFocused = false
 					return confirm()
 				}
 			}

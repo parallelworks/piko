@@ -30,10 +30,10 @@ func panelHeader(title string, width int) string {
 	return panelRule(width) + "\n\n" + boldStyle.Render(title)
 }
 
-// searchField renders the full-width bordered search box — the settings panel's
-// only border. Focused shows an accent border and a block caret; blurred dims to
-// signal focus has moved to the row list. An empty filter shows a placeholder.
-func searchField(focused bool, filter string, width int) string {
+// searchField renders the full-width bordered search box shared by the footer
+// pickers. Focused shows an accent border and a block caret; blurred dims to
+// signal focus has moved to the row list. An empty filter shows the placeholder.
+func searchField(focused bool, filter, placeholder string, width int) string {
 	style := searchBoxStyle
 	caret := ""
 	if focused {
@@ -44,9 +44,9 @@ func searchField(focused bool, filter string, width int) string {
 	var content string
 	switch {
 	case filter == "" && focused:
-		content = glyph + caret + dimStyle.Render("Search settings…")
+		content = glyph + caret + dimStyle.Render(placeholder)
 	case filter == "":
-		content = glyph + dimStyle.Render("Search settings…")
+		content = glyph + dimStyle.Render(placeholder)
 	case focused:
 		content = glyph + filter + caret
 	default:

@@ -11,12 +11,12 @@ I'll guard the parse and return the error.
       + if err != nil {                                                         
       +     return nil, err                                                     
       + }                                                                       
-      + return cfg, nil                                                         
-    ⎿ ok                                                                        
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 Select a model  2 models · 2 providers
-  Filter: type to narrow…
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ ⌕ Search models…                                                             │
+╰──────────────────────────────────────────────────────────────────────────────╯
   OpenAI
 ❯ GPT-5.2  me:openai/gpt-5.2
   Anthropic

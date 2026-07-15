@@ -121,7 +121,7 @@ func askOptionRow(i, cursor, otherIdx int, label, desc string, multiSelect, chec
 	}
 	line := prefix + num + box + label
 	if i == cursor {
-		line = boldStyle.Render(line)
+		line = boldStyle.Render(prefix+num+box) + boldStyle.Underline(true).Render(label)
 	} else if i >= otherIdx {
 		line = dimStyle.Render(line)
 	}

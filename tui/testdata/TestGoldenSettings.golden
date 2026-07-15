@@ -12,13 +12,13 @@ I'll guard the parse and return the error.
 
 Settings
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│ ⌕  Search settings…                                                          │
+│ ⌕ Search settings…                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  Permission mode          accept-edits
+> Permission mode          accept-edits
   Co-authored-by trailer   off
   Auto-scroll              on
   Reduce motion            off
   Model                    me:test/model  →
   Allocation                 →
-  type to filter · ↓/enter list · esc close
+  type to filter · ↑/↓ move · enter change · esc close
                                                                   me:test/model

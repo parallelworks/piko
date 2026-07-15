@@ -108,8 +108,8 @@ type composer struct {
 
 	settingsPicker picker
 	settingsFilter string
-	// searchFocused is true when the settings search box has focus (typing edits
-	// the filter); false when focus is on the row list (arrows navigate rows).
+	// searchFocused highlights the picker's search box and routes ↑/↓ to it;
+	// false means the row list is focused. Typing filters either way.
 	searchFocused bool
 	// pickerReturn is the state to return to when a model/allocation picker
 	// closes: stateSettings when launched from the settings menu, else the zero

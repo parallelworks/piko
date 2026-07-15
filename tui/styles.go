@@ -32,8 +32,8 @@ var (
 	// search-box border so the panel edge reads clearly against the transcript.
 	panelRuleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
 
-	// Full-width bordered search input for the settings panel — the panel's only
-	// border. Focused shows an accent border; blurred dims to signal that focus
+	// Full-width bordered search input shared by the footer pickers. Focused shows
+	// an accent border matching the panel rule; blurred dims to signal that focus
 	// has moved to the row list.
 	searchBoxStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).

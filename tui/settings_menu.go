@@ -83,6 +83,8 @@ func (c composer) filteredSettings() []settingRow {
 // filter, clamping the cursor into range.
 func (c *composer) refreshSettingsRows() {
 	rows := c.filteredSettings()
+	c.settingsPicker.cursor = 0
+	c.settingsPicker.scroll = 0
 	c.settingsPicker.setRows(len(rows), func(int) string { return "" })
 }
 
@@ -125,18 +127,18 @@ func settingsMaxRows(height int) int {
 // title, bordered search box, windowed rows, and the key hint.
 func (c composer) settingsView(width, height int) string {
 	var body strings.Builder
-	body.WriteString(searchField(c.searchFocused, c.settingsFilter, width) + "\n")
+	body.WriteString(searchField(c.searchFocused, c.settingsFilter, "Search settings…", width) + "\n")
 
 	rows := c.filteredSettings()
 	if len(rows) == 0 {
 		body.WriteString(dimStyle.Render("  no matches") + "\n")
-		return panelView("Settings", body.String(), settingsHint(c.searchFocused), width)
+		return panelView("Settings", body.String(), settingsHint(), width)
 	}
 
 	c.settingsPicker.writeRows(&body, settingsMaxRows(height), width, func(itemIdx int, selected bool) string {
-		return settingRowLine(rows[itemIdx], !c.searchFocused && selected)
+		return settingRowLine(rows[itemIdx], selected && !c.searchFocused)
 	}, nil)
-	return panelView("Settings", body.String(), settingsHint(c.searchFocused), width)
+	return panelView("Settings", body.String(), settingsHint(), width)
 }
 
 // settingRowLine renders one settings row, highlighted when selected.
@@ -147,7 +149,15 @@ func settingRowLine(it settingRow, selected bool) string {
 	}
 	line := "  " + main
 	if selected {
-		line = boldStyle.Render("> " + main)
+		pad := 24 - utf8.RuneCountInString(it.label)
+		if pad < 0 {
+			pad = 0
+		}
+		rest := strings.Repeat(" ", pad) + " " + it.value
+		if it.arrow {
+			rest += "  →"
+		}
+		line = boldStyle.Render("> ") + boldStyle.Underline(true).Render(it.label) + boldStyle.Render(rest)
 	}
 	if it.note != "" {
 		line += dimStyle.Render("  (" + it.note + ")")
@@ -155,13 +165,9 @@ func settingRowLine(it settingRow, selected bool) string {
 	return line
 }
 
-// settingsHint is the key hint shown under the settings menu; it reflects
-// whether the search box or the row list has focus.
-func settingsHint(searchFocused bool) string {
-	if searchFocused {
-		return "type to filter · ↓/enter list · esc close"
-	}
-	return "↑/↓ move · enter/space change · ↑ search · esc close"
+// settingsHint is the key hint shown under the settings menu.
+func settingsHint() string {
+	return "type to filter · ↑/↓ move · enter change · esc close"
 }
 
 // trimLastRune drops the final UTF-8 rune of s, so backspace deletes a whole

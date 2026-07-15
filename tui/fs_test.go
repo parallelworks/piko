@@ -118,7 +118,7 @@ func TestFSModelPickerFilterNarrows(t *testing.T) {
 	}
 }
 
-// A filter that matches nothing keeps the picker and its filter line in place
+// A filter that matches nothing keeps the picker and its search box in place
 // and shows a no-results message rather than collapsing to a blank area.
 func TestFSModelPickerNoResultsMessage(t *testing.T) {
 	openai := "OpenAI"
@@ -133,8 +133,8 @@ func TestFSModelPickerNoResultsMessage(t *testing.T) {
 		t.Fatalf("filter should match nothing, got %d models", len(m.modelList))
 	}
 	out := ansi.Strip(m.View().Content)
-	if !strings.Contains(out, "Filter: ") || !strings.Contains(out, "zzz") {
-		t.Errorf("filter line should stay in place:\n%s", out)
+	if !strings.Contains(out, "⌕") || !strings.Contains(out, "zzz") {
+		t.Errorf("search box should stay in place:\n%s", out)
 	}
 	if !strings.Contains(out, "No models match") {
 		t.Errorf("no-results message should show:\n%s", out)
@@ -1412,13 +1412,8 @@ func TestFSSettingsMenu(t *testing.T) {
 		}
 	}
 
-	// The search box owns focus on open.
-	if !m.searchFocused {
-		t.Fatalf("search box should be focused when settings opens")
-	}
-
-	// Auto-scroll (full-screen only) defaults on; filter to it, drop into the list,
-	// toggle it off, and confirm both the persisted setting and live follow flip.
+	// Auto-scroll (full-screen only) defaults on; filter to it, toggle it off, and
+	// confirm both the persisted setting and live follow flip.
 	if !m.follow {
 		t.Fatalf("follow should start enabled")
 	}
