@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // transcriptItem is one renderable entry in the full-screen transcript. render
@@ -38,9 +39,12 @@ func (n *noticeItem) render(int) []string {
 
 type userItem struct{ text string }
 
-func (u *userItem) render(int) []string {
+func (u *userItem) render(width int) []string {
 	out := []string{userPrefixStyle.Render("you")}
-	return append(out, strings.Split(u.text, "\n")...)
+	for line := range strings.SplitSeq(u.text, "\n") {
+		out = append(out, strings.Split(ansi.Wrap(line, max(width, 1), ""), "\n")...)
+	}
+	return out
 }
 
 // askAnswerItem renders an answered AskUserQuestion, standing in for the suppressed raw tool call.

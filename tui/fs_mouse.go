@@ -138,29 +138,27 @@ func (m FSModel) settingsFirstRowY() int {
 }
 
 // askRowAtY maps a screen row to an ask option index, mirroring the line layout
-// renderAskPrompt produces (per-option description lines, plus the rule before
-// the final "Chat about this" row). A click on the rule or outside returns false.
+// renderAskPrompt produces: each option spans its wrapped label plus description
+// lines, then the "write my own" row, the rule, and the "chat about this" row. A
+// click on the rule or outside the rows returns false.
 func (m FSModel) askRowAtY(y int) (int, bool) {
 	line := m.askFirstRowY()
+	hit := func(h int) bool { return y >= line && y < line+h }
 	for i, opt := range m.askOptions {
-		if y == line {
+		h := askOptionHeight(opt.Label, opt.Description, m.width, askIndent(i, m.askMultiSelect))
+		if hit(h) {
 			return i, true
 		}
-		line++
-		if opt.Description != "" {
-			if y == line {
-				return i, true
-			}
-			line++
-		}
+		line += h
 	}
 	otherIdx := len(m.askOptions)
-	if y == line {
+	hOther := askOptionHeight("Write my own answer…", "", m.width, askIndent(otherIdx, false))
+	if hit(hOther) {
 		return otherIdx, true
 	}
+	line += hOther
 	line++ // the rule before "Chat about this"
-	line++
-	if y == line {
+	if hit(askOptionHeight("Chat about this", "", m.width, askIndent(otherIdx+1, false))) {
 		return otherIdx + 1, true
 	}
 	return 0, false

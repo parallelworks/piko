@@ -352,6 +352,65 @@ func TestFSAskPickerClick(t *testing.T) {
 	}
 }
 
+// A long option whose label and description wrap past a single line pushes every
+// following row down. Hover/click must map from the real rendered rows, so this
+// measures them rather than deriving from a fixed per-option line count.
+func TestFSAskPickerWrappedRowMapping(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 40, 24)
+	m.agentEvents = make(chan any, 1)
+	resp := make(chan AskAnswer, 1)
+	u, _ := m.Update(AskUserRequestMsg{
+		Question: "Which authentication strategy should we adopt for this deployment?",
+		Options: []AskOption{
+			{Label: "Delegate every request to the upstream identity provider over OAuth", Description: "Slower but avoids storing any long-lived credentials on our side"},
+			{Label: "ZEBRA"},
+		},
+		Response: resp,
+	})
+	m = u.(FSModel)
+	if m.state != stateAskUser || m.askOther {
+		t.Fatalf("state = %v askOther = %v, want ask list", m.state, m.askOther)
+	}
+	m.relayout()
+
+	rowOf := func(needle string) int {
+		for i, ln := range strings.Split(m.vp.View()+"\n"+m.footerCache, "\n") {
+			if strings.Contains(ansi.Strip(ln), needle) {
+				return i
+			}
+		}
+		return -1
+	}
+
+	// A wrapped continuation line of the first option still belongs to option 0.
+	if idx, ok := m.askRowAtY(m.askFirstRowY() + 1); !ok || idx != 0 {
+		t.Errorf("wrapped line of first option mapped to (%d,%v), want (0,true)", idx, ok)
+	}
+
+	zebraRow := rowOf("ZEBRA")
+	if zebraRow < 0 {
+		t.Fatal("second option not rendered")
+	}
+	if zebraRow <= m.askFirstRowY()+1 {
+		t.Fatalf("test setup: second option at row %d is not below the wrapped first option (firstRowY %d)", zebraRow, m.askFirstRowY())
+	}
+	hv, _ := m.Update(tea.MouseMotionMsg{Y: zebraRow})
+	m = hv.(FSModel)
+	if m.askPicker.cursor != 1 {
+		t.Errorf("hover on wrapped second option at row %d set cursor = %d, want 1", zebraRow, m.askPicker.cursor)
+	}
+	_, _ = m.Update(tea.MouseClickMsg{Y: zebraRow, Button: tea.MouseLeft})
+	select {
+	case a := <-resp:
+		if a.Text != "ZEBRA" {
+			t.Errorf("clicking the second option returned %q, want ZEBRA", a.Text)
+		}
+	default:
+		t.Error("clicking the wrapped ask option produced no answer")
+	}
+}
+
 // TestFSModelPickerPinnedHeaderClick scrolls the window mid-group so the
 // provider header is pinned to the top, then verifies a click still maps to the
 // right model: the pinned header occupies the first drawn row, and both the
@@ -544,6 +603,127 @@ func TestFSViewNeverExceedsBounds(t *testing.T) {
 			if got := ansi.StringWidth(ln); got > w {
 				t.Errorf("%dx%d: line %d width %d exceeds %d: %q", w, h, i, got, w, ansi.Strip(ln))
 			}
+		}
+	}
+}
+
+// squashSpace strips all whitespace so wrapped text can be matched against its
+// unwrapped source — wrapping inserts whitespace but never drops characters.
+func squashSpace(s string) string {
+	return strings.Join(strings.Fields(s), "")
+}
+
+func TestWrapPanelText(t *testing.T) {
+	if got := wrapPanelText("hello world", 40, 0); got != "hello world" {
+		t.Errorf("short text changed: %q", got)
+	}
+
+	long := "the quick brown fox jumps over the lazy dog and keeps on running"
+	wrapped := wrapPanelText(long, 20, 0)
+	for ln := range strings.SplitSeq(wrapped, "\n") {
+		if w := ansi.StringWidth(ln); w > 20 {
+			t.Errorf("line %q width %d exceeds 20", ln, w)
+		}
+	}
+	if got := strings.Join(strings.Fields(wrapped), " "); got != long {
+		t.Errorf("words lost or reordered: %q", got)
+	}
+
+	indented := wrapPanelText(long, 20, 4)
+	lines := strings.Split(indented, "\n")
+	if len(lines) < 2 {
+		t.Fatalf("expected multiple lines, got %q", indented)
+	}
+	for _, ln := range lines[1:] {
+		if !strings.HasPrefix(ln, "    ") {
+			t.Errorf("continuation line lacks hanging indent: %q", ln)
+		}
+		if w := ansi.StringWidth(ln); w > 20 {
+			t.Errorf("indented line %q width %d exceeds 20", ln, w)
+		}
+	}
+
+	word := "supercalifragilisticexpialidocious"
+	hw := wrapPanelText(word, 10, 0)
+	if !strings.Contains(hw, "\n") {
+		t.Errorf("over-long word not broken: %q", hw)
+	}
+	for ln := range strings.SplitSeq(hw, "\n") {
+		if w := ansi.StringWidth(ln); w > 10 {
+			t.Errorf("hard-wrapped line %q width %d exceeds 10", ln, w)
+		}
+	}
+	if got := strings.ReplaceAll(hw, "\n", ""); got != word {
+		t.Errorf("hard-wrap dropped characters: %q", got)
+	}
+}
+
+func TestUserItemWraps(t *testing.T) {
+	long := "please refactor the config loader so it validates every field up front and returns a single aggregated error"
+	lines := (&userItem{text: long}).render(40)
+	if lines[0] != userPrefixStyle.Render("you") {
+		t.Fatalf("first line = %q, want the \"you\" prefix", lines[0])
+	}
+	body := lines[1:]
+	if len(body) < 2 {
+		t.Fatalf("long message did not wrap: %q", body)
+	}
+	for _, ln := range body {
+		if w := ansi.StringWidth(ln); w > 40 {
+			t.Errorf("wrapped line %q width %d exceeds 40", ln, w)
+		}
+	}
+	if got := strings.Join(strings.Fields(strings.Join(body, " ")), " "); got != long {
+		t.Errorf("words lost or reordered: %q", got)
+	}
+}
+
+func TestFSAskModalWrapsLongText(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 40, 24)
+	m.state = stateAskUser
+	m.askHeader = "Choosing an authentication and authorization approach"
+	m.askQuestion = "Which authentication and authorization strategy should we adopt for this multi-tenant deployment?"
+	m.askOptions = []AskOption{{
+		Label:       "Delegate every request to the upstream identity provider over OAuth",
+		Description: "Slower but avoids storing any long-lived credentials on our side",
+	}}
+	m.askPicker.cursor = 0
+	m.textarea.Blur()
+	m.relayout()
+
+	lines := strings.Split(m.View().Content, "\n")
+	for i, ln := range lines {
+		if w := ansi.StringWidth(ln); w > 40 {
+			t.Errorf("ask line %d width %d exceeds 40: %q", i, w, ansi.Strip(ln))
+		}
+	}
+	squashed := squashSpace(ansi.Strip(strings.Join(lines, "\n")))
+	for _, want := range []string{m.askHeader, m.askQuestion, m.askOptions[0].Label, m.askOptions[0].Description} {
+		if !strings.Contains(squashed, squashSpace(want)) {
+			t.Errorf("wrapped ask output dropped %q; got:\n%s", want, squashed)
+		}
+	}
+}
+
+func TestFSConfirmWrapsLongCommand(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 40, 24)
+	m.state = stateConfirm
+	m.confirmReason = "This rewrites the entire repository history so it needs explicit approval before it runs"
+	m.confirmCommand = "git filter-branch --force --index-filter cat --prune-empty --tag-name-filter cat -- --all"
+	m.relayout()
+
+	lines := strings.Split(m.View().Content, "\n")
+	for i, ln := range lines {
+		if w := ansi.StringWidth(ln); w > 40 {
+			t.Errorf("confirm line %d width %d exceeds 40: %q", i, w, ansi.Strip(ln))
+		}
+	}
+	squashed := squashSpace(ansi.Strip(strings.Join(lines, "\n")))
+	for _, want := range []string{m.confirmReason, m.confirmCommand} {
+		if !strings.Contains(squashed, squashSpace(want)) {
+			t.Errorf("wrapped confirm output dropped %q; got:\n%s", want, squashed)
 		}
 	}
 }

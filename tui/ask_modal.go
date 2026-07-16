@@ -3,6 +3,8 @@ package tui
 import (
 	"fmt"
 	"strings"
+
+	"charm.land/lipgloss/v2"
 )
 
 // askEvent is the renderer-independent outcome of a key press on the ask
@@ -89,7 +91,7 @@ func renderAskPrompt(header, question string, options []AskOption, multiSelect b
 	}
 	var b strings.Builder
 	b.WriteString(panelHeader(header, width) + "\n\n")
-	b.WriteString(boldStyle.Render(question) + "\n\n")
+	b.WriteString(boldStyle.Render(wrapPanelText(question, width, 0)) + "\n\n")
 
 	if other {
 		b.WriteString(inputView + "\n")
@@ -97,15 +99,37 @@ func renderAskPrompt(header, question string, options []AskOption, multiSelect b
 	}
 
 	for i, opt := range options {
-		b.WriteString(askOptionRow(i, cursor, len(options), opt.Label, opt.Description, multiSelect, selected[i]))
+		b.WriteString(askOptionRow(i, cursor, len(options), opt.Label, opt.Description, multiSelect, selected[i], width))
 	}
-	b.WriteString(askOptionRow(len(options), cursor, len(options), "Write my own answer…", "", false, false))
+	b.WriteString(askOptionRow(len(options), cursor, len(options), "Write my own answer…", "", false, false, width))
 	b.WriteString(ruleLine(width) + "\n")
-	b.WriteString(askOptionRow(len(options)+1, cursor, len(options), "Chat about this", "", false, false))
+	b.WriteString(askOptionRow(len(options)+1, cursor, len(options), "Chat about this", "", false, false, width))
 	return b.String()
 }
 
-func askOptionRow(i, cursor, otherIdx int, label, desc string, multiSelect, checked bool) string {
+// askIndent is the hanging indent askOptionRow lays wrapped label/description
+// lines under: the two-column prefix, the "N. " number, and the multi-select
+// checkbox. Row i's number matches renderAskPrompt's "%d. " numbering.
+func askIndent(i int, multiSelect bool) int {
+	indent := len("  ") + len(fmt.Sprintf("%d. ", i+1))
+	if multiSelect {
+		indent += len("[ ] ")
+	}
+	return indent
+}
+
+// askOptionHeight is the number of screen lines askOptionRow draws for one row:
+// the wrapped label plus, when present, the wrapped description. The mouse
+// hit-test (askRowAtY) sums these so hover/click line up with what's rendered.
+func askOptionHeight(label, desc string, width, indent int) int {
+	h := lipgloss.Height(wrapPanelText(label, width, indent))
+	if desc != "" {
+		h += lipgloss.Height(wrapPanelText(desc, width, indent))
+	}
+	return h
+}
+
+func askOptionRow(i, cursor, otherIdx int, label, desc string, multiSelect, checked bool, width int) string {
 	prefix := "  "
 	if i == cursor {
 		prefix = "> "
@@ -119,16 +143,17 @@ func askOptionRow(i, cursor, otherIdx int, label, desc string, multiSelect, chec
 			box = "[ ] "
 		}
 	}
-	line := prefix + num + box + label
+	indent := len(prefix) + len(num) + len(box)
+	line := prefix + num + box + wrapPanelText(label, width, indent)
 	if i == cursor {
-		line = boldStyle.Render(prefix+num+box) + boldStyle.Underline(true).Render(label)
+		line = boldStyle.Render(prefix+num+box) + wrapUnderlined(label, width, indent)
 	} else if i >= otherIdx {
 		line = dimStyle.Render(line)
 	}
 	out := line + "\n"
 	if desc != "" {
-		indent := strings.Repeat(" ", len(prefix)+len(num)+len(box))
-		out += dimStyle.Render(indent+desc) + "\n"
+		pad := strings.Repeat(" ", indent)
+		out += dimStyle.Render(pad+wrapPanelText(desc, width, indent)) + "\n"
 	}
 	return out
 }

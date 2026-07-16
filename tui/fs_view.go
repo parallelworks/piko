@@ -228,6 +228,12 @@ func (m FSModel) fsSessionPickerView() string {
 
 const confirmHint = "↑/↓ navigate · enter select · esc deny"
 
+const confirmTitle = "Permission approval required"
+
+// confirmLabelWidth is the column Reason/Command values start at, so wrapped
+// lines hang under the value.
+const confirmLabelWidth = 16
+
 // confirmView keeps the whole prompt in one footer panel so transcript content
 // can't wedge between its details and its options.
 func (m FSModel) confirmView(width int) string {
@@ -238,8 +244,8 @@ func (m FSModel) confirmView(width int) string {
 	var body strings.Builder
 	body.WriteString(dimStyle.Render("  Tool          ") + confirmToolLabel(m.confirmCommand) + "\n")
 	body.WriteString(dimStyle.Render("  Mode          ") + m.agent.PermissionModeString() + "\n")
-	body.WriteString(dimStyle.Render("  Reason        ") + m.confirmReason + "\n")
-	body.WriteString(dimStyle.Render("  Command       ") + command + "\n")
+	body.WriteString(dimStyle.Render("  Reason        ") + wrapPanelText(m.confirmReason, width, confirmLabelWidth) + "\n")
+	body.WriteString(dimStyle.Render("  Command       ") + wrapPanelText(command, width, confirmLabelWidth) + "\n")
 	body.WriteString("\n")
 	for i, opt := range confirmOptions {
 		if i == m.confirmPicker.cursor {
@@ -248,14 +254,22 @@ func (m FSModel) confirmView(width int) string {
 			body.WriteString(dimStyle.Render("  "+opt) + "\n")
 		}
 	}
-	return panelView("Permission approval required", body.String(), confirmHint, width)
+	return panelView(confirmTitle, body.String(), confirmHint, width)
 }
 
-// confirmFirstRowY is the screen row of the first confirm option: the footer
-// panel rule (1) + blank (1) + title (1) from panelHeader, then the four detail
-// lines and a blank spacer confirmView writes before the options.
+// confirmFirstRowY is the screen row of the first confirm option: panelHeader
+// (rule + blank + the wrapped title), the Tool and Mode lines, the wrapped
+// Reason and Command, then a blank spacer — Reason and Command wrap, so the
+// offset must track their heights, not a fixed count.
 func (m FSModel) confirmFirstRowY() int {
-	return m.vp.Height() + 3 + 5
+	command := m.confirmCommand
+	if path, ok := strings.CutPrefix(command, "ReadFile "); ok {
+		command = path
+	}
+	hTitle := lipgloss.Height(wrapPanelText(confirmTitle, m.width, 0))
+	hReason := lipgloss.Height(wrapPanelText(m.confirmReason, m.width, confirmLabelWidth))
+	hCommand := lipgloss.Height(wrapPanelText(command, m.width, confirmLabelWidth))
+	return m.vp.Height() + 2 + hTitle + 2 + hReason + hCommand + 1
 }
 
 func (m FSModel) fsAskModalView() string {
@@ -263,11 +277,17 @@ func (m FSModel) fsAskModalView() string {
 }
 
 // askFirstRowY is the screen row of the first ask option. renderAskPrompt writes
-// a leading blank line, a full-width rule, the header chip, a blank, then the
-// wrapped bold question and a blank before the options.
+// a full-width rule, a blank, the wrapped header, a blank, the wrapped bold
+// question, and a blank before the options — so both the header and the question
+// can span several lines and the offset must track their wrapped heights.
 func (m FSModel) askFirstRowY() int {
-	question := boldStyle.Render(m.askQuestion)
-	return m.vp.Height() + 4 + lipgloss.Height(question) + 1
+	header := m.askHeader
+	if header == "" {
+		header = "Question"
+	}
+	hHeader := lipgloss.Height(wrapPanelText(header, m.width, 0))
+	hQuestion := lipgloss.Height(wrapPanelText(m.askQuestion, m.width, 0))
+	return m.vp.Height() + 4 + hHeader + hQuestion
 }
 
 func (m FSModel) searchBarView() string {
