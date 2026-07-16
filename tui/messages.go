@@ -54,6 +54,10 @@ type modelsLoadedMsg struct {
 	Models []parallelworks.ModelEntry
 }
 
+type modelMetadataLoadedMsg struct {
+	Models []parallelworks.ModelEntry
+}
+
 // modelsErrMsg signals an error fetching models.
 type modelsErrMsg struct {
 	Err error

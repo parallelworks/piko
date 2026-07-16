@@ -40,6 +40,8 @@ type AgentRunner interface {
 	SaveImageAttachment(seq int, data []byte, mime string) (string, error)
 	Model() string
 	SetModel(model string)
+	SetModelCatalog(models []parallelworks.ModelEntry)
+	ProviderUsageAvailable() bool
 	Allocation() string
 	SetAllocation(allocation string)
 	UsageStatusLine() string
@@ -246,6 +248,19 @@ func fetchModelsCmd(ctx context.Context, client *parallelworks.Client) tea.Cmd {
 			return modelsErrMsg{Err: err}
 		}
 		return modelsLoadedMsg{Models: resp.Data}
+	}
+}
+
+func fetchModelMetadataCmd(ctx context.Context, client *parallelworks.Client) tea.Cmd {
+	return func() tea.Msg {
+		if client == nil {
+			return nil
+		}
+		resp, err := client.ListAiChatModels(ctx)
+		if err != nil {
+			return nil
+		}
+		return modelMetadataLoadedMsg{Models: resp.Data}
 	}
 }
 

@@ -73,8 +73,15 @@ type Agent struct {
 
 	clientMu sync.Mutex // guards a.client swaps during re-authentication
 
-	pricingLoaded   bool            // set once per-model pricing has been resolved from the platform
-	responsesModels map[string]bool // model IDs the gateway serves via the native Responses API
+	modelMetadataLoaded bool
+	responsesModels     map[string]bool // model IDs the gateway serves via the native Responses API
+	providerUsageModels map[string]providerUsageTarget
+	modelMetadataMu     sync.RWMutex
+}
+
+type providerUsageTarget struct {
+	owner string
+	name  string
 }
 
 // AgentConfig holds initialization parameters for a new Agent.
@@ -565,8 +572,11 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 	a.clientMu.Unlock()
 
 	// Clear cached pricing/transport flags so they re-resolve for the new account.
-	a.pricingLoaded = false
+	a.modelMetadataMu.Lock()
+	a.modelMetadataLoaded = false
 	a.responsesModels = nil
+	a.providerUsageModels = nil
+	a.modelMetadataMu.Unlock()
 
 	if subject == "" {
 		return "Re-authenticated successfully. You can continue chatting.", nil
@@ -675,7 +685,7 @@ type turnEmitter struct {
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter, images []tui.ImageAttachment) (string, error) {
 	a.waitMCPReady(ctx) // let fast MCP servers register before the first turn builds its tool list
 	a.iterations = 0
-	a.ensurePricing(ctx)
+	a.ensureModelMetadata(ctx)
 	startIn, startOut, _ := a.usage.snapshot()
 	turnStartTokens := startIn + startOut
 
@@ -1042,20 +1052,33 @@ func (a *Agent) UsageTokens() (int64, int64) {
 	return in, out
 }
 
-// ensurePricing resolves per-model pricing once per session; non-fatal — models without a rate contribute no cost.
-func (a *Agent) ensurePricing(ctx context.Context) {
-	if a.pricingLoaded {
+func (a *Agent) ensureModelMetadata(ctx context.Context) {
+	a.modelMetadataMu.RLock()
+	loaded := a.modelMetadataLoaded
+	a.modelMetadataMu.RUnlock()
+	if loaded {
 		return
 	}
 	resp, err := a.currentClient().ListAiChatModels(ctx)
 	if err != nil {
 		return
 	}
+	a.SetModelCatalog(resp.Data)
+}
+
+// SetModelCatalog records model capabilities and pricing returned by the platform.
+func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	pricing := make(map[string]ModelPricing)
 	responsesModels := make(map[string]bool)
-	for _, m := range resp.Data {
+	providerUsageModels := make(map[string]providerUsageTarget)
+	for _, m := range models {
 		if m.SupportsResponses != nil && *m.SupportsResponses {
 			responsesModels[m.ID] = true
+		}
+		if m.SupportsUsage != nil && *m.SupportsUsage &&
+			m.ProviderOwner != nil && *m.ProviderOwner != "" &&
+			m.ProviderName != nil && *m.ProviderName != "" {
+			providerUsageModels[m.ID] = providerUsageTarget{owner: *m.ProviderOwner, name: *m.ProviderName}
 		}
 		if m.UsageNotSupported != nil && *m.UsageNotSupported {
 			continue
@@ -1072,16 +1095,37 @@ func (a *Agent) ensurePricing(ctx context.Context) {
 		}
 	}
 	a.usage.SetPricing(pricing)
+	a.modelMetadataMu.Lock()
 	a.responsesModels = responsesModels
-	a.pricingLoaded = true
+	a.providerUsageModels = providerUsageModels
+	a.modelMetadataLoaded = true
+	a.modelMetadataMu.Unlock()
 }
 
 // modelUsesResponses reports whether the active model should be reached over
 // the native Responses API. Unknown models (or a failed models fetch) fall
 // back to chat completions.
 func (a *Agent) modelUsesResponses(ctx context.Context) bool {
-	a.ensurePricing(ctx)
+	a.ensureModelMetadata(ctx)
+	a.modelMetadataMu.RLock()
+	defer a.modelMetadataMu.RUnlock()
 	return a.responsesModels[a.model]
+}
+
+// ProviderUsageAvailable reports whether the active model's provider exposes usage information.
+func (a *Agent) ProviderUsageAvailable() bool {
+	a.modelMetadataMu.RLock()
+	defer a.modelMetadataMu.RUnlock()
+	_, ok := a.providerUsageModels[a.model]
+	return ok
+}
+
+func (a *Agent) providerUsageTarget(ctx context.Context) (providerUsageTarget, bool) {
+	a.ensureModelMetadata(ctx)
+	a.modelMetadataMu.RLock()
+	defer a.modelMetadataMu.RUnlock()
+	target, ok := a.providerUsageModels[a.model]
+	return target, ok
 }
 
 // AgentStreamEvent is an event emitted during a streaming agent turn.
@@ -1730,6 +1774,9 @@ func (a *Agent) ResolveCustomCommand(name, args string) (string, bool) {
 func (a *Agent) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
 	cmds := SlashCommands()
 	handler, ok := cmds[name]
+	if name == "usage" {
+		_, ok = a.providerUsageTarget(ctx)
+	}
 	if !ok {
 		return fmt.Sprintf("Unknown command: /%s. Type /help for available commands.", name), nil
 	}

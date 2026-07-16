@@ -263,7 +263,13 @@ func (c *composer) historyNext() bool {
 // filteredCommands returns the commands whose name prefix-matches the partial
 // slash command currently typed.
 func (c composer) filteredCommands() []SlashCommandInfo {
-	return filterCommands(c.commands, c.textarea.Value())
+	commands := filterCommands(c.commands, c.textarea.Value())
+	if c.agent.ProviderUsageAvailable() {
+		return commands
+	}
+	return slices.DeleteFunc(commands, func(command SlashCommandInfo) bool {
+		return command.Name == "usage"
+	})
 }
 
 // paletteTyping reports whether the input is a slash command still being typed

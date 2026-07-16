@@ -5,9 +5,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/charmbracelet/x/exp/golden"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 func newPermissionsTestAgent(t *testing.T) *Agent {
@@ -18,6 +21,57 @@ func newPermissionsTestAgent(t *testing.T) *Agent {
 		Mode:         permissions.ModeAcceptEdits,
 		AllowedTools: []string{"Bash(git status:*)"},
 	})
+}
+
+func TestProviderUsageCommandAvailability(t *testing.T) {
+	agent := NewAgent(AgentConfig{Model: "bob:personal/gpt-5.6-sol"})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{
+		{
+			ID:            "bob:personal/gpt-5.6-sol",
+			ProviderType:  new("custom"),
+			ProviderOwner: new("bob"),
+			ProviderName:  new("personal"),
+			SupportsUsage: new(true),
+		},
+	})
+	if !agent.ProviderUsageAvailable() {
+		t.Fatal("usage command should be available for a provider that supports usage")
+	}
+
+	agent.SetModel("bob:custom/gpt-5.6-sol")
+	if agent.ProviderUsageAvailable() {
+		t.Fatal("usage command should not be available for an unsupported model")
+	}
+}
+
+func TestGoldenProviderUsage(t *testing.T) {
+	reset := time.Date(2026, time.July, 19, 12, 30, 0, 0, time.FixedZone("CDT", -5*60*60))
+	out := formatProviderUsage(&parallelworks.AiProviderUsage{
+		Plan: new("plus"),
+		Limits: []parallelworks.AiProviderUsageLimit{
+			{
+				ID:            "primary",
+				Kind:          "rate_limit",
+				UsedPercent:   new(25.5),
+				WindowMinutes: new(int64(300)),
+				ResetsAt:      &reset,
+			},
+			{
+				ID:            "secondary",
+				Kind:          "rate_limit",
+				UsedPercent:   new(80.0),
+				WindowMinutes: new(int64(10080)),
+			},
+			{
+				ID:    "monthly_credits",
+				Kind:  "quota",
+				Used:  new(123.0),
+				Limit: new(1000.0),
+				Unit:  new("credits"),
+			},
+		},
+	}, time.FixedZone("CDT", -5*60*60))
+	golden.RequireEqual(t, out)
 }
 
 func TestHandlePermissionsListAddRemove(t *testing.T) {

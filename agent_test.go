@@ -640,7 +640,7 @@ func TestRunTurnRetriesWithoutImagesWhenProviderRejectsThem(t *testing.T) {
 		DisableTools: true,
 		OnContent:    func(s string) { streamed.WriteString(s) },
 	})
-	agent.pricingLoaded = true
+	agent.modelMetadataLoaded = true
 
 	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", tui.ImageAttachment{
 		Placeholder: "[Image #1]",
@@ -717,7 +717,7 @@ func TestRunTurnBadRequestWithoutImagesDoesNotRetry(t *testing.T) {
 		Model:        "glm-4.6",
 		DisableTools: true,
 	})
-	agent.pricingLoaded = true
+	agent.modelMetadataLoaded = true
 
 	if _, err := agent.RunTurn(t.Context(), "hello"); err == nil {
 		t.Fatal("expected the 400 to surface")
@@ -783,7 +783,7 @@ func TestRunTurnComposesToolAndImageDowngrades(t *testing.T) {
 		Client: parallelworks.NewClient(srv.URL),
 		Model:  "strict-model",
 	})
-	agent.pricingLoaded = true
+	agent.modelMetadataLoaded = true
 
 	content, err := agent.RunTurn(t.Context(), "look at [Image #1]", tui.ImageAttachment{
 		Placeholder: "[Image #1]",

@@ -24,9 +24,10 @@ type stubAgent struct {
 	recordedCommands []string          // captures RecordCommandOutput calls
 	inTok            int64
 	outTok           int64
-	emptyModel       bool                  // Model() returns "" (unselected)
-	setModel         string                // captures the last SetModel call
-	setAllocation    string                // captures the last SetAllocation call
+	emptyModel       bool   // Model() returns "" (unselected)
+	setModel         string // captures the last SetModel call
+	setAllocation    string // captures the last SetAllocation call
+	providerUsage    bool
 	reauthCount      int                   // captures Reauthenticate calls
 	reauthCred       string                // captures ReauthenticateWithCredential input
 	client           *parallelworks.Client // returned by CurrentClient
@@ -69,7 +70,15 @@ func (s *stubAgent) Model() string {
 	}
 	return "me:test/model"
 }
-func (s *stubAgent) SetModel(m string)               { s.setModel = m }
+func (s *stubAgent) SetModel(m string) { s.setModel = m }
+func (s *stubAgent) SetModelCatalog(models []parallelworks.ModelEntry) {
+	for _, model := range models {
+		if model.ID == s.Model() && model.SupportsUsage != nil && *model.SupportsUsage {
+			s.providerUsage = true
+		}
+	}
+}
+func (s *stubAgent) ProviderUsageAvailable() bool    { return s.providerUsage }
 func (s *stubAgent) Allocation() string              { return "" }
 func (s *stubAgent) SetAllocation(a string)          { s.setAllocation = a }
 func (s *stubAgent) UsageStatusLine() string         { return "0 tokens" }

@@ -192,6 +192,8 @@ func (m FSModel) Init() tea.Cmd {
 	cmds := []tea.Cmd{textarea.Blink}
 	if m.agent.Model() == "" && !m.startingInPicker() {
 		cmds = append(cmds, m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
+	} else if m.agent.Model() != "" {
+		cmds = append(cmds, fetchModelMetadataCmd(m.ctx, m.client))
 	}
 	return tea.Batch(cmds...)
 }
@@ -477,6 +479,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case modelsLoadedMsg:
+		m.agent.SetModelCatalog(msg.Models)
 		m.modelListAll = sortModelsByProvider(msg.Models)
 		m.modelsCache = msg.Models
 		m.modelPicker = picker{}
@@ -489,6 +492,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.searchFocused = false
 		m.state = stateModelSelect
+		return m, nil
+
+	case modelMetadataLoadedMsg:
+		m.agent.SetModelCatalog(msg.Models)
 		return m, nil
 
 	case modelsErrMsg:
