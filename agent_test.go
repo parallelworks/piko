@@ -160,23 +160,6 @@ func TestMultimodalContent(t *testing.T) {
 	}
 }
 
-func TestWithoutImagePartsStripsToolRole(t *testing.T) {
-	msgs := []parallelworks.ChatMessage{{
-		Role: "tool",
-		Content: []contentPart{
-			{Type: "text", Text: "img"},
-			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,x"}},
-		},
-	}}
-	out, stripped := withoutImageParts(msgs)
-	if !stripped {
-		t.Fatal("expected image parts stripped from a tool-role message")
-	}
-	if _, isStr := out[0].Content.(string); !isStr {
-		t.Errorf("tool content should downgrade to string, got %T", out[0].Content)
-	}
-}
-
 func TestResolveFileRefsExpandsTilde(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -616,9 +599,10 @@ func TestClearStartsUnpersistedSession(t *testing.T) {
 	}
 }
 
-// A 400 from a non-vision model must strip images on the wire only: retry now,
-// strip pre-flight later, keep history's images for a post-switch vision model.
-func TestRunTurnRetriesWithoutImagesWhenProviderRejectsThem(t *testing.T) {
+// A non-vision model that rejects an image must surface a clear error and roll
+// the unsent message back, so the chat isn't wedged: the user can resend without
+// the image or switch to a vision model.
+func TestRunTurnRejectsImageOnNonVisionModel(t *testing.T) {
 	var requests []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -648,57 +632,179 @@ func TestRunTurnRetriesWithoutImagesWhenProviderRejectsThem(t *testing.T) {
 		Data:        []byte("fakepng"),
 	})
 	if err != nil {
-		t.Fatalf("RunTurn: %v", err)
+		t.Fatalf("RunTurn should end gracefully, got: %v", err)
 	}
-	if content != "a red square" {
-		t.Errorf("content = %q", content)
+	if content != "" {
+		t.Errorf("a rejected image turn should produce no content, got %q", content)
 	}
-	if len(requests) != 2 {
-		t.Fatalf("expected the failed request and one retry, got %d requests", len(requests))
+	if len(requests) != 1 {
+		t.Fatalf("a rejected image must not trigger a stripped retry, got %d requests", len(requests))
 	}
-	if strings.Contains(requests[1], "image_url") {
-		t.Error("retry request still contains image content")
+	if !strings.Contains(streamed.String(), "doesn't support image input") {
+		t.Errorf("user was not shown the image-rejection error: %q", streamed.String())
 	}
-	if !strings.Contains(requests[1], "whats this picture of [Image #1]") {
-		t.Error("retry request lost the prompt text")
-	}
-	if !strings.Contains(streamed.String(), "rejected image input") {
-		t.Errorf("user was not told about the downgrade: %q", streamed.String())
-	}
-	if _, ok := agent.messages[0].Content.([]contentPart); !ok {
-		t.Errorf("history must keep its images, got %T", agent.messages[0].Content)
+	if messagesHaveImages(agent.messages) {
+		t.Error("the rejected image message should be rolled back out of history")
 	}
 
-	// A later turn with a new image on the same model strips pre-flight: no
-	// failed request, and the user is told the image was withheld.
-	if _, err := agent.RunTurn(t.Context(), "and [Image #2]?", tui.ImageAttachment{
+	// Resending without an image works on the same model.
+	content, err = agent.RunTurn(t.Context(), "describe it in words then")
+	if err != nil {
+		t.Fatalf("resend without image: %v", err)
+	}
+	if content != "a red square" {
+		t.Errorf("resend content = %q", content)
+	}
+
+	// Switching to a vision model and sending an image works.
+	agent.SetModel("gpt-5-mini")
+	if _, err := agent.RunTurn(t.Context(), "now this [Image #2]", tui.ImageAttachment{
 		Placeholder: "[Image #2]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng2"),
 	}); err != nil {
-		t.Fatalf("second RunTurn: %v", err)
-	}
-	if len(requests) != 3 {
-		t.Fatalf("second turn should send exactly 1 request, got %d total", len(requests))
-	}
-	if strings.Contains(requests[2], "image_url") {
-		t.Error("second turn should strip images pre-flight")
-	}
-	if !strings.Contains(streamed.String(), "withheld") {
-		t.Errorf("user was not told the new image was withheld: %q", streamed.String())
-	}
-
-	// Switching to a vision model re-sends the full history's images — the
-	// paste-on-wrong-model-then-switch flow must not lose them.
-	agent.SetModel("gpt-5-mini")
-	if _, err := agent.RunTurn(t.Context(), "now describe both"); err != nil {
 		t.Fatalf("post-switch RunTurn: %v", err)
 	}
-	if len(requests) != 4 {
-		t.Fatalf("post-switch turn should send exactly 1 request, got %d total", len(requests))
+	if !strings.Contains(requests[len(requests)-1], "image_url") {
+		t.Error("post-switch request should carry the image to the vision model")
 	}
-	if !strings.Contains(requests[3], "image_url") {
-		t.Error("post-switch request should carry the history's images again")
+}
+
+// A non-vision model's rejection often arrives mid-stream (HTTP 200 + an SSE
+// error event), not as a clean 400. That must also surface the error and roll
+// the message back, not latch a silent strip.
+func TestRunTurnRejectsImageOnMidStreamError(t *testing.T) {
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.Contains(string(body), "image_url") {
+			fmt.Fprint(w, "data: {\"error\":{\"message\":\"model does not support image input\"}}\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"a red square\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "glm-5.2",
+		DisableTools: true,
+		OnContent:    func(s string) { streamed.WriteString(s) },
+	})
+	agent.modelMetadataLoaded = true
+
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", tui.ImageAttachment{
+		Placeholder: "[Image #1]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng"),
+	})
+	if err != nil {
+		t.Fatalf("RunTurn should end gracefully, got: %v", err)
+	}
+	if content != "" {
+		t.Errorf("a rejected image turn should produce no content, got %q", content)
+	}
+	if len(requests) != 1 {
+		t.Fatalf("a mid-stream rejection must not trigger a stripped retry, got %d requests", len(requests))
+	}
+	if !strings.Contains(streamed.String(), "doesn't support image input") {
+		t.Errorf("user was not shown the image-rejection error: %q", streamed.String())
+	}
+	if messagesHaveImages(agent.messages) {
+		t.Error("the rejected image message should be rolled back out of history")
+	}
+}
+
+// The real-world non-vision rejection: the upstream 400 is forwarded mid-stream
+// as an SSE error string (HTTP 200 + a data:{"error":...} event) and its message
+// names neither "image" nor "vision" — it is z.ai's generic content-type error.
+// Neither a typed 400 nor a modality keyword is available, so detection must fall
+// back to the forwarded "bad request" text, roll the message back, and keep the
+// chat usable.
+func TestRunTurnRejectsImageOnForwardedBadRequest(t *testing.T) {
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		if strings.Contains(string(body), "image_url") {
+			fmt.Fprint(w, "data: {\"error\":{\"message\":\"POST \\\"https://api.z.ai/api/coding/paas/v4/chat/completions\\\": 400 Bad Request {\\\"code\\\":\\\"1210\\\",\\\"message\\\":\\\"messages.content.type is invalid, allowed values: ['text']\\\"}\"}}\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"a red square\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "glm-4.6",
+		DisableTools: true,
+		OnContent:    func(s string) { streamed.WriteString(s) },
+	})
+	agent.modelMetadataLoaded = true
+
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", tui.ImageAttachment{
+		Placeholder: "[Image #1]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng"),
+	})
+	if err != nil {
+		t.Fatalf("RunTurn should end gracefully, got: %v", err)
+	}
+	if content != "" {
+		t.Errorf("a rejected image turn should produce no content, got %q", content)
+	}
+	if len(requests) != 1 {
+		t.Fatalf("a forwarded rejection must not trigger a stripped retry, got %d requests", len(requests))
+	}
+	if !strings.Contains(streamed.String(), "doesn't support image input") {
+		t.Errorf("user was not shown the image-rejection error: %q", streamed.String())
+	}
+	if messagesHaveImages(agent.messages) {
+		t.Error("the rejected image message should be rolled back out of history")
+	}
+
+	// The chat must remain usable: a follow-up with no image succeeds.
+	content, err = agent.RunTurn(t.Context(), "describe it in words then")
+	if err != nil {
+		t.Fatalf("follow-up after rejection: %v", err)
+	}
+	if content != "a red square" {
+		t.Errorf("follow-up content = %q", content)
+	}
+}
+
+// An unrelated in-band error on a turn that has an image must surface as-is and
+// must never disable tools: only a genuine 400 may drop tools.
+func TestRunTurnUnrelatedErrorWithImageDoesNotDisableTools(t *testing.T) {
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"error\":{\"message\":\"rate limit exceeded\"}}\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL),
+		Model:  "glm-4.6",
+	})
+	agent.modelMetadataLoaded = true
+
+	if _, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", tui.ImageAttachment{
+		Placeholder: "[Image #1]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng"),
+	}); err == nil {
+		t.Fatal("expected the unrelated error to surface")
+	}
+	if agent.disableTools {
+		t.Error("an unrelated error must not disable tools")
 	}
 }
 
@@ -724,106 +830,5 @@ func TestRunTurnBadRequestWithoutImagesDoesNotRetry(t *testing.T) {
 	}
 	if requests != 1 {
 		t.Errorf("expected exactly 1 request, got %d", requests)
-	}
-}
-
-func TestWithoutImageParts(t *testing.T) {
-	messages := []parallelworks.ChatMessage{
-		{Role: "user", Content: "plain text"},
-		{Role: "user", Content: []contentPart{
-			{Type: "text", Text: "see [Image #1]"},
-			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,x"}},
-		}},
-		{Role: "user", Content: []any{
-			map[string]any{"type": "text", "text": "reloaded [Image #2]"},
-			map[string]any{"type": "image_url", "image_url": map[string]any{"url": "u"}},
-		}},
-	}
-
-	stripped, hadImages := withoutImageParts(messages)
-	if !hadImages {
-		t.Fatal("expected images to be stripped")
-	}
-	if stripped[0].Content != "plain text" {
-		t.Errorf("string content must be untouched, got %v", stripped[0].Content)
-	}
-	if stripped[1].Content != "see [Image #1]" {
-		t.Errorf("parts content should collapse to text, got %v", stripped[1].Content)
-	}
-	if stripped[2].Content != "reloaded [Image #2]" {
-		t.Errorf("reloaded content should collapse to text, got %v", stripped[2].Content)
-	}
-	if _, ok := messages[1].Content.([]contentPart); !ok {
-		t.Errorf("original messages must keep their images, got %T", messages[1].Content)
-	}
-	if _, again := withoutImageParts(stripped); again {
-		t.Error("second pass should find nothing to strip")
-	}
-}
-
-// A model that rejects both tool payloads and image parts must recover via the
-// combined no-images no-tools retry, latching both downgrades for later turns.
-func TestRunTurnComposesToolAndImageDowngrades(t *testing.T) {
-	var requests []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		requests = append(requests, string(body))
-		strict := strings.Contains(string(body), `"model":"strict-model"`)
-		if strict && (strings.Contains(string(body), "image_url") || strings.Contains(string(body), `"tools"`)) {
-			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprint(w, `{"message":"no tools or images"}`)
-			return
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
-	}))
-	defer srv.Close()
-
-	agent := NewAgent(AgentConfig{
-		Client: parallelworks.NewClient(srv.URL),
-		Model:  "strict-model",
-	})
-	agent.modelMetadataLoaded = true
-
-	content, err := agent.RunTurn(t.Context(), "look at [Image #1]", tui.ImageAttachment{
-		Placeholder: "[Image #1]",
-		Mime:        "image/png",
-		Data:        []byte("fakepng"),
-	})
-	if err != nil {
-		t.Fatalf("RunTurn: %v", err)
-	}
-	if content != "ok" {
-		t.Errorf("content = %q", content)
-	}
-	if len(requests) != 4 {
-		t.Fatalf("expected original + no-tools + no-images + neither, got %d requests", len(requests))
-	}
-	last := requests[3]
-	if strings.Contains(last, "image_url") || strings.Contains(last, `"tools"`) {
-		t.Errorf("final retry should drop both tools and images: %s", last)
-	}
-	if !agent.disableTools || !agent.stripImages {
-		t.Errorf("both downgrades should latch, got disableTools=%v stripImages=%v", agent.disableTools, agent.stripImages)
-	}
-
-	if _, err := agent.RunTurn(t.Context(), "again"); err != nil {
-		t.Fatalf("second RunTurn: %v", err)
-	}
-	if len(requests) != 5 {
-		t.Fatalf("latched turn should send exactly 1 request, got %d total", len(requests))
-	}
-
-	// Switching models clears both latches: the history's image and the tool
-	// definitions go back on the wire.
-	agent.SetModel("capable-model")
-	if _, err := agent.RunTurn(t.Context(), "and now"); err != nil {
-		t.Fatalf("post-switch RunTurn: %v", err)
-	}
-	if len(requests) != 6 {
-		t.Fatalf("post-switch turn should send exactly 1 request, got %d total", len(requests))
-	}
-	if !strings.Contains(requests[5], "image_url") || !strings.Contains(requests[5], `"tools"`) {
-		t.Error("post-switch request should carry images and tools again")
 	}
 }

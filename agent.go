@@ -43,7 +43,6 @@ type Agent struct {
 
 	disableTools    bool // set to true if model doesn't support tool calling
 	disableToolsCfg bool // chat-only mode requested at startup; survives model switches
-	stripImages     bool // current model rejected image parts; downgrade at send until the model changes
 	interacted      bool // a turn ran or a session was resumed this run
 
 	customCommands map[string]CustomCommand
@@ -522,6 +521,29 @@ func isBadRequestError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest
 }
 
+// imageTurnRejected reports whether a failed turn that carried image parts was
+// rejected because the model can't accept images. The rejection reaches us in
+// three shapes: a clean HTTP 400 (typed APIError), an upstream 400 forwarded
+// mid-stream as an SSE error string (HTTP 200 + a data:{"error":...} event, so
+// there is no status code to match on), or a message that names the modality.
+// Callers gate this on having actually sent images, so a plain "bad request" is
+// enough to treat as an image rejection.
+func imageTurnRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isBadRequestError(err) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{"bad request", "image", "vision", "multimodal"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
+
 func isUnauthorizedError(err error) bool {
 	var apiErr *parallelworks.APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized
@@ -585,14 +607,12 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 }
 
 // retryDowngrades handles a 400 that may mean the model can't accept tools or
-// images: it retries progressively reduced request shapes (no tools, no
-// images, neither) and latches the capability flags of the shape that worked,
-// so later turns send that shape pre-flight. Image removal is wire-only —
-// history keeps its images for a later vision model.
+// tools: it retries progressively reduced request shapes (no cached reasoning,
+// no tools) and latches the capability flags of the shape that worked, so later
+// turns send that shape pre-flight. Image rejection is handled in runTurn, not
+// here.
 func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoing []parallelworks.ChatMessage, toolDefs []parallelworks.Tool, emit turnEmitter) StreamResult {
-	stripped, hadImages := withoutImageParts(a.messages)
 	dropTools := a.iterations == 1 && !a.disableTools && len(toolDefs) > 0
-	dropImages := hadImages && !a.stripImages
 
 	type attempt struct {
 		msgs   []parallelworks.ChatMessage
@@ -604,28 +624,17 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 	// On the Responses transport, replayed reasoning items are the most likely
 	// 400 cause (e.g. items produced by a different model); retry without them
 	// first, and keep them stripped in the later fallbacks so a combined
-	// failure (reasoning + tools/images) is still salvageable.
+	// failure (reasoning + tools) is still salvageable.
 	if a.modelUsesResponses(ctx) && hasResponsesOutput(outgoing) {
 		attempts = append(attempts, attempt{withoutResponsesOutput(outgoing), toolDefs,
 			"*Retrying without cached reasoning...*\n\n",
 			func() { a.clearResponsesOutput() }})
 		outgoing = withoutResponsesOutput(outgoing)
-		stripped = withoutResponsesOutput(stripped)
 	}
 	if dropTools {
 		attempts = append(attempts, attempt{outgoing, nil,
 			"*Tool calling failed for this model. Retrying in chat-only mode...*\n\n",
 			func() { a.disableTools = true }})
-	}
-	if dropImages {
-		attempts = append(attempts, attempt{stripped, toolDefs,
-			"*This model rejected image input. Retrying without images...*\n\n",
-			func() { a.stripImages = true }})
-	}
-	if dropTools && dropImages {
-		attempts = append(attempts, attempt{stripped, nil,
-			"*Retrying without images or tools...*\n\n",
-			func() { a.disableTools = true; a.stripImages = true }})
 	}
 
 	for _, at := range attempts {
@@ -644,18 +653,13 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 	return failed
 }
 
-// withoutImageParts returns a copy of messages with image parts downgraded to
-// their text, and whether any were removed.
-func withoutImageParts(messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, bool) {
-	stripped := false
-	out := slices.Clone(messages)
-	for i := range out {
-		if hasImagePart(out[i].Content) {
-			out[i].Content = contentText(out[i].Content)
-			stripped = true
+func messagesHaveImages(msgs []parallelworks.ChatMessage) bool {
+	for i := range msgs {
+		if hasImagePart(msgs[i].Content) {
+			return true
 		}
 	}
-	return out, stripped
+	return false
 }
 
 func hasImagePart(c any) bool {
@@ -695,13 +699,10 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		Role:    "user",
 		Content: multimodalContent(expanded, images),
 	}
-	a.appendMessage(userMsg)
-
-	if a.stripImages && emit.onChunk != nil {
-		if _, withheld := withoutImageParts(a.messages); withheld {
-			emit.onChunk("*Images in this conversation are withheld — this model doesn't accept image input.*\n\n")
-		}
-	}
+	// Held in memory but not written to the session file until the model accepts
+	// it, so a model that rejects the image leaves no orphaned message behind.
+	a.messages = append(a.messages, userMsg)
+	userMsgSaved := false
 
 	for {
 		a.iterations++
@@ -722,12 +723,24 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			toolDefs = nil
 		}
 		outgoing := a.messages
-		if a.stripImages {
-			outgoing, _ = withoutImageParts(a.messages)
-		}
+		sentImages := messagesHaveImages(a.messages)
 		result := collectStream(startTurnStream(ctx, a.currentClient(), a.model, outgoing, toolDefs, a.allocation, a.modelUsesResponses(ctx)), emit.onChunk)
 
 		if result.Err != nil {
+			if ctx.Err() == nil && sentImages && imageTurnRejected(result.Err) {
+				// A model that got images and rejected the request almost always
+				// can't take images (a clean 400, an upstream 400 forwarded as a
+				// mid-stream SSE error string, or a message that names the modality).
+				// Roll the unsent message back so the chat isn't wedged; the user can
+				// resend without the image or switch to a vision model.
+				if !userMsgSaved {
+					a.messages = a.messages[:len(a.messages)-1]
+				}
+				if emit.onChunk != nil {
+					emit.onChunk("\n⚠️ This model doesn't support image input. Remove the image and resend, or switch to a vision model with `/model`.\n")
+				}
+				return "", nil
+			}
 			if ctx.Err() == nil && isBadRequestError(result.Err) {
 				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, emit)
 			}
@@ -741,6 +754,11 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				}
 				return "", fmt.Errorf("stream error: %w", result.Err)
 			}
+		}
+
+		if !userMsgSaved {
+			a.persistUserMessage(userMsg)
+			userMsgSaved = true
 		}
 
 		a.usage.AddUsage(a.model, result.Usage)
@@ -862,9 +880,8 @@ func (a *Agent) SetModel(model string) {
 		a.clearResponsesOutput()
 	}
 	a.model = model
-	// A different model may accept the tools or images the previous one rejected.
+	// A different model may accept the tools the previous one rejected.
 	a.disableTools = a.disableToolsCfg
-	a.stripImages = false
 }
 
 // clearResponsesOutput drops cached Responses output items from the in-memory
@@ -1224,6 +1241,16 @@ func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
 	}
 }
 
+// persistUserMessage writes a user message that is already in a.messages to the
+// session file. runTurn holds the message out of the file until the model
+// accepts it (so a rejected image leaves nothing behind), then calls this.
+func (a *Agent) persistUserMessage(msg parallelworks.ChatMessage) {
+	if a.sessionId != "" {
+		a.ensureSessionHeader()
+		_ = AppendMessage(a.sessionId, msg)
+	}
+}
+
 // turnConfirmFunc routes confirm requests through the turn channel with cancellation on both send and reply.
 func turnConfirmFunc(ctx context.Context, events chan<- any, approveDirs func(command string)) func(command, reason string) (bool, string) {
 	return func(command, reason string) (bool, string) {
@@ -1396,7 +1423,6 @@ func (a *Agent) ResumeLoadedSession(session *Session, messages []parallelworks.C
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.usage = &UsageTracker{}
 	a.disableTools = a.disableToolsCfg
-	a.stripImages = false
 	a.interacted = true
 }
 
