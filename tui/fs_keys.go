@@ -631,6 +631,8 @@ func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		m.state = stateReady
 		m.textarea.Focus()
 		return m.drainQueue(nil)
+	case "ctrl+r":
+		return m.openModelPicker(true)
 	case "up":
 		if m.searchFocused {
 			return m, nil
@@ -769,7 +771,7 @@ func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
 	}
 	switch m.settingsActivate(rows[m.settingsPicker.cursor]) {
 	case settingsOpenModel:
-		return m.openModelPicker()
+		return m.openModelPicker(false)
 	case settingsOpenAllocation:
 		return m.openAllocationPicker()
 	case settingsSyncFollow:
@@ -793,9 +795,18 @@ func (m *FSModel) enterSettings() {
 	m.textarea.Blur()
 }
 
-// openModelPicker blurs the input and fetches the model list.
-func (m FSModel) openModelPicker() (tea.Model, tea.Cmd) {
+// openModelPicker blurs the input and shows the model list. A cached list (from a
+// prior fetch this session) is reused to avoid a refetch; pass force to bypass.
+func (m FSModel) openModelPicker(force bool) (tea.Model, tea.Cmd) {
 	m.textarea.Blur()
+	if !force && m.modelsCache != nil {
+		m.modelListAll = sortModelsByProvider(m.modelsCache)
+		m.modelPicker = picker{}
+		m.filterModels()
+		m.searchFocused = false
+		m.state = stateModelSelect
+		return m, nil
+	}
 	m.state = stateLoadingModels
 	return m, tea.Batch(m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
 }

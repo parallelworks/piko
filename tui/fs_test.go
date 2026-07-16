@@ -1974,3 +1974,74 @@ func TestReauthCancelledDoesNotSwapClient(t *testing.T) {
 		t.Errorf("cancelled re-auth must not swap the client")
 	}
 }
+
+// Once models have been fetched, opening the picker again reuses the cached list
+// instead of re-entering the loading state.
+func TestFSModelPickerReusesCache(t *testing.T) {
+	openai := "OpenAI"
+	models := []parallelworks.ModelEntry{
+		{ID: "org:OpenAI/gpt-5", Provider: &openai},
+	}
+	m := fsPickerWithModels(t, &stubAgent{mode: "accept-edits"}, models)
+	if m.modelsCache == nil {
+		t.Fatal("modelsCache not populated after fetch")
+	}
+	// Reopen without forcing: should skip loading and land directly in the picker.
+	u, _ := m.openModelPicker(false)
+	m = u.(FSModel)
+	if m.state != stateModelSelect {
+		t.Fatalf("expected model select from cache, got state %d", m.state)
+	}
+	if len(m.modelList) != 1 || m.modelList[0].ID != "org:OpenAI/gpt-5" {
+		t.Fatalf("cached list not restored, got %v", m.modelList)
+	}
+}
+
+// Forcing a refresh bypasses the cache and re-enters the loading state.
+func TestFSModelPickerForcedRefreshSkipsCache(t *testing.T) {
+	m := fsPickerWithModels(t, &stubAgent{mode: "accept-edits"}, []parallelworks.ModelEntry{
+		{ID: "org:OpenAI/gpt-5"},
+	})
+	if m.modelsCache == nil {
+		t.Fatal("modelsCache not populated")
+	}
+	u, _ := m.openModelPicker(true)
+	m = u.(FSModel)
+	if m.state != stateLoadingModels {
+		t.Fatalf("forced refresh should refetch, got state %d", m.state)
+	}
+}
+
+// Ctrl+R inside the model picker forces a refetch by clearing the cache.
+func TestFSModelPickerCtrlRForcesRefetch(t *testing.T) {
+	m := fsPickerWithModels(t, &stubAgent{mode: "accept-edits"}, []parallelworks.ModelEntry{
+		{ID: "org:OpenAI/gpt-5"},
+	})
+	u, _ := m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	m = u.(FSModel)
+	if m.state != stateLoadingModels {
+		t.Fatalf("ctrl+r should refetch, got state %d", m.state)
+	}
+}
+
+// A successful re-authentication clears the cache so the next picker open
+// refetches (the new user/org may have access to different providers/models).
+func TestReauthClearsModelCache(t *testing.T) {
+	postAuth := parallelworks.NewClient("http://post-auth")
+	stub := &stubAgent{mode: "accept-edits", client: postAuth}
+	m := fsPickerWithModels(t, stub, []parallelworks.ModelEntry{
+		{ID: "org:OpenAI/gpt-5"},
+	})
+	if m.modelsCache == nil {
+		t.Fatal("modelsCache not populated after fetch")
+	}
+	// Close the picker; cache survives.
+	esc, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = esc.(FSModel)
+
+	updated, _ := m.Update(authResultMsg{result: "Re-authenticated as user."})
+	m = updated.(FSModel)
+	if m.modelsCache != nil {
+		t.Fatal("modelsCache should be cleared after re-authentication")
+	}
+}

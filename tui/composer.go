@@ -105,6 +105,10 @@ type composer struct {
 	modelList    []parallelworks.ModelEntry
 	modelPicker  picker
 
+	// modelsCache holds the most recently fetched model list so opening the
+	// picker again reuses it instead of refetching. Cleared on re-authentication.
+	modelsCache []parallelworks.ModelEntry
+
 	settingsPicker picker
 	settingsFilter string
 	// searchFocused highlights the picker's search box and routes ↑/↓ to it;
@@ -181,7 +185,7 @@ func (c *composer) filterModels() {
 // modelPickerHeader is the title line for the model picker.
 func (c composer) modelPickerHeader() string {
 	return boldStyle.Render("Select a model") +
-		dimStyle.Render(fmt.Sprintf("  %d models · %d providers", len(c.modelList), countProviders(c.modelPicker.rows)))
+		dimStyle.Render(fmt.Sprintf("  %d models · %d providers · Ctrl+R refresh", len(c.modelList), countProviders(c.modelPicker.rows)))
 }
 
 // modelRenderItem renders one model row: the friendly name (falling back to the

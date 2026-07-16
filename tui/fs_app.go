@@ -452,6 +452,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.addNotice(msg.result, successStyle)
 			m.client = m.agent.CurrentClient()
+			m.modelsCache = nil
 		}
 		m.follow = true
 		m.rebuild()
@@ -477,6 +478,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case modelsLoadedMsg:
 		m.modelListAll = sortModelsByProvider(msg.Models)
+		m.modelsCache = msg.Models
 		m.modelPicker = picker{}
 		m.filterModels()
 		// Cancel any in-progress transcript drag so it doesn't linger behind the picker.
@@ -987,7 +989,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 		switch {
 		case cmdName == "model" && cmdArgs == "":
-			return m.openModelPicker()
+			return m.openModelPicker(false)
 		case cmdName == "allocation" && cmdArgs == "":
 			return m.openAllocationPicker()
 		case cmdName == "resume":
