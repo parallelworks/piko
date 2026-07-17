@@ -61,6 +61,28 @@ func (p *picker) moveDown() {
 	}
 }
 
+// page moves the cursor by one screenful on pgup/pgdn, clamps it into range,
+// and keeps it visible, reporting whether the key was a page key. maxVisible is
+// the list's visible row budget.
+func (p *picker) page(key string, maxVisible int) bool {
+	switch key {
+	case "pgup":
+		p.cursor -= maxVisible
+	case "pgdown":
+		p.cursor += maxVisible
+	default:
+		return false
+	}
+	if p.cursor > p.count-1 {
+		p.cursor = p.count - 1
+	}
+	if p.cursor < 0 {
+		p.cursor = 0
+	}
+	p.followCursor(maxVisible)
+	return true
+}
+
 // setFilter stores the type-ahead text and resets to the top of the narrowed
 // list so the best matches are immediately in view. The caller re-runs its own
 // filter predicate and setRows afterward.

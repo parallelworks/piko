@@ -102,6 +102,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.palettePicker.moveDown()
 			m.palettePicker.followCursor(maxPaletteRows)
 			return m, nil
+		case "pgup", "pgdown":
+			m.palettePicker.page(msg.String(), maxPaletteRows)
+			return m, nil
 		case "tab":
 			if m.palettePicker.cursor < len(cmds) {
 				m.textarea.SetValue("/" + cmds[m.palettePicker.cursor].Name + " ")
@@ -126,6 +129,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "down", "ctrl+n":
 			m.filePicker.moveDown()
 			m.filePicker.followCursor(maxFileRows)
+			return m, nil
+		case "pgup", "pgdown":
+			m.filePicker.page(msg.String(), maxFileRows)
 			return m, nil
 		case "tab", "enter":
 			m.insertFileSelection()
@@ -613,7 +619,8 @@ func (m *FSModel) resetAsk() {
 }
 
 func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.pageTranscript(msg.String()) {
+	if m.modelPicker.page(msg.String(), m.fsPickerRows()) {
+		m.searchFocused = false
 		return m, nil
 	}
 	switch msg.String() {
@@ -709,7 +716,8 @@ func (m FSModel) confirmModelSelectionFS() (tea.Model, tea.Cmd) {
 }
 
 func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.pageTranscript(msg.String()) {
+	if m.settingsPicker.page(msg.String(), settingsMaxRows(m.height)) {
+		m.searchFocused = false
 		return m, nil
 	}
 	rows := m.filteredSettings()
@@ -852,7 +860,8 @@ func isAuthSlashCommand(text string) bool {
 }
 
 func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.pageTranscript(msg.String()) {
+	if m.allocationPicker.page(msg.String(), m.fsPickerRows()) {
+		m.searchFocused = false
 		return m, nil
 	}
 	switch msg.String() {
@@ -960,7 +969,8 @@ func (m FSModel) confirmAllocationSelection() (tea.Model, tea.Cmd) {
 }
 
 func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.pageTranscript(msg.String()) {
+	if m.sessionPicker.page(msg.String(), m.fsPickerRows()) {
+		m.searchFocused = false
 		return m, nil
 	}
 	switch msg.String() {

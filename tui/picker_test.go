@@ -216,3 +216,43 @@ func TestPickerClampCursorToWindow(t *testing.T) {
 		t.Errorf("cursor row %d not clamped into window [%d,%d)", row, start, end)
 	}
 }
+
+// TestPickerPage checks pgup/pgdn move the cursor by a screenful, clamp at both
+// ends, tolerate an empty list, and ignore a non-page key.
+func TestPickerPage(t *testing.T) {
+	var p picker
+	p.setRows(20, func(int) string { return "" })
+	const maxVisible = 5
+
+	p.cursor = 0
+	if !p.page("pgdown", maxVisible) {
+		t.Fatal("page(pgdown) = false, want true")
+	}
+	if p.cursor != 5 {
+		t.Errorf("cursor after pgdown = %d, want 5", p.cursor)
+	}
+
+	p.cursor = 18
+	p.page("pgdown", maxVisible) // clamped at count-1
+	if p.cursor != 19 {
+		t.Errorf("cursor after pgdown past bottom = %d, want 19", p.cursor)
+	}
+
+	p.cursor = 3
+	p.page("pgup", maxVisible) // clamped at 0
+	if p.cursor != 0 {
+		t.Errorf("cursor after pgup past top = %d, want 0", p.cursor)
+	}
+
+	if p.page("home", maxVisible) {
+		t.Error("page(home) = true, want false for a non-page key")
+	}
+
+	// An empty list must not panic or produce a negative cursor.
+	var empty picker
+	empty.setRows(0, func(int) string { return "" })
+	empty.page("pgdown", maxVisible)
+	if empty.cursor != 0 {
+		t.Errorf("empty page cursor = %d, want 0", empty.cursor)
+	}
+}
