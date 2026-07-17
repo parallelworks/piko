@@ -973,71 +973,77 @@ func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 		m.searchFocused = false
 		return m, nil
 	}
+	p := m.sessionPicker
+	if p == nil {
+		return m.leaveSessionPicker()
+	}
+	budget := p.rowBudget(m.height)
 	switch msg.String() {
 	case "esc":
-		if m.sessionFilter != "" {
-			return m.applySessionFilter(""), nil
+		// First esc clears an active query; a second (empty) esc leaves the picker.
+		if p.filter != "" {
+			p.clearSearch()
+			return m, nil
 		}
-		m.sessionList = nil
-		m.sessionListAll = nil
 		return m.leaveSessionPicker()
-	case "up":
-		if m.searchFocused {
-			return m, nil
-		}
-		if m.sessionPicker.cursor == 0 {
-			m.searchFocused = true
-		} else {
-			m.sessionPicker.moveUp()
-			m.sessionPicker.followCursor(m.fsPickerRows())
-		}
+	case "up", "ctrl+p":
+		p.focusUp()
+		p.followCursor(budget)
 		return m, nil
-	case "down":
-		if m.searchFocused {
-			m.searchFocused = false
-			return m, nil
-		}
-		m.sessionPicker.moveDown()
-		m.sessionPicker.followCursor(m.fsPickerRows())
+	case "down", "ctrl+n":
+		p.focusDown()
+		p.followCursor(budget)
+		return m, nil
+	case "tab":
+		p.cycleFocus(false)
+		return m, nil
+	case "shift+tab":
+		p.cycleFocus(true)
+		return m, nil
+	case "ctrl+o":
+		p.toggleDensity()
+		p.followCursor(budget)
+		return m, nil
+	case "ctrl+e":
+		p.expanded = !p.expanded
+		p.followCursor(budget)
 		return m, nil
 	case "enter":
-		if m.searchFocused {
-			m.searchFocused = false
-			return m, nil
+		sel, ok := p.selected()
+		if !ok {
+			return m.leaveSessionPicker()
 		}
-		return m.confirmSessionSelection()
-	case "backspace":
-		if m.sessionFilter != "" {
-			return m.applySessionFilter(trimLastRune(m.sessionFilter)), nil
+		return m.resumeSelected(sel)
+	}
+	if p.focus == focusSearch {
+		switch msg.String() {
+		case "backspace":
+			p.backspaceQuery()
+		default:
+			if r := typedRune(msg); r != "" {
+				p.editQuery(r)
+			}
 		}
 		return m, nil
 	}
-	if t := typedRune(msg); t != "" {
-		return m.applySessionFilter(m.sessionFilter + t), nil
+	switch msg.String() {
+	case "left", "right":
+		p.changeOption()
+		return m, nil
+	case "backspace":
+		p.backspaceQuery()
+		return m, nil
+	}
+	// Typing filters in place without moving focus to the search box.
+	if r := typedRune(msg); r != "" {
+		p.editQuery(r)
 	}
 	return m, nil
 }
 
-// applySessionFilter sets the filter text and re-runs the session filter.
-func (m FSModel) applySessionFilter(filter string) FSModel {
-	m.sessionFilter = filter
-	m.sessionPicker.setFilter(filter)
-	m.filterSessions()
-	return m
-}
-
-// confirmSessionSelection resumes the session at the picker cursor, shared by
-// the Enter key and a picker click.
-func (m FSModel) confirmSessionSelection() (tea.Model, tea.Cmd) {
-	if len(m.sessionList) == 0 {
-		return m.leaveSessionPicker()
-	}
-	if m.sessionPicker.cursor < 0 || m.sessionPicker.cursor >= len(m.sessionList) {
-		return m, nil
-	}
-	sel := m.sessionList[m.sessionPicker.cursor]
-	m.sessionList = nil
-	m.sessionListAll = nil
+// resumeSelected loads the chosen session into the agent and redraws the transcript.
+func (m FSModel) resumeSelected(sel SessionInfo) (tea.Model, tea.Cmd) {
+	m.sessionPicker = nil
 	m.state = stateReady
 	m.textarea.Focus()
 	if err := m.agent.ResumeSession(sel.Id); err != nil {
@@ -1057,7 +1063,7 @@ func (m FSModel) confirmSessionSelection() (tea.Model, tea.Cmd) {
 	if m.banner != "" {
 		m.items = append(m.items, &bannerItem{text: m.banner})
 	}
-	m.addNotice("⏷ Resumed session — "+sel.Title, dimStyle)
+	m.addNotice("⏷ Resumed session — "+sel.Title(), dimStyle)
 	m.seedHistory(m.agent.ConversationHistory())
 	m.follow = true
 	m.rebuild()

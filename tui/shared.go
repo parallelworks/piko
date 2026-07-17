@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -125,11 +126,28 @@ type HistoryItem struct {
 	ToolArgs string
 }
 
-// SessionInfo describes a saved session for the resume picker.
+// SessionInfo is the raw session metadata the picker filters and sorts client-side.
 type SessionInfo struct {
-	Id       string
-	Title    string // first user message preview
-	Subtitle string // model · message count · timestamp
+	Id        string
+	Name      string // user /rename label; "" if none
+	Preview   string // first user message
+	Workspace string
+	Model     string
+	Messages  int
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// Title is the session's rename, else its first message, else a placeholder.
+func (s SessionInfo) Title() string {
+	switch {
+	case s.Name != "":
+		return s.Name
+	case s.Preview != "":
+		return s.Preview
+	default:
+		return "(empty session)"
+	}
 }
 
 // Config holds parameters for creating a new agent TUI.

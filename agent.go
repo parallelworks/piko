@@ -1370,17 +1370,15 @@ func (a *Agent) ResumableSessions() []tui.SessionInfo {
 	}
 	out := make([]tui.SessionInfo, 0, len(summaries))
 	for _, s := range summaries {
-		title := s.Name
-		if title == "" {
-			title = s.Preview
-		}
-		if title == "" {
-			title = "(empty session)"
-		}
 		out = append(out, tui.SessionInfo{
-			Id:       s.Id,
-			Title:    title,
-			Subtitle: fmt.Sprintf("%s · %d msgs · %s", s.Model, s.Messages, lib.RelativeTime(s.UpdatedAt)),
+			Id:        s.Id,
+			Name:      s.Name,
+			Preview:   s.Preview,
+			Workspace: s.Workspace,
+			Model:     s.Model,
+			Messages:  s.Messages,
+			CreatedAt: s.CreatedAt,
+			UpdatedAt: s.UpdatedAt,
 		})
 	}
 	return out

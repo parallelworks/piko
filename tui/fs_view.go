@@ -57,7 +57,9 @@ func (m FSModel) footerView() (string, int) {
 	case stateAllocationSelect:
 		b.WriteString(m.allocationSelectView())
 	case stateSessionSelect:
-		b.WriteString(m.fsSessionPickerView())
+		if m.sessionPicker != nil {
+			b.WriteString(m.sessionPicker.view(m.width, m.height))
+		}
 	case stateMCPSelect:
 		// Lead with the accent rule so the panel reads like the other footer menus.
 		// Clamp the body so a tall view (long tool list/detail) leaves the transcript some room.
@@ -136,10 +138,7 @@ func (m FSModel) jumpPillPad() int {
 // fsPickerRows caps how many rows a footer picker shows so the transcript above
 // keeps some space.
 func (m FSModel) fsPickerRows() int {
-	if m.height <= 0 {
-		return 12
-	}
-	return max(min(m.height-10, 15), 3)
+	return pickerRowBudget(m.height, 10)
 }
 
 func (m FSModel) modelSelectView() string {
@@ -194,34 +193,6 @@ func (m FSModel) allocationSelectView() string {
 			return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(alloc.Name) + usage
 		}
 		return pickerNoPointer + alloc.Name + usage
-	}, nil)
-	return b.String()
-}
-
-// sessionTitleWidth caps the session preview so the model and timestamp
-// subtitle stays visible on the same row.
-const sessionTitleWidth = 40
-
-func (m FSModel) fsSessionPickerView() string {
-	var b strings.Builder
-	b.WriteString(panelRule(m.width) + "\n\n")
-	b.WriteString(boldStyle.Render("Resume a session") + "\n")
-	b.WriteString(searchField(m.searchFocused, m.sessionPicker.filter, "Search sessions…", m.width) + "\n")
-	if len(m.sessionList) == 0 {
-		if m.sessionFilter != "" {
-			b.WriteString(dimStyle.Render(fmt.Sprintf("  No sessions match %q", m.sessionFilter)) + "\n")
-		} else {
-			b.WriteString(dimStyle.Render("  No saved sessions. Press esc to go back.") + "\n")
-		}
-		return b.String()
-	}
-	m.sessionPicker.writeRows(&b, m.fsPickerRows(), m.width, func(itemIdx int, selected bool) string {
-		s := m.sessionList[itemIdx]
-		title := ansi.Truncate(s.Title, sessionTitleWidth, "…")
-		if selected && !m.searchFocused {
-			return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(title) + dimStyle.Render("  ·  "+s.Subtitle)
-		}
-		return pickerNoPointer + title + dimStyle.Render("  ·  "+s.Subtitle)
 	}, nil)
 	return b.String()
 }

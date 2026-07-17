@@ -102,9 +102,19 @@ func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(
 		return &m.allocationPicker, mv, func(y int) (int, bool) { return m.allocationPicker.rowAtY(y, m.pickerFirstRowY(), mv) },
 			func() (tea.Model, tea.Cmd) { return m.confirmAllocationSelection() }, true
 	case stateSessionSelect:
-		mv := m.fsPickerRows()
-		return &m.sessionPicker, mv, func(y int) (int, bool) { return m.sessionPicker.rowAtY(y, m.pickerFirstRowY(), mv) },
-			func() (tea.Model, tea.Cmd) { return m.confirmSessionSelection() }, true
+		if m.sessionPicker == nil {
+			return nil, 0, nil, nil, false
+		}
+		mv := m.sessionPicker.rowBudget(m.height)
+		return &m.sessionPicker.picker, mv, func(y int) (int, bool) {
+				return m.sessionPicker.rowAtY(y, m.sessionPickerFirstRowY(), mv)
+			},
+			func() (tea.Model, tea.Cmd) {
+				if sel, ok := m.sessionPicker.selected(); ok {
+					return m.resumeSelected(sel)
+				}
+				return m, nil
+			}, true
 	case stateSettings:
 		mv := settingsMaxRows(m.height)
 		fy := m.settingsFirstRowY()
@@ -135,6 +145,12 @@ func (m FSModel) activateSettingsFromClick() (tea.Model, tea.Cmd) {
 func (m FSModel) settingsFirstRowY() int {
 	box := searchField(m.searchFocused, m.settingsFilter, "Search settings…", m.width)
 	return m.vp.Height() + 3 + lipgloss.Height(box)
+}
+
+// sessionPickerFirstRowY measures the header height, which can wrap on a narrow terminal.
+func (m FSModel) sessionPickerFirstRowY() int {
+	h := lipgloss.Height(m.sessionPicker.headerRow(min(m.width, sessionPickerWidth)))
+	return m.vp.Height() + 3 + h + 1
 }
 
 // askRowAtY maps a screen row to an ask option index, mirroring the line layout

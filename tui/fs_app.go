@@ -61,10 +61,7 @@ type FSModel struct {
 	allocationPicker  picker
 	allocationFilter  string
 
-	sessionListAll []SessionInfo
-	sessionList    []SessionInfo
-	sessionPicker  picker
-	sessionFilter  string
+	sessionPicker *sessionPicker
 
 	mcp mcpBrowser
 	// mcpPromptGen invalidates a cancelled prompt fetch's late result
@@ -143,11 +140,11 @@ func NewFullscreenModel(cfg Config) FSModel {
 	}
 
 	initialState := stateReady
-	var sessions []SessionInfo
+	var picker *sessionPicker
 	if cfg.ResumePicker {
 		ta.Blur()
 		initialState = stateSessionSelect
-		sessions = cfg.Agent.ResumableSessions()
+		picker = newSessionPicker(cfg.Agent.ResumableSessions(), cfg.Workspace)
 	} else if cfg.Agent.Model() == "" {
 		ta.Blur()
 		initialState = stateLoadingModels
@@ -167,17 +164,17 @@ func NewFullscreenModel(cfg Config) FSModel {
 			historyIdx:   len(history),
 			reduceMotion: cfg.Agent.ReduceMotionEnabled(),
 		},
-		client:    cfg.Client,
-		ctx:       baseCtx,
-		banner:    cfg.Banner,
-		workspace: cfg.Workspace,
-		state:     initialState,
-		spinner:   sp,
-		vp:        vp,
-		follow:    cfg.Agent.AutoScrollEnabled(),
-		mouseOn:   !mouseDisabled(),
+		client:        cfg.Client,
+		ctx:           baseCtx,
+		banner:        cfg.Banner,
+		workspace:     cfg.Workspace,
+		state:         initialState,
+		sessionPicker: picker,
+		spinner:       sp,
+		vp:            vp,
+		follow:        cfg.Agent.AutoScrollEnabled(),
+		mouseOn:       !mouseDisabled(),
 	}
-	m.setSessions(sessions)
 	if cfg.Banner != "" {
 		m.items = append(m.items, &bannerItem{text: cfg.Banner})
 	}
@@ -622,32 +619,6 @@ func (m *FSModel) filterAllocations() {
 	m.allocationPicker.setRows(len(m.allocationList), func(int) string { return "" })
 }
 
-// setSessions seeds the resume picker's full list and builds its rows.
-func (m *FSModel) setSessions(sessions []SessionInfo) {
-	m.sessionListAll = sessions
-	m.sessionPicker = picker{}
-	m.sessionFilter = ""
-	m.filterSessions()
-}
-
-// filterSessions narrows sessionListAll by a case-insensitive substring on the
-// title or subtitle and rebuilds the picker rows.
-func (m *FSModel) filterSessions() {
-	if m.sessionFilter == "" {
-		m.sessionList = m.sessionListAll
-	} else {
-		lower := strings.ToLower(m.sessionFilter)
-		filtered := make([]SessionInfo, 0, len(m.sessionListAll))
-		for _, s := range m.sessionListAll {
-			if strings.Contains(strings.ToLower(s.Title), lower) || strings.Contains(strings.ToLower(s.Subtitle), lower) {
-				filtered = append(filtered, s)
-			}
-		}
-		m.sessionList = filtered
-	}
-	m.sessionPicker.setRows(len(m.sessionList), func(int) string { return "" })
-}
-
 // clearSelection drops any active mouse selection; the transcript changed, so a
 // selection anchored to old line indices would highlight the wrong text.
 func (m *FSModel) clearSelection() {
@@ -1000,7 +971,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		case cmdName == "allocation" && cmdArgs == "":
 			return m.openAllocationPicker()
 		case cmdName == "resume":
-			m.setSessions(m.agent.ResumableSessions())
+			m.sessionPicker = newSessionPicker(m.agent.ResumableSessions(), m.workspace)
 			m.textarea.Blur()
 			m.searchFocused = false
 			m.state = stateSessionSelect

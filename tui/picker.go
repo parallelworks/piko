@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
@@ -25,6 +26,22 @@ type picker struct {
 	scroll int
 	filter string
 	count  int
+
+	// rowHeight gives an item's height in screen lines; nil means one line each.
+	// An extending picker sets it so comfy/expanded rows can span several lines
+	// while the windowing and click hit-testing below stay correct.
+	rowHeight func(itemIdx int) int
+}
+
+// lineSpan is a row's height in screen lines (headers are always one).
+func (p picker) lineSpan(r pickerRow) int {
+	if r.header != "" || p.rowHeight == nil {
+		return 1
+	}
+	if h := p.rowHeight(r.itemIdx); h > 1 {
+		return h
+	}
+	return 1
 }
 
 // setRows rebuilds display rows for count items. headerAt returns item i's group
@@ -47,6 +64,18 @@ func (p *picker) setRows(count int, headerAt func(i int) string) {
 	if p.cursor >= count || p.cursor < 0 {
 		p.cursor = 0
 	}
+}
+
+// positionLabel is a compact "N / M · P%" cursor-position indicator.
+func (p picker) positionLabel() string {
+	if p.count == 0 {
+		return ""
+	}
+	pct := 0
+	if p.count > 1 {
+		pct = p.cursor * 100 / (p.count - 1)
+	}
+	return fmt.Sprintf("%d / %d · %d%%", p.cursor+1, p.count, pct)
 }
 
 func (p *picker) moveUp() {
@@ -92,35 +121,76 @@ func (p *picker) setFilter(s string) {
 	p.scroll = 0
 }
 
+// pickerRowBudget caps how many screen lines a footer picker's list may occupy
+// so the transcript above it keeps some room. reserve accounts for the panel
+// chrome (rule, header, search box, hints) framing the list.
+func pickerRowBudget(height, reserve int) int {
+	if height <= 0 {
+		return 12
+	}
+	return max(min(height-reserve, 15), 3)
+}
+
 // layout is the visible window over the rows plus the count of items scrolled
 // off the top, shared by render and click-mapping so they agree.
 func (p picker) layout(maxVisible int) (start, end, moreAbove int) {
 	n := len(p.rows)
-	start = p.scroll
-	if maxTop := max(0, n-maxVisible); start > maxTop {
-		start = maxTop
+	if maxVisible < 1 {
+		maxVisible = 1
 	}
-	if start < 0 {
-		start = 0
+	start = min(max(p.scroll, 0), p.maxScrollRow(maxVisible))
+	// Fill the window a row at a time; always show at least the first row.
+	end, lines := start, 0
+	for end < n {
+		h := p.lineSpan(p.rows[end])
+		if lines+h > maxVisible && end > start {
+			break
+		}
+		lines += h
+		end++
 	}
-	end = min(start+maxVisible, n)
 	return start, end, itemsBefore(p.rows, start)
+}
+
+// maxScrollRow is the furthest row we may scroll to: the smallest start whose
+// rows still fill the window, so the last screen isn't left half-empty.
+func (p picker) maxScrollRow(maxVisible int) int {
+	used := 0
+	for i, r := range slices.Backward(p.rows) {
+		if used+p.lineSpan(r) > maxVisible {
+			return i + 1
+		}
+		used += p.lineSpan(r)
+	}
+	return 0
 }
 
 // followCursor nudges scroll the minimum needed to keep the selected row on
 // screen, keeping a header directly above the top row visible.
 func (p *picker) followCursor(maxVisible int) {
-	n := len(p.rows)
+	if maxVisible < 1 {
+		maxVisible = 1
+	}
 	row := cursorDisplayRow(p.rows, p.cursor)
 	if row < p.scroll {
 		p.scroll = row
 		if p.scroll > 0 && p.rows[p.scroll-1].header != "" {
 			p.scroll--
 		}
-	} else if row >= p.scroll+maxVisible {
-		p.scroll = row - maxVisible + 1
+	} else {
+		// Advance until the cursor row's last line fits within the window.
+		for p.scroll < row {
+			lines := 0
+			for i := p.scroll; i <= row; i++ {
+				lines += p.lineSpan(p.rows[i])
+			}
+			if lines <= maxVisible {
+				break
+			}
+			p.scroll++
+		}
 	}
-	if maxTop := max(0, n-maxVisible); p.scroll > maxTop {
+	if maxTop := p.maxScrollRow(maxVisible); p.scroll > maxTop {
 		p.scroll = maxTop
 	}
 	if p.scroll < 0 {
@@ -173,7 +243,18 @@ func (p picker) rowAtY(y, firstRowY, maxVisible int) (int, bool) {
 	if moreAbove > 0 {
 		firstRowY++
 	}
-	return rowAtClick(y, firstRowY, p.drawnRows(start, end))
+	cur := firstRowY
+	for _, r := range p.drawnRows(start, end) {
+		h := p.lineSpan(r)
+		if y >= cur && y < cur+h {
+			if r.header != "" {
+				return 0, false
+			}
+			return r.itemIdx, true
+		}
+		cur += h
+	}
+	return 0, false
 }
 
 // writeRows renders the visible window: the "more above" hint, each header (via
@@ -189,11 +270,31 @@ func (p picker) writeRows(b *strings.Builder, maxVisible, width int, renderItem 
 			b.WriteString(oneLine(renderHeader(r.header), width) + "\n")
 			continue
 		}
-		b.WriteString(oneLine(renderItem(r.itemIdx, r.itemIdx == p.cursor), width) + "\n")
+		row := renderItem(r.itemIdx, r.itemIdx == p.cursor)
+		if p.lineSpan(r) > 1 {
+			// Keep a tall row's newlines so it occupies exactly lineSpan lines,
+			// which rowAtY relies on.
+			b.WriteString(truncateLines(row, width) + "\n")
+		} else {
+			b.WriteString(oneLine(row, width) + "\n")
+		}
 	}
 	if moreBelow := itemsAfter(p.rows, end); moreBelow > 0 {
 		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more", moreBelow)) + "\n")
 	}
+}
+
+// truncateLines truncates each line of a multi-line row, preserving its newlines
+// (and thus its line count).
+func truncateLines(s string, width int) string {
+	if width <= 0 {
+		return s
+	}
+	lines := strings.Split(s, "\n")
+	for i, ln := range lines {
+		lines[i] = ansi.Truncate(ln, width, "…")
+	}
+	return strings.Join(lines, "\n")
 }
 
 // oneLine collapses any newlines in a rendered row to spaces and truncates it to

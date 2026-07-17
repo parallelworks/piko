@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -198,6 +199,76 @@ func TestPickerSetFilterResets(t *testing.T) {
 	}
 	if p.cursor != 0 || p.scroll != 0 {
 		t.Errorf("setFilter did not reset: cursor=%d scroll=%d", p.cursor, p.scroll)
+	}
+}
+
+// TestPickerRowHeightWindowing checks that with taller rows the window holds
+// fewer items — the budget is screen lines, not item count.
+func TestPickerRowHeightWindowing(t *testing.T) {
+	var p picker
+	p.setRows(10, func(int) string { return "" })
+	p.rowHeight = func(int) int { return 2 }
+	const maxVisible = 6 // 6 lines / 2 = 3 rows
+	start, end, _ := p.layout(maxVisible)
+	if end-start != 3 {
+		t.Errorf("2-line rows in %d lines = %d rows, want 3", maxVisible, end-start)
+	}
+}
+
+// TestPickerRowHeightRowAtY checks a click on either line of a two-line row maps
+// to that row's item, and the row below starts two lines down.
+func TestPickerRowHeightRowAtY(t *testing.T) {
+	var p picker
+	p.setRows(5, func(int) string { return "" })
+	p.rowHeight = func(int) int { return 2 }
+	const firstRowY = 4
+	const maxVisible = 20
+	for _, tc := range []struct {
+		y, want int
+	}{
+		{firstRowY, 0},     // item 0, line 1
+		{firstRowY + 1, 0}, // item 0, line 2
+		{firstRowY + 2, 1}, // item 1, line 1
+		{firstRowY + 5, 2}, // item 2, line 2
+	} {
+		if idx, ok := p.rowAtY(tc.y, firstRowY, maxVisible); !ok || idx != tc.want {
+			t.Errorf("rowAtY(y=%d) = (%d,%v), want (%d,true)", tc.y, idx, ok, tc.want)
+		}
+	}
+}
+
+// TestPickerRowHeightWriteRows checks a two-line renderItem paints two screen
+// lines per item, keeping the row's shape.
+func TestPickerRowHeightWriteRows(t *testing.T) {
+	var p picker
+	p.setRows(3, func(int) string { return "" })
+	p.rowHeight = func(int) int { return 2 }
+	var b strings.Builder
+	p.writeRows(&b, 20, 80, func(itemIdx int, _ bool) string {
+		return fmt.Sprintf("title %d\n  meta %d", itemIdx, itemIdx)
+	}, nil)
+	lines := strings.Split(strings.TrimRight(b.String(), "\n"), "\n")
+	if len(lines) != 6 {
+		t.Fatalf("tall rows produced %d lines, want 6:\n%s", len(lines), b.String())
+	}
+	if !strings.Contains(lines[0], "title 0") || !strings.Contains(lines[1], "meta 0") {
+		t.Errorf("item 0 lines = %q, %q", lines[0], lines[1])
+	}
+}
+
+// TestPickerRowHeightFollowCursor checks a tall cursor row is kept fully within
+// the window.
+func TestPickerRowHeightFollowCursor(t *testing.T) {
+	var p picker
+	p.setRows(10, func(int) string { return "" })
+	p.rowHeight = func(int) int { return 2 }
+	const maxVisible = 6
+	p.cursor = 8
+	p.followCursor(maxVisible)
+	start, end, _ := p.layout(maxVisible)
+	row := cursorDisplayRow(p.rows, p.cursor)
+	if row < start || row >= end {
+		t.Errorf("tall cursor row %d outside window [%d,%d)", row, start, end)
 	}
 }
 

@@ -208,12 +208,12 @@ func TestFSSessionPickerHoverAndClick(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: agent})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateSessionSelect
-	m.setSessions([]SessionInfo{
-		{Id: "sess-a", Title: "one"}, {Id: "sess-b", Title: "two"},
-	})
+	m.sessionPicker = newSessionPicker([]SessionInfo{
+		{Id: "sess-a", Preview: "one"}, {Id: "sess-b", Preview: "two"},
+	}, "")
 	m.agentEvents = nil
 	m.relayout()
-	y := pickerRowY(m, 0, 1) // second session
+	y := m.sessionPickerFirstRowY() + 1 // second session (compact = one line each)
 	mv, _ := m.Update(tea.MouseMotionMsg{Y: y})
 	m = mv.(FSModel)
 	if m.sessionPicker.cursor != 1 {
@@ -228,15 +228,15 @@ func TestFSSessionPickerHoverAndClick(t *testing.T) {
 // A session preview built from a multi-line message must still render as one
 // screen row, or every row below it shifts and hover/click land on the wrong
 // item. This measures the second session's real rendered row rather than
-// deriving it from pickerFirstRowY, so a wrapped first row is caught.
+// deriving it from the first-row offset, so a wrapped first row is caught.
 func TestFSSessionPickerMultilineTitleRowMapping(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateSessionSelect
-	m.setSessions([]SessionInfo{
-		{Id: "sess-a", Title: "spawning here means opening a fresh session\nArgument: ``", Subtitle: "model · 1 msgs · now"},
-		{Id: "sess-b", Title: "TARGET", Subtitle: "model · 2 msgs · now"},
-	})
+	m.sessionPicker = newSessionPicker([]SessionInfo{
+		{Id: "sess-a", Preview: "spawning here means opening a fresh session\nArgument: ``"},
+		{Id: "sess-b", Preview: "TARGET"},
+	}, "")
 	m.agentEvents = nil
 	m.relayout()
 
@@ -260,16 +260,16 @@ func TestFSSessionPickerFilter(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateSessionSelect
-	m.setSessions([]SessionInfo{
-		{Id: "a", Title: "fix login", Subtitle: "gpt"},
-		{Id: "b", Title: "add tests", Subtitle: "claude"},
-	})
+	m.sessionPicker = newSessionPicker([]SessionInfo{
+		{Id: "a", Preview: "fix login"},
+		{Id: "b", Preview: "add tests"},
+	}, "")
 	for _, r := range "login" {
 		k, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = k.(FSModel)
 	}
-	if len(m.sessionList) != 1 || m.sessionList[0].Id != "a" {
-		t.Fatalf("filter narrowed to %d, want just session a", len(m.sessionList))
+	if got := m.sessionPicker.filtered; len(got) != 1 || got[0].Id != "a" {
+		t.Fatalf("filter narrowed to %d, want just session a", len(got))
 	}
 }
 
@@ -1922,7 +1922,7 @@ func TestFSSessionPickerPageKeysPageCursor(t *testing.T) {
 		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 	}
 	m.state = stateSessionSelect
-	m.sessionList = []SessionInfo{{Id: "a", Title: "one"}, {Id: "b", Title: "two"}}
+	m.sessionPicker = newSessionPicker([]SessionInfo{{Id: "a", Preview: "one"}, {Id: "b", Preview: "two"}}, "")
 	m.sessionPicker.cursor = 1
 	m.follow = true
 	m.rebuild()

@@ -49,6 +49,7 @@ type SessionSummary struct {
 	Name      string    `json:"name,omitempty"`
 	Model     string    `json:"model"`
 	Workspace string    `json:"workspace"`
+	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Messages  int       `json:"messages"`
 	Preview   string    `json:"preview"`
@@ -338,6 +339,7 @@ func ListSessions() ([]SessionSummary, error) {
 			Name:      session.Name,
 			Model:     session.Model,
 			Workspace: session.Workspace,
+			CreatedAt: session.CreatedAt,
 			UpdatedAt: session.UpdatedAt,
 			Messages:  userMessages,
 			Preview:   preview,
