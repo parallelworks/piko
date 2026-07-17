@@ -1876,10 +1876,10 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 	}
 }
 
-// TestFSModelPickerPageKeysScrollTranscript verifies pgup/pgdn scroll the
-// transcript behind the model picker instead of paging the option cursor, while
-// the arrows still drive the list.
-func TestFSModelPickerPageKeysScrollTranscript(t *testing.T) {
+// TestFSModelPickerPageKeysPageCursor verifies pgup/pgdn page the model
+// picker cursor by a screenful without scrolling the transcript behind it,
+// while the arrows still move the selection one row at a time.
+func TestFSModelPickerPageKeysPageCursor(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 20)
 	for i := range 40 {
@@ -1901,21 +1901,21 @@ func TestFSModelPickerPageKeysScrollTranscript(t *testing.T) {
 	}
 
 	up := fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
-	if up.vp.YOffset() >= bottom {
-		t.Errorf("pgup did not scroll the transcript up (%d → %d)", bottom, up.vp.YOffset())
+	if up.modelPicker.cursor >= 10 {
+		t.Errorf("pgup did not page the model cursor up: got %d, want < 10", up.modelPicker.cursor)
 	}
-	if up.modelPicker.cursor != 10 {
-		t.Errorf("pgup paged the model cursor to %d, want 10 (arrows-only)", up.modelPicker.cursor)
+	if up.vp.YOffset() != bottom {
+		t.Errorf("pgup scrolled the transcript (%d → %d), want it left in place", bottom, up.vp.YOffset())
 	}
 	down := fsKey(t, up, tea.KeyPressMsg{Code: tea.KeyDown})
-	if down.modelPicker.cursor != 11 {
-		t.Errorf("down arrow did not move the model cursor: got %d, want 11", down.modelPicker.cursor)
+	if down.modelPicker.cursor != up.modelPicker.cursor+1 {
+		t.Errorf("down arrow did not move the model cursor: got %d, want %d", down.modelPicker.cursor, up.modelPicker.cursor+1)
 	}
 }
 
-// TestFSSessionPickerPageKeysScrollTranscript verifies pgup/pgdn scroll the
-// transcript behind the resume-session picker without moving its cursor.
-func TestFSSessionPickerPageKeysScrollTranscript(t *testing.T) {
+// TestFSSessionPickerPageKeysPageCursor verifies pgup/pgdn page the
+// resume-session picker cursor without scrolling the transcript behind it.
+func TestFSSessionPickerPageKeysPageCursor(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 20)
 	for i := range 40 {
@@ -1933,11 +1933,11 @@ func TestFSSessionPickerPageKeysScrollTranscript(t *testing.T) {
 	}
 
 	up := fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
-	if up.vp.YOffset() >= bottom {
-		t.Errorf("pgup did not scroll the transcript up (%d → %d)", bottom, up.vp.YOffset())
+	if up.sessionPicker.cursor != 0 {
+		t.Errorf("pgup did not page the session cursor to the top: got %d, want 0", up.sessionPicker.cursor)
 	}
-	if up.sessionPicker.cursor != 1 {
-		t.Errorf("pgup moved the session cursor to %d, want 1", up.sessionPicker.cursor)
+	if up.vp.YOffset() != bottom {
+		t.Errorf("pgup scrolled the transcript (%d → %d), want it left in place", bottom, up.vp.YOffset())
 	}
 }
 
