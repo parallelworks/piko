@@ -3,6 +3,7 @@ package code
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"image/gif"
@@ -880,7 +881,7 @@ func TestApiErrorMessage(t *testing.T) {
 		},
 		{
 			name: "not an api error",
-			err:  fmt.Errorf("dial tcp: connection refused"),
+			err:  errors.New("dial tcp: connection refused"),
 			want: "",
 		},
 	}
