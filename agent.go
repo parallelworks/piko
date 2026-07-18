@@ -551,10 +551,10 @@ func isUnauthorizedError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized
 }
 
-// apiErrorMessage extracts the user-facing message from a failed request:
+// ApiErrorMessage extracts the user-facing message from a failed request:
 // platform-shaped errors arrive pre-parsed as the SDK's ErrorResponse, the AI
 // endpoints' OpenAI-style {"error":{"message"}} envelope is parsed here.
-func apiErrorMessage(err error) string {
+func ApiErrorMessage(err error) string {
 	if resp, ok := errors.AsType[*parallelworks.ErrorResponse](err); ok {
 		if resp.Detail.Message != apierror.UnknownErrorMessage {
 			return resp.Detail.Message
@@ -779,7 +779,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 					}
 					return "", fmt.Errorf("authentication expired or invalid (run /auth to re-authenticate): %w", result.Err)
 				}
-				if msg := apiErrorMessage(result.Err); msg != "" {
+				if msg := ApiErrorMessage(result.Err); msg != "" {
 					return "", errors.New(msg)
 				}
 				return "", fmt.Errorf("stream error: %w", result.Err)

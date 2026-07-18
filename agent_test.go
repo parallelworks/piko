@@ -886,8 +886,8 @@ func TestApiErrorMessage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := apiErrorMessage(tt.err); got != tt.want {
-				t.Errorf("apiErrorMessage() = %q, want %q", got, tt.want)
+			if got := ApiErrorMessage(tt.err); got != tt.want {
+				t.Errorf("ApiErrorMessage() = %q, want %q", got, tt.want)
 			}
 		})
 	}

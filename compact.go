@@ -58,7 +58,7 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 	ch := startTurnStream(ctx, client, model, summaryMessages, nil, allocation, useResponses)
 	result := collectStream(ch, nil)
 	if result.Err != nil {
-		if msg := apiErrorMessage(result.Err); msg != "" {
+		if msg := ApiErrorMessage(result.Err); msg != "" {
 			return messages, "", fmt.Errorf("compaction failed: %s", msg)
 		}
 		return messages, "", fmt.Errorf("compaction stream error: %w", result.Err)
