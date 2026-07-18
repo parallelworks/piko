@@ -20,6 +20,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/internal/apierror"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -830,5 +831,64 @@ func TestRunTurnBadRequestWithoutImagesDoesNotRetry(t *testing.T) {
 	}
 	if requests != 1 {
 		t.Errorf("expected exactly 1 request, got %d", requests)
+	}
+}
+
+func TestApiErrorMessage(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{
+			name: "ai error envelope",
+			err: &parallelworks.APIError{StatusCode: 403, Body: []byte(
+				`{"error":{"message":"This model is not enabled for the AI connection","type":"error","code":"model_not_approved"}}`)},
+			want: "This model is not enabled for the AI connection",
+		},
+		{
+			name: "parsed platform error",
+			err: &parallelworks.ErrorResponse{
+				APIError: &parallelworks.APIError{StatusCode: 400, Body: []byte(`{"error":true,"message":"Allocation not found","errors":[]}`)},
+				Detail:   parallelworks.Error{Error: true, Message: "Allocation not found"},
+			},
+			want: "Allocation not found",
+		},
+		{
+			name: "parsed platform error with catch-all message",
+			err: &parallelworks.ErrorResponse{
+				APIError: &parallelworks.APIError{StatusCode: 500, Body: []byte(`{"error":true,"message":"Unknown error","errors":[]}`)},
+				Detail:   parallelworks.Error{Error: true, Message: apierror.UnknownErrorMessage},
+			},
+			want: "",
+		},
+		{
+			name: "wrapped api error",
+			err: fmt.Errorf("stream request: %w", &parallelworks.APIError{StatusCode: 403, Body: []byte(
+				`{"error":{"message":"nope","type":"error"}}`)}),
+			want: "nope",
+		},
+		{
+			name: "unstructured body",
+			err:  &parallelworks.APIError{StatusCode: 502, Body: []byte("Bad Gateway")},
+			want: "",
+		},
+		{
+			name: "empty body",
+			err:  &parallelworks.APIError{StatusCode: 500},
+			want: "",
+		},
+		{
+			name: "not an api error",
+			err:  fmt.Errorf("dial tcp: connection refused"),
+			want: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := apiErrorMessage(tt.err); got != tt.want {
+				t.Errorf("apiErrorMessage() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/internal/env"
 	"github.com/parallelworks/core/cmd/cli/lib"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/apierror"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -549,6 +551,31 @@ func isUnauthorizedError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized
 }
 
+// apiErrorMessage extracts the user-facing message from a failed request:
+// platform-shaped errors arrive pre-parsed as the SDK's ErrorResponse, the AI
+// endpoints' OpenAI-style {"error":{"message"}} envelope is parsed here.
+func apiErrorMessage(err error) string {
+	if resp, ok := errors.AsType[*parallelworks.ErrorResponse](err); ok {
+		if resp.Detail.Message != apierror.UnknownErrorMessage {
+			return resp.Detail.Message
+		}
+		return ""
+	}
+	apiErr, ok := errors.AsType[*parallelworks.APIError](err)
+	if !ok || len(apiErr.Body) == 0 {
+		return ""
+	}
+	var envelope struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(apiErr.Body, &envelope) != nil {
+		return ""
+	}
+	return envelope.Error.Message
+}
+
 // currentClient returns the active SDK client under the client lock.
 func (a *Agent) currentClient() *parallelworks.Client {
 	a.clientMu.Lock()
@@ -751,6 +778,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 						emit.onChunk("\n⚠️ Authentication failed: your token or API key is expired or invalid.\nRun `/auth` to re-authenticate without leaving this session.\n")
 					}
 					return "", fmt.Errorf("authentication expired or invalid (run /auth to re-authenticate): %w", result.Err)
+				}
+				if msg := apiErrorMessage(result.Err); msg != "" {
+					return "", errors.New(msg)
 				}
 				return "", fmt.Errorf("stream error: %w", result.Err)
 			}
