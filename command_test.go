@@ -36,6 +36,30 @@ func TestResolveCommandTemplate(t *testing.T) {
 	}
 }
 
+func TestLoadCustomCommandsFromAgentsDirectory(t *testing.T) {
+	workspace := t.TempDir()
+	commandsDir := filepath.Join(workspace, ".agents", "commands")
+	if err := os.MkdirAll(commandsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := "---\ndescription: Review and attest\nargument-hint: [effort]\n---\nReview $ARGUMENTS.\n"
+	if err := os.WriteFile(filepath.Join(commandsDir, "reviewed.md"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	commands := LoadCustomCommands(workspace)
+	reviewed, ok := commands["reviewed"]
+	if !ok {
+		t.Fatal("expected project .agents command to load")
+	}
+	if reviewed.Description != "Review and attest" || reviewed.ArgumentHint != "[effort]" {
+		t.Fatalf("unexpected command metadata: %+v", reviewed)
+	}
+	if got := ResolveCommandTemplate(reviewed.Body, "xhigh"); got != "Review xhigh." {
+		t.Fatalf("resolved command = %q", got)
+	}
+}
+
 func TestResolveWorkspace(t *testing.T) {
 	dir := t.TempDir()
 
