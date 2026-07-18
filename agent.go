@@ -1093,9 +1093,14 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 			responsesModels[m.ID] = true
 		}
 		if m.SupportsUsage != nil && *m.SupportsUsage &&
-			m.ProviderOwner != nil && *m.ProviderOwner != "" &&
 			m.ProviderName != nil && *m.ProviderName != "" {
-			providerUsageModels[m.ID] = providerUsageTarget{owner: *m.ProviderOwner, name: *m.ProviderName}
+			owner := ""
+			if m.ProviderOwner != nil {
+				owner = *m.ProviderOwner
+			}
+			if owner != "" || strings.HasPrefix(m.ID, "org:") {
+				providerUsageModels[m.ID] = providerUsageTarget{owner: owner, name: *m.ProviderName}
+			}
 		}
 		if m.UsageNotSupported != nil && *m.UsageNotSupported {
 			continue
