@@ -969,13 +969,17 @@ func (m FSModel) confirmAllocationSelection() (tea.Model, tea.Cmd) {
 }
 
 func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.sessionPicker.page(msg.String(), m.fsPickerRows()) {
-		m.searchFocused = false
-		return m, nil
-	}
 	p := m.sessionPicker
 	if p == nil {
 		return m.leaveSessionPicker()
+	}
+	// The preview peek owns every key (including scroll) while it is open.
+	if p.previewing {
+		return m.handleSessionPreviewKey(msg)
+	}
+	if p.page(msg.String(), m.fsPickerRows()) {
+		m.searchFocused = false
+		return m, nil
 	}
 	budget := p.rowBudget(m.height)
 	switch msg.String() {
@@ -1008,6 +1012,8 @@ func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 		p.expanded = !p.expanded
 		p.followCursor(budget)
 		return m, nil
+	case "ctrl+t":
+		return m.openSessionPreview()
 	case "enter":
 		sel, ok := p.selected()
 		if !ok {
@@ -1083,6 +1089,64 @@ func (m FSModel) leaveSessionPicker() (tea.Model, tea.Cmd) {
 	m.state = stateReady
 	m.textarea.Focus()
 	return m.drainQueue(nil)
+}
+
+// openSessionPreview enters the read-only preview of the highlighted session.
+func (m FSModel) openSessionPreview() (tea.Model, tea.Cmd) {
+	p := m.sessionPicker
+	sel, ok := p.selected()
+	if !ok {
+		return m, nil
+	}
+	items, err := m.agent.SessionHistory(sel.Id)
+	p.previewItems = items
+	p.previewErr = err != nil
+	p.previewBanner = m.banner
+	p.previewModel = sel.Model
+	if p.previewModel == "" {
+		// A resume keeps the current model when the session stored none; match it.
+		p.previewModel = m.agent.Model()
+	}
+	p.previewLines = nil
+	p.previewWidth = 0
+	p.previewTitle = sel.Title()
+	p.previewScroll = 0
+	p.previewExpanded = false
+	p.previewing = true
+	return m, nil
+}
+
+// handleSessionPreviewKey handles scroll, back, and resume while the preview is open.
+func (m FSModel) handleSessionPreviewKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	p := m.sessionPicker
+	budget := p.previewRowBudget(m.height)
+	switch msg.String() {
+	case "ctrl+t", "esc":
+		p.previewing = false
+	case "up", "ctrl+p":
+		p.previewScroll--
+	case "down", "ctrl+n":
+		p.previewScroll++
+	case "pgup":
+		p.previewScroll -= max(budget/2, 1)
+	case "pgdown":
+		p.previewScroll += max(budget/2, 1)
+	case "home", "ctrl+home":
+		p.previewScroll = 0
+	case "end", "ctrl+end":
+		p.previewScroll = len(p.previewLines)
+	case "ctrl+o":
+		p.previewExpanded = !p.previewExpanded
+		p.previewWidth = 0
+	case "enter":
+		if sel, ok := p.selected(); ok {
+			return m.resumeSelected(sel)
+		}
+		p.previewing = false
+		return m, nil
+	}
+	p.clampPreviewScroll(budget)
+	return m, nil
 }
 
 func (m FSModel) paletteActive() bool {

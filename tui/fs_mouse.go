@@ -16,6 +16,9 @@ import (
 // setClipboard is a package var so tests can capture the copied text.
 var setClipboard = tea.SetClipboard
 
+// wheelStep is how many lines one wheel notch scrolls.
+const wheelStep = 3
+
 // cell is a coordinate into selectable content: row is the line index, col is the
 // display column within that line.
 type cell struct {
@@ -184,6 +187,20 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !m.mouseOn {
 		return m, nil
 	}
+	// The preview peek owns the wheel while open: it scrolls the panel, not the
+	// list binding or the transcript behind it. Other mouse events are inert.
+	if p := m.sessionPicker; m.state == stateSessionSelect && p != nil && p.previewing {
+		if e, ok := msg.(tea.MouseWheelMsg); ok {
+			switch e.Mouse().Button {
+			case tea.MouseWheelUp:
+				p.previewScroll -= wheelStep
+			case tea.MouseWheelDown:
+				p.previewScroll += wheelStep
+			}
+			p.clampPreviewScroll(p.previewRowBudget(m.height))
+		}
+		return m, nil
+	}
 	if isPickerState(m.state) {
 		if p, mv, rowAt, confirm, ok := m.overlayPickerBinding(); ok {
 			switch e := msg.(type) {
@@ -191,10 +208,10 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if e.Mouse().Y < m.vp.Height() {
 					switch e.Mouse().Button {
 					case tea.MouseWheelUp:
-						m.vp.ScrollUp(3)
+						m.vp.ScrollUp(wheelStep)
 						m.follow = false
 					case tea.MouseWheelDown:
-						m.vp.ScrollDown(3)
+						m.vp.ScrollDown(wheelStep)
 						m.follow = m.vp.AtBottom()
 					}
 					return m, nil
@@ -232,10 +249,10 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if e, ok := msg.(tea.MouseWheelMsg); ok {
 		switch e.Mouse().Button {
 		case tea.MouseWheelUp:
-			m.vp.ScrollUp(3)
+			m.vp.ScrollUp(wheelStep)
 			m.follow = false
 		case tea.MouseWheelDown:
-			m.vp.ScrollDown(3)
+			m.vp.ScrollDown(wheelStep)
 			m.follow = m.vp.AtBottom()
 		}
 		return m, nil

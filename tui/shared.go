@@ -98,6 +98,9 @@ type AgentRunner interface {
 	// conversation id) so the conversation continues where it left off.
 	ResumeSession(id string) error
 	ConversationHistory() []HistoryItem
+	// SessionHistory returns a saved session's conversation as display items,
+	// read-only — for previewing a session without resuming it.
+	SessionHistory(id string) ([]HistoryItem, error)
 	// SearchFiles returns workspace files matching query for the @ file picker.
 	SearchFiles(query string) []string
 

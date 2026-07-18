@@ -58,6 +58,18 @@ type sessionPicker struct {
 	expanded  bool
 	workspace string    // current cwd, for the Cwd scope
 	now       time.Time // reference for relative ages, frozen at open
+
+	// ctrl+t preview: a read-only peek that renders like a resume, minus the prompt box.
+	previewing      bool
+	previewTitle    string
+	previewItems    []HistoryItem // raw history; rebuilt into previewLines when invalidated
+	previewErr      bool          // the session failed to load
+	previewBanner   string
+	previewModel    string
+	previewLines    []string
+	previewWidth    int // 0 until previewLines has been rendered; reset to invalidate
+	previewScroll   int
+	previewExpanded bool // tool blocks expanded via ctrl+o
 }
 
 func newSessionPicker(all []SessionInfo, workspace string) *sessionPicker {
@@ -208,6 +220,9 @@ func (p *sessionPicker) rowBudget(height int) int {
 const sessionPickerWidth = 100
 
 func (p *sessionPicker) view(width, height int) string {
+	if p.previewing {
+		return p.previewView(width, height)
+	}
 	const title = "Resume a previous session"
 	contentW := min(width, sessionPickerWidth)
 	var body strings.Builder
@@ -351,6 +366,77 @@ func (p *sessionPicker) hint() string {
 	case focusSort:
 		return "←/→ toggle sort · tab → list · ↑ search · ↓ list · enter resume · esc back"
 	default: // focusList
-		return "↑/↓ browse · ↑ at top: search · type to filter · tab → search · " + density + " · " + exp + " · enter resume · esc back"
+		return "↑/↓ browse · ↑ at top: search · type to filter · tab → search · " + density + " · " + exp + " · ctrl+t preview · enter resume · esc back"
 	}
+}
+
+func (p *sessionPicker) previewHint() string {
+	return "↑/↓ scroll · ctrl+home/end top/bottom · ctrl+t/esc back · enter resume"
+}
+
+// previewRowBudget caps visible preview lines so the transcript keeps some room.
+func (p *sessionPicker) previewRowBudget(height int) int {
+	if height <= 0 {
+		return 15
+	}
+	return max(height-9, 3)
+}
+
+func (p *sessionPicker) clampPreviewScroll(visible int) {
+	maxScroll := max(len(p.previewLines)-visible, 0)
+	if p.previewScroll > maxScroll {
+		p.previewScroll = maxScroll
+	}
+	if p.previewScroll < 0 {
+		p.previewScroll = 0
+	}
+}
+
+func (p *sessionPicker) previewView(width, height int) string {
+	if p.previewErr {
+		return panelView(p.previewTitle, dimStyle.Render("  (failed to load session)")+"\n", p.previewHint(), width)
+	}
+	if len(p.previewItems) == 0 {
+		return panelView(p.previewTitle, dimStyle.Render("  (no message content)")+"\n", p.previewHint(), width)
+	}
+	// Rebuild only when invalidated; resizes re-render via the reflow debounce
+	// so a drag doesn't re-run glamour on every intermediate width.
+	if p.previewWidth == 0 {
+		w := max(width-2, 20)
+		p.previewLines = renderPreviewLines(p.previewItems, p.previewBanner, p.previewModel, w, p.previewExpanded)
+		p.previewWidth = w
+	}
+	budget := p.previewRowBudget(height)
+	p.clampPreviewScroll(budget)
+	start := p.previewScroll
+	end := min(start+budget, len(p.previewLines))
+	var body strings.Builder
+	if start > 0 {
+		body.WriteString(moreAboveLine(start))
+	}
+	for i := start; i < end; i++ {
+		body.WriteString(p.previewLines[i] + "\n")
+	}
+	if end < len(p.previewLines) {
+		body.WriteString(moreBelowLine(len(p.previewLines) - end))
+	}
+	return panelView(p.previewTitle, body.String(), p.previewHint(), width)
+}
+
+// renderPreviewLines renders a session's history the way a resume would show it.
+func renderPreviewLines(history []HistoryItem, banner, model string, width int, expanded bool) []string {
+	var items []transcriptItem
+	if banner != "" {
+		items = append(items, &bannerItem{text: banner})
+	}
+	items = append(items, buildTranscriptItems(history, model, width)...)
+	if expanded {
+		for _, it := range items {
+			if t, ok := it.(*toolItem); ok {
+				t.collapsed = false
+			}
+		}
+	}
+	lines, _ := renderItemLines(items, width)
+	return lines
 }

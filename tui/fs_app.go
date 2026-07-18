@@ -309,6 +309,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen == m.reflowGen {
 			m.reflowMarkdown()
 			m.rebuild()
+			if p := m.sessionPicker; p != nil {
+				p.previewWidth = 0
+			}
 		}
 		return m, nil
 
@@ -726,23 +729,28 @@ func (m *FSModel) armTick() tea.Cmd {
 	return tea.Tick(30*time.Millisecond, func(time.Time) tea.Msg { return fsBatchTickMsg{} })
 }
 
-// rebuild re-renders every transcript item into the viewport content, keeping
-// the view pinned to the bottom when following the tail.
-func (m *FSModel) rebuild() {
-	w := m.contentWidth()
-	var lines []string
-	var owners []int
-	for i, it := range m.items {
+// renderItemLines renders items to content lines with a blank separator between
+// items; owners maps each line to its item index (-1 for separators).
+func renderItemLines(items []transcriptItem, width int) (lines []string, owners []int) {
+	for i, it := range items {
 		if i > 0 {
 			lines = append(lines, "")
 			owners = append(owners, -1)
 		}
-		rendered := it.render(w)
+		rendered := it.render(width)
 		lines = append(lines, rendered...)
 		for range rendered {
 			owners = append(owners, i)
 		}
 	}
+	return lines, owners
+}
+
+// rebuild re-renders every transcript item into the viewport content, keeping
+// the view pinned to the bottom when following the tail.
+func (m *FSModel) rebuild() {
+	w := m.contentWidth()
+	lines, owners := renderItemLines(m.items, w)
 	m.lineOwner = owners
 	maxW := m.lineW()
 	m.baseLines = make([]string, len(lines))
@@ -1056,10 +1064,19 @@ func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 
 // seedHistory converts a resumed conversation into transcript items.
 func (m *FSModel) seedHistory(items []HistoryItem) {
+	m.items = append(m.items, buildTranscriptItems(items, m.agent.Model(), m.contentWidth())...)
+	m.lastTool = nil
+}
+
+// buildTranscriptItems converts a conversation into transcript items, shared by
+// live resume (seedHistory) and the read-only preview so the two can't diverge.
+func buildTranscriptItems(items []HistoryItem, model string, width int) []transcriptItem {
+	var out []transcriptItem
 	// A hidden tool call's answer arrives in the following tool_result; hold its
 	// question until then to render the pair as one answered-question block.
 	pendingQuestion := ""
 	answerPending := false
+	var lastTool *toolItem
 	for _, it := range items {
 		switch it.Kind {
 		case "user":
@@ -1067,36 +1084,36 @@ func (m *FSModel) seedHistory(items []HistoryItem) {
 			if isRecordedBlock(it.Text) {
 				continue
 			}
-			m.items = append(m.items, &userItem{text: it.Text})
+			out = append(out, &userItem{text: it.Text})
 		case "assistant":
 			answerPending = false
-			a := &assistantItem{model: m.agent.Model(), raw: it.Text}
-			a.rendered = RenderMarkdown(it.Text, m.contentWidth())
-			m.items = append(m.items, a)
+			a := &assistantItem{model: model, raw: it.Text}
+			a.rendered = RenderMarkdown(it.Text, width)
+			out = append(out, a)
 		case "tool_call":
 			if hiddenTranscriptTool(it.ToolName) {
 				pendingQuestion = askQuestionFromArgs(it.ToolArgs)
 				answerPending = true
-				m.lastTool = nil
+				lastTool = nil
 				continue
 			}
 			answerPending = false
 			t := &toolItem{name: it.ToolName, args: it.ToolArgs}
-			t.collapsed = t.collapsible(m.contentWidth())
-			m.items = append(m.items, t)
-			m.lastTool = t
+			t.collapsed = t.collapsible(width)
+			out = append(out, t)
+			lastTool = t
 		case "tool_result":
 			if answerPending {
 				answerPending = false
-				m.items = append(m.items, &askAnswerItem{question: pendingQuestion, answer: it.Text})
+				out = append(out, &askAnswerItem{question: pendingQuestion, answer: it.Text})
 				continue
 			}
-			if m.lastTool != nil {
-				m.lastTool.result = it.Text
-				m.lastTool.done = true
-				m.lastTool.collapsed = m.lastTool.collapsible(m.contentWidth())
+			if lastTool != nil {
+				lastTool.result = it.Text
+				lastTool.done = true
+				lastTool.collapsed = lastTool.collapsible(width)
 			}
 		}
 	}
-	m.lastTool = nil
+	return out
 }

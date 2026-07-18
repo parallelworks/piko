@@ -13,8 +13,11 @@ import (
 type stubAgent struct {
 	mode             string
 	sessions         []SessionInfo
-	convHistory      []HistoryItem // returned by ConversationHistory when set
-	resumedSession   string        // captures the last ResumeSession call
+	convHistory      []HistoryItem            // returned by ConversationHistory when set
+	resumedSession   string                   // captures the last ResumeSession call
+	previewedSession string                   // captures SessionHistory calls
+	sessionHistories map[string][]HistoryItem // per-id history for SessionHistory
+	sessionErr       error                    // returned by SessionHistory when set
 	files            []string
 	history          []string          // returned by LoadInputHistory
 	appended         []string          // captures AppendInputHistory calls
@@ -116,6 +119,16 @@ func (s *stubAgent) ReauthenticateWithCredential(credential string) (string, err
 func (s *stubAgent) CurrentClient() *parallelworks.Client { return s.client }
 func (s *stubAgent) ResumableSessions() []SessionInfo     { return s.sessions }
 func (s *stubAgent) ResumeSession(id string) error        { s.resumedSession = id; return nil }
+func (s *stubAgent) SessionHistory(id string) ([]HistoryItem, error) {
+	s.previewedSession = id
+	if s.sessionErr != nil {
+		return nil, s.sessionErr
+	}
+	if items, ok := s.sessionHistories[id]; ok {
+		return items, nil
+	}
+	return s.convHistory, nil
+}
 func (s *stubAgent) ConversationHistory() []HistoryItem {
 	if s.convHistory != nil {
 		return s.convHistory

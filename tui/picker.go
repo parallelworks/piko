@@ -263,7 +263,7 @@ func (p picker) rowAtY(y, firstRowY, maxVisible int) (int, bool) {
 func (p picker) writeRows(b *strings.Builder, maxVisible, width int, renderItem func(itemIdx int, selected bool) string, renderHeader func(h string) string) {
 	start, end, moreAbove := p.layout(maxVisible)
 	if moreAbove > 0 {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↑ %d more", moreAbove)) + "\n")
+		b.WriteString(moreAboveLine(moreAbove))
 	}
 	for _, r := range p.drawnRows(start, end) {
 		if r.header != "" {
@@ -280,8 +280,16 @@ func (p picker) writeRows(b *strings.Builder, maxVisible, width int, renderItem 
 		}
 	}
 	if moreBelow := itemsAfter(p.rows, end); moreBelow > 0 {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("  ↓ %d more", moreBelow)) + "\n")
+		b.WriteString(moreBelowLine(moreBelow))
 	}
+}
+
+func moreAboveLine(n int) string {
+	return dimStyle.Render(fmt.Sprintf("  ↑ %d more", n)) + "\n"
+}
+
+func moreBelowLine(n int) string {
+	return dimStyle.Render(fmt.Sprintf("  ↓ %d more", n)) + "\n"
 }
 
 // truncateLines truncates each line of a multi-line row, preserving its newlines

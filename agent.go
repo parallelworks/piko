@@ -1430,8 +1430,24 @@ func (a *Agent) Interacted() bool {
 
 // ConversationHistory returns the current conversation as display items, omitting the system message.
 func (a *Agent) ConversationHistory() []tui.HistoryItem {
+	return messagesToHistory(a.messages)
+}
+
+// SessionHistory returns a saved session's conversation as display items,
+// read-only — it does not adopt the session the way ResumeSession does.
+func (a *Agent) SessionHistory(id string) ([]tui.HistoryItem, error) {
+	_, messages, err := LoadSession(id)
+	if err != nil {
+		return nil, err
+	}
+	return messagesToHistory(messages), nil
+}
+
+// messagesToHistory maps chat messages to display items; the system message has
+// no case and is dropped.
+func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 	var items []tui.HistoryItem
-	for _, msg := range a.messages {
+	for _, msg := range messages {
 		switch msg.Role {
 		case "user":
 			items = append(items, tui.HistoryItem{Kind: "user", Text: stripFileRefContents(contentText(msg.Content))})
