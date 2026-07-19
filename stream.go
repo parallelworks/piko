@@ -139,10 +139,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			Msg("pw code: sending chat completion request")
 
 		// pw code intentionally omits X-Persist/X-Conversation-Id: its sessions are local-only and must not surface in the web chats UI (usage/cost is metered server-side regardless).
-		headers := map[string]string{}
-		if allocation != "" {
-			headers["X-Allocation"] = allocation
-		}
+		headers := aiRequestHeaders(allocation)
 
 		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/chat/completions", bytes.NewReader(jsonBody), headers, parallelworks.WithStreamRetry())
 		if err != nil {

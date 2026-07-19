@@ -251,10 +251,7 @@ func startResponsesStream(ctx context.Context, client *parallelworks.Client, mod
 			Int("bodySize", len(jsonBody)).
 			Msg("pw code: sending responses request")
 
-		headers := map[string]string{}
-		if allocation != "" {
-			headers["X-Allocation"] = allocation
-		}
+		headers := aiRequestHeaders(allocation)
 
 		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/responses", bytes.NewReader(jsonBody), headers, parallelworks.WithStreamRetry())
 		if err != nil {
