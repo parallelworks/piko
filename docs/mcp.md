@@ -19,7 +19,7 @@ lowest priority:
 1. `<workspace>/.agents/settings.local.json` — local, git-ignored
 2. `<workspace>/.agents/settings.json` — project
 3. `<workspace>/.mcp.json` — project, the cross-tool standard MCP file
-4. `~/.config/agents/settings.json` — global
+4. `~/.config/pw/code.json` — global
 
 So any `mcpServers` in `.mcp.json` shadows the global servers entirely — to keep both, define them
 together in the higher-priority file. A file with no `mcpServers` key (or an empty one) is skipped,
