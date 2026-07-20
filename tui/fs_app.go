@@ -2,8 +2,8 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -23,10 +23,9 @@ type FSModel struct {
 	composer
 	client *parallelworks.Client
 
-	ctx        context.Context
-	cancelTurn context.CancelFunc
-	banner     string
-	workspace  string
+	ctx       context.Context
+	banner    string
+	workspace string
 
 	shellCancel  context.CancelFunc // cancels the in-flight `!` shell command, if any
 	shellCommand string             // the `!` command currently running, for the activity line
@@ -34,27 +33,28 @@ type FSModel struct {
 
 	state agentState
 
-	// Transcript items are pointers so streamed text, tool results, and collapse
-	// state can be mutated in place and re-rendered.
-	items     []transcriptItem
-	streaming *assistantItem
-	lastTool  *toolItem
-	follow    bool
-	mdDirty   bool
-	tickArmed bool
+	// Per-session transcript and turn state (items, streaming, events, queued
+	// prompts, ...) lives on agentSession — one source of truth for active and
+	// background sessions alike; cur() is the viewed session.
+	sessions       []*agentSession          // root + subagents, switchable
+	sessionByID    map[string]*agentSession // id → session
+	active         int                      // index into sessions of the viewed session
+	switcherCursor int                      // caret row in the agent list
+	inAgentList    bool                     // cursor is in the agent list (↑/↓ move the caret, not the input)
+	subBlocks      map[string]*subagentItem // per-subagent Done block appended to the root transcript
+	follow         bool
+	mdDirty        bool
+	tickArmed      bool
+	reseedPending  bool // a viewed child acted; reseed its transcript on the next spinner tick
 
-	turnStart         time.Time // when the current turn began, for the activity indicator
-	turnWord          string    // status word for the current turn, picked once at turn start
-	turnProducedText  bool      // any assistant text committed this turn (else show an empty-response notice)
-	repaintedThisTurn bool      // whether this turn already forced a stray-write repaint
+	turnWord          string // status word for the current turn, picked once at turn start
+	repaintedThisTurn bool   // whether this turn already forced a stray-write repaint
 
 	vp      viewport.Model
 	spinner spinner.Model
 
 	width  int
 	height int
-
-	agentEvents <-chan any
 
 	allocationListAll []parallelworks.Allocation
 	allocationList    []parallelworks.Allocation
@@ -69,7 +69,6 @@ type FSModel struct {
 
 	pendingPrompt string
 	pendingImages []ImageAttachment
-	queued        []string
 
 	askQuestion    string
 	askHeader      string
@@ -81,10 +80,17 @@ type FSModel struct {
 	askChat        bool
 	askFeedback    bool
 	askResponseCh  chan<- AskAnswer
-	confirmCh      chan<- ConfirmResult
+	askSession     string // session that asked; the viewed window may be another agent's
+	confirm        activeConfirm
 	confirmPicker  picker
-	confirmCommand string
-	confirmReason  string
+	// confirmQueue holds permission requests that arrived while another was on
+	// screen (concurrent subagents), shown FIFO so an answer can never resolve a
+	// request the user wasn't looking at.
+	confirmQueue []ConfirmRequestMsg
+	// pendingAsk holds a question that arrived while a permission dialog was up;
+	// it is shown once the dialog resolves rather than stealing (and orphaning)
+	// the dialog's footer.
+	pendingAsk *AskUserRequestMsg
 
 	searching     bool
 	searchQuery   string
@@ -93,14 +99,15 @@ type FSModel struct {
 	searchIdx     int
 
 	// mouse text selection
-	mouseOn   bool
-	selecting bool
-	selShown  bool // a selection is rendered (during a drag, or until the next click)
-	selInput  bool // the active selection is in the input box, not the transcript
-	selAnchor cell
-	selCursor cell
-	selText   string // text captured at selection time; a mismatch means the rows shifted
-	copyNote  string
+	mouseOn     bool
+	mouseClicks bool // clicks/hover/drag act on the UI; off = wheel-only
+	selecting   bool
+	selShown    bool // a selection is rendered (during a drag, or until the next click)
+	selInput    bool // the active selection is in the input box, not the transcript
+	selAnchor   cell
+	selCursor   cell
+	selText     string // text captured at selection time; a mismatch means the rows shifted
+	copyNote    string
 	// input box screen bounds (refreshed by relayout) that map a footer drag onto the
 	// typed text: inputBoxTop is its top rule's screen row (-1 when not drawn),
 	// inputBoxLines the visible textarea row count.
@@ -120,7 +127,25 @@ type FSModel struct {
 	exitArmGen  int
 	clearArmed  bool
 	clearArmGen int
+
+	// autoWakeGen coalesces background-completion wake-ups: each queued result
+	// re-arms the debounce timer, and only the newest generation fires.
+	autoWakeGen int
+
+	// initialPrompt is auto-submitted as the first user turn (--agent
+	// initialPrompt); queued instead when startup lands in a picker.
+	initialPrompt string
 }
+
+// initialPromptMsg triggers the auto-submitted first turn after Init.
+type initialPromptMsg struct{}
+
+// autoWakeMsg fires after the debounce window following queued subagent work.
+type autoWakeMsg struct{ gen int }
+
+// autoWakeDebounce batches completions that land close together into one
+// continuation turn instead of one turn each.
+const autoWakeDebounce = 600 * time.Millisecond
 
 // NewFullscreenModel creates the full-screen agent TUI model.
 func NewFullscreenModel(cfg Config) FSModel {
@@ -151,8 +176,10 @@ func NewFullscreenModel(cfg Config) FSModel {
 	}
 
 	history := cfg.Agent.LoadInputHistory()
+	var resumeHist []HistoryItem
 	if cfg.ResumeHistory {
-		history = seedFromConversation(history, cfg.Agent.ConversationHistory())
+		resumeHist = cfg.Agent.ConversationHistory()
+		history = seedFromConversation(history, resumeHist)
 	}
 
 	m := FSModel{
@@ -174,25 +201,40 @@ func NewFullscreenModel(cfg Config) FSModel {
 		vp:            vp,
 		follow:        cfg.Agent.AutoScrollEnabled(),
 		mouseOn:       !mouseDisabled(),
+		mouseClicks:   cfg.Agent.MouseClicksEnabled(),
+		subBlocks:     map[string]*subagentItem{},
+		initialPrompt: cfg.InitialPrompt,
 	}
+	root := &agentSession{id: rootSessionID, name: "main", agent: cfg.Agent, state: initialState}
+	m.sessions = []*agentSession{root}
+	m.sessionByID = map[string]*agentSession{rootSessionID: root}
 	if cfg.Banner != "" {
-		m.items = append(m.items, &bannerItem{text: cfg.Banner})
+		m.cur().items = append(m.cur().items, &bannerItem{text: cfg.Banner})
 	}
 	if cfg.ResumeHistory {
-		m.seedHistory(cfg.Agent.ConversationHistory())
-		m.seedImageCounter(cfg.Agent.ConversationHistory())
+		m.seedHistory(resumeHist)
+		m.seedImageCounter(resumeHist)
+		m.populateSubagentRows()
 	}
 	return m
 }
 
 func (m FSModel) Init() tea.Cmd {
-	cmds := []tea.Cmd{textarea.Blink}
+	cmds := []tea.Cmd{textarea.Blink, fetchUsernameCmd(m.ctx, m.agent)}
 	if m.agent.Model() == "" && !m.startingInPicker() {
 		cmds = append(cmds, m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
 	} else if m.agent.Model() != "" {
 		cmds = append(cmds, fetchModelMetadataCmd(m.ctx, m.client))
 	}
+	if m.initialPrompt != "" {
+		cmds = append(cmds, func() tea.Msg { return initialPromptMsg{} })
+	}
 	return tea.Batch(cmds...)
+}
+
+// fetchUsernameCmd resolves the authenticated username off the UI goroutine.
+func fetchUsernameCmd(ctx context.Context, agent AgentRunner) tea.Cmd {
+	return func() tea.Msg { return usernameLoadedMsg{name: agent.FetchUsername(ctx)} }
 }
 
 func (m FSModel) startingInPicker() bool {
@@ -207,10 +249,12 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return next, cmd
 	}
-	// A picker or a non-AllMotion state never delivers the button-release that ends
-	// a transcript drag, so drop an in-progress one on entry — otherwise the next
+	// A picker or modal state never delivers the button-release that ends a
+	// transcript drag, so drop an in-progress one on entry — otherwise the next
 	// hover after returning to ready extends a phantom selection.
-	if isPickerState(fm.state) || fm.mouseMode() != tea.MouseModeAllMotion {
+	switch fm.state {
+	case stateReady, stateStreaming, stateToolExec, stateShellExec:
+	default:
 		fm.selecting = false
 		fm.selShown = false
 	}
@@ -319,9 +363,34 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMouse(msg)
 
 	case spinner.TickMsg:
-		if m.agentEvents != nil || m.state == stateShellExec || m.state == stateLoadingAllocations || m.state == stateLoadingModels || m.state == stateLoadingPrompt {
+		if m.anyAgentRunning() || m.state == stateShellExec || m.state == stateLoadingAllocations || m.state == stateLoadingModels || m.state == stateLoadingPrompt {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
+			// Child actions coalesce to one reseed per tick: a busy child's
+			// tool calls would otherwise each rebuild its whole transcript.
+			if m.reseedPending {
+				m.reseedPending = false
+				if m.cur().fromHistory {
+					m.reseedActiveFromHistory()
+				}
+			}
+			// relayout (after update) repaints the switcher with the new frame.
+			// Running task blocks live inside the (prerendered) root transcript;
+			// their glyph swap patches lines in place — no full rebuild per tick.
+			if blocks := m.animateRunningBlocks(); len(blocks) > 0 {
+				for _, b := range blocks {
+					if !m.repaintItem(b) {
+						m.rebuild()
+						break
+					}
+				}
+			}
+			if m.confirm.ch == nil && (len(m.confirmQueue) > 0 || m.pendingAsk != nil) && m.confirmTakeoverSafe() {
+				// A confirm or question that queued behind a modal replays once the
+				// modal closes; its requester is still blocked on the answer.
+				model, show := m.nextConfirm()
+				return model, tea.Batch(cmd, show)
+			}
 			return m, cmd
 		}
 		return m, nil
@@ -348,83 +417,165 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case agentStartedMsg:
-		// If the turn was interrupted before this late start arrived, cancelTurn
-		// is already cleared; ignore it so the UI doesn't re-enter streaming.
-		if m.cancelTurn == nil {
+		s := m.session(msg.session)
+		if s == nil {
 			return m, nil
 		}
-		m.agentEvents = msg.events
-		m.state = stateStreaming
-		m.turnStart = time.Now()
-		m.turnWord = randomActivityWord()
-		m.turnProducedText = false
-		m.repaintedThisTurn = false
-		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(m.agentEvents))
+		// If the turn was interrupted before this late start arrived, its cancel
+		// is already cleared; ignore it so the UI doesn't re-enter streaming.
+		if s.cancelTurn == nil {
+			return m, nil
+		}
+		s.events = msg.events
+		s.taskRunning = false
+		s.assistantOpen = false
+		s.producedText = false
+		// A permission dialog or question can take the footer during the async gap
+		// between startTurn and this late start (a background child prompting).
+		// Resetting the state would orphan its channel and wedge every later
+		// prompt, so leave a live modal in place — the session state above still
+		// updates either way.
+		if m.isActive(msg.session) && m.state != stateConfirm && m.state != stateAskUser {
+			m.state = stateStreaming
+			s.turnStart = time.Now()
+			m.turnWord = randomActivityWord()
+			m.repaintedThisTurn = false
+		}
+		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(msg.events, msg.session))
 
 	case agentStreamChunkMsg:
-		if m.agentEvents == nil {
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
 			return m, nil
 		}
-		m.appendStream(msg.Content)
-		if m.state != stateConfirm && m.state != stateAskUser {
-			m.state = stateStreaming
+		s.activity = "responding"
+		m.appendStreamTo(s, msg.Content)
+		if m.isActive(msg.Session) {
+			if m.state != stateConfirm && m.state != stateAskUser {
+				m.state = stateStreaming
+			}
+			return m, tea.Batch(m.armTick(), readNextAgentEvent(s.events, msg.Session))
 		}
-		return m, tea.Batch(m.armTick(), readNextAgentEvent(m.agentEvents))
+		return m, readNextAgentEvent(s.events, msg.Session)
 
 	case agentToolStartMsg:
-		if m.agentEvents == nil {
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
 			return m, nil
 		}
-		m.finalizeStreaming()
+		s.activity = msg.Name
+		m.finalizeStreamingFor(s)
 		if hiddenTranscriptTool(msg.Name) {
-			// Clear lastTool so the matching tool_end can't finalize a prior tool's item.
-			m.lastTool = nil
+			s.lastTool = nil
+		} else {
+			t := &toolItem{name: msg.Name, args: msg.Args}
+			t.collapsed = t.collapsible(m.contentWidth())
+			s.items = append(s.items, t)
+			s.lastTool = t
+		}
+		if m.isActive(msg.Session) {
+			if !hiddenTranscriptTool(msg.Name) && m.state != stateConfirm && m.state != stateAskUser {
+				m.state = stateToolExec
+			}
 			m.rebuild()
-			return m, readNextAgentEvent(m.agentEvents)
 		}
-		t := &toolItem{name: msg.Name, args: msg.Args}
-		t.collapsed = t.collapsible(m.contentWidth())
-		m.items = append(m.items, t)
-		m.lastTool = t
-		if m.state != stateConfirm && m.state != stateAskUser {
-			m.state = stateToolExec
-		}
-		m.rebuild()
-		return m, readNextAgentEvent(m.agentEvents)
+		return m, readNextAgentEvent(s.events, msg.Session)
 
 	case agentToolEndMsg:
-		if m.agentEvents == nil {
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
 			return m, nil
 		}
-		if m.lastTool != nil {
-			m.lastTool.result = msg.Result
-			m.lastTool.isError = msg.IsError
-			m.lastTool.done = true
-			m.lastTool.startLine = diffStartLine(m.workspace, m.lastTool.name, m.lastTool.args)
-			m.lastTool.collapsed = m.lastTool.collapsible(m.contentWidth())
+		if s.lastTool != nil {
+			s.lastTool.result = msg.Result
+			s.lastTool.isError = msg.IsError
+			s.lastTool.done = true
+			s.lastTool.startLine = diffStartLine(m.workspace, s.lastTool.name, s.lastTool.args)
+			s.lastTool.collapsed = s.lastTool.collapsible(m.contentWidth())
 		}
-		m.rebuild()
-		return m, tea.Batch(m.repaintStrayWrites(), readNextAgentEvent(m.agentEvents))
+		if m.isActive(msg.Session) {
+			m.rebuild()
+			return m, tea.Batch(m.repaintStrayWrites(), readNextAgentEvent(s.events, msg.Session))
+		}
+		return m, readNextAgentEvent(s.events, msg.Session)
+
+	case SubagentEventMsg:
+		if !msg.Chain {
+			m.applySubagentEvent(msg)
+			return m.drainQueue(m.drainChildQueue(msg.ID))
+		}
+		parent := m.session(msg.Session)
+		if parent == nil || parent.events == nil {
+			return m, nil
+		}
+		m.applySubagentEvent(msg)
+		cmds := append(m.drainChildQueue(msg.ID), readNextAgentEvent(parent.events, msg.Session))
+		return m.drainQueue(cmds)
 
 	case agentTurnDoneMsg:
-		if m.agentEvents == nil {
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
 			return m, nil
 		}
-		if m.streaming != nil && strings.TrimSpace(m.streaming.raw) == "" && msg.Content != "" {
-			m.streaming.raw = msg.Content
+		active := m.isActive(msg.Session)
+		if s.streaming != nil && strings.TrimSpace(s.streaming.raw) == "" && msg.Content != "" {
+			s.streaming.raw = msg.Content
 		}
-		m.finalizeStreaming()
-		m.currentToolReset()
-		m.agentEvents = nil
-		m.turnStart = time.Time{}
-		m.releaseTurn()
-		m.state = stateReady
-		m.textarea.Focus()
-		if !m.turnProducedText {
-			m.addNotice("  (empty response from model)", dimStyle)
+		m.finalizeStreamingFor(s)
+		s.lastTool = nil
+		if s.cancelTurn != nil {
+			s.cancelTurn()
+			s.cancelTurn = nil
 		}
-		m.addNotice(fmt.Sprintf("  [%s · %d iterations]", m.agent.UsageStatusLine(), msg.Iterations), dimStyle)
+		s.events = nil
+		s.state = stateReady
+		s.activity = "idle"
+		s.turnStart = time.Time{}
+		if !active {
+			if start := m.startQueuedTurn(s); start != nil {
+				cmds := []tea.Cmd{start}
+				if msg.Session == rootSessionID && s.agent.PendingSubagentWork() {
+					cmds = append(cmds, m.scheduleAutoWake())
+				}
+				return m, tea.Batch(cmds...)
+			}
+			if msg.Session == rootSessionID && s.agent.PendingSubagentWork() {
+				return m, m.scheduleAutoWake()
+			}
+			return m, nil
+		}
+		// Another agent's permission dialog (or a question) can be on screen
+		// when this turn ends — its requester is still blocked on the answer.
+		// Resetting the view would orphan the dialog: the channel stays armed,
+		// every later confirm queues behind it, and no prompt ever shows again.
+		modalUp := m.state == stateConfirm || m.state == stateAskUser
+		if !modalUp {
+			m.state = stateReady
+			m.textarea.Focus()
+		}
+		if !s.producedText {
+			if s.agent.PendingSubagentWork() || m.anyAgentRunning() {
+				m.addNotice("  (waiting on background subagents)", dimStyle)
+			} else {
+				m.addNotice("  (empty response from model)", dimStyle)
+			}
+		}
 		m.rebuild()
+		// Work that queued after the turn's last delivery boundary would
+		// otherwise wait for the user; re-arm the idle continuation. Arm
+		// BEFORE drainQueue copies m, or the returned model keeps the old
+		// generation and drops the wake as stale.
+		if msg.Session == rootSessionID && s.agent.PendingSubagentWork() {
+			wake := m.scheduleAutoWake()
+			if modalUp {
+				return m, wake
+			}
+			model, cmd := m.drainQueue(nil)
+			return model, tea.Batch(cmd, wake)
+		}
+		if modalUp {
+			return m, nil
+		}
 		return m.drainQueue(nil)
 
 	case shellResultMsg:
@@ -437,7 +588,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state = stateReady
 		m.textarea.Focus()
 		if out := strings.TrimRight(msg.output, "\n"); out != "" {
-			m.items = append(m.items, &shellOutputItem{output: out})
+			m.cur().items = append(m.cur().items, &shellOutputItem{output: out})
 		}
 		m.follow = true
 		m.rebuild()
@@ -445,8 +596,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return model, tea.Batch(clearStrayWrites(), cmd)
 
 	case authResultMsg:
-		m.state = stateReady
-		m.textarea.Focus()
+		// A subagent's permission dialog (or a question) can have taken the footer
+		// while /auth's subprocess ran; resetting to ready would orphan it and
+		// wedge every later prompt, so leave a live modal in place.
+		if m.state != stateConfirm && m.state != stateAskUser {
+			m.state = stateReady
+			m.textarea.Focus()
+		}
 		if msg.err != nil {
 			m.addNotice("Re-authentication failed: "+msg.err.Error(), errorStyle)
 		} else if msg.result == "Re-authentication cancelled." {
@@ -461,18 +617,29 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case agentErrorMsg:
-		if m.agentEvents == nil {
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
 			return m, nil
 		}
-		m.finalizeStreaming()
-		m.agentEvents = nil
-		m.turnStart = time.Time{}
-		m.releaseTurn()
-		m.state = stateReady
-		m.textarea.Focus()
-		m.addNotice("Agent error: "+msg.Err.Error(), errorStyle)
-		if len(m.queued) > 0 {
-			m.queued = nil
+		m.finalizeStreamingFor(s)
+		if s.cancelTurn != nil {
+			s.cancelTurn()
+			s.cancelTurn = nil
+		}
+		s.events = nil
+		s.state = stateReady
+		s.activity = "error"
+		s.turnStart = time.Time{}
+		s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: true})
+		if !m.isActive(msg.Session) {
+			return m, nil
+		}
+		if m.state != stateConfirm && m.state != stateAskUser {
+			m.state = stateReady
+			m.textarea.Focus()
+		}
+		if len(s.queued) > 0 {
+			s.queued = nil
 			m.addNotice("  (discarded queued messages)", dimStyle)
 		}
 		m.rebuild()
@@ -500,6 +667,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case modelsErrMsg:
 		m.state = stateReady
+		m.pickerForSubagent = false
 		m.textarea.Focus()
 		m.addNotice("Error fetching models: "+msg.Err.Error(), errorStyle)
 		m.rebuild()
@@ -532,8 +700,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case MCPStatusMsg:
 		m.commands = mergeMCPPromptCommands(m.commands, m.agent.MCPPromptCommands())
-		m.addNotice(mcpStatusNotice(msg), lipgloss.NewStyle())
-		m.rebuild()
+		// A healthy connection is the expected state and stays silent (/mcp
+		// lists servers); only failures are announced.
+		if msg.Err != nil {
+			m.addNotice(mcpStatusNotice(msg), plainStyle)
+			m.rebuild()
+		}
 		return m, nil
 
 	case mcpRefreshMsg:
@@ -558,50 +730,324 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case AskUserRequestMsg:
 		// A question surfacing after the turn was interrupted has no turn to
-		// answer it — dismiss immediately so nothing is left waiting.
-		if m.agentEvents == nil {
+		// answer it — dismiss immediately so nothing is left waiting. Only the
+		// root agent asks, so its own turn channel is the liveness signal; the
+		// viewed session may be a child whose events are always nil.
+		if root := m.session(rootSessionID); root == nil || root.events == nil {
 			msg.Response <- AskAnswer{}
 			return m, nil
 		}
-		// The prompt owns the keyboard now; a transcript search left open during
-		// the turn would silently swallow its keys.
-		m.closeSearch()
-		m.resetAsk()
-		m.state = stateAskUser
-		m.askQuestion = msg.Question
-		m.askHeader = msg.Header
-		m.askOptions = msg.Options
-		m.askMultiSelect = msg.MultiSelect
-		m.askResponseCh = msg.Response
-		m.askSelected = map[int]bool{}
-		m.askPicker.setRows(len(msg.Options)+2, func(int) string { return "" })
-		m.askOther = len(msg.Options) == 0
-		if m.askOther {
-			m.textarea.SetValue("")
-			m.textarea.Placeholder = "Answer the question above..."
-			m.textarea.Focus()
-		} else {
-			m.textarea.Blur()
-		}
-		return m, nil
-
-	case ConfirmRequestMsg:
-		if m.agentEvents == nil {
-			msg.Result <- ConfirmResult{Allowed: false}
+		// Any modal that owns the footer — a permission dialog, a picker, settings,
+		// a `!` shell, an in-flight model/allocation/prompt load — must not be
+		// stolen: taking it over orphans a confirm's channel (wedging later
+		// prompts) or lets the modal's own async result clobber the question (or be
+		// dropped itself). Defer until the footer is free; the spinner-tick replay
+		// shows it, exactly like a queued confirm.
+		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
+			m.pendingAsk = &msg
 			return m, nil
 		}
-		m.closeSearch()
-		m.state = stateConfirm
-		m.confirmCh = msg.Result
-		m.confirmPicker = picker{}
-		m.confirmPicker.setRows(len(confirmOptions), func(int) string { return "" })
-		m.confirmCommand = msg.Command
-		m.confirmReason = msg.Reason
+		return m.showAsk(msg)
+
+	case initialPromptMsg:
+		prompt := m.initialPrompt
+		m.initialPrompt = ""
+		if prompt == "" {
+			return m, nil
+		}
+		if m.state == stateReady {
+			return m.submitMessage(prompt)
+		}
+		// Startup landed in a picker; the queued prompt submits when it closes.
+		m.cur().queued = append(m.cur().queued, prompt)
+		return m, nil
+
+	case usernameLoadedMsg:
+		if msg.name == "" {
+			return m, nil
+		}
+		// Headers rendered before the fetch resolved still say "you"; stamp them.
+		stamp := func(items []transcriptItem) {
+			for _, it := range items {
+				if u, ok := it.(*userItem); ok && u.who == "" && !u.fromMain {
+					u.who = msg.name
+				}
+			}
+		}
+		stamp(m.cur().items)
+		for _, s := range m.sessions {
+			stamp(s.items)
+		}
 		m.rebuild()
-		return m, readNextAgentEvent(m.agentEvents)
+		return m, nil
+
+	case SubagentWorkQueuedMsg:
+		return m, m.scheduleAutoWake()
+
+	case autoWakeMsg:
+		if msg.gen != m.autoWakeGen {
+			return m, nil
+		}
+		return m.startRootContinuation()
+
+	case ConfirmRequestMsg:
+		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
+			// Another request is on screen, or a modal (picker, settings,
+			// question, shell exec) is open whose state a takeover would
+			// destroy; later arrivals wait in FIFO order and replay from the
+			// spinner tick — the blocked requester keeps ticks firing.
+			m.confirmQueue = append(m.confirmQueue, msg)
+			m.rebuild()
+			return m, nil
+		}
+		return m.showConfirm(msg)
 	}
 
 	return m, nil
+}
+
+// confirmDone reports whether a request's turn context has already been
+// cancelled (its callback has returned), so the dialog would be a dead phantom.
+func confirmDone(done <-chan struct{}) bool {
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
+}
+
+// showConfirm displays a permission request in its session's context.
+func (m FSModel) showConfirm(msg ConfirmRequestMsg) (tea.Model, tea.Cmd) {
+	s := m.session(msg.Session)
+	// A channel-carried confirm (no Agent) belongs to a running turn and is
+	// dropped once that turn is gone. A subagent's out-of-band confirm has no
+	// turn channel; show it even if its session row hasn't materialized yet — but
+	// drop it if its Done is already closed, meaning the same cancel that killed
+	// the child hadn't been drained when this arrived, so its callback has
+	// returned and the dialog would be a phantom on a dead channel.
+	inbandDead := msg.Agent == "" && (s == nil || s.events == nil)
+	if inbandDead || confirmDone(msg.Done) {
+		msg.Result <- ConfirmResult{Allowed: false}
+		return m.nextConfirm()
+	}
+	m.closeSearch()
+	// Leave the agent list so ↑/↓/enter drive the dialog, not the switcher.
+	m.inAgentList = false
+	m.state = stateConfirm
+	m.confirm.ch = msg.Result
+	m.confirm.shownAt = time.Now()
+	m.confirmPicker = picker{}
+	m.confirmPicker.setRows(len(confirmOptions), func(int) string { return "" })
+	m.confirm.command = sanitizePanelText(msg.Command)
+	m.confirm.reason = sanitizePanelText(msg.Reason)
+	// The dialog shows where the user is, naming the requesting agent, instead
+	// of yanking the view into that agent's session.
+	m.confirm.agent = msg.Agent
+	m.confirm.session = msg.Session
+	m.confirm.mode = msg.Mode
+	if m.confirm.agent == "" && s != nil && !m.isActive(msg.Session) {
+		m.confirm.agent = s.name
+	}
+	m.rebuild()
+	if msg.Agent != "" {
+		return m, nil // out-of-band: no event chain to keep pumping
+	}
+	return m, readNextAgentEvent(s.events, msg.Session)
+}
+
+// startQueuedTurn runs what the user queued on a session that finished its
+// work while another window was viewed; nothing else drains a background
+// session's queue. It reports nil when the session is viewed (the composer
+// drains that one) or is still working.
+func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
+	if s == m.cur() || s.turnInFlight() || len(s.queued) == 0 {
+		return nil
+	}
+	prompt := s.queued[0]
+	s.queued = s.queued[1:]
+	s.lastSent = prompt // so an interrupt restores this message, not a stale earlier one
+	s.items = append(s.items, &userItem{text: prompt, who: s.agent.Username()})
+	s.assistantOpen = false
+	turnCtx, cancel := context.WithCancel(m.ctx)
+	s.cancelTurn = cancel
+	s.state = stateStreaming
+	s.turnStart = time.Now()
+	return tea.Batch(m.spinner.Tick, runAgentTurn(s.agent, turnCtx, prompt, nil, s.id))
+}
+
+// drainChildQueue delivers a background child's queued input once its task
+// ends, as a command list ready to batch.
+func (m *FSModel) drainChildQueue(id string) []tea.Cmd {
+	if id == "" {
+		return nil
+	}
+	child := m.sessionByID[id]
+	if child == nil {
+		return nil
+	}
+	if cmd := m.startQueuedTurn(child); cmd != nil {
+		return []tea.Cmd{cmd}
+	}
+	return nil
+}
+
+// scheduleAutoWake (re)arms the debounced continuation timer; each call
+// invalidates earlier pending fires so bursts of completions coalesce.
+func (m *FSModel) scheduleAutoWake() tea.Cmd {
+	m.autoWakeGen++
+	gen := m.autoWakeGen
+	return tea.Tick(autoWakeDebounce, func(time.Time) tea.Msg { return autoWakeMsg{gen: gen} })
+}
+
+// startRootContinuation runs a promptless root turn that delivers queued
+// subagent completions to the model. It needs the root idle with no draft
+// pending; while something blocks it — the root mid-turn, a half-typed root
+// draft, a modal or menu open over the root's window — the wake re-arms and
+// keeps checking, so a completion can never strand behind a transient blocker.
+func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
+	root := m.sessions[0]
+	if !root.agent.PendingSubagentWork() {
+		return m, nil
+	}
+	rootActive := m.activeID() == rootSessionID
+	draft := root.draft
+	if rootActive {
+		draft = m.textarea.Value()
+	}
+	blocked := root.events != nil || root.cancelTurn != nil ||
+		strings.TrimSpace(draft) != "" || (rootActive && m.state != stateReady)
+	if blocked {
+		return m, m.scheduleAutoWake()
+	}
+	m.follow = true
+	turnCtx, cancel := context.WithCancel(m.ctx)
+	root.cancelTurn = cancel
+	if rootActive {
+		// No notice here: the "↳ … reported back" delivery line lands moments
+		// later and is the single marker for arriving results.
+		m.state = stateStreaming
+		m.cur().cancelTurn = cancel
+		m.cur().turnStart = time.Now()
+	} else {
+		root.state = stateStreaming
+		root.turnStart = time.Now()
+		root.activity = "continuing on subagent results"
+	}
+	m.rebuild()
+	return m, tea.Batch(m.spinner.Tick, runAgentTurn(root.agent, turnCtx, "", nil, rootSessionID))
+}
+
+// resetToRootSession stops every session's turn (a child prompted via the
+// switcher runs on its own context, not the root turn's), drops the agent-side
+// child registry so retained histories are released, and collapses the switcher
+// back to the root session. Shared by /clear and /resume: both abandon the
+// current conversation's children, or their late results, switcher rows, and
+// spawn budget would leak into the next conversation.
+func (m *FSModel) resetToRootSession() {
+	m.stopAllSessions()
+	m.sessions[0].agent.ClearSubagents()
+	m.cur().items = nil
+	m.cur().streaming = nil
+	m.cur().lastTool = nil
+	root := m.sessions[0]
+	root.items, root.streaming, root.lastTool = nil, nil, nil
+	root.events, root.cancelTurn, root.activity = nil, nil, ""
+	root.draft = ""
+	m.pendingAsk = nil // a question deferred from the abandoned conversation must not replay
+	m.sessions = []*agentSession{root}
+	m.sessionByID = map[string]*agentSession{rootSessionID: root}
+	m.active = 0
+	m.agent = root.agent
+	m.switcherCursor = 0
+	m.inAgentList = false
+	m.subBlocks = map[string]*subagentItem{}
+	m.cur().events = nil
+}
+
+// confirmTakeoverSafe reports whether a permission prompt may take the footer
+// right now without destroying an open modal's state.
+func (m FSModel) confirmTakeoverSafe() bool {
+	switch m.state {
+	case stateReady, stateStreaming, stateToolExec:
+		return true
+	}
+	return false
+}
+
+// nextConfirm shows the oldest queued permission request, or a question deferred
+// behind the dialogs once none remain.
+func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
+	if len(m.confirmQueue) == 0 {
+		if m.pendingAsk != nil {
+			ask := *m.pendingAsk
+			m.pendingAsk = nil
+			return m.showAsk(ask)
+		}
+		// No modal left: the footer is free, so drain a viewed session's queue
+		// that a just-closed dialog had blocked (drainQueue no-ops unless the
+		// viewed session is idle and ready).
+		return m.drainQueue(nil)
+	}
+	next := m.confirmQueue[0]
+	m.confirmQueue = m.confirmQueue[1:]
+	return m.showConfirm(next)
+}
+
+// showAsk takes the footer for a question from the root turn.
+func (m FSModel) showAsk(msg AskUserRequestMsg) (tea.Model, tea.Cmd) {
+	// The prompt owns the keyboard now; a transcript search left open during the
+	// turn would silently swallow its keys.
+	m.closeSearch()
+	// Leave the agent list so ↑/↓/enter drive the question, not the switcher.
+	m.inAgentList = false
+	// A prior channel still waiting (a deny-feedback prompt this question
+	// preempts) gets a default answer: dropping it would strand its goroutine and
+	// the confirm it feeds forever. Buffered, never blocks.
+	if m.askResponseCh != nil {
+		m.askResponseCh <- AskAnswer{}
+	}
+	m.resetAsk()
+	m.state = stateAskUser
+	m.askSession = rootSessionID
+	m.askQuestion = msg.Question
+	m.askHeader = msg.Header
+	m.askOptions = msg.Options
+	m.askMultiSelect = msg.MultiSelect
+	m.askResponseCh = msg.Response
+	m.askSelected = map[int]bool{}
+	m.askPicker.setRows(len(msg.Options)+2, func(int) string { return "" })
+	m.askOther = len(msg.Options) == 0
+	if m.askOther {
+		m.textarea.SetValue("")
+		m.textarea.Placeholder = "Answer the question above..."
+		m.textarea.Focus()
+	} else {
+		m.textarea.Blur()
+	}
+	return m, nil
+}
+
+// denyQueuedConfirms fails queued requests closed — all of them, or only one
+// session's — when their turns are being interrupted. Result channels are
+// buffered, so replying to a requester that already gave up on its context
+// never blocks.
+func (m *FSModel) denyQueuedConfirms(session string) {
+	kept := m.confirmQueue[:0]
+	for _, q := range m.confirmQueue {
+		if session == "" || q.Session == session {
+			q.Result <- ConfirmResult{Allowed: false}
+			continue
+		}
+		kept = append(kept, q)
+	}
+	m.confirmQueue = slices.Clip(kept)
+	if len(m.confirmQueue) == 0 {
+		m.confirmQueue = nil
+	}
 }
 
 // filterAllocations narrows allocationListAll by a case-insensitive substring on
@@ -630,13 +1076,19 @@ func (m *FSModel) clearSelection() {
 	m.selInput = false
 }
 
-func (m *FSModel) appendStream(chunk string) {
-	if m.streaming == nil {
-		m.streaming = &assistantItem{model: m.agent.Model(), streaming: true}
-		m.items = append(m.items, m.streaming)
+// appendStreamTo grows a session's in-flight assistant message; only the
+// viewed session marks the markdown dirty (background text renders on
+// finalize or switch-in).
+func (m *FSModel) appendStreamTo(s *agentSession, chunk string) {
+	if s.streaming == nil {
+		s.streaming = &assistantItem{model: s.agent.Model(), streaming: true}
+		s.items = append(s.items, s.streaming)
+		s.assistantOpen = true
 	}
-	m.streaming.raw += chunk
-	m.mdDirty = true
+	s.streaming.raw += chunk
+	if s == m.cur() {
+		m.mdDirty = true
+	}
 }
 
 // renderAssistant (re)renders an assistant message's markdown at width w. While
@@ -647,8 +1099,15 @@ func renderAssistant(a *assistantItem, w int) {
 		a.rendered = ""
 		return
 	}
-	if a.streaming && strings.Count(a.raw, "```")%2 == 1 {
-		a.rendered = dimStyle.Render(a.raw)
+	if a.streaming {
+		if strings.Count(a.raw, "```")%2 == 1 {
+			a.rendered = dimStyle.Render(a.raw)
+			return
+		}
+		// Uncached: every 30ms tick renders a strictly-longer prefix that is
+		// never asked for again, and caching them would evict the finalized
+		// messages the cache exists for.
+		a.rendered = renderMarkdownUncached(a.raw, w)
 		return
 	}
 	a.rendered = RenderMarkdown(a.raw, w)
@@ -656,25 +1115,27 @@ func renderAssistant(a *assistantItem, w int) {
 
 // refreshStreaming re-renders only the in-flight assistant message.
 func (m *FSModel) refreshStreaming() {
-	if m.streaming != nil {
-		renderAssistant(m.streaming, m.contentWidth())
+	if m.cur().streaming != nil {
+		renderAssistant(m.cur().streaming, m.contentWidth())
 	}
 }
 
-func (m *FSModel) finalizeStreaming() {
-	if m.streaming == nil {
+func (m *FSModel) finalizeStreaming() { m.finalizeStreamingFor(m.cur()) }
+
+func (m *FSModel) finalizeStreamingFor(s *agentSession) {
+	if s.streaming == nil {
 		return
 	}
-	if strings.TrimSpace(m.streaming.raw) == "" {
+	if strings.TrimSpace(s.streaming.raw) == "" {
 		// Drop an empty streaming placeholder so it leaves no blank block.
-		m.items = m.dropItem(m.streaming)
-		m.streaming = nil
+		s.items = dropItemFrom(s.items, s.streaming)
+		s.streaming = nil
 		return
 	}
-	m.streaming.streaming = false
-	renderAssistant(m.streaming, m.contentWidth())
-	m.turnProducedText = true
-	m.streaming = nil
+	s.streaming.streaming = false
+	renderAssistant(s.streaming, m.contentWidth())
+	s.producedText = true
+	s.streaming = nil
 }
 
 // reflowMarkdown re-renders every assistant message at the current width, so a
@@ -682,16 +1143,16 @@ func (m *FSModel) finalizeStreaming() {
 // width — rewraps the transcript to fill the window.
 func (m *FSModel) reflowMarkdown() {
 	w := m.contentWidth()
-	for _, it := range m.items {
+	for _, it := range m.cur().items {
 		if a, ok := it.(*assistantItem); ok {
 			renderAssistant(a, w)
 		}
 	}
 }
 
-func (m *FSModel) dropItem(target transcriptItem) []transcriptItem {
-	out := m.items[:0:0]
-	for _, it := range m.items {
+func dropItemFrom(items []transcriptItem, target transcriptItem) []transcriptItem {
+	out := items[:0:0]
+	for _, it := range items {
 		if it != target {
 			out = append(out, it)
 		}
@@ -714,10 +1175,8 @@ func (m *FSModel) repaintStrayWrites() tea.Cmd {
 	return clearStrayWrites()
 }
 
-func (m *FSModel) currentToolReset() { m.lastTool = nil }
-
 func (m *FSModel) addNotice(text string, style lipgloss.Style) {
-	m.items = append(m.items, &noticeItem{text: text, style: style})
+	m.cur().items = append(m.cur().items, &noticeItem{text: text, style: style, local: true})
 }
 
 // armTick schedules a markdown batch tick if one isn't already pending.
@@ -746,11 +1205,53 @@ func renderItemLines(items []transcriptItem, width int) (lines []string, owners 
 	return lines, owners
 }
 
+// repaintItem re-renders one item's lines in place — for the spinner-frame and
+// action updates that arrive many times a second — instead of rebuilding the
+// whole transcript. Reports false (caller rebuilds) when the item's line count
+// changed or search highlighting needs a full pass.
+func (m *FSModel) repaintItem(target transcriptItem) bool {
+	if m.searching {
+		return false
+	}
+	idx := slices.Index(m.cur().items, target)
+	if idx < 0 {
+		return false
+	}
+	start, end := -1, -1
+	for i, o := range m.lineOwner {
+		if o == idx {
+			if start < 0 {
+				start = i
+			}
+			end = i + 1
+		} else if start >= 0 {
+			break
+		}
+	}
+	if start < 0 {
+		return false
+	}
+	rendered := target.render(m.contentWidth())
+	if len(rendered) != end-start {
+		return false
+	}
+	maxW := m.lineW()
+	for i, ln := range rendered {
+		m.plainFull[start+i] = ansi.Strip(ln)
+		ln = ansi.Truncate(ln, maxW, "…")
+		m.baseLines[start+i] = ln
+		m.plainLines[start+i] = ansi.Strip(ln)
+		m.lineLinks[start+i] = extractLinkSpans(ln)
+	}
+	m.applyOverlays()
+	return true
+}
+
 // rebuild re-renders every transcript item into the viewport content, keeping
 // the view pinned to the bottom when following the tail.
 func (m *FSModel) rebuild() {
 	w := m.contentWidth()
-	lines, owners := renderItemLines(m.items, w)
+	lines, owners := renderItemLines(m.cur().items, w)
 	m.lineOwner = owners
 	maxW := m.lineW()
 	m.baseLines = make([]string, len(lines))
@@ -873,31 +1374,93 @@ func (m FSModel) lineW() int {
 }
 
 func (m *FSModel) releaseTurn() {
-	if m.cancelTurn != nil {
-		m.cancelTurn()
-		m.cancelTurn = nil
+	if m.cur().cancelTurn != nil {
+		m.cur().cancelTurn()
+		m.cur().cancelTurn = nil
 	}
 }
 
 func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
+	rearm := m.denyInterruptedConfirms()
 	m.releaseTurn()
 	m.finalizeStreaming()
-	m.agentEvents = nil
-	m.turnStart = time.Time{}
+	m.cur().events = nil
+	m.cur().turnStart = time.Time{}
+	// Clear the session snapshot too: the event handlers guard on s.events, so a
+	// stale value would let the cancelled turn's late events back in and keep
+	// anyAgentRunning (the spinner) armed forever.
+	s := m.activeSession()
+	s.events = nil
+	s.cancelTurn = nil
+	s.state = stateReady
+	s.activity = ""
+	if s.id == rootSessionID {
+		m.markSubagentsInterrupted(false)
+		// A question deferred behind a dialog belongs to the root turn just
+		// stopped; drop it so nextConfirm below doesn't resurrect it (its callback
+		// already unblocked via the cancelled turn's context).
+		m.pendingAsk = nil
+	}
 	m.state = stateReady
 	m.textarea.Focus()
 	// With nothing queued, restore the interrupted message for editing;
 	// restoring it over discarded queued text would revive a stale prompt in
 	// place of the user's newest intent.
-	if len(m.queued) > 0 {
-		m.queued = nil
+	if len(m.cur().queued) > 0 {
+		m.cur().queued = nil
 		m.addNotice("  (interrupted — discarded queued messages)", dimStyle)
 	} else {
-		m.restoreLastSent()
+		m.restoreLastSent(m.cur().lastSent)
 		m.addNotice("  (interrupted)", dimStyle)
 	}
 	m.rebuild()
-	return m, nil
+	// A surviving background child's request may still be queued; show it.
+	model, cmd := m.nextConfirm()
+	return model, tea.Batch(rearm, cmd)
+}
+
+// denyInterruptedConfirms fails the queued requests whose owners this
+// interrupt actually stops: the active session's turn and the inline children
+// riding it. Every other session keeps its request for replay — denying those
+// would reject commands the user never saw from agents that were not
+// interrupted. A parked request is only ever re-armed by showConfirm, so
+// dropping one without showing it must re-arm its session's event pump.
+func (m *FSModel) denyInterruptedConfirms() tea.Cmd {
+	kept := m.confirmQueue[:0]
+	var cmds []tea.Cmd
+	for _, q := range m.confirmQueue {
+		if !m.stoppedByInterrupt(q.Session) {
+			kept = append(kept, q)
+			continue
+		}
+		q.Result <- ConfirmResult{Allowed: false}
+		if s := m.sessionByID[q.Session]; q.Agent == "" && q.Session != m.activeID() && s != nil && s.events != nil {
+			cmds = append(cmds, readNextAgentEvent(s.events, q.Session))
+		}
+	}
+	m.confirmQueue = slices.Clip(kept)
+	if len(m.confirmQueue) == 0 {
+		m.confirmQueue = nil
+	}
+	return tea.Batch(cmds...)
+}
+
+// stoppedByInterrupt reports whether interrupting the active session's turn
+// also stops the session owning a queued request. Interrupting the root stops
+// the inline children riding its turn, but not the detached background ones,
+// nor a child running a turn of its own.
+func (m *FSModel) stoppedByInterrupt(session string) bool {
+	if session == m.activeID() {
+		return true
+	}
+	if m.activeID() != rootSessionID {
+		return false
+	}
+	s := m.sessionByID[session]
+	if s == nil {
+		return true
+	}
+	return !s.background && s.events == nil
 }
 
 // interruptShell cancels the in-flight `!` shell command and returns to the prompt.
@@ -912,7 +1475,8 @@ func (m FSModel) interruptShell() (tea.Model, tea.Cmd) {
 
 func (m FSModel) startTurn(echoUser, prompt string, images []ImageAttachment) (tea.Model, tea.Cmd) {
 	if echoUser != "" {
-		m.items = append(m.items, &userItem{text: echoUser})
+		m.cur().items = append(m.cur().items, &userItem{text: echoUser, who: m.agent.Username()})
+		m.cur().assistantOpen = false
 	}
 	m.follow = true
 	if chats.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
@@ -925,20 +1489,22 @@ func (m FSModel) startTurn(echoUser, prompt string, images []ImageAttachment) (t
 	}
 	m.state = stateStreaming
 	turnCtx, cancel := context.WithCancel(m.ctx)
-	m.cancelTurn = cancel
+	s := m.cur()
+	s.cancelTurn = cancel
+	s.taskRunning = false
 	m.rebuild()
-	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images))
+	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images, s.id))
 }
 
 // startShell echoes and runs a `!` shell command locally; RunShellCommand records
 // it and its output into the conversation for the agent's next turn.
 func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {
-	m.items = append(m.items, &shellEchoItem{command: command})
+	m.cur().items = append(m.cur().items, &shellEchoItem{command: command})
 	m.follow = true
 	m.state = stateShellExec
 	m.shellCommand = command
 	m.shellGen++
-	m.turnStart = time.Now()
+	m.cur().turnStart = time.Now()
 	shellCtx, cancel := context.WithCancel(m.ctx)
 	m.shellCancel = cancel
 	m.rebuild()
@@ -952,7 +1518,7 @@ func (m *FSModel) releaseShell() {
 		m.shellCancel = nil
 	}
 	m.shellCommand = ""
-	m.turnStart = time.Time{}
+	m.cur().turnStart = time.Time{}
 }
 
 func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
@@ -965,7 +1531,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 		return m.startShell(command)
 	}
-	m.lastSent = text
+	m.cur().lastSent = text
 	if strings.HasPrefix(text, "/") {
 		parts := strings.SplitN(text[1:], " ", 2)
 		cmdName := parts[0]
@@ -975,11 +1541,15 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 		switch {
 		case cmdName == "model" && cmdArgs == "":
+			m.pickerForSubagent = false
 			return m.openModelPicker(false)
 		case cmdName == "allocation" && cmdArgs == "":
 			return m.openAllocationPicker()
 		case cmdName == "resume":
-			m.sessionPicker = newSessionPicker(m.agent.ResumableSessions(), m.workspace)
+			// Saved sessions belong to the root agent; a child viewed in the
+			// switcher must never adopt one (it would append its transcript to
+			// the saved session's file).
+			m.sessionPicker = newSessionPicker(m.sessions[0].agent.ResumableSessions(), m.workspace)
 			m.textarea.Blur()
 			m.searchFocused = false
 			m.state = stateSessionSelect
@@ -1010,7 +1580,21 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.spinner.Tick, fetchMCPPromptCmd(m.ctx, m.agent, cmdName, cmdArgs, m.mcpPromptGen))
 		}
 
-		result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
+		target := m.cur()
+		if cmdName == "clear" {
+			// /clear wipes the whole conversation and the UI resets to the root
+			// window, so it must act on the root agent even from a child window.
+			target = m.session(rootSessionID)
+		}
+		if target.turnInFlight() {
+			// Commands that mutate session state block on the agent's turn, and
+			// waiting for it here would freeze the whole UI — including the
+			// permission prompt that turn may be about to raise.
+			m.addNotice(target.name+" is still working; wait for its turn to finish.", dimStyle)
+			m.rebuild()
+			return m, nil
+		}
+		result, err := target.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 		if err != nil {
 			m.addNotice("Error: "+err.Error(), errorStyle)
 			m.rebuild()
@@ -1019,16 +1603,19 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		if cmdName == "clear" {
 			m.resetImages()
 			m.clearSelection()
-			m.items = nil
-			m.streaming = nil
-			m.lastTool = nil
+			m.resetToRootSession()
 			if m.banner != "" {
-				m.items = append(m.items, &bannerItem{text: m.banner})
+				m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
 			}
 			m.addNotice(result, dimStyle)
 			m.follow = true
 			m.rebuild()
 			return m, clearStrayWrites()
+		}
+		if cmdName == "compact" {
+			// Compaction rewrote this session's history behind the transcript;
+			// the next switch-in must reseed.
+			m.cur().dirty = true
 		}
 		m.agent.RecordCommandOutput(cmdName, cmdArgs, result)
 		m.addNotice(result, lipgloss.NewStyle())
@@ -1037,21 +1624,29 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 	}
 
 	images := m.takeImages(text)
-	m.pruneImages(append(m.queued, m.textarea.Value())...)
+	// Keep any placeholder still referenced by ANY session's live input, stowed
+	// draft, or queue — pruning against only this window's would silently drop a
+	// pending image paste sitting in another window's draft.
+	keep := []string{m.textarea.Value()}
+	for _, s := range m.sessions {
+		keep = append(keep, s.draft)
+		keep = append(keep, s.queued...)
+	}
+	m.pruneImages(keep...)
 	return m.startTurn(linkifyImagePlaceholders(text, images), text, images)
 }
 
 func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 	var model tea.Model = m
 	for {
-		cur, ok := model.(FSModel)
-		if !ok || cur.state != stateReady || len(cur.queued) == 0 {
+		step, ok := model.(FSModel)
+		if !ok || step.state != stateReady || step.cur().turnInFlight() || len(step.cur().queued) == 0 {
 			break
 		}
-		next := cur.queued[0]
-		cur.queued = cur.queued[1:]
+		next := step.cur().queued[0]
+		step.cur().queued = step.cur().queued[1:]
 		var cmd tea.Cmd
-		model, cmd = cur.submitMessage(next)
+		model, cmd = step.submitMessage(next)
 		if cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -1064,55 +1659,93 @@ func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 
 // seedHistory converts a resumed conversation into transcript items.
 func (m *FSModel) seedHistory(items []HistoryItem) {
-	m.items = append(m.items, buildTranscriptItems(items, m.agent.Model(), m.contentWidth())...)
-	m.lastTool = nil
+	m.cur().items = append(m.cur().items, buildTranscriptItems(items, m.agent.Model(), m.agent.Username(), m.contentWidth())...)
+	m.cur().lastTool = nil
+	m.cur().assistantOpen = assistantOpenAfter(m.cur().items)
+}
+
+// assistantOpenAfter reports whether the transcript's tail is inside an
+// assistant section (a header has rendered since the last user message).
+func assistantOpenAfter(items []transcriptItem) bool {
+	for _, it := range slices.Backward(items) {
+		switch it.(type) {
+		case *userItem:
+			return false
+		case *assistantItem, *turnHeaderItem:
+			return true
+		}
+	}
+	return false
 }
 
 // buildTranscriptItems converts a conversation into transcript items, shared by
 // live resume (seedHistory) and the read-only preview so the two can't diverge.
-func buildTranscriptItems(items []HistoryItem, model string, width int) []transcriptItem {
+func buildTranscriptItems(items []HistoryItem, model, who string, width int) []transcriptItem {
 	var out []transcriptItem
-	// A hidden tool call's answer arrives in the following tool_result; hold its
-	// question until then to render the pair as one answered-question block.
-	pendingQuestion := ""
-	answerPending := false
-	var lastTool *toolItem
+	open := false
+	// Tool blocks awaiting their results, in call order — including a hidden
+	// AskUserQuestion's answer block. A batch emits N tool_calls then N
+	// tool_results in the same order, so results pair positionally (FIFO); a
+	// single cursor (or skipping the hidden call) would bind a result to the wrong
+	// block and mis-attribute one subagent's report — or the user's answer — to
+	// another.
+	var pending []transcriptItem
 	for _, it := range items {
 		switch it.Kind {
 		case "user":
-			answerPending = false
 			if isRecordedBlock(it.Text) {
 				continue
 			}
-			out = append(out, &userItem{text: it.Text})
+			open = false
+			out = append(out, &userItem{text: it.Text, who: who, fromMain: it.FromMain})
+		case "notice":
+			out = append(out, &noticeItem{text: "  " + strings.ReplaceAll(it.Text, "\n", "\n  "), style: dimStyle})
 		case "assistant":
-			answerPending = false
+			open = true
 			a := &assistantItem{model: model, raw: it.Text}
 			a.rendered = RenderMarkdown(it.Text, width)
 			out = append(out, a)
 		case "tool_call":
 			if hiddenTranscriptTool(it.ToolName) {
-				pendingQuestion = askQuestionFromArgs(it.ToolArgs)
-				answerPending = true
-				lastTool = nil
+				// The answer arrives in the following tool_result; reserve a queue
+				// slot so a mixed batch's later results still pair correctly.
+				blk := &askAnswerItem{question: askQuestionFromArgs(it.ToolArgs)}
+				out = append(out, blk)
+				pending = append(pending, blk)
 				continue
 			}
-			answerPending = false
+			if !open {
+				out = append(out, &turnHeaderItem{model: model})
+				open = true
+			}
+			if it.ToolName == "Task" {
+				// Rebuild the live Task widget rather than dumping the raw
+				// call (whose args carry the whole prompt).
+				desc, agentType := taskCallFromArgs(it.ToolArgs)
+				blk := &subagentItem{description: sanitizeLabel(desc), agentType: sanitizeLabel(agentType), done: true, collapsed: true}
+				out = append(out, blk)
+				pending = append(pending, blk)
+				continue
+			}
 			t := &toolItem{name: it.ToolName, args: it.ToolArgs}
 			t.collapsed = t.collapsible(width)
 			out = append(out, t)
-			lastTool = t
+			pending = append(pending, t)
 		case "tool_result":
-			if answerPending {
-				answerPending = false
-				out = append(out, &askAnswerItem{question: pendingQuestion, answer: it.Text})
+			if len(pending) == 0 {
 				continue
 			}
-			if lastTool != nil {
-				lastTool.result = it.Text
-				lastTool.done = true
-				lastTool.collapsed = lastTool.collapsible(width)
+			switch b := pending[0].(type) {
+			case *askAnswerItem:
+				b.answer = it.Text
+			case *subagentItem:
+				b.summary = sanitizeLabel(firstNonEmptyLine(it.Text, 60))
+			case *toolItem:
+				b.result = it.Text
+				b.done = true
+				b.collapsed = b.collapsible(width)
 			}
+			pending = pending[1:]
 		}
 	}
 	return out

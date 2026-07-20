@@ -1,0 +1,162 @@
+package code
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// subagentWorktree is a temporary git worktree an isolated child runs in.
+type subagentWorktree struct {
+	// dir is the worktree checkout root (the git-managed directory removal keys
+	// on). workspace is where the child actually runs — the same subpath within
+	// the checkout that the parent's workspace holds within its repo, so a
+	// session launched from a repo subdirectory keeps relative paths working.
+	dir       string
+	workspace string
+	startHead string
+}
+
+// subagentWorktreeTempPrefix names the MkdirTemp parent addSubagentWorktree
+// creates. It is the only evidence that a directory is a throwaway worktree
+// rather than a real checkout, so both removal and revival key on it.
+const subagentWorktreeTempPrefix = "pw-subagent-"
+
+// isSubagentWorktreePath reports whether dir sits inside a throwaway worktree
+// addSubagentWorktree produced: <tmpdir>/pw-subagent-*/wt (or a subpath of it,
+// when the child runs in a repo subdirectory).
+func isSubagentWorktreePath(dir string) bool {
+	return subagentWorktreeRoot(dir) != ""
+}
+
+// subagentWorktreeRoot returns the worktree checkout root (<tmpdir>/pw-subagent-*/wt)
+// containing dir, or "" when dir is not inside one of our temp worktrees. It
+// walks up so a child workspace nested below the checkout root still resolves,
+// and requires the exact <pw-subagent-*>/wt layout addSubagentWorktree produces
+// so a real checkout that merely sits under a pw-subagent-named directory is not
+// mistaken for a throwaway worktree.
+func subagentWorktreeRoot(dir string) string {
+	for d := filepath.Clean(dir); ; {
+		parent := filepath.Dir(d)
+		if parent == d {
+			return ""
+		}
+		if filepath.Base(d) == "wt" && strings.HasPrefix(filepath.Base(parent), subagentWorktreeTempPrefix) {
+			return d
+		}
+		d = parent
+	}
+}
+
+// addSubagentWorktree creates a detached temporary worktree of the workspace
+// repo, so an isolated child's edits cannot touch the shared tree.
+func addSubagentWorktree(ctx context.Context, workspace string) (subagentWorktree, error) {
+	head, err := exec.CommandContext(ctx, "git", "-C", workspace, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return subagentWorktree{}, fmt.Errorf("not a git repository (or no commits): %s", workspace)
+	}
+	parent, err := os.MkdirTemp("", "pw-subagent-*")
+	if err != nil {
+		return subagentWorktree{}, err
+	}
+	// The worktree lives in a subpath of the MkdirTemp directory, which is
+	// created 0700 and never deleted while in use — deleting it and letting
+	// git re-create the path would let another local user plant it in between.
+	dir := filepath.Join(parent, "wt")
+	if out, err := exec.CommandContext(ctx, "git", "-C", workspace, "worktree", "add", "--detach", dir).CombinedOutput(); err != nil {
+		_ = os.RemoveAll(parent)
+		return subagentWorktree{}, fmt.Errorf("git worktree add: %s", strings.TrimSpace(string(out)))
+	}
+	// git checks out the whole repository, so a session launched from a repo
+	// subdirectory must run the child at the matching subpath — otherwise its
+	// workspace silently widens to the repo root and every relative path the
+	// delegator hands it resolves against the wrong directory.
+	workspaceDir := worktreeChildDir(ctx, workspace, dir)
+	return subagentWorktree{dir: dir, workspace: workspaceDir, startHead: strings.TrimSpace(string(head))}, nil
+}
+
+// worktreeChildDir maps the parent workspace's position within its repo onto the
+// fresh worktree checkout. It uses git's own repo-relative prefix (which sidesteps
+// symlinked temp roots like macOS /var → /private/var that defeat filepath.Rel),
+// and falls back to the checkout root whenever the subpath can't be resolved or
+// doesn't exist there, so isolation never points a child at a missing directory.
+func worktreeChildDir(ctx context.Context, workspace, worktreeRoot string) string {
+	prefix, err := exec.CommandContext(ctx, "git", "-C", workspace, "rev-parse", "--show-prefix").Output()
+	if err != nil {
+		return worktreeRoot
+	}
+	rel := strings.TrimSpace(string(prefix))
+	if rel == "" {
+		return worktreeRoot
+	}
+	child := filepath.Join(worktreeRoot, filepath.FromSlash(rel))
+	if st, err := os.Stat(child); err != nil || !st.IsDir() {
+		return worktreeRoot
+	}
+	return child
+}
+
+// removeSubagentWorktreeIfClean removes the worktree when it has no uncommitted
+// changes and no new commits; a dirty or advanced worktree is kept so its work
+// survives for the user to inspect.
+func removeSubagentWorktreeIfClean(workspace string, wt subagentWorktree) bool {
+	// `git worktree remove --force` deletes the directory it is pointed at, so
+	// refuse anything that is not one of our temp worktrees: a caller holding a
+	// stale or mis-derived path must never be able to delete a real checkout.
+	if !isSubagentWorktreePath(wt.dir) {
+		return false
+	}
+	// --untracked-files=normal so a user's status.showUntrackedFiles=no config
+	// (inherited via the shared worktree gitconfig) can't hide a child's new,
+	// uncommitted files and let --force delete them. Deliberately NOT --ignored:
+	// a throwaway sandbox routinely fills gitignored caches (node_modules/,
+	// __pycache__/, dist/) that a build leaves behind, and treating those as work
+	// to keep would leave every such worktree unreapable — leaking the temp
+	// checkout and its git-worktree registration in the user's repo forever.
+	// Tracked edits and new commits are still preserved.
+	status, err := exec.Command("git", "-C", wt.dir, "status", "--porcelain", "--untracked-files=normal").Output()
+	if err != nil || len(bytes.TrimSpace(status)) > 0 {
+		return false
+	}
+	head, err := exec.Command("git", "-C", wt.dir, "rev-parse", "HEAD").Output()
+	if err != nil || strings.TrimSpace(string(head)) != wt.startHead {
+		return false
+	}
+	if exec.Command("git", "-C", workspace, "worktree", "remove", "--force", wt.dir).Run() != nil {
+		return false
+	}
+	_ = os.Remove(filepath.Dir(wt.dir))
+	return true
+}
+
+// trackSubagentWorktree records an isolated child's worktree on the session
+// root so /clear can reap the clean ones.
+func (a *Agent) trackSubagentWorktree(id string, wt subagentWorktree) {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	if a.subagentWorktrees == nil {
+		a.subagentWorktrees = map[string]subagentWorktree{}
+	}
+	a.subagentWorktrees[id] = wt
+}
+
+// untrackSubagentWorktree forgets a worktree already removed on a failed spawn
+// path, so a later reap doesn't run git against a deleted directory.
+func (a *Agent) untrackSubagentWorktree(id string) {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	delete(a.subagentWorktrees, id)
+}
+
+// gitHead returns the repository HEAD for dir, or "" outside a repo.
+func gitHead(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}

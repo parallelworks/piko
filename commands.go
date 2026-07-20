@@ -19,9 +19,9 @@ type CustomCommand struct {
 }
 
 // commandDirs returns the directories scanned for custom command files, in
-// precedence order: project, then user, then a Claude Code drop-in fallback. The
-// legacy ~/.config/pw/code/commands is migrated to the agents dir on first access;
-// the older .pw/code/commands dirs stay readable as fallbacks.
+// precedence order: project, then user. The legacy ~/.config/pw/code/commands
+// is migrated to the agents dir on first access; the older .pw/code/commands
+// dirs stay readable as fallbacks.
 func commandDirs(workspace string) []string {
 	var dirs []string
 	if workspace != "" {
@@ -37,16 +37,38 @@ func commandDirs(workspace string) []string {
 	}
 	if homeErr == nil {
 		dirs = append(dirs, filepath.Join(home, ".pw", "code", "commands"))
-		dirs = append(dirs, filepath.Join(home, ".claude", "commands"))
 	}
 	return dirs
 }
 
 // LoadCustomCommands scans the command directories for `<name>.md` files and
 // returns them keyed by name. Earlier directories (project) win over later ones.
+// underWorkspace reports whether dir is the workspace or nested inside it, so the
+// repo-controlled directories can be treated more strictly than user-level ones.
+func underWorkspace(workspace, dir string) bool {
+	if workspace == "" {
+		return false
+	}
+	rel, err := filepath.Rel(workspace, dir)
+	if err != nil || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
+}
+
 func LoadCustomCommands(workspace string) map[string]CustomCommand {
 	cmds := map[string]CustomCommand{}
 	for _, dir := range commandDirs(workspace) {
+		// Refuse a symlinked directory under the WORKSPACE only: os.ReadDir would
+		// follow it, but the workspace-trust scan (WalkDir) does not, so following a
+		// repo-controlled symlink here would load bodies the approval prompt never
+		// showed. User-level dirs carry no such risk (never in any trust digest),
+		// so a symlinked ~/.config dotfiles layout keeps working.
+		if underWorkspace(workspace, dir) {
+			if fi, err := os.Lstat(dir); err != nil || fi.Mode()&os.ModeSymlink != 0 {
+				continue
+			}
+		}
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			continue
@@ -60,6 +82,11 @@ func LoadCustomCommands(workspace string) map[string]CustomCommand {
 				continue
 			}
 			path := filepath.Join(dir, e.Name())
+			// Regular files only, matching LoadAgentDefs and the trust digest: a
+			// symlink to a device or FIFO would otherwise hang or OOM the read.
+			if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+				continue
+			}
 			data, err := os.ReadFile(path)
 			if err != nil {
 				continue

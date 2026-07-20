@@ -69,6 +69,7 @@ type sessionPicker struct {
 	previewLines    []string
 	previewWidth    int // 0 until previewLines has been rendered; reset to invalidate
 	previewScroll   int
+	previewAtBottom bool // pending: land at the tail once previewLines exists (like a resume)
 	previewExpanded bool // tool blocks expanded via ctrl+o
 }
 
@@ -407,6 +408,12 @@ func (p *sessionPicker) previewView(width, height int) string {
 		p.previewWidth = w
 	}
 	budget := p.previewRowBudget(height)
+	if p.previewAtBottom {
+		// Land at the tail — where the conversation left off — once the lines
+		// exist, so opening a preview doesn't dump the user at the banner.
+		p.previewScroll = len(p.previewLines)
+		p.previewAtBottom = false
+	}
 	p.clampPreviewScroll(budget)
 	start := p.previewScroll
 	end := min(start+budget, len(p.previewLines))
@@ -429,7 +436,7 @@ func renderPreviewLines(history []HistoryItem, banner, model string, width int, 
 	if banner != "" {
 		items = append(items, &bannerItem{text: banner})
 	}
-	items = append(items, buildTranscriptItems(history, model, width)...)
+	items = append(items, buildTranscriptItems(history, model, "", width)...)
 	if expanded {
 		for _, it := range items {
 			if t, ok := it.(*toolItem); ok {

@@ -2,6 +2,8 @@ package tui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -96,6 +98,9 @@ func (m FSModel) footerView() (string, int) {
 		}
 		inputTop = strings.Count(b.String(), "\n")
 		b.WriteString(m.inputView() + "\n")
+		if len(m.sessions) > 1 {
+			b.WriteString(m.switcherView())
+		}
 	case stateShellExec:
 		if m.scrolledUp() {
 			b.WriteString(m.jumpToBottomView() + "\n")
@@ -208,17 +213,35 @@ const confirmLabelWidth = 16
 // confirmView keeps the whole prompt in one footer panel so transcript content
 // can't wedge between its details and its options.
 func (m FSModel) confirmView(width int) string {
-	command := m.confirmCommand
+	command := m.confirm.command
 	if path, ok := strings.CutPrefix(command, "ReadFile "); ok {
 		command = path
 	}
 	var body strings.Builder
-	body.WriteString(dimStyle.Render("  Tool          ") + confirmToolLabel(m.confirmCommand) + "\n")
-	body.WriteString(dimStyle.Render("  Mode          ") + m.agent.PermissionModeString() + "\n")
-	body.WriteString(dimStyle.Render("  Reason        ") + wrapPanelText(m.confirmReason, width, confirmLabelWidth) + "\n")
+	body.WriteString(dimStyle.Render("  Tool          ") + confirmToolLabel(m.confirm.command) + "\n")
+	if m.confirm.agent != "" {
+		body.WriteString(dimStyle.Render("  Agent         ") + sanitizeLabel(m.confirm.agent) + "\n")
+	}
+	// The mode shown must be the REQUESTING agent's (a child may be clamped
+	// tighter than the viewed window), not the window the dialog happens to
+	// cover. The request carries it, since the child's session row may not
+	// have materialized yet.
+	mode := m.confirm.mode
+	if mode == "" {
+		mode = m.agent.PermissionModeString()
+		if s := m.sessionByID[m.confirm.session]; s != nil && s.agent != nil {
+			mode = s.agent.PermissionModeString()
+		}
+	}
+	body.WriteString(dimStyle.Render("  Mode          ") + mode + "\n")
+	body.WriteString(dimStyle.Render("  Reason        ") + wrapPanelText(m.confirm.reason, width, confirmLabelWidth) + "\n")
 	body.WriteString(dimStyle.Render("  Command       ") + wrapPanelText(command, width, confirmLabelWidth) + "\n")
+	if n := len(m.confirmQueue); n > 0 {
+		body.WriteString(dimStyle.Render(fmt.Sprintf("  (%d more request(s) waiting)", n)) + "\n")
+	}
 	body.WriteString("\n")
 	for i, opt := range confirmOptions {
+		opt = m.confirmOptionLabel(i, opt)
 		if i == m.confirmPicker.cursor {
 			body.WriteString(boldStyle.Render("> ") + boldStyle.Underline(true).Render(opt) + "\n")
 		} else {
@@ -228,19 +251,30 @@ func (m FSModel) confirmView(width int) string {
 	return panelView(confirmTitle, body.String(), confirmHint, width)
 }
 
-// confirmFirstRowY is the screen row of the first confirm option: panelHeader
-// (rule + blank + the wrapped title), the Tool and Mode lines, the wrapped
-// Reason and Command, then a blank spacer — Reason and Command wrap, so the
-// offset must track their heights, not a fixed count.
-func (m FSModel) confirmFirstRowY() int {
-	command := m.confirmCommand
-	if path, ok := strings.CutPrefix(command, "ReadFile "); ok {
-		command = path
+// confirmOptionLabel specializes the allow-directory option for an outside-
+// workspace file confirm: the grant is the whole subtree for the session, so
+// the dialog names the directory instead of a vague "this directory". It
+// mirrors the agent's approvalRoot narrowing: directly under home (or above
+// it) only the file itself is granted, and the label must promise no more.
+func (m FSModel) confirmOptionLabel(i int, opt string) string {
+	if i != 1 || m.confirm.reason != "file is outside the workspace" {
+		return opt
 	}
-	hTitle := lipgloss.Height(wrapPanelText(confirmTitle, m.width, 0))
-	hReason := lipgloss.Height(wrapPanelText(m.confirmReason, m.width, confirmLabelWidth))
-	hCommand := lipgloss.Height(wrapPanelText(command, m.width, confirmLabelWidth))
-	return m.vp.Height() + 2 + hTitle + 2 + hReason + hCommand + 1
+	for _, prefix := range []string{"ReadFile ", "WriteFile ", "EditFile "} {
+		if path, ok := strings.CutPrefix(m.confirm.command, prefix); ok {
+			dir := filepath.Dir(path)
+			if dir == filepath.Dir(dir) {
+				return "Yes, and allow " + path + " for the session"
+			}
+			if home, err := os.UserHomeDir(); err == nil && home != "" {
+				if dir == home || strings.HasPrefix(home+string(filepath.Separator), dir+string(filepath.Separator)) {
+					return "Yes, and allow " + path + " for the session"
+				}
+			}
+			return "Yes, and allow " + dir + " and everything under it for the session"
+		}
+	}
+	return opt
 }
 
 func (m FSModel) fsAskModalView() string {
@@ -272,15 +306,95 @@ func (m FSModel) searchBarView() string {
 }
 
 func (m FSModel) queuedView() string {
-	if len(m.queued) == 0 {
+	if len(m.cur().queued) == 0 {
 		return ""
 	}
 	var b strings.Builder
-	for _, q := range m.queued {
+	for _, q := range m.cur().queued {
 		preview := strings.ReplaceAll(q, "\n", " ")
 		b.WriteString(dimStyle.Render("  ↳ "+preview) + "\n")
 	}
 	return b.String()
+}
+
+// switcherView renders the agent switcher below the input: the root/main agent
+// plus every subagent. `●` marks the agent you are currently inside (the active
+// window), only ever emphasizing that row. While the list is focused (via ↓), a
+// `›` caret marks the browse cursor — moving it does NOT switch windows until
+// Enter, so the caret and the ● are distinct.
+func (m FSModel) switcherView() string {
+	rows := make([]string, 0, len(m.sessions))
+	for i, s := range m.sessions {
+		caret := " "
+		if m.inAgentList && i == m.switcherCursor {
+			caret = boldStyle.Render("›")
+		}
+		dot := toolGutterStyle.Render("○")
+		if i == m.active {
+			dot = toolDotStyle.Render("●")
+		} else if s.taskRunning || s.events != nil {
+			dot = m.runningDot()
+		}
+		if st, ok := agentColorStyle(s.color); ok && !s.taskRunning && s.events == nil {
+			glyph := "○"
+			if i == m.active {
+				glyph = "●"
+			}
+			dot = st.Render(glyph)
+		}
+		name := s.name
+		if i == m.active {
+			name = boldStyle.Render(name) // only the window we're inside is emphasized
+		} else {
+			name = toolNameStyle.Render(name)
+		}
+		row := " " + caret + " " + dot + " " + name
+		if s.agentType != "" {
+			row += dimStyle.Render(" · " + sanitizeLabel(s.agentType))
+		}
+		if s.activity != "" {
+			row += dimStyle.Render("  " + clip(sanitizeLabel(s.activity), 60))
+		}
+		rows = append(rows, row)
+	}
+	// Windowed like the pickers: rows accumulate for every child until
+	// dismissed, and an unbounded footer would push the status line (and the
+	// frame bottom) off-screen.
+	var b strings.Builder
+	maxRows := pickerRowBudget(m.height, 12)
+	start := 0
+	if len(rows) > maxRows {
+		anchor := m.active
+		if m.inAgentList {
+			anchor = m.switcherCursor
+		}
+		start = min(max(anchor-maxRows/2, 0), len(rows)-maxRows)
+	}
+	end := min(start+maxRows, len(rows))
+	if start > 0 {
+		b.WriteString(dimStyle.Render(fmt.Sprintf("   ↑ %d more", start)) + "\n")
+	}
+	for _, row := range rows[start:end] {
+		b.WriteString(row + "\n")
+	}
+	if hidden := len(rows) - end; hidden > 0 {
+		b.WriteString(dimStyle.Render(fmt.Sprintf("   ↓ %d more", hidden)) + "\n")
+	}
+	hint := "↓ for agents"
+	if m.inAgentList {
+		hint = "↑/↓ select · enter view · esc input · x stop/dismiss · ctrl+x stop & clear all"
+	}
+	b.WriteString(dimStyle.Render("  "+hint) + "\n")
+	return b.String()
+}
+
+// runningDot marks a working agent in the switcher; reduce motion swaps the
+// animated spinner for the static glyph the activity line uses.
+func (m FSModel) runningDot() string {
+	if m.reduceMotion {
+		return staticActivityGlyph
+	}
+	return m.spinner.View()
 }
 
 func (m FSModel) inputView() string {

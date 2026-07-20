@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -60,21 +61,28 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	if !m.mouseOn {
 		return tea.MouseModeNone
 	}
+	mode := tea.MouseModeNone
 	switch m.state {
 	case stateReady, stateStreaming, stateToolExec, stateShellExec:
-		return tea.MouseModeAllMotion
+		mode = tea.MouseModeAllMotion
 	case stateModelSelect, stateAllocationSelect, stateSessionSelect,
-		stateSettings, stateAskUser, stateConfirm:
+		stateSettings, stateAskUser:
 		// Pickers report motion so hover highlights the row under the cursor and a
 		// wheel over the list scrolls its window.
-		return tea.MouseModeAllMotion
-	case stateMCPSelect:
+		mode = tea.MouseModeAllMotion
+	case stateMCPSelect, stateConfirm:
 		// Overlays report the wheel so it scrolls the transcript behind them, but no
 		// drag motion, so their own keys and native select aren't fought over.
-		return tea.MouseModeCellMotion
-	default:
-		return tea.MouseModeNone
+		// The permission dialog is deliberately in this group: approving is a
+		// keystroke, never a hover or click.
+		mode = tea.MouseModeCellMotion
 	}
+	// With clicks off the wheel still needs button-event reporting, but motion
+	// tracking (hover, drag-select) has nothing to drive.
+	if mode == tea.MouseModeAllMotion && !m.mouseClicks {
+		mode = tea.MouseModeCellMotion
+	}
+	return mode
 }
 
 // isPickerState reports whether state shows an overlay picker that owns the mouse
@@ -119,15 +127,18 @@ func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(
 				return m, nil
 			}, true
 	case stateSettings:
+		// The number editor replaces the whole panel: the row list is not on
+		// screen, so mapping clicks onto it would activate hidden settings.
+		if m.settingsEditRow != 0 {
+			return nil, 0, nil, nil, false
+		}
 		mv := settingsMaxRows(m.height)
 		fy := m.settingsFirstRowY()
 		return &m.settingsPicker, mv, func(y int) (int, bool) { return m.settingsPicker.rowAtY(y, fy, mv) },
 			func() (tea.Model, tea.Cmd) { return m.activateSettingsFromClick() }, true
-	case stateConfirm:
-		mv := len(confirmOptions)
-		fy := m.confirmFirstRowY()
-		return &m.confirmPicker, mv, func(y int) (int, bool) { return m.confirmPicker.rowAtY(y, fy, mv) },
-			func() (tea.Model, tea.Cmd) { return m.confirmSelection() }, true
+	// stateConfirm deliberately has no binding: a permission approval must be
+	// a deliberate keystroke, and a dialog can appear under the cursor
+	// mid-click (background children prompt asynchronously).
 	case stateAskUser:
 		if m.askOther {
 			return nil, 0, nil, nil, false
@@ -226,13 +237,16 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.clampCursorToWindow(mv)
 				return m, nil
 			case tea.MouseMotionMsg:
+				if !m.mouseClicks {
+					return m, nil
+				}
 				if idx, hit := rowAt(e.Mouse().Y); hit {
 					p.cursor = idx
 					m.searchFocused = false
 				}
 				return m, nil
 			case tea.MouseClickMsg:
-				if e.Mouse().Button != tea.MouseLeft {
+				if !m.mouseClicks || e.Mouse().Button != tea.MouseLeft {
 					return m, nil
 				}
 				if idx, hit := rowAt(e.Mouse().Y); hit {
@@ -257,14 +271,18 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	// Selection only runs where drag motion is reported (AllMotion); under a
-	// wheel-only overlay clicks stay inert.
-	if m.mouseMode() != tea.MouseModeAllMotion {
+	// Selection runs only over the live transcript states; under modal
+	// overlays clicks stay inert. It deliberately does NOT require the
+	// mouse-clicks setting: like the wheel, select-to-copy acts on nothing,
+	// so it always works (tracking captures the terminal's native drag).
+	switch m.state {
+	case stateReady, stateStreaming, stateToolExec, stateShellExec:
+	default:
 		return m, nil
 	}
 	switch e := msg.(type) {
 	case tea.MouseClickMsg:
-		if e.Mouse().Button == tea.MouseLeft && m.scrolledUp() && e.Mouse().Y == m.vp.Height() {
+		if m.mouseClicks && e.Mouse().Button == tea.MouseLeft && m.scrolledUp() && e.Mouse().Y == m.vp.Height() {
 			pad := m.jumpPillPad()
 			if x := e.Mouse().X; x >= pad && x < pad+lipgloss.Width(jumpPillLabel) {
 				m.follow = true
@@ -327,21 +345,33 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.copySelection(selectionTextLines(m.inputContentLines(), anchor, cursor))
 		}
 		if anchor == cursor {
-			// A bare click follows a hyperlink under it, else toggles a tool block.
+			// A bare click follows a hyperlink under it, else toggles a tool
+			// block — both are activations, gated on the mouse-clicks setting.
 			m.selShown = false
 			m.applyOverlays()
+			if !m.mouseClicks {
+				return m, nil
+			}
 			if url := m.linkAt(cursor); url != "" {
 				_ = lib.OpenBrowser(url)
 				return m, nil
 			}
-			if t := m.toolAt(cursor.row); t != nil && t.collapsible(m.contentWidth()) {
-				t.collapsed = !t.collapsed
+			if b := m.collapsibleAt(cursor.row); b != nil && b.canCollapse(m.contentWidth()) {
+				b.toggleCollapsed()
 				m.rebuild()
 			}
 			return m, nil
 		}
+		text := m.selectionText(anchor, cursor)
+		if strings.TrimSpace(text) == "" {
+			// A drag along blank rows grabs nothing: drop the highlight
+			// instead of pretending a selection exists.
+			m.selShown = false
+			m.applyOverlays()
+			return m, nil
+		}
 		m.selShown = true
-		cmd := m.copySelection(m.selectionText(anchor, cursor))
+		cmd := m.copySelection(text)
 		m.applyOverlays()
 		return m, cmd
 	}
@@ -429,10 +459,12 @@ func selectionTextLines(lines []string, a, b cell) string {
 		return sliceCols(lineAt(a.row), a.col, b.col)
 	}
 	var sb strings.Builder
-	sb.WriteString(sliceCols(lineAt(a.row), a.col, -1))
+	// Trim trailing padding on the full rows: the user-message band right-pads
+	// every line to the content width, which would otherwise ride into the copy.
+	sb.WriteString(strings.TrimRight(sliceCols(lineAt(a.row), a.col, -1), " "))
 	for r := a.row + 1; r < b.row; r++ {
 		sb.WriteString("\n")
-		sb.WriteString(lineAt(r))
+		sb.WriteString(strings.TrimRight(lineAt(r), " "))
 	}
 	sb.WriteString("\n")
 	sb.WriteString(sliceCols(lineAt(b.row), 0, b.col))
@@ -461,17 +493,29 @@ func sliceCols(s string, start, end int) string {
 	return b.String()
 }
 
-// toolAt returns the tool block owning a content row, if that row belongs to one.
-func (m FSModel) toolAt(row int) *toolItem {
+// collapsibleAt returns the expandable block owning a content row, if that row
+// belongs to one (a tool block or a subagent Task block).
+func (m FSModel) collapsibleAt(row int) collapsibleBlock {
 	if row < 0 || row >= len(m.lineOwner) {
 		return nil
 	}
 	idx := m.lineOwner[row]
-	if idx < 0 || idx >= len(m.items) {
+	if idx < 0 || idx >= len(m.cur().items) {
 		return nil
 	}
-	if t, ok := m.items[idx].(*toolItem); ok {
-		return t
+	if b, ok := m.cur().items[idx].(collapsibleBlock); ok {
+		return b
+	}
+	return nil
+}
+
+// lastCollapsible returns the most recent expandable block in the transcript,
+// so ctrl+o toggles whatever tool or subagent block was touched last.
+func (m FSModel) lastCollapsible() collapsibleBlock {
+	for _, it := range slices.Backward(m.cur().items) {
+		if b, ok := it.(collapsibleBlock); ok && b.canCollapse(m.contentWidth()) {
+			return b
+		}
 	}
 	return nil
 }

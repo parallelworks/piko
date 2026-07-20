@@ -2,6 +2,7 @@ package code
 
 import (
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,11 +17,18 @@ type UsageTracker struct {
 	TotalOutputTokens int64
 	// LastInputTokens is the live context-window size (drops after compaction, unlike the cumulative total).
 	LastInputTokens int64
-	Turns           int
+	// ownInput/ownOutput count only this agent's own model calls — the rollup
+	// never adds to them — so the per-turn token budget measures the turn's own
+	// spend rather than aborting on tokens its background children burned.
+	ownInput, ownOutput int64
+	Turns               int
 	// byModel tallies tokens per model so cost is priced against the model that produced each turn.
 	byModel map[string]*modelTokens
 	// pricing maps model id to platform-configured rate; absent models (custom/session providers) contribute no cost.
 	pricing map[string]ModelPricing
+	// rollup receives a copy of every AddUsage, so a subagent's spend counts
+	// toward the parent session's totals as it happens.
+	rollup *UsageTracker
 }
 
 type modelTokens struct{ in, out int64 }
@@ -38,19 +46,59 @@ func (u *UsageTracker) SetPricing(pricing map[string]ModelPricing) {
 	u.pricing = pricing
 }
 
+// PricingSnapshot returns a copy of the installed rates, for seeding a subagent's tracker.
+func (u *UsageTracker) PricingSnapshot() map[string]ModelPricing {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return maps.Clone(u.pricing)
+}
+
+// Reset zeroes the counters in place, keeping the installed pricing (nothing
+// re-fetches it) and the tracker identity, so live children keep rolling up
+// into this tracker instead of a discarded one.
+func (u *UsageTracker) Reset() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.TotalInputTokens = 0
+	u.TotalOutputTokens = 0
+	u.LastInputTokens = 0
+	u.ownInput, u.ownOutput = 0, 0
+	u.Turns = 0
+	u.byModel = nil
+}
+
 // AddUsage records a single turn's usage against the model that produced it.
 func (u *UsageTracker) AddUsage(model string, usage *parallelworks.Usage) {
 	if usage == nil {
 		return
 	}
 	u.mu.Lock()
-	defer u.mu.Unlock()
+	u.add(model, usage)
 	u.Turns++
-	u.TotalInputTokens += usage.PromptTokens
-	u.TotalOutputTokens += usage.CompletionTokens
+	u.ownInput += usage.PromptTokens
+	u.ownOutput += usage.CompletionTokens
 	if usage.PromptTokens > 0 {
 		u.LastInputTokens = usage.PromptTokens
 	}
+	rollup := u.rollup
+	u.mu.Unlock()
+	// Walk the whole ancestor chain so a grandchild's spend reaches the root
+	// totals too; locks are taken one level at a time, child toward root.
+	for rollup != nil {
+		rollup.mu.Lock()
+		rollup.add(model, usage)
+		next := rollup.rollup
+		rollup.mu.Unlock()
+		rollup = next
+	}
+}
+
+// add tallies one turn's tokens; the caller holds u.mu. The live context size
+// and the turn count are deliberately not touched here: a rolled-up child turn
+// must not overwrite the parent's most-recent window nor count as a session turn.
+func (u *UsageTracker) add(model string, usage *parallelworks.Usage) {
+	u.TotalInputTokens += usage.PromptTokens
+	u.TotalOutputTokens += usage.CompletionTokens
 	if u.byModel == nil {
 		u.byModel = map[string]*modelTokens{}
 	}
@@ -63,11 +111,27 @@ func (u *UsageTracker) AddUsage(model string, usage *parallelworks.Usage) {
 	mt.out += usage.CompletionTokens
 }
 
+// SetRollup mirrors every future AddUsage into parent, so a subagent's spend —
+// including turns the user prompts on it after its task — counts toward the
+// session's totals as it happens.
+func (u *UsageTracker) SetRollup(parent *UsageTracker) {
+	u.mu.Lock()
+	u.rollup = parent
+	u.mu.Unlock()
+}
+
 // snapshot returns a consistent copy of the counters under the lock.
 func (u *UsageTracker) snapshot() (in, out int64, turns int) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.TotalInputTokens, u.TotalOutputTokens, u.Turns
+}
+
+// ownSnapshot returns the counters excluding rolled-up child usage.
+func (u *UsageTracker) ownSnapshot() (in, out int64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.ownInput, u.ownOutput
 }
 
 // LiveContextTokens returns the size of the most recent context window — the

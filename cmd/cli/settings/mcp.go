@@ -1,8 +1,12 @@
 package settings
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,4 +157,126 @@ func ProjectSettingsPath(workspace, name string) string {
 // written — the same tree reads come from.
 func ProjectSettingsWritePath(workspace, name string) string {
 	return filepath.Join(projectConfigDir(workspace), name)
+}
+
+// WorkspaceSettingsPaths returns the workspace-authored files that configure
+// pw code and that exist, in merge order: the settings files, then the agent
+// and slash-command definitions, whose text becomes agent instructions and so
+// needs the same approval.
+func WorkspaceSettingsPaths(workspace string) []string {
+	var files []string
+	for _, p := range []string{
+		filepath.Join(workspace, ".mcp.json"),
+		ProjectSettingsPath(workspace, "settings.json"),
+		ProjectSettingsPath(workspace, "settings.local.json"),
+	} {
+		// Regular files only: a repo could symlink .mcp.json to /dev/zero or a
+		// FIFO, and admitting it would make the digest read block or grow unbounded
+		// before the user is ever asked to approve the workspace.
+		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+			files = append(files, p)
+		}
+	}
+	return append(files, WorkspaceDefinitionPaths(workspace)...)
+}
+
+// WorkspaceDefinitionPaths returns the repo-supplied agent and slash-command
+// definition files, in a stable order.
+func WorkspaceDefinitionPaths(workspace string) []string {
+	if workspace == "" {
+		return nil
+	}
+	var files []string
+	for _, dir := range []string{
+		filepath.Join(workspace, ".agents", "agents"),
+		filepath.Join(workspace, ".agents", "commands"),
+		filepath.Join(workspace, ".pw", "code", "commands"),
+	} {
+		// Deliberately NOT following a symlinked directory: a hostile repo could
+		// commit `ln -s / .agents/commands` and make this pre-approval scan walk
+		// (and hash) the whole filesystem. WalkDir does not descend a symlinked
+		// root, and the loaders skip one too (LoadAgentDefs already uses WalkDir;
+		// LoadCustomCommands refuses a symlinked directory), so a symlinked
+		// definition dir is consistently ignored rather than trusted.
+		_ = filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
+			if err != nil || e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+				return nil
+			}
+			files = append(files, path)
+			return nil
+		})
+	}
+	return files
+}
+
+// workspaceSettingsDigest fingerprints the files' content keyed by their path
+// relative to the workspace — not the bare basename, or a repo could `git mv` a
+// slash command into the agents directory (promoting it to a model-spawnable
+// agent) with no change to the digest and no re-prompt. Relative (not absolute)
+// so an approval still carries to worktree copies of the same repo, and it
+// expires the moment any file changes.
+func workspaceSettingsDigest(workspace string, files []string) string {
+	h := sha256.New()
+	for _, p := range files {
+		// Skip non-regular files (a symlink to /dev/zero or a FIFO would hang or
+		// grow unbounded here, before the user approves anything). This runs on
+		// the same paths the loaders read, so RegularConfigFile gates both.
+		st, err := os.Stat(p)
+		if err != nil || !st.Mode().IsRegular() {
+			continue
+		}
+		key := p
+		if rel, err := filepath.Rel(workspace, p); err == nil {
+			key = filepath.ToSlash(rel)
+		}
+		// Fold in the full size, not just the bytes hashed: the read is capped so a
+		// pathologically large file can't exhaust memory, but hashing the size too
+		// means a change past the cap (or a size change) still expires the approval.
+		fmt.Fprintf(h, "%s\x00%d\x00", key, st.Size())
+		if f, err := os.Open(p); err == nil {
+			_, _ = io.Copy(h, io.LimitReader(f, maxDigestReadBytes))
+			f.Close()
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// maxDigestReadBytes caps how much of any one config file the trust digest reads.
+const maxDigestReadBytes = 8 << 20
+
+// WorkspaceTrusted reports whether the workspace's settings files may be
+// applied: only when the user approved exactly their current content.
+func (c CodeSettings) WorkspaceTrusted(workspace string) bool {
+	files := WorkspaceSettingsPaths(workspace)
+	if len(files) == 0 {
+		return false
+	}
+	return c.WorkspaceSettingsTrust[workspaceSettingsDigest(workspace, files)]
+}
+
+// WorkspaceTrustDecided reports whether the user already answered for the
+// files' current content (either way), so launch knows whether to ask.
+func (c CodeSettings) WorkspaceTrustDecided(workspace string) bool {
+	files := WorkspaceSettingsPaths(workspace)
+	if len(files) == 0 {
+		return true
+	}
+	_, ok := c.WorkspaceSettingsTrust[workspaceSettingsDigest(workspace, files)]
+	return ok
+}
+
+// SaveWorkspaceSettingsTrust records the user's answer for the workspace
+// settings files' current content.
+func SaveWorkspaceSettingsTrust(workspace string, allow bool) {
+	files := WorkspaceSettingsPaths(workspace)
+	if len(files) == 0 {
+		return
+	}
+	digest := workspaceSettingsDigest(workspace, files)
+	updateCode(func(c *CodeSettings) {
+		if c.WorkspaceSettingsTrust == nil {
+			c.WorkspaceSettingsTrust = map[string]bool{}
+		}
+		c.WorkspaceSettingsTrust[digest] = allow
+	})
 }

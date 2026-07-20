@@ -60,16 +60,10 @@ func mcpSetEnabledCmd(agent AgentRunner, name string, enabled bool) tea.Cmd {
 	}
 }
 
-// mcpStatusNotice formats the one-line connect/fail announcement for a server.
+// mcpStatusNotice formats the failure announcement for a server; successful
+// connections are silent (visible via /mcp).
 func mcpStatusNotice(msg MCPStatusMsg) string {
-	if msg.Err != nil {
-		return "  " + warnStyle.Render("✗ MCP "+msg.Server+" failed") + dimStyle.Render(" — run /mcp for details")
-	}
-	line := fmt.Sprintf("✓ MCP %s connected — %d tool(s)", msg.Server, msg.ToolCount)
-	if msg.PromptCount > 0 {
-		line += fmt.Sprintf(", %d prompt(s)", msg.PromptCount)
-	}
-	return "  " + dimStyle.Render(line)
+	return "  " + warnStyle.Render("✗ MCP "+msg.Server+" failed") + dimStyle.Render(" — run /mcp for details")
 }
 
 // mcpPromptResultMsg delivers a rendered MCP prompt command, ready to run as a

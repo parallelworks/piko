@@ -27,6 +27,7 @@ var (
 	shellPrefixStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("5")).Bold(true) // magenta ! shell prompt
 	successStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	caretStyle       = lipgloss.NewStyle().Reverse(true) // block caret for text inputs
+	plainStyle       = lipgloss.NewStyle()               // identity: for pre-styled notice lines
 
 	// Accent rule atop footer panels (settings, pickers) — matches the focused
 	// search-box border so the panel edge reads clearly against the transcript.

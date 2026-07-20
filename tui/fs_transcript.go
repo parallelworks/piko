@@ -27,6 +27,7 @@ func (b *bannerItem) render(int) []string {
 type noticeItem struct {
 	text  string
 	style lipgloss.Style
+	local bool // written by the UI, not derived from the conversation history
 }
 
 func (n *noticeItem) render(int) []string {
@@ -37,14 +38,45 @@ func (n *noticeItem) render(int) []string {
 	return lines
 }
 
-type userItem struct{ text string }
+type userItem struct {
+	text     string
+	who      string // the author's username; "you" when unknown
+	fromMain bool   // sent by the main session's model, not typed by the user
+}
 
 func (u *userItem) render(width int) []string {
-	out := []string{userPrefixStyle.Render("you")}
-	for line := range strings.SplitSeq(u.text, "\n") {
-		out = append(out, strings.Split(ansi.Wrap(line, max(width, 1), ""), "\n")...)
+	header := u.who
+	if u.fromMain {
+		header = "main"
+	} else if header == "" {
+		header = "you"
 	}
-	return out
+	out := []string{userPrefixStyle.Render(header)}
+	w := max(width, 4)
+	if u.fromMain {
+		// The leader's relayed prompts stay plain so the band keeps meaning
+		// "a person typed this".
+		for line := range strings.SplitSeq(u.text, "\n") {
+			out = append(out, strings.Split(ansi.Wrap(line, w, ""), "\n")...)
+		}
+		return out
+	}
+	// The user's own words sit on an edge-to-edge background band with a
+	// breathing row above and below.
+	bandStyle := userBandStyle()
+	band := func(s string) string {
+		if pad := w - ansi.StringWidth(s); pad > 0 {
+			s += strings.Repeat(" ", pad)
+		}
+		return bandStyle.Render(s)
+	}
+	out = append(out, band(""))
+	for line := range strings.SplitSeq(u.text, "\n") {
+		for wrapped := range strings.SplitSeq(ansi.Wrap(line, w-2, ""), "\n") {
+			out = append(out, band(" "+wrapped))
+		}
+	}
+	return append(out, band(""))
 }
 
 // askAnswerItem renders an answered AskUserQuestion, standing in for the suppressed raw tool call.
@@ -93,6 +125,107 @@ func (a *assistantItem) render(int) []string {
 	return append(out, strings.Split(body, "\n")...)
 }
 
+// turnHeaderItem opens the assistant's section of a turn whose first visible
+// action is a tool call, so tool blocks never read as part of the user's
+// message above them.
+type turnHeaderItem struct{ model string }
+
+func (h *turnHeaderItem) render(int) []string { return []string{aiPrefixStyle.Render(h.model)} }
+
+// collapsibleBlock is a transcript item whose body can be expanded or collapsed
+// (tool output, subagent activity). ctrl+o and a click toggle the block.
+type collapsibleBlock interface {
+	toggleCollapsed()
+	canCollapse(width int) bool
+}
+
+// subagentItem renders a delegated Task as a nested block. Collapsed (default)
+// it shows a spinner + latest action while running, or a `Done` summary once
+// finished. Expanded (ctrl+o / click) it shows the full live activity feed so
+// the user can watch what the subagent is doing step by step.
+type subagentItem struct {
+	description  string
+	agentType    string // custom agent type; the block title when set
+	actions      []string
+	latestAction string
+	summary      string
+	spinnerFrame string
+	done         bool
+	isError      bool
+	collapsed    bool
+	background   bool   // survives a root-turn interrupt
+	color        string // agent-type display color for the task dot
+}
+
+func (s *subagentItem) toggleCollapsed()     { s.collapsed = !s.collapsed }
+func (s *subagentItem) canCollapse(int) bool { return len(s.actions) > 0 }
+
+func (s *subagentItem) doneStyle() lipgloss.Style {
+	if s.isError {
+		return errorStyle
+	}
+	return toolResultStyle
+}
+
+func (s *subagentItem) spinner() string {
+	if s.spinnerFrame != "" {
+		return s.spinnerFrame
+	}
+	return toolDotStyle.Render("●")
+}
+
+func (s *subagentItem) render(width int) []string {
+	dot := toolDotStyle.Render("●")
+	if st, ok := agentColorStyle(s.color); ok {
+		dot = st.Render("●")
+	}
+	title := "Task"
+	if s.agentType != "" {
+		title = s.agentType
+	}
+	// The description is model-controlled; clip it so a long one ends in an
+	// ellipsis instead of being cut off at the terminal edge.
+	desc := clip(s.description, max(width-lipgloss.Width(title)-6, 20))
+	header := "  " + dot + " " + toolNameStyle.Render(title) + toolArgsStyle.Render("("+desc+")")
+	gutter := "    " + toolGutterStyle.Render("⎿") + " "
+
+	if !s.collapsed {
+		out := []string{header}
+		prefixAt := func(i int) string {
+			if i == 0 {
+				return gutter
+			}
+			return diffIndent
+		}
+		for i, a := range s.actions {
+			marker := ""
+			if !s.done && i == len(s.actions)-1 {
+				marker = s.spinner() + " "
+			}
+			out = append(out, prefixAt(i)+marker+toolResultStyle.Render(a))
+		}
+		if s.done {
+			out = append(out, prefixAt(len(s.actions))+s.doneStyle().Render("Done ("+s.summary+")"))
+		} else if len(s.actions) == 0 {
+			out = append(out, gutter+s.spinner()+" "+toolResultStyle.Render("working"))
+		}
+		return out
+	}
+
+	if s.done {
+		return []string{header, gutter + s.doneStyle().Render("Done ("+s.summary+")")}
+	}
+	action := s.latestAction
+	if action == "" {
+		action = "working"
+	}
+	hint := ""
+	if len(s.actions) > 0 {
+		hint = dimStyle.Render("  (ctrl+o to expand)")
+	}
+	return []string{header, gutter + s.spinner() + " " + toolResultStyle.Render(action) + hint}
+}
+
 // toolItem renders a Claude Code-style tool block: `● Name(args)` header, an
 // optional +/- diff, and a `⎿ result` gutter line once the tool finishes.
 type toolItem struct {
@@ -105,6 +238,9 @@ type toolItem struct {
 	// startLine is the 1-based file line the diff begins at (0 = unknown → no gutter).
 	startLine int
 }
+
+func (t *toolItem) toggleCollapsed()           { t.collapsed = !t.collapsed }
+func (t *toolItem) canCollapse(width int) bool { return t.collapsible(width) }
 
 func (t *toolItem) render(width int) []string {
 	header := "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(t.name)

@@ -1,0 +1,1379 @@
+package code
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// SubagentRequest is one delegated sub-task handed to a child agent.
+type SubagentRequest struct {
+	ID          string
+	Description string
+	Prompt      string
+	Type        string // optional custom agent type (subagent_type)
+	Model       string // per-invocation model; wins over the type's model and the session's
+	Background  bool   // detach from the calling turn; result queues for the next request
+	Resume      bool   // ID names an existing child; run a follow-up turn on its retained context
+	FromUser    bool   // Prompt is the user's own words (/fork), not the main model's
+
+	// forkHistory seeds a fork with the conversation as it stood at the call,
+	// snapshotted by runSubagent before a detached spawn waits for a slot.
+	forkHistory []parallelworks.ChatMessage
+
+	// rootSessionId is snapshotted by runSubagent on the calling turn's
+	// goroutine: a detached spawn reading it later would race /clear's id swap
+	// and could persist its transcript under the fresh conversation.
+	rootSessionId string
+}
+
+// Markers prefixed to model-authored prompts sent to a child, so the child (and
+// its transcript) can tell the main session's words from the user's own.
+const (
+	taskFromMainMarker      = "[Task from the main session]"
+	followUpFromMainMarker  = "[Follow-up from the main session]"
+	directionFromMainMarker = "[Direction from the main session]"
+)
+
+var mainAuthoredMarkers = []string{taskFromMainMarker, followUpFromMainMarker, directionFromMainMarker}
+
+// mainAuthoredPrompt labels a prompt composed by the main session's model;
+// prompts the user typed themselves (/fork) pass through unmarked.
+func mainAuthoredPrompt(marker string, req SubagentRequest) string {
+	if req.FromUser {
+		return req.Prompt
+	}
+	return marker + "\n" + req.Prompt
+}
+
+// autoAgentPalette is the display palette auto-assigned to children whose
+// definition declares no color; sourced from the tui so every entry renders.
+var autoAgentPalette = tui.AgentColorNames
+
+// agentColorOrAuto keeps a definition's declared color and otherwise derives a
+// stable palette color from the task id, so every child gets a distinguishable
+// dot and a revived child keeps the color it had.
+func agentColorOrAuto(defColor, id string) string {
+	if defColor != "" {
+		return defColor
+	}
+	n := 0
+	if v, ok := parseSubagentSeq(id); ok {
+		n = int(v)
+	}
+	if n == 0 {
+		for _, r := range id {
+			n += int(r)
+		}
+	}
+	return autoAgentPalette[(n-1+len(autoAgentPalette))%len(autoAgentPalette)]
+}
+
+// subagentOutcome is a finished background task's result — or a running
+// child's interim message — awaiting delivery to the model.
+type subagentOutcome struct {
+	id          string
+	description string
+	content     string
+	err         error
+	interim     bool // a SendMessage from a still-running child, not a completion
+}
+
+// queueSubagentResult queues an outcome for the current conversation. Detached
+// spawns and interim messages pass their own spawn epoch to queueSubagentOutcome
+// instead, so a child of an abandoned conversation is dropped.
+func (a *Agent) queueSubagentResult(r subagentOutcome) bool {
+	return a.queueSubagentOutcome(r, a.currentSubagentEpoch())
+}
+
+// queueSubagentOutcome holds a child's outcome (a background completion, a
+// validation error, or an interim message) for the model's next request
+// boundary, reporting whether it was accepted. It is keyed strictly on the
+// child's spawn epoch: /clear and /resume both advance the epoch, so a child of
+// an abandoned conversation is dropped even when the new conversation re-registers
+// the same task id — otherwise its report (a fork's carries the whole prior
+// conversation) would leak into and persist in the resumed session.
+func (a *Agent) queueSubagentOutcome(r subagentOutcome, epoch int) bool {
+	a.subagentsMu.Lock()
+	if epoch != a.subagentEpoch {
+		a.subagentsMu.Unlock()
+		return false
+	}
+	a.pendingResults = append(a.pendingResults, r)
+	uiSend := a.uiSend
+	a.subagentsMu.Unlock()
+	// Nudge the TUI so an idle session can continue on this result instead of
+	// waiting for the user's next message. A cancellation is the user stopping
+	// work — never wake the session over it; the outcome still delivers at the
+	// next real turn.
+	if uiSend != nil && !errors.Is(r.err, context.Canceled) {
+		uiSend(tui.SubagentWorkQueuedMsg{})
+	}
+	return true
+}
+
+// PendingSubagentWork reports whether queued completions or interim messages
+// await delivery to the model. User-canceled outcomes don't count: the user
+// stopped that work, so it must not wake the session; the cancellation notice
+// still delivers at the next real turn.
+func (a *Agent) PendingSubagentWork() bool {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	for _, r := range a.pendingResults {
+		if !errors.Is(r.err, context.Canceled) {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *Agent) takePendingSubagentResults() []subagentOutcome {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	pending := a.pendingResults
+	a.pendingResults = nil
+	return pending
+}
+
+// deliverPendingSubagentResults appends queued background completions as
+// user-role notices, so the model sees each exactly once at a request boundary,
+// and surfaces each delivery on the session transcript so the user can see the
+// moment a child's words reached the main conversation.
+func (a *Agent) deliverPendingSubagentResults() int {
+	pending := a.takePendingSubagentResults()
+	for _, r := range pending {
+		// The description is spawner-chosen; a nested (depth >= 2) spawner is a
+		// subagent, so it is untrusted — neutralize it before it lands inside a
+		// harness notice, or it could close this notice's bracket and forge
+		// another completion block in the root conversation.
+		desc := sanitizeNoticeField(r.description)
+		if errors.Is(r.err, context.Canceled) {
+			// The user stopped this child themselves: its task block already
+			// reads interrupted, and a "reported back" notice would surface
+			// under whatever the user types next. Tell only the model, so it
+			// does not wait for a result that is never coming.
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Background subagent %s (%s) was interrupted by the user and returned no result]\n(pass %s as task_id to resume it)", r.id, desc, r.id)})
+			continue
+		}
+		body := r.content
+		verb := "completed"
+		if r.err != nil {
+			body = "Error: " + r.err.Error()
+			verb = "failed"
+		}
+		content := fmt.Sprintf("[Background subagent %s (%s) %s]\n%s\n(pass %s as task_id for follow-up work in the same context)", r.id, desc, verb, body, r.id)
+		if r.interim {
+			content = fmt.Sprintf("[Message from subagent %s (%s) — it is still working]\n%s\n(pass %s as task_id to send it direction)", r.id, desc, body, r.id)
+		}
+		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: content})
+		a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Name: r.description, Result: previewLine(body), Interim: r.interim})
+	}
+	return len(pending)
+}
+
+// sanitizeNoticeField neutralizes a subagent-authored label before it is
+// interpolated into a harness notice the root model reads: newlines or brackets
+// could close this notice's bracket and forge another one, and harness-tag
+// imitations (<system-reminder> …) get the same backslash escaping the report
+// body receives. It is length-capped so a nested spawner can't push arbitrary
+// text into the root context on every interim message.
+func sanitizeNoticeField(s string) string {
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "[", `\[`)
+	s = strings.ReplaceAll(s, "]", `\]`)
+	s = scanHarnessTag.ReplaceAllString(s, `<$1\$2`)
+	return tui.Clip(s, 200)
+}
+
+// previewLine reduces a delivered report to its first non-empty line, clipped
+// for a one-line transcript notice.
+func previewLine(text string) string {
+	for line := range strings.SplitSeq(text, "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			return tui.Clip(s, 70)
+		}
+	}
+	return ""
+}
+
+// subagentNoticePrefixes open the user-role messages deliverPendingSubagentResults
+// writes: a child's queued report or interim message entering the conversation.
+var subagentNoticePrefixes = []string{"[Background subagent ", "[Message from subagent "}
+
+// isSubagentNotice reports whether a user-role message is a delivered subagent
+// result rather than something a person typed.
+func isSubagentNotice(text string) bool {
+	t := strings.TrimSpace(text)
+	for _, p := range subagentNoticePrefixes {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// isSyntheticUserMessage reports whether a user-role message was written by the
+// harness rather than typed by a person: recorded `!` shell blocks, delivered
+// subagent results, and main-authored prompts to a child. These never identify
+// a session, so pickers skip them when choosing a preview.
+func isSyntheticUserMessage(text string) bool {
+	if isSubagentNotice(text) {
+		return true
+	}
+	t := strings.TrimSpace(text)
+	for _, p := range append([]string{"<shell-input>", "<command-input>"}, mainAuthoredMarkers...) {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// queueSubagentMessage holds a running child's interim SendMessage for the
+// root model's next request boundary, and surfaces it on the child's live
+// block so the user sees the child spoke up. It reports false when the session
+// is no longer listening (cleared), so the child isn't told a message landed.
+func (a *Agent) queueSubagentMessage(id, description, message string, epoch int) bool {
+	if !a.queueSubagentOutcome(subagentOutcome{id: id, description: description, content: scanSubagentReport(message), interim: true}, epoch) {
+		return false
+	}
+	a.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: id, Content: "sent a message to the session"})
+	return true
+}
+
+// SpawnSubagentFunc runs a delegated sub-task in an isolated child agent and
+// returns its final summary; backgrounded reports that the task detached and
+// the summary is only a start notice. Injected into the Task tool.
+type SpawnSubagentFunc = func(ctx context.Context, req SubagentRequest) (result string, backgrounded bool, err error)
+
+// subagentPreamble tells the child what it actually is: the working-tree
+// sentence must match real isolation and the capability sentence must match
+// whether this child received the Task tool, or the child misreports where its
+// changes live and underuses what it has.
+func subagentPreamble(isolated, canNest, canMessage, forked bool) string {
+	tree := "You share the session's working tree but see none of its conversation."
+	if forked {
+		tree = "You are a fork of the session's conversation: the history above is context you already share with it. You share the session's working tree."
+	}
+	if isolated {
+		tree = "You run in an isolated git worktree copy of the repository: your changes stay in this worktree and do not appear in the session's main working tree. You see none of the session's conversation."
+	}
+	caps := "You cannot ask the user questions or spawn further subagents"
+	if canNest {
+		caps = "You cannot ask the user questions, but you may delegate independent sub-tasks with your own Task tool"
+	}
+	msg := ""
+	if canMessage {
+		msg = " You may surface a load-bearing interim finding or blocker to the main session with the SendMessage tool and keep working; direction from the session may likewise arrive mid-task as a [Direction from the main session] message — treat it as part of your task."
+	}
+	return "\n\nYou are a subagent handling one delegated task. " + tree + " " + caps + "; permission-gated commands request the user's approval and may be denied (in non-interactive runs they fail closed) — adapt or report the limitation in your summary." + msg + " Do the task, then return a concise summary of what you found or did."
+}
+
+// specializationSuffix frames an agent definition's prompt under the heading
+// every spawn path appends to its system prompt.
+func specializationSuffix(prompt string) string {
+	if prompt == "" {
+		return ""
+	}
+	return "\n\n# Your specialization\n" + prompt
+}
+
+// clampChildMode resolves a definition's requested permission mode, never
+// widening past the session's own; a non-empty note reports a clamp.
+func clampChildMode(sessionMode permissions.Mode, def AgentDef) (permissions.Mode, string) {
+	requested, ok := permissions.ParseMode(def.PermissionMode)
+	if !ok {
+		return sessionMode, ""
+	}
+	clamped := clampMode(sessionMode, requested)
+	if clamped != requested {
+		return clamped, fmt.Sprintf("permissionMode %s clamped to %s", requested, clamped)
+	}
+	return clamped, ""
+}
+
+// applyChildFraming stamps the child's preamble and specialization suffix and
+// returns its full system prompt, so spawn and rehydrate cannot frame a child
+// differently. Capabilities come from the child's own registry: depth alone
+// would claim a Task tool that an allowlist/denylist scope dropped.
+func (child *Agent) applyChildFraming(workspace string, mode permissions.Mode, isolated, forked bool, def AgentDef) string {
+	suffix := subagentPreamble(isolated, child.hasTool("Task"), child.hasTool("SendMessage"), forked)
+	suffix += specializationSuffix(def.Prompt)
+	child.systemPromptSuffix = suffix
+	return BuildSystemPrompt(workspace, mode, child.Tools()) + suffix
+}
+
+// backgroundStartedPrefix opens the detachment notice a background spawn
+// returns in place of a task result.
+const backgroundStartedPrefix = "Started background subagent"
+
+const (
+	// maxConcurrentSubagents bounds how many delegated tasks run at once; excess
+	// Task calls wait for a slot.
+	maxConcurrentSubagents = 10
+	// maxSubagentsPerSession is a runaway-model backstop on total spawns.
+	maxSubagentsPerSession = 200
+)
+
+// subagentRoot returns the session's root agent, which owns the child registry,
+// spawn budget, pending results, and UI surfaces for every nesting depth.
+func (a *Agent) subagentRoot() *Agent {
+	if a.parentRoot != nil {
+		return a.parentRoot
+	}
+	return a
+}
+
+// runSubagent dispatches a delegated task: background requests detach from the
+// calling turn and queue their result; foreground requests block until done.
+// Resume requests run a follow-up turn on an existing child's retained context.
+func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, bool, error) {
+	req.rootSessionId = a.subagentRoot().sessionId
+	run := a.runSubagentBlocking
+	if req.Resume {
+		run = a.resumeSubagentBlocking
+	} else if req.Type == "fork" {
+		// Snapshot "the conversation up to now" at the call itself: a detached
+		// spawn may wait minutes for a free slot, and cloning later would both
+		// capture turns the fork was never promised and race the live history.
+		req.forkHistory = a.snapshotMessages()
+	}
+	if req.Background {
+		// Without a TUI (one-shot mode) there is no later turn to deliver the
+		// result into, so run inline rather than losing the work at exit. Nested
+		// spawners run inline too: queued results deliver into the ROOT
+		// conversation, which is not where a nested spawner would look for them.
+		// Mid-task direction also stays inline: it returns immediately anyway,
+		// and detaching it would only turn the delivery note into a stale notice.
+		if a.uiSend == nil || a.depth > 0 || (req.Resume && a.resumeTargetMidTask(req.ID)) {
+			req.Background = false
+		} else {
+			return a.startBackgroundSubagent(req, run), true, nil
+		}
+	}
+	out, err := run(ctx, req)
+	return out, false, err
+}
+
+// availableSubagentTypes lists what subagent_type accepts. "fork" is always
+// valid and is not an agent definition, so a session with no custom types must
+// still be told about it rather than shown an empty list.
+func availableSubagentTypes(defs map[string]AgentDef) string {
+	names := slices.Sorted(maps.Keys(defs))
+	if len(names) == 0 {
+		return "the only available type is \"fork\" (no agent types are defined); omit subagent_type for a general-purpose subagent"
+	}
+	return "available types: " + strings.Join(append(names, "fork"), ", ")
+}
+
+// childToolScope keeps tool authority monotone across generations: only-lists
+// intersect, deny-lists accumulate, and a disjoint allowlist errors rather
+// than producing a toolless child.
+func childToolScope(parentOnly, parentDeny, defOnly, defDeny []string) (only, deny []string, err error) {
+	deny = slices.Clone(parentDeny)
+	for _, d := range defDeny {
+		if !slices.Contains(deny, d) {
+			deny = append(deny, d)
+		}
+	}
+	switch {
+	case len(parentOnly) == 0:
+		only = defOnly
+	case len(defOnly) == 0:
+		only = parentOnly
+	default:
+		for _, t := range defOnly {
+			if slices.Contains(parentOnly, t) {
+				only = append(only, t)
+			}
+		}
+		if len(only) == 0 {
+			return nil, nil, fmt.Errorf("its tools (%s) are all outside this agent's restricted set (%s)",
+				strings.Join(defOnly, ", "), strings.Join(parentOnly, ", "))
+		}
+	}
+	return only, deny, nil
+}
+
+// preservePartialOutput converts a provider failure that cut the child off
+// after it already produced text into a partial result with a note, so the
+// work isn't discarded. Cancellation (interrupt/stop) keeps its error.
+func preservePartialOutput(ctx context.Context, content string, err error, partial *strings.Builder) (string, error) {
+	if err == nil || ctx.Err() != nil || strings.TrimSpace(partial.String()) == "" {
+		return content, err
+	}
+	return partial.String() + "\n\n[subagent cut off by an error before finishing its task: " + err.Error() + "]", nil
+}
+
+// stoppedChildResult renders an inline child the user stopped from the switcher
+// as a plain outcome instead of an error: the calling turn is still alive, and
+// a raw "context canceled" reads to the model as a transient failure worth
+// re-spawning the work the user just killed. A background child keeps its
+// cancellation error — its own delivery path already reports the interruption.
+func stoppedChildResult(ctx context.Context, req SubagentRequest, partial string, err error) (string, bool) {
+	if req.Background || !errors.Is(err, context.Canceled) || ctx.Err() != nil {
+		return "", false
+	}
+	msg := fmt.Sprintf("[Subagent %s was stopped by the user before finishing; do not restart it unless asked]", req.ID)
+	if p := strings.TrimSpace(partial); p != "" {
+		msg += "\n\nWhat it produced before stopping:\n" + p
+	}
+	return msg, true
+}
+
+// resumeTargetMidTask reports whether a task_id follow-up would hit a child
+// that is still running its current turn.
+func (a *Agent) resumeTargetMidTask(id string) bool {
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	child := root.subagents[id]
+	root.subagentsMu.Unlock()
+	return child != nil && child.turnActive()
+}
+
+// startBackgroundSubagent runs the task on a context that deliberately does not
+// derive from the calling turn's: the child must outlive the turn, stoppable
+// only via its registered cancel (x / ctrl+x / clear). The outcome queues for
+// delivery at the model's next request boundary.
+func (a *Agent) startBackgroundSubagent(req SubagentRequest, run func(context.Context, SubagentRequest) (string, error)) string {
+	root := a.subagentRoot()
+	epoch := root.currentSubagentEpoch()
+	ctx, cancel := context.WithCancel(context.Background())
+	// Registered before the goroutine starts: the spawn may wait behind the
+	// concurrency cap or worktree setup, and x / ctrl+x must reach it there
+	// too — not let it start running after the user stopped everything.
+	root.registerEagerCancel(req.ID, cancel, epoch)
+	go func() {
+		defer cancel()
+		defer root.dropCancelIfUnregistered(req.ID)
+		// A panic in a detached child must not take down the whole session.
+		defer func() {
+			if r := recover(); r != nil {
+				a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, err: fmt.Errorf("subagent panicked: %v", r)}, epoch)
+			}
+		}()
+		content, err := run(ctx, req)
+		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, content: content, err: err}, epoch)
+	}()
+	return fmt.Sprintf("%s %s (%s). Its result will be delivered to you when it completes; continue with other work or end your turn — do not wait or poll. Pass %s as task_id to send it follow-up work.", backgroundStartedPrefix, req.ID, req.Description, req.ID)
+}
+
+// resumeSubagentBlocking runs a follow-up turn on a live child, reusing its
+// conversation. The follow-up serializes behind whatever the child is doing and
+// counts against the concurrency slots, but not the per-session spawn budget.
+func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest) (string, error) {
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	child := root.subagents[req.ID]
+	// A child may resume only the children it spawned, never an arbitrary
+	// sibling in the flat root registry: the id list it can see and the target
+	// it can drive are both scoped to its own descendants so a restricted agent
+	// cannot proxy through a more-privileged one.
+	var live []string
+	for id, c := range root.subagents {
+		if c.spawnedBy == a {
+			live = append(live, id)
+		}
+	}
+	slices.Sort(live)
+	root.subagentsMu.Unlock()
+	if child == nil || child.spawnedBy != a {
+		if len(live) == 0 {
+			return "", fmt.Errorf("no live subagent %q: none exist in this session (cleared or never-started ids cannot be resumed)", req.ID)
+		}
+		return "", fmt.Errorf("no live subagent %q; live ids: %s", req.ID, strings.Join(live, ", "))
+	}
+
+	// A follow-up to a child that is mid-task is course correction, not a new
+	// turn: it injects at the child's next model-call boundary and this call
+	// returns immediately, so the sender isn't serialized behind the whole task.
+	if child.turnActive() {
+		child.queueUserNote(req.Prompt)
+		// The turn can end between the check and the queue; if the note is
+		// still unclaimed, pull it back and run a real follow-up turn below
+		// rather than reporting a delivery that would never happen.
+		if child.turnActive() || !child.withdrawUserNote(req.Prompt) {
+			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: "received direction"})
+			return fmt.Sprintf("Subagent %s is mid-task; your message was delivered as course correction at its next step (if its turn finishes first, it leads off the follow-up turn instead). Its result still arrives via the original call (or as a background completion).", req.ID), nil
+		}
+	}
+
+	// Nested resumers ride the parent's slot for the same reason spawns do
+	// (runSubagentBlocking): the parent blocks holding a slot, so taking a
+	// second one from the shared root pool could deadlock.
+	if a.depth == 0 {
+		root.subagentsMu.Lock()
+		slots := root.subagentSlots
+		root.subagentsMu.Unlock()
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		defer func() { <-slots }()
+	}
+
+	childCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	agentType := ""
+	if child.session != nil {
+		agentType = child.session.AgentType
+	}
+	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: agentType})
+	// The child is shared: two concurrent resumes of the same task_id (or a
+	// resume racing a switcher prompt) both reach here, so register this turn's
+	// cancel and mutate its callbacks/model only inside the acquired turn window
+	// (runChildTurn's setup hook) — otherwise a queued resume would overwrite the
+	// running turn's cancel and Stop would miss the turn actually in flight.
+	content, err := runChildTurn(root, child, childCtx, req, followUpFromMainMarker, func() {
+		root.replaceSubagentCancel(req.ID, cancel)
+		child.SetInteractiveCallbacks(a.subagentConfirmFunc(childCtx, req, child), nil)
+		if req.Model != "" {
+			// A per-invocation model sticks: the child stays on it for later turns.
+			child.SetModel(req.Model)
+		}
+	})
+	if stopped, ok := stoppedChildResult(ctx, req, content, err); ok {
+		return stopped, nil
+	}
+	return content, err
+}
+
+// childSpec is what differs between a freshly-spawned and a rehydrated child.
+type childSpec struct {
+	taskId      string
+	description string
+	model       string
+	workspace   string
+	mode        permissions.Mode
+	ceiling     permissions.Mode // most authority this child may reach; it tracks the parent below that
+	only, deny  []string
+	maxTurns    int
+	color       string
+	sessionId   string
+	epoch       int // the subagent epoch this child belongs to; a stale one's results are dropped
+}
+
+// newChildAgent builds a subagent wired to report to the session root. Shared
+// MCP tool adapters are safe across parallel children: the SDK's jsonrpc2
+// connection multiplexes concurrent calls.
+func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
+	child := NewAgent(AgentConfig{
+		Client:           a.currentClient(),
+		Model:            spec.model,
+		Allocation:       a.Allocation(),
+		Workspace:        spec.workspace,
+		Mode:             spec.mode,
+		AllowedTools:     a.AllowedRules(),
+		AddDirs:          a.addDirs,
+		CompactAt:        a.compactAt,
+		MaxTurnTokens:    a.maxTurnTokens,
+		SubagentDepth:    a.depth + 1,
+		MaxSubagentDepth: a.depthLimit(),
+		AgentTypes:       a.agentDefs,
+		OnlyTools:        spec.only,
+		DenyTools:        spec.deny,
+		MaxTurns:         spec.maxTurns,
+		Color:            agentColorOrAuto(spec.color, spec.taskId),
+		CustomCommands:   a.customCommands,
+		SessionId:        spec.sessionId,
+		SendToMain: func(msg string) bool {
+			return root.queueSubagentMessage(spec.taskId, spec.description, msg, spec.epoch)
+		},
+	})
+	// The child resolves its mode from this agent at decision time, so a
+	// session-wide change (shift+tab) reaches it mid-flight — widening up to
+	// its ceiling, and narrowing immediately.
+	child.engine.Follow(a.engine, spec.ceiling)
+	child.parentRoot = root
+	// The spawner owns this child: only it may resume the child by task_id, so a
+	// restricted sibling cannot drive a more-privileged one through the flat root
+	// registry.
+	child.spawnedBy = a
+	child.uiSend = root.uiSend
+	child.usage.SetRollup(a.usage)
+	a.shareModelMetadata(child)
+	a.mcpMu.Lock()
+	child.mcpTools = append([]ToolImpl(nil), a.mcpTools...)
+	a.mcpMu.Unlock()
+	return child
+}
+
+// runChildTurn runs one delegated turn on a child inside its turn queue,
+// wiring progress emission, guaranteeing the started block always ends (even
+// when the turn panics), and scanning the report. setup, if set, runs after
+// the turn window is acquired — the safe point to mutate a shared child.
+func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequest, marker string, setup func()) (string, error) {
+	toolUses := 0
+	var partial strings.Builder
+	ended := false
+	emitEnd := func(isError bool) {
+		if ended {
+			return
+		}
+		ended = true
+		root.emitSubagent(AgentStreamEvent{
+			Type:    "subagent_end",
+			ID:      req.ID,
+			Result:  fmt.Sprintf("%d tool uses · %s", toolUses, child.usage.StatusLine()),
+			IsError: isError,
+		})
+	}
+	defer func() { emitEnd(true) }()
+
+	prev, release := child.beginTurn()
+	if prev != nil {
+		<-prev
+	}
+	defer release()
+	defer child.hibernate()
+	// The turn's context dies with this call, and a confirm forwarder armed on
+	// a dead context denies everything instantly. Re-arm on a long-lived
+	// context — still inside the turn window, so it cannot stomp a queued
+	// turn's own arming — and via defer so a panicking turn re-arms too.
+	defer func() {
+		child.SetInteractiveCallbacks(root.subagentConfirmFunc(context.Background(), req, child), nil)
+	}()
+	if setup != nil {
+		setup()
+	}
+	child.SetCallbacks(AgentCallbacks{
+		OnContent: func(chunk string) { partial.WriteString(chunk) },
+		OnToolStart: func(name, args string) {
+			toolUses++
+			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: name})
+		},
+	})
+	content, err := child.RunTurn(childCtx, mainAuthoredPrompt(marker, req))
+	// Direction queued mid-turn is only drained at a turn boundary, so a turn
+	// that ended text-only would strand it forever — a finished child runs no
+	// further turn. Continue on the empty prompt until the child has consumed
+	// them; each continuation drains before it responds, so this terminates.
+	for err == nil && !child.turnHitLimit && child.hasPendingNotes() {
+		var more string
+		more, err = child.RunTurn(childCtx, "")
+		if s := strings.TrimSpace(more); s != "" {
+			if strings.TrimSpace(content) == "" {
+				content = more
+			} else {
+				content += "\n\n" + more
+			}
+		}
+	}
+
+	content, err = preservePartialOutput(childCtx, content, err, &partial)
+	if errors.Is(err, context.Canceled) && strings.TrimSpace(partial.String()) != "" {
+		// Cancellation keeps its error (the caller decides whether a stop was
+		// the user's or the whole turn's), but the streamed work is carried
+		// alongside it so a stopped child's findings aren't discarded. It is
+		// still model output reaching the parent, so it gets the same
+		// instruction-shaped-content scan every other delivery path applies.
+		content = scanSubagentReport(partial.String())
+	}
+	if err == nil && child.turnHitLimit && strings.TrimSpace(partial.String()) != "" {
+		// A capped turn returns only its stop sentence; the child's streamed
+		// findings are in partial and must reach the delegator.
+		content = partial.String() + "\n\n[" + content + "]"
+	}
+	if err == nil {
+		content = scanSubagentReport(content)
+	}
+	emitEnd(err != nil)
+	return content, err
+}
+
+func (a *Agent) replaceSubagentCancel(id string, cancel context.CancelFunc) {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	if a.subagentCancels == nil {
+		a.subagentCancels = map[string]context.CancelFunc{}
+	}
+	a.subagentCancels[id] = cancel
+}
+
+// registerEagerCancel makes a background spawn stoppable before its child
+// registers. A resumed child may still hold its running turn's cancel; chain
+// rather than replace so a stop reaches both the turn and the queued work.
+func (a *Agent) registerEagerCancel(id string, cancel context.CancelFunc, epoch int) {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	if epoch != a.subagentEpoch {
+		return
+	}
+	if a.subagentCancels == nil {
+		a.subagentCancels = map[string]context.CancelFunc{}
+	}
+	if prev := a.subagentCancels[id]; prev != nil {
+		a.subagentCancels[id] = func() { prev(); cancel() }
+		return
+	}
+	a.subagentCancels[id] = cancel
+}
+
+// dropCancelIfUnregistered forgets a finished spawn's cancel when its child
+// never made the registry (failed validation or a cleared session), so the
+// registry holds no cancels for children that don't exist.
+func (a *Agent) dropCancelIfUnregistered(id string) {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	if a.subagents[id] == nil {
+		delete(a.subagentCancels, id)
+	}
+}
+
+// runSubagentBlocking builds a child sharing the parent's configuration, runs
+// the delegated task, and keeps the child registered for later viewing and
+// follow-ups.
+func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (string, error) {
+	root := a.subagentRoot()
+	epoch := root.currentSubagentEpoch()
+
+	// Resolve and validate the request before taking a concurrency slot or
+	// consuming the per-session spawn budget: a mistyped subagent_type must not
+	// wait behind running tasks or erode the budget without launching anything.
+	mode := a.engine.Mode()
+	model := a.Model()
+	var def AgentDef
+	var clampNote string
+	isFork := req.Type == "fork"
+	if isFork && a.isFork {
+		return "", errors.New("a fork cannot spawn another fork")
+	}
+	if !isFork {
+		// A fork continues this conversation, so it stays on the session's
+		// model; only fresh delegated work takes the subagent default.
+		if m := root.SubagentModel(); m != "" {
+			model = m
+		}
+	}
+	if req.Type != "" && !isFork {
+		var known bool
+		def, known = a.agentDefs[req.Type]
+		if !known {
+			return "", fmt.Errorf("unknown subagent_type %q; %s", req.Type, availableSubagentTypes(a.agentDefs))
+		}
+		// An unparseable mode must not silently fall back to the session's full
+		// authority: a definition written to restrict its child fails loudly.
+		if _, ok := permissions.ParseMode(def.PermissionMode); !ok && def.PermissionMode != "" {
+			return "", fmt.Errorf("agent type %q has invalid permissionMode %q; must be: read-only, accept-edits, bypass-permissions, plan", req.Type, def.PermissionMode)
+		}
+		// Same for isolation: a typo'd value must not silently run the child
+		// in the shared tree its author believed was sandboxed.
+		if def.Isolation != "" && def.Isolation != "worktree" {
+			return "", fmt.Errorf("agent type %q has invalid isolation %q; must be: worktree", req.Type, def.Isolation)
+		}
+		mode, clampNote = clampChildMode(mode, def)
+		if def.Model != "" {
+			model = def.Model
+		}
+	}
+	if req.Model != "" {
+		model = req.Model
+	}
+	childOnly, childDeny, err := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)
+	if err != nil {
+		return "", fmt.Errorf("subagent_type %q is unusable from this agent: %w", req.Type, err)
+	}
+
+	// Nested (inline) spawns ride the parent's slot: the parent blocks for the
+	// child's whole run, so taking a second slot from the shared root pool
+	// could deadlock once enough parents wait on children that can never
+	// acquire.
+	if a.depth == 0 {
+		root.subagentsMu.Lock()
+		slots := root.subagentSlots
+		root.subagentsMu.Unlock()
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		defer func() { <-slots }()
+	}
+	if err := root.reserveSubagentSlot(); err != nil {
+		return "", err
+	}
+
+	workspace := a.workspace
+	ceiling := childModeCeiling(def)
+	var isolated *subagentWorktree
+	var isolationNote string
+	if def.Isolation == "worktree" {
+		wt, err := addSubagentWorktree(ctx, a.workspace)
+		if err != nil {
+			// Isolation was requested but couldn't be provided; running at the
+			// definition's authority against the real tree would void the sandbox.
+			// Fail safe to read-only — both mode and ceiling, since Engine.Mode()
+			// is bounded by the ceiling — matching the revive path.
+			mode = clampMode(mode, permissions.ModeReadOnly)
+			ceiling = permissions.ModeReadOnly
+			isolationNote = "worktree isolation unavailable (" + err.Error() + "); running read-only in the shared workspace"
+		} else {
+			workspace = wt.workspace
+			isolated = &wt
+			root.trackSubagentWorktree(req.ID, wt)
+			isolationNote = "isolated worktree " + wt.dir
+		}
+	}
+
+	// Children persist alongside the parent session (layout:
+	// <parent>/subagents/agent-<task>.jsonl) so resuming the session later
+	// revives them where they left off.
+	var childSessionId string
+	if req.rootSessionId != "" {
+		childSessionId = SubagentSessionId(req.rootSessionId, req.ID)
+	}
+	child := a.newChildAgent(root, childSpec{
+		taskId:      req.ID,
+		description: req.Description,
+		model:       model,
+		workspace:   workspace,
+		mode:        mode,
+		ceiling:     ceiling,
+		only:        childOnly,
+		deny:        childDeny,
+		maxTurns:    def.MaxTurns,
+		color:       def.Color,
+		sessionId:   childSessionId,
+		epoch:       epoch,
+	})
+	if childSessionId != "" {
+		child.session = &Session{Id: childSessionId, Description: req.Description, AgentType: req.Type, Depth: a.depth + 1}
+	}
+
+	childCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Rebuilds the child's registry, picking up the inherited MCP tools too.
+	child.SetInteractiveCallbacks(a.subagentConfirmFunc(childCtx, req, child), nil)
+	// Tool names are never validated against the registry, so a definition
+	// whose allowlist is all typos (or another vendor's names) would otherwise
+	// launch a toolless child that fabricates a report having read nothing.
+	if len(childOnly) > 0 && len(child.Tools().Definitions()) == 0 {
+		if isolated != nil {
+			removeSubagentWorktreeIfClean(a.workspace, *isolated)
+			root.untrackSubagentWorktree(req.ID)
+		}
+		return "", fmt.Errorf("agent type %q tools (%s) match no tools available in this session; fix the names in its definition", req.Type, strings.Join(childOnly, ", "))
+	}
+	child.SetSystemPrompt(child.applyChildFraming(workspace, mode, isolated != nil, isFork, def))
+	if isFork {
+		// Seed the fork with this conversation's history under its own system
+		// prompt; pairing repair drops the in-flight tool_calls (including the
+		// Task call spawning this fork) so the copied request is well-formed.
+		child.isFork = true
+		seed := req.forkHistory
+		if seed == nil {
+			seed = a.snapshotMessages()
+		}
+		history := sanitizeForkSeed(dropLeadingSystem(repairToolCallPairing(seed)))
+		child.messagesMu.Lock()
+		child.messages = append(child.messages[:1:1], history...)
+		child.messagesMu.Unlock()
+		// The inherited history goes into the fork's own file too, so
+		// hibernation and post-restart revival see the whole conversation, not
+		// just the fork turn onward.
+		if childSessionId != "" {
+			child.ensureSessionHeader()
+			_ = AppendMessagesBulk(childSessionId, history)
+		}
+	}
+
+	if !root.registerSubagent(req.ID, child, cancel, epoch) {
+		if isolated != nil {
+			removeSubagentWorktreeIfClean(a.workspace, *isolated)
+			root.untrackSubagentWorktree(req.ID)
+		}
+		return "", fmt.Errorf("session was cleared before subagent %s started", req.ID)
+	}
+
+	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: req.Type})
+	for _, note := range []string{clampNote, isolationNote} {
+		if note != "" {
+			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: note})
+		}
+	}
+	content, err := runChildTurn(root, child, childCtx, req, taskFromMainMarker, nil)
+	if stopped, ok := stoppedChildResult(ctx, req, content, err); ok {
+		return stopped, nil
+	}
+	if err == nil {
+		if isolated != nil {
+			content += "\n\n[ran in isolated worktree " + isolated.dir + "; changes there are not in the shared tree]"
+		} else if def.Isolation == "worktree" {
+			// The spawner reasons as if isolated types are sandboxed; the read-only
+			// fallback means it made no edits, so say so rather than imply changes
+			// landed in the shared tree.
+			content += "\n\n[" + isolationNote + "]"
+		}
+	}
+	return content, err
+}
+
+// sanitizeForkSeed makes a copied conversation openable as a fresh context.
+// Pairing repair empties the spawning turn's unanswered tool_calls but keeps
+// the message, leaving a contentless assistant turn that providers reject, and
+// cached Responses items belong to the parent's still-running turn — replaying
+// either as the first request is a 400.
+func sanitizeForkSeed(msgs []parallelworks.ChatMessage) []parallelworks.ChatMessage {
+	out := withoutResponsesOutput(msgs)
+	for len(out) > 0 {
+		last := out[len(out)-1]
+		if last.Role != "assistant" || len(last.ToolCalls) > 0 || strings.TrimSpace(contentText(last.Content)) != "" {
+			break
+		}
+		out = out[:len(out)-1]
+	}
+	return out
+}
+
+// rehydrateSubagents revives the persisted children of the just-adopted
+// session: each transcript under its subagents directory becomes a live idle
+// child again — resumable via task_id and promptable from the switcher — with
+// its conversation intact. Runs on the session root only.
+func (a *Agent) rehydrateSubagents() {
+	if a.parentRoot != nil || a.sessionId == "" {
+		return
+	}
+	epoch := a.currentSubagentEpoch()
+	for _, taskId := range ListSubagentSessionIds(a.sessionId) {
+		// Claim the id from the filename even for a transcript we skip below (an
+		// empty/header-only fork whose first call failed): otherwise a later spawn
+		// re-mints it, writes into the stale file, and revives under the stale
+		// header's wider authority.
+		bumpSubagentSeq(taskId)
+		childId := SubagentSessionId(a.sessionId, taskId)
+		hdr, msgs, err := LoadSession(childId)
+		if err != nil || len(msgs) == 0 {
+			continue
+		}
+
+		mode := a.engine.Mode()
+		var def AgentDef
+		ceiling := childModeCeiling(def)
+		lostDef := false
+		if hdr.AgentType != "" && hdr.AgentType != "fork" {
+			if d, ok := a.agentDefs[hdr.AgentType]; ok {
+				def = d
+				mode, _ = clampChildMode(mode, def)
+				ceiling = childModeCeiling(def)
+			} else {
+				// The child ran as a typed agent whose definition is gone (renamed,
+				// or its session resumed in another workspace): its restrictions are
+				// unknown, so fail safe to read-only rather than reviving it at the
+				// session's full authority.
+				mode = clampMode(mode, permissions.ModeReadOnly)
+				ceiling = permissions.ModeReadOnly
+				lostDef = true
+			}
+		}
+		if hdr.Depth > 1 {
+			// A nested child persisted flat under the root, so its intermediate
+			// parent's (narrower) scope is unrecoverable here. Reviving it from the
+			// definition against the ROOT would hand it authority its real parent
+			// withheld, so fail safe to read-only with the capability tools denied.
+			mode = clampMode(mode, permissions.ModeReadOnly)
+			ceiling = permissions.ModeReadOnly
+			lostDef = true
+		}
+		workspace := a.workspace
+		isolated := false
+		// Only a path with our temp-worktree layout may be revived as isolated:
+		// a non-isolated child persists the workspace it ran in, so resuming its
+		// session from anywhere else would otherwise re-track a real checkout for
+		// reaping and hand the child write authority over it.
+		if hdr.Workspace != "" && hdr.Workspace != a.workspace && isSubagentWorktreePath(hdr.Workspace) {
+			// A dirty isolated worktree survives session close; keep the child
+			// in it when it still exists so its uncommitted work stays reachable.
+			if st, err := os.Stat(hdr.Workspace); err == nil && st.IsDir() {
+				workspace = hdr.Workspace
+				isolated = true
+				// Re-track it so /clear can reap it once it holds no work. dir is
+				// the checkout root (hdr.Workspace may be a subpath of it), and
+				// startHead comes from the parent workspace: reading the
+				// worktree's own HEAD would defeat the advanced-commits check
+				// and delete a worktree carrying the child's commits.
+				a.trackSubagentWorktree(taskId, subagentWorktree{dir: subagentWorktreeRoot(hdr.Workspace), workspace: hdr.Workspace, startHead: gitHead(a.workspace)})
+			}
+		}
+		if def.Isolation == "worktree" && !isolated {
+			// The definition demanded an isolated worktree but none survived to
+			// revive into; running in the real tree would void the sandbox, so
+			// fail safe to read-only, which already blocks writes to it. The
+			// definition is known here, so its real tool scope stands — unlike the
+			// lost-definition case, don't also strip capability tools (that could
+			// leave an orchestrator type with none).
+			mode = clampMode(mode, permissions.ModeReadOnly)
+			ceiling = permissions.ModeReadOnly
+		}
+		model := hdr.Model
+		if model == "" {
+			model = a.Model()
+			if m := a.SubagentModel(); m != "" && hdr.AgentType != "fork" {
+				model = m
+			}
+		}
+		revivedOnly, revivedDeny, err := childToolScope(a.onlyTools, a.denyTools, def.Tools, def.Disallowed)
+		if err != nil {
+			// A def narrowed since this child persisted; revive within the
+			// session's own scope rather than failing the whole resume.
+			revivedOnly, revivedDeny = a.onlyTools, a.denyTools
+		}
+		if lostDef {
+			// Read-only still permits Task/WebFetch/SendMessage, so with the
+			// definition's real tool scope unknown, deny the capability-granting
+			// tools too rather than reviving a child able to spawn subagents or
+			// reach the network its definition may have withheld.
+			for _, t := range []string{"Task", "WebFetch", "SendMessage"} {
+				if !slices.Contains(revivedDeny, t) {
+					revivedDeny = append(revivedDeny, t)
+				}
+			}
+		}
+		child := a.newChildAgent(a, childSpec{
+			taskId:      taskId,
+			description: hdr.Description,
+			model:       model,
+			workspace:   workspace,
+			mode:        mode,
+			ceiling:     ceiling,
+			only:        revivedOnly,
+			deny:        revivedDeny,
+			maxTurns:    def.MaxTurns,
+			color:       def.Color,
+			sessionId:   childId,
+			epoch:       epoch,
+		})
+		child.isFork = hdr.AgentType == "fork"
+		req := SubagentRequest{ID: taskId, Description: hdr.Description, Type: hdr.AgentType}
+		child.SetInteractiveCallbacks(a.subagentConfirmFunc(context.Background(), req, child), nil)
+
+		sys := child.applyChildFraming(workspace, mode, isolated, hdr.AgentType == "fork", def)
+		// Revive as a hibernated shell: the transcript stays on disk until the
+		// child is viewed or prompted, so resuming a many-children session is
+		// cheap on memory.
+		child.messagesMu.Lock()
+		child.messages = []parallelworks.ChatMessage{{Role: "system", Content: sys}}
+		child.hibernated = true
+		child.messagesMu.Unlock()
+		child.SeedSessionHeader(hdr)
+		child.interacted.Store(true)
+		a.registerSubagent(taskId, child, func() {}, epoch)
+	}
+}
+
+// registerSubagent adds a child to the registry, unless the registry was
+// cleared (epoch advanced) since the caller snapshotted it — a background
+// spawn's slow startup (worktree add, agent construction) must not re-insert a
+// child into a conversation that /clear or /resume already abandoned.
+func (a *Agent) registerSubagent(id string, child *Agent, cancel context.CancelFunc, epoch int) bool {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	if epoch != a.subagentEpoch {
+		return false
+	}
+	if a.subagents == nil {
+		a.subagents = map[string]*Agent{}
+	}
+	if a.subagentCancels == nil {
+		a.subagentCancels = map[string]context.CancelFunc{}
+	}
+	a.subagents[id] = child
+	a.subagentCancels[id] = cancel
+	// Sync the client the child copied at construction: a mid-construction /auth
+	// re-auth may have swapped the root's client after this child read it, and
+	// (holding subagentsMu across finishReauthentication's swap) registration is
+	// the point where a newly-built child rejoins the live credential.
+	a.clientMu.Lock()
+	cl := a.client
+	a.clientMu.Unlock()
+	child.clientMu.Lock()
+	child.client = cl
+	child.clientMu.Unlock()
+	return true
+}
+
+func (a *Agent) currentSubagentEpoch() int {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	return a.subagentEpoch
+}
+
+func clampMode(parent, requested permissions.Mode) permissions.Mode {
+	return permissions.Clamp(requested, parent)
+}
+
+// childModeCeiling is the most authority a child may ever reach: the mode its
+// definition asked for, or unbounded so it simply tracks the session. An
+// unparseable mode fails safe to read-only rather than the session's full
+// authority (fresh spawns are rejected earlier; this guards the revive path).
+func childModeCeiling(def AgentDef) permissions.Mode {
+	if def.PermissionMode == "" {
+		return permissions.ModeBypass
+	}
+	if requested, ok := permissions.ParseMode(def.PermissionMode); ok {
+		return requested
+	}
+	return permissions.ModeReadOnly
+}
+
+// subagentConfirmFunc builds a child's permission-confirm callback: the request
+// is delivered out-of-band to the TUI (naming the child and its session) and the
+// reply's dir-approval is applied to the CHILD's tools only, so one child's
+// approval can never widen a sibling or the parent. Without a TUI (one-shot
+// mode) it fails closed.
+func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentRequest, child *Agent) func(command, reason string) (bool, string) {
+	return func(command, reason string) (bool, string) {
+		if a.uiSend == nil {
+			return false, "no interactive session to approve this command"
+		}
+		resp := make(chan tui.ConfirmResult, 1)
+		delivered := a.uiSend(tui.ConfirmRequestMsg{
+			Command: command,
+			Reason:  reason,
+			Agent:   req.Description,
+			Session: req.ID,
+			Mode:    child.PermissionModeString(),
+			Result:  resp,
+			Done:    childCtx.Done(),
+		})
+		if !delivered {
+			return false, "no interactive session to approve this command"
+		}
+		select {
+		case r := <-resp:
+			if r.Allowed && r.AllowDir {
+				child.ApprovePathsFromCommand(command, reason)
+			}
+			return r.Allowed, r.DenyMessage
+		case <-childCtx.Done():
+			return false, "interrupted by user"
+		}
+	}
+}
+
+func (a *Agent) reserveSubagentSlot() error {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	if a.subagentsSpawned >= maxSubagentsPerSession {
+		return fmt.Errorf("subagent limit reached (%d per session); do the remaining work directly in this conversation", maxSubagentsPerSession)
+	}
+	a.subagentsSpawned++
+	return nil
+}
+
+// shareModelMetadata seeds a child with the parent's already-fetched model
+// catalog and pricing so each spawn doesn't re-fetch them.
+func (a *Agent) shareModelMetadata(child *Agent) {
+	a.modelMetadataMu.RLock()
+	loaded := a.modelMetadataLoaded
+	responses := maps.Clone(a.responsesModels)
+	providerUsage := maps.Clone(a.providerUsageModels)
+	a.modelMetadataMu.RUnlock()
+	if !loaded {
+		return
+	}
+	child.modelMetadataMu.Lock()
+	child.responsesModels = responses
+	child.providerUsageModels = providerUsage
+	child.modelMetadataLoaded = true
+	child.modelMetadataMu.Unlock()
+	child.usage.SetPricing(a.usage.PricingSnapshot())
+}
+
+// Subagent returns the live child agent for id as an AgentRunner, or nil.
+func (a *Agent) Subagent(id string) tui.AgentRunner {
+	a = a.subagentRoot()
+	a.subagentsMu.Lock()
+	child := a.subagents[id]
+	a.subagentsMu.Unlock()
+	if child == nil {
+		return nil // explicit: never wrap a nil *Agent in a non-nil interface
+	}
+	return child
+}
+
+// Subagents lists the session root's live children in spawn order.
+func (a *Agent) Subagents() []tui.SubagentInfo {
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	defer root.subagentsMu.Unlock()
+	ids := slices.SortedFunc(maps.Keys(root.subagents), compareTaskIds)
+	out := make([]tui.SubagentInfo, 0, len(ids))
+	for _, id := range ids {
+		child := root.subagents[id]
+		info := tui.SubagentInfo{ID: id, Description: id, Color: child.agentColor}
+		if s := child.session; s != nil {
+			if s.Description != "" {
+				info.Description = s.Description
+			}
+			info.AgentType = s.AgentType
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+// StopSubagent cancels the child's in-flight turn (its initial task or a
+// user-prompted turn started on the same context).
+func (a *Agent) StopSubagent(id string) {
+	a = a.subagentRoot()
+	a.subagentsMu.Lock()
+	cancel := a.subagentCancels[id]
+	a.subagentsMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// StopAllSubagents cancels every registered child's in-flight turn.
+func (a *Agent) StopAllSubagents() {
+	a = a.subagentRoot()
+	a.subagentsMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(a.subagentCancels))
+	for _, c := range a.subagentCancels {
+		cancels = append(cancels, c)
+	}
+	a.subagentsMu.Unlock()
+	for _, c := range cancels {
+		c()
+	}
+}
+
+// ClearSubagents stops every child and forgets it, releasing retained
+// conversation histories, resetting the per-session spawn budget, and reaping
+// isolated worktrees that hold no work; used by /clear so the fresh
+// conversation starts with a clean slate.
+func (a *Agent) ClearSubagents() {
+	a = a.subagentRoot()
+	a.subagentsMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(a.subagentCancels))
+	for _, c := range a.subagentCancels {
+		cancels = append(cancels, c)
+	}
+	children := slices.Collect(maps.Values(a.subagents))
+	worktrees := a.subagentWorktrees
+	a.subagents = nil
+	a.subagentCancels = nil
+	a.subagentsSpawned = 0
+	a.pendingResults = nil
+	a.subagentWorktrees = nil
+	a.subagentEpoch++
+	a.subagentsMu.Unlock()
+	// Detach before cancelling: a child whose final request is already in flight
+	// still reports its usage, and the session it belonged to is gone — those
+	// tokens must not land on the freshly reset totals.
+	for _, child := range children {
+		if child.usage != nil {
+			child.usage.SetRollup(nil)
+		}
+	}
+	for _, c := range cancels {
+		c()
+	}
+	// Reap only after the canceled children actually stop: cancellation lands
+	// at the child's next context check, and deleting a worktree under a
+	// still-writing child would race its in-flight tool. Off-thread so /clear
+	// stays responsive.
+	workspace := a.workspace
+	go func() {
+		for _, child := range children {
+			child.WaitForTurnTimeout(subagentReapWait)
+		}
+		for _, wt := range worktrees {
+			removeSubagentWorktreeIfClean(workspace, wt)
+		}
+	}()
+}
+
+// reapCleanSubagentWorktrees removes isolated worktrees holding no work while
+// leaving the children registered; used at session close, where dirty worktrees
+// must survive as the only copy of an isolated child's changes.
+func (a *Agent) reapCleanSubagentWorktrees() {
+	a.subagentsMu.Lock()
+	worktrees := a.subagentWorktrees
+	children := slices.Collect(maps.Values(a.subagents))
+	a.subagentWorktrees = nil
+	a.subagentsMu.Unlock()
+	if len(worktrees) == 0 {
+		return
+	}
+	// Removing a worktree under a still-writing child would race its in-flight
+	// tool, so stop the children and let their turns unwind first — the same
+	// ordering /clear uses, but inline: the process is exiting behind this call.
+	a.StopAllSubagents()
+	// A turn started from the switcher registers its cancel only on the TUI
+	// session (gone by now), so StopAllSubagents can't reach it; bound the wait
+	// so exit can't hang on such a child. removeSubagentWorktreeIfClean still
+	// refuses any worktree with uncommitted work, so a child that outlasts the
+	// deadline keeps its tree rather than losing it.
+	for _, child := range children {
+		child.WaitForTurnTimeout(subagentReapWait)
+	}
+	for _, wt := range worktrees {
+		removeSubagentWorktreeIfClean(a.workspace, wt)
+	}
+}
+
+// subagentReapWait bounds how long session close waits for a child's turn to
+// unwind before reaping worktrees, so a wedged child can't hang process exit.
+const subagentReapWait = 5 * time.Second
+
+// emitSubagent forwards a subagent progress event onto the active turn's event
+// channel when one is streaming; a background child running after the turn
+// ended — or whose send lost to the turn's teardown — delivers out-of-band to
+// the TUI instead.
+func (a *Agent) emitSubagent(ev AgentStreamEvent) {
+	// The lock is held across the call so the turn goroutine can clear the
+	// hook under it before closing its channel (no send-on-closed). Holding
+	// it cannot wedge: teardown cancels the send context before waiting on
+	// this mutex, aborting any in-flight blocked send.
+	a.subagentEmitMu.Lock()
+	if emit := a.subagentEmit; emit != nil {
+		delivered := emit(ev)
+		a.subagentEmitMu.Unlock()
+		if delivered {
+			return
+		}
+	} else {
+		a.subagentEmitMu.Unlock()
+	}
+	if a.uiSend != nil {
+		a.uiSend(tui.SubagentEventMsg{
+			Type:        ev.Type,
+			ID:          ev.ID,
+			Description: ev.Name,
+			Action:      ev.Content,
+			Summary:     ev.Result,
+			IsError:     ev.IsError,
+			Background:  ev.Background,
+			Color:       ev.Color,
+			Interim:     ev.Interim,
+			AgentType:   ev.AgentType,
+		})
+	}
+}
+
+// hasSubagentEventSurface reports whether an event this agent emits would reach
+// a renderer: the active streaming turn's channel, or the TUI out-of-band.
+func (a *Agent) hasSubagentEventSurface() bool {
+	a.subagentEmitMu.Lock()
+	defer a.subagentEmitMu.Unlock()
+	return a.subagentEmit != nil || a.uiSend != nil
+}
+
+func (a *Agent) setSubagentEmit(emit func(AgentStreamEvent) bool) {
+	a.subagentEmitMu.Lock()
+	a.subagentEmit = emit
+	a.subagentEmitMu.Unlock()
+}

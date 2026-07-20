@@ -3,11 +3,21 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
+	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
+
+// Dialogs gate answer keys behind a real-time grace window; tests press keys
+// the instant a dialog appears, so the suite zeroes it and the grace tests
+// opt back in.
+func TestMain(m *testing.M) {
+	confirmKeyGrace = 0
+	os.Exit(m.Run())
+}
 
 // stubAgent is a no-op AgentRunner for exercising the TUI's view/update layer.
 type stubAgent struct {
@@ -38,6 +48,7 @@ type stubAgent struct {
 	attribution        bool
 	autoScrollDisabled bool // AutoScrollEnabled defaults on, so track the off state
 	reduceMotion       bool
+	mouseClicks        bool
 
 	mcpServers     []MCPServerInfo
 	reconnected    []string        // captures ReconnectMCPServer calls
@@ -46,6 +57,20 @@ type stubAgent struct {
 	promptText     string   // returned by ResolveMCPPrompt
 	promptErr      error    // returned by ResolveMCPPrompt
 	promptResolved []string // captures ResolveMCPPrompt invocations as "name|args"
+
+	subagentsByID  map[string]AgentRunner // returned by Subagent
+	subagentInfos  []SubagentInfo         // returned by Subagents
+	pendingWork    bool                   // returned by PendingSubagentWork
+	username       string                 // returned by Username/FetchUsername
+	turnPrompts    []string               // captures RunTurnStreaming prompts
+	subDisabled    bool                   // subagent /settings state
+	subConcurrency int
+	subDepth       int
+	subModel       string
+	retentionDays  int
+	stopped        []string // captures StopSubagent calls
+	stopAllCount   int      // captures StopAllSubagents calls
+	clearedCount   int      // captures ClearSubagents calls
 }
 
 func (s *stubAgent) RunShellCommand(_ context.Context, command string) (string, error) {
@@ -56,7 +81,8 @@ func (s *stubAgent) RunShellCommand(_ context.Context, command string) (string, 
 	return "stub-output", nil
 }
 
-func (s *stubAgent) RunTurnStreaming(context.Context, string, ...ImageAttachment) <-chan any {
+func (s *stubAgent) RunTurnStreaming(_ context.Context, prompt string, _ ...ImageAttachment) <-chan any {
+	s.turnPrompts = append(s.turnPrompts, prompt)
 	ch := make(chan any)
 	close(ch)
 	return ch
@@ -98,6 +124,8 @@ func (s *stubAgent) AttributionEnabled() bool  { return s.attribution }
 func (s *stubAgent) SetAttribution(v bool)     { s.attribution = v }
 func (s *stubAgent) AutoScrollEnabled() bool   { return !s.autoScrollDisabled }
 func (s *stubAgent) SetAutoScroll(v bool)      { s.autoScrollDisabled = !v }
+func (s *stubAgent) MouseClicksEnabled() bool  { return s.mouseClicks }
+func (s *stubAgent) SetMouseClicks(v bool)     { s.mouseClicks = v }
 func (s *stubAgent) ReduceMotionEnabled() bool { return s.reduceMotion }
 func (s *stubAgent) SetReduceMotion(v bool)    { s.reduceMotion = v }
 func (s *stubAgent) HandleSlashCommand(context.Context, string, string) (string, error) {
@@ -162,3 +190,26 @@ func (s *stubAgent) ResolveMCPPrompt(_ context.Context, name, args string) (stri
 	s.promptResolved = append(s.promptResolved, name+"|"+args)
 	return s.promptText, s.promptErr
 }
+func (s *stubAgent) Subagent(id string) AgentRunner       { return s.subagentsByID[id] }
+func (s *stubAgent) Subagents() []SubagentInfo            { return s.subagentInfos }
+func (s *stubAgent) PendingSubagentWork() bool            { return s.pendingWork }
+func (s *stubAgent) Username() string                     { return s.username }
+func (s *stubAgent) FetchUsername(context.Context) string { return s.username }
+func (s *stubAgent) SubagentsDisabled() bool              { return s.subDisabled }
+func (s *stubAgent) SetSubagentsDisabled(v bool)          { s.subDisabled = v }
+func (s *stubAgent) SubagentConcurrency() int {
+	if s.subConcurrency == 0 {
+		return 10
+	}
+	return s.subConcurrency
+}
+func (s *stubAgent) SetSubagentConcurrency(n int)  { s.subConcurrency = n }
+func (s *stubAgent) SubagentDepthLimit() int       { return max(s.subDepth, 1) }
+func (s *stubAgent) SetSubagentDepthLimit(n int)   { s.subDepth = n }
+func (s *stubAgent) SubagentModel() string         { return s.subModel }
+func (s *stubAgent) SetSubagentModel(m string)     { s.subModel = m }
+func (s *stubAgent) SessionRetentionDays() int     { return s.retentionDays }
+func (s *stubAgent) SetSessionRetentionDays(n int) { s.retentionDays = n }
+func (s *stubAgent) StopSubagent(id string)        { s.stopped = append(s.stopped, id) }
+func (s *stubAgent) StopAllSubagents()             { s.stopAllCount++ }
+func (s *stubAgent) ClearSubagents()               { s.clearedCount++ }

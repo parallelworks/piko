@@ -45,6 +45,8 @@ type resultTool interface {
 type ToolRegistry struct {
 	mu               sync.RWMutex
 	tools            map[string]ToolImpl
+	only             map[string]bool // when non-nil, registration is limited to these names
+	deny             map[string]bool // names removed from whatever would register; wins over only
 	workspace        string
 	engine           *permissions.Engine
 	confirmDangerous func(command, reason string) (allowed bool, feedback string)
@@ -58,6 +60,18 @@ type ToolRegistryConfig struct {
 	AskUser          AskUserFunc
 	ExtraTools       []ToolImpl // tools from external sources (e.g. MCP servers)
 	AddDirs          []string   // extra directories approved for outside-workspace reads
+	// ApprovedReadDirs/ApprovedWriteDirs are the agent-owned runtime approval
+	// sets. When set they are used directly (shared by reference), so approvals
+	// survive a registry rebuild; AddDirs is only consulted when the former is nil.
+	ApprovedReadDirs  map[string]bool
+	ApprovedWriteDirs map[string]bool
+	SpawnSubagent     SpawnSubagentFunc
+	DisableTask       bool                      // omit the Task tool so a subagent can't spawn nested subagents
+	ChildrenNestable  bool                      // children spawned here get their own Task tool (deep subagentDepth)
+	AgentTypes        map[string]AgentDef       // custom subagent types enumerated by the Task tool
+	OnlyTools         []string                  // restrict the registry to these tool names (agent-type scoping)
+	DenyTools         []string                  // remove these tool names from whatever would register (agent-type denylist)
+	SendToMain        func(message string) bool // child-only: enables the SendMessage tool targeting the root session; reports whether it was accepted
 }
 
 // NewToolRegistry creates a registry with all built-in tools.
@@ -68,44 +82,122 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		engine:           cfg.Engine,
 		confirmDangerous: cfg.ConfirmDangerous,
 	}
+	if len(cfg.OnlyTools) > 0 {
+		r.only = make(map[string]bool, len(cfg.OnlyTools))
+		for _, name := range cfg.OnlyTools {
+			r.only[name] = true
+		}
+	}
+	if len(cfg.DenyTools) > 0 {
+		r.deny = make(map[string]bool, len(cfg.DenyTools))
+		for _, name := range cfg.DenyTools {
+			r.deny[name] = true
+		}
+	}
 	r.register(&BashTool{
 		workspace:        cfg.Workspace,
 		engine:           cfg.Engine,
 		ConfirmDangerous: cfg.ConfirmDangerous,
 	})
+	readDirs := cfg.ApprovedReadDirs
+	if readDirs == nil {
+		readDirs = approvedDirSet(cfg.AddDirs)
+	}
+	writeDirs := cfg.ApprovedWriteDirs
+	if writeDirs == nil {
+		writeDirs = map[string]bool{}
+	}
 	r.register(&ReadFileTool{
 		workspace:    cfg.Workspace,
 		engine:       cfg.Engine,
 		confirm:      cfg.ConfirmDangerous,
-		approvedDirs: approvedDirSet(cfg.AddDirs),
+		approvedDirs: readDirs,
 	})
-	r.register(&WriteFileTool{workspace: cfg.Workspace})
-	r.register(&EditFileTool{workspace: cfg.Workspace})
+	writeAuth := outsideWriteAuth{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, approvedDirs: writeDirs}
+	r.register(&WriteFileTool{workspace: cfg.Workspace, outsideWriteAuth: writeAuth})
+	r.register(&EditFileTool{workspace: cfg.Workspace, outsideWriteAuth: writeAuth})
 	r.register(&GlobTool{workspace: cfg.Workspace})
 	r.register(&GrepTool{workspace: cfg.Workspace})
 	r.register(&AskUserTool{askUser: cfg.AskUser})
 	r.register(&TodoWriteTool{})
 	r.register(&WebFetchTool{})
+	if !cfg.DisableTask {
+		r.register(&TaskTool{spawn: cfg.SpawnSubagent, types: cfg.AgentTypes, nestable: cfg.ChildrenNestable})
+	}
+	if cfg.SendToMain != nil {
+		r.register(&SendMessageTool{send: cfg.SendToMain})
+	}
 	for _, t := range cfg.ExtraTools {
 		r.register(t)
 	}
 	return r
 }
 
+// inheritRuntimeState carries tool-owned runtime state that must outlive a
+// rebuild — the todo list and Bash's out-of-workspace approvals — from the
+// previous registry, mirroring how ApprovedRead/WriteDirs are threaded in. Both
+// maps are read under their own lock: a mid-session rebuild (a subagent settings
+// toggle) can race a background MCP-server disable mutating prev.
+func (r *ToolRegistry) inheritRuntimeState(prev *ToolRegistry) {
+	if prev == nil {
+		return
+	}
+	oldTodo, _ := prev.tool("TodoWrite").(*TodoWriteTool)
+	oldBash, _ := prev.tool("Bash").(*BashTool)
+	if cur, ok := r.tool("TodoWrite").(*TodoWriteTool); ok && oldTodo != nil {
+		cur.adopt(oldTodo)
+	}
+	if cur, ok := r.tool("Bash").(*BashTool); ok && oldBash != nil && oldBash.approvedDirs != nil {
+		cur.approvedDirs = oldBash.approvedDirs
+	}
+}
+
+// tool returns the registered tool by name under the registry lock, or nil.
+func (r *ToolRegistry) tool(name string) ToolImpl {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.tools[name]
+}
+
 func (r *ToolRegistry) register(t ToolImpl) {
+	if r.deny[t.Name()] {
+		return
+	}
+	if r.only != nil && !r.only[t.Name()] {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.tools[t.Name()] = t
 }
 
 // AddTools registers tools discovered after construction (e.g. from MCP servers
-// that finished connecting in the background). Safe to call concurrently.
+// that finished connecting in the background), applying the same only/deny
+// scoping as construction-time registration. Safe to call concurrently.
 func (r *ToolRegistry) AddTools(tools []ToolImpl) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	for _, t := range tools {
-		r.tools[t.Name()] = t
+		r.register(t)
 	}
+}
+
+// has reports whether a tool is registered, under the registry lock.
+func (r *ToolRegistry) has(name string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.tools[name]
+	return ok
+}
+
+// snapshot returns the registered tools as a slice, under the registry lock, so
+// callers can iterate without racing a concurrent AddTools/RemoveTools.
+func (r *ToolRegistry) snapshot() []ToolImpl {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]ToolImpl, 0, len(r.tools))
+	for _, t := range r.tools {
+		out = append(out, t)
+	}
+	return out
 }
 
 // RemoveTools unregisters tools by name (e.g. when an MCP server is disabled).
@@ -115,6 +207,15 @@ func (r *ToolRegistry) RemoveTools(names []string) {
 	for _, n := range names {
 		delete(r.tools, n)
 	}
+}
+
+// nonNilDirSet guarantees a non-nil map so it can be shared across registry
+// rebuilds and accumulate runtime approvals in place.
+func nonNilDirSet(set map[string]bool) map[string]bool {
+	if set == nil {
+		return map[string]bool{}
+	}
+	return set
 }
 
 // approvedDirSet canonicalizes --add-dir entries into the approved-dirs set.

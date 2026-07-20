@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
 const attributionMarker = "Generated with [pw code](https://parallelworks.com)"
@@ -39,6 +40,7 @@ func TestBuildSystemPromptOmitsAttributionWhenDisabled(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(`{"includeCoAuthoredBy": false}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	settings.SaveWorkspaceSettingsTrust(ws, true)
 
 	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, newTestRegistry(ws))
 	if !strings.Contains(prompt, "You are a coding agent") {
@@ -46,6 +48,44 @@ func TestBuildSystemPromptOmitsAttributionWhenDisabled(t *testing.T) {
 	}
 	if strings.Contains(prompt, attributionMarker) {
 		t.Error("expected no attribution instruction when includeCoAuthoredBy is false")
+	}
+}
+
+// The delegation block is read every turn by agents that may not have
+// background tasks (one-shot runs and nested spawners always block) and whose
+// fork type does inherit the conversation, so it must not promise either.
+func TestBuildSystemPromptDelegationMatchesTaskBehavior(t *testing.T) {
+	setTestHome(t)
+
+	ws := t.TempDir()
+	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, newTestRegistry(ws))
+	if !strings.Contains(prompt, "# Delegating to Subagents") {
+		t.Fatal("expected the delegation block when the Task tool is registered")
+	}
+	if !strings.Contains(prompt, "except fork") {
+		t.Error("fork continues this conversation; the fresh-context claim must carve it out")
+	}
+	if strings.Contains(prompt, "Tasks run in the background by default") {
+		t.Error("background is forced off for one-shot and nested runs; the block must not promise it")
+	}
+}
+
+func TestBuildSystemPromptOmitsDelegationWithoutTaskTool(t *testing.T) {
+	setTestHome(t)
+
+	ws := t.TempDir()
+	tools := NewToolRegistry(ToolRegistryConfig{
+		Workspace:   ws,
+		Engine:      permissions.NewEngine(permissions.ModeReadOnly, nil),
+		DisableTask: true,
+	})
+
+	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, tools)
+	if !strings.Contains(prompt, "You are a coding agent") {
+		t.Fatal("system prompt did not render; the absence assertion would be vacuous")
+	}
+	if strings.Contains(prompt, "# Delegating to Subagents") {
+		t.Error("expected no delegation block when the Task tool is withheld")
 	}
 }
 

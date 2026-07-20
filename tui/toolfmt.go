@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -19,6 +20,32 @@ func askQuestionFromArgs(argsJSON string) string {
 	}
 	_ = json.Unmarshal([]byte(argsJSON), &a)
 	return a.Question
+}
+
+// taskCallFromArgs recovers a Task call's display label the way the tool
+// itself does — the description, else the clipped prompt — plus its custom
+// agent type.
+func taskCallFromArgs(argsJSON string) (description, agentType string) {
+	var a struct {
+		Description  string `json:"description"`
+		Prompt       string `json:"prompt"`
+		SubagentType string `json:"subagent_type"`
+	}
+	_ = json.Unmarshal([]byte(argsJSON), &a)
+	if a.Description == "" {
+		a.Description = clip(a.Prompt, 40)
+	}
+	return a.Description, a.SubagentType
+}
+
+// firstNonEmptyLine clips a report to its first non-blank line.
+func firstNonEmptyLine(text string, max int) string {
+	for line := range strings.SplitSeq(text, "\n") {
+		if s := strings.TrimSpace(line); s != "" {
+			return clip(s, max)
+		}
+	}
+	return ""
 }
 
 // summarizeToolArgs renders a compact argument summary, omitting large/noisy fields like file contents.
@@ -83,6 +110,51 @@ func hyperlink(uri, text string) string {
 	return ansi.SetHyperlink(uri) + text + ansi.ResetHyperlink()
 }
 
+// sanitizeLabel makes model-controlled text safe for UI chrome: newlines and
+// tabs flatten to spaces, and remaining control/escape characters are stripped
+// so the text cannot move the cursor or spoof other rows.
+func sanitizeLabel(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return ' '
+		case r < 0x20 || r == 0x7f:
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// sanitizePanelText makes model-controlled multi-line text safe for footer
+// panels: newlines survive for wrapping, tabs flatten to spaces, and every
+// other control/escape character is stripped so a hostile command cannot move
+// the cursor, overwrite rendered rows, or hide its own tail from the user.
+func sanitizePanelText(s string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\t':
+			return ' '
+		case r == '\n':
+			return r
+		case r < 0x20 || r == 0x7f:
+			return -1
+		}
+		return r
+	}, s)
+}
+
+// Clip truncates to max runes with an ellipsis, for label-length strings
+// anywhere in the CLI.
+func Clip(s string, max int) string { return clip(s, max) }
+
+// SummarizeToolArgs renders a compact one-line tool-argument summary, for the
+// non-interactive (-p) output to match the transcript's tool header.
+func SummarizeToolArgs(argsJSON string) string { return summarizeToolArgs(argsJSON) }
+
+// SummarizeToolResult condenses a tool result to one line, for the
+// non-interactive (-p) output to match the collapsed transcript block.
+func SummarizeToolResult(result string) string { return summarizeToolResult(result) }
+
 // clip shortens s to at most max runes, appending an ellipsis when truncated. It
 // is rune-aware so it never splits a multi-byte UTF-8 character mid-sequence.
 func clip(s string, max int) string {
@@ -109,4 +181,24 @@ func summarizeToolResult(result string) string {
 		return fmt.Sprintf("%s  (+%d lines)", first, len(lines)-1)
 	}
 	return first
+}
+
+// AgentColorNames lists every renderable agent color, ordered for
+// auto-assignment (red last so it keeps its error connotation longest).
+// agentColorStyle must resolve each entry.
+var AgentColorNames = []string{"blue", "green", "yellow", "purple", "cyan", "orange", "pink", "red"}
+
+var agentColorCodes = map[string]string{
+	"red": "9", "blue": "12", "green": "10", "yellow": "11",
+	"purple": "13", "orange": "208", "pink": "213", "cyan": "14",
+}
+
+// agentColorStyle maps an agent definition's color name to a foreground style;
+// unknown or empty names report false and use the default styling.
+func agentColorStyle(name string) (lipgloss.Style, bool) {
+	code, ok := agentColorCodes[name]
+	if !ok {
+		return lipgloss.Style{}, false
+	}
+	return lipgloss.NewStyle().Foreground(lipgloss.Color(code)), true
 }

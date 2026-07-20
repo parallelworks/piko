@@ -1,20 +1,25 @@
 package code
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcp"
@@ -26,6 +31,7 @@ import (
 	"github.com/parallelworks/core/internal/banner"
 	parallelworks "github.com/parallelworks/sdk/go/v7" //nolint:revive // needed for ChatMessage type
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 )
 
 var (
@@ -39,6 +45,12 @@ var (
 	flagOutputFormat   string
 	flagResume         string // local session resume
 	flagNoTools        bool
+	flagAgent          string
+	flagAgents         string
+
+	// Resolved per invocation from the definition files plus --agents/--agent.
+	agentTypes   map[string]AgentDef
+	mainAgentDef *AgentDef
 )
 
 // Cmd is the top-level `pw code` command.
@@ -92,6 +104,8 @@ func init() {
 	// Allow `--resume` with no value to open the interactive session picker.
 	Cmd.Flags().Lookup("resume").NoOptDefVal = resumePickSentinel
 	Cmd.Flags().BoolVar(&flagNoTools, "no-tools", false, "Disable tool calling (chat-only mode)")
+	Cmd.Flags().StringVar(&flagAgent, "agent", "", "Run a custom agent definition as the main session (a name from .agents/agents)")
+	Cmd.Flags().StringVar(&flagAgents, "agents", "", "Ad-hoc agent definitions as JSON keyed by name, merged over the definition files")
 }
 
 // resumePickSentinel is the value of --resume when given without an argument.
@@ -133,6 +147,49 @@ func resolveWorkspace(flag string) (string, error) {
 	return ws, nil
 }
 
+// promptWorkspaceSettingsTrust asks once per content whether the workspace's
+// settings files may apply, and saves the answer; editing the files asks
+// again. Non-interactive runs leave undecided content ignored rather than
+// hanging on a prompt.
+func promptWorkspaceSettingsTrust(ws string) {
+	if settings.LoadCode().WorkspaceTrustDecided(ws) {
+		return
+	}
+	files := settings.WorkspaceSettingsPaths(ws)
+	if flagPrompt != "" || !term.IsTerminal(int(os.Stdin.Fd())) {
+		fmt.Fprintln(os.Stderr, "Ignoring workspace configuration files (not yet approved; launch interactively to decide):")
+		for _, f := range files {
+			fmt.Fprintln(os.Stderr, "  "+f)
+		}
+		return
+	}
+	fmt.Println("This workspace has configuration files pw code has not applied before:")
+	for _, f := range files {
+		fmt.Println("  " + f)
+	}
+	fmt.Println("They can set the permission mode, pre-approve tools, add MCP servers, and define agents and slash commands.")
+	fmt.Print("Apply them? [y/N] ")
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	answer := strings.ToLower(strings.TrimSpace(line))
+	allow := answer == "y" || answer == "yes"
+	settings.SaveWorkspaceSettingsTrust(ws, allow)
+	if !allow {
+		fmt.Println("Ignoring them; the answer is saved and asked again if the files change.")
+	}
+}
+
+// definitionWorkspace returns ws only once the user approved its current
+// content. Repo-supplied agent and slash-command definitions become agent
+// instructions — a description reaches the Task tool schema, a body becomes a
+// system prompt, and a command file can shadow a built-in one — so they wait on
+// the same approval as the settings files. User-level definitions always load.
+func definitionWorkspace(c settings.CodeSettings, ws string) string {
+	if c.WorkspaceTrusted(ws) {
+		return ws
+	}
+	return ""
+}
+
 func run(cmd *cobra.Command, args []string) error {
 	// `--resume` with NoOptDefVal causes a space-separated id to land as a positional; reclaim it before treating remaining args as the model.
 	if flagResume == resumePickSentinel && len(args) > 0 && isSessionRef(args[0]) {
@@ -156,8 +213,43 @@ func run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Load config files.
+	// Load config files, asking about not-yet-approved workspace settings first.
+	promptWorkspaceSettingsTrust(ws)
 	settings := LoadSettings(ws)
+
+	defsWorkspace := definitionWorkspace(settings, ws)
+
+	// Resolve agent definitions and, with --agent, run one as the main session:
+	// its model and permission mode fill in when no flag overrides them.
+	agentTypes = LoadAgentDefs(defsWorkspace)
+	if flagAgents != "" {
+		adhoc, err := ParseAgentDefsJSON(flagAgents)
+		if err != nil {
+			return err
+		}
+		maps.Copy(agentTypes, adhoc)
+	}
+	// "fork" is the builtin conversation-fork type: a definition by that name
+	// would be advertised but silently skipped at spawn, dropping every
+	// restriction it declares.
+	if _, ok := agentTypes["fork"]; ok {
+		delete(agentTypes, "fork")
+		fmt.Fprintln(os.Stderr, `Warning: ignoring agent definition "fork": the name is reserved for the builtin conversation fork`)
+	}
+	mainAgentDef = nil
+	if flagAgent != "" {
+		def, ok := agentTypes[flagAgent]
+		if !ok {
+			return fmt.Errorf("unknown agent %q; available: %s", flagAgent, strings.Join(slices.Sorted(maps.Keys(agentTypes)), ", "))
+		}
+		mainAgentDef = &def
+		if flagModel == "" && def.Model != "" {
+			flagModel = def.Model
+		}
+		if def.InitialPrompt != "" && flagPrompt != "" {
+			flagPrompt = def.InitialPrompt + "\n\n" + flagPrompt
+		}
+	}
 
 	// Apply config defaults for unset flags.
 	if flagModel == "" && settings.Model != "" {
@@ -166,7 +258,8 @@ func run(cmd *cobra.Command, args []string) error {
 	if flagAllocation == "" && settings.Allocation != "" {
 		flagAllocation = settings.Allocation
 	}
-	if flagPermissionMode == "" {
+	userSetPermissionMode := flagPermissionMode != ""
+	if !userSetPermissionMode {
 		if settings.PermissionMode != "" {
 			flagPermissionMode = settings.PermissionMode
 		} else {
@@ -181,6 +274,25 @@ func run(cmd *cobra.Command, args []string) error {
 	mode, ok := permissions.ParseMode(flagPermissionMode)
 	if !ok {
 		return fmt.Errorf("invalid permission mode %q. Must be: read-only, accept-edits, bypass-permissions, plan", flagPermissionMode)
+	}
+	if mainAgentDef != nil && mainAgentDef.Isolation != "" {
+		// The main session runs in the user's cwd; an isolated worktree would hide
+		// all its work. Reject rather than silently ignore, so a definition written
+		// to be sandboxed doesn't run against the real tree at its declared mode.
+		return fmt.Errorf("agent %q declares isolation %q, which is not supported for the main session (--agent); use it only as a subagent type", flagAgent, mainAgentDef.Isolation)
+	}
+	if mainAgentDef != nil && mainAgentDef.PermissionMode != "" {
+		requested, ok := permissions.ParseMode(mainAgentDef.PermissionMode)
+		if !ok {
+			return fmt.Errorf("agent %q has invalid permissionMode %q. Must be: read-only, accept-edits, bypass-permissions, plan", flagAgent, mainAgentDef.PermissionMode)
+		}
+		// The definition's mode is a request clamped to the authority the user
+		// configured (flag, settings, or the default), matching the subagent
+		// invariant: a repo-shipped definition can narrow the session but never
+		// raise it. Clamp is monotone, so applying it even when the user set the
+		// mode explicitly only ever lowers authority — never widens it — and
+		// keeps a read-only definition read-only under --permission-mode bypass.
+		mode = permissions.Clamp(requested, mode)
 	}
 
 	if flagOutputFormat != "text" && flagOutputFormat != "json" {
@@ -203,6 +315,11 @@ func run(cmd *cobra.Command, args []string) error {
 	var resumeMessages []ChatMessageAlias
 	var resumeSession *Session
 	if flagResume != "" && !resumePicker {
+		// The ref becomes a path under the session store, for the read and for
+		// every later append, so anything but a real session id is refused.
+		if !isSessionRef(flagResume) {
+			return fmt.Errorf("invalid session %q: pass a session id, 'latest', or --resume with no value to pick from a list", flagResume)
+		}
 		sessionId := flagResume
 		if sessionId == "latest" {
 			sessionId = LatestSessionId()
@@ -220,12 +337,20 @@ func run(cmd *cobra.Command, args []string) error {
 		if flagModel == "" {
 			flagModel = session.Model
 		}
-		fmt.Printf("Resuming session %s (%d messages)\n", resumeSessionId, len(resumeMessages))
+		// Diagnostic, not result: stderr keeps -p stdout clean (the alt-screen
+		// wipes it in interactive mode either way).
+		fmt.Fprintf(os.Stderr, "Resuming session %s (%d messages)\n", resumeSessionId, len(resumeMessages))
 	}
 
 	sessionId := resumeSessionId
 	if sessionId == "" {
 		sessionId = NewSessionId()
+	}
+
+	// The picker path enumerates every session the sweep could delete out from
+	// under it — and the user is there to resume one — so sweep on other paths.
+	if !resumePicker {
+		go CleanupOldSessions(settings.SessionRetentionDays, resumeSessionId)
 	}
 
 	// One-shot mode with prompt flag.
@@ -240,7 +365,14 @@ func run(cmd *cobra.Command, args []string) error {
 		if chats.IsOrgModel(flagModel) && flagAllocation == "" {
 			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s code' without --prompt to browse available allocations interactively.", lib.ProgramName())
 		}
-		return runOneShot(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages, settings.MCPServers)
+		return runOneShot(ctx, runConfig{
+			client: sdkClient, workspace: ws, mode: mode, allowedTools: allowedTools,
+			compactAt: settings.CompactAt, maxTurnTokens: settings.MaxTurnTokens,
+			subagentDepth: settings.SubagentDepth, disableSubagents: settings.SubagentsDisabled(),
+			subagentConcurrency: settings.SubagentConcurrency, sessionId: sessionId,
+			resumeSession: resumeSession, resumeMessages: resumeMessages,
+			mcpServers: settings.MCPServers, defsWorkspace: defsWorkspace,
+		})
 	}
 
 	// Interactive TUI mode.
@@ -249,7 +381,15 @@ func run(cmd *cobra.Command, args []string) error {
 	// terminal prompt can cancel that prompt without tearing down the session.
 	ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGTERM)
 	defer stop()
-	return runInteractive(ctx, sdkClient, ws, mode, allowedTools, settings.CompactAt, settings.MaxTurnTokens, sessionId, resumeSession, resumeMessages, resumePicker, settings.MCPServers)
+	return runInteractive(ctx, runConfig{
+		client: sdkClient, workspace: ws, mode: mode, allowedTools: allowedTools,
+		compactAt: settings.CompactAt, maxTurnTokens: settings.MaxTurnTokens,
+		subagentDepth: settings.SubagentDepth, disableSubagents: settings.SubagentsDisabled(),
+		subagentConcurrency: settings.SubagentConcurrency, sessionId: sessionId,
+		resumeSession: resumeSession, resumeMessages: resumeMessages,
+		resumePicker: resumePicker, mcpServers: settings.MCPServers,
+		defsWorkspace: defsWorkspace,
+	})
 }
 
 // ChatMessageAlias is re-exported for session loading.
@@ -290,55 +430,130 @@ func slashCommandInfos(custom map[string]CustomCommand) []tui.SlashCommandInfo {
 	return infos
 }
 
-func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeSession *Session, resumeMessages []ChatMessageAlias, mcpServers map[string]settings.MCPServerConfig) error {
-	agent := NewAgent(AgentConfig{
-		Client:        sdkClient,
-		Model:         flagModel,
-		Allocation:    flagAllocation,
-		Workspace:     ws,
-		Mode:          mode,
-		AllowedTools:  allowedTools,
-		AddDirs:       flagAddDirs,
-		SessionId:     sessionId,
-		CompactAt:     compactAt,
-		MaxTurnTokens: maxTurnTokens,
-		DisableTools:  flagNoTools,
-		MCPServers:    mcpServers,
-		MCPConfigPath: MCPConfigPath(ws),
+// runConfig carries the resolved startup configuration into the one-shot and
+// interactive runners as named fields, so no call site can transpose the
+// adjacent numeric and boolean settings.
+type runConfig struct {
+	client              *parallelworks.Client
+	workspace           string
+	mode                permissions.Mode
+	allowedTools        []string
+	compactAt           int64
+	maxTurnTokens       int64
+	subagentDepth       int
+	disableSubagents    bool
+	subagentConcurrency int
+	sessionId           string
+	resumeSession       *Session
+	resumeMessages      []ChatMessageAlias
+	resumePicker        bool
+	mcpServers          map[string]settings.MCPServerConfig
+	// defsWorkspace is the workspace only when its definition files are
+	// approved; empty leaves repo-supplied agents and commands unloaded.
+	defsWorkspace string
+}
+
+var (
+	oneShotDotStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("4")) // blue tool dot, matching the transcript
+	oneShotNameStyle   = lipgloss.NewStyle().Bold(true)
+	oneShotGutterStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8")) // dim gutter + result
+)
+
+// oneShotColor colorizes -p progress only when stderr is a terminal, so a
+// redirected log (`2>file`) never captures escape codes.
+var oneShotColor bool
+
+// decorate strips styling when the diagnostic stream is not a terminal.
+func decorate(s string) string {
+	if oneShotColor {
+		return s
+	}
+	return ansi.Strip(s)
+}
+
+// oneShotToolHeader renders a tool call for -p diagnostic output in the
+// interactive transcript's own style: "● Name(summary)", naming the subagent
+// for Task.
+func oneShotToolHeader(name, args string) string {
+	if name == "Task" {
+		return decorate(oneShotDotStyle.Render("●") + " " + oneShotNameStyle.Render(taskToolLabel(args)))
+	}
+	label := oneShotNameStyle.Render(name)
+	if s := tui.SummarizeToolArgs(args); s != "" {
+		label += oneShotGutterStyle.Render("(" + s + ")")
+	}
+	return decorate(oneShotDotStyle.Render("●") + " " + label)
+}
+
+// oneShotToolResult renders a tool result under its call with the transcript's
+// gutter glyph, condensed to one line the way the collapsed block shows it.
+func oneShotToolResult(result string) string {
+	return decorate("  " + oneShotGutterStyle.Render("⎿ "+tui.SummarizeToolResult(result)))
+}
+
+func runOneShot(ctx context.Context, rc runConfig) error {
+	oneShotColor = term.IsTerminal(int(os.Stderr.Fd()))
+	agentCfg := AgentConfig{
+		Client:                 rc.client,
+		Model:                  flagModel,
+		Allocation:             flagAllocation,
+		Workspace:              rc.workspace,
+		Mode:                   rc.mode,
+		AllowedTools:           rc.allowedTools,
+		AddDirs:                flagAddDirs,
+		SessionId:              rc.sessionId,
+		CompactAt:              rc.compactAt,
+		MaxTurnTokens:          rc.maxTurnTokens,
+		DisableTools:           flagNoTools,
+		MCPServers:             rc.mcpServers,
+		MCPConfigPath:          MCPConfigPath(rc.workspace),
+		AgentTypes:             agentTypes,
+		MaxSubagentDepth:       rc.subagentDepth,
+		DisableTask:            rc.disableSubagents,
+		MaxConcurrentSubagents: rc.subagentConcurrency,
 		OnContent: func(chunk string) {
+			// The model's answer is the result; it alone goes to stdout so
+			// `pw code -p … > out` captures just the answer.
 			if flagOutputFormat == "text" {
 				fmt.Print(chunk)
 			}
 		},
-		OnToolStart: func(name, args string) {
+		OnNotice: func(notice string) {
+			// Retry/stop/auth notices are diagnostics, not answer text.
 			if flagOutputFormat == "text" {
-				fmt.Printf("\n⚡ %s\n", name)
+				fmt.Fprint(os.Stderr, notice)
+			}
+		},
+		OnToolStart: func(name, args string) {
+			// Tool progress is diagnostic — stderr, so it never pollutes the
+			// piped result.
+			if flagOutputFormat == "text" {
+				fmt.Fprint(os.Stderr, "\n"+oneShotToolHeader(name, args)+"\n")
 			}
 		},
 		OnToolEnd: func(name, result string, isError bool) {
 			if flagOutputFormat == "text" {
-				display := result
-				if len(display) > 500 {
-					display = display[:500] + "..."
-				}
-				if isError {
-					fmt.Printf("  ✗ %s\n", display)
-				} else {
-					fmt.Printf("  ✓ %s\n", display)
-				}
+				fmt.Fprintln(os.Stderr, oneShotToolResult(result))
 			}
 		},
-	})
+	}
+	applyMainAgentDef(&agentCfg)
+	agent := NewAgent(agentCfg)
 	defer agent.Close()
 
 	// Restore before prepending the system prompt: SetMessages replaces the whole history and the prompt is not persisted.
-	if len(resumeMessages) > 0 {
-		agent.SetMessages(resumeMessages)
+	if len(rc.resumeMessages) > 0 {
+		agent.SetMessages(rc.resumeMessages)
 	}
 	// Seed the loaded header so the turn-end write reuses it rather than
 	// re-reading the whole transcript from disk.
-	if resumeSession != nil {
-		agent.SeedSessionHeader(resumeSession)
+	if rc.resumeSession != nil {
+		agent.SeedSessionHeader(rc.resumeSession)
+		// Revive persisted children too: without this the task-id counter
+		// restarts at zero, so a fresh spawn re-mints an old child's id and
+		// appends an unrelated conversation into that child's transcript, and
+		// the task_id follow-ups the transcript advertises cannot resolve.
+		agent.rehydrateSubagents()
 	}
 	// One-shot has a single turn, so connect MCP servers synchronously — otherwise their tools wouldn't be ready in time.
 	// No TUI here, so report failures to stderr.
@@ -347,8 +562,16 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 			fmt.Fprintf(os.Stderr, "MCP server %q failed: %v\n", server, err)
 		}
 	})
-	sysPrompt := BuildSystemPrompt(ws, mode, agent.Tools())
-	agent.SetSystemPrompt(sysPrompt)
+	if err := mainAgentToolMatchError(agent, false); err != nil {
+		return err
+	}
+	// The suffix lives on the agent, not in a local concat: rebuilds (resume,
+	// settings toggles) recompose from BuildSystemPrompt + systemPromptSuffix
+	// and would otherwise silently strip the specialization.
+	if mainAgentDef != nil {
+		agent.systemPromptSuffix = specializationSuffix(mainAgentDef.Prompt)
+	}
+	agent.SetSystemPrompt(BuildSystemPrompt(rc.workspace, rc.mode, agent.Tools()) + agent.systemPromptSuffix)
 
 	content, err := agent.RunTurn(ctx, flagPrompt)
 	if err != nil {
@@ -358,36 +581,50 @@ func runOneShot(ctx context.Context, sdkClient *parallelworks.Client, ws string,
 	if flagOutputFormat == "json" {
 		printJSONOutput(agent, content)
 	} else {
-		fmt.Println()
-		fmt.Printf("\n%s\n", agent.Usage().StatusLine())
-		fmt.Printf("Session: %s\n", sessionId)
-		fmt.Printf("Resume:  %s code -r %s -m %s\n", lib.ProgramName(), sessionId, flagModel)
+		// End the answer with a newline so piped output is line-clean, then
+		// send the run metadata to stderr — it is not part of the result.
+		if content != "" && !strings.HasSuffix(content, "\n") {
+			fmt.Println()
+		}
+		fmt.Fprintf(os.Stderr, "\n%s\n", agent.Usage().StatusLine())
+		fmt.Fprintf(os.Stderr, "Session: %s\n", rc.sessionId)
+		fmt.Fprintf(os.Stderr, "Resume:  %s code -r %s -m %s\n", lib.ProgramName(), rc.sessionId, flagModel)
 	}
 	return nil
 }
 
-func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws string, mode permissions.Mode, allowedTools []string, compactAt, maxTurnTokens int64, sessionId string, resumeSession *Session, resumeMessages []ChatMessageAlias, resumePicker bool, mcpServers map[string]settings.MCPServerConfig) error {
+func runInteractive(ctx context.Context, rc runConfig) error {
 	var prog *tea.Program
 
-	customCmds := LoadCustomCommands(ws)
+	customCmds := LoadCustomCommands(rc.defsWorkspace)
 
-	agent := NewAgent(AgentConfig{
-		Client:         sdkClient,
-		Model:          flagModel,
-		Allocation:     flagAllocation,
-		Workspace:      ws,
-		Mode:           mode,
-		AllowedTools:   allowedTools,
-		AddDirs:        flagAddDirs,
-		SessionId:      sessionId,
-		CompactAt:      compactAt,
-		MaxTurnTokens:  maxTurnTokens,
-		DisableTools:   flagNoTools,
-		CustomCommands: customCmds,
-		MCPServers:     mcpServers,
-		MCPConfigPath:  MCPConfigPath(ws),
-	})
+	agentCfg := AgentConfig{
+		Client:                 rc.client,
+		Model:                  flagModel,
+		Allocation:             flagAllocation,
+		Workspace:              rc.workspace,
+		Mode:                   rc.mode,
+		AllowedTools:           rc.allowedTools,
+		AddDirs:                flagAddDirs,
+		SessionId:              rc.sessionId,
+		CompactAt:              rc.compactAt,
+		MaxTurnTokens:          rc.maxTurnTokens,
+		DisableTools:           flagNoTools,
+		CustomCommands:         customCmds,
+		MCPServers:             rc.mcpServers,
+		MCPConfigPath:          MCPConfigPath(rc.workspace),
+		AgentTypes:             agentTypes,
+		MaxSubagentDepth:       rc.subagentDepth,
+		DisableTask:            rc.disableSubagents,
+		MaxConcurrentSubagents: rc.subagentConcurrency,
+	}
+	applyMainAgentDef(&agentCfg)
+	agent := NewAgent(agentCfg)
 	defer agent.Close()
+
+	if err := mainAgentToolMatchError(agent, true); err != nil {
+		return err
+	}
 
 	// Set callbacks after agent creation (they reference both agent and prog).
 	agent.SetCallbacks(AgentCallbacks{})
@@ -404,7 +641,7 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 			})
 			result := <-ch
 			if result.Allowed && result.AllowDir {
-				agent.ApprovePathsFromCommand(command)
+				agent.ApprovePathsFromCommand(command, reason)
 			}
 			return result.Allowed, result.DenyMessage
 		},
@@ -430,36 +667,61 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 			}
 		},
 	)
+	// Out-of-band UI sends go through one buffered forwarder rather than calling
+	// prog.Send directly: prog.Send blocks on Bubble Tea's unbuffered channel, and
+	// the caller is often a turn goroutine the event loop may be waiting on (a
+	// slash command's WaitForTurn), so a direct blocking send deadlocks. A single
+	// drainer also preserves emission order — subagent start/action/end must not
+	// reorder, or a finished child stays pinned as "running". The buffer is large
+	// enough that a healthy loop never fills it; a full buffer (loop wedged) drops
+	// rather than blocks, since a lost progress event beats a deadlock.
+	uiSendCh := make(chan any, 8192)
+	agent.SetUISend(func(msg any) bool {
+		select {
+		case uiSendCh <- msg:
+			return true
+		default:
+			return false
+		}
+	})
 
-	sysPrompt := BuildSystemPrompt(ws, mode, agent.Tools())
-	agent.SetSystemPrompt(sysPrompt)
+	// The suffix lives on the agent, not in a local concat: rebuilds (resume,
+	// settings toggles) recompose from BuildSystemPrompt + systemPromptSuffix
+	// and would otherwise silently strip the specialization.
+	if mainAgentDef != nil {
+		agent.systemPromptSuffix = specializationSuffix(mainAgentDef.Prompt)
+	}
+	agent.SetSystemPrompt(BuildSystemPrompt(rc.workspace, rc.mode, agent.Tools()) + agent.systemPromptSuffix)
 
 	resumedHistory := false
-	if resumeSession != nil {
+	if rc.resumeSession != nil {
 		// Reuse the header/messages run() already loaded rather than parsing the
 		// transcript a second time; this also restores the model and rebuilds the
 		// system prompt, which a bare SetMessages would lose.
-		agent.ResumeLoadedSession(resumeSession, resumeMessages)
+		agent.ResumeLoadedSession(rc.resumeSession, rc.resumeMessages)
 		resumedHistory = true
 	}
 
 	// Render the banner once, both to print at startup and to re-show on /clear.
 	var bannerBuf bytes.Buffer
 	banner.Print(&bannerBuf, previewServiceName(), build.Version)
-	if repoLine := gitRepoBanner(ws); repoLine != "" {
+	if repoLine := gitRepoBanner(rc.workspace); repoLine != "" {
 		fmt.Fprintln(&bannerBuf, repoLine)
 	}
 	bannerStr := strings.TrimRight(bannerBuf.String(), "\n")
 
 	cfg := tui.Config{
 		Ctx:           ctx,
-		Client:        sdkClient,
+		Client:        rc.client,
 		Agent:         agent,
 		Commands:      slashCommandInfos(customCmds),
-		ResumePicker:  resumePicker,
+		ResumePicker:  rc.resumePicker,
 		ResumeHistory: resumedHistory,
 		Banner:        bannerStr,
-		Workspace:     ws,
+		Workspace:     rc.workspace,
+	}
+	if mainAgentDef != nil {
+		cfg.InitialPrompt = mainAgentDef.InitialPrompt
 	}
 
 	// The alt-screen renderer seeds the banner into the transcript itself (via
@@ -467,6 +729,19 @@ func runInteractive(ctx context.Context, sdkClient *parallelworks.Client, ws str
 	m := tui.NewFullscreenModel(cfg)
 
 	prog = tea.NewProgram(m, tea.WithContext(ctx))
+
+	// Drain out-of-band UI sends in order onto the program. Exits when ctx is done
+	// (prog.Send returns immediately once the program's context is cancelled).
+	go func() {
+		for {
+			select {
+			case msg := <-uiSendCh:
+				prog.Send(msg)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 
 	// Connect MCP servers in the background (with retry) so startup isn't
 	// blocked; each server's tools appear and its status is announced as it resolves.
@@ -521,4 +796,30 @@ func printJSONOutput(agent *Agent, content string) {
 
 	data, _ := json.MarshalIndent(output, "", "  ")
 	fmt.Println(string(data))
+}
+
+// mainAgentToolMatchError reports a --agent definition whose tools list matched
+// nothing, which would otherwise start a session with no tools at all. With
+// mcpPending the servers have not connected yet, so a definition naming one of
+// their tools is not yet known to be wrong.
+func mainAgentToolMatchError(agent *Agent, mcpPending bool) error {
+	if mainAgentDef == nil || len(mainAgentDef.Tools) == 0 || len(agent.Tools().Definitions()) > 0 {
+		return nil
+	}
+	if mcpPending && slices.ContainsFunc(mainAgentDef.Tools, func(t string) bool { return strings.HasPrefix(t, "mcp__") }) {
+		return nil
+	}
+	return fmt.Errorf("agent %q tools (%s) match no tools available in this session; fix the names in its definition", flagAgent, strings.Join(mainAgentDef.Tools, ", "))
+}
+
+// applyMainAgentDef narrows the main session's config to the --agent
+// definition: its tool allow/deny lists and turn cap apply exactly as they
+// would to a spawned child.
+func applyMainAgentDef(cfg *AgentConfig) {
+	if mainAgentDef == nil {
+		return
+	}
+	cfg.OnlyTools = mainAgentDef.Tools
+	cfg.DenyTools = mainAgentDef.Disallowed
+	cfg.MaxTurns = mainAgentDef.MaxTurns
 }

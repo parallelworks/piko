@@ -31,15 +31,20 @@ func disarmClearCmd(gen int) tea.Cmd {
 
 // --- BubbleTea message types for the agent TUI ---
 
+// Session is the id of the agent session an event belongs to (rootSessionID or a
+// subagent id), so the model routes it to the right session's transcript.
+
 // agentStreamChunkMsg delivers a text chunk during streaming.
 type agentStreamChunkMsg struct {
 	Content string
+	Session string
 }
 
 // agentToolStartMsg signals a tool is about to execute.
 type agentToolStartMsg struct {
-	Name string
-	Args string
+	Name    string
+	Args    string
+	Session string
 }
 
 // agentToolEndMsg signals a tool finished executing.
@@ -47,6 +52,50 @@ type agentToolEndMsg struct {
 	Name    string
 	Result  string
 	IsError bool
+	Session string
+}
+
+// SubagentWorkQueuedMsg signals that a background completion or interim child
+// message queued for the root model, so an idle session can continue on it.
+type SubagentWorkQueuedMsg struct{}
+
+// SubagentEventMsg is one subagent lifecycle event ("subagent_start",
+// "subagent_action", "subagent_end", "subagent_delivered"). Chain marks an
+// event read from a live turn's channel: its handler must keep pumping that
+// channel, and drops the event if the turn is gone. Out-of-band events
+// (background children after their spawning turn ended, via prog.Send) leave
+// Chain false and apply unconditionally.
+type SubagentEventMsg struct {
+	Type        string
+	ID          string
+	Description string
+	Action      string
+	Summary     string
+	IsError     bool
+	Background  bool
+	Color       string
+	Interim     bool   // a subagent_delivered event carries a mid-task message, not a completion
+	AgentType   string // custom agent type the child runs as; empty for plain Task children
+	Session     string // parent session whose channel carried a chained event
+	Chain       bool
+}
+
+// usernameLoadedMsg delivers the authenticated username once resolved, so
+// transcript headers can name the person instead of "you".
+type usernameLoadedMsg struct{ name string }
+
+// activeConfirm is the permission request currently on screen, set and cleared
+// as one unit so no field can go stale independently.
+type activeConfirm struct {
+	ch      chan<- ConfirmResult
+	agent   string // requesting agent's name shown on the dialog and decision notice
+	session string // requesting agent's session id, for its mode and display color
+	mode    string // requesting agent's permission mode, carried with the request
+	command string
+	reason  string
+	// shownAt gates answer keys briefly after the dialog appears: it can swap
+	// in asynchronously mid-keystroke, and an in-flight Enter must not approve.
+	shownAt time.Time
 }
 
 // modelsLoadedMsg delivers the list of available models.
@@ -77,11 +126,13 @@ type allocationsErrMsg struct {
 type agentTurnDoneMsg struct {
 	Content    string
 	Iterations int
+	Session    string
 }
 
 // agentErrorMsg signals an error in the agent loop.
 type agentErrorMsg struct {
-	Err error
+	Err     error
+	Session string
 }
 
 // MCPStatusMsg announces the outcome of connecting to one MCP server, sent as
@@ -129,6 +180,18 @@ type ConfirmRequestMsg struct {
 	Command string
 	Reason  string
 	Result  chan<- ConfirmResult
+	Session string
+	// Agent names the subagent asking, for out-of-band child confirms delivered
+	// via prog.Send rather than a turn's event channel.
+	Agent string
+	// Mode is the requesting agent's permission mode; carried with the request
+	// because its session row may not have materialized when the dialog shows.
+	Mode string
+	// Done closes when the requesting agent's turn context is cancelled. A child
+	// confirm whose Done is already closed reached the dialog only because the
+	// same cancel that killed the child hadn't been drained yet — its callback has
+	// returned, so showing it is a phantom dialog on a dead channel.
+	Done <-chan struct{}
 }
 
 var confirmOptions = []string{

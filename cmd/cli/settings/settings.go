@@ -1,6 +1,8 @@
 // Package settings loads and saves pw code agent settings at
-// ~/.config/agents/settings.json, migrating the legacy `code` key out of the
-// shared ~/.config/pw/settings.json on first access.
+// ~/.config/pw/code.json. These are Parallel Works preferences (allocation,
+// pw-addressed model, TUI options), so they live under pw's own namespace;
+// only the portable definitions in ~/.config/agents/{agents,commands} stay
+// vendor-neutral. Older locations migrate on first access.
 package settings
 
 import (
@@ -13,6 +15,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/parallelworks/core/internal/paths"
@@ -21,23 +24,50 @@ import (
 const (
 	agentsDirName    = "agents"
 	settingsFileName = "settings.json"
+	// codeSettingsFileName is pw code's own settings, under pw's namespace.
+	codeSettingsFileName = "code.json"
 )
 
 // CodeSettings holds configuration for the pw code agent.
 type CodeSettings struct {
-	Model               string                     `json:"model,omitempty"`
-	Allocation          string                     `json:"allocation,omitempty"`
-	PermissionMode      string                     `json:"permissionMode,omitempty"`
-	AllowedTools        []string                   `json:"allowedTools,omitempty"`
-	MaxTurnTokens       int64                      `json:"maxTurnTokens,omitempty"`
-	CompactAt           int64                      `json:"compactAt,omitempty"`
-	IncludeCoAuthoredBy *bool                      `json:"includeCoAuthoredBy,omitempty"`
-	MCPServers          map[string]MCPServerConfig `json:"mcpServers,omitempty"`
+	Model          string   `json:"model,omitempty"`
+	Allocation     string   `json:"allocation,omitempty"`
+	PermissionMode string   `json:"permissionMode,omitempty"`
+	AllowedTools   []string `json:"allowedTools,omitempty"`
+	MaxTurnTokens  int64    `json:"maxTurnTokens,omitempty"`
+	CompactAt      int64    `json:"compactAt,omitempty"`
+	// SubagentDepth is the maximum Task nesting depth; 0/1 = subagents cannot
+	// spawn their own subagents.
+	SubagentDepth int `json:"subagentDepth,omitempty"`
+	// DisableSubagents withholds the Task tool entirely. A pointer so a
+	// workspace override can force it in either direction.
+	DisableSubagents *bool `json:"disableSubagents,omitempty"`
+	// SubagentConcurrency bounds how many subagent tasks run at once; 0 = default (10).
+	SubagentConcurrency int `json:"subagentConcurrency,omitempty"`
+	// SubagentModel is the model delegated tasks run on when neither the agent
+	// definition nor the Task call names one; empty = inherit the session's.
+	SubagentModel string `json:"subagentModel,omitempty"`
+	// SessionRetentionDays deletes session transcripts (and their subagent
+	// transcripts) older than this on startup; 0 or negative = keep forever
+	// (the default — the sweep is opt-in).
+	SessionRetentionDays int                        `json:"sessionRetentionDays,omitempty"`
+	IncludeCoAuthoredBy  *bool                      `json:"includeCoAuthoredBy,omitempty"`
+	MCPServers           map[string]MCPServerConfig `json:"mcpServers,omitempty"`
 	// AutoScroll keeps the full-screen transcript pinned to the bottom as output
 	// streams. nil defaults to on.
 	AutoScroll *bool `json:"autoScroll,omitempty"`
 	// ReduceMotion disables the working-spinner animation. nil defaults to off.
 	ReduceMotion *bool `json:"reduceMotion,omitempty"`
+	// MouseClicks lets clicks act on the full-screen UI (select picker rows,
+	// toggle blocks, drag-select); the wheel always scrolls. nil defaults to
+	// off: keystrokes only.
+	MouseClicks *bool `json:"mouseClicks,omitempty"`
+	// WorkspaceSettingsTrust records the user's answers to the workspace-
+	// settings prompt, keyed by a digest of the files' content: a repo-shipped
+	// settings file can set the permission mode and pre-approve tools, so
+	// nothing from a workspace applies until the user approved exactly that
+	// content. User-level only; deliberately absent from the workspace merge.
+	WorkspaceSettingsTrust map[string]bool `json:"workspaceSettingsTrust,omitempty"`
 }
 
 // MCPServerConfig configures one MCP server pw code connects to. Type selects
@@ -141,17 +171,28 @@ func (c CodeSettings) AutoScrollEnabled() bool {
 	return c.AutoScroll == nil || *c.AutoScroll
 }
 
+// SubagentsDisabled reports whether the Task tool is withheld. nil defaults to enabled.
+func (c CodeSettings) SubagentsDisabled() bool {
+	return c.DisableSubagents != nil && *c.DisableSubagents
+}
+
+// MouseClicksEnabled reports whether mouse clicks act on the full-screen UI.
+// It defaults to false when unset: the wheel scrolls, everything else is
+// keyboard-driven.
+func (c CodeSettings) MouseClicksEnabled() bool {
+	return c.MouseClicks != nil && *c.MouseClicks
+}
+
 // ReduceMotionEnabled reports whether spinner animation should be suppressed. It
 // defaults to false when unset.
 func (c CodeSettings) ReduceMotionEnabled() bool {
 	return c.ReduceMotion != nil && *c.ReduceMotion
 }
 
-// FilePath returns the global code-agent settings file, ~/.config/agents/settings.json.
-// On first access (new file absent) it migrates the legacy `code` key out of the
-// shared ~/.config/pw/settings.json.
+// FilePath returns the global code-agent settings file, ~/.config/pw/code.json,
+// migrating from either older location on first access.
 func FilePath() (string, error) {
-	newPath, err := paths.ConfigFileFor(agentsDirName, settingsFileName)
+	newPath, err := paths.ConfigFile(codeSettingsFileName)
 	if err != nil {
 		return "", err
 	}
@@ -161,9 +202,46 @@ func FilePath() (string, error) {
 	return newPath, nil
 }
 
-// migrateLegacyCode moves the `code` section from the shared pw settings file into
-// the dedicated agents file (as top-level keys) and strips it from the pw file.
+// migrateLegacyCode seeds ~/.config/pw/code.json from whichever earlier
+// location holds the settings: the vendor-neutral ~/.config/agents/settings.json
+// they briefly lived in, else the `code` key of the shared ~/.config/pw/settings.json.
 func migrateLegacyCode(newPath string) {
+	if migrateFromAgentsDir(newPath) {
+		return
+	}
+	migrateFromSharedPWSettings(newPath)
+}
+
+// migrateFromAgentsDir copies the settings out of the vendor-neutral agents
+// dir. The agent and command definitions beside it are portable and stay put.
+func migrateFromAgentsDir(newPath string) bool {
+	oldPath, err := paths.ConfigFileFor(agentsDirName, settingsFileName)
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(oldPath)
+	if err != nil {
+		return false
+	}
+	// The dir is a shared convention, so the file may be empty or belong to
+	// another tool entirely. Adopting it regardless would report a successful
+	// migration and permanently strand the real settings in the shared pw file.
+	var parsed CodeSettings
+	if json.Unmarshal(data, &parsed) != nil || reflect.DeepEqual(parsed, CodeSettings{}) {
+		return false
+	}
+	if os.WriteFile(newPath, data, 0o644) != nil {
+		return false
+	}
+	// The old file is left in place: the dir is a shared convention, and
+	// another tool adopting it may own this file on a machine where pw code
+	// never ran. pw stops reading it once the new path exists.
+	return true
+}
+
+// migrateFromSharedPWSettings lifts the `code` section out of the shared pw
+// settings file into its own file, stripping it from the shared one.
+func migrateFromSharedPWSettings(newPath string) {
 	oldPath, err := paths.ConfigFile(settingsFileName)
 	if err != nil {
 		return
@@ -225,8 +303,14 @@ func modeledCodeKeys() []string {
 	return keys
 }
 
+// codeMu serializes read-modify-write cycles on the code settings file so two
+// concurrent saves cannot drop each other's field.
+var codeMu sync.Mutex
+
 // updateCode applies mutate to the persisted code settings (load, modify, save).
 func updateCode(mutate func(*CodeSettings)) {
+	codeMu.Lock()
+	defer codeMu.Unlock()
 	c := LoadCode()
 	mutate(&c)
 	_ = saveCode(c)
@@ -276,8 +360,45 @@ func saveCode(c CodeSettings) error {
 		return err
 	}
 
-	// FilePath created the parent dir.
-	return os.WriteFile(path, data, 0o644)
+	// Write-and-rename: subagent spawns read this file mid-session, and a
+	// truncating in-place write would hand them a partial file that parses to
+	// zero settings. FilePath created the parent dir.
+	return writeFileAtomic(path, data)
+}
+
+// writeFileAtomic replaces path via a uniquely-named temp file in the same
+// directory: codeMu only serializes one process, and a shared temp name lets
+// concurrent pw code processes interleave writes and rename the result into
+// place. The rename installs a new inode, so an existing file's mode is
+// carried over rather than reset.
+func writeFileAtomic(path string, data []byte) error {
+	perm := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		perm = info.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		_ = os.Remove(name)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Chmod(name, perm); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return nil
 }
 
 // SaveCodeModel persists the last-used model for pw code.
@@ -295,6 +416,31 @@ func SaveCodePermissionMode(mode string) {
 	updateCode(func(c *CodeSettings) { c.PermissionMode = mode })
 }
 
+// SaveCodeDisableSubagents persists whether the Task tool is withheld.
+func SaveCodeDisableSubagents(disabled bool) {
+	updateCode(func(c *CodeSettings) { c.DisableSubagents = &disabled })
+}
+
+// SaveCodeSubagentModel persists the default model for delegated tasks.
+func SaveCodeSubagentModel(model string) {
+	updateCode(func(c *CodeSettings) { c.SubagentModel = model })
+}
+
+// SaveCodeSubagentConcurrency persists the concurrent-subagent bound.
+func SaveCodeSubagentConcurrency(n int) {
+	updateCode(func(c *CodeSettings) { c.SubagentConcurrency = n })
+}
+
+// SaveCodeSubagentDepth persists the Task nesting depth limit.
+func SaveCodeSubagentDepth(n int) {
+	updateCode(func(c *CodeSettings) { c.SubagentDepth = n })
+}
+
+// SaveCodeSessionRetentionDays persists the session retention window.
+func SaveCodeSessionRetentionDays(n int) {
+	updateCode(func(c *CodeSettings) { c.SessionRetentionDays = n })
+}
+
 // SaveCodeAllowedTools persists the allowed tool rules for pw code.
 func SaveCodeAllowedTools(tools []string) {
 	updateCode(func(c *CodeSettings) { c.AllowedTools = tools })
@@ -309,6 +455,11 @@ func SaveCodeIncludeCoAuthoredBy(enabled bool) {
 // SaveCodeAutoScroll persists the full-screen auto-scroll (follow) preference.
 func SaveCodeAutoScroll(enabled bool) {
 	updateCode(func(c *CodeSettings) { c.AutoScroll = &enabled })
+}
+
+// SaveCodeMouseClicks persists whether mouse clicks act on the full-screen UI.
+func SaveCodeMouseClicks(enabled bool) {
+	updateCode(func(c *CodeSettings) { c.MouseClicks = &enabled })
 }
 
 // SaveCodeReduceMotion persists the reduce-motion (spinner animation) preference.

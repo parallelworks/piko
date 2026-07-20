@@ -12,6 +12,7 @@ import (
 // EditFileTool performs exact string replacement in an existing file.
 type EditFileTool struct {
 	workspace string
+	outsideWriteAuth
 }
 
 type editFileArgs struct {
@@ -69,7 +70,9 @@ func (t *EditFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (stri
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 	if err != nil {
-		return "", err
+		if msg, ok := t.authorizeOutsideWrite(t.Name(), resolved); !ok {
+			return msg, nil
+		}
 	}
 
 	data, err := os.ReadFile(resolved)

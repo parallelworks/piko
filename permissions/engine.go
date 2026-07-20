@@ -49,6 +49,20 @@ func CapabilityFor(tool string) Capability {
 type Engine struct {
 	mode  atomic.Int32
 	allow atomic.Pointer[Allowlist]
+	// A subagent's engine follows its parent's mode instead of holding its
+	// own, so changing the session's mode reaches running children in both
+	// directions; ceiling is the most authority this child may ever reach.
+	parent  atomic.Pointer[Engine]
+	ceiling atomic.Int32
+}
+
+// Follow makes this engine resolve its mode from parent at decision time,
+// never exceeding ceiling. A followed engine's own SetMode adjusts the
+// ceiling, so cycling the mode inside a subagent window narrows or widens
+// that child while the session stays its upper bound.
+func (e *Engine) Follow(parent *Engine, ceiling Mode) {
+	e.ceiling.Store(int32(ceiling))
+	e.parent.Store(parent)
 }
 
 // NewEngine builds an engine for the given mode. A nil allowlist is treated as
@@ -60,23 +74,86 @@ func NewEngine(mode Mode, allow *Allowlist) *Engine {
 	return e
 }
 
-// Mode returns the current mode.
-func (e *Engine) Mode() Mode { return Mode(e.mode.Load()) }
+// Mode returns the mode in force now: a followed engine resolves its parent's
+// current mode clamped to its ceiling, so a mid-flight session change applies
+// to the very next decision.
+func (e *Engine) Mode() Mode {
+	if p := e.parent.Load(); p != nil {
+		return Clamp(p.Mode(), Mode(e.ceiling.Load()))
+	}
+	return Mode(e.mode.Load())
+}
 
 // SetMode changes the current mode. Callers holding the same *Engine pointer
-// (e.g. the tool registry) observe the change without rebuilding.
-func (e *Engine) SetMode(m Mode) { e.mode.Store(int32(m)) }
+// (e.g. the tool registry) observe the change without rebuilding. On a
+// followed engine it sets the ceiling instead — a child can be narrowed on its
+// own, but never raised above its session.
+func (e *Engine) SetMode(m Mode) {
+	if e.parent.Load() != nil {
+		e.ceiling.Store(int32(m))
+		return
+	}
+	e.mode.Store(int32(m))
+}
 
-// Allowlist returns the current allowlist.
-func (e *Engine) Allowlist() *Allowlist { return e.allow.Load() }
+// Allowlist returns the current allowlist. A followed engine resolves its
+// parent's, so removing a session allow rule reaches running children at once,
+// mirroring how mode-following makes a session change the emergency brake.
+func (e *Engine) Allowlist() *Allowlist {
+	if p := e.parent.Load(); p != nil {
+		return p.Allowlist()
+	}
+	return e.allow.Load()
+}
 
 // SetAllowlist swaps the allowlist wholesale; an in-flight decision keeps
-// reading the one it loaded.
+// reading the one it loaded. On a followed engine it edits the session's
+// allowlist, since allow rules are session-global (and persisted as such).
 func (e *Engine) SetAllowlist(a *Allowlist) {
 	if a == nil {
 		a = &Allowlist{}
 	}
+	if p := e.parent.Load(); p != nil {
+		p.SetAllowlist(a)
+		return
+	}
 	e.allow.Store(a)
+}
+
+// CycleMode advances this engine's own control to the next mode and returns the
+// resulting effective mode. On a followed engine it advances the ceiling to the
+// next value that changes the effective mode — cycling the raw ceiling can pass
+// through values the session clamp hides, leaving shift+tab dead — and leaves
+// it untouched when the session floor makes every value equivalent.
+func (e *Engine) CycleMode() Mode {
+	if p := e.parent.Load(); p != nil {
+		cur := e.Mode()
+		parentMode := p.Mode()
+		candidate := cur
+		for range 3 {
+			candidate = candidate.Cycle()
+			if Clamp(parentMode, candidate) != cur {
+				e.ceiling.Store(int32(candidate))
+				return e.Mode()
+			}
+		}
+		return cur
+	}
+	next := Mode(e.mode.Load()).Cycle()
+	e.mode.Store(int32(next))
+	return next
+}
+
+// planGated reports whether this engine or any session above it is in plan
+// mode. Plan is a hard gate, not a rung on the authority ladder: it denies
+// tools (Task, SendMessage, shell) that lower-ranked read-only allows, so a
+// child clamped below plan must still intersect with plan's denials or the
+// session's emergency brake would not reach it.
+func (e *Engine) planGated() bool {
+	if p := e.parent.Load(); p != nil {
+		return Mode(e.ceiling.Load()) == ModePlan || p.planGated()
+	}
+	return Mode(e.mode.Load()) == ModePlan
 }
 
 func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
@@ -86,9 +163,16 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 	if mode == ModePlan {
 		return decidePlan(tool, args)
 	}
+	// Plan anywhere above intersects: what plan denies stays denied, while an
+	// allowed call still falls through to this engine's own narrower mode.
+	if e.planGated() {
+		if d := decidePlan(tool, args); !d.Allow {
+			return d
+		}
+	}
 
 	// An allowlist match pre-approves the call in any non-plan mode.
-	if e.allow.Load().Matches(tool, args) {
+	if e.Allowlist().Matches(tool, args) {
 		return Decision{Allow: true}
 	}
 

@@ -228,7 +228,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		// The confirm command carries the canonical resolved path, so mirror that here.
 		canonicalTarget := canonicalizePath(target)
 		agent := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
-		agent.ApprovePathsFromCommand(readFileConfirmPrefix + canonicalTarget)
+		agent.ApprovePathsFromCommand(readFileConfirmPrefix+canonicalTarget, outsideFileConfirmReason)
 
 		var rf *ReadFileTool
 		var bash *BashTool

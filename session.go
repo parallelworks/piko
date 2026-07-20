@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -24,6 +25,14 @@ type Session struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	Model     string    `json:"model"`
 	Workspace string    `json:"workspace"`
+	// Set only on subagent transcripts (stored under the parent session's
+	// directory): the task label and the agent type that spawned the child.
+	Description string `json:"description,omitempty"`
+	AgentType   string `json:"agent_type,omitempty"`
+	// Depth is the child's nesting level (1 = spawned directly by the session).
+	// Children persist flat under the root, so a revived depth>1 child has no way
+	// to recover its intermediate parent's narrower scope and is failed safe.
+	Depth int `json:"depth,omitempty"`
 }
 
 // SessionMessage is a single message entry in the session JSONL file.
@@ -35,6 +44,10 @@ type SessionMessage struct {
 	Timestamp  time.Time                  `json:"timestamp"`
 	// IsCompactSummary marks a synthetic summary injected by compaction; it has Role "user" but is not a message the user sent.
 	IsCompactSummary bool `json:"isCompactSummary,omitempty"`
+	// Author is the platform username that typed a user-role message; empty for
+	// harness- or model-authored ones, so future multi-user sessions can tell
+	// people apart.
+	Author string `json:"author,omitempty"`
 }
 
 // SessionCompaction records when a compaction occurred.
@@ -80,6 +93,40 @@ func sessionFilePath(sessionId string) (string, error) {
 	return filepath.Join(dir, sessionId+".jsonl"), nil
 }
 
+// SubagentSessionId is the compound id storing a child's transcript under its
+// parent session's directory. The subdirectory keeps children out of
+// ListSessions (which reads only top-level .jsonl files) and ties their
+// lifetime to the parent session.
+func SubagentSessionId(parentId, taskId string) string {
+	return filepath.Join(parentId, "subagents", "agent-"+taskId)
+}
+
+// ListSubagentSessionIds returns the task ids with persisted transcripts under
+// a parent session, in spawn order.
+func ListSubagentSessionIds(parentId string) []string {
+	if parentId == "" {
+		return nil
+	}
+	dir, err := SessionDir()
+	if err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, parentId, "subagents"))
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, "agent-") || !strings.HasSuffix(name, ".jsonl") {
+			continue
+		}
+		ids = append(ids, strings.TrimSuffix(strings.TrimPrefix(name, "agent-"), ".jsonl"))
+	}
+	slices.SortFunc(ids, compareTaskIds)
+	return ids
+}
+
 // sessionFileExists reports whether the session's JSONL file is on disk. A
 // non-ErrNotExist stat error is returned so callers can tell "absent" apart
 // from "couldn't tell".
@@ -107,6 +154,89 @@ func NewSessionId() string {
 	return fmt.Sprintf("%s-%x", prefix, b[:])
 }
 
+// CleanupOldSessions deletes session transcripts (and their subagent
+// transcripts) untouched within the retention window. Zero or negative keeps
+// everything forever — the default; the sweep is opt-in via /settings. keepId
+// — the session being resumed — is never swept.
+func CleanupOldSessions(retentionDays int, keepId string) {
+	if retentionDays <= 0 {
+		return
+	}
+	dir, err := SessionDir()
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().AddDate(0, 0, -retentionDays)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
+			continue
+		}
+		id := strings.TrimSuffix(e.Name(), ".jsonl")
+		// filepath.Join cleans "", "." and ".." so the RemoveAll below would
+		// target the store itself (Join(dir, "") == Join(dir, ".") == dir) or its
+		// parent (Join(dir, "..")); a stray dot-named transcript must never be able
+		// to wipe the whole store.
+		if id == keepId || slices.Contains([]string{"", ".", ".."}, id) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		// Subagent dir first: the sweep is keyed on the transcript, so dying
+		// between the two deletes must leave the transcript for a retry, not
+		// an unreachable orphaned dir.
+		_ = os.RemoveAll(filepath.Join(dir, id))
+		_ = os.Remove(filepath.Join(dir, e.Name()))
+	}
+	// A dir without its transcript is unreachable by the pass above (a sweep
+	// killed between deletes); reclaim it once it ages out.
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == keepId {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, e.Name()+".jsonl")); err == nil {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+	}
+}
+
+// fileStamp identifies a session file's on-disk version for cache validation.
+type fileStamp struct {
+	size  int64
+	mtime time.Time
+}
+
+func statSessionFile(sessionId string) (fileStamp, bool) {
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return fileStamp{}, false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return fileStamp{}, false
+	}
+	return fileStamp{size: info.Size(), mtime: info.ModTime()}, true
+}
+
+// TouchSession refreshes a session file's mtime so adopting an old session
+// (resume) restarts its retention clock; children ride the parent's file.
+func TouchSession(sessionId string) {
+	if path, err := sessionFilePath(sessionId); err == nil {
+		now := time.Now()
+		_ = os.Chtimes(path, now, now)
+	}
+}
+
 // SaveSession writes/updates the session header.
 func SaveSession(session *Session) error {
 	path, err := sessionFilePath(session.Id)
@@ -123,12 +253,31 @@ func SaveSession(session *Session) error {
 	return appendJSONL(path, entry)
 }
 
-// AppendMessage appends a message to the session file.
-func AppendMessage(sessionId string, msg parallelworks.ChatMessage) error {
-	return appendMessage(sessionId, msg, false)
+// AppendMessagesBulk writes many messages in one file open, for seeding a
+// fork's inherited history without per-message open/close cycles.
+func AppendMessagesBulk(sessionId string, msgs []parallelworks.ChatMessage) error {
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return err
+	}
+	entries := make([]any, len(msgs))
+	now := time.Now()
+	for i := range msgs {
+		entries[i] = SessionMessage{Type: "message", Message: &msgs[i], Timestamp: now}
+	}
+	return appendJSONL(path, entries...)
+}
+
+// AppendMessageAs appends a message stamped with the human author's username.
+func AppendMessageAs(sessionId string, msg parallelworks.ChatMessage, author string) error {
+	return appendMessageEntry(sessionId, msg, false, author)
 }
 
 func appendMessage(sessionId string, msg parallelworks.ChatMessage, isCompactSummary bool) error {
+	return appendMessageEntry(sessionId, msg, isCompactSummary, "")
+}
+
+func appendMessageEntry(sessionId string, msg parallelworks.ChatMessage, isCompactSummary bool, author string) error {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
 		return err
@@ -139,6 +288,7 @@ func appendMessage(sessionId string, msg parallelworks.ChatMessage, isCompactSum
 		Message:          &msg,
 		Timestamp:        time.Now(),
 		IsCompactSummary: isCompactSummary,
+		Author:           author,
 	}
 
 	return appendJSONL(path, entry)
@@ -323,8 +473,12 @@ func ListSessions() ([]SessionSummary, error) {
 			if msg.Role != "user" || entry.IsCompactSummary || isCompactSummaryMessage(msg) {
 				continue
 			}
+			s := contentText(msg.Content)
+			if isSyntheticUserMessage(s) {
+				continue
+			}
 			userMessages++
-			if s := contentText(msg.Content); s != "" {
+			if preview == "" && s != "" {
 				// Collapse newlines and indentation into single spaces so a
 				// multi-line first message reads as one clean preview line.
 				preview = strings.Join(strings.Fields(s), " ")
@@ -362,20 +516,29 @@ func LatestSessionId() string {
 	return sessions[0].Id
 }
 
-// appendJSONL appends v as one JSON line.
-func appendJSONL(path string, v any) error {
+// appendJSONL appends each value as one JSON line in a single open; the parent
+// directory is created only on the first write's failure, not per append.
+func appendJSONL(path string, vs ...any) error {
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
-		return fmt.Errorf("open jsonl file: %w", err)
+		if mkErr := os.MkdirAll(filepath.Dir(path), 0o755); mkErr != nil {
+			return fmt.Errorf("create jsonl dir: %w", mkErr)
+		}
+		if f, err = os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
+			return fmt.Errorf("open jsonl file: %w", err)
+		}
 	}
 	defer f.Close()
 
-	data, err := json.Marshal(v)
-	if err != nil {
-		return fmt.Errorf("marshal jsonl entry: %w", err)
+	var buf []byte
+	for _, v := range vs {
+		data, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Errorf("marshal jsonl entry: %w", err)
+		}
+		buf = append(buf, data...)
+		buf = append(buf, '\n')
 	}
-	data = append(data, '\n')
-
-	_, err = f.Write(data)
+	_, err = f.Write(buf)
 	return err
 }

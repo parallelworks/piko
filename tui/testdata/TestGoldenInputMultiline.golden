@@ -1,7 +1,9 @@
 pw code                                                                         
                                                                                 
 you                                                                             
-add error handling to the config loader                                         
+                                                                                
+ add error handling to the config loader                                        
+                                                                                
                                                                                 
 me:test/model                                                                   
 I'll guard the parse and return the error.                                      
@@ -13,8 +15,6 @@ I'll guard the parse and return the error.
       + }                                                                       
       + return cfg, nil                                                         
     ⎿ ok                                                                        
-                                                                                
-                                                                                
 ────────────────────────────────────────────────────────────────────────────────
 > fix the flaky login test                                                      
   then rerun the suite                                                          

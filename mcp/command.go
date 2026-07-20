@@ -17,7 +17,7 @@ func NewCmd() *cobra.Command {
 			Manage the MCP servers pw code connects to.
 
 			Servers are stored in config files at four scopes, from lowest to
-			highest load precedence: user (~/.config/agents/settings.json),
+			highest load precedence: user (~/.config/pw/code.json),
 			project (<workspace>/.mcp.json), agents (<workspace>/.agents/settings.json),
 			and local (<workspace>/.agents/settings.local.json). At load time the
 			highest-precedence file with any servers supplies the entire set.

@@ -26,6 +26,16 @@ func DetectColorScheme() {
 	mdDark = lipgloss.HasDarkBackground(os.Stdin, os.Stdout)
 }
 
+// userBandStyle is the subtle grey band behind the user's own messages, chosen
+// per background so it never renders dark-on-dark on a light terminal. The
+// foreground is left to the terminal default, which contrasts with either band.
+func userBandStyle() lipgloss.Style {
+	if mdDark {
+		return lipgloss.NewStyle().Background(lipgloss.Color("237"))
+	}
+	return lipgloss.NewStyle().Background(lipgloss.Color("253"))
+}
+
 // markdownStyle strips heading hash markers and the document margin from the built-in glamour theme.
 func markdownStyle(dark bool) ansi.StyleConfig {
 	cfg := styles.LightStyleConfig
@@ -71,8 +81,35 @@ func getMarkdownRenderer(width int) *glamour.TermRenderer {
 	return r
 }
 
-// RenderMarkdown renders markdown content to styled terminal text.
+// mdCache memoizes rendered markdown: glamour is by far the most expensive
+// step of a transcript rebuild, and re-seeding a viewed conversation re-renders
+// every assistant message. Keyed by content, valid for one width; bounded so a
+// long session cannot grow it unchecked.
+var (
+	mdCache      = map[string]string{}
+	mdCacheWidth int
+	mdCacheCap   = 512
+)
+
+// RenderMarkdown renders markdown content to styled terminal text, memoized
+// per width.
 func RenderMarkdown(content string, width int) string {
+	if width != mdCacheWidth {
+		mdCache = map[string]string{}
+		mdCacheWidth = width
+	}
+	if out, ok := mdCache[content]; ok {
+		return out
+	}
+	out := renderMarkdownUncached(content, width)
+	if len(mdCache) >= mdCacheCap {
+		mdCache = map[string]string{}
+	}
+	mdCache[content] = out
+	return out
+}
+
+func renderMarkdownUncached(content string, width int) string {
 	r := getMarkdownRenderer(width)
 	if r == nil {
 		return content

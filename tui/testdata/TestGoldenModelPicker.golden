@@ -1,7 +1,9 @@
 pw code                                                                         
                                                                                 
 you                                                                             
-add error handling to the config loader                                         
+                                                                                
+ add error handling to the config loader                                        
+                                                                                
                                                                                 
 me:test/model                                                                   
 I'll guard the parse and return the error.                                      
@@ -9,8 +11,6 @@ I'll guard the parse and return the error.
   ● EditFile(file_path: "config.go")                                            
       - return cfg                                                              
       + if err != nil {                                                         
-      +     return nil, err                                                     
-      + }                                                                       
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 Select a model  2 models · 2 providers · Ctrl+R refresh
@@ -21,4 +21,4 @@ Select a model  2 models · 2 providers · Ctrl+R refresh
 ❯ GPT-5.2  me:openai/gpt-5.2
   Anthropic
   claude-sonnet-5  me:anthropic/claude-sonnet-5
-type to filter · ↑/↓ or scroll · click or enter · esc             me:test/model
+type to filter · ↑/↓ · enter · esc                                me:test/model

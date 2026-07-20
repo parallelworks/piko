@@ -1,14 +1,15 @@
 pw code                                                                         
                                                                                 
 you                                                                             
-add error handling to the config loader                                         
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 add error handling to the config loader
 pw code
 
 you
-add error handling to the config loader
+                                                                              
+ add error handling to the config loader                                      
+                                                                              
 
 me:test/model
 I'll guard the parse and return the error.
@@ -18,7 +19,6 @@ I'll guard the parse and return the error.
       + if err != nil {                                                       
       +     return nil, err                                                   
       + }                                                                     
-      + return cfg, nil                                                       
-    ⎿ ok
+  ↓ 2 more
   ↑/↓ scroll · ctrl+home/end top/bottom · ctrl+t/esc back · enter resume
                                                                   me:test/model

@@ -122,6 +122,9 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			StreamOptions: &streamOptions{IncludeUsage: true},
 		}
 		// Some providers only emit tool_calls when tool_choice is "auto"; absent the field they return narration and the loop exits after one turn.
+		// parallel_tool_calls is deliberately never sent: OpenAI-compatible
+		// reasoning models 400 on the parameter's presence (even false), and
+		// providers that support parallel calls already default to them.
 		if len(tools) > 0 {
 			reqBody.ToolChoice = "auto"
 		}

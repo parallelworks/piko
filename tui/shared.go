@@ -11,6 +11,10 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
+// rootSessionID names the main conversation's session in the switcher
+// registry; every other id is a subagent task id.
+const rootSessionID = "root"
+
 type agentState int
 
 const (
@@ -67,6 +71,8 @@ type AgentRunner interface {
 	SetAutoScroll(enabled bool)
 	ReduceMotionEnabled() bool
 	SetReduceMotion(enabled bool)
+	MouseClicksEnabled() bool
+	SetMouseClicks(enabled bool)
 
 	// RunShellCommand runs a `!` shell command locally in the workspace,
 	// records it and its output into the conversation, and returns the output
@@ -118,15 +124,61 @@ type AgentRunner interface {
 	// ResolveMCPPrompt renders the MCP prompt behind /mcp__<server>__<prompt>
 	// with space-separated args into prompt text (blocking).
 	ResolveMCPPrompt(ctx context.Context, name, args string) (string, error)
+
+	// Subagent returns the live child agent for a subagent id (or nil), so the
+	// switcher can view and prompt it like the root.
+	Subagent(id string) AgentRunner
+	// Subagents lists the session root's live children in spawn order, so the
+	// switcher can rebuild its rows (e.g. children revived by a session resume).
+	Subagents() []SubagentInfo
+	// PendingSubagentWork reports whether queued background completions or
+	// interim child messages await delivery, gating the idle auto-continuation.
+	PendingSubagentWork() bool
+	Username() string
+	FetchUsername(ctx context.Context) string
+
+	// Subagent controls surfaced in /settings; setters apply at the session
+	// root and persist the choice.
+	SubagentsDisabled() bool
+	SetSubagentsDisabled(disabled bool)
+	SubagentConcurrency() int
+	SetSubagentConcurrency(n int)
+	SubagentDepthLimit() int
+	SetSubagentDepthLimit(n int)
+	// SubagentModel is the default model for delegated tasks; empty means
+	// children inherit the session's model.
+	SubagentModel() string
+	SetSubagentModel(model string)
+	// SessionRetentionDays is how long saved sessions are kept before the
+	// startup sweep deletes them; zero or negative = keep forever (default).
+	SessionRetentionDays() int
+	SetSessionRetentionDays(n int)
+	// StopSubagent cancels a child subagent's in-flight turn.
+	StopSubagent(id string)
+	// StopAllSubagents cancels every child subagent's in-flight turn.
+	StopAllSubagents()
+	// ClearSubagents stops every child subagent and forgets it, releasing the
+	// retained histories (used by /clear).
+	ClearSubagents()
+}
+
+// SubagentInfo describes one live child of the session root for the switcher.
+type SubagentInfo struct {
+	ID          string
+	Description string
+	Background  bool
+	Color       string
+	AgentType   string
 }
 
 // HistoryItem is one renderable entry of the conversation, used when a resumed
 // session is redrawn into the transcript.
 type HistoryItem struct {
-	Kind     string // "user", "assistant", "tool_call", "tool_result"
+	Kind     string // "user", "assistant", "tool_call", "tool_result", "notice"
 	Text     string
 	ToolName string
 	ToolArgs string
+	FromMain bool // user-role message authored by the main session's model, not the human
 }
 
 // SessionInfo is the raw session metadata the picker filters and sorts client-side.
@@ -163,6 +215,7 @@ type Config struct {
 	ResumeHistory bool               // render the agent's loaded conversation on start
 	Banner        string             // re-shown on /clear
 	Workspace     string             // workspace root, for resolving edited-file paths to line numbers
+	InitialPrompt string             // auto-submitted as the first user turn (--agent initialPrompt)
 }
 
 // SlashCommandInfo describes a slash command for the palette overlay.
@@ -206,17 +259,40 @@ func isRecordedBlock(text string) bool {
 }
 
 type agentStartedMsg struct {
-	events <-chan any
+	events  <-chan any
+	session string
 }
 
-func runAgentTurn(agent AgentRunner, ctx context.Context, prompt string, images []ImageAttachment) tea.Cmd {
+func runAgentTurn(agent AgentRunner, ctx context.Context, prompt string, images []ImageAttachment, session string) tea.Cmd {
 	return func() tea.Msg {
 		events := agent.RunTurnStreaming(ctx, prompt, images...)
-		return agentStartedMsg{events: events}
+		return agentStartedMsg{events: events, session: session}
 	}
 }
 
-func readNextAgentEvent(ch <-chan any) tea.Cmd {
+// StreamEvent is the shape readNextAgentEvent decodes agent events through.
+// The sender (code.AgentStreamEvent) must satisfy it, and the code package
+// pins that with `var _ tui.StreamEvent = AgentStreamEvent{}` — a renamed
+// getter would otherwise still build and silently kill the whole event pump.
+type StreamEvent interface {
+	GetType() string
+	GetContent() string
+	GetName() string
+	GetArgs() string
+	GetResult() string
+	GetIsError() bool
+	GetIters() int
+	GetID() string
+	GetBackground() bool
+	GetColor() string
+	GetAgentType() string
+	GetInterim() bool
+}
+
+// readNextAgentEvent pumps one event off a session's channel and tags the
+// produced message with that session id so the model routes it to the right
+// session's transcript. subagent_* events additionally carry their own child id.
+func readNextAgentEvent(ch <-chan any, session string) tea.Cmd {
 	return func() tea.Msg {
 		if ch == nil {
 			return nil
@@ -228,33 +304,34 @@ func readNextAgentEvent(ch <-chan any) tea.Cmd {
 
 		// Confirm requests arrive on the same channel as tool events so they
 		// are processed strictly in order with the tool_start that caused them.
+		// A pre-stamped session (a subagent's forwarded confirm) is preserved.
 		if cm, ok := evt.(ConfirmRequestMsg); ok {
+			if cm.Session == "" {
+				cm.Session = session
+			}
 			return cm
 		}
 
-		// Type-assert the AgentStreamEvent and convert to TUI messages.
-		type streamEvt interface {
-			GetType() string
-			GetContent() string
-			GetName() string
-			GetArgs() string
-			GetResult() string
-			GetIsError() bool
-			GetIters() int
-		}
-
-		if e, ok := evt.(streamEvt); ok {
+		if e, ok := evt.(StreamEvent); ok {
 			switch e.GetType() {
 			case "chunk":
-				return agentStreamChunkMsg{Content: e.GetContent()}
+				return agentStreamChunkMsg{Content: e.GetContent(), Session: session}
 			case "tool_start":
-				return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs()}
+				return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), Session: session}
 			case "tool_end":
-				return agentToolEndMsg{Name: e.GetName(), Result: e.GetResult(), IsError: e.GetIsError()}
+				return agentToolEndMsg{Name: e.GetName(), Result: e.GetResult(), IsError: e.GetIsError(), Session: session}
 			case "done":
-				return agentTurnDoneMsg{Content: e.GetContent(), Iterations: e.GetIters()}
+				return agentTurnDoneMsg{Content: e.GetContent(), Iterations: e.GetIters(), Session: session}
 			case "error":
-				return agentErrorMsg{Err: fmt.Errorf("%s", e.GetContent())}
+				return agentErrorMsg{Err: fmt.Errorf("%s", e.GetContent()), Session: session}
+			case "subagent_start":
+				return SubagentEventMsg{Type: "subagent_start", ID: e.GetID(), Description: e.GetName(), Background: e.GetBackground(), Color: e.GetColor(), AgentType: e.GetAgentType(), Session: session, Chain: true}
+			case "subagent_action":
+				return SubagentEventMsg{Type: "subagent_action", ID: e.GetID(), Action: e.GetContent(), Session: session, Chain: true}
+			case "subagent_end":
+				return SubagentEventMsg{Type: "subagent_end", ID: e.GetID(), Summary: e.GetResult(), IsError: e.GetIsError(), Session: session, Chain: true}
+			case "subagent_delivered":
+				return SubagentEventMsg{Type: "subagent_delivered", ID: e.GetID(), Description: e.GetName(), Summary: e.GetResult(), Interim: e.GetInterim(), Session: session, Chain: true}
 			}
 		}
 

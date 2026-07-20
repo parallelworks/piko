@@ -1,0 +1,466 @@
+package tui
+
+import (
+	"context"
+	"time"
+)
+
+// agentSession is one switchable agent in the footer switcher: the root/main
+// agent or a subagent. It is the single owner of its transcript and turn
+// state, viewed or not; event routing mutates the owning session and the view
+// renders cur().
+type agentSession struct {
+	id    string // rootSessionID or a subagent id
+	name  string // "main" or a short slug of the subagent description
+	agent AgentRunner
+
+	items     []transcriptItem
+	streaming *assistantItem
+	lastTool  *toolItem
+
+	events        <-chan any
+	cancelTurn    context.CancelFunc
+	turnStart     time.Time
+	queued        []string
+	draft         string // composer text typed while this session was viewed
+	lastSent      string // this session's most recent submission, restored on interrupt
+	state         agentState
+	assistantOpen bool // an assistant header has rendered since the last user message
+
+	color        string // agent-type display color for the switcher dot
+	agentType    string // custom agent type the child runs as; empty for plain Task children
+	activity     string // switcher activity line ("reading foo.go", "idle", "Done (...)")
+	taskRunning  bool   // a subagent's initial Task is still running
+	background   bool   // task detached from the spawning turn; a root interrupt does not stop it
+	producedText bool   // the running turn committed assistant text (else the empty-response notice)
+	fromHistory  bool   // child transcript is rebuilt from ConversationHistory on switch-in
+	// dirty marks history changes made outside the TUI event stream (Task
+	// turns, compaction); switch-in reseeds only then, so local-only items
+	// (decision notices) survive idle switches.
+	dirty bool
+}
+
+// turnInFlight reports whether this session's agent is mid-turn: a TUI turn, a
+// turn whose events have not arrived yet, or the delegated task that runs
+// outside the TUI event loop. Input must never be submitted into such a
+// session — a user message landing between an assistant's tool calls and their
+// results corrupts the live history the provider sees.
+func (s *agentSession) turnInFlight() bool {
+	return s.events != nil || s.cancelTurn != nil || s.taskRunning
+}
+
+// anyAgentRunning reports whether any session (active or background) has a live
+// turn or an in-flight subagent task, so the spinner keeps ticking.
+func (m FSModel) anyAgentRunning() bool {
+	for _, s := range m.sessions {
+		if s.events != nil || s.taskRunning {
+			return true
+		}
+	}
+	return false
+}
+
+// reseedFromHistory resets a session's transcript state and reseeds it from
+// the agent's conversation history; seeding renders at the current width, so
+// no reflow is needed after. A session with a live TUI turn is skipped: its
+// in-flight streamed text is not in history yet, so a reseed would wipe it
+// from the display until the turn's message lands.
+func (m *FSModel) reseedFromHistory(s *agentSession) {
+	if s.events != nil {
+		return
+	}
+	// Items the UI owns (decision notices, `!` shell blocks) have no history
+	// counterpart, so a rebuild from history would drop them for good.
+	var local []transcriptItem
+	for _, it := range s.items {
+		if localOnlyItem(it) {
+			local = append(local, it)
+		}
+	}
+	s.dirty = false
+	s.items = nil
+	s.lastTool = nil
+	s.streaming = nil
+	m.seedHistory(s.agent.ConversationHistory())
+	s.items = append(s.items, local...)
+}
+
+// localOnlyItem reports whether a transcript item exists only in the UI and is
+// not re-derivable from the agent's conversation history.
+func localOnlyItem(it transcriptItem) bool {
+	switch v := it.(type) {
+	case *noticeItem:
+		return v.local
+	case *shellEchoItem, *shellOutputItem:
+		return true
+	}
+	return false
+}
+
+// reseedActiveFromHistory rebuilds the active (child) session's transcript from
+// its agent's conversation history — used to keep a viewed subagent live during
+// its initial task, whose activity arrives only as progress labels.
+func (m *FSModel) reseedActiveFromHistory() {
+	m.reseedPending = false
+	m.reseedFromHistory(m.cur())
+	m.rebuild()
+}
+
+// cur is the viewed session — the single owner of transcript and turn state.
+func (m FSModel) cur() *agentSession            { return m.sessions[m.active] }
+func (m *FSModel) activeSession() *agentSession { return m.sessions[m.active] }
+func (m *FSModel) activeID() string             { return m.sessions[m.active].id }
+
+// applySubagentEvent routes one child lifecycle event to its transcript and
+// switcher effects; pump re-arming stays with the caller.
+func (m *FSModel) applySubagentEvent(msg SubagentEventMsg) {
+	switch msg.Type {
+	case "subagent_start":
+		m.applySubagentStart(msg.ID, msg.Description, msg.Background, msg.Color, msg.AgentType)
+	case "subagent_action":
+		m.applySubagentAction(msg.ID, msg.Action)
+	case "subagent_end":
+		m.applySubagentEnd(msg.ID, msg.Summary, msg.IsError)
+	case "subagent_delivered":
+		m.applySubagentDelivered(msg.ID, msg.Description, msg.Summary, msg.Interim)
+	}
+}
+
+// applySubagentStart opens a switcher session and a live transcript block for a
+// delegated task (the root agent owns every child).
+func (m *FSModel) applySubagentStart(id, description string, background bool, color, agentType string) {
+	desc := sanitizeLabel(description)
+	// Sanitized at the storage point: subagentItem.render titles the block
+	// with it, and a repo-supplied type name must not smuggle control bytes
+	// into the terminal.
+	agentType = sanitizeLabel(agentType)
+	if s, exists := m.sessionByID[id]; exists {
+		// A resumed child runs again: reopen its session and block.
+		s.taskRunning = true
+		s.activity = "resuming…"
+		s.dirty = true
+		s.background = background
+		if agentType != "" {
+			s.agentType = agentType
+		}
+		if block := m.subBlocks[id]; block != nil {
+			block.done = false
+			block.background = background
+			if agentType != "" {
+				block.agentType = agentType
+			}
+		}
+		return
+	}
+	if block, exists := m.subBlocks[id]; exists {
+		// A dismissed child restarting reuses its block; it must spin again
+		// rather than keep showing the previous run's Done summary.
+		block.done = false
+		block.background = background
+	} else {
+		if root := m.session(rootSessionID); root != nil && !root.assistantOpen {
+			m.appendToRoot(&turnHeaderItem{model: root.agent.Model()})
+			root.assistantOpen = true
+		}
+		block := &subagentItem{description: desc, background: background, color: color, agentType: agentType, collapsed: true}
+		m.subBlocks[id] = block
+		m.appendToRoot(block)
+	}
+	agent := m.sessions[0].agent.Subagent(id)
+	if agent == nil {
+		// A start queued before /clear emptied the registry: the block above
+		// still records it, but a switcher row without an agent would panic on
+		// selection.
+		return
+	}
+	child := &agentSession{
+		id:          id,
+		name:        desc,
+		agent:       agent,
+		fromHistory: true,
+		dirty:       true,
+		taskRunning: true,
+		background:  background,
+		color:       color,
+		agentType:   agentType,
+		activity:    "starting…",
+	}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID[id] = child
+}
+
+func (m *FSModel) applySubagentAction(id, action string) {
+	// The block renders each action as one line; an embedded newline would
+	// desynchronize the transcript's line-to-item mapping below it.
+	action = sanitizeLabel(action)
+	if child := m.session(id); child != nil {
+		child.activity = action
+		child.dirty = true
+		if child.id == m.activeID() {
+			m.reseedPending = true
+		}
+	}
+	if block := m.subBlocks[id]; block != nil {
+		block.actions = append(block.actions, action)
+		block.latestAction = action
+		block.spinnerFrame = m.blockSpinnerFrame()
+		if m.activeID() == rootSessionID && !m.repaintItem(block) {
+			m.rebuild()
+		}
+	}
+}
+
+func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
+	desc := id
+	if child := m.session(id); child != nil {
+		desc = child.name
+		child.taskRunning = false
+		child.activity = "Done (" + summary + ")"
+		child.dirty = true
+		if child.id == m.activeID() {
+			m.reseedActiveFromHistory()
+		}
+	}
+	block := m.subBlocks[id]
+	if block == nil {
+		block = &subagentItem{description: desc}
+		m.subBlocks[id] = block
+		m.appendToRoot(block)
+	}
+	block.summary = summary
+	block.done = true
+	block.isError = isError
+	block.collapsed = true
+	if m.activeID() == rootSessionID {
+		m.rebuild()
+	}
+}
+
+// animateRunningBlocks stamps the current spinner frame onto every still-running
+// task block, returning the updated blocks, while the root transcript — where
+// the blocks render — is the viewed session.
+func (m *FSModel) animateRunningBlocks() []*subagentItem {
+	if m.reduceMotion || m.activeID() != rootSessionID {
+		return nil
+	}
+	var updated []*subagentItem
+	for _, b := range m.subBlocks {
+		if !b.done {
+			b.spinnerFrame = m.spinner.View()
+			updated = append(updated, b)
+		}
+	}
+	return updated
+}
+
+// blockSpinnerFrame is the frame stamped onto a running task block; reduce
+// motion leaves it empty so the block falls back to its static dot.
+func (m *FSModel) blockSpinnerFrame() string {
+	if m.reduceMotion {
+		return ""
+	}
+	return m.spinner.View()
+}
+
+// styledAgentName renders a child's display name in its agent color; the id
+// stands in when the child was spawned without a description.
+func styledAgentName(name, id, color string) string {
+	n := sanitizeLabel(name)
+	if n == "" {
+		n = id
+	}
+	if st, ok := agentColorStyle(color); ok {
+		return st.Render(n)
+	}
+	return n
+}
+
+// applySubagentDelivered records on the root transcript the moment a child's
+// report or interim message entered the main conversation.
+func (m *FSModel) applySubagentDelivered(id, description, preview string, interim bool) {
+	color := ""
+	if s := m.sessionByID[id]; s != nil {
+		color = s.color
+	}
+	name := styledAgentName(description, id, color)
+	label := dimStyle.Render("  ↳ ") + name + dimStyle.Render(" reported back")
+	if interim {
+		label = dimStyle.Render("  ↳ message from ") + name
+	}
+	if preview != "" {
+		label += dimStyle.Render(": " + sanitizeLabel(preview))
+	}
+	m.appendToRoot(&noticeItem{text: label, style: plainStyle})
+}
+
+// markSubagentsInterrupted reflects a cancellation onto running children so
+// their rows stop spinning immediately: their subagent_end may lag (or never
+// arrive) once contexts are cancelled. A root-turn interrupt passes
+// includeBackground=false — background children run on detached contexts and
+// keep going — while an explicit stop-all cancels those too, so their rows
+// must read stopped as well.
+func (m *FSModel) markSubagentsInterrupted(includeBackground bool) {
+	for _, s := range m.sessions {
+		if s.id != rootSessionID && s.taskRunning && (includeBackground || !s.background) {
+			s.taskRunning = false
+			s.activity = "interrupted"
+			m.markSubagentBlockInterrupted(s.id)
+		}
+	}
+}
+
+// markSubagentBlockInterrupted stops one child's task block from spinning; the
+// spinner animation only runs for blocks that are not done, so a stopped child
+// whose block stays open would freeze mid-frame.
+func (m *FSModel) markSubagentBlockInterrupted(id string) {
+	block := m.subBlocks[id]
+	if block == nil || block.done {
+		return
+	}
+	block.done = true
+	block.isError = true
+	block.summary = "interrupted"
+	block.collapsed = true
+}
+
+// populateSubagentRows adds switcher rows for root children that have no row
+// yet — children revived by a session resume arrive without any start event.
+func (m *FSModel) populateSubagentRows() {
+	rootAgent := m.sessions[0].agent
+	blocks := m.unclaimedSubagentBlocks()
+	for _, info := range rootAgent.Subagents() {
+		if m.subBlocks[info.ID] == nil {
+			desc := sanitizeLabel(info.Description)
+			if blk := blocks[desc]; blk != nil {
+				m.subBlocks[info.ID] = blk
+				delete(blocks, desc)
+			}
+		}
+		if _, ok := m.sessionByID[info.ID]; ok {
+			continue
+		}
+		child := rootAgent.Subagent(info.ID)
+		if child == nil {
+			continue
+		}
+		s := &agentSession{id: info.ID, name: sanitizeLabel(info.Description), agent: child, fromHistory: true, background: info.Background, color: info.Color, agentType: sanitizeLabel(info.AgentType)}
+		m.sessions = append(m.sessions, s)
+		m.sessionByID[info.ID] = s
+	}
+}
+
+// unclaimedSubagentBlocks indexes by description the task blocks a resumed
+// transcript rebuilt from history. Those blocks carry no task id, so without
+// claiming them a child that runs again leaves its old block frozen on "Done"
+// and appends a duplicate.
+func (m *FSModel) unclaimedSubagentBlocks() map[string]*subagentItem {
+	claimed := make(map[*subagentItem]bool, len(m.subBlocks))
+	for _, b := range m.subBlocks {
+		claimed[b] = true
+	}
+	out := map[string]*subagentItem{}
+	for _, it := range m.sessions[0].items {
+		b, ok := it.(*subagentItem)
+		if !ok || claimed[b] {
+			continue
+		}
+		if _, dup := out[b.description]; !dup {
+			out[b.description] = b
+		}
+	}
+	return out
+}
+
+// appendToRoot adds a transcript item to the root conversation, whether or not
+// the root is the viewed session.
+func (m *FSModel) appendToRoot(item transcriptItem) {
+	root := m.session(rootSessionID)
+	if root == nil {
+		return
+	}
+	if root.id == m.activeID() {
+		m.cur().items = append(m.cur().items, item)
+		m.rebuild()
+		return
+	}
+	root.items = append(root.items, item)
+}
+
+// session resolves a session id. An empty id means the active session (events
+// constructed in tests or edge paths carry no tag and belong to the current view).
+func (m *FSModel) session(id string) *agentSession {
+	if id == "" {
+		return m.sessions[m.active]
+	}
+	return m.sessionByID[id]
+}
+
+// isActive reports whether an event's session id targets the viewed session.
+func (m *FSModel) isActive(id string) bool {
+	return id == "" || id == m.activeID()
+}
+
+// saveActive stows the window-level state (modal state, composer draft) with
+// the session being left; transcript and turn state already live on the
+// session itself.
+func (m *FSModel) saveActive() {
+	s := m.sessions[m.active]
+	s.state = m.state
+	s.draft = m.textarea.Value()
+}
+
+// loadActive makes the entered session the viewed one. Children are rebuilt
+// from their own ConversationHistory (their initial task runs outside the TUI
+// event stream); the root's items are its own record (it has local-only items
+// like notices).
+func (m *FSModel) loadActive() {
+	s := m.sessions[m.active]
+	m.agent = s.agent
+	// Reseed only when history changed outside the TUI stream (or on first
+	// view): an unconditional reseed would erase local-only items like
+	// permission-decision notices from an idle child's transcript.
+	if s.fromHistory && (s.dirty || len(s.items) == 0) {
+		m.reseedFromHistory(s)
+	} else {
+		// Catch up on any resize that happened while this session was in the
+		// background: resize reflows only the viewed transcript.
+		m.reflowMarkdown()
+	}
+	m.state = s.state
+	// Each session keeps its own composer draft, so a half-typed prompt stays
+	// with the agent it was meant for (e.g. across a confirm auto-switch).
+	if m.textarea.Value() != s.draft {
+		m.textarea.SetValue(s.draft)
+	}
+	m.rebuild()
+}
+
+// switchSession makes the session at index target active.
+func (m *FSModel) switchSession(target int) {
+	if target < 0 || target >= len(m.sessions) || target == m.active {
+		return
+	}
+	m.saveActive()
+	m.active = target
+	m.follow = true
+	m.reseedPending = false // the switch-in reseed below supersedes any queued one
+	m.loadActive()
+	// The input is shown (and typeable, to queue) in every session state a
+	// switch can land on; keep it focused so typing works after switching back.
+	switch m.state {
+	case stateReady, stateStreaming, stateToolExec:
+		m.textarea.Focus()
+	default:
+		m.textarea.Blur()
+	}
+}
+
+func (s *agentSession) addToolSnapshot(name, args string, collapsed bool) {
+	if !s.assistantOpen {
+		s.items = append(s.items, &turnHeaderItem{model: s.agent.Model()})
+		s.assistantOpen = true
+	}
+	t := &toolItem{name: name, args: args, collapsed: collapsed}
+	s.items = append(s.items, t)
+	s.lastTool = t
+}

@@ -1,13 +1,8 @@
 pw code                                                                         
                                                                                 
 you                                                                             
-add error handling to the config loader                                         
                                                                                 
-me:test/model                                                                   
-I'll guard the parse and return the error.                                      
-                                                                                
-  ● EditFile(file_path: "config.go")                                            
-      - return cfg                                                              
+ add error handling to the config loader                                        
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 Settings
@@ -18,7 +13,12 @@ Settings
   Co-authored-by trailer   off
   Auto-scroll              on
   Reduce motion            off
-  Model                    me:test/model  →
-  Allocation                 →
+  Mouse clicks             off  (scroll & select always work)
+  Subagents                on  (model delegation; /fork still works)
+  Subagent concurrency     10
+  Subagent nesting depth   1  (1 = no nesting)
+  Subagent model           (inherit session)  →  (default for delegated tasks)
+  Session retention        off  (days before old sessions sweep; 0 = keep forev…
+  ↓ 2 more
   type to filter · ↑/↓ move · enter change · esc close
                                                                   me:test/model

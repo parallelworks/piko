@@ -3,9 +3,11 @@ package tui
 import (
 	"context"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 )
 
@@ -20,6 +22,20 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if m.searching {
 		return m.handleSearchKey(msg)
+	}
+
+	if m.inAgentList {
+		if !m.switcherFocusable() {
+			// A state change opened a modal over the switcher; its keys belong
+			// to that overlay, not to the agent list behind it.
+			m.inAgentList = false
+		} else if model, cmd, handled := m.handleAgentListKey(msg); handled {
+			return model, cmd
+		} else {
+			// Any other key leaves the list and is handled normally (e.g. typing).
+			m.inAgentList = false
+			m.textarea.Focus()
+		}
 	}
 
 	// Esc or ctrl+c cancels an in-flight MCP prompt fetch; the generation bump
@@ -47,8 +63,30 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.cancelAsk()
 		}
 		if m.state == stateConfirm {
+			owner := m.confirm.session
 			m.replyConfirm(ConfirmResult{Allowed: false})
-			return m.interruptTurn()
+			// Stop the OWNER of the prompt, not the viewed window. interruptTurn is
+			// right only when the root's own turn is both the owner and on screen;
+			// every other case — a child (viewed or background), or the root shown
+			// over a child window — must stop the owner via stopSession, which also
+			// reaches a child's initial task (StopSubagent) and never cancels the
+			// wrong session.
+			if (owner == "" || owner == rootSessionID) && m.activeID() == rootSessionID {
+				return m.interruptTurn()
+			}
+			target := owner
+			if target == "" {
+				target = rootSessionID
+			}
+			for i, s := range m.sessions {
+				if s.id == target {
+					m.stopSession(i)
+					break
+				}
+			}
+			m.restoreTurnView()
+			m.rebuild()
+			return m.nextConfirm()
 		}
 		if m.state == stateReady {
 			if strings.TrimSpace(m.textarea.Value()) != "" {
@@ -152,8 +190,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "ctrl+o":
-			if m.lastTool != nil {
-				m.lastTool.collapsed = !m.lastTool.collapsed
+			if blk := m.lastCollapsible(); blk != nil {
+				blk.toggleCollapsed()
 				m.rebuild()
 			}
 			return m, nil
@@ -186,6 +224,18 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "esc":
 		if m.showShortcuts {
 			m.showShortcuts = false
+			return m, nil
+		}
+		// With queued input, Esc recalls the most recent queued message to the
+		// composer rather than interrupting the turn — the ecosystem-standard
+		// behavior, and what keeps a stopped/viewed session's queue from
+		// stranding.
+		if m.state != stateReady && m.recallQueuedToInput() {
+			return m, nil
+		}
+		if m.escStopsViewedChild() {
+			m.stopSession(m.active)
+			m.rebuild()
 			return m, nil
 		}
 		switch m.state {
@@ -259,8 +309,11 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.recordHistory(text)
 		}
 		m.textarea.Reset()
-		if m.state == stateStreaming || m.state == stateToolExec {
-			m.queued = append(m.queued, text)
+		// A viewed child sits in stateReady while its delegated task runs; its
+		// turn owns the history, so the message waits for the turn to end
+		// exactly like one typed during a streaming turn.
+		if m.state == stateStreaming || m.state == stateToolExec || (m.state == stateReady && m.cur().turnInFlight()) {
+			m.cur().queued = append(m.cur().queued, text)
 			return m, nil
 		}
 		if m.state != stateReady {
@@ -282,6 +335,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			if m.historyNext() {
 				return m, nil
 			}
+			if m.enterAgentList() {
+				return m, nil
+			}
 		}
 		m.palettePicker.setFilter("")
 		browsing := m.browsingHistory()
@@ -301,17 +357,269 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, cmd
 	case stateStreaming, stateToolExec:
-		if msg.String() == "up" && len(m.queued) > 0 && strings.TrimSpace(m.textarea.Value()) == "" {
-			m.textarea.SetValue(m.queued[len(m.queued)-1])
-			m.queued = m.queued[:len(m.queued)-1]
-			return m, nil
+		// A running turn (e.g. main waiting on subagents) still recalls input
+		// history so old prompts stay reachable while agents work. historyPrev/
+		// historyNext self-gate on cursor position, so they run whether or not the
+		// input already holds a recalled prompt — otherwise ↓ would jam after the
+		// first ↑. Only queued-recall and entering the agent list need empty input.
+		switch msg.String() {
+		case "up":
+			if m.recallQueuedToInput() {
+				return m, nil
+			}
+			if m.historyPrev() {
+				return m, nil
+			}
+		case "down":
+			if m.historyNext() {
+				return m, nil
+			}
+			if m.enterAgentList() {
+				return m, nil
+			}
+		}
+		browsing := m.browsingHistory()
+		before := ""
+		if browsing {
+			before = m.textarea.Value()
 		}
 		var cmd tea.Cmd
 		m.textarea, cmd = m.textarea.Update(msg)
+		if browsing && m.textarea.Value() != before {
+			m.historyIdx = len(m.inputHistory)
+			m.historyDraft = ""
+		}
 		return m, cmd
 	}
 
 	return m, nil
+}
+
+// recallQueuedToInput pops the viewed session's most recent queued message back
+// into an empty composer, reporting whether it did. It is the ecosystem-standard
+// Esc/up-arrow behavior: a queued message is recalled for editing rather than
+// interrupting the turn, and it is the only thing that drains a queue the turn
+// would otherwise strand.
+func (m *FSModel) recallQueuedToInput() bool {
+	s := m.cur()
+	if strings.TrimSpace(m.textarea.Value()) != "" || len(s.queued) == 0 {
+		return false
+	}
+	m.textarea.SetValue(s.queued[len(s.queued)-1])
+	s.queued = s.queued[:len(s.queued)-1]
+	m.rebuild()
+	return true
+}
+
+// escStopsViewedChild reports whether Esc stops the viewed subagent: its
+// initial task runs outside the TUI turn loop, so the state-based interrupt
+// never fires for it. Only the conversation states qualify — a `!` shell, a
+// picker or a menu keeps its own Esc — and a typed draft keeps the two-press
+// clear flow, which Esc resumes owning once the box is empty.
+func (m FSModel) escStopsViewedChild() bool {
+	cur := m.cur()
+	if cur.id == rootSessionID || (!cur.taskRunning && cur.events == nil) {
+		return false
+	}
+	switch m.state {
+	case stateStreaming, stateToolExec:
+		return true
+	case stateReady:
+		return strings.TrimSpace(m.textarea.Value()) == ""
+	}
+	return false
+}
+
+// switcherFocusable reports whether the agent list may own ↑/↓/enter/x: only
+// the states that draw the switcher, so a modal opening over it takes the keys
+// back rather than sharing them with the list behind.
+func (m FSModel) switcherFocusable() bool {
+	switch m.state {
+	case stateReady, stateStreaming, stateToolExec:
+		return len(m.sessions) > 1
+	}
+	return false
+}
+
+// enterAgentList moves the cursor from the input into the agent list (caret on
+// the active window's row), reached by pressing ↓ past the newest history
+// entry. It works even with a draft typed (the draft is preserved) so ↓ is
+// never a dead key; a multi-line draft still lets ↓ move the cursor until the
+// last line.
+func (m *FSModel) enterAgentList() bool {
+	if len(m.sessions) < 2 {
+		return false
+	}
+	if m.historyIdx < len(m.inputHistory) {
+		return false // still stepping forward through recalled history
+	}
+	if m.textarea.Line() != m.textarea.LineCount()-1 {
+		return false // multi-line draft: ↓ moves the cursor first
+	}
+	m.inAgentList = true
+	m.switcherCursor = m.active
+	// The composer cursor follows the focus: hidden while the caret browses the
+	// list, back when typing returns, so it is obvious where keys will land.
+	m.textarea.Blur()
+	return true
+}
+
+// handleAgentListKey drives navigation while the cursor is in the agent list.
+// ↓ moves the caret down (bounded); ↑ moves up and, past the top row, returns to
+// the input; Enter views the caret's agent and keeps the caret in the list, so
+// arrows keep moving between agents; x/ctrl+x stop. It returns handled=false
+// for any other key so typing leaves the list and is handled normally.
+func (m FSModel) handleAgentListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
+	n := len(m.sessions)
+	switch msg.String() {
+	case "down", "ctrl+n":
+		if m.switcherCursor < n-1 {
+			m.switcherCursor++
+		}
+		return m, nil, true
+	case "up", "ctrl+p":
+		if m.switcherCursor > 0 {
+			m.switcherCursor--
+		} else {
+			m.inAgentList = false // past the top row → back to the input
+			m.textarea.Focus()
+		}
+		return m, nil, true
+	case "enter":
+		m.switchSession(m.switcherCursor)
+		if m.state != stateReady && m.state != stateStreaming && m.state != stateToolExec {
+			m.inAgentList = false // a modal in this window owns ↑/↓/enter now
+		} else {
+			m.textarea.Blur() // switchSession focuses; the caret is still in the list
+		}
+		return m, nil, true
+	case "esc":
+		m.inAgentList = false
+		m.textarea.Focus()
+		return m, nil, true
+	case "x":
+		m.stopSession(m.switcherCursor)
+		if m.inAgentList {
+			m.textarea.Blur() // stopSession focuses; the caret is still in the list
+		}
+		return m, nil, true
+	case "ctrl+x":
+		m.stopAllSessions()
+		m.inAgentList = false
+		return m, nil, true
+	}
+	return m, nil, false
+}
+
+// stopSession stops the session at the given switcher index: its user-prompted
+// turn (if any) and, for a child, its still-running initial task. A finished
+// child has nothing to stop — x dismisses its row instead.
+func (m *FSModel) stopSession(idx int) {
+	if idx < 0 || idx >= len(m.sessions) {
+		return
+	}
+	s := m.sessions[idx]
+	if s.id != rootSessionID && !s.taskRunning && s.events == nil && s.cancelTurn == nil {
+		m.dismissSession(idx)
+		return
+	}
+	m.denyQueuedConfirms(s.id)
+	if s.cancelTurn != nil {
+		s.cancelTurn()
+		s.cancelTurn = nil
+	}
+	if s.id == rootSessionID {
+		m.markSubagentsInterrupted(false)
+		m.pendingAsk = nil // a question deferred behind a dialog belongs to this root turn
+	} else {
+		// The root agent owns every child, and the initial-task cancel is
+		// separate from a user-prompted turn's, so stop it regardless.
+		m.sessions[0].agent.StopSubagent(s.id)
+		s.taskRunning = false
+		s.activity = "interrupted"
+		m.markSubagentBlockInterrupted(s.id)
+	}
+	// Finalize the stopped session's own streaming item, viewed or not: leaving
+	// it open would splice its next turn's reply onto the interrupted message.
+	m.finalizeStreamingFor(s)
+	if idx == m.active {
+		m.releaseTurn()
+		m.cur().events = nil
+		m.cur().turnStart = time.Time{}
+		m.state = stateReady
+		m.textarea.Focus()
+	}
+	// Nothing drains a stopped session's queue, so text queued behind the turn
+	// would render under the composer forever and never send. Drop it, matching
+	// interruptTurn.
+	if len(s.queued) > 0 {
+		s.queued = nil
+		if idx == m.active {
+			m.addNotice("  (stopped — discarded queued messages)", dimStyle)
+		}
+	}
+	s.events = nil
+	s.state = stateReady
+	m.rebuild()
+}
+
+// dismissSession removes an idle child's switcher row so finished agents don't
+// crowd the list forever. The child stays registered with the root — its
+// transcript persists and task_id follow-ups still work — and a rerun
+// (subagent_start for the same id) recreates the row.
+func (m *FSModel) dismissSession(idx int) {
+	s := m.sessions[idx]
+	m.denyQueuedConfirms(s.id)
+	if idx == m.active {
+		m.switchSession(0)
+	}
+	delete(m.sessionByID, s.id)
+	m.sessions = append(m.sessions[:idx:idx], m.sessions[idx+1:]...)
+	if idx < m.active {
+		m.active--
+	}
+	if m.switcherCursor >= len(m.sessions) {
+		m.switcherCursor = len(m.sessions) - 1
+	}
+	if len(m.sessions) < 2 {
+		m.inAgentList = false
+		m.textarea.Focus()
+	}
+	m.rebuild()
+}
+
+// stopAllSessions cancels every session's turn/task and clears the agent list.
+func (m *FSModel) stopAllSessions() {
+	m.denyQueuedConfirms("")
+	m.pendingAsk = nil // the root turn owning any deferred question is being stopped
+	m.releaseTurn()
+	m.finalizeStreaming()
+	m.cur().events = nil
+	m.cur().turnStart = time.Time{}
+	m.state = stateReady
+	m.textarea.Focus()
+	for _, s := range m.sessions {
+		if s.cancelTurn != nil {
+			s.cancelTurn()
+			s.cancelTurn = nil
+		}
+		// Finalize each session's own streaming item and drop its queue, viewed or
+		// not — matching stopSession. Leaving a non-viewed session's streaming open
+		// splices its next reply onto the interrupted message, and a stranded queue
+		// auto-submits out of order later.
+		m.finalizeStreamingFor(s)
+		s.queued = nil
+		s.events = nil
+		s.state = stateReady
+	}
+	m.sessions[0].agent.StopAllSubagents()
+	m.markSubagentsInterrupted(true)
+	// Clear the agent list too: an explicit stop-all means the user is done
+	// with these children. They stay registered — task_id follow-ups work and
+	// a rerun brings its row back.
+	for i := len(m.sessions) - 1; i > 0; i-- {
+		m.dismissSession(i)
+	}
 }
 
 func (m *FSModel) closeSearch() {
@@ -447,15 +755,54 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.follow = m.vp.AtBottom()
 		return m, nil
 	case "enter":
+		if time.Since(m.confirm.shownAt) < confirmKeyGrace {
+			return m, nil
+		}
 		return m.confirmSelection()
 	case "esc":
+		if time.Since(m.confirm.shownAt) < confirmKeyGrace {
+			return m, nil
+		}
+		decision := m.confirmDecisionLabel("denied", "", "✗", dimStyle)
 		m.replyConfirm(ConfirmResult{Allowed: false})
-		m.state = stateToolExec
-		m.addNotice("  Denied.", dimStyle)
+		m.restoreTurnView()
+		m.addNotice(decision, plainStyle)
 		m.rebuild()
-		return m, nil
+		return m.nextConfirm()
 	}
 	return m, nil
+}
+
+// confirmKeyGrace ignores answer keys just after a permission dialog appears:
+// dialogs swap in asynchronously, and a keystroke already in flight toward the
+// composer must not become an approval (or denial).
+var confirmKeyGrace = 350 * time.Millisecond
+
+// confirmDecisionLabel spells out who decided what on a permission prompt: a
+// styled verdict mark, the authenticated user, and the requesting agent (in
+// its display color) in normal text, with the decided command on a connected
+// dim line below, like a tool block's result. Pre-styled; render with
+// plainStyle.
+func (m *FSModel) confirmDecisionLabel(verdict, suffix, mark string, markStyle lipgloss.Style) string {
+	who := m.agent.Username()
+	if who == "" {
+		who = "You"
+	}
+	label := "  " + markStyle.Render(mark) + " " + who + " " + verdict
+	if m.confirm.agent != "" {
+		color := ""
+		if s := m.sessionByID[m.confirm.session]; s != nil {
+			color = s.color
+		}
+		label += " for " + styledAgentName(m.confirm.agent, m.confirm.agent, color)
+	}
+	if suffix != "" {
+		label += " " + suffix
+	}
+	// sanitizeLabel flattens newlines: a multi-line command would render its
+	// later lines flush-left, outside the gutter this notice promises.
+	command := "    " + toolGutterStyle.Render("⎿") + " " + dimStyle.Render(clip(sanitizeLabel(m.confirm.command), 70))
+	return label + "\n" + command
 }
 
 // confirmSelection applies the permission option at the picker cursor, shared by
@@ -463,20 +810,23 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 func (m FSModel) confirmSelection() (tea.Model, tea.Cmd) {
 	switch m.confirmPicker.cursor {
 	case 0:
+		decision := m.confirmDecisionLabel("approved", "", "✓", successStyle)
 		m.replyConfirm(ConfirmResult{Allowed: true})
-		m.state = stateToolExec
-		m.addNotice("  Approved.", successStyle)
+		m.restoreTurnView()
+		m.addNotice(decision, plainStyle)
 	case 1:
+		decision := m.confirmDecisionLabel("approved", "(directory whitelisted for session)", "✓", successStyle)
 		m.replyConfirm(ConfirmResult{Allowed: true, AllowDir: true})
-		m.state = stateToolExec
-		m.addNotice("  Approved (directory whitelisted for session).", successStyle)
+		m.restoreTurnView()
+		m.addNotice(decision, plainStyle)
 	case 2:
+		decision := m.confirmDecisionLabel("denied", "", "✗", dimStyle)
 		m.replyConfirm(ConfirmResult{Allowed: false})
-		m.state = stateToolExec
-		m.addNotice("  Denied.", dimStyle)
+		m.restoreTurnView()
+		m.addNotice(decision, plainStyle)
 	case 3:
-		confirmCh := m.confirmCh
-		m.confirmCh = nil
+		confirmCh := m.confirm.ch
+		m.confirm = activeConfirm{}
 		m.resetAsk()
 		m.state = stateAskUser
 		m.askQuestion = "Provide feedback for the agent:"
@@ -496,16 +846,37 @@ func (m FSModel) confirmSelection() (tea.Model, tea.Cmd) {
 			}
 		}()
 		m.addNotice("  Denied. Type feedback:", dimStyle)
+		// The feedback prompt owns the footer now; queued confirms replay when
+		// the feedback is submitted or abandoned.
+		m.rebuild()
+		return m, nil
 	}
 	m.rebuild()
-	return m, nil
+	return m.nextConfirm()
 }
 
 func (m *FSModel) replyConfirm(r ConfirmResult) {
-	if m.confirmCh != nil {
-		m.confirmCh <- r
-		m.confirmCh = nil
+	if m.confirm.ch != nil {
+		m.confirm.ch <- r
 	}
+	m.confirm = activeConfirm{}
+}
+
+// restoreTurnView returns the window to its live turn if one is running, else to
+// the composer. Modal prompts can outlive any turn in the viewed window — an
+// out-of-band subagent confirm has no event chain behind it, so restoring
+// stateToolExec unconditionally would leave the spinner running forever.
+func (m *FSModel) restoreTurnView() {
+	// Re-focus in BOTH branches: a modal (a subagent confirm) can be answered
+	// while the caret was in the agent switcher, which blurred the composer.
+	// Restoring stateToolExec without focusing would silently swallow every
+	// keystroke (a blurred textarea drops them) for the rest of the turn.
+	m.textarea.Focus()
+	if m.cur().events != nil {
+		m.state = stateToolExec
+		return
+	}
+	m.state = stateReady
 }
 
 func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -518,7 +889,7 @@ func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case askSubmit:
 			m.submitAsk(answer)
 			m.rebuild()
-			return m, nil
+			return m.nextConfirm()
 		case askBack:
 			m.askOther = false
 			m.askChat = false
@@ -538,7 +909,7 @@ func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case askSubmit:
 		m.submitAsk(answer)
 		m.rebuild()
-		return m, nil
+		return m.nextConfirm()
 	case askFreeText:
 		m.askOther = true
 		m.askChat = answer.Chat
@@ -556,7 +927,7 @@ func (m FSModel) confirmAskSelection() (tea.Model, tea.Cmd) {
 	case askSubmit:
 		m.submitAsk(answer)
 		m.rebuild()
-		return m, nil
+		return m.nextConfirm()
 	case askFreeText:
 		m.askOther = true
 		m.askChat = answer.Chat
@@ -573,15 +944,31 @@ func (m FSModel) cancelAsk() (tea.Model, tea.Cmd) {
 	if m.askFeedback {
 		m.submitAsk(AskAnswer{})
 		m.rebuild()
-		return m, nil
+		return m.nextConfirm()
 	}
 	if m.askOther {
 		// Discard the partial answer; a draft typed before the question appeared
 		// only exists in list mode, where the box is untouched.
 		m.textarea.Reset()
 	}
+	owner := m.askSession
 	m.resetAsk()
-	return m.interruptTurn()
+	if owner == "" || owner == m.activeID() {
+		return m.interruptTurn()
+	}
+	// The question belongs to another session (the root, shown over a child
+	// window): interrupt THAT turn so its parked ask callback unblocks via its
+	// context — interrupting the viewed window would cancel the wrong agent
+	// and leave the asker wedged forever.
+	for i, s := range m.sessions {
+		if s.id == owner {
+			m.stopSession(i)
+			break
+		}
+	}
+	m.restoreTurnView()
+	m.rebuild()
+	return m.nextConfirm()
 }
 
 func (m *FSModel) submitAsk(answer AskAnswer) {
@@ -591,9 +978,16 @@ func (m *FSModel) submitAsk(answer AskAnswer) {
 	}
 	feedback := m.askFeedback
 	question := m.askQuestion
+	// The Q&A record belongs to the session that asked (the root can ask over
+	// a child's window); a child's transcript is reseeded from its own history
+	// and would both show a question its agent never asked and lose it.
+	owner := m.session(m.askSession)
+	if owner == nil {
+		owner = m.cur()
+	}
 	m.textarea.Reset()
 	m.resetAsk()
-	m.state = stateToolExec
+	m.restoreTurnView()
 	// Feedback and free-text "discuss" replies read as ordinary user turns; only a
 	// direct answer to a structured question gets the question→answer block.
 	if feedback || answer.Chat {
@@ -601,14 +995,16 @@ func (m *FSModel) submitAsk(answer AskAnswer) {
 		if echo == "" {
 			echo = "(dismissed)"
 		}
-		m.items = append(m.items, &userItem{text: echo})
+		owner.items = append(owner.items, &userItem{text: echo, who: m.agent.Username()})
+		owner.assistantOpen = false
 		return
 	}
-	m.items = append(m.items, &askAnswerItem{question: question, answer: answer.Text})
+	owner.items = append(owner.items, &askAnswerItem{question: question, answer: answer.Text})
 }
 
 func (m *FSModel) resetAsk() {
 	m.askResponseCh = nil
+	m.askSession = ""
 	m.askOptions = nil
 	m.askSelected = nil
 	m.askPicker = picker{}
@@ -631,6 +1027,8 @@ func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 		m.modelList = nil
 		m.modelListAll = nil
 		m.modelPicker = picker{}
+		// A dismissed subagent-model pick must not retarget the next /model.
+		m.pickerForSubagent = false
 		if m.pickerReturn == stateSettings {
 			m.enterSettings()
 			return m, nil
@@ -693,6 +1091,19 @@ func (m FSModel) confirmModelSelectionFS() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	selected := m.modelList[m.modelPicker.cursor]
+	if m.pickerForSubagent {
+		// The subagent default never touches the session's own model, and an
+		// org model here needs no allocation prompt — children inherit it.
+		m.pickerForSubagent = false
+		m.agent.SetSubagentModel(selected.ID)
+		m.modelList = nil
+		m.modelListAll = nil
+		m.modelPicker = picker{}
+		m.addNotice("Subagent model: "+selected.ID, dimStyle)
+		m.enterSettings()
+		m.rebuild()
+		return m, nil
+	}
 	m.agent.SetModel(selected.ID)
 	m.agent.SaveModelPreference(selected.ID)
 	m.modelList = nil
@@ -716,6 +1127,25 @@ func (m FSModel) confirmModelSelectionFS() (tea.Model, tea.Cmd) {
 }
 
 func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.settingsEditRow != 0 {
+		switch msg.String() {
+		case "enter":
+			m.applySettingsEdit()
+			m.refreshSettingsRows()
+			return m, nil
+		case "esc":
+			m.settingsEditRow = 0
+			m.settingsEditValue = ""
+			return m, nil
+		case "backspace":
+			m.settingsEditValue = trimLastRune(m.settingsEditValue)
+			return m, nil
+		}
+		if t := typedRune(msg); len(t) == 1 && t >= "0" && t <= "9" && len(m.settingsEditValue) < 3 {
+			m.settingsEditValue += t
+		}
+		return m, nil
+	}
 	if m.settingsPicker.page(msg.String(), settingsMaxRows(m.height)) {
 		m.searchFocused = false
 		return m, nil
@@ -724,8 +1154,7 @@ func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc":
 		if m.settingsFilter != "" {
-			m.settingsFilter = ""
-			m.refreshSettingsRows()
+			m.applySettingsFilter("")
 			return m, nil
 		}
 		m.state = stateReady
@@ -758,15 +1187,13 @@ func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.activateSettingsRow(rows)
 	case "backspace":
 		if m.settingsFilter != "" {
-			m.settingsFilter = trimLastRune(m.settingsFilter)
-			m.refreshSettingsRows()
+			m.applySettingsFilter(trimLastRune(m.settingsFilter))
 		}
 		return m, nil
 	}
 
 	if t := typedRune(msg); t != "" {
-		m.settingsFilter += t
-		m.refreshSettingsRows()
+		m.applySettingsFilter(m.settingsFilter + t)
 	}
 	return m, nil
 }
@@ -778,7 +1205,7 @@ func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch m.settingsActivate(rows[m.settingsPicker.cursor]) {
-	case settingsOpenModel:
+	case settingsOpenModel, settingsOpenSubagentModel:
 		return m.openModelPicker(false)
 	case settingsOpenAllocation:
 		return m.openAllocationPicker()
@@ -787,6 +1214,8 @@ func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
 		if m.follow {
 			m.vp.GotoBottom()
 		}
+	case settingsSyncMouse:
+		m.mouseClicks = m.agent.MouseClicksEnabled()
 	}
 	// Toggling attribution rebuilds the system prompt, which shells out to git.
 	return m, clearStrayWrites()
@@ -952,9 +1381,11 @@ func (m FSModel) confirmAllocationSelection() (tea.Model, tea.Cmd) {
 		m.textarea.Blur()
 		m.state = stateStreaming
 		turnCtx, cancel := context.WithCancel(m.ctx)
-		m.cancelTurn = cancel
+		s := m.cur()
+		s.cancelTurn = cancel
+		s.taskRunning = false
 		m.rebuild()
-		return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images))
+		return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images, s.id))
 	}
 
 	if m.pickerReturn == stateSettings {
@@ -1047,10 +1478,12 @@ func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd
 	return m, nil
 }
 
-// resumeSelected loads the chosen session into the agent and redraws the transcript.
+// resumeSelected loads the chosen session into the root agent and redraws the
+// transcript. The current conversation's children are stopped and forgotten
+// first, exactly like /clear.
 func (m FSModel) resumeSelected(sel SessionInfo) (tea.Model, tea.Cmd) {
 	m.sessionPicker = nil
-	m.state = stateReady
+	m.resetToRootSession()
 	m.textarea.Focus()
 	if err := m.agent.ResumeSession(sel.Id); err != nil {
 		m.addNotice("Failed to resume session: "+err.Error(), errorStyle)
@@ -1058,19 +1491,23 @@ func (m FSModel) resumeSelected(sel SessionInfo) (tea.Model, tea.Cmd) {
 		model, cmd := m.drainQueue(nil)
 		return model, tea.Batch(clearStrayWrites(), cmd)
 	}
-	m.inputHistory = seedFromConversation(m.inputHistory, m.agent.ConversationHistory())
+	hist := m.agent.ConversationHistory()
+	m.inputHistory = seedFromConversation(m.inputHistory, hist)
 	m.historyIdx = len(m.inputHistory)
 	// Pending pastes belong to the previous session; drop them so recalled
 	// prompts can't attach them into this one.
 	m.resetImages()
-	m.seedImageCounter(m.agent.ConversationHistory())
+	m.seedImageCounter(hist)
 	m.clearSelection()
-	m.items = nil
+	m.cur().items = nil
 	if m.banner != "" {
-		m.items = append(m.items, &bannerItem{text: m.banner})
+		m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
 	}
 	m.addNotice("⏷ Resumed session — "+sel.Title(), dimStyle)
-	m.seedHistory(m.agent.ConversationHistory())
+	m.seedHistory(hist)
+	// After the transcript exists, so the revived children can claim the task
+	// blocks it rebuilt from history.
+	m.populateSubagentRows()
 	m.follow = true
 	m.rebuild()
 	return m.drainQueue(nil)
@@ -1098,19 +1535,20 @@ func (m FSModel) openSessionPreview() (tea.Model, tea.Cmd) {
 	if !ok {
 		return m, nil
 	}
-	items, err := m.agent.SessionHistory(sel.Id)
+	items, err := m.sessions[0].agent.SessionHistory(sel.Id)
 	p.previewItems = items
 	p.previewErr = err != nil
 	p.previewBanner = m.banner
 	p.previewModel = sel.Model
 	if p.previewModel == "" {
 		// A resume keeps the current model when the session stored none; match it.
-		p.previewModel = m.agent.Model()
+		p.previewModel = m.sessions[0].agent.Model()
 	}
 	p.previewLines = nil
 	p.previewWidth = 0
 	p.previewTitle = sel.Title()
 	p.previewScroll = 0
+	p.previewAtBottom = true
 	p.previewExpanded = false
 	p.previewing = true
 	return m, nil

@@ -2,11 +2,13 @@ package tui
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 var ctrlT = tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl}
@@ -225,21 +227,25 @@ func TestSessionPickerPreviewScrollClamps(t *testing.T) {
 	up := tea.KeyPressMsg{Code: tea.KeyUp}
 	down := tea.KeyPressMsg{Code: tea.KeyDown}
 
-	m = fsKey(t, m, down)
-	if p.previewScroll != 1 {
-		t.Fatalf("scroll down should advance by one, got %d", p.previewScroll)
-	}
-	for range total + 10 {
-		m = fsKey(t, m, down)
-	}
+	// Preview opens at the tail; up steps back off the bottom.
 	if want := total - budget; p.previewScroll != want {
-		t.Fatalf("scroll down should clamp at max %d, got %d", want, p.previewScroll)
+		t.Fatalf("preview should open at the bottom %d, got %d", want, p.previewScroll)
+	}
+	m = fsKey(t, m, up)
+	if want := total - budget - 1; p.previewScroll != want {
+		t.Fatalf("scroll up should step back by one to %d, got %d", want, p.previewScroll)
 	}
 	for range total + 10 {
 		m = fsKey(t, m, up)
 	}
 	if p.previewScroll != 0 {
 		t.Fatalf("scroll up should clamp to 0, got %d", p.previewScroll)
+	}
+	for range total + 10 {
+		m = fsKey(t, m, down)
+	}
+	if want := total - budget; p.previewScroll != want {
+		t.Fatalf("scroll down should clamp at max %d, got %d", want, p.previewScroll)
 	}
 }
 
@@ -377,5 +383,30 @@ func TestRenderPreviewLines(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("preview missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+// Opening a preview lands at the tail (where the conversation left off), not
+// at the top banner.
+func TestSessionPickerPreviewStartsAtBottom(t *testing.T) {
+	var hist []HistoryItem
+	for i := range 40 {
+		hist = append(hist, HistoryItem{Kind: "user", Text: fmt.Sprintf("question %d", i)})
+		hist = append(hist, HistoryItem{Kind: "assistant", Text: fmt.Sprintf("answer %d", i)})
+	}
+	agent := &stubAgent{mode: "accept-edits", sessionHistories: map[string][]HistoryItem{"a": hist}}
+	m := newPickerModel(t, agent, []SessionInfo{{Id: "a", Preview: "question 0"}})
+	m.sessionPicker.previewBanner = "PW BANNER"
+
+	p := fsKey(t, m, ctrlT).sessionPicker
+	if len(p.previewLines) <= p.previewRowBudget(30) {
+		t.Fatal("test needs a session taller than the preview viewport")
+	}
+	body := ansi.Strip(p.view(120, 30))
+	if !strings.Contains(body, "answer 39") {
+		t.Fatalf("preview does not show the tail of the conversation:\n%s", body)
+	}
+	if strings.Contains(body, "PW BANNER") {
+		t.Fatalf("preview opened at the top banner instead of the tail:\n%s", body)
 	}
 }

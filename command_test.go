@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestParseCommandFile(t *testing.T) {
@@ -74,19 +76,50 @@ func TestResolveWorkspace(t *testing.T) {
 }
 
 func TestIsSessionRef(t *testing.T) {
+	// --resume runs this ref through the check before it becomes a path in the
+	// session store, so traversal must not survive it.
 	cases := map[string]bool{
-		"20260601-143156-96c3": true,
-		"20260601-143156-96C3": true,
-		"latest":               true,
-		"me:provider/model":    false,
-		"org:glmzai/glm-5.1":   false,
-		"20260601-143156":      false,
-		"random":               false,
-		"":                     false,
+		"20260601-143156-96c3":            true,
+		"20260601-143156-96C3":            true,
+		"latest":                          true,
+		"me:provider/model":               false,
+		"org:glmzai/glm-5.1":              false,
+		"20260601-143156":                 false,
+		"random":                          false,
+		"":                                false,
+		"../../../tmp/x":                  false,
+		"../20260601-143156-96c3":         false,
+		"20260601-143156-96c3/../../evil": false,
+		"sub/20260601-143156-96c3":        false,
 	}
 	for in, want := range cases {
 		if got := isSessionRef(in); got != want {
 			t.Errorf("isSessionRef(%q) = %v, want %v", in, got, want)
 		}
 	}
+}
+
+// -p diagnostic rendering: color only when stderr is a terminal, and the
+// transcript's ●/⎿ glyphs (never a bare "Task" for a subagent).
+func TestOneShotToolRendering(t *testing.T) {
+	oneShotColor = false
+	if got := oneShotToolHeader("Task", `{"description":"count files","subagent_type":"scout"}`); got != "● scout(count files)" {
+		t.Errorf("Task header = %q", got)
+	}
+	if got := oneShotToolHeader("ReadFile", `{"path":"x.go"}`); got != `● ReadFile(path: "x.go")` {
+		t.Errorf("ReadFile header = %q", got)
+	}
+	if got := oneShotToolResult("wrote 3 bytes\nextra\nlines"); got != "  ⎿ wrote 3 bytes  (+2 lines)" {
+		t.Errorf("result = %q", got)
+	}
+	// No-TTY output must carry no escape codes so a redirected log stays clean.
+	if h := oneShotToolHeader("Bash", `{"command":"ls"}`); h != ansi.Strip(h) {
+		t.Errorf("non-tty header has escape codes: %q", h)
+	}
+
+	oneShotColor = true
+	if h := oneShotToolHeader("Bash", `{"command":"ls"}`); h == ansi.Strip(h) {
+		t.Error("tty header should carry color codes")
+	}
+	oneShotColor = false
 }

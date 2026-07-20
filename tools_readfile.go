@@ -180,7 +180,7 @@ func (t *ReadFileTool) authorizeOutsideRead(path string) (string, bool) {
 		// Fail closed when there's no way to ask (e.g. one-shot mode).
 		return fmt.Sprintf("Error: %s is outside the workspace and requires confirmation but cannot prompt in this mode. Pass --add-dir %s or re-run with --permission-mode bypass-permissions to allow.", path, filepath.Dir(path)), false
 	}
-	allowed, feedback := t.confirm(readFileConfirmPrefix+path, "file is outside the workspace")
+	allowed, feedback := t.confirm(readFileConfirmPrefix+path, outsideFileConfirmReason)
 	if !allowed {
 		return denyMessage("Error: user denied read outside the workspace", feedback), false
 	}
@@ -190,6 +190,12 @@ func (t *ReadFileTool) authorizeOutsideRead(path string) (string, bool) {
 // readFileConfirmPrefix marks a confirm command as an outside-workspace read so
 // the AllowDir approval routes to read approvals instead of Bash write approvals.
 const readFileConfirmPrefix = "ReadFile "
+
+// outsideFileConfirmReason is the confirm reason the file tools use for an
+// out-of-workspace path. AllowDir routing keys on it so a Bash command whose
+// text merely begins with "WriteFile "/"ReadFile " cannot be mistaken for a
+// file-tool approval and silently granted a directory write.
+const outsideFileConfirmReason = "file is outside the workspace"
 
 func (t *ReadFileTool) approveDir(dir string) {
 	if t.approvedDirs == nil {

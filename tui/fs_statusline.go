@@ -10,12 +10,12 @@ import (
 // activityView is the animated "it's working" line shown during a turn.
 func (m FSModel) activityView() string {
 	in, out := m.agent.UsageTokens()
-	return renderActivity(m.spinner.View(), m.reduceMotion, m.turnStart, m.turnWord, in, out, len(m.queued))
+	return renderActivity(m.spinner.View(), m.reduceMotion, m.cur().turnStart, m.turnWord, in, out, len(m.cur().queued))
 }
 
 // shellActivityView is the "running a ! shell command" line.
 func (m FSModel) shellActivityView() string {
-	return renderShellActivity(m.spinner.View(), m.turnStart, m.shellCommand)
+	return renderShellActivity(m.spinner.View(), m.cur().turnStart, m.shellCommand)
 }
 
 func (m FSModel) permissionLine() string {
@@ -72,7 +72,7 @@ func (m FSModel) statusLine() string {
 			left = shortcutHint
 		}
 	case stateStreaming, stateToolExec:
-		if n := len(m.queued); n > 0 {
+		if n := len(m.cur().queued); n > 0 {
 			left = fmt.Sprintf("ctrl+c: stop · %d queued · ↑: edit", n)
 		} else {
 			left = "ctrl+c: stop · enter: queue a message"
@@ -83,7 +83,7 @@ func (m FSModel) statusLine() string {
 		// Only advertise mouse interactions when capture is actually on
 		// (PW_CODE_MOUSE=0 disables it). The grouped picker renders no hint under
 		// the panel, so the status line carries it.
-		if m.mouseOn {
+		if m.mouseOn && m.mouseClicks {
 			left = "type to filter · ↑/↓ or scroll · click or enter · esc"
 		} else {
 			left = "type to filter · ↑/↓ · enter · esc"

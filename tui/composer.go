@@ -80,10 +80,6 @@ type composer struct {
 	textarea textarea.Model
 	commands []SlashCommandInfo
 
-	// lastSent is the most recently submitted message; an interrupted turn
-	// restores it to the input so the user can edit and resend.
-	lastSent string
-
 	showShortcuts bool // the ? keybindings grid is expanded
 
 	palettePicker picker
@@ -111,6 +107,10 @@ type composer struct {
 
 	settingsPicker picker
 	settingsFilter string
+	// settingsEditRow is the numeric settings row being edited in the type-in
+	// box (zero value = not editing); settingsEditValue is the typed number.
+	settingsEditRow   settingKind
+	settingsEditValue string
 	// searchFocused highlights the picker's search box and routes ↑/↓ to it;
 	// false means the row list is focused. Typing filters either way.
 	searchFocused bool
@@ -118,6 +118,9 @@ type composer struct {
 	// closes: stateSettings when launched from the settings menu, else the zero
 	// value (stateReady).
 	pickerReturn agentState
+	// pickerForSubagent routes the next model pick to the subagent default
+	// instead of the session model.
+	pickerForSubagent bool
 	// reduceMotion caches the spinner-animation preference so renderActivity
 	// avoids a disk read per frame; refreshed when toggled in the menu.
 	reduceMotion bool
@@ -206,12 +209,14 @@ func (c composer) modelRenderItem(itemIdx int, selected bool) string {
 }
 
 // restoreLastSent puts the interrupted turn's message back in the input for
-// editing and resending, unless the user already typed a new draft.
-func (c *composer) restoreLastSent() {
-	if strings.TrimSpace(c.textarea.Value()) != "" || c.lastSent == "" {
+// editing and resending, unless the user already typed a new draft. lastSent is
+// the interrupted session's own last message, so interrupting one agent never
+// resurfaces another's prompt.
+func (c *composer) restoreLastSent(lastSent string) {
+	if strings.TrimSpace(c.textarea.Value()) != "" || lastSent == "" {
 		return
 	}
-	c.textarea.SetValue(c.lastSent)
+	c.textarea.SetValue(lastSent)
 	c.textarea.MoveToEnd()
 }
 
@@ -231,9 +236,15 @@ func (c *composer) recordHistory(text string) {
 	c.historyDraft = ""
 }
 
-// historyPrev recalls the previous input, or returns false off the first line so the textarea moves the cursor.
+// historyPrev recalls the previous input. While browsing (already stepping
+// through recalled entries) it always steps back, so navigation can't jam on
+// where the cursor landed in a recalled entry. Only when editing the draft does
+// it defer to the first line, so a multi-line draft can move the cursor up.
 func (c *composer) historyPrev() bool {
-	if len(c.inputHistory) == 0 || c.textarea.Line() != 0 {
+	if len(c.inputHistory) == 0 {
+		return false
+	}
+	if !c.browsingHistory() && c.textarea.Line() != 0 {
 		return false
 	}
 	if c.historyIdx == len(c.inputHistory) {
@@ -246,9 +257,11 @@ func (c *composer) historyPrev() bool {
 	return true
 }
 
-// historyNext walks forward through history, restoring the draft past the newest entry.
+// historyNext walks forward through history, restoring the draft past the newest
+// entry. It only runs while browsing (historyIdx < len), so it always steps and
+// never jams on the cursor line; the draft case is handled by the len guard.
 func (c *composer) historyNext() bool {
-	if c.historyIdx >= len(c.inputHistory) || c.textarea.Line() != c.textarea.LineCount()-1 {
+	if c.historyIdx >= len(c.inputHistory) {
 		return false
 	}
 	c.historyIdx++

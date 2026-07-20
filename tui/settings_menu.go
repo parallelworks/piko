@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -10,12 +11,19 @@ import (
 
 type settingKind int
 
+// The zero value is reserved: composer.settingsEditRow uses it for "not editing".
 const (
-	rowCycle settingKind = iota
+	rowCycle settingKind = iota + 1
 	rowToggleAttribution
 	rowToggleAutoScroll
 	rowToggleReduceMotion
+	rowToggleMouseClicks
+	rowToggleSubagents
+	rowNumberSubagentConcurrency
+	rowNumberSubagentDepth
+	rowNumberSessionRetention
 	rowLaunchModel
+	rowLaunchSubagentModel
 	rowLaunchAllocation
 )
 
@@ -26,8 +34,10 @@ type settingsAction int
 const (
 	settingsHandled settingsAction = iota
 	settingsOpenModel
+	settingsOpenSubagentModel
 	settingsOpenAllocation
 	settingsSyncFollow
+	settingsSyncMouse
 )
 
 // settingRow is one line in the interactive /settings menu.
@@ -56,6 +66,12 @@ func (c composer) settingsItems() []settingRow {
 	}
 	rows = append(rows,
 		settingRow{kind: rowToggleReduceMotion, label: "Reduce motion", value: boolOnOff(c.agent.ReduceMotionEnabled())},
+		settingRow{kind: rowToggleMouseClicks, label: "Mouse clicks", value: boolOnOff(c.agent.MouseClicksEnabled()), note: "scroll & select always work"},
+		settingRow{kind: rowToggleSubagents, label: "Subagents", value: boolOnOff(!c.agent.SubagentsDisabled()), note: "model delegation; /fork still works"},
+		settingRow{kind: rowNumberSubagentConcurrency, label: "Subagent concurrency", value: strconv.Itoa(c.agent.SubagentConcurrency())},
+		settingRow{kind: rowNumberSubagentDepth, label: "Subagent nesting depth", value: strconv.Itoa(c.agent.SubagentDepthLimit()), note: "1 = no nesting"},
+		settingRow{kind: rowLaunchSubagentModel, label: "Subagent model", value: subagentModelValue(c.agent.SubagentModel()), arrow: true, note: "default for delegated tasks"},
+		settingRow{kind: rowNumberSessionRetention, label: "Session retention", value: retentionValue(c.agent.SessionRetentionDays()), note: "days before old sessions sweep; 0 = keep forever"},
 		settingRow{kind: rowLaunchModel, label: "Model", value: c.agent.Model(), arrow: true},
 		settingRow{kind: rowLaunchAllocation, label: "Allocation", value: c.agent.Allocation(), arrow: true},
 	)
@@ -80,12 +96,19 @@ func (c composer) filteredSettings() []settingRow {
 }
 
 // refreshSettingsRows rebuilds the settings picker's rows from the current
-// filter, clamping the cursor into range.
+// values, keeping the cursor where it was (setRows clamps it into range) so a
+// row's own change cannot slide the selection onto another setting.
 func (c *composer) refreshSettingsRows() {
-	rows := c.filteredSettings()
+	c.settingsPicker.setRows(len(c.filteredSettings()), func(int) string { return "" })
+}
+
+// applySettingsFilter narrows the menu and returns to the top: the row under
+// the cursor is not the row the user was on once the list changes.
+func (c *composer) applySettingsFilter(filter string) {
+	c.settingsFilter = filter
 	c.settingsPicker.cursor = 0
 	c.settingsPicker.scroll = 0
-	c.settingsPicker.setRows(len(rows), func(int) string { return "" })
+	c.refreshSettingsRows()
 }
 
 // settingsActivate applies the change for the given row, persisting to disk, and
@@ -103,14 +126,98 @@ func (c *composer) settingsActivate(row settingRow) settingsAction {
 		enabled := !c.agent.ReduceMotionEnabled()
 		c.agent.SetReduceMotion(enabled)
 		c.reduceMotion = enabled
+	case rowToggleMouseClicks:
+		c.agent.SetMouseClicks(!c.agent.MouseClicksEnabled())
+		return settingsSyncMouse
+	case rowToggleSubagents:
+		c.agent.SetSubagentsDisabled(!c.agent.SubagentsDisabled())
+	case rowNumberSubagentConcurrency, rowNumberSubagentDepth, rowNumberSessionRetention:
+		// Numeric rows open a type-in box instead of changing anything yet.
+		c.settingsEditRow = row.kind
+		c.settingsEditValue = ""
+		c.searchFocused = false
 	case rowLaunchModel:
 		c.pickerReturn = stateSettings
+		c.pickerForSubagent = false
 		return settingsOpenModel
+	case rowLaunchSubagentModel:
+		c.pickerReturn = stateSettings
+		c.pickerForSubagent = true
+		return settingsOpenSubagentModel
 	case rowLaunchAllocation:
 		c.pickerReturn = stateSettings
 		return settingsOpenAllocation
 	}
 	return settingsHandled
+}
+
+// subagentModelValue labels an unset subagent default as inheriting.
+func subagentModelValue(model string) string {
+	if model == "" {
+		return "(inherit session)"
+	}
+	return model
+}
+
+// retentionValue labels the retention window: unset (or negative) means the
+// sweep is off and sessions are kept forever.
+func retentionValue(days int) string {
+	if days <= 0 {
+		return "off"
+	}
+	return strconv.Itoa(days)
+}
+
+// settingsEditContext returns the label and current value of the numeric row
+// being edited.
+func (c composer) settingsEditContext() (label, current string) {
+	switch c.settingsEditRow {
+	case rowNumberSubagentConcurrency:
+		return "Subagent concurrency", strconv.Itoa(c.agent.SubagentConcurrency())
+	case rowNumberSessionRetention:
+		return "Session retention (days)", retentionValue(c.agent.SessionRetentionDays())
+	}
+	return "Subagent nesting depth", strconv.Itoa(c.agent.SubagentDepthLimit())
+}
+
+// applySettingsEdit parses and applies the typed number, closing the box.
+// Empty or invalid input keeps the current value.
+func (c *composer) applySettingsEdit() {
+	kind := c.settingsEditRow
+	value := strings.TrimSpace(c.settingsEditValue)
+	c.settingsEditRow = 0
+	c.settingsEditValue = ""
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return
+	}
+	switch kind {
+	case rowNumberSubagentConcurrency:
+		if n >= 1 {
+			c.agent.SetSubagentConcurrency(n)
+		}
+	case rowNumberSubagentDepth:
+		if n >= 1 {
+			c.agent.SetSubagentDepthLimit(n)
+		}
+	case rowNumberSessionRetention:
+		// 0 turns the sweep off: sessions are kept forever.
+		c.agent.SetSessionRetentionDays(n)
+	}
+}
+
+// settingsEditView renders the numeric type-in box shown in place of the menu
+// while a number row is being edited.
+func (c composer) settingsEditView(width int) string {
+	label, current := c.settingsEditContext()
+	var body strings.Builder
+	body.WriteString("  " + label + dimStyle.Render("  (current "+current+")") + "\n")
+	content := c.settingsEditValue + caretStyle.Render(" ")
+	if c.settingsEditValue == "" {
+		content = caretStyle.Render(" ") + dimStyle.Render("type a number, empty keeps "+current)
+	}
+	body.WriteString(searchBoxFocusedStyle.Width(width).Render(content) + "\n")
+	return panelView("Settings", body.String(), "enter apply · esc cancel", width)
 }
 
 // settingsMaxRows is the row budget for the settings window, sized so the panel
@@ -126,6 +233,9 @@ func settingsMaxRows(height int) int {
 // settingsView renders the settings menu as a full-width footer panel — rule,
 // title, bordered search box, windowed rows, and the key hint.
 func (c composer) settingsView(width, height int) string {
+	if c.settingsEditRow != 0 {
+		return c.settingsEditView(width)
+	}
 	var body strings.Builder
 	body.WriteString(searchField(c.searchFocused, c.settingsFilter, "Search settings…", width) + "\n")
 

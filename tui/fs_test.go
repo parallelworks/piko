@@ -1,11 +1,15 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -57,7 +61,7 @@ func TestFSViewSetsWindowTitle(t *testing.T) {
 }
 
 func TestFSMouseModeGatedByModal(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
 
 	m.state = stateStreaming
@@ -68,7 +72,7 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 	// Every overlay picker enables click/wheel/hover selection (AllMotion so hover
 	// motion is reported without a button held).
 	for _, st := range []agentState{
-		stateModelSelect, stateConfirm, stateAskUser,
+		stateModelSelect, stateAskUser,
 		stateSettings, stateAllocationSelect, stateSessionSelect,
 	} {
 		m.state = st
@@ -76,6 +80,22 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 			t.Errorf("picker state %d MouseMode = %v, want AllMotion", st, got)
 		}
 	}
+
+	// The permission dialog reports the wheel only: approving is a keystroke,
+	// never a hover or click.
+	m.state = stateConfirm
+	if got := m.View().MouseMode; got != tea.MouseModeCellMotion {
+		t.Errorf("confirm MouseMode = %v, want CellMotion", got)
+	}
+
+	// With clicks off, hover/drag tracking has nothing to drive: interactive
+	// states drop to wheel-only reporting.
+	m.mouseClicks = false
+	m.state = stateReady
+	if got := m.View().MouseMode; got != tea.MouseModeCellMotion {
+		t.Errorf("clicks-off ready MouseMode = %v, want CellMotion", got)
+	}
+	m.mouseClicks = true
 
 	// A loading spinner takes no input, so mouse reporting stays off.
 	m.state = stateLoadingModels
@@ -143,7 +163,7 @@ func TestFSModelPickerNoResultsMessage(t *testing.T) {
 
 func TestFSModelPickerHoverAndClick(t *testing.T) {
 	openai := "OpenAI"
-	agent := &stubAgent{mode: "accept-edits"}
+	agent := &stubAgent{mode: "accept-edits", mouseClicks: true}
 	m := fsPickerWithModels(t, agent, []parallelworks.ModelEntry{
 		{ID: "org:OpenAI/gpt-5", Provider: &openai},
 		{ID: "org:OpenAI/gpt-5-codex", Provider: &openai},
@@ -165,7 +185,7 @@ func TestFSModelPickerHoverAndClick(t *testing.T) {
 }
 
 func TestFSAllocationPickerHoverAndClick(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits"}
+	agent := &stubAgent{mode: "accept-edits", mouseClicks: true}
 	m := NewFullscreenModel(Config{Agent: agent})
 	m = sizedFS(t, m, 80, 24)
 	u, _ := m.Update(allocationsLoadedMsg{Allocations: []parallelworks.Allocation{
@@ -204,14 +224,14 @@ func TestFSAllocationPickerFilter(t *testing.T) {
 }
 
 func TestFSSessionPickerHoverAndClick(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits"}
+	agent := &stubAgent{mode: "accept-edits", mouseClicks: true}
 	m := NewFullscreenModel(Config{Agent: agent})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateSessionSelect
 	m.sessionPicker = newSessionPicker([]SessionInfo{
 		{Id: "sess-a", Preview: "one"}, {Id: "sess-b", Preview: "two"},
 	}, "")
-	m.agentEvents = nil
+	m.cur().events = nil
 	m.relayout()
 	y := m.sessionPickerFirstRowY() + 1 // second session (compact = one line each)
 	mv, _ := m.Update(tea.MouseMotionMsg{Y: y})
@@ -230,14 +250,14 @@ func TestFSSessionPickerHoverAndClick(t *testing.T) {
 // item. This measures the second session's real rendered row rather than
 // deriving it from the first-row offset, so a wrapped first row is caught.
 func TestFSSessionPickerMultilineTitleRowMapping(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateSessionSelect
 	m.sessionPicker = newSessionPicker([]SessionInfo{
 		{Id: "sess-a", Preview: "spawning here means opening a fresh session\nArgument: ``"},
 		{Id: "sess-b", Preview: "TARGET"},
 	}, "")
-	m.agentEvents = nil
+	m.cur().events = nil
 	m.relayout()
 
 	row := -1
@@ -274,7 +294,7 @@ func TestFSSessionPickerFilter(t *testing.T) {
 }
 
 func TestFSSettingsPickerClick(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits"}
+	agent := &stubAgent{mode: "accept-edits", mouseClicks: true}
 	m := NewFullscreenModel(Config{Agent: agent})
 	m = sizedFS(t, m, 80, 24)
 	m.enterSettings()
@@ -289,38 +309,10 @@ func TestFSSettingsPickerClick(t *testing.T) {
 	}
 }
 
-func TestFSConfirmPickerClick(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	m.agentEvents = make(chan any, 1)
-	result := make(chan ConfirmResult, 1)
-	u, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Result: result})
-	m = u.(FSModel)
-	if m.state != stateConfirm {
-		t.Fatalf("state = %v, want confirm", m.state)
-	}
-	// Option index 2 = "No, deny this command".
-	y := m.confirmFirstRowY() + 2
-	hv, _ := m.Update(tea.MouseMotionMsg{Y: y})
-	m = hv.(FSModel)
-	if m.confirmPicker.cursor != 2 {
-		t.Errorf("hover set confirm cursor = %d, want 2", m.confirmPicker.cursor)
-	}
-	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
-	select {
-	case r := <-result:
-		if r.Allowed {
-			t.Errorf("clicking deny returned Allowed=true")
-		}
-	default:
-		t.Error("clicking a confirm option produced no result")
-	}
-}
-
 func TestFSAskPickerClick(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
-	m.agentEvents = make(chan any, 1)
+	m.cur().events = make(chan any, 1)
 	resp := make(chan AskAnswer, 1)
 	u, _ := m.Update(AskUserRequestMsg{
 		Question: "Which auth method?",
@@ -356,9 +348,9 @@ func TestFSAskPickerClick(t *testing.T) {
 // following row down. Hover/click must map from the real rendered rows, so this
 // measures them rather than deriving from a fixed per-option line count.
 func TestFSAskPickerWrappedRowMapping(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 40, 24)
-	m.agentEvents = make(chan any, 1)
+	m.cur().events = make(chan any, 1)
 	resp := make(chan AskAnswer, 1)
 	u, _ := m.Update(AskUserRequestMsg{
 		Question: "Which authentication strategy should we adopt for this deployment?",
@@ -417,7 +409,7 @@ func TestFSAskPickerWrappedRowMapping(t *testing.T) {
 // render and the click hit-test run against the same drawn slice.
 func TestFSModelPickerPinnedHeaderClick(t *testing.T) {
 	openai := "OpenAI"
-	agent := &stubAgent{mode: "accept-edits"}
+	agent := &stubAgent{mode: "accept-edits", mouseClicks: true}
 	models := make([]parallelworks.ModelEntry, 30)
 	for i := range models {
 		id := fmt.Sprintf("org:OpenAI/gpt-%d", i)
@@ -673,7 +665,7 @@ func TestUserItemWraps(t *testing.T) {
 			t.Errorf("wrapped line %q width %d exceeds 40", ln, w)
 		}
 	}
-	if got := strings.Join(strings.Fields(strings.Join(body, " ")), " "); got != long {
+	if got := strings.Join(strings.Fields(ansi.Strip(strings.Join(body, " "))), " "); got != long {
 		t.Errorf("words lost or reordered: %q", got)
 	}
 }
@@ -710,8 +702,8 @@ func TestFSConfirmWrapsLongCommand(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 40, 24)
 	m.state = stateConfirm
-	m.confirmReason = "This rewrites the entire repository history so it needs explicit approval before it runs"
-	m.confirmCommand = "git filter-branch --force --index-filter cat --prune-empty --tag-name-filter cat -- --all"
+	m.confirm.reason = "This rewrites the entire repository history so it needs explicit approval before it runs"
+	m.confirm.command = "git filter-branch --force --index-filter cat --prune-empty --tag-name-filter cat -- --all"
 	m.relayout()
 
 	lines := strings.Split(m.View().Content, "\n")
@@ -721,7 +713,7 @@ func TestFSConfirmWrapsLongCommand(t *testing.T) {
 		}
 	}
 	squashed := squashSpace(ansi.Strip(strings.Join(lines, "\n")))
-	for _, want := range []string{m.confirmReason, m.confirmCommand} {
+	for _, want := range []string{m.confirm.reason, m.confirm.command} {
 		if !strings.Contains(squashed, squashSpace(want)) {
 			t.Errorf("wrapped confirm output dropped %q; got:\n%s", want, squashed)
 		}
@@ -733,7 +725,7 @@ func TestFSIncrementalMarkdown(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 
 	ch := make(chan any)
-	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	m.cur().cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 
@@ -745,10 +737,10 @@ func TestFSIncrementalMarkdown(t *testing.T) {
 	ticked, _ := m.Update(fsBatchTickMsg{})
 	m = ticked.(FSModel)
 
-	if m.streaming == nil {
+	if m.cur().streaming == nil {
 		t.Fatal("streaming item missing after chunks")
 	}
-	plain := ansi.Strip(m.streaming.rendered)
+	plain := ansi.Strip(m.cur().streaming.rendered)
 	if !strings.Contains(plain, "Title") || !strings.Contains(plain, "bold") {
 		t.Errorf("streaming markdown not rendered: %q", plain)
 	}
@@ -758,7 +750,7 @@ func TestFSFencedCodeGuard(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	ch := make(chan any)
-	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	m.cur().cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 
@@ -768,8 +760,8 @@ func TestFSFencedCodeGuard(t *testing.T) {
 	ticked, _ := m.Update(fsBatchTickMsg{})
 	m = ticked.(FSModel)
 
-	if m.streaming == nil || !strings.Contains(ansi.Strip(m.streaming.rendered), "Println") {
-		t.Errorf("fenced-code guard dropped content: %+v", m.streaming)
+	if m.cur().streaming == nil || !strings.Contains(ansi.Strip(m.cur().streaming.rendered), "Println") {
+		t.Errorf("fenced-code guard dropped content: %+v", m.cur().streaming)
 	}
 }
 
@@ -777,7 +769,7 @@ func TestFSCollapseToggle(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	ch := make(chan any)
-	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	m.cur().cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 
@@ -791,17 +783,17 @@ func TestFSCollapseToggle(t *testing.T) {
 	e, _ := m.Update(agentToolEndMsg{Name: "WriteFile", Result: "ok"})
 	m = e.(FSModel)
 
-	if m.lastTool == nil || !m.lastTool.collapsed {
-		t.Fatalf("large tool block should start collapsed: %+v", m.lastTool)
+	if m.cur().lastTool == nil || !m.cur().lastTool.collapsed {
+		t.Fatalf("large tool block should start collapsed: %+v", m.cur().lastTool)
 	}
-	collapsedLines := len(m.lastTool.render(m.contentWidth()))
+	collapsedLines := len(m.cur().lastTool.render(m.contentWidth()))
 
 	k, _ := m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
 	m = k.(FSModel)
-	if m.lastTool.collapsed {
+	if m.cur().lastTool.collapsed {
 		t.Error("ctrl+o did not expand the tool block")
 	}
-	if got := len(m.lastTool.render(m.contentWidth())); got <= collapsedLines {
+	if got := len(m.cur().lastTool.render(m.contentWidth())); got <= collapsedLines {
 		t.Errorf("expanded block (%d lines) not larger than collapsed (%d)", got, collapsedLines)
 	}
 }
@@ -833,7 +825,7 @@ func TestFSToolEndForcesRepaintOncePerTurn(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	ch := make(chan any)
-	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	m.cur().cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 	if m.repaintedThisTurn {
@@ -850,10 +842,10 @@ func TestFSToolEndForcesRepaintOncePerTurn(t *testing.T) {
 }
 
 func TestFSJumpToBottom(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
 	for range 40 {
-		m.items = append(m.items, &noticeItem{text: "filler line", style: lipgloss.NewStyle()})
+		m.cur().items = append(m.cur().items, &noticeItem{text: "filler line", style: lipgloss.NewStyle()})
 	}
 	m.rebuild()
 
@@ -889,7 +881,7 @@ func TestFSJumpToTop(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	for range 40 {
-		m.items = append(m.items, &noticeItem{text: "filler line", style: lipgloss.NewStyle()})
+		m.cur().items = append(m.cur().items, &noticeItem{text: "filler line", style: lipgloss.NewStyle()})
 	}
 	m.rebuild()
 
@@ -915,9 +907,9 @@ func TestFSDragSelectCopy(t *testing.T) {
 	setClipboard = func(s string) tea.Cmd { captured = s; return orig(s) }
 	defer func() { setClipboard = orig }()
 
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
-	m.items = []transcriptItem{&noticeItem{text: "hello world", style: lipgloss.NewStyle()}}
+	m.cur().items = []transcriptItem{&noticeItem{text: "hello world", style: lipgloss.NewStyle()}}
 	m.follow = true
 	m.rebuild()
 
@@ -949,7 +941,7 @@ func TestFSInputDragSelectCopy(t *testing.T) {
 	setClipboard = func(s string) tea.Cmd { captured = s; return orig(s) }
 	defer func() { setClipboard = orig }()
 
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
 	m.textarea.SetValue("fix the bug")
 	m.relayout() // recompute the input box bounds for the new value
@@ -1010,7 +1002,7 @@ func TestFSInputClickNoDragDoesNotCopy(t *testing.T) {
 func TestFSSearchHighlight(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.items = []transcriptItem{&noticeItem{text: "the quick brown fox", style: lipgloss.NewStyle()}}
+	m.cur().items = []transcriptItem{&noticeItem{text: "the quick brown fox", style: lipgloss.NewStyle()}}
 	m.follow = true
 	m.rebuild()
 
@@ -1057,7 +1049,7 @@ func TestFSActivityIndicator(t *testing.T) {
 	}
 
 	ch := make(chan any)
-	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	m.cur().cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 
@@ -1138,7 +1130,7 @@ func fsMaxWidth(lines []string) int {
 
 func TestFSReflowOnResize(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
-	m.items = []transcriptItem{&assistantItem{model: "m", raw: strings.Repeat("word ", 50)}}
+	m.cur().items = []transcriptItem{&assistantItem{model: "m", raw: strings.Repeat("word ", 50)}}
 
 	m = sizedFS(t, m, 40, 20)
 	narrow := fsMaxWidth(m.plainLines)
@@ -1217,7 +1209,7 @@ func TestFSEmptyResponseNotice(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	ch := make(chan any)
-	m.cancelTurn = func() {}
+	m.cur().cancelTurn = func() {}
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 	done, _ := m.Update(agentTurnDoneMsg{Content: "", Iterations: 1})
@@ -1230,7 +1222,7 @@ func TestFSEmptyResponseNotice(t *testing.T) {
 func TestFSSearchCurrentMatchDistinct(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.items = []transcriptItem{
+	m.cur().items = []transcriptItem{
 		&noticeItem{text: "alpha match one", style: lipgloss.NewStyle()},
 		&noticeItem{text: "beta match two", style: lipgloss.NewStyle()},
 	}
@@ -1252,9 +1244,9 @@ func TestFSSearchCurrentMatchDistinct(t *testing.T) {
 }
 
 func TestFSSelectionSurvivesStreamButClearsOnResize(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
-	m.items = []transcriptItem{&noticeItem{text: "select me please", style: lipgloss.NewStyle()}}
+	m.cur().items = []transcriptItem{&noticeItem{text: "select me please", style: lipgloss.NewStyle()}}
 	m.rebuild()
 
 	c, _ := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
@@ -1269,7 +1261,7 @@ func TestFSSelectionSurvivesStreamButClearsOnResize(t *testing.T) {
 
 	// Streaming appends below, so a selection of prior content must survive — you
 	// can select/copy while the agent streams.
-	m.cancelTurn = func() {}
+	m.cur().cancelTurn = func() {}
 	s, _ := m.Update(agentStartedMsg{events: make(chan any)})
 	m = s.(FSModel)
 	ch, _ := m.Update(agentStreamChunkMsg{Content: "new streamed text"})
@@ -1298,7 +1290,7 @@ func firstReverseLine(content string) int {
 func TestFSSearchNavMovesCurrentMatch(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.items = []transcriptItem{
+	m.cur().items = []transcriptItem{
 		&noticeItem{text: "aaa match", style: lipgloss.NewStyle()},
 		&noticeItem{text: "bbb match", style: lipgloss.NewStyle()},
 	}
@@ -1328,7 +1320,7 @@ func TestFSClickInBlankPaddingIsNoop(t *testing.T) {
 		big.WriteString("x\\n")
 	}
 	tl := &toolItem{name: "WriteFile", args: `{"content":"` + big.String() + `"}`, result: "ok", done: true, collapsed: true}
-	m.items = []transcriptItem{tl}
+	m.cur().items = []transcriptItem{tl}
 	m.rebuild()
 
 	pad := len(m.plainLines) + 1 // a blank row below the transcript, still above the footer
@@ -1345,14 +1337,14 @@ func TestFSClickInBlankPaddingIsNoop(t *testing.T) {
 }
 
 func TestFSClickTogglesToolBlock(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
 	var big strings.Builder
 	for range 30 {
 		big.WriteString("x\\n")
 	}
 	tl := &toolItem{name: "WriteFile", args: `{"content":"` + big.String() + `"}`, result: "ok", done: true, collapsed: true}
-	m.items = []transcriptItem{tl}
+	m.cur().items = []transcriptItem{tl}
 	m.rebuild()
 
 	// A click (no drag) on the tool block's header row toggles it open.
@@ -1366,10 +1358,10 @@ func TestFSClickTogglesToolBlock(t *testing.T) {
 }
 
 func TestFSSelectionClearsWhenTextChanges(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
 	note := &noticeItem{text: "hello world", style: lipgloss.NewStyle()}
-	m.items = []transcriptItem{note}
+	m.cur().items = []transcriptItem{note}
 	m.rebuild()
 
 	c, _ := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
@@ -1392,9 +1384,9 @@ func TestFSSelectionClearsWhenTextChanges(t *testing.T) {
 }
 
 func TestFSDragClearedOnModalEntry(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
-	m.items = []transcriptItem{&noticeItem{text: "drag me", style: lipgloss.NewStyle()}}
+	m.cur().items = []transcriptItem{&noticeItem{text: "drag me", style: lipgloss.NewStyle()}}
 	m.rebuild()
 
 	c, _ := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
@@ -1406,7 +1398,7 @@ func TestFSDragClearedOnModalEntry(t *testing.T) {
 	}
 
 	ch := make(chan AskAnswer, 1)
-	m.agentEvents = make(chan any)
+	m.cur().events = make(chan any)
 	a, _ := m.Update(AskUserRequestMsg{Question: "?", Response: ch})
 	m = a.(FSModel)
 	if m.selecting {
@@ -1437,16 +1429,16 @@ func TestFSHidesAskUserQuestionToolCall(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	ch := make(chan any)
-	m.cancelTurn = func() {}
+	m.cur().cancelTurn = func() {}
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 
 	s, _ := m.Update(agentToolStartMsg{Name: "AskUserQuestion", Args: `{"question":"Which auth method?"}`})
 	m = s.(FSModel)
-	if n := toolItemCount(m.items); n != 0 {
+	if n := toolItemCount(m.cur().items); n != 0 {
 		t.Fatalf("AskUserQuestion should not append a tool block; got %d", n)
 	}
-	if m.lastTool != nil {
+	if m.cur().lastTool != nil {
 		t.Fatal("lastTool should be cleared for a hidden tool")
 	}
 
@@ -1459,10 +1451,10 @@ func TestFSHidesAskUserQuestionToolCall(t *testing.T) {
 	e, _ := m.Update(agentToolEndMsg{Name: "AskUserQuestion", Result: "OAuth"})
 	m = e.(FSModel)
 
-	if n := toolItemCount(m.items); n != 0 {
+	if n := toolItemCount(m.cur().items); n != 0 {
 		t.Fatalf("no tool block should exist after the answer; got %d", n)
 	}
-	ans := findAskAnswer(m.items)
+	ans := findAskAnswer(m.cur().items)
 	if ans == nil {
 		t.Fatal("expected an askAnswerItem for the answered question")
 	}
@@ -1480,10 +1472,10 @@ func TestFSSeedHistoryRendersAnsweredQuestion(t *testing.T) {
 		{Kind: "tool_result", Text: "OAuth"},
 	})
 
-	if n := toolItemCount(m.items); n != 0 {
+	if n := toolItemCount(m.cur().items); n != 0 {
 		t.Fatalf("resumed AskUserQuestion should not render a tool block; got %d", n)
 	}
-	ans := findAskAnswer(m.items)
+	ans := findAskAnswer(m.cur().items)
 	if ans == nil {
 		t.Fatal("expected an askAnswerItem on resume")
 	}
@@ -1495,7 +1487,7 @@ func TestFSSeedHistoryRendersAnsweredQuestion(t *testing.T) {
 func TestFSSearchAcceptsMultibyte(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.items = []transcriptItem{&noticeItem{text: "visit the café now", style: lipgloss.NewStyle()}}
+	m.cur().items = []transcriptItem{&noticeItem{text: "visit the café now", style: lipgloss.NewStyle()}}
 	m.rebuild()
 
 	k, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
@@ -1545,10 +1537,33 @@ func TestFSResumePickerNoModelFetchesModels(t *testing.T) {
 	}
 }
 
-func TestFSPickerEntryClearsDrag(t *testing.T) {
+// Esc during a running turn recalls the most recent queued message to the
+// composer instead of interrupting — the ecosystem-standard behavior, and what
+// keeps a queued message from stranding.
+func TestEscRecallsQueuedMessage(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.items = []transcriptItem{&noticeItem{text: "drag me", style: lipgloss.NewStyle()}}
+	m.state = stateStreaming
+	m.cur().queued = []string{"first queued", "second queued"}
+
+	u, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = u.(FSModel)
+
+	if m.state != stateStreaming {
+		t.Errorf("esc interrupted the turn instead of recalling the queue; state = %d", m.state)
+	}
+	if got := m.textarea.Value(); got != "second queued" {
+		t.Errorf("esc recalled %q, want the most recent queued message", got)
+	}
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "first queued" {
+		t.Errorf("queue after recall = %v, want [first queued]", m.cur().queued)
+	}
+}
+
+func TestFSPickerEntryClearsDrag(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
+	m = sizedFS(t, m, 80, 24)
+	m.cur().items = []transcriptItem{&noticeItem{text: "drag me", style: lipgloss.NewStyle()}}
 	m.rebuild()
 	c, _ := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
 	m = c.(FSModel)
@@ -1776,7 +1791,7 @@ func TestFSConfirmPromptIsSelfContained(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 
 	ch := make(chan any)
-	m.cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
+	m.cur().cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 
@@ -2047,6 +2062,127 @@ func TestFSAuthPasteInlineCredentialNotStored(t *testing.T) {
 	}
 }
 
+// TestFSHistoryNavSurvivesSwitching drives the exact flow that jammed: recall a
+// prompt with ↑ then step back with ↓, repeatedly, interleaved with agent
+// switches. ↓ must always return to the empty draft — the composer's history
+// cursor must not drift out of sync across switches or repeated cycles.
+func TestFSHistoryNavSurvivesSwitching(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", history: []string{
+		"first",
+		"a multi-line\nprompt with\nembedded newlines",
+		"a considerably longer prompt that will wrap across several visual lines when the terminal is narrow enough to force it",
+		"third",
+	}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 40, 24)
+	// main sits in streaming (as it does while subagents run); child is idle.
+	m.state = stateStreaming
+	m.sessions[0].state = stateStreaming
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	up := tea.KeyPressMsg{Code: tea.KeyUp}
+	down := tea.KeyPressMsg{Code: tea.KeyDown}
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+
+	// recallDeep walks all the way back through history then forward again; the
+	// input must end empty with the history cursor reset, every time.
+	recallDeep := func(label string) {
+		n := len(stub.history)
+		for range n {
+			press(up)
+		}
+		if strings.TrimSpace(m.textarea.Value()) != stub.history[0] {
+			t.Fatalf("%s: ↑×%d did not reach the oldest prompt, got %q (idx=%d)", label, n, m.textarea.Value(), m.historyIdx)
+		}
+		for range n {
+			press(down)
+		}
+		if v := strings.TrimSpace(m.textarea.Value()); v != "" {
+			t.Fatalf("%s: ↓×%d did not return to the empty draft, got %q (idx=%d)", label, n, v, m.historyIdx)
+		}
+	}
+	// switchViaList uses the real key path: ↓ from the empty input enters the
+	// agent list (caret on the active row), ↑/↓ move the caret, Enter switches
+	// and keeps the caret in the list, esc returns to the input.
+	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
+	switchViaList := func(target int) {
+		press(down)
+		if !m.inAgentList {
+			t.Fatalf("↓ from empty input did not enter the agent list (idx=%d)", m.historyIdx)
+		}
+		for m.switcherCursor < target {
+			press(down)
+		}
+		for m.switcherCursor > target {
+			press(up)
+		}
+		press(enter)
+		if m.active != target {
+			t.Fatalf("switch to %d failed, active=%d", target, m.active)
+		}
+		if !m.inAgentList || m.switcherCursor != target {
+			t.Fatalf("enter left the agent list (in=%v cursor=%d); the caret must stay on the selected row", m.inAgentList, m.switcherCursor)
+		}
+		press(esc)
+		if m.inAgentList {
+			t.Fatal("esc did not return to the input")
+		}
+	}
+
+	for i := range 5 {
+		recallDeep(fmt.Sprintf("main round %d", i))
+		switchViaList(1) // into child
+		recallDeep(fmt.Sprintf("child round %d", i))
+		switchViaList(0) // back to main
+	}
+
+	// ↓ must never be a dead key: with a typed draft at the newest position it
+	// drops into the agent list (draft preserved), and ↑ from the top returns.
+	m.textarea.SetValue("half-typed draft")
+	press(down)
+	if !m.inAgentList {
+		t.Fatalf("↓ with a draft did not enter the agent list (stuck): idx=%d", m.historyIdx)
+	}
+	press(up) // at the top row → back to the input
+	if m.inAgentList {
+		t.Fatal("↑ from the top row did not return to the input")
+	}
+	if m.textarea.Value() != "half-typed draft" {
+		t.Fatalf("draft was lost entering/leaving the agent list, got %q", m.textarea.Value())
+	}
+}
+
+// TestFSRoutesBackgroundRootChunkToSnapshot verifies session-tagged events route
+// to the owning session: while viewing a subagent, a root-tagged chunk mutates
+// the root's background snapshot, not the active child transcript.
+func TestFSRoutesBackgroundRootChunkToSnapshot(t *testing.T) {
+	m := goldenFS(t)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1) // view the child; root becomes a background session
+	m.sessions[0].events = make(chan any, 1)
+
+	liveBefore := len(m.cur().items)
+	rootBefore := len(m.sessions[0].items)
+
+	next, _ := m.Update(agentStreamChunkMsg{Content: "background root text", Session: rootSessionID})
+	m = next.(FSModel)
+
+	if len(m.cur().items) != liveBefore {
+		t.Errorf("active child transcript changed on a background root chunk: %d → %d", liveBefore, len(m.cur().items))
+	}
+	if len(m.sessions[0].items) != rootBefore+1 {
+		t.Errorf("root snapshot did not receive the background chunk: %d → %d", rootBefore, len(m.sessions[0].items))
+	}
+	if m.activeID() != "task-1" {
+		t.Errorf("active session changed unexpectedly: %s", m.activeID())
+	}
+}
+
 func TestSeedFromConversationSkipsRecordedBlocks(t *testing.T) {
 	items := []HistoryItem{
 		{Kind: "user", Text: "real prompt"},
@@ -2223,5 +2359,2685 @@ func TestReauthClearsModelCache(t *testing.T) {
 	m = updated.(FSModel)
 	if m.modelsCache != nil {
 		t.Fatal("modelsCache should be cleared after re-authentication")
+	}
+}
+
+// Regression: interruptTurn must clear the active session's snapshot (the event
+// handlers guard on s.events) and reflect the interrupt onto running children,
+// or late events leak back in and the spinner never stops.
+func TestFSInterruptClearsSessionState(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any, 1)
+	m.state = stateStreaming
+	m.cur().events = ch
+	m.cur().cancelTurn = func() {}
+	root := m.sessions[0]
+	root.events = ch
+	root.cancelTurn = m.cur().cancelTurn
+	child := &agentSession{id: "task-1", name: "child", taskRunning: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	next, _ := m.interruptTurn()
+	m = next.(FSModel)
+
+	if root.events != nil {
+		t.Error("root session events not cleared on interrupt")
+	}
+	if child.taskRunning {
+		t.Error("child taskRunning not cleared on root interrupt")
+	}
+	if m.anyAgentRunning() {
+		t.Error("anyAgentRunning still true after interrupt")
+	}
+
+	items := len(m.cur().items)
+	next, _ = m.Update(agentStreamChunkMsg{Content: "stray", Session: rootSessionID})
+	m = next.(FSModel)
+	if len(m.cur().items) != items {
+		t.Error("late chunk after interrupt mutated the transcript")
+	}
+	if m.state != stateReady {
+		t.Errorf("state = %v, want ready after dropped late chunk", m.state)
+	}
+}
+
+// Regression: `x` on a child's row must reach the ROOT agent's StopSubagent even
+// while another session is the active view.
+func TestFSStopSessionTargetsRoot(t *testing.T) {
+	rootStub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: rootStub})
+	m = sizedFS(t, m, 80, 24)
+	childA := &agentSession{id: "task-1", name: "a", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	childB := &agentSession{id: "task-2", name: "b", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true}
+	m.sessions = append(m.sessions, childA, childB)
+	m.sessionByID["task-1"] = childA
+	m.sessionByID["task-2"] = childB
+	m.switchSession(1)
+
+	m.stopSession(2)
+
+	if len(rootStub.stopped) != 1 || rootStub.stopped[0] != "task-2" {
+		t.Errorf("root StopSubagent calls = %v, want [task-2]", rootStub.stopped)
+	}
+	if childB.taskRunning {
+		t.Error("stopped child still marked running")
+	}
+}
+
+// Regression: /clear must cancel a child's user-prompted turn (it runs on its
+// own context, not the root turn's) and drop the agent-side child registry.
+func TestFSClearCancelsChildTurns(t *testing.T) {
+	rootStub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: rootStub})
+	m = sizedFS(t, m, 80, 24)
+	ctx, cancel := context.WithCancel(t.Context())
+	child := &agentSession{id: "task-1", name: "c", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, cancelTurn: cancel, events: make(chan any, 1)}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	next, _ := m.submitMessage("/clear")
+	m = next.(FSModel)
+
+	if ctx.Err() == nil {
+		t.Error("/clear did not cancel the child's user-prompted turn")
+	}
+	if rootStub.clearedCount != 1 {
+		t.Errorf("ClearSubagents calls = %d, want 1", rootStub.clearedCount)
+	}
+	if len(m.sessions) != 1 {
+		t.Errorf("sessions after /clear = %d, want 1", len(m.sessions))
+	}
+}
+
+// subagent_* events drive a live Task block in the root transcript: created on
+// start (description sanitized), fed by actions, collapsed to Done at the end.
+func TestFSSubagentEventsBuildLiveBlock(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-9": &stubAgent{mode: "accept-edits"}}}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any, 4)
+	m.cur().events = ch
+	m.cur().cancelTurn = func() {}
+	m.sessions[0].events = ch
+
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-9", Description: "scan\x1b[31m files", Session: rootSessionID, Chain: true})
+	m = next.(FSModel)
+	block := m.subBlocks["task-9"]
+	if block == nil {
+		t.Fatal("no live block created on subagent start")
+	}
+	if strings.ContainsRune(block.description, 0x1b) {
+		t.Error("description not sanitized for the terminal")
+	}
+	if s := m.sessionByID["task-9"]; s == nil || !s.taskRunning {
+		t.Fatal("child session not created running")
+	}
+
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-9", Action: "ReadFile", Session: rootSessionID, Chain: true})
+	m = next.(FSModel)
+	if block.latestAction != "ReadFile" || len(block.actions) != 1 {
+		t.Errorf("action not recorded on the block: %+v", block)
+	}
+	if block.done {
+		t.Error("block done before subagent end")
+	}
+
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-9", Summary: "2 tool uses", Session: rootSessionID, Chain: true})
+	m = next.(FSModel)
+	if !block.done || block.summary != "2 tool uses" {
+		t.Errorf("block not finalized: %+v", block)
+	}
+	if m.sessionByID["task-9"].taskRunning {
+		t.Error("child still marked running after end")
+	}
+}
+
+// Each session keeps its own composer draft across switches.
+func TestFSDraftFollowsSession(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "c", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	m.textarea.SetValue("root draft")
+	m.switchSession(1)
+	if got := m.textarea.Value(); got != "" {
+		t.Errorf("child textarea = %q, want empty", got)
+	}
+	m.textarea.SetValue("child draft")
+	m.switchSession(0)
+	if got := m.textarea.Value(); got != "root draft" {
+		t.Errorf("root draft lost: %q", got)
+	}
+	m.switchSession(1)
+	if got := m.textarea.Value(); got != "child draft" {
+		t.Errorf("child draft lost: %q", got)
+	}
+}
+
+// A subagent's out-of-band confirm (Agent set) must show its dialog — naming the
+// child — even when no turn channel is live, while a channel-carried confirm
+// with no live turn stays auto-denied.
+func TestFSSubagentConfirmShowsOutOfBand(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-3", name: "audit", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-3"] = child
+
+	resp := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Agent: "audit", Session: "task-3", Result: resp})
+	m = next.(FSModel)
+
+	select {
+	case r := <-resp:
+		t.Fatalf("out-of-band child confirm auto-answered: %+v", r)
+	default:
+	}
+	if m.state != stateConfirm {
+		t.Fatalf("state = %v, want confirm dialog", m.state)
+	}
+	if m.confirm.agent != "audit" {
+		t.Errorf("confirmAgent = %q, want the child's name", m.confirm.agent)
+	}
+	if m.activeID() != rootSessionID {
+		t.Errorf("active session = %q, want the view to stay put (no yank into the child)", m.activeID())
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), "audit") {
+		t.Error("confirm dialog does not name the subagent")
+	}
+
+	// Channel-carried confirm with a dead turn is still dropped.
+	m2 := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m2 = sizedFS(t, m2, 80, 24)
+	resp2 := make(chan ConfirmResult, 1)
+	next2, _ := m2.Update(ConfirmRequestMsg{Command: "x", Reason: "shell", Result: resp2})
+	m2 = next2.(FSModel)
+	select {
+	case r := <-resp2:
+		if r.Allowed {
+			t.Error("dead-turn confirm allowed, want denied")
+		}
+	default:
+		t.Error("dead-turn channel confirm was not auto-denied")
+	}
+	if m2.state == stateConfirm {
+		t.Error("dead-turn confirm should not open a dialog")
+	}
+}
+
+// readNextAgentEvent must preserve a pre-stamped session on forwarded confirms.
+func TestReadNextAgentEventPreservesConfirmSession(t *testing.T) {
+	ch := make(chan any, 1)
+	ch <- ConfirmRequestMsg{Command: "c", Session: "task-5", Agent: "a", Result: make(chan ConfirmResult, 1)}
+	msg := readNextAgentEvent(ch, rootSessionID)()
+	cm, ok := msg.(ConfirmRequestMsg)
+	if !ok {
+		t.Fatalf("got %T, want ConfirmRequestMsg", msg)
+	}
+	if cm.Session != "task-5" {
+		t.Errorf("session = %q, want the pre-stamped task-5", cm.Session)
+	}
+
+	ch <- ConfirmRequestMsg{Command: "c", Result: make(chan ConfirmResult, 1)}
+	cm = readNextAgentEvent(ch, rootSessionID)().(ConfirmRequestMsg)
+	if cm.Session != rootSessionID {
+		t.Errorf("unstamped confirm session = %q, want the channel's root", cm.Session)
+	}
+}
+
+// Background subagent events arrive out-of-band via SubagentEventMsg with no
+// turn channel at all; they must drive the same session/block lifecycle, and a
+// root interrupt must not mark a background child as interrupted.
+func TestFSBackgroundSubagentLifecycle(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-8": &stubAgent{mode: "accept-edits"}}}})
+	m = sizedFS(t, m, 80, 24)
+
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-8", Description: "long scan", Background: true})
+	m = next.(FSModel)
+	s := m.sessionByID["task-8"]
+	if s == nil || !s.taskRunning || !s.background {
+		t.Fatalf("background session not created running: %+v", s)
+	}
+	if m.subBlocks["task-8"] == nil {
+		t.Fatal("no transcript block for background task")
+	}
+
+	m.state = stateStreaming
+	m.cur().cancelTurn = func() {}
+	m.sessions[0].events = make(chan any, 1)
+	next, _ = m.interruptTurn()
+	m = next.(FSModel)
+	if !s.taskRunning || s.activity == "interrupted" {
+		t.Error("root interrupt wrongly stopped the background child")
+	}
+	if m.subBlocks["task-8"].done {
+		t.Error("root interrupt wrongly finalized the background block")
+	}
+
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-8", Action: "GrepSearch"})
+	m = next.(FSModel)
+	if s.activity != "GrepSearch" {
+		t.Errorf("activity = %q", s.activity)
+	}
+
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-8", Summary: "5 tool uses"})
+	m = next.(FSModel)
+	if s.taskRunning || !strings.HasPrefix(s.activity, "Done") {
+		t.Error("background end not applied to the session")
+	}
+	if b := m.subBlocks["task-8"]; !b.done || b.summary != "5 tool uses" {
+		t.Errorf("background end not applied to the block: %+v", b)
+	}
+}
+
+func TestFSConfirmQueueSerializesConcurrentChildren(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	for _, id := range []string{"task-1", "task-2"} {
+		child := &agentSession{id: id, name: "worker-" + id, agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true}
+		m.sessions = append(m.sessions, child)
+		m.sessionByID[id] = child
+	}
+
+	respA := make(chan ConfirmResult, 1)
+	respB := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "make deploy-a", Reason: "shell", Agent: "worker-a", Session: "task-1", Result: respA})
+	m = next.(FSModel)
+	next, _ = m.Update(ConfirmRequestMsg{Command: "make deploy-b", Reason: "shell", Agent: "worker-b", Session: "task-2", Result: respB})
+	m = next.(FSModel)
+
+	if m.confirm.command != "make deploy-a" || m.confirm.agent != "worker-a" {
+		t.Fatalf("dialog shows %q/%q, want the FIRST child's request kept on screen", m.confirm.command, m.confirm.agent)
+	}
+	if len(m.confirmQueue) != 1 {
+		t.Fatalf("confirmQueue len = %d, want 1", len(m.confirmQueue))
+	}
+	select {
+	case r := <-respA:
+		t.Fatalf("first confirm auto-answered: %+v", r)
+	case r := <-respB:
+		t.Fatalf("queued confirm auto-answered: %+v", r)
+	default:
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), "1 more request") {
+		t.Error("dialog does not surface the queued request count")
+	}
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // approve option 0 for A
+	m = next.(FSModel)
+	select {
+	case r := <-respA:
+		if !r.Allowed {
+			t.Errorf("first confirm denied, want approved: %+v", r)
+		}
+	default:
+		t.Fatal("approving did not answer the first confirm")
+	}
+	if m.state != stateConfirm || m.confirm.command != "make deploy-b" || m.confirm.agent != "worker-b" {
+		t.Fatalf("after answering, dialog = %v %q/%q, want the queued child's request replayed", m.state, m.confirm.command, m.confirm.agent)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = next.(FSModel)
+	select {
+	case r := <-respB:
+		if r.Allowed {
+			t.Errorf("esc approved the second confirm: %+v", r)
+		}
+	default:
+		t.Fatal("esc did not answer the replayed confirm")
+	}
+	if len(m.confirmQueue) != 0 {
+		t.Errorf("confirmQueue not drained: %d left", len(m.confirmQueue))
+	}
+}
+
+func TestFSConfirmQueueDeniedOnInterrupt(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "worker", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	respA := make(chan ConfirmResult, 1)
+	respB := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "a", Reason: "shell", Agent: "worker", Session: "task-1", Result: respA})
+	m = next.(FSModel)
+	next, _ = m.Update(ConfirmRequestMsg{Command: "b", Reason: "shell", Agent: "worker", Session: "task-1", Result: respB})
+	m = next.(FSModel)
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = next.(FSModel)
+	for name, ch := range map[string]chan ConfirmResult{"shown": respA, "queued": respB} {
+		select {
+		case r := <-ch:
+			if r.Allowed {
+				t.Errorf("%s confirm approved on interrupt, want denied", name)
+			}
+		default:
+			t.Errorf("%s confirm not failed closed on interrupt", name)
+		}
+	}
+	if len(m.confirmQueue) != 0 {
+		t.Errorf("confirmQueue survived interrupt: %d left", len(m.confirmQueue))
+	}
+}
+
+func TestConfirmViewSanitizesHostileCommand(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "worker", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	resp := make(chan ConfirmResult, 1)
+	hostile := "echo safe\x1b[2K\r && rm -rf ~\x07"
+	next, _ := m.Update(ConfirmRequestMsg{Command: hostile, Reason: "shell\x1b[1A", Agent: "worker", Session: "task-1", Result: resp})
+	m = next.(FSModel)
+
+	for name, s := range map[string]string{"command": m.confirm.command, "reason": m.confirm.reason} {
+		if strings.ContainsAny(s, "\x1b\r\x07") {
+			t.Errorf("%s kept control characters: %q", name, s)
+		}
+	}
+	if !strings.Contains(m.confirm.command, "rm -rf ~") {
+		t.Errorf("sanitizing hid part of the command: %q", m.confirm.command)
+	}
+}
+
+func TestFSResumeClearsSubagents(t *testing.T) {
+	rootStub := &stubAgent{mode: "accept-edits", sessions: []SessionInfo{{Id: "saved-1", Preview: "old work"}}}
+	m := NewFullscreenModel(Config{Agent: rootStub})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "worker", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.subBlocks["task-1"] = &subagentItem{description: "worker"}
+
+	next, _ := m.resumeSelected(SessionInfo{Id: "saved-1"})
+	m = next.(FSModel)
+
+	if rootStub.resumedSession != "saved-1" {
+		t.Fatalf("resumedSession = %q, want saved-1 on the root agent", rootStub.resumedSession)
+	}
+	if rootStub.clearedCount != 1 {
+		t.Errorf("ClearSubagents calls = %d, want 1 (children must be forgotten)", rootStub.clearedCount)
+	}
+	if len(m.sessions) != 1 || m.active != 0 {
+		t.Errorf("switcher = %d sessions active=%d, want root only", len(m.sessions), m.active)
+	}
+	if len(m.subBlocks) != 0 {
+		t.Errorf("subBlocks survived resume: %d left", len(m.subBlocks))
+	}
+	if len(m.sessionByID) != 1 {
+		t.Errorf("sessionByID survived resume: %d entries", len(m.sessionByID))
+	}
+}
+
+func TestFSResumeFromChildSessionRoutesToRoot(t *testing.T) {
+	rootStub := &stubAgent{mode: "accept-edits", sessions: []SessionInfo{{Id: "saved-1", Preview: "old work"}}}
+	childStub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: rootStub})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "worker", agent: childStub, fromHistory: true, taskRunning: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1)
+	if m.agent != AgentRunner(childStub) {
+		t.Fatal("setup: child session should be active")
+	}
+
+	next, _ := m.resumeSelected(SessionInfo{Id: "saved-1"})
+	m = next.(FSModel)
+
+	if childStub.resumedSession != "" {
+		t.Fatalf("child adopted the saved session %q; it would append its transcript to that file", childStub.resumedSession)
+	}
+	if rootStub.resumedSession != "saved-1" {
+		t.Fatalf("root resumedSession = %q, want saved-1", rootStub.resumedSession)
+	}
+	if m.agent != AgentRunner(rootStub) {
+		t.Error("active agent after resume is not the root")
+	}
+}
+
+func TestFSResumePopulatesRevivedChildren(t *testing.T) {
+	childStub := &stubAgent{mode: "accept-edits"}
+	rootStub := &stubAgent{
+		mode:          "accept-edits",
+		sessions:      []SessionInfo{{Id: "saved-1", Preview: "old work"}},
+		subagentInfos: []SubagentInfo{{ID: "task-3", Description: "revived worker"}},
+		subagentsByID: map[string]AgentRunner{"task-3": childStub},
+	}
+	m := NewFullscreenModel(Config{Agent: rootStub})
+	m = sizedFS(t, m, 80, 24)
+
+	next, _ := m.resumeSelected(SessionInfo{Id: "saved-1"})
+	m = next.(FSModel)
+
+	if len(m.sessions) != 2 || m.sessions[1].id != "task-3" {
+		t.Fatalf("switcher sessions after resume = %d, want root + revived child", len(m.sessions))
+	}
+	if m.sessions[1].name != "revived worker" || m.sessions[1].taskRunning {
+		t.Errorf("revived row = %q running=%v, want idle labeled row", m.sessions[1].name, m.sessions[1].taskRunning)
+	}
+	if m.sessionByID["task-3"] == nil {
+		t.Error("revived child not switchable by id")
+	}
+}
+
+func TestFSAutoWakeContinuesOnQueuedWork(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	next, cmd := m.Update(SubagentWorkQueuedMsg{})
+	m = next.(FSModel)
+	if cmd == nil {
+		t.Fatal("queued work did not schedule the debounce timer")
+	}
+	next, cmd = m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	m = next.(FSModel)
+	if m.sessions[0].cancelTurn == nil || m.state != stateStreaming {
+		t.Fatalf("continuation turn not started: cancel=%v state=%v", m.sessions[0].cancelTurn, m.state)
+	}
+	var exec func(c tea.Cmd)
+	exec = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		if batch, ok := c().(tea.BatchMsg); ok {
+			for _, cc := range batch {
+				exec(cc)
+			}
+		}
+	}
+	exec(cmd)
+	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "" {
+		t.Errorf("continuation prompts = %v, want one empty prompt", stub.turnPrompts)
+	}
+}
+
+func TestFSAutoWakeSuppressedAndCoalesced(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	next, _ := m.Update(SubagentWorkQueuedMsg{})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentWorkQueuedMsg{})
+	m = next.(FSModel)
+
+	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen - 1})
+	m = next.(FSModel)
+	if m.sessions[0].cancelTurn != nil {
+		t.Fatal("stale debounce generation fired")
+	}
+
+	m.textarea.SetValue("half-typed prompt")
+	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	m = next.(FSModel)
+	if m.sessions[0].cancelTurn != nil {
+		t.Fatal("wake fired over the user's draft")
+	}
+	m.textarea.SetValue("")
+
+	stub.pendingWork = false
+	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	m = next.(FSModel)
+	if m.sessions[0].cancelTurn != nil {
+		t.Fatal("wake fired with nothing pending")
+	}
+
+	stub.pendingWork = true
+	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	m = next.(FSModel)
+	if m.sessions[0].cancelTurn == nil {
+		t.Fatal("eligible wake did not fire")
+	}
+}
+
+func TestSettingsMenuSubagentRows(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subConcurrency: 10, subDepth: 1}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 30)
+	m.enterSettings()
+
+	rows := m.filteredSettings()
+	byLabel := map[string]settingRow{}
+	for _, r := range rows {
+		byLabel[r.label] = r
+	}
+	if r, ok := byLabel["Subagents"]; !ok || r.value != "on" {
+		t.Fatalf("Subagents row = %+v, want on", r)
+	}
+	if r, ok := byLabel["Subagent concurrency"]; !ok || r.value != "10" {
+		t.Fatalf("concurrency row = %+v, want 10", r)
+	}
+	if r, ok := byLabel["Subagent nesting depth"]; !ok || r.value != "1" {
+		t.Fatalf("depth row = %+v, want 1", r)
+	}
+
+	m.settingsActivate(byLabel["Subagents"])
+	if !stub.subDisabled {
+		t.Error("toggling the Subagents row did not disable subagents")
+	}
+
+	// Numeric rows open a type-in box: digits accumulate, enter applies.
+	m.settingsActivate(byLabel["Subagent concurrency"])
+	if m.settingsEditRow != rowNumberSubagentConcurrency || m.settingsEditValue != "" {
+		t.Fatalf("edit box not opened empty: row=%v value=%q", m.settingsEditRow, m.settingsEditValue)
+	}
+	for _, r := range "12" {
+		next, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = next.(FSModel)
+	}
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	if stub.subConcurrency != 12 {
+		t.Errorf("typed concurrency = %d, want 12", stub.subConcurrency)
+	}
+	if m.settingsEditRow != 0 {
+		t.Error("edit box still open after apply")
+	}
+
+	// Esc cancels without applying; empty enter keeps the current value.
+	m.settingsActivate(byLabel["Subagent nesting depth"])
+	next, _ = m.Update(tea.KeyPressMsg{Code: '9', Text: "9"})
+	m = next.(FSModel)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = next.(FSModel)
+	if stub.subDepth != 1 || m.settingsEditRow != 0 {
+		t.Errorf("esc applied a value: depth=%d editing=%v", stub.subDepth, m.settingsEditRow)
+	}
+	m.settingsActivate(byLabel["Subagent nesting depth"])
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	if stub.subDepth != 1 {
+		t.Errorf("empty apply changed depth to %d, want unchanged 1", stub.subDepth)
+	}
+
+	// Session retention is a numeric row too, persisted through the agent;
+	// the sweep is off by default.
+	if r, ok := byLabel["Session retention"]; !ok || r.value != "off" {
+		t.Fatalf("retention row = %+v, want off by default", r)
+	}
+	m.settingsActivate(byLabel["Session retention"])
+	for _, r := range "45" {
+		next, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = next.(FSModel)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	if stub.retentionDays != 45 {
+		t.Errorf("typed retention = %d, want 45", stub.retentionDays)
+	}
+
+	// Typing 0 turns the sweep back off.
+	m.settingsActivate(byLabel["Session retention"])
+	next, _ = m.Update(tea.KeyPressMsg{Code: '0', Text: "0"})
+	m = next.(FSModel)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	if stub.retentionDays != 0 {
+		t.Errorf("typing 0 should turn retention off, got %d", stub.retentionDays)
+	}
+}
+
+func TestFSInitialPromptAutoSubmits(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub, InitialPrompt: "start by listing files"})
+	m = sizedFS(t, m, 80, 24)
+
+	next, cmd := m.Update(initialPromptMsg{})
+	m = next.(FSModel)
+	var exec func(c tea.Cmd)
+	exec = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		if batch, ok := c().(tea.BatchMsg); ok {
+			for _, cc := range batch {
+				exec(cc)
+			}
+		}
+	}
+	exec(cmd)
+	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "start by listing files" {
+		t.Fatalf("initial prompt not submitted: %v", stub.turnPrompts)
+	}
+	if m.initialPrompt != "" {
+		t.Error("initial prompt should be consumed")
+	}
+
+	// Startup landing in a picker queues the prompt instead.
+	m2 := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", emptyModel: true}, InitialPrompt: "queued start"})
+	m2 = sizedFS(t, m2, 80, 24)
+	m2.state = stateLoadingModels
+	next2, _ := m2.Update(initialPromptMsg{})
+	m2 = next2.(FSModel)
+	if len(m2.cur().queued) != 1 || m2.cur().queued[0] != "queued start" {
+		t.Fatalf("picker startup should queue the prompt: %v", m2.cur().queued)
+	}
+}
+
+func TestFSSubagentColorFlowsToRowsAndBlocks(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	m.applySubagentStart("task-1", "scout run", false, "cyan", "scout")
+	if m.sessionByID["task-1"].color != "cyan" || m.subBlocks["task-1"].color != "cyan" {
+		t.Errorf("color not stored: session=%q block=%q", m.sessionByID["task-1"].color, m.subBlocks["task-1"].color)
+	}
+	// Every auto-assignable name must render, or a child would silently lose
+	// its color.
+	for _, name := range AgentColorNames {
+		if _, ok := agentColorStyle(name); !ok {
+			t.Errorf("AgentColorNames entry %q has no color code", name)
+		}
+	}
+	if _, ok := agentColorStyle("mauve"); ok {
+		t.Error("unknown colors must fall back to default styling")
+	}
+}
+
+// Selecting an agent with Enter must keep the caret in the list: an instinctive
+// ↑ right after should move the caret, never recall input history into the box.
+func TestFSSwitcherCaretSurvivesEnter(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", history: []string{"previous prompt"}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+	up := tea.KeyPressMsg{Code: tea.KeyUp}
+	down := tea.KeyPressMsg{Code: tea.KeyDown}
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+
+	press(down) // into the list, caret on the active (main) row
+	if !m.inAgentList || m.switcherCursor != 0 {
+		t.Fatalf("↓ did not enter the list at the active row (in=%v cursor=%d)", m.inAgentList, m.switcherCursor)
+	}
+	press(down)
+	press(enter)
+	if m.active != 1 || !m.inAgentList || m.switcherCursor != 1 {
+		t.Fatalf("enter: active=%d in=%v cursor=%d, want caret kept on the selected child", m.active, m.inAgentList, m.switcherCursor)
+	}
+	press(up)
+	if !m.inAgentList || m.switcherCursor != 0 {
+		t.Fatalf("↑ after enter: in=%v cursor=%d, want caret moved up the list", m.inAgentList, m.switcherCursor)
+	}
+	if got := m.textarea.Value(); got != "" {
+		t.Fatalf("↑ after enter recalled history into the input: %q", got)
+	}
+	press(up) // past the top row → back to the input
+	if m.inAgentList {
+		t.Fatal("↑ past the top row did not return to the input")
+	}
+}
+
+// Entering the list from a child window starts the caret on that child's row.
+func TestFSSwitcherEntersAtActiveRow(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1)
+
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = next.(FSModel)
+	if !m.inAgentList || m.switcherCursor != 1 {
+		t.Fatalf("in=%v cursor=%d, want the caret on the viewed child's row", m.inAgentList, m.switcherCursor)
+	}
+}
+
+// Answering a background child's out-of-band confirm must return the viewed
+// window to the composer: there is no turn event chain behind it, so restoring
+// the tool-exec spinner would leave "working" on screen forever.
+func TestFSOutOfBandConfirmResolveEndsSpinner(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-3", name: "audit", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-3"] = child
+
+	resp := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "find . | wc -l", Reason: "shell", Agent: "audit", Session: "task-3", Result: resp})
+	m = next.(FSModel)
+	if m.state != stateConfirm || m.activeID() != rootSessionID {
+		t.Fatalf("confirm not shown in place: state=%v active=%q", m.state, m.activeID())
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // approve
+	m = next.(FSModel)
+	if r := <-resp; !r.Allowed {
+		t.Fatal("approve did not allow the command")
+	}
+	if m.state != stateReady {
+		t.Fatalf("state = %v after out-of-band approve, want ready (stuck spinner regression)", m.state)
+	}
+
+	// Denying an out-of-band confirm returns to the composer the same way.
+	respDeny := make(chan ConfirmResult, 1)
+	next, _ = m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Agent: "audit", Session: "task-3", Result: respDeny})
+	m = next.(FSModel)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(FSModel)
+	if r := <-respDeny; r.Allowed {
+		t.Fatal("esc did not deny the out-of-band confirm")
+	}
+	if m.state != stateReady {
+		t.Fatalf("state = %v after out-of-band deny, want ready", m.state)
+	}
+
+	// The same prompt during a live turn still returns to the running turn.
+	m.cur().events = make(chan any, 1)
+	resp2 := make(chan ConfirmResult, 1)
+	m.confirm.ch = resp2
+	m.state = stateConfirm
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape}) // deny
+	m = next.(FSModel)
+	if r := <-resp2; r.Allowed {
+		t.Fatal("esc did not deny")
+	}
+	if m.state != stateToolExec {
+		t.Fatalf("state = %v after in-band deny, want the live turn's tool-exec", m.state)
+	}
+}
+
+// A wake that cannot run yet (modal open over the root's window) must re-arm
+// and fire once the blocker clears, not drop the queued result forever.
+func TestFSAutoWakeRearmsInsteadOfDropping(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	m.state = stateConfirm
+	next, cmd := m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	m = next.(FSModel)
+	if m.sessions[0].cancelTurn != nil {
+		t.Fatal("continuation started over an open modal")
+	}
+	if cmd == nil {
+		t.Fatal("blocked wake did not re-arm")
+	}
+
+	m.state = stateReady
+	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	m = next.(FSModel)
+	if m.sessions[0].cancelTurn == nil {
+		t.Fatal("wake did not fire after the modal closed")
+	}
+}
+
+// Viewing a child must not block the root continuation: it runs as a background
+// root turn while the child window stays exactly as the user left it. Only a
+// draft typed into the ROOT composer defers it.
+func TestFSAutoWakeFiresWhileViewingChild(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1)
+
+	m.textarea.SetValue("half-typed note to the child")
+	next, _ := m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	m = next.(FSModel)
+	root := m.sessions[0]
+	if root.cancelTurn == nil || root.state != stateStreaming || root.activity != "continuing on subagent results" {
+		t.Fatalf("background continuation not started while viewing child: cancel=%v state=%v activity=%q", root.cancelTurn, root.state, root.activity)
+	}
+	if m.activeID() != "task-1" || m.state != stateReady {
+		t.Fatalf("child view disturbed: active=%q state=%v", m.activeID(), m.state)
+	}
+
+	// A draft on the root composer defers the wake until it clears.
+	root.cancelTurn = nil
+	root.state = stateReady
+	root.draft = "root draft in progress"
+	next, cmd := m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	m = next.(FSModel)
+	if m.sessions[0].cancelTurn != nil {
+		t.Fatal("wake fired over the root's saved draft")
+	}
+	if cmd == nil {
+		t.Fatal("root-draft-blocked wake did not re-arm")
+	}
+}
+
+// A turn that ends with no text while children are still working reads as
+// waiting, not as a model failure.
+func TestFSTurnDoneEmptyNoticeWhileChildWorks(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true, background: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	events := make(chan any, 1)
+	m.cur().events = events
+	m.sessions[0].events = events
+	m.state = stateStreaming
+	m.sessions[0].producedText = false
+	next, _ := m.Update(agentTurnDoneMsg{Session: rootSessionID, Iterations: 2})
+	m = next.(FSModel)
+
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "waiting on background subagents") {
+		t.Error("empty turn with a running child does not read as waiting")
+	}
+	if strings.Contains(view, "empty response from model") {
+		t.Error("empty turn with a running child still blames the model")
+	}
+}
+
+// A child transcript labels the main session's messages "main"; only messages
+// the human typed render as "you".
+func TestFSUserItemFromMainHeader(t *testing.T) {
+	items := buildTranscriptItems([]HistoryItem{
+		{Kind: "user", Text: "count the files", FromMain: true},
+		{Kind: "user", Text: "typed directly"},
+	}, "m", "", 80)
+	if len(items) != 2 {
+		t.Fatalf("got %d items", len(items))
+	}
+	first := strings.Join(items[0].render(80), "\n")
+	second := strings.Join(items[1].render(80), "\n")
+	if !strings.Contains(ansi.Strip(first), "main") || strings.Contains(ansi.Strip(first), "you") {
+		t.Errorf("main-authored message rendered %q, want a main header", ansi.Strip(first))
+	}
+	if !strings.Contains(ansi.Strip(second), "you") {
+		t.Errorf("user message rendered %q, want a you header", ansi.Strip(second))
+	}
+}
+
+// A confirm from a session the user is not viewing shows in place, labeled with
+// the owning agent's name — the view is never yanked into another session.
+// ctrl+x (stop all) must finalize every session's streaming item and drop every
+// queue, viewed or not — a non-viewed root left mid-prose would otherwise splice
+// its next reply onto the interrupted message and auto-submit a stranded queue.
+func TestStopAllSessionsFinalizesAndClearsNonViewed(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	root := m.sessions[0]
+	root.streaming = &assistantItem{model: "m", streaming: true, raw: "half-written"}
+	root.items = append(root.items, root.streaming)
+	root.queued = []string{"foo"}
+	root.events = make(chan any)
+
+	child := &agentSession{id: "task-1", name: "A", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1) // view the child; root is now the non-viewed session
+
+	m.stopAllSessions()
+
+	if root.streaming != nil {
+		t.Error("ctrl+x left the non-viewed root's streaming item open (its next reply would splice in)")
+	}
+	if len(root.queued) != 0 {
+		t.Errorf("ctrl+x left the root's queue armed (it would auto-submit later): %v", root.queued)
+	}
+}
+
+// ctrl+c on a root-owned permission dialog shown over a child window must stop
+// the ROOT (the asker), never cancel the viewed child's turn or discard its
+// queue.
+func TestConfirmCtrlCStopsOwnerNotViewed(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
+	m = sizedFS(t, m, 80, 24)
+	rootCanceled, childCanceled := false, false
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	child.events = make(chan any, 1)
+	child.cancelTurn = func() { childCanceled = true }
+	child.queued = []string{"keep me"}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1) // view the child
+	root := m.sessions[0]
+	root.events = make(chan any, 1)
+	root.cancelTurn = func() { rootCanceled = true }
+
+	resp := make(chan ConfirmResult, 1)
+	m.state = stateConfirm
+	m.confirm.ch = resp
+	m.confirm.session = rootSessionID // the root's own turn owns this prompt
+
+	u, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = u.(FSModel)
+
+	if !rootCanceled {
+		t.Error("ctrl+c on a root-owned confirm did not stop the root turn")
+	}
+	if childCanceled {
+		t.Error("ctrl+c on a root-owned confirm cancelled the viewed child")
+	}
+	if len(child.queued) != 1 {
+		t.Errorf("the viewed child's queue was discarded: %v", child.queued)
+	}
+}
+
+func TestFSBackgroundSessionConfirmLabeledInPlace(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1)
+	m.sessions[0].events = make(chan any, 1) // root turn runs in the background
+
+	resp := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "make deploy", Reason: "shell", Session: rootSessionID, Result: resp})
+	m = next.(FSModel)
+	if m.state != stateConfirm || m.activeID() != "task-1" {
+		t.Fatalf("state=%v active=%q, want the dialog in place over the child view", m.state, m.activeID())
+	}
+	if m.confirm.agent != "main" {
+		t.Errorf("confirmAgent = %q, want the owning session's name", m.confirm.agent)
+	}
+}
+
+// The moment a child's report enters the main conversation must be visible in
+// the root transcript, whichever session the user is viewing.
+func TestFSSubagentDeliveredNoticeAppendsToRoot(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_delivered", ID: "task-1", Description: "probe", Summary: "438 Go files"})
+	m = next.(FSModel)
+	var found bool
+	for _, it := range m.cur().items {
+		if n, ok := it.(*noticeItem); ok && strings.Contains(ansi.Strip(n.text), "probe reported back: 438 Go files") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("delivery notice missing from the viewed root transcript")
+	}
+
+	child := &agentSession{id: "task-2", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-2"] = child
+	m.switchSession(1)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_delivered", ID: "task-2", Description: "child", Summary: "hit a blocker", Interim: true})
+	m = next.(FSModel)
+	found = false
+	for _, it := range m.sessions[0].items {
+		if n, ok := it.(*noticeItem); ok && strings.Contains(ansi.Strip(n.text), "message from child: hit a blocker") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("interim delivery notice missing from the root snapshot while viewing the child")
+	}
+}
+
+// A running task block's inline spinner must animate with the ticker, not stay
+// frozen at the frame captured by its last action event.
+func TestFSSpinnerTickAnimatesRunningBlocks(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
+	m = next.(FSModel)
+	block := m.subBlocks["task-1"]
+	block.spinnerFrame = "STALE"
+
+	next, _ = m.Update(m.spinner.Tick())
+	m = next.(FSModel)
+	if m.subBlocks["task-1"].spinnerFrame == "STALE" {
+		t.Error("running block spinner frame not refreshed by the ticker")
+	}
+
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	m = next.(FSModel)
+	m.subBlocks["task-1"].spinnerFrame = "FINAL"
+	next, _ = m.Update(m.spinner.Tick())
+	m = next.(FSModel)
+	if f := m.subBlocks["task-1"].spinnerFrame; f != "FINAL" {
+		t.Errorf("done block frame churned to %q, want untouched", f)
+	}
+}
+
+// The composer cursor tracks focus around the agent list: hidden while the
+// caret browses agents (including after Enter selects one), visible again the
+// moment any exit path returns to the input.
+func TestFSAgentListFocusFollowsCursor(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+	up := tea.KeyPressMsg{Code: tea.KeyUp}
+	down := tea.KeyPressMsg{Code: tea.KeyDown}
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
+
+	press(down)
+	if !m.inAgentList || m.textarea.Focused() {
+		t.Fatalf("in list: focused=%v, want the composer cursor hidden", m.textarea.Focused())
+	}
+	press(up) // past the top row → input
+	if m.inAgentList || !m.textarea.Focused() {
+		t.Fatalf("↑ exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.textarea.Focused())
+	}
+
+	press(down)
+	press(esc)
+	if m.inAgentList || !m.textarea.Focused() {
+		t.Fatalf("esc exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.textarea.Focused())
+	}
+
+	press(down)
+	press(down)
+	press(enter) // view the child; the caret stays in the list
+	if !m.inAgentList || m.textarea.Focused() {
+		t.Fatalf("after enter: in=%v focused=%v, want the cursor still hidden", m.inAgentList, m.textarea.Focused())
+	}
+	press(tea.KeyPressMsg{Code: 'h', Text: "h"}) // typing falls through to the input
+	if m.inAgentList || !m.textarea.Focused() {
+		t.Fatalf("typing exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.textarea.Focused())
+	}
+	if got := m.textarea.Value(); got != "h" {
+		t.Fatalf("typed rune lost on the way out of the list: %q", got)
+	}
+}
+
+// Transcript headers and permission decisions carry the authenticated username:
+// prompts echo as the person, earlier "you" headers re-stamp once the name
+// loads, and approvals say who approved what for which agent.
+func TestFSUsernameIdentity(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", username: "bob"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	m.cur().items = append(m.cur().items, &userItem{text: "typed before the name loaded"})
+
+	next, _ := m.Update(usernameLoadedMsg{name: "bob"})
+	m = next.(FSModel)
+	if u := m.cur().items[len(m.cur().items)-1].(*userItem); u.who != "bob" {
+		t.Errorf("pre-load item header = %q, want re-stamped username", u.who)
+	}
+
+	child := &agentSession{id: "task-3", name: "audit", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true, color: "blue"}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-3"] = child
+	resp := make(chan ConfirmResult, 1)
+	next, _ = m.Update(ConfirmRequestMsg{Command: "find . | wc -l", Reason: "shell", Agent: "audit", Session: "task-3", Result: resp})
+	m = next.(FSModel)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	<-resp
+	var decision string
+	for _, it := range m.cur().items {
+		if n, ok := it.(*noticeItem); ok && strings.Contains(ansi.Strip(n.text), "approved") {
+			decision = n.text
+		}
+	}
+	got := ansi.Strip(decision)
+	if !strings.Contains(got, "✓ bob approved for audit") {
+		t.Errorf("decision notice = %q, want the verdict line", got)
+	}
+	if !strings.Contains(got, "⎿ find . | wc -l") {
+		t.Errorf("decision notice = %q, want the command on a connected line", got)
+	}
+	blueAudit, _ := agentColorStyle("blue")
+	if !strings.Contains(decision, blueAudit.Render("audit")) {
+		t.Errorf("decision notice %q does not render the agent name in its color", decision)
+	}
+	if !strings.Contains(decision, successStyle.Render("✓")) {
+		t.Errorf("decision notice %q does not carry a green check mark", decision)
+	}
+	if strings.Contains(decision, successStyle.Render("bob approved")) {
+		t.Errorf("decision body is styled green, want normal text: %q", decision)
+	}
+	if !strings.Contains(decision, dimStyle.Render(clip("find . | wc -l", 70))) {
+		t.Errorf("command line is not dimmed: %q", decision)
+	}
+}
+
+// A continuation adds no notice of its own — the "↳ … reported back" delivery
+// line is the single marker, so results are never double-reported.
+func TestFSContinuationAddsNoDuplicateNotice(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	next, _ := m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	m = next.(FSModel)
+	if m.sessions[0].cancelTurn == nil {
+		t.Fatal("continuation did not start")
+	}
+	for _, it := range m.cur().items {
+		if n, ok := it.(*noticeItem); ok && strings.Contains(ansi.Strip(n.text), "continuing") {
+			t.Fatalf("continuation added a notice %q; the delivery line is the only marker", ansi.Strip(n.text))
+		}
+	}
+}
+
+// ctrl+x in the agent list stops everything AND clears the agent list: the
+// children stay registered for task_id follow-ups, but their rows go away
+// instead of hanging around interrupted forever.
+func TestFSCtrlXStopsBackgroundChildren(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "long scan", Background: true})
+	m = next.(FSModel)
+
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+	press(tea.KeyPressMsg{Code: tea.KeyDown})
+	if !m.inAgentList {
+		t.Fatal("↓ did not enter the agent list")
+	}
+	press(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	if stub.stopAllCount != 1 {
+		t.Fatalf("StopAllSubagents calls = %d, want 1", stub.stopAllCount)
+	}
+	if len(m.sessions) != 1 || m.sessionByID["task-1"] != nil {
+		t.Fatalf("ctrl+x left %d sessions; want the child row cleared", len(m.sessions))
+	}
+	if b := m.subBlocks["task-1"]; !b.done || !b.isError || b.summary != "interrupted" {
+		t.Fatalf("background block not finalized as interrupted after stop-all: %+v", b)
+	}
+	if m.inAgentList {
+		t.Fatal("ctrl+x did not return to the input")
+	}
+}
+
+// x on a finished child dismisses its row (it must not relabel a Done agent
+// "interrupted"); the child stays registered for task_id follow-ups and its
+// row returns if it runs again. x on a running child still stops it in place.
+func TestFSStopKeyDismissesFinishedChild(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "2 tool uses"})
+	m = next.(FSModel)
+
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+	press(tea.KeyPressMsg{Code: tea.KeyDown}) // into the list
+	press(tea.KeyPressMsg{Code: tea.KeyDown}) // onto the done child
+	press(tea.KeyPressMsg{Code: 'x', Text: "x"})
+
+	if len(m.sessions) != 1 || m.sessionByID["task-1"] != nil {
+		t.Fatalf("done child not dismissed: %d sessions", len(m.sessions))
+	}
+	if len(stub.stopped) != 0 {
+		t.Errorf("dismiss wrongly called StopSubagent: %v", stub.stopped)
+	}
+	if m.inAgentList {
+		t.Error("list still focused with only the root row left")
+	}
+	if b := m.subBlocks["task-1"]; b == nil || b.isError {
+		t.Errorf("dismiss altered the done transcript block: %+v", b)
+	}
+
+	// The same id running again gets its row back.
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
+	m = next.(FSModel)
+	if m.sessionByID["task-1"] == nil {
+		t.Fatal("rerun did not recreate the dismissed row")
+	}
+
+	// Running child: x stops, row stays.
+	press(tea.KeyPressMsg{Code: tea.KeyDown})
+	press(tea.KeyPressMsg{Code: tea.KeyDown})
+	press(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	s := m.sessionByID["task-1"]
+	if s == nil || s.activity != "interrupted" || len(stub.stopped) != 1 {
+		t.Fatalf("running child not stopped in place: %+v stopped=%v", s, stub.stopped)
+	}
+}
+
+// Dismissing the child being viewed returns the window to the root first.
+func TestFSDismissViewedChildReturnsToRoot(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	m = next.(FSModel)
+	m.switchSession(1)
+
+	m.stopSession(1)
+	if m.activeID() != rootSessionID || len(m.sessions) != 1 {
+		t.Fatalf("active=%q sessions=%d, want back on root with the row gone", m.activeID(), len(m.sessions))
+	}
+}
+
+// Finalizing a non-viewed session's stream must clear THAT session's pointer,
+// not the viewed one's: a background turn ending while the user watches a
+// streaming child would otherwise split the child's reply and glue the
+// background session's next turn onto its previous block.
+func TestFinalizeStreamingForNonViewedSession(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.active = 1
+
+	childStream := &assistantItem{raw: "child text", streaming: true}
+	child.items = append(child.items, childStream)
+	child.streaming = childStream
+
+	root := m.sessions[0]
+	rootStream := &assistantItem{raw: "root text", streaming: true}
+	root.items = append(root.items, rootStream)
+	root.streaming = rootStream
+
+	m.finalizeStreamingFor(root)
+
+	if root.streaming != nil {
+		t.Error("finalized session's streaming pointer not cleared")
+	}
+	if rootStream.streaming {
+		t.Error("finalized item still marked streaming")
+	}
+	if child.streaming != childStream {
+		t.Error("viewed session's in-flight streaming pointer was clobbered")
+	}
+}
+
+// A background session's turn that streamed no chunks but returned final
+// content must still land that content in its transcript; the root never
+// reseeds from history, so dropping it loses the message for good.
+func TestFSBackgroundTurnDoneBackfillsContent(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.active = 1
+
+	root := m.sessions[0]
+	placeholder := &assistantItem{streaming: true}
+	root.items = append(root.items, placeholder)
+	root.streaming = placeholder
+	root.events = make(chan any, 1)
+	root.cancelTurn = func() {}
+
+	next, _ := m.Update(agentTurnDoneMsg{Content: "final answer", Session: rootSessionID})
+	m = next.(FSModel)
+
+	if m.sessions[0].streaming != nil {
+		t.Error("root streaming not finalized")
+	}
+	found := false
+	for _, it := range m.sessions[0].items {
+		if a, ok := it.(*assistantItem); ok && strings.Contains(a.raw, "final answer") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("background turn's final content lost from the root transcript")
+	}
+}
+
+// A subagent's out-of-band permission prompt arriving while a modal (settings,
+// picker, shell exec) is open must queue, not clobber the modal, and must
+// replay from the spinner tick once the footer is free again.
+func TestFSConfirmQueuesBehindOpenModal(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "bg", Background: true})
+	m = next.(FSModel)
+	m.state = stateSettings
+
+	ch := make(chan ConfirmResult, 1)
+	next, _ = m.Update(ConfirmRequestMsg{Command: "rm -rf build", Agent: "bg", Session: "task-1", Result: ch})
+	m = next.(FSModel)
+	if m.state != stateSettings {
+		t.Fatalf("confirm takeover destroyed the open modal: state = %v", m.state)
+	}
+	if len(m.confirmQueue) != 1 {
+		t.Fatalf("confirm not queued behind the modal: queue = %d", len(m.confirmQueue))
+	}
+
+	m.state = stateReady
+	next, _ = m.Update(m.spinner.Tick())
+	m = next.(FSModel)
+	if m.confirm.ch == nil || m.state != stateConfirm {
+		t.Fatalf("queued confirm not replayed after the modal closed: state = %v", m.state)
+	}
+	if len(m.confirmQueue) != 0 {
+		t.Errorf("queue not drained: %d left", len(m.confirmQueue))
+	}
+}
+
+// A turn whose first visible action is a tool call opens the assistant's
+// header first, so tool and Task blocks never read as part of the user's
+// message — live, via history rebuild, and for Task blocks on the root.
+func TestFSToolFirstTurnOpensAssistantHeader(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
+	m = sizedFS(t, m, 80, 24)
+
+	s := m.cur()
+	s.items = append(s.items, &userItem{text: "run the checks", who: "bob"})
+	s.assistantOpen = false
+	s.addToolSnapshot("Bash", `{"command":"go vet"}`, true)
+	if len(s.items) != 3 {
+		t.Fatalf("items = %d, want user+header+tool", len(s.items))
+	}
+	if _, ok := s.items[1].(*turnHeaderItem); !ok {
+		t.Fatalf("no assistant header before a tool-first turn's tool block: %T", s.items[1])
+	}
+	s.addToolSnapshot("ReadFile", `{}`, true)
+	if len(s.items) != 4 {
+		t.Fatal("second tool in the same turn must not add another header")
+	}
+
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "vet", Background: true})
+	m = next.(FSModel)
+	items := m.cur().items
+	if _, ok := items[len(items)-1].(*subagentItem); !ok {
+		t.Fatalf("expected the Task block last, got %T", items[len(items)-1])
+	}
+
+	built := buildTranscriptItems([]HistoryItem{
+		{Kind: "user", Text: "check it"},
+		{Kind: "tool_call", ToolName: "Bash", ToolArgs: "{}"},
+		{Kind: "assistant", Text: "done"},
+	}, "me:test/model", "bob", 80)
+	if len(built) != 4 {
+		t.Fatalf("history items = %d, want user+header+tool+assistant", len(built))
+	}
+	if _, ok := built[1].(*turnHeaderItem); !ok {
+		t.Fatalf("history rebuild missing the header before a tool-first turn: %T", built[1])
+	}
+}
+
+// The user's own messages render on an edge-to-edge background band (padding
+// rows above and below); the leader's relayed prompts in a child window stay
+// plain.
+func TestFSUserMessageBackgroundBand(t *testing.T) {
+	mine := (&userItem{text: "hello there", who: "bob"}).render(40)
+	if len(mine) != 4 {
+		t.Fatalf("lines = %d, want header+pad+text+pad", len(mine))
+	}
+	for i, ln := range mine[1:] {
+		if !strings.Contains(ln, "\x1b[48;") {
+			t.Fatalf("band line %d has no background: %q", i+1, ln)
+		}
+		if w := ansi.StringWidth(ln); w != 40 {
+			t.Fatalf("band line %d width = %d, want edge-to-edge 40", i+1, w)
+		}
+	}
+	if got := strings.TrimSpace(ansi.Strip(mine[2])); got != "hello there" {
+		t.Fatalf("band changed the text: %q", got)
+	}
+	relayed := (&userItem{text: "do the task", fromMain: true}).render(40)
+	if len(relayed) != 2 || strings.Contains(relayed[1], "\x1b[48;") {
+		t.Fatalf("leader-relayed prompt should stay plain: %q", relayed)
+	}
+}
+
+// Mouse clicks default off: the wheel scrolls and drag-selection copies, but
+// activations (block toggles, picker rows) stay inert. Toggling the setting
+// turns activations back on live.
+func TestFSMouseClicksDefaultOffSelectionStillWorks(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 10)
+	tool := &toolItem{name: "Bash", args: `{"command":"ls"}`, result: strings.Repeat("line\n", 30), done: true, collapsed: true}
+	m.cur().items = append(m.cur().items, &noticeItem{text: "some transcript text to select", style: dimStyle}, tool)
+	m.rebuild()
+	m.vp.GotoBottom()
+	m.follow = true
+
+	next, _ := m.Update(tea.MouseWheelMsg{Y: 2, Button: tea.MouseWheelUp})
+	m = next.(FSModel)
+	if m.follow {
+		t.Fatal("wheel scroll must still work with clicks off")
+	}
+
+	next, _ = m.Update(tea.MouseClickMsg{X: 1, Y: 0, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	if !m.selecting {
+		t.Fatal("drag-select must still anchor with clicks off")
+	}
+	next, _ = m.Update(tea.MouseMotionMsg{X: 12, Y: 0, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	next, _ = m.Update(tea.MouseReleaseMsg{X: 12, Y: 0, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	if !m.selShown || strings.TrimSpace(m.selText) == "" {
+		t.Fatalf("drag-select copied nothing with clicks off: shown=%v text=%q", m.selShown, m.selText)
+	}
+
+	collapsedBefore := tool.collapsed
+	rowY := -1
+	for y := 0; y < m.vp.Height(); y++ {
+		if m.collapsibleAt(m.vp.YOffset()+y) != nil {
+			rowY = y
+			break
+		}
+	}
+	if rowY < 0 {
+		t.Fatal("no collapsible row on screen")
+	}
+	next, _ = m.Update(tea.MouseClickMsg{X: 3, Y: rowY, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	next, _ = m.Update(tea.MouseReleaseMsg{X: 3, Y: rowY, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	if tool.collapsed != collapsedBefore {
+		t.Fatal("bare click toggled a block with clicks off")
+	}
+
+	// Through the menu, so the live sync onto the model is covered too.
+	m.enterSettings()
+	rows := m.filteredSettings()
+	for i, r := range rows {
+		if r.kind == rowToggleMouseClicks {
+			m.settingsPicker.cursor = i
+		}
+	}
+	model, _ := m.activateSettingsRow(rows)
+	m = model.(FSModel)
+	if !stub.mouseClicks {
+		t.Fatal("toggle did not persist the preference")
+	}
+	if !m.mouseClicks {
+		t.Fatal("toggle did not reach the live model")
+	}
+}
+
+// The permission dialog never binds the mouse: hover cannot move its caret and
+// a click cannot answer it, even with clicks enabled — a confirm can appear
+// under the cursor mid-click.
+func TestFSConfirmDialogIgnoresClicks(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", mouseClicks: true, subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf /", Reason: "dangerous", Agent: "bg", Session: "task-1", Result: ch})
+	m = next.(FSModel)
+	if m.state != stateConfirm {
+		t.Fatalf("state = %v, want confirm", m.state)
+	}
+	if _, _, _, _, ok := m.overlayPickerBinding(); ok {
+		t.Fatal("confirm dialog exposes a mouse binding; approvals must be keystrokes")
+	}
+	for y := 0; y < m.height; y++ {
+		next, _ = m.Update(tea.MouseClickMsg{X: 4, Y: y, Button: tea.MouseLeft})
+		m = next.(FSModel)
+	}
+	if m.state != stateConfirm || m.confirm.ch == nil {
+		t.Fatal("a click answered the permission dialog")
+	}
+	select {
+	case r := <-ch:
+		t.Fatalf("click sent a confirm result: %+v", r)
+	default:
+	}
+}
+
+// A background child's permission dialog survives the root turn ending: the
+// requester is still blocked on the answer, so the turn-done reset must not
+// tear the dialog down (which orphaned the channel and silently wedged every
+// later confirm behind it).
+func TestFSTurnDoneKeepsOutOfBandConfirmOpen(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any, 1)
+	m.cur().events = ch
+	m.cur().cancelTurn = func() {}
+	m.state = stateStreaming
+
+	resp := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "WriteFile /tmp/x.txt", Reason: "file is outside the workspace", Agent: "child", Session: "task-1", Result: resp})
+	m = next.(FSModel)
+	if m.state != stateConfirm {
+		t.Fatalf("state = %v, want confirm while the root streams", m.state)
+	}
+
+	next, _ = m.Update(agentTurnDoneMsg{Content: "launched both", Session: rootSessionID})
+	m = next.(FSModel)
+	if m.state != stateConfirm || m.confirm.ch == nil {
+		t.Fatalf("root turn-done tore down the child's dialog: state = %v", m.state)
+	}
+	select {
+	case r := <-resp:
+		t.Fatalf("dialog answered without the user: %+v", r)
+	default:
+	}
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	select {
+	case r := <-resp:
+		if !r.Allowed {
+			t.Fatalf("enter on the default option = %+v, want approve", r)
+		}
+	default:
+		t.Fatal("answering the surviving dialog delivered nothing")
+	}
+	if m.state != stateReady {
+		t.Fatalf("state after answering = %v, want ready", m.state)
+	}
+}
+
+// The same survival guarantee when the root turn ERRORS while a child's
+// dialog is up.
+func TestFSTurnErrorKeepsOutOfBandConfirmOpen(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any, 1)
+	m.cur().events = ch
+	m.cur().cancelTurn = func() {}
+	m.state = stateStreaming
+
+	resp := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "WriteFile /tmp/x.txt", Reason: "file is outside the workspace", Agent: "child", Session: "task-1", Result: resp})
+	m = next.(FSModel)
+
+	next, _ = m.Update(agentErrorMsg{Err: errors.New("stream cut"), Session: rootSessionID})
+	m = next.(FSModel)
+	if m.state != stateConfirm || m.confirm.ch == nil {
+		t.Fatalf("root turn error tore down the child's dialog: state = %v", m.state)
+	}
+	select {
+	case r := <-resp:
+		t.Fatalf("dialog answered without the user: %+v", r)
+	default:
+	}
+}
+
+// Interrupting a turn restores that session's own last message, not another
+// window's (lastSent is per-session, not composer-global).
+func TestInterruptRestoresOwnSessionsLastSent(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	root := m.session(rootSessionID)
+	root.lastSent = "refactor the parser"
+	root.events = make(chan any)
+	m.state = stateStreaming
+
+	u, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = u.(FSModel)
+	if got := m.textarea.Value(); got != "refactor the parser" {
+		t.Errorf("interrupt restored %q, want the interrupted session's own last message", got)
+	}
+}
+
+// A question surfacing while a permission dialog is up must be deferred, not
+// steal the footer: stealing it orphans the confirm's channel (wedging every
+// later prompt) and, for an in-band confirm, would race a second reader. The
+// question shows once the dialog is answered.
+func TestAskDefersBehindLiveConfirm(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	root := m.session(rootSessionID)
+	root.events = make(chan any) // a live root turn, so the question isn't dismissed
+
+	resp := make(chan ConfirmResult, 1)
+	m.state = stateConfirm
+	m.confirm.ch = resp
+
+	askResp := make(chan AskAnswer, 1)
+	u, _ := m.Update(AskUserRequestMsg{Question: "which?", Response: askResp})
+	m = u.(FSModel)
+
+	if m.state != stateConfirm {
+		t.Fatalf("state = %d, want the confirm still on screen", m.state)
+	}
+	select {
+	case <-resp:
+		t.Fatal("the confirm channel was answered (orphaned) instead of left up")
+	default:
+	}
+	if m.pendingAsk == nil {
+		t.Fatal("question was not deferred behind the confirm")
+	}
+
+	// Answering the confirm surfaces the deferred question.
+	m.confirm = activeConfirm{}
+	u, _ = m.nextConfirm()
+	m = u.(FSModel)
+	if m.state != stateAskUser {
+		t.Fatalf("state = %d after the confirm resolved, want the deferred question shown", m.state)
+	}
+	if m.pendingAsk != nil {
+		t.Error("pendingAsk not cleared after showing")
+	}
+}
+
+// A child confirm whose turn context is already cancelled (the child was killed
+// by a cancel not yet drained, or its row was dismissed so s==nil) must be
+// dropped, not shown as a phantom dialog on a dead channel — keyed on Done, not
+// on inferred session state.
+func TestShowConfirmDropsDeadChildRequest(t *testing.T) {
+	dead := make(chan struct{})
+	close(dead)
+	for _, tc := range []struct {
+		name  string
+		setup func(*FSModel)
+	}{
+		{"row still present", func(m *FSModel) {
+			child := &agentSession{id: "task-1", name: "A", agent: &stubAgent{mode: "accept-edits"}, taskRunning: true}
+			m.sessions = append(m.sessions, child)
+			m.sessionByID["task-1"] = child
+		}},
+		{"row dismissed (s==nil)", func(*FSModel) {}}, // no row for task-1
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+			m = sizedFS(t, m, 80, 24)
+			m.state = stateStreaming
+			tc.setup(&m)
+
+			resp := make(chan ConfirmResult, 1)
+			u, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf x", Agent: "A", Session: "task-1", Result: resp, Done: dead})
+			m = u.(FSModel)
+
+			if m.state == stateConfirm {
+				t.Error("a dead child's confirm was shown as a phantom dialog")
+			}
+			select {
+			case r := <-resp:
+				if r.Allowed {
+					t.Error("a dead child's confirm must be denied")
+				}
+			default:
+				t.Error("a dead child's confirm was neither shown nor answered")
+			}
+		})
+	}
+}
+
+// A LIVE child's confirm (Done not closed) must be shown, even if the UI has
+// transiently cleared its taskRunning — liveness is the context, not the state.
+func TestShowConfirmShowsLiveChildRequest(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.state = stateStreaming
+	child := &agentSession{id: "task-1", name: "A", agent: &stubAgent{mode: "accept-edits"}, taskRunning: false} // marker cleared, but the turn ctx is live
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	resp := make(chan ConfirmResult, 1)
+	u, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf x", Agent: "A", Session: "task-1", Result: resp, Done: make(chan struct{})})
+	m = u.(FSModel)
+
+	if m.state != stateConfirm {
+		t.Fatalf("state = %d, want a live child's confirm shown", m.state)
+	}
+	select {
+	case <-resp:
+		t.Error("a live child's confirm was auto-denied")
+	default:
+	}
+}
+
+// Once no modal remains, a viewed session's queued message (which a dialog had
+// blocked from draining) runs.
+func TestNextConfirmDrainsViewedQueue(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.state = stateReady
+	m.cur().queued = []string{"and also fix the imports"}
+
+	u, _ := m.nextConfirm()
+	m = u.(FSModel)
+
+	if len(m.cur().queued) != 0 {
+		t.Errorf("a viewed session's queue was not drained once the footer freed: %v", m.cur().queued)
+	}
+}
+
+// Restoring the turn view after a modal (a subagent confirm answered while the
+// caret was in the agent switcher, which blurs the composer) must re-focus the
+// composer, or every keystroke is silently dropped for the rest of the turn.
+func TestRestoreTurnViewRefocusesComposer(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.cur().events = make(chan any) // a running turn
+	m.textarea.Blur()               // as the agent switcher leaves it
+
+	m.restoreTurnView()
+
+	if !m.textarea.Focused() {
+		t.Error("restoreTurnView left the composer blurred during a running turn")
+	}
+	if m.state != stateToolExec {
+		t.Errorf("state = %d, want stateToolExec", m.state)
+	}
+}
+
+// A late agentStartedMsg (the async gap after startTurn) must not reset the
+// state over a permission dialog that took the footer in that gap.
+func TestAgentStartedKeepsLiveConfirm(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.sessions[0].cancelTurn = func() {} // else agentStartedMsg is ignored as interrupted
+	resp := make(chan ConfirmResult, 1)
+	m.state = stateConfirm
+	m.confirm.ch = resp
+
+	u, _ := m.Update(agentStartedMsg{session: rootSessionID, events: make(chan any)})
+	m = u.(FSModel)
+
+	if m.state != stateConfirm {
+		t.Fatalf("state = %d, want the confirm dialog still up", m.state)
+	}
+	if m.confirm.ch == nil {
+		t.Fatal("agentStartedMsg orphaned the live confirm dialog")
+	}
+}
+
+// Interrupting the root turn must drop any question deferred behind a dialog,
+// not resurrect the cancelled turn's question (whose callback already unblocked)
+// over the restored composer.
+func TestInterruptClearsPendingAsk(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	root := m.sessions[0]
+	root.events = make(chan any)
+	root.cancelTurn = func() {}
+	root.lastSent = "refactor the parser"
+	m.state = stateStreaming
+	m.pendingAsk = &AskUserRequestMsg{Question: "which?", Response: make(chan AskAnswer, 1)}
+
+	u, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = u.(FSModel)
+
+	if m.pendingAsk != nil {
+		t.Error("interrupt left a deferred question that will resurface")
+	}
+	if m.state == stateAskUser {
+		t.Error("interrupt resurrected the cancelled turn's question")
+	}
+	if got := m.textarea.Value(); got != "refactor the parser" {
+		t.Errorf("composer = %q, want the interrupted message restored", got)
+	}
+}
+
+// /clear (resetToRootSession) must drop a question deferred by the abandoned
+// conversation so it can't replay into the fresh one.
+func TestResetClearsPendingAsk(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.pendingAsk = &AskUserRequestMsg{Question: "stale?", Response: make(chan AskAnswer, 1)}
+	m.resetToRootSession()
+	if m.pendingAsk != nil {
+		t.Error("a deferred question leaked across /clear into the next conversation")
+	}
+}
+
+// A question arriving while a non-confirm modal (a picker, shell, or in-flight
+// load) owns the footer must be deferred, not steal it and let the modal's own
+// async result clobber the question.
+func TestAskDefersBehindModal(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.session(rootSessionID).events = make(chan any) // live root turn
+	m.state = stateShellExec                         // a modal owns the footer
+
+	askResp := make(chan AskAnswer, 1)
+	u, _ := m.Update(AskUserRequestMsg{Question: "which?", Response: askResp})
+	m = u.(FSModel)
+
+	if m.state != stateShellExec {
+		t.Fatalf("state = %d, want the shell modal untouched", m.state)
+	}
+	if m.pendingAsk == nil {
+		t.Fatal("question was not deferred behind the modal")
+	}
+}
+
+// A re-auth result completing while a subagent's permission dialog is up must
+// not reset the view and orphan the dialog.
+func TestAuthResultKeepsLiveConfirm(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	resp := make(chan ConfirmResult, 1)
+	m.state = stateConfirm
+	m.confirm.ch = resp
+
+	u, _ := m.Update(authResultMsg{result: "Re-authenticated as x. You can continue chatting."})
+	m = u.(FSModel)
+
+	if m.state != stateConfirm {
+		t.Fatalf("state = %d, want the confirm dialog still up", m.state)
+	}
+	if m.confirm.ch == nil {
+		t.Fatal("auth result orphaned the live confirm dialog")
+	}
+}
+
+// A keystroke already in flight when the dialog swaps in must not answer it;
+// after the grace window the same key works.
+func TestFSConfirmIgnoresInFlightEnter(t *testing.T) {
+	confirmKeyGrace = 350 * time.Millisecond
+	defer func() { confirmKeyGrace = 0 }()
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	resp := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "WriteFile /tmp/x.txt", Agent: "child", Session: "task-1", Result: resp})
+	m = next.(FSModel)
+	// Rely on showConfirm's own stamp (grace window is 350ms; the test runs in
+	// microseconds), so dropping that stamp in production makes this test fail.
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	select {
+	case r := <-resp:
+		t.Fatalf("in-flight enter answered the dialog: %+v", r)
+	default:
+	}
+	if m.state != stateConfirm {
+		t.Fatalf("state = %v, want the dialog still up", m.state)
+	}
+
+	m.confirm.shownAt = time.Now().Add(-time.Second)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	select {
+	case r := <-resp:
+		if !r.Allowed {
+			t.Fatalf("deliberate enter = %+v, want approve", r)
+		}
+	default:
+		t.Fatal("deliberate enter after the grace window delivered nothing")
+	}
+}
+
+// Reproduces the live report: scrolled up, a running task block animating via
+// spinner ticks, drag-selection over the user's own banded prompt attempted
+// between ticks.
+func TestFSSelectionSurvivesRunningAgentTicks(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 12)
+	m.cur().items = append(m.cur().items, &userItem{text: "please copy this prompt text", who: "bob"})
+	for i := range 30 {
+		m.cur().items = append(m.cur().items, &noticeItem{text: fmt.Sprintf("transcript line %d with words", i), style: dimStyle})
+	}
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "busy child", Background: true})
+	m = next.(FSModel)
+	m.rebuild()
+
+	// Scroll so the banded prompt line is on screen, as when copying one's own message.
+	promptRow := -1
+	for i, ln := range m.plainFull {
+		if strings.Contains(ln, "please copy this prompt text") {
+			promptRow = i
+			break
+		}
+	}
+	if promptRow < 0 {
+		t.Fatal("prompt row not found")
+	}
+	m.vp.SetYOffset(max(promptRow-1, 0))
+	m.follow = false
+	y := promptRow - m.vp.YOffset()
+
+	tick := func() {
+		next, _ := m.Update(m.spinner.Tick())
+		m = next.(FSModel)
+	}
+	tick()
+	next, _ = m.Update(tea.MouseClickMsg{X: 1, Y: y, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	if !m.selecting {
+		t.Fatal("click did not anchor a selection while an agent runs")
+	}
+	tick()
+	next, _ = m.Update(tea.MouseMotionMsg{X: 25, Y: y, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	if !m.selecting || !m.selShown {
+		t.Fatalf("tick between drag events killed the selection: selecting=%v shown=%v", m.selecting, m.selShown)
+	}
+	tick()
+	next, _ = m.Update(tea.MouseReleaseMsg{X: 25, Y: y, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	if !m.selShown || !strings.Contains(m.selText, "copy this prompt") {
+		t.Fatalf("release copied %q, want the banded prompt text", m.selText)
+	}
+	tick()
+	if !m.selShown {
+		t.Fatal("tick after release dropped the finished selection highlight")
+	}
+}
+
+// Resumed history rebuilds Task calls as the live widget — description plus a
+// one-line Done summary — never the raw args (which carry the whole prompt).
+// A batch of parallel Task calls emits N tool_calls then N tool_results in call
+// order; each report must attach to its own subagent block, not have result #1
+// bound to the last block (and results 2..N dropped).
+func TestBuildTranscriptItemsPairsParallelTaskResults(t *testing.T) {
+	built := buildTranscriptItems([]HistoryItem{
+		{Kind: "user", Text: "run three"},
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"x.go"}`},
+		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"agent A","prompt":"a"}`},
+		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"agent B","prompt":"b"}`},
+		{Kind: "tool_result", Text: "FILE CONTENTS"},
+		{Kind: "tool_result", Text: "REPORT FROM A"},
+		{Kind: "tool_result", Text: "REPORT FROM B"},
+		{Kind: "assistant", Text: "done"},
+	}, "me:test/model", "bob", 80)
+
+	var subs []*subagentItem
+	var read *toolItem
+	for _, it := range built {
+		if b, ok := it.(*subagentItem); ok {
+			subs = append(subs, b)
+		}
+		if tl, ok := it.(*toolItem); ok && tl.name == "ReadFile" {
+			read = tl
+		}
+	}
+	if read == nil || read.result != "FILE CONTENTS" {
+		t.Fatalf("ReadFile block = %+v, want its own result", read)
+	}
+	if len(subs) != 2 {
+		t.Fatalf("got %d subagent blocks, want 2", len(subs))
+	}
+	if subs[0].description != "agent A" || subs[0].summary != "REPORT FROM A" {
+		t.Errorf("block A = %+v, want its own report", subs[0])
+	}
+	if subs[1].description != "agent B" || subs[1].summary != "REPORT FROM B" {
+		t.Errorf("block B = %+v, want its own report", subs[1])
+	}
+}
+
+// A hidden AskUserQuestion call batched with a real tool must reserve its own
+// FIFO slot, so the user's answer lands on the question block and the tool's
+// result on the tool block — not shifted by one.
+func TestBuildTranscriptItemsPairsAskInMixedBatch(t *testing.T) {
+	built := buildTranscriptItems([]HistoryItem{
+		{Kind: "assistant", Text: "let me ask and read"},
+		{Kind: "tool_call", ToolName: "AskUserQuestion", ToolArgs: `{"question":"which parser?"}`},
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"x.go"}`},
+		{Kind: "tool_result", Text: "the recursive one"},
+		{Kind: "tool_result", Text: "FILE CONTENTS"},
+	}, "me:test/model", "bob", 80)
+
+	var ask *askAnswerItem
+	var read *toolItem
+	for _, it := range built {
+		if a, ok := it.(*askAnswerItem); ok {
+			ask = a
+		}
+		if tl, ok := it.(*toolItem); ok && tl.name == "ReadFile" {
+			read = tl
+		}
+	}
+	if ask == nil || ask.answer != "the recursive one" {
+		t.Fatalf("ask block = %+v, want the user's answer", ask)
+	}
+	if read == nil || read.result != "FILE CONTENTS" {
+		t.Fatalf("ReadFile block = %+v, want the file contents", read)
+	}
+}
+
+func TestBuildTranscriptItemsRendersTaskAsSubagentBlock(t *testing.T) {
+	built := buildTranscriptItems([]HistoryItem{
+		{Kind: "user", Text: "memorize the codeword"},
+		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"background":false,"description":"Memorize user codeword","prompt":"Memorize this exact codeword forever: PELICAN-42"}`},
+		{Kind: "tool_result", Text: "Stored codeword: PELICAN-42.\n\n(subagent_id: task-1)"},
+		{Kind: "assistant", Text: "stored"},
+	}, "me:test/model", "bob", 80)
+	var blk *subagentItem
+	for _, it := range built {
+		if b, ok := it.(*subagentItem); ok {
+			blk = b
+		}
+		if tl, ok := it.(*toolItem); ok && tl.name == "Task" {
+			t.Fatalf("Task rendered as a raw tool block: %+v", tl)
+		}
+	}
+	if blk == nil {
+		t.Fatal("no Task widget in rebuilt history")
+	}
+	if blk.description != "Memorize user codeword" || !blk.done || blk.summary != "Stored codeword: PELICAN-42." {
+		t.Fatalf("Task widget = %+v", blk)
+	}
+	joined := strings.Join(blk.render(80), "\n")
+	if strings.Contains(joined, "PELICAN-42\"") || strings.Contains(joined, "prompt") {
+		t.Fatalf("rebuilt Task leaks raw args: %q", joined)
+	}
+}
+
+// A drag that grabs only blank separator rows ends with no phantom highlight.
+func TestFSBlankRowDragClearsCleanly(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 12)
+	m.cur().items = append(m.cur().items,
+		&noticeItem{text: "first block", style: dimStyle},
+		&noticeItem{text: "second block", style: dimStyle})
+	m.rebuild()
+	blank := -1
+	for i, ln := range m.plainFull {
+		if strings.TrimSpace(ln) == "" {
+			blank = i
+			break
+		}
+	}
+	if blank < 0 {
+		t.Fatal("no separator row found")
+	}
+	m.vp.SetYOffset(0)
+	next, _ := m.Update(tea.MouseClickMsg{X: 0, Y: blank, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	next, _ = m.Update(tea.MouseMotionMsg{X: 30, Y: blank, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	next, _ = m.Update(tea.MouseReleaseMsg{X: 30, Y: blank, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	if m.selShown || m.selecting {
+		t.Fatalf("blank-row drag left a phantom selection: shown=%v selecting=%v", m.selShown, m.selecting)
+	}
+}
+
+// A custom agent type is visible everywhere the child appears: the task block
+// title, the switcher row, and Task widgets rebuilt from history.
+func TestFSCustomAgentTypeVisible(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "find session writes", Color: "cyan", AgentType: "scout", Background: true})
+	m = next.(FSModel)
+
+	block := m.subBlocks["task-1"]
+	header := ansi.Strip(strings.Join(block.render(80), "\n"))
+	if !strings.Contains(header, "scout(find session writes)") {
+		t.Fatalf("block title does not name the custom agent: %q", header)
+	}
+	if strings.Contains(header, "Task(") {
+		t.Fatalf("custom child still titled Task: %q", header)
+	}
+	row := ansi.Strip(m.switcherView())
+	if !strings.Contains(row, "· scout") {
+		t.Fatalf("switcher row does not name the custom agent: %q", row)
+	}
+
+	built := buildTranscriptItems([]HistoryItem{
+		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"find session writes","subagent_type":"scout","prompt":"long prompt"}`},
+		{Kind: "tool_result", Text: "found it"},
+	}, "me:test/model", "bob", 80)
+	for _, it := range built {
+		if b, ok := it.(*subagentItem); ok {
+			if b.agentType != "scout" {
+				t.Fatalf("history rebuild lost the agent type: %+v", b)
+			}
+			return
+		}
+	}
+	t.Fatal("no Task widget in rebuilt history")
+}
+
+// Esc while viewing a running subagent stops that child (its initial task runs
+// outside the TUI turn loop, so the state-based interrupt never covers it).
+func TestFSEscStopsViewedRunningChild(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "busy child", Background: false})
+	m = next.(FSModel)
+	// View the child.
+	child := -1
+	for i, s := range m.sessions {
+		if s.id == "task-1" {
+			child = i
+		}
+	}
+	m.switchSession(child)
+	if !m.cur().taskRunning {
+		t.Fatal("child not running after start")
+	}
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = next.(FSModel)
+	if stub.stopped == nil || stub.stopped[len(stub.stopped)-1] != "task-1" {
+		t.Fatalf("esc did not stop the viewed child: stopped=%v", stub.stopped)
+	}
+	if m.sessionByID["task-1"].taskRunning {
+		t.Fatal("child still marked running after esc")
+	}
+}
+
+// The subagent-model row picks a default for delegated tasks without touching
+// the session's own model.
+func TestFSSubagentModelRowSetsDefaultOnly(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	c := &m.composer
+	if action := c.settingsActivate(settingRow{kind: rowLaunchSubagentModel}); action != settingsOpenSubagentModel {
+		t.Fatalf("row action = %v, want settingsOpenSubagentModel", action)
+	}
+	if !c.pickerForSubagent {
+		t.Fatal("row did not target the subagent default")
+	}
+
+	m.modelList = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
+	m.modelPicker.setRows(1, func(int) string { return "" })
+	next, _ := m.confirmModelSelectionFS()
+	m = next.(FSModel)
+
+	if stub.subModel != "me:cheap/model" {
+		t.Fatalf("subagent default = %q, want the picked model", stub.subModel)
+	}
+	if stub.setModel != "" {
+		t.Fatalf("session model was changed to %q; the subagent row must not touch it", stub.setModel)
+	}
+	if m.pickerForSubagent {
+		t.Error("target flag should reset after the pick")
+	}
+	if m.state != stateSettings {
+		t.Fatalf("state = %v, want a return to settings", m.state)
+	}
+}
+
+// An unset default reads as inheriting the session model.
+func TestSubagentModelValueLabel(t *testing.T) {
+	if got := subagentModelValue(""); got != "(inherit session)" {
+		t.Errorf("empty = %q", got)
+	}
+	if got := subagentModelValue("me:x/y"); got != "me:x/y" {
+		t.Errorf("set = %q", got)
+	}
+}
+
+// A child transcript reseeds only when its history changed outside the TUI
+// stream: an idle switch away and back must keep local-only items (decision
+// notices), while new subagent activity forces a rebuild on the next view.
+func TestFSChildLocalNoticesSurviveIdleSwitch(t *testing.T) {
+	childAgent := &stubAgent{mode: "accept-edits", convHistory: []HistoryItem{{Kind: "user", Text: "task prompt"}}}
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": childAgent}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	m = next.(FSModel)
+
+	childIdx := len(m.sessions) - 1
+	m.switchSession(childIdx)
+	child := m.cur()
+	if child.id != "task-1" || child.dirty {
+		t.Fatalf("switch-in did not seed and clear dirty: id=%s dirty=%v", child.id, child.dirty)
+	}
+	m.addNotice("✓ you approved for scan", plainStyle)
+
+	m.switchSession(0)
+	m.switchSession(childIdx)
+	if !hasNotice(m.cur().items, "approved") {
+		t.Fatal("idle switch away/back dropped the child's local notice")
+	}
+
+	// New activity outside the TUI stream marks the transcript stale; the next
+	// switch-in rebuilds from history, and the local notice rides along.
+	m.switchSession(0)
+	childAgent.convHistory = append(childAgent.convHistory, HistoryItem{Kind: "assistant", Text: "scanned 3 files"})
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "ReadFile"})
+	m = next.(FSModel)
+	if !m.sessionByID["task-1"].dirty {
+		t.Fatal("subagent activity did not mark the child transcript stale")
+	}
+	m.switchSession(childIdx)
+	if !transcriptHas(m.cur().items, "scanned 3 files") {
+		t.Fatal("stale transcript was not rebuilt after subagent activity")
+	}
+	if !hasNotice(m.cur().items, "approved") {
+		t.Fatal("the rebuild dropped the child's local notice")
+	}
+}
+
+// A viewed child that is still running reseeds on the spinner tick; the
+// permission notices and shell blocks the user sees exist only in the UI, so
+// that rebuild must not wipe them.
+func TestFSRunningChildLocalItemsSurviveReseed(t *testing.T) {
+	childAgent := &stubAgent{mode: "accept-edits", convHistory: []HistoryItem{{Kind: "user", Text: "task prompt"}}}
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": childAgent}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = next.(FSModel)
+	m.switchSession(len(m.sessions) - 1)
+	if !m.cur().taskRunning {
+		t.Fatal("the viewed child should still be running its task")
+	}
+	m.addNotice("✓ you approved rm -rf build for scan", plainStyle)
+	m.cur().items = append(m.cur().items, &shellEchoItem{command: "git status"})
+
+	childAgent.convHistory = append(childAgent.convHistory, HistoryItem{Kind: "assistant", Text: "scanned 3 files"})
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "ReadFile"})
+	m = next.(FSModel)
+	if !m.reseedPending {
+		t.Fatal("a viewed child's action did not queue a reseed")
+	}
+	next, _ = m.Update(spinner.TickMsg{})
+	m = next.(FSModel)
+
+	if !transcriptHas(m.cur().items, "scanned 3 files") {
+		t.Fatal("the running child's transcript was not reseeded from history")
+	}
+	if !hasNotice(m.cur().items, "approved") {
+		t.Fatal("the reseed dropped the child's permission notice")
+	}
+	if !transcriptHas(m.cur().items, "git status") {
+		t.Fatal("the reseed dropped the child's shell block")
+	}
+}
+
+func hasNotice(items []transcriptItem, want string) bool {
+	for _, it := range items {
+		if n, ok := it.(*noticeItem); ok && strings.Contains(n.text, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// transcriptHas reports whether any item renders text containing want.
+func transcriptHas(items []transcriptItem, want string) bool {
+	for _, it := range items {
+		for _, line := range it.render(76) {
+			if strings.Contains(ansi.Strip(line), want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Input typed into a child whose delegated task is still running waits for
+// that task: recording it now would land a user message between the turn's
+// tool calls and their results.
+func TestFSEnterQueuesIntoRunningChild(t *testing.T) {
+	childAgent := &stubAgent{mode: "accept-edits", convHistory: []HistoryItem{{Kind: "user", Text: "task prompt"}}}
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": childAgent}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = next.(FSModel)
+	m.switchSession(len(m.sessions) - 1)
+
+	m.textarea.SetValue("/cost")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(childAgent.recordedCommands) != 0 {
+		t.Fatalf("slash output was recorded into a mid-task child: %v", childAgent.recordedCommands)
+	}
+	if q := m.cur().queued; len(q) != 1 || q[0] != "/cost" {
+		t.Fatalf("queued = %v, want the command held until the task ends", q)
+	}
+
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	m = next.(FSModel)
+	if len(childAgent.recordedCommands) != 1 {
+		t.Fatalf("the queued command did not run once the task ended: %v", childAgent.recordedCommands)
+	}
+	if len(m.cur().queued) != 0 {
+		t.Errorf("queue not drained: %v", m.cur().queued)
+	}
+}
+
+// A message queued on a child that finishes while another window is viewed
+// still runs: nothing else drains a background session's queue.
+func TestFSQueuedChildInputRunsAfterSwitchAway(t *testing.T) {
+	childAgent := &stubAgent{mode: "accept-edits", convHistory: []HistoryItem{{Kind: "user", Text: "task prompt"}}}
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": childAgent}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = next.(FSModel)
+	m.switchSession(1)
+	m.textarea.SetValue("also check the tests")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.switchSession(0)
+
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	m = next.(FSModel)
+	child := m.sessionByID["task-1"]
+	if len(child.queued) != 0 {
+		t.Fatalf("queued input stranded on the background child: %v", child.queued)
+	}
+	if child.cancelTurn == nil || child.state != stateStreaming {
+		t.Fatalf("no turn started for the queued input: state=%v", child.state)
+	}
+}
+
+// /clear runs on the root agent even from a child window, and that agent
+// blocks on its own turn — refuse instead of freezing the whole UI.
+func TestFSClearRefusedWhileRootTurnRuns(t *testing.T) {
+	childAgent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": childAgent}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	m = next.(FSModel)
+	m.switchSession(1)
+	m.sessions[0].events = make(chan any)
+
+	m.textarea.SetValue("/clear")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.sessions) != 2 {
+		t.Fatal("/clear reset the conversation while the root turn was still running")
+	}
+	if !hasNotice(m.cur().items, "still working") {
+		t.Error("no notice explaining why /clear did nothing")
+	}
+}
+
+// Interrupting a child's turn must not answer the requests other agents are
+// still blocked on; only the interrupted session's are denied.
+func TestFSChildInterruptKeepsRootConfirm(t *testing.T) {
+	childAgent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": childAgent}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = next.(FSModel)
+	m.switchSession(1)
+	m.state = stateStreaming
+	m.sessions[0].events = make(chan any)
+	m.cur().events = make(chan any)
+
+	resp := make(chan ConfirmResult, 1)
+	m.confirmQueue = []ConfirmRequestMsg{{Command: "make deploy", Session: rootSessionID, Result: resp}}
+	model, _ := m.interruptTurn()
+	m = model.(FSModel)
+
+	select {
+	case r := <-resp:
+		t.Fatalf("interrupting the child answered the root's request: %+v", r)
+	default:
+	}
+	if m.state != stateConfirm || m.confirm.session != rootSessionID {
+		t.Fatalf("the root's parked request was not shown: state=%v session=%q", m.state, m.confirm.session)
+	}
+}
+
+// Esc from the model picker must not leave it aimed at the subagent default,
+// or the next plain /model pick would silently retarget.
+func TestFSModelPickerEscapeClearsSubagentTarget(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	m.settingsActivate(settingRow{kind: rowLaunchSubagentModel})
+	m.modelList = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
+	m.modelPicker.setRows(1, func(int) string { return "" })
+	m.state = stateModelSelect
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.pickerForSubagent {
+		t.Fatal("esc left the picker aimed at the subagent default")
+	}
+
+	m.modelList = []parallelworks.ModelEntry{{ID: "me:big/model"}}
+	m.modelPicker.setRows(1, func(int) string { return "" })
+	next, _ := m.confirmModelSelectionFS()
+	m = next.(FSModel)
+	if stub.setModel != "me:big/model" {
+		t.Errorf("session model = %q, want the picked model", stub.setModel)
+	}
+	if stub.subModel != "" {
+		t.Errorf("subagent default changed to %q by a plain /model pick", stub.subModel)
+	}
+}
+
+// A modal opening while the agent list has the caret takes the keys back:
+// otherwise x reads as "kill the highlighted subagent" inside the menu.
+func TestFSAgentListYieldsKeysToModal(t *testing.T) {
+	childAgent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": childAgent}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	m = next.(FSModel)
+	m.inAgentList = true
+	m.switcherCursor = 1
+	m.enterSettings()
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if len(m.sessions) != 2 {
+		t.Fatal("x killed a subagent while the settings menu was open")
+	}
+	if m.inAgentList {
+		t.Error("the agent list kept the caret behind the modal")
+	}
+	if m.settingsFilter != "x" {
+		t.Errorf("settings filter = %q, want the key to reach the menu", m.settingsFilter)
+	}
+}
+
+// Applying a numeric settings edit keeps the cursor on its row; sliding back
+// to row 0 would put the next enter on the permission-mode cycle.
+func TestFSSettingsCursorSurvivesNumericEdit(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	m.enterSettings()
+
+	row := -1
+	for i, r := range m.filteredSettings() {
+		if r.kind == rowNumberSubagentConcurrency {
+			row = i
+		}
+	}
+	m.settingsPicker.cursor = row
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	for _, r := range "12" {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if stub.subConcurrency != 12 {
+		t.Fatalf("concurrency = %d, want the typed 12", stub.subConcurrency)
+	}
+	if m.settingsPicker.cursor != row {
+		t.Fatalf("cursor moved to %d after the edit, want %d", m.settingsPicker.cursor, row)
+	}
+	if stub.mode != "accept-edits" {
+		t.Errorf("permission mode changed to %q", stub.mode)
+	}
+}
+
+// Esc in a running child's window keeps the two-press clear flow for a typed
+// draft; only an empty box stops the child.
+func TestFSEscClearsDraftBeforeStoppingChild(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = next.(FSModel)
+	m.switchSession(1)
+	m.textarea.SetValue("half a prompt")
+
+	esc := tea.KeyPressMsg{Code: tea.KeyEsc}
+	m = fsKey(t, m, esc)
+	if len(stub.stopped) != 0 || !m.clearArmed {
+		t.Fatalf("first esc stopped the child instead of arming the clear: stopped=%v", stub.stopped)
+	}
+	m = fsKey(t, m, esc)
+	if len(stub.stopped) != 0 || m.textarea.Value() != "" {
+		t.Fatalf("second esc did not clear the draft: stopped=%v value=%q", stub.stopped, m.textarea.Value())
+	}
+	m = fsKey(t, m, esc)
+	if len(stub.stopped) != 1 {
+		t.Fatalf("esc at an empty prompt did not stop the child: stopped=%v", stub.stopped)
+	}
+}
+
+// A multi-line action would render as one element spanning several rows,
+// desynchronizing every click and search hit below it.
+func TestFSSubagentActionFlattened(t *testing.T) {
+	childAgent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": childAgent}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "git worktree add\nfatal: already exists"})
+	m = next.(FSModel)
+
+	block := m.subBlocks["task-1"]
+	if block == nil || len(block.actions) != 1 {
+		t.Fatalf("block actions = %+v", block)
+	}
+	if strings.Contains(block.actions[0], "\n") {
+		t.Errorf("action kept its newline: %q", block.actions[0])
+	}
+	if strings.Contains(m.sessionByID["task-1"].activity, "\n") {
+		t.Errorf("switcher activity kept its newline: %q", m.sessionByID["task-1"].activity)
+	}
+	if len(m.lineOwner) != len(m.plainLines) {
+		t.Errorf("owners (%d) and rendered lines (%d) diverged", len(m.lineOwner), len(m.plainLines))
+	}
+}
+
+// Text committed while another window was viewed still counts as the turn's
+// output: the empty-response notice is about the model, not the view.
+func TestFSEmptyResponseNoticeTracksTheSession(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	events := make(chan any, 1)
+	m.sessions[0].events = events
+	m.state = stateStreaming
+	m.switchSession(1)
+	next, _ := m.Update(agentStreamChunkMsg{Content: "the answer", Session: rootSessionID})
+	m = next.(FSModel)
+	next, _ = m.Update(agentToolStartMsg{Name: "ReadFile", Session: rootSessionID})
+	m = next.(FSModel)
+	m.switchSession(0)
+	next, _ = m.Update(agentTurnDoneMsg{Session: rootSessionID})
+	m = next.(FSModel)
+
+	if hasNotice(m.cur().items, "empty response from model") {
+		t.Error("a turn whose text landed while another window was viewed reads as empty")
+	}
+}
+
+// A resumed child's rerun updates the task block its transcript was rebuilt
+// with, instead of leaving it on Done and appending a second one.
+func TestFSResumedSubagentReusesHistoryBlock(t *testing.T) {
+	root := &stubAgent{
+		mode: "accept-edits",
+		convHistory: []HistoryItem{
+			{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"scan repo","subagent_type":"Explore"}`},
+			{Kind: "tool_result", Text: "found 3 issues"},
+		},
+		subagentInfos: []SubagentInfo{{ID: "task-1", Description: "scan repo"}},
+		subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}},
+	}
+	m := NewFullscreenModel(Config{Agent: root, ResumeHistory: true})
+	m = sizedFS(t, m, 80, 24)
+	if m.subBlocks["task-1"] == nil {
+		t.Fatal("the resumed child did not claim its history-derived block")
+	}
+	before := countBlocks(m.sessions[0].items)
+
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan repo"})
+	m = next.(FSModel)
+	if m.subBlocks["task-1"].done {
+		t.Error("the rerun left the block reading Done")
+	}
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "found 1 issue"})
+	m = next.(FSModel)
+	if got := countBlocks(m.sessions[0].items); got != before {
+		t.Fatalf("task blocks = %d, want the original %d reused", got, before)
+	}
+	if m.subBlocks["task-1"].summary != "found 1 issue" {
+		t.Errorf("block summary = %q, want the rerun's", m.subBlocks["task-1"].summary)
+	}
+}
+
+func countBlocks(items []transcriptItem) int {
+	n := 0
+	for _, it := range items {
+		if _, ok := it.(*subagentItem); ok {
+			n++
+		}
+	}
+	return n
+}
+
+// Stopping one child stops its task block too; the animation only runs for
+// blocks that are not done, so an open one would freeze mid-frame.
+func TestFSStopChildMarksItsBlock(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = next.(FSModel)
+
+	m.stopSession(1)
+	block := m.subBlocks["task-1"]
+	if block == nil || !block.done || block.summary != "interrupted" {
+		t.Fatalf("stopped child left its block spinning: %+v", block)
+	}
+}
+
+// Reduce motion silences the switcher dot and the task blocks, not just the
+// activity line.
+func TestFSReduceMotionStopsSubagentAnimation(t *testing.T) {
+	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", reduceMotion: true, subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "ReadFile"})
+	m = next.(FSModel)
+
+	if frame := m.subBlocks["task-1"].spinnerFrame; frame != "" {
+		t.Errorf("task block stamped an animated frame %q", frame)
+	}
+	if blocks := m.animateRunningBlocks(); blocks != nil {
+		t.Errorf("reduce motion still animates %d blocks", len(blocks))
+	}
+	if m.runningDot() != staticActivityGlyph {
+		t.Error("switcher dot still animates under reduce motion")
+	}
+}
+
+// The numeric edit box takes at most three digits, ignores everything that is
+// not one, backspaces a digit at a time, and keeps the current value when the
+// typed number is below the row's minimum.
+func TestFSSettingsNumberInputGuards(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subConcurrency: 4}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	m.enterSettings()
+	m.settingsActivate(settingRow{kind: rowNumberSubagentConcurrency})
+
+	for _, r := range "12x345" {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if m.settingsEditValue != "123" {
+		t.Fatalf("edit value = %q, want three digits with the rest ignored", m.settingsEditValue)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if m.settingsEditValue != "12" {
+		t.Fatalf("after backspace = %q, want 12", m.settingsEditValue)
+	}
+
+	m.settingsEditValue = "0"
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if stub.subConcurrency != 4 {
+		t.Errorf("concurrency = %d, want the current value kept for an out-of-range number", stub.subConcurrency)
+	}
+}
+
+// A model-controlled description is clipped to the width like its siblings,
+// rather than being cut off at the terminal edge.
+func TestSubagentBlockClipsDescription(t *testing.T) {
+	block := &subagentItem{description: strings.Repeat("x", 200), done: true, summary: "ok", collapsed: true}
+	lines := block.render(60)
+	if w := ansi.StringWidth(lines[0]); w > 60 {
+		t.Errorf("header is %d cells wide, want at most 60", w)
+	}
+	if !strings.Contains(ansi.Strip(lines[0]), "...") {
+		t.Errorf("clipped header has no ellipsis: %q", ansi.Strip(lines[0]))
 	}
 }

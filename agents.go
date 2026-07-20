@@ -1,0 +1,235 @@
+package code
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/parallelworks/core/internal/paths"
+)
+
+// AgentDef is a user-defined subagent type loaded from a markdown file: the
+// frontmatter narrows what the child may use, the body specializes its prompt.
+type AgentDef struct {
+	Name           string
+	Description    string
+	Tools          []string // registry tool names the child is limited to; empty = all
+	Disallowed     []string // registry tool names denied to the child; wins over Tools
+	Model          string   // model override; empty = inherit
+	PermissionMode string   // requested mode; clamped to never exceed the parent's
+	Isolation      string   // "worktree" runs the child in a temporary git worktree
+	MaxTurns       int      // agentic iteration cap per delegated task; 0 = unlimited
+	Background     bool     // always run detached, even when asked for an inline result
+	Color          string   // switcher/task-list display color
+	InitialPrompt  string   // auto-submitted first turn when run as the main session
+	Prompt         string   // markdown body appended to the child's system prompt
+	Source         string
+}
+
+// agentDefDirs returns the directories scanned for agent definitions, in
+// precedence order: project overlay, then user config — the ecosystem-standard
+// locations only.
+func agentDefDirs(workspace string) []string {
+	var dirs []string
+	if workspace != "" {
+		dirs = append(dirs, filepath.Join(workspace, ".agents", "agents"))
+	}
+	if newDir, err := paths.ConfigFileFor("agents", "agents"); err == nil {
+		dirs = append(dirs, newDir)
+	}
+	return dirs
+}
+
+// LoadAgentDefs scans the agent-definition directories for `<name>.md` files and
+// returns them keyed by name. Earlier directories (project) win over later ones.
+func LoadAgentDefs(workspace string) map[string]AgentDef {
+	defs := map[string]AgentDef{}
+	for _, dir := range agentDefDirs(workspace) {
+		// Recursive: definitions may be organized into subfolders; identity
+		// comes from the name field (or filename), never the path.
+		_ = filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {
+			if err != nil || e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+				return nil
+			}
+			// Regular files only: a symlink to /dev/zero or a FIFO would hang or
+			// OOM the read. os.Stat follows the link but never blocks; the trust
+			// digest applies the identical gate so loader and digest stay in sync.
+			if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+				return nil
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return nil
+			}
+			def, ok := parseAgentDefFile(strings.TrimSuffix(e.Name(), ".md"), string(data), path)
+			if !ok {
+				fmt.Fprintf(os.Stderr, "Warning: ignoring agent definition %s: its frontmatter opens with --- but never closes, so the restrictions it declares cannot be read\n", path)
+				return nil
+			}
+			if _, exists := defs[def.Name]; exists {
+				return nil
+			}
+			defs[def.Name] = def
+			return nil
+		})
+	}
+	return defs
+}
+
+// ParseAgentDefsJSON parses ad-hoc agent definitions passed on the command
+// line (--agents), keyed by name, mirroring the frontmatter fields.
+func ParseAgentDefsJSON(s string) (map[string]AgentDef, error) {
+	var raw map[string]struct {
+		// Name is accepted (the frontmatter has it) but ignored — the map key is
+		// the identity. Present so DisallowUnknownFields rejects only keys that
+		// actually carry a restriction, not this harmless one.
+		Name            string   `json:"name"`
+		Description     string   `json:"description"`
+		Tools           []string `json:"tools"`
+		DisallowedTools []string `json:"disallowedTools"`
+		Model           string   `json:"model"`
+		PermissionMode  string   `json:"permissionMode"`
+		Isolation       string   `json:"isolation"`
+		MaxTurns        int      `json:"maxTurns"`
+		Background      bool     `json:"background"`
+		Color           string   `json:"color"`
+		InitialPrompt   string   `json:"initialPrompt"`
+		Prompt          string   `json:"prompt"`
+	}
+	// Reject unknown keys rather than silently dropping them: a mistyped or
+	// hyphenated alias like "permission-mode" (which the markdown parser accepts)
+	// would otherwise vanish, and a definition written to be restricted would run
+	// at the session's full authority with no error.
+	dec := json.NewDecoder(strings.NewReader(s))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return nil, fmt.Errorf("parse --agents JSON: %w", err)
+	}
+	defs := make(map[string]AgentDef, len(raw))
+	for name, d := range raw {
+		defs[name] = AgentDef{
+			Name: name, Description: d.Description, Tools: d.Tools,
+			Disallowed: d.DisallowedTools, Model: d.Model,
+			PermissionMode: d.PermissionMode, Isolation: d.Isolation,
+			MaxTurns: d.MaxTurns, Background: d.Background, Color: d.Color,
+			InitialPrompt: d.InitialPrompt, Prompt: d.Prompt, Source: "--agents",
+		}
+	}
+	return defs, nil
+}
+
+// cutFrontmatterFence splits an opening `---` fence from the rest, tolerating
+// trailing whitespace on the fence line as standard YAML-frontmatter parsers
+// do. Missing it would treat a fenced file as prose and drop every restriction.
+func cutFrontmatterFence(content string) (string, bool) {
+	fence, rest, ok := strings.Cut(content, "\n")
+	if !ok || strings.TrimRight(fence, " \t") != "---" {
+		return "", false
+	}
+	return rest, true
+}
+
+// parseAgentDefFile parses one definition file. It reports false when the file
+// opens frontmatter it never closes: the restrictions it declares are
+// unreadable, and registering the def anyway would run it unrestricted.
+func parseAgentDefFile(fallbackName, content, source string) (AgentDef, bool) {
+	def := AgentDef{Name: fallbackName, Source: source}
+	// CRLF frontmatter must parse too, and a leading UTF-8 BOM (Windows editors
+	// emit one) must not hide the opening fence: silently treating either as
+	// prose would run the agent with every declared restriction dropped.
+	content = strings.ReplaceAll(content, "\r\n", "\n")
+	content = strings.TrimPrefix(content, "\ufeff")
+	body := content
+	if rest, ok := cutFrontmatterFence(content); ok {
+		before, after, closed := strings.Cut(rest, "\n---")
+		if !closed {
+			return AgentDef{}, false
+		}
+		body = strings.TrimPrefix(after, "\n")
+		appendNames := func(dst *[]string, val string) {
+			// A YAML flow sequence — `tools: [ReadFile, Bash]` — must not
+			// become the bogus names "[ReadFile" and "Bash]", which on the
+			// deny list would silently leave those tools registered.
+			if inner, ok := strings.CutPrefix(val, "["); ok {
+				val = strings.TrimSuffix(inner, "]")
+			}
+			for t := range strings.SplitSeq(val, ",") {
+				if t = strings.Trim(strings.TrimSpace(t), `"'`); t != "" {
+					*dst = append(*dst, t)
+				}
+			}
+		}
+		// A key with no inline value may introduce a YAML block sequence;
+		// its `- item` lines feed the pending list until a non-item line.
+		var pendingList *[]string
+		for line := range strings.SplitSeq(before, "\n") {
+			if pendingList != nil {
+				trimmed := strings.TrimSpace(line)
+				if item, ok := strings.CutPrefix(trimmed, "- "); ok {
+					if item = strings.Trim(strings.TrimSpace(item), `"'`); item != "" {
+						*pendingList = append(*pendingList, item)
+					}
+					continue
+				}
+				// A blank or comment line inside the sequence must not end
+				// it: dropping the rest of a tools/disallowedTools list
+				// silently widens the child's authority.
+				if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+					continue
+				}
+				pendingList = nil
+			}
+			// Only a column-0 line is a top-level key. An indented line is a
+			// block-scalar body or continuation (e.g. under `description: |`);
+			// parsing it as a key would let its text overwrite model/tools/
+			// permissionMode or arm a spurious list.
+			if line != "" && (line[0] == ' ' || line[0] == '\t') {
+				continue
+			}
+			key, val, found := strings.Cut(line, ":")
+			if !found {
+				continue
+			}
+			val = strings.Trim(strings.TrimSpace(val), `"'`)
+			switch strings.TrimSpace(key) {
+			case "name":
+				if val != "" {
+					def.Name = val
+				}
+			case "description":
+				def.Description = val
+			case "tools":
+				appendNames(&def.Tools, val)
+				if val == "" {
+					pendingList = &def.Tools
+				}
+			case "disallowedTools":
+				appendNames(&def.Disallowed, val)
+				if val == "" {
+					pendingList = &def.Disallowed
+				}
+			case "model":
+				def.Model = val
+			case "permissionMode", "permission-mode":
+				def.PermissionMode = val
+			case "isolation":
+				def.Isolation = val
+			case "maxTurns":
+				if n, err := strconv.Atoi(val); err == nil && n > 0 {
+					def.MaxTurns = n
+				}
+			case "background":
+				def.Background = val == "true"
+			case "color":
+				def.Color = val
+			case "initialPrompt":
+				def.InitialPrompt = val
+			}
+		}
+	}
+	def.Prompt = strings.TrimSpace(body)
+	return def, true
+}

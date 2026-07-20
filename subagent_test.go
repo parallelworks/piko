@@ -1,0 +1,1544 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// Model-authored prompts to a child carry an authorship marker that the display
+// layer splits back off; user-typed prompts (/fork) pass through untouched.
+func TestMainAuthoredPromptRoundTrip(t *testing.T) {
+	req := SubagentRequest{Prompt: "count the files"}
+	marked := mainAuthoredPrompt(taskFromMainMarker, req)
+	if marked != "[Task from the main session]\ncount the files" {
+		t.Fatalf("marked = %q", marked)
+	}
+	text, fromMain := splitMainMarker(marked)
+	if !fromMain || text != "count the files" {
+		t.Errorf("split = %q fromMain=%v, want the bare prompt flagged main", text, fromMain)
+	}
+
+	text, fromMain = splitMainMarker(directionFromMainMarker + "\nfocus on cmd/cli")
+	if !fromMain || text != "focus on cmd/cli" {
+		t.Errorf("direction split = %q fromMain=%v", text, fromMain)
+	}
+
+	req.FromUser = true
+	if got := mainAuthoredPrompt(followUpFromMainMarker, req); got != "count the files" {
+		t.Errorf("user-authored prompt was marked: %q", got)
+	}
+	text, fromMain = splitMainMarker("plain human prompt")
+	if fromMain || text != "plain human prompt" {
+		t.Errorf("plain prompt misflagged: %q fromMain=%v", text, fromMain)
+	}
+}
+
+// The history a child window renders splits authorship markers into FromMain so
+// the transcript can label the leader's messages.
+func TestMessagesToHistorySplitsMainMarkers(t *testing.T) {
+	items := messagesToHistory([]parallelworks.ChatMessage{
+		{Role: "user", Content: taskFromMainMarker + "\ncount the files"},
+		{Role: "user", Content: "typed by the human"},
+	})
+	if len(items) != 2 {
+		t.Fatalf("got %d items", len(items))
+	}
+	if !items[0].FromMain || items[0].Text != "count the files" {
+		t.Errorf("task item = %+v, want FromMain with the marker stripped", items[0])
+	}
+	if items[1].FromMain {
+		t.Errorf("human item misflagged: %+v", items[1])
+	}
+}
+
+// A child spawned through the real Task path receives the authorship marker on
+// its task prompt and on Task-resume follow-ups, and its history reports both
+// as FromMain; a user-authored (/fork-style) prompt stays unmarked. Guards the
+// wiring, not just the helpers: dropping mainAuthoredPrompt at a call site
+// would pass the unit tests but relabel the leader's messages "you".
+func TestSpawnedChildPromptsCarryAuthorship(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
+	})
+	parent.modelMetadataLoaded = true
+
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "count files"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Prompt: "go deeper", Resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	child := parent.Subagent("task-1")
+	if child == nil {
+		t.Fatal("child not registered")
+	}
+	var users []struct {
+		text     string
+		fromMain bool
+	}
+	for _, it := range child.ConversationHistory() {
+		if it.Kind == "user" {
+			users = append(users, struct {
+				text     string
+				fromMain bool
+			}{it.Text, it.FromMain})
+		}
+	}
+	if len(users) != 2 {
+		t.Fatalf("child user messages = %+v, want task + follow-up", users)
+	}
+	if !users[0].fromMain || users[0].text != "count files" {
+		t.Errorf("task prompt = %+v, want FromMain with the marker stripped", users[0])
+	}
+	if !users[1].fromMain || users[1].text != "go deeper" {
+		t.Errorf("follow-up = %+v, want FromMain with the marker stripped", users[1])
+	}
+
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "fork", Prompt: "my own words", Type: "fork", FromUser: true}); err != nil {
+		t.Fatal(err)
+	}
+	fork := parent.Subagent("task-2")
+	if fork == nil {
+		t.Fatal("fork not registered")
+	}
+	hist := fork.ConversationHistory()
+	var last *struct {
+		text     string
+		fromMain bool
+	}
+	for _, it := range hist {
+		if it.Kind == "user" {
+			last = &struct {
+				text     string
+				fromMain bool
+			}{it.Text, it.FromMain}
+		}
+	}
+	if last == nil || last.fromMain || last.text != "my own words" {
+		t.Errorf("fork prompt = %+v, want the user's words unmarked", last)
+	}
+}
+
+// Children with no definition color get a stable palette color by task id, so
+// every subagent is visually distinguishable; a declared color always wins.
+func TestAgentColorOrAuto(t *testing.T) {
+	if got := agentColorOrAuto("red", "task-1"); got != "red" {
+		t.Errorf("declared color overridden: %q", got)
+	}
+	first := agentColorOrAuto("", "task-1")
+	if first == "" {
+		t.Fatal("no auto color assigned")
+	}
+	if again := agentColorOrAuto("", "task-1"); again != first {
+		t.Errorf("auto color unstable: %q then %q", first, again)
+	}
+	if second := agentColorOrAuto("", "task-2"); second == first {
+		t.Errorf("consecutive tasks share color %q", first)
+	}
+	if wrapped := agentColorOrAuto("", "task-9"); wrapped != first {
+		t.Errorf("palette does not wrap: task-9 = %q, want %q", wrapped, first)
+	}
+}
+
+// Delivering queued results emits a transcript event per outcome so the TUI can
+// mark the moment the child's words reached the main conversation.
+func TestDeliverEmitsSubagentDelivered(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	var events []tui.SubagentEventMsg
+	a.uiSend = func(msg any) bool {
+		if ev, ok := msg.(tui.SubagentEventMsg); ok {
+			events = append(events, ev)
+		}
+		return true
+	}
+	a.subagents = map[string]*Agent{"task-1": {}}
+	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "probe", content: "  \n438 Go files\nsecond line"})
+	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "probe", content: "hit a blocker", interim: true})
+	if n := a.deliverPendingSubagentResults(); n != 2 {
+		t.Fatalf("delivered %d, want 2", n)
+	}
+	var delivered []tui.SubagentEventMsg
+	for _, ev := range events {
+		if ev.Type == "subagent_delivered" {
+			delivered = append(delivered, ev)
+		}
+	}
+	if len(delivered) != 2 {
+		t.Fatalf("delivered events = %d, want 2 (got %+v)", len(delivered), events)
+	}
+	if delivered[0].Summary != "438 Go files" || delivered[0].Interim {
+		t.Errorf("completion event = %+v, want first non-empty line preview", delivered[0])
+	}
+	if delivered[1].Summary != "hit a blocker" || !delivered[1].Interim {
+		t.Errorf("interim event = %+v", delivered[1])
+	}
+}
+
+// Session-picker previews identify a session by its first real prompt; harness-
+// written user messages (shell records, delivered subagent results) neither
+// title the session nor count as its messages.
+func TestListSessionsPreviewSkipsSyntheticMessages(t *testing.T) {
+	setTestHome(t)
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id}); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{
+		"<shell-input>pw auth identify-platform</shell-input>\n<shell-stdout>canary</shell-stdout>",
+		"count the Go files",
+		"[Background subagent task-1 (probe) completed]\n439 files",
+	} {
+		if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: content}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sums, err := ListSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sums {
+		if s.Id != id {
+			continue
+		}
+		if s.Preview != "count the Go files" {
+			t.Errorf("preview = %q, want the first real prompt", s.Preview)
+		}
+		if s.Messages != 1 {
+			t.Errorf("messages = %d, want only the real prompt counted", s.Messages)
+		}
+		return
+	}
+	t.Fatal("session missing from listing")
+}
+
+// User-typed messages persist with the author's username; harness- and
+// model-authored user-role messages stay unattributed, so future multi-user
+// sessions can tell people apart.
+func TestSessionMessagesRecordAuthor(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: NewSessionId()})
+	a.username = "bob"
+	a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "count the files"})
+	a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: taskFromMainMarker + "\ndelegated work"})
+	a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: "done"})
+
+	_, entries, _, err := loadSessionEntries(a.sessionId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authors []string
+	for _, e := range entries {
+		authors = append(authors, e.Author)
+	}
+	want := []string{"bob", "", ""}
+	if len(authors) != 3 {
+		t.Fatalf("entries = %d, want 3", len(authors))
+	}
+	for i := range want {
+		if authors[i] != want[i] {
+			t.Errorf("entry %d author = %q, want %q", i, authors[i], want[i])
+		}
+	}
+}
+
+// A finished child releases its conversation buffer (the transcript lives in
+// its session file) and transparently reloads it when viewed or prompted, so
+// idle children cost no memory mid-session.
+func TestFinishedChildHibernatesAndWakes(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"child answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: NewSessionId(),
+	})
+	parent.modelMetadataLoaded = true
+
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "child q"}); err != nil {
+		t.Fatal(err)
+	}
+	child := parent.subagents["task-1"]
+	child.messagesMu.Lock()
+	buffered, hibernated := len(child.messages), child.hibernated
+	child.messagesMu.Unlock()
+	if !hibernated || buffered != 1 {
+		t.Fatalf("finished child: hibernated=%v messages=%d, want released buffer with only the system message", hibernated, buffered)
+	}
+
+	hist := child.ConversationHistory()
+	var texts []string
+	for _, it := range hist {
+		texts = append(texts, it.Kind+":"+it.Text)
+	}
+	if len(hist) < 2 || hist[0].Kind != "user" || hist[0].Text != "child q" {
+		t.Fatalf("woken history = %v, want the persisted task conversation back", texts)
+	}
+	child.messagesMu.Lock()
+	peeked := child.hibernated && len(child.messages) == 1
+	child.messagesMu.Unlock()
+	if !peeked {
+		t.Fatal("viewing materialized the buffer; a view must be a read-only peek")
+	}
+
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Prompt: "follow-up", Resume: true}); err != nil {
+		t.Fatal(err)
+	}
+	child.messagesMu.Lock()
+	redropped := child.hibernated && len(child.messages) == 1
+	child.messagesMu.Unlock()
+	if !redropped {
+		t.Fatal("follow-up turn did not re-hibernate the child at its end")
+	}
+	hist = child.ConversationHistory()
+	var lastUser string
+	for _, it := range hist {
+		if it.Kind == "user" {
+			lastUser = it.Text
+		}
+	}
+	if lastUser != "follow-up" {
+		t.Fatalf("follow-up after hibernation lost context, last user = %q (history %d items)", lastUser, len(hist))
+	}
+}
+
+// A fork's inherited history persists into its own session file at seed time,
+// so it hibernates like any other child and revives whole after a restart.
+func TestForkSeedsPersistAndHibernate(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: NewSessionId(),
+	})
+	parent.modelMetadataLoaded = true
+	if _, err := parent.RunTurn(t.Context(), "the original conversation"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "fork", Prompt: "carry on separately", Type: "fork", FromUser: true}); err != nil {
+		t.Fatal(err)
+	}
+	fork := parent.subagents["task-1"]
+	fork.messagesMu.Lock()
+	hibernated := fork.hibernated && len(fork.messages) == 1
+	fork.messagesMu.Unlock()
+	if !hibernated {
+		t.Fatal("fork did not hibernate after its task")
+	}
+	var texts []string
+	for _, it := range fork.ConversationHistory() {
+		if it.Kind == "user" {
+			texts = append(texts, it.Text)
+		}
+	}
+	if len(texts) < 2 || texts[0] != "the original conversation" || texts[len(texts)-1] != "carry on separately" {
+		t.Fatalf("hibernated fork history = %v, want inherited conversation plus the fork prompt", texts)
+	}
+}
+
+// The retention sweep must never delete the session this process is resuming,
+// and adopting a session restarts its retention clock.
+func TestCleanupSkipsResumedSession(t *testing.T) {
+	setTestHome(t)
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "old"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	path, err := sessionFilePath(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().AddDate(0, 0, -45)
+	if err := os.Chtimes(path, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	CleanupOldSessions(30, id)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("sweep deleted the session it was told to keep")
+	}
+
+	TouchSession(id)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(info.ModTime()) > time.Minute {
+		t.Fatal("TouchSession did not refresh the mtime")
+	}
+	CleanupOldSessions(30, "")
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("sweep deleted a freshly-touched session")
+	}
+}
+
+// A spawn that loses the race with /clear must not re-register into the fresh
+// conversation.
+func TestRegisterSubagentRefusesAfterClear(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	epoch := a.currentSubagentEpoch()
+	a.ClearSubagents()
+	if a.registerSubagent("task-1", &Agent{}, func() {}, epoch) {
+		t.Fatal("stale-epoch registration accepted after ClearSubagents")
+	}
+	if a.registerSubagent("task-2", &Agent{}, func() {}, a.currentSubagentEpoch()) != true {
+		t.Fatal("current-epoch registration refused")
+	}
+}
+
+// Delivered subagent notices resume as harness notices, not as the person's
+// own messages.
+func TestMessagesToHistoryMapsNoticesToNoticeKind(t *testing.T) {
+	items := messagesToHistory([]parallelworks.ChatMessage{
+		{Role: "user", Content: "[Background subagent task-1 (probe) completed]\n439 files"},
+		{Role: "user", Content: "[Message from subagent task-1 (probe) — it is still working]\nblocker"},
+		{Role: "user", Content: "typed by the human"},
+	})
+	if len(items) != 3 {
+		t.Fatalf("got %d items", len(items))
+	}
+	if items[0].Kind != "notice" || items[1].Kind != "notice" {
+		t.Errorf("delivered notices mapped to kinds %q/%q, want notice", items[0].Kind, items[1].Kind)
+	}
+	if items[2].Kind != "user" {
+		t.Errorf("human message mapped to %q", items[2].Kind)
+	}
+}
+
+// A child window's model/allocation picks are session-scoped: never persisted
+// as the user's global defaults.
+func TestChildPreferencePicksDoNotPersistGlobally(t *testing.T) {
+	setTestHome(t)
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, Model: "root-model"})
+	root.SaveModelPreference("root-model")
+	child := NewAgent(AgentConfig{Workspace: root.workspace, Mode: permissions.ModeBypass, SubagentDepth: 1})
+	child.SaveModelPreference("child-model")
+	child.SaveAllocationPreference("child-alloc")
+	s := LoadSettings(root.workspace)
+	if s.Model == "child-model" {
+		t.Error("child model pick persisted as the global default")
+	}
+	if s.Allocation == "child-alloc" {
+		t.Error("child allocation pick persisted as the global default")
+	}
+}
+
+// A settings toggle that rebuilds the system prompt must preserve a child's
+// subagent preamble and specialization.
+func TestRebuildSystemPromptKeepsChildSuffix(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SubagentDepth: 1})
+	a.systemPromptSuffix = "\n\n# Your specialization\naudit things"
+	a.SetSystemPrompt(BuildSystemPrompt(a.workspace, permissions.ModeBypass, a.tools) + a.systemPromptSuffix)
+	a.rebuildSystemPrompt()
+	a.messagesMu.Lock()
+	prompt := contentText(a.messages[0].Content)
+	a.messagesMu.Unlock()
+	if !strings.Contains(prompt, "audit things") {
+		t.Fatal("rebuild dropped the child's specialization suffix")
+	}
+}
+
+// A hibernated child's transcript peek is cached: repeated views don't re-read
+// the session file.
+func TestHibernatedPeekIsCached(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: NewSessionId(),
+	})
+	parent.modelMetadataLoaded = true
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "child q"}); err != nil {
+		t.Fatal(err)
+	}
+	child := parent.subagents["task-1"]
+	if len(child.ConversationHistory()) == 0 {
+		t.Fatal("first peek empty")
+	}
+	path, err := sessionFilePath(child.sessionId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// With the file gone, only the cache can answer; a re-read would come back
+	// empty.
+	if len(child.ConversationHistory()) == 0 {
+		t.Fatal("second peek re-read the file instead of using the cache")
+	}
+}
+
+// A panic escaping a child's turn is recovered at the spawn boundary; the
+// turn must still be released or the child reports mid-task forever and every
+// later prompt to it blocks.
+func TestChildTurnPanicReleasesTurn(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
+	})
+	parent.modelMetadataLoaded = true
+	child := parent.newChildAgent(parent, childSpec{taskId: "task-1", model: "glm-4.6", workspace: parent.workspace, mode: permissions.ModeAcceptEdits})
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("expected the setup panic to propagate")
+			}
+		}()
+		_, _ = runChildTurn(parent, child, t.Context(), SubagentRequest{ID: "task-1"}, taskFromMainMarker, func() { panic("boom") })
+	}()
+
+	if child.turnActive() {
+		t.Fatal("panicking child turn left the turn held; later prompts would block forever")
+	}
+}
+
+// An unparseable permissionMode must fail safe to a read-only ceiling, never
+// the session's full authority; empty means "track the session" (bypass ceiling).
+func TestChildModeCeilingFailsSafe(t *testing.T) {
+	if got := childModeCeiling(AgentDef{PermissionMode: ""}); got != permissions.ModeBypass {
+		t.Errorf("empty permissionMode ceiling = %v, want bypass (tracks session)", got)
+	}
+	if got := childModeCeiling(AgentDef{PermissionMode: "read-only"}); got != permissions.ModeReadOnly {
+		t.Errorf("read-only ceiling = %v, want read-only", got)
+	}
+	if got := childModeCeiling(AgentDef{PermissionMode: "acceptEdits"}); got != permissions.ModeReadOnly {
+		t.Errorf("invalid permissionMode ceiling = %v, want read-only (fail safe)", got)
+	}
+}
+
+// Stopping a child queues only its cancellation note, which must not wake the
+// session into a continuation turn; a real completion still does.
+func TestPendingSubagentWorkIgnoresCanceled(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	a.subagents = map[string]*Agent{"task-1": {}}
+	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "probe", err: fmt.Errorf("stream error: %w", context.Canceled)})
+	if a.PendingSubagentWork() {
+		t.Fatal("a canceled-only queue must not report pending work")
+	}
+	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "probe", content: "done"})
+	if !a.PendingSubagentWork() {
+		t.Fatal("a real completion must report pending work")
+	}
+}
+
+// A detached spawn that fails validation before any child registers must still
+// surface its error to the model; only /clear (epoch advance) may drop it.
+func TestBackgroundSpawnFailureDelivers(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	epoch := a.currentSubagentEpoch()
+	a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "bad", err: errors.New("unknown subagent_type")}, epoch)
+	if !a.PendingSubagentWork() {
+		t.Fatal("pre-registration spawn failure was dropped")
+	}
+	if a.deliverPendingSubagentResults() != 1 {
+		t.Fatal("spawn failure not delivered")
+	}
+	text := contentText(a.messages[len(a.messages)-1].Content)
+	if !strings.Contains(text, "failed]") || !strings.Contains(text, "unknown subagent_type") {
+		t.Fatalf("delivered note = %q, want a failure note naming the error", text)
+	}
+
+	a.ClearSubagents()
+	a.queueSubagentOutcome(subagentOutcome{id: "task-2", description: "bad", err: errors.New("boom")}, epoch)
+	if a.PendingSubagentWork() {
+		t.Fatal("outcome from before /clear must not survive the epoch bump")
+	}
+}
+
+// A child the user canceled must not surface a "reported back" notice under
+// whatever the user types next; the model alone learns no result is coming.
+func TestDeliverCanceledChildSkipsNotice(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	var events []tui.SubagentEventMsg
+	a.uiSend = func(msg any) bool {
+		if ev, ok := msg.(tui.SubagentEventMsg); ok {
+			events = append(events, ev)
+		}
+		return true
+	}
+	a.subagents = map[string]*Agent{"task-1": {}}
+	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "probe", err: fmt.Errorf("stream error: %w", context.Canceled)})
+	if n := a.deliverPendingSubagentResults(); n != 1 {
+		t.Fatalf("delivered %d, want 1", n)
+	}
+	for _, ev := range events {
+		if ev.Type == "subagent_delivered" {
+			t.Fatalf("canceled child still emitted a delivery notice: %+v", ev)
+		}
+	}
+	last := a.messages[len(a.messages)-1]
+	text := contentText(last.Content)
+	if !strings.Contains(text, "interrupted by the user") || strings.Contains(text, "stream error") {
+		t.Fatalf("model note = %q, want a clean interruption note without the raw cancel error", text)
+	}
+	if !isSyntheticUserMessage(text) {
+		t.Error("interruption note must read as synthetic, not a typed message")
+	}
+}
+
+// Model resolution for a delegated task: session model → subagent default →
+// definition's model → the Task call's model. Forks stay on the session model
+// because they continue its conversation.
+func TestSubagentModelResolutionOrder(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	newParent := func() *Agent {
+		a := NewAgent(AgentConfig{
+			Client: parallelworks.NewClient(srv.URL), Model: "session/model",
+			Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
+			AgentTypes: map[string]AgentDef{
+				"typed": {Name: "typed", Model: "def/model"},
+				"plain": {Name: "plain"},
+			},
+		})
+		a.modelMetadataLoaded = true
+		return a
+	}
+
+	// No default set: a child inherits the session's model.
+	parent := newParent()
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := parent.subagents["task-1"].model; got != "session/model" {
+		t.Fatalf("no default: child model = %q, want the session's", got)
+	}
+
+	// Default set: an untyped child takes it over the session's.
+	SaveLastSubagentModel("default/model")
+	parent = newParent()
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "d", Prompt: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := parent.subagents["task-2"].model; got != "default/model" {
+		t.Fatalf("default: child model = %q, want the subagent default", got)
+	}
+
+	// A definition's model wins over the default.
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-3", Description: "d", Prompt: "p", Type: "typed"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := parent.subagents["task-3"].model; got != "def/model" {
+		t.Fatalf("definition: child model = %q, want the def's", got)
+	}
+
+	// The per-call model wins over everything.
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-4", Description: "d", Prompt: "p", Type: "typed", Model: "call/model"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := parent.subagents["task-4"].model; got != "call/model" {
+		t.Fatalf("per-call: child model = %q, want the call's", got)
+	}
+
+	// A fork continues this conversation, so it keeps the session's model.
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-5", Description: "fork", Prompt: "p", Type: "fork", FromUser: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := parent.subagents["task-5"].model; got != "session/model" {
+		t.Fatalf("fork: child model = %q, want the session's", got)
+	}
+}
+
+// A running child's permission mode tracks the session mid-flight: widening
+// (shift+tab to accept-edits) reaches it, and narrowing reaches it too. A
+// definition's requested mode remains its ceiling, and it can never exceed the
+// session.
+func TestRunningChildTracksSessionPermissionMode(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "m",
+		Workspace: t.TempDir(), Mode: permissions.ModeReadOnly,
+		AgentTypes: map[string]AgentDef{
+			"scout": {Name: "scout", PermissionMode: "read-only"},
+		},
+	})
+	parent.modelMetadataLoaded = true
+
+	// An untyped child declares no ceiling, so it simply follows the session.
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	child := parent.subagents["task-1"]
+	if got := child.engine.Mode(); got != permissions.ModeReadOnly {
+		t.Fatalf("child starts at %v, want the session's read-only", got)
+	}
+
+	// Widen the session the way shift+tab does — the running child follows.
+	parent.engine.SetMode(permissions.ModeAcceptEdits)
+	if got := child.engine.Mode(); got != permissions.ModeAcceptEdits {
+		t.Fatalf("after widening the session, child = %v, want accept-edits", got)
+	}
+
+	// Narrow it: the child narrows immediately.
+	parent.engine.SetMode(permissions.ModeReadOnly)
+	if got := child.engine.Mode(); got != permissions.ModeReadOnly {
+		t.Fatalf("after narrowing the session, child = %v, want read-only", got)
+	}
+
+	// A definition asking for read-only keeps that ceiling even when the
+	// session is wider.
+	parent.engine.SetMode(permissions.ModeBypass)
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "d", Prompt: "p", Type: "scout"}); err != nil {
+		t.Fatal(err)
+	}
+	scout := parent.subagents["task-2"]
+	if got := scout.engine.Mode(); got != permissions.ModeReadOnly {
+		t.Fatalf("scout = %v, want its read-only ceiling under a bypass session", got)
+	}
+	// And the untyped child rose with the session, never above it.
+	if got := child.engine.Mode(); got != permissions.ModeBypass {
+		t.Fatalf("untyped child = %v, want it to follow the session to bypass", got)
+	}
+}
+
+// The session picker is cross-workspace, and a non-isolated child persists the
+// workspace it ran in, so a resume can hand rehydration a path that is a real
+// checkout. Only a pw-subagent temp worktree may be revived as isolated and
+// re-tracked for reaping — the reaper runs `git worktree remove --force`, which
+// deletes the directory it is pointed at.
+// initTestRepo builds a git repo with a committed packages/web subdirectory and
+// a committed .gitignore for dist/, or skips when git isn't available.
+func initTestRepo(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	git := func(args ...string) {
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Skipf("git unavailable: %v: %s", err, out)
+		}
+	}
+	git("init", "-q")
+	git("config", "user.email", "t@example.com")
+	git("config", "user.name", "t")
+	if err := os.MkdirAll(filepath.Join(dir, "packages", "web"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "packages", "web", "index.ts"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("dist/\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "-A")
+	git("commit", "-qm", "init")
+	return dir
+}
+
+// When an isolation:worktree spawn can't create its worktree (not a git repo,
+// disk full, …), the child must fail safe to read-only rather than run at the
+// definition's authority against the user's real tree.
+func TestSpawnIsolationFailureFailsSafeReadOnly(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "m",
+		Workspace: t.TempDir(), Mode: permissions.ModeBypass, // a plain temp dir: worktree add fails
+		AgentTypes: map[string]AgentDef{
+			"iso": {Name: "iso", Isolation: "worktree", PermissionMode: "accept-edits"},
+		},
+	})
+	parent.modelMetadataLoaded = true
+
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p", Type: "iso"}); err != nil {
+		t.Fatal(err)
+	}
+	child := parent.subagents["task-1"]
+	if child == nil {
+		t.Fatal("child was not registered")
+	}
+	if got := child.engine.Mode(); got != permissions.ModeReadOnly {
+		t.Fatalf("isolation-failed child runs at %v against the real tree, want read-only fail-safe", got)
+	}
+}
+
+// A stray dot-named transcript (`..jsonl` → id ".", `...jsonl` → "..") must never
+// let the retention sweep RemoveAll the whole session store or its parent.
+func TestCleanupSkipsDotNamedTranscripts(t *testing.T) {
+	setTestHome(t)
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recent := filepath.Join(dir, "keep.jsonl") // recent → must survive the sweep
+	if err := os.WriteFile(recent, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().AddDate(0, 0, -10)
+	for _, name := range []string{"..jsonl", "...jsonl"} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	CleanupOldSessions(1, "")
+
+	if _, err := os.Stat(recent); err != nil {
+		t.Errorf("a stray dot-named transcript wiped the store (a recent session was deleted): %v", err)
+	}
+}
+
+// A session launched from a repo subdirectory must run an isolated child at the
+// matching subpath of the worktree checkout, not the repo root, so relative
+// paths keep resolving and the child's scope isn't silently widened.
+func TestAddSubagentWorktreeMapsSubpath(t *testing.T) {
+	repo := initTestRepo(t)
+	wt, err := addSubagentWorktree(context.Background(), filepath.Join(repo, "packages", "web"))
+	if err != nil {
+		t.Fatalf("addSubagentWorktree: %v", err)
+	}
+	defer os.RemoveAll(filepath.Dir(wt.dir))
+	if wt.workspace == wt.dir {
+		t.Fatalf("child workspace not mapped to a subpath; got the checkout root %q", wt.dir)
+	}
+	rel, err := filepath.Rel(wt.dir, wt.workspace)
+	if err != nil || rel != filepath.Join("packages", "web") {
+		t.Errorf("child workspace = %q, want <root>/packages/web (rel=%q)", wt.workspace, rel)
+	}
+	if st, err := os.Stat(wt.workspace); err != nil || !st.IsDir() {
+		t.Errorf("mapped workspace does not exist: %v", err)
+	}
+	// The checkout root is still what removal keys on.
+	if !isSubagentWorktreePath(wt.workspace) {
+		t.Error("a subpath of the worktree was not recognized as isolated")
+	}
+}
+
+// A throwaway worktree whose only leftovers are gitignored build/test caches is
+// still reaped: keeping it would leak the temp checkout and its git-worktree
+// registration in the user's repo. Tracked edits (a separate test) still block
+// removal.
+func TestRemoveSubagentWorktreeReapsIgnoredOnlyContent(t *testing.T) {
+	repo := initTestRepo(t)
+	wt, err := addSubagentWorktree(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("addSubagentWorktree: %v", err)
+	}
+	defer os.RemoveAll(filepath.Dir(wt.dir))
+	dist := filepath.Join(wt.dir, "dist")
+	if err := os.MkdirAll(dist, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dist, "report.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !removeSubagentWorktreeIfClean(repo, wt) {
+		t.Error("worktree with only gitignored content was not reaped; it would leak")
+	}
+	if _, err := os.Stat(wt.dir); !os.IsNotExist(err) {
+		t.Errorf("worktree directory survived reaping (stat err = %v)", err)
+	}
+}
+
+// A tracked, uncommitted change is real work and must keep the worktree alive.
+func TestRemoveSubagentWorktreeKeepsTrackedChanges(t *testing.T) {
+	repo := initTestRepo(t)
+	wt, err := addSubagentWorktree(context.Background(), repo)
+	if err != nil {
+		t.Fatalf("addSubagentWorktree: %v", err)
+	}
+	defer os.RemoveAll(filepath.Dir(wt.dir))
+	// index.ts is tracked (committed by initTestRepo); modifying it is real work.
+	if err := os.WriteFile(filepath.Join(wt.dir, "packages", "web", "index.ts"), []byte("changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if removeSubagentWorktreeIfClean(repo, wt) {
+		t.Error("worktree with an uncommitted tracked change was reaped")
+	}
+	if _, err := os.Stat(wt.dir); err != nil {
+		t.Errorf("worktree with real work was deleted: %v", err)
+	}
+}
+
+// The session-close reap removes a tracked worktree that holds no work.
+func TestReapCleanSubagentWorktreesRemovesCleanWorktree(t *testing.T) {
+	repo := initTestRepo(t)
+	root := NewAgent(AgentConfig{Workspace: repo, Mode: permissions.ModeBypass})
+	wt, err := addSubagentWorktree(context.Background(), repo)
+	if err != nil {
+		t.Skipf("worktree add: %v", err)
+	}
+	root.trackSubagentWorktree("task-1", wt)
+	root.reapCleanSubagentWorktrees()
+	if _, err := os.Stat(wt.dir); !os.IsNotExist(err) {
+		t.Errorf("clean worktree was not reaped on close (stat err = %v)", err)
+	}
+}
+
+func TestRehydrateOnlyTreatsTempWorktreesAsIsolated(t *testing.T) {
+	setTestHome(t)
+	realCheckout := t.TempDir()
+	tempWorktree := filepath.Join(t.TempDir(), "pw-subagent-abc123", "wt")
+	if err := os.MkdirAll(tempWorktree, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	parentId := NewSessionId()
+	if err := SaveSession(&Session{Id: parentId}); err != nil {
+		t.Fatal(err)
+	}
+	for taskId, workspace := range map[string]string{"task-1": realCheckout, "task-2": tempWorktree} {
+		childId := SubagentSessionId(parentId, taskId)
+		if err := SaveSession(&Session{Id: childId, Description: taskId, Workspace: workspace}); err != nil {
+			t.Fatal(err)
+		}
+		if err := AppendMessageAs(childId, parallelworks.ChatMessage{Role: "user", Content: "earlier work"}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId})
+	a.rehydrateSubagents()
+
+	systemPrompt := func(child *Agent) string {
+		child.messagesMu.Lock()
+		defer child.messagesMu.Unlock()
+		return contentText(child.messages[0].Content)
+	}
+
+	plain := a.subagents["task-1"]
+	if plain == nil {
+		t.Fatal("child in a plain directory was not revived")
+	}
+	if plain.workspace != a.workspace {
+		t.Errorf("revived workspace = %q, want the session's %q", plain.workspace, a.workspace)
+	}
+	if strings.Contains(systemPrompt(plain), "isolated git worktree") {
+		t.Error("a child in a plain directory was framed as running in an isolated worktree")
+	}
+	if _, tracked := a.subagentWorktrees["task-1"]; tracked {
+		t.Error("a real checkout was tracked for worktree reaping")
+	}
+
+	isolated := a.subagents["task-2"]
+	if isolated == nil {
+		t.Fatal("child in a temp worktree was not revived")
+	}
+	if isolated.workspace != tempWorktree {
+		t.Errorf("isolated child workspace = %q, want its worktree %q", isolated.workspace, tempWorktree)
+	}
+	if !strings.Contains(systemPrompt(isolated), "isolated git worktree") {
+		t.Error("a revived worktree child lost its isolation framing")
+	}
+	if _, tracked := a.subagentWorktrees["task-2"]; !tracked {
+		t.Error("a revived worktree was not re-tracked for reaping")
+	}
+
+	// The removal guard keys on this: a path outside a pw-subagent temp parent is
+	// never treated as a throwaway worktree. TestRemoveSubagentWorktreeRefusesNonTempCheckout
+	// proves the guard actually prevents a force-delete.
+	if isSubagentWorktreePath(realCheckout) {
+		t.Error("a real checkout was recognized as a throwaway worktree")
+	}
+}
+
+// removeSubagentWorktreeIfClean must refuse to force-delete a checkout that is
+// not one of our temp worktrees, even when it is a clean, registered git
+// worktree that would otherwise pass the status/HEAD checks.
+func TestRemoveSubagentWorktreeRefusesNonTempCheckout(t *testing.T) {
+	repo := initTestRepo(t)
+	plain := filepath.Join(t.TempDir(), "sibling-checkout")
+	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "--detach", plain).CombinedOutput(); err != nil {
+		t.Skipf("git worktree add: %v: %s", err, out)
+	}
+	// Clean and at HEAD: only the pw-subagent path guard stops removal here, and
+	// without it `git worktree remove --force` would delete a real checkout.
+	if removeSubagentWorktreeIfClean(repo, subagentWorktree{dir: plain, startHead: gitHead(repo)}) {
+		t.Error("removed a worktree outside a pw-subagent temp parent")
+	}
+	if _, err := os.Stat(plain); err != nil {
+		t.Errorf("a checkout outside the temp layout was deleted: %v", err)
+	}
+}
+
+// A child that ran as a restricted type whose definition is gone on revive
+// (renamed, or the session resumed in another workspace) must not be revived at
+// the session's full authority; fork and untyped children keep tracking it.
+// A nested child (Depth > 1) persists flat under the root, so its intermediate
+// parent's narrower scope can't be recovered on resume. Reviving it must fail
+// safe to read-only with capability tools denied, never re-grant the definition's
+// full scope against the root.
+func TestRehydrateFailsSafeForNestedChild(t *testing.T) {
+	setTestHome(t)
+	parentId := NewSessionId()
+	if err := SaveSession(&Session{Id: parentId}); err != nil {
+		t.Fatal(err)
+	}
+	childId := SubagentSessionId(parentId, "task-2")
+	if err := SaveSession(&Session{Id: childId, Description: "task-2", AgentType: "helper", Depth: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendMessageAs(childId, parallelworks.ChatMessage{Role: "user", Content: "x"}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId, AgentTypes: map[string]AgentDef{
+		"helper": {Name: "helper", Tools: []string{"WebFetch"}, PermissionMode: "accept-edits"},
+	}})
+	a.rehydrateSubagents()
+
+	child := a.subagents["task-2"]
+	if child == nil {
+		t.Fatal("nested child was not revived")
+	}
+	if got := child.engine.Mode(); got != permissions.ModeReadOnly {
+		t.Errorf("nested child revived at %s, want read-only fail-safe", got)
+	}
+	if hasTool(child.currentTools().Definitions(), "WebFetch") {
+		t.Error("nested child kept WebFetch; its parent's scope is unknown, so capability tools must be denied")
+	}
+}
+
+func TestRehydrateFailsSafeWhenTypeDefinitionMissing(t *testing.T) {
+	setTestHome(t)
+	parentId := NewSessionId()
+	if err := SaveSession(&Session{Id: parentId}); err != nil {
+		t.Fatal(err)
+	}
+	for taskId, agentType := range map[string]string{"task-1": "scanner", "task-2": "fork", "task-3": ""} {
+		childId := SubagentSessionId(parentId, taskId)
+		if err := SaveSession(&Session{Id: childId, Description: taskId, AgentType: agentType}); err != nil {
+			t.Fatal(err)
+		}
+		if err := AppendMessageAs(childId, parallelworks.ChatMessage{Role: "user", Content: "earlier work"}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Session at full authority, with no definition resolving "scanner".
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId})
+	a.rehydrateSubagents()
+
+	if missing := a.subagents["task-1"]; missing == nil {
+		t.Fatal("typed child was not revived")
+	} else if got := missing.engine.Mode(); got != permissions.ModeReadOnly {
+		t.Errorf("child whose type definition is missing revived at %s, want read-only fail-safe", got)
+	} else {
+		// Read-only still permits Task/WebFetch/SendMessage, so the fail-safe must
+		// also deny the capability-granting tools whose scope the lost definition
+		// may have withheld.
+		defs := missing.currentTools().Definitions()
+		for _, name := range []string{"Task", "WebFetch", "SendMessage"} {
+			if hasTool(defs, name) {
+				t.Errorf("lost-definition child kept %s; expected it denied under the fail-safe", name)
+			}
+		}
+	}
+	if forked := a.subagents["task-2"]; forked == nil {
+		t.Fatal("fork child was not revived")
+	} else if got := forked.engine.Mode(); got != permissions.ModeBypass {
+		t.Errorf("fork revived at %s, want the session's mode (fork is not a restricted type)", got)
+	}
+	if general := a.subagents["task-3"]; general == nil {
+		t.Fatal("general-purpose child was not revived")
+	} else if got := general.engine.Mode(); got != permissions.ModeBypass {
+		t.Errorf("untyped child revived at %s, want the session's mode", got)
+	}
+}
+
+// rehydrateSubagents revives children before the root's MCP servers connect, so
+// a revived child must reflect the root's live tool set at turn time rather than
+// the empty set it was built with.
+// A definition with an unparseable permissionMode or isolation must be rejected
+// at spawn, never silently run at the session's full authority (mode) or in the
+// shared tree its author believed was sandboxed (isolation).
+func TestSpawnRejectsInvalidDefinitionFields(t *testing.T) {
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, AgentTypes: map[string]AgentDef{
+		"badmode": {Name: "badmode", PermissionMode: "nonsense"},
+		"badiso":  {Name: "badiso", Isolation: "worktre"},
+	}})
+	if _, err := root.runSubagentBlocking(context.Background(), SubagentRequest{ID: "task-1", Type: "badmode", Prompt: "x"}); err == nil || !strings.Contains(err.Error(), "invalid permissionMode") {
+		t.Errorf("unparseable permissionMode not rejected: %v", err)
+	}
+	if _, err := root.runSubagentBlocking(context.Background(), SubagentRequest{ID: "task-2", Type: "badiso", Prompt: "x"}); err == nil || !strings.Contains(err.Error(), "invalid isolation") {
+		t.Errorf("unparseable isolation not rejected: %v", err)
+	}
+}
+
+// A child may resume only children it spawned. A sibling naming another child's
+// task_id in the flat root registry must be rejected, so a restricted agent
+// cannot proxy work through a more-privileged sibling.
+func TestResumeRejectsCrossSiblingResume(t *testing.T) {
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	epoch := root.currentSubagentEpoch()
+	victim := root.newChildAgent(root, childSpec{taskId: "task-1", workspace: root.workspace, mode: permissions.ModeBypass})
+	root.registerSubagent("task-1", victim, func() {}, epoch)
+	attacker := root.newChildAgent(root, childSpec{taskId: "task-2", workspace: root.workspace, mode: permissions.ModeReadOnly})
+	root.registerSubagent("task-2", attacker, func() {}, epoch)
+
+	if victim.spawnedBy != root || attacker.spawnedBy != root {
+		t.Fatal("children should record their spawner")
+	}
+	_, err := attacker.resumeSubagentBlocking(context.Background(), SubagentRequest{ID: "task-1", Prompt: "run bypass", Resume: true})
+	if err == nil {
+		t.Fatal("a sibling was allowed to resume a child it did not spawn")
+	}
+	if !strings.Contains(err.Error(), "no live subagent") {
+		t.Errorf("unexpected error resuming an unowned sibling: %v", err)
+	}
+}
+
+// A mid-session tool rebuild (a subagent settings toggle reading the registry)
+// can race a background MCP-server disable mutating it; the registry's map
+// accesses must be locked. Run under -race.
+func TestToolRegistryConcurrentAccessSafe(t *testing.T) {
+	reg := NewToolRegistry(ToolRegistryConfig{Workspace: t.TempDir(), Engine: permissions.NewEngine(permissions.ModeBypass, nil)})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 500 {
+			_ = reg.tool("TodoWrite") // what inheritRuntimeState reads
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 500 {
+			reg.RemoveTools([]string{"WebFetch"}) // what an MCP disable does
+		}
+	}()
+	wg.Wait()
+}
+
+// A skipped (empty/header-only) child transcript must still claim its task id,
+// or a later spawn re-mints it and writes into the stale file — reviving under
+// the stale header's wider authority.
+func TestRehydrateClaimsIdOfEmptyTranscript(t *testing.T) {
+	setTestHome(t)
+	subagentSeq.Store(0)
+	parentId := NewSessionId()
+	if err := SaveSession(&Session{Id: parentId}); err != nil {
+		t.Fatal(err)
+	}
+	// A header-only transcript (a fork whose first call failed before any append).
+	childId := SubagentSessionId(parentId, "task-5")
+	if err := SaveSession(&Session{Id: childId, Description: "d", AgentType: "fork"}); err != nil {
+		t.Fatal(err)
+	}
+
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId})
+	a.rehydrateSubagents()
+
+	if got := subagentSeq.Load(); got < 5 {
+		t.Errorf("subagentSeq = %d after an empty task-5 transcript; want >= 5 so a new spawn can't re-mint task-5", got)
+	}
+}
+
+// An isolation:worktree child revived after its worktree was reaped fails safe
+// to read-only (so it can't write the real tree), but its definition is known —
+// its declared tools must NOT be stripped, or an orchestrator type revives with
+// nothing it can do.
+func TestRehydrateIsolationGoneKeepsDeclaredTools(t *testing.T) {
+	setTestHome(t)
+	parentId := NewSessionId()
+	if err := SaveSession(&Session{Id: parentId}); err != nil {
+		t.Fatal(err)
+	}
+	childId := SubagentSessionId(parentId, "task-1")
+	if err := SaveSession(&Session{Id: childId, Description: "task-1", AgentType: "iso"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendMessageAs(childId, parallelworks.ChatMessage{Role: "user", Content: "x"}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId, AgentTypes: map[string]AgentDef{
+		"iso": {Name: "iso", Isolation: "worktree", Tools: []string{"WebFetch"}},
+	}})
+	a.rehydrateSubagents()
+
+	child := a.subagents["task-1"]
+	if child == nil {
+		t.Fatal("isolation child was not revived")
+	}
+	if got := child.engine.Mode(); got != permissions.ModeReadOnly {
+		t.Errorf("revived at %s, want read-only fail-safe (worktree gone)", got)
+	}
+	if !hasTool(child.currentTools().Definitions(), "WebFetch") {
+		t.Error("isolation fail-safe stripped the definition's declared WebFetch tool, leaving the child unable to act")
+	}
+}
+
+func TestRevivedChildPicksUpMCPToolsFromRoot(t *testing.T) {
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: "m", workspace: root.workspace, mode: permissions.ModeBypass})
+	if hasTool(child.currentTools().Definitions(), "mcp__docs__search") {
+		t.Fatal("child had an MCP tool before the root connected")
+	}
+
+	root.mcpMu.Lock()
+	root.mcpTools = []ToolImpl{mcpStubTool{name: "mcp__docs__search"}}
+	root.mcpMu.Unlock()
+
+	// The refresh runTurn performs for a child at the start of each turn.
+	child.rebuildTools()
+	if !hasTool(child.currentTools().Definitions(), "mcp__docs__search") {
+		t.Error("revived child did not gain the root's MCP tool after it connected")
+	}
+}
+
+// A fork opens a fresh context with the parent's history, so the seed must not
+// carry the spawning turn's leftovers: pairing repair leaves that assistant
+// message contentless, and its cached Responses items belong to a turn that is
+// still in flight. Either one makes the fork's first request a 400.
+func TestForkSeedDropsSpawningTurnLeftovers(t *testing.T) {
+	setTestHome(t)
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(body))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: NewSessionId(),
+	})
+	parent.modelMetadataLoaded = true
+	parent.messagesMu.Lock()
+	parent.messages = []parallelworks.ChatMessage{
+		{Role: "system", Content: "system prompt"},
+		{Role: "user", Content: "the original conversation"},
+		{
+			Role:            "assistant",
+			Content:         "",
+			ToolCalls:       []parallelworks.ToolCall{{ID: new("call-1"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: "{}"}}},
+			ResponsesOutput: []any{map[string]any{"type": "function_call", "call_id": "call-1"}},
+		},
+	}
+	parent.messagesMu.Unlock()
+
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "fork", Prompt: "carry on separately", Type: "fork", FromUser: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 1 {
+		t.Fatalf("requests = %d, want the fork's single turn", len(bodies))
+	}
+	var req struct {
+		Messages []parallelworks.ChatMessage `json:"messages"`
+	}
+	if err := json.Unmarshal([]byte(bodies[0]), &req); err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Messages) == 0 {
+		t.Fatal("fork sent no messages")
+	}
+	last := req.Messages[len(req.Messages)-1]
+	if last.Role != "user" || !strings.Contains(contentText(last.Content), "carry on separately") {
+		t.Errorf("fork's first request ends with %s %q, want the fork prompt", last.Role, contentText(last.Content))
+	}
+	for i, m := range req.Messages {
+		if len(m.ResponsesOutput) > 0 {
+			t.Errorf("message %d replayed the parent's cached Responses items", i)
+		}
+	}
+
+	// The same seed is persisted, so a resume replays the sanitized history.
+	_, saved, err := LoadSession(parent.subagents["task-1"].sessionId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range saved {
+		if len(m.ResponsesOutput) > 0 {
+			t.Errorf("persisted seed message %d kept cached Responses items", i)
+		}
+	}
+}
+
+// Direction queued while a child is mid-task is only drained at a turn
+// boundary. A turn that ends text-only would strand it forever, because a
+// finished child runs no further turn — and the resume path already told the
+// model the message was delivered.
+func TestChildTurnDeliversNoteQueuedMidTurn(t *testing.T) {
+	setTestHome(t)
+	var childRef atomic.Pointer[Agent]
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		once.Do(func() {
+			if child := childRef.Load(); child != nil {
+				child.queueUserNote("focus on cmd/cli")
+			}
+		})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
+	})
+	parent.modelMetadataLoaded = true
+	child := parent.newChildAgent(parent, childSpec{taskId: "task-1", model: "glm-4.6", workspace: parent.workspace, mode: permissions.ModeAcceptEdits})
+	childRef.Store(child)
+
+	content, err := runChildTurn(parent, child, t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "count files"}, taskFromMainMarker, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if child.hasPendingNotes() {
+		t.Fatal("the note was left queued on a child that will never run another turn")
+	}
+	var delivered bool
+	for _, m := range child.Messages() {
+		if strings.Contains(contentText(m.Content), "focus on cmd/cli") {
+			delivered = true
+		}
+	}
+	if !delivered {
+		t.Fatal("mid-turn direction never reached the child's conversation")
+	}
+	if strings.TrimSpace(content) == "" {
+		t.Error("continuation turn discarded the child's summary")
+	}
+}
+
+// Stopping one foreground child is the user's decision, not a transient
+// failure: the delegating model must be told the work was stopped (with
+// whatever the child produced), not handed a raw cancellation to retry.
+func TestStoppedForegroundChildReportsStopNotError(t *testing.T) {
+	setTestHome(t)
+	started := make(chan struct{})
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flush := func() {
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial finding\"}}]}\n\n")
+		flush()
+		// Hold the turn open past the first chunk and only then let the stop
+		// fire: the client reads the stream in order, so by the time it has
+		// taken a later chunk the partial output is already buffered.
+		for range 20 {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n\n")
+			flush()
+			once.Do(func() { close(started) })
+		}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
+	})
+	parent.modelMetadataLoaded = true
+	go func() {
+		<-started
+		parent.StopSubagent("task-1")
+	}()
+
+	out, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "count files"})
+	if err != nil {
+		t.Fatalf("stopping one child failed the whole Task call: %v", err)
+	}
+	if !strings.Contains(out, "stopped by the user") {
+		t.Errorf("result = %q, want a stop notice the model can read", out)
+	}
+	if !strings.Contains(out, "partial finding") {
+		t.Errorf("result = %q, want the stopped child's streamed output preserved", out)
+	}
+}
+
+// /clear cancels every child, so a child whose last request is already in
+// flight must not charge its tokens to the conversation that replaced it.
+func TestClearSubagentsDetachesChildUsageRollup(t *testing.T) {
+	parent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	child := parent.newChildAgent(parent, childSpec{taskId: "task-1", model: "m", workspace: parent.workspace, mode: permissions.ModeBypass})
+	if !parent.registerSubagent("task-1", child, func() {}, parent.currentSubagentEpoch()) {
+		t.Fatal("child not registered")
+	}
+
+	parent.ClearSubagents()
+	parent.usage.Reset()
+	child.usage.AddUsage("m", &parallelworks.Usage{PromptTokens: 100, CompletionTokens: 50})
+
+	in, out, _ := parent.usage.snapshot()
+	if in != 0 || out != 0 {
+		t.Fatalf("cleared session charged a canceled child's late usage: in=%d out=%d", in, out)
+	}
+}
+
+// A child told its message reached the session keeps working and waits for
+// direction that will never come; when the session is gone it must be told so.
+func TestSendMessageReportsDroppedDelivery(t *testing.T) {
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	child := root.newChildAgent(root, childSpec{taskId: "task-1", description: "probe", model: "m", workspace: root.workspace, mode: permissions.ModeBypass})
+	if !root.registerSubagent("task-1", child, func() {}, root.currentSubagentEpoch()) {
+		t.Fatal("child not registered")
+	}
+	var send ToolImpl
+	for _, tool := range child.currentTools().snapshot() {
+		if tool.Name() == "SendMessage" {
+			send = tool
+		}
+	}
+	if send == nil {
+		t.Fatal("child has no SendMessage tool")
+	}
+
+	out, err := send.Execute(t.Context(), json.RawMessage(`{"message":"a blocker"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "queued") {
+		t.Errorf("accepted message reported %q", out)
+	}
+	if !root.PendingSubagentWork() {
+		t.Fatal("accepted message was not queued")
+	}
+
+	root.ClearSubagents()
+	out, err = send.Execute(t.Context(), json.RawMessage(`{"message":"a blocker"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "no longer listening") {
+		t.Errorf("dropped message reported %q, want the truth", out)
+	}
+	if root.PendingSubagentWork() {
+		t.Error("a dropped message was queued into the fresh conversation")
+	}
+}
+
+// Subagent progress is always emitted on the session root, so an agent that is
+// not the root sees nothing in its own window for the tasks it delegates unless
+// its Task calls fall back to ordinary tool events.
+func TestChildTaskCallsEmitToolEvents(t *testing.T) {
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	root.uiSend = func(any) bool { return true }
+	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: "m", workspace: root.workspace, mode: permissions.ModeBypass})
+
+	call := parallelworks.ToolCall{ID: new("call-1"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: "{}"}}
+	var started []string
+	emit := turnEmitter{onToolStart: func(name, _ string) { started = append(started, name) }}
+
+	child.dispatchToolCalls(t.Context(), []parallelworks.ToolCall{call}, emit)
+	if len(started) != 1 {
+		t.Errorf("child emitted %d tool_start events for its own Task call, want 1", len(started))
+	}
+
+	started = nil
+	root.dispatchToolCalls(t.Context(), []parallelworks.ToolCall{call}, emit)
+	if len(started) != 0 {
+		t.Errorf("root duplicated Task progress it already renders as subagent events: %v", started)
+	}
+}
+
+// "fork" is always a valid subagent_type and is not an agent definition, so a
+// rejection must name it rather than print an empty list.
+func TestUnknownSubagentTypeNamesFork(t *testing.T) {
+	bare := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	_, err := bare.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p", Type: "reviewer"})
+	if err == nil || !strings.Contains(err.Error(), "fork") {
+		t.Errorf("with no agent types, error = %v, want it to name fork", err)
+	}
+
+	typed := NewAgent(AgentConfig{
+		Workspace: t.TempDir(), Mode: permissions.ModeBypass,
+		AgentTypes: map[string]AgentDef{"scout": {Name: "scout"}},
+	})
+	_, err = typed.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p", Type: "reviewer"})
+	if err == nil || !strings.Contains(err.Error(), "scout, fork") {
+		t.Errorf("with agent types, error = %v, want the defined types plus fork", err)
+	}
+}
+
+// The stop notice is for an inline child only: a background child keeps its
+// cancellation error so its own delivery path reports the interruption, and a
+// whole turn torn down by the user still propagates the cancellation.
+func TestStoppedChildResultScope(t *testing.T) {
+	canceled := fmt.Errorf("stream error: %w", context.Canceled)
+	if _, ok := stoppedChildResult(t.Context(), SubagentRequest{ID: "task-1", Background: true}, "", canceled); ok {
+		t.Error("a background child's cancellation was rewritten as a plain result")
+	}
+	torndown, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, ok := stoppedChildResult(torndown, SubagentRequest{ID: "task-1"}, "", canceled); ok {
+		t.Error("a torn-down turn must propagate its cancellation")
+	}
+	out, ok := stoppedChildResult(t.Context(), SubagentRequest{ID: "task-1"}, "half an answer", canceled)
+	if !ok || !strings.Contains(out, "half an answer") {
+		t.Errorf("inline stop = %q ok=%v, want the partial output carried", out, ok)
+	}
+}

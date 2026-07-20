@@ -2,6 +2,7 @@ package code
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -9,13 +10,17 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-// setTestHome isolates the user home and state dirs; XDG_STATE_HOME must be
-// overridden too since paths.StateDir prefers it over HOME.
+// setTestHome isolates the user home and the XDG dirs; the XDG_*_HOME vars must
+// be overridden too since paths prefers them over HOME, so a machine that
+// exports them would otherwise have tests read and write the real user config.
 func setTestHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home) // os.UserHomeDir reads USERPROFILE on Windows
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
 	return home
 }
@@ -87,7 +92,7 @@ func TestListSessionsCountsUserMessagesOnly(t *testing.T) {
 		{Role: "user", Content: "second"},
 	}
 	for _, m := range msgs {
-		if err := AppendMessage(id, m); err != nil {
+		if err := AppendMessageAs(id, m, ""); err != nil {
 			t.Fatalf("AppendMessage: %v", err)
 		}
 	}
@@ -115,7 +120,7 @@ func TestListSessionsExcludesCompactionSummaries(t *testing.T) {
 		t.Fatalf("SaveSession: %v", err)
 	}
 
-	if err := AppendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "real one"}); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "real one"}, ""); err != nil {
 		t.Fatalf("AppendMessage: %v", err)
 	}
 
@@ -165,7 +170,7 @@ func TestListSessionsSkipsEmptyUnnamedSessions(t *testing.T) {
 	if err := SaveSession(&Session{Id: activeId, Model: "test", UpdatedAt: time.Now()}); err != nil {
 		t.Fatalf("SaveSession: %v", err)
 	}
-	if err := AppendMessage(activeId, parallelworks.ChatMessage{Role: "user", Content: "hello"}); err != nil {
+	if err := AppendMessageAs(activeId, parallelworks.ChatMessage{Role: "user", Content: "hello"}, ""); err != nil {
 		t.Fatalf("AppendMessage: %v", err)
 	}
 
@@ -197,7 +202,7 @@ func TestListSessionsKeepsCompactionTailSessions(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
 		t.Fatalf("SaveSession: %v", err)
 	}
-	if err := AppendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hello"}); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hello"}, ""); err != nil {
 		t.Fatalf("AppendMessage: %v", err)
 	}
 	if err := AppendCompaction(id, SessionCompaction{Summary: "s", OriginalCount: 1}); err != nil {
@@ -219,7 +224,7 @@ func TestHeaderlessSessionFileIsRecoverable(t *testing.T) {
 	setTestHome(t)
 
 	id := NewSessionId()
-	if err := AppendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "orphan"}); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "orphan"}, ""); err != nil {
 		t.Fatalf("AppendMessage: %v", err)
 	}
 
@@ -265,7 +270,7 @@ func TestMultimodalMessageRoundTrip(t *testing.T) {
 			{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,aGk="}},
 		},
 	}
-	if err := AppendMessage(id, msg); err != nil {
+	if err := AppendMessageAs(id, msg, ""); err != nil {
 		t.Fatalf("AppendMessage: %v", err)
 	}
 
@@ -298,5 +303,81 @@ func TestMultimodalMessageRoundTrip(t *testing.T) {
 	}
 	if len(summaries) != 1 || summaries[0].Preview != "describe [Image #1]" {
 		t.Errorf("preview should use the text part, got %+v", summaries)
+	}
+}
+
+func TestCleanupOldSessionsSweepsExpiredWithChildren(t *testing.T) {
+	setTestHome(t)
+	old, fresh := "20260101-000000-aaaa", "20260718-000000-bbbb"
+	for _, id := range []string{old, fresh} {
+		if err := SaveSession(&Session{Id: id, Model: "m"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := AppendMessageAs(SubagentSessionId(id, "task-1"), parallelworks.ChatMessage{Role: "user", Content: "q"}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().AddDate(0, 0, -40)
+	if err := os.Chtimes(filepath.Join(dir, old+".jsonl"), stale, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	CleanupOldSessions(-1, "")
+	if _, err := os.Stat(filepath.Join(dir, old+".jsonl")); err != nil {
+		t.Fatal("negative retention must never delete")
+	}
+
+	// Zero — the default — keeps everything: the sweep is opt-in.
+	CleanupOldSessions(0, "")
+	if _, err := os.Stat(filepath.Join(dir, old+".jsonl")); err != nil {
+		t.Fatal("zero retention (the default) must never delete")
+	}
+
+	CleanupOldSessions(30, "")
+	if _, err := os.Stat(filepath.Join(dir, old+".jsonl")); err == nil {
+		t.Error("expired session file survived the sweep")
+	}
+	if _, err := os.Stat(filepath.Join(dir, old)); err == nil {
+		t.Error("expired session's subagents dir survived the sweep")
+	}
+	if _, err := os.Stat(filepath.Join(dir, fresh+".jsonl")); err != nil {
+		t.Error("fresh session was deleted")
+	}
+	if _, err := os.Stat(filepath.Join(dir, fresh, "subagents")); err != nil {
+		t.Error("fresh session's subagent transcripts were deleted")
+	}
+}
+
+// A subagents dir stranded without its transcript (a sweep killed between the
+// two deletes) must still age out instead of surviving forever.
+func TestCleanupOldSessionsReclaimsOrphanedDirs(t *testing.T) {
+	setTestHome(t)
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(dir, "20260101-000000-cccc", "subagents")
+	if err := os.MkdirAll(orphan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().AddDate(0, 0, -40)
+	if err := os.Chtimes(filepath.Dir(orphan), stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	freshOrphan := filepath.Join(dir, "20260718-000000-dddd", "subagents")
+	if err := os.MkdirAll(freshOrphan, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	CleanupOldSessions(30, "")
+	if _, err := os.Stat(filepath.Dir(orphan)); err == nil {
+		t.Error("aged orphaned session dir survived the sweep")
+	}
+	if _, err := os.Stat(filepath.Dir(freshOrphan)); err != nil {
+		t.Error("fresh orphaned dir was deleted before aging out")
 	}
 }

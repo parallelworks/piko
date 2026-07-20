@@ -30,6 +30,32 @@ func (m Mode) String() string {
 	}
 }
 
+// rank orders modes by authority, so a subagent can be narrowed below its
+// session but never widened past it. The Mode constants are not declared in
+// authority order, so the ranking is explicit. Plan is not strictly ordered —
+// it denies tools read-only allows — so Engine.Decide additionally applies
+// plan as a hard gate across the parent chain (planGated).
+func (m Mode) rank() int {
+	switch m {
+	case ModePlan:
+		return 1
+	case ModeAcceptEdits:
+		return 2
+	case ModeBypass:
+		return 3
+	default: // ModeReadOnly
+		return 0
+	}
+}
+
+// Clamp returns whichever of mode and ceiling has the lesser authority.
+func Clamp(mode, ceiling Mode) Mode {
+	if ceiling.rank() < mode.rank() {
+		return ceiling
+	}
+	return mode
+}
+
 // ParseMode parses a canonical mode string.
 func ParseMode(s string) (Mode, bool) {
 	switch s {

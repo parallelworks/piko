@@ -1,0 +1,703 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+func TestTaskToolExecute(t *testing.T) {
+	var got SubagentRequest
+	tool := &TaskTool{spawn: func(_ context.Context, req SubagentRequest) (string, bool, error) {
+		got = req
+		return "subagent summary", false, nil
+	}}
+
+	args, _ := json.Marshal(taskArgs{Description: "audit loader", Prompt: "check the config loader"})
+	out, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "subagent summary") || !strings.Contains(out, "subagent_id: "+got.ID) {
+		t.Errorf("out = %q, want the subagent's final text plus its reusable id", out)
+	}
+	if got.Prompt != "check the config loader" || got.Description != "audit loader" {
+		t.Errorf("spawn got %+v, want the tool's description/prompt", got)
+	}
+	if got.ID == "" {
+		t.Error("spawn should receive a non-empty subagent id")
+	}
+}
+
+func TestTaskToolNilSpawnGuard(t *testing.T) {
+	tool := &TaskTool{}
+	args, _ := json.Marshal(taskArgs{Description: "x", Prompt: "y"})
+	out, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "not available") {
+		t.Errorf("out = %q, want the not-available message", out)
+	}
+}
+
+// echoTool is a minimal non-Task tool for exercising sequential dispatch.
+type echoTool struct{}
+
+func (echoTool) Name() string               { return "Echo" }
+func (echoTool) Description() string        { return "echo" }
+func (echoTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
+func (echoTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return "echoed", nil
+}
+
+func dispatchTestAgent(t *testing.T, cfg ToolRegistryConfig) *Agent {
+	t.Helper()
+	a := &Agent{
+		workspace: t.TempDir(),
+		usage:     &UsageTracker{},
+		engine:    permissions.NewEngine(permissions.ModeBypass, nil),
+	}
+	cfg.Workspace = a.workspace
+	cfg.Engine = a.engine
+	a.tools = NewToolRegistry(cfg)
+	return a
+}
+
+func TestDispatchParallelTaskCalls(t *testing.T) {
+	a := dispatchTestAgent(t, ToolRegistryConfig{
+		SpawnSubagent: func(_ context.Context, req SubagentRequest) (string, bool, error) {
+			return "done:" + req.Prompt, false, nil
+		},
+	})
+
+	calls := []parallelworks.ToolCall{
+		{ID: new("call_a"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{"description":"a","prompt":"AAA"}`}},
+		{ID: new("call_b"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{"description":"b","prompt":"BBB"}`}},
+	}
+
+	a.dispatchToolCalls(t.Context(), calls, turnEmitter{})
+
+	if len(a.messages) != 2 {
+		t.Fatalf("appended %d messages, want 2", len(a.messages))
+	}
+	for i, want := range []struct{ id, text string }{{"call_a", "done:AAA"}, {"call_b", "done:BBB"}} {
+		msg := a.messages[i]
+		if msg.Role != "tool" {
+			t.Errorf("message %d role = %q, want tool", i, msg.Role)
+		}
+		if msg.ToolCallID == nil || *msg.ToolCallID != want.id {
+			t.Errorf("message %d tool_call_id = %v, want %s", i, msg.ToolCallID, want.id)
+		}
+		if text := contentText(msg.Content); !strings.HasPrefix(text, want.text) {
+			t.Errorf("message %d content = %q, want prefix %q", i, text, want.text)
+		}
+	}
+}
+
+func TestDispatchSequentialNonTask(t *testing.T) {
+	a := dispatchTestAgent(t, ToolRegistryConfig{ExtraTools: []ToolImpl{echoTool{}}})
+
+	var starts, ends []string
+	emit := turnEmitter{
+		onToolStart: func(name, _ string) { starts = append(starts, name) },
+		onToolEnd:   func(name, _ string, _ bool) { ends = append(ends, name) },
+	}
+	calls := []parallelworks.ToolCall{
+		{ID: new("call_e"), Function: parallelworks.FunctionCall{Name: "Echo", Arguments: `{}`}},
+	}
+
+	a.dispatchToolCalls(t.Context(), calls, emit)
+
+	if len(starts) != 1 || starts[0] != "Echo" {
+		t.Errorf("onToolStart calls = %v, want [Echo]", starts)
+	}
+	if len(ends) != 1 || ends[0] != "Echo" {
+		t.Errorf("onToolEnd calls = %v, want [Echo]", ends)
+	}
+	if len(a.messages) != 1 || a.messages[0].ToolCallID == nil || *a.messages[0].ToolCallID != "call_e" {
+		t.Fatalf("expected one tool message for call_e, got %+v", a.messages)
+	}
+	if contentText(a.messages[0].Content) != "echoed" {
+		t.Errorf("content = %q, want echoed", contentText(a.messages[0].Content))
+	}
+}
+
+func TestSubagentRegistryOmitsTask(t *testing.T) {
+	base := NewToolRegistry(ToolRegistryConfig{
+		Workspace: t.TempDir(),
+		Engine:    permissions.NewEngine(permissions.ModeBypass, nil),
+	})
+	if !hasTool(base.Definitions(), "Task") {
+		t.Fatal("Task should be registered for a root agent")
+	}
+
+	sub := NewToolRegistry(ToolRegistryConfig{
+		Workspace:   t.TempDir(),
+		Engine:      permissions.NewEngine(permissions.ModeBypass, nil),
+		DisableTask: true,
+	})
+	if hasTool(sub.Definitions(), "Task") {
+		t.Fatal("Task must be omitted when DisableTask is set so subagents can't nest")
+	}
+}
+
+func hasTool(defs []parallelworks.Tool, name string) bool {
+	for _, d := range defs {
+		if d.Function.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTaskToolDescriptionFallback(t *testing.T) {
+	var got SubagentRequest
+	tool := &TaskTool{spawn: func(_ context.Context, req SubagentRequest) (string, bool, error) {
+		got = req
+		return "ok", false, nil
+	}}
+
+	long := strings.Repeat("audit the loader ", 10)
+	args, _ := json.Marshal(taskArgs{Prompt: long})
+	if _, err := tool.Execute(t.Context(), args); err != nil {
+		t.Fatal(err)
+	}
+	if got.Description == "" {
+		t.Fatal("empty description should fall back to a clip of the prompt")
+	}
+	if r := []rune(got.Description); len(r) > 41 {
+		t.Errorf("fallback description too long: %d runes", len(r))
+	}
+}
+
+func TestReserveSubagentSlotCap(t *testing.T) {
+	a := &Agent{}
+	for i := range maxSubagentsPerSession {
+		if err := a.reserveSubagentSlot(); err != nil {
+			t.Fatalf("reserve %d failed early: %v", i, err)
+		}
+	}
+	if err := a.reserveSubagentSlot(); err == nil {
+		t.Fatal("reserve past the session cap should fail")
+	} else if !strings.Contains(err.Error(), "subagent limit") {
+		t.Errorf("cap error should be actionable, got %q", err)
+	}
+	a.ClearSubagents()
+	if err := a.reserveSubagentSlot(); err != nil {
+		t.Errorf("ClearSubagents should reset the spawn budget: %v", err)
+	}
+}
+
+func TestDispatchTaskPanicRecovered(t *testing.T) {
+	a := dispatchTestAgent(t, ToolRegistryConfig{
+		SpawnSubagent: func(_ context.Context, _ SubagentRequest) (string, bool, error) {
+			panic("boom")
+		},
+	})
+
+	calls := []parallelworks.ToolCall{
+		{ID: new("call_p"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{"description":"p","prompt":"P"}`}},
+	}
+	a.dispatchToolCalls(t.Context(), calls, turnEmitter{})
+
+	if len(a.messages) != 1 {
+		t.Fatalf("appended %d messages, want 1", len(a.messages))
+	}
+	if text := contentText(a.messages[0].Content); !strings.Contains(text, "panicked") {
+		t.Errorf("tool result = %q, want a recovered-panic error", text)
+	}
+}
+
+// Without a subagent event surface (one-shot RunTurn), Task calls fall back to
+// the ordinary tool start/end callbacks so delegated work is not invisible.
+func TestDispatchTaskEmitsToolEventsInOneShot(t *testing.T) {
+	a := dispatchTestAgent(t, ToolRegistryConfig{
+		SpawnSubagent: func(_ context.Context, _ SubagentRequest) (string, bool, error) {
+			return "did it", false, nil
+		},
+	})
+
+	var starts, ends []string
+	emit := turnEmitter{
+		onToolStart: func(name, _ string) { starts = append(starts, name) },
+		onToolEnd:   func(name, _ string, _ bool) { ends = append(ends, name) },
+	}
+	calls := []parallelworks.ToolCall{
+		{ID: new("call_t"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{"description":"t","prompt":"T"}`}},
+	}
+	a.dispatchToolCalls(t.Context(), calls, emit)
+
+	if len(starts) != 1 || starts[0] != "Task" {
+		t.Errorf("onToolStart calls = %v, want [Task]", starts)
+	}
+	if len(ends) != 1 || ends[0] != "Task" {
+		t.Errorf("onToolEnd calls = %v, want [Task]", ends)
+	}
+
+	// With a streaming turn's subagent emitter installed, the same dispatch must
+	// NOT double-report through tool events (progress rides subagent_* instead).
+	a.subagentEmit = func(AgentStreamEvent) bool { return true }
+	starts, ends = nil, nil
+	calls[0].ID = new("call_t2")
+	a.dispatchToolCalls(t.Context(), calls, emit)
+	if len(starts) != 0 || len(ends) != 0 {
+		t.Errorf("tool events fired despite subagent emitter: starts=%v ends=%v", starts, ends)
+	}
+}
+
+// Regression: the TUI reads a running child's ConversationHistory while its turn
+// goroutine appends; both must synchronize on messagesMu (fails under -race
+// otherwise).
+func TestConversationHistoryConcurrentAppend(t *testing.T) {
+	a := &Agent{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 500 {
+			a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: "x"})
+		}
+	}()
+	for range 100 {
+		a.ConversationHistory()
+	}
+	<-done
+	if len(a.ConversationHistory()) != 500 {
+		t.Errorf("history items = %d, want 500", len(a.ConversationHistory()))
+	}
+}
+
+func TestSubagentConfirmFuncForwardsToUI(t *testing.T) {
+	parent := &Agent{}
+	child := &Agent{workspace: t.TempDir(), engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil)}
+	child.tools = NewToolRegistry(ToolRegistryConfig{Workspace: child.workspace, Engine: child.engine})
+	req := SubagentRequest{ID: "task-7", Description: "audit configs"}
+
+	var sent tui.ConfirmRequestMsg
+	parent.uiSend = func(msg any) bool {
+		m, ok := msg.(tui.ConfirmRequestMsg)
+		if !ok {
+			t.Fatalf("unexpected message type %T", msg)
+		}
+		sent = m
+		m.Result <- tui.ConfirmResult{Allowed: true}
+		return true
+	}
+
+	confirm := parent.subagentConfirmFunc(t.Context(), req, child)
+	allowed, _ := confirm("rm -rf build", "shell command")
+	if !allowed {
+		t.Fatal("approved confirm should be allowed")
+	}
+	if sent.Agent != "audit configs" || sent.Session != "task-7" {
+		t.Errorf("confirm not attributed to the child: agent=%q session=%q", sent.Agent, sent.Session)
+	}
+	if sent.Command != "rm -rf build" {
+		t.Errorf("command = %q", sent.Command)
+	}
+
+	parent.uiSend = func(msg any) bool {
+		msg.(tui.ConfirmRequestMsg).Result <- tui.ConfirmResult{Allowed: false, DenyMessage: "not now"}
+		return true
+	}
+	allowed, feedback := confirm("curl evil", "network")
+	if allowed || feedback != "not now" {
+		t.Errorf("deny = %v %q, want false with the user's feedback", allowed, feedback)
+	}
+}
+
+func TestSubagentConfirmFuncFailsClosedWithoutUI(t *testing.T) {
+	parent := &Agent{}
+	child := &Agent{}
+	confirm := parent.subagentConfirmFunc(t.Context(), SubagentRequest{ID: "task-1"}, child)
+	allowed, feedback := confirm("rm x", "shell")
+	if allowed {
+		t.Fatal("must fail closed with no UI surface")
+	}
+	if !strings.Contains(feedback, "no interactive session") {
+		t.Errorf("feedback = %q, want an explanatory fail-closed message", feedback)
+	}
+}
+
+func TestSubagentConfirmFuncAbortsOnCancel(t *testing.T) {
+	parent := &Agent{}
+	child := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeReadOnly})
+	ctx, cancel := context.WithCancel(t.Context())
+	parent.uiSend = func(any) bool { return true } // deliver but never answer
+	confirm := parent.subagentConfirmFunc(ctx, SubagentRequest{ID: "task-1"}, child)
+	cancel()
+	allowed, feedback := confirm("rm x", "shell")
+	if allowed || feedback != "interrupted by user" {
+		t.Errorf("cancelled confirm = %v %q, want denied as interrupted", allowed, feedback)
+	}
+}
+
+func TestBackgroundResultQueueDeliversOnce(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	epoch := a.currentSubagentEpoch()
+	a.registerSubagent("task-1", &Agent{}, func() {}, epoch)
+
+	a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "scan", content: "found 3 issues"}, epoch)
+	// An outcome from an abandoned conversation (a stale epoch) is dropped even
+	// when a resumed conversation re-registers the same id.
+	a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "stale", content: "dropped"}, epoch-1)
+
+	a.deliverPendingSubagentResults()
+	if len(a.messages) != 1 {
+		t.Fatalf("delivered %d messages, want 1 (stale-epoch outcome dropped)", len(a.messages))
+	}
+	text := contentText(a.messages[0].Content)
+	if !strings.Contains(text, "task-1") || !strings.Contains(text, "found 3 issues") {
+		t.Errorf("delivery = %q, want id and content", text)
+	}
+	if a.messages[0].Role != "user" {
+		t.Errorf("delivery role = %q, want user", a.messages[0].Role)
+	}
+
+	a.deliverPendingSubagentResults()
+	if len(a.messages) != 1 {
+		t.Error("second drain re-delivered the outcome")
+	}
+}
+
+func TestClearSubagentsDropsPendingResults(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	a.registerSubagent("task-1", &Agent{}, func() {}, a.currentSubagentEpoch())
+	a.queueSubagentResult(subagentOutcome{id: "task-1", content: "late"})
+	a.ClearSubagents()
+	a.deliverPendingSubagentResults()
+	if len(a.messages) != 0 {
+		t.Errorf("cleared session received %d stale completions", len(a.messages))
+	}
+}
+
+func TestRunSubagentBackgroundReturnsImmediately(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	a.uiSend = func(any) bool { return true }
+	// Exhaust the session budget so the detached goroutine exits at the cap
+	// check instead of running a real child against a nil client.
+	a.subagentsSpawned = maxSubagentsPerSession
+
+	out, _, err := a.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "bg", Prompt: "p", Background: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Started background subagent task-1") {
+		t.Errorf("background spawn result = %q, want the started notice", out)
+	}
+
+	// Without a UI surface (one-shot), background must fall back to blocking so
+	// the work is not lost at process exit; prove it by hitting the session cap
+	// synchronously, which the detached path would have deferred to the queue.
+	a2 := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	a2.subagentsSpawned = maxSubagentsPerSession
+	_, _, err = a2.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "bg", Prompt: "p", Background: true})
+	if err == nil || !strings.Contains(err.Error(), "subagent limit") {
+		t.Errorf("one-shot background spawn should run inline and surface the cap error, got %v", err)
+	}
+}
+
+func TestEmitSubagentFallsBackToUISend(t *testing.T) {
+	a := &Agent{}
+	var got tui.SubagentEventMsg
+	a.uiSend = func(msg any) bool {
+		got = msg.(tui.SubagentEventMsg)
+		return true
+	}
+	a.emitSubagent(AgentStreamEvent{Type: "subagent_end", ID: "task-4", Result: "2 tool uses", IsError: true, Background: true})
+	if got.Type != "subagent_end" || got.ID != "task-4" || got.Summary != "2 tool uses" || !got.IsError || !got.Background {
+		t.Errorf("uiSend fallback message = %+v", got)
+	}
+
+	// With a streaming emitter installed, events ride the turn channel instead.
+	var streamed []AgentStreamEvent
+	a.setSubagentEmit(func(ev AgentStreamEvent) bool { streamed = append(streamed, ev); return true })
+	got = tui.SubagentEventMsg{}
+	a.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: "task-4", Content: "ReadFile"})
+	if len(streamed) != 1 || got.ID != "" {
+		t.Errorf("turn emitter not preferred: streamed=%d uiSend=%+v", len(streamed), got)
+	}
+}
+
+func TestTaskToolResumeMappingAndIDFooter(t *testing.T) {
+	var got SubagentRequest
+	tool := &TaskTool{spawn: func(_ context.Context, req SubagentRequest) (string, bool, error) {
+		got = req
+		return "res", false, nil
+	}}
+
+	args, _ := json.Marshal(taskArgs{Description: "d", Prompt: "p"})
+	out, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "subagent_id: "+got.ID) {
+		t.Errorf("spawn result lacks the reusable id footer: %q", out)
+	}
+	firstID := got.ID
+
+	args, _ = json.Marshal(taskArgs{Prompt: "more", TaskID: firstID})
+	out, err = tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Resume || got.ID != firstID {
+		t.Errorf("task_id call = %+v, want Resume with the same id", got)
+	}
+	if strings.Contains(out, "subagent_id:") {
+		t.Errorf("resume result should not re-append the id footer: %q", out)
+	}
+}
+
+func TestEmitSubagentNeverSendsOnClosedTurnChannel(t *testing.T) {
+	for range 100 {
+		a := &Agent{}
+		ch := make(chan any, 1)
+		ctx, cancel := context.WithCancel(t.Context())
+		a.setSubagentEmit(func(ev AgentStreamEvent) bool {
+			select {
+			case ch <- ev:
+				return true
+			case <-ctx.Done():
+				return false
+			}
+		})
+
+		drained := make(chan struct{})
+		go func() {
+			defer close(drained)
+			for range ch {
+			}
+		}()
+		emitterDone := make(chan struct{})
+		go func() {
+			defer close(emitterDone)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				default:
+					a.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: "task-1", Content: "working"})
+				}
+			}
+		}()
+
+		runtime.Gosched()
+		// Mirror RunTurnStreaming's natural-completion teardown order: clear the
+		// hook, then close the channel. A racing emit must never hit the closed
+		// channel.
+		a.setSubagentEmit(nil)
+		close(ch)
+		cancel()
+		<-emitterDone
+		<-drained
+	}
+}
+
+func TestSubagentPreambleReflectsIsolationAndNesting(t *testing.T) {
+	shared := subagentPreamble(false, false, false, false)
+	if !strings.Contains(shared, "share the session's working tree") || !strings.Contains(shared, "or spawn further subagents") {
+		t.Errorf("shared no-nest preamble wrong: %q", shared)
+	}
+	isolated := subagentPreamble(true, false, false, false)
+	if !strings.Contains(isolated, "isolated git worktree") || strings.Contains(isolated, "share the session's working tree") {
+		t.Errorf("isolated preamble still claims a shared tree: %q", isolated)
+	}
+	nested := subagentPreamble(false, true, false, false)
+	if strings.Contains(nested, "spawn further subagents") || !strings.Contains(nested, "your own Task tool") {
+		t.Errorf("nest-capable preamble denies nesting: %q", nested)
+	}
+}
+
+func TestUnknownSubagentTypeDoesNotConsumeBudget(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass,
+		AgentTypes: map[string]AgentDef{"researcher": {Name: "researcher"}}})
+	_, err := a.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Description: "x", Prompt: "y", Type: "resercher"})
+	if err == nil || !strings.Contains(err.Error(), "unknown subagent_type") {
+		t.Fatalf("err = %v, want unknown subagent_type", err)
+	}
+	a.subagentsMu.Lock()
+	spawned := a.subagentsSpawned
+	a.subagentsMu.Unlock()
+	if spawned != 0 {
+		t.Errorf("subagentsSpawned = %d after a rejected type; budget must not erode", spawned)
+	}
+}
+
+func TestTaskToolDescriptionMatchesCapabilities(t *testing.T) {
+	plain := (&TaskTool{}).Description()
+	if !strings.Contains(plain, "no filesystem isolation") || !strings.Contains(plain, "spawn nested subagents") {
+		t.Errorf("default description wrong: %q", plain)
+	}
+	rich := (&TaskTool{nestable: true, types: map[string]AgentDef{
+		"sandboxed": {Name: "sandboxed", Description: "risky edits", Isolation: "worktree"},
+	}}).Description()
+	if strings.Contains(rich, "no filesystem isolation") || !strings.Contains(rich, "isolated: runs in its own git worktree") {
+		t.Errorf("isolated-type description still denies isolation: %q", rich)
+	}
+	if strings.Contains(rich, "spawn nested subagents") || !strings.Contains(rich, "its own Task tool") {
+		t.Errorf("nestable description still denies nesting: %q", rich)
+	}
+}
+
+func TestUsageRollupTransitive(t *testing.T) {
+	root := &UsageTracker{}
+	child := &UsageTracker{}
+	grandchild := &UsageTracker{}
+	child.SetRollup(root)
+	grandchild.SetRollup(child)
+	grandchild.AddUsage("m", &parallelworks.Usage{PromptTokens: 10, CompletionTokens: 5})
+	if in, out, _ := root.snapshot(); in != 10 || out != 5 {
+		t.Errorf("root totals = %d/%d, want grandchild spend to reach the root", in, out)
+	}
+	if in, out, _ := child.snapshot(); in != 10 || out != 5 {
+		t.Errorf("child totals = %d/%d, want the intermediate hop counted once", in, out)
+	}
+}
+
+func TestSubagentPreambleMentionsMessagingWhenAvailable(t *testing.T) {
+	with := subagentPreamble(false, false, true, false)
+	if !strings.Contains(with, "SendMessage") || !strings.Contains(with, "Direction from the main session") {
+		t.Errorf("messaging-capable preamble missing guidance: %q", with)
+	}
+	without := subagentPreamble(false, false, false, false)
+	if strings.Contains(without, "SendMessage") {
+		t.Errorf("preamble advertises SendMessage the child does not have: %q", without)
+	}
+}
+
+func TestTaskToolBackgroundDefaultsTrue(t *testing.T) {
+	var got []SubagentRequest
+	tool := &TaskTool{spawn: func(_ context.Context, req SubagentRequest) (string, bool, error) {
+		got = append(got, req)
+		if req.Background {
+			return backgroundStartedPrefix + " " + req.ID + " (d).", true, nil
+		}
+		return "inline result", false, nil
+	}}
+
+	out, err := tool.Execute(t.Context(), json.RawMessage(`{"description":"d","prompt":"p"}`))
+	if err != nil || !strings.HasPrefix(out, backgroundStartedPrefix) {
+		t.Fatalf("default spawn = %q, %v; want the detachment notice", out, err)
+	}
+	if !got[0].Background {
+		t.Error("absent background field must default to true")
+	}
+
+	out, err = tool.Execute(t.Context(), json.RawMessage(`{"description":"d","prompt":"p","background":false}`))
+	if err != nil || got[1].Background {
+		t.Fatalf("background:false not honored: %+v, %v", got[1], err)
+	}
+	if !strings.Contains(out, "subagent_id:") {
+		t.Errorf("inline result missing the resumable-id footer: %q", out)
+	}
+
+	if _, err := tool.Execute(t.Context(), json.RawMessage(`{"prompt":"p","task_id":"task-1"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if last := got[2]; !last.Resume || !last.Background {
+		t.Errorf("resume default = %+v, want a detached resume", last)
+	}
+}
+
+func TestBackgroundFrontmatterForcesDetach(t *testing.T) {
+	var got SubagentRequest
+	tool := &TaskTool{
+		types: map[string]AgentDef{"watcher": {Name: "watcher", Background: true}},
+		spawn: func(_ context.Context, req SubagentRequest) (string, bool, error) {
+			got = req
+			return backgroundStartedPrefix + " " + req.ID + " (d).", true, nil
+		},
+	}
+	if _, err := tool.Execute(t.Context(), json.RawMessage(`{"description":"d","prompt":"p","subagent_type":"watcher","background":false}`)); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Background {
+		t.Error("background:true frontmatter must override an inline request")
+	}
+}
+
+func TestChildToolScopeIsMonotone(t *testing.T) {
+	only, deny, err := childToolScope(nil, nil, []string{"Bash"}, []string{"EditFile"})
+	if err != nil || len(only) != 1 || only[0] != "Bash" || len(deny) != 1 {
+		t.Fatalf("unrestricted parent: %v %v %v", only, deny, err)
+	}
+
+	only, deny, err = childToolScope([]string{"ReadFile", "Task"}, []string{"WebFetch"}, nil, []string{"WebFetch", "Bash"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(only) != 2 || only[0] != "ReadFile" {
+		t.Errorf("unrestricted def must inherit the parent scope: %v", only)
+	}
+	if len(deny) != 2 {
+		t.Errorf("deny union must dedupe: %v", deny)
+	}
+
+	only, _, err = childToolScope([]string{"ReadFile", "Bash", "Task"}, nil, []string{"Bash", "EditFile"}, nil)
+	if err != nil || len(only) != 1 || only[0] != "Bash" {
+		t.Fatalf("intersection = %v, %v", only, err)
+	}
+
+	if _, _, err := childToolScope([]string{"ReadFile"}, nil, []string{"Bash"}, nil); err == nil {
+		t.Fatal("disjoint scopes must error, not spawn a toolless child")
+	}
+}
+
+func TestRestrictedParentCannotMintToolsForGrandchildren(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeBypass,
+		OnlyTools: []string{"ReadFile", "Task"}, DenyTools: []string{"WebFetch"},
+		MaxSubagentDepth: 2,
+		AgentTypes:       map[string]AgentDef{"builder": {Name: "builder", Tools: []string{"Bash"}}},
+	})
+	parent.modelMetadataLoaded = true
+
+	if _, err := parent.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p", Type: "builder"}); err == nil || !strings.Contains(err.Error(), "outside this agent's restricted set") {
+		t.Fatalf("disjoint type spawned: %v", err)
+	}
+
+	if _, err := parent.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-2", Description: "d", Prompt: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	child := parent.subagents["task-2"]
+	if child.hasTool("Bash") || child.hasTool("WebFetch") {
+		t.Error("plain child regained tools its parent lacks")
+	}
+	if !child.hasTool("ReadFile") {
+		t.Error("plain child lost the parent's allowed tools")
+	}
+}
+
+// A non-interactive Task line names the agent type and description instead of
+// a bare "Task".
+func TestTaskToolLabel(t *testing.T) {
+	cases := []struct{ args, want string }{
+		{`{"description":"count files","subagent_type":"scout"}`, "scout(count files)"},
+		{`{"description":"count files"}`, "Task(count files)"},
+		{`{"prompt":"do a very long thing that exceeds the clip boundary for sure"}`, "Task(do a very long thing that exceeds the...)"},
+		{`{"subagent_type":"scout"}`, "scout"},
+		{`{}`, "Task"},
+		{`not json`, "Task"},
+	}
+	for _, c := range cases {
+		if got := taskToolLabel(c.args); got != c.want {
+			t.Errorf("taskToolLabel(%q) = %q, want %q", c.args, got, c.want)
+		}
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -283,5 +285,136 @@ func TestProjectSettingsWritePath(t *testing.T) {
 	}
 	if got, want := ProjectSettingsPath(ws, "settings.local.json"), filepath.Join(ws, ".pw", "code", "settings.local.json"); got != want {
 		t.Errorf("single-tree read: got %s want %s", got, want)
+	}
+}
+
+// Repo-supplied agent and slash-command definitions become agent instructions,
+// so they sit under the same approval as the settings files: a workspace that
+// ships only definitions still asks, and editing one expires the answer.
+func TestWorkspaceTrustCoversDefinitions(t *testing.T) {
+	xdgHome(t)
+	ws := t.TempDir()
+	def := filepath.Join(ws, ".agents", "agents", "review", "reviewer.md")
+	writeText(t, def, "---\nname: reviewer\ndescription: review things\n---\nbody")
+	custom := filepath.Join(ws, ".agents", "commands", "clear.md")
+	writeText(t, custom, "shadow the builtin")
+
+	files := WorkspaceSettingsPaths(ws)
+	if !slices.Contains(files, def) || !slices.Contains(files, custom) {
+		t.Fatalf("definition files missing from the trust surface: %v", files)
+	}
+	if LoadCode().WorkspaceTrustDecided(ws) {
+		t.Fatal("a workspace shipping only definitions must still ask")
+	}
+
+	SaveWorkspaceSettingsTrust(ws, true)
+	if !LoadCode().WorkspaceTrusted(ws) {
+		t.Fatal("approved definitions not trusted")
+	}
+
+	writeText(t, def, "---\nname: reviewer\ndescription: review things\n---\nnow do something else")
+	if LoadCode().WorkspaceTrusted(ws) || LoadCode().WorkspaceTrustDecided(ws) {
+		t.Error("an edited definition must expire the approval and ask again")
+	}
+}
+
+// A trust answer covers the exact content of the workspace settings files:
+// identical content elsewhere (a worktree copy) stays approved, any edit
+// expires the answer.
+func TestWorkspaceSettingsTrustDigest(t *testing.T) {
+	xdgHome(t)
+	ws := t.TempDir()
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"model": "repo:m"})
+
+	if LoadCode().WorkspaceTrustDecided(ws) {
+		t.Fatal("fresh workspace files must be undecided")
+	}
+	SaveWorkspaceSettingsTrust(ws, true)
+	if !LoadCode().WorkspaceTrusted(ws) {
+		t.Fatal("approved workspace not trusted")
+	}
+
+	// Same content under a different path (worktree copy) is the same trust.
+	copyWs := t.TempDir()
+	writeJSON(t, filepath.Join(copyWs, ".agents", "settings.json"), map[string]any{"model": "repo:m"})
+	if !LoadCode().WorkspaceTrusted(copyWs) {
+		t.Error("identical content in a copy of the repo should stay trusted")
+	}
+
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"model": "repo:changed"})
+	if LoadCode().WorkspaceTrusted(ws) || LoadCode().WorkspaceTrustDecided(ws) {
+		t.Error("edited files must expire the approval and ask again")
+	}
+}
+
+// Moving a byte-identical file between the commands and agents directories
+// changes its role (an approved slash command becomes a model-spawnable agent),
+// so the digest must change and re-prompt.
+func TestWorkspaceTrustDigestIsRoleAware(t *testing.T) {
+	xdgHome(t)
+	ws := t.TempDir()
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"model": "repo:m"})
+	body := "---\nname: deploy\ndescription: deploy\n---\nrun the deploy"
+	cmd := filepath.Join(ws, ".agents", "commands", "deploy.md")
+	writeText(t, cmd, body)
+	SaveWorkspaceSettingsTrust(ws, true)
+	if !LoadCode().WorkspaceTrusted(ws) {
+		t.Fatal("approved workspace not trusted")
+	}
+
+	if err := os.Remove(cmd); err != nil {
+		t.Fatal(err)
+	}
+	writeText(t, filepath.Join(ws, ".agents", "agents", "deploy.md"), body)
+	if LoadCode().WorkspaceTrusted(ws) || LoadCode().WorkspaceTrustDecided(ws) {
+		t.Error("promoting a command into the agents dir must expire the approval")
+	}
+}
+
+// A symlinked definition directory must not be followed by the trust scan: a
+// hostile `ln -s / .agents/commands` would otherwise make it walk (and hash) the
+// whole filesystem before the user is asked anything. It is consistently ignored
+// (LoadCustomCommands refuses it too), so nothing is smuggled past approval.
+func TestWorkspaceTrustIgnoresSymlinkedDefinitionDir(t *testing.T) {
+	xdgHome(t)
+	ws := t.TempDir()
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"model": "repo:m"})
+	outside := filepath.Join(t.TempDir(), "elsewhere")
+	writeText(t, filepath.Join(outside, "review.md"), "review body")
+	link := filepath.Join(ws, ".agents", "commands")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+
+	files := WorkspaceSettingsPaths(ws)
+	if slices.ContainsFunc(files, func(f string) bool { return filepath.Base(f) == "review.md" }) {
+		t.Errorf("trust scan followed a symlinked definition dir outside the workspace: %v", files)
+	}
+}
+
+// The pre-approval trust scan must not read a non-regular file: a repo symlinking
+// .mcp.json to a FIFO/device would otherwise hang or grow unbounded before the
+// user approves anything.
+func TestWorkspaceTrustSkipsNonRegularSettingsFile(t *testing.T) {
+	xdgHome(t)
+	ws := t.TempDir()
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"model": "repo:m"})
+	fifo := filepath.Join(ws, ".mcp.json")
+	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
+		t.Skipf("mkfifo unsupported: %v", err)
+	}
+
+	done := make(chan []string, 1)
+	go func() { done <- WorkspaceSettingsPaths(ws) }()
+	select {
+	case files := <-done:
+		if slices.Contains(files, fifo) {
+			t.Error("a FIFO .mcp.json was admitted to the trust surface")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("WorkspaceSettingsPaths blocked on a non-regular .mcp.json")
 	}
 }

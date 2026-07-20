@@ -129,3 +129,35 @@ func TestFormatTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageRollup(t *testing.T) {
+	parent := &UsageTracker{}
+	parent.AddUsage("gpt", &parallelworks.Usage{PromptTokens: 100, CompletionTokens: 10})
+
+	child := &UsageTracker{}
+	child.SetRollup(parent)
+	child.AddUsage("gpt", &parallelworks.Usage{PromptTokens: 5000, CompletionTokens: 700})
+
+	if parent.TotalInputTokens != 5100 || parent.TotalOutputTokens != 710 {
+		t.Errorf("parent totals = %d/%d, want 5100/710", parent.TotalInputTokens, parent.TotalOutputTokens)
+	}
+	if parent.Turns != 1 {
+		t.Errorf("parent turns = %d, want 1 (a rolled-up child turn is not a parent turn)", parent.Turns)
+	}
+	if got := parent.LiveContextTokens(); got != 100 {
+		t.Errorf("parent live context = %d, want its own window of 100 (child must not overwrite it)", got)
+	}
+	if in, out := parent.ownSnapshot(); in != 100 || out != 10 {
+		t.Errorf("parent own spend = %d/%d, want its own 100/10 excluding rolled-up child tokens", in, out)
+	}
+	if child.TotalInputTokens != 5000 || child.LiveContextTokens() != 5000 {
+		t.Errorf("child totals/live = %d/%d, want 5000/5000", child.TotalInputTokens, child.LiveContextTokens())
+	}
+
+	parent.SetPricing(map[string]ModelPricing{"gpt": {InputPerToken: 0.001, OutputPerToken: 0.002}})
+	// Exact, not just > 0: the parent's own 100/10 already costs 0.12, so only the
+	// full 5100*0.001 + 710*0.002 proves the child's rolled-up tokens are priced.
+	if cost := parent.EstimateCost(); cost < 6.51 || cost > 6.53 {
+		t.Errorf("parent cost = %f, want 6.52 with rolled-up child tokens priced", cost)
+	}
+}

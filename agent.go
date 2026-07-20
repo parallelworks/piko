@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
@@ -21,6 +23,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/lib"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/apierror"
+	"github.com/parallelworks/core/internal/jwt"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -28,7 +31,10 @@ import (
 // Agent orchestrates the agentic coding loop.
 type Agent struct {
 	client        *parallelworks.Client
+	username      string     // authenticated platform username, resolved lazily by FetchUsername
+	usernameMu    sync.Mutex // guards username: the fetch runs off the UI goroutine
 	model         string
+	modelMu       sync.Mutex // guards model and disableTools: the TUI and task_id resumes write them while a turn goroutine reads
 	allocation    string
 	workspace     string
 	addDirs       []string
@@ -40,12 +46,30 @@ type Agent struct {
 	session       *Session // in-memory header state; see sessionHeader
 	headerSaved   bool     // the session file is known to exist on disk
 	iterations    int      // tool call iterations in current turn
+	turnHitLimit  bool     // last turn ended by maxTurns/token budget, not the model
 	compactAt     int64    // auto-compaction token threshold (0 = default)
 	maxTurnTokens int64    // per-turn token budget (0 = unlimited)
 
 	disableTools    bool // set to true if model doesn't support tool calling
 	disableToolsCfg bool // chat-only mode requested at startup; survives model switches
-	interacted      bool // a turn ran or a session was resumed this run
+	disableTask     bool // no Task tool: explicit, or this agent sits at the nesting-depth limit
+
+	// Runtime dir approvals, shared into the tools so a registry rebuild keeps them.
+	approvedReadDirs  map[string]bool
+	approvedWriteDirs map[string]bool
+
+	depth            int    // 0 = root; children get parent depth + 1
+	maxSubagentDepth int    // configured Task nesting limit (subagentDepth setting; default 1)
+	parentRoot       *Agent // session root for depth > 0; owns the child registry and budget
+	spawnedBy        *Agent // the agent that spawned this child; only it may resume this child by task_id
+
+	agentDefs  map[string]AgentDef // custom subagent types selectable via subagent_type
+	agentColor string              // agent-type display color
+	isFork     bool                // child seeded with the parent conversation; forks cannot re-fork
+	onlyTools  []string            // agent-type tool restriction; survives registry rebuilds
+	denyTools  []string            // agent-type tool denylist; survives registry rebuilds
+	maxTurns   int                 // agentic iteration cap per turn (agent-type maxTurns)
+	interacted atomic.Bool         // a turn ran or a session was resumed this run; written from the TUI, turn, and Task goroutines
 
 	customCommands map[string]CustomCommand
 
@@ -63,14 +87,49 @@ type Agent struct {
 	fileListOnce sync.Once // guards the one-time workspace walk
 
 	onContent        func(string) // callback for streaming text display
+	onNotice         func(string) // harness diagnostics; nil falls back onto onContent
 	onToolStart      func(name string, args string)
 	onToolEnd        func(name string, result string, isError bool)
 	confirmDangerous func(command, reason string) (allowed bool, feedback string)
 	turnConfirm      func(command, reason string) (allowed bool, feedback string)
+	subagentEmitMu   sync.Mutex
+	subagentEmit     func(AgentStreamEvent) bool // funnels subagent progress onto the active turn's channel, false = teardown dropped it; guarded (background children read it after the turn)
+	uiSend           func(any) bool              // out-of-band delivery to the TUI (prog.Send); set once before any turn runs
 	askUser          AskUserFunc
 
 	turnMu   sync.Mutex
 	turnDone chan struct{} // closed when the active turn goroutine exits; gates the next turn
+
+	// messagesMu guards a.messages: the TUI goroutine reads it via
+	// ConversationHistory while a subagent's turn goroutine appends to it.
+	messagesMu sync.Mutex
+	// hibernated (guarded by messagesMu) marks a finished child whose
+	// conversation buffer was released; the session file holds the transcript
+	// and wake() reloads it on the next view or turn. hibMsgs/hibStamp cache
+	// the parsed transcript (validated by file size+mtime) so peeks and the
+	// wake don't re-parse the JSONL per call.
+	hibernated bool
+	hibMsgs    []parallelworks.ChatMessage
+	hibStamp   fileStamp
+	// systemPromptSuffix is a child's subagent preamble + specialization,
+	// re-appended whenever the system prompt is rebuilt (e.g. a settings
+	// toggle) so a rebuild can't strip the child's framing.
+	systemPromptSuffix string
+
+	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, subagentsSpawned, pendingResults
+	subagents         map[string]*Agent             // live child agents, kept alive for the switcher (id → child)
+	subagentCancels   map[string]context.CancelFunc // per-child turn cancel, for stop controls
+	subagentsSpawned  int                           // total spawned this session, against maxSubagentsPerSession
+	subagentSlots     chan struct{}                 // semaphore bounding concurrent subagent tasks
+	pendingResults    []subagentOutcome             // finished background tasks awaiting delivery to the model
+	subagentWorktrees map[string]subagentWorktree   // isolated children's worktrees, reaped when clean on /clear
+	subagentEpoch     int                           // bumped by ClearSubagents; a stale spawn may not register into the new conversation
+
+	sendToMain func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
+	notesMu    sync.Mutex                // guards pendingNotes
+	// pendingNotes holds direction sent to this agent mid-turn, injected as user
+	// messages at the next clean model-call boundary so tool pairing stays valid.
+	pendingNotes []string
 
 	clientMu sync.Mutex // guards a.client swaps during re-authentication
 
@@ -87,30 +146,50 @@ type providerUsageTarget struct {
 
 // AgentConfig holds initialization parameters for a new Agent.
 type AgentConfig struct {
-	Client         *parallelworks.Client
-	Model          string
-	Allocation     string
-	Workspace      string
-	Mode           permissions.Mode
-	AllowedTools   []string
-	AddDirs        []string // extra directories approved for outside-workspace reads
-	SessionId      string
-	DisableTools   bool  // chat-only mode, no function calling
-	CompactAt      int64 // auto-compaction token threshold (0 = default)
-	MaxTurnTokens  int64 // per-turn token budget (0 = unlimited)
-	CustomCommands map[string]CustomCommand
-	MCPServers     map[string]settings.MCPServerConfig
-	MCPConfigPath  string // settings file the MCP servers came from (for /mcp display)
+	Client           *parallelworks.Client
+	Model            string
+	Allocation       string
+	Workspace        string
+	Mode             permissions.Mode
+	AllowedTools     []string
+	AddDirs          []string // extra directories approved for outside-workspace reads
+	SessionId        string
+	DisableTools     bool // chat-only mode, no function calling
+	DisableTask      bool // omit the Task tool regardless of depth
+	SubagentDepth    int  // this agent's depth (0 = root)
+	MaxSubagentDepth int  // Task nesting limit; <= 0 means the default of 1
+	AgentTypes       map[string]AgentDef
+	OnlyTools        []string // restrict the agent to these tool names (agent-type scoping)
+	DenyTools        []string // remove these tool names (agent-type denylist)
+	MaxTurns         int      // agentic iteration cap per turn; 0 = unlimited
+	Color            string   // agent-type display color (switcher/task dots)
+	CompactAt        int64    // auto-compaction token threshold (0 = default)
+	MaxTurnTokens    int64    // per-turn token budget (0 = unlimited)
+	// MaxConcurrentSubagents bounds simultaneous subagent tasks; 0 = default (10).
+	MaxConcurrentSubagents int
+	CustomCommands         map[string]CustomCommand
+	MCPServers             map[string]settings.MCPServerConfig
+	MCPConfigPath          string // settings file the MCP servers came from (for /mcp display)
 
 	OnContent        func(string)
+	OnNotice         func(string) // harness diagnostics (retry/stop/auth); nil falls back onto OnContent
 	OnToolStart      func(name string, args string)
 	OnToolEnd        func(name string, result string, isError bool)
 	ConfirmDangerous func(command, reason string) (allowed bool, feedback string)
 	AskUser          AskUserFunc
+	SendToMain       func(message string) bool // gives a child the SendMessage tool targeting the root session; reports whether the message was accepted
 }
 
 // NewAgent creates an Agent with the given configuration.
 func NewAgent(cfg AgentConfig) *Agent {
+	slotCap := cfg.MaxConcurrentSubagents
+	if slotCap <= 0 {
+		slotCap = maxConcurrentSubagents
+	}
+	maxDepth := cfg.MaxSubagentDepth
+	if maxDepth <= 0 {
+		maxDepth = 1
+	}
 	a := &Agent{
 		client:           cfg.Client,
 		model:            cfg.Model,
@@ -124,12 +203,29 @@ func NewAgent(cfg AgentConfig) *Agent {
 		maxTurnTokens:    cfg.MaxTurnTokens,
 		disableTools:     cfg.DisableTools,
 		disableToolsCfg:  cfg.DisableTools,
+		disableTask:      cfg.DisableTask || cfg.SubagentDepth >= maxDepth,
+		depth:            cfg.SubagentDepth,
+		maxSubagentDepth: maxDepth,
 		customCommands:   cfg.CustomCommands,
 		onContent:        cfg.OnContent,
+		onNotice:         cfg.OnNotice,
 		onToolStart:      cfg.OnToolStart,
 		onToolEnd:        cfg.OnToolEnd,
 		confirmDangerous: cfg.ConfirmDangerous,
 		askUser:          cfg.AskUser,
+		sendToMain:       cfg.SendToMain,
+		subagentSlots:    make(chan struct{}, slotCap),
+		agentDefs:        cfg.AgentTypes,
+		agentColor:       cfg.Color,
+		onlyTools:        cfg.OnlyTools,
+		denyTools:        cfg.DenyTools,
+		maxTurns:         cfg.MaxTurns,
+		// Runtime directory approvals live on the agent, not the tools, so a
+		// registry rebuild (settings toggle, every subagent turn end) does not
+		// discard a "whitelist this directory for the session" grant. The maps
+		// must be non-nil so every rebuilt registry shares the same instance.
+		approvedReadDirs:  nonNilDirSet(approvedDirSet(cfg.AddDirs)),
+		approvedWriteDirs: map[string]bool{},
 	}
 
 	// Servers connect later via ConnectMCP so startup never blocks; failures
@@ -154,11 +250,21 @@ func NewAgent(cfg AgentConfig) *Agent {
 	}
 
 	a.tools = NewToolRegistry(ToolRegistryConfig{
-		Workspace:        cfg.Workspace,
-		Engine:           a.engine,
-		ConfirmDangerous: cfg.ConfirmDangerous,
-		AskUser:          cfg.AskUser,
-		AddDirs:          cfg.AddDirs,
+		Workspace:         cfg.Workspace,
+		Engine:            a.engine,
+		ConfirmDangerous:  cfg.ConfirmDangerous,
+		AskUser:           cfg.AskUser,
+		ApprovedReadDirs:  a.approvedReadDirs,
+		ApprovedWriteDirs: a.approvedWriteDirs,
+		DisableTask:       a.disableTask,
+		ChildrenNestable:  a.childrenCanNest(),
+		AgentTypes:        cfg.AgentTypes,
+		OnlyTools:         cfg.OnlyTools,
+		DenyTools:         cfg.DenyTools,
+		SendToMain:        a.sendToMain,
+		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
+			return a.runSubagent(ctx, req)
+		},
 	})
 
 	return a
@@ -443,8 +549,11 @@ func (a *Agent) removeMCPServerTools(name string) {
 	}
 	a.mcpTools = kept
 	delete(a.mcpPrompts, name)
+	// Capture the registry pointer under the lock: rebuildTools swaps a.tools
+	// under mcpMu, so reading the field after unlocking would race that swap.
+	tools := a.tools
 	a.mcpMu.Unlock()
-	a.tools.RemoveTools(names)
+	tools.RemoveTools(names)
 }
 
 // markMCPReady signals that the initial connect round has finished.
@@ -469,6 +578,7 @@ func (a *Agent) waitMCPReady(ctx context.Context) {
 
 // Close releases resources held by the agent, including any MCP server sessions.
 func (a *Agent) Close() error {
+	a.reapCleanSubagentWorktrees()
 	if a.mcpManager != nil {
 		return a.mcpManager.Close()
 	}
@@ -481,7 +591,9 @@ func (a *Agent) SetSystemPrompt(prompt string) {
 		Role:    "system",
 		Content: prompt,
 	}
+	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, a.messages...)
+	a.messagesMu.Unlock()
 }
 
 // InjectInstructions adds project instruction content as a user message.
@@ -490,6 +602,7 @@ func (a *Agent) InjectInstructions(content string) {
 	if content == "" {
 		return
 	}
+	a.messagesMu.Lock()
 	a.messages = append(a.messages, parallelworks.ChatMessage{
 		Role:    "user",
 		Content: content,
@@ -499,16 +612,98 @@ func (a *Agent) InjectInstructions(content string) {
 		Role:    "assistant",
 		Content: "I've read the project instructions and will follow them.",
 	})
+	a.messagesMu.Unlock()
 }
 
 // SetMessages replaces the message history (used for session resume).
 func (a *Agent) SetMessages(messages []parallelworks.ChatMessage) {
+	a.messagesMu.Lock()
 	a.messages = messages
+	a.messagesMu.Unlock()
 }
 
 // Messages returns the current message history.
 func (a *Agent) Messages() []parallelworks.ChatMessage {
+	a.messagesMu.Lock()
+	defer a.messagesMu.Unlock()
+	a.wakeLocked()
 	return a.messages
+}
+
+// snapshotMessages clones the history while still under the message lock, so a
+// reader on another goroutine (a detached fork seeding itself) never races the
+// turn's in-place edits to the live elements.
+func (a *Agent) snapshotMessages() []parallelworks.ChatMessage {
+	a.messagesMu.Lock()
+	defer a.messagesMu.Unlock()
+	a.wakeLocked()
+	return slices.Clone(a.messages)
+}
+
+// hibernate releases a finished child's conversation buffer (the transcript
+// lives in the session file). Callers must hold the agent's turn — between
+// RunTurn and its release — so no other turn can be mid-append. A child
+// without a session file keeps its buffer: it is the only copy.
+func (a *Agent) hibernate() {
+	if a.sessionId == "" {
+		return
+	}
+	a.messagesMu.Lock()
+	if len(a.messages) > 0 {
+		a.hibMsgs = slices.Clone(dropLeadingSystem(a.messages))
+		a.hibStamp, _ = statSessionFile(a.sessionId)
+		a.messages = a.messages[:1:1]
+		a.hibernated = true
+	}
+	a.messagesMu.Unlock()
+}
+
+func (a *Agent) wake() {
+	a.messagesMu.Lock()
+	a.wakeLocked()
+	a.messagesMu.Unlock()
+}
+
+// wakeLocked restores a hibernated conversation (from the peek cache when
+// still valid, else the session file); callers hold messagesMu. A failed load
+// keeps the agent awake with what it has rather than erroring a view.
+func (a *Agent) wakeLocked() {
+	if !a.hibernated {
+		return
+	}
+	a.hibernated = false
+	msgs := a.hibernatedMessagesLocked()
+	a.hibMsgs = nil
+	if msgs == nil {
+		return
+	}
+	a.messages = append(a.messages[:1:1], dropLeadingSystem(msgs)...)
+}
+
+// hibernatedMessagesLocked returns the hibernated transcript, re-parsing the
+// session file only when its stamp moved since the cache was taken. A cache
+// held over an unreadable file is served as-is: it is the only copy left.
+func (a *Agent) hibernatedMessagesLocked() []parallelworks.ChatMessage {
+	st, ok := statSessionFile(a.sessionId)
+	if a.hibMsgs != nil && (!ok || st == a.hibStamp) {
+		return a.hibMsgs
+	}
+	_, msgs, err := LoadSession(a.sessionId)
+	if err != nil {
+		return a.hibMsgs
+	}
+	a.hibMsgs = msgs
+	a.hibStamp, _ = statSessionFile(a.sessionId)
+	return msgs
+}
+
+// dropLeadingSystem returns msgs without their leading system message, for
+// seeding one conversation's history under another's system prompt.
+func dropLeadingSystem(msgs []parallelworks.ChatMessage) []parallelworks.ChatMessage {
+	if len(msgs) > 0 && msgs[0].Role == "system" {
+		return msgs[1:]
+	}
+	return msgs
 }
 
 // Usage returns the usage tracker.
@@ -616,16 +811,37 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 	if err != nil {
 		return "", fmt.Errorf("failed to rebuild client after re-authentication: %w", err)
 	}
-	a.clientMu.Lock()
-	a.client = newClient
-	a.clientMu.Unlock()
+	// Re-auth is session-wide: swap the client on the root and every live child
+	// too. A child copied the old client at spawn, so without this a mid-session
+	// re-auth would leave subagents (and, when /auth ran from a child window, the
+	// root and its siblings) failing on the expired credential for the rest of
+	// the session.
+	root := a.subagentRoot()
+	// Hold subagentsMu across the whole swap so a child registering concurrently
+	// (registerSubagent takes the same lock and syncs its client) is either in
+	// this set or reads the new client at registration — never stranded on the
+	// old one. Include `a` explicitly: /auth may run on a child whose
+	// registration was already dropped (e.g. by /clear).
+	root.subagentsMu.Lock()
+	defer root.subagentsMu.Unlock()
+	agents := append([]*Agent{root, a}, slices.Collect(maps.Values(root.subagents))...)
+	seen := map[*Agent]bool{}
+	for _, ag := range agents {
+		if seen[ag] {
+			continue
+		}
+		seen[ag] = true
+		ag.clientMu.Lock()
+		ag.client = newClient
+		ag.clientMu.Unlock()
 
-	// Clear cached pricing/transport flags so they re-resolve for the new account.
-	a.modelMetadataMu.Lock()
-	a.modelMetadataLoaded = false
-	a.responsesModels = nil
-	a.providerUsageModels = nil
-	a.modelMetadataMu.Unlock()
+		// Clear cached pricing/transport flags so they re-resolve for the new account.
+		ag.modelMetadataMu.Lock()
+		ag.modelMetadataLoaded = false
+		ag.responsesModels = nil
+		ag.providerUsageModels = nil
+		ag.modelMetadataMu.Unlock()
+	}
 
 	if subject == "" {
 		return "Re-authenticated successfully. You can continue chatting.", nil
@@ -639,7 +855,7 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 // turns send that shape pre-flight. Image rejection is handled in runTurn, not
 // here.
 func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoing []parallelworks.ChatMessage, toolDefs []parallelworks.Tool, emit turnEmitter) StreamResult {
-	dropTools := a.iterations == 1 && !a.disableTools && len(toolDefs) > 0
+	dropTools := a.iterations == 1 && !a.toolsDisabled() && len(toolDefs) > 0
 
 	type attempt struct {
 		msgs   []parallelworks.ChatMessage
@@ -661,17 +877,15 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 	if dropTools {
 		attempts = append(attempts, attempt{outgoing, nil,
 			"*Tool calling failed for this model. Retrying in chat-only mode...*\n\n",
-			func() { a.disableTools = true }})
+			func() { a.setToolsDisabled(true) }})
 	}
 
 	for _, at := range attempts {
 		if ctx.Err() != nil {
 			break
 		}
-		if emit.onChunk != nil {
-			emit.onChunk(at.notice)
-		}
-		retry := collectStream(startTurnStream(ctx, a.currentClient(), a.model, at.msgs, at.tools, a.allocation, a.modelUsesResponses(ctx)), emit.onChunk)
+		emit.notice(at.notice)
+		retry := collectStream(startTurnStream(ctx, a.currentClient(), a.Model(), at.msgs, at.tools, a.Allocation(), a.modelUsesResponses(ctx)), emit.onChunk)
 		if retry.Err == nil {
 			at.latch()
 			return retry
@@ -711,47 +925,96 @@ type turnEmitter struct {
 	onChunk     func(string)
 	onToolStart func(name, args string)
 	onToolEnd   func(name, result string, isError bool)
+	// onNotice carries harness diagnostics (retry/stop/auth notices). When
+	// unset they fall back onto onChunk; one-shot mode sets it so diagnostics
+	// reach stderr instead of polluting the piped answer.
+	onNotice func(string)
+}
+
+func (e turnEmitter) notice(s string) {
+	if e.onNotice != nil {
+		e.onNotice(s)
+		return
+	}
+	if e.onChunk != nil {
+		e.onChunk(s)
+	}
 }
 
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter, images []tui.ImageAttachment) (string, error) {
+	a.wake()            // a resumed hibernated child needs its conversation back first
 	a.waitMCPReady(ctx) // let fast MCP servers register before the first turn builds its tool list
+	if a.parentRoot != nil {
+		// A child revived by rehydrateSubagents built its registry before the
+		// root's MCP servers connected; refresh so this turn (whether resumed via
+		// task_id or prompted from the switcher) sees the root's current tools.
+		a.rebuildTools()
+	}
 	a.iterations = 0
+	a.turnHitLimit = false
 	a.ensureModelMetadata(ctx)
-	startIn, startOut, _ := a.usage.snapshot()
+	startIn, startOut := a.usage.ownSnapshot()
 	turnStartTokens := startIn + startOut
 
-	expanded, refImages := a.resolveFileRefs(userPrompt)
-	images = append(images, refImages...)
-	userMsg := parallelworks.ChatMessage{
-		Role:    "user",
-		Content: multimodalContent(expanded, images),
+	// Queued background-task completions land before this turn's prompt so the
+	// persisted order matches memory (the prompt itself is held out until the
+	// model accepts it).
+	delivered := a.deliverPendingSubagentResults()
+	delivered += a.deliverPendingUserNotes()
+
+	// A continuation turn (empty prompt) runs on queued subagent notices alone;
+	// with nothing delivered there is no new input, so skip the request.
+	continuation := userPrompt == "" && len(images) == 0
+	if continuation && delivered == 0 {
+		return "", nil
 	}
-	// Held in memory but not written to the session file until the model accepts
-	// it, so a model that rejects the image leaves no orphaned message behind.
-	a.messages = append(a.messages, userMsg)
-	userMsgSaved := false
+	userMsgSaved := true
+	var userMsg parallelworks.ChatMessage
+	if !continuation {
+		expanded, refImages := a.resolveFileRefs(userPrompt)
+		images = append(images, refImages...)
+		userMsg = parallelworks.ChatMessage{
+			Role:    "user",
+			Content: multimodalContent(expanded, images),
+		}
+		// Held in memory but not written to the session file until the model accepts
+		// it, so a model that rejects the image leaves no orphaned message behind.
+		a.messagesMu.Lock()
+		a.messages = append(a.messages, userMsg)
+		a.messagesMu.Unlock()
+		userMsgSaved = false
+	}
 
 	for {
 		a.iterations++
+		if a.maxTurns > 0 && a.iterations > a.maxTurns {
+			msg := fmt.Sprintf("Turn stopped: maxTurns limit of %d reached.", a.maxTurns)
+			emit.notice("\n*" + msg + "*\n")
+			a.compactAndSave(ctx)
+			a.turnHitLimit = true
+			return msg, nil
+		}
 		if a.maxTurnTokens > 0 {
-			curIn, curOut, _ := a.usage.snapshot()
+			curIn, curOut := a.usage.ownSnapshot()
 			if (curIn+curOut)-turnStartTokens > a.maxTurnTokens {
 				msg := fmt.Sprintf("Turn stopped: per-turn token budget of %d reached.", a.maxTurnTokens)
-				if emit.onChunk != nil {
-					emit.onChunk("\n*" + msg + "*\n")
-				}
+				emit.notice("\n*" + msg + "*\n")
 				a.compactAndSave(ctx)
+				a.turnHitLimit = true
 				return msg, nil
 			}
 		}
 
-		toolDefs := a.tools.Definitions()
-		if a.disableTools {
+		toolDefs := a.currentTools().Definitions()
+		if a.toolsDisabled() {
 			toolDefs = nil
 		}
-		outgoing := a.messages
-		sentImages := messagesHaveImages(a.messages)
-		result := collectStream(startTurnStream(ctx, a.currentClient(), a.model, outgoing, toolDefs, a.allocation, a.modelUsesResponses(ctx)), emit.onChunk)
+		// Cloned, not aliased: the TUI goroutine can rewrite element fields
+		// mid-stream (SetModel's clearResponsesOutput, rebuildSystemPrompt),
+		// and the stream goroutine reads outgoing without the lock.
+		outgoing := a.snapshotMessages()
+		sentImages := messagesHaveImages(outgoing)
+		result := collectStream(startTurnStream(ctx, a.currentClient(), a.Model(), outgoing, toolDefs, a.Allocation(), a.modelUsesResponses(ctx)), emit.onChunk)
 
 		if result.Err != nil {
 			if ctx.Err() == nil && sentImages && imageTurnRejected(result.Err) {
@@ -761,11 +1024,11 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				// Roll the unsent message back so the chat isn't wedged; the user can
 				// resend without the image or switch to a vision model.
 				if !userMsgSaved {
+					a.messagesMu.Lock()
 					a.messages = a.messages[:len(a.messages)-1]
+					a.messagesMu.Unlock()
 				}
-				if emit.onChunk != nil {
-					emit.onChunk("\n⚠️ This model doesn't support image input. Remove the image and resend, or switch to a vision model with `/model`.\n")
-				}
+				emit.notice("\n⚠️ This model doesn't support image input. Remove the image and resend, or switch to a vision model with `/model`.\n")
 				return "", nil
 			}
 			if ctx.Err() == nil && isBadRequestError(result.Err) {
@@ -774,9 +1037,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			if result.Err != nil {
 				// 401 means expired/invalid credentials; the SDK won't retry, so nudge /auth.
 				if ctx.Err() == nil && isUnauthorizedError(result.Err) {
-					if emit.onChunk != nil {
-						emit.onChunk("\n⚠️ Authentication failed: your token or API key is expired or invalid.\nRun `/auth` to re-authenticate without leaving this session.\n")
-					}
+					emit.notice("\n⚠️ Authentication failed: your token or API key is expired or invalid.\nRun `/auth` to re-authenticate without leaving this session.\n")
 					return "", fmt.Errorf("authentication expired or invalid (run /auth to re-authenticate): %w", result.Err)
 				}
 				if msg := ApiErrorMessage(result.Err); msg != "" {
@@ -791,7 +1052,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			userMsgSaved = true
 		}
 
-		a.usage.AddUsage(a.model, result.Usage)
+		a.usage.AddUsage(a.Model(), result.Usage)
 
 		assistantMsg := parallelworks.ChatMessage{
 			Role:    "assistant",
@@ -810,41 +1071,98 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			return result.Content, nil
 		}
 
-		for _, tc := range result.ToolCalls {
-			toolName := tc.Function.Name
-			toolArgs := tc.Function.Arguments
+		a.dispatchToolCalls(ctx, result.ToolCalls, emit)
+	}
+}
 
-			if emit.onToolStart != nil {
-				emit.onToolStart(toolName, toolArgs)
-			}
+// toolCallOutcome is one tool call's result held for in-order appending after a
+// parallel batch joins.
+type toolCallOutcome struct {
+	text    string
+	images  []tui.ImageAttachment
+	isError bool
+}
 
-			toolResult, err := a.tools.Execute(ctx, tc)
-			isError := err != nil
-			resultText := toolResult.Text
-			if err != nil {
-				resultText = fmt.Sprintf("Error: %s", err.Error())
-			}
+// executeToolCall runs one tool call and normalizes its outcome, mirroring the
+// error-to-text handling the tool loop has always used.
+func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) toolCallOutcome {
+	toolResult, err := a.currentTools().Execute(ctx, tc)
+	if err != nil {
+		return toolCallOutcome{text: fmt.Sprintf("Error: %s", err.Error()), isError: true}
+	}
+	return toolCallOutcome{text: toolResult.Text, images: toolResult.Images}
+}
 
-			if emit.onToolEnd != nil {
-				emit.onToolEnd(toolName, resultText, isError)
+// dispatchToolCalls runs a turn's tool calls and appends their results in the
+// original order. Task calls fan out into goroutines so several delegated
+// subagents in one turn run concurrently; their progress renders through
+// subagent_* events rather than the tool block, so they emit no tool_start/end.
+// Non-Task tools keep the sequential, emit-wrapped behavior.
+func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.ToolCall, emit turnEmitter) {
+	outcomes := make([]toolCallOutcome, len(calls))
+	// Subagent progress is always emitted on the session root, so a child's own
+	// Task calls render nowhere in its window, and a root with no surface at all
+	// (one-shot RunTurn) renders them nowhere either; both fall back to the
+	// ordinary tool start/end callbacks.
+	taskToolEmit := a.parentRoot != nil || !a.hasSubagentEventSurface()
+	var wg sync.WaitGroup
+	for i, tc := range calls {
+		if tc.Function.Name == "Task" {
+			if taskToolEmit && emit.onToolStart != nil {
+				emit.onToolStart(tc.Function.Name, tc.Function.Arguments)
 			}
-
-			toolMsg := parallelworks.ChatMessage{
-				Role:       "tool",
-				Content:    multimodalContent(resultText, toolResult.Images),
-				ToolCallID: tc.ID,
-			}
-			a.appendMessage(toolMsg)
+			wg.Add(1)
+			go func(i int, tc parallelworks.ToolCall) {
+				defer wg.Done()
+				// A panic in one delegated task must not take down the whole
+				// session with its other subagents.
+				defer func() {
+					if r := recover(); r != nil {
+						outcomes[i] = toolCallOutcome{text: fmt.Sprintf("Error: subagent panicked: %v", r), isError: true}
+					}
+				}()
+				outcomes[i] = a.executeToolCall(ctx, tc)
+			}(i, tc)
+			continue
+		}
+		if emit.onToolStart != nil {
+			emit.onToolStart(tc.Function.Name, tc.Function.Arguments)
+		}
+		outcomes[i] = a.executeToolCall(ctx, tc)
+		if emit.onToolEnd != nil {
+			emit.onToolEnd(tc.Function.Name, outcomes[i].text, outcomes[i].isError)
 		}
 	}
+	wg.Wait()
+
+	for i, tc := range calls {
+		if taskToolEmit && tc.Function.Name == "Task" && emit.onToolEnd != nil {
+			emit.onToolEnd(tc.Function.Name, outcomes[i].text, outcomes[i].isError)
+		}
+		a.appendMessage(parallelworks.ChatMessage{
+			Role:       "tool",
+			Content:    multimodalContent(outcomes[i].text, outcomes[i].images),
+			ToolCallID: tc.ID,
+		})
+	}
+	// A background task that finished mid-turn is delivered before the next
+	// request, right after the batch's tool results keep their pairing intact;
+	// mid-task direction injects at the same clean boundary.
+	a.deliverPendingSubagentResults()
+	a.deliverPendingUserNotes()
 }
 
 func (a *Agent) compactAndSave(ctx context.Context) {
 	if ShouldCompact(a.usage, a.compactAt) {
-		originalCount := len(a.messages)
-		compacted, summary, err := CompactMessages(ctx, a.currentClient(), a.model, a.messages, a.allocation, a.modelUsesResponses(ctx))
+		// Cloned: CompactMessages reads the elements off-lock, where an in-place
+		// rewrite (clearResponsesOutput, rebuildSystemPrompt) would race it.
+		snapshot := a.snapshotMessages()
+		originalCount := len(snapshot)
+		compacted, summary, err := CompactMessages(ctx, a.currentClient(), a.Model(), snapshot, a.Allocation(), a.modelUsesResponses(ctx))
 		if err == nil {
+			a.messagesMu.Lock()
 			a.messages = compacted
+			a.messagesMu.Unlock()
 			PersistCompaction(a.sessionId, compacted, summary, originalCount)
 		}
 	}
@@ -854,9 +1172,10 @@ func (a *Agent) compactAndSave(ctx context.Context) {
 }
 
 func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...tui.ImageAttachment) (string, error) {
-	a.interacted = true
+	a.interacted.Store(true)
 	return a.runTurn(ctx, userPrompt, turnEmitter{
 		onChunk:     a.onContent,
+		onNotice:    a.onNotice,
 		onToolStart: a.onToolStart,
 		onToolEnd:   a.onToolEnd,
 	}, images)
@@ -899,47 +1218,183 @@ func (a *Agent) SaveImageAttachment(seq int, data []byte, mime string) (string, 
 
 // Model returns the current model.
 func (a *Agent) Model() string {
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
 	return a.model
 }
 
 // SetModel updates the model for subsequent turns.
 func (a *Agent) SetModel(model string) {
-	if model != a.model {
+	a.modelMu.Lock()
+	changed := model != a.model
+	a.model = model
+	// A different model may accept the tools the previous one rejected.
+	a.disableTools = a.disableToolsCfg
+	a.modelMu.Unlock()
+	if changed {
 		// Encrypted reasoning items are scoped to the provider/model that
 		// produced them; a different model must get plain chat-shaped history.
 		a.clearResponsesOutput()
 	}
-	a.model = model
-	// A different model may accept the tools the previous one rejected.
-	a.disableTools = a.disableToolsCfg
+}
+
+func (a *Agent) toolsDisabled() bool {
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
+	return a.disableTools
+}
+
+func (a *Agent) setToolsDisabled(disabled bool) {
+	a.modelMu.Lock()
+	a.disableTools = disabled
+	a.modelMu.Unlock()
 }
 
 // clearResponsesOutput drops cached Responses output items from the in-memory
 // history, down-converting it to plain chat shape.
 func (a *Agent) clearResponsesOutput() {
+	a.messagesMu.Lock()
+	defer a.messagesMu.Unlock()
 	for i := range a.messages {
 		a.messages[i].ResponsesOutput = nil
 	}
 }
 
-// SaveModelPreference persists the model choice to user config.
+// SaveModelPreference persists the model choice to user config. A model picked
+// for a subagent window is session-scoped, never the global default.
 func (a *Agent) SaveModelPreference(model string) {
-	SaveLastModel(model)
+	a.persistGlobal(func() { SaveLastModel(model) })
 }
 
-// Allocation returns the current budget allocation name.
+// persistGlobal writes a preference to the user's global settings from the
+// session root only: a pick made while viewing a subagent window is
+// session-scoped and must never rewrite the global default.
+func (a *Agent) persistGlobal(save func()) {
+	if a.depth == 0 {
+		save()
+	}
+}
+
+// SubagentsDisabled reports whether the session root withholds the Task tool.
+func (a *Agent) SubagentsDisabled() bool {
+	return a.subagentRoot().taskDisabled()
+}
+
+// SetSubagentsDisabled toggles the Task tool at the session root and persists
+// the choice.
+func (a *Agent) SetSubagentsDisabled(disabled bool) {
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	root.disableTask = disabled
+	root.subagentsMu.Unlock()
+	root.rebuildTools()
+	settings.SaveCodeDisableSubagents(disabled)
+}
+
+// taskDisabled reads disableTask under the registry lock: the TUI toggles it
+// on the root while spawn goroutines rebuild registries.
+func (a *Agent) taskDisabled() bool {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	return a.disableTask
+}
+
+// depthLimit reads maxSubagentDepth under the registry lock: the TUI changes
+// it on the root while detached spawns read it.
+func (a *Agent) depthLimit() int {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	return a.maxSubagentDepth
+}
+
+// SubagentConcurrency returns the concurrent-subagent bound.
+func (a *Agent) SubagentConcurrency() int {
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	defer root.subagentsMu.Unlock()
+	return cap(root.subagentSlots)
+}
+
+// SubagentModel returns the default model for delegated tasks; empty means
+// children inherit the session's model.
+func (a *Agent) SubagentModel() string {
+	return LoadSettings(a.subagentRoot().workspace).SubagentModel
+}
+
+// SetSubagentModel persists the default model for delegated tasks. Empty
+// clears it, restoring inheritance from the session.
+func (a *Agent) SetSubagentModel(model string) {
+	SaveLastSubagentModel(model)
+}
+
+// SessionRetentionDays is how long the startup sweep keeps saved sessions;
+// zero or negative = keep forever (the default). User-level policy, never
+// read from workspace files.
+func (a *Agent) SessionRetentionDays() int {
+	return settings.LoadCode().SessionRetentionDays
+}
+
+// SetSessionRetentionDays persists the retention window; the sweep runs at
+// launch, so a change applies from the next start.
+func (a *Agent) SetSessionRetentionDays(n int) {
+	settings.SaveCodeSessionRetentionDays(n)
+}
+
+// SetSubagentConcurrency swaps the root's slot pool and persists the bound.
+// Tasks already holding a slot release into the pool they acquired from, so
+// in-flight work drains the old pool while new spawns see the new cap.
+func (a *Agent) SetSubagentConcurrency(n int) {
+	if n < 1 {
+		n = 1
+	}
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	root.subagentSlots = make(chan struct{}, n)
+	root.subagentsMu.Unlock()
+	settings.SaveCodeSubagentConcurrency(n)
+}
+
+// SubagentDepthLimit returns the Task nesting limit.
+func (a *Agent) SubagentDepthLimit() int {
+	return a.subagentRoot().depthLimit()
+}
+
+// childrenCanNest reports whether a child this agent spawns would sit above
+// the nesting floor and so receives its own Task tool.
+func (a *Agent) childrenCanNest() bool { return a.depth+1 < a.depthLimit() }
+
+// SetSubagentDepthLimit updates the nesting limit for future spawns and
+// persists it; already-running children keep the depth they were spawned with.
+func (a *Agent) SetSubagentDepthLimit(n int) {
+	if n < 1 {
+		n = 1
+	}
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	root.maxSubagentDepth = n
+	root.subagentsMu.Unlock()
+	root.rebuildTools()
+	settings.SaveCodeSubagentDepth(n)
+}
+
+// Allocation returns the current budget allocation name. Guarded by modelMu:
+// /allocation writes from the TUI goroutine while turns read every iteration.
 func (a *Agent) Allocation() string {
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
 	return a.allocation
 }
 
 // SetAllocation updates the allocation for subsequent turns.
 func (a *Agent) SetAllocation(allocation string) {
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
 	a.allocation = allocation
 }
 
 // SaveAllocationPreference persists the allocation choice to user config.
 func (a *Agent) SaveAllocationPreference(allocation string) {
-	SaveLastAllocation(allocation)
+	a.persistGlobal(func() { SaveLastAllocation(allocation) })
 }
 
 // PermissionModeString returns the current permission mode as a string.
@@ -951,9 +1406,8 @@ func (a *Agent) PermissionModeString() string {
 // last-chosen mode, and returns its name. The registry shares the same engine
 // pointer, so no rebuild is needed.
 func (a *Agent) CyclePermissionMode() string {
-	a.engine.SetMode(a.engine.Mode().Cycle())
-	mode := a.engine.Mode().String()
-	SaveLastPermissionMode(mode)
+	mode := a.engine.CycleMode().String()
+	a.persistGlobal(func() { SaveLastPermissionMode(mode) })
 	return mode
 }
 
@@ -974,7 +1428,7 @@ func (a *Agent) AddAllowedRule(rule string) error {
 		return fmt.Errorf("rule already in the allowlist: %s", rule)
 	}
 	a.engine.SetAllowlist(permissions.NewAllowlist(append(rules, rule)))
-	AddSavedAllowRule(rule)
+	a.persistGlobal(func() { AddSavedAllowRule(rule) })
 	return nil
 }
 
@@ -987,7 +1441,7 @@ func (a *Agent) RemoveAllowedRule(rule string) bool {
 		return false
 	}
 	a.engine.SetAllowlist(permissions.NewAllowlist(slices.Delete(rules, i, i+1)))
-	RemoveSavedAllowRule(rule)
+	a.persistGlobal(func() { RemoveSavedAllowRule(rule) })
 	return true
 }
 
@@ -1014,6 +1468,16 @@ func (a *Agent) SetAutoScroll(enabled bool) {
 	SaveLastAutoScroll(enabled)
 }
 
+// MouseClicksEnabled reports whether mouse clicks act on the full-screen UI.
+func (a *Agent) MouseClicksEnabled() bool {
+	return LoadSettings(a.workspace).MouseClicksEnabled()
+}
+
+// SetMouseClicks persists the mouse-click preference.
+func (a *Agent) SetMouseClicks(enabled bool) {
+	SaveLastMouseClicks(enabled)
+}
+
 // ReduceMotionEnabled reports whether spinner animation is suppressed. It
 // defaults to false when unset.
 func (a *Agent) ReduceMotionEnabled() bool {
@@ -1028,17 +1492,20 @@ func (a *Agent) SetReduceMotion(enabled bool) {
 // rebuildSystemPrompt regenerates the system prompt from current settings,
 // replacing the existing system message in place (or prepending one if absent).
 func (a *Agent) rebuildSystemPrompt() {
-	prompt := BuildSystemPrompt(a.workspace, a.engine.Mode(), a.tools)
+	prompt := BuildSystemPrompt(a.workspace, a.engine.Mode(), a.currentTools()) + a.systemPromptSuffix
+	a.messagesMu.Lock()
 	if len(a.messages) > 0 && a.messages[0].Role == "system" {
 		a.messages[0].Content = prompt
+		a.messagesMu.Unlock()
 		return
 	}
+	a.messagesMu.Unlock()
 	a.SetSystemPrompt(prompt)
 }
 
 // Tools returns the tool registry.
 func (a *Agent) Tools() *ToolRegistry {
-	return a.tools
+	return a.currentTools()
 }
 
 // AgentCallbacks holds callback functions for agent events.
@@ -1055,25 +1522,70 @@ func (a *Agent) SetCallbacks(cb AgentCallbacks) {
 	a.onToolEnd = cb.OnToolEnd
 }
 
+// SetUISend installs the out-of-band TUI delivery function (prog.Send). It must
+// be set before any turn runs; subagent confirms and lifecycle events use it so
+// they work outside a streaming turn's event channel.
+func (a *Agent) SetUISend(send func(any) bool) {
+	a.uiSend = send
+}
+
 // SetInteractiveCallbacks sets the confirmation and user-input callbacks.
 // These are set separately because they may reference the agent itself.
 func (a *Agent) SetInteractiveCallbacks(confirm func(command, reason string) (allowed bool, feedback string), ask AskUserFunc) {
 	a.confirmDangerous = confirm
 	a.askUser = ask
+	a.rebuildTools()
+}
 
-	// Rebuild the registry with the new callbacks, reusing the engine to keep
-	// mode/allowlist and re-seeding MCP tools; the lock guards against a
-	// concurrent background ConnectMCP.
+// currentTools returns the live registry under mcpMu, which guards the pointer
+// swap in rebuildTools against a turn goroutine reading it.
+func (a *Agent) currentTools() *ToolRegistry {
 	a.mcpMu.Lock()
 	defer a.mcpMu.Unlock()
+	return a.tools
+}
+
+// mcpToolsSnapshot returns the MCP tools this agent should register. A child
+// reflects the session root's live set rather than a construction-time copy, so
+// a child revived before the root's servers connect (rehydrate runs ahead of
+// ConnectMCP) still gains those tools once they register.
+func (a *Agent) mcpToolsSnapshot() []ToolImpl {
+	src := a
+	if a.parentRoot != nil {
+		src = a.parentRoot
+	}
+	src.mcpMu.Lock()
+	defer src.mcpMu.Unlock()
+	return append([]ToolImpl(nil), src.mcpTools...)
+}
+
+// rebuildTools recreates the registry from current fields, reusing the engine
+// to keep mode/allowlist and re-seeding MCP tools; the lock guards against a
+// concurrent background ConnectMCP.
+func (a *Agent) rebuildTools() {
+	extra := a.mcpToolsSnapshot()
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
+	prev := a.tools
 	a.tools = NewToolRegistry(ToolRegistryConfig{
-		Workspace:        a.workspace,
-		Engine:           a.engine,
-		ConfirmDangerous: a.confirm,
-		AskUser:          ask,
-		ExtraTools:       append([]ToolImpl(nil), a.mcpTools...),
-		AddDirs:          a.addDirs,
+		Workspace:         a.workspace,
+		Engine:            a.engine,
+		ConfirmDangerous:  a.confirm,
+		AskUser:           a.askUser,
+		ExtraTools:        extra,
+		ApprovedReadDirs:  a.approvedReadDirs,
+		ApprovedWriteDirs: a.approvedWriteDirs,
+		DisableTask:       a.taskDisabled(),
+		ChildrenNestable:  a.childrenCanNest(),
+		AgentTypes:        a.agentDefs,
+		OnlyTools:         a.onlyTools,
+		DenyTools:         a.denyTools,
+		SendToMain:        a.sendToMain,
+		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
+			return a.runSubagent(ctx, req)
+		},
 	})
+	a.tools.inheritRuntimeState(prev)
 }
 
 // confirm dispatches a permission request to the active streaming turn's
@@ -1161,14 +1673,14 @@ func (a *Agent) modelUsesResponses(ctx context.Context) bool {
 	a.ensureModelMetadata(ctx)
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
-	return a.responsesModels[a.model]
+	return a.responsesModels[a.Model()]
 }
 
 // ProviderUsageAvailable reports whether the active model's provider exposes usage information.
 func (a *Agent) ProviderUsageAvailable() bool {
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
-	_, ok := a.providerUsageModels[a.model]
+	_, ok := a.providerUsageModels[a.Model()]
 	return ok
 }
 
@@ -1176,37 +1688,140 @@ func (a *Agent) providerUsageTarget(ctx context.Context) (providerUsageTarget, b
 	a.ensureModelMetadata(ctx)
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
-	target, ok := a.providerUsageModels[a.model]
+	target, ok := a.providerUsageModels[a.Model()]
 	return target, ok
 }
 
 // AgentStreamEvent is an event emitted during a streaming agent turn.
 // Matches tui.AgentEvent shape for interface compatibility.
 type AgentStreamEvent struct {
-	Type    string // "chunk", "tool_start", "tool_end", "done", "error"
-	Content string
-	Name    string
-	Args    string
-	Result  string
-	IsError bool
-	Iters   int
+	Type       string // "chunk", "tool_start", "tool_end", "done", "error", "subagent_start", "subagent_action", "subagent_end"
+	Content    string
+	Name       string
+	Args       string
+	Result     string
+	IsError    bool
+	Iters      int
+	ID         string // subagent id, correlating subagent_start/action/end events for one block
+	Background bool   // subagent runs detached from the spawning turn
+	Color      string // agent-type display color for the child's dot
+	AgentType  string // custom agent type (subagent_type) the child runs as
+	Interim    bool   // a subagent_delivered event carries a mid-task message, not a completion
 }
 
-func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...tui.ImageAttachment) <-chan any {
-	a.interacted = true
-	ch := make(chan any, 64)
-
-	// Wait for any prior turn's done signal so its interruption marker lands before this prompt;
-	// without it a fast resubmit could interleave turns and resume the abandoned task.
+// beginTurn chains this turn onto the per-agent turn queue so turns on the same
+// agent never overlap (they share a.messages/a.usage). It returns the previous
+// turn's done channel — wait on it before running — and a release func to call
+// when this turn finishes. The chain is set up synchronously so a rapid second
+// caller observes the updated turnDone.
+func (a *Agent) beginTurn() (prev <-chan struct{}, release func()) {
 	a.turnMu.Lock()
-	prevDone := a.turnDone
+	prev = a.turnDone
 	done := make(chan struct{})
 	a.turnDone = done
 	a.turnMu.Unlock()
+	return prev, func() { close(done) }
+}
+
+// tryBeginTurn claims the turn slot only when no turn is currently running, for a
+// caller that must reject rather than queue (a synchronous UI-loop command like
+// /compact). On success it installs this turn on the queue exactly like beginTurn,
+// so a rapid follow-up chains behind it, and returns its release. On a busy slot it
+// returns ok=false WITHOUT touching turnDone: installing then releasing a node we
+// never waited on would drop the live turn from the chain and let the next caller
+// run concurrently with it.
+func (a *Agent) tryBeginTurn() (release func(), ok bool) {
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	if a.turnDone != nil {
+		select {
+		case <-a.turnDone:
+		default:
+			return nil, false
+		}
+	}
+	done := make(chan struct{})
+	a.turnDone = done
+	return func() { close(done) }, true
+}
+
+// hasTool reports whether the agent's registry currently offers a tool.
+func (a *Agent) hasTool(name string) bool {
+	return a.currentTools().has(name)
+}
+
+// turnActive reports whether a turn is currently running on this agent.
+func (a *Agent) turnActive() bool {
+	a.turnMu.Lock()
+	done := a.turnDone
+	a.turnMu.Unlock()
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return false
+	default:
+		return true
+	}
+}
+
+// queueUserNote holds direction sent to this agent mid-turn until the next
+// clean model-call boundary; undelivered notes lead off the agent's next turn.
+func (a *Agent) queueUserNote(text string) {
+	a.notesMu.Lock()
+	a.pendingNotes = append(a.pendingNotes, text)
+	a.notesMu.Unlock()
+}
+
+// withdrawUserNote pulls back the trailing note when it matches text, for a
+// sender that discovers the turn it aimed at already ended.
+func (a *Agent) withdrawUserNote(text string) bool {
+	a.notesMu.Lock()
+	defer a.notesMu.Unlock()
+	if n := len(a.pendingNotes); n > 0 && a.pendingNotes[n-1] == text {
+		a.pendingNotes = a.pendingNotes[:n-1]
+		return true
+	}
+	return false
+}
+
+// hasPendingNotes reports whether direction queued for this agent is still
+// waiting for a turn boundary to deliver it.
+func (a *Agent) hasPendingNotes() bool {
+	a.notesMu.Lock()
+	defer a.notesMu.Unlock()
+	return len(a.pendingNotes) > 0
+}
+
+func (a *Agent) deliverPendingUserNotes() int {
+	a.notesMu.Lock()
+	notes := a.pendingNotes
+	a.pendingNotes = nil
+	a.notesMu.Unlock()
+	for _, n := range notes {
+		a.appendMessage(parallelworks.ChatMessage{
+			Role:    "user",
+			Content: directionFromMainMarker + "\n" + n,
+		})
+	}
+	return len(notes)
+}
+
+func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...tui.ImageAttachment) <-chan any {
+	a.interacted.Store(true)
+	ch := make(chan any, 64)
+
+	prevDone, release := a.beginTurn()
 
 	go func() {
 		defer close(ch)
-		defer close(done)
+		defer release()
+		if a.parentRoot != nil {
+			// A child idles hibernated between turns; LIFO puts this before
+			// release, inside the turn window.
+			defer a.hibernate()
+		}
 		if prevDone != nil {
 			<-prevDone
 		}
@@ -1216,13 +1831,33 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			a.turnConfirm = turnConfirmFunc(ctx, ch, a.ApprovePathsFromCommand)
 			defer func() { a.turnConfirm = nil }()
 		}
-		// Abandon sends on context cancellation so a full buffer never parks this goroutine.
+		// Abandon sends on cancellation so a full buffer never parks a sender.
+		// sendCtx has its own cancel so teardown can self-unwedge regardless of
+		// how the turn ctx is managed.
+		sendCtx, cancelSend := context.WithCancel(ctx)
 		send := func(ev AgentStreamEvent) {
 			select {
 			case ch <- ev:
-			case <-ctx.Done():
+			case <-sendCtx.Done():
 			}
 		}
+		// Subagent progress rides the same ordered channel as tool/confirm
+		// events; a send aborted by teardown reports false so the emitter can
+		// fall back to the out-of-band uiSend path instead of dropping the
+		// event. Teardown order (LIFO): cancelSend aborts any in-flight
+		// detached-child emit, THEN setSubagentEmit(nil) waits out the emit
+		// mutex, THEN close(ch) — so a blocked emitter can never wedge this
+		// goroutine and no emitter can ever send on the closed channel.
+		a.setSubagentEmit(func(ev AgentStreamEvent) bool {
+			select {
+			case ch <- ev:
+				return true
+			case <-sendCtx.Done():
+				return false
+			}
+		})
+		defer a.setSubagentEmit(nil)
+		defer cancelSend()
 		emit := turnEmitter{
 			onChunk: func(chunk string) {
 				send(AgentStreamEvent{Type: "chunk", Content: chunk})
@@ -1235,6 +1870,24 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			},
 		}
 		content, err := a.runTurn(ctx, userPrompt, emit, images)
+		// Direction queued mid-turn (a task_id follow-up delivered while the user
+		// prompts this child from the switcher) is drained only at a turn
+		// boundary; a text-only turn would otherwise strand it, since a finished
+		// child runs no further turn. Mirrors runChildTurn's continuation loop.
+		for err == nil && a.parentRoot != nil && !a.turnHitLimit && a.hasPendingNotes() {
+			var more string
+			more, err = a.runTurn(ctx, "", emit, nil)
+			if s := strings.TrimSpace(more); s != "" {
+				if strings.TrimSpace(content) == "" {
+					content = more
+				} else {
+					content += "\n\n" + more
+				}
+			}
+		}
+		// The TUI stops reading this channel after the terminal event; route
+		// subagent events out-of-band from here so none are lost in teardown.
+		a.setSubagentEmit(nil)
 		if err != nil {
 			// Record an interruption marker so the next prompt starts fresh.
 			if ctx.Err() != nil {
@@ -1251,16 +1904,20 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 
 // recordInterruption closes dangling tool calls (interrupt can land before the tool loop records results) then appends the interruption marker.
 func (a *Agent) recordInterruption() {
+	a.messagesMu.Lock()
+	var dangling []parallelworks.ToolCall
 	if n := len(a.messages); n > 0 {
 		if last := a.messages[n-1]; last.Role == "assistant" && len(last.ToolCalls) > 0 {
-			for _, tc := range last.ToolCalls {
-				a.appendMessage(parallelworks.ChatMessage{
-					Role:       "tool",
-					Content:    "Tool execution was interrupted by the user.",
-					ToolCallID: tc.ID,
-				})
-			}
+			dangling = last.ToolCalls
 		}
+	}
+	a.messagesMu.Unlock()
+	for _, tc := range dangling {
+		a.appendMessage(parallelworks.ChatMessage{
+			Role:       "tool",
+			Content:    "Tool execution was interrupted by the user.",
+			ToolCallID: tc.ID,
+		})
 	}
 	a.appendMessage(parallelworks.ChatMessage{
 		Role:    "assistant",
@@ -1269,10 +1926,12 @@ func (a *Agent) recordInterruption() {
 }
 
 func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
+	a.messagesMu.Lock()
 	a.messages = append(a.messages, msg)
+	a.messagesMu.Unlock()
 	if a.sessionId != "" {
 		a.ensureSessionHeader()
-		_ = AppendMessage(a.sessionId, msg)
+		_ = AppendMessageAs(a.sessionId, msg, a.messageAuthor(msg))
 	}
 }
 
@@ -1282,12 +1941,55 @@ func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
 func (a *Agent) persistUserMessage(msg parallelworks.ChatMessage) {
 	if a.sessionId != "" {
 		a.ensureSessionHeader()
-		_ = AppendMessage(a.sessionId, msg)
+		_ = AppendMessageAs(a.sessionId, msg, a.messageAuthor(msg))
 	}
 }
 
+// messageAuthor attributes a user-role message to the authenticated person
+// unless the harness or the main session's model wrote it.
+func (a *Agent) messageAuthor(msg parallelworks.ChatMessage) string {
+	if msg.Role != "user" || isSyntheticUserMessage(contentText(msg.Content)) {
+		return ""
+	}
+	return a.Username()
+}
+
+// Username returns the authenticated platform username once FetchUsername has
+// resolved it; empty until then. Children answer with the session root's, so
+// one fetch covers every window.
+func (a *Agent) Username() string {
+	a.usernameMu.Lock()
+	u := a.username
+	a.usernameMu.Unlock()
+	if u == "" && a.parentRoot != nil {
+		return a.parentRoot.Username()
+	}
+	return u
+}
+
+// FetchUsername resolves and caches the authenticated username via the whoami
+// endpoint; repeated calls return the cached value.
+func (a *Agent) FetchUsername(ctx context.Context) string {
+	if u := a.Username(); u != "" {
+		return u
+	}
+	client := a.currentClient()
+	if client == nil {
+		return ""
+	}
+	whoami, err := client.GetWhoami(ctx)
+	if err != nil || whoami == nil {
+		return ""
+	}
+	name := strings.TrimPrefix(*whoami, jwt.UserSubjectPrefix+":")
+	a.usernameMu.Lock()
+	a.username = name
+	a.usernameMu.Unlock()
+	return name
+}
+
 // turnConfirmFunc routes confirm requests through the turn channel with cancellation on both send and reply.
-func turnConfirmFunc(ctx context.Context, events chan<- any, approveDirs func(command string)) func(command, reason string) (bool, string) {
+func turnConfirmFunc(ctx context.Context, events chan<- any, approveDirs func(command, reason string)) func(command, reason string) (bool, string) {
 	return func(command, reason string) (bool, string) {
 		resp := make(chan tui.ConfirmResult, 1)
 		select {
@@ -1298,7 +2000,7 @@ func turnConfirmFunc(ctx context.Context, events chan<- any, approveDirs func(co
 		select {
 		case r := <-resp:
 			if r.Allowed && r.AllowDir && approveDirs != nil {
-				approveDirs(command)
+				approveDirs(command, reason)
 			}
 			return r.Allowed, r.DenyMessage
 		case <-ctx.Done():
@@ -1307,26 +2009,70 @@ func turnConfirmFunc(ctx context.Context, events chan<- any, approveDirs func(co
 	}
 }
 
-func (e AgentStreamEvent) GetType() string    { return e.Type }
-func (e AgentStreamEvent) GetContent() string { return e.Content }
-func (e AgentStreamEvent) GetName() string    { return e.Name }
-func (e AgentStreamEvent) GetArgs() string    { return e.Args }
-func (e AgentStreamEvent) GetResult() string  { return e.Result }
-func (e AgentStreamEvent) GetIsError() bool   { return e.IsError }
-func (e AgentStreamEvent) GetIters() int      { return e.Iters }
+// A renamed or dropped getter would silently break readNextAgentEvent's
+// structural decode; pin the shape at compile time.
+var _ tui.StreamEvent = AgentStreamEvent{}
 
-func (a *Agent) ApprovePathsFromCommand(command string) {
-	// An outside-workspace read approval must not become a Bash write approval.
-	if path, ok := strings.CutPrefix(command, readFileConfirmPrefix); ok {
-		for _, t := range a.tools.tools {
-			if rf, ok := t.(*ReadFileTool); ok {
-				rf.approveDir(filepath.Dir(path))
+func (e AgentStreamEvent) GetType() string      { return e.Type }
+func (e AgentStreamEvent) GetContent() string   { return e.Content }
+func (e AgentStreamEvent) GetName() string      { return e.Name }
+func (e AgentStreamEvent) GetArgs() string      { return e.Args }
+func (e AgentStreamEvent) GetResult() string    { return e.Result }
+func (e AgentStreamEvent) GetIsError() bool     { return e.IsError }
+func (e AgentStreamEvent) GetIters() int        { return e.Iters }
+func (e AgentStreamEvent) GetID() string        { return e.ID }
+func (e AgentStreamEvent) GetBackground() bool  { return e.Background }
+func (e AgentStreamEvent) GetColor() string     { return e.Color }
+func (e AgentStreamEvent) GetAgentType() string { return e.AgentType }
+func (e AgentStreamEvent) GetInterim() bool     { return e.Interim }
+
+// approvalRoot is what a file approval covers: the file's directory, so
+// sibling accesses don't re-prompt. Directly under the home directory (or a
+// path above it, or a filesystem root) the subtree would be nearly everything
+// the user owns, so the grant narrows to the file itself.
+func approvalRoot(path string) string {
+	dir := filepath.Dir(path)
+	if dir == filepath.Dir(dir) {
+		return path
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if dir == home || strings.HasPrefix(home+string(filepath.Separator), dir+string(filepath.Separator)) {
+			return path
+		}
+	}
+	return dir
+}
+
+func (a *Agent) ApprovePathsFromCommand(command, reason string) {
+	tools := a.currentTools().snapshot()
+	// Only a genuine file-tool confirm carries this reason; a Bash command whose
+	// text merely starts with "WriteFile " must not be routed to a write grant.
+	if reason == outsideFileConfirmReason {
+		if path, ok := strings.CutPrefix(command, readFileConfirmPrefix); ok {
+			for _, t := range tools {
+				if rf, ok := t.(*ReadFileTool); ok {
+					rf.approveDir(approvalRoot(path))
+					return
+				}
+			}
+			return
+		}
+		for _, prefix := range []string{"WriteFile ", "EditFile "} {
+			if path, ok := strings.CutPrefix(command, prefix); ok {
+				for _, t := range tools {
+					switch w := t.(type) {
+					case *WriteFileTool:
+						w.approveDir(approvalRoot(path))
+					case *EditFileTool:
+						w.approveDir(approvalRoot(path))
+					}
+				}
 				return
 			}
 		}
 		return
 	}
-	for _, t := range a.tools.tools {
+	for _, t := range tools {
 		if bash, ok := t.(*BashTool); ok {
 			bash.recordApprovedPaths(command)
 			return
@@ -1372,7 +2118,7 @@ func (a *Agent) sessionHeader() *Session {
 		}
 	}
 	a.session.Id = a.sessionId
-	a.session.Model = a.model
+	a.session.Model = a.Model()
 	a.session.Workspace = a.workspace
 	if a.session.CreatedAt.IsZero() {
 		a.session.CreatedAt = time.Now()
@@ -1433,6 +2179,26 @@ func (a *Agent) WaitForTurn() {
 	}
 }
 
+// WaitForTurnTimeout is WaitForTurn with a deadline, reporting whether the turn
+// finished. Session close uses it so a child turn whose only canceler is a gone
+// TUI window (a switcher-started turn) can't hang the process on exit.
+func (a *Agent) WaitForTurnTimeout(d time.Duration) bool {
+	a.turnMu.Lock()
+	done := a.turnDone
+	a.turnMu.Unlock()
+	if done == nil {
+		return true
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-t.C:
+		return false
+	}
+}
+
 // ResumeSession loads a saved session into the agent; the system prompt is rebuilt rather than stored.
 func (a *Agent) ResumeSession(id string) error {
 	session, messages, err := LoadSession(id)
@@ -1447,24 +2213,45 @@ func (a *Agent) ResumeSession(id string) error {
 // caller that just read the file (e.g. the resume path) doesn't parse it twice.
 func (a *Agent) ResumeLoadedSession(session *Session, messages []parallelworks.ChatMessage) {
 	a.WaitForTurn()
+	// Adopting another conversation abandons this one's children; a surviving
+	// background child would deliver its result into the resumed session.
+	a.ClearSubagents()
 	a.sessionId = session.Id
+	// Restart the adopted session's retention clock: nothing else writes the
+	// file until the first new turn, and a sweep must not see a stale mtime.
+	TouchSession(session.Id)
 	a.SeedSessionHeader(session)
 	if session.Model != "" {
+		a.modelMu.Lock()
 		a.model = session.Model
+		a.modelMu.Unlock()
 	}
-	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(a.workspace, a.engine.Mode(), a.tools)}
+	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(a.workspace, a.engine.Mode(), a.currentTools()) + a.systemPromptSuffix}
+	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
-	a.usage = &UsageTracker{}
-	a.disableTools = a.disableToolsCfg
-	a.interacted = true
+	a.messagesMu.Unlock()
+	a.usage.Reset()
+	a.setToolsDisabled(a.disableToolsCfg)
+	a.interacted.Store(true)
+	a.rehydrateSubagents()
 }
 
 func (a *Agent) Interacted() bool {
-	return a.interacted
+	return a.interacted.Load()
 }
 
 // ConversationHistory returns the current conversation as display items, omitting the system message.
+// A hibernated child answers with a read-only (cached) peek at its session
+// file — a view never materializes the buffer; only a turn (wake in runTurn)
+// does.
 func (a *Agent) ConversationHistory() []tui.HistoryItem {
+	a.messagesMu.Lock()
+	defer a.messagesMu.Unlock()
+	if a.hibernated {
+		if msgs := a.hibernatedMessagesLocked(); msgs != nil {
+			return messagesToHistory(msgs)
+		}
+	}
 	return messagesToHistory(a.messages)
 }
 
@@ -1485,7 +2272,16 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 	for _, msg := range messages {
 		switch msg.Role {
 		case "user":
-			items = append(items, tui.HistoryItem{Kind: "user", Text: stripFileRefContents(contentText(msg.Content))})
+			text := stripFileRefContents(contentText(msg.Content))
+			if isSubagentNotice(text) {
+				// Delivered subagent results and interim messages are
+				// harness-authored; rendering them as the person's own words
+				// misattributes them. (Recorded ! blocks are skipped later.)
+				items = append(items, tui.HistoryItem{Kind: "notice", Text: text})
+				continue
+			}
+			text, fromMain := splitMainMarker(text)
+			items = append(items, tui.HistoryItem{Kind: "user", Text: text, FromMain: fromMain})
 		case "assistant":
 			if text := contentText(msg.Content); strings.TrimSpace(text) != "" {
 				items = append(items, tui.HistoryItem{Kind: "assistant", Text: text})
@@ -1506,6 +2302,17 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 func stripFileRefContents(text string) string {
 	before, _, _ := strings.Cut(text, fileRefContentsMarker)
 	return before
+}
+
+// splitMainMarker strips the main-session authorship marker from a user message
+// destined for a child, reporting whether one was present.
+func splitMainMarker(text string) (string, bool) {
+	for _, marker := range mainAuthoredMarkers {
+		if rest, ok := strings.CutPrefix(text, marker); ok {
+			return strings.TrimPrefix(rest, "\n"), true
+		}
+	}
+	return text, false
 }
 
 // LoadInputHistory returns prompts previously submitted in this workspace.
@@ -1557,7 +2364,7 @@ func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, er
 	if ctx.Err() != nil {
 		return output, err
 	}
-	a.interacted = true
+	a.interacted.Store(true)
 	a.appendMessage(parallelworks.ChatMessage{
 		Role:    "user",
 		Content: fmt.Sprintf("<shell-input>%s</shell-input>\n<shell-stdout>%s</shell-stdout>", command, output),
@@ -1577,7 +2384,7 @@ func (a *Agent) RecordCommandOutput(name, args, output string) {
 	if args != "" {
 		cmd += " " + args
 	}
-	a.interacted = true
+	a.interacted.Store(true)
 	a.appendMessage(parallelworks.ChatMessage{
 		Role:    "user",
 		Content: fmt.Sprintf("<command-input>%s</command-input>\n<command-stdout>%s</command-stdout>", cmd, output),

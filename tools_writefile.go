@@ -12,6 +12,7 @@ import (
 // WriteFileTool writes content to a file, creating parent directories as needed.
 type WriteFileTool struct {
 	workspace string
+	outsideWriteAuth
 }
 
 type writeFileArgs struct {
@@ -53,7 +54,9 @@ func (t *WriteFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (str
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 	if err != nil {
-		return "", err
+		if msg, ok := t.authorizeOutsideWrite(t.Name(), resolved); !ok {
+			return msg, nil
+		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(resolved), 0o755); err != nil {

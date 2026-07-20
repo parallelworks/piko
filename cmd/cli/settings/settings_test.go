@@ -2,8 +2,10 @@ package settings
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -58,7 +60,7 @@ func TestAttributionEnabled(t *testing.T) {
 }
 
 // xdgHome points HOME at a fresh temp dir and clears XDG overrides so settings
-// resolve under <home>/.config/agents deterministically.
+// resolve under <home>/.config deterministically.
 func xdgHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
@@ -83,6 +85,16 @@ func writeJSON(t *testing.T, path string, v any) {
 	}
 }
 
+func writeText(t *testing.T, path, contents string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMigratesLegacyCodeKey(t *testing.T) {
 	home := xdgHome(t)
 	// Merged pw code stored its config under the `code` key in the shared pw file.
@@ -97,8 +109,8 @@ func TestMigratesLegacyCodeKey(t *testing.T) {
 		t.Fatalf("legacy code settings not migrated: %+v", got)
 	}
 
-	if _, err := os.Stat(filepath.Join(home, ".config", "agents", "settings.json")); err != nil {
-		t.Fatalf("agents settings not created on migration: %v", err)
+	if _, err := os.Stat(filepath.Join(home, ".config", "pw", "code.json")); err != nil {
+		t.Fatalf("pw code settings not created on migration: %v", err)
 	}
 
 	// The code key is stripped from the pw file; sibling keys survive.
@@ -120,7 +132,7 @@ func TestMigratesLegacyCodeKey(t *testing.T) {
 
 func TestLoadFromXDG(t *testing.T) {
 	home := xdgHome(t)
-	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"),
+	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"),
 		map[string]any{"allocation": "alloc-1"})
 
 	if got := LoadCode(); got.Allocation != "alloc-1" {
@@ -130,14 +142,14 @@ func TestLoadFromXDG(t *testing.T) {
 
 func TestSaveWritesXDGAndPreservesUnmodeled(t *testing.T) {
 	home := xdgHome(t)
-	path := filepath.Join(home, ".config", "agents", "settings.json")
+	path := filepath.Join(home, ".config", "pw", "code.json")
 	writeJSON(t, path, map[string]any{"future": 1})
 
 	SaveCodeModel("claude-sonnet-4-6")
 
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("settings not written to XDG: %v", err)
+		t.Fatalf("settings not written to the pw namespace: %v", err)
 	}
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -153,7 +165,7 @@ func TestSaveWritesXDGAndPreservesUnmodeled(t *testing.T) {
 
 func TestSaveCodeModelAtNullFile(t *testing.T) {
 	home := xdgHome(t)
-	path := filepath.Join(home, ".config", "agents", "settings.json")
+	path := filepath.Join(home, ".config", "pw", "code.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -168,10 +180,243 @@ func TestSaveCodeModelAtNullFile(t *testing.T) {
 	}
 }
 
+// The rename installs a new inode, so a user who tightened the file's mode must
+// not have it silently widened back to 0644 by the next save.
+func TestSaveCodePreservesFileMode(t *testing.T) {
+	home := xdgHome(t)
+	path := filepath.Join(home, ".config", "pw", "code.json")
+	writeJSON(t, path, map[string]any{"model": "m"})
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	SaveCodeAllocation("alloc-1")
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("mode = %v, want 0600", got)
+	}
+}
+
+// Concurrent saves must never leave a partial file or a stray temp file behind:
+// a shared temp name lets two writers interleave and rename corrupt JSON in.
+func TestConcurrentSavesLeaveValidSettings(t *testing.T) {
+	home := xdgHome(t)
+	dir := filepath.Join(home, ".config", "pw")
+
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			SaveCodeModel(fmt.Sprintf("model-%d", i))
+			SaveCodeSubagentDepth(i + 1)
+		})
+	}
+	wg.Wait()
+
+	got := LoadCode()
+	if got.Model == "" || got.SubagentDepth == 0 {
+		t.Fatalf("concurrent saves lost the settings: %+v", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "code.json" {
+			t.Errorf("temp file left behind: %s", e.Name())
+		}
+	}
+}
+
+// The pointer-backed toggles default to their unset behavior and round-trip
+// through the save/load cycle in both directions.
+func TestCodeSettingsToggleDefaults(t *testing.T) {
+	on, off := true, false
+	cases := []struct {
+		name  string
+		get   func(CodeSettings) bool
+		set   func(*CodeSettings, *bool)
+		unset bool
+	}{
+		{"subagents disabled", CodeSettings.SubagentsDisabled,
+			func(c *CodeSettings, v *bool) { c.DisableSubagents = v }, false},
+		{"mouse clicks", CodeSettings.MouseClicksEnabled,
+			func(c *CodeSettings, v *bool) { c.MouseClicks = v }, false},
+		{"auto scroll", CodeSettings.AutoScrollEnabled,
+			func(c *CodeSettings, v *bool) { c.AutoScroll = v }, true},
+		{"reduce motion", CodeSettings.ReduceMotionEnabled,
+			func(c *CodeSettings, v *bool) { c.ReduceMotion = v }, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var c CodeSettings
+			if got := tc.get(c); got != tc.unset {
+				t.Errorf("unset = %v, want %v", got, tc.unset)
+			}
+			tc.set(&c, &on)
+			if !tc.get(c) {
+				t.Error("explicitly on did not report on")
+			}
+			tc.set(&c, &off)
+			if tc.get(c) {
+				t.Error("explicitly off did not report off")
+			}
+		})
+	}
+}
+
+func TestSaveCodeSettersRoundTrip(t *testing.T) {
+	xdgHome(t)
+
+	SaveCodeDisableSubagents(true)
+	SaveCodeSubagentModel("me:openai/gpt-5.2")
+	SaveCodeSubagentConcurrency(4)
+	SaveCodeSubagentDepth(3)
+	SaveCodeSessionRetentionDays(7)
+	SaveCodeMouseClicks(true)
+	SaveCodeReduceMotion(true)
+	SaveCodeAllowedTools([]string{"ReadFile", "GrepSearch"})
+
+	got := LoadCode()
+	if !got.SubagentsDisabled() || !got.MouseClicksEnabled() || !got.ReduceMotionEnabled() {
+		t.Errorf("toggles not persisted: %+v", got)
+	}
+	if got.SubagentModel != "me:openai/gpt-5.2" || got.SubagentConcurrency != 4 || got.SubagentDepth != 3 || got.SessionRetentionDays != 7 {
+		t.Errorf("subagent/retention settings not persisted: %+v", got)
+	}
+	if len(got.AllowedTools) != 2 {
+		t.Errorf("allowed tools not persisted: %+v", got.AllowedTools)
+	}
+
+	// Clearing the last rule must drop the key, not leave the old list behind.
+	SaveCodeAllowedTools(nil)
+	if tools := LoadCode().AllowedTools; len(tools) != 0 {
+		t.Errorf("cleared allow list lingered: %v", tools)
+	}
+
+	SaveCodeDisableSubagents(false)
+	if LoadCode().SubagentsDisabled() {
+		t.Error("re-enabling subagents did not persist")
+	}
+}
+
 func TestLoadNeither(t *testing.T) {
 	xdgHome(t)
 	got := LoadCode()
 	if got.Model != "" || got.Allocation != "" || got.PermissionMode != "" || len(got.AllowedTools) != 0 {
 		t.Fatalf("expected empty settings, got %+v", got)
+	}
+}
+
+// pw code settings live under pw's own namespace: they hold Parallel Works
+// preferences (allocation, pw-addressed model), not anything cross-tool.
+func TestFilePathIsPWNamespaced(t *testing.T) {
+	home := xdgHome(t)
+	path, err := FilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, ".config", "pw", "code.json")
+	if path != want {
+		t.Fatalf("settings path = %q, want %q", path, want)
+	}
+}
+
+// Settings written to the vendor-neutral agents dir migrate into pw's
+// namespace, and the portable definitions beside them are left alone.
+func TestMigrateFromAgentsDir(t *testing.T) {
+	home := xdgHome(t)
+	agentsSettings := filepath.Join(home, ".config", "agents", "settings.json")
+	writeJSON(t, agentsSettings, map[string]any{"allocation": "team-alloc", "model": "me:codex/x"})
+	// Portable definitions that must survive the move.
+	defPath := filepath.Join(home, ".config", "agents", "agents", "scout.md")
+	if err := os.MkdirAll(filepath.Dir(defPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(defPath, []byte("---\nname: scout\n---\nbody\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := LoadCode()
+	if got.Allocation != "team-alloc" || got.Model != "me:codex/x" {
+		t.Fatalf("settings not migrated: %+v", got)
+	}
+	// The neutral dir is a shared convention: another tool may own this file
+	// on a machine where pw never wrote it, so migration copies, never deletes.
+	if _, err := os.Stat(agentsSettings); err != nil {
+		t.Errorf("old neutral settings.json must be left in place: %v", err)
+	}
+	if _, err := os.Stat(defPath); err != nil {
+		t.Errorf("portable agent definitions must stay in the neutral dir: %v", err)
+	}
+}
+
+// The neutral dir is shared, so the file there may be empty, corrupt, or owned
+// by another tool. Adopting it anyway would report a successful migration and
+// strand the user's real settings in the shared pw file forever.
+func TestMigrateFromAgentsDirIgnoresUnusableFile(t *testing.T) {
+	cases := []struct{ name, contents string }{
+		{"corrupt", "{not json"},
+		{"empty file", ""},
+		{"empty object", "{}"},
+		{"json null", "null"},
+		{"foreign tool", `{"theme":"dark","editor":"vim"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := xdgHome(t)
+			writeText(t, filepath.Join(home, ".config", "agents", settingsFileName), tc.contents)
+			writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName),
+				map[string]any{"code": map[string]any{"allocation": "real-alloc"}})
+
+			if got := LoadCode(); got.Allocation != "real-alloc" {
+				t.Fatalf("shared pw settings lost to an unusable neutral file: %+v", got)
+			}
+		})
+	}
+}
+
+// With both sources present and the neutral one usable, it wins.
+func TestMigrateFromAgentsDirWinsOverSharedSettings(t *testing.T) {
+	home := xdgHome(t)
+	writeJSON(t, filepath.Join(home, ".config", "agents", settingsFileName),
+		map[string]any{"allocation": "neutral-alloc"})
+	writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName),
+		map[string]any{"code": map[string]any{"allocation": "shared-alloc"}})
+
+	if got := LoadCode(); got.Allocation != "neutral-alloc" {
+		t.Fatalf("neutral settings should take precedence: %+v", got)
+	}
+}
+
+// The original layout — a `code` key inside the shared pw settings file — still
+// migrates for users who never hit the neutral location.
+func TestMigrateFromSharedPWSettings(t *testing.T) {
+	home := xdgHome(t)
+	shared := filepath.Join(home, ".config", "pw", "settings.json")
+	writeJSON(t, shared, map[string]any{
+		"code":    map[string]any{"allocation": "legacy-alloc"},
+		"context": "keep-me",
+	})
+
+	if got := LoadCode(); got.Allocation != "legacy-alloc" {
+		t.Fatalf("legacy code key not migrated: %+v", got)
+	}
+	data, err := os.ReadFile(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, still := raw["code"]; still {
+		t.Error("code key should be stripped from the shared pw settings file")
+	}
+	if raw["context"] != "keep-me" {
+		t.Error("migration must not disturb other pw settings")
 	}
 }

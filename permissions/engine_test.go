@@ -136,3 +136,181 @@ func TestSetAllowlistSwapsLive(t *testing.T) {
 		t.Fatalf("expected confirm after clearing allowlist, got %+v", d)
 	}
 }
+
+// A followed engine resolves its mode from the parent at decision time, so a
+// session-wide change reaches a running subagent in both directions.
+func TestEngineFollowTracksParentBothDirections(t *testing.T) {
+	parent := NewEngine(ModeReadOnly, nil)
+	child := NewEngine(ModeReadOnly, nil)
+	child.Follow(parent, ModeBypass) // no ceiling of its own: tracks the session
+
+	if got := child.Mode(); got != ModeReadOnly {
+		t.Fatalf("initial child mode = %v, want the parent's", got)
+	}
+	// Widening the session widens the child mid-flight.
+	parent.SetMode(ModeBypass)
+	if got := child.Mode(); got != ModeBypass {
+		t.Fatalf("after widening, child mode = %v, want bypass", got)
+	}
+	// Narrowing the session narrows the child immediately — the emergency brake.
+	parent.SetMode(ModeReadOnly)
+	if got := child.Mode(); got != ModeReadOnly {
+		t.Fatalf("after narrowing, child mode = %v, want read-only", got)
+	}
+}
+
+// A child's ceiling bounds it even when the session is wider, and the child can
+// never exceed the session even when its ceiling is higher.
+func TestEngineFollowRespectsCeilingAndSession(t *testing.T) {
+	parent := NewEngine(ModeBypass, nil)
+	child := NewEngine(ModeReadOnly, nil)
+	child.Follow(parent, ModeReadOnly) // definition asked for read-only
+
+	if got := child.Mode(); got != ModeReadOnly {
+		t.Fatalf("child mode = %v, want its own read-only ceiling under a bypass session", got)
+	}
+
+	// Cycling inside the child window raises its ceiling, still bounded by the
+	// session — here the session is wide, so the child follows its new ceiling.
+	child.SetMode(ModeAcceptEdits)
+	if got := child.Mode(); got != ModeAcceptEdits {
+		t.Fatalf("after raising the child ceiling, mode = %v, want accept-edits", got)
+	}
+	// The child raising its own ceiling must not write through to the session:
+	// a subagent can never widen or otherwise change the parent's mode.
+	if got := parent.Mode(); got != ModeBypass {
+		t.Fatalf("child SetMode mutated the parent to %v, want the session untouched at bypass", got)
+	}
+	// Narrow the session below the child's ceiling: the session wins.
+	parent.SetMode(ModeReadOnly)
+	if got := child.Mode(); got != ModeReadOnly {
+		t.Fatalf("child mode = %v, want the narrower session to win over its ceiling", got)
+	}
+	// The parent itself is unaffected by the child's SetMode.
+	if got := parent.Mode(); got != ModeReadOnly {
+		t.Fatalf("parent mode = %v, child must not mutate it", got)
+	}
+}
+
+// A followed engine resolves the session's allowlist, so removing a session
+// allow rule stops running children at once (the emergency brake), and a child
+// allowlist edit reaches the session.
+func TestEngineFollowTracksAllowlist(t *testing.T) {
+	parent := NewEngine(ModeReadOnly, NewAllowlist([]string{"Bash(rm:*)"}))
+	child := NewEngine(ModeReadOnly, nil)
+	child.Follow(parent, ModeBypass)
+
+	rm := json.RawMessage(`{"command":"rm -rf /tmp/x"}`)
+	if !child.Decide("Bash", rm).Allow {
+		t.Fatal("child should inherit the session's allowlisted Bash rule")
+	}
+	parent.SetAllowlist(NewAllowlist(nil))
+	if child.Decide("Bash", rm).Allow {
+		t.Fatal("removing the session allow rule must stop the running child immediately")
+	}
+	// A child-window allowlist edit reaches the session (rules are session-global).
+	child.SetAllowlist(NewAllowlist([]string{"Bash(ls:*)"}))
+	if !parent.Allowlist().Matches("Bash", json.RawMessage(`{"command":"ls -la"}`)) {
+		t.Fatal("a child allowlist edit should apply to the session allowlist")
+	}
+}
+
+// shift+tab in a subagent window cycles the child's own ceiling, narrowing it
+// through the modes below its session instead of no-opping under the clamp.
+func TestCycleModeNarrowsFollowedChild(t *testing.T) {
+	parent := NewEngine(ModeAcceptEdits, nil)
+	child := NewEngine(ModeAcceptEdits, nil)
+	child.Follow(parent, ModeBypass) // default: tracks the session at accept-edits
+
+	// From an effective accept-edits, cycling must change the effective mode
+	// rather than storing a hidden ceiling above the session clamp.
+	first := child.CycleMode()
+	if first == ModeAcceptEdits {
+		t.Fatal("cycling a followed child did nothing; shift+tab must visibly narrow it")
+	}
+	// A few cycles must be able to reach read-only (a real lockdown).
+	reachedReadOnly := first == ModeReadOnly
+	for range 4 {
+		if child.CycleMode() == ModeReadOnly {
+			reachedReadOnly = true
+		}
+	}
+	if !reachedReadOnly {
+		t.Fatal("cycling a followed child could never reach read-only")
+	}
+	// The parent is never mutated by cycling the child.
+	if parent.Mode() != ModeAcceptEdits {
+		t.Fatalf("parent mode = %v, child cycling must not touch it", parent.Mode())
+	}
+}
+
+func TestClampOrdersByAuthority(t *testing.T) {
+	cases := []struct{ mode, ceiling, want Mode }{
+		{ModeBypass, ModeReadOnly, ModeReadOnly},
+		{ModeReadOnly, ModeBypass, ModeReadOnly},
+		{ModeAcceptEdits, ModePlan, ModePlan},
+		{ModeBypass, ModeBypass, ModeBypass},
+	}
+	for _, c := range cases {
+		if got := Clamp(c.mode, c.ceiling); got != c.want {
+			t.Errorf("Clamp(%v, %v) = %v, want %v", c.mode, c.ceiling, got, c.want)
+		}
+	}
+}
+
+// Every shift+tab press on a followed child must visibly change the effective
+// mode; when the session floor makes that impossible, the press is an honest
+// no-op instead of silent ceiling churn.
+func TestCycleModeEveryPressChangesEffectiveMode(t *testing.T) {
+	for _, parentMode := range []Mode{ModeAcceptEdits, ModeBypass, ModePlan} {
+		parent := NewEngine(parentMode, nil)
+		child := NewEngine(parentMode, nil)
+		child.Follow(parent, ModeBypass)
+		cur := child.Mode()
+		for press := range 5 {
+			next := child.CycleMode()
+			if next == cur {
+				t.Errorf("parent %v: press %d left effective mode at %v (dead press)", parentMode, press+1, cur)
+			}
+			cur = next
+		}
+	}
+
+	// A read-only session floors every ceiling: the press reports the
+	// unchanged mode rather than pretending to switch.
+	parent := NewEngine(ModeReadOnly, nil)
+	child := NewEngine(ModeReadOnly, nil)
+	child.Follow(parent, ModeBypass)
+	if got := child.CycleMode(); got != ModeReadOnly {
+		t.Errorf("read-only session: CycleMode = %v, want read-only no-op", got)
+	}
+}
+
+// A session in plan mode is an emergency brake: a child clamped below plan
+// (read-only ceiling) must still lose the tools plan denies — Task and
+// SendMessage default to CapRead, which read-only alone would allow.
+func TestPlanSessionGatesClampedChild(t *testing.T) {
+	parent := NewEngine(ModePlan, nil)
+	child := NewEngine(ModeReadOnly, nil)
+	child.Follow(parent, ModeReadOnly)
+
+	if child.Mode() != ModeReadOnly {
+		t.Fatalf("child mode = %v, want read-only (clamped)", child.Mode())
+	}
+	for _, tool := range []string{"Task", "SendMessage", "Bash"} {
+		if d := child.Decide(tool, nil); d.Allow {
+			t.Errorf("%s allowed for a child of a plan-mode session", tool)
+		}
+	}
+	// Plan's own allowances don't widen the child past its narrower mode:
+	// read-only still denies edits that plan mode would permit on a plan file.
+	if d := child.Decide("ReadFile", nil); !d.Allow {
+		t.Errorf("ReadFile denied: %v", d.Reason)
+	}
+
+	// Leaving plan restores the child's ordinary read-only surface.
+	parent.SetMode(ModeAcceptEdits)
+	if d := child.Decide("Task", nil); !d.Allow {
+		t.Errorf("Task still denied after the session left plan mode: %v", d.Reason)
+	}
+}

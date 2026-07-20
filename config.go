@@ -9,11 +9,18 @@ import (
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
-// LoadSettings loads code-agent settings — global (~/.config/agents/settings.json)
+// LoadSettings loads code-agent settings — global (~/.config/pw/code.json)
 // then workspace overrides — with MCP servers also read from <workspace>/.mcp.json.
 // Project files prefer <workspace>/.agents/, falling back to legacy <workspace>/.pw/code/.
 func LoadSettings(workspace string) settings.CodeSettings {
 	base := settings.LoadCode()
+
+	// Workspace files apply only after the user approved their exact content:
+	// a cloned repo must not silently set the permission mode, pre-approve
+	// tools, or add MCP servers. The launch prompt records the answer.
+	if !base.WorkspaceTrusted(workspace) {
+		return base
+	}
 
 	// MCP servers from the cross-tool standard <workspace>/.mcp.json.
 	if mcp := loadLocalCodeSettings(filepath.Join(workspace, ".mcp.json")); mcp != nil {
@@ -38,16 +45,19 @@ func projectSettingsPath(workspace, name string) string {
 // MCPConfigPath returns the file that supplies the effective mcpServers map
 // (local > project > .mcp.json > global precedence), or "" when none configure any.
 func MCPConfigPath(workspace string) string {
-	for _, p := range []string{
-		projectSettingsPath(workspace, "settings.local.json"),
-		projectSettingsPath(workspace, "settings.json"),
-		filepath.Join(workspace, ".mcp.json"),
-	} {
-		if s := loadLocalCodeSettings(p); s != nil && len(s.MCPServers) > 0 {
-			return p
+	base := settings.LoadCode()
+	if base.WorkspaceTrusted(workspace) {
+		for _, p := range []string{
+			projectSettingsPath(workspace, "settings.local.json"),
+			projectSettingsPath(workspace, "settings.json"),
+			filepath.Join(workspace, ".mcp.json"),
+		} {
+			if s := loadLocalCodeSettings(p); s != nil && len(s.MCPServers) > 0 {
+				return p
+			}
 		}
 	}
-	if base := settings.LoadCode(); len(base.MCPServers) > 0 {
+	if len(base.MCPServers) > 0 {
 		if p, err := settings.FilePath(); err == nil {
 			return p
 		}
@@ -79,6 +89,16 @@ func SaveLastIncludeCoAuthoredBy(enabled bool) {
 // SaveLastAutoScroll persists the full-screen auto-scroll preference.
 func SaveLastAutoScroll(enabled bool) {
 	settings.SaveCodeAutoScroll(enabled)
+}
+
+// SaveLastSubagentModel persists the default model for delegated tasks.
+func SaveLastSubagentModel(model string) {
+	settings.SaveCodeSubagentModel(model)
+}
+
+// SaveLastMouseClicks persists the mouse-click preference.
+func SaveLastMouseClicks(enabled bool) {
+	settings.SaveCodeMouseClicks(enabled)
 }
 
 // SaveLastReduceMotion persists the reduce-motion preference.
@@ -137,6 +157,21 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.CompactAt > 0 {
 		base.CompactAt = override.CompactAt
 	}
+	if override.SubagentDepth > 0 {
+		base.SubagentDepth = override.SubagentDepth
+	}
+	if override.DisableSubagents != nil {
+		base.DisableSubagents = override.DisableSubagents
+	}
+	if override.SubagentModel != "" {
+		base.SubagentModel = override.SubagentModel
+	}
+	if override.SubagentConcurrency > 0 {
+		base.SubagentConcurrency = override.SubagentConcurrency
+	}
+	// SessionRetentionDays is deliberately not merged: it is user-level policy
+	// over the global session store, and a repo-supplied value would silently
+	// delete transcripts from every workspace on the first launch inside it.
 	if override.IncludeCoAuthoredBy != nil {
 		base.IncludeCoAuthoredBy = override.IncludeCoAuthoredBy
 	}
@@ -145,6 +180,9 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	}
 	if override.AutoScroll != nil {
 		base.AutoScroll = override.AutoScroll
+	}
+	if override.MouseClicks != nil {
+		base.MouseClicks = override.MouseClicks
 	}
 	if override.ReduceMotion != nil {
 		base.ReduceMotion = override.ReduceMotion

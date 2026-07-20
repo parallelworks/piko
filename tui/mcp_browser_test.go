@@ -279,13 +279,15 @@ func TestFSMCPBrowser(t *testing.T) {
 	}
 }
 
+// A healthy MCP connection is silent (status lives in /mcp, ecosystem parity);
+// only a failed server announces itself.
 func TestFSMCPStatusNotice(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	mm, _ := m.Update(MCPStatusMsg{Server: "alpha", ToolCount: 3})
 	m = mm.(FSModel)
-	if v := m.View().Content; !strings.Contains(v, "MCP alpha connected") {
-		t.Fatalf("connect notice missing from transcript:\n%s", v)
+	if v := m.View().Content; strings.Contains(v, "alpha") {
+		t.Fatalf("successful connect printed a notice:\n%s", v)
 	}
 	mm, _ = m.Update(MCPStatusMsg{Server: "beta", Err: errors.New("boom")})
 	m = mm.(FSModel)
@@ -337,7 +339,7 @@ func TestMCPPromptCommandDispatch(t *testing.T) {
 
 	// A failed resolution returns to ready with an error notice.
 	m.state = stateLoadingPrompt
-	m.cancelTurn = nil
+	m.cur().cancelTurn = nil
 	mm, _ = m.Update(mcpPromptResultMsg{err: errors.New("boom"), gen: m.mcpPromptGen})
 	m = mm.(FSModel)
 	if m.state != stateReady {

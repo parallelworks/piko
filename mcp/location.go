@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	scopeUser    = "user"    // ~/.config/agents/settings.json
+	scopeUser    = "user"    // ~/.config/pw/code.json
 	scopeProject = "project" // <ws>/.mcp.json (cross-tool standard)
 	scopeAgents  = "agents"  // <ws>/.agents/settings.json
 	scopeLocal   = "local"   // <ws>/.agents/settings.local.json
