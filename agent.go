@@ -630,6 +630,13 @@ func (a *Agent) Messages() []parallelworks.ChatMessage {
 	return a.messages
 }
 
+// MessageCount returns the number of messages in the current history.
+func (a *Agent) MessageCount() int {
+	a.messagesMu.Lock()
+	defer a.messagesMu.Unlock()
+	return len(a.messages)
+}
+
 // snapshotMessages clones the history while still under the message lock, so a
 // reader on another goroutine (a detached fork seeding itself) never races the
 // turn's in-place edits to the live elements.

@@ -313,6 +313,25 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// turn owns the history, so the message waits for the turn to end
 		// exactly like one typed during a streaming turn.
 		if m.state == stateStreaming || m.state == stateToolExec || (m.state == stateReady && m.cur().turnInFlight()) {
+			// Read-only slash commands (e.g. /cost, /status) display information
+			// without touching session state, so they run immediately during the
+			// root's own turn. A viewed child's input still queues so it records
+			// into that child once its delegated task finishes.
+			if m.state != stateReady && strings.HasPrefix(text, "/") {
+				parts := strings.SplitN(text[1:], " ", 2)
+				cmdName := parts[0]
+				if readOnlySlashCommands[cmdName] {
+					cmdArgs := ""
+					if len(parts) > 1 {
+						cmdArgs = strings.TrimSpace(parts[1])
+					}
+					return m.runReadOnlyCommand(cmdName, cmdArgs)
+				}
+			}
+			// Everything else submitted during a turn — plain messages and
+			// state-changing slash commands alike — queues and runs after the turn
+			// finishes, matching Claude Code: a mid-message /model switch applies
+			// to the next turn, not the one in flight.
 			m.cur().queued = append(m.cur().queued, text)
 			return m, nil
 		}

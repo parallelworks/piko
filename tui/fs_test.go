@@ -1970,6 +1970,229 @@ func TestTrimLastRune(t *testing.T) {
 	}
 }
 
+// TestFSSlashCommandQueuesDuringTurn verifies a slash command submitted while
+// the agent is streaming is queued, not executed mid-turn — a /model switch
+// applies to the next turn, not the one in flight (matching Claude Code).
+func TestFSSlashCommandQueuesDuringTurn(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	// Simulate an active agent turn.
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+	if m.state != stateStreaming {
+		t.Fatalf("expected stateStreaming, got %d", m.state)
+	}
+
+	// Type "/model" and submit.
+	for _, r := range "/model" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = u.(FSModel)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	// The slash command should stay queued; the turn is undisturbed.
+	if m.state != stateStreaming {
+		t.Errorf("/model interrupted the turn: state %d, want stateStreaming", m.state)
+	}
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model" {
+		t.Errorf("expected /model queued, got %v", m.cur().queued)
+	}
+}
+
+// TestFSRegularMessageQueuesDuringTurn verifies a plain (non-slash) message
+// submitted while streaming is still queued for after the turn, preserving the
+// prior behavior for actual chat messages.
+func TestFSRegularMessageQueuesDuringTurn(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	for _, r := range "hello there" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = u.(FSModel)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if m.state != stateStreaming {
+		t.Errorf("state changed to %d; a message should not interrupt streaming", m.state)
+	}
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "hello there" {
+		t.Errorf("expected message queued, got %v", m.cur().queued)
+	}
+}
+
+// TestFSPasteDuringTurn verifies terminal bracketed paste is accepted into the
+// input while the agent is streaming, matching the ctrl+v text-paste path.
+func TestFSPasteDuringTurn(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	u, _ := m.Update(tea.PasteMsg{Content: "pasted mid-turn"})
+	m = u.(FSModel)
+
+	if got := m.textarea.Value(); got != "pasted mid-turn" {
+		t.Errorf("paste during streaming dropped: textarea = %q", got)
+	}
+}
+
+// TestFSTurnDoneDrainsQueuedSlashCommand verifies a /model queued during a turn
+// opens the picker once the turn finishes (drainQueue -> submitMessage).
+func TestFSTurnDoneDrainsQueuedSlashCommand(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	// Queue /model mid-turn.
+	for _, r := range "/model" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = u.(FSModel)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model" {
+		t.Fatalf("expected /model queued, got %v", m.cur().queued)
+	}
+
+	// Turn finishes; the queued command should now run and open the picker.
+	done, _ := m.Update(agentTurnDoneMsg{Content: "done", Iterations: 1})
+	m = done.(FSModel)
+
+	if m.state != stateLoadingModels && m.state != stateModelSelect {
+		t.Errorf("expected picker open after turn, got state %d", m.state)
+	}
+	if len(m.cur().queued) != 0 {
+		t.Errorf("queue not drained: %v", m.cur().queued)
+	}
+}
+
+// TestFSReadOnlyCommandRunsDuringTurn verifies that read-only slash commands
+// (e.g. /cost) execute immediately during a streaming turn instead of being
+// queued. The stub agent returns "ok" from HandleSlashCommand, so the result
+// should appear as a notice while the turn is still active.
+func TestFSReadOnlyCommandRunsDuringTurn(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	// Simulate an active turn.
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	// Type and submit /cost mid-turn.
+	for _, r := range "/cost" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = u.(FSModel)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	// /cost should have run immediately — not queued.
+	if len(m.cur().queued) != 0 {
+		t.Errorf("expected /cost to run immediately, not queue; queued=%v", m.cur().queued)
+	}
+	// Still streaming — the command didn't disrupt the turn.
+	if m.state != stateStreaming {
+		t.Errorf("expected stateStreaming after /cost, got %d", m.state)
+	}
+	// The result ("ok") should be visible in the transcript.
+	transcript := ansi.Strip(m.View().Content)
+	if !strings.Contains(transcript, "ok") {
+		t.Errorf("expected /cost result in transcript, got:\n%s", transcript)
+	}
+}
+
+// TestFSStateChangeCommandStillQueuedDuringTurn verifies that a state-changing
+// slash command like /model is still queued (not executed) during a turn.
+func TestFSStateChangeCommandStillQueuedDuringTurn(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	for _, r := range "/model" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = u.(FSModel)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model" {
+		t.Fatalf("expected /model queued during turn, got %v", m.cur().queued)
+	}
+	if m.state != stateStreaming {
+		t.Errorf("expected stateStreaming, got %d", m.state)
+	}
+}
+
+// TestFSPlainMessageStillQueuedDuringTurn verifies a plain (non-slash) message
+// submitted during a turn is queued, not sent.
+func TestFSPlainMessageStillQueuedDuringTurn(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	for _, r := range "hello world" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = u.(FSModel)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "hello world" {
+		t.Fatalf("expected plain message queued, got %v", m.cur().queued)
+	}
+}
+
+// TestFSClearCommandQueuedDuringTurn verifies that /clear — which mutates session
+// state — is queued during a turn, not executed immediately.
+func TestFSClearCommandQueuedDuringTurn(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	for _, r := range "/clear" {
+		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = u.(FSModel)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/clear" {
+		t.Fatalf("expected /clear queued during turn, got %v", m.cur().queued)
+	}
+}
+
 func withInlineAuthPrompt(t *testing.T) {
 	t.Helper()
 	orig := authPromptCmd

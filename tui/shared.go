@@ -34,6 +34,16 @@ const (
 	stateMCPSelect
 )
 
+// modalOpen reports whether a user-opened modal owns the screen.
+func modalOpen(s agentState) bool {
+	switch s {
+	case stateModelSelect, stateAllocationSelect, stateLoadingModels, stateLoadingAllocations,
+		stateSettings, stateSessionSelect, stateMCPSelect, stateLoadingPrompt:
+		return true
+	}
+	return false
+}
+
 // AgentRunner is the interface the TUI uses to drive the agent.
 // Implemented by *code.Agent — avoids import cycle.
 type AgentRunner interface {

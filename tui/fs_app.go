@@ -290,7 +290,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if m.state != stateReady && (m.state != stateAskUser || !m.askOther) {
+		if m.state != stateReady && m.state != stateStreaming && m.state != stateToolExec && (m.state != stateAskUser || !m.askOther) {
 			return m, nil
 		}
 		var cmd tea.Cmd
@@ -549,7 +549,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Resetting the view would orphan the dialog: the channel stays armed,
 		// every later confirm queues behind it, and no prompt ever shows again.
 		modalUp := m.state == stateConfirm || m.state == stateAskUser
-		if !modalUp {
+		if !modalUp && !modalOpen(m.state) {
 			m.state = stateReady
 			m.textarea.Focus()
 		}
@@ -1519,6 +1519,32 @@ func (m *FSModel) releaseShell() {
 	}
 	m.shellCommand = ""
 	m.cur().turnStart = time.Time{}
+}
+
+// readOnlySlashCommands lists slash commands that only display information and
+// never mutate session state, so they can run immediately during a turn instead
+// of being queued. Commands not in this set (e.g. /model, /clear, /compact)
+// affect the in-flight turn and must wait for it to finish.
+var readOnlySlashCommands = map[string]bool{
+	"cost":    true,
+	"status":  true,
+	"help":    true,
+	"diff":    true,
+	"version": true,
+}
+
+// runReadOnlyCommand executes a read-only slash command immediately, displaying
+// its result as a notice. It must not be called for commands that mutate state.
+func (m FSModel) runReadOnlyCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd) {
+	result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
+	if err != nil {
+		m.addNotice("Error: "+err.Error(), errorStyle)
+		m.rebuild()
+		return m, nil
+	}
+	m.addNotice(result, lipgloss.NewStyle())
+	m.rebuild()
+	return m, nil
 }
 
 func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
