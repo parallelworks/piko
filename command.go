@@ -704,7 +704,7 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 
 	// Render the banner once, both to print at startup and to re-show on /clear.
 	var bannerBuf bytes.Buffer
-	banner.Print(&bannerBuf, previewServiceName(), build.Version)
+	banner.Print(&bannerBuf, previewServiceName(), build.ReleaseVersion)
 	if repoLine := gitRepoBanner(rc.workspace); repoLine != "" {
 		fmt.Fprintln(&bannerBuf, repoLine)
 	}
