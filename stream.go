@@ -14,6 +14,13 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// appliedEffortHeader is the gateway's report of the reasoning effort it
+// actually sent upstream: the level itself, or "dropped:<reason>". Absent when
+// the request carried no effort.
+const appliedEffortHeader = "X-Reasoning-Effort-Applied"
+
+const effortDroppedPrefix = "dropped:"
+
 // StreamResult holds the accumulated result of a single streaming turn.
 type StreamResult struct {
 	Content   string
@@ -22,7 +29,9 @@ type StreamResult struct {
 	// Raw Responses API output items for cross-turn reasoning replay
 	// (Responses transport only).
 	ResponsesOutput []any
-	Err             error
+	// The gateway's applied-effort report for this turn ("" = none reported).
+	AppliedEffort string
+	Err           error
 }
 
 // streamEvent is a single event emitted from the SSE goroutine.
@@ -35,6 +44,8 @@ type streamEvent struct {
 	Usage *parallelworks.Usage
 	// Raw Responses output items (terminal event only)
 	ResponsesOutput []any
+	// Applied-effort report from the response headers (first event only)
+	AppliedEffort string
 	// Stream completed
 	Done bool
 	// Error
@@ -48,6 +59,8 @@ type agentChatRequest struct {
 	Tools         []parallelworks.Tool `json:"tools,omitempty"`
 	ToolChoice    any                  `json:"tool_choice,omitempty"`
 	StreamOptions *streamOptions       `json:"stream_options,omitempty"`
+	// The gateway forwards effort only where the provider transport accepts it.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 type streamOptions struct {
@@ -106,7 +119,7 @@ func toAgentChatMessages(messages []parallelworks.ChatMessage) []agentChatMessag
 	return simpleMessages
 }
 
-func startStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation string) <-chan streamEvent {
+func startStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string) <-chan streamEvent {
 	ch := make(chan streamEvent, 64)
 
 	go func() {
@@ -115,11 +128,12 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 		simpleMessages := toAgentChatMessages(messages)
 
 		reqBody := agentChatRequest{
-			Model:         model,
-			Messages:      simpleMessages,
-			Stream:        true,
-			Tools:         tools,
-			StreamOptions: &streamOptions{IncludeUsage: true},
+			Model:           model,
+			Messages:        simpleMessages,
+			Stream:          true,
+			Tools:           tools,
+			StreamOptions:   &streamOptions{IncludeUsage: true},
+			ReasoningEffort: effort,
 		}
 		// Some providers only emit tool_calls when tool_choice is "auto"; absent the field they return narration and the loop exits after one turn.
 		// parallel_tool_calls is deliberately never sent: OpenAI-compatible
@@ -138,6 +152,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			Str("model", model).
 			Int("messages", len(messages)).
 			Int("tools", len(tools)).
+			Str("effort", effort).
 			Int("bodySize", len(jsonBody)).
 			Msg("pw code: sending chat completion request")
 
@@ -156,6 +171,10 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			Int("status", resp.StatusCode).
 			Str("contentType", resp.Header.Get("Content-Type")).
 			Msg("pw code: stream response received")
+
+		if applied := resp.Header.Get(appliedEffortHeader); applied != "" {
+			ch <- streamEvent{AppliedEffort: applied}
+		}
 
 		// A non-event-stream body (e.g. a provider ignoring stream:true) would yield a silent empty reply; surface it as an error instead.
 		contentType := resp.Header.Get("Content-Type")
@@ -322,6 +341,9 @@ func collectStream(ch <-chan streamEvent, onContent func(string)) StreamResult {
 		}
 		if len(evt.ResponsesOutput) > 0 {
 			result.ResponsesOutput = evt.ResponsesOutput
+		}
+		if evt.AppliedEffort != "" {
+			result.AppliedEffort = evt.AppliedEffort
 		}
 	}
 

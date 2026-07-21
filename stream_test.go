@@ -16,6 +16,48 @@ func marshalMessages(t *testing.T, messages []parallelworks.ChatMessage) string 
 	return string(out)
 }
 
+func TestAgentChatRequestReasoningEffort(t *testing.T) {
+	withEffort, err := json.Marshal(agentChatRequest{Model: "m", ReasoningEffort: "high"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(withEffort, &raw); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if raw["reasoning_effort"] != "high" {
+		t.Errorf("reasoning_effort = %v, want high", raw["reasoning_effort"])
+	}
+
+	without, err := json.Marshal(agentChatRequest{Model: "m"})
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var rawWithout map[string]any
+	if err := json.Unmarshal(without, &rawWithout); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if _, ok := rawWithout["reasoning_effort"]; ok {
+		t.Error("empty effort must omit reasoning_effort")
+	}
+}
+
+func TestCollectStreamCapturesAppliedEffort(t *testing.T) {
+	ch := make(chan streamEvent, 3)
+	ch <- streamEvent{AppliedEffort: "high"}
+	ch <- streamEvent{Content: "hi"}
+	ch <- streamEvent{Done: true}
+	close(ch)
+
+	result := collectStream(ch, nil)
+	if result.AppliedEffort != "high" {
+		t.Errorf("AppliedEffort = %q, want high", result.AppliedEffort)
+	}
+	if result.Content != "hi" {
+		t.Errorf("Content = %q, want hi", result.Content)
+	}
+}
+
 func TestToAgentChatMessagesStringContent(t *testing.T) {
 	got := marshalMessages(t, []parallelworks.ChatMessage{{Role: "user", Content: "hello"}})
 	want := `[{"role":"user","content":"hello"}]`

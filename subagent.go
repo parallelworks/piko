@@ -572,6 +572,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	child := NewAgent(AgentConfig{
 		Client:           a.currentClient(),
 		Model:            spec.model,
+		Effort:           a.Effort(),
 		Allocation:       a.Allocation(),
 		Workspace:        spec.workspace,
 		Mode:             spec.mode,
@@ -1179,6 +1180,7 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	loaded := a.modelMetadataLoaded
 	responses := maps.Clone(a.responsesModels)
 	toolCalling := maps.Clone(a.toolCallingModes)
+	efforts := maps.Clone(a.reasoningEfforts)
 	providerUsage := maps.Clone(a.providerUsageModels)
 	a.modelMetadataMu.RUnlock()
 	if !loaded {
@@ -1187,6 +1189,7 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	child.modelMetadataMu.Lock()
 	child.responsesModels = responses
 	child.toolCallingModes = toolCalling
+	child.reasoningEfforts = efforts
 	child.providerUsageModels = providerUsage
 	child.modelMetadataLoaded = true
 	child.modelMetadataMu.Unlock()

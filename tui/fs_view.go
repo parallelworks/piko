@@ -70,6 +70,8 @@ func (m FSModel) footerView() (string, int) {
 		b.WriteString(dimStyle.Render("  "+m.mcp.hint()) + "\n")
 	case stateSettings:
 		b.WriteString(m.settingsView(m.width, m.height))
+	case stateEffortSelect:
+		b.WriteString(m.effortView(m.width))
 	case stateAskUser:
 		b.WriteString(m.fsAskModalView())
 	case stateConfirm:
@@ -119,7 +121,11 @@ func (m FSModel) footerView() (string, int) {
 	case m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec:
 		b.WriteString(m.permissionLine() + "\n")
 	}
-	b.WriteString(m.statusLine())
+	if m.effortCurtainActive() {
+		b.WriteString(m.effortWashedStatusLine())
+	} else {
+		b.WriteString(m.statusLine())
+	}
 	return b.String(), inputTop
 }
 

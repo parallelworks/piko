@@ -36,6 +36,7 @@ import (
 
 var (
 	flagModel          string
+	flagEffort         string
 	flagAllocation     string
 	flagPrompt         string
 	flagWorkspace      string
@@ -93,6 +94,7 @@ var Cmd = &cobra.Command{
 func init() {
 	Cmd.AddCommand(mcp.Cmd)
 	Cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model ID, e.g. alice:openai/gpt-5.2 or org:openai/gpt-5.2 (run 'pw ai models ls' to list)")
+	Cmd.Flags().StringVar(&flagEffort, "effort", "", "Reasoning effort: default, none, minimal, low, medium, high, xhigh, or max (support varies by model)")
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
 	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "One-shot prompt (non-interactive)")
 	Cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
@@ -254,6 +256,19 @@ func run(cmd *cobra.Command, args []string) error {
 	// Apply config defaults for unset flags.
 	if flagModel == "" && settings.Model != "" {
 		flagModel = settings.Model
+	}
+	if flagEffort != "" {
+		level, ok := tui.ParseEffort(flagEffort)
+		if !ok {
+			return fmt.Errorf("invalid effort %q; expected one of: default, none, minimal, low, medium, high, xhigh, max", flagEffort)
+		}
+		flagEffort = level
+	} else if settings.Effort != "" {
+		// Normalized like the flag; a hand-edited invalid value falls back to
+		// the provider default instead of 400ing every first turn.
+		if level, ok := tui.ParseEffort(settings.Effort); ok {
+			flagEffort = level
+		}
 	}
 	if flagAllocation == "" && settings.Allocation != "" {
 		flagAllocation = settings.Allocation
@@ -496,6 +511,7 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 	agentCfg := AgentConfig{
 		Client:                 rc.client,
 		Model:                  flagModel,
+		Effort:                 flagEffort,
 		Allocation:             flagAllocation,
 		Workspace:              rc.workspace,
 		Mode:                   rc.mode,
@@ -601,6 +617,7 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 	agentCfg := AgentConfig{
 		Client:                 rc.client,
 		Model:                  flagModel,
+		Effort:                 flagEffort,
 		Allocation:             flagAllocation,
 		Workspace:              rc.workspace,
 		Mode:                   rc.mode,

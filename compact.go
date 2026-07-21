@@ -55,7 +55,9 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 		{Role: "user", Content: summaryPrompt},
 	}
 
-	ch := startTurnStream(ctx, client, model, summaryMessages, nil, allocation, useResponses)
+	// Summarization runs at the provider's default effort regardless of the
+	// session setting; a compaction pass never needs deep reasoning.
+	ch := startTurnStream(ctx, client, model, summaryMessages, nil, allocation, "", useResponses)
 	result := collectStream(ch, nil)
 	if result.Err != nil {
 		if msg := ApiErrorMessage(result.Err); msg != "" {

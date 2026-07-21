@@ -125,6 +125,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.state == stateSettings {
 		return m.handleSettingsKey(msg)
 	}
+	if m.state == stateEffortSelect {
+		return m.handleEffortKey(msg)
+	}
 	if m.state == stateAskUser {
 		return m.handleAskKey(msg)
 	}
@@ -1255,6 +1258,47 @@ func (m *FSModel) enterSettings() {
 	m.searchFocused = false
 	m.state = stateSettings
 	m.textarea.Blur()
+}
+
+// enterEffort opens the /effort slider with the current model's stops and the
+// cursor on the current level.
+func (m *FSModel) enterEffort() {
+	m.effortLevels = effortLevelsFor(m.agent.Effort(), m.agent.SupportedEfforts())
+	m.effortCursor = effortIndex(m.agent.Effort(), m.effortLevels)
+	m.state = stateEffortSelect
+	m.textarea.Blur()
+}
+
+// handleEffortKey drives the /effort slider: ←/→ move, enter applies and
+// persists, esc closes without changing anything.
+func (m FSModel) handleEffortKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.state = stateReady
+		m.textarea.Focus()
+		return m.drainQueue(nil)
+	case "left":
+		if m.effortCursor > 0 {
+			m.effortCursor--
+		}
+		return m, m.armEffortWave()
+	case "right":
+		if m.effortCursor < len(m.effortLevels)-1 {
+			m.effortCursor++
+		}
+		return m, m.armEffortWave()
+	case "enter":
+		level := m.effortLevels[m.effortCursor]
+		m.agent.SetEffort(level.Value)
+		m.agent.SaveEffortPreference(level.Value)
+		m.state = stateReady
+		m.textarea.Focus()
+		m.addNotice("Effort set to "+level.Label, dimStyle)
+		m.follow = true
+		m.rebuild()
+		return m.drainQueue(nil)
+	}
+	return m, nil
 }
 
 // openModelPicker blurs the input and shows the model list. A cached list (from a

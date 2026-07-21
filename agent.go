@@ -34,7 +34,10 @@ type Agent struct {
 	username      string     // authenticated platform username, resolved lazily by FetchUsername
 	usernameMu    sync.Mutex // guards username: the fetch runs off the UI goroutine
 	model         string
-	modelMu       sync.Mutex // guards model and disableTools: the TUI and task_id resumes write them while a turn goroutine reads
+	modelMu       sync.Mutex // guards model, effort, and disableTools: the TUI and task_id resumes write them while a turn goroutine reads
+	effort        string     // reasoning effort sent with requests; empty = provider default
+	effortDropped bool       // the current model rejected the configured effort; stop sending it
+	appliedEffort string     // the gateway's applied-effort report for the last turn
 	allocation    string
 	workspace     string
 	addDirs       []string
@@ -136,6 +139,7 @@ type Agent struct {
 	modelMetadataLoaded bool
 	responsesModels     map[string]bool // model IDs the gateway serves via the native Responses API
 	toolCallingModes    map[string]string
+	reasoningEfforts    map[string][]string // effort levels the platform reports per model; absent = unknown
 	providerUsageModels map[string]providerUsageTarget
 	modelMetadataMu     sync.RWMutex
 }
@@ -149,6 +153,7 @@ type providerUsageTarget struct {
 type AgentConfig struct {
 	Client           *parallelworks.Client
 	Model            string
+	Effort           string // reasoning effort for requests; empty = provider default
 	Allocation       string
 	Workspace        string
 	Mode             permissions.Mode
@@ -194,6 +199,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	a := &Agent{
 		client:           cfg.Client,
 		model:            cfg.Model,
+		effort:           cfg.Effort,
 		allocation:       cfg.Allocation,
 		workspace:        cfg.Workspace,
 		addDirs:          cfg.AddDirs,
@@ -848,6 +854,7 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 		ag.modelMetadataLoaded = false
 		ag.responsesModels = nil
 		ag.toolCallingModes = nil
+		ag.reasoningEfforts = nil
 		ag.providerUsageModels = nil
 		ag.modelMetadataMu.Unlock()
 	}
@@ -867,10 +874,12 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 	// Only emulated mode proves the gateway itself serves tools; native is a
 	// pass-through whose upstream may still reject them, so keep the fallback.
 	dropTools := a.iterations == 1 && !a.toolsDisabled() && len(toolDefs) > 0 && a.modelToolCallingMode() != "emulated"
+	effort := a.requestEffort()
 
 	type attempt struct {
 		msgs   []parallelworks.ChatMessage
 		tools  []parallelworks.Tool
+		effort string
 		notice string
 		latch  func()
 	}
@@ -880,13 +889,21 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 	// first, and keep them stripped in the later fallbacks so a combined
 	// failure (reasoning + tools) is still salvageable.
 	if a.modelUsesResponses(ctx) && hasResponsesOutput(outgoing) {
-		attempts = append(attempts, attempt{withoutResponsesOutput(outgoing), toolDefs,
+		attempts = append(attempts, attempt{withoutResponsesOutput(outgoing), toolDefs, effort,
 			"*Retrying without cached reasoning...*\n\n",
 			func() { a.clearResponsesOutput() }})
 		outgoing = withoutResponsesOutput(outgoing)
 	}
+	// Backstop for models the capability catalog doesn't cover (or covers
+	// stalely): an unsupported level surfaces as a 400, and dropping effort
+	// before tools keeps a working shape for models that never accepted it.
+	if effort != "" {
+		attempts = append(attempts, attempt{outgoing, toolDefs, "",
+			fmt.Sprintf("*Retrying without reasoning effort %q...*\n\n", effort),
+			func() { a.setEffortDropped() }})
+	}
 	if dropTools {
-		attempts = append(attempts, attempt{outgoing, nil,
+		attempts = append(attempts, attempt{outgoing, nil, "",
 			"*Tool calling failed for this model. Retrying in chat-only mode...*\n\n",
 			func() { a.setToolsDisabled(true) }})
 	}
@@ -896,7 +913,7 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 			break
 		}
 		emit.notice(at.notice)
-		retry := collectStream(startTurnStream(ctx, a.currentClient(), a.Model(), at.msgs, at.tools, a.Allocation(), a.modelUsesResponses(ctx)), emit.onChunk)
+		retry := collectStream(startTurnStream(ctx, a.currentClient(), a.Model(), at.msgs, at.tools, a.Allocation(), at.effort, a.modelUsesResponses(ctx)), emit.onChunk)
 		if retry.Err == nil {
 			at.latch()
 			return retry
@@ -1028,15 +1045,23 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		// and the stream goroutine reads outgoing without the lock.
 		outgoing := a.snapshotMessages()
 		sentImages := messagesHaveImages(outgoing)
-		result := collectStream(startTurnStream(ctx, a.currentClient(), a.Model(), outgoing, toolDefs, a.Allocation(), a.modelUsesResponses(ctx)), emit.onChunk)
+		effort := a.requestEffort()
+		result := collectStream(startTurnStream(ctx, a.currentClient(), a.Model(), outgoing, toolDefs, a.Allocation(), effort, a.modelUsesResponses(ctx)), emit.onChunk)
 
 		if result.Err != nil {
-			if ctx.Err() == nil && sentImages && imageTurnRejected(result.Err) {
-				// A model that got images and rejected the request almost always
-				// can't take images (a clean 400, an upstream 400 forwarded as a
-				// mid-stream SSE error string, or a message that names the modality).
-				// Roll the unsent message back so the chat isn't wedged; the user can
-				// resend without the image or switch to a vision model.
+			// A model that got images and rejected the request almost always
+			// can't take images (a clean 400, an upstream 400 forwarded as a
+			// mid-stream SSE error string, or a message that names the modality).
+			// A bare 400 on a turn that also carried an effort is ambiguous,
+			// though: let the downgrade retries drop the effort first and only
+			// call it an image rejection once those fail too.
+			imageRejected := ctx.Err() == nil && sentImages && imageTurnRejected(result.Err)
+			if ctx.Err() == nil && isBadRequestError(result.Err) && (!imageRejected || effort != "") {
+				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, emit)
+			}
+			if result.Err != nil && imageRejected && ctx.Err() == nil {
+				// Roll the unsent message back so the chat isn't wedged; the user
+				// can resend without the image or switch to a vision model.
 				if !userMsgSaved {
 					a.messagesMu.Lock()
 					a.messages = a.messages[:len(a.messages)-1]
@@ -1044,9 +1069,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				}
 				emit.notice("\n⚠️ This model doesn't support image input. Remove the image and resend, or switch to a vision model with `/model`.\n")
 				return "", nil
-			}
-			if ctx.Err() == nil && isBadRequestError(result.Err) {
-				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, emit)
 			}
 			if result.Err != nil {
 				// 401 means expired/invalid credentials; the SDK won't retry, so nudge /auth.
@@ -1060,6 +1082,8 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				return "", fmt.Errorf("stream error: %w", result.Err)
 			}
 		}
+
+		a.recordAppliedEffort(result.AppliedEffort)
 
 		if !userMsgSaved {
 			a.persistUserMessage(userMsg)
@@ -1242,14 +1266,91 @@ func (a *Agent) SetModel(model string) {
 	a.modelMu.Lock()
 	changed := model != a.model
 	a.model = model
-	// A different model may accept the tools the previous one rejected.
+	// A different model may accept the tools or effort the previous one rejected.
 	a.disableTools = a.disableToolsCfg
+	a.effortDropped = false
+	a.appliedEffort = ""
 	a.modelMu.Unlock()
 	if changed {
 		// Encrypted reasoning items are scoped to the provider/model that
 		// produced them; a different model must get plain chat-shaped history.
 		a.clearResponsesOutput()
 	}
+}
+
+// Effort returns the configured reasoning effort ("" = provider default).
+func (a *Agent) Effort() string {
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
+	return a.effort
+}
+
+// SetEffort updates the reasoning effort for subsequent turns.
+func (a *Agent) SetEffort(effort string) {
+	a.modelMu.Lock()
+	a.effort = effort
+	a.effortDropped = false
+	a.appliedEffort = ""
+	a.modelMu.Unlock()
+}
+
+// SupportedEfforts returns the effort levels the platform reports for the
+// current model; empty means unknown and the gateway passes requests through.
+func (a *Agent) SupportedEfforts() []string {
+	model := a.Model()
+	a.modelMetadataMu.RLock()
+	defer a.modelMetadataMu.RUnlock()
+	return a.reasoningEfforts[model]
+}
+
+// EffectiveEffort returns the effort in force for the last turn: the
+// gateway-applied level when reported, and active=false when the configured
+// level was dropped (by the gateway's report or the local retry latch).
+func (a *Agent) EffectiveEffort() (string, bool) {
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
+	if a.effort == "" {
+		return "", true
+	}
+	if a.effortDropped || strings.HasPrefix(a.appliedEffort, effortDroppedPrefix) {
+		return a.effort, false
+	}
+	if a.appliedEffort != "" {
+		return a.appliedEffort, true
+	}
+	return a.effort, true
+}
+
+// recordAppliedEffort stores the turn's applied-effort report; the header is
+// only present when the request carried an effort, so an empty report on a
+// turn that sent one clears the previous value rather than sticking.
+func (a *Agent) recordAppliedEffort(applied string) {
+	a.modelMu.Lock()
+	a.appliedEffort = applied
+	a.modelMu.Unlock()
+}
+
+// requestEffort returns the effort to send with the next request: the
+// configured level, unless the current model already rejected it.
+func (a *Agent) requestEffort() string {
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
+	if a.effortDropped {
+		return ""
+	}
+	return a.effort
+}
+
+func (a *Agent) setEffortDropped() {
+	a.modelMu.Lock()
+	a.effortDropped = true
+	a.modelMu.Unlock()
+}
+
+// SaveEffortPreference persists the effort choice to user config, from the
+// session root only.
+func (a *Agent) SaveEffortPreference(effort string) {
+	a.persistGlobal(func() { SaveLastEffort(effort) })
 }
 
 func (a *Agent) toolsDisabled() bool {
@@ -1644,9 +1745,13 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	pricing := make(map[string]ModelPricing)
 	responsesModels := make(map[string]bool)
 	toolCallingModes := make(map[string]string)
+	reasoningEfforts := make(map[string][]string)
 	providerUsageModels := make(map[string]providerUsageTarget)
 	for _, m := range models {
 		toolCallingModes[m.ID] = m.ToolCallingMode
+		if len(m.ReasoningEfforts) > 0 {
+			reasoningEfforts[m.ID] = m.ReasoningEfforts
+		}
 		if m.SupportsResponses != nil && *m.SupportsResponses && m.ToolCallingMode != "emulated" {
 			responsesModels[m.ID] = true
 		}
@@ -1679,6 +1784,7 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	a.modelMetadataMu.Lock()
 	a.responsesModels = responsesModels
 	a.toolCallingModes = toolCallingModes
+	a.reasoningEfforts = reasoningEfforts
 	a.providerUsageModels = providerUsageModels
 	a.modelMetadataLoaded = true
 	mode := toolCallingModes[model]

@@ -32,13 +32,14 @@ const (
 	stateSettings
 	stateLoadingPrompt // an MCP prompt command is being rendered server-side
 	stateMCPSelect
+	stateEffortSelect
 )
 
 // modalOpen reports whether a user-opened modal owns the screen.
 func modalOpen(s agentState) bool {
 	switch s {
 	case stateModelSelect, stateAllocationSelect, stateLoadingModels, stateLoadingAllocations,
-		stateSettings, stateSessionSelect, stateMCPSelect, stateLoadingPrompt:
+		stateSettings, stateSessionSelect, stateMCPSelect, stateLoadingPrompt, stateEffortSelect:
 		return true
 	}
 	return false
@@ -62,6 +63,15 @@ type AgentRunner interface {
 	// from the launch flag or a runtime downgrade after the model rejected tools.
 	ToolsEffectivelyDisabled() bool
 	ProviderUsageAvailable() bool
+	Effort() string
+	SetEffort(effort string)
+	// SupportedEfforts returns the effort levels the platform reports for the
+	// current model; empty means unknown (offer the full vocabulary).
+	SupportedEfforts() []string
+	// EffectiveEffort returns the effort actually in force: the gateway-applied
+	// level when reported, and active=false when the configured level was
+	// dropped rather than applied.
+	EffectiveEffort() (level string, active bool)
 	Allocation() string
 	SetAllocation(allocation string)
 	UsageStatusLine() string
@@ -71,6 +81,8 @@ type AgentRunner interface {
 
 	// SaveModelPreference persists the model choice for next time.
 	SaveModelPreference(model string)
+	// SaveEffortPreference persists the effort choice for next time.
+	SaveEffortPreference(effort string)
 	// SaveAllocationPreference persists the allocation choice for next time.
 	SaveAllocationPreference(allocation string)
 

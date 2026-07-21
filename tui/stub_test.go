@@ -37,9 +37,14 @@ type stubAgent struct {
 	recordedCommands []string          // captures RecordCommandOutput calls
 	inTok            int64
 	outTok           int64
-	emptyModel       bool   // Model() returns "" (unselected)
-	setModel         string // captures the last SetModel call
-	setAllocation    string // captures the last SetAllocation call
+	emptyModel       bool     // Model() returns "" (unselected)
+	setModel         string   // captures the last SetModel call
+	effort           string   // current effort; also captures SetEffort calls
+	savedEffort      string   // captures the last SaveEffortPreference call
+	supportedEfforts []string // returned by SupportedEfforts
+	appliedEffort    string   // EffectiveEffort returns this when set
+	effortInactive   bool     // EffectiveEffort reports the configured level as dropped
+	setAllocation    string   // captures the last SetAllocation call
 	providerUsage    bool
 	toolCallingMode  string
 	noTools          bool
@@ -112,15 +117,31 @@ func (s *stubAgent) SetModelCatalog(models []parallelworks.ModelEntry) {
 		}
 	}
 }
-func (s *stubAgent) ToolCallingMode() string         { return s.toolCallingMode }
-func (s *stubAgent) NoToolsMode() bool               { return s.noTools }
-func (s *stubAgent) ToolsEffectivelyDisabled() bool  { return s.noTools }
-func (s *stubAgent) ProviderUsageAvailable() bool    { return s.providerUsage }
+func (s *stubAgent) ToolCallingMode() string        { return s.toolCallingMode }
+func (s *stubAgent) NoToolsMode() bool              { return s.noTools }
+func (s *stubAgent) ToolsEffectivelyDisabled() bool { return s.noTools }
+func (s *stubAgent) ProviderUsageAvailable() bool   { return s.providerUsage }
+func (s *stubAgent) Effort() string                 { return s.effort }
+func (s *stubAgent) SetEffort(e string)             { s.effort = e }
+func (s *stubAgent) SupportedEfforts() []string     { return s.supportedEfforts }
+func (s *stubAgent) EffectiveEffort() (string, bool) {
+	if s.effort == "" {
+		return "", true
+	}
+	if s.effortInactive {
+		return s.effort, false
+	}
+	if s.appliedEffort != "" {
+		return s.appliedEffort, true
+	}
+	return s.effort, true
+}
 func (s *stubAgent) Allocation() string              { return "" }
 func (s *stubAgent) SetAllocation(a string)          { s.setAllocation = a }
 func (s *stubAgent) UsageStatusLine() string         { return "0 tokens" }
 func (s *stubAgent) UsageTokens() (int64, int64)     { return s.inTok, s.outTok }
 func (s *stubAgent) SaveModelPreference(string)      {}
+func (s *stubAgent) SaveEffortPreference(e string)   { s.savedEffort = e }
 func (s *stubAgent) SaveAllocationPreference(string) {}
 func (s *stubAgent) PermissionModeString() string    { return s.mode }
 func (s *stubAgent) CyclePermissionMode() string {

@@ -30,8 +30,11 @@ const (
 
 // CodeSettings holds configuration for the pw code agent.
 type CodeSettings struct {
-	Model          string   `json:"model,omitempty"`
-	Allocation     string   `json:"allocation,omitempty"`
+	Model      string `json:"model,omitempty"`
+	Allocation string `json:"allocation,omitempty"`
+	// Effort is the reasoning effort sent with requests (e.g. low/medium/high);
+	// empty leaves the provider default.
+	Effort         string   `json:"effort,omitempty"`
 	PermissionMode string   `json:"permissionMode,omitempty"`
 	AllowedTools   []string `json:"allowedTools,omitempty"`
 	MaxTurnTokens  int64    `json:"maxTurnTokens,omitempty"`
@@ -409,6 +412,11 @@ func SaveCodeModel(model string) {
 // SaveCodeAllocation persists the last-used allocation for pw code.
 func SaveCodeAllocation(allocation string) {
 	updateCode(func(c *CodeSettings) { c.Allocation = allocation })
+}
+
+// SaveCodeEffort persists the last-chosen reasoning effort for pw code.
+func SaveCodeEffort(effort string) {
+	updateCode(func(c *CodeSettings) { c.Effort = effort })
 }
 
 // SaveCodePermissionMode persists the last-chosen permission mode for pw code.

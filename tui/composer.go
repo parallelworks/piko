@@ -107,6 +107,15 @@ type composer struct {
 
 	settingsPicker picker
 	settingsFilter string
+	// effortCursor is the highlighted stop while the /effort slider is open;
+	// effortLevels are the stops themselves, computed from the current model's
+	// supported levels when the slider opens.
+	effortCursor int
+	effortLevels []EffortLevel
+	// effortWavePhase drives the max stop's wave animation; effortWaveGen
+	// invalidates a superseded tick loop.
+	effortWavePhase int
+	effortWaveGen   int
 	// settingsEditRow is the numeric settings row being edited in the type-in
 	// box (zero value = not editing); settingsEditValue is the typed number.
 	settingsEditRow   settingKind

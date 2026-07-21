@@ -359,6 +359,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case effortWaveMsg:
+		if msg.gen != m.effortWaveGen || m.state != stateEffortSelect || !effortMaxSelected(m.effortCursor, m.effortLevels) {
+			return m, nil
+		}
+		m.effortWavePhase++
+		return m, m.effortWaveTick()
+
 	case tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return m.handleMouse(msg)
 
@@ -1588,6 +1595,9 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		case cmdName == "settings":
 			m.enterSettings()
 			return m, nil
+		case cmdName == "effort" && cmdArgs == "":
+			m.enterEffort()
+			return m, m.armEffortWave()
 		case cmdName == "auth":
 			return m.handleAuthCommand(cmdArgs)
 		}

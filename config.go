@@ -75,6 +75,11 @@ func SaveLastAllocation(allocation string) {
 	settings.SaveCodeAllocation(allocation)
 }
 
+// SaveLastEffort persists the last-chosen reasoning effort via the shared settings package.
+func SaveLastEffort(effort string) {
+	settings.SaveCodeEffort(effort)
+}
+
 // SaveLastPermissionMode persists the last-chosen permission mode via the shared
 // settings package.
 func SaveLastPermissionMode(mode string) {
@@ -144,6 +149,9 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	}
 	if override.Allocation != "" {
 		base.Allocation = override.Allocation
+	}
+	if override.Effort != "" {
+		base.Effort = override.Effort
 	}
 	if override.PermissionMode != "" {
 		base.PermissionMode = override.PermissionMode

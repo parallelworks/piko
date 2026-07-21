@@ -66,6 +66,13 @@ func (m FSModel) statusLine() string {
 	case m.agent.ToolCallingMode() == "emulated":
 		rightParts = append(rightParts, "emulated tools")
 	}
+	if effort, active := m.agent.EffectiveEffort(); effort != "" {
+		if active {
+			rightParts = append(rightParts, "effort: "+effort)
+		} else {
+			rightParts = append(rightParts, "effort: "+effort+" (dropped)")
+		}
+	}
 	if model != "" {
 		rightParts = append(rightParts, model)
 	}
@@ -96,7 +103,7 @@ func (m FSModel) statusLine() string {
 		} else {
 			left = "type to filter · ↑/↓ · enter · esc"
 		}
-	case stateAllocationSelect, stateSessionSelect, stateSettings:
+	case stateAllocationSelect, stateSessionSelect, stateSettings, stateEffortSelect:
 		left = "" // these menus render their key hint under the panel, not here
 	case stateLoadingAllocations:
 		left = "fetching allocations..."

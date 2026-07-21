@@ -23,7 +23,7 @@ func marshalRoundTrip(t *testing.T, v any) map[string]any {
 // returns the decoded body, so tests assert on the actual wire shape.
 func requestJSON(t *testing.T, messages []parallelworks.ChatMessage, tools []parallelworks.Tool) map[string]any {
 	t.Helper()
-	body, err := marshalResponsesRequest(buildResponsesRequest("owner:prov/gpt-5", messages, tools))
+	body, err := marshalResponsesRequest(buildResponsesRequest("owner:prov/gpt-5", messages, tools, ""))
 	require.NoError(t, err)
 	var raw map[string]any
 	require.NoError(t, json.Unmarshal(body, &raw))
@@ -35,6 +35,19 @@ func inputItems(t *testing.T, raw map[string]any) []any {
 	items, ok := raw["input"].([]any)
 	require.True(t, ok, "request must carry an input item list")
 	return items
+}
+
+func TestBuildResponsesRequest_ReasoningEffort(t *testing.T) {
+	messages := []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}
+
+	body, err := marshalResponsesRequest(buildResponsesRequest("owner:prov/gpt-5", messages, nil, "xhigh"))
+	require.NoError(t, err)
+	var raw map[string]any
+	require.NoError(t, json.Unmarshal(body, &raw))
+	assert.Equal(t, map[string]any{"effort": "xhigh"}, raw["reasoning"])
+
+	unset := requestJSON(t, messages, nil)
+	assert.NotContains(t, unset, "reasoning", "no effort must leave the provider default")
 }
 
 func TestBuildResponsesRequest_SystemToInstructions(t *testing.T) {

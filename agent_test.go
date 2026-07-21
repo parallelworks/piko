@@ -881,6 +881,192 @@ func TestRunTurnBadRequestWithoutImagesDoesNotRetry(t *testing.T) {
 	}
 }
 
+// A 400 caused by an unsupported reasoning effort must drop the effort, keep
+// the tools, retry once, and latch the drop for the model.
+func TestRunTurnEffortRejectedDropsAndLatches(t *testing.T) {
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		if strings.Contains(string(body), "reasoning_effort") {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"message":"reasoning effort is not supported"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL),
+		Model:  "glm-4.6",
+		Effort: "high",
+	})
+	agent.modelMetadataLoaded = true
+
+	content, err := agent.RunTurn(t.Context(), "hello")
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if content != "ok" {
+		t.Errorf("content = %q, want ok", content)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("expected the failed request plus one effort-stripped retry, got %d", len(requests))
+	}
+	if !strings.Contains(requests[0], "reasoning_effort") {
+		t.Error("first request must carry the configured effort")
+	}
+	if strings.Contains(requests[1], "reasoning_effort") {
+		t.Error("the retry must not carry the rejected effort")
+	}
+	if !strings.Contains(requests[1], `"tools"`) {
+		t.Error("the effort-drop retry must keep the tools")
+	}
+	if got := agent.requestEffort(); got != "" {
+		t.Errorf("requestEffort after latch = %q, want empty", got)
+	}
+	if agent.Effort() != "high" {
+		t.Error("the configured level must survive the drop")
+	}
+	if level, active := agent.EffectiveEffort(); level != "high" || active {
+		t.Errorf("EffectiveEffort = (%q, %v), want (high, false)", level, active)
+	}
+}
+
+// The gateway's applied-effort report arrives as a response header and must
+// surface as the effective effort.
+func TestRunTurnCapturesAppliedEffort(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Reasoning-Effort-Applied", "low")
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "glm-4.6",
+		Effort:       "minimal",
+		DisableTools: true,
+	})
+	agent.modelMetadataLoaded = true
+
+	if _, err := agent.RunTurn(t.Context(), "hello"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if level, active := agent.EffectiveEffort(); level != "low" || !active {
+		t.Errorf("EffectiveEffort = (%q, %v), want (low, true)", level, active)
+	}
+}
+
+// A 400 on a turn that carried both an image and an effort must not be
+// misread as an image rejection: the effort-drop retry disambiguates and the
+// turn recovers with the image intact.
+func TestRunTurnEffortRejectedWithImageRecovers(t *testing.T) {
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		if strings.Contains(string(body), "reasoning_effort") {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"message":"bad request"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"a red square\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "gpt-5-mini",
+		Effort:       "xhigh",
+		DisableTools: true,
+		OnContent:    func(s string) { streamed.WriteString(s) },
+	})
+	agent.modelMetadataLoaded = true
+
+	content, err := agent.RunTurn(t.Context(), "whats this [Image #1]", tui.ImageAttachment{
+		Placeholder: "[Image #1]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng"),
+	})
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if content != "a red square" {
+		t.Errorf("content = %q, want the recovered reply", content)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("expected one effort-stripped retry, got %d requests", len(requests))
+	}
+	if strings.Contains(streamed.String(), "doesn't support image input") {
+		t.Error("an effort rejection must not be reported as an image rejection")
+	}
+	if !messagesHaveImages(agent.messages) {
+		t.Error("the image message must not be rolled back")
+	}
+}
+
+// When the model genuinely rejects the image, dropping the effort doesn't
+// help: the retry fails and the image rejection is still reported.
+func TestRunTurnImageRejectedWithEffortStillReports(t *testing.T) {
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"message":"bad request"}`)
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "glm-4.6",
+		Effort:       "high",
+		DisableTools: true,
+		OnContent:    func(s string) { streamed.WriteString(s) },
+	})
+	agent.modelMetadataLoaded = true
+
+	content, err := agent.RunTurn(t.Context(), "whats this [Image #1]", tui.ImageAttachment{
+		Placeholder: "[Image #1]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng"),
+	})
+	if err != nil {
+		t.Fatalf("RunTurn should end gracefully, got: %v", err)
+	}
+	if content != "" {
+		t.Errorf("a rejected image turn should produce no content, got %q", content)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("expected the effort-stripped retry before the image verdict, got %d requests", len(requests))
+	}
+	if !strings.Contains(streamed.String(), "doesn't support image input") {
+		t.Errorf("user was not shown the image-rejection error: %q", streamed.String())
+	}
+	if messagesHaveImages(agent.messages) {
+		t.Error("the rejected image message should be rolled back")
+	}
+}
+
+func TestShareModelMetadataCopiesReasoningEfforts(t *testing.T) {
+	parent := NewAgent(AgentConfig{Model: "org:prov/model-a"})
+	parent.SetModelCatalog([]parallelworks.ModelEntry{
+		{ID: "org:prov/model-a", ReasoningEfforts: []string{"low", "high"}},
+	})
+	child := NewAgent(AgentConfig{Model: "org:prov/model-a"})
+	parent.shareModelMetadata(child)
+	if got := child.SupportedEfforts(); !slices.Equal(got, []string{"low", "high"}) {
+		t.Errorf("child SupportedEfforts = %v, want the parent's catalog data", got)
+	}
+}
+
 // TestBeginTurnSerializes verifies the per-agent turn gate so a child's initial
 // task and a later user-prompted turn on the same agent never overlap.
 func TestBeginTurnSerializes(t *testing.T) {

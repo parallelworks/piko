@@ -18,11 +18,11 @@ import (
 
 // startTurnStream picks the transport for a model: native Responses when the
 // gateway advertises support for it, chat completions otherwise.
-func startTurnStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation string, useResponses bool) <-chan streamEvent {
+func startTurnStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, useResponses bool) <-chan streamEvent {
 	if useResponses {
-		return startResponsesStream(ctx, client, model, messages, tools, allocation)
+		return startResponsesStream(ctx, client, model, messages, tools, allocation, effort)
 	}
-	return startStream(ctx, client, model, messages, tools, allocation)
+	return startStream(ctx, client, model, messages, tools, allocation, effort)
 }
 
 // buildResponsesRequest converts the chat-shaped conversation into typed
@@ -30,7 +30,7 @@ func startTurnStream(ctx context.Context, client *parallelworks.Client, model st
 // instructions. Assistant turns that carry raw Responses output items
 // (reasoning with encrypted_content, function calls) are replayed verbatim so
 // reasoning context survives across turns despite store=false.
-func buildResponsesRequest(model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool) responses.ResponseNewParams {
+func buildResponsesRequest(model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, effort string) responses.ResponseNewParams {
 	var instructions []string
 	input := make(responses.ResponseInputParam, 0, len(messages))
 
@@ -83,6 +83,9 @@ func buildResponsesRequest(model string, messages []parallelworks.ChatMessage, t
 	}
 	if joined := strings.Join(instructions, "\n\n"); joined != "" {
 		req.Instructions = param.NewOpt(joined)
+	}
+	if effort != "" {
+		req.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(effort)}
 	}
 
 	if len(tools) > 0 {
@@ -231,13 +234,13 @@ func forEachChatContentPart(content any, onText func(string), onImageURL func(st
 	}
 }
 
-func startResponsesStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation string) <-chan streamEvent {
+func startResponsesStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string) <-chan streamEvent {
 	ch := make(chan streamEvent, 64)
 
 	go func() {
 		defer close(ch)
 
-		req := buildResponsesRequest(model, messages, tools)
+		req := buildResponsesRequest(model, messages, tools, effort)
 		jsonBody, err := marshalResponsesRequest(req)
 		if err != nil {
 			ch <- streamEvent{Err: fmt.Errorf("marshal request: %w", err)}
@@ -248,6 +251,7 @@ func startResponsesStream(ctx context.Context, client *parallelworks.Client, mod
 			Str("model", model).
 			Int("messages", len(messages)).
 			Int("tools", len(tools)).
+			Str("effort", effort).
 			Int("bodySize", len(jsonBody)).
 			Msg("pw code: sending responses request")
 
@@ -260,6 +264,10 @@ func startResponsesStream(ctx context.Context, client *parallelworks.Client, mod
 			return
 		}
 		defer resp.Body.Close()
+
+		if applied := resp.Header.Get(appliedEffortHeader); applied != "" {
+			ch <- streamEvent{AppliedEffort: applied}
+		}
 
 		contentType := resp.Header.Get("Content-Type")
 		if contentType != "" && !strings.Contains(contentType, "text/event-stream") {
