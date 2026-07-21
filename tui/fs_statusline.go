@@ -58,6 +58,14 @@ func (m FSModel) statusLine() string {
 	if allocation != "" {
 		rightParts = append(rightParts, "alloc: "+allocation)
 	}
+	switch {
+	case m.agent.ToolsEffectivelyDisabled():
+		rightParts = append(rightParts, "no tools")
+	case m.agent.ToolCallingMode() == "none":
+		rightParts = append(rightParts, "tools unavailable")
+	case m.agent.ToolCallingMode() == "emulated":
+		rightParts = append(rightParts, "emulated tools")
+	}
 	if model != "" {
 		rightParts = append(rightParts, model)
 	}

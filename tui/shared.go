@@ -56,6 +56,11 @@ type AgentRunner interface {
 	Model() string
 	SetModel(model string)
 	SetModelCatalog(models []parallelworks.ModelEntry)
+	ToolCallingMode() string
+	NoToolsMode() bool
+	// ToolsEffectivelyDisabled reports whether tools are off right now, whether
+	// from the launch flag or a runtime downgrade after the model rejected tools.
+	ToolsEffectivelyDisabled() bool
 	ProviderUsageAvailable() bool
 	Allocation() string
 	SetAllocation(allocation string)

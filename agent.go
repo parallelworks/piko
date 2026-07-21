@@ -135,6 +135,7 @@ type Agent struct {
 
 	modelMetadataLoaded bool
 	responsesModels     map[string]bool // model IDs the gateway serves via the native Responses API
+	toolCallingModes    map[string]string
 	providerUsageModels map[string]providerUsageTarget
 	modelMetadataMu     sync.RWMutex
 }
@@ -846,6 +847,7 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 		ag.modelMetadataMu.Lock()
 		ag.modelMetadataLoaded = false
 		ag.responsesModels = nil
+		ag.toolCallingModes = nil
 		ag.providerUsageModels = nil
 		ag.modelMetadataMu.Unlock()
 	}
@@ -862,7 +864,9 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 // turns send that shape pre-flight. Image rejection is handled in runTurn, not
 // here.
 func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoing []parallelworks.ChatMessage, toolDefs []parallelworks.Tool, emit turnEmitter) StreamResult {
-	dropTools := a.iterations == 1 && !a.toolsDisabled() && len(toolDefs) > 0
+	// Only emulated mode proves the gateway itself serves tools; native is a
+	// pass-through whose upstream may still reject them, so keep the fallback.
+	dropTools := a.iterations == 1 && !a.toolsDisabled() && len(toolDefs) > 0 && a.modelToolCallingMode() != "emulated"
 
 	type attempt struct {
 		msgs   []parallelworks.ChatMessage
@@ -960,6 +964,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	a.iterations = 0
 	a.turnHitLimit = false
 	a.ensureModelMetadata(ctx)
+	if a.modelToolCallingMode() == "none" && !a.toolsDisabled() {
+		return "", fmt.Errorf("model %q does not support tool calling; relaunch with --no-tools to use it in chat-only mode, or use /model to pick a different model", a.Model())
+	}
 	startIn, startOut := a.usage.ownSnapshot()
 	turnStartTokens := startIn + startOut
 
@@ -1636,9 +1643,11 @@ func (a *Agent) ensureModelMetadata(ctx context.Context) {
 func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	pricing := make(map[string]ModelPricing)
 	responsesModels := make(map[string]bool)
+	toolCallingModes := make(map[string]string)
 	providerUsageModels := make(map[string]providerUsageTarget)
 	for _, m := range models {
-		if m.SupportsResponses != nil && *m.SupportsResponses {
+		toolCallingModes[m.ID] = m.ToolCallingMode
+		if m.SupportsResponses != nil && *m.SupportsResponses && m.ToolCallingMode != "emulated" {
 			responsesModels[m.ID] = true
 		}
 		if m.SupportsUsage != nil && *m.SupportsUsage &&
@@ -1666,11 +1675,40 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 		}
 	}
 	a.usage.SetPricing(pricing)
+	model := a.Model()
 	a.modelMetadataMu.Lock()
 	a.responsesModels = responsesModels
+	a.toolCallingModes = toolCallingModes
 	a.providerUsageModels = providerUsageModels
 	a.modelMetadataLoaded = true
+	mode := toolCallingModes[model]
 	a.modelMetadataMu.Unlock()
+	// Only emulated mediates tools at the gateway, so only it can safely clear a
+	// runtime chat-only downgrade. A native model that fell back after a tools
+	// 400 must stay downgraded, or reopening the model picker re-arms tools and
+	// repeats the failing request.
+	if !a.disableToolsCfg && mode == "emulated" {
+		a.setToolsDisabled(false)
+	}
+}
+
+func (a *Agent) modelToolCallingMode() string {
+	model := a.Model()
+	a.modelMetadataMu.RLock()
+	defer a.modelMetadataMu.RUnlock()
+	return a.toolCallingModes[model]
+}
+
+func (a *Agent) ToolCallingMode() string {
+	return a.modelToolCallingMode()
+}
+
+func (a *Agent) NoToolsMode() bool {
+	return a.disableToolsCfg
+}
+
+func (a *Agent) ToolsEffectivelyDisabled() bool {
+	return a.disableToolsCfg || a.toolsDisabled()
 }
 
 // modelUsesResponses reports whether the active model should be reached over

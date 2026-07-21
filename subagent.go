@@ -1178,6 +1178,7 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	a.modelMetadataMu.RLock()
 	loaded := a.modelMetadataLoaded
 	responses := maps.Clone(a.responsesModels)
+	toolCalling := maps.Clone(a.toolCallingModes)
 	providerUsage := maps.Clone(a.providerUsageModels)
 	a.modelMetadataMu.RUnlock()
 	if !loaded {
@@ -1185,6 +1186,7 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	}
 	child.modelMetadataMu.Lock()
 	child.responsesModels = responses
+	child.toolCallingModes = toolCalling
 	child.providerUsageModels = providerUsage
 	child.modelMetadataLoaded = true
 	child.modelMetadataMu.Unlock()

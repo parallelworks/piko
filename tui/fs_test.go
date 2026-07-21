@@ -60,6 +60,25 @@ func TestFSViewSetsWindowTitle(t *testing.T) {
 	}
 }
 
+func TestFSStatusLineShowsEffectiveToolMode(t *testing.T) {
+	m := FSModel{composer: composer{agent: &stubAgent{toolCallingMode: "emulated"}}}
+	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "emulated tools") {
+		t.Fatalf("status line %q does not show emulated tools", line)
+	}
+
+	m.agent = &stubAgent{toolCallingMode: "emulated", noTools: true}
+	line := ansi.Strip(m.statusLine())
+	if !strings.Contains(line, "no tools") || strings.Contains(line, "emulated tools") {
+		t.Fatalf("chat-only status line does not show the effective mode: %q", line)
+	}
+
+	m.agent = &stubAgent{toolCallingMode: "none"}
+	line = ansi.Strip(m.statusLine())
+	if !strings.Contains(line, "tools unavailable") {
+		t.Fatalf("a none-mode model must show it cannot use tools before the first turn: %q", line)
+	}
+}
+
 func TestFSMouseModeGatedByModal(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
@@ -181,6 +200,23 @@ func TestFSModelPickerHoverAndClick(t *testing.T) {
 	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
 	if agent.setModel != "org:OpenAI/gpt-5-codex" {
 		t.Errorf("click set model = %q, want gpt-5-codex", agent.setModel)
+	}
+}
+
+func TestFSModelPickerRequiresNoToolsModeForUnsupportedModel(t *testing.T) {
+	model := parallelworks.ModelEntry{ID: "org:Text/model", ToolCallingMode: "none"}
+	agent := &stubAgent{mode: "accept-edits"}
+	m := fsPickerWithModels(t, agent, []parallelworks.ModelEntry{model})
+	_, _ = m.confirmModelSelectionFS()
+	if agent.setModel != "" {
+		t.Fatalf("unsupported model was selected in agentic mode: %q", agent.setModel)
+	}
+
+	chatOnlyAgent := &stubAgent{mode: "accept-edits", noTools: true}
+	m = fsPickerWithModels(t, chatOnlyAgent, []parallelworks.ModelEntry{model})
+	_, _ = m.confirmModelSelectionFS()
+	if chatOnlyAgent.setModel != model.ID {
+		t.Fatalf("chat-only mode selected %q, want %q", chatOnlyAgent.setModel, model.ID)
 	}
 }
 

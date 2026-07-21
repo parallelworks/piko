@@ -202,10 +202,26 @@ func (c composer) modelRenderItem(itemIdx int, selected bool) string {
 		name = *model.Name
 	}
 	id := dimStyle.Render("  " + model.ID)
-	if !selected {
-		return pickerNoPointer + name + id
+	capability := ""
+	noTools := c.agent.ToolsEffectivelyDisabled()
+	switch model.ToolCallingMode {
+	case "emulated":
+		if noTools {
+			capability = dimStyle.Render("  no tools")
+		} else {
+			capability = dimStyle.Render("  emulated tools")
+		}
+	case "none":
+		if noTools {
+			capability = dimStyle.Render("  no tools")
+		} else {
+			capability = errorStyle.Render("  unavailable · use --no-tools")
+		}
 	}
-	return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(name) + id
+	if !selected {
+		return pickerNoPointer + name + id + capability
+	}
+	return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(name) + id + capability
 }
 
 // restoreLastSent puts the interrupted turn's message back in the input for

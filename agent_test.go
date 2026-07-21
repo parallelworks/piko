@@ -26,6 +26,8 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/apierror"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func writeTestPNG(t *testing.T, path string) {
@@ -1803,4 +1805,132 @@ func TestApiErrorMessage(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunTurnDoesNotDowngradeEmulatedToolCallingModel(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"message":"tool protocol failed"}`)
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "me:test/model"})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "emulated"}})
+	_, err := agent.RunTurn(t.Context(), "hello")
+	require.Error(t, err)
+	assert.Equal(t, 1, requests)
+	assert.False(t, agent.disableTools)
+}
+
+// native means the gateway forwards tools untouched, so an upstream that
+// rejects them still has to fall back the way an unlabeled model does.
+func TestRunTurnKeepsToolCapabilityFallbackForNativeMode(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"tools"`) {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"message":"tools unsupported"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"chat response\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "me:test/model"})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "native"}})
+	content, err := agent.RunTurn(t.Context(), "hello")
+	require.NoError(t, err)
+	assert.Equal(t, "chat response", content)
+	assert.Equal(t, 2, requests)
+	assert.True(t, agent.disableTools)
+}
+
+func TestRunTurnKeepsLegacyToolCapabilityFallback(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), `"tools"`) {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"message":"tools unsupported"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"chat response\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "me:test/model"})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model"}})
+	content, err := agent.RunTurn(t.Context(), "hello")
+	require.NoError(t, err)
+	assert.Equal(t, "chat response", content)
+	assert.Equal(t, 2, requests)
+	assert.True(t, agent.disableTools)
+}
+
+func TestRunTurnRequiresNoToolsForUnsupportedModel(t *testing.T) {
+	t.Run("agentic mode", func(t *testing.T) {
+		requests := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests++ }))
+		defer srv.Close()
+
+		agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "me:test/model"})
+		agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "none"}})
+		_, err := agent.RunTurn(t.Context(), "hello")
+		require.ErrorContains(t, err, "--no-tools")
+		assert.Zero(t, requests)
+	})
+
+	t.Run("chat-only mode", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"chat response\"}}]}\n\ndata: [DONE]\n\n")
+		}))
+		defer srv.Close()
+
+		agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "me:test/model", DisableTools: true})
+		agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "none"}})
+		content, err := agent.RunTurn(t.Context(), "hello")
+		require.NoError(t, err)
+		assert.Equal(t, "chat response", content)
+	})
+}
+
+func TestSetModelCatalogRoutesEmulatedToolsThroughChatCompletions(t *testing.T) {
+	supportsResponses := true
+	agent := NewAgent(AgentConfig{Model: "me:test/model"})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{
+		ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "emulated",
+	}})
+	assert.False(t, agent.modelUsesResponses(t.Context()))
+
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{
+		ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native",
+	}})
+	assert.True(t, agent.modelUsesResponses(t.Context()))
+}
+
+func TestSetModelCatalogClearsOnlyLegacyToolDowngrade(t *testing.T) {
+	agent := NewAgent(AgentConfig{Model: "me:test/model"})
+	agent.disableTools = true
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "emulated"}})
+	assert.False(t, agent.disableTools)
+
+	agent.disableTools = true
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model"}})
+	assert.True(t, agent.disableTools)
+
+	agent.disableTools = true
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "native"}})
+	assert.True(t, agent.disableTools, "reopening the catalog must not re-arm tools on a native model that fell back to chat-only")
+
+	chatOnly := NewAgent(AgentConfig{Model: "me:test/model", DisableTools: true})
+	chatOnly.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "native"}})
+	assert.True(t, chatOnly.disableTools)
 }

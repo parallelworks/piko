@@ -98,6 +98,27 @@ func TestModelShortName(t *testing.T) {
 	}
 }
 
+func TestModelRenderItemShowsToolCallingCapability(t *testing.T) {
+	composer := composer{
+		agent: &stubAgent{},
+		modelList: []parallelworks.ModelEntry{
+			{ID: "me:test/emulated", ToolCallingMode: "emulated"},
+			{ID: "me:test/none", ToolCallingMode: "none"},
+		},
+	}
+	assertContains := func(value, expected string) {
+		t.Helper()
+		if !strings.Contains(value, expected) {
+			t.Fatalf("%q does not contain %q", value, expected)
+		}
+	}
+	assertContains(composer.modelRenderItem(0, false), "emulated tools")
+	assertContains(composer.modelRenderItem(1, false), "unavailable")
+
+	composer.agent = &stubAgent{noTools: true}
+	assertContains(composer.modelRenderItem(1, false), "no tools")
+}
+
 // TestPickerFlatList checks a flat (headerless) list: one row per item, cursor
 // clamps into range, and moveUp/moveDown stay in bounds.
 func TestPickerFlatList(t *testing.T) {
