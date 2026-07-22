@@ -118,15 +118,15 @@ func removeSubagentWorktreeIfClean(workspace string, wt subagentWorktree) bool {
 	// to keep would leave every such worktree unreapable — leaking the temp
 	// checkout and its git-worktree registration in the user's repo forever.
 	// Tracked edits and new commits are still preserved.
-	status, err := exec.Command("git", "-C", wt.dir, "status", "--porcelain", "--untracked-files=normal").Output()
+	status, err := exec.CommandContext(context.Background(), "git", "-C", wt.dir, "status", "--porcelain", "--untracked-files=normal").Output()
 	if err != nil || len(bytes.TrimSpace(status)) > 0 {
 		return false
 	}
-	head, err := exec.Command("git", "-C", wt.dir, "rev-parse", "HEAD").Output()
+	head, err := exec.CommandContext(context.Background(), "git", "-C", wt.dir, "rev-parse", "HEAD").Output()
 	if err != nil || strings.TrimSpace(string(head)) != wt.startHead {
 		return false
 	}
-	if exec.Command("git", "-C", workspace, "worktree", "remove", "--force", wt.dir).Run() != nil {
+	if exec.CommandContext(context.Background(), "git", "-C", workspace, "worktree", "remove", "--force", wt.dir).Run() != nil {
 		return false
 	}
 	_ = os.Remove(filepath.Dir(wt.dir))
@@ -154,7 +154,7 @@ func (a *Agent) untrackSubagentWorktree(id string) {
 
 // gitHead returns the repository HEAD for dir, or "" outside a repo.
 func gitHead(dir string) string {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	out, err := exec.CommandContext(context.Background(), "git", "-C", dir, "rev-parse", "HEAD").Output()
 	if err != nil {
 		return ""
 	}

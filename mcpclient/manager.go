@@ -103,7 +103,7 @@ func (m *Manager) CloseServer(name string) error {
 }
 
 func (m *Manager) connectOne(ctx context.Context, name string, cfg settings.MCPServerConfig) (*mcp.ClientSession, []Tool, []Prompt, error) {
-	transport, err := buildTransport(cfg)
+	transport, err := buildTransport(ctx, cfg)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -156,10 +156,10 @@ func (m *Manager) Close() error {
 	return errors.Join(errs...)
 }
 
-func buildTransport(cfg settings.MCPServerConfig) (mcp.Transport, error) {
+func buildTransport(ctx context.Context, cfg settings.MCPServerConfig) (mcp.Transport, error) {
 	switch cfg.EffectiveType() {
 	case "stdio":
-		return stdioTransport(cfg)
+		return stdioTransport(ctx, cfg)
 	case "http":
 		return httpTransport(cfg)
 	case "sse":
@@ -171,11 +171,11 @@ func buildTransport(cfg settings.MCPServerConfig) (mcp.Transport, error) {
 	}
 }
 
-func stdioTransport(cfg settings.MCPServerConfig) (mcp.Transport, error) {
+func stdioTransport(ctx context.Context, cfg settings.MCPServerConfig) (mcp.Transport, error) {
 	if cfg.Command == "" {
 		return nil, errors.New("stdio MCP server requires a command")
 	}
-	cmd := exec.Command(cfg.Command, cfg.Args...)
+	cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
 	cmd.Env = append(os.Environ(), envSlice(cfg.Env)...)
 	return &mcp.CommandTransport{Command: cmd}, nil
 }
