@@ -759,7 +759,7 @@ func initTestRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	git := func(args ...string) {
-		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput()
 		if err != nil {
 			t.Skipf("git unavailable: %v: %s", err, out)
 		}
@@ -1005,7 +1005,7 @@ func TestRehydrateOnlyTreatsTempWorktreesAsIsolated(t *testing.T) {
 func TestRemoveSubagentWorktreeRefusesNonTempCheckout(t *testing.T) {
 	repo := initTestRepo(t)
 	plain := filepath.Join(t.TempDir(), "sibling-checkout")
-	if out, err := exec.Command("git", "-C", repo, "worktree", "add", "--detach", plain).CombinedOutput(); err != nil {
+	if out, err := exec.CommandContext(t.Context(), "git", "-C", repo, "worktree", "add", "--detach", plain).CombinedOutput(); err != nil {
 		t.Skipf("git worktree add: %v: %s", err, out)
 	}
 	// Clean and at HEAD: only the pw-subagent path guard stops removal here, and
