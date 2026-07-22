@@ -10,7 +10,7 @@ import (
 func TestAIRequestHeadersIdentifyPWCode(t *testing.T) {
 	headers := aiRequestHeaders("research")
 
-	assert.Equal(t, "pw-code/"+build.Version, headers["User-Agent"])
+	assert.Equal(t, "pw-code/"+build.BuildVersion, headers["User-Agent"])
 	assert.Equal(t, "research", headers["X-Allocation"])
 }
 
