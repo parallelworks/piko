@@ -77,6 +77,7 @@ func (t *GlobTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, 
 	var matches []string
 	err = filepath.Walk(baseDir, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
+			//nolint:nilerr // Glob discovery skips inaccessible paths.
 			return nil // skip inaccessible paths
 		}
 		if info.IsDir() {
@@ -88,6 +89,7 @@ func (t *GlobTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, 
 
 		relPath, err := filepath.Rel(baseDir, path)
 		if err != nil {
+			//nolint:nilerr // A path that cannot be relativized is outside the usable result set.
 			return nil
 		}
 
@@ -131,6 +133,7 @@ func ListWorkspaceFiles(workspace string) []string {
 	var files []string
 	_ = filepath.Walk(workspace, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
+			//nolint:nilerr // Workspace discovery skips inaccessible paths.
 			return nil
 		}
 		if info.IsDir() {

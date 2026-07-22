@@ -52,16 +52,19 @@ func LoadAgentDefs(workspace string) map[string]AgentDef {
 		// comes from the name field (or filename), never the path.
 		_ = filepath.WalkDir(dir, func(path string, e os.DirEntry, err error) error {
 			if err != nil || e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+				//nolint:nilerr // Discovery skips inaccessible or irrelevant entries.
 				return nil
 			}
 			// Regular files only: a symlink to /dev/zero or a FIFO would hang or
 			// OOM the read. os.Stat follows the link but never blocks; the trust
 			// digest applies the identical gate so loader and digest stay in sync.
 			if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+				//nolint:nilerr // Definitions that cannot be safely inspected are ignored.
 				return nil
 			}
 			data, err := os.ReadFile(path)
 			if err != nil {
+				//nolint:nilerr // An unreadable optional definition does not stop discovery.
 				return nil
 			}
 			def, ok := parseAgentDefFile(strings.TrimSuffix(e.Name(), ".md"), string(data), path)

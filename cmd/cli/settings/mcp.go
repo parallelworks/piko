@@ -200,6 +200,7 @@ func WorkspaceDefinitionPaths(workspace string) []string {
 		// definition dir is consistently ignored rather than trusted.
 		_ = filepath.WalkDir(dir, func(path string, e fs.DirEntry, err error) error {
 			if err != nil || e.IsDir() || !strings.HasSuffix(e.Name(), ".md") {
+				//nolint:nilerr // Trust hashing ignores inaccessible or irrelevant entries like the loaders do.
 				return nil
 			}
 			files = append(files, path)
