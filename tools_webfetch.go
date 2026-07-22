@@ -71,7 +71,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 		},
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "GET", args.URL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, args.URL, nil)
 	if err != nil {
 		return "", fmt.Errorf("create request: %w", err)
 	}
