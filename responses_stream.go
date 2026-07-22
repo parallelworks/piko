@@ -73,7 +73,7 @@ func buildResponsesRequest(model string, messages []parallelworks.ChatMessage, t
 	}
 
 	req := responses.ResponseNewParams{
-		Model: shared.ResponsesModel(model),
+		Model: model,
 		Input: responses.ResponseNewParamsInputUnion{OfInputItemList: input},
 		// Sessions are local-only; never let the provider persist responses.
 		// Encrypted reasoning keeps chain-of-thought continuity across turns
