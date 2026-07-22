@@ -44,3 +44,31 @@ func TestWebFetchBlocksInternalAddress(t *testing.T) {
 		t.Errorf("expected the metadata fetch to be refused, got: %s", out)
 	}
 }
+
+func TestFormatWebFetchBodyConvertsHTMLToMarkdown(t *testing.T) {
+	body := []byte(`<!doctype html><html><head><title>Agent docs</title><style>.hidden{display:none}</style><script>window.secret = "noise"</script></head><body><main><h1>Skills</h1><p>Install a <a href="https://example.com/skill">skill</a>, then run <code>pw code</code>.</p><div hidden>hidden attribute</div><div aria-hidden="true">aria hidden</div><template>template content</template><svg><text>svg content</text></svg><noscript>enable scripts</noscript></main></body></html>`)
+
+	got := formatWebFetchBody(t.Context(), "text/html; charset=utf-8", body, false)
+	for _, want := range []string{"Title: Agent docs", "# Skills", "[skill](https://example.com/skill)", "`pw code`"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("formatted HTML missing %q: %q", want, got)
+		}
+	}
+	for _, unwanted := range []string{"window.secret", "display:none", "hidden attribute", "aria hidden", "template content", "svg content", "enable scripts"} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("formatted HTML retained hidden content %q: %q", unwanted, got)
+		}
+	}
+}
+
+func TestFormatWebFetchBodyReportsTruncatedResponse(t *testing.T) {
+	body := []byte(strings.Repeat("é", maxWebFetchOutputBytes))
+
+	got := formatWebFetchBody(t.Context(), "text/plain", body, true)
+	if !strings.Contains(got, "response body truncated at 2MB before processing") {
+		t.Errorf("missing response truncation notice: %.100q", got)
+	}
+	if len(got) <= maxWebFetchOutputBytes {
+		t.Errorf("formatting discarded content before the shared tool-output boundary: %d bytes", len(got))
+	}
+}

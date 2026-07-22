@@ -299,6 +299,18 @@ func TestReadResponsesStream_FailedSurfacesError(t *testing.T) {
 	assert.Contains(t, result.Err.Error(), "upstream exploded")
 }
 
+func TestReadResponsesStream_NestedErrorSurfacesDetails(t *testing.T) {
+	result := collectSSE(t, strings.Join([]string{
+		`data: {"type":"error","error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"Your input exceeds the context window of this model.","param":"input"}}`,
+		``,
+	}, "\n"))
+
+	var streamErr *responsesStreamError
+	require.ErrorAs(t, result.Err, &streamErr)
+	assert.Equal(t, "context_length_exceeded", streamErr.Code)
+	assert.Equal(t, "Your input exceeds the context window of this model.", streamErr.Message)
+}
+
 func TestReadResponsesStream_HousekeepingEventsIgnored(t *testing.T) {
 	result := collectSSE(t, strings.Join([]string{
 		`data: {"type":"response.in_progress","response":{"id":"resp_1","status":"in_progress"}}`,

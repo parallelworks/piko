@@ -881,6 +881,148 @@ func TestRunTurnBadRequestWithoutImagesDoesNotRetry(t *testing.T) {
 	}
 }
 
+func TestRunTurnCompactsAndRetriesContextLengthError(t *testing.T) {
+	setTestHome(t)
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch len(requests) {
+		case 1:
+			fmt.Fprint(w, `data: {"type":"error","error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"Your input exceeds the context window of this model.","param":"input"}}`+"\n\n")
+		case 2:
+			fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"Earlier work summarized."}`+"\n\n")
+			fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_summary","status":"completed","usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}}}`+"\n\n")
+		case 3:
+			fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"recovered"}`+"\n\n")
+			fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_done","status":"completed","usage":{"input_tokens":30,"output_tokens":1,"total_tokens":31}}}`+"\n\n")
+		default:
+			t.Fatalf("unexpected request %d", len(requests))
+		}
+	}))
+	defer srv.Close()
+
+	var notices strings.Builder
+	sessionID := NewSessionId()
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "me:test/model",
+		DisableTools: true,
+		MaxTurns:     1,
+		OnNotice:     func(s string) { notices.WriteString(s) },
+		SessionId:    sessionID,
+	})
+	supportsResponses := true
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{
+		ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native",
+	}})
+	agent.SetMessages([]parallelworks.ChatMessage{
+		{Role: "system", Content: "system"},
+		{Role: "user", Content: "old question 1"},
+		{Role: "assistant", Content: "old answer 1"},
+		{Role: "user", Content: "old question 2"},
+		{Role: "assistant", Content: "old answer 2"},
+		{Role: "user", Content: "recent question"},
+		{Role: "assistant", Content: "recent answer"},
+	})
+
+	content, err := agent.RunTurn(t.Context(), "continue")
+	require.NoError(t, err)
+	assert.Equal(t, "recovered", content)
+	require.Len(t, requests, 3)
+	assert.Contains(t, requests[1], "Summarize the following conversation")
+	assert.Contains(t, requests[2], compactSummaryMarker)
+	assert.Contains(t, notices.String(), "Compacted the conversation and retrying")
+	_, saved, err := LoadSession(sessionID)
+	require.NoError(t, err)
+	var promptCopies int
+	for _, message := range saved {
+		if message.Role == "user" && contentText(message.Content) == "continue" {
+			promptCopies++
+		}
+	}
+	assert.Equal(t, 1, promptCopies)
+}
+
+type contextHeavyTool struct{}
+
+func (contextHeavyTool) Name() string               { return "ContextHeavy" }
+func (contextHeavyTool) Description() string        { return "return a large result" }
+func (contextHeavyTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
+func (contextHeavyTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return "tool-output-start\n" + strings.Repeat("x", 24_000) + "\ntool-output-end", nil
+}
+
+func TestRunTurnCompactsBeforeToolFollowUpWouldExceedThreshold(t *testing.T) {
+	setTestHome(t)
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch len(requests) {
+		case 1:
+			fmt.Fprint(w, `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ContextHeavy","arguments":"{}"}}`+"\n\n")
+			fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_tools","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ContextHeavy","arguments":"{}"}],"usage":{"input_tokens":95000,"output_tokens":1000,"total_tokens":96000}}}`+"\n\n")
+		case 2:
+			fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"Earlier work summarized."}`+"\n\n")
+			fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_summary","status":"completed","usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}}}`+"\n\n")
+		case 3:
+			fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"continued safely"}`+"\n\n")
+			fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_done","status":"completed","usage":{"input_tokens":5000,"output_tokens":2,"total_tokens":5002}}}`+"\n\n")
+		default:
+			t.Fatalf("unexpected request %d", len(requests))
+		}
+	}))
+	defer srv.Close()
+
+	var notices strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:    parallelworks.NewClient(srv.URL),
+		Model:     "me:test/model",
+		CompactAt: 100_000,
+		OnNotice:  func(s string) { notices.WriteString(s) },
+		SessionId: NewSessionId(),
+	})
+	supportsResponses := true
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{
+		ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native",
+	}})
+	agent.tools.AddTools([]ToolImpl{contextHeavyTool{}})
+	agent.SetMessages([]parallelworks.ChatMessage{
+		{Role: "system", Content: "system"},
+		{Role: "user", Content: "old question 1"},
+		{Role: "assistant", Content: "old answer 1"},
+		{Role: "user", Content: "old question 2"},
+		{Role: "assistant", Content: "old answer 2"},
+		{Role: "user", Content: "recent question"},
+		{Role: "assistant", Content: "recent answer"},
+	})
+
+	content, err := agent.RunTurn(t.Context(), "continue")
+	require.NoError(t, err)
+	assert.Equal(t, "continued safely", content)
+	require.Len(t, requests, 3)
+	assert.Contains(t, requests[1], "Summarize the following conversation")
+	assert.Contains(t, requests[2], compactSummaryMarker)
+	assert.Contains(t, requests[2], "tool-output-start")
+	assert.Contains(t, requests[2], "tool-output-end")
+	assert.Contains(t, notices.String(), "Compacted the conversation before continuing")
+}
+
+func TestIsContextLengthErrorRecognizesProviderVariants(t *testing.T) {
+	for _, message := range []string{
+		"request_too_large",
+		"context length exceeded",
+		"input token count exceeds the maximum number of input tokens",
+		"prompt is too long",
+	} {
+		assert.True(t, isContextLengthError(errors.New(message)), message)
+	}
+	assert.False(t, isContextLengthError(errors.New("rate limit exceeded")))
+}
+
 // A 400 caused by an unsupported reasoning effort must drop the effort, keep
 // the tools, retry once, and latch the drop for the model.
 func TestRunTurnEffortRejectedDropsAndLatches(t *testing.T) {

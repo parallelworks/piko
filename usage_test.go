@@ -93,6 +93,17 @@ func TestShouldCompactUsesLiveContext(t *testing.T) {
 	}
 }
 
+func TestShouldCompactWithPendingIncludesNewToolOutput(t *testing.T) {
+	tracker := &UsageTracker{}
+	tracker.AddUsage("model", &parallelworks.Usage{PromptTokens: 90_000})
+	if shouldCompactWithPending(tracker, 100_000, 9_000) {
+		t.Error("pending context below the threshold should not compact")
+	}
+	if !shouldCompactWithPending(tracker, 100_000, 11_000) {
+		t.Error("pending context above the threshold should compact before the next request")
+	}
+}
+
 // The status bar leads with live context (shrinks after compaction), not just
 // the cumulative total — so a user can see how full the context is.
 func TestStatusLineShowsLiveContext(t *testing.T) {

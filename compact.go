@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -19,10 +20,26 @@ const (
 
 // ShouldCompact checks the live context window (not the cumulative total) against the threshold; 0 uses DefaultCompactThreshold.
 func ShouldCompact(usage *UsageTracker, threshold int64) bool {
+	return shouldCompactWithPending(usage, threshold, 0)
+}
+
+func shouldCompactWithPending(usage *UsageTracker, threshold, pendingTokens int64) bool {
 	if threshold <= 0 {
 		threshold = DefaultCompactThreshold
 	}
-	return usage.LiveContextTokens() > threshold
+	return usage.LiveContextTokens()+pendingTokens > threshold
+}
+
+func estimateTextTokens(text string) int64 {
+	var ascii, nonASCII int64
+	for _, r := range text {
+		if r < utf8.RuneSelf {
+			ascii++
+		} else {
+			nonASCII++
+		}
+	}
+	return (ascii+3)/4 + nonASCII
 }
 
 // CompactMessages asks the LLM to summarize old messages, keeping recent ones.
@@ -40,11 +57,7 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 		msgStart = 1
 	}
 
-	// Advance the boundary past any orphaned tool result at the split point — a tool message must follow its assistant turn or the next request is rejected.
-	recentStart := len(messages) - DefaultPreserveMessages
-	for recentStart < len(messages) && messages[recentStart].Role == "tool" {
-		recentStart++
-	}
+	recentStart := compactRecentStart(messages, msgStart)
 	oldMessages := messages[msgStart:recentStart]
 	recentMessages := messages[recentStart:]
 
@@ -81,6 +94,15 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 	compacted = append(compacted, recentMessages...)
 
 	return compacted, summary, nil
+}
+
+func compactRecentStart(messages []parallelworks.ChatMessage, msgStart int) int {
+	// Keep an assistant tool call with all of its results when the split lands inside the block.
+	recentStart := len(messages) - DefaultPreserveMessages
+	for recentStart > msgStart && messages[recentStart].Role == "tool" {
+		recentStart--
+	}
+	return recentStart
 }
 
 // isCompactSummaryMessage reports whether a message is the synthetic compaction summary, inferred from content for the flattened ChatMessage and pre-flag sessions.

@@ -122,6 +122,21 @@ func hasResponsesOutput(messages []parallelworks.ChatMessage) bool {
 	return false
 }
 
+type responsesStreamError struct {
+	Code    string
+	Message string
+}
+
+func (e *responsesStreamError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	if e.Code != "" {
+		return e.Code
+	}
+	return "response stream failed"
+}
+
 // withoutResponsesOutput returns a copy of messages with cached Responses
 // output items removed, so history falls back to plain chat shape.
 func withoutResponsesOutput(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
@@ -363,18 +378,29 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 
 		case "response.failed":
 			msg := event.Response.Error.Message
-			if msg == "" {
-				msg = "response failed"
-			}
-			ch <- streamEvent{Err: fmt.Errorf("%s", msg)}
+			ch <- streamEvent{Err: &responsesStreamError{Code: string(event.Response.Error.Code), Message: msg}}
 			return
 
 		case "error":
 			msg := event.Message
-			if msg == "" {
-				msg = "stream error"
+			code := event.Code
+			if msg == "" || code == "" {
+				var nested struct {
+					Error struct {
+						Code    string `json:"code"`
+						Message string `json:"message"`
+					} `json:"error"`
+				}
+				if json.Unmarshal(data, &nested) == nil {
+					if msg == "" {
+						msg = nested.Error.Message
+					}
+					if code == "" {
+						code = nested.Error.Code
+					}
+				}
 			}
-			ch <- streamEvent{Err: fmt.Errorf("%s", msg)}
+			ch <- streamEvent{Err: &responsesStreamError{Code: code, Message: msg}}
 			return
 		}
 	}

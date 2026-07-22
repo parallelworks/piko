@@ -760,6 +760,30 @@ func isUnauthorizedError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized
 }
 
+func isContextLengthError(err error) bool {
+	var streamErr *responsesStreamError
+	if errors.As(err, &streamErr) && streamErr.Code == "context_length_exceeded" {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, pattern := range []string{
+		"context_length_exceeded",
+		"context length exceeded",
+		"context window exceeded",
+		"exceeds the context window",
+		"exceeds the maximum context length",
+		"input token count exceeds",
+		"input is too long",
+		"prompt is too long",
+		"request_too_large",
+	} {
+		if strings.Contains(msg, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
 // ApiErrorMessage extracts the user-facing message from a failed request:
 // platform-shaped errors arrive pre-parsed as the SDK's ErrorResponse, the AI
 // endpoints' OpenAI-style {"error":{"message"}} envelope is parsed here.
@@ -1000,6 +1024,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		return "", nil
 	}
 	userMsgSaved := true
+	contextLimitRetried := false
 	var userMsg parallelworks.ChatMessage
 	if !continuation {
 		expanded, refImages := a.resolveFileRefs(userPrompt)
@@ -1049,6 +1074,16 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		result := collectStream(startTurnStream(ctx, a.currentClient(), a.Model(), outgoing, toolDefs, a.Allocation(), effort, a.modelUsesResponses(ctx)), emit.onChunk)
 
 		if result.Err != nil {
+			if ctx.Err() == nil && result.Content == "" && len(result.ToolCalls) == 0 && !sentImages && !contextLimitRetried && isContextLengthError(result.Err) {
+				_, compacted, compactErr := a.compactConversation(ctx)
+				if compactErr == nil && compacted {
+					contextLimitRetried = true
+					userMsgSaved = true
+					a.iterations--
+					emit.notice("\n⚠️ Context limit reached. Compacted the conversation and retrying.\n")
+					continue
+				}
+			}
 			// A model that got images and rejected the request almost always
 			// can't take images (a clean 400, an upstream 400 forwarded as a
 			// mid-stream SSE error string, or a message that names the modality).
@@ -1109,7 +1144,17 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			return result.Content, nil
 		}
 
-		a.dispatchToolCalls(ctx, result.ToolCalls, emit)
+		pendingTokens := a.dispatchToolCalls(ctx, result.ToolCalls, emit)
+		if result.Usage != nil {
+			pendingTokens += result.Usage.CompletionTokens
+		}
+		if shouldCompactWithPending(a.usage, a.compactAt, pendingTokens) {
+			_, compacted, compactErr := a.compactConversation(ctx)
+			if compactErr == nil && compacted {
+				userMsgSaved = true
+				emit.notice("\n⚠️ Context is nearly full. Compacted the conversation before continuing.\n")
+			}
+		}
 	}
 }
 
@@ -1136,7 +1181,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 // subagents in one turn run concurrently; their progress renders through
 // subagent_* events rather than the tool block, so they emit no tool_start/end.
 // Non-Task tools keep the sequential, emit-wrapped behavior.
-func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.ToolCall, emit turnEmitter) {
+func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.ToolCall, emit turnEmitter) int64 {
 	outcomes := make([]toolCallOutcome, len(calls))
 	// Subagent progress is always emitted on the session root, so a child's own
 	// Task calls render nowhere in its window, and a root with no surface at all
@@ -1188,25 +1233,37 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	// mid-task direction injects at the same clean boundary.
 	a.deliverPendingSubagentResults()
 	a.deliverPendingUserNotes()
+	var estimatedTokens int64
+	for _, outcome := range outcomes {
+		estimatedTokens += estimateTextTokens(outcome.text)
+	}
+	return estimatedTokens
 }
 
 func (a *Agent) compactAndSave(ctx context.Context) {
 	if ShouldCompact(a.usage, a.compactAt) {
-		// Cloned: CompactMessages reads the elements off-lock, where an in-place
-		// rewrite (clearResponsesOutput, rebuildSystemPrompt) would race it.
-		snapshot := a.snapshotMessages()
-		originalCount := len(snapshot)
-		compacted, summary, err := CompactMessages(ctx, a.currentClient(), a.Model(), snapshot, a.Allocation(), a.modelUsesResponses(ctx))
-		if err == nil {
-			a.messagesMu.Lock()
-			a.messages = compacted
-			a.messagesMu.Unlock()
-			PersistCompaction(a.sessionId, compacted, summary, originalCount)
-		}
+		_, _, _ = a.compactConversation(ctx)
 	}
 	if a.sessionId != "" {
 		_ = a.saveHeader()
 	}
+}
+
+func (a *Agent) compactConversation(ctx context.Context) (string, bool, error) {
+	snapshot := a.snapshotMessages()
+	if len(snapshot) <= DefaultPreserveMessages+1 {
+		return "", false, nil
+	}
+	originalCount := len(snapshot)
+	compacted, summary, err := CompactMessages(ctx, a.currentClient(), a.Model(), snapshot, a.Allocation(), a.modelUsesResponses(ctx))
+	if err != nil {
+		return "", false, err
+	}
+	a.messagesMu.Lock()
+	a.messages = compacted
+	a.messagesMu.Unlock()
+	PersistCompaction(a.sessionId, compacted, summary, originalCount)
+	return summary, true, nil
 }
 
 func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...tui.ImageAttachment) (string, error) {

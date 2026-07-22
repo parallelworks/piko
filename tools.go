@@ -50,6 +50,9 @@ type ToolRegistry struct {
 	workspace        string
 	engine           *permissions.Engine
 	confirmDangerous func(command, reason string) (allowed bool, feedback string)
+	toolOutputMu     sync.Mutex
+	toolOutputDir    string
+	approvedReadDirs map[string]bool
 }
 
 // ToolRegistryConfig holds options for creating a tool registry.
@@ -103,6 +106,10 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	if readDirs == nil {
 		readDirs = approvedDirSet(cfg.AddDirs)
 	}
+	if readDirs == nil {
+		readDirs = map[string]bool{}
+	}
+	r.approvedReadDirs = readDirs
 	writeDirs := cfg.ApprovedWriteDirs
 	if writeDirs == nil {
 		writeDirs = map[string]bool{}
@@ -280,13 +287,13 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		if err != nil {
 			return TextResult(fmt.Sprintf("Error executing %s: %s", call.Function.Name, err.Error())), nil
 		}
-		return res, nil
+		return r.limitToolResult(call.Function.Name, res), nil
 	}
 	result, err := t.Execute(ctx, args)
 	if err != nil {
 		return TextResult(fmt.Sprintf("Error executing %s: %s", call.Function.Name, err.Error())), nil
 	}
-	return TextResult(result), nil
+	return r.limitToolResult(call.Function.Name, TextResult(result)), nil
 }
 
 // mcpConfirmPreview renders a short tool-name + truncated-args label for the confirmation prompt.

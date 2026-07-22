@@ -1,15 +1,20 @@
 package code
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/giraffesyo/downmark"
+	downmarkhtml "github.com/giraffesyo/downmark/convert/html"
 )
 
 // WebFetchTool fetches content from a URL.
@@ -23,7 +28,7 @@ type webFetchArgs struct {
 func (t *WebFetchTool) Name() string { return "WebFetch" }
 
 func (t *WebFetchTool) Description() string {
-	return "Fetch content from a URL. Returns the response body as text. Useful for reading documentation, APIs, or web pages."
+	return "Fetch content from a URL. Returns Markdown from HTML pages and bounded text from other responses. Useful for reading documentation, APIs, or web pages."
 }
 
 func (t *WebFetchTool) Parameters() map[string]any {
@@ -43,7 +48,9 @@ func (t *WebFetchTool) Parameters() map[string]any {
 	}
 }
 
-const maxFetchBytes = 200 * 1024 // 200KB
+const (
+	maxFetchReadBytes = 2 * 1024 * 1024
+)
 
 func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
 	args, err := parseArgs[webFetchArgs](rawArgs)
@@ -91,17 +98,64 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 		return fmt.Sprintf("HTTP %d: %s", resp.StatusCode, resp.Status), nil
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchReadBytes+1))
 	if err != nil {
 		return fmt.Sprintf("Error reading response: %s", err.Error()), nil
 	}
-
-	result := string(body)
-	if len(body) >= maxFetchBytes {
-		result += "\n... (response truncated at 200KB)"
+	responseTruncated := len(body) > maxFetchReadBytes
+	if responseTruncated {
+		body = body[:maxFetchReadBytes]
 	}
+	result := formatWebFetchBody(ctx, resp.Header.Get("Content-Type"), body, responseTruncated)
 
 	return fmt.Sprintf("HTTP %d\n\n%s", resp.StatusCode, result), nil
+}
+
+func formatWebFetchBody(ctx context.Context, contentType string, body []byte, responseTruncated bool) string {
+	content := string(body)
+	if isHTMLContent(contentType, body) {
+		if markdown, err := htmlToMarkdown(ctx, contentType, body); err == nil {
+			content = markdown
+		}
+	}
+	if content == "" {
+		content = "(empty response body)"
+	}
+
+	if responseTruncated {
+		content += fmt.Sprintf("\n... (response body truncated at %dMB before processing)", maxFetchReadBytes/(1024*1024))
+	}
+	return content
+}
+
+func htmlToMarkdown(ctx context.Context, contentType string, body []byte) (string, error) {
+	info := downmark.StreamInfo{MIMEType: "text/html"}
+	if mediaType, params, err := mime.ParseMediaType(contentType); err == nil {
+		info.MIMEType = mediaType
+		info.Charset = params["charset"]
+	}
+	result, err := downmarkhtml.New(downmarkhtml.Options{}).Convert(ctx, bytes.NewReader(body), info)
+	if err != nil {
+		return "", err
+	}
+	content := result.Markdown
+	if result.Title != "" {
+		content = "Title: " + result.Title + "\n\n" + content
+	}
+	return strings.TrimSpace(content), nil
+}
+
+func isHTMLContent(contentType string, body []byte) bool {
+	mediaType := strings.ToLower(contentType)
+	if strings.Contains(mediaType, "text/html") || strings.Contains(mediaType, "application/xhtml+xml") {
+		return true
+	}
+	prefixBytes := bytes.TrimSpace(body)
+	if len(prefixBytes) > 256 {
+		prefixBytes = prefixBytes[:256]
+	}
+	prefix := strings.ToLower(string(prefixBytes))
+	return strings.HasPrefix(prefix, "<!doctype html") || strings.HasPrefix(prefix, "<html")
 }
 
 // ssrfSafeTransport rejects loopback, private, and link-local addresses at dial time, covering redirect hops and DNS rebinding.
