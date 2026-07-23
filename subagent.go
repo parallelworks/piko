@@ -1238,19 +1238,30 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	responses := maps.Clone(a.responsesModels)
 	toolCalling := maps.Clone(a.toolCallingModes)
 	efforts := maps.Clone(a.reasoningEfforts)
+	windows := maps.Clone(a.contextWindows)
 	providerUsage := maps.Clone(a.providerUsageModels)
 	a.modelMetadataMu.RUnlock()
 	if !loaded {
 		return
 	}
+	// The child may run a different model than the parent, so its window is
+	// resolved from the shared catalog rather than copied from the parent's.
+	seeded := windows[child.Model()]
 	child.modelMetadataMu.Lock()
 	child.responsesModels = responses
 	child.toolCallingModes = toolCalling
 	child.reasoningEfforts = efforts
+	child.contextWindows = windows
+	child.apiContextWindow = seeded
+	child.contextRefreshModel = child.Model()
+	if seeded == 0 && strings.HasPrefix(child.contextRefreshModel, "org:") {
+		child.contextRefreshAfter = time.Now().Add(unknownContextRefreshInterval)
+	}
 	child.providerUsageModels = providerUsage
 	child.modelMetadataLoaded = true
 	child.modelMetadataMu.Unlock()
 	child.usage.SetPricing(a.usage.PricingSnapshot())
+	child.usage.SetContextLimit(ContextWindowFor(seeded), seeded == 0)
 }
 
 // Subagent returns the live child agent for id as an AgentRunner, or nil.

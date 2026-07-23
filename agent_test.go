@@ -925,7 +925,7 @@ func TestRenameSurvivesTurnEnd(t *testing.T) {
 		t.Fatalf("RenameSession: %v", err)
 	}
 
-	a.compactAndSave(t.Context())
+	a.compactAndSave(t.Context(), turnEmitter{})
 	session, _, _, err := LoadSession(a.sessionId)
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
@@ -939,7 +939,7 @@ func TestRenameSurvivesTurnEnd(t *testing.T) {
 
 	// A later process must seed its header state from disk, not fabricate it.
 	b := &Agent{model: "test-model", workspace: a.workspace, sessionId: a.sessionId, usage: &UsageTracker{}}
-	b.compactAndSave(t.Context())
+	b.compactAndSave(t.Context(), turnEmitter{})
 	session, _, _, err = LoadSession(a.sessionId)
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
@@ -958,9 +958,47 @@ func TestCompactAndSaveMarksHeaderSaved(t *testing.T) {
 	if a.headerSaved {
 		t.Fatal("headerSaved should start false")
 	}
-	a.compactAndSave(t.Context())
+	a.compactAndSave(t.Context(), turnEmitter{})
 	if !a.headerSaved {
 		t.Error("compactAndSave created the file but left headerSaved false")
+	}
+}
+
+func TestCompactConversationUpdatesLiveContextEstimate(t *testing.T) {
+	srv := httptest.NewServer(sseHandler(func(string) (int, string) {
+		return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"compact summary\"}}]}\n\n" +
+			"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2000,\"completion_tokens\":100}}\n\n" +
+			"data: [DONE]\n\n"
+	}))
+	defer srv.Close()
+
+	a := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL),
+		Model:  "model",
+	})
+	a.SetModelCatalog([]parallelworks.ModelEntry{{ID: "model"}})
+	a.SetMessages(compactTestMessages(strings.Repeat("old context ", 100), 8), nil)
+	a.usage.AddUsage("model", &parallelworks.Usage{PromptTokens: 120_000})
+
+	_, compacted, err := a.compactConversation(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !compacted {
+		t.Fatal("conversation was not compacted")
+	}
+	want := estimateMessagesTokens(a.snapshotMessages())
+	if got := a.usage.LiveContextTokens(); got != want {
+		t.Errorf("live context after compaction = %d, want estimate %d", got, want)
+	}
+	if line := a.usage.StatusLine(); !strings.Contains(line, "~"+formatTokens(want)) {
+		t.Errorf("status does not mark post-compaction context as estimated: %q", line)
+	}
+	if in, out := a.UsageTokens(); in != 122_000 || out != 100 {
+		t.Errorf("usage after compaction = %d/%d, want 122000/100 including the summary call", in, out)
+	}
+	if a.usage.Turns != 2 {
+		t.Errorf("model calls after compaction = %d, want 2", a.usage.Turns)
 	}
 }
 
@@ -1021,7 +1059,7 @@ func TestSeedSessionHeaderPreservesLoadedName(t *testing.T) {
 
 	a := &Agent{model: "new-model", workspace: t.TempDir(), sessionId: id, usage: &UsageTracker{}}
 	a.SeedSessionHeader(loaded)
-	a.compactAndSave(t.Context())
+	a.compactAndSave(t.Context(), turnEmitter{})
 
 	session, _, _, err := LoadSession(id)
 	if err != nil {
@@ -1070,8 +1108,14 @@ func TestResumeLoadedSessionSeedsFromMemory(t *testing.T) {
 
 	loaded := &Session{Id: NewSessionId(), Name: "kept", Model: "old-model", CreatedAt: time.Now()}
 	msgs := []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}
+	oldWindow := int64(1_000_000)
+	startWindow := int64(32_000)
 
 	a := NewAgent(AgentConfig{Model: "start-model", Workspace: t.TempDir(), Mode: permissions.ModeReadOnly})
+	a.SetModelCatalog([]parallelworks.ModelEntry{
+		{ID: "start-model", ContextWindow: &startWindow},
+		{ID: "old-model", ContextWindow: &oldWindow},
+	})
 	a.ResumeLoadedSession(t.Context(), loaded, msgs, nil)
 
 	if a.sessionId != loaded.Id {
@@ -1086,6 +1130,67 @@ func TestResumeLoadedSessionSeedsFromMemory(t *testing.T) {
 	if len(a.messages) != 2 || a.messages[0].Role != "system" || a.messages[1].Role != "user" {
 		t.Errorf("expected [system, user] messages, got %+v", a.messages)
 	}
+	if a.modelMetadataLoaded {
+		t.Error("resuming a session with a different model should refresh its model metadata")
+	}
+	if got := a.platformContextWindow(); got != oldWindow {
+		t.Errorf("resumed model context window = %d, want seeded catalog value %d", got, oldWindow)
+	}
+	if got, want := a.usage.LiveContextTokens(), estimateMessagesTokens(a.messages); got != want {
+		t.Errorf("resumed live context = %d, want estimated history size %d", got, want)
+	}
+	if line := a.usage.StatusLine(); !strings.Contains(line, "~") {
+		t.Errorf("resumed context should be labeled as estimated before the next model response, got %q", line)
+	}
+}
+
+func TestSetModelRefreshesLiveContextEstimate(t *testing.T) {
+	a := NewAgent(AgentConfig{Model: "old-model"})
+	a.SetMessages([]parallelworks.ChatMessage{
+		{Role: "system", Content: "system"},
+		{Role: "user", Content: "question"},
+		{Role: "assistant", Content: "answer"},
+	}, nil)
+	a.usage.AddUsage("old-model", &parallelworks.Usage{PromptTokens: 1_000, CompletionTokens: 100})
+	if line := a.usage.StatusLine(); strings.Contains(line, "~1.1K") {
+		t.Fatalf("provider-reported context should be exact before the switch, got %q", line)
+	}
+
+	a.SetModel("new-model")
+
+	if got, want := a.usage.LiveContextTokens(), estimateMessagesTokens(a.messages); got != want {
+		t.Errorf("switched-model live context = %d, want re-estimated history size %d", got, want)
+	}
+	if line := a.usage.StatusLine(); !strings.HasPrefix(line, "~") {
+		t.Errorf("switched-model context should be labeled as estimated before its first response, got %q", line)
+	}
+}
+
+func TestRefreshUnknownContextWindowUsesWarmedDiscovery(t *testing.T) {
+	const model = "org:local/large-model"
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"object":"list","data":[{"id":%q,"context_window":1000000}]}`, model)
+	}))
+	defer srv.Close()
+
+	a := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: model})
+	a.SetModelCatalog([]parallelworks.ModelEntry{{ID: model}})
+	a.modelMetadataMu.Lock()
+	a.contextRefreshAfter = time.Now().Add(-time.Second)
+	a.modelMetadataMu.Unlock()
+
+	a.refreshUnknownContextWindow(t.Context())
+
+	if got := a.platformContextWindow(); got != 1_000_000 {
+		t.Fatalf("refreshed context window = %d, want 1000000", got)
+	}
+	a.refreshUnknownContextWindow(t.Context())
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("known context window triggered %d metadata requests, want 1", got)
+	}
 }
 
 // /clear starts an unpersisted session: no file until the next message, and no
@@ -1095,6 +1200,11 @@ func TestClearStartsUnpersistedSession(t *testing.T) {
 
 	a := &Agent{model: "test-model", workspace: t.TempDir(), sessionId: NewSessionId(), usage: &UsageTracker{},
 		engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil)}
+	a.SetMessages([]parallelworks.ChatMessage{
+		{Role: "system", Content: "system prompt"},
+		{Role: "user", Content: "old conversation"},
+	}, nil)
+	a.usage.AddUsage("test-model", &parallelworks.Usage{PromptTokens: 1_000, CompletionTokens: 100})
 	if err := a.RenameSession("old"); err != nil {
 		t.Fatalf("RenameSession: %v", err)
 	}
@@ -1108,6 +1218,12 @@ func TestClearStartsUnpersistedSession(t *testing.T) {
 	}
 	if a.HasSavedSession() {
 		t.Error("cleared session should not persist a file until the next message")
+	}
+	if got, want := a.usage.LiveContextTokens(), estimateTextTokens("system prompt"); got != want {
+		t.Errorf("cleared live context = %d, want estimated system prompt size %d", got, want)
+	}
+	if line := a.usage.StatusLine(); !strings.Contains(line, "~") {
+		t.Errorf("cleared context should be labeled as estimated before the next model response, got %q", line)
 	}
 
 	a.ensureSessionHeader()
@@ -1126,6 +1242,12 @@ func TestClearStartsUnpersistedSession(t *testing.T) {
 func TestRunTurnRejectsImageOnNonVisionModel(t *testing.T) {
 	var requests []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The model-info refresh after SetModel is not part of the counted turn traffic.
+		if !strings.Contains(r.URL.Path, "chat/completions") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"object":"list","data":[]}`)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		requests = append(requests, string(body))
 		if strings.Contains(string(body), "image_url") && strings.Contains(string(body), "glm-4.6") {
@@ -1354,7 +1476,39 @@ func TestRunTurnBadRequestWithoutImagesDoesNotRetry(t *testing.T) {
 	}
 }
 
-func TestRunTurnCompactsAndRetriesContextLengthError(t *testing.T) {
+func TestRunTurnEstimatesUsageWhenProviderOmitsIt(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "model-without-usage",
+		DisableTools: true,
+	})
+	agent.modelMetadataLoaded = true
+	agent.SetMessages([]parallelworks.ChatMessage{{Role: "system", Content: "system prompt"}}, nil)
+
+	content, err := agent.RunTurn(t.Context(), "question")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if content != "answer" {
+		t.Errorf("content = %q, want answer", content)
+	}
+	in, out := agent.UsageTokens()
+	if in == 0 || out == 0 || agent.usage.LiveContextTokens() == 0 {
+		t.Errorf("missing provider usage should be estimated, got input/output/live %d/%d/%d",
+			in, out, agent.usage.LiveContextTokens())
+	}
+	if line := agent.usage.StatusLine(); !strings.HasPrefix(line, "~") || !strings.Contains(line, "· ~") {
+		t.Errorf("locally estimated live and total usage should be labeled, got %q", line)
+	}
+}
+
+func TestRunTurnCompactsAndRetriesContextLengthErrorWithImage(t *testing.T) {
 	setTestHome(t)
 	var requests []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1400,18 +1554,25 @@ func TestRunTurnCompactsAndRetriesContextLengthError(t *testing.T) {
 		{Role: "assistant", Content: "recent answer"},
 	}, nil)
 
-	content, err := agent.RunTurn(t.Context(), "continue")
+	content, err := agent.RunTurn(t.Context(), "continue [Image #1]", tui.ImageAttachment{
+		Placeholder: "[Image #1]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng"),
+	})
 	require.NoError(t, err)
 	assert.Equal(t, "recovered", content)
 	require.Len(t, requests, 3)
+	assert.Contains(t, requests[0], "image_url")
 	assert.Contains(t, requests[1], "Summarize the following conversation")
+	assert.NotContains(t, requests[1], "image_url")
 	assert.Contains(t, requests[2], compactSummaryMarker)
+	assert.Contains(t, requests[2], "image_url")
 	assert.Contains(t, notices.String(), "Compacted the conversation and retrying")
 	_, saved, _, err := LoadSession(sessionID)
 	require.NoError(t, err)
 	var promptCopies int
 	for _, message := range saved {
-		if message.Role == "user" && contentText(message.Content) == "continue" {
+		if message.Role == "user" && contentText(message.Content) == "continue [Image #1]" {
 			promptCopies++
 		}
 	}
@@ -2506,6 +2667,43 @@ func TestMaxTurnsForcesFinalSummaryWithoutTools(t *testing.T) {
 	}
 	if !a.turnHitLimit {
 		t.Fatal("turn did not retain its limit-hit state")
+	}
+}
+
+// A failed auto-compaction latches for the rest of the turn instead of paying
+// a failed summarization request on every subsequent tool iteration. One more
+// attempt is allowed at turn end (compactAndSave), where a transient failure
+// may have cleared.
+func TestAutoCompactionFailureLatchesPerTurn(t *testing.T) {
+	toolCall := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"ListDir","arguments":"{}"}}]}}]}` + "\n\n" +
+		`data: {"choices":[],"usage":{"prompt_tokens":950000,"completion_tokens":5}}` + "\n\n" + "data: [DONE]\n\n"
+	var summarizations atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if bytes.Contains(body, []byte("Summarize the following conversation")) {
+			summarizations.Add(1)
+			// An empty summary fails the compaction without tripping the
+			// context-length shrink retry.
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, toolCall)
+	}))
+	defer srv.Close()
+
+	a := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "big-model",
+		Workspace: t.TempDir(), Mode: permissions.ModeBypass, MaxTurns: 6,
+	})
+	a.modelMetadataLoaded = true
+	a.apiContextWindow = 1_000_000
+
+	if _, err := a.RunTurn(t.Context(), "go"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if got := summarizations.Load(); got != 2 {
+		t.Fatalf("summarization requests = %d, want 2 (one latched in-loop attempt, one at turn end)", got)
 	}
 }
 

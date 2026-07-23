@@ -104,6 +104,47 @@ func TestShouldCompactWithPendingIncludesNewToolOutput(t *testing.T) {
 	}
 }
 
+func TestShouldCompactIncludesLatestCompletion(t *testing.T) {
+	tracker := &UsageTracker{}
+	tracker.AddUsage("model", &parallelworks.Usage{
+		PromptTokens:     95_000,
+		CompletionTokens: 6_000,
+	})
+	if !ShouldCompact(tracker, 100_000) {
+		t.Error("completion tokens that cross the threshold should trigger compaction")
+	}
+}
+
+func TestAuxiliaryUsageDoesNotReplaceLiveContext(t *testing.T) {
+	tracker := &UsageTracker{}
+	tracker.AddUsage("model", &parallelworks.Usage{PromptTokens: 95_000, CompletionTokens: 1_000})
+	tracker.AddAuxiliaryUsage("model", &parallelworks.Usage{PromptTokens: 20_000, CompletionTokens: 500})
+
+	if got := tracker.LiveContextTokens(); got != 96_000 {
+		t.Errorf("auxiliary call replaced live conversation context: got %d, want 96000", got)
+	}
+	if tracker.TotalInputTokens != 115_000 || tracker.TotalOutputTokens != 1_500 {
+		t.Errorf("auxiliary usage missing from totals: got %d/%d, want 115000/1500",
+			tracker.TotalInputTokens, tracker.TotalOutputTokens)
+	}
+}
+
+func TestEstimatedUsageIsLabeledAndExactUsageRestoresLivePrecision(t *testing.T) {
+	tracker := &UsageTracker{}
+	tracker.AddEstimatedUsage("model", &parallelworks.Usage{PromptTokens: 5_000, CompletionTokens: 500})
+	if line := tracker.StatusLine(); !strings.HasPrefix(line, "~5.5K ctx · ~5.5K total") {
+		t.Errorf("estimated usage is not labeled in the status line: %q", line)
+	}
+	if summary := tracker.Summary(); !strings.Contains(summary, "Input:  ~5.0K") {
+		t.Errorf("estimated usage is not labeled in the summary: %q", summary)
+	}
+
+	tracker.AddUsage("model", &parallelworks.Usage{PromptTokens: 6_000, CompletionTokens: 600})
+	if line := tracker.StatusLine(); !strings.HasPrefix(line, "6.6K ctx · ~12.1K total") {
+		t.Errorf("exact follow-up should restore live precision but retain mixed-total estimate: %q", line)
+	}
+}
+
 // The status bar leads with live context (shrinks after compaction), not just
 // the cumulative total — so a user can see how full the context is.
 func TestStatusLineShowsLiveContext(t *testing.T) {
@@ -113,11 +154,36 @@ func TestStatusLineShowsLiveContext(t *testing.T) {
 	u.AddUsage("sonnet", &parallelworks.Usage{PromptTokens: 5_000, CompletionTokens: 500})
 
 	line := u.StatusLine()
-	if !strings.Contains(line, "5.0K ctx") {
-		t.Errorf("status line should lead with live context 5.0K ctx, got %q", line)
+	if !strings.Contains(line, "5.5K ctx") {
+		t.Errorf("status line should lead with live context 5.5K ctx, got %q", line)
 	}
 	if !strings.Contains(line, "126.5K total") {
 		t.Errorf("status line should show cumulative 126.5K total, got %q", line)
+	}
+}
+
+func TestStatusLineLabelsEstimatedContext(t *testing.T) {
+	u := &UsageTracker{}
+	u.SetContextLimit(defaultContextWindow, true)
+	u.SetLiveContextEstimate(5_000)
+
+	line := u.StatusLine()
+	if !strings.Contains(line, "~5.0K/~128.0K ctx") {
+		t.Errorf("estimated context should be explicit, got %q", line)
+	}
+
+	u.AddUsage("model", &parallelworks.Usage{PromptTokens: 6_000})
+	line = u.StatusLine()
+	if strings.Contains(line, "~6.0K") {
+		t.Errorf("provider-reported live context should not remain estimated, got %q", line)
+	}
+	if !strings.Contains(line, "6.0K/~128.0K ctx") {
+		t.Errorf("only the unknown limit should remain estimated, got %q", line)
+	}
+
+	u.SetContextLimit(200_000, false)
+	if line = u.StatusLine(); strings.Contains(line, "~200.0K") {
+		t.Errorf("platform-reported limit should not look estimated, got %q", line)
 	}
 }
 
@@ -155,14 +221,14 @@ func TestUsageRollup(t *testing.T) {
 	if parent.Turns != 1 {
 		t.Errorf("parent turns = %d, want 1 (a rolled-up child turn is not a parent turn)", parent.Turns)
 	}
-	if got := parent.LiveContextTokens(); got != 100 {
-		t.Errorf("parent live context = %d, want its own window of 100 (child must not overwrite it)", got)
+	if got := parent.LiveContextTokens(); got != 110 {
+		t.Errorf("parent live context = %d, want its own window of 110 (child must not overwrite it)", got)
 	}
 	if in, out := parent.ownSnapshot(); in != 100 || out != 10 {
 		t.Errorf("parent own spend = %d/%d, want its own 100/10 excluding rolled-up child tokens", in, out)
 	}
-	if child.TotalInputTokens != 5000 || child.LiveContextTokens() != 5000 {
-		t.Errorf("child totals/live = %d/%d, want 5000/5000", child.TotalInputTokens, child.LiveContextTokens())
+	if child.TotalInputTokens != 5000 || child.LiveContextTokens() != 5700 {
+		t.Errorf("child totals/live = %d/%d, want 5000/5700", child.TotalInputTokens, child.LiveContextTokens())
 	}
 
 	parent.SetPricing(map[string]ModelPricing{"gpt": {InputPerToken: 0.001, OutputPerToken: 0.002}})

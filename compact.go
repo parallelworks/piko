@@ -2,6 +2,8 @@ package code
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,13 +13,48 @@ import (
 )
 
 const (
-	// DefaultCompactThreshold is the token count at which auto-compaction triggers.
-	DefaultCompactThreshold = 100_000
+	// DefaultCompactThreshold is the fallback trigger for models with an unknown context window; preserves the historical ~100K behavior.
+	DefaultCompactThreshold = defaultContextWindow - defaultContextWindow/5
 	// DefaultPreserveMessages is how many recent messages to keep after compaction.
 	DefaultPreserveMessages = 4
+	// defaultContextWindow is assumed for models with an unknown context window (custom/session providers).
+	defaultContextWindow = int64(128_000)
+	// maxCompactReserve caps the reserved headroom: the response, next turn's
+	// growth, and the summarization request don't grow with the window, so a
+	// plain 20% reserve would idle 200K usable tokens on a 1M-window model.
+	maxCompactReserve = int64(100_000)
 	// compactSummaryMarker prefixes the synthetic summary message; lets sessions written before IsCompactSummary still be excluded from user counts.
 	compactSummaryMarker = "[Conversation summary from automatic compaction]"
 )
+
+// ContextWindowFor returns the window to size against: the platform-reported
+// value when known, else a conservative default. The platform resolves a
+// model's family window server-side (see the ingress context-window catalog),
+// so the CLI keeps no model table of its own.
+func ContextWindowFor(apiContextWindow int64) int64 {
+	if apiContextWindow > 0 {
+		return apiContextWindow
+	}
+	return defaultContextWindow
+}
+
+// CompactThreshold returns the token count at which auto-compaction fires. An
+// explicit compactAt override wins over the sized window but is clamped to it
+// when the platform knows the window: an over-window threshold can never fire
+// and would silently disable proactive compaction. With an unknown window the
+// override is trusted as-is, since the user may know the real window better
+// than the default guess.
+func CompactThreshold(compactAt, apiContextWindow int64) int64 {
+	window := ContextWindowFor(apiContextWindow)
+	sized := window - min(window/5, maxCompactReserve)
+	if compactAt > 0 {
+		if apiContextWindow > 0 {
+			return min(compactAt, sized)
+		}
+		return compactAt
+	}
+	return sized
+}
 
 // ShouldCompact checks the live context window (not the cumulative total) against the threshold; 0 uses DefaultCompactThreshold.
 func ShouldCompact(usage *UsageTracker, threshold int64) bool {
@@ -44,12 +81,13 @@ func estimateTextTokens(text string) int64 {
 }
 
 // CompactMessages asks the LLM to summarize old messages, keeping recent ones.
-// Returns the compacted message list, the summary text, and the names of
-// active skills whose prompts no longer fit the compacted context — callers
-// must deactivate those so the Skill tool can re-inject them on demand.
-func CompactMessages(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, allocation string, useResponses bool, activeSkills []SessionSkillActivation) ([]parallelworks.ChatMessage, string, []string, error) {
+// An optional focus steers what the summary emphasizes. Returns the compacted
+// message list, the summary text, the names of active skills whose prompts no
+// longer fit the compacted context (callers must deactivate those so the Skill
+// tool can re-inject them on demand), and provider usage.
+func CompactMessages(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, allocation string, useResponses bool, activeSkills []SessionSkillActivation, focus string) ([]parallelworks.ChatMessage, string, []string, *parallelworks.Usage, error) {
 	if len(messages) <= DefaultPreserveMessages+1 {
-		return messages, "", nil, nil // nothing to compact
+		return messages, "", nil, nil, nil // nothing to compact
 	}
 
 	// Find the system message (if any) to preserve.
@@ -66,27 +104,50 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 	missingSkills := skillsMissingFromMessages(activeSkills, recentMessages)
 
 	// Skill bodies are separately preserved below through authenticated,
-	// budgeted activation envelopes. Feeding them to the summarizer as ordinary
-	// conversation text could paraphrase their instructions into state that a
-	// later disable/removal can no longer scrub.
-	summaryPrompt := buildSummaryPrompt(skillSafeSummaryMessages(oldMessages, activeSkills))
-
-	summaryMessages := []parallelworks.ChatMessage{
-		{Role: "user", Content: summaryPrompt},
+	// budgeted activation envelopes; feeding them to the summarizer could
+	// paraphrase their instructions into unscrubbable state.
+	// When the summarization request itself overflows the context window,
+	// retry over a smaller, most-recent slice of the old history instead of
+	// failing the whole compaction.
+	summarize := skillSafeSummaryMessages(oldMessages, activeSkills)
+	dropped := 0
+	var result StreamResult
+	for attempt := 0; ; attempt++ {
+		summaryPrompt := buildSummaryPrompt(summarize, focus)
+		summaryMessages := []parallelworks.ChatMessage{
+			{Role: "user", Content: summaryPrompt},
+		}
+		// Summarization runs at the provider's default effort regardless of the
+		// session setting; a compaction pass never needs deep reasoning.
+		ch := startTurnStream(ctx, client, model, summaryMessages, nil, allocation, "", useResponses)
+		result = collectStream(ch, nil)
+		if result.Err == nil || attempt >= 3 || len(summarize) < 4 || !isContextLengthError(result.Err) {
+			break
+		}
+		half := len(summarize) / 2
+		dropped += half
+		summarize = summarize[half:]
 	}
-
-	// Summarization runs at the provider's default effort regardless of the
-	// session setting; a compaction pass never needs deep reasoning.
-	ch := startTurnStream(ctx, client, model, summaryMessages, nil, allocation, "", useResponses)
-	result := collectStream(ch, nil)
 	if result.Err != nil {
 		if msg := ApiErrorMessage(result.Err); msg != "" {
-			return messages, "", nil, fmt.Errorf("compaction failed: %s", msg)
+			return messages, "", nil, result.Usage, fmt.Errorf("compaction failed: %s", msg)
 		}
-		return messages, "", nil, fmt.Errorf("compaction stream error: %w", result.Err)
+		return messages, "", nil, result.Usage, fmt.Errorf("compaction stream error: %w", result.Err)
 	}
 
-	summary := result.Content
+	summary := strings.TrimSpace(result.Content)
+	if summary == "" {
+		return messages, "", nil, result.Usage, errors.New("compaction failed: the model returned an empty summary")
+	}
+	// A summary longer than the messages it replaces means compaction made
+	// things worse; keep the original instead. Small histories are exempt so
+	// the fixed wrapper text doesn't dominate the comparison.
+	if replaced := estimateMessagesTokens(oldMessages); replaced > 2_000 && estimateTextTokens(summary) >= replaced {
+		return messages, "", nil, result.Usage, errors.New("compaction failed: the summary did not reduce the conversation size")
+	}
+	if dropped > 0 {
+		summary += fmt.Sprintf("\n\n[Note: the %d earliest messages did not fit the summarization request and are not reflected in this summary.]", dropped)
+	}
 	skillContext, omittedSkills := activeSkillsCompactionContext(missingSkills)
 
 	// Build the new message list: system + summary + recent.
@@ -103,7 +164,25 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 	compacted = append(compacted, summaryMessage)
 	compacted = append(compacted, recentMessages...)
 
-	return compacted, summary, omittedSkills, nil
+	return compacted, summary, omittedSkills, result.Usage, nil
+}
+
+func estimateMessagesTokens(messages []parallelworks.ChatMessage) int64 {
+	var total int64
+	for _, msg := range messages {
+		if len(msg.ResponsesOutput) > 0 {
+			if encoded, err := json.Marshal(msg.ResponsesOutput); err == nil {
+				total += estimateTextTokens(string(encoded))
+				continue
+			}
+		}
+		total += estimateTextTokens(contentText(msg.Content))
+		for _, call := range msg.ToolCalls {
+			total += estimateTextTokens(call.Function.Name)
+			total += estimateTextTokens(call.Function.Arguments)
+		}
+	}
+	return total
 }
 
 func skillSafeSummaryMessages(messages []parallelworks.ChatMessage, records []SessionSkillActivation) []parallelworks.ChatMessage {
@@ -229,19 +308,31 @@ func isCompactSummaryMessage(msg parallelworks.ChatMessage) bool {
 	return ok && strings.HasPrefix(s, compactSummaryMarker)
 }
 
-func buildSummaryPrompt(messages []parallelworks.ChatMessage) string {
+func buildSummaryPrompt(messages []parallelworks.ChatMessage, focus string) string {
 	var b strings.Builder
 	b.WriteString("Summarize the following conversation concisely. Focus on:\n")
 	b.WriteString("- Key decisions and conclusions reached\n")
 	b.WriteString("- Files that were read, created, or modified\n")
 	b.WriteString("- Important context the assistant will need to continue helping\n")
 	b.WriteString("- Any pending tasks or unresolved issues\n\n")
+	if focus != "" {
+		b.WriteString("The user asked that this summary especially preserve: ")
+		b.WriteString(focus)
+		b.WriteString("\n\n")
+	}
 	b.WriteString("Do NOT include pleasantries or meta-commentary. Be direct and factual.\n\n")
 	b.WriteString("--- Conversation to summarize ---\n\n")
 
 	for _, msg := range messages {
-		content := contentText(msg.Content)
-		if content == "" {
+		var content strings.Builder
+		content.WriteString(contentText(msg.Content))
+		for _, call := range msg.ToolCalls {
+			if content.Len() > 0 {
+				content.WriteByte('\n')
+			}
+			fmt.Fprintf(&content, "Tool call %s: %s", call.Function.Name, call.Function.Arguments)
+		}
+		if content.Len() == 0 {
 			continue
 		}
 
@@ -257,10 +348,11 @@ func buildSummaryPrompt(messages []parallelworks.ChatMessage) string {
 		}
 
 		// Truncate very long messages in the summary input.
-		if len(content) > 2000 {
-			content = content[:2000] + "... [truncated]"
+		text := content.String()
+		if len(text) > 2000 {
+			text = string(truncateUTF8([]byte(text), 2000)) + "... [truncated]"
 		}
-		b.WriteString(content)
+		b.WriteString(text)
 		b.WriteString("\n\n")
 	}
 

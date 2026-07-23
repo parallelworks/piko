@@ -265,3 +265,18 @@ func TestLoadSettingsRequiresWorkspaceTrust(t *testing.T) {
 		t.Fatal("a workspace without settings files must not prompt")
 	}
 }
+
+func TestLoadSettingsHonorsExplicitHistoricalCompactAt(t *testing.T) {
+	home := isolatedHome(t)
+	path := filepath.Join(home, ".config", "pw", "code.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"compactAt":100000}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := LoadSettings(t.TempDir()).CompactAt; got != 100_000 {
+		t.Fatalf("CompactAt = %d, want explicit 100000 preserved", got)
+	}
+}

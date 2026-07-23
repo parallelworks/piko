@@ -1,6 +1,11 @@
 package code
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -8,6 +13,203 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
 )
+
+func TestContextWindowFor(t *testing.T) {
+	if got := ContextWindowFor(250_000); got != 250_000 {
+		t.Errorf("ContextWindowFor(250000) = %d, want 250000 (platform value)", got)
+	}
+	if got := ContextWindowFor(0); got != defaultContextWindow {
+		t.Errorf("ContextWindowFor(0) = %d, want %d (default for unknown window)", got, defaultContextWindow)
+	}
+}
+
+func TestCompactThreshold(t *testing.T) {
+	cases := []struct {
+		name             string
+		compactAt        int64
+		apiContextWindow int64
+		want             int64
+	}{
+		{"explicit compactAt below the window wins", 42_000, 1_000_000, 42_000},
+		{"explicit historical 100K value is honored", 100_000, 1_000_000, 100_000},
+		{"over-window compactAt clamps to the sized threshold", 500_000, 200_000, 160_000},
+		{"over-window compactAt is trusted when the window is unknown", 500_000, 0, 500_000},
+		{"platform window reserves 20%", 0, 200_000, 160_000},
+		{"reserve cap boundary at 500K", 0, 500_000, 400_000},
+		{"reserve capped at 100K on large windows", 0, 1_000_000, 900_000},
+		{"unknown window uses default threshold", 0, 0, DefaultCompactThreshold},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := CompactThreshold(tc.compactAt, tc.apiContextWindow); got != tc.want {
+				t.Errorf("CompactThreshold(%d, %d) = %d, want %d",
+					tc.compactAt, tc.apiContextWindow, got, tc.want)
+			}
+		})
+	}
+}
+
+// The unknown-model default threshold must preserve the historical ~100K behavior.
+func TestDefaultCompactThresholdPreservesLegacyBehavior(t *testing.T) {
+	if DefaultCompactThreshold != 102_400 {
+		t.Errorf("DefaultCompactThreshold = %d, want 102400 (~legacy 100K)", DefaultCompactThreshold)
+	}
+}
+
+func compactTestMessages(padding string, old int) []parallelworks.ChatMessage {
+	messages := []parallelworks.ChatMessage{{Role: "system", Content: "sys"}}
+	for i := range old + DefaultPreserveMessages {
+		role := "user"
+		if i%2 == 1 {
+			role = "assistant"
+		}
+		messages = append(messages, parallelworks.ChatMessage{Role: role, Content: padding})
+	}
+	return messages
+}
+
+func sseHandler(respond func(body string) (status int, payload string)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		status, payload := respond(string(body))
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			fmt.Fprint(w, payload)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, payload)
+	}
+}
+
+func TestCompactMessagesRejectsEmptySummary(t *testing.T) {
+	srv := httptest.NewServer(sseHandler(func(string) (int, string) {
+		return http.StatusOK, "data: [DONE]\n\n"
+	}))
+	defer srv.Close()
+
+	messages := compactTestMessages(strings.Repeat("x", 400), 6)
+	_, _, _, _, err := CompactMessages(t.Context(), parallelworks.NewClient(srv.URL), "m", messages, "", false, nil, "")
+	if err == nil || !strings.Contains(err.Error(), "empty summary") {
+		t.Fatalf("want empty-summary error, got %v", err)
+	}
+}
+
+func TestCompactMessagesRejectsInflatedSummary(t *testing.T) {
+	huge, _ := json.Marshal(strings.Repeat("y", 40_000))
+	srv := httptest.NewServer(sseHandler(func(string) (int, string) {
+		return http.StatusOK, fmt.Sprintf("data: {\"choices\":[{\"delta\":{\"content\":%s}}]}\n\ndata: [DONE]\n\n", huge)
+	}))
+	defer srv.Close()
+
+	// ~10 old messages x ~1000 tokens clears the small-history exemption.
+	messages := compactTestMessages(strings.Repeat("z", 4_000), 10)
+	_, _, _, _, err := CompactMessages(t.Context(), parallelworks.NewClient(srv.URL), "m", messages, "", false, nil, "")
+	if err == nil || !strings.Contains(err.Error(), "did not reduce") {
+		t.Fatalf("want inflation-guard error, got %v", err)
+	}
+}
+
+// A summarization request that itself overflows the window retries over a
+// smaller, most-recent slice instead of failing the compaction.
+func TestCompactMessagesShrinksOversizedSummaryRequest(t *testing.T) {
+	var requests int
+	srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
+		requests++
+		if len(body) > 8_000 {
+			return http.StatusBadRequest, `{"message":"context_length_exceeded: the request is too large"}`
+		}
+		return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"a fine summary\"}}]}\n\ndata: [DONE]\n\n"
+	}))
+	defer srv.Close()
+
+	messages := compactTestMessages(strings.Repeat("w", 1_500), 10)
+	compacted, summary, _, _, err := CompactMessages(t.Context(), parallelworks.NewClient(srv.URL), "m", messages, "", false, nil, "")
+	if err != nil {
+		t.Fatalf("CompactMessages: %v", err)
+	}
+	if requests < 2 {
+		t.Fatalf("expected at least one shrink retry, got %d requests", requests)
+	}
+	if !strings.Contains(summary, "earliest messages did not fit") {
+		t.Errorf("summary should note the dropped messages:\n%s", summary)
+	}
+	if len(compacted) >= len(messages) {
+		t.Errorf("history did not shrink: %d -> %d", len(messages), len(compacted))
+	}
+}
+
+func TestBuildSummaryPromptFocus(t *testing.T) {
+	messages := []parallelworks.ChatMessage{{Role: "user", Content: "hello"}}
+	if got := buildSummaryPrompt(messages, ""); strings.Contains(got, "especially preserve") {
+		t.Error("focus text present without a focus")
+	}
+	got := buildSummaryPrompt(messages, "the API design decisions")
+	if !strings.Contains(got, "the API design decisions") {
+		t.Errorf("focus missing from prompt:\n%s", got)
+	}
+}
+
+func TestBuildSummaryPromptIncludesToolCalls(t *testing.T) {
+	messages := []parallelworks.ChatMessage{{
+		Role: "assistant",
+		ToolCalls: []parallelworks.ToolCall{{
+			Function: parallelworks.FunctionCall{
+				Name:      "EditFile",
+				Arguments: `{"path":"important.go"}`,
+			},
+		}},
+	}}
+	got := buildSummaryPrompt(messages, "")
+	if !strings.Contains(got, `Tool call EditFile: {"path":"important.go"}`) {
+		t.Errorf("summary prompt omitted tool call context:\n%s", got)
+	}
+}
+
+func TestEstimateMessagesTokensIncludesReplayedToolCalls(t *testing.T) {
+	arguments := strings.Repeat("x", 8_000)
+	chatMessages := []parallelworks.ChatMessage{{
+		Role: "assistant",
+		ToolCalls: []parallelworks.ToolCall{{
+			Function: parallelworks.FunctionCall{Name: "WriteFile", Arguments: arguments},
+		}},
+	}}
+	if got := estimateMessagesTokens(chatMessages); got < 2_000 {
+		t.Errorf("chat tool-call estimate = %d, want at least the argument size", got)
+	}
+
+	responsesMessages := []parallelworks.ChatMessage{{
+		Role: "assistant",
+		ResponsesOutput: []any{map[string]any{
+			"type":      "function_call",
+			"name":      "WriteFile",
+			"arguments": arguments,
+		}},
+	}}
+	if got := estimateMessagesTokens(responsesMessages); got < 2_000 {
+		t.Errorf("Responses replay estimate = %d, want at least the argument size", got)
+	}
+}
+
+// A subagent inherits the parent's catalog so its compaction threshold sizes
+// to its own model's window rather than the unknown-model default.
+func TestShareModelMetadataSeedsContextWindow(t *testing.T) {
+	parent := &Agent{model: "big-model", usage: &UsageTracker{}}
+	parent.SetModelCatalog([]parallelworks.ModelEntry{
+		{ID: "big-model", ContextWindow: new(int64(1_000_000))},
+		{ID: "small-model", ContextWindow: new(int64(32_000))},
+	})
+
+	child := &Agent{model: "small-model", usage: &UsageTracker{}}
+	parent.shareModelMetadata(child)
+
+	if got := child.platformContextWindow(); got != 32_000 {
+		t.Errorf("child window = %d, want 32000 (its own model, not the parent's)", got)
+	}
+	if !child.modelMetadataLoaded {
+		t.Error("child metadata should be marked loaded")
+	}
+}
 
 func TestActiveSkillsCompactionContextPreservesSkillInstructions(t *testing.T) {
 	prompt := `<skill_content name="deploy" source="user">

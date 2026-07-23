@@ -16,7 +16,9 @@ type UsageTracker struct {
 	TotalInputTokens  int64
 	TotalOutputTokens int64
 	// LastInputTokens is the live context-window size (drops after compaction, unlike the cumulative total).
-	LastInputTokens int64
+	LastInputTokens    int64
+	lastInputEstimated bool
+	totalsEstimated    bool
 	// ownInput/ownOutput count only this agent's own model calls — the rollup
 	// never adds to them — so the per-turn token budget measures the turn's own
 	// spend rather than aborting on tokens its background children burned.
@@ -26,6 +28,9 @@ type UsageTracker struct {
 	byModel map[string]*modelTokens
 	// pricing maps model id to platform-configured rate; absent models (custom/session providers) contribute no cost.
 	pricing map[string]ModelPricing
+	// contextLimit is the active model's context window, shown in the status line; 0 means not yet resolved.
+	contextLimit          int64
+	contextLimitEstimated bool
 	// rollup receives a copy of every AddUsage, so a subagent's spend counts
 	// toward the parent session's totals as it happens.
 	rollup *UsageTracker
@@ -46,6 +51,21 @@ func (u *UsageTracker) SetPricing(pricing map[string]ModelPricing) {
 	u.pricing = pricing
 }
 
+// SetContextLimit records the active model's context window for the status line.
+func (u *UsageTracker) SetContextLimit(limit int64, estimated bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.contextLimit = limit
+	u.contextLimitEstimated = estimated
+}
+
+func (u *UsageTracker) SetLiveContextEstimate(tokens int64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.LastInputTokens = tokens
+	u.lastInputEstimated = true
+}
+
 // PricingSnapshot returns a copy of the installed rates, for seeding a subagent's tracker.
 func (u *UsageTracker) PricingSnapshot() map[string]ModelPricing {
 	u.mu.Lock()
@@ -55,13 +75,16 @@ func (u *UsageTracker) PricingSnapshot() map[string]ModelPricing {
 
 // Reset zeroes the counters in place, keeping the installed pricing (nothing
 // re-fetches it) and the tracker identity, so live children keep rolling up
-// into this tracker instead of a discarded one.
+// into this tracker instead of a discarded one. The context limit survives
+// too: clearing the conversation doesn't change the active model.
 func (u *UsageTracker) Reset() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.TotalInputTokens = 0
 	u.TotalOutputTokens = 0
 	u.LastInputTokens = 0
+	u.lastInputEstimated = false
+	u.totalsEstimated = false
 	u.ownInput, u.ownOutput = 0, 0
 	u.Turns = 0
 	u.byModel = nil
@@ -69,6 +92,20 @@ func (u *UsageTracker) Reset() {
 
 // AddUsage records a single turn's usage against the model that produced it.
 func (u *UsageTracker) AddUsage(model string, usage *parallelworks.Usage) {
+	u.addUsage(model, usage, true, false)
+}
+
+// AddAuxiliaryUsage records a model call without replacing the live conversation size.
+func (u *UsageTracker) AddAuxiliaryUsage(model string, usage *parallelworks.Usage) {
+	u.addUsage(model, usage, false, false)
+}
+
+// AddEstimatedUsage records locally estimated usage when the provider omits it.
+func (u *UsageTracker) AddEstimatedUsage(model string, usage *parallelworks.Usage) {
+	u.addUsage(model, usage, true, true)
+}
+
+func (u *UsageTracker) addUsage(model string, usage *parallelworks.Usage, updateLive, estimated bool) {
 	if usage == nil {
 		return
 	}
@@ -77,8 +114,12 @@ func (u *UsageTracker) AddUsage(model string, usage *parallelworks.Usage) {
 	u.Turns++
 	u.ownInput += usage.PromptTokens
 	u.ownOutput += usage.CompletionTokens
-	if usage.PromptTokens > 0 {
-		u.LastInputTokens = usage.PromptTokens
+	if updateLive && usage.PromptTokens > 0 {
+		u.LastInputTokens = usage.PromptTokens + usage.CompletionTokens
+		u.lastInputEstimated = estimated
+	}
+	if estimated {
+		u.totalsEstimated = true
 	}
 	rollup := u.rollup
 	u.mu.Unlock()
@@ -87,6 +128,9 @@ func (u *UsageTracker) AddUsage(model string, usage *parallelworks.Usage) {
 	for rollup != nil {
 		rollup.mu.Lock()
 		rollup.add(model, usage)
+		if estimated {
+			rollup.totalsEstimated = true
+		}
 		next := rollup.rollup
 		rollup.mu.Unlock()
 		rollup = next
@@ -160,10 +204,17 @@ func (u *UsageTracker) EstimateCost() float64 {
 // Summary returns a human-readable usage summary.
 func (u *UsageTracker) Summary() string {
 	in, out, turns := u.snapshot()
+	u.mu.Lock()
+	estimated := u.totalsEstimated
+	u.mu.Unlock()
+	prefix := ""
+	if estimated {
+		prefix = "~"
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Token Usage:\n")
-	fmt.Fprintf(&b, "  Input:  %s tokens\n", formatTokens(in))
-	fmt.Fprintf(&b, "  Output: %s tokens\n", formatTokens(out))
+	fmt.Fprintf(&b, "  Input:  %s%s tokens\n", prefix, formatTokens(in))
+	fmt.Fprintf(&b, "  Output: %s%s tokens\n", prefix, formatTokens(out))
 	fmt.Fprintf(&b, "  Turns: %d\n", turns)
 
 	cost := u.EstimateCost()
@@ -179,10 +230,34 @@ func (u *UsageTracker) StatusLine() string {
 	total := in + out
 	live := u.LiveContextTokens()
 	cost := u.EstimateCost()
-	if cost > 0.001 {
-		return fmt.Sprintf("%s ctx · %s total (~$%.4f)", formatTokens(live), formatTokens(total), cost)
+
+	u.mu.Lock()
+	limit := u.contextLimit
+	limitEstimated := u.contextLimitEstimated
+	liveEstimated := u.lastInputEstimated
+	totalsEstimated := u.totalsEstimated
+	u.mu.Unlock()
+	liveText := formatTokens(live)
+	if liveEstimated {
+		liveText = "~" + liveText
 	}
-	return fmt.Sprintf("%s ctx · %s total", formatTokens(live), formatTokens(total))
+	ctx := liveText + " ctx"
+	if limit > 0 {
+		limitText := formatTokens(limit)
+		if limitEstimated {
+			limitText = "~" + limitText
+		}
+		ctx = fmt.Sprintf("%s/%s ctx", liveText, limitText)
+	}
+
+	totalText := formatTokens(total)
+	if totalsEstimated {
+		totalText = "~" + totalText
+	}
+	if cost > 0.001 {
+		return fmt.Sprintf("%s · %s total (~$%.4f)", ctx, totalText, cost)
+	}
+	return fmt.Sprintf("%s · %s total", ctx, totalText)
 }
 
 func formatTokens(n int64) string {

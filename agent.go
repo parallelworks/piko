@@ -51,7 +51,7 @@ type Agent struct {
 	headerSaved   bool     // the session file is known to exist on disk
 	iterations    int      // tool call iterations in current turn
 	turnHitLimit  bool     // last turn ended by maxTurns/token budget, not the model
-	compactAt     int64    // auto-compaction token threshold (0 = default)
+	compactAt     int64    // auto-compaction token threshold (0 = use model context window)
 	maxTurnTokens int64    // per-turn token budget (0 = unlimited)
 
 	disableTools      bool // set to true if model doesn't support tool calling
@@ -154,6 +154,11 @@ type Agent struct {
 	responsesModels     map[string]bool // model IDs the gateway serves via the native Responses API
 	toolCallingModes    map[string]string
 	reasoningEfforts    map[string][]string // effort levels the platform reports per model; absent = unknown
+	contextWindows      map[string]int64    // context window in tokens the platform reports per model; absent = unknown
+	apiContextWindow    int64               // active model's context window from the platform (0 = unknown)
+	contextRefreshAfter time.Time           // retry point when cold provider discovery returned an unknown active window
+	contextRefreshModel string
+	contextRefreshTried bool
 	providerUsageModels map[string]providerUsageTarget
 	modelMetadataMu     sync.RWMutex
 }
@@ -184,9 +189,10 @@ type AgentConfig struct {
 	MaxTurns          int      // agentic iteration cap per turn; 0 = unlimited
 	TurnTimeout       time.Duration
 	Color             string // agent-type display color (switcher/task dots)
-	CompactAt         int64  // auto-compaction token threshold (0 = default)
+	CompactAt         int64  // auto-compaction token threshold (0 = size from the model's context window)
 	MaxTurnTokens     int64  // per-turn token budget (0 = unlimited)
 	DisableSkillShell bool   // policy: skip dynamic-context shell placeholders
+
 	// MaxConcurrentSubagents bounds simultaneous subagent tasks; 0 = default (10).
 	MaxConcurrentSubagents int
 	SubagentMaxTurns       int
@@ -265,6 +271,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		approvedReadDirs:  nonNilDirSet(approvedDirSet(cfg.AddDirs)),
 		approvedWriteDirs: map[string]bool{},
 	}
+	a.usage.SetContextLimit(defaultContextWindow, true)
 
 	// Servers connect later via ConnectMCP so startup never blocks; failures
 	// surface via the status callback and /mcp, never to the TUI-corrupting stderr.
@@ -636,6 +643,7 @@ func (a *Agent) SetSystemPrompt(prompt string) {
 	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, a.messages...)
 	a.messagesMu.Unlock()
+	a.refreshLiveContextEstimate()
 }
 
 // InjectInstructions adds project instruction content as a user message.
@@ -655,6 +663,7 @@ func (a *Agent) InjectInstructions(content string) {
 		Content: "I've read the project instructions and will follow them.",
 	})
 	a.messagesMu.Unlock()
+	a.refreshLiveContextEstimate()
 }
 
 // SetMessages replaces the message history (used for session resume);
@@ -665,10 +674,18 @@ func (a *Agent) SetMessages(messages []parallelworks.ChatMessage, activations []
 	a.messagesMu.Lock()
 	a.messages = messages
 	a.messagesMu.Unlock()
+	a.refreshLiveContextEstimate()
 	// Defensive parity with ResumeLoadedSession: turn-scoped grants never carry
 	// over into a restored history.
 	a.engine.ResetSkillAllowedTools()
 	a.skillRuntime.RestoreActive(activations, skills, messages)
+}
+
+func (a *Agent) refreshLiveContextEstimate() {
+	a.messagesMu.Lock()
+	estimatedTokens := estimateMessagesTokens(a.messages)
+	a.messagesMu.Unlock()
+	a.usage.SetLiveContextEstimate(estimatedTokens)
 }
 
 func (a *Agent) skillStateSnapshot() (map[string]Skill, map[string]CustomCommand, []SkillDiagnostic) {
@@ -1008,8 +1025,14 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 		ag.responsesModels = nil
 		ag.toolCallingModes = nil
 		ag.reasoningEfforts = nil
+		ag.contextWindows = nil
+		ag.apiContextWindow = 0
+		ag.contextRefreshAfter = time.Time{}
+		ag.contextRefreshModel = ""
+		ag.contextRefreshTried = false
 		ag.providerUsageModels = nil
 		ag.modelMetadataMu.Unlock()
+		ag.usage.SetContextLimit(defaultContextWindow, true)
 	}
 
 	if subject == "" {
@@ -1147,6 +1170,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	a.iterations = 0
 	a.turnHitLimit = false
 	a.ensureModelMetadata(ctx)
+	a.refreshUnknownContextWindow(ctx)
 	startIn, startOut := a.usage.ownSnapshot()
 	turnStartTokens := startIn + startOut
 
@@ -1164,6 +1188,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	}
 	userMsgSaved := true
 	contextLimitRetried := false
+	compactFailed := false
 	var userMsg parallelworks.ChatMessage
 	var activation SessionSkillActivation
 	var isSkillInvocation bool
@@ -1249,7 +1274,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				msg := fmt.Sprintf("Turn stopped: per-turn token budget of %d reached.", a.maxTurnTokens)
 				emit.notice("\n*" + msg + "*\n")
 				rollbackUnaccepted()
-				a.compactAndSave(ctx)
+				a.compactAndSave(ctx, emit)
 				a.turnHitLimit = true
 				return msg, nil
 			}
@@ -1268,15 +1293,16 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		}
 		sentImages := messagesHaveImages(outgoing)
 		effort := a.requestEffort()
-		result := collectStream(startTurnStream(ctx, a.currentClient(), a.Model(), outgoing, toolDefs, a.Allocation(), effort, a.modelUsesResponses(ctx)), emit.onChunk)
+		requestModel := a.Model()
+		result := collectStream(startTurnStream(ctx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.modelUsesResponses(ctx)), emit.onChunk)
 
 		if result.Err != nil {
-			if ctx.Err() == nil && result.Content == "" && len(result.ToolCalls) == 0 && !sentImages && !contextLimitRetried && isContextLengthError(result.Err) {
+			if ctx.Err() == nil && result.Content == "" && len(result.ToolCalls) == 0 && !contextLimitRetried && isContextLengthError(result.Err) {
 				// Compact only the accepted history. The rejected prompt and its
 				// pending skill authority are staged again for the retry so a
 				// failed retry cannot leave either one persisted or active.
 				rollbackUnaccepted()
-				_, compacted, compactErr := a.compactConversation(ctx)
+				_, compacted, compactErr := a.compactConversation(ctx, "")
 				if compactErr == nil && compacted {
 					contextLimitRetried = true
 					if isSkillInvocation {
@@ -1298,7 +1324,8 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			// A bare 400 on a turn that also carried an effort is ambiguous,
 			// though: let the downgrade retries drop the effort first and only
 			// call it an image rejection once those fail too.
-			imageRejected := ctx.Err() == nil && sentImages && imageTurnRejected(result.Err)
+			// Preserve a real context overflow instead of misreporting an image capability error.
+			imageRejected := ctx.Err() == nil && sentImages && !isContextLengthError(result.Err) && imageTurnRejected(result.Err)
 			if ctx.Err() == nil && isBadRequestError(result.Err) && (!imageRejected || effort != "") {
 				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, emit)
 			}
@@ -1323,8 +1350,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 
 		acceptUserMessage()
 
-		a.usage.AddUsage(a.Model(), result.Usage)
-
 		assistantMsg := parallelworks.ChatMessage{
 			Role:    "assistant",
 			Content: result.Content,
@@ -1339,21 +1364,41 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			assistantMsg.Content = fmt.Sprintf("Agentic step limit of %d reached before a final summary was produced.", a.maxTurns)
 		}
 		a.appendMessage(assistantMsg)
+		if result.Usage != nil {
+			a.usage.AddUsage(requestModel, result.Usage)
+		} else {
+			promptTokens := estimateMessagesTokens(outgoing)
+			if len(toolDefs) > 0 {
+				if encodedTools, err := json.Marshal(toolDefs); err == nil {
+					promptTokens += estimateTextTokens(string(encodedTools))
+				}
+			}
+			completionTokens := estimateMessagesTokens([]parallelworks.ChatMessage{assistantMsg})
+			a.usage.AddEstimatedUsage(requestModel, &parallelworks.Usage{
+				PromptTokens:     promptTokens,
+				CompletionTokens: completionTokens,
+				TotalTokens:      promptTokens + completionTokens,
+			})
+		}
 
 		if len(result.ToolCalls) == 0 || finalizing {
-			a.compactAndSave(ctx)
+			a.compactAndSave(ctx, emit)
 			return contentText(assistantMsg.Content), nil
 		}
 
 		pendingTokens := a.dispatchToolCalls(ctx, result.ToolCalls, emit)
-		if result.Usage != nil {
-			pendingTokens += result.Usage.CompletionTokens
-		}
-		if shouldCompactWithPending(a.usage, a.compactAt, pendingTokens) {
-			_, compacted, compactErr := a.compactConversation(ctx)
-			if compactErr == nil && compacted {
+		if !compactFailed && shouldCompactWithPending(a.usage, CompactThreshold(a.compactAt, a.platformContextWindow()), pendingTokens) {
+			_, compacted, compactErr := a.compactConversation(ctx, "")
+			switch {
+			case compactErr == nil && compacted:
 				userMsgSaved = true
 				emit.notice("\n⚠️ Context is nearly full. Compacted the conversation before continuing.\n")
+			case compactErr != nil:
+				// One attempt per turn: the condition re-fires every iteration
+				// while the history stays oversized, and each retry pays a
+				// failed summarization request.
+				compactFailed = true
+				emit.notice(fmt.Sprintf("\n⚠️ Auto-compaction failed: %v. Continuing with the full history.\n", compactErr))
 			}
 		}
 	}
@@ -1450,36 +1495,47 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	return estimatedTokens
 }
 
-func (a *Agent) compactAndSave(ctx context.Context) {
-	if ShouldCompact(a.usage, a.compactAt) {
-		_, _, _ = a.compactConversation(ctx)
+func (a *Agent) compactAndSave(ctx context.Context, emit turnEmitter) {
+	if ShouldCompact(a.usage, CompactThreshold(a.compactAt, a.platformContextWindow())) {
+		_, compacted, err := a.compactConversation(ctx, "")
+		switch {
+		case err != nil:
+			// Otherwise the oversized history is silently kept and re-sent every turn.
+			emit.notice(fmt.Sprintf("\n*Auto-compaction failed: %v. Context was not reduced; use /clear if errors persist.*\n", err))
+		case compacted:
+			emit.notice("\n*Context was nearly full, so the conversation was compacted. Long sessions summarize less accurately; consider a fresh session for unrelated work.*\n")
+		}
 	}
 	if a.sessionId != "" {
 		_ = a.saveHeader()
 	}
 }
 
-func (a *Agent) compactConversation(ctx context.Context) (string, bool, error) {
+func (a *Agent) compactConversation(ctx context.Context, focus string) (string, bool, error) {
 	snapshot := a.snapshotMessages()
 	if len(snapshot) <= DefaultPreserveMessages+1 {
 		return "", false, nil
 	}
 	originalCount := len(snapshot)
-	compacted, summary, omittedSkills, err := CompactMessages(
+	model := a.Model()
+	compacted, summary, omittedSkills, compactionUsage, err := CompactMessages(
 		ctx,
 		a.currentClient(),
-		a.Model(),
+		model,
 		snapshot,
 		a.Allocation(),
 		a.modelUsesResponses(ctx),
 		a.skillRuntime.ActiveRecords(),
+		focus,
 	)
+	a.usage.AddAuxiliaryUsage(model, compactionUsage)
 	if err != nil {
 		return "", false, err
 	}
 	a.messagesMu.Lock()
 	a.messages = compacted
 	a.messagesMu.Unlock()
+	a.usage.SetLiveContextEstimate(estimateMessagesTokens(compacted))
 	a.skillRuntime.Deactivate(omittedSkills...)
 	PersistCompaction(a.sessionId, compacted, summary, originalCount, a.skillRuntime.ActiveRecords())
 	return summary, true, nil
@@ -1537,7 +1593,7 @@ func (a *Agent) Model() string {
 	return a.model
 }
 
-// SetModel updates the model for subsequent turns.
+// SetModel updates the model for subsequent turns, dropping per-model state so ensureModelMetadata re-resolves it.
 func (a *Agent) SetModel(model string) {
 	a.modelMu.Lock()
 	changed := model != a.model
@@ -1551,7 +1607,22 @@ func (a *Agent) SetModel(model string) {
 		// Encrypted reasoning items are scoped to the provider/model that
 		// produced them; a different model must get plain chat-shaped history.
 		a.clearResponsesOutput()
+		a.modelMetadataMu.Lock()
+		a.modelMetadataLoaded = false
+		// Seed from the last catalog fetch so the status line isn't stale until the next turn re-resolves; 0 (unknown) falls back to the default.
+		seeded := a.contextWindows[model]
+		a.apiContextWindow = seeded
+		a.usage.SetContextLimit(ContextWindowFor(seeded), seeded == 0)
+		a.modelMetadataMu.Unlock()
+		a.refreshLiveContextEstimate()
 	}
+}
+
+// platformContextWindow returns the active model's platform-reported context window (0 = unknown).
+func (a *Agent) platformContextWindow() int64 {
+	a.modelMetadataMu.RLock()
+	defer a.modelMetadataMu.RUnlock()
+	return a.apiContextWindow
 }
 
 // Effort returns the configured reasoning effort ("" = provider default).
@@ -2017,6 +2088,7 @@ func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
 	if len(a.messages) > 0 && a.messages[0].Role == "system" {
 		a.messages[0].Content = prompt
 		a.messagesMu.Unlock()
+		a.refreshLiveContextEstimate()
 		return
 	}
 	a.messagesMu.Unlock()
@@ -2152,14 +2224,42 @@ func (a *Agent) ensureModelMetadata(ctx context.Context) {
 	a.SetModelCatalog(resp.Data)
 }
 
+const (
+	unknownContextRefreshInterval = 15 * time.Second
+	unknownContextRefreshTimeout  = 3 * time.Second
+)
+
+func (a *Agent) refreshUnknownContextWindow(ctx context.Context) {
+	now := time.Now()
+	a.modelMetadataMu.Lock()
+	if !a.modelMetadataLoaded || a.apiContextWindow > 0 || a.contextRefreshAfter.IsZero() || now.Before(a.contextRefreshAfter) {
+		a.modelMetadataMu.Unlock()
+		return
+	}
+	a.contextRefreshAfter = time.Time{}
+	a.contextRefreshTried = true
+	a.modelMetadataMu.Unlock()
+
+	refreshCtx, cancel := context.WithTimeout(ctx, unknownContextRefreshTimeout)
+	defer cancel()
+	resp, err := a.currentClient().ListAiChatModels(refreshCtx)
+	if err == nil {
+		a.SetModelCatalog(resp.Data)
+	}
+}
+
 // SetModelCatalog records model capabilities and pricing returned by the platform.
 func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	pricing := make(map[string]ModelPricing)
 	responsesModels := make(map[string]bool)
 	toolCallingModes := make(map[string]string)
 	reasoningEfforts := make(map[string][]string)
+	contextWindows := make(map[string]int64)
 	providerUsageModels := make(map[string]providerUsageTarget)
 	for _, m := range models {
+		if m.ContextWindow != nil && *m.ContextWindow > 0 {
+			contextWindows[m.ID] = *m.ContextWindow
+		}
 		toolCallingModes[m.ID] = m.ToolCallingMode
 		if len(m.ReasoningEfforts) > 0 {
 			reasoningEfforts[m.ID] = m.ReasoningEfforts
@@ -2192,14 +2292,31 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 		}
 	}
 	a.usage.SetPricing(pricing)
-	model := a.Model()
 	a.modelMetadataMu.Lock()
+	// Read the model inside the critical section: a concurrent /model switch
+	// between an outside read and the writes below would pin the old model's
+	// window durably, since modelMetadataLoaded=true suppresses the re-resolve.
+	model := a.Model()
 	a.responsesModels = responsesModels
 	a.toolCallingModes = toolCallingModes
 	a.reasoningEfforts = reasoningEfforts
+	a.contextWindows = contextWindows
+	// Unconditional: a model absent from the refreshed catalog must not keep a stale window.
+	a.apiContextWindow = contextWindows[model]
 	a.providerUsageModels = providerUsageModels
 	a.modelMetadataLoaded = true
 	mode := toolCallingModes[model]
+	window := contextWindows[model]
+	if model != a.contextRefreshModel {
+		a.contextRefreshModel = model
+		a.contextRefreshTried = false
+	}
+	if window == 0 && strings.HasPrefix(model, "org:") && !a.contextRefreshTried {
+		a.contextRefreshAfter = time.Now().Add(unknownContextRefreshInterval)
+	} else {
+		a.contextRefreshAfter = time.Time{}
+	}
+	a.usage.SetContextLimit(ContextWindowFor(window), window == 0)
 	a.modelMetadataMu.Unlock()
 	// Only emulated mediates tools at the gateway, so only it can safely clear a
 	// runtime chat-only downgrade. A native model that fell back after a tools
@@ -2800,15 +2917,14 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	TouchSession(session.Id)
 	a.SeedSessionHeader(session)
 	if session.Model != "" {
-		a.modelMu.Lock()
-		a.model = session.Model
-		a.modelMu.Unlock()
+		a.SetModel(session.Model)
 	}
 	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools(), skills) + a.systemPromptSuffix}
 	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.messagesMu.Unlock()
 	a.usage.Reset()
+	a.refreshLiveContextEstimate()
 	a.setToolsDisabled(a.disableToolsCfg)
 	a.interacted.Store(true)
 	a.rehydrateSubagents(ctx)
