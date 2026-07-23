@@ -353,7 +353,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 			if url := m.linkAt(cursor); url != "" {
-				_ = lib.OpenBrowser(url)
+				_ = lib.OpenBrowser(m.ctx, url)
 				return m, nil
 			}
 			if b := m.collapsibleAt(cursor.row); b != nil && b.canCollapse(m.contentWidth()) {
