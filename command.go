@@ -556,7 +556,7 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 	}
 	applyMainAgentDef(&agentCfg)
 	agent := NewAgent(agentCfg)
-	defer agent.Close()
+	defer func() { _ = agent.Close(context.WithoutCancel(ctx)) }()
 
 	// Restore before prepending the system prompt: SetMessages replaces the whole history and the prompt is not persisted.
 	if len(rc.resumeMessages) > 0 {
@@ -570,7 +570,7 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 		// restarts at zero, so a fresh spawn re-mints an old child's id and
 		// appends an unrelated conversation into that child's transcript, and
 		// the task_id follow-ups the transcript advertises cannot resolve.
-		agent.rehydrateSubagents()
+		agent.rehydrateSubagents(ctx)
 	}
 	// One-shot has a single turn, so connect MCP servers synchronously — otherwise their tools wouldn't be ready in time.
 	// No TUI here, so report failures to stderr.
@@ -588,7 +588,7 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 	if mainAgentDef != nil {
 		agent.systemPromptSuffix = specializationSuffix(mainAgentDef.Prompt)
 	}
-	agent.SetSystemPrompt(BuildSystemPrompt(rc.workspace, rc.mode, agent.Tools()) + agent.systemPromptSuffix)
+	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools()) + agent.systemPromptSuffix)
 
 	content, err := agent.RunTurn(ctx, flagPrompt)
 	if err != nil {
@@ -638,7 +638,7 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 	}
 	applyMainAgentDef(&agentCfg)
 	agent := NewAgent(agentCfg)
-	defer agent.Close()
+	defer func() { _ = agent.Close(context.WithoutCancel(ctx)) }()
 
 	if err := mainAgentToolMatchError(agent, true); err != nil {
 		return err
@@ -709,21 +709,21 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 	if mainAgentDef != nil {
 		agent.systemPromptSuffix = specializationSuffix(mainAgentDef.Prompt)
 	}
-	agent.SetSystemPrompt(BuildSystemPrompt(rc.workspace, rc.mode, agent.Tools()) + agent.systemPromptSuffix)
+	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools()) + agent.systemPromptSuffix)
 
 	resumedHistory := false
 	if rc.resumeSession != nil {
 		// Reuse the header/messages run() already loaded rather than parsing the
 		// transcript a second time; this also restores the model and rebuilds the
 		// system prompt, which a bare SetMessages would lose.
-		agent.ResumeLoadedSession(rc.resumeSession, rc.resumeMessages)
+		agent.ResumeLoadedSession(ctx, rc.resumeSession, rc.resumeMessages)
 		resumedHistory = true
 	}
 
 	// Render the banner once, both to print at startup and to re-show on /clear.
 	var bannerBuf bytes.Buffer
 	banner.Print(&bannerBuf, previewServiceName(), build.ReleaseVersion)
-	if repoLine := gitRepoBanner(rc.workspace); repoLine != "" {
+	if repoLine := gitRepoBanner(ctx, rc.workspace); repoLine != "" {
 		fmt.Fprintln(&bannerBuf, repoLine)
 	}
 	bannerStr := strings.TrimRight(bannerBuf.String(), "\n")

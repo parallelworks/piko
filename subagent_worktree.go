@@ -103,7 +103,7 @@ func worktreeChildDir(ctx context.Context, workspace, worktreeRoot string) strin
 // removeSubagentWorktreeIfClean removes the worktree when it has no uncommitted
 // changes and no new commits; a dirty or advanced worktree is kept so its work
 // survives for the user to inspect.
-func removeSubagentWorktreeIfClean(workspace string, wt subagentWorktree) bool {
+func removeSubagentWorktreeIfClean(ctx context.Context, workspace string, wt subagentWorktree) bool {
 	// `git worktree remove --force` deletes the directory it is pointed at, so
 	// refuse anything that is not one of our temp worktrees: a caller holding a
 	// stale or mis-derived path must never be able to delete a real checkout.
@@ -118,15 +118,15 @@ func removeSubagentWorktreeIfClean(workspace string, wt subagentWorktree) bool {
 	// to keep would leave every such worktree unreapable — leaking the temp
 	// checkout and its git-worktree registration in the user's repo forever.
 	// Tracked edits and new commits are still preserved.
-	status, err := exec.CommandContext(context.Background(), "git", "-C", wt.dir, "status", "--porcelain", "--untracked-files=normal").Output()
+	status, err := exec.CommandContext(ctx, "git", "-C", wt.dir, "status", "--porcelain", "--untracked-files=normal").Output()
 	if err != nil || len(bytes.TrimSpace(status)) > 0 {
 		return false
 	}
-	head, err := exec.CommandContext(context.Background(), "git", "-C", wt.dir, "rev-parse", "HEAD").Output()
+	head, err := exec.CommandContext(ctx, "git", "-C", wt.dir, "rev-parse", "HEAD").Output()
 	if err != nil || strings.TrimSpace(string(head)) != wt.startHead {
 		return false
 	}
-	if exec.CommandContext(context.Background(), "git", "-C", workspace, "worktree", "remove", "--force", wt.dir).Run() != nil {
+	if exec.CommandContext(ctx, "git", "-C", workspace, "worktree", "remove", "--force", wt.dir).Run() != nil {
 		return false
 	}
 	_ = os.Remove(filepath.Dir(wt.dir))
@@ -153,8 +153,8 @@ func (a *Agent) untrackSubagentWorktree(id string) {
 }
 
 // gitHead returns the repository HEAD for dir, or "" outside a repo.
-func gitHead(dir string) string {
-	out, err := exec.CommandContext(context.Background(), "git", "-C", dir, "rev-parse", "HEAD").Output()
+func gitHead(ctx context.Context, dir string) string {
+	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "HEAD").Output()
 	if err != nil {
 		return ""
 	}

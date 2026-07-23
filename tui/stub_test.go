@@ -149,14 +149,14 @@ func (s *stubAgent) CyclePermissionMode() string {
 	s.mode = m.Cycle().String()
 	return s.mode
 }
-func (s *stubAgent) AttributionEnabled() bool  { return s.attribution }
-func (s *stubAgent) SetAttribution(v bool)     { s.attribution = v }
-func (s *stubAgent) AutoScrollEnabled() bool   { return !s.autoScrollDisabled }
-func (s *stubAgent) SetAutoScroll(v bool)      { s.autoScrollDisabled = !v }
-func (s *stubAgent) MouseClicksEnabled() bool  { return s.mouseClicks }
-func (s *stubAgent) SetMouseClicks(v bool)     { s.mouseClicks = v }
-func (s *stubAgent) ReduceMotionEnabled() bool { return s.reduceMotion }
-func (s *stubAgent) SetReduceMotion(v bool)    { s.reduceMotion = v }
+func (s *stubAgent) AttributionEnabled() bool                 { return s.attribution }
+func (s *stubAgent) SetAttribution(_ context.Context, v bool) { s.attribution = v }
+func (s *stubAgent) AutoScrollEnabled() bool                  { return !s.autoScrollDisabled }
+func (s *stubAgent) SetAutoScroll(v bool)                     { s.autoScrollDisabled = !v }
+func (s *stubAgent) MouseClicksEnabled() bool                 { return s.mouseClicks }
+func (s *stubAgent) SetMouseClicks(v bool)                    { s.mouseClicks = v }
+func (s *stubAgent) ReduceMotionEnabled() bool                { return s.reduceMotion }
+func (s *stubAgent) SetReduceMotion(v bool)                   { s.reduceMotion = v }
 func (s *stubAgent) HandleSlashCommand(context.Context, string, string) (string, error) {
 	return "ok", nil
 }
@@ -164,18 +164,21 @@ func (s *stubAgent) RecordCommandOutput(name, args, output string) {
 	s.recordedCommands = append(s.recordedCommands, name+" "+args+" => "+output)
 }
 func (s *stubAgent) ResolveCustomCommand(string, string) (string, bool) { return "", false }
-func (s *stubAgent) Reauthenticate() (string, error) {
+func (s *stubAgent) Reauthenticate(context.Context) (string, error) {
 	s.reauthCount++
 	return "stub reauth", nil
 }
-func (s *stubAgent) ReauthenticateWithCredential(credential string) (string, error) {
+func (s *stubAgent) ReauthenticateWithCredential(_ context.Context, credential string) (string, error) {
 	s.reauthCount++
 	s.reauthCred = credential
 	return "stub reauth", nil
 }
 func (s *stubAgent) CurrentClient() *parallelworks.Client { return s.client }
 func (s *stubAgent) ResumableSessions() []SessionInfo     { return s.sessions }
-func (s *stubAgent) ResumeSession(id string) error        { s.resumedSession = id; return nil }
+func (s *stubAgent) ResumeSession(_ context.Context, id string) error {
+	s.resumedSession = id
+	return nil
+}
 func (s *stubAgent) SessionHistory(id string) ([]HistoryItem, error) {
 	s.previewedSession = id
 	if s.sessionErr != nil {
@@ -232,13 +235,13 @@ func (s *stubAgent) SubagentConcurrency() int {
 	}
 	return s.subConcurrency
 }
-func (s *stubAgent) SetSubagentConcurrency(n int)  { s.subConcurrency = n }
-func (s *stubAgent) SubagentDepthLimit() int       { return max(s.subDepth, 1) }
-func (s *stubAgent) SetSubagentDepthLimit(n int)   { s.subDepth = n }
-func (s *stubAgent) SubagentModel() string         { return s.subModel }
-func (s *stubAgent) SetSubagentModel(m string)     { s.subModel = m }
-func (s *stubAgent) SessionRetentionDays() int     { return s.retentionDays }
-func (s *stubAgent) SetSessionRetentionDays(n int) { s.retentionDays = n }
-func (s *stubAgent) StopSubagent(id string)        { s.stopped = append(s.stopped, id) }
-func (s *stubAgent) StopAllSubagents()             { s.stopAllCount++ }
-func (s *stubAgent) ClearSubagents()               { s.clearedCount++ }
+func (s *stubAgent) SetSubagentConcurrency(n int)   { s.subConcurrency = n }
+func (s *stubAgent) SubagentDepthLimit() int        { return max(s.subDepth, 1) }
+func (s *stubAgent) SetSubagentDepthLimit(n int)    { s.subDepth = n }
+func (s *stubAgent) SubagentModel() string          { return s.subModel }
+func (s *stubAgent) SetSubagentModel(m string)      { s.subModel = m }
+func (s *stubAgent) SessionRetentionDays() int      { return s.retentionDays }
+func (s *stubAgent) SetSessionRetentionDays(n int)  { s.retentionDays = n }
+func (s *stubAgent) StopSubagent(id string)         { s.stopped = append(s.stopped, id) }
+func (s *stubAgent) StopAllSubagents()              { s.stopAllCount++ }
+func (s *stubAgent) ClearSubagents(context.Context) { s.clearedCount++ }

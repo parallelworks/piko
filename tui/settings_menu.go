@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
@@ -113,12 +114,12 @@ func (c *composer) applySettingsFilter(filter string) {
 
 // settingsActivate applies the change for the given row, persisting to disk, and
 // returns any follow-up the renderer must perform.
-func (c *composer) settingsActivate(row settingRow) settingsAction {
+func (c *composer) settingsActivate(ctx context.Context, row settingRow) settingsAction {
 	switch row.kind {
 	case rowCycle:
 		c.agent.CyclePermissionMode()
 	case rowToggleAttribution:
-		c.agent.SetAttribution(!c.agent.AttributionEnabled())
+		c.agent.SetAttribution(ctx, !c.agent.AttributionEnabled())
 	case rowToggleAutoScroll:
 		c.agent.SetAutoScroll(!c.agent.AutoScrollEnabled())
 		return settingsSyncFollow

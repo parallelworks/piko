@@ -2232,9 +2232,9 @@ func TestFSClearCommandQueuedDuringTurn(t *testing.T) {
 func withInlineAuthPrompt(t *testing.T) {
 	t.Helper()
 	orig := authPromptCmd
-	authPromptCmd = func(agent AgentRunner) tea.Cmd {
+	authPromptCmd = func(ctx context.Context, agent AgentRunner) tea.Cmd {
 		return func() tea.Msg {
-			result, err := agent.ReauthenticateWithCredential("stub-secret")
+			result, err := agent.ReauthenticateWithCredential(ctx, "stub-secret")
 			return authResultMsg{result: result, err: err}
 		}
 	}
@@ -3179,13 +3179,13 @@ func TestSettingsMenuSubagentRows(t *testing.T) {
 		t.Fatalf("depth row = %+v, want 1", r)
 	}
 
-	m.settingsActivate(byLabel["Subagents"])
+	m.settingsActivate(t.Context(), byLabel["Subagents"])
 	if !stub.subDisabled {
 		t.Error("toggling the Subagents row did not disable subagents")
 	}
 
 	// Numeric rows open a type-in box: digits accumulate, enter applies.
-	m.settingsActivate(byLabel["Subagent concurrency"])
+	m.settingsActivate(t.Context(), byLabel["Subagent concurrency"])
 	if m.settingsEditRow != rowNumberSubagentConcurrency || m.settingsEditValue != "" {
 		t.Fatalf("edit box not opened empty: row=%v value=%q", m.settingsEditRow, m.settingsEditValue)
 	}
@@ -3203,7 +3203,7 @@ func TestSettingsMenuSubagentRows(t *testing.T) {
 	}
 
 	// Esc cancels without applying; empty enter keeps the current value.
-	m.settingsActivate(byLabel["Subagent nesting depth"])
+	m.settingsActivate(t.Context(), byLabel["Subagent nesting depth"])
 	next, _ = m.Update(tea.KeyPressMsg{Code: '9', Text: "9"})
 	m = next.(FSModel)
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
@@ -3211,7 +3211,7 @@ func TestSettingsMenuSubagentRows(t *testing.T) {
 	if stub.subDepth != 1 || m.settingsEditRow != 0 {
 		t.Errorf("esc applied a value: depth=%d editing=%v", stub.subDepth, m.settingsEditRow)
 	}
-	m.settingsActivate(byLabel["Subagent nesting depth"])
+	m.settingsActivate(t.Context(), byLabel["Subagent nesting depth"])
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 	if stub.subDepth != 1 {
@@ -3223,7 +3223,7 @@ func TestSettingsMenuSubagentRows(t *testing.T) {
 	if r, ok := byLabel["Session retention"]; !ok || r.value != "off" {
 		t.Fatalf("retention row = %+v, want off by default", r)
 	}
-	m.settingsActivate(byLabel["Session retention"])
+	m.settingsActivate(t.Context(), byLabel["Session retention"])
 	for _, r := range "45" {
 		next, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = next.(FSModel)
@@ -3235,7 +3235,7 @@ func TestSettingsMenuSubagentRows(t *testing.T) {
 	}
 
 	// Typing 0 turns the sweep back off.
-	m.settingsActivate(byLabel["Session retention"])
+	m.settingsActivate(t.Context(), byLabel["Session retention"])
 	next, _ = m.Update(tea.KeyPressMsg{Code: '0', Text: "0"})
 	m = next.(FSModel)
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -4774,7 +4774,7 @@ func TestFSSubagentModelRowSetsDefaultOnly(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 
 	c := &m.composer
-	if action := c.settingsActivate(settingRow{kind: rowLaunchSubagentModel}); action != settingsOpenSubagentModel {
+	if action := c.settingsActivate(t.Context(), settingRow{kind: rowLaunchSubagentModel}); action != settingsOpenSubagentModel {
 		t.Fatalf("row action = %v, want settingsOpenSubagentModel", action)
 	}
 	if !c.pickerForSubagent {
@@ -5023,7 +5023,7 @@ func TestFSModelPickerEscapeClearsSubagentTarget(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 
-	m.settingsActivate(settingRow{kind: rowLaunchSubagentModel})
+	m.settingsActivate(t.Context(), settingRow{kind: rowLaunchSubagentModel})
 	m.modelList = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
 	m.modelPicker.setRows(1, func(int) string { return "" })
 	m.state = stateModelSelect
@@ -5268,7 +5268,7 @@ func TestFSSettingsNumberInputGuards(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 	m.enterSettings()
-	m.settingsActivate(settingRow{kind: rowNumberSubagentConcurrency})
+	m.settingsActivate(t.Context(), settingRow{kind: rowNumberSubagentConcurrency})
 
 	for _, r := range "12x345" {
 		m = fsKey(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})

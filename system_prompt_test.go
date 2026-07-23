@@ -23,7 +23,7 @@ func TestBuildSystemPromptIncludesAttributionByDefault(t *testing.T) {
 	setTestHome(t)
 
 	ws := t.TempDir()
-	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, newTestRegistry(ws))
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws))
 	if !strings.Contains(prompt, attributionMarker) {
 		t.Error("expected attribution instruction in the default system prompt")
 	}
@@ -42,7 +42,7 @@ func TestBuildSystemPromptOmitsAttributionWhenDisabled(t *testing.T) {
 	}
 	settings.SaveWorkspaceSettingsTrust(ws, true)
 
-	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, newTestRegistry(ws))
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws))
 	if !strings.Contains(prompt, "You are a coding agent") {
 		t.Fatal("system prompt did not render; the absence assertion would be vacuous")
 	}
@@ -58,7 +58,7 @@ func TestBuildSystemPromptDelegationMatchesTaskBehavior(t *testing.T) {
 	setTestHome(t)
 
 	ws := t.TempDir()
-	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, newTestRegistry(ws))
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws))
 	if !strings.Contains(prompt, "# Delegating to Subagents") {
 		t.Fatal("expected the delegation block when the Task tool is registered")
 	}
@@ -80,7 +80,7 @@ func TestBuildSystemPromptOmitsDelegationWithoutTaskTool(t *testing.T) {
 		DisableTask: true,
 	})
 
-	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, tools)
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, tools)
 	if !strings.Contains(prompt, "You are a coding agent") {
 		t.Fatal("system prompt did not render; the absence assertion would be vacuous")
 	}
@@ -97,7 +97,7 @@ func TestBuildSystemPromptIncludesAgentsInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, newTestRegistry(ws))
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws))
 	if !strings.Contains(prompt, "# Project Instructions") {
 		t.Fatal("expected project instructions section")
 	}
@@ -114,7 +114,7 @@ func TestBuildSystemPromptIgnoresClaudeInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prompt := BuildSystemPrompt(ws, permissions.ModeReadOnly, newTestRegistry(ws))
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws))
 	if strings.Contains(prompt, "claude-only rule") {
 		t.Fatal("expected CLAUDE.md to be ignored")
 	}
@@ -129,7 +129,7 @@ func TestCollectInstructionFilesPrefersAgentsOverride(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	instructions := collectInstructionFiles(ws)
+	instructions := collectInstructionFiles(t.Context(), ws)
 	if !strings.Contains(instructions, "override rule") {
 		t.Fatal("expected AGENTS.override.md content")
 	}

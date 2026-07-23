@@ -93,7 +93,7 @@ type AgentRunner interface {
 
 	// Interactive settings menu preferences.
 	AttributionEnabled() bool
-	SetAttribution(enabled bool)
+	SetAttribution(ctx context.Context, enabled bool)
 	AutoScrollEnabled() bool
 	SetAutoScroll(enabled bool)
 	ReduceMotionEnabled() bool
@@ -117,10 +117,10 @@ type AgentRunner interface {
 	ResolveCustomCommand(name, args string) (string, bool)
 
 	// Reauthenticate prompts for and applies a new token/API key mid-session.
-	Reauthenticate() (string, error)
+	Reauthenticate(ctx context.Context) (string, error)
 	// ReauthenticateWithCredential applies a token/API key captured by the
 	// secure prompt subprocess.
-	ReauthenticateWithCredential(credential string) (string, error)
+	ReauthenticateWithCredential(ctx context.Context, credential string) (string, error)
 	// CurrentClient returns the agent's active SDK client, which is swapped in
 	// on re-authentication so the TUI can follow the freshly-authenticated one.
 	CurrentClient() *parallelworks.Client
@@ -129,7 +129,7 @@ type AgentRunner interface {
 	ResumableSessions() []SessionInfo
 	// ResumeSession loads the given session into the agent (messages, model,
 	// conversation id) so the conversation continues where it left off.
-	ResumeSession(id string) error
+	ResumeSession(ctx context.Context, id string) error
 	ConversationHistory() []HistoryItem
 	// SessionHistory returns a saved session's conversation as display items,
 	// read-only — for previewing a session without resuming it.
@@ -186,7 +186,7 @@ type AgentRunner interface {
 	StopAllSubagents()
 	// ClearSubagents stops every child subagent and forgets it, releasing the
 	// retained histories (used by /clear).
-	ClearSubagents()
+	ClearSubagents(ctx context.Context)
 }
 
 // SubagentInfo describes one live child of the session root for the switcher.

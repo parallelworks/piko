@@ -584,8 +584,8 @@ func (a *Agent) waitMCPReady(ctx context.Context) {
 }
 
 // Close releases resources held by the agent, including any MCP server sessions.
-func (a *Agent) Close() error {
-	a.reapCleanSubagentWorktrees()
+func (a *Agent) Close(ctx context.Context) error {
+	a.reapCleanSubagentWorktrees(ctx)
 	if a.mcpManager != nil {
 		return a.mcpManager.Close()
 	}
@@ -824,16 +824,16 @@ func (a *Agent) CurrentClient() *parallelworks.Client {
 // Reauthenticate prompts for a fresh token/API key using the shared CLI secret
 // prompt, persists it, then swaps in a rebuilt SDK client so subsequent turns
 // use the new credential.
-func (a *Agent) Reauthenticate() (string, error) {
-	subject, err := lib.PromptAndAuthenticateCredential("")
+func (a *Agent) Reauthenticate(ctx context.Context) (string, error) {
+	subject, err := lib.PromptAndAuthenticateCredential(ctx, "")
 	return a.finishReauthentication(subject, err)
 }
 
 // ReauthenticateWithCredential applies a credential obtained from the secure
 // prompt subprocess. It exists so the TUI can use Bubble Tea's ExecProcess
 // path, preserving normal Ctrl-C behavior during password entry.
-func (a *Agent) ReauthenticateWithCredential(credential string) (string, error) {
-	subject, err := lib.AuthenticateWithCredential(credential, "")
+func (a *Agent) ReauthenticateWithCredential(ctx context.Context, credential string) (string, error) {
+	subject, err := lib.AuthenticateWithCredential(ctx, credential, "")
 	return a.finishReauthentication(subject, err)
 }
 
@@ -1624,9 +1624,9 @@ func (a *Agent) AttributionEnabled() bool {
 
 // SetAttribution persists the co-authored-by preference and rebuilds the system
 // prompt so the change applies to the current session, not just the next launch.
-func (a *Agent) SetAttribution(enabled bool) {
+func (a *Agent) SetAttribution(ctx context.Context, enabled bool) {
 	SaveLastIncludeCoAuthoredBy(enabled)
-	a.rebuildSystemPrompt()
+	a.rebuildSystemPrompt(ctx)
 }
 
 // AutoScrollEnabled reports whether the full-screen transcript follows new
@@ -1663,8 +1663,8 @@ func (a *Agent) SetReduceMotion(enabled bool) {
 
 // rebuildSystemPrompt regenerates the system prompt from current settings,
 // replacing the existing system message in place (or prepending one if absent).
-func (a *Agent) rebuildSystemPrompt() {
-	prompt := BuildSystemPrompt(a.workspace, a.engine.Mode(), a.currentTools()) + a.systemPromptSuffix
+func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
+	prompt := BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools()) + a.systemPromptSuffix
 	a.messagesMu.Lock()
 	if len(a.messages) > 0 && a.messages[0].Role == "system" {
 		a.messages[0].Content = prompt
@@ -2408,22 +2408,22 @@ func (a *Agent) WaitForTurnTimeout(d time.Duration) bool {
 }
 
 // ResumeSession loads a saved session into the agent; the system prompt is rebuilt rather than stored.
-func (a *Agent) ResumeSession(id string) error {
+func (a *Agent) ResumeSession(ctx context.Context, id string) error {
 	session, messages, err := LoadSession(id)
 	if err != nil {
 		return err
 	}
-	a.ResumeLoadedSession(session, messages)
+	a.ResumeLoadedSession(ctx, session, messages)
 	return nil
 }
 
 // ResumeLoadedSession adopts an already-loaded session and its messages, so a
 // caller that just read the file (e.g. the resume path) doesn't parse it twice.
-func (a *Agent) ResumeLoadedSession(session *Session, messages []parallelworks.ChatMessage) {
+func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messages []parallelworks.ChatMessage) {
 	a.WaitForTurn()
 	// Adopting another conversation abandons this one's children; a surviving
 	// background child would deliver its result into the resumed session.
-	a.ClearSubagents()
+	a.ClearSubagents(ctx)
 	a.sessionId = session.Id
 	// Restart the adopted session's retention clock: nothing else writes the
 	// file until the first new turn, and a sweep must not see a stale mtime.
@@ -2434,14 +2434,14 @@ func (a *Agent) ResumeLoadedSession(session *Session, messages []parallelworks.C
 		a.model = session.Model
 		a.modelMu.Unlock()
 	}
-	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(a.workspace, a.engine.Mode(), a.currentTools()) + a.systemPromptSuffix}
+	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools()) + a.systemPromptSuffix}
 	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.messagesMu.Unlock()
 	a.usage.Reset()
 	a.setToolsDisabled(a.disableToolsCfg)
 	a.interacted.Store(true)
-	a.rehydrateSubagents()
+	a.rehydrateSubagents(ctx)
 }
 
 func (a *Agent) Interacted() bool {

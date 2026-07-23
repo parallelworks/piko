@@ -600,7 +600,7 @@ func TestResumeLoadedSessionSeedsFromMemory(t *testing.T) {
 	msgs := []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}
 
 	a := NewAgent(AgentConfig{Model: "start-model", Workspace: t.TempDir(), Mode: permissions.ModeReadOnly})
-	a.ResumeLoadedSession(loaded, msgs)
+	a.ResumeLoadedSession(t.Context(), loaded, msgs)
 
 	if a.sessionId != loaded.Id {
 		t.Errorf("sessionId = %q, want %q", a.sessionId, loaded.Id)
@@ -1447,7 +1447,7 @@ func TestWorktreeIsolatedSubagent(t *testing.T) {
 	// A clean worktree is reaped on /clear; the child made no changes. The
 	// reap runs off-thread after the children stop, so poll briefly.
 	wtDir := child.workspace
-	root.ClearSubagents()
+	root.ClearSubagents(t.Context())
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if _, err := os.Stat(wtDir); os.IsNotExist(err) {
@@ -1471,7 +1471,7 @@ func TestRemoveSubagentWorktreeKeepsDirty(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt.dir, "new.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if removeSubagentWorktreeIfClean(ws, wt) {
+	if removeSubagentWorktreeIfClean(t.Context(), ws, wt) {
 		t.Fatal("dirty worktree must be kept")
 	}
 	if _, err := os.Stat(wt.dir); err != nil {
@@ -1480,7 +1480,7 @@ func TestRemoveSubagentWorktreeKeepsDirty(t *testing.T) {
 	if err := os.Remove(filepath.Join(wt.dir, "new.txt")); err != nil {
 		t.Fatal(err)
 	}
-	if !removeSubagentWorktreeIfClean(ws, wt) {
+	if !removeSubagentWorktreeIfClean(t.Context(), ws, wt) {
 		t.Fatal("clean worktree should be removed")
 	}
 }
@@ -1567,7 +1567,7 @@ func TestSubagentTranscriptPersistsAndRevives(t *testing.T) {
 		Workspace: ws, Mode: permissions.ModeAcceptEdits,
 	})
 	fresh.modelMetadataLoaded = true
-	if err := fresh.ResumeSession(parentId); err != nil {
+	if err := fresh.ResumeSession(t.Context(), parentId); err != nil {
 		t.Fatal(err)
 	}
 	child := fresh.subagents["task-7"]
@@ -1626,7 +1626,7 @@ func TestRehydratedForkKeepsForkGuard(t *testing.T) {
 		Workspace: ws, Mode: permissions.ModeAcceptEdits,
 	})
 	fresh.modelMetadataLoaded = true
-	if err := fresh.ResumeSession(parentId); err != nil {
+	if err := fresh.ResumeSession(t.Context(), parentId); err != nil {
 		t.Fatal(err)
 	}
 	child := fresh.subagents["task-1"]

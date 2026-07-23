@@ -1232,7 +1232,7 @@ func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
 	if len(rows) == 0 || m.settingsPicker.cursor >= len(rows) {
 		return m, nil
 	}
-	switch m.settingsActivate(rows[m.settingsPicker.cursor]) {
+	switch m.settingsActivate(m.ctx, rows[m.settingsPicker.cursor]) {
 	case settingsOpenModel, settingsOpenSubagentModel:
 		return m.openModelPicker(false)
 	case settingsOpenAllocation:
@@ -1332,7 +1332,7 @@ func (m FSModel) handleAuthCommand(args string) (tea.Model, tea.Cmd) {
 	}
 	m.follow = true
 	m.rebuild()
-	return m, authPromptCmd(m.agent)
+	return m, authPromptCmd(m.ctx, m.agent)
 }
 
 // maybeStartAuthPromptFromInput routes a typed or pasted "/auth " into the
@@ -1349,7 +1349,7 @@ func (m FSModel) maybeStartAuthPromptFromInput() (tea.Model, tea.Cmd) {
 	}
 	m.follow = true
 	m.rebuild()
-	return m, authPromptCmd(m.agent)
+	return m, authPromptCmd(m.ctx, m.agent)
 }
 
 func isAuthSlashCommand(text string) bool {
@@ -1554,7 +1554,7 @@ func (m FSModel) resumeSelected(sel SessionInfo) (tea.Model, tea.Cmd) {
 	m.sessionPicker = nil
 	m.resetToRootSession()
 	m.textarea.Focus()
-	if err := m.agent.ResumeSession(sel.Id); err != nil {
+	if err := m.agent.ResumeSession(m.ctx, sel.Id); err != nil {
 		m.addNotice("Failed to resume session: "+err.Error(), errorStyle)
 		m.rebuild()
 		model, cmd := m.drainQueue(nil)

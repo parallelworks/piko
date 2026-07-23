@@ -192,7 +192,7 @@ func TestReserveSubagentSlotCap(t *testing.T) {
 	} else if !strings.Contains(err.Error(), "subagent limit") {
 		t.Errorf("cap error should be actionable, got %q", err)
 	}
-	a.ClearSubagents()
+	a.ClearSubagents(t.Context())
 	if err := a.reserveSubagentSlot(); err != nil {
 		t.Errorf("ClearSubagents should reset the spawn budget: %v", err)
 	}
@@ -373,7 +373,7 @@ func TestClearSubagentsDropsPendingResults(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
 	a.registerSubagent("task-1", &Agent{}, func() {}, a.currentSubagentEpoch())
 	a.queueSubagentResult(subagentOutcome{id: "task-1", content: "late"})
-	a.ClearSubagents()
+	a.ClearSubagents(t.Context())
 	a.deliverPendingSubagentResults()
 	if len(a.messages) != 0 {
 		t.Errorf("cleared session received %d stale completions", len(a.messages))

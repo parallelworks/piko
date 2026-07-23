@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"strings"
@@ -14,7 +15,7 @@ type authResultMsg struct {
 	err    error
 }
 
-var authPromptCmd = func(agent AgentRunner) tea.Cmd {
+var authPromptCmd = func(ctx context.Context, agent AgentRunner) tea.Cmd {
 	var credential bytes.Buffer
 	cmd := exec.Command(os.Args[0], "__prompt-secret")
 	cmd.Stdout = &credential
@@ -29,7 +30,7 @@ var authPromptCmd = func(agent AgentRunner) tea.Cmd {
 		if secret == "" {
 			return authResultMsg{result: "Re-authentication cancelled."}
 		}
-		result, err := agent.ReauthenticateWithCredential(secret)
+		result, err := agent.ReauthenticateWithCredential(ctx, secret)
 		return authResultMsg{result: result, err: err}
 	})
 }

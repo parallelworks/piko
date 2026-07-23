@@ -43,16 +43,16 @@ func TestGitRepoBannerInRepo(t *testing.T) {
 		t.Skip("git not on PATH")
 	}
 
-	line := gitRepoBanner(workspace)
+	line := gitRepoBanner(t.Context(), workspace)
 	if line == "" {
 		t.Fatal("expected a non-empty banner line inside a git repo")
 	}
 	// The current branch is checked out, so the rev-parse must resolve it.
-	if branch := gitBranch(workspace); branch != "" && !strings.Contains(line, branch) {
+	if branch := gitBranch(t.Context(), workspace); branch != "" && !strings.Contains(line, branch) {
 		t.Errorf("banner line should mention the branch %q:\n%s", branch, line)
 	}
 	// The repo name derived from the remote should appear.
-	if repo := gitRemoteRepo(workspace); repo != "" && !strings.Contains(line, repo) {
+	if repo := gitRemoteRepo(t.Context(), workspace); repo != "" && !strings.Contains(line, repo) {
 		t.Errorf("banner line should mention the repo %q:\n%s", repo, line)
 	}
 }

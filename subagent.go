@@ -306,11 +306,11 @@ func clampChildMode(sessionMode permissions.Mode, def AgentDef) (permissions.Mod
 // returns its full system prompt, so spawn and rehydrate cannot frame a child
 // differently. Capabilities come from the child's own registry: depth alone
 // would claim a Task tool that an allowlist/denylist scope dropped.
-func (child *Agent) applyChildFraming(workspace string, mode permissions.Mode, isolated, forked bool, def AgentDef) string {
+func (child *Agent) applyChildFraming(ctx context.Context, workspace string, mode permissions.Mode, isolated, forked bool, def AgentDef) string {
 	suffix := subagentPreamble(isolated, child.hasTool("Task"), child.hasTool("SendMessage"), forked)
 	suffix += specializationSuffix(def.Prompt)
 	child.systemPromptSuffix = suffix
-	return BuildSystemPrompt(workspace, mode, child.Tools()) + suffix
+	return BuildSystemPrompt(ctx, workspace, mode, child.Tools()) + suffix
 }
 
 // backgroundStartedPrefix opens the detachment notice a background spawn
@@ -358,7 +358,7 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 		if a.uiSend == nil || a.depth > 0 || (req.Resume && a.resumeTargetMidTask(req.ID)) {
 			req.Background = false
 		} else {
-			return a.startBackgroundSubagent(req, run), true, nil
+			return a.startBackgroundSubagent(ctx, req, run), true, nil
 		}
 	}
 	out, err := run(ctx, req)
@@ -441,14 +441,14 @@ func (a *Agent) resumeTargetMidTask(id string) bool {
 	return child != nil && child.turnActive()
 }
 
-// startBackgroundSubagent runs the task on a context that deliberately does not
-// derive from the calling turn's: the child must outlive the turn, stoppable
-// only via its registered cancel (x / ctrl+x / clear). The outcome queues for
-// delivery at the model's next request boundary.
-func (a *Agent) startBackgroundSubagent(req SubagentRequest, run func(context.Context, SubagentRequest) (string, error)) string {
+// startBackgroundSubagent runs the task without the calling turn's cancellation:
+// the child must outlive the turn, stoppable only via its registered cancel
+// (x / ctrl+x / clear). The outcome queues for delivery at the model's next
+// request boundary.
+func (a *Agent) startBackgroundSubagent(parentCtx context.Context, req SubagentRequest, run func(context.Context, SubagentRequest) (string, error)) string {
 	root := a.subagentRoot()
 	epoch := root.currentSubagentEpoch()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parentCtx))
 	// Registered before the goroutine starts: the spawn may wait behind the
 	// concurrency cap or worktree setup, and x / ctrl+x must reach it there
 	// too — not let it start running after the user stopped everything.
@@ -644,7 +644,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	// context — still inside the turn window, so it cannot stomp a queued
 	// turn's own arming — and via defer so a panicking turn re-arms too.
 	defer func() {
-		child.SetInteractiveCallbacks(root.subagentConfirmFunc(context.Background(), req, child), nil)
+		child.SetInteractiveCallbacks(root.subagentConfirmFunc(context.WithoutCancel(childCtx), req, child), nil)
 	}()
 	if setup != nil {
 		setup()
@@ -862,12 +862,12 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	// launch a toolless child that fabricates a report having read nothing.
 	if len(childOnly) > 0 && len(child.Tools().Definitions()) == 0 {
 		if isolated != nil {
-			removeSubagentWorktreeIfClean(a.workspace, *isolated)
+			removeSubagentWorktreeIfClean(ctx, a.workspace, *isolated)
 			root.untrackSubagentWorktree(req.ID)
 		}
 		return "", fmt.Errorf("agent type %q tools (%s) match no tools available in this session; fix the names in its definition", req.Type, strings.Join(childOnly, ", "))
 	}
-	child.SetSystemPrompt(child.applyChildFraming(workspace, mode, isolated != nil, isFork, def))
+	child.SetSystemPrompt(child.applyChildFraming(ctx, workspace, mode, isolated != nil, isFork, def))
 	if isFork {
 		// Seed the fork with this conversation's history under its own system
 		// prompt; pairing repair drops the in-flight tool_calls (including the
@@ -892,7 +892,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 
 	if !root.registerSubagent(req.ID, child, cancel, epoch) {
 		if isolated != nil {
-			removeSubagentWorktreeIfClean(a.workspace, *isolated)
+			removeSubagentWorktreeIfClean(ctx, a.workspace, *isolated)
 			root.untrackSubagentWorktree(req.ID)
 		}
 		return "", fmt.Errorf("session was cleared before subagent %s started", req.ID)
@@ -942,7 +942,7 @@ func sanitizeForkSeed(msgs []parallelworks.ChatMessage) []parallelworks.ChatMess
 // session: each transcript under its subagents directory becomes a live idle
 // child again — resumable via task_id and promptable from the switcher — with
 // its conversation intact. Runs on the session root only.
-func (a *Agent) rehydrateSubagents() {
+func (a *Agent) rehydrateSubagents(ctx context.Context) {
 	if a.parentRoot != nil || a.sessionId == "" {
 		return
 	}
@@ -1004,7 +1004,7 @@ func (a *Agent) rehydrateSubagents() {
 				// startHead comes from the parent workspace: reading the
 				// worktree's own HEAD would defeat the advanced-commits check
 				// and delete a worktree carrying the child's commits.
-				a.trackSubagentWorktree(taskId, subagentWorktree{dir: subagentWorktreeRoot(hdr.Workspace), workspace: hdr.Workspace, startHead: gitHead(a.workspace)})
+				a.trackSubagentWorktree(taskId, subagentWorktree{dir: subagentWorktreeRoot(hdr.Workspace), workspace: hdr.Workspace, startHead: gitHead(ctx, a.workspace)})
 			}
 		}
 		if def.Isolation == "worktree" && !isolated {
@@ -1057,9 +1057,9 @@ func (a *Agent) rehydrateSubagents() {
 		})
 		child.isFork = hdr.AgentType == "fork"
 		req := SubagentRequest{ID: taskId, Description: hdr.Description, Type: hdr.AgentType}
-		child.SetInteractiveCallbacks(a.subagentConfirmFunc(context.Background(), req, child), nil)
+		child.SetInteractiveCallbacks(a.subagentConfirmFunc(ctx, req, child), nil)
 
-		sys := child.applyChildFraming(workspace, mode, isolated, hdr.AgentType == "fork", def)
+		sys := child.applyChildFraming(ctx, workspace, mode, isolated, hdr.AgentType == "fork", def)
 		// Revive as a hibernated shell: the transcript stays on disk until the
 		// child is viewed or prompted, so resuming a many-children session is
 		// cheap on memory.
@@ -1259,7 +1259,7 @@ func (a *Agent) StopAllSubagents() {
 // conversation histories, resetting the per-session spawn budget, and reaping
 // isolated worktrees that hold no work; used by /clear so the fresh
 // conversation starts with a clean slate.
-func (a *Agent) ClearSubagents() {
+func (a *Agent) ClearSubagents(ctx context.Context) {
 	a = a.subagentRoot()
 	a.subagentsMu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(a.subagentCancels))
@@ -1291,12 +1291,13 @@ func (a *Agent) ClearSubagents() {
 	// still-writing child would race its in-flight tool. Off-thread so /clear
 	// stays responsive.
 	workspace := a.workspace
+	cleanupCtx := context.WithoutCancel(ctx)
 	go func() {
 		for _, child := range children {
 			child.WaitForTurnTimeout(subagentReapWait)
 		}
 		for _, wt := range worktrees {
-			removeSubagentWorktreeIfClean(workspace, wt)
+			removeSubagentWorktreeIfClean(cleanupCtx, workspace, wt)
 		}
 	}()
 }
@@ -1304,7 +1305,7 @@ func (a *Agent) ClearSubagents() {
 // reapCleanSubagentWorktrees removes isolated worktrees holding no work while
 // leaving the children registered; used at session close, where dirty worktrees
 // must survive as the only copy of an isolated child's changes.
-func (a *Agent) reapCleanSubagentWorktrees() {
+func (a *Agent) reapCleanSubagentWorktrees(ctx context.Context) {
 	a.subagentsMu.Lock()
 	worktrees := a.subagentWorktrees
 	children := slices.Collect(maps.Values(a.subagents))
@@ -1326,7 +1327,7 @@ func (a *Agent) reapCleanSubagentWorktrees() {
 		child.WaitForTurnTimeout(subagentReapWait)
 	}
 	for _, wt := range worktrees {
-		removeSubagentWorktreeIfClean(a.workspace, wt)
+		removeSubagentWorktreeIfClean(ctx, a.workspace, wt)
 	}
 }
 

@@ -956,7 +956,7 @@ func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 // spawn budget would leak into the next conversation.
 func (m *FSModel) resetToRootSession() {
 	m.stopAllSessions()
-	m.sessions[0].agent.ClearSubagents()
+	m.sessions[0].agent.ClearSubagents(m.ctx)
 	m.cur().items = nil
 	m.cur().streaming = nil
 	m.cur().lastTool = nil

@@ -410,7 +410,7 @@ func TestCleanupSkipsResumedSession(t *testing.T) {
 func TestRegisterSubagentRefusesAfterClear(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
 	epoch := a.currentSubagentEpoch()
-	a.ClearSubagents()
+	a.ClearSubagents(t.Context())
 	if a.registerSubagent("task-1", &Agent{}, func() {}, epoch) {
 		t.Fatal("stale-epoch registration accepted after ClearSubagents")
 	}
@@ -462,8 +462,8 @@ func TestRebuildSystemPromptKeepsChildSuffix(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SubagentDepth: 1})
 	a.systemPromptSuffix = "\n\n# Your specialization\naudit things"
-	a.SetSystemPrompt(BuildSystemPrompt(a.workspace, permissions.ModeBypass, a.tools) + a.systemPromptSuffix)
-	a.rebuildSystemPrompt()
+	a.SetSystemPrompt(BuildSystemPrompt(t.Context(), a.workspace, permissions.ModeBypass, a.tools) + a.systemPromptSuffix)
+	a.rebuildSystemPrompt(t.Context())
 	a.messagesMu.Lock()
 	prompt := contentText(a.messages[0].Content)
 	a.messagesMu.Unlock()
@@ -584,7 +584,7 @@ func TestBackgroundSpawnFailureDelivers(t *testing.T) {
 		t.Fatalf("delivered note = %q, want a failure note naming the error", text)
 	}
 
-	a.ClearSubagents()
+	a.ClearSubagents(t.Context())
 	a.queueSubagentOutcome(subagentOutcome{id: "task-2", description: "bad", err: errors.New("boom")}, epoch)
 	if a.PendingSubagentWork() {
 		t.Fatal("outcome from before /clear must not survive the epoch bump")
@@ -890,7 +890,7 @@ func TestRemoveSubagentWorktreeReapsIgnoredOnlyContent(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dist, "report.json"), []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if !removeSubagentWorktreeIfClean(repo, wt) {
+	if !removeSubagentWorktreeIfClean(t.Context(), repo, wt) {
 		t.Error("worktree with only gitignored content was not reaped; it would leak")
 	}
 	if _, err := os.Stat(wt.dir); !os.IsNotExist(err) {
@@ -910,7 +910,7 @@ func TestRemoveSubagentWorktreeKeepsTrackedChanges(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(wt.dir, "packages", "web", "index.ts"), []byte("changed"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if removeSubagentWorktreeIfClean(repo, wt) {
+	if removeSubagentWorktreeIfClean(t.Context(), repo, wt) {
 		t.Error("worktree with an uncommitted tracked change was reaped")
 	}
 	if _, err := os.Stat(wt.dir); err != nil {
@@ -927,7 +927,7 @@ func TestReapCleanSubagentWorktreesRemovesCleanWorktree(t *testing.T) {
 		t.Skipf("worktree add: %v", err)
 	}
 	root.trackSubagentWorktree("task-1", wt)
-	root.reapCleanSubagentWorktrees()
+	root.reapCleanSubagentWorktrees(t.Context())
 	if _, err := os.Stat(wt.dir); !os.IsNotExist(err) {
 		t.Errorf("clean worktree was not reaped on close (stat err = %v)", err)
 	}
@@ -955,7 +955,7 @@ func TestRehydrateOnlyTreatsTempWorktreesAsIsolated(t *testing.T) {
 	}
 
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId})
-	a.rehydrateSubagents()
+	a.rehydrateSubagents(t.Context())
 
 	systemPrompt := func(child *Agent) string {
 		child.messagesMu.Lock()
@@ -1010,7 +1010,7 @@ func TestRemoveSubagentWorktreeRefusesNonTempCheckout(t *testing.T) {
 	}
 	// Clean and at HEAD: only the pw-subagent path guard stops removal here, and
 	// without it `git worktree remove --force` would delete a real checkout.
-	if removeSubagentWorktreeIfClean(repo, subagentWorktree{dir: plain, startHead: gitHead(repo)}) {
+	if removeSubagentWorktreeIfClean(t.Context(), repo, subagentWorktree{dir: plain, startHead: gitHead(t.Context(), repo)}) {
 		t.Error("removed a worktree outside a pw-subagent temp parent")
 	}
 	if _, err := os.Stat(plain); err != nil {
@@ -1042,7 +1042,7 @@ func TestRehydrateFailsSafeForNestedChild(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId, AgentTypes: map[string]AgentDef{
 		"helper": {Name: "helper", Tools: []string{"WebFetch"}, PermissionMode: "accept-edits"},
 	}})
-	a.rehydrateSubagents()
+	a.rehydrateSubagents(t.Context())
 
 	child := a.subagents["task-2"]
 	if child == nil {
@@ -1074,7 +1074,7 @@ func TestRehydrateFailsSafeWhenTypeDefinitionMissing(t *testing.T) {
 
 	// Session at full authority, with no definition resolving "scanner".
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId})
-	a.rehydrateSubagents()
+	a.rehydrateSubagents(t.Context())
 
 	if missing := a.subagents["task-1"]; missing == nil {
 		t.Fatal("typed child was not revived")
@@ -1184,7 +1184,7 @@ func TestRehydrateClaimsIdOfEmptyTranscript(t *testing.T) {
 	}
 
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId})
-	a.rehydrateSubagents()
+	a.rehydrateSubagents(t.Context())
 
 	if got := subagentSeq.Load(); got < 5 {
 		t.Errorf("subagentSeq = %d after an empty task-5 transcript; want >= 5 so a new spawn can't re-mint task-5", got)
@@ -1212,7 +1212,7 @@ func TestRehydrateIsolationGoneKeepsDeclaredTools(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId, AgentTypes: map[string]AgentDef{
 		"iso": {Name: "iso", Isolation: "worktree", Tools: []string{"WebFetch"}},
 	}})
-	a.rehydrateSubagents()
+	a.rehydrateSubagents(t.Context())
 
 	child := a.subagents["task-1"]
 	if child == nil {
@@ -1429,7 +1429,7 @@ func TestClearSubagentsDetachesChildUsageRollup(t *testing.T) {
 		t.Fatal("child not registered")
 	}
 
-	parent.ClearSubagents()
+	parent.ClearSubagents(t.Context())
 	parent.usage.Reset()
 	child.usage.AddUsage("m", &parallelworks.Usage{PromptTokens: 100, CompletionTokens: 50})
 
@@ -1468,7 +1468,7 @@ func TestSendMessageReportsDroppedDelivery(t *testing.T) {
 		t.Fatal("accepted message was not queued")
 	}
 
-	root.ClearSubagents()
+	root.ClearSubagents(t.Context())
 	out, err = send.Execute(t.Context(), json.RawMessage(`{"message":"a blocker"}`))
 	if err != nil {
 		t.Fatal(err)

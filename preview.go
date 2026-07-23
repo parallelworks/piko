@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 
@@ -16,12 +17,12 @@ func previewServiceName() string {
 // gitRepoBanner returns a one-line "repo (branch)" descriptor for the workspace,
 // styled to sit under the logo banner the way Claude Code shows the current git
 // repo. It returns an empty string when the workspace is not a git repository.
-func gitRepoBanner(workspace string) string {
-	repo := gitRemoteRepo(workspace)
+func gitRepoBanner(ctx context.Context, workspace string) string {
+	repo := gitRemoteRepo(ctx, workspace)
 	if repo == "" {
 		repo = filepath.Base(workspace)
 	}
-	branch := gitBranch(workspace)
+	branch := gitBranch(ctx, workspace)
 	if repo == "" && branch == "" {
 		return ""
 	}
@@ -40,15 +41,15 @@ func gitRepoBanner(workspace string) string {
 // remote (e.g. "parallelworks/core" or "core" for bare local repos), or "" if
 // unavailable. Falls back to the top-level directory name when inside a repo
 // with no origin.
-func gitRemoteRepo(dir string) string {
-	out, err := runGitCmd(dir, "remote", "get-url", "origin")
+func gitRemoteRepo(ctx context.Context, dir string) string {
+	out, err := runGitCmd(ctx, dir, "remote", "get-url", "origin")
 	if err == nil {
 		name := cleanRepoURL(strings.TrimSpace(out))
 		if name != "" {
 			return name
 		}
 	}
-	if root, err := runGitCmd(dir, "rev-parse", "--show-toplevel"); err == nil {
+	if root, err := runGitCmd(ctx, dir, "rev-parse", "--show-toplevel"); err == nil {
 		return filepath.Base(strings.TrimSpace(root))
 	}
 	return ""
@@ -56,14 +57,14 @@ func gitRemoteRepo(dir string) string {
 
 // gitBranch returns the current branch name (or short SHA in detached HEAD),
 // or "" when dir is not a git repository.
-func gitBranch(dir string) string {
-	out, err := runGitCmd(dir, "rev-parse", "--abbrev-ref", "HEAD")
+func gitBranch(ctx context.Context, dir string) string {
+	out, err := runGitCmd(ctx, dir, "rev-parse", "--abbrev-ref", "HEAD")
 	if err != nil {
 		return ""
 	}
 	b := strings.TrimSpace(out)
 	if b == "" || b == "HEAD" {
-		sha, err := runGitCmd(dir, "rev-parse", "--short", "HEAD")
+		sha, err := runGitCmd(ctx, dir, "rev-parse", "--short", "HEAD")
 		if err != nil {
 			return ""
 		}
