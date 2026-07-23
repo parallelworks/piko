@@ -279,6 +279,7 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	SaveCodeMouseClicks(true)
 	SaveCodeReduceMotion(true)
 	SaveCodeAllowedTools([]string{"ReadFile", "GrepSearch"})
+	SaveCodeDisabledSkills([]DisabledSkill{{Name: "deploy", Source: "project", Directory: "/repo/.agents/skills/deploy"}})
 
 	got := LoadCode()
 	if !got.SubagentsDisabled() || !got.MouseClicksEnabled() || !got.ReduceMotionEnabled() {
@@ -289,6 +290,9 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	}
 	if len(got.AllowedTools) != 2 {
 		t.Errorf("allowed tools not persisted: %+v", got.AllowedTools)
+	}
+	if len(got.DisabledSkills) != 1 || got.DisabledSkills[0].Name != "deploy" {
+		t.Errorf("disabled skills not persisted: %+v", got.DisabledSkills)
 	}
 
 	// Clearing the last rule must drop the key, not leave the old list behind.

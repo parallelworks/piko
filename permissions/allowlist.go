@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
+	"sync"
 )
 
 type allowEntry struct {
@@ -16,8 +18,10 @@ type allowEntry struct {
 }
 
 // Allowlist pre-approves specific tool invocations from --allowedTools or
-// settings, so they never prompt.
+// settings, so they never prompt. Entries can grow at runtime (skill
+// allowed-tools merge in from the TUI and turn goroutines concurrently).
 type Allowlist struct {
+	mu      sync.RWMutex
 	entries []allowEntry
 }
 
@@ -53,6 +57,8 @@ func ParseEntry(s string) (allowEntry, error) {
 
 // Entries returns the raw rule strings, in order.
 func (a *Allowlist) Entries() []string {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	out := make([]string, len(a.entries))
 	for i, e := range a.entries {
 		out[i] = e.raw
@@ -60,8 +66,101 @@ func (a *Allowlist) Entries() []string {
 	return out
 }
 
+// Add parses and appends entries at runtime, skipping unparsable or duplicate
+// ones so a repeated skill can't grow the list without bound. Safe for
+// concurrent use with Matches.
+func (a *Allowlist) Add(raw []string) {
+	a.add(raw, false)
+}
+
+// AddScoped is Add that keeps only narrowly-scoped entries, so a skill grant
+// can pre-approve concrete commands but never the whole shell. See narrowScope.
+func (a *Allowlist) AddScoped(raw []string) {
+	a.add(raw, true)
+}
+
+func (a *Allowlist) add(raw []string, scopedOnly bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, s := range raw {
+		e, err := ParseEntry(s)
+		if err != nil || slices.Contains(a.entries, e) {
+			continue
+		}
+		if scopedOnly && !e.narrowScope() {
+			continue
+		}
+		a.entries = append(a.entries, e)
+	}
+}
+
+// shellInterpreters run arbitrary code from their arguments, so granting one
+// (e.g. Bash(bash:*)) is equivalent to granting the whole shell. Matched on
+// the version-stripped basename, so /bin/bash and python3.12 count too.
+var shellInterpreters = map[string]bool{
+	"bash": true, "sh": true, "zsh": true, "dash": true, "ksh": true, "fish": true,
+	"csh": true, "tcsh": true, "env": true, "eval": true, "exec": true, "source": true,
+	"xargs": true, "nohup": true, "timeout": true, "setsid": true, "nice": true,
+	"stdbuf": true, "watch": true, "sudo": true, "doas": true, "command": true, "ssh": true,
+	"python": true, "perl": true, "ruby": true, "node": true, "nodejs": true,
+	"deno": true, "bun": true, "php": true, "lua": true, "awk": true, "gawk": true,
+	"mawk": true, "nawk": true, "busybox": true, "toybox": true,
+}
+
+// isShellInterpreter matches name against shellInterpreters by basename with
+// any trailing version stripped (python3, /usr/bin/perl5.36).
+func isShellInterpreter(name string) bool {
+	base := path.Base(strings.ToLower(name))
+	if shellInterpreters[base] {
+		return true
+	}
+	return shellInterpreters[strings.TrimRight(base, "0123456789.")]
+}
+
+// narrowScope reports whether the entry names a concrete command/path, not a
+// wildcard or interpreter matching ~everything — the bar a skill grant must clear.
+func (e allowEntry) narrowScope() bool {
+	if e.whole {
+		return false
+	}
+	prefix := scopePrefix(e.pattern)
+	if prefix == "" {
+		return false
+	}
+	if e.tool == "Bash" {
+		if fields := strings.Fields(prefix); len(fields) > 0 && isShellInterpreter(fields[0]) {
+			return false
+		}
+	}
+	return true
+}
+
+// scopePrefix returns a pattern's literal anchor — the text before its first
+// glob metacharacter, sans trailing ":*"/"/**". Empty means it anchors nothing.
+func scopePrefix(pattern string) string {
+	p := pattern
+	if s, ok := strings.CutSuffix(p, ":*"); ok {
+		p = s
+	} else if s, ok := strings.CutSuffix(p, "/**"); ok {
+		p = s
+	}
+	if i := strings.IndexAny(p, "*?["); i >= 0 {
+		p = p[:i]
+	}
+	return strings.TrimSpace(p)
+}
+
+// Reset drops all entries (used to discard skill grants on /clear).
+func (a *Allowlist) Reset() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.entries = nil
+}
+
 // Matches reports whether any entry pre-approves this tool invocation. For Bash every sub-command must be individually allowlisted to prevent smuggling via compound commands.
 func (a *Allowlist) Matches(tool string, args json.RawMessage) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	if tool == "Bash" {
 		return a.matchesBash(commandString(tool, args))
 	}
@@ -86,6 +185,8 @@ func (a *Allowlist) Matches(tool string, args json.RawMessage) bool {
 // tool's filesystem scope (e.g. a bare ReadFile entry saved before
 // outside-workspace reads existed must not become a filesystem-wide grant).
 func (a *Allowlist) MatchesResolvedPath(tool, path string) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
 	for _, e := range a.entries {
 		if e.tool != tool || e.whole {
 			continue
@@ -97,9 +198,10 @@ func (a *Allowlist) MatchesResolvedPath(tool, path string) bool {
 	return false
 }
 
-// matchesBash requires every sub-command to be individually allowlisted; command substitution is never auto-approved.
+// matchesBash requires every sub-command to be individually allowlisted; command and process substitution are never auto-approved. The caller holds the read lock.
 func (a *Allowlist) matchesBash(command string) bool {
-	if strings.Contains(command, "$(") || strings.Contains(command, "`") {
+	if strings.Contains(command, "$(") || strings.Contains(command, "`") ||
+		strings.Contains(command, "<(") || strings.Contains(command, ">(") {
 		return false
 	}
 	segments := splitBashSegments(command)

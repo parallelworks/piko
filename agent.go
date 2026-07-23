@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -53,9 +54,10 @@ type Agent struct {
 	compactAt     int64    // auto-compaction token threshold (0 = default)
 	maxTurnTokens int64    // per-turn token budget (0 = unlimited)
 
-	disableTools    bool // set to true if model doesn't support tool calling
-	disableToolsCfg bool // chat-only mode requested at startup; survives model switches
-	disableTask     bool // no Task tool: explicit, or this agent sits at the nesting-depth limit
+	disableTools      bool // set to true if model doesn't support tool calling
+	disableToolsCfg   bool // chat-only mode requested at startup; survives model switches
+	disableSkillShell bool // policy: skip dynamic-context shell placeholders in skills/commands
+	disableTask       bool // no Task tool: explicit, or this agent sits at the nesting-depth limit
 
 	// Runtime dir approvals, shared into the tools so a registry rebuild keeps them.
 	approvedReadDirs  map[string]bool
@@ -77,7 +79,15 @@ type Agent struct {
 	turnTimeout time.Duration       // delegated-turn wall-clock limit; 0 = unlimited
 	interacted  atomic.Bool         // a turn ran or a session was resumed this run; written from the TUI, turn, and Task goroutines
 
-	customCommands map[string]CustomCommand
+	skillStateMu     sync.RWMutex
+	customCommands   map[string]CustomCommand
+	skills           map[string]Skill
+	skillDiagnostics []SkillDiagnostic // discovery problems, surfaced by /skills
+	skillRuntime     *SkillRuntime
+	skillStateGen    uint64
+	// defsWorkspace is the workspace only when its definition files are trusted;
+	// kept so /skills reload re-scans commands and skills under the same approval.
+	defsWorkspace string
 
 	mcpManager   *mcpclient.Manager            // nil when no MCP servers are configured
 	mcpMu        sync.Mutex                    // guards mcpTools, mcpPrompts, mcpStatus, and the tools-registry swap
@@ -123,6 +133,7 @@ type Agent struct {
 	systemPromptSuffix string
 
 	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, subagentsSpawned, pendingResults
+	skillMutationMu   sync.Mutex                    // serializes session-wide skill mutations with child registration
 	subagents         map[string]*Agent             // live child agents, kept alive for the switcher (id → child)
 	subagentCancels   map[string]context.CancelFunc // per-child turn cancel, for stop controls
 	subagentsSpawned  int                           // total spawned this session, against maxSubagentsPerSession
@@ -154,32 +165,36 @@ type providerUsageTarget struct {
 
 // AgentConfig holds initialization parameters for a new Agent.
 type AgentConfig struct {
-	Client           *parallelworks.Client
-	Model            string
-	Effort           string // reasoning effort for requests; empty = provider default
-	Allocation       string
-	Workspace        string
-	Mode             permissions.Mode
-	AllowedTools     []string
-	AddDirs          []string // extra directories approved for outside-workspace reads
-	SessionId        string
-	DisableTools     bool // chat-only mode, no function calling
-	DisableTask      bool // omit the Task tool regardless of depth
-	SubagentDepth    int  // this agent's depth (0 = root)
-	MaxSubagentDepth int  // Task nesting limit; <= 0 means the default of 1
-	AgentTypes       map[string]AgentDef
-	OnlyTools        []string // restrict the agent to these tool names (agent-type scoping)
-	DenyTools        []string // remove these tool names (agent-type denylist)
-	MaxTurns         int      // agentic iteration cap per turn; 0 = unlimited
-	TurnTimeout      time.Duration
-	Color            string // agent-type display color (switcher/task dots)
-	CompactAt        int64  // auto-compaction token threshold (0 = default)
-	MaxTurnTokens    int64  // per-turn token budget (0 = unlimited)
+	Client            *parallelworks.Client
+	Model             string
+	Effort            string // reasoning effort for requests; empty = provider default
+	Allocation        string
+	Workspace         string
+	Mode              permissions.Mode
+	AllowedTools      []string
+	AddDirs           []string // extra directories approved for outside-workspace reads
+	SessionId         string
+	DisableTools      bool // chat-only mode, no function calling
+	DisableTask       bool // omit the Task tool regardless of depth
+	SubagentDepth     int  // this agent's depth (0 = root)
+	MaxSubagentDepth  int  // Task nesting limit; <= 0 means the default of 1
+	AgentTypes        map[string]AgentDef
+	OnlyTools         []string // restrict the agent to these tool names (agent-type scoping)
+	DenyTools         []string // remove these tool names (agent-type denylist)
+	MaxTurns          int      // agentic iteration cap per turn; 0 = unlimited
+	TurnTimeout       time.Duration
+	Color             string // agent-type display color (switcher/task dots)
+	CompactAt         int64  // auto-compaction token threshold (0 = default)
+	MaxTurnTokens     int64  // per-turn token budget (0 = unlimited)
+	DisableSkillShell bool   // policy: skip dynamic-context shell placeholders
 	// MaxConcurrentSubagents bounds simultaneous subagent tasks; 0 = default (10).
 	MaxConcurrentSubagents int
 	SubagentMaxTurns       int
 	SubagentTimeoutMinutes int
 	CustomCommands         map[string]CustomCommand
+	Skills                 map[string]Skill
+	SkillDiagnostics       []SkillDiagnostic
+	DefsWorkspace          string // workspace for trust-gated definition scans; "" = untrusted
 	MCPServers             map[string]settings.MCPServerConfig
 	MCPConfigPath          string // settings file the MCP servers came from (for /mcp display)
 
@@ -194,6 +209,7 @@ type AgentConfig struct {
 
 // NewAgent creates an Agent with the given configuration.
 func NewAgent(cfg AgentConfig) *Agent {
+	skillRuntime := NewSkillRuntime(cfg.Workspace, cfg.SessionId, SavedTrustedSkills())
 	slotCap := cfg.MaxConcurrentSubagents
 	if slotCap <= 0 {
 		slotCap = maxConcurrentSubagents
@@ -223,6 +239,11 @@ func NewAgent(cfg AgentConfig) *Agent {
 		subagentMaxTurns:       cfg.SubagentMaxTurns,
 		subagentTimeoutMinutes: cfg.SubagentTimeoutMinutes,
 		customCommands:         cfg.CustomCommands,
+		skills:                 cfg.Skills,
+		skillDiagnostics:       cfg.SkillDiagnostics,
+		defsWorkspace:          cfg.DefsWorkspace,
+		skillRuntime:           skillRuntime,
+		disableSkillShell:      cfg.DisableSkillShell,
 		onContent:              cfg.OnContent,
 		onNotice:               cfg.OnNotice,
 		onToolStart:            cfg.OnToolStart,
@@ -271,6 +292,10 @@ func NewAgent(cfg AgentConfig) *Agent {
 		Engine:            a.engine,
 		ConfirmDangerous:  cfg.ConfirmDangerous,
 		AskUser:           cfg.AskUser,
+		Skills:            cfg.Skills,
+		SkillRuntime:      skillRuntime,
+		DisableSkillShell: cfg.DisableSkillShell,
+		AddDirs:           cfg.AddDirs,
 		ApprovedReadDirs:  a.approvedReadDirs,
 		ApprovedWriteDirs: a.approvedWriteDirs,
 		DisableTask:       a.disableTask,
@@ -632,11 +657,105 @@ func (a *Agent) InjectInstructions(content string) {
 	a.messagesMu.Unlock()
 }
 
-// SetMessages replaces the message history (used for session resume).
-func (a *Agent) SetMessages(messages []parallelworks.ChatMessage) {
+// SetMessages replaces the message history (used for session resume);
+// activations are the session's structured skill activation records.
+func (a *Agent) SetMessages(messages []parallelworks.ChatMessage, activations []SessionSkillActivation) {
+	skills := a.skillsSnapshot()
+	messages = sanitizeInactiveSkillMessages(messages, activations, skills)
 	a.messagesMu.Lock()
 	a.messages = messages
 	a.messagesMu.Unlock()
+	// Defensive parity with ResumeLoadedSession: turn-scoped grants never carry
+	// over into a restored history.
+	a.engine.ResetSkillAllowedTools()
+	a.skillRuntime.RestoreActive(activations, skills, messages)
+}
+
+func (a *Agent) skillStateSnapshot() (map[string]Skill, map[string]CustomCommand, []SkillDiagnostic) {
+	a.skillStateMu.RLock()
+	defer a.skillStateMu.RUnlock()
+	return a.skills, a.customCommands, a.skillDiagnostics
+}
+
+func (a *Agent) skillsSnapshot() map[string]Skill {
+	skills, _, _ := a.skillStateSnapshot()
+	return skills
+}
+
+func (a *Agent) customCommandsSnapshot() map[string]CustomCommand {
+	_, commands, _ := a.skillStateSnapshot()
+	return commands
+}
+
+func (a *Agent) defsWorkspaceSnapshot() string {
+	a.skillStateMu.RLock()
+	defer a.skillStateMu.RUnlock()
+	return a.defsWorkspace
+}
+
+func (a *Agent) replaceSkillState(skills map[string]Skill, commands map[string]CustomCommand, diagnostics []SkillDiagnostic, defsWorkspace string) {
+	a.skillStateMu.Lock()
+	defer a.skillStateMu.Unlock()
+	a.skills = skills
+	a.customCommands = commands
+	a.skillDiagnostics = diagnostics
+	a.defsWorkspace = defsWorkspace
+	a.skillStateGen++
+}
+
+func (a *Agent) syncSkillStateTo(child *Agent) {
+	for {
+		a.skillStateMu.RLock()
+		skills, commands := a.skills, a.customCommands
+		diagnostics, defsWorkspace, generation := a.skillDiagnostics, a.defsWorkspace, a.skillStateGen
+		a.skillStateMu.RUnlock()
+		child.replaceSkillState(skills, commands, diagnostics, defsWorkspace)
+		a.skillStateMu.RLock()
+		current := a.skillStateGen
+		a.skillStateMu.RUnlock()
+		if current == generation {
+			if a.skillRuntime != nil && child.skillRuntime != nil {
+				child.skillRuntime.replaceTrusted(a.skillRuntime.trustedSnapshot())
+			}
+			return
+		}
+	}
+}
+
+func (a *Agent) skillStateAgents() []*Agent {
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	targets := make([]*Agent, 0, len(root.subagents)+1)
+	targets = append(targets, root)
+	for _, child := range root.subagents {
+		targets = append(targets, child)
+	}
+	root.subagentsMu.Unlock()
+	return targets
+}
+
+func (a *Agent) tryBeginSkillMutation() (release func(), ok bool) {
+	root := a.subagentRoot()
+	root.skillMutationMu.Lock()
+	agents := root.skillStateAgents()
+	releases := make([]func(), 0, len(agents))
+	for _, agent := range agents {
+		releaseTurn, idle := agent.tryBeginTurn()
+		if !idle {
+			for _, release := range slices.Backward(releases) {
+				release()
+			}
+			root.skillMutationMu.Unlock()
+			return nil, false
+		}
+		releases = append(releases, releaseTurn)
+	}
+	return func() {
+		for _, release := range slices.Backward(releases) {
+			release()
+		}
+		root.skillMutationMu.Unlock()
+	}, true
 }
 
 // Messages returns the current message history.
@@ -712,7 +831,7 @@ func (a *Agent) hibernatedMessagesLocked() []parallelworks.ChatMessage {
 	if a.hibMsgs != nil && (!ok || st == a.hibStamp) {
 		return a.hibMsgs
 	}
-	_, msgs, err := LoadSession(a.sessionId)
+	_, msgs, _, err := LoadSession(a.sessionId)
 	if err != nil {
 		return a.hibMsgs
 	}
@@ -1016,6 +1135,7 @@ func withLimitSummaryInstruction(messages []parallelworks.ChatMessage) []paralle
 }
 
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter, images []tui.ImageAttachment) (string, error) {
+	defer a.engine.ResetSkillAllowedTools()
 	a.wake()            // a resumed hibernated child needs its conversation back first
 	a.waitMCPReady(ctx) // let fast MCP servers register before the first turn builds its tool list
 	if a.parentRoot != nil {
@@ -1027,9 +1147,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	a.iterations = 0
 	a.turnHitLimit = false
 	a.ensureModelMetadata(ctx)
-	if a.modelToolCallingMode() == "none" && !a.toolsDisabled() {
-		return "", fmt.Errorf("model %q does not support tool calling; relaunch with --no-tools to use it in chat-only mode, or use /model to pick a different model", a.Model())
-	}
 	startIn, startOut := a.usage.ownSnapshot()
 	turnStartTokens := startIn + startOut
 
@@ -1048,19 +1165,71 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	userMsgSaved := true
 	contextLimitRetried := false
 	var userMsg parallelworks.ChatMessage
+	var activation SessionSkillActivation
+	var isSkillInvocation bool
+	userMsgIndex := -1
+	stageUserMessage := func() {
+		a.messagesMu.Lock()
+		userMsgIndex = len(a.messages)
+		a.messages = append(a.messages, userMsg)
+		a.messagesMu.Unlock()
+		userMsgSaved = false
+	}
 	if !continuation {
-		expanded, refImages := a.resolveFileRefs(userPrompt)
+		activation, isSkillInvocation = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
+		expanded, refImages := a.resolveTurnFileRefs(userPrompt, activation, isSkillInvocation)
 		images = append(images, refImages...)
 		userMsg = parallelworks.ChatMessage{
 			Role:    "user",
 			Content: multimodalContent(expanded, images),
 		}
+		if isSkillInvocation {
+			markSkillActivationMessage(&userMsg, activation.Marker)
+			markSkillActivationName(&userMsg, activation.Name)
+			markSkillInvocationMessage(&userMsg, activation.Invocation)
+		}
 		// Held in memory but not written to the session file until the model accepts
 		// it, so a model that rejects the image leaves no orphaned message behind.
+		stageUserMessage()
+	}
+	rollbackUnaccepted := func() {
+		if userMsgSaved {
+			return
+		}
 		a.messagesMu.Lock()
-		a.messages = append(a.messages, userMsg)
+		if userMsgIndex >= 0 && userMsgIndex < len(a.messages) &&
+			skillActivationMessageMarker(a.messages[userMsgIndex]) == skillActivationMessageMarker(userMsg) {
+			a.messages = append(a.messages[:userMsgIndex], a.messages[userMsgIndex+1:]...)
+		}
 		a.messagesMu.Unlock()
-		userMsgSaved = false
+		if isSkillInvocation {
+			a.skillRuntime.RollbackActivation(activation.Marker)
+		}
+		userMsgSaved = true
+	}
+	acceptUserMessage := func() {
+		if userMsgSaved {
+			return
+		}
+		feedback := ""
+		if isSkillInvocation {
+			// Persist the activation before its expanded message. A crash
+			// between the two leaves an orphan record that resume rejects,
+			// never an instruction-bearing message without lifecycle state.
+			if a.sessionId != "" {
+				a.ensureSessionHeader()
+			}
+			feedback = a.skillRuntime.CommitActivation(activation.Marker)
+		}
+		a.persistUserMessage(userMsg)
+		userMsgSaved = true
+		if feedback != "" {
+			emit.notice(feedback)
+		}
+	}
+	defer rollbackUnaccepted()
+	if a.modelToolCallingMode() == "none" && !a.toolsDisabled() {
+		return "", fmt.Errorf("model %q does not support tool calling; relaunch with --no-tools to use it in chat-only mode, or use /model to pick a different model", a.Model())
 	}
 
 	limitNoticeSent := false
@@ -1079,6 +1248,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			if (curIn+curOut)-turnStartTokens > a.maxTurnTokens {
 				msg := fmt.Sprintf("Turn stopped: per-turn token budget of %d reached.", a.maxTurnTokens)
 				emit.notice("\n*" + msg + "*\n")
+				rollbackUnaccepted()
 				a.compactAndSave(ctx)
 				a.turnHitLimit = true
 				return msg, nil
@@ -1102,10 +1272,21 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 
 		if result.Err != nil {
 			if ctx.Err() == nil && result.Content == "" && len(result.ToolCalls) == 0 && !sentImages && !contextLimitRetried && isContextLengthError(result.Err) {
+				// Compact only the accepted history. The rejected prompt and its
+				// pending skill authority are staged again for the retry so a
+				// failed retry cannot leave either one persisted or active.
+				rollbackUnaccepted()
 				_, compacted, compactErr := a.compactConversation(ctx)
 				if compactErr == nil && compacted {
 					contextLimitRetried = true
-					userMsgSaved = true
+					if isSkillInvocation {
+						var admitted bool
+						activation, admitted = a.skillRuntime.activatePending(activation)
+						if !admitted {
+							return "", errors.New("skill activation limit reached while retrying; clear the session or disable an active skill before invoking another")
+						}
+					}
+					stageUserMessage()
 					a.iterations--
 					emit.notice("\n⚠️ Context limit reached. Compacted the conversation and retrying.\n")
 					continue
@@ -1122,13 +1303,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, emit)
 			}
 			if result.Err != nil && imageRejected && ctx.Err() == nil {
-				// Roll the unsent message back so the chat isn't wedged; the user
-				// can resend without the image or switch to a vision model.
-				if !userMsgSaved {
-					a.messagesMu.Lock()
-					a.messages = a.messages[:len(a.messages)-1]
-					a.messagesMu.Unlock()
-				}
 				emit.notice("\n⚠️ This model doesn't support image input. Remove the image and resend, or switch to a vision model with `/model`.\n")
 				return "", nil
 			}
@@ -1147,10 +1321,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 
 		a.recordAppliedEffort(result.AppliedEffort)
 
-		if !userMsgSaved {
-			a.persistUserMessage(userMsg)
-			userMsgSaved = true
-		}
+		acceptUserMessage()
 
 		a.usage.AddUsage(a.Model(), result.Usage)
 
@@ -1191,9 +1362,10 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 // toolCallOutcome is one tool call's result held for in-order appending after a
 // parallel batch joins.
 type toolCallOutcome struct {
-	text    string
-	images  []tui.ImageAttachment
-	isError bool
+	text            string
+	images          []tui.ImageAttachment
+	skillActivation *SessionSkillActivation
+	isError         bool
 }
 
 // executeToolCall runs one tool call and normalizes its outcome, mirroring the
@@ -1203,7 +1375,10 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 	if err != nil {
 		return toolCallOutcome{text: fmt.Sprintf("Error: %s", err.Error()), isError: true}
 	}
-	return toolCallOutcome{text: toolResult.Text, images: toolResult.Images}
+	return toolCallOutcome{
+		text: toolResult.Text, images: toolResult.Images,
+		skillActivation: toolResult.skillActivation,
+	}
 }
 
 // dispatchToolCalls runs a turn's tool calls and appends their results in the
@@ -1252,11 +1427,16 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 		if taskToolEmit && tc.Function.Name == "Task" && emit.onToolEnd != nil {
 			emit.onToolEnd(tc.Function.Name, outcomes[i].text, outcomes[i].isError)
 		}
-		a.appendMessage(parallelworks.ChatMessage{
+		message := parallelworks.ChatMessage{
 			Role:       "tool",
 			Content:    multimodalContent(outcomes[i].text, outcomes[i].images),
 			ToolCallID: tc.ID,
-		})
+		}
+		if rec := outcomes[i].skillActivation; rec != nil {
+			markSkillActivationMessage(&message, rec.Marker)
+			markSkillActivationName(&message, rec.Name)
+		}
+		a.appendMessage(message)
 	}
 	// A background task that finished mid-turn is delivered before the next
 	// request, right after the batch's tool results keep their pairing intact;
@@ -1285,14 +1465,23 @@ func (a *Agent) compactConversation(ctx context.Context) (string, bool, error) {
 		return "", false, nil
 	}
 	originalCount := len(snapshot)
-	compacted, summary, err := CompactMessages(ctx, a.currentClient(), a.Model(), snapshot, a.Allocation(), a.modelUsesResponses(ctx))
+	compacted, summary, omittedSkills, err := CompactMessages(
+		ctx,
+		a.currentClient(),
+		a.Model(),
+		snapshot,
+		a.Allocation(),
+		a.modelUsesResponses(ctx),
+		a.skillRuntime.ActiveRecords(),
+	)
 	if err != nil {
 		return "", false, err
 	}
 	a.messagesMu.Lock()
 	a.messages = compacted
 	a.messagesMu.Unlock()
-	PersistCompaction(a.sessionId, compacted, summary, originalCount)
+	a.skillRuntime.Deactivate(omittedSkills...)
+	PersistCompaction(a.sessionId, compacted, summary, originalCount, a.skillRuntime.ActiveRecords())
 	return summary, true, nil
 }
 
@@ -1618,6 +1807,135 @@ func (a *Agent) AllowedRules() []string {
 	return a.engine.Allowlist().Entries()
 }
 
+func (a *Agent) SkillAllowedRules() []string {
+	return a.engine.SkillAllowedTools()
+}
+
+func (a *Agent) TrustSkill(name string) (Skill, error) {
+	target := a.subagentRoot()
+	skill, ok := target.skillsSnapshot()[name]
+	if !ok || isReservedSlashName(name) {
+		return Skill{}, fmt.Errorf("skill not found: %s", name)
+	}
+	if skill.Source == SkillSourceUser {
+		return skill, fmt.Errorf("personal skill %q is implicitly trusted", name)
+	}
+	if !skillNeedsTrust(skill) {
+		return skill, fmt.Errorf("skill %q does not declare allowed-tools or dynamic shell; no execution trust is needed", name)
+	}
+	hash, err := skillBundleTrustHash(skill.resourceDir(), skill.ContentHash)
+	if err != nil {
+		return skill, fmt.Errorf("cannot trust skill %q: %w", name, err)
+	}
+	for _, current := range target.skillStateAgents() {
+		if current.skillRuntime != nil {
+			current.skillRuntime.trustContent(skill.Source, skill.resourceDir(), hash)
+		}
+	}
+	AddSavedTrustedSkill(skill.resourceDir(), hash)
+	return skill, nil
+}
+
+func (a *Agent) UntrustSkill(name string) (Skill, error) {
+	target := a.subagentRoot()
+	skill, ok := target.skillsSnapshot()[name]
+	if !ok || isReservedSlashName(name) {
+		return Skill{}, fmt.Errorf("skill not found: %s", name)
+	}
+	if skill.Source == SkillSourceUser {
+		return skill, fmt.Errorf("personal skill %q is implicitly trusted and cannot be untrusted; disable skill shell execution instead", name)
+	}
+	if !skillNeedsTrust(skill) {
+		return skill, fmt.Errorf("skill %q does not declare allowed-tools or dynamic shell; no execution trust exists to revoke", name)
+	}
+	for _, current := range target.skillStateAgents() {
+		if current.skillRuntime != nil {
+			current.skillRuntime.Untrust(skill)
+		}
+		if current.engine != nil {
+			current.engine.ResetSkillAllowedTools()
+		}
+	}
+	RemoveSavedTrustedSkillDir(skill.resourceDir())
+	return skill, nil
+}
+
+func (a *Agent) SetSkillDisabled(ctx context.Context, name string, disabled bool) (Skill, error) {
+	target := a.subagentRoot()
+	skills, commands, diagnostics := target.skillStateSnapshot()
+	skill, ok := skills[name]
+	if !ok {
+		return Skill{}, fmt.Errorf("skill not found: %s", name)
+	}
+	if skill.Disabled == disabled {
+		return skill, nil
+	}
+	skills = maps.Clone(skills)
+	skill.Disabled = disabled
+	skills[name] = skill
+	defsWorkspace := target.defsWorkspaceSnapshot()
+	target.replaceSkillState(skills, commands, diagnostics, defsWorkspace)
+	for _, current := range target.skillStateAgents() {
+		records := current.skillRuntime.ActiveRecords()
+		if current != target {
+			current.replaceSkillState(skills, commands, diagnostics, defsWorkspace)
+		}
+		if disabled {
+			current.messagesMu.Lock()
+			current.messages = sanitizeInactiveSkillMessages(current.messages, records, skills)
+			current.messagesMu.Unlock()
+			current.skillRuntime.DeactivateAndForget(name)
+			current.engine.ResetSkillAllowedTools()
+		}
+		current.rebuildTools()
+		current.rebuildSystemPrompt(ctx)
+	}
+	setSavedSkillDisabled(skill, disabled)
+	return skill, nil
+}
+
+func (a *Agent) TrustCommand(name string) (CustomCommand, error) {
+	target := a.subagentRoot()
+	cmd, ok := target.customCommandsSnapshot()[name]
+	if !ok || isReservedSlashName(name) {
+		return CustomCommand{}, fmt.Errorf("command not found: %s", name)
+	}
+	if cmd.Source == SkillSourceUser {
+		return cmd, fmt.Errorf("personal command %q is implicitly trusted", name)
+	}
+	if cmd.ContentHash == "" {
+		return cmd, fmt.Errorf("command %q has no content hash to bind trust to; reload and retry", name)
+	}
+	for _, current := range target.skillStateAgents() {
+		if current.skillRuntime != nil {
+			current.skillRuntime.TrustCommand(cmd)
+		}
+	}
+	AddSavedTrustedSkill(cmd.Path, cmd.ContentHash)
+	return cmd, nil
+}
+
+func (a *Agent) UntrustCommand(name string) (CustomCommand, error) {
+	target := a.subagentRoot()
+	cmd, ok := target.customCommandsSnapshot()[name]
+	if !ok || isReservedSlashName(name) {
+		return CustomCommand{}, fmt.Errorf("command not found: %s", name)
+	}
+	if cmd.Source == SkillSourceUser {
+		return cmd, fmt.Errorf("personal command %q is implicitly trusted and cannot be untrusted; disable skill shell execution instead", name)
+	}
+	for _, current := range target.skillStateAgents() {
+		if current.skillRuntime != nil {
+			current.skillRuntime.UntrustCommand(cmd)
+		}
+		if current.engine != nil {
+			current.engine.ResetSkillAllowedTools()
+		}
+	}
+	RemoveSavedTrustedSkillDir(cmd.Path)
+	return cmd, nil
+}
+
 // AddAllowedRule applies an allow rule to the session and persists it to user
 // settings.
 func (a *Agent) AddAllowedRule(rule string) error {
@@ -1694,7 +2012,7 @@ func (a *Agent) SetReduceMotion(enabled bool) {
 // rebuildSystemPrompt regenerates the system prompt from current settings,
 // replacing the existing system message in place (or prepending one if absent).
 func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
-	prompt := BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools()) + a.systemPromptSuffix
+	prompt := BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools(), a.skillsSnapshot()) + a.systemPromptSuffix
 	a.messagesMu.Lock()
 	if len(a.messages) > 0 && a.messages[0].Role == "system" {
 		a.messages[0].Content = prompt
@@ -1768,6 +2086,7 @@ func (a *Agent) mcpToolsSnapshot() []ToolImpl {
 // concurrent background ConnectMCP.
 func (a *Agent) rebuildTools() {
 	extra := a.mcpToolsSnapshot()
+	skills := a.skillsSnapshot()
 	a.mcpMu.Lock()
 	defer a.mcpMu.Unlock()
 	prev := a.tools
@@ -1776,7 +2095,11 @@ func (a *Agent) rebuildTools() {
 		Engine:            a.engine,
 		ConfirmDangerous:  a.confirm,
 		AskUser:           a.askUser,
+		Skills:            skills,
+		SkillRuntime:      a.skillRuntime,
+		DisableSkillShell: a.disableSkillShell,
 		ExtraTools:        extra,
+		AddDirs:           a.addDirs,
 		ApprovedReadDirs:  a.approvedReadDirs,
 		ApprovedWriteDirs: a.approvedWriteDirs,
 		DisableTask:       a.taskDisabled(),
@@ -2102,6 +2425,9 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			onChunk: func(chunk string) {
 				send(AgentStreamEvent{Type: "chunk", Content: chunk})
 			},
+			onNotice: func(notice string) {
+				send(AgentStreamEvent{Type: "notice", Content: notice})
+			},
 			onToolStart: func(name, args string) {
 				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args})
 			},
@@ -2181,6 +2507,13 @@ func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
 func (a *Agent) persistUserMessage(msg parallelworks.ChatMessage) {
 	if a.sessionId != "" {
 		a.ensureSessionHeader()
+		marker := skillActivationMessageMarker(msg)
+		if marker != "" {
+			_ = appendSkillMessageAs(
+				a.sessionId, msg, marker, skillInvocationMessageText(msg), a.messageAuthor(msg),
+			)
+			return
+		}
 		_ = AppendMessageAs(a.sessionId, msg, a.messageAuthor(msg))
 	}
 }
@@ -2351,7 +2684,7 @@ func (a *Agent) saveHeader() error {
 // clobber Name/CreatedAt written by an earlier one.
 func (a *Agent) sessionHeader() *Session {
 	if a.session == nil {
-		if s, _, err := LoadSession(a.sessionId); err == nil {
+		if s, _, _, err := LoadSession(a.sessionId); err == nil {
 			a.session = s
 		} else {
 			a.session = &Session{Id: a.sessionId}
@@ -2441,18 +2774,23 @@ func (a *Agent) WaitForTurnTimeout(d time.Duration) bool {
 
 // ResumeSession loads a saved session into the agent; the system prompt is rebuilt rather than stored.
 func (a *Agent) ResumeSession(ctx context.Context, id string) error {
-	session, messages, err := LoadSession(id)
+	session, messages, activations, err := LoadSession(id)
 	if err != nil {
 		return err
 	}
-	a.ResumeLoadedSession(ctx, session, messages)
+	a.ResumeLoadedSession(ctx, session, messages, activations)
 	return nil
 }
 
 // ResumeLoadedSession adopts an already-loaded session and its messages, so a
 // caller that just read the file (e.g. the resume path) doesn't parse it twice.
-func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messages []parallelworks.ChatMessage) {
+func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messages []parallelworks.ChatMessage, activations []SessionSkillActivation) {
 	a.WaitForTurn()
+	a.engine.ResetSkillAllowedTools()
+	a.skillRuntime.SetSessionID(session.Id)
+	skills := a.skillsSnapshot()
+	messages = sanitizeInactiveSkillMessages(messages, activations, skills)
+	a.skillRuntime.RestoreActive(activations, skills, messages)
 	// Adopting another conversation abandons this one's children; a surviving
 	// background child would deliver its result into the resumed session.
 	a.ClearSubagents(ctx)
@@ -2466,7 +2804,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 		a.model = session.Model
 		a.modelMu.Unlock()
 	}
-	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools()) + a.systemPromptSuffix}
+	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools(), skills) + a.systemPromptSuffix}
 	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.messagesMu.Unlock()
@@ -2498,7 +2836,7 @@ func (a *Agent) ConversationHistory() []tui.HistoryItem {
 // SessionHistory returns a saved session's conversation as display items,
 // read-only — it does not adopt the session the way ResumeSession does.
 func (a *Agent) SessionHistory(id string) ([]tui.HistoryItem, error) {
-	_, messages, err := LoadSession(id)
+	_, messages, _, err := LoadSession(id)
 	if err != nil {
 		return nil, err
 	}
@@ -2512,7 +2850,10 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 	for _, msg := range messages {
 		switch msg.Role {
 		case "user":
-			text := stripFileRefContents(contentText(msg.Content))
+			text := skillInvocationMessageText(msg)
+			if text == "" {
+				text = stripFileRefContents(contentText(msg.Content))
+			}
 			if isSubagentNotice(text) {
 				// Delivered subagent results and interim messages are
 				// harness-authored; rendering them as the person's own words
@@ -2809,6 +3150,18 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
 	return b.String(), images
 }
 
+func (a *Agent) resolveTurnFileRefs(prompt string, activation SessionSkillActivation, isSkillInvocation bool) (string, []tui.ImageAttachment) {
+	if !isSkillInvocation {
+		return a.resolveFileRefs(prompt)
+	}
+	resolvedInvocation, images := a.resolveFileRefs(activation.Invocation)
+	suffix := strings.TrimPrefix(resolvedInvocation, activation.Invocation)
+	if suffix == resolvedInvocation {
+		suffix = ""
+	}
+	return prompt + suffix, images
+}
+
 // loadImageRef reads an @path image reference and fits it to the model's budget.
 // The mime is taken from the fitted bytes since FitImage re-encodes oversized
 // images to PNG.
@@ -2825,11 +3178,26 @@ func (a *Agent) loadImageRef(ref string) (tui.ImageAttachment, bool) {
 // model's budget, returning ok=false if it is not a readable image. The mime is
 // taken from the fitted bytes since FitImage re-encodes oversized images to PNG.
 func readFittedImage(path string) (tui.ImageAttachment, bool) {
-	fi, err := os.Stat(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return tui.ImageAttachment{}, false
+	}
+	defer f.Close()
+	return readFittedImageFile(f, path)
+}
+
+func readFittedImageFile(f *os.File, path string) (tui.ImageAttachment, bool) {
+	fi, err := f.Stat()
 	if err != nil || fi.IsDir() || fi.Size() > maxRefImageReadBytes {
 		return tui.ImageAttachment{}, false
 	}
-	data, err := os.ReadFile(path)
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return tui.ImageAttachment{}, false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxRefImageReadBytes+1))
+	if len(data) > maxRefImageReadBytes {
+		return tui.ImageAttachment{}, false
+	}
 	if err != nil || !strings.HasPrefix(http.DetectContentType(data), "image/") {
 		return tui.ImageAttachment{}, false
 	}
@@ -2884,12 +3252,114 @@ func resolveWorkspacePath(workspace, p string) string {
 	return p
 }
 
-func (a *Agent) ResolveCustomCommand(name, args string) (string, bool) {
-	cmd, ok := a.customCommands[name]
-	if !ok {
+// ResolveSkill expands a user-invoked skill and applies trusted allowed-tools
+// for the upcoming turn; ok is false for unknown, non-user-invocable, or
+// reserved-name skills, keeping dispatch and palette in agreement.
+func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bool) {
+	s, ok := a.skillsSnapshot()[name]
+	if !ok || s.Disabled || !s.UserInvocable || isReservedSlashName(name) {
 		return "", false
 	}
-	return ResolveCommandTemplate(cmd.Body, args), true
+	prompt, _ := prepareSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, s, args, false)
+	return prompt, true
+}
+
+// ResolveCustomCommand expands a custom command; like skills, trust follows
+// authorship, so a project-dir command's allowed-tools and dynamic shell stay
+// disabled until the user runs /skills trust on it.
+func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (string, bool) {
+	skills, commands, _ := a.skillStateSnapshot()
+	if _, shadowed := skills[name]; shadowed {
+		return "", false
+	}
+	cmd, ok := commands[name]
+	if !ok || isReservedSlashName(name) {
+		return "", false
+	}
+	trusted := a.skillRuntime.IsTrustedCommand(cmd)
+	prompt, fullArgsConsumed := ResolveCommandTemplate(cmd.Body, args, nil)
+	if args != "" && !fullArgsConsumed {
+		prompt += "\n\nARGUMENTS: " + args
+	}
+	prompt = expandSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, trusted, cmd.AllowedTools, prompt)
+	if !trusted && (len(cmd.AllowedTools) > 0 || declaresShellInjections(cmd.Body)) {
+		prompt = fmt.Sprintf("[Command %q (%s) is untrusted. Its prompt was loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n%s", cmd.Name, cmd.Source, cmd.Name, prompt)
+	}
+	return prompt, true
+}
+
+// HasSlashPrompt reports whether /name dispatches to a skill or custom command
+// rather than a built-in, so the TUI can defer the possibly shell-executing
+// expansion to the cancellable turn goroutine.
+func (a *Agent) HasSlashPrompt(name string) bool {
+	if isReservedSlashName(name) {
+		return false
+	}
+	skills, commands, _ := a.skillStateSnapshot()
+	if _, ok := skills[name]; ok {
+		return true
+	}
+	_, ok := commands[name]
+	return ok
+}
+
+func (a *Agent) ValidateSlashPrompt(name, args string) error {
+	if skill, ok := a.skillsSnapshot()[name]; ok {
+		if skill.Disabled {
+			return fmt.Errorf("skill /%s is disabled; run /skills enable %s to make it available again", name, name)
+		}
+		if !skill.UserInvocable {
+			if skill.DisableModelInvocation {
+				return fmt.Errorf("skill /%s is not invocable because both user and model invocation are disabled", name)
+			}
+			return fmt.Errorf("skill /%s is model-only; request it by name in natural language", name)
+		}
+		if !a.skillRuntime.CanActivate(name) {
+			return fmt.Errorf("skill activation limit (%d) reached; run /clear or disable an active skill before activating /%s", maxActiveSkillPrompts, name)
+		}
+	}
+	if _, err := parseCommandArgs(args); err != nil {
+		return fmt.Errorf("invalid arguments for /%s: %w", name, err)
+	}
+	return nil
+}
+
+// ReloadSkills re-discovers skills and custom commands from disk and swaps
+// them in: tool schema, system prompt catalog, and /skills all follow, so a
+// skill edited mid-session doesn't need a restart. Activations whose skill was
+// removed, disabled, or changed are scrubbed and cannot be restored.
+func (a *Agent) ReloadSkills(ctx context.Context) string {
+	target := a.subagentRoot()
+	defsWorkspace := target.defsWorkspaceSnapshot()
+	skills, diags := LoadSkillsWithDiagnostics(defsWorkspace)
+	applySavedDisabledSkills(skills)
+	commands := LoadCustomCommands(ctx, defsWorkspace)
+	target.replaceSkillState(skills, commands, diags, defsWorkspace)
+	for _, current := range target.skillStateAgents() {
+		records := current.skillRuntime.ActiveRecords()
+		if current != target {
+			current.replaceSkillState(skills, commands, diags, defsWorkspace)
+		}
+		current.skillRuntime.Reconcile(skills)
+		current.messagesMu.Lock()
+		current.messages = sanitizeInactiveSkillMessages(current.messages, records, skills)
+		current.messagesMu.Unlock()
+		current.engine.ResetSkillAllowedTools()
+		current.rebuildTools()
+		current.rebuildSystemPrompt(ctx)
+	}
+	summary := fmt.Sprintf("Reloaded %d skill(s) and %d custom command(s).", len(skills), len(commands))
+	if len(diags) > 0 {
+		summary += fmt.Sprintf(" %d skill problem(s) found; run /skills to review.", len(diags))
+	}
+	return summary
+}
+
+// PaletteCommands returns the current built-in, skill, and custom command
+// palette entries, so the TUI can refresh after /skills reload.
+func (a *Agent) PaletteCommands() []tui.SlashCommandInfo {
+	skills, commands, _ := a.skillStateSnapshot()
+	return slashCommandInfos(commands, skills)
 }
 
 // HandleSlashCommand executes a slash command and returns the output.
@@ -2900,6 +3370,13 @@ func (a *Agent) HandleSlashCommand(ctx context.Context, name, args string) (stri
 		_, ok = a.providerUsageTarget(ctx)
 	}
 	if !ok {
+		_, _, diagnostics := a.skillStateSnapshot()
+		if diagnostic, found := skillDiagnosticForName(diagnostics, name); found {
+			return fmt.Sprintf(
+				"Skill /%s is unavailable: %s (%s). Fix the definition, then run /skills reload.",
+				name, sanitizeMetadataText(diagnostic.Reason), sanitizeMetadataText(diagnostic.Path),
+			), nil
+		}
 		return fmt.Sprintf("Unknown command: /%s. Type /help for available commands.", name), nil
 	}
 	return handler.Handler(ctx, a, args)

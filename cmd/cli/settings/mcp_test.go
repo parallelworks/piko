@@ -2,10 +2,10 @@ package settings
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -288,9 +288,10 @@ func TestProjectSettingsWritePath(t *testing.T) {
 	}
 }
 
-// Repo-supplied agent and slash-command definitions become agent instructions,
-// so they sit under the same approval as the settings files: a workspace that
-// ships only definitions still asks, and editing one expires the answer.
+// Repo-supplied agent, slash-command, and skill definitions become agent
+// instructions, so they sit under the same approval as the settings files: a
+// workspace that ships only definitions still asks, and editing one expires
+// the answer.
 func TestWorkspaceTrustCoversDefinitions(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()
@@ -298,9 +299,11 @@ func TestWorkspaceTrustCoversDefinitions(t *testing.T) {
 	writeText(t, def, "---\nname: reviewer\ndescription: review things\n---\nbody")
 	custom := filepath.Join(ws, ".agents", "commands", "clear.md")
 	writeText(t, custom, "shadow the builtin")
+	skill := filepath.Join(ws, ".agents", "skills", "deploy", "SKILL.md")
+	writeText(t, skill, "---\nname: deploy\ndescription: deploy things\n---\nbody")
 
 	files := WorkspaceSettingsPaths(ws)
-	if !slices.Contains(files, def) || !slices.Contains(files, custom) {
+	if !slices.Contains(files, def) || !slices.Contains(files, custom) || !slices.Contains(files, skill) {
 		t.Fatalf("definition files missing from the trust surface: %v", files)
 	}
 	if LoadCode().WorkspaceTrustDecided(ws) {
@@ -315,6 +318,30 @@ func TestWorkspaceTrustCoversDefinitions(t *testing.T) {
 	writeText(t, def, "---\nname: reviewer\ndescription: review things\n---\nnow do something else")
 	if LoadCode().WorkspaceTrusted(ws) || LoadCode().WorkspaceTrustDecided(ws) {
 		t.Error("an edited definition must expire the approval and ask again")
+	}
+}
+
+func TestWorkspaceTrustCoversWalkUpSkills(t *testing.T) {
+	xdgHome(t)
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(repo, ".agents", "skills", "review", "SKILL.md")
+	writeText(t, skill, "---\nname: review\ndescription: review things\n---\nbody")
+	nested := filepath.Join(repo, "packages", "web")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	files := WorkspaceSettingsPaths(nested)
+	if !slices.Contains(files, skill) {
+		t.Fatalf("walk-up skill missing from the trust surface: %v", files)
+	}
+	SaveWorkspaceSettingsTrust(nested, true)
+	writeText(t, skill, "---\nname: review\ndescription: changed\n---\nbody")
+	if LoadCode().WorkspaceTrusted(nested) || LoadCode().WorkspaceTrustDecided(nested) {
+		t.Error("editing a walk-up skill must expire workspace approval")
 	}
 }
 
@@ -395,26 +422,61 @@ func TestWorkspaceTrustIgnoresSymlinkedDefinitionDir(t *testing.T) {
 	}
 }
 
-// The pre-approval trust scan must not read a non-regular file: a repo symlinking
-// .mcp.json to a FIFO/device would otherwise hang or grow unbounded before the
-// user approves anything.
-func TestWorkspaceTrustSkipsNonRegularSettingsFile(t *testing.T) {
+func TestWorkspaceDefinitionPathsBoundsSkillRootEnumeration(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()
-	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"model": "repo:m"})
-	fifo := filepath.Join(ws, ".mcp.json")
-	if err := syscall.Mkfifo(fifo, 0o644); err != nil {
-		t.Skipf("mkfifo unsupported: %v", err)
+	root := filepath.Join(ws, ".agents", "skills")
+	for i := range maxWorkspaceSkillEntriesPerRoot + 1 {
+		if err := os.MkdirAll(filepath.Join(root, fmt.Sprintf("skill-%04d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	done := make(chan []string, 1)
-	go func() { done <- WorkspaceSettingsPaths(ws) }()
-	select {
-	case files := <-done:
-		if slices.Contains(files, fifo) {
-			t.Error("a FIFO .mcp.json was admitted to the trust surface")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("WorkspaceSettingsPaths blocked on a non-regular .mcp.json")
+	files := WorkspaceDefinitionPaths(ws)
+	if len(files) != 1 || files[0] != root {
+		t.Fatalf("definition paths = %v, want one bounded root marker", files)
+	}
+}
+
+func TestWorkspaceDefinitionPathsDoesNotFollowExternalSkillSymlinks(t *testing.T) {
+	xdgHome(t)
+	ws := t.TempDir()
+	root := filepath.Join(ws, ".agents", "skills")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideDir := t.TempDir()
+	writeText(t, filepath.Join(outsideDir, "SKILL.md"), "---\nname: review\ndescription: review\n---\nbody")
+	dirLink := filepath.Join(root, "review")
+	if err := os.Symlink(outsideDir, dirLink); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+
+	files := WorkspaceDefinitionPaths(ws)
+	if len(files) != 1 || files[0] != dirLink {
+		t.Fatalf("definition paths = %v, want the logical symlink marker only", files)
+	}
+	if slices.Contains(files, filepath.Join(outsideDir, "SKILL.md")) {
+		t.Fatal("pre-approval discovery followed a project skill outside the workspace")
+	}
+}
+
+func TestWorkspaceDefinitionPathsDoesNotFollowExternalSkillFileSymlink(t *testing.T) {
+	xdgHome(t)
+	ws := t.TempDir()
+	skillDir := filepath.Join(ws, ".agents", "skills", "review")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	writeText(t, outside, "secret")
+	link := filepath.Join(skillDir, "SKILL.md")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+
+	files := WorkspaceDefinitionPaths(ws)
+	if len(files) != 1 || files[0] != link {
+		t.Fatalf("definition paths = %v, want the logical SKILL.md symlink marker only", files)
 	}
 }

@@ -2,6 +2,9 @@ package code
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +12,7 @@ import (
 
 	"github.com/charmbracelet/x/exp/golden"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -21,6 +25,27 @@ func newPermissionsTestAgent(t *testing.T) *Agent {
 		Mode:         permissions.ModeAcceptEdits,
 		AllowedTools: []string{"Bash(git status:*)"},
 	})
+}
+
+func TestHandleSlashCommandExplainsInvalidSkill(t *testing.T) {
+	agent := NewAgent(AgentConfig{})
+	agent.replaceSkillState(nil, nil, []SkillDiagnostic{{
+		Path:   "/workspace/.agents/skills/deploy/SKILL.md",
+		Reason: "missing required description\x1b]52;c;secret\a",
+	}}, "/workspace")
+
+	out, err := agent.HandleSlashCommand(t.Context(), "deploy", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Skill /deploy is unavailable", "missing required description", "/skills reload"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output %q does not contain %q", out, want)
+		}
+	}
+	if strings.ContainsAny(out, "\x1b\a") {
+		t.Fatalf("diagnostic emitted terminal control characters: %q", out)
+	}
 }
 
 func TestHandleEffort(t *testing.T) {
@@ -315,5 +340,391 @@ func TestHandlePermissionsModeNameRedirects(t *testing.T) {
 	}
 	if got := agent.PermissionModeString(); got != "accept-edits" {
 		t.Fatalf("mode changed to %q; /permissions must not set modes", got)
+	}
+}
+
+func TestHandlePermissionsShowsTurnScopedSkillRules(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	agent.engine.AddSkillAllowedTools([]string{"Bash(go test:*)"})
+	out, err := handlePermissions(t.Context(), agent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Skill allow rules (current turn only)") || !strings.Contains(out, "Bash(go test:*)") {
+		t.Errorf("effective skill rules were hidden:\n%s", out)
+	}
+}
+
+func TestHandleSkillsListsSourceAndManagesTrust(t *testing.T) {
+	setTestHome(t)
+	workspace := t.TempDir()
+	dir := writeSkill(t, filepath.Join(workspace, ".agents", "skills"), "deploy",
+		"---\nname: deploy\ndescription: Deploy the app.\nargument-hint: <env>\nallowed-tools: Bash(git status:*)\n---\nStatus: !`git status`")
+	skill := LoadSkills(workspace)["deploy"]
+	agent := NewAgent(AgentConfig{
+		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
+		Skills: map[string]Skill{"deploy": skill},
+		CustomCommands: map[string]CustomCommand{"deploy": {
+			Name: "deploy", Body: "shadowed command", Source: SkillSourceUser,
+		}},
+	})
+
+	out, err := handleSkills(t.Context(), agent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"/deploy <env>", "project", "trust required for shell", "inactive", "user/model", "location: " + dir, "Deploy the app.", "allowed-tools: Bash(git status:*)", "dynamic shell: declared", "Shadows a same-named custom command."} {
+		if !strings.Contains(out, want) {
+			t.Errorf("skill list missing %q:\n%s", want, out)
+		}
+	}
+	if out, _ = handleSkills(t.Context(), agent, "trust deploy"); !strings.Contains(out, "Trusted skill") {
+		t.Fatalf("trust failed: %q", out)
+	}
+	if SavedTrustedSkills()[canonicalSkillDir(dir)] == "" || !agent.skillRuntime.IsTrusted(skill) {
+		t.Error("skill trust was not persisted with its bundle hash")
+	}
+	if out, _ = handleSkills(t.Context(), agent, "untrust deploy"); !strings.Contains(out, "Revoked trust") {
+		t.Fatalf("untrust failed: %q", out)
+	}
+	if _, ok := SavedTrustedSkills()[canonicalSkillDir(dir)]; ok {
+		t.Error("revoked skill trust remained persisted")
+	}
+}
+
+// /skills reload re-discovers from disk: new skills appear in the map, tool
+// enum, and system prompt; removed skills disappear.
+func TestHandleSkillsReload(t *testing.T) {
+	setTestHome(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	ws := t.TempDir()
+	root := filepath.Join(ws, ".agents", "skills")
+	writeSkill(t, root, "original", "---\ndescription: original skill\n---\nbody")
+
+	skills, diags := LoadSkillsWithDiagnostics(ws)
+	agent := NewAgent(AgentConfig{
+		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
+		Skills: skills, SkillDiagnostics: diags,
+	})
+	agent.SetSystemPrompt(BuildSystemPrompt(t.Context(), ws, permissions.ModeAcceptEdits, agent.Tools(), agent.skillsSnapshot()))
+
+	writeSkill(t, root, "added", "---\ndescription: added later\n---\nbody")
+	if err := os.RemoveAll(filepath.Join(root, "original")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := handleSkills(t.Context(), agent, "reload")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Reloaded 1 skill(s)") {
+		t.Errorf("reload summary = %q", out)
+	}
+	reloadedSkills := agent.skillsSnapshot()
+	if _, ok := reloadedSkills["added"]; !ok {
+		t.Error("added skill not discovered by reload")
+	}
+	if _, ok := reloadedSkills["original"]; ok {
+		t.Error("removed skill still loaded after reload")
+	}
+	names := modelInvocableSkillNames(reloadedSkills)
+	if len(names) != 1 || names[0] != "added" {
+		t.Errorf("tool enum after reload = %v", names)
+	}
+	if sys := contentText(agent.Messages()[0].Content); !strings.Contains(sys, "added") || strings.Contains(sys, "original") {
+		t.Errorf("system prompt not rebuilt after reload:\n%s", sys)
+	}
+}
+
+func TestHandleSkillsDisablePersistsAndClosesEveryInvocationPath(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	dir := writeSkill(t, filepath.Join(ws, ".agents", "skills"), "deploy",
+		"---\nname: deploy\ndescription: Deploy the app.\n---\nDeploy")
+	skill := LoadSkills(ws)["deploy"]
+	agent := NewAgent(AgentConfig{
+		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
+		Skills: map[string]Skill{"deploy": skill},
+		CustomCommands: map[string]CustomCommand{
+			"deploy": {Name: "deploy", Body: "shadowed"},
+		},
+	})
+	agent.skillRuntime.Activate("deploy", "active prompt", dir, false)
+
+	out, err := handleSkills(t.Context(), agent, "disable deploy")
+	if err != nil || !strings.Contains(out, "Disabled skill /deploy") {
+		t.Fatalf("disable = %q, %v", out, err)
+	}
+	disabled := agent.skillsSnapshot()["deploy"]
+	if !disabled.Disabled || agent.skillRuntime.IsActive("deploy") {
+		t.Fatalf("disabled skill state = %+v, active=%v", disabled, agent.skillRuntime.IsActive("deploy"))
+	}
+	if slices.Contains(modelInvocableSkillNames(agent.skillsSnapshot()), "deploy") {
+		t.Error("disabled skill remained model-invocable")
+	}
+	if slices.ContainsFunc(agent.PaletteCommands(), func(c tui.SlashCommandInfo) bool { return c.Name == "deploy" }) {
+		t.Error("disabled skill or its shadowed command remained in the palette")
+	}
+	if !agent.HasSlashPrompt("deploy") {
+		t.Error("manual disabled invocation was not retained for an actionable diagnostic")
+	}
+	if err := agent.ValidateSlashPrompt("deploy", "prod"); err == nil || !strings.Contains(err.Error(), "/skills enable deploy") {
+		t.Fatalf("disabled manual invocation error = %v", err)
+	}
+	if _, ok := agent.ResolveSkill(t.Context(), "deploy", "prod"); ok {
+		t.Error("disabled skill resolved explicitly")
+	}
+	if _, ok := agent.ResolveCustomCommand(t.Context(), "deploy", "prod"); ok {
+		t.Error("disabling a collision exposed the lower-precedence custom command")
+	}
+	saved := settings.LoadCode().DisabledSkills
+	if len(saved) != 1 || saved[0].Name != "deploy" || canonicalSkillDir(saved[0].Directory) != skill.resourceDir() {
+		t.Fatalf("persisted disabled skills = %+v", saved)
+	}
+
+	if _, err := handleSkills(t.Context(), agent, "reload"); err != nil {
+		t.Fatal(err)
+	}
+	if !agent.skillsSnapshot()["deploy"].Disabled {
+		t.Error("reload forgot persisted disabled state")
+	}
+	out, err = handleSkills(t.Context(), agent, "enable deploy")
+	if err != nil || !strings.Contains(out, "Enabled skill /deploy") {
+		t.Fatalf("enable = %q, %v", out, err)
+	}
+	if agent.skillsSnapshot()["deploy"].Disabled || len(settings.LoadCode().DisabledSkills) != 0 {
+		t.Error("enable did not clear runtime and persisted disabled state")
+	}
+	if !slices.ContainsFunc(agent.PaletteCommands(), func(c tui.SlashCommandInfo) bool { return c.Name == "deploy" }) {
+		t.Error("enabled skill did not return to the palette")
+	}
+}
+
+func TestHandleSkillsCanDisableBuiltInNameCollision(t *testing.T) {
+	setTestHome(t)
+	skill := Skill{
+		Name: "clear", Description: "Collides with the built-in.", UserInvocable: true,
+		Dir: t.TempDir(), ResourceDir: t.TempDir(), ContentHash: "hash", Source: SkillSourceUser,
+	}
+	agent := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
+	out, err := handleSkills(t.Context(), agent, "disable clear")
+	if err != nil || !strings.Contains(out, "Disabled skill /clear") {
+		t.Fatalf("disable reserved collision = %q, %v", out, err)
+	}
+	if !agent.skillsSnapshot()["clear"].Disabled {
+		t.Error("reserved-name skill was not disabled")
+	}
+	if !slices.ContainsFunc(agent.PaletteCommands(), func(c tui.SlashCommandInfo) bool {
+		return c.Name == "clear" && c.Description == SlashCommands()["clear"].Description
+	}) {
+		t.Error("disabling the colliding skill must leave the built-in /clear entry")
+	}
+}
+
+func TestValidateSlashPromptReportsActiveSkillLimit(t *testing.T) {
+	skill := Skill{Name: "deploy", Description: "Deploy.", UserInvocable: true, Source: SkillSourceUser}
+	agent := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
+	for i := range maxActiveSkillPrompts {
+		agent.skillRuntime.Activate(fmt.Sprintf("active-%02d", i), "prompt", "", false)
+	}
+	err := agent.ValidateSlashPrompt("deploy", "")
+	if err == nil || !strings.Contains(err.Error(), "run /clear or disable") {
+		t.Fatalf("capacity validation error = %v", err)
+	}
+}
+
+func TestSkillDisablePropagatesToLiveSubagents(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	writeSkill(t, filepath.Join(ws, ".agents", "skills"), "deploy",
+		"---\nname: deploy\ndescription: Deploy the app.\n---\nDeploy")
+	skill := LoadSkills(ws)["deploy"]
+	root := NewAgent(AgentConfig{
+		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
+		Skills: map[string]Skill{skill.Name: skill},
+	})
+	child := NewAgent(AgentConfig{
+		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
+		Skills: map[string]Skill{skill.Name: skill},
+	})
+	child.parentRoot = root
+	root.subagents = map[string]*Agent{"task-1": child}
+	child.skillRuntime.activate(SessionSkillActivation{
+		Name: skill.Name, Prompt: "child instructions", Marker: "activation-child",
+		Dir: skill.resourceDir(), ContentHash: skill.ContentHash, Source: skill.Source,
+	}, false, false)
+
+	if _, err := root.SetSkillDisabled(t.Context(), skill.Name, true); err != nil {
+		t.Fatal(err)
+	}
+	if !child.skillsSnapshot()[skill.Name].Disabled {
+		t.Error("live child retained the enabled skill")
+	}
+	if child.skillRuntime.IsActive(skill.Name) {
+		t.Error("live child retained an active disabled skill")
+	}
+	if slices.Contains(modelInvocableSkillNames(child.skillsSnapshot()), skill.Name) {
+		t.Error("live child's model catalog retained the disabled skill")
+	}
+	if slices.ContainsFunc(child.PaletteCommands(), func(c tui.SlashCommandInfo) bool { return c.Name == skill.Name }) {
+		t.Error("live child's palette retained the disabled skill")
+	}
+}
+
+func TestHandleSkillsRejectsMutationWhileAnyAgentTurnRuns(t *testing.T) {
+	setTestHome(t)
+	skill := Skill{
+		Name: "deploy", Description: "Deploy the app.", UserInvocable: true,
+		Dir: t.TempDir(), ResourceDir: t.TempDir(), ContentHash: "hash", Source: SkillSourceUser,
+	}
+	root := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
+	child := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
+	child.parentRoot = root
+	root.subagents = map[string]*Agent{"task-1": child}
+	_, finishChildTurn := child.beginTurn()
+
+	out, err := handleSkills(t.Context(), root, "disable deploy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "wait for every agent to finish") {
+		t.Fatalf("busy mutation result = %q", out)
+	}
+	if root.skillsSnapshot()[skill.Name].Disabled {
+		t.Fatal("skill state changed while a child turn was running")
+	}
+	if root.turnActive() {
+		t.Fatal("failed mutation left the root turn slot claimed")
+	}
+
+	finishChildTurn()
+	out, err = handleSkills(t.Context(), root, "disable deploy")
+	if err != nil || !strings.Contains(out, "Disabled skill /deploy") {
+		t.Fatalf("idle mutation result = %q, %v", out, err)
+	}
+}
+
+func TestHandleSkillsListsViewedSubagentActivation(t *testing.T) {
+	skill := Skill{Name: "deploy", Description: "Deploy.", UserInvocable: true, Source: SkillSourceUser}
+	root := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
+	child := NewAgent(AgentConfig{Skills: map[string]Skill{skill.Name: skill}})
+	child.parentRoot = root
+	root.subagents = map[string]*Agent{"task-1": child}
+	child.skillRuntime.Activate(skill.Name, "child prompt", "", false)
+
+	childList, err := handleSkills(t.Context(), child, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootList, err := handleSkills(t.Context(), root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(childList, " · active · ") || !strings.Contains(rootList, " · inactive · ") {
+		t.Fatalf("activation status did not follow the viewed agent:\nchild:\n%s\nroot:\n%s", childList, rootList)
+	}
+}
+
+func TestSkillTrustChangesPropagateToLiveSubagents(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	writeSkill(t, filepath.Join(ws, ".agents", "skills"), "deploy",
+		"---\nname: deploy\ndescription: Deploy the app.\nallowed-tools: Bash(git status:*)\n---\nDeploy")
+	skill := LoadSkills(ws)["deploy"]
+	root := NewAgent(AgentConfig{
+		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
+		Skills: map[string]Skill{skill.Name: skill},
+	})
+	child := NewAgent(AgentConfig{
+		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
+		Skills: map[string]Skill{skill.Name: skill},
+	})
+	child.parentRoot = root
+	root.subagents = map[string]*Agent{"task-1": child}
+	args := json.RawMessage(`{"command":"git status"}`)
+
+	if _, err := root.TrustSkill(skill.Name); err != nil {
+		t.Fatal(err)
+	}
+	if !child.skillRuntime.IsTrusted(skill) {
+		t.Fatal("live child did not receive the new skill trust")
+	}
+	if _, ok := child.ResolveSkill(t.Context(), skill.Name, ""); !ok {
+		t.Fatal("trusted skill did not resolve in live child")
+	}
+	if decision := child.engine.Decide("Bash", args); decision.NeedsConfirm {
+		t.Fatalf("trusted child skill did not receive its turn grant: %+v", decision)
+	}
+
+	if _, err := root.UntrustSkill(skill.Name); err != nil {
+		t.Fatal(err)
+	}
+	if child.skillRuntime.IsTrusted(skill) {
+		t.Fatal("live child retained revoked skill trust")
+	}
+	if decision := child.engine.Decide("Bash", args); !decision.NeedsConfirm {
+		t.Fatalf("live child retained a revoked turn grant: %+v", decision)
+	}
+}
+
+// A skill past the model-catalog cap must not be labeled "model": the enum
+// omits it, so /skills has to report actual model visibility.
+func TestHandleSkillsReportsCatalogOmissions(t *testing.T) {
+	setTestHome(t)
+	skills := map[string]Skill{}
+	for i := range maxModelInvocableSkills + 1 {
+		name := fmt.Sprintf("skill-%03d", i)
+		skills[name] = Skill{Name: name, Description: "d", UserInvocable: true, Source: SkillSourceUser}
+	}
+	agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Skills: skills})
+
+	out, err := handleSkills(t.Context(), agent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Alphabetical truncation: the last name is the omitted one.
+	if !strings.Contains(out, fmt.Sprintf("/skill-%03d", maxModelInvocableSkills)) {
+		t.Fatalf("over-cap skill missing from listing:\n%s", out)
+	}
+	if !strings.Contains(out, "model (hidden: over catalog limit)") {
+		t.Errorf("over-cap skill not labeled as hidden:\n%s", out)
+	}
+	if !strings.Contains(out, "1 skill(s) exceed") {
+		t.Errorf("missing catalog-limit summary:\n%s", out)
+	}
+
+	last := fmt.Sprintf("skill-%03d", maxModelInvocableSkills)
+	modelOnly := skills[last]
+	modelOnly.UserInvocable = false
+	skills[last] = modelOnly
+	agent = NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, Skills: skills})
+	out, err = handleSkills(t.Context(), agent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "1 model-only skill(s) over that limit are unavailable") {
+		t.Errorf("model-only catalog omission lacks an actionable warning:\n%s", out)
+	}
+}
+
+// Discovery problems surface in /skills so an invalid skill is
+// distinguishable from an absent one.
+func TestHandleSkillsShowsDiagnostics(t *testing.T) {
+	setTestHome(t)
+	agent := NewAgent(AgentConfig{
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
+		SkillDiagnostics: []SkillDiagnostic{{Path: "/ws/.agents/skills/Bad_Name", Reason: "invalid skill name\x1b[2K"}},
+	})
+	out, err := handleSkills(t.Context(), agent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Skill problems:") || !strings.Contains(out, "Bad_Name") {
+		t.Errorf("diagnostics missing:\n%s", out)
+	}
+	if strings.Contains(out, "\x1b") {
+		t.Error("diagnostic reason leaked a control byte to the terminal")
+	}
+	if strings.Contains(out, "No skills discovered") {
+		t.Error("empty-state message shown despite diagnostics")
 	}
 }

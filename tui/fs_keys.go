@@ -158,6 +158,12 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.textarea.SetValue("/" + cmds[m.palettePicker.cursor].Name)
 				m.palettePicker.cursor = 0
 			}
+		case "esc":
+			// Close the palette and keep the draft; it reopens when the input
+			// changes. Returning here also skips the composer-clear arming.
+			m.paletteDismissedFor = m.textarea.Value()
+			m.palettePicker.cursor = 0
+			return m, nil
 		}
 	}
 
@@ -1371,11 +1377,11 @@ func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.
 		m.allocationListAll = nil
 		// Give the deferred message back instead of dropping it: its echo is
 		// already in the transcript and its images left the pending map.
-		if m.pendingPrompt != "" {
-			m.textarea.SetValue(m.pendingPrompt)
+		if m.pendingPrompt.text != "" {
+			m.textarea.SetValue(m.pendingPrompt.text)
 			m.restoreImages(m.pendingImages)
 		}
-		m.pendingPrompt = ""
+		m.pendingPrompt = promptSpec{}
 		m.pendingImages = nil
 		if m.pickerReturn == stateSettings {
 			m.enterSettings()
@@ -1442,10 +1448,10 @@ func (m FSModel) confirmAllocationSelection() (tea.Model, tea.Cmd) {
 	m.allocationListAll = nil
 	m.addNotice("Allocation: "+selected.Name, dimStyle)
 
-	if m.pendingPrompt != "" {
+	if m.pendingPrompt.text != "" {
 		prompt := m.pendingPrompt
 		images := m.pendingImages
-		m.pendingPrompt = ""
+		m.pendingPrompt = promptSpec{}
 		m.pendingImages = nil
 		m.textarea.Blur()
 		m.state = stateStreaming

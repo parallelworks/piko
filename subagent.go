@@ -346,7 +346,7 @@ func (child *Agent) applyChildFraming(ctx context.Context, workspace string, mod
 	suffix := subagentPreamble(isolated, child.hasTool("Task"), child.hasTool("SendMessage"), forked)
 	suffix += specializationSuffix(def.Prompt)
 	child.systemPromptSuffix = suffix
-	return BuildSystemPrompt(ctx, workspace, mode, child.Tools()) + suffix
+	return BuildSystemPrompt(ctx, workspace, mode, child.Tools(), child.skillsSnapshot()) + suffix
 }
 
 // backgroundStartedPrefix opens the detachment notice a background spawn
@@ -606,6 +606,7 @@ type childSpec struct {
 // MCP tool adapters are safe across parallel children: the SDK's jsonrpc2
 // connection multiplexes concurrent calls.
 func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
+	skills, commands, diagnostics := a.skillStateSnapshot()
 	child := NewAgent(AgentConfig{
 		Client:                 a.currentClient(),
 		Model:                  spec.model,
@@ -627,7 +628,11 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		MaxTurns:               spec.maxTurns,
 		TurnTimeout:            spec.turnTimeout,
 		Color:                  agentColorOrAuto(spec.color, spec.taskId),
-		CustomCommands:         a.customCommands,
+		CustomCommands:         commands,
+		Skills:                 skills,
+		SkillDiagnostics:       diagnostics,
+		DefsWorkspace:          a.defsWorkspaceSnapshot(),
+		DisableSkillShell:      a.disableSkillShell,
 		SessionId:              spec.sessionId,
 		SendToMain: func(msg string) bool {
 			return root.queueSubagentMessage(spec.taskId, spec.description, msg, spec.epoch)
@@ -932,7 +937,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		}
 	}
 
-	if !root.registerSubagent(req.ID, child, cancel, epoch) {
+	if !root.registerSubagent(ctx, req.ID, child, cancel, epoch) {
 		if isolated != nil {
 			removeSubagentWorktreeIfClean(ctx, a.workspace, *isolated)
 			root.untrackSubagentWorktree(req.ID)
@@ -996,7 +1001,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		// header's wider authority.
 		bumpSubagentSeq(taskId)
 		childId := SubagentSessionId(a.sessionId, taskId)
-		hdr, msgs, err := LoadSession(childId)
+		hdr, msgs, _, err := LoadSession(childId)
 		if err != nil || len(msgs) == 0 {
 			continue
 		}
@@ -1112,7 +1117,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		child.messagesMu.Unlock()
 		child.SeedSessionHeader(hdr)
 		child.interacted.Store(true)
-		a.registerSubagent(taskId, child, func() {}, epoch)
+		a.registerSubagent(ctx, taskId, child, func() {}, epoch)
 	}
 }
 
@@ -1120,10 +1125,12 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 // cleared (epoch advanced) since the caller snapshotted it — a background
 // spawn's slow startup (worktree add, agent construction) must not re-insert a
 // child into a conversation that /clear or /resume already abandoned.
-func (a *Agent) registerSubagent(id string, child *Agent, cancel context.CancelFunc, epoch int) bool {
+func (a *Agent) registerSubagent(ctx context.Context, id string, child *Agent, cancel context.CancelFunc, epoch int) bool {
+	a.skillMutationMu.Lock()
+	defer a.skillMutationMu.Unlock()
 	a.subagentsMu.Lock()
-	defer a.subagentsMu.Unlock()
 	if epoch != a.subagentEpoch {
+		a.subagentsMu.Unlock()
 		return false
 	}
 	if a.subagents == nil {
@@ -1144,6 +1151,13 @@ func (a *Agent) registerSubagent(id string, child *Agent, cancel context.CancelF
 	child.clientMu.Lock()
 	child.client = cl
 	child.clientMu.Unlock()
+	a.subagentsMu.Unlock()
+
+	a.syncSkillStateTo(child)
+	if child.engine != nil && child.skillRuntime != nil {
+		child.rebuildTools()
+		child.rebuildSystemPrompt(ctx)
+	}
 	return true
 }
 

@@ -83,6 +83,9 @@ type composer struct {
 	showShortcuts bool // the ? keybindings grid is expanded
 
 	palettePicker picker
+	// paletteDismissedFor is the input value when Esc closed the palette; the
+	// palette stays hidden until the input changes, without touching the draft.
+	paletteDismissedFor string
 
 	fileMatches []string
 	fileQuery   string
@@ -313,7 +316,8 @@ func (c composer) filteredCommands() []SlashCommandInfo {
 // paletteTyping reports whether the input is a slash command still being typed
 // with matches to show; callers add the ready-state gate.
 func (c composer) paletteTyping() bool {
-	return !c.browsingHistory() && isSlashTyping(c.textarea.Value()) && len(c.filteredCommands()) > 0
+	return !c.browsingHistory() && isSlashTyping(c.textarea.Value()) &&
+		c.textarea.Value() != c.paletteDismissedFor && len(c.filteredCommands()) > 0
 }
 
 // refreshFileMatches recomputes file matches only when the query changes, so the walk runs at most once per distinct query.

@@ -67,6 +67,18 @@ type CodeSettings struct {
 	AutoScroll *bool `json:"autoScroll,omitempty"`
 	// ReduceMotion disables the working-spinner animation. nil defaults to off.
 	ReduceMotion *bool `json:"reduceMotion,omitempty"`
+	// TrustedSkills records user-approved project skills, bound to the complete
+	// bundle hash so editing instructions or resources requires re-approval.
+	// Project settings never merge this field, so a repository cannot trust
+	// itself.
+	TrustedSkills []TrustedSkill `json:"trustedSkills,omitempty"`
+	// DisabledSkills records explicit user opt-outs. Project settings never
+	// merge this field, so a repository cannot hide a user's capabilities.
+	DisabledSkills []DisabledSkill `json:"disabledSkills,omitempty"`
+	// DisableSkillShellExecution stops skills/commands from running shell
+	// placeholders and from merging their allowed-tools grants; a workspace file
+	// may turn it on but not off a global opt-out. nil = off.
+	DisableSkillShellExecution *bool `json:"disableSkillShellExecution,omitempty"`
 	// MouseClicks lets clicks act on the full-screen UI (select picker rows,
 	// toggle blocks, drag-select); the wheel always scrolls. nil defaults to
 	// off: keystrokes only.
@@ -77,6 +89,22 @@ type CodeSettings struct {
 	// nothing from a workspace applies until the user approved exactly that
 	// content. User-level only; deliberately absent from the workspace merge.
 	WorkspaceSettingsTrust map[string]bool `json:"workspaceSettingsTrust,omitempty"`
+}
+
+// TrustedSkill is one user-approved project skill: its directory and the
+// SHA-256 of the complete bundle the approval was given for.
+type TrustedSkill struct {
+	Directory string `json:"directory"`
+	SHA256    string `json:"sha256"`
+}
+
+// DisabledSkill identifies one discovered winner by source, name, and
+// canonical directory. It remains disabled across content edits, but a
+// different source or path is a different capability.
+type DisabledSkill struct {
+	Name      string `json:"name"`
+	Source    string `json:"source"`
+	Directory string `json:"directory"`
 }
 
 // MCPServerConfig configures one MCP server pw code connects to. Type selects
@@ -479,4 +507,14 @@ func SaveCodeMouseClicks(enabled bool) {
 // SaveCodeReduceMotion persists the reduce-motion (spinner animation) preference.
 func SaveCodeReduceMotion(enabled bool) {
 	updateCode(func(c *CodeSettings) { c.ReduceMotion = &enabled })
+}
+
+// SaveCodeTrustedSkills persists project-skill trust decisions.
+func SaveCodeTrustedSkills(skills []TrustedSkill) {
+	updateCode(func(c *CodeSettings) { c.TrustedSkills = skills })
+}
+
+// SaveCodeDisabledSkills persists explicit per-skill opt-outs.
+func SaveCodeDisabledSkills(skills []DisabledSkill) {
+	updateCode(func(c *CodeSettings) { c.DisabledSkills = skills })
 }

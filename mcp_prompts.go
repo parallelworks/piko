@@ -23,17 +23,24 @@ func (a *Agent) MCPPromptCommands() []tui.SlashCommandInfo {
 	var out []tui.SlashCommandInfo
 	for server, prompts := range a.mcpPrompts {
 		for _, p := range prompts {
+			// The name is the dispatch key: one a misbehaving server laces with
+			// control bytes could never dispatch, so skip it instead of
+			// rendering its escapes in the palette.
+			if sanitizeMetadataText(p.Name) != p.Name || strings.ContainsAny(p.Name, " \t") {
+				continue
+			}
 			name := "mcp__" + server + "__" + p.Name
 			var usage strings.Builder
 			usage.WriteString("/" + name)
 			for _, arg := range p.Arguments {
 				if arg.Required {
-					usage.WriteString(" <" + arg.Name + ">")
+					usage.WriteString(" <" + sanitizeMetadataText(arg.Name) + ">")
 				} else {
-					usage.WriteString(" [" + arg.Name + "]")
+					usage.WriteString(" [" + sanitizeMetadataText(arg.Name) + "]")
 				}
 			}
-			desc := p.Description
+			// Server-supplied text is untrusted terminal-facing metadata.
+			desc := sanitizeMetadataText(p.Description)
 			if desc == "" {
 				desc = "MCP prompt from " + server
 			}

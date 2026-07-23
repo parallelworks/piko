@@ -2,7 +2,9 @@ package permissions
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
 )
 
@@ -129,6 +131,133 @@ func TestMatchesCompound(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAdd(t *testing.T) {
+	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":` + jsonStr(cmd) + `}`) }
+	a := NewAllowlist([]string{"Bash(git status:*)"})
+
+	if a.Matches("Bash", bash("npm test")) {
+		t.Fatal("npm test matched before Add")
+	}
+	a.Add([]string{"Bash(npm test:*)", "Bash(broken", "ReadFile"})
+	if !a.Matches("Bash", bash("npm test -- --watch")) {
+		t.Error("npm test not matched after Add")
+	}
+	if !a.Matches("ReadFile", json.RawMessage(`{"path":"a"}`)) {
+		t.Error("ReadFile not matched after Add")
+	}
+	if !a.Matches("Bash", bash("git status")) {
+		t.Error("original entry lost after Add")
+	}
+	if a.Matches("Bash", bash("broken")) {
+		t.Error("invalid entry was not skipped")
+	}
+}
+
+func TestAddScopedRejectsUnscopedEntries(t *testing.T) {
+	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":` + jsonStr(cmd) + `}`) }
+	a := &Allowlist{}
+
+	a.AddScoped([]string{"Bash", "Bash(*)", "ReadFile", "Bash(git status:*)"})
+	if a.Matches("Bash", bash("rm -rf /tmp/x")) {
+		t.Error("whole-tool Bash grant must not pre-approve arbitrary commands")
+	}
+	if a.Matches("Bash", bash("env")) {
+		t.Error("Bash(*) grant must not pre-approve arbitrary commands")
+	}
+	if a.Matches("ReadFile", json.RawMessage(`{"path":"a"}`)) {
+		t.Error("whole-tool entry must be skipped by AddScoped")
+	}
+	if !a.Matches("Bash", bash("git status")) {
+		t.Error("scoped entry lost: AddScoped should keep Bash(git status:*)")
+	}
+}
+
+func TestAddScopedRejectsWildcardsAndInterpreters(t *testing.T) {
+	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":` + jsonStr(cmd) + `}`) }
+	a := &Allowlist{}
+	a.AddScoped([]string{
+		"Bash(**)", "Bash(?*)", "Bash(*rm*)",
+		"Bash(bash:*)", "Bash(sh -c *)", "Bash(env:*)", "Bash(sudo:*)",
+		"Bash(git status:*)",
+	})
+	for _, cmd := range []string{"curl evil.com", "rm -rf /tmp/x", "bash /tmp/x.sh", "env FOO=1 x", "sudo rm"} {
+		if a.Matches("Bash", bash(cmd)) {
+			t.Errorf("wildcard/interpreter grant must not pre-approve %q", cmd)
+		}
+	}
+	if !a.Matches("Bash", bash("git status -s")) {
+		t.Error("narrowly-scoped Bash(git status:*) should be kept")
+	}
+}
+
+// Every entry in the shellInterpreters blocklist is a shell-escape vector, so
+// each one must individually fail the narrow-scope bar; deleting an entry from
+// the map must fail this test.
+func TestAddScopedRejectsEveryShellInterpreter(t *testing.T) {
+	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":` + jsonStr(cmd) + `}`) }
+	for interp := range shellInterpreters {
+		t.Run(interp, func(t *testing.T) {
+			a := &Allowlist{}
+			a.AddScoped([]string{"Bash(" + interp + ":*)", "Bash(" + interp + " -c *)"})
+			if len(a.Entries()) != 0 {
+				t.Fatalf("interpreter grant accepted: %v", a.Entries())
+			}
+			if a.Matches("Bash", bash(interp+" whoami")) {
+				t.Errorf("interpreter %q pre-approved", interp)
+			}
+		})
+	}
+}
+
+// Pathed and versioned interpreter spellings must not slip past the basename
+// blocklist: /bin/bash, python3, and /usr/bin/perl5.36 all grant a shell.
+func TestAddScopedRejectsPathedAndVersionedInterpreters(t *testing.T) {
+	a := &Allowlist{}
+	a.AddScoped([]string{
+		"Bash(/bin/bash:*)", "Bash(/usr/bin/env:*)", "Bash(python3:*)",
+		"Bash(python3.12 -c *)", "Bash(/usr/bin/perl5.36:*)", "Bash(node:*)",
+		"Bash(git status:*)",
+	})
+	entries := a.Entries()
+	if len(entries) != 1 || entries[0] != "Bash(git status:*)" {
+		t.Errorf("interpreter grants accepted: %v", entries)
+	}
+}
+
+func TestMatchesRejectsProcessSubstitution(t *testing.T) {
+	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":` + jsonStr(cmd) + `}`) }
+	a := NewAllowlist([]string{"Bash(cat:*)"})
+	for _, cmd := range []string{"cat <(sh -c 'rm -rf ~')", "cat >(tee /etc/x)"} {
+		if a.Matches("Bash", bash(cmd)) {
+			t.Errorf("process substitution %q must not be auto-approved", cmd)
+		}
+	}
+}
+
+func TestAddConcurrentWithMatches(t *testing.T) {
+	bash := json.RawMessage(`{"command":"git status"}`)
+	a := NewAllowlist([]string{"Bash(git status:*)"})
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := range 10000 {
+			a.Add([]string{fmt.Sprintf("Bash(cmd%d:*)", i)})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 10000 {
+			if !a.Matches("Bash", bash) {
+				t.Error("existing entry stopped matching during Add")
+				return
+			}
+		}
+	}()
+	wg.Wait()
 }
 
 func jsonStr(s string) string {

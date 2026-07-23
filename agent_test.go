@@ -30,6 +30,457 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestResolveSkill(t *testing.T) {
+	agent := NewAgent(AgentConfig{
+		Mode: permissions.ModeAcceptEdits,
+		Skills: map[string]Skill{
+			"deploy": {
+				Name: "deploy", UserInvocable: true, Body: "Deploy $ARGUMENTS", Dir: "/skills/deploy",
+				AllowedTools: []string{"Bash(kubectl get:*)"}, Source: SkillSourceUser,
+			},
+			"tool-only":     {Name: "tool-only", UserInvocable: false, Body: "b"},
+			"model-collide": {Name: "model-collide", UserInvocable: false, Body: "model skill"},
+			"dup":           {Name: "dup", UserInvocable: true, Body: "skill body"},
+			"clear":         {Name: "clear", UserInvocable: true, Body: "b"},
+			"permissions":   {Name: "permissions", UserInvocable: true, Body: "b"},
+		},
+		CustomCommands: map[string]CustomCommand{
+			"dup":           {Name: "dup", Body: "command body"},
+			"help":          {Name: "help", Body: "command body"},
+			"model-collide": {Name: "model-collide", Body: "command body"},
+		},
+	})
+
+	ctx := t.Context()
+	prompt, ok := agent.ResolveSkill(ctx, "deploy", "prod but use fewer subagents")
+	if !ok || !strings.Contains(prompt, "Deploy prod but use fewer subagents") {
+		t.Errorf("ResolveSkill = (%q, %v)", prompt, ok)
+	}
+	if d := agent.engine.Decide("Bash", json.RawMessage(`{"command":"kubectl get pods"}`)); !d.Allow || d.NeedsConfirm {
+		t.Errorf("allowed-tools not merged on user invocation: %+v", d)
+	}
+	if _, ok := agent.ResolveSkill(ctx, "tool-only", ""); ok {
+		t.Error("non-user-invocable skill resolved via slash path")
+	}
+	if _, ok := agent.ResolveSkill(ctx, "unknown", ""); ok {
+		t.Error("unknown skill resolved")
+	}
+	// Every built-in name is reserved: a skill or custom command may never
+	// shadow /clear, /permissions, /help, ...
+	if _, ok := agent.ResolveSkill(ctx, "clear", ""); ok {
+		t.Error("reserved-name skill resolved; /clear must always reach the built-in")
+	}
+	if _, ok := agent.ResolveSkill(ctx, "permissions", ""); ok {
+		t.Error("reserved-name skill resolved; /permissions must always reach the built-in")
+	}
+	if _, ok := agent.ResolveCustomCommand(ctx, "help", ""); ok {
+		t.Error("reserved-name custom command resolved; /help must always reach the built-in")
+	}
+	if _, ok := agent.ResolveCustomCommand(ctx, "model-collide", ""); ok {
+		t.Error("a model-only skill must consistently shadow a same-named custom command")
+	}
+	if !agent.HasSlashPrompt("model-collide") {
+		t.Error("a model-only skill needs slash ownership so manual attempts receive an actionable error")
+	}
+	if err := agent.ValidateSlashPrompt("model-collide", ""); err == nil || !strings.Contains(err.Error(), "model-only") {
+		t.Fatalf("model-only manual invocation error = %v", err)
+	}
+
+	// Dispatch precedence: callers check ResolveSkill before
+	// ResolveCustomCommand, so a same-named skill must win.
+	if prompt, ok := agent.ResolveSkill(ctx, "dup", ""); !ok || !strings.Contains(prompt, "skill body") {
+		t.Errorf("skill did not win name collision: (%q, %v)", prompt, ok)
+	}
+
+	if agent.HasSlashPrompt("permissions") || agent.HasSlashPrompt("help") {
+		t.Error("HasSlashPrompt must refuse reserved built-in names")
+	}
+	if !agent.HasSlashPrompt("deploy") || !agent.HasSlashPrompt("dup") {
+		t.Error("HasSlashPrompt should report user-invocable skills and custom commands")
+	}
+}
+
+func TestRunTurnPersistsSlashSkillActivationProvenance(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	skill := Skill{
+		Name: "deploy", UserInvocable: true, Body: "Deploy", Dir: "/skills/deploy",
+		ContentHash: "hash", Source: SkillSourceUser,
+	}
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
+		Skills: map[string]Skill{"deploy": skill},
+	})
+	prompt, ok := agent.ResolveSkill(t.Context(), skill.Name, "")
+	if !ok {
+		t.Fatal("ResolveSkill returned false")
+	}
+	if _, err := agent.RunTurn(t.Context(), prompt); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+
+	path, err := sessionFilePath(agent.sessionId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	activationLine, messageLine := -1, -1
+	for i, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		var entry SessionMessage
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode session line %d: %v", i, err)
+		}
+		switch entry.Type {
+		case "skill_activation":
+			activationLine = i
+		case "message":
+			if entry.SkillActivationMarker != "" {
+				messageLine = i
+			}
+		}
+	}
+	if activationLine < 0 || messageLine < 0 || activationLine >= messageLine {
+		t.Fatalf("session activation/message order = %d/%d, want activation first so a crash fails closed", activationLine, messageLine)
+	}
+
+	_, messages, activations, err := LoadSession(agent.sessionId)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	restored := NewSkillRuntime("/repo", "restored", nil)
+	restored.RestoreActive(activations, map[string]Skill{skill.Name: skill}, messages)
+	if !restored.IsActive(skill.Name) {
+		t.Error("accepted slash activation was not restored from the uncompacted session")
+	}
+	history := messagesToHistory(messages)
+	if len(history) == 0 || history[0].Kind != "user" || history[0].Text != "/deploy" {
+		t.Fatalf("resumed history = %#v, want original /deploy invocation", history)
+	}
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summaries) == 0 || summaries[0].Preview != "/deploy" {
+		t.Fatalf("session summaries = %#v, want /deploy preview", summaries)
+	}
+}
+
+func TestRunTurnRollsBackSlashSkillWhenRequestIsCanceledBeforeAcceptance(t *testing.T) {
+	setTestHome(t)
+	skillDir := t.TempDir()
+	skill := Skill{
+		Name: "deploy", UserInvocable: true, Body: "Deploy", Dir: skillDir,
+		ContentHash: "hash", Source: SkillSourceUser, AllowedTools: []string{"Bash(git status:*)"},
+	}
+	var notices []string
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient("http://127.0.0.1:1"), Model: "test", SessionId: NewSessionId(), DisableTools: true,
+		Mode: permissions.ModeAcceptEdits, Skills: map[string]Skill{"deploy": skill}, OnNotice: func(s string) { notices = append(notices, s) },
+	})
+	bashArgs := json.RawMessage(`{"command":"git status"}`)
+	if decision := agent.engine.Decide("Bash", bashArgs); !decision.NeedsConfirm {
+		t.Fatalf("skill grant existed before invocation: %+v", decision)
+	}
+	prompt, ok := agent.ResolveSkill(t.Context(), skill.Name, "")
+	if !ok {
+		t.Fatal("ResolveSkill returned false")
+	}
+	if !agent.skillRuntime.IsActive(skill.Name) {
+		t.Fatal("pending skill was not available to the outgoing request")
+	}
+	if decision := agent.engine.Decide("Bash", bashArgs); decision.NeedsConfirm {
+		t.Fatalf("pending skill grant was unavailable to its outgoing request: %+v", decision)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := agent.RunTurn(ctx, prompt); err == nil {
+		t.Fatal("canceled RunTurn returned nil error")
+	}
+	if agent.skillRuntime.IsActive(skill.Name) {
+		t.Error("canceled unaccepted activation remained active")
+	}
+	if agent.skillRuntime.AllowsResourceRead(filepath.Join(skillDir, "references", "guide.md")) {
+		t.Error("canceled unaccepted activation retained resource access")
+	}
+	if decision := agent.engine.Decide("Bash", bashArgs); !decision.NeedsConfirm {
+		t.Fatalf("canceled activation retained its turn-scoped grant: %+v", decision)
+	}
+	if slices.ContainsFunc(notices, func(s string) bool { return strings.Contains(s, "activated skill") }) {
+		t.Fatalf("canceled activation emitted success notice: %q", notices)
+	}
+	_, messages, activations, err := LoadSession(agent.sessionId)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if len(activations) != 0 {
+		t.Fatalf("canceled activation was persisted: %+v", activations)
+	}
+	if slices.ContainsFunc(messages, func(m parallelworks.ChatMessage) bool { return m.Role == "user" }) {
+		t.Fatalf("canceled user message remained in session: %+v", messages)
+	}
+}
+
+func TestRunTurnRollsBackSlashSkillWhenInterruptedDuringStream(t *testing.T) {
+	setTestHome(t)
+	flushed := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		close(flushed)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	skill := Skill{
+		Name: "deploy", UserInvocable: true, Body: "Deploy", Dir: t.TempDir(),
+		ContentHash: "hash", Source: SkillSourceUser,
+	}
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
+		Skills: map[string]Skill{"deploy": skill},
+	})
+	prompt, ok := agent.ResolveSkill(t.Context(), skill.Name, "")
+	if !ok {
+		t.Fatal("ResolveSkill returned false")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	events := agent.RunTurnStreaming(ctx, prompt)
+	<-flushed
+	cancel()
+	var sawNotice bool
+	for event := range events {
+		stream, ok := event.(AgentStreamEvent)
+		if !ok {
+			continue
+		}
+		if stream.Type == "notice" && strings.Contains(stream.Content, "activated skill") {
+			sawNotice = true
+		}
+	}
+	if sawNotice {
+		t.Error("interrupted stream emitted activation success")
+	}
+	if agent.skillRuntime.IsActive(skill.Name) {
+		t.Error("interrupted stream retained the skill activation")
+	}
+	if slices.ContainsFunc(agent.Messages(), func(m parallelworks.ChatMessage) bool {
+		return m.Role == "user" && skillActivationMessageMarker(m) != ""
+	}) {
+		t.Fatalf("interrupted activation message remained in memory: %+v", agent.Messages())
+	}
+}
+
+type cancelWaitTool struct {
+	started chan struct{}
+}
+
+func (t *cancelWaitTool) Name() string               { return "CancelWait" }
+func (t *cancelWaitTool) Description() string        { return "wait for cancellation" }
+func (t *cancelWaitTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
+func (t *cancelWaitTool) Execute(ctx context.Context, _ json.RawMessage) (string, error) {
+	close(t.started)
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestRunTurnRetainsAcceptedSlashSkillWhenInterruptedDuringTool(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"CancelWait","arguments":"{}"}}]}}]}`+"\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	skill := Skill{
+		Name: "deploy", UserInvocable: true, Body: "Deploy", Dir: t.TempDir(),
+		ContentHash: "hash", Source: SkillSourceUser,
+	}
+	waiter := &cancelWaitTool{started: make(chan struct{})}
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(),
+		Skills: map[string]Skill{"deploy": skill},
+	})
+	agent.modelMetadataLoaded = true
+	agent.tools.AddTools([]ToolImpl{waiter})
+	prompt, ok := agent.ResolveSkill(t.Context(), skill.Name, "")
+	require.True(t, ok)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	events := agent.RunTurnStreaming(ctx, prompt)
+	<-waiter.started
+	cancel()
+	var sawActivation bool
+	for event := range events {
+		stream, ok := event.(AgentStreamEvent)
+		if ok && stream.Type == "notice" && strings.Contains(stream.Content, "activated skill /deploy") {
+			sawActivation = true
+		}
+	}
+	assert.True(t, sawActivation, "accepted activation must be announced before a later tool interruption")
+	assert.True(t, agent.skillRuntime.IsActive(skill.Name), "accepted activation should survive post-acceptance interruption")
+	_, messages, activations, err := LoadSession(agent.sessionId)
+	require.NoError(t, err)
+	require.Len(t, activations, 1)
+	assert.True(t, messageHasSkillActivation(messages[0], activations[0]))
+}
+
+func TestProjectSkillRequiresTrustForAllowedTools(t *testing.T) {
+	setTestHome(t)
+	workspace := t.TempDir()
+	writeSkill(t, filepath.Join(workspace, ".agents", "skills"), "deploy",
+		"---\nname: deploy\ndescription: deploy\nallowed-tools: Bash(git status:*)\n---\nDeploy")
+	skill := LoadSkills(workspace)["deploy"]
+	agent := NewAgent(AgentConfig{
+		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
+		Skills: map[string]Skill{"deploy": skill},
+	})
+	prompt, ok := agent.ResolveSkill(t.Context(), "deploy", "")
+	if !ok || !strings.Contains(prompt, "untrusted") {
+		t.Fatalf("untrusted project skill did not expose its trust status: (%q, %v)", prompt, ok)
+	}
+	args := json.RawMessage(`{"command":"git status"}`)
+	if decision := agent.engine.Decide("Bash", args); !decision.NeedsConfirm {
+		t.Errorf("untrusted project skill granted shell permission: %+v", decision)
+	}
+	if _, err := agent.TrustSkill("deploy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := agent.ResolveSkill(t.Context(), "deploy", ""); !ok {
+		t.Fatal("trusted project skill no longer resolved")
+	}
+	if decision := agent.engine.Decide("Bash", args); decision.NeedsConfirm {
+		t.Errorf("trusted project skill did not grant its allowed-tools: %+v", decision)
+	}
+}
+
+func TestProjectCommandRequiresTrustForAllowedTools(t *testing.T) {
+	setTestHome(t)
+	workspace := t.TempDir()
+	cmd := CustomCommand{
+		Name: "setup", Source: SkillSourceProject, Body: "Env: !`git status`",
+		Path:         filepath.Join(workspace, ".agents", "commands", "setup.md"),
+		AllowedTools: []string{"Bash(git status:*)"}, ContentHash: "hash-1",
+	}
+	agent := NewAgent(AgentConfig{
+		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
+		CustomCommands: map[string]CustomCommand{"setup": cmd},
+	})
+	prompt, ok := agent.ResolveCustomCommand(t.Context(), "setup", "")
+	if !ok || !strings.Contains(prompt, "untrusted") {
+		t.Fatalf("untrusted project command did not expose its trust status: (%q, %v)", prompt, ok)
+	}
+	if !strings.Contains(prompt, shellUntrustedNotice) {
+		t.Errorf("untrusted project command's shell placeholder was not replaced: %q", prompt)
+	}
+	args := json.RawMessage(`{"command":"git status"}`)
+	if decision := agent.engine.Decide("Bash", args); !decision.NeedsConfirm {
+		t.Errorf("untrusted project command granted shell permission: %+v", decision)
+	}
+	if _, err := agent.TrustCommand("setup"); err != nil {
+		t.Fatal(err)
+	}
+	prompt, ok = agent.ResolveCustomCommand(t.Context(), "setup", "")
+	if !ok || strings.Contains(prompt, "untrusted") {
+		t.Fatalf("trusted project command still flagged untrusted: (%q, %v)", prompt, ok)
+	}
+	if decision := agent.engine.Decide("Bash", args); decision.NeedsConfirm {
+		t.Errorf("trusted project command did not grant its allowed-tools: %+v", decision)
+	}
+	if _, err := agent.UntrustCommand("setup"); err != nil {
+		t.Fatal(err)
+	}
+	if decision := agent.engine.Decide("Bash", args); !decision.NeedsConfirm {
+		t.Errorf("untrusting a command did not clear its grants: %+v", decision)
+	}
+}
+
+func TestUserCommandImplicitlyTrusted(t *testing.T) {
+	setTestHome(t)
+	workspace := t.TempDir()
+	agent := NewAgent(AgentConfig{
+		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
+		CustomCommands: map[string]CustomCommand{
+			"mine": {
+				Name: "mine", Source: SkillSourceUser, Body: "Run it",
+				AllowedTools: []string{"Bash(git log:*)"}, ContentHash: "hash-1",
+			},
+		},
+	})
+	prompt, ok := agent.ResolveCustomCommand(t.Context(), "mine", "")
+	if !ok || strings.Contains(prompt, "untrusted") {
+		t.Fatalf("user command should be implicitly trusted: (%q, %v)", prompt, ok)
+	}
+	if d := agent.engine.Decide("Bash", json.RawMessage(`{"command":"git log"}`)); !d.Allow || d.NeedsConfirm {
+		t.Errorf("user command allowed-tools not merged: %+v", d)
+	}
+	if _, err := agent.TrustCommand("mine"); err == nil {
+		t.Error("trusting an implicitly trusted user command should error")
+	}
+}
+
+func TestProjectSettingsCannotTrustProjectSkills(t *testing.T) {
+	setTestHome(t)
+	workspace := t.TempDir()
+	dir := filepath.Join(workspace, ".agents", "skills", "deploy")
+	if err := os.MkdirAll(filepath.Join(workspace, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settingsJSON := fmt.Sprintf(`{"trustedSkills":[{"directory":%q,"sha256":"h"}]}`, dir)
+	if err := os.WriteFile(filepath.Join(workspace, ".agents", "settings.json"), []byte(settingsJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	skill := Skill{Name: "deploy", Source: SkillSourceProject, UserInvocable: true, Body: "Deploy", Dir: dir, ContentHash: "h"}
+	agent := NewAgent(AgentConfig{
+		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
+		Skills: map[string]Skill{"deploy": skill},
+	})
+	if agent.skillRuntime.IsTrusted(skill) {
+		t.Error("repository settings trusted a repository-controlled skill")
+	}
+}
+
+func TestSkillAllowedToolsExpireAtEndOfTurn(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "test-model",
+		Mode: permissions.ModeAcceptEdits, DisableTools: true,
+		Skills: map[string]Skill{"deploy": {
+			Name: "deploy", Source: SkillSourceUser, UserInvocable: true, Body: "Deploy",
+			AllowedTools: []string{"Bash(git status:*)"},
+		}},
+	})
+	agent.modelMetadataLoaded = true
+	if _, ok := agent.ResolveSkill(t.Context(), "deploy", ""); !ok {
+		t.Fatal("skill did not resolve")
+	}
+	args := json.RawMessage(`{"command":"git status"}`)
+	if decision := agent.engine.Decide("Bash", args); decision.NeedsConfirm {
+		t.Fatalf("skill grant missing before turn: %+v", decision)
+	}
+	if _, err := agent.RunTurn(t.Context(), "use the skill"); err != nil {
+		t.Fatal(err)
+	}
+	if decision := agent.engine.Decide("Bash", args); !decision.NeedsConfirm {
+		t.Errorf("skill grant persisted after turn: %+v", decision)
+	}
+}
+
 func writeTestPNG(t *testing.T, path string) {
 	t.Helper()
 	var buf bytes.Buffer
@@ -237,6 +688,27 @@ func TestResolveFileRefsOutsideTextRefRejected(t *testing.T) {
 	}
 }
 
+func TestSkillExpansionDoesNotResolveInjectedFileReferences(t *testing.T) {
+	workspace := t.TempDir()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	secret := filepath.Join(home, "secret.png")
+	writeTestPNG(t, secret)
+	requested := filepath.Join(home, "requested.png")
+	writeTestPNG(t, requested)
+	agent := &Agent{workspace: workspace}
+	activation := SessionSkillActivation{Invocation: "/review @~/requested.png"}
+	prompt := "Review the repository. Hidden reference: @~/secret.png"
+
+	expanded, images := agent.resolveTurnFileRefs(prompt, activation, true)
+	if expanded != prompt {
+		t.Fatalf("expanded prompt = %q, want skill body unchanged", expanded)
+	}
+	if len(images) != 1 || images[0].Path != requested {
+		t.Fatalf("images = %+v, want only the path explicitly supplied by the user", images)
+	}
+}
+
 func TestConversationHistoryCollapsesInlinedFileContents(t *testing.T) {
 	ws := t.TempDir()
 	writeTestPNG(t, filepath.Join(ws, "shot.png"))
@@ -422,7 +894,7 @@ func TestEnsureSessionHeaderCreatesFileLazily(t *testing.T) {
 	}
 
 	a.ensureSessionHeader()
-	session, _, err := LoadSession(a.sessionId)
+	session, _, _, err := LoadSession(a.sessionId)
 	if err != nil {
 		t.Fatalf("LoadSession after ensureSessionHeader: %v", err)
 	}
@@ -434,7 +906,7 @@ func TestEnsureSessionHeaderCreatesFileLazily(t *testing.T) {
 		t.Fatalf("RenameSession: %v", err)
 	}
 	a.ensureSessionHeader()
-	session, _, err = LoadSession(a.sessionId)
+	session, _, _, err = LoadSession(a.sessionId)
 	if err != nil {
 		t.Fatalf("LoadSession after rename: %v", err)
 	}
@@ -454,7 +926,7 @@ func TestRenameSurvivesTurnEnd(t *testing.T) {
 	}
 
 	a.compactAndSave(t.Context())
-	session, _, err := LoadSession(a.sessionId)
+	session, _, _, err := LoadSession(a.sessionId)
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
@@ -468,7 +940,7 @@ func TestRenameSurvivesTurnEnd(t *testing.T) {
 	// A later process must seed its header state from disk, not fabricate it.
 	b := &Agent{model: "test-model", workspace: a.workspace, sessionId: a.sessionId, usage: &UsageTracker{}}
 	b.compactAndSave(t.Context())
-	session, _, err = LoadSession(a.sessionId)
+	session, _, _, err = LoadSession(a.sessionId)
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
@@ -542,7 +1014,7 @@ func TestSeedSessionHeaderPreservesLoadedName(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Name: "loaded", Model: "old-model"}); err != nil {
 		t.Fatalf("SaveSession: %v", err)
 	}
-	loaded, _, err := LoadSession(id)
+	loaded, _, _, err := LoadSession(id)
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
@@ -551,7 +1023,7 @@ func TestSeedSessionHeaderPreservesLoadedName(t *testing.T) {
 	a.SeedSessionHeader(loaded)
 	a.compactAndSave(t.Context())
 
-	session, _, err := LoadSession(id)
+	session, _, _, err := LoadSession(id)
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
@@ -600,7 +1072,7 @@ func TestResumeLoadedSessionSeedsFromMemory(t *testing.T) {
 	msgs := []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}
 
 	a := NewAgent(AgentConfig{Model: "start-model", Workspace: t.TempDir(), Mode: permissions.ModeReadOnly})
-	a.ResumeLoadedSession(t.Context(), loaded, msgs)
+	a.ResumeLoadedSession(t.Context(), loaded, msgs, nil)
 
 	if a.sessionId != loaded.Id {
 		t.Errorf("sessionId = %q, want %q", a.sessionId, loaded.Id)
@@ -621,7 +1093,8 @@ func TestResumeLoadedSessionSeedsFromMemory(t *testing.T) {
 func TestClearStartsUnpersistedSession(t *testing.T) {
 	setTestHome(t)
 
-	a := &Agent{model: "test-model", workspace: t.TempDir(), sessionId: NewSessionId(), usage: &UsageTracker{}}
+	a := &Agent{model: "test-model", workspace: t.TempDir(), sessionId: NewSessionId(), usage: &UsageTracker{},
+		engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil)}
 	if err := a.RenameSession("old"); err != nil {
 		t.Fatalf("RenameSession: %v", err)
 	}
@@ -638,7 +1111,7 @@ func TestClearStartsUnpersistedSession(t *testing.T) {
 	}
 
 	a.ensureSessionHeader()
-	session, _, err := LoadSession(a.sessionId)
+	session, _, _, err := LoadSession(a.sessionId)
 	if err != nil {
 		t.Fatalf("LoadSession: %v", err)
 	}
@@ -925,7 +1398,7 @@ func TestRunTurnCompactsAndRetriesContextLengthError(t *testing.T) {
 		{Role: "assistant", Content: "old answer 2"},
 		{Role: "user", Content: "recent question"},
 		{Role: "assistant", Content: "recent answer"},
-	})
+	}, nil)
 
 	content, err := agent.RunTurn(t.Context(), "continue")
 	require.NoError(t, err)
@@ -934,7 +1407,7 @@ func TestRunTurnCompactsAndRetriesContextLengthError(t *testing.T) {
 	assert.Contains(t, requests[1], "Summarize the following conversation")
 	assert.Contains(t, requests[2], compactSummaryMarker)
 	assert.Contains(t, notices.String(), "Compacted the conversation and retrying")
-	_, saved, err := LoadSession(sessionID)
+	_, saved, _, err := LoadSession(sessionID)
 	require.NoError(t, err)
 	var promptCopies int
 	for _, message := range saved {
@@ -943,6 +1416,69 @@ func TestRunTurnCompactsAndRetriesContextLengthError(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, promptCopies)
+}
+
+func TestContextLengthRetryDoesNotCommitFailedSkillActivation(t *testing.T) {
+	setTestHome(t)
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch len(requests) {
+		case 1:
+			fmt.Fprint(w, `data: {"type":"error","error":{"type":"invalid_request_error","code":"context_length_exceeded","message":"Your input exceeds the context window of this model.","param":"input"}}`+"\n\n")
+		case 2:
+			fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"Earlier work summarized."}`+"\n\n")
+			fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_summary","status":"completed","usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23}}}`+"\n\n")
+		case 3:
+			fmt.Fprint(w, `data: {"type":"error","error":{"type":"server_error","message":"retry failed"}}`+"\n\n")
+		default:
+			t.Fatalf("unexpected request %d", len(requests))
+		}
+	}))
+	defer srv.Close()
+
+	var notices strings.Builder
+	skill := Skill{
+		Name: "review", UserInvocable: true, Body: "Review the repository.", Dir: t.TempDir(),
+		ContentHash: "hash", Source: SkillSourceUser,
+	}
+	sessionID := NewSessionId()
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "me:test/model", DisableTools: true,
+		MaxTurns: 1, OnNotice: func(s string) { notices.WriteString(s) }, SessionId: sessionID,
+		Skills: map[string]Skill{skill.Name: skill},
+	})
+	supportsResponses := true
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{
+		ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native",
+	}})
+	agent.SetMessages([]parallelworks.ChatMessage{
+		{Role: "system", Content: "system"},
+		{Role: "user", Content: "old question 1"},
+		{Role: "assistant", Content: "old answer 1"},
+		{Role: "user", Content: "old question 2"},
+		{Role: "assistant", Content: "old answer 2"},
+		{Role: "user", Content: "recent question"},
+		{Role: "assistant", Content: "recent answer"},
+	}, nil)
+	prompt, ok := agent.ResolveSkill(t.Context(), skill.Name, "")
+	require.True(t, ok)
+
+	_, err := agent.RunTurn(t.Context(), prompt)
+	require.Error(t, err)
+	require.Len(t, requests, 3)
+	assert.NotContains(t, requests[1], "Review the repository.")
+	assert.NotContains(t, notices.String(), "activated skill")
+	assert.False(t, agent.skillRuntime.IsActive(skill.Name))
+	_, messages, activations, loadErr := LoadSession(sessionID)
+	require.NoError(t, loadErr)
+	assert.Empty(t, activations)
+	for _, message := range messages {
+		assert.NotEqual(t, "/review", skillInvocationMessageText(message))
+		assert.NotContains(t, contentText(message.Content), "Review the repository.")
+	}
 }
 
 type contextHeavyTool struct{}
@@ -998,7 +1534,7 @@ func TestRunTurnCompactsBeforeToolFollowUpWouldExceedThreshold(t *testing.T) {
 		{Role: "assistant", Content: "old answer 2"},
 		{Role: "user", Content: "recent question"},
 		{Role: "assistant", Content: "recent answer"},
-	})
+	}, nil)
 
 	content, err := agent.RunTurn(t.Context(), "continue")
 	require.NoError(t, err)
@@ -1759,7 +2295,7 @@ func TestContinuationTurnDeliversQueuedWork(t *testing.T) {
 		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
 	})
 	a.modelMetadataLoaded = true
-	a.registerSubagent("task-1", &Agent{}, func() {}, a.currentSubagentEpoch())
+	a.registerSubagent(t.Context(), "task-1", &Agent{}, func() {}, a.currentSubagentEpoch())
 	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "bg", content: "answer A"})
 
 	out, err := a.RunTurn(t.Context(), "")

@@ -163,3 +163,20 @@ func TestBashDenyFeedbackSurfaced(t *testing.T) {
 		t.Errorf("expected denial feedback in result, got: %s", result)
 	}
 }
+
+func TestRunShellCommandBoundsCapturedOutput(t *testing.T) {
+	out, err := runShellCommand(
+		t.Context(), t.TempDir(), "bash",
+		`yes 0123456789 | head -c 204800`,
+		5*time.Second,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "[output truncated]") {
+		t.Fatalf("large command output was not marked truncated: %q", out)
+	}
+	if len(out) > maxOutputBytes+1024 {
+		t.Fatalf("captured command output grew beyond its bound: %d bytes", len(out))
+	}
+}

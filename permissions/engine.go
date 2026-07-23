@@ -48,12 +48,14 @@ func CapabilityFor(tool string) Capability {
 // decisions on the turn goroutine.
 type Engine struct {
 	mode  atomic.Int32
-	allow atomic.Pointer[Allowlist]
+	allow atomic.Pointer[Allowlist] // user-supplied (--allowedTools/settings/`/permissions`); swapped wholesale
 	// A subagent's engine follows its parent's mode instead of holding its
 	// own, so changing the session's mode reaches running children in both
 	// directions; ceiling is the most authority this child may ever reach.
 	parent  atomic.Pointer[Engine]
 	ceiling atomic.Int32
+	// skill allowed-tools; only suppress the accept-edits shell confirm, never lift a mode ceiling
+	skillAllow *Allowlist
 }
 
 // Follow makes this engine resolve its mode from parent at decision time,
@@ -68,7 +70,7 @@ func (e *Engine) Follow(parent *Engine, ceiling Mode) {
 // NewEngine builds an engine for the given mode. A nil allowlist is treated as
 // empty.
 func NewEngine(mode Mode, allow *Allowlist) *Engine {
-	e := &Engine{}
+	e := &Engine{skillAllow: &Allowlist{}}
 	e.mode.Store(int32(mode))
 	e.SetAllowlist(allow)
 	return e
@@ -119,6 +121,17 @@ func (e *Engine) SetAllowlist(a *Allowlist) {
 	}
 	e.allow.Store(a)
 }
+
+// AddSkillAllowedTools merges a skill's allowed-tools into the skill-grant
+// list. Grants only suppress the accept-edits shell confirm — never lift a
+// mode ceiling — and unscoped entries are rejected, so a skill can't escalate.
+func (e *Engine) AddSkillAllowedTools(raw []string) { e.skillAllow.AddScoped(raw) }
+
+// ResetSkillAllowedTools drops the turn-scoped skill grants.
+func (e *Engine) ResetSkillAllowedTools() { e.skillAllow.Reset() }
+
+// SkillAllowedTools returns the effective turn-scoped skill grants.
+func (e *Engine) SkillAllowedTools() []string { return e.skillAllow.Entries() }
 
 // CycleMode advances this engine's own control to the next mode and returns the
 // resulting effective mode. On a followed engine it advances the ceiling to the
@@ -191,7 +204,10 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 		case CapRead, CapEdit:
 			return Decision{Allow: true}
 		case CapBash:
-			// Bash surfaces a confirmation in accept-edits mode.
+			// Skill allowed-tools suppress the confirmation; otherwise Bash prompts.
+			if e.skillAllow.Matches(tool, args) {
+				return Decision{Allow: true}
+			}
 			return Decision{Allow: true, NeedsConfirm: true, Reason: "shell command"}
 		case CapMCP:
 			// External MCP tools require confirmation unless allowlisted.

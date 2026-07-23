@@ -26,8 +26,9 @@ type ToolImpl interface {
 // can view. Text-only tools are wrapped by the registry via TextResult; image
 // content is populated by image-returning tools (see #16724).
 type ToolResult struct {
-	Text   string
-	Images []tui.ImageAttachment
+	Text            string
+	Images          []tui.ImageAttachment
+	skillActivation *SessionSkillActivation
 }
 
 // TextResult wraps a plain-text tool result.
@@ -57,12 +58,15 @@ type ToolRegistry struct {
 
 // ToolRegistryConfig holds options for creating a tool registry.
 type ToolRegistryConfig struct {
-	Workspace        string
-	Engine           *permissions.Engine
-	ConfirmDangerous func(command, reason string) (allowed bool, feedback string)
-	AskUser          AskUserFunc
-	ExtraTools       []ToolImpl // tools from external sources (e.g. MCP servers)
-	AddDirs          []string   // extra directories approved for outside-workspace reads
+	Workspace         string
+	Engine            *permissions.Engine
+	ConfirmDangerous  func(command, reason string) (allowed bool, feedback string)
+	AskUser           AskUserFunc
+	Skills            map[string]Skill
+	SkillRuntime      *SkillRuntime
+	DisableSkillShell bool
+	ExtraTools        []ToolImpl // tools from external sources (e.g. MCP servers)
+	AddDirs           []string   // extra directories approved for outside-workspace reads
 	// ApprovedReadDirs/ApprovedWriteDirs are the agent-owned runtime approval
 	// sets. When set they are used directly (shared by reference), so approvals
 	// survive a registry rebuild; AddDirs is only consulted when the former is nil.
@@ -119,6 +123,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		engine:       cfg.Engine,
 		confirm:      cfg.ConfirmDangerous,
 		approvedDirs: readDirs,
+		skillRuntime: cfg.SkillRuntime,
 	})
 	writeAuth := outsideWriteAuth{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, approvedDirs: writeDirs}
 	r.register(&WriteFileTool{workspace: cfg.Workspace, outsideWriteAuth: writeAuth})
@@ -128,6 +133,15 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	r.register(&AskUserTool{askUser: cfg.AskUser})
 	r.register(&TodoWriteTool{})
 	r.register(&WebFetchTool{})
+	if hasModelInvocableSkill(cfg.Skills) {
+		r.register(&SkillTool{
+			skills:       cfg.Skills,
+			engine:       cfg.Engine,
+			workspace:    cfg.Workspace,
+			disableShell: cfg.DisableSkillShell,
+			runtime:      cfg.SkillRuntime,
+		})
+	}
 	if !cfg.DisableTask {
 		r.register(&TaskTool{spawn: cfg.SpawnSubagent, types: cfg.AgentTypes, nestable: cfg.ChildrenNestable})
 	}

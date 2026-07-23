@@ -246,7 +246,7 @@ func TestSessionMessagesRecordAuthor(t *testing.T) {
 	a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: taskFromMainMarker + "\ndelegated work"})
 	a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: "done"})
 
-	_, entries, _, err := loadSessionEntries(a.sessionId)
+	_, entries, _, _, err := loadSessionEntries(a.sessionId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,10 +411,10 @@ func TestRegisterSubagentRefusesAfterClear(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
 	epoch := a.currentSubagentEpoch()
 	a.ClearSubagents(t.Context())
-	if a.registerSubagent("task-1", &Agent{}, func() {}, epoch) {
+	if a.registerSubagent(t.Context(), "task-1", &Agent{}, func() {}, epoch) {
 		t.Fatal("stale-epoch registration accepted after ClearSubagents")
 	}
-	if a.registerSubagent("task-2", &Agent{}, func() {}, a.currentSubagentEpoch()) != true {
+	if a.registerSubagent(t.Context(), "task-2", &Agent{}, func() {}, a.currentSubagentEpoch()) != true {
 		t.Fatal("current-epoch registration refused")
 	}
 }
@@ -462,7 +462,7 @@ func TestRebuildSystemPromptKeepsChildSuffix(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SubagentDepth: 1})
 	a.systemPromptSuffix = "\n\n# Your specialization\naudit things"
-	a.SetSystemPrompt(BuildSystemPrompt(t.Context(), a.workspace, permissions.ModeBypass, a.tools) + a.systemPromptSuffix)
+	a.SetSystemPrompt(BuildSystemPrompt(t.Context(), a.workspace, permissions.ModeBypass, a.tools, a.skillsSnapshot()) + a.systemPromptSuffix)
 	a.rebuildSystemPrompt(t.Context())
 	a.messagesMu.Lock()
 	prompt := contentText(a.messages[0].Content)
@@ -1244,9 +1244,9 @@ func TestResumeRejectsCrossSiblingResume(t *testing.T) {
 	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
 	epoch := root.currentSubagentEpoch()
 	victim := root.newChildAgent(root, childSpec{taskId: "task-1", workspace: root.workspace, mode: permissions.ModeBypass})
-	root.registerSubagent("task-1", victim, func() {}, epoch)
+	root.registerSubagent(t.Context(), "task-1", victim, func() {}, epoch)
 	attacker := root.newChildAgent(root, childSpec{taskId: "task-2", workspace: root.workspace, mode: permissions.ModeReadOnly})
-	root.registerSubagent("task-2", attacker, func() {}, epoch)
+	root.registerSubagent(t.Context(), "task-2", attacker, func() {}, epoch)
 
 	if victim.spawnedBy != root || attacker.spawnedBy != root {
 		t.Fatal("children should record their spawner")
@@ -1423,7 +1423,7 @@ func TestForkSeedDropsSpawningTurnLeftovers(t *testing.T) {
 	}
 
 	// The same seed is persisted, so a resume replays the sanitized history.
-	_, saved, err := LoadSession(parent.subagents["task-1"].sessionId)
+	_, saved, _, err := LoadSession(parent.subagents["task-1"].sessionId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1540,7 +1540,7 @@ func TestStoppedForegroundChildReportsStopNotError(t *testing.T) {
 func TestClearSubagentsDetachesChildUsageRollup(t *testing.T) {
 	parent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
 	child := parent.newChildAgent(parent, childSpec{taskId: "task-1", model: "m", workspace: parent.workspace, mode: permissions.ModeBypass})
-	if !parent.registerSubagent("task-1", child, func() {}, parent.currentSubagentEpoch()) {
+	if !parent.registerSubagent(t.Context(), "task-1", child, func() {}, parent.currentSubagentEpoch()) {
 		t.Fatal("child not registered")
 	}
 
@@ -1559,7 +1559,7 @@ func TestClearSubagentsDetachesChildUsageRollup(t *testing.T) {
 func TestSendMessageReportsDroppedDelivery(t *testing.T) {
 	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
 	child := root.newChildAgent(root, childSpec{taskId: "task-1", description: "probe", model: "m", workspace: root.workspace, mode: permissions.ModeBypass})
-	if !root.registerSubagent("task-1", child, func() {}, root.currentSubagentEpoch()) {
+	if !root.registerSubagent(t.Context(), "task-1", child, func() {}, root.currentSubagentEpoch()) {
 		t.Fatal("child not registered")
 	}
 	var send ToolImpl

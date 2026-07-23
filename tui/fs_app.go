@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -67,7 +68,7 @@ type FSModel struct {
 	// mcpPromptGen invalidates a cancelled prompt fetch's late result
 	mcpPromptGen int
 
-	pendingPrompt string
+	pendingPrompt promptSpec
 	pendingImages []ImageAttachment
 
 	askQuestion    string
@@ -365,7 +366,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMouse(msg)
 
 	case spinner.TickMsg:
-		if m.anyAgentRunning() || m.state == stateShellExec || m.state == stateLoadingAllocations || m.state == stateLoadingModels || m.state == stateLoadingPrompt {
+		if m.anyAgentRunning() || m.state == stateShellExec || m.state == stateLoadingAllocations || m.state == stateLoadingModels || m.state == stateLoadingPrompt || m.state == stateLoadingSkills {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			// Child actions coalesce to one reseed per tick: a busy child's
@@ -457,6 +458,17 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.state = stateStreaming
 			}
 			return m, tea.Batch(m.armTick(), readNextAgentEvent(s.events, msg.Session))
+		}
+		return m, readNextAgentEvent(s.events, msg.Session)
+
+	case agentNoticeMsg:
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
+			return m, nil
+		}
+		s.items = append(s.items, &noticeItem{text: strings.TrimSpace(msg.Content), style: dimStyle, local: true})
+		if m.isActive(msg.Session) {
+			m.rebuild()
 		}
 		return m, readNextAgentEvent(s.events, msg.Session)
 
@@ -678,7 +690,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case allocationsLoadedMsg:
 		if len(msg.Allocations) == 0 {
 			m.state = stateReady
-			m.pendingPrompt = ""
+			m.pendingPrompt = promptSpec{}
 			m.textarea.Focus()
 			m.addNotice("No allocations available. Contact your org admin to get access to an allocation.", errorStyle)
 			m.rebuild()
@@ -694,7 +706,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case allocationsErrMsg:
 		m.state = stateReady
-		m.pendingPrompt = ""
+		m.pendingPrompt = promptSpec{}
 		m.textarea.Focus()
 		m.addNotice("Error fetching allocations: "+msg.Err.Error(), errorStyle)
 		m.rebuild()
@@ -728,7 +740,24 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m, nil
 		}
-		return m.startTurn(msg.echo, msg.prompt, nil)
+		return m.startTurn(msg.echo, promptSpec{text: msg.prompt}, nil)
+
+	case skillsCommandResultMsg:
+		if m.state != stateLoadingSkills {
+			return m, nil
+		}
+		m.state = stateReady
+		m.textarea.Focus()
+		if msg.err != nil {
+			m.addNotice("Error: "+msg.err.Error(), errorStyle)
+		} else {
+			m.commands = mergeMCPPromptCommands(m.agent.PaletteCommands(), m.agent.MCPPromptCommands())
+			m.agent.RecordCommandOutput("skills", msg.args, msg.result)
+			m.addNotice(msg.result, lipgloss.NewStyle())
+		}
+		m.rebuild()
+		model, cmd := m.drainQueue(nil)
+		return model, tea.Batch(clearStrayWrites(), cmd)
 
 	case AskUserRequestMsg:
 		// A question surfacing after the turn was interrupted has no turn to
@@ -869,16 +898,27 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 	if s == m.cur() || s.turnInFlight() || len(s.queued) == 0 {
 		return nil
 	}
-	prompt := s.queued[0]
-	s.queued = s.queued[1:]
-	s.lastSent = prompt // so an interrupt restores this message, not a stale earlier one
-	s.items = append(s.items, &userItem{text: prompt, who: s.agent.Username()})
-	s.assistantOpen = false
-	turnCtx, cancel := context.WithCancel(m.ctx)
-	s.cancelTurn = cancel
-	s.state = stateStreaming
-	s.turnStart = time.Now()
-	return tea.Batch(m.spinner.Tick, runAgentTurn(s.agent, turnCtx, prompt, nil, s.id))
+	for len(s.queued) > 0 {
+		text := s.queued[0]
+		s.queued = s.queued[1:]
+		prompt := promptSpec{text: text}
+		if resolved, problem, ok := slashPromptSpec(s.agent, text); ok {
+			if problem != "" {
+				s.items = append(s.items, &noticeItem{text: problem, style: errorStyle, local: true})
+				continue
+			}
+			prompt = resolved
+		}
+		s.items = append(s.items, &userItem{text: text, who: s.agent.Username()})
+		s.assistantOpen = false
+		s.lastSent = text
+		turnCtx, cancel := context.WithCancel(m.ctx)
+		s.cancelTurn = cancel
+		s.state = stateStreaming
+		s.turnStart = time.Now()
+		return tea.Batch(m.spinner.Tick, runAgentTurn(s.agent, turnCtx, prompt, nil, s.id))
+	}
+	return nil
 }
 
 // drainChildQueue delivers a background child's queued input once its task
@@ -940,7 +980,7 @@ func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 		root.activity = "continuing on subagent results"
 	}
 	m.rebuild()
-	return m, tea.Batch(m.spinner.Tick, runAgentTurn(root.agent, turnCtx, "", nil, rootSessionID))
+	return m, tea.Batch(m.spinner.Tick, runAgentTurn(root.agent, turnCtx, promptSpec{}, nil, rootSessionID))
 }
 
 // resetToRootSession stops every session's turn (a child prompted via the
@@ -1475,7 +1515,7 @@ func (m FSModel) interruptShell() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-func (m FSModel) startTurn(echoUser, prompt string, images []ImageAttachment) (tea.Model, tea.Cmd) {
+func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAttachment) (tea.Model, tea.Cmd) {
 	if echoUser != "" {
 		m.cur().items = append(m.cur().items, &userItem{text: echoUser, who: m.agent.Username()})
 		m.cur().assistantOpen = false
@@ -1535,6 +1575,19 @@ var readOnlySlashCommands = map[string]bool{
 	"version": true,
 }
 
+type skillsCommandResultMsg struct {
+	args   string
+	result string
+	err    error
+}
+
+func runSkillsCommandCmd(ctx context.Context, agent AgentRunner, args string) tea.Cmd {
+	return func() tea.Msg {
+		result, err := agent.HandleSlashCommand(ctx, "skills", args)
+		return skillsCommandResultMsg{args: args, result: result, err: err}
+	}
+}
+
 // runReadOnlyCommand executes a read-only slash command immediately, displaying
 // its result as a notice. It must not be called for commands that mutate state.
 func (m FSModel) runReadOnlyCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd) {
@@ -1560,13 +1613,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		return m.startShell(command)
 	}
 	m.cur().lastSent = text
-	if strings.HasPrefix(text, "/") {
-		parts := strings.SplitN(text[1:], " ", 2)
-		cmdName := parts[0]
-		cmdArgs := ""
-		if len(parts) > 1 {
-			cmdArgs = strings.TrimSpace(parts[1])
-		}
+	if cmdName, cmdArgs, isSlash := SplitSlashInvocation(text); isSlash {
 		switch {
 		case cmdName == "model" && cmdArgs == "":
 			m.pickerForSubagent = false
@@ -1598,9 +1645,13 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 
 		// Checked before MCP prompts so an mcp__-named user command stays reachable.
-		if prompt, ok := m.agent.ResolveCustomCommand(cmdName, cmdArgs); ok {
-			echo := "/" + cmdName + " " + cmdArgs
-			return m.startTurn(echo, prompt, nil)
+		if prompt, problem, ok := slashPromptSpec(m.agent, text); ok {
+			if problem != "" {
+				m.addNotice(problem, errorStyle)
+				m.rebuild()
+				return m, nil
+			}
+			return m.startTurn(slashInvocationText(cmdName, cmdArgs), prompt, nil)
 		}
 
 		// MCP prompt command: render it server-side, then run it as a turn.
@@ -1624,6 +1675,11 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.addNotice(target.name+" is still working; wait for its turn to finish.", dimStyle)
 			m.rebuild()
 			return m, nil
+		}
+		if cmdName == "skills" {
+			m.textarea.Blur()
+			m.state = stateLoadingSkills
+			return m, tea.Batch(m.spinner.Tick, runSkillsCommandCmd(m.ctx, target.agent, cmdArgs))
 		}
 		result, err := target.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 		if err != nil {
@@ -1664,7 +1720,36 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		keep = append(keep, s.queued...)
 	}
 	m.pruneImages(keep...)
-	return m.startTurn(linkifyImagePlaceholders(text, images), text, images)
+	return m.startTurn(linkifyImagePlaceholders(text, images), promptSpec{text: text}, images)
+}
+
+func slashPromptSpec(agent AgentRunner, text string) (promptSpec, string, bool) {
+	name, args, ok := SplitSlashInvocation(text)
+	if !ok || !agent.HasSlashPrompt(name) {
+		return promptSpec{}, "", false
+	}
+	if err := agent.ValidateSlashPrompt(name, args); err != nil {
+		return promptSpec{}, err.Error(), true
+	}
+	if next, _, stacked := SplitSlashInvocation(args); stacked && agent.HasSlashPrompt(next) {
+		problem := fmt.Sprintf("Stacking multiple skill or command invocations is not supported: /%s cannot be an argument to /%s; send them as separate messages.", next, name)
+		return promptSpec{}, problem, true
+	}
+	resolve := func(ctx context.Context) string {
+		if prompt, resolved := agent.ResolveSkill(ctx, name, args); resolved {
+			return prompt
+		}
+		prompt, _ := agent.ResolveCustomCommand(ctx, name, args)
+		return prompt
+	}
+	return promptSpec{text: text, resolve: resolve}, "", true
+}
+
+func slashInvocationText(name, args string) string {
+	if args == "" {
+		return "/" + name
+	}
+	return "/" + name + " " + args
 }
 
 func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {

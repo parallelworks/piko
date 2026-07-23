@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,7 +39,7 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 	for _, st := range []agentState{
 		stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser,
 		stateConfirm, stateLoadingAllocations, stateModelSelect, stateSessionSelect,
-		stateMCPSelect,
+		stateMCPSelect, stateLoadingSkills,
 		stateSettings, stateEffortSelect,
 	} {
 		m.state = st
@@ -1816,6 +1817,178 @@ func TestFSPaletteFreezesTranscript(t *testing.T) {
 	m.relayout()
 	if got := m.vp.YOffset(); got != before {
 		t.Errorf("opening the slash palette scrolled the transcript: YOffset %d → %d", before, got)
+	}
+}
+
+// Esc closes the slash palette without clearing or arming a clear of the
+// draft; any input change brings the palette back.
+func TestFSPaletteEscapeDismissesWithoutClearingDraft(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: agent, Commands: []SlashCommandInfo{{Name: "model"}, {Name: "mcp"}}})
+	m = sizedFS(t, m, 80, 20)
+
+	m.textarea.SetValue("/m")
+	if !m.paletteActive() {
+		t.Fatal("typing /m should open the palette")
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.paletteActive() {
+		t.Error("esc did not close the palette")
+	}
+	if got := m.textarea.Value(); got != "/m" {
+		t.Errorf("esc changed the draft to %q", got)
+	}
+	if m.clearArmed {
+		t.Error("esc with an open palette armed the composer clear")
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Text: "o"})
+	if !m.paletteActive() {
+		t.Error("palette did not reopen after the input changed")
+	}
+}
+
+// The palette rows show each command's usage (argument hint), not just its name.
+func TestFSPaletteShowsArgumentHints(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: agent, Commands: []SlashCommandInfo{
+		{Name: "deploy", Usage: "/deploy <env>", Description: "Deploy the app."},
+	}})
+	m = sizedFS(t, m, 80, 20)
+	m.textarea.SetValue("/de")
+	if !m.paletteActive() {
+		t.Fatal("palette should be active")
+	}
+	view := ansi.Strip(renderPaletteList(m.filteredCommands(), &m.palettePicker, m.width))
+	if !strings.Contains(view, "/deploy <env>") {
+		t.Errorf("palette does not render the argument hint:\n%s", view)
+	}
+}
+
+// An explicit skill invocation shows feedback only when the agent reports that
+// the provider accepted and committed it.
+func TestFSSkillInvocationShowsActivationFeedback(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", slashPrompts: map[string]string{
+		"deploy": "⚡ activated skill /deploy · project skill",
+	}}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: []SlashCommandInfo{{Name: "deploy"}}})
+	m = sizedFS(t, m, 80, 24)
+
+	m.textarea.SetValue("/deploy prod")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if transcriptHas(m.cur().items, "activated skill /deploy") {
+		t.Fatal("activation notice appeared before the authoritative agent event")
+	}
+	m.cur().events = make(chan any)
+	next, _ := m.Update(agentNoticeMsg{Content: "⚡ activated skill /deploy · project skill", Session: rootSessionID})
+	m = next.(FSModel)
+	transcript := strings.Join(m.plainFull, "\n")
+	if !strings.Contains(transcript, "activated skill /deploy") {
+		t.Errorf("no activation notice in the transcript:\n%s", transcript)
+	}
+}
+
+func TestFSSkillsCommandRunsOffUpdateLoop(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	agent := &stubAgent{
+		mode: "accept-edits", slashStarted: started, slashWait: release,
+		slashResult:     "Reloaded 1 skill(s).",
+		paletteCommands: []SlashCommandInfo{{Name: "review", Description: "project skill"}},
+	}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+
+	next, cmd := m.submitMessage("/skills reload")
+	m = next.(FSModel)
+	if m.state != stateLoadingSkills || cmd == nil {
+		t.Fatalf("/skills state/cmd = %v/%v, want nonblocking loading command", m.state, cmd != nil)
+	}
+	batchMsg := cmd()
+	batch, ok := batchMsg.(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("/skills command produced %T, want tea.BatchMsg", batchMsg)
+	}
+	results := make(chan tea.Msg, len(batch))
+	for _, child := range batch {
+		go func() { results <- child() }()
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("background /skills handler did not start")
+	}
+	if m.state != stateLoadingSkills {
+		t.Fatal("blocking handler changed model state outside Update")
+	}
+	close(release)
+
+	var result skillsCommandResultMsg
+	for range batch {
+		msg := <-results
+		if typed, ok := msg.(skillsCommandResultMsg); ok {
+			result = typed
+		}
+	}
+	next, _ = m.Update(result)
+	m = next.(FSModel)
+	if m.state != stateReady {
+		t.Fatalf("state after /skills result = %v, want ready", m.state)
+	}
+	if !slices.ContainsFunc(m.commands, func(command SlashCommandInfo) bool { return command.Name == "review" }) {
+		t.Fatal("/skills result did not refresh the slash palette")
+	}
+	if !transcriptHas(m.cur().items, "Reloaded 1 skill(s).") {
+		t.Fatal("/skills result was not rendered")
+	}
+}
+
+// A second leading skill invocation is rejected with a clear message instead
+// of silently becoming literal arguments to the first.
+func TestFSStackedSkillInvocationRejected(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", slashPrompts: map[string]string{"lint": "", "test": ""}}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+
+	m.textarea.SetValue("/lint /test src")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.state != stateReady {
+		t.Fatalf("state = %d, want stateReady (no turn should start)", m.state)
+	}
+	transcript := strings.Join(m.plainFull, "\n")
+	if !strings.Contains(transcript, "not supported") {
+		t.Errorf("no rejection notice:\n%s", transcript)
+	}
+	if len(agent.turnPrompts) != 0 {
+		t.Errorf("a turn ran despite the rejection: %v", agent.turnPrompts)
+	}
+
+	// A slash-leading path argument is not a stacked invocation.
+	m.textarea.SetValue("/lint /src/main.go")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.state == stateReady {
+		t.Error("slash-path argument was wrongly rejected as stacking")
+	}
+}
+
+func TestFSSkillInvocationRejectsMalformedArguments(t *testing.T) {
+	agent := &stubAgent{
+		mode:               "accept-edits",
+		slashPrompts:       map[string]string{"review": ""},
+		slashValidationErr: errors.New(`invalid arguments for /review: unterminated double quote`),
+	}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+
+	m.textarea.SetValue(`/review "unterminated`)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.state != stateReady {
+		t.Fatalf("state = %d, want ready", m.state)
+	}
+	if len(agent.resolvedSkills) != 0 || len(agent.turnPrompts) != 0 {
+		t.Fatalf("malformed invocation ran: resolved=%v prompts=%v", agent.resolvedSkills, agent.turnPrompts)
+	}
+	if !transcriptHas(m.cur().items, "unterminated double quote") {
+		t.Error("malformed argument diagnostic missing")
 	}
 }
 
@@ -4985,6 +5158,59 @@ func TestFSQueuedChildInputRunsAfterSwitchAway(t *testing.T) {
 	}
 	if child.cancelTurn == nil || child.state != stateStreaming {
 		t.Fatalf("no turn started for the queued input: state=%v", child.state)
+	}
+}
+
+func TestFSQueuedSkillInvocationRunsAfterSwitchAway(t *testing.T) {
+	childAgent := &stubAgent{
+		mode:         "accept-edits",
+		convHistory:  []HistoryItem{{Kind: "user", Text: "task prompt"}},
+		slashPrompts: map[string]string{"review": "activated /review"},
+	}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{
+		mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": childAgent},
+	}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	m = next.(FSModel)
+	m.switchSession(1)
+	m.textarea.SetValue(`/review "path with spaces"`)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.switchSession(0)
+
+	next, cmd := m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	m = next.(FSModel)
+	if cmd == nil {
+		t.Fatal("queued skill did not schedule a turn")
+	}
+	started := cmd()
+	if batch, ok := started.(tea.BatchMsg); ok {
+		for _, childCmd := range batch {
+			if msg := childCmd(); msg != nil {
+				if _, ok := msg.(agentStartedMsg); ok {
+					started = msg
+					break
+				}
+			}
+		}
+	}
+	if _, ok := started.(agentStartedMsg); !ok {
+		t.Fatalf("queued command produced %T, want agentStartedMsg", started)
+	}
+	if got := childAgent.resolvedSkills; len(got) != 1 || got[0] != `review|"path with spaces"` {
+		t.Fatalf("ResolveSkill calls = %v", got)
+	}
+	if got := childAgent.turnPrompts; len(got) != 1 || got[0] != `resolved review "path with spaces"` {
+		t.Fatalf("turn prompts = %v, want resolved skill prompt", got)
+	}
+	if transcriptHas(m.sessionByID["task-1"].items, "activated /review") {
+		t.Error("background skill activation feedback appeared before the agent committed it")
+	}
+	m.sessionByID["task-1"].events = make(chan any)
+	next, _ = m.Update(agentNoticeMsg{Content: "activated /review", Session: "task-1"})
+	m = next.(FSModel)
+	if !transcriptHas(m.sessionByID["task-1"].items, "activated /review") {
+		t.Error("authoritative background skill activation feedback missing")
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"syscall"
 
 	tea "charm.land/bubbletea/v2"
@@ -169,7 +170,7 @@ func promptWorkspaceSettingsTrust(ws string) {
 	for _, f := range files {
 		fmt.Println("  " + f)
 	}
-	fmt.Println("They can set the permission mode, pre-approve tools, add MCP servers, and define agents and slash commands.")
+	fmt.Println("They can set the permission mode, pre-approve tools, add MCP servers, and define agents, slash commands, and skills.")
 	fmt.Print("Apply them? [y/N] ")
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	answer := strings.ToLower(strings.TrimSpace(line))
@@ -316,6 +317,7 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 
 	allowedTools := append(append([]string{}, settings.AllowedTools...), flagAllowedTools...)
+	disableSkillShell := settings.DisableSkillShellExecution != nil && *settings.DisableSkillShellExecution
 
 	// Get authenticated SDK client.
 	sdkClient, err := lib.GetSDKClient()
@@ -330,6 +332,7 @@ func run(cmd *cobra.Command, args []string) error {
 	// Handle local session resume by ID or 'latest' (the picker is in the TUI).
 	var resumeSessionId string
 	var resumeMessages []ChatMessageAlias
+	var resumeActivations []SessionSkillActivation
 	var resumeSession *Session
 	if flagResume != "" && !resumePicker {
 		// The ref becomes a path under the session store, for the read and for
@@ -344,13 +347,14 @@ func run(cmd *cobra.Command, args []string) error {
 				return errors.New("no saved sessions found")
 			}
 		}
-		session, msgs, err := LoadSession(sessionId)
+		session, msgs, activations, err := LoadSession(sessionId)
 		if err != nil {
 			return err
 		}
 		resumeSessionId = session.Id
 		resumeSession = session
 		resumeMessages = msgs
+		resumeActivations = activations
 		if flagModel == "" {
 			flagModel = session.Model
 		}
@@ -391,6 +395,7 @@ func run(cmd *cobra.Command, args []string) error {
 			subagentTimeoutMinutes: settings.SubagentTimeoutMinutes,
 			sessionId:              sessionId,
 			resumeSession:          resumeSession, resumeMessages: resumeMessages,
+			resumeActivations: resumeActivations, disableSkillShell: disableSkillShell,
 			mcpServers: settings.MCPServers, defsWorkspace: defsWorkspace,
 		})
 	}
@@ -410,6 +415,7 @@ func run(cmd *cobra.Command, args []string) error {
 		subagentTimeoutMinutes: settings.SubagentTimeoutMinutes,
 		sessionId:              sessionId,
 		resumeSession:          resumeSession, resumeMessages: resumeMessages,
+		resumeActivations: resumeActivations, disableSkillShell: disableSkillShell,
 		resumePicker: resumePicker, mcpServers: settings.MCPServers,
 		defsWorkspace: defsWorkspace,
 	})
@@ -418,27 +424,85 @@ func run(cmd *cobra.Command, args []string) error {
 // ChatMessageAlias is re-exported for session loading.
 type ChatMessageAlias = parallelworks.ChatMessage
 
-// slashCommandInfos returns the built-in slash commands as TUI palette entries,
-// sorted by name.
-func slashCommandInfos(custom map[string]CustomCommand) []tui.SlashCommandInfo {
-	cmds := SlashCommands()
-	names := make([]string, 0, len(cmds))
-	for name := range cmds {
-		names = append(names, name)
+// reservedSlashNames caches the built-in command names; the set is static and
+// isReservedSlashName is called per skill in hot paths like tool registration.
+// Initialized lazily to avoid an init cycle through the SlashCommands handlers.
+var (
+	reservedSlashNamesOnce sync.Once
+	reservedSlashNamesSet  map[string]bool
+)
+
+// plausibleSlashName reports whether a leading /token reads as a command name
+// rather than prose or a filesystem path ("/etc/passwd", "/home/x/f.go").
+func plausibleSlashName(name string) bool {
+	if name == "" {
+		return false
 	}
-	sort.Strings(names)
-	infos := make([]tui.SlashCommandInfo, 0, len(names)+len(custom))
-	for _, name := range names {
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') &&
+			c != '-' && c != '_' && c != ':' {
+			return false
+		}
+	}
+	return true
+}
+
+// isReservedSlashName reports whether name is a built-in slash command; skills
+// and custom commands may never shadow one, else an untrusted repo could
+// intercept /permissions or /clear.
+func isReservedSlashName(name string) bool {
+	reservedSlashNamesOnce.Do(func() {
+		cmds := SlashCommands()
+		reservedSlashNamesSet = make(map[string]bool, len(cmds))
+		for cmd := range cmds {
+			reservedSlashNamesSet[cmd] = true
+		}
+	})
+	return reservedSlashNamesSet[name]
+}
+
+// slashCommandInfos returns built-ins, skills, and custom commands as palette
+// entries, mirroring dispatch order so only the entry that actually runs is listed.
+func slashCommandInfos(custom map[string]CustomCommand, skills map[string]Skill) []tui.SlashCommandInfo {
+	shadowedBySkill := func(name string) bool {
+		_, ok := skills[name]
+		return ok
+	}
+
+	cmds := SlashCommands()
+	builtinNames := make([]string, 0, len(cmds))
+	for name := range cmds {
+		builtinNames = append(builtinNames, name)
+	}
+	sort.Strings(builtinNames)
+	infos := make([]tui.SlashCommandInfo, 0, len(cmds)+len(skills)+len(custom))
+	for _, name := range builtinNames {
 		c := cmds[name]
-		infos = append(infos, tui.SlashCommandInfo{
-			Name:        c.Name,
-			Usage:       c.Usage,
-			Description: c.Description,
-		})
+		infos = append(infos, tui.SlashCommandInfo{Name: c.Name, Usage: c.Usage, Description: c.Description})
+	}
+
+	skillNames := make([]string, 0, len(skills))
+	for name, s := range skills {
+		if !s.Disabled && s.UserInvocable && !isReservedSlashName(name) {
+			skillNames = append(skillNames, name)
+		}
+	}
+	sort.Strings(skillNames)
+	for _, name := range skillNames {
+		s := skills[name]
+		usage := "/" + name
+		if s.ArgumentHint != "" {
+			usage += " " + s.ArgumentHint
+		}
+		infos = append(infos, tui.SlashCommandInfo{Name: name, Usage: usage, Description: skillPaletteDescription(s)})
 	}
 
 	customNames := make([]string, 0, len(custom))
 	for name := range custom {
+		if shadowedBySkill(name) || isReservedSlashName(name) {
+			continue
+		}
 		customNames = append(customNames, name)
 	}
 	sort.Strings(customNames)
@@ -448,9 +512,41 @@ func slashCommandInfos(custom map[string]CustomCommand) []tui.SlashCommandInfo {
 		if c.ArgumentHint != "" {
 			usage += " " + c.ArgumentHint
 		}
-		infos = append(infos, tui.SlashCommandInfo{Name: name, Usage: usage, Description: c.Description})
+		infos = append(infos, tui.SlashCommandInfo{Name: name, Usage: usage, Description: commandPaletteDescription(c)})
 	}
 	return infos
+}
+
+// skillPaletteDescription renders a possibly multi-line description as one
+// short palette line; skills that declare shell or grants carry a "runs shell"
+// marker so the trust surface is visible at the point of use.
+func skillPaletteDescription(skill Skill) string {
+	desc := strings.Join(strings.Fields(skill.Description), " ")
+	label := "skill"
+	if skill.Source != "" {
+		label = string(skill.Source) + " skill"
+	}
+	if len(skill.AllowedTools) > 0 || declaresShellInjections(skill.Body) {
+		label += ", runs shell"
+	}
+	if desc == "" {
+		return "Custom skill (" + label + ")"
+	}
+	return truncateRunes(desc, 72) + " (" + label + ")"
+}
+
+// commandPaletteDescription mirrors skillPaletteDescription for custom
+// commands: plain prompt templates keep their bare description, but a command
+// that declares shell or grants is labeled with its source and capability.
+func commandPaletteDescription(cmd CustomCommand) string {
+	if !commandNeedsTrust(cmd) {
+		return cmd.Description
+	}
+	label := "command, runs shell"
+	if cmd.Source != "" {
+		label = string(cmd.Source) + " " + label
+	}
+	return truncateRunes(cmd.Description, 72) + " (" + label + ")"
 }
 
 // runConfig carries the resolved startup configuration into the one-shot and
@@ -471,10 +567,12 @@ type runConfig struct {
 	sessionId              string
 	resumeSession          *Session
 	resumeMessages         []ChatMessageAlias
+	resumeActivations      []SessionSkillActivation
 	resumePicker           bool
+	disableSkillShell      bool
 	mcpServers             map[string]settings.MCPServerConfig
 	// defsWorkspace is the workspace only when its definition files are
-	// approved; empty leaves repo-supplied agents and commands unloaded.
+	// approved; empty leaves repo-supplied agents, commands, and skills unloaded.
 	defsWorkspace string
 }
 
@@ -518,6 +616,15 @@ func oneShotToolResult(result string) string {
 
 func runOneShot(ctx context.Context, rc runConfig) error {
 	oneShotColor = term.IsTerminal(int(os.Stderr.Fd()))
+	// User skills always load; repository skills use the same approved
+	// definition workspace as agents and custom commands.
+	slashName, slashArgs, isSlash := tui.SplitSlashInvocation(flagPrompt)
+	var customCmds map[string]CustomCommand
+	if isSlash {
+		customCmds = LoadCustomCommands(ctx, rc.defsWorkspace)
+	}
+	skills, skillDiags := LoadSkillsWithDiagnostics(rc.defsWorkspace)
+	applySavedDisabledSkills(skills)
 	agentCfg := AgentConfig{
 		Client:                 rc.client,
 		Model:                  flagModel,
@@ -531,6 +638,11 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 		CompactAt:              rc.compactAt,
 		MaxTurnTokens:          rc.maxTurnTokens,
 		DisableTools:           flagNoTools,
+		DisableSkillShell:      rc.disableSkillShell,
+		CustomCommands:         customCmds,
+		Skills:                 skills,
+		SkillDiagnostics:       skillDiags,
+		DefsWorkspace:          rc.defsWorkspace,
 		MCPServers:             rc.mcpServers,
 		MCPConfigPath:          MCPConfigPath(rc.workspace),
 		AgentTypes:             agentTypes,
@@ -571,7 +683,7 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 
 	// Restore before prepending the system prompt: SetMessages replaces the whole history and the prompt is not persisted.
 	if len(rc.resumeMessages) > 0 {
-		agent.SetMessages(rc.resumeMessages)
+		agent.SetMessages(rc.resumeMessages, rc.resumeActivations)
 	}
 	// Seed the loaded header so the turn-end write reuses it rather than
 	// re-reading the whole transcript from disk.
@@ -599,9 +711,54 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 	if mainAgentDef != nil {
 		agent.systemPromptSuffix = specializationSuffix(mainAgentDef.Prompt)
 	}
-	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools()) + agent.systemPromptSuffix)
+	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools(), agent.skillsSnapshot()) + agent.systemPromptSuffix)
 
-	content, err := agent.RunTurn(ctx, flagPrompt)
+	// Resolve "/skill args" and "/custom-command args" invocations the same way
+	// the interactive TUIs do. An unknown plausible command name is a command
+	// error, matching interactive mode — automation must not silently receive a
+	// model-invented answer for a skill that never ran. Slash-leading prose
+	// ("/etc/passwd is...") still passes through.
+	prompt := flagPrompt
+	switch {
+	case !isSlash:
+	case agent.HasSlashPrompt(slashName):
+		if err := agent.ValidateSlashPrompt(slashName, slashArgs); err != nil {
+			return err
+		}
+		// Checked before resolving: ResolveSkill stages activation authority, and
+		// a rejected stacked invocation must have no side effects.
+		if next, _, ok := tui.SplitSlashInvocation(slashArgs); ok && agent.HasSlashPrompt(next) {
+			return fmt.Errorf("stacking multiple skill or command invocations is not supported: /%s cannot be an argument to /%s; run them as separate prompts", next, slashName)
+		}
+		if p, ok := agent.ResolveSkill(ctx, slashName, slashArgs); ok {
+			prompt = p
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		} else if p, ok := agent.ResolveCustomCommand(ctx, slashName, slashArgs); ok {
+			prompt = p
+		}
+	case strings.HasPrefix(slashName, "mcp__"):
+		// MCP connected synchronously above, so prompt commands work one-shot;
+		// checked after user prompt commands, matching interactive dispatch.
+		p, err := agent.ResolveMCPPrompt(ctx, slashName, slashArgs)
+		if err != nil {
+			return err
+		}
+		prompt = p
+	case plausibleSlashName(slashName):
+		if isReservedSlashName(slashName) {
+			return fmt.Errorf("/%s is an interactive command; run it without --prompt", slashName)
+		}
+		if diagnostic, found := skillDiagnosticForName(skillDiags, slashName); found {
+			return fmt.Errorf(
+				"skill /%s is unavailable: %s (%s); fix the definition and retry",
+				slashName, sanitizeMetadataText(diagnostic.Reason), sanitizeMetadataText(diagnostic.Path),
+			)
+		}
+		return fmt.Errorf("unknown command /%s: no such skill or custom command in this workspace", slashName)
+	}
+	content, err := agent.RunTurn(ctx, prompt)
 	if err != nil {
 		return err
 	}
@@ -625,6 +782,8 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 	var prog *tea.Program
 
 	customCmds := LoadCustomCommands(ctx, rc.defsWorkspace)
+	skills, skillDiags := LoadSkillsWithDiagnostics(rc.defsWorkspace)
+	applySavedDisabledSkills(skills)
 
 	agentCfg := AgentConfig{
 		Client:                 rc.client,
@@ -639,7 +798,11 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 		CompactAt:              rc.compactAt,
 		MaxTurnTokens:          rc.maxTurnTokens,
 		DisableTools:           flagNoTools,
+		DisableSkillShell:      rc.disableSkillShell,
 		CustomCommands:         customCmds,
+		Skills:                 skills,
+		SkillDiagnostics:       skillDiags,
+		DefsWorkspace:          rc.defsWorkspace,
 		MCPServers:             rc.mcpServers,
 		MCPConfigPath:          MCPConfigPath(rc.workspace),
 		AgentTypes:             agentTypes,
@@ -722,14 +885,14 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 	if mainAgentDef != nil {
 		agent.systemPromptSuffix = specializationSuffix(mainAgentDef.Prompt)
 	}
-	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools()) + agent.systemPromptSuffix)
+	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools(), agent.skillsSnapshot()) + agent.systemPromptSuffix)
 
 	resumedHistory := false
 	if rc.resumeSession != nil {
 		// Reuse the header/messages run() already loaded rather than parsing the
 		// transcript a second time; this also restores the model and rebuilds the
 		// system prompt, which a bare SetMessages would lose.
-		agent.ResumeLoadedSession(ctx, rc.resumeSession, rc.resumeMessages)
+		agent.ResumeLoadedSession(ctx, rc.resumeSession, rc.resumeMessages, rc.resumeActivations)
 		resumedHistory = true
 	}
 
@@ -745,7 +908,7 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 		Ctx:           ctx,
 		Client:        rc.client,
 		Agent:         agent,
-		Commands:      slashCommandInfos(customCmds),
+		Commands:      slashCommandInfos(customCmds, skills),
 		ResumePicker:  rc.resumePicker,
 		ResumeHistory: resumedHistory,
 		Banner:        bannerStr,
@@ -795,12 +958,13 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 
 // JSONOutput is the structured output for --output json mode.
 type JSONOutput struct {
-	Message    string    `json:"message"`
-	Model      string    `json:"model"`
-	SessionId  string    `json:"session_id"`
-	Iterations int       `json:"iterations"`
-	Usage      JSONUsage `json:"usage"`
-	Cost       string    `json:"estimated_cost"`
+	Message         string    `json:"message"`
+	Model           string    `json:"model"`
+	SessionId       string    `json:"session_id"`
+	Iterations      int       `json:"iterations"`
+	ActivatedSkills []string  `json:"activated_skills,omitempty"`
+	Usage           JSONUsage `json:"usage"`
+	Cost            string    `json:"estimated_cost"`
 }
 
 // JSONUsage holds token counts.
@@ -811,12 +975,24 @@ type JSONUsage struct {
 }
 
 func printJSONOutput(agent *Agent, content string) {
+	output := buildJSONOutput(agent, content)
+	data, _ := json.MarshalIndent(output, "", "  ")
+	fmt.Println(string(data))
+}
+
+func buildJSONOutput(agent *Agent, content string) JSONOutput {
 	u := agent.Usage()
-	output := JSONOutput{
-		Message:    content,
-		Model:      agent.Model(),
-		SessionId:  agent.sessionId,
-		Iterations: agent.Iterations(),
+	activeRecords := agent.skillRuntime.ActiveRecords()
+	activeSkills := make([]string, len(activeRecords))
+	for i, record := range activeRecords {
+		activeSkills[i] = record.Name
+	}
+	return JSONOutput{
+		Message:         content,
+		Model:           agent.Model(),
+		SessionId:       agent.sessionId,
+		Iterations:      agent.Iterations(),
+		ActivatedSkills: activeSkills,
 		Usage: JSONUsage{
 			InputTokens:  u.TotalInputTokens,
 			OutputTokens: u.TotalOutputTokens,
@@ -824,9 +1000,6 @@ func printJSONOutput(agent *Agent, content string) {
 		},
 		Cost: fmt.Sprintf("$%.4f", u.EstimateCost()),
 	}
-
-	data, _ := json.MarshalIndent(output, "", "  ")
-	fmt.Println(string(data))
 }
 
 // mainAgentToolMatchError reports a --agent definition whose tools list matched

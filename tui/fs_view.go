@@ -54,6 +54,8 @@ func (m FSModel) footerView() (string, int) {
 		b.WriteString(m.spinner.View() + " Fetching models...\n")
 	case stateLoadingPrompt:
 		b.WriteString(m.spinner.View() + " Running MCP prompt...\n")
+	case stateLoadingSkills:
+		b.WriteString(m.spinner.View() + " Updating skills...\n")
 	case stateModelSelect:
 		b.WriteString(m.modelSelectView())
 	case stateAllocationSelect:

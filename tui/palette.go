@@ -17,16 +17,25 @@ func isSlashTyping(input string) bool {
 		!strings.ContainsAny(input, " \n\t")
 }
 
-// mergeMCPPromptCommands replaces the palette's MCP prompt entries (names
-// prefixed mcp__) with the current set, keeping the list sorted by name.
+// mergeMCPPromptCommands replaces the palette's MCP prompt entries with the
+// current set, keeping the list sorted by name. Dispatch prefers user prompt
+// commands over MCP prompts, so a prompt colliding with an existing entry is
+// dropped — the palette must only advertise the command that would run.
 func mergeMCPPromptCommands(cmds, prompts []SlashCommandInfo) []SlashCommandInfo {
 	out := make([]SlashCommandInfo, 0, len(cmds)+len(prompts))
+	taken := make(map[string]bool, len(cmds))
 	for _, c := range cmds {
-		if !strings.HasPrefix(c.Name, "mcp__") {
+		if !c.MCP {
 			out = append(out, c)
+			taken[c.Name] = true
 		}
 	}
-	out = append(out, prompts...)
+	for _, p := range prompts {
+		if !taken[p.Name] {
+			p.MCP = true
+			out = append(out, p)
+		}
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
@@ -58,7 +67,11 @@ func renderPaletteList(cmds []SlashCommandInfo, p *picker, width int) string {
 	var b strings.Builder
 	p.writeRows(&b, maxPaletteRows, width, func(itemIdx int, selected bool) string {
 		c := cmds[itemIdx]
-		name := "/" + c.Name
+		// Usage carries the argument hint ("/deploy <env>"); fall back to the name.
+		name := c.Usage
+		if name == "" {
+			name = "/" + c.Name
+		}
 		if selected {
 			return "  " + selStyle.Render("› "+name) + dimStyle.Render("  "+c.Description)
 		}

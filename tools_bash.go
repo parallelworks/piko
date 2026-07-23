@@ -33,6 +33,25 @@ type bashArgs struct {
 	DangerouslyDisableSandbox *bool   `json:"dangerouslyDisableSandbox,omitempty"`
 }
 
+type boundedCommandOutput struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (b *boundedCommandOutput) Write(p []byte) (int, error) {
+	n := len(p)
+	remaining := max(maxOutputBytes-b.buf.Len(), 0)
+	if len(p) > remaining {
+		p = p[:remaining]
+		b.truncated = true
+	}
+	_, _ = b.buf.Write(p)
+	return n, nil
+}
+
+func (b *boundedCommandOutput) Len() int      { return b.buf.Len() }
+func (b *boundedCommandOutput) Bytes() []byte { return b.buf.Bytes() }
+
 func (t *BashTool) Name() string { return "Bash" }
 
 func (t *BashTool) Description() string {
@@ -157,7 +176,7 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 	cmd.Cancel = func() error { return killProcessGroup(cmd) }
 	cmd.WaitDelay = 2 * time.Second
 
-	var stdout, stderr bytes.Buffer
+	var stdout, stderr boundedCommandOutput
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
@@ -170,7 +189,7 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 	var result bytes.Buffer
 	if stdout.Len() > 0 {
 		out := truncateUTF8(stdout.Bytes(), maxOutputBytes)
-		if len(out) < stdout.Len() {
+		if stdout.truncated {
 			result.WriteString("[output truncated]\n")
 		}
 		result.Write(out)
@@ -180,7 +199,7 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 			result.WriteString("\n")
 		}
 		errOut := truncateUTF8(stderr.Bytes(), maxOutputBytes)
-		if len(errOut) < stderr.Len() {
+		if stderr.truncated {
 			result.WriteString("[stderr truncated]\n")
 		}
 		result.WriteString("STDERR:\n")

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -31,6 +32,7 @@ const (
 	stateSessionSelect
 	stateSettings
 	stateLoadingPrompt // an MCP prompt command is being rendered server-side
+	stateLoadingSkills // /skills may scan or hash bundles; run it off the update loop
 	stateMCPSelect
 	stateEffortSelect
 )
@@ -39,7 +41,7 @@ const (
 func modalOpen(s agentState) bool {
 	switch s {
 	case stateModelSelect, stateAllocationSelect, stateLoadingModels, stateLoadingAllocations,
-		stateSettings, stateSessionSelect, stateMCPSelect, stateLoadingPrompt, stateEffortSelect:
+		stateSettings, stateSessionSelect, stateMCPSelect, stateLoadingPrompt, stateLoadingSkills, stateEffortSelect:
 		return true
 	}
 	return false
@@ -108,13 +110,25 @@ type AgentRunner interface {
 
 	// Slash command support
 	HandleSlashCommand(ctx context.Context, name, args string) (string, error)
+	// HasSlashPrompt reports whether /name dispatches to a skill or custom
+	// command rather than a built-in, so the expansion can be deferred.
+	HasSlashPrompt(name string) bool
+	// ValidateSlashPrompt checks argument quoting before a deferred resolver can
+	// perform activation or dynamic shell side effects.
+	ValidateSlashPrompt(name, args string) error
+	// PaletteCommands returns the current built-in/skill/custom command palette
+	// entries, so the palette can refresh after /skills reload.
+	PaletteCommands() []SlashCommandInfo
+	// ResolveSkill returns the expanded prompt for a user-invoked skill (ok=false
+	// otherwise); checked before ResolveCustomCommand so skills win collisions.
+	ResolveSkill(ctx context.Context, name, args string) (string, bool)
 	// RecordCommandOutput records an informational slash command and its output
 	// into the conversation so the model can reference it on the next turn.
 	// No-op for commands whose output isn't worth sharing with the model.
 	RecordCommandOutput(name, args, output string)
 	// ResolveCustomCommand returns the resolved prompt for a user-defined slash
 	// command, or ok=false if name is a built-in / unknown command.
-	ResolveCustomCommand(name, args string) (string, bool)
+	ResolveCustomCommand(ctx context.Context, name, args string) (string, bool)
 
 	// Reauthenticate prompts for and applies a new token/API key mid-session.
 	Reauthenticate(ctx context.Context) (string, error)
@@ -198,6 +212,22 @@ type SubagentInfo struct {
 	AgentType   string
 }
 
+// SplitSlashInvocation parses a "/name args" prompt (ok=false otherwise); the
+// single parser for every dispatch path so input can't resolve differently.
+func SplitSlashInvocation(text string) (name, args string, ok bool) {
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "/") || len(text) == 1 {
+		return "", "", false
+	}
+	rest := text[1:]
+	// TrimSpace from the separator on: a fixed +1 slice would leave orphan bytes
+	// after a multi-byte whitespace rune.
+	if i := strings.IndexFunc(rest, unicode.IsSpace); i >= 0 {
+		return rest[:i], strings.TrimSpace(rest[i:]), true
+	}
+	return rest, "", true
+}
+
 // HistoryItem is one renderable entry of the conversation, used when a resumed
 // session is redrawn into the transcript.
 type HistoryItem struct {
@@ -250,6 +280,9 @@ type SlashCommandInfo struct {
 	Name        string
 	Usage       string
 	Description string
+	// MCP marks a dynamically merged MCP prompt entry, so re-merges replace
+	// them without touching a user command that happens to carry an mcp__ name.
+	MCP bool
 }
 
 // appendHistory adds text unless it duplicates the last entry (bash ignoredups).
@@ -290,9 +323,24 @@ type agentStartedMsg struct {
 	session string
 }
 
-func runAgentTurn(agent AgentRunner, ctx context.Context, prompt string, images []ImageAttachment, session string) tea.Cmd {
+// promptSpec is a turn's prompt: literal text, or a deferred resolver run on
+// the turn goroutine (it may execute shell, so it must not block the UI and
+// must cancel with the turn). text always holds what the user typed.
+type promptSpec struct {
+	text    string
+	resolve func(ctx context.Context) string
+}
+
+func (p promptSpec) value(ctx context.Context) string {
+	if p.resolve != nil {
+		return p.resolve(ctx)
+	}
+	return p.text
+}
+
+func runAgentTurn(agent AgentRunner, ctx context.Context, prompt promptSpec, images []ImageAttachment, session string) tea.Cmd {
 	return func() tea.Msg {
-		events := agent.RunTurnStreaming(ctx, prompt, images...)
+		events := agent.RunTurnStreaming(ctx, prompt.value(ctx), images...)
 		return agentStartedMsg{events: events, session: session}
 	}
 }
@@ -343,6 +391,8 @@ func readNextAgentEvent(ch <-chan any, session string) tea.Cmd {
 			switch e.GetType() {
 			case "chunk":
 				return agentStreamChunkMsg{Content: e.GetContent(), Session: session}
+			case "notice":
+				return agentNoticeMsg{Content: e.GetContent(), Session: session}
 			case "tool_start":
 				return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), Session: session}
 			case "tool_end":

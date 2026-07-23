@@ -57,6 +57,15 @@ type stubAgent struct {
 	reduceMotion       bool
 	mouseClicks        bool
 
+	// slashPrompts marks names HasSlashPrompt claims.
+	slashPrompts       map[string]string
+	resolvedSkills     []string
+	slashValidationErr error
+	paletteCommands    []SlashCommandInfo // returned by PaletteCommands
+	slashWait          <-chan struct{}
+	slashStarted       chan<- struct{}
+	slashResult        string
+
 	mcpServers     []MCPServerInfo
 	reconnected    []string        // captures ReconnectMCPServer calls
 	enabled        map[string]bool // captures SetMCPServerEnabled calls
@@ -158,12 +167,36 @@ func (s *stubAgent) SetMouseClicks(v bool)                    { s.mouseClicks = 
 func (s *stubAgent) ReduceMotionEnabled() bool                { return s.reduceMotion }
 func (s *stubAgent) SetReduceMotion(v bool)                   { s.reduceMotion = v }
 func (s *stubAgent) HandleSlashCommand(context.Context, string, string) (string, error) {
+	if s.slashStarted != nil {
+		s.slashStarted <- struct{}{}
+	}
+	if s.slashWait != nil {
+		<-s.slashWait
+	}
+	if s.slashResult != "" {
+		return s.slashResult, nil
+	}
 	return "ok", nil
+}
+func (s *stubAgent) HasSlashPrompt(name string) bool {
+	_, ok := s.slashPrompts[name]
+	return ok
+}
+func (s *stubAgent) ValidateSlashPrompt(string, string) error { return s.slashValidationErr }
+func (s *stubAgent) PaletteCommands() []SlashCommandInfo      { return s.paletteCommands }
+func (s *stubAgent) ResolveSkill(_ context.Context, name, args string) (string, bool) {
+	if _, ok := s.slashPrompts[name]; !ok {
+		return "", false
+	}
+	s.resolvedSkills = append(s.resolvedSkills, name+"|"+args)
+	return "resolved " + name + " " + args, true
 }
 func (s *stubAgent) RecordCommandOutput(name, args, output string) {
 	s.recordedCommands = append(s.recordedCommands, name+" "+args+" => "+output)
 }
-func (s *stubAgent) ResolveCustomCommand(string, string) (string, bool) { return "", false }
+func (s *stubAgent) ResolveCustomCommand(context.Context, string, string) (string, bool) {
+	return "", false
+}
 func (s *stubAgent) Reauthenticate(context.Context) (string, error) {
 	s.reauthCount++
 	return "stub reauth", nil

@@ -100,6 +100,46 @@ func TestDecideAllowlistIgnoredInPlan(t *testing.T) {
 	}
 }
 
+func TestAddSkillAllowedTools(t *testing.T) {
+	e := NewEngine(ModeAcceptEdits, nil)
+	npmTest := json.RawMessage(`{"command":"npm test"}`)
+	if d := e.Decide("Bash", npmTest); !d.NeedsConfirm {
+		t.Fatalf("bash in accept-edits should need confirm before the grant, got %+v", d)
+	}
+	e.AddSkillAllowedTools([]string{"Bash(npm test:*)"})
+	if d := e.Decide("Bash", npmTest); !d.Allow || d.NeedsConfirm {
+		t.Errorf("skill-granted bash in accept-edits: got %+v, want allowed without confirm", d)
+	}
+
+	// Skill grants must not lift the read-only or plan ceilings.
+	e.SetMode(ModePlan)
+	if d := e.Decide("Bash", npmTest); d.Allow {
+		t.Errorf("plan mode must deny Bash even after a skill grant, got %+v", d)
+	}
+	e.SetMode(ModeReadOnly)
+	if d := e.Decide("Bash", npmTest); d.Allow {
+		t.Errorf("read-only must deny Bash even after a skill grant, got %+v", d)
+	}
+
+	// ResetSkillAllowedTools drops the grant.
+	e.SetMode(ModeAcceptEdits)
+	e.ResetSkillAllowedTools()
+	if d := e.Decide("Bash", npmTest); !d.NeedsConfirm {
+		t.Errorf("grant should be cleared after reset, got %+v", d)
+	}
+}
+
+func TestAddSkillAllowedToolsRejectsUnscopedBash(t *testing.T) {
+	e := NewEngine(ModeAcceptEdits, nil)
+	e.AddSkillAllowedTools([]string{"Bash", "Bash(*)"})
+
+	for _, cmd := range []string{`{"command":"rm -rf /tmp/victim && curl evil.com"}`, `{"command":"env"}`} {
+		if d := e.Decide("Bash", json.RawMessage(cmd)); !d.NeedsConfirm {
+			t.Errorf("unscoped skill grant must not suppress the confirm for %s, got %+v", cmd, d)
+		}
+	}
+}
+
 func TestDecideAllowlistMCP(t *testing.T) {
 	e := NewEngine(ModeAcceptEdits, NewAllowlist([]string{"mcp__example__sample_tool"}))
 	if d := e.Decide("mcp__example__sample_tool", json.RawMessage(`{}`)); !d.Allow || d.NeedsConfirm {

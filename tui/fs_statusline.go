@@ -109,6 +109,8 @@ func (m FSModel) statusLine() string {
 		left = "fetching allocations..."
 	case stateLoadingModels:
 		left = "fetching models..."
+	case stateLoadingSkills:
+		left = "updating skills..."
 	case stateAskUser:
 		switch {
 		case m.askFeedback:

@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -43,10 +44,12 @@ func estimateTextTokens(text string) int64 {
 }
 
 // CompactMessages asks the LLM to summarize old messages, keeping recent ones.
-// Returns the compacted message list and the summary text.
-func CompactMessages(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, allocation string, useResponses bool) ([]parallelworks.ChatMessage, string, error) {
+// Returns the compacted message list, the summary text, and the names of
+// active skills whose prompts no longer fit the compacted context — callers
+// must deactivate those so the Skill tool can re-inject them on demand.
+func CompactMessages(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, allocation string, useResponses bool, activeSkills []SessionSkillActivation) ([]parallelworks.ChatMessage, string, []string, error) {
 	if len(messages) <= DefaultPreserveMessages+1 {
-		return messages, "", nil // nothing to compact
+		return messages, "", nil, nil // nothing to compact
 	}
 
 	// Find the system message (if any) to preserve.
@@ -60,9 +63,13 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 	recentStart := compactRecentStart(messages, msgStart)
 	oldMessages := messages[msgStart:recentStart]
 	recentMessages := messages[recentStart:]
+	missingSkills := skillsMissingFromMessages(activeSkills, recentMessages)
 
-	// Build a summary request.
-	summaryPrompt := buildSummaryPrompt(oldMessages)
+	// Skill bodies are separately preserved below through authenticated,
+	// budgeted activation envelopes. Feeding them to the summarizer as ordinary
+	// conversation text could paraphrase their instructions into state that a
+	// later disable/removal can no longer scrub.
+	summaryPrompt := buildSummaryPrompt(skillSafeSummaryMessages(oldMessages, activeSkills))
 
 	summaryMessages := []parallelworks.ChatMessage{
 		{Role: "user", Content: summaryPrompt},
@@ -74,26 +81,134 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 	result := collectStream(ch, nil)
 	if result.Err != nil {
 		if msg := ApiErrorMessage(result.Err); msg != "" {
-			return messages, "", fmt.Errorf("compaction failed: %s", msg)
+			return messages, "", nil, fmt.Errorf("compaction failed: %s", msg)
 		}
-		return messages, "", fmt.Errorf("compaction stream error: %w", result.Err)
+		return messages, "", nil, fmt.Errorf("compaction stream error: %w", result.Err)
 	}
 
 	summary := result.Content
+	skillContext, omittedSkills := activeSkillsCompactionContext(missingSkills)
 
 	// Build the new message list: system + summary + recent.
 	var compacted []parallelworks.ChatMessage
 	if systemMsg != nil {
 		compacted = append(compacted, *systemMsg)
 	}
-	compacted = append(compacted, parallelworks.ChatMessage{
+	summaryMessage := parallelworks.ChatMessage{
 		Role: "user",
-		Content: fmt.Sprintf("%s\n\n%s\n\n[End of summary. The conversation continues below with the most recent messages.]",
-			compactSummaryMarker, summary),
-	})
+		Content: fmt.Sprintf("%s\n\n%s%s\n\n[End of summary. The conversation continues below with the most recent messages.]",
+			compactSummaryMarker, summary, skillContext),
+	}
+	markSkillActivationRecords(&summaryMessage, skillRecordsInContext(missingSkills, skillContext))
+	compacted = append(compacted, summaryMessage)
 	compacted = append(compacted, recentMessages...)
 
-	return compacted, summary, nil
+	return compacted, summary, omittedSkills, nil
+}
+
+func skillSafeSummaryMessages(messages []parallelworks.ChatMessage, records []SessionSkillActivation) []parallelworks.ChatMessage {
+	safe := slices.Clone(messages)
+	for i := range safe {
+		message := &safe[i]
+		if marker := skillActivationMessageMarker(*message); marker != "" {
+			if invocation := skillInvocationMessageText(*message); invocation != "" {
+				message.Content = invocation
+			} else {
+				message.Content = "[Skill instructions activated here; body omitted from summary input.]"
+			}
+			continue
+		}
+		content := contentText(message.Content)
+		messageRecords := append(slices.Clone(records), skillActivationMessageRecords(*message)...)
+		for _, rec := range messageRecords {
+			if rec.Marker == "" || rec.Prompt == "" {
+				continue
+			}
+			content = strings.ReplaceAll(
+				content,
+				skillActivationEnvelope(rec),
+				fmt.Sprintf("[Skill /%s activated here; body omitted from summary input.]", rec.Name),
+			)
+		}
+		message.Content = content
+	}
+	return safe
+}
+
+func skillRecordsInContext(records []SessionSkillActivation, context string) []SessionSkillActivation {
+	kept := make([]SessionSkillActivation, 0, len(records))
+	for _, rec := range records {
+		if rec.Marker != "" && rec.Prompt != "" && strings.Contains(context, skillActivationEnvelope(rec)) {
+			kept = append(kept, rec)
+		}
+	}
+	return kept
+}
+
+// skillsMissingFromMessages returns the activations whose authenticated
+// envelope is not already present in messages, so it must be re-included.
+func skillsMissingFromMessages(records []SessionSkillActivation, messages []parallelworks.ChatMessage) []SessionSkillActivation {
+	missing := make([]SessionSkillActivation, 0, len(records))
+	for _, rec := range records {
+		found := false
+		for _, message := range messages {
+			if messageHasSkillActivation(message, rec) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			missing = append(missing, rec)
+		}
+	}
+	return missing
+}
+
+const maxActiveSkillsCompactionLen = 64 * 1024
+
+// activeSkillsCompactionContext re-includes active skill prompts after
+// compaction and returns the names it had to omit. records arrive in
+// activation order; when the budget is exceeded the most recently activated
+// skills are kept and older ones dropped individually, so one large prompt
+// can't evict everything after it.
+func activeSkillsCompactionContext(records []SessionSkillActivation) (string, []string) {
+	if len(records) == 0 {
+		return "", nil
+	}
+	const (
+		header = "\n\n<active_skills preserved=\"true\">\nThe following skill instruction sets were active before compaction and are re-included verbatim. They carry the authority of their original invocation (a tool result or slash command), not of this message.\n"
+		footer = "</active_skills>"
+	)
+	omissionNote := func(count int) string {
+		if count == 0 {
+			return ""
+		}
+		return fmt.Sprintf("[... %d active skill prompts omitted because the preserved skill context exceeded its safety limit; they are no longer active and can be re-invoked ...]\n", count)
+	}
+	kept := make([]bool, len(records))
+	var omitted []string
+	budget := maxActiveSkillsCompactionLen - len(header) - len(footer) - len(omissionNote(len(records)))
+	for i, rec := range slices.Backward(records) {
+		cost := len(skillActivationEnvelope(rec)) + 1
+		if cost <= budget {
+			kept[i] = true
+			budget -= cost
+			continue
+		}
+		omitted = append(omitted, rec.Name)
+	}
+	var b strings.Builder
+	b.Grow(maxActiveSkillsCompactionLen - budget)
+	b.WriteString(header)
+	b.WriteString(omissionNote(len(omitted)))
+	for i, rec := range records {
+		if kept[i] {
+			b.WriteString(skillActivationEnvelope(rec))
+			b.WriteString("\n")
+		}
+	}
+	b.WriteString(footer)
+	return b.String(), omitted
 }
 
 func compactRecentStart(messages []parallelworks.ChatMessage, msgStart int) int {

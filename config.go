@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
@@ -14,6 +15,7 @@ import (
 // Project files prefer <workspace>/.agents/, falling back to legacy <workspace>/.pw/code/.
 func LoadSettings(workspace string) settings.CodeSettings {
 	base := settings.LoadCode()
+	globalDisableShell := base.DisableSkillShellExecution
 
 	// Workspace files apply only after the user approved their exact content:
 	// a cloned repo must not silently set the permission mode, pre-approve
@@ -31,6 +33,12 @@ func LoadSettings(workspace string) settings.CodeSettings {
 	}
 	if local := loadLocalCodeSettings(projectSettingsPath(workspace, "settings.local.json")); local != nil {
 		mergeCodeSettings(&base, local)
+	}
+
+	// Skill shell execution is a trust boundary: a repo-controlled workspace file
+	// may tighten a global opt-out but never loosen it back on.
+	if globalDisableShell != nil && *globalDisableShell {
+		base.DisableSkillShellExecution = globalDisableShell
 	}
 
 	return base
@@ -121,14 +129,86 @@ func AddSavedAllowRule(rule string) {
 }
 
 // RemoveSavedAllowRule drops an allow rule from the user-level settings file.
-// Rules that came from project settings or the --allowedTools flag are not
-// stored there, so removing them only lasts for the session.
+// Rules that came from the --allowedTools flag are not stored there, so
+// removing them only lasts for the session.
 func RemoveSavedAllowRule(rule string) {
 	saved := settings.LoadCode().AllowedTools
 	filtered := slices.DeleteFunc(slices.Clone(saved), func(s string) bool { return s == rule })
 	if len(filtered) != len(saved) {
 		settings.SaveCodeAllowedTools(filtered)
 	}
+}
+
+// SavedTrustedSkills returns persisted trust decisions as canonical dir → hash.
+func SavedTrustedSkills() map[string]string {
+	saved := settings.LoadCode().TrustedSkills
+	trusted := make(map[string]string, len(saved))
+	for _, s := range saved {
+		if dir := canonicalSkillDir(s.Directory); dir != "" && s.SHA256 != "" {
+			trusted[dir] = s.SHA256
+		}
+	}
+	return trusted
+}
+
+// AddSavedTrustedSkill records trust for a skill directory at a specific
+// complete-bundle hash; re-trusting an edited skill replaces the old hash.
+func AddSavedTrustedSkill(dir, hash string) {
+	if hash == "" {
+		return
+	}
+	dir = canonicalSkillDir(dir)
+	saved := slices.DeleteFunc(slices.Clone(settings.LoadCode().TrustedSkills), func(s settings.TrustedSkill) bool {
+		return canonicalSkillDir(s.Directory) == dir
+	})
+	settings.SaveCodeTrustedSkills(append(saved, settings.TrustedSkill{Directory: dir, SHA256: hash}))
+}
+
+func RemoveSavedTrustedSkillDir(dir string) {
+	dir = canonicalSkillDir(dir)
+	saved := settings.LoadCode().TrustedSkills
+	filtered := slices.DeleteFunc(slices.Clone(saved), func(s settings.TrustedSkill) bool {
+		return canonicalSkillDir(s.Directory) == dir
+	})
+	if len(filtered) != len(saved) {
+		settings.SaveCodeTrustedSkills(filtered)
+	}
+}
+
+func applySavedDisabledSkills(skills map[string]Skill) {
+	disabled := settings.LoadCode().DisabledSkills
+	for name, skill := range skills {
+		skill.Disabled = slices.ContainsFunc(disabled, func(saved settings.DisabledSkill) bool {
+			return saved.Name == skill.Name &&
+				saved.Source == string(skill.Source) &&
+				canonicalSkillDir(saved.Directory) == skill.resourceDir()
+		})
+		skills[name] = skill
+	}
+}
+
+func setSavedSkillDisabled(skill Skill, disabled bool) {
+	dir := skill.resourceDir()
+	saved := slices.DeleteFunc(slices.Clone(settings.LoadCode().DisabledSkills), func(entry settings.DisabledSkill) bool {
+		return entry.Name == skill.Name &&
+			entry.Source == string(skill.Source) &&
+			canonicalSkillDir(entry.Directory) == dir
+	})
+	if disabled {
+		saved = append(saved, settings.DisabledSkill{
+			Name: skill.Name, Source: string(skill.Source), Directory: dir,
+		})
+	}
+	slices.SortFunc(saved, func(a, b settings.DisabledSkill) int {
+		if n := strings.Compare(a.Source, b.Source); n != 0 {
+			return n
+		}
+		if n := strings.Compare(a.Name, b.Name); n != 0 {
+			return n
+		}
+		return strings.Compare(a.Directory, b.Directory)
+	})
+	settings.SaveCodeDisabledSkills(saved)
 }
 
 func loadLocalCodeSettings(path string) *settings.CodeSettings {
@@ -156,9 +236,9 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.PermissionMode != "" {
 		base.PermissionMode = override.PermissionMode
 	}
-	if len(override.AllowedTools) > 0 {
-		base.AllowedTools = override.AllowedTools
-	}
+	// AllowedTools is intentionally not merged: workspace files are
+	// repository-controlled, so like TrustedSkills they can never pre-approve
+	// tools. Allow rules come from user settings or the --allowedTools flag.
 	if override.MaxTurnTokens > 0 {
 		base.MaxTurnTokens = override.MaxTurnTokens
 	}
@@ -200,5 +280,8 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	}
 	if override.ReduceMotion != nil {
 		base.ReduceMotion = override.ReduceMotion
+	}
+	if override.DisableSkillShellExecution != nil {
+		base.DisableSkillShellExecution = override.DisableSkillShellExecution
 	}
 }

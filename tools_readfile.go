@@ -27,6 +27,10 @@ type ReadFileTool struct {
 	// approvedDirs tracks directories the user has approved for outside-workspace
 	// reads, seeded from --add-dir.
 	approvedDirs map[string]bool
+
+	// skillRuntime grants reads inside active skill directories, so a skill's
+	// bundled resources work for active personal skills outside the workspace.
+	skillRuntime *SkillRuntime
 }
 
 type readFileArgs struct {
@@ -77,13 +81,14 @@ func (t *ReadFileTool) ExecuteResult(_ context.Context, rawArgs json.RawMessage)
 	}
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
+	resourceRoot, _ := t.skillRuntime.ResourceRootForRead(resolved)
 	if err != nil {
 		if msg, ok := t.authorizeOutsideRead(resolved); !ok {
 			return TextResult(msg), nil
 		}
 	}
 
-	f, err := os.Open(resolved)
+	f, err := openReadFile(t.workspace, resourceRoot, resolved)
 	if err != nil {
 		return ToolResult{}, fmt.Errorf("open file: %w", err)
 	}
@@ -94,7 +99,7 @@ func (t *ReadFileTool) ExecuteResult(_ context.Context, rawArgs json.RawMessage)
 	if n > 0 {
 		// An image is returned as an image the model can view, not text.
 		if strings.HasPrefix(http.DetectContentType(header[:n]), "image/") {
-			if img, ok := readFittedImage(resolved); ok {
+			if img, ok := readFittedImageFile(f, resolved); ok {
 				return ToolResult{
 					Text:   fmt.Sprintf("Read image %s (attached below).", args.Path),
 					Images: []tui.ImageAttachment{img},
@@ -157,9 +162,37 @@ func (t *ReadFileTool) ExecuteResult(_ context.Context, rawArgs json.RawMessage)
 	return TextResult(buf.String()), nil
 }
 
+func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
+	rootPath := canonicalizePath(workspace)
+	if workspace == "" || !pathWithin(rootPath, resolved) {
+		rootPath = canonicalizePath(resourceRoot)
+	}
+	if rootPath != "" && pathWithin(rootPath, resolved) {
+		root, err := os.OpenRoot(rootPath)
+		if err != nil {
+			return nil, err
+		}
+		rel, _ := filepath.Rel(rootPath, resolved)
+		f, openErr := root.Open(rel)
+		closeErr := root.Close()
+		if openErr != nil {
+			return nil, openErr
+		}
+		if closeErr != nil {
+			f.Close()
+			return nil, closeErr
+		}
+		return f, nil
+	}
+	return os.Open(resolved)
+}
+
 // authorizeOutsideRead decides whether a resolved path outside the workspace may be read.
 func (t *ReadFileTool) authorizeOutsideRead(path string) (string, bool) {
 	if dirSetContains(t.approvedDirs, path) {
+		return "", true
+	}
+	if t.skillRuntime.AllowsResourceRead(path) {
 		return "", true
 	}
 	if t.engine != nil {

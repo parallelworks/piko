@@ -344,7 +344,7 @@ func TestSubagentConfirmFuncAbortsOnCancel(t *testing.T) {
 func TestBackgroundResultQueueDeliversOnce(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
 	epoch := a.currentSubagentEpoch()
-	a.registerSubagent("task-1", &Agent{}, func() {}, epoch)
+	a.registerSubagent(t.Context(), "task-1", &Agent{}, func() {}, epoch)
 
 	a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "scan", content: "found 3 issues"}, epoch)
 	// An outcome from an abandoned conversation (a stale epoch) is dropped even
@@ -371,7 +371,7 @@ func TestBackgroundResultQueueDeliversOnce(t *testing.T) {
 
 func TestClearSubagentsDropsPendingResults(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
-	a.registerSubagent("task-1", &Agent{}, func() {}, a.currentSubagentEpoch())
+	a.registerSubagent(t.Context(), "task-1", &Agent{}, func() {}, a.currentSubagentEpoch())
 	a.queueSubagentResult(subagentOutcome{id: "task-1", content: "late"})
 	a.ClearSubagents(t.Context())
 	a.deliverPendingSubagentResults()

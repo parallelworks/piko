@@ -4,13 +4,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // LoadMCPServersFrom reads just the mcpServers map from the settings file at
@@ -160,9 +163,9 @@ func ProjectSettingsWritePath(workspace, name string) string {
 }
 
 // WorkspaceSettingsPaths returns the workspace-authored files that configure
-// pw code and that exist, in merge order: the settings files, then the agent
-// and slash-command definitions, whose text becomes agent instructions and so
-// needs the same approval.
+// pw code and that exist, in merge order: the settings files, then the agent,
+// slash-command, and skill definitions whose text becomes agent instructions
+// and so needs the same approval.
 func WorkspaceSettingsPaths(workspace string) []string {
 	var files []string
 	for _, p := range []string{
@@ -173,15 +176,15 @@ func WorkspaceSettingsPaths(workspace string) []string {
 		// Regular files only: a repo could symlink .mcp.json to /dev/zero or a
 		// FIFO, and admitting it would make the digest read block or grow unbounded
 		// before the user is ever asked to approve the workspace.
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() {
+		if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
 			files = append(files, p)
 		}
 	}
 	return append(files, WorkspaceDefinitionPaths(workspace)...)
 }
 
-// WorkspaceDefinitionPaths returns the repo-supplied agent and slash-command
-// definition files, in a stable order.
+// WorkspaceDefinitionPaths returns the repo-supplied agent, slash-command, and
+// skill definition files in a stable order.
 func WorkspaceDefinitionPaths(workspace string) []string {
 	if workspace == "" {
 		return nil
@@ -207,7 +210,149 @@ func WorkspaceDefinitionPaths(workspace string) []string {
 			return nil
 		})
 	}
+	remainingSkillEntries := maxWorkspaceSkillDefinitionEntries
+	for _, root := range workspaceSkillRoots(workspace) {
+		if remainingSkillEntries == 0 {
+			break
+		}
+		boundary := workspaceSkillBoundary(root)
+		resolvedRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			if st, lstatErr := os.Lstat(root); lstatErr == nil && st.Mode()&os.ModeSymlink != 0 {
+				files = append(files, root)
+			}
+			continue
+		}
+		resolvedRoot, err = filepath.Abs(resolvedRoot)
+		if err != nil || !settingsPathWithin(boundary, resolvedRoot) {
+			files = append(files, root)
+			continue
+		}
+		rootLimit := min(maxWorkspaceSkillEntriesPerRoot, remainingSkillEntries)
+		entries, overflow, err := readWorkspaceSkillDirBounded(resolvedRoot, rootLimit)
+		if err != nil {
+			continue
+		}
+		if overflow {
+			remainingSkillEntries -= rootLimit
+			files = append(files, root)
+			continue
+		}
+		remainingSkillEntries -= len(entries)
+		for _, entry := range entries {
+			skillDir := filepath.Join(resolvedRoot, entry.Name())
+			resolvedDir, err := filepath.EvalSymlinks(skillDir)
+			if err != nil {
+				if st, lstatErr := os.Lstat(skillDir); lstatErr == nil && st.Mode()&os.ModeSymlink != 0 {
+					files = append(files, filepath.Join(root, entry.Name()))
+				}
+				continue
+			}
+			resolvedDir, err = filepath.Abs(resolvedDir)
+			if err != nil || !settingsPathWithin(boundary, resolvedDir) {
+				files = append(files, filepath.Join(root, entry.Name()))
+				continue
+			}
+			path := filepath.Join(resolvedDir, "SKILL.md")
+			resolvedFile, err := filepath.EvalSymlinks(path)
+			if err != nil {
+				if st, lstatErr := os.Lstat(path); lstatErr == nil && st.Mode()&os.ModeSymlink != 0 {
+					files = append(files, filepath.Join(root, entry.Name(), "SKILL.md"))
+				}
+				continue
+			}
+			resolvedFile, err = filepath.Abs(resolvedFile)
+			if err != nil || !settingsPathWithin(resolvedDir, resolvedFile) {
+				files = append(files, filepath.Join(root, entry.Name(), "SKILL.md"))
+				continue
+			}
+			if st, err := os.Stat(resolvedFile); err == nil && st.Mode().IsRegular() {
+				files = append(files, filepath.Join(root, entry.Name(), "SKILL.md"))
+			}
+		}
+	}
 	return files
+}
+
+const (
+	maxWorkspaceSkillDefinitionEntries = 2048
+	maxWorkspaceSkillEntriesPerRoot    = 1024
+	workspaceSkillReadDirBatch         = 128
+)
+
+func readWorkspaceSkillDirBounded(dir string, limit int) ([]os.DirEntry, bool, error) {
+	if limit <= 0 {
+		return nil, true, nil
+	}
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.IsDir() {
+		return nil, false, errors.New("not a directory")
+	}
+
+	entries := make([]os.DirEntry, 0, min(limit, workspaceSkillReadDirBatch))
+	for len(entries) <= limit {
+		want := min(workspaceSkillReadDirBatch, limit+1-len(entries))
+		batch, readErr := f.ReadDir(want)
+		entries = append(entries, batch...)
+		if len(entries) > limit {
+			return nil, true, nil
+		}
+		if readErr == io.EOF {
+			sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+			return entries, false, nil
+		}
+		if readErr != nil {
+			return nil, false, readErr
+		}
+		if len(batch) == 0 {
+			return nil, false, errors.New("read directory returned no entries without EOF")
+		}
+	}
+	return nil, true, nil
+}
+
+func workspaceSkillBoundary(root string) string {
+	boundary := filepath.Dir(filepath.Dir(root))
+	if resolved, err := filepath.EvalSymlinks(boundary); err == nil {
+		boundary = resolved
+	}
+	if abs, err := filepath.Abs(boundary); err == nil {
+		boundary = abs
+	}
+	return filepath.Clean(boundary)
+}
+
+func settingsPathWithin(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// workspaceSkillRoots mirrors pw code's project-skill walk-up: the supplied
+// workspace and each ancestor through the nearest git root, nearest first.
+func workspaceSkillRoots(workspace string) []string {
+	skillsOf := func(dir string) string {
+		return filepath.Join(dir, ".agents", "skills")
+	}
+	roots := []string{skillsOf(workspace)}
+	for dir := workspace; ; {
+		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+			return roots
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return roots[:1]
+		}
+		dir = parent
+		roots = append(roots, skillsOf(dir))
+	}
 }
 
 // workspaceSettingsDigest fingerprints the files' content keyed by their path
@@ -218,32 +363,84 @@ func WorkspaceDefinitionPaths(workspace string) []string {
 // expires the moment any file changes.
 func workspaceSettingsDigest(workspace string, files []string) string {
 	h := sha256.New()
+	boundary := workspaceTrustBoundary(workspace)
 	for _, p := range files {
-		// Skip non-regular files (a symlink to /dev/zero or a FIFO would hang or
-		// grow unbounded here, before the user approves anything). This runs on
-		// the same paths the loaders read, so RegularConfigFile gates both.
-		st, err := os.Stat(p)
-		if err != nil || !st.Mode().IsRegular() {
+		st, err := os.Lstat(p)
+		if err != nil {
 			continue
 		}
 		key := p
 		if rel, err := filepath.Rel(workspace, p); err == nil {
 			key = filepath.ToSlash(rel)
 		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			target, _ := os.Readlink(p)
+			fmt.Fprintf(h, "%s\x00symlink\x00%s\x00", key, target)
+			continue
+		}
+		if !st.Mode().IsRegular() {
+			fmt.Fprintf(h, "%s\x00mode\x00%d\x00", key, st.Mode())
+			continue
+		}
+		resolved, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			fmt.Fprintf(h, "%s\x00unresolved\x00", key)
+			continue
+		}
+		resolved, err = filepath.Abs(resolved)
+		if err != nil || !settingsPathWithin(boundary, resolved) {
+			fmt.Fprintf(h, "%s\x00outside-boundary\x00", key)
+			continue
+		}
+		resolvedInfo, err := os.Stat(resolved)
+		if err != nil || !resolvedInfo.Mode().IsRegular() {
+			fmt.Fprintf(h, "%s\x00not-regular\x00", key)
+			continue
+		}
 		// Fold in the full size, not just the bytes hashed: the read is capped so a
 		// pathologically large file can't exhaust memory, but hashing the size too
 		// means a change past the cap (or a size change) still expires the approval.
-		fmt.Fprintf(h, "%s\x00%d\x00", key, st.Size())
-		if f, err := os.Open(p); err == nil {
-			_, _ = io.Copy(h, io.LimitReader(f, maxDigestReadBytes))
+		readLimit := int64(maxDigestReadBytes)
+		if isWorkspaceSkillDefinition(p) {
+			if resolvedInfo.Size() > maxWorkspaceSkillFileBytes {
+				fmt.Fprintf(h, "%s\x00%d\x00oversized-skill\x00", key, resolvedInfo.Size())
+				continue
+			}
+			readLimit = maxWorkspaceSkillFileBytes
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00", key, resolvedInfo.Size())
+		if f, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+			openedInfo, statErr := f.Stat()
+			if statErr == nil && openedInfo.Mode().IsRegular() && os.SameFile(resolvedInfo, openedInfo) {
+				_, _ = io.Copy(h, io.LimitReader(f, readLimit))
+			} else {
+				fmt.Fprintf(h, "changed-before-read\x00")
+			}
 			f.Close()
 		}
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+func workspaceTrustBoundary(workspace string) string {
+	roots := workspaceSkillRoots(workspace)
+	if len(roots) == 0 {
+		return workspace
+	}
+	return workspaceSkillBoundary(roots[len(roots)-1])
+}
+
+func isWorkspaceSkillDefinition(path string) bool {
+	path = filepath.ToSlash(filepath.Clean(path))
+	return filepath.Base(path) == "SKILL.md" && strings.Contains(path, "/.agents/skills/")
+}
+
 // maxDigestReadBytes caps how much of any one config file the trust digest reads.
 const maxDigestReadBytes = 8 << 20
+
+// Keep this aligned with pw code's SKILL.md loader. Together with the bounded
+// definition count, it caps pre-approval skill reads at 128 MiB.
+const maxWorkspaceSkillFileBytes int64 = 64 << 10
 
 // WorkspaceTrusted reports whether the workspace's settings files may be
 // applied: only when the user approved exactly their current content.

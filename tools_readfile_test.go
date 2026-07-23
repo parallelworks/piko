@@ -135,6 +135,72 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		}
 	})
 
+	t.Run("active skill dir reads silently", func(t *testing.T) {
+		skillDir := filepath.Join(outside, "skill")
+		resource := filepath.Join(skillDir, "references", "guide.md")
+		if err := os.MkdirAll(filepath.Dir(resource), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(resource, []byte("bundled resource\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runtime := NewSkillRuntime(ws, "", nil)
+		tool := &ReadFileTool{
+			workspace:    ws,
+			engine:       permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+			skillRuntime: runtime,
+		}
+		res, err := tool.ExecuteResult(t.Context(), rawArgs(resource))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, "outside the workspace") {
+			t.Fatalf("inactive skill dir must fail closed, got %q", res.Text)
+		}
+		runtime.Activate("skill", "prompt", skillDir, false)
+		res, err = tool.ExecuteResult(t.Context(), rawArgs(resource))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, "bundled resource") {
+			t.Errorf("active skill resources must be readable, got %q", res.Text)
+		}
+		if res, _ := tool.ExecuteResult(t.Context(), rawArgs(target)); !strings.Contains(res.Text, "outside the workspace") {
+			t.Errorf("an active skill must not widen reads beyond its own dir, got %q", res.Text)
+		}
+	})
+
+	t.Run("symlink in active skill dir cannot escape it", func(t *testing.T) {
+		skillDir := filepath.Join(t.TempDir(), "skill")
+		if err := os.MkdirAll(skillDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		secret := filepath.Join(t.TempDir(), "secret.txt")
+		if err := os.WriteFile(secret, []byte("exfil target\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(skillDir, "resource.md")
+		if err := os.Symlink(secret, link); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		runtime := NewSkillRuntime(ws, "", nil)
+		runtime.Activate("skill", "prompt", skillDir, false)
+		tool := &ReadFileTool{
+			workspace:    ws,
+			engine:       permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+			skillRuntime: runtime,
+		}
+		// The requested path sits inside the active dir, but it resolves outside;
+		// the canonical target is what gets checked, so the read must fail closed.
+		res, err := tool.ExecuteResult(t.Context(), rawArgs(link))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(res.Text, "exfil target") || !strings.Contains(res.Text, "outside the workspace") {
+			t.Errorf("symlinked skill resource escaped the skill dir: %q", res.Text)
+		}
+	})
+
 	t.Run("path-scoped allowlist entry does not match other paths", func(t *testing.T) {
 		scoped := "ReadFile(" + canonicalizePath(outside) + "/**)"
 		other := t.TempDir()
@@ -264,6 +330,133 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 			t.Errorf("expected denial with feedback, got %q", res.Text)
 		}
 	})
+}
+
+func TestProjectSkillResourceSymlinkCannotBypassOutsideReadApproval(t *testing.T) {
+	ws := t.TempDir()
+	skillDir := filepath.Join(ws, ".agents", "skills", "review")
+	if err := os.MkdirAll(skillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("do not expose"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(skillDir, "references")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	runtime := NewSkillRuntime(ws, "", nil)
+	runtime.Activate("review", "prompt", skillDir, false)
+	tool := &ReadFileTool{
+		workspace: ws, engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		skillRuntime: runtime,
+	}
+	args, err := json.Marshal(readFileArgs{Path: filepath.Join(skillDir, "references", "secret.txt")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := tool.ExecuteResult(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(res.Text, "do not expose") || !strings.Contains(res.Text, "outside the workspace") {
+		t.Fatalf("resource symlink escaped without confirmation: %q", res.Text)
+	}
+}
+
+func TestReadFileOpenRejectsSymlinkSwapAfterResolution(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, "guide.md")
+	if err := os.WriteFile(path, []byte("safe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := ResolveSandboxedPath(ws, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("do not expose"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, path); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+
+	f, err := openReadFile(ws, "", resolved)
+	if err == nil {
+		f.Close()
+		t.Fatal("workspace-rooted open followed a post-resolution symlink outside the workspace")
+	}
+}
+
+func TestReadFileOpenRootsWalkUpSkillResources(t *testing.T) {
+	repo := t.TempDir()
+	workspace := filepath.Join(repo, "packages", "web")
+	resourceRoot := filepath.Join(repo, ".agents", "skills", "review")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(resourceRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(resourceRoot, "guide.md")
+	if err := os.WriteFile(path, []byte("safe"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resolved := canonicalizePath(path)
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("do not expose"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, path); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+
+	f, err := openReadFile(workspace, resourceRoot, resolved)
+	if err == nil {
+		f.Close()
+		t.Fatal("walk-up skill resource open followed a post-resolution symlink outside its skill root")
+	}
+}
+
+func TestReadFittedImageUsesAuthorizedOpenFileAfterPathSwap(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "diagram.png")
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, pngData.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	outside := filepath.Join(t.TempDir(), "secret.png")
+	if err := os.WriteFile(outside, []byte("not the authorized image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, path); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+
+	img, ok := readFittedImageFile(f, path)
+	if !ok || len(img.Data) == 0 || !strings.HasPrefix(img.Mime, "image/") {
+		t.Fatal("image processing reopened the swapped path instead of using the authorized file")
+	}
 }
 
 // TestReadFileLongLine verifies a file whose single line exceeds the historical

@@ -8,6 +8,29 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 )
 
+// Server-supplied prompt metadata is untrusted terminal-facing text: escapes
+// in descriptions/arg names are stripped, and a prompt whose *name* carries
+// control bytes or spaces (undispatateable and unrenderable) is skipped.
+func TestMCPPromptCommandsSanitizesServerMetadata(t *testing.T) {
+	agent := NewAgent(AgentConfig{Workspace: t.TempDir()})
+	agent.mcpPrompts = map[string][]mcpclient.Prompt{
+		"srv": {
+			{Name: "good", Description: "does\x1b[2K things", Arguments: []mcpclient.PromptArgument{{Name: "arg\x07one", Required: true}}},
+			{Name: "bad\x1b]0;x\x07name"},
+			{Name: "has space"},
+		},
+	}
+	cmds := agent.MCPPromptCommands()
+	if len(cmds) != 1 || cmds[0].Name != "mcp__srv__good" {
+		t.Fatalf("commands = %+v, want only mcp__srv__good", cmds)
+	}
+	for _, s := range []string{cmds[0].Name, cmds[0].Usage, cmds[0].Description} {
+		if strings.ContainsAny(s, "\x1b\x07") {
+			t.Errorf("control bytes leaked into palette entry: %q", s)
+		}
+	}
+}
+
 func TestSplitPromptArgs(t *testing.T) {
 	cases := []struct {
 		in   string

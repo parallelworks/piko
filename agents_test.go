@@ -184,7 +184,7 @@ func TestLoadCustomCommandsFollowsSymlinkedUserDir(t *testing.T) {
 	if len(dirs) == 0 {
 		t.Skip("no user-level command dir")
 	}
-	userDir := dirs[0]
+	userDir := dirs[0].dir
 	_ = os.RemoveAll(userDir) // ConfigFileFor may have created it; replace with a symlink
 	real := t.TempDir()
 	if err := os.WriteFile(filepath.Join(real, "deploy.md"), []byte("deploy body"), 0o644); err != nil {
