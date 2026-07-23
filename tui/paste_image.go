@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -46,9 +47,9 @@ var clipboardReadText = clipboard.ReadAll
 
 // pasteImageCmd reads the clipboard off the UI thread: an image when present,
 // otherwise falling back to text so ctrl+v still pastes like the textarea did.
-func pasteImageCmd() tea.Cmd {
+func pasteImageCmd(ctx context.Context) tea.Cmd {
 	return func() tea.Msg {
-		data, mime, err := lib.ReadClipboardImage()
+		data, mime, err := lib.ReadClipboardImage(ctx)
 		if err == nil {
 			return clipboardImageMsg{data: data, mime: mime}
 		}

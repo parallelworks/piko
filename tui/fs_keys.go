@@ -284,7 +284,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// pasteImageCmd falls back to the text clipboard itself.
 		switch m.state {
 		case stateReady, stateStreaming, stateToolExec:
-			return m, pasteImageCmd()
+			return m, pasteImageCmd(m.ctx)
 		}
 		return m, nil
 
