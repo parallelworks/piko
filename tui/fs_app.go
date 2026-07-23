@@ -159,11 +159,6 @@ func NewFullscreenModel(cfg Config) FSModel {
 
 	vp := viewport.New()
 
-	baseCtx := cfg.Ctx
-	if baseCtx == nil {
-		baseCtx = context.Background()
-	}
-
 	initialState := stateReady
 	var picker *sessionPicker
 	if cfg.ResumePicker {
@@ -192,7 +187,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 			reduceMotion: cfg.Agent.ReduceMotionEnabled(),
 		},
 		client:        cfg.Client,
-		ctx:           baseCtx,
+		ctx:           cfg.Ctx,
 		banner:        cfg.Banner,
 		workspace:     cfg.Workspace,
 		state:         initialState,

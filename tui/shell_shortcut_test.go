@@ -48,7 +48,7 @@ func TestIsShellPrefix(t *testing.T) {
 
 func TestBangSubmitEntersShellExec(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits"}
-	m := NewFullscreenModel(Config{Agent: agent})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateReady
 
@@ -75,7 +75,7 @@ func TestBangSubmitEntersShellExec(t *testing.T) {
 }
 
 func TestBareBangIsANoOp(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateReady
 
@@ -104,7 +104,7 @@ func TestRunShellCmdInvokesAgent(t *testing.T) {
 }
 
 func TestShellResultReturnsToReady(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateShellExec
 	m.shellCommand = "echo hi"
@@ -121,7 +121,7 @@ func TestShellResultReturnsToReady(t *testing.T) {
 }
 
 func TestStaleShellResultIgnoredAfterInterrupt(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateReady // already interrupted back to ready
 	m.shellGen = 1
@@ -140,7 +140,7 @@ func TestStaleShellResultIgnoredAfterInterrupt(t *testing.T) {
 // race: a late result from the interrupted command must not be applied to (and
 // cancel) the newer one that is now running.
 func TestStaleShellResultNotMisroutedToNewCommand(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	// A second command is now running (gen 2); the first (gen 1) was interrupted.
 	m.state = stateShellExec
@@ -163,7 +163,7 @@ func TestStaleShellResultNotMisroutedToNewCommand(t *testing.T) {
 }
 
 func TestEscInterruptsShellExec(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateShellExec
 	m.shellCommand = "sleep 100"

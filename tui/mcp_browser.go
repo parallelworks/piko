@@ -46,16 +46,16 @@ type MCPToolInfo struct {
 // mcpRefreshMsg re-reads MCP server state after an action (reconnect/disable).
 type mcpRefreshMsg struct{}
 
-func mcpReconnectCmd(agent AgentRunner, name string) tea.Cmd {
+func mcpReconnectCmd(ctx context.Context, agent AgentRunner, name string) tea.Cmd {
 	return func() tea.Msg {
-		agent.ReconnectMCPServer(name)
+		agent.ReconnectMCPServer(ctx, name)
 		return mcpRefreshMsg{}
 	}
 }
 
-func mcpSetEnabledCmd(agent AgentRunner, name string, enabled bool) tea.Cmd {
+func mcpSetEnabledCmd(ctx context.Context, agent AgentRunner, name string, enabled bool) tea.Cmd {
 	return func() tea.Msg {
-		agent.SetMCPServerEnabled(name, enabled)
+		agent.SetMCPServerEnabled(ctx, name, enabled)
 		return mcpRefreshMsg{}
 	}
 }
@@ -143,7 +143,7 @@ func (m FSModel) handleMCPSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.pageTranscript(msg.String()) {
 		return m, nil
 	}
-	closed, cmd := m.mcp.handleKey(msg, m.agent)
+	closed, cmd := m.mcp.handleKey(m.ctx, msg, m.agent)
 	if closed {
 		m.state = stateReady
 		m.textarea.Focus()
@@ -153,7 +153,7 @@ func (m FSModel) handleMCPSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // handleKey drives the browser; closed reports it should be dismissed.
-func (b *mcpBrowser) handleKey(msg tea.KeyPressMsg, agent AgentRunner) (closed bool, cmd tea.Cmd) {
+func (b *mcpBrowser) handleKey(ctx context.Context, msg tea.KeyPressMsg, agent AgentRunner) (closed bool, cmd tea.Cmd) {
 	switch msg.String() {
 	case "esc", "left", "h":
 		if b.depth > 0 {
@@ -204,7 +204,7 @@ func (b *mcpBrowser) handleKey(msg tea.KeyPressMsg, agent AgentRunner) (closed b
 			b.depth = 1
 			return false, nil
 		case 1:
-			return false, b.activateAction(agent)
+			return false, b.activateAction(ctx, agent)
 		case 2:
 			if len(b.currentTools()) > 0 {
 				b.depth = 3
@@ -216,7 +216,7 @@ func (b *mcpBrowser) handleKey(msg tea.KeyPressMsg, agent AgentRunner) (closed b
 	return false, nil
 }
 
-func (b *mcpBrowser) activateAction(agent AgentRunner) tea.Cmd {
+func (b *mcpBrowser) activateAction(ctx context.Context, agent AgentRunner) tea.Cmd {
 	s := b.current()
 	if s == nil {
 		return nil
@@ -235,15 +235,15 @@ func (b *mcpBrowser) activateAction(agent AgentRunner) tea.Cmd {
 	case "Reconnect":
 		s.Connecting, s.Connected, s.Disabled, s.Err, s.Tools = true, false, false, "", nil
 		b.actionCursor = 0
-		return mcpReconnectCmd(agent, s.Name)
+		return mcpReconnectCmd(ctx, agent, s.Name)
 	case "Enable":
 		s.Connecting, s.Connected, s.Disabled, s.Err, s.Tools = true, false, false, "", nil
 		b.actionCursor = 0
-		return mcpSetEnabledCmd(agent, s.Name, true)
+		return mcpSetEnabledCmd(ctx, agent, s.Name, true)
 	case "Disable":
 		s.Connecting, s.Connected, s.Disabled, s.Err, s.Tools = false, false, true, "", nil
 		b.actionCursor = 0
-		return mcpSetEnabledCmd(agent, s.Name, false)
+		return mcpSetEnabledCmd(ctx, agent, s.Name, false)
 	}
 	return nil
 }

@@ -143,7 +143,7 @@ func TestSessionPickerSelected(t *testing.T) {
 
 func newPickerModel(t *testing.T, agent *stubAgent, all []SessionInfo) FSModel {
 	t.Helper()
-	m := NewFullscreenModel(Config{Agent: agent})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 120, 30)
 	m.state = stateSessionSelect
 	m.sessionPicker = newSessionPicker(all, "")

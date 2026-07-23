@@ -144,8 +144,8 @@ type AgentRunner interface {
 
 	// MCP server management for the /mcp browser.
 	MCPServers() []MCPServerInfo
-	ReconnectMCPServer(name string)
-	SetMCPServerEnabled(name string, enabled bool)
+	ReconnectMCPServer(ctx context.Context, name string)
+	SetMCPServerEnabled(ctx context.Context, name string, enabled bool)
 	// MCPPromptCommands returns palette entries for connected servers' prompts.
 	MCPPromptCommands() []SlashCommandInfo
 	// ResolveMCPPrompt renders the MCP prompt behind /mcp__<server>__<prompt>

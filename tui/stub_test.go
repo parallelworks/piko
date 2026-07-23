@@ -208,10 +208,10 @@ func (s *stubAgent) SearchFiles(query string) []string {
 }
 
 func (s *stubAgent) MCPServers() []MCPServerInfo { return s.mcpServers }
-func (s *stubAgent) ReconnectMCPServer(name string) {
+func (s *stubAgent) ReconnectMCPServer(_ context.Context, name string) {
 	s.reconnected = append(s.reconnected, name)
 }
-func (s *stubAgent) SetMCPServerEnabled(name string, enabled bool) {
+func (s *stubAgent) SetMCPServerEnabled(_ context.Context, name string, enabled bool) {
 	if s.enabled == nil {
 		s.enabled = map[string]bool{}
 	}

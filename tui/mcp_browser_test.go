@@ -20,7 +20,7 @@ func TestMCPBrowserFitsTerminal(t *testing.T) {
 			Description: "a long description that should wrap across a narrow terminal window without overflowing the width",
 		}
 	}
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mcpServers: []MCPServerInfo{{Name: "s", Connected: true, Tools: tools}}}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mcpServers: []MCPServerInfo{{Name: "s", Connected: true, Tools: tools}}}})
 	m = sizedFS(t, m, 40, 12)
 	m.mcp.servers = m.agent.MCPServers()
 	m.state = stateMCPSelect
@@ -45,7 +45,7 @@ func TestMCPBrowserFitsTerminal(t *testing.T) {
 // TestMCPBrowserHasPanelSeparator asserts the /mcp footer leads with the same
 // accent rule as the other pickers, so the panels read consistently.
 func TestMCPBrowserHasPanelSeparator(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mcpServers: []MCPServerInfo{{Name: "s", Connected: true}}}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mcpServers: []MCPServerInfo{{Name: "s", Connected: true}}}})
 	m = sizedFS(t, m, 80, 24)
 	m.mcp.servers = m.agent.MCPServers()
 	m.state = stateMCPSelect
@@ -74,7 +74,7 @@ func TestMCPBrowserNavigation(t *testing.T) {
 		}},
 		{Name: "beta", Err: "boom"},
 	}
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mcpServers: servers}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mcpServers: servers}})
 	m.width = 100 // width-aware views need a known terminal width (normally set by WindowSizeMsg)
 	m.mcp.servers = servers
 	m.state = stateMCPSelect
@@ -151,7 +151,7 @@ func TestMCPBrowserFailedServerDetail(t *testing.T) {
 		{Name: "alpha", Connected: true, Tools: []MCPToolInfo{{Name: "x", FullName: "mcp__alpha__x"}}},
 		{Name: "broken", Err: "connect: dial tcp: connection refused"},
 	}
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mcpServers: servers}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mcpServers: servers}})
 	m.width = 100
 	m.mcp.servers = servers
 	m.state = stateMCPSelect
@@ -183,7 +183,7 @@ func TestMCPBrowserActions(t *testing.T) {
 		stub := &stubAgent{mcpServers: []MCPServerInfo{
 			{Name: "alpha", Connected: true, Tools: []MCPToolInfo{{Name: "x", FullName: "mcp__alpha__x"}}},
 		}}
-		m := NewFullscreenModel(Config{Agent: stub})
+		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 		m.width = 100
 		m.mcp.servers = append([]MCPServerInfo(nil), stub.mcpServers...)
 		m.state = stateMCPSelect
@@ -246,7 +246,7 @@ func TestFSMCPBrowser(t *testing.T) {
 		{Name: "alpha", Connected: true, Tools: []MCPToolInfo{{Name: "do_x", FullName: "mcp__alpha__do_x"}}},
 		{Name: "beta", Err: "boom"},
 	}
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits", mcpServers: servers}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mcpServers: servers}})
 	m = sizedFS(t, m, 80, 24)
 
 	// /mcp opens the interactive browser instead of the plain-text handler.
@@ -282,7 +282,7 @@ func TestFSMCPBrowser(t *testing.T) {
 // A healthy MCP connection is silent (status lives in /mcp, ecosystem parity);
 // only a failed server announces itself.
 func TestFSMCPStatusNotice(t *testing.T) {
-	m := NewFullscreenModel(Config{Agent: &stubAgent{mode: "accept-edits"}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	mm, _ := m.Update(MCPStatusMsg{Server: "alpha", ToolCount: 3})
 	m = mm.(FSModel)
@@ -298,7 +298,7 @@ func TestFSMCPStatusNotice(t *testing.T) {
 
 func TestMCPPromptCommandDispatch(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", promptText: "Review PR 456"}
-	m := NewFullscreenModel(Config{Agent: stub})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 
 	// Connecting a server merges its prompts into the palette.

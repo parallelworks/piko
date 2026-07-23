@@ -516,7 +516,7 @@ func (a *Agent) currentMCPGen(name string) int {
 // ReconnectMCPServer re-attempts the connection to one server, replacing its
 // tools (blocking). A newer superseding action discards the result and closes
 // the freshly opened session.
-func (a *Agent) ReconnectMCPServer(name string) {
+func (a *Agent) ReconnectMCPServer(ctx context.Context, name string) {
 	if a.mcpManager == nil {
 		return
 	}
@@ -528,17 +528,17 @@ func (a *Agent) ReconnectMCPServer(name string) {
 	}
 	a.mcpMu.Unlock()
 
-	a.connectServerGuarded(context.Background(), name, gen, nil)
+	a.connectServerGuarded(ctx, name, gen, nil)
 }
 
 // SetMCPServerEnabled disables a server (closing its session and removing its
 // tools) or re-enables it (reconnecting).
-func (a *Agent) SetMCPServerEnabled(name string, enabled bool) {
+func (a *Agent) SetMCPServerEnabled(ctx context.Context, name string, enabled bool) {
 	if a.mcpManager == nil {
 		return
 	}
 	if enabled {
-		a.ReconnectMCPServer(name)
+		a.ReconnectMCPServer(ctx, name)
 		return
 	}
 	a.nextMCPGen(name) // supersede any in-flight reconnect

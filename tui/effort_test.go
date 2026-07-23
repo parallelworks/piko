@@ -198,7 +198,7 @@ func TestEffortCloudFillsPanel(t *testing.T) {
 
 func TestEffortWaveLoop(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", effort: "max"}
-	m := NewFullscreenModel(Config{Agent: agent})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 100, 30)
 
 	updated, cmd := m.submitMessage("/effort")
@@ -234,7 +234,7 @@ func TestEffortWaveLoop(t *testing.T) {
 
 func TestEffortWaveReduceMotion(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", effort: "max", reduceMotion: true}
-	m := NewFullscreenModel(Config{Agent: agent})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 100, 30)
 
 	_, cmd := m.submitMessage("/effort")
@@ -245,7 +245,7 @@ func TestEffortWaveReduceMotion(t *testing.T) {
 
 func TestEffortSliderOpenAdjustConfirm(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", effort: "medium", supportedEfforts: []string{"low", "medium", "high"}}
-	m := NewFullscreenModel(Config{Agent: agent})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 100, 30)
 
 	updated, _ := m.submitMessage("/effort")
@@ -295,7 +295,7 @@ func TestEffortSliderOpenAdjustConfirm(t *testing.T) {
 
 func TestEffortSliderRepresentsUnsupportedActiveLevel(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", effort: "xhigh", supportedEfforts: []string{"low", "medium", "high"}}
-	m := NewFullscreenModel(Config{Agent: agent})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 100, 30)
 
 	updated, _ := m.submitMessage("/effort")
@@ -316,7 +316,7 @@ func TestEffortSliderRepresentsUnsupportedActiveLevel(t *testing.T) {
 
 func TestEffortSliderUnknownModelOffersFullVocabulary(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", effort: "high"}
-	m := NewFullscreenModel(Config{Agent: agent})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 100, 30)
 
 	updated, _ := m.submitMessage("/effort")
@@ -331,7 +331,7 @@ func TestEffortSliderUnknownModelOffersFullVocabulary(t *testing.T) {
 
 func TestEffortSliderEscCancels(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", effort: "low"}
-	m := NewFullscreenModel(Config{Agent: agent})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 100, 30)
 
 	updated, _ := m.submitMessage("/effort")
@@ -354,7 +354,7 @@ func TestEffortSliderEscCancels(t *testing.T) {
 
 func TestStatusLineShowsEffort(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", effort: "high"}
-	m := NewFullscreenModel(Config{Agent: agent})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 100, 30)
 
 	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "effort: high") {
@@ -382,7 +382,7 @@ func TestStatusLineShowsEffort(t *testing.T) {
 
 func TestEffortWashCoversStatusLine(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", effort: "max"}
-	m := NewFullscreenModel(Config{Agent: agent})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 100, 30)
 
 	updated, _ := m.submitMessage("/effort")
@@ -402,7 +402,7 @@ func TestEffortWashCoversStatusLine(t *testing.T) {
 
 func TestEffortInlineArgBypassesSlider(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits"}
-	m := NewFullscreenModel(Config{Agent: agent})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 100, 30)
 
 	updated, _ := m.submitMessage("/effort high")
