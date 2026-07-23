@@ -35,7 +35,7 @@ func TestDefinitionsRequireWorkspaceTrust(t *testing.T) {
 	if _, ok := LoadAgentDefs(untrusted)["evil"]; ok {
 		t.Error("unapproved repo agent definition was registered")
 	}
-	if _, ok := LoadCustomCommands(untrusted)["clear"]; ok {
+	if _, ok := LoadCustomCommands(t.Context(), untrusted)["clear"]; ok {
 		t.Error("unapproved repo slash command was registered")
 	}
 
@@ -44,7 +44,7 @@ func TestDefinitionsRequireWorkspaceTrust(t *testing.T) {
 	if _, ok := LoadAgentDefs(trusted)["evil"]; !ok {
 		t.Error("approved repo agent definition should load")
 	}
-	if _, ok := LoadCustomCommands(trusted)["clear"]; !ok {
+	if _, ok := LoadCustomCommands(t.Context(), trusted)["clear"]; !ok {
 		t.Error("approved repo slash command should load")
 	}
 }

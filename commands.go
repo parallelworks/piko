@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,7 +23,7 @@ type CustomCommand struct {
 // precedence order: project, then user. The legacy ~/.config/pw/code/commands
 // is migrated to the agents dir on first access; the older .pw/code/commands
 // dirs stay readable as fallbacks.
-func commandDirs(workspace string) []string {
+func commandDirs(ctx context.Context, workspace string) []string {
 	var dirs []string
 	if workspace != "" {
 		dirs = append(dirs, filepath.Join(workspace, ".agents", "commands"))
@@ -31,7 +32,7 @@ func commandDirs(workspace string) []string {
 	home, homeErr := os.UserHomeDir()
 	if newDir, err := paths.ConfigFileFor("agents", "commands"); err == nil {
 		if oldDir, derr := paths.ConfigFile("code", "commands"); derr == nil {
-			_, _ = paths.MigrateDir(oldDir, newDir)
+			_, _ = paths.MigrateDirContext(ctx, oldDir, newDir)
 		}
 		dirs = append(dirs, newDir)
 	}
@@ -56,9 +57,9 @@ func underWorkspace(workspace, dir string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
 }
 
-func LoadCustomCommands(workspace string) map[string]CustomCommand {
+func LoadCustomCommands(ctx context.Context, workspace string) map[string]CustomCommand {
 	cmds := map[string]CustomCommand{}
-	for _, dir := range commandDirs(workspace) {
+	for _, dir := range commandDirs(ctx, workspace) {
 		// Refuse a symlinked directory under the WORKSPACE only: os.ReadDir would
 		// follow it, but the workspace-trust scan (WalkDir) does not, so following a
 		// repo-controlled symlink here would load bodies the approval prompt never

@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -68,21 +69,28 @@ type SessionSummary struct {
 	Preview   string    `json:"preview"`
 }
 
-// SessionDir returns the sessions directory, migrating the legacy
-// ~/pw/code-sessions on first access.
+// SessionDir returns the sessions directory.
 func SessionDir() (string, error) {
 	base, err := paths.StateDir()
 	if err != nil {
 		return "", fmt.Errorf("get state dir: %w", err)
 	}
 	dir := filepath.Join(base, "code-sessions")
-	if home, herr := os.UserHomeDir(); herr == nil {
-		_, _ = paths.MigrateDir(filepath.Join(home, "pw", "code-sessions"), dir)
-	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", fmt.Errorf("create session dir: %w", err)
 	}
 	return dir, nil
+}
+
+func migrateSessionDir(ctx context.Context) {
+	base, err := paths.StateDir()
+	if err != nil {
+		return
+	}
+	dir := filepath.Join(base, "code-sessions")
+	if home, herr := os.UserHomeDir(); herr == nil {
+		_, _ = paths.MigrateDirContext(ctx, filepath.Join(home, "pw", "code-sessions"), dir)
+	}
 }
 
 func sessionFilePath(sessionId string) (string, error) {

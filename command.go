@@ -321,6 +321,7 @@ func run(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	migrateSessionDir(cmd.Context())
 
 	// --resume with no argument opens the interactive session picker.
 	resumePicker := flagResume == resumePickSentinel
@@ -612,7 +613,7 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 func runInteractive(ctx context.Context, rc runConfig) error {
 	var prog *tea.Program
 
-	customCmds := LoadCustomCommands(rc.defsWorkspace)
+	customCmds := LoadCustomCommands(ctx, rc.defsWorkspace)
 
 	agentCfg := AgentConfig{
 		Client:                 rc.client,
