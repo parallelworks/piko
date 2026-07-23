@@ -3809,6 +3809,27 @@ func TestFSCtrlXStopsBackgroundChildren(t *testing.T) {
 	}
 }
 
+func TestFSSubagentFailureUsesFailedLabels(t *testing.T) {
+	stub := &stubAgent{
+		mode:          "accept-edits",
+		subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}},
+	}
+	m := NewFullscreenModel(Config{Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "audit", Background: true})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "provider overloaded", IsError: true})
+	m = next.(FSModel)
+
+	if got := m.sessionByID["task-1"].activity; got != "Failed (provider overloaded)" {
+		t.Fatalf("failed child activity = %q", got)
+	}
+	rendered := strings.Join(m.subBlocks["task-1"].render(80), "\n")
+	if !strings.Contains(rendered, "Failed (provider overloaded)") || strings.Contains(rendered, "Done (provider overloaded)") {
+		t.Fatalf("failed task rendered as:\n%s", rendered)
+	}
+}
+
 // x on a finished child dismisses its row (it must not relabel a Done agent
 // "interrupted"); the child stays registered for task_id follow-ups and its
 // row returns if it runs again. x on a running child still stops it in place.

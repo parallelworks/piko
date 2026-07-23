@@ -3,6 +3,7 @@ package code
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -21,12 +22,39 @@ type AgentDef struct {
 	Model          string   // model override; empty = inherit
 	PermissionMode string   // requested mode; clamped to never exceed the parent's
 	Isolation      string   // "worktree" runs the child in a temporary git worktree
-	MaxTurns       int      // agentic iteration cap per delegated task; 0 = unlimited
+	MaxTurns       int      // agentic iteration cap; 0 = delegated default, negative = unlimited
+	TimeoutMinutes int      // delegated-turn timeout; 0 = default, negative = unlimited
 	Background     bool     // always run detached, even when asked for an inline result
 	Color          string   // switcher/task-list display color
 	InitialPrompt  string   // auto-submitted first turn when run as the main session
 	Prompt         string   // markdown body appended to the child's system prompt
 	Source         string
+}
+
+func builtInAgentDefs() map[string]AgentDef {
+	return map[string]AgentDef{
+		"default": {
+			Name:        "default",
+			Description: "General-purpose agent for complex research and multi-step implementation work.",
+			Color:       "blue",
+			Source:      "built-in",
+		},
+		"explore": {
+			Name:           "explore",
+			Description:    "Fast, read-only agent for searching code and explaining the codebase.",
+			Tools:          []string{"ReadFile", "GlobSearch", "GrepSearch"},
+			PermissionMode: "read-only",
+			Color:          "cyan",
+			Prompt:         "Search and read the codebase to answer the delegated question. Return concise findings with file paths and relevant symbols. Do not make edits.",
+			Source:         "built-in",
+		},
+	}
+}
+
+func withBuiltInAgentDefs(custom map[string]AgentDef) map[string]AgentDef {
+	defs := builtInAgentDefs()
+	maps.Copy(defs, custom)
+	return defs
 }
 
 // agentDefDirs returns the directories scanned for agent definitions, in
@@ -97,6 +125,7 @@ func ParseAgentDefsJSON(s string) (map[string]AgentDef, error) {
 		PermissionMode  string   `json:"permissionMode"`
 		Isolation       string   `json:"isolation"`
 		MaxTurns        int      `json:"maxTurns"`
+		TimeoutMinutes  int      `json:"timeoutMinutes"`
 		Background      bool     `json:"background"`
 		Color           string   `json:"color"`
 		InitialPrompt   string   `json:"initialPrompt"`
@@ -117,7 +146,8 @@ func ParseAgentDefsJSON(s string) (map[string]AgentDef, error) {
 			Name: name, Description: d.Description, Tools: d.Tools,
 			Disallowed: d.DisallowedTools, Model: d.Model,
 			PermissionMode: d.PermissionMode, Isolation: d.Isolation,
-			MaxTurns: d.MaxTurns, Background: d.Background, Color: d.Color,
+			MaxTurns: d.MaxTurns, TimeoutMinutes: d.TimeoutMinutes,
+			Background: d.Background, Color: d.Color,
 			InitialPrompt: d.InitialPrompt, Prompt: d.Prompt, Source: "--agents",
 		}
 	}
@@ -221,8 +251,12 @@ func parseAgentDefFile(fallbackName, content, source string) (AgentDef, bool) {
 			case "isolation":
 				def.Isolation = val
 			case "maxTurns":
-				if n, err := strconv.Atoi(val); err == nil && n > 0 {
+				if n, err := strconv.Atoi(val); err == nil && n != 0 {
 					def.MaxTurns = n
+				}
+			case "timeoutMinutes":
+				if n, err := strconv.Atoi(val); err == nil && n != 0 {
+					def.TimeoutMinutes = n
 				}
 			case "background":
 				def.Background = val == "true"

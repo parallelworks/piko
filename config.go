@@ -177,6 +177,12 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.SubagentConcurrency > 0 {
 		base.SubagentConcurrency = override.SubagentConcurrency
 	}
+	if override.SubagentMaxTurns != 0 {
+		base.SubagentMaxTurns = override.SubagentMaxTurns
+	}
+	if override.SubagentTimeoutMinutes != 0 {
+		base.SubagentTimeoutMinutes = override.SubagentTimeoutMinutes
+	}
 	// SessionRetentionDays is deliberately not merged: it is user-level policy
 	// over the global session store, and a repo-supplied value would silently
 	// delete transcripts from every workspace on the first launch inside it.

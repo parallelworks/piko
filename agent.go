@@ -61,18 +61,21 @@ type Agent struct {
 	approvedReadDirs  map[string]bool
 	approvedWriteDirs map[string]bool
 
-	depth            int    // 0 = root; children get parent depth + 1
-	maxSubagentDepth int    // configured Task nesting limit (subagentDepth setting; default 1)
-	parentRoot       *Agent // session root for depth > 0; owns the child registry and budget
-	spawnedBy        *Agent // the agent that spawned this child; only it may resume this child by task_id
+	depth                  int    // 0 = root; children get parent depth + 1
+	maxSubagentDepth       int    // configured Task nesting limit (subagentDepth setting; default 1)
+	subagentMaxTurns       int    // delegated default; 0 = ecosystem default, negative = unlimited
+	subagentTimeoutMinutes int    // delegated default; 0 = ecosystem default, negative = unlimited
+	parentRoot             *Agent // session root for depth > 0; owns the child registry and budget
+	spawnedBy              *Agent // the agent that spawned this child; only it may resume this child by task_id
 
-	agentDefs  map[string]AgentDef // custom subagent types selectable via subagent_type
-	agentColor string              // agent-type display color
-	isFork     bool                // child seeded with the parent conversation; forks cannot re-fork
-	onlyTools  []string            // agent-type tool restriction; survives registry rebuilds
-	denyTools  []string            // agent-type tool denylist; survives registry rebuilds
-	maxTurns   int                 // agentic iteration cap per turn (agent-type maxTurns)
-	interacted atomic.Bool         // a turn ran or a session was resumed this run; written from the TUI, turn, and Task goroutines
+	agentDefs   map[string]AgentDef // subagent types selectable via subagent_type
+	agentColor  string              // agent-type display color
+	isFork      bool                // child seeded with the parent conversation; forks cannot re-fork
+	onlyTools   []string            // agent-type tool restriction; survives registry rebuilds
+	denyTools   []string            // agent-type tool denylist; survives registry rebuilds
+	maxTurns    int                 // agentic iteration cap per turn (agent-type maxTurns)
+	turnTimeout time.Duration       // delegated-turn wall-clock limit; 0 = unlimited
+	interacted  atomic.Bool         // a turn ran or a session was resumed this run; written from the TUI, turn, and Task goroutines
 
 	customCommands map[string]CustomCommand
 
@@ -168,11 +171,14 @@ type AgentConfig struct {
 	OnlyTools        []string // restrict the agent to these tool names (agent-type scoping)
 	DenyTools        []string // remove these tool names (agent-type denylist)
 	MaxTurns         int      // agentic iteration cap per turn; 0 = unlimited
-	Color            string   // agent-type display color (switcher/task dots)
-	CompactAt        int64    // auto-compaction token threshold (0 = default)
-	MaxTurnTokens    int64    // per-turn token budget (0 = unlimited)
+	TurnTimeout      time.Duration
+	Color            string // agent-type display color (switcher/task dots)
+	CompactAt        int64  // auto-compaction token threshold (0 = default)
+	MaxTurnTokens    int64  // per-turn token budget (0 = unlimited)
 	// MaxConcurrentSubagents bounds simultaneous subagent tasks; 0 = default (10).
 	MaxConcurrentSubagents int
+	SubagentMaxTurns       int
+	SubagentTimeoutMinutes int
 	CustomCommands         map[string]CustomCommand
 	MCPServers             map[string]settings.MCPServerConfig
 	MCPConfigPath          string // settings file the MCP servers came from (for /mcp display)
@@ -196,37 +202,41 @@ func NewAgent(cfg AgentConfig) *Agent {
 	if maxDepth <= 0 {
 		maxDepth = 1
 	}
+	agentDefs := withBuiltInAgentDefs(cfg.AgentTypes)
 	a := &Agent{
-		client:           cfg.Client,
-		model:            cfg.Model,
-		effort:           cfg.Effort,
-		allocation:       cfg.Allocation,
-		workspace:        cfg.Workspace,
-		addDirs:          cfg.AddDirs,
-		engine:           permissions.NewEngine(cfg.Mode, permissions.NewAllowlist(cfg.AllowedTools)),
-		usage:            &UsageTracker{},
-		sessionId:        cfg.SessionId,
-		compactAt:        cfg.CompactAt,
-		maxTurnTokens:    cfg.MaxTurnTokens,
-		disableTools:     cfg.DisableTools,
-		disableToolsCfg:  cfg.DisableTools,
-		disableTask:      cfg.DisableTask || cfg.SubagentDepth >= maxDepth,
-		depth:            cfg.SubagentDepth,
-		maxSubagentDepth: maxDepth,
-		customCommands:   cfg.CustomCommands,
-		onContent:        cfg.OnContent,
-		onNotice:         cfg.OnNotice,
-		onToolStart:      cfg.OnToolStart,
-		onToolEnd:        cfg.OnToolEnd,
-		confirmDangerous: cfg.ConfirmDangerous,
-		askUser:          cfg.AskUser,
-		sendToMain:       cfg.SendToMain,
-		subagentSlots:    make(chan struct{}, slotCap),
-		agentDefs:        cfg.AgentTypes,
-		agentColor:       cfg.Color,
-		onlyTools:        cfg.OnlyTools,
-		denyTools:        cfg.DenyTools,
-		maxTurns:         cfg.MaxTurns,
+		client:                 cfg.Client,
+		model:                  cfg.Model,
+		effort:                 cfg.Effort,
+		allocation:             cfg.Allocation,
+		workspace:              cfg.Workspace,
+		addDirs:                cfg.AddDirs,
+		engine:                 permissions.NewEngine(cfg.Mode, permissions.NewAllowlist(cfg.AllowedTools)),
+		usage:                  &UsageTracker{},
+		sessionId:              cfg.SessionId,
+		compactAt:              cfg.CompactAt,
+		maxTurnTokens:          cfg.MaxTurnTokens,
+		disableTools:           cfg.DisableTools,
+		disableToolsCfg:        cfg.DisableTools,
+		disableTask:            cfg.DisableTask || cfg.SubagentDepth >= maxDepth,
+		depth:                  cfg.SubagentDepth,
+		maxSubagentDepth:       maxDepth,
+		subagentMaxTurns:       cfg.SubagentMaxTurns,
+		subagentTimeoutMinutes: cfg.SubagentTimeoutMinutes,
+		customCommands:         cfg.CustomCommands,
+		onContent:              cfg.OnContent,
+		onNotice:               cfg.OnNotice,
+		onToolStart:            cfg.OnToolStart,
+		onToolEnd:              cfg.OnToolEnd,
+		confirmDangerous:       cfg.ConfirmDangerous,
+		askUser:                cfg.AskUser,
+		sendToMain:             cfg.SendToMain,
+		subagentSlots:          make(chan struct{}, slotCap),
+		agentDefs:              agentDefs,
+		agentColor:             cfg.Color,
+		onlyTools:              cfg.OnlyTools,
+		denyTools:              cfg.DenyTools,
+		maxTurns:               cfg.MaxTurns,
+		turnTimeout:            cfg.TurnTimeout,
 		// Runtime directory approvals live on the agent, not the tools, so a
 		// registry rebuild (settings toggle, every subagent turn end) does not
 		// discard a "whitelist this directory for the session" grant. The maps
@@ -265,7 +275,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		ApprovedWriteDirs: a.approvedWriteDirs,
 		DisableTask:       a.disableTask,
 		ChildrenNestable:  a.childrenCanNest(),
-		AgentTypes:        cfg.AgentTypes,
+		AgentTypes:        agentDefs,
 		OnlyTools:         cfg.OnlyTools,
 		DenyTools:         cfg.DenyTools,
 		SendToMain:        a.sendToMain,
@@ -993,6 +1003,18 @@ func (e turnEmitter) notice(s string) {
 	}
 }
 
+const limitSummaryInstruction = `The agentic step limit has been reached. Do not call tools. Return a concise final response that summarizes completed work and evidence, then names any remaining work or uncertainty. Do not claim unfinished work was completed.`
+
+func withLimitSummaryInstruction(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
+	for i := range messages {
+		if messages[i].Role == "system" {
+			messages[i].Content = contentText(messages[i].Content) + "\n\n" + limitSummaryInstruction
+			return messages
+		}
+	}
+	return append([]parallelworks.ChatMessage{{Role: "system", Content: limitSummaryInstruction}}, messages...)
+}
+
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter, images []tui.ImageAttachment) (string, error) {
 	a.wake()            // a resumed hibernated child needs its conversation back first
 	a.waitMCPReady(ctx) // let fast MCP servers register before the first turn builds its tool list
@@ -1041,14 +1063,16 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		userMsgSaved = false
 	}
 
+	limitNoticeSent := false
 	for {
 		a.iterations++
-		if a.maxTurns > 0 && a.iterations > a.maxTurns {
-			msg := fmt.Sprintf("Turn stopped: maxTurns limit of %d reached.", a.maxTurns)
-			emit.notice("\n*" + msg + "*\n")
-			a.compactAndSave(ctx)
+		finalizing := a.maxTurns > 0 && a.iterations > a.maxTurns
+		if finalizing {
 			a.turnHitLimit = true
-			return msg, nil
+			if !limitNoticeSent {
+				emit.notice(fmt.Sprintf("\n*Agentic step limit of %d reached; requesting a final summary.*\n", a.maxTurns))
+				limitNoticeSent = true
+			}
 		}
 		if a.maxTurnTokens > 0 {
 			curIn, curOut := a.usage.ownSnapshot()
@@ -1062,13 +1086,16 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		}
 
 		toolDefs := a.currentTools().Definitions()
-		if a.toolsDisabled() {
+		if a.toolsDisabled() || finalizing {
 			toolDefs = nil
 		}
 		// Cloned, not aliased: the TUI goroutine can rewrite element fields
 		// mid-stream (SetModel's clearResponsesOutput, rebuildSystemPrompt),
 		// and the stream goroutine reads outgoing without the lock.
 		outgoing := a.snapshotMessages()
+		if finalizing {
+			outgoing = withLimitSummaryInstruction(outgoing)
+		}
 		sentImages := messagesHaveImages(outgoing)
 		effort := a.requestEffort()
 		result := collectStream(startTurnStream(ctx, a.currentClient(), a.Model(), outgoing, toolDefs, a.Allocation(), effort, a.modelUsesResponses(ctx)), emit.onChunk)
@@ -1131,17 +1158,20 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			Role:    "assistant",
 			Content: result.Content,
 		}
-		if len(result.ToolCalls) > 0 {
+		if len(result.ToolCalls) > 0 && !finalizing {
 			assistantMsg.ToolCalls = result.ToolCalls
 		}
-		if len(result.ResponsesOutput) > 0 {
+		if len(result.ResponsesOutput) > 0 && !finalizing {
 			assistantMsg.ResponsesOutput = result.ResponsesOutput
+		}
+		if finalizing && strings.TrimSpace(result.Content) == "" {
+			assistantMsg.Content = fmt.Sprintf("Agentic step limit of %d reached before a final summary was produced.", a.maxTurns)
 		}
 		a.appendMessage(assistantMsg)
 
-		if len(result.ToolCalls) == 0 {
+		if len(result.ToolCalls) == 0 || finalizing {
 			a.compactAndSave(ctx)
-			return result.Content, nil
+			return contentText(assistantMsg.Content), nil
 		}
 
 		pendingTokens := a.dispatchToolCalls(ctx, result.ToolCalls, emit)
@@ -1683,6 +1713,7 @@ func (a *Agent) Tools() *ToolRegistry {
 // AgentCallbacks holds callback functions for agent events.
 type AgentCallbacks struct {
 	OnContent   func(string)
+	OnNotice    func(string)
 	OnToolStart func(name string, args string)
 	OnToolEnd   func(name string, result string, isError bool)
 }
@@ -1690,6 +1721,7 @@ type AgentCallbacks struct {
 // SetCallbacks updates the agent's event callbacks.
 func (a *Agent) SetCallbacks(cb AgentCallbacks) {
 	a.onContent = cb.OnContent
+	a.onNotice = cb.OnNotice
 	a.onToolStart = cb.OnToolStart
 	a.onToolEnd = cb.OnToolEnd
 }

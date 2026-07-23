@@ -140,7 +140,7 @@ type collapsibleBlock interface {
 }
 
 // subagentItem renders a delegated Task as a nested block. Collapsed (default)
-// it shows a spinner + latest action while running, or a `Done` summary once
+// it shows a spinner + latest action while running, or a completion summary once
 // finished. Expanded (ctrl+o / click) it shows the full live activity feed so
 // the user can watch what the subagent is doing step by step.
 type subagentItem struct {
@@ -165,6 +165,13 @@ func (s *subagentItem) doneStyle() lipgloss.Style {
 		return errorStyle
 	}
 	return toolResultStyle
+}
+
+func (s *subagentItem) completionLabel() string {
+	if s.isError {
+		return "Failed"
+	}
+	return "Done"
 }
 
 func (s *subagentItem) spinner() string {
@@ -205,7 +212,7 @@ func (s *subagentItem) render(width int) []string {
 			out = append(out, prefixAt(i)+marker+toolResultStyle.Render(a))
 		}
 		if s.done {
-			out = append(out, prefixAt(len(s.actions))+s.doneStyle().Render("Done ("+s.summary+")"))
+			out = append(out, prefixAt(len(s.actions))+s.doneStyle().Render(s.completionLabel()+" ("+s.summary+")"))
 		} else if len(s.actions) == 0 {
 			out = append(out, gutter+s.spinner()+" "+toolResultStyle.Render("working"))
 		}
@@ -213,7 +220,7 @@ func (s *subagentItem) render(width int) []string {
 	}
 
 	if s.done {
-		return []string{header, gutter + s.doneStyle().Render("Done ("+s.summary+")")}
+		return []string{header, gutter + s.doneStyle().Render(s.completionLabel()+" ("+s.summary+")")}
 	}
 	action := s.latestAction
 	if action == "" {

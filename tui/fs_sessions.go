@@ -215,7 +215,11 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 	if child := m.session(id); child != nil {
 		desc = child.name
 		child.taskRunning = false
-		child.activity = "Done (" + summary + ")"
+		status := "Done"
+		if isError {
+			status = "Failed"
+		}
+		child.activity = status + " (" + summary + ")"
 		child.dirty = true
 		if child.id == m.activeID() {
 			m.reseedActiveFromHistory()

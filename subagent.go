@@ -15,6 +15,39 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
+const (
+	defaultSubagentMaxTurns = 30
+	defaultSubagentTimeout  = 10 * time.Minute
+)
+
+func effectiveSubagentMaxTurns(global, perAgent int) int {
+	maxTurns := global
+	if perAgent != 0 {
+		maxTurns = perAgent
+	}
+	if maxTurns < 0 {
+		return 0
+	}
+	if maxTurns == 0 {
+		return defaultSubagentMaxTurns
+	}
+	return maxTurns
+}
+
+func effectiveSubagentTimeout(global, perAgent int) time.Duration {
+	minutes := global
+	if perAgent != 0 {
+		minutes = perAgent
+	}
+	if minutes < 0 {
+		return 0
+	}
+	if minutes == 0 {
+		return defaultSubagentTimeout
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
 // SubagentRequest is one delegated sub-task handed to a child agent.
 type SubagentRequest struct {
 	ID          string
@@ -168,6 +201,9 @@ func (a *Agent) deliverPendingSubagentResults() int {
 		verb := "completed"
 		if r.err != nil {
 			body = "Error: " + r.err.Error()
+			if partial := strings.TrimSpace(r.content); partial != "" {
+				body += "\n\nPartial output:\n" + partial
+			}
 			verb = "failed"
 		}
 		content := fmt.Sprintf("[Background subagent %s (%s) %s]\n%s\n(pass %s as task_id for follow-up work in the same context)", r.id, desc, verb, body, r.id)
@@ -366,13 +402,9 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 }
 
 // availableSubagentTypes lists what subagent_type accepts. "fork" is always
-// valid and is not an agent definition, so a session with no custom types must
-// still be told about it rather than shown an empty list.
+// valid and is not an agent definition.
 func availableSubagentTypes(defs map[string]AgentDef) string {
 	names := slices.Sorted(maps.Keys(defs))
-	if len(names) == 0 {
-		return "the only available type is \"fork\" (no agent types are defined); omit subagent_type for a general-purpose subagent"
-	}
 	return "available types: " + strings.Join(append(names, "fork"), ", ")
 }
 
@@ -408,11 +440,15 @@ func childToolScope(parentOnly, parentDeny, defOnly, defDeny []string) (only, de
 // preservePartialOutput converts a provider failure that cut the child off
 // after it already produced text into a partial result with a note, so the
 // work isn't discarded. Cancellation (interrupt/stop) keeps its error.
-func preservePartialOutput(ctx context.Context, content string, err error, partial *strings.Builder) (string, error) {
-	if err == nil || ctx.Err() != nil || strings.TrimSpace(partial.String()) == "" {
+func preservePartialOutput(ctx context.Context, content string, err error, partial *strings.Builder, background bool) (string, error) {
+	if err == nil || errors.Is(ctx.Err(), context.Canceled) || strings.TrimSpace(partial.String()) == "" {
 		return content, err
 	}
-	return partial.String() + "\n\n[subagent cut off by an error before finishing its task: " + err.Error() + "]", nil
+	content = partial.String() + "\n\n[subagent cut off by an error before finishing its task: " + err.Error() + "]"
+	if background {
+		return content, err
+	}
+	return content, nil
 }
 
 // stoppedChildResult renders an inline child the user stopped from the switcher
@@ -536,9 +572,9 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	// cancel and mutate its callbacks/model only inside the acquired turn window
 	// (runChildTurn's setup hook) — otherwise a queued resume would overwrite the
 	// running turn's cancel and Stop would miss the turn actually in flight.
-	content, err := runChildTurn(root, child, childCtx, req, followUpFromMainMarker, func() {
+	content, err := runChildTurn(root, child, childCtx, req, followUpFromMainMarker, func(turnCtx context.Context) {
 		root.replaceSubagentCancel(req.ID, cancel)
-		child.SetInteractiveCallbacks(a.subagentConfirmFunc(childCtx, req, child), nil)
+		child.SetInteractiveCallbacks(a.subagentConfirmFunc(turnCtx, req, child), nil)
 		if req.Model != "" {
 			// A per-invocation model sticks: the child stays on it for later turns.
 			child.SetModel(req.Model)
@@ -560,6 +596,7 @@ type childSpec struct {
 	ceiling     permissions.Mode // most authority this child may reach; it tracks the parent below that
 	only, deny  []string
 	maxTurns    int
+	turnTimeout time.Duration
 	color       string
 	sessionId   string
 	epoch       int // the subagent epoch this child belongs to; a stale one's results are dropped
@@ -570,25 +607,28 @@ type childSpec struct {
 // connection multiplexes concurrent calls.
 func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	child := NewAgent(AgentConfig{
-		Client:           a.currentClient(),
-		Model:            spec.model,
-		Effort:           a.Effort(),
-		Allocation:       a.Allocation(),
-		Workspace:        spec.workspace,
-		Mode:             spec.mode,
-		AllowedTools:     a.AllowedRules(),
-		AddDirs:          a.addDirs,
-		CompactAt:        a.compactAt,
-		MaxTurnTokens:    a.maxTurnTokens,
-		SubagentDepth:    a.depth + 1,
-		MaxSubagentDepth: a.depthLimit(),
-		AgentTypes:       a.agentDefs,
-		OnlyTools:        spec.only,
-		DenyTools:        spec.deny,
-		MaxTurns:         spec.maxTurns,
-		Color:            agentColorOrAuto(spec.color, spec.taskId),
-		CustomCommands:   a.customCommands,
-		SessionId:        spec.sessionId,
+		Client:                 a.currentClient(),
+		Model:                  spec.model,
+		Effort:                 a.Effort(),
+		Allocation:             a.Allocation(),
+		Workspace:              spec.workspace,
+		Mode:                   spec.mode,
+		AllowedTools:           a.AllowedRules(),
+		AddDirs:                a.addDirs,
+		CompactAt:              a.compactAt,
+		MaxTurnTokens:          a.maxTurnTokens,
+		SubagentDepth:          a.depth + 1,
+		MaxSubagentDepth:       a.depthLimit(),
+		SubagentMaxTurns:       a.subagentMaxTurns,
+		SubagentTimeoutMinutes: a.subagentTimeoutMinutes,
+		AgentTypes:             a.agentDefs,
+		OnlyTools:              spec.only,
+		DenyTools:              spec.deny,
+		MaxTurns:               spec.maxTurns,
+		TurnTimeout:            spec.turnTimeout,
+		Color:                  agentColorOrAuto(spec.color, spec.taskId),
+		CustomCommands:         a.customCommands,
+		SessionId:              spec.sessionId,
 		SendToMain: func(msg string) bool {
 			return root.queueSubagentMessage(spec.taskId, spec.description, msg, spec.epoch)
 		},
@@ -615,7 +655,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 // wiring progress emission, guaranteeing the started block always ends (even
 // when the turn panics), and scanning the report. setup, if set, runs after
 // the turn window is acquired — the safe point to mutate a shared child.
-func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequest, marker string, setup func()) (string, error) {
+func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequest, marker string, setup func(context.Context)) (string, error) {
 	toolUses := 0
 	var partial strings.Builder
 	ended := false
@@ -639,6 +679,11 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	}
 	defer release()
 	defer child.hibernate()
+	if child.turnTimeout > 0 {
+		var cancel context.CancelFunc
+		childCtx, cancel = context.WithTimeout(childCtx, child.turnTimeout)
+		defer cancel()
+	}
 	// The turn's context dies with this call, and a confirm forwarder armed on
 	// a dead context denies everything instantly. Re-arm on a long-lived
 	// context — still inside the turn window, so it cannot stomp a queued
@@ -647,10 +692,13 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		child.SetInteractiveCallbacks(root.subagentConfirmFunc(context.WithoutCancel(childCtx), req, child), nil)
 	}()
 	if setup != nil {
-		setup()
+		setup(childCtx)
 	}
 	child.SetCallbacks(AgentCallbacks{
 		OnContent: func(chunk string) { partial.WriteString(chunk) },
+		OnNotice: func(notice string) {
+			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: strings.TrimSpace(notice)})
+		},
 		OnToolStart: func(name, args string) {
 			toolUses++
 			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: name})
@@ -673,21 +721,14 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		}
 	}
 
-	content, err = preservePartialOutput(childCtx, content, err, &partial)
+	content, err = preservePartialOutput(childCtx, content, err, &partial, req.Background)
 	if errors.Is(err, context.Canceled) && strings.TrimSpace(partial.String()) != "" {
 		// Cancellation keeps its error (the caller decides whether a stop was
 		// the user's or the whole turn's), but the streamed work is carried
-		// alongside it so a stopped child's findings aren't discarded. It is
-		// still model output reaching the parent, so it gets the same
-		// instruction-shaped-content scan every other delivery path applies.
-		content = scanSubagentReport(partial.String())
+		// alongside it so a stopped child's findings aren't discarded.
+		content = partial.String()
 	}
-	if err == nil && child.turnHitLimit && strings.TrimSpace(partial.String()) != "" {
-		// A capped turn returns only its stop sentence; the child's streamed
-		// findings are in partial and must reach the delegator.
-		content = partial.String() + "\n\n[" + content + "]"
-	}
-	if err == nil {
+	if strings.TrimSpace(content) != "" {
 		content = scanSubagentReport(content)
 	}
 	emitEnd(err != nil)
@@ -844,7 +885,8 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		ceiling:     ceiling,
 		only:        childOnly,
 		deny:        childDeny,
-		maxTurns:    def.MaxTurns,
+		maxTurns:    effectiveSubagentMaxTurns(a.subagentMaxTurns, def.MaxTurns),
+		turnTimeout: effectiveSubagentTimeout(a.subagentTimeoutMinutes, def.TimeoutMinutes),
 		color:       def.Color,
 		sessionId:   childSessionId,
 		epoch:       epoch,
@@ -1050,7 +1092,8 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			ceiling:     ceiling,
 			only:        revivedOnly,
 			deny:        revivedDeny,
-			maxTurns:    def.MaxTurns,
+			maxTurns:    effectiveSubagentMaxTurns(a.subagentMaxTurns, def.MaxTurns),
+			turnTimeout: effectiveSubagentTimeout(a.subagentTimeoutMinutes, def.TimeoutMinutes),
 			color:       def.Color,
 			sessionId:   childId,
 			epoch:       epoch,

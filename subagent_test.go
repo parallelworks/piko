@@ -530,7 +530,7 @@ func TestChildTurnPanicReleasesTurn(t *testing.T) {
 				t.Fatal("expected the setup panic to propagate")
 			}
 		}()
-		_, _ = runChildTurn(parent, child, t.Context(), SubagentRequest{ID: "task-1"}, taskFromMainMarker, func() { panic("boom") })
+		_, _ = runChildTurn(parent, child, t.Context(), SubagentRequest{ID: "task-1"}, taskFromMainMarker, func(context.Context) { panic("boom") })
 	}()
 
 	if child.turnActive() {
@@ -588,6 +588,121 @@ func TestBackgroundSpawnFailureDelivers(t *testing.T) {
 	a.queueSubagentOutcome(subagentOutcome{id: "task-2", description: "bad", err: errors.New("boom")}, epoch)
 	if a.PendingSubagentWork() {
 		t.Fatal("outcome from before /clear must not survive the epoch bump")
+	}
+}
+
+func TestBackgroundFailureDeliveryIncludesPartialOutput(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	a.queueSubagentResult(subagentOutcome{
+		id:          "task-1",
+		description: "audit",
+		content:     "found the unsafe call in parser.go",
+		err:         errors.New("provider overloaded"),
+	})
+	if n := a.deliverPendingSubagentResults(); n != 1 {
+		t.Fatalf("delivered %d results, want 1", n)
+	}
+	text := contentText(a.messages[len(a.messages)-1].Content)
+	for _, want := range []string{"failed]", "provider overloaded", "Partial output:", "found the unsafe call in parser.go"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("failure delivery = %q, want %q", text, want)
+		}
+	}
+}
+
+func TestPreservePartialOutputKeepsBackgroundFailureState(t *testing.T) {
+	var partial strings.Builder
+	partial.WriteString("found one issue")
+	cutoff := errors.New("provider overloaded")
+
+	foreground, err := preservePartialOutput(t.Context(), "", cutoff, &partial, false)
+	if err != nil || !strings.Contains(foreground, "found one issue") {
+		t.Fatalf("foreground partial = %q, err = %v", foreground, err)
+	}
+	background, err := preservePartialOutput(t.Context(), "", cutoff, &partial, true)
+	if !errors.Is(err, cutoff) || !strings.Contains(background, "found one issue") {
+		t.Fatalf("background partial = %q, err = %v", background, err)
+	}
+
+	var empty strings.Builder
+	if content, err := preservePartialOutput(t.Context(), "", cutoff, &empty, false); !errors.Is(err, cutoff) || content != "" {
+		t.Fatalf("empty partial became success: content = %q, err = %v", content, err)
+	}
+}
+
+func TestDelegatedTurnDefaultsAndOptOuts(t *testing.T) {
+	if got := effectiveSubagentMaxTurns(0, 0); got != 30 {
+		t.Fatalf("default max turns = %d, want 30", got)
+	}
+	if got := effectiveSubagentMaxTurns(-1, 0); got != 0 {
+		t.Fatalf("unlimited max turns = %d, want 0", got)
+	}
+	if got := effectiveSubagentMaxTurns(12, 4); got != 4 {
+		t.Fatalf("per-agent max turns = %d, want 4", got)
+	}
+	if got := effectiveSubagentTimeout(0, 0); got != 10*time.Minute {
+		t.Fatalf("default timeout = %v, want 10m", got)
+	}
+	if got := effectiveSubagentTimeout(-1, 0); got != 0 {
+		t.Fatalf("unlimited timeout = %v, want 0", got)
+	}
+	if got := effectiveSubagentTimeout(8, 2); got != 2*time.Minute {
+		t.Fatalf("per-agent timeout = %v, want 2m", got)
+	}
+}
+
+func TestSubagentUsesSessionDefaultsUnlessTypeOverrides(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeBypass,
+		SubagentMaxTurns: 8, SubagentTimeoutMinutes: 6,
+		AgentTypes: map[string]AgentDef{
+			"short": {Name: "short", MaxTurns: 3, TimeoutMinutes: 2},
+		},
+	})
+	parent.modelMetadataLoaded = true
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "general", Prompt: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	if child := parent.subagents["task-1"]; child.maxTurns != 8 || child.turnTimeout != 6*time.Minute {
+		t.Fatalf("general child limits = %d / %v", child.maxTurns, child.turnTimeout)
+	}
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "short", Prompt: "work", Type: "short"}); err != nil {
+		t.Fatal(err)
+	}
+	if child := parent.subagents["task-2"]; child.maxTurns != 3 || child.turnTimeout != 2*time.Minute {
+		t.Fatalf("typed child limits = %d / %v", child.maxTurns, child.turnTimeout)
+	}
+}
+
+func TestRunChildTurnEnforcesWallClockTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(100 * time.Millisecond)
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"too late\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	child := NewAgent(AgentConfig{
+		Client:      parallelworks.NewClient(srv.URL),
+		Model:       "glm-4.6",
+		Workspace:   root.workspace,
+		Mode:        permissions.ModeBypass,
+		TurnTimeout: 20 * time.Millisecond,
+	})
+	child.modelMetadataLoaded = true
+	content, err := runChildTurn(root, child, t.Context(), SubagentRequest{
+		ID: "task-1", Description: "slow", Prompt: "wait", Background: true,
+	}, taskFromMainMarker, nil)
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timed child content = %q, err = %v; want deadline exceeded", content, err)
 	}
 }
 
@@ -1505,6 +1620,44 @@ func TestChildTaskCallsEmitToolEvents(t *testing.T) {
 	}
 }
 
+func TestExploreBuiltInIsReadOnlyAndToolScoped(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	a := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeBypass,
+	})
+	a.modelMetadataLoaded = true
+	if _, err := a.runSubagentBlocking(t.Context(), SubagentRequest{
+		ID: "task-1", Description: "inspect", Prompt: "find the implementation", Type: "explore",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	child := a.subagents["task-1"]
+	if child == nil {
+		t.Fatal("explore child was not registered")
+	}
+	if got := child.engine.Mode(); got != permissions.ModeReadOnly {
+		t.Errorf("explore mode = %v, want read-only", got)
+	}
+	defs := child.currentTools().Definitions()
+	for _, name := range []string{"ReadFile", "GlobSearch", "GrepSearch"} {
+		if !hasTool(defs, name) {
+			t.Errorf("explore is missing %s", name)
+		}
+	}
+	for _, name := range []string{"Bash", "WriteFile", "EditFile", "Task", "WebFetch"} {
+		if hasTool(defs, name) {
+			t.Errorf("explore unexpectedly has %s", name)
+		}
+	}
+}
+
 // "fork" is always a valid subagent_type and is not an agent definition, so a
 // rejection must name it rather than print an empty list.
 func TestUnknownSubagentTypeNamesFork(t *testing.T) {
@@ -1519,7 +1672,7 @@ func TestUnknownSubagentTypeNamesFork(t *testing.T) {
 		AgentTypes: map[string]AgentDef{"scout": {Name: "scout"}},
 	})
 	_, err = typed.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p", Type: "reviewer"})
-	if err == nil || !strings.Contains(err.Error(), "scout, fork") {
+	if err == nil || !strings.Contains(err.Error(), "default, explore, scout, fork") {
 		t.Errorf("with agent types, error = %v, want the defined types plus fork", err)
 	}
 }

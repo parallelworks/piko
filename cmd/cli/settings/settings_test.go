@@ -133,9 +133,9 @@ func TestMigratesLegacyCodeKey(t *testing.T) {
 func TestLoadFromXDG(t *testing.T) {
 	home := xdgHome(t)
 	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"),
-		map[string]any{"allocation": "alloc-1"})
+		map[string]any{"allocation": "alloc-1", "subagentMaxTurns": 12, "subagentTimeoutMinutes": -1})
 
-	if got := LoadCode(); got.Allocation != "alloc-1" {
+	if got := LoadCode(); got.Allocation != "alloc-1" || got.SubagentMaxTurns != 12 || got.SubagentTimeoutMinutes != -1 {
 		t.Fatalf("allocation not loaded from XDG: %+v", got)
 	}
 }

@@ -71,7 +71,7 @@ type ToolRegistryConfig struct {
 	SpawnSubagent     SpawnSubagentFunc
 	DisableTask       bool                      // omit the Task tool so a subagent can't spawn nested subagents
 	ChildrenNestable  bool                      // children spawned here get their own Task tool (deep subagentDepth)
-	AgentTypes        map[string]AgentDef       // custom subagent types enumerated by the Task tool
+	AgentTypes        map[string]AgentDef       // subagent types enumerated by the Task tool
 	OnlyTools         []string                  // restrict the registry to these tool names (agent-type scoping)
 	DenyTools         []string                  // remove these tool names from whatever would register (agent-type denylist)
 	SendToMain        func(message string) bool // child-only: enables the SendMessage tool targeting the root session; reports whether it was accepted

@@ -238,6 +238,7 @@ func run(cmd *cobra.Command, args []string) error {
 		delete(agentTypes, "fork")
 		fmt.Fprintln(os.Stderr, `Warning: ignoring agent definition "fork": the name is reserved for the builtin conversation fork`)
 	}
+	agentTypes = withBuiltInAgentDefs(agentTypes)
 	mainAgentDef = nil
 	if flagAgent != "" {
 		def, ok := agentTypes[flagAgent]
@@ -385,8 +386,11 @@ func run(cmd *cobra.Command, args []string) error {
 			client: sdkClient, workspace: ws, mode: mode, allowedTools: allowedTools,
 			compactAt: settings.CompactAt, maxTurnTokens: settings.MaxTurnTokens,
 			subagentDepth: settings.SubagentDepth, disableSubagents: settings.SubagentsDisabled(),
-			subagentConcurrency: settings.SubagentConcurrency, sessionId: sessionId,
-			resumeSession: resumeSession, resumeMessages: resumeMessages,
+			subagentConcurrency:    settings.SubagentConcurrency,
+			subagentMaxTurns:       settings.SubagentMaxTurns,
+			subagentTimeoutMinutes: settings.SubagentTimeoutMinutes,
+			sessionId:              sessionId,
+			resumeSession:          resumeSession, resumeMessages: resumeMessages,
 			mcpServers: settings.MCPServers, defsWorkspace: defsWorkspace,
 		})
 	}
@@ -401,8 +405,11 @@ func run(cmd *cobra.Command, args []string) error {
 		client: sdkClient, workspace: ws, mode: mode, allowedTools: allowedTools,
 		compactAt: settings.CompactAt, maxTurnTokens: settings.MaxTurnTokens,
 		subagentDepth: settings.SubagentDepth, disableSubagents: settings.SubagentsDisabled(),
-		subagentConcurrency: settings.SubagentConcurrency, sessionId: sessionId,
-		resumeSession: resumeSession, resumeMessages: resumeMessages,
+		subagentConcurrency:    settings.SubagentConcurrency,
+		subagentMaxTurns:       settings.SubagentMaxTurns,
+		subagentTimeoutMinutes: settings.SubagentTimeoutMinutes,
+		sessionId:              sessionId,
+		resumeSession:          resumeSession, resumeMessages: resumeMessages,
 		resumePicker: resumePicker, mcpServers: settings.MCPServers,
 		defsWorkspace: defsWorkspace,
 	})
@@ -450,20 +457,22 @@ func slashCommandInfos(custom map[string]CustomCommand) []tui.SlashCommandInfo {
 // interactive runners as named fields, so no call site can transpose the
 // adjacent numeric and boolean settings.
 type runConfig struct {
-	client              *parallelworks.Client
-	workspace           string
-	mode                permissions.Mode
-	allowedTools        []string
-	compactAt           int64
-	maxTurnTokens       int64
-	subagentDepth       int
-	disableSubagents    bool
-	subagentConcurrency int
-	sessionId           string
-	resumeSession       *Session
-	resumeMessages      []ChatMessageAlias
-	resumePicker        bool
-	mcpServers          map[string]settings.MCPServerConfig
+	client                 *parallelworks.Client
+	workspace              string
+	mode                   permissions.Mode
+	allowedTools           []string
+	compactAt              int64
+	maxTurnTokens          int64
+	subagentDepth          int
+	disableSubagents       bool
+	subagentConcurrency    int
+	subagentMaxTurns       int
+	subagentTimeoutMinutes int
+	sessionId              string
+	resumeSession          *Session
+	resumeMessages         []ChatMessageAlias
+	resumePicker           bool
+	mcpServers             map[string]settings.MCPServerConfig
 	// defsWorkspace is the workspace only when its definition files are
 	// approved; empty leaves repo-supplied agents and commands unloaded.
 	defsWorkspace string
@@ -528,6 +537,8 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 		MaxSubagentDepth:       rc.subagentDepth,
 		DisableTask:            rc.disableSubagents,
 		MaxConcurrentSubagents: rc.subagentConcurrency,
+		SubagentMaxTurns:       rc.subagentMaxTurns,
+		SubagentTimeoutMinutes: rc.subagentTimeoutMinutes,
 		OnContent: func(chunk string) {
 			// The model's answer is the result; it alone goes to stdout so
 			// `pw code -p … > out` captures just the answer.
@@ -635,6 +646,8 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 		MaxSubagentDepth:       rc.subagentDepth,
 		DisableTask:            rc.disableSubagents,
 		MaxConcurrentSubagents: rc.subagentConcurrency,
+		SubagentMaxTurns:       rc.subagentMaxTurns,
+		SubagentTimeoutMinutes: rc.subagentTimeoutMinutes,
 	}
 	applyMainAgentDef(&agentCfg)
 	agent := NewAgent(agentCfg)

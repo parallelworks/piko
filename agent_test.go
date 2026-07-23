@@ -1927,11 +1927,30 @@ func TestDisallowedToolsFrontmatterDenies(t *testing.T) {
 	}
 }
 
-func TestMaxTurnsStopsRunawayChild(t *testing.T) {
+func TestMaxTurnsForcesFinalSummaryWithoutTools(t *testing.T) {
 	toolCall := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"ListDir","arguments":"{}"}}]}}]}` + "\n\n" + "data: [DONE]\n\n"
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := requests.Add(1)
+		body, _ := io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, toolCall)
+		if n <= 2 {
+			fmt.Fprint(w, toolCall)
+			return
+		}
+		if !bytes.Contains(body, []byte(limitSummaryInstruction)) {
+			t.Errorf("final request did not include the summary instruction: %s", body)
+		}
+		var request struct {
+			Tools []any `json:"tools"`
+		}
+		if err := json.Unmarshal(body, &request); err != nil {
+			t.Fatal(err)
+		}
+		if len(request.Tools) != 0 {
+			t.Errorf("final request still offered %d tools", len(request.Tools))
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Inspected the workspace. Remaining: verify the fix.\"}}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer srv.Close()
 	a := NewAgent(AgentConfig{
@@ -1943,8 +1962,33 @@ func TestMaxTurnsStopsRunawayChild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "maxTurns limit of 2") {
-		t.Fatalf("runaway turn result = %q, want the maxTurns stop", out)
+	if out != "Inspected the workspace. Remaining: verify the fix." {
+		t.Fatalf("runaway turn result = %q, want the forced final summary", out)
+	}
+	if requests.Load() != 3 {
+		t.Fatalf("requests = %d, want two agentic steps plus one summary", requests.Load())
+	}
+	if !a.turnHitLimit {
+		t.Fatal("turn did not retain its limit-hit state")
+	}
+}
+
+func TestAgentCallbacksKeepNoticesOutOfModelContent(t *testing.T) {
+	a := NewAgent(AgentConfig{})
+	var content strings.Builder
+	var notices strings.Builder
+	a.SetCallbacks(AgentCallbacks{
+		OnContent: func(chunk string) { content.WriteString(chunk) },
+		OnNotice:  func(notice string) { notices.WriteString(notice) },
+	})
+
+	a.onNotice("Context is nearly full")
+
+	if content.Len() != 0 {
+		t.Fatalf("harness notice leaked into model output: %q", content.String())
+	}
+	if notices.String() != "Context is nearly full" {
+		t.Fatalf("notice callback got %q", notices.String())
 	}
 }
 

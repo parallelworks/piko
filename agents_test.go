@@ -21,6 +21,43 @@ func writeAgentDef(t *testing.T, dir, name, content string) {
 	}
 }
 
+func TestBuiltInAgentDefs(t *testing.T) {
+	defs := withBuiltInAgentDefs(nil)
+	if got := slices.Sorted(maps.Keys(defs)); !slices.Equal(got, []string{"default", "explore"}) {
+		t.Fatalf("built-in names = %v", got)
+	}
+	explore := defs["explore"]
+	if explore.PermissionMode != "read-only" {
+		t.Errorf("explore permission mode = %q", explore.PermissionMode)
+	}
+	if !slices.Equal(explore.Tools, []string{"ReadFile", "GlobSearch", "GrepSearch"}) {
+		t.Errorf("explore tools = %v", explore.Tools)
+	}
+
+	custom := map[string]AgentDef{
+		"explore": {Name: "explore", Description: "project override", Tools: []string{"ReadFile"}},
+	}
+	merged := withBuiltInAgentDefs(custom)
+	if merged["explore"].Description != "project override" {
+		t.Errorf("custom definition did not override built-in: %+v", merged["explore"])
+	}
+	if _, ok := custom["default"]; ok {
+		t.Error("merging built-ins mutated the caller's definitions")
+	}
+}
+
+func TestNewAgentAdvertisesBuiltInAgentDefs(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	task, ok := a.tools.tool("Task").(*TaskTool)
+	if !ok {
+		t.Fatal("Task tool missing")
+	}
+	desc := task.Description()
+	if !strings.Contains(desc, "- default:") || !strings.Contains(desc, "- explore:") {
+		t.Errorf("Task description does not advertise built-ins: %q", desc)
+	}
+}
+
 func TestLoadAgentDefsParsesFrontmatter(t *testing.T) {
 	setTestHome(t) // hermetic: never read the developer's real ~/.config/agents
 	ws := t.TempDir()
@@ -357,7 +394,7 @@ func TestLoadAgentDefsRecursive(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	content := "---\nname: nested-reviewer\ndescription: lives in a subfolder\nmaxTurns: 5\nbackground: true\ndisallowedTools: Bash, EditFile\ncolor: cyan\ninitialPrompt: start by listing files\n---\nReview things."
+	content := "---\nname: nested-reviewer\ndescription: lives in a subfolder\nmaxTurns: 5\ntimeoutMinutes: 3\nbackground: true\ndisallowedTools: Bash, EditFile\ncolor: cyan\ninitialPrompt: start by listing files\n---\nReview things."
 	if err := os.WriteFile(filepath.Join(dir, "reviewer.md"), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +403,7 @@ func TestLoadAgentDefsRecursive(t *testing.T) {
 	if !ok {
 		t.Fatalf("nested definition not loaded; got %v", slices.Sorted(maps.Keys(defs)))
 	}
-	if def.MaxTurns != 5 || !def.Background || def.Color != "cyan" || def.InitialPrompt == "" {
+	if def.MaxTurns != 5 || def.TimeoutMinutes != 3 || !def.Background || def.Color != "cyan" || def.InitialPrompt == "" {
 		t.Errorf("frontmatter fields lost: %+v", def)
 	}
 	if len(def.Disallowed) != 2 || def.Disallowed[0] != "Bash" {
@@ -375,12 +412,12 @@ func TestLoadAgentDefsRecursive(t *testing.T) {
 }
 
 func TestParseAgentDefsJSON(t *testing.T) {
-	defs, err := ParseAgentDefsJSON(`{"scout":{"description":"reads only","tools":["ReadFile"],"disallowedTools":["Bash"],"model":"m1","maxTurns":3,"background":true,"color":"cyan","initialPrompt":"hi","prompt":"be quick"}}`)
+	defs, err := ParseAgentDefsJSON(`{"scout":{"description":"reads only","tools":["ReadFile"],"disallowedTools":["Bash"],"model":"m1","maxTurns":3,"timeoutMinutes":2,"background":true,"color":"cyan","initialPrompt":"hi","prompt":"be quick"}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := defs["scout"]
-	if d.Name != "scout" || d.Model != "m1" || d.MaxTurns != 3 || !d.Background || d.Color != "cyan" || d.InitialPrompt != "hi" || d.Prompt != "be quick" {
+	if d.Name != "scout" || d.Model != "m1" || d.MaxTurns != 3 || d.TimeoutMinutes != 2 || !d.Background || d.Color != "cyan" || d.InitialPrompt != "hi" || d.Prompt != "be quick" {
 		t.Errorf("parsed def = %+v", d)
 	}
 	if len(d.Tools) != 1 || len(d.Disallowed) != 1 {

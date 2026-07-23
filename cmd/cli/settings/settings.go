@@ -47,6 +47,12 @@ type CodeSettings struct {
 	DisableSubagents *bool `json:"disableSubagents,omitempty"`
 	// SubagentConcurrency bounds how many subagent tasks run at once; 0 = default (10).
 	SubagentConcurrency int `json:"subagentConcurrency,omitempty"`
+	// SubagentMaxTurns is the default agentic-step cap for delegated turns; 0
+	// uses 30 and a negative value disables the cap.
+	SubagentMaxTurns int `json:"subagentMaxTurns,omitempty"`
+	// SubagentTimeoutMinutes is the default delegated-turn deadline; 0 uses 10
+	// minutes and a negative value disables the deadline.
+	SubagentTimeoutMinutes int `json:"subagentTimeoutMinutes,omitempty"`
 	// SubagentModel is the model delegated tasks run on when neither the agent
 	// definition nor the Task call names one; empty = inherit the session's.
 	SubagentModel string `json:"subagentModel,omitempty"`

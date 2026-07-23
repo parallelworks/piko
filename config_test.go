@@ -85,6 +85,14 @@ func TestMergeCodeSettingsIgnoresProjectRetention(t *testing.T) {
 	}
 }
 
+func TestMergeCodeSettingsAppliesSubagentBudgets(t *testing.T) {
+	base := settings.CodeSettings{SubagentMaxTurns: 30, SubagentTimeoutMinutes: 10}
+	mergeCodeSettings(&base, &settings.CodeSettings{SubagentMaxTurns: 12, SubagentTimeoutMinutes: -1})
+	if base.SubagentMaxTurns != 12 || base.SubagentTimeoutMinutes != -1 {
+		t.Fatalf("subagent budgets not merged: %+v", base)
+	}
+}
+
 // Workspace settings files apply only after the user approved their exact
 // content: a cloned repo must not silently set the permission mode or
 // pre-approve tools. The saved answer expires when the files change.
