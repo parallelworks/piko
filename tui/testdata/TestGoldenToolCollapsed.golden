@@ -1,4 +1,4 @@
-      + }                                                                       
+> add error handling to the config loader                                     
       + return cfg, nil                                                         
     ⎿ ok                                                                        
                                                                                 

@@ -38,6 +38,12 @@ func (n *noticeItem) render(int) []string {
 	return lines
 }
 
+// stickyHeaderer is a transcript item that can pin a one-line summary of itself
+// to the top of the viewport once it scrolls out of view.
+type stickyHeaderer interface {
+	stickyLine(width int) string
+}
+
 type userItem struct {
 	text     string
 	who      string // the author's username; "you" when unknown
@@ -71,12 +77,34 @@ func (u *userItem) render(width int) []string {
 		return bandStyle.Render(s)
 	}
 	out = append(out, band(""))
+	// A "> " prompt opens the message; continuation lines hang under it.
+	prefix := "> "
 	for line := range strings.SplitSeq(u.text, "\n") {
 		for wrapped := range strings.SplitSeq(ansi.Wrap(line, w-2, ""), "\n") {
-			out = append(out, band(" "+wrapped))
+			out = append(out, band(prefix+wrapped))
+			prefix = "  "
 		}
 	}
 	return append(out, band(""))
+}
+
+// stickyLine is the one-line pinned form of the message: its first line on the
+// message band (plain for a relayed main prompt), ellipsized when it overflows
+// the row or the message continues on lines the pin can't show.
+func (u *userItem) stickyLine(width int) string {
+	head, rest, _ := strings.Cut(u.text, "\n")
+	if strings.TrimSpace(rest) != "" {
+		head += "…"
+	}
+	w := max(width, 4)
+	if u.fromMain {
+		return ansi.Truncate("main  "+head, w, "…")
+	}
+	s := ansi.Truncate("> "+head, w, "…")
+	if pad := w - ansi.StringWidth(s); pad > 0 {
+		s += strings.Repeat(" ", pad)
+	}
+	return userBandStyle().Render(s)
 }
 
 // askAnswerItem renders an answered AskUserQuestion, standing in for the suppressed raw tool call.

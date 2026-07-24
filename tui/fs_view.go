@@ -16,6 +16,13 @@ func (m FSModel) View() tea.View {
 		return tea.NewView("")
 	}
 	content := m.vp.View()
+	if sticky, _ := m.stickyHeader(); sticky != "" {
+		if nl := strings.IndexByte(content, '\n'); nl >= 0 {
+			content = sticky + content[nl:]
+		} else {
+			content = sticky
+		}
+	}
 	// relayout renders the footer each frame; fall back only on the first paint
 	// before any relayout has run.
 	footer := m.footerCache
@@ -137,6 +144,44 @@ const jumpPillLabel = " Jump to bottom (ctrl+end) ↓ "
 // jump-to-bottom pill.
 func (m FSModel) scrolledUp() bool {
 	return !m.follow && !m.vp.AtBottom()
+}
+
+// stickyHeader returns the line to pin at the top of the transcript and the
+// content-line index where its message begins (for click-to-scroll). The pin is
+// the user message anchoring the top of the view; it returns ("", -1) at the top
+// of the transcript or while that message is still on screen.
+func (m FSModel) stickyHeader() (line string, anchor int) {
+	off := m.vp.YOffset()
+	owners := m.lineOwner
+	if off <= 0 || len(owners) == 0 {
+		return "", -1
+	}
+	items := m.cur().items
+	// Pin the anchoring message only once its whole block is above the fold;
+	// while any of its rows shows, its identity is on screen and no pin is due.
+	for i := min(off, len(owners)-1); i >= 0; i-- {
+		owner := owners[i]
+		if owner < 0 || owner >= len(items) {
+			continue
+		}
+		sh, ok := items[owner].(stickyHeaderer)
+		if !ok {
+			continue
+		}
+		last := i
+		for last+1 < len(owners) && owners[last+1] == owner {
+			last++
+		}
+		if last >= off {
+			return "", -1
+		}
+		first := i
+		for first > 0 && owners[first-1] == owner {
+			first--
+		}
+		return sh.stickyLine(m.contentWidth()), first
+	}
+	return "", -1
 }
 
 func (m FSModel) jumpToBottomView() string {

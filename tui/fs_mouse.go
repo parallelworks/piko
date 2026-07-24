@@ -349,6 +349,13 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// block — both are activations, gated on the mouse-clicks setting.
 			m.selShown = false
 			m.applyOverlays()
+			// A bare click on the pinned header jumps back to its message, ungated
+			// by the mouse-clicks setting like scroll itself.
+			if _, start := m.stickyHeader(); start >= 0 && cursor.row == m.vp.YOffset() {
+				m.follow = false
+				m.vp.SetYOffset(start)
+				return m, nil
+			}
 			if !m.mouseClicks {
 				return m, nil
 			}

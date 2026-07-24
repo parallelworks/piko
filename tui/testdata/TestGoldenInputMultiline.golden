@@ -2,7 +2,7 @@ pw code
                                                                                 
 you                                                                             
                                                                                 
- add error handling to the config loader                                        
+> add error handling to the config loader                                       
                                                                                 
                                                                                 
 me:test/model                                                                   

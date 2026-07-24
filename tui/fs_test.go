@@ -702,8 +702,21 @@ func TestUserItemWraps(t *testing.T) {
 			t.Errorf("wrapped line %q width %d exceeds 40", ln, w)
 		}
 	}
-	if got := strings.Join(strings.Fields(ansi.Strip(strings.Join(body, " "))), " "); got != long {
+	if got := strings.Join(strings.Fields(ansi.Strip(strings.Join(body, " "))), " "); got != "> "+long {
 		t.Errorf("words lost or reordered: %q", got)
+	}
+}
+
+func TestUserItemStickyLine(t *testing.T) {
+	if got := ansi.Strip((&userItem{text: "short prompt"}).stickyLine(40)); !strings.HasPrefix(got, "> short prompt") || strings.Contains(got, "…") {
+		t.Errorf("a message that fits should not be ellipsized: %q", got)
+	}
+	long := ansi.Strip((&userItem{text: strings.Repeat("word ", 40)}).stickyLine(40))
+	if !strings.HasSuffix(strings.TrimRight(long, " "), "…") {
+		t.Errorf("an overflowing message should end with an ellipsis: %q", long)
+	}
+	if multi := ansi.Strip((&userItem{text: "first line\nsecond line"}).stickyLine(40)); !strings.Contains(multi, "> first line…") {
+		t.Errorf("a multi-line message should mark the hidden lines: %q", multi)
 	}
 }
 
@@ -875,6 +888,46 @@ func TestFSToolEndForcesRepaintOncePerTurn(t *testing.T) {
 	m = e.(FSModel)
 	if !m.repaintedThisTurn {
 		t.Error("first tool end of a turn should force a stray-write repaint")
+	}
+}
+
+func TestFSStickyHeader(t *testing.T) {
+	// Mouse clicks default off; the pinned-header jump must still work.
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.cur().items = append(m.cur().items,
+		&userItem{text: "refactor the config loader"},
+		&assistantItem{model: "me:test/model", rendered: strings.Repeat("body line\n", 60)},
+	)
+	m.rebuild()
+
+	m.vp.GotoTop()
+	if h, anchor := m.stickyHeader(); h != "" || anchor != -1 {
+		t.Errorf("no header should pin at the top, got %q anchor=%d", ansi.Strip(h), anchor)
+	}
+
+	m.vp.GotoBottom()
+	h, anchor := m.stickyHeader()
+	if !strings.Contains(ansi.Strip(h), "refactor the config loader") {
+		t.Errorf("expected the user message pinned at the tail, got %q", ansi.Strip(h))
+	}
+	if first := strings.SplitN(ansi.Strip(m.View().Content), "\n", 2)[0]; !strings.Contains(first, "refactor the config loader") {
+		t.Errorf("pinned message not on the first rendered row, got %q", first)
+	}
+
+	// A bare click on the pinned header (top row) scrolls back to its message.
+	press, _ := m.Update(tea.MouseClickMsg{X: 1, Y: 0, Button: tea.MouseLeft})
+	m = press.(FSModel)
+	rel, _ := m.Update(tea.MouseReleaseMsg{X: 1, Y: 0, Button: tea.MouseLeft})
+	m = rel.(FSModel)
+	if m.vp.YOffset() != anchor {
+		t.Errorf("click did not scroll to the message start: offset=%d anchor=%d", m.vp.YOffset(), anchor)
+	}
+	if m.follow {
+		t.Error("scrolling to the pinned message should leave the tail")
+	}
+	if _, a := m.stickyHeader(); a != -1 {
+		t.Errorf("header should clear once its message is in view, anchor=%d", a)
 	}
 }
 
@@ -4227,7 +4280,7 @@ func TestFSUserMessageBackgroundBand(t *testing.T) {
 			t.Fatalf("band line %d width = %d, want edge-to-edge 40", i+1, w)
 		}
 	}
-	if got := strings.TrimSpace(ansi.Strip(mine[2])); got != "hello there" {
+	if got := strings.TrimSpace(ansi.Strip(mine[2])); got != "> hello there" {
 		t.Fatalf("band changed the text: %q", got)
 	}
 	relayed := (&userItem{text: "do the task", fromMain: true}).render(40)
