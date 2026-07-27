@@ -120,6 +120,44 @@ func TestBuildSystemPromptOmitsAttributionWhenDisabled(t *testing.T) {
 	}
 }
 
+func TestBuildSystemPromptIncludesPRTemplate(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".github"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const tmpl = "## What does this PR do?\n\n# Public"
+	if err := os.WriteFile(filepath.Join(ws, ".github", "pull_request_template.md"), []byte(tmpl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil)
+	if !strings.Contains(prompt, "# Pull Request Template") {
+		t.Error("expected PR template instructions when the repo defines a template")
+	}
+	if !strings.Contains(prompt, "## What does this PR do?") {
+		t.Error("expected the template contents embedded in the system prompt")
+	}
+}
+
+func TestBuildSystemPromptOmitsPRTemplateWhenAbsent(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	ws := t.TempDir()
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil)
+	if !strings.Contains(prompt, "You are a coding agent") {
+		t.Fatal("system prompt did not render; the absence assertion would be vacuous")
+	}
+	if strings.Contains(prompt, "# Pull Request Template") {
+		t.Error("expected no PR template instructions when the repo has no template")
+	}
+}
+
 // The delegation block is read every turn by agents that may not have
 // background tasks (one-shot runs and nested spawners always block) and whose
 // fork type does inherit the conversation, so it must not promise either.
