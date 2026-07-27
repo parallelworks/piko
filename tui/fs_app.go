@@ -60,7 +60,6 @@ type FSModel struct {
 	allocationListAll []parallelworks.Allocation
 	allocationList    []parallelworks.Allocation
 	allocationPicker  picker
-	allocationFilter  string
 
 	sessionPicker *sessionPicker
 
@@ -697,7 +696,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.allocationListAll = msg.Allocations
 		m.allocationPicker = newPickerWithSearch(0)
-		m.allocationFilter = ""
 		m.filterAllocations()
 		m.state = stateAllocationSelect
 		return m, nil
@@ -1093,10 +1091,10 @@ func (m *FSModel) denyQueuedConfirms(session string) {
 // filterAllocations narrows allocationListAll by a case-insensitive substring on
 // the allocation name and rebuilds the picker rows.
 func (m *FSModel) filterAllocations() {
-	if m.allocationFilter == "" {
+	if m.allocationPicker.query() == "" {
 		m.allocationList = m.allocationListAll
 	} else {
-		lower := strings.ToLower(m.allocationFilter)
+		lower := strings.ToLower(m.allocationPicker.query())
 		filtered := make([]parallelworks.Allocation, 0, len(m.allocationListAll))
 		for _, a := range m.allocationListAll {
 			if strings.Contains(strings.ToLower(a.Name), lower) {

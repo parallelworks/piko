@@ -52,28 +52,3 @@ func wrapUnderlined(s string, width, indent int) string {
 	}
 	return strings.Join(segs, "\n")
 }
-
-// searchField renders the full-width bordered search box shared by the footer
-// pickers. Focused shows an accent border and a block caret; blurred dims to
-// signal focus has moved to the row list. An empty filter shows the placeholder.
-func searchField(focused bool, filter, placeholder string, width int) string {
-	style := searchBoxStyle
-	caret := ""
-	if focused {
-		style = searchBoxFocusedStyle
-		caret = caretStyle.Render(" ")
-	}
-	glyph := "⌕ "
-	var content string
-	switch {
-	case filter == "" && focused:
-		content = glyph + caret + dimStyle.Render(placeholder)
-	case filter == "":
-		content = glyph + dimStyle.Render(placeholder)
-	case focused:
-		content = glyph + filter + caret
-	default:
-		content = glyph + dimStyle.Render(filter)
-	}
-	return style.Width(width).Render(content)
-}

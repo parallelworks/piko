@@ -356,7 +356,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
-		m.palettePicker.setFilter("")
+		m.palettePicker.resetTop()
 		browsing := m.browsingHistory()
 		before := ""
 		if browsing {
@@ -1042,7 +1042,7 @@ type pickerBinding struct {
 	cyclesZones   bool // Tab/Shift+Tab traverse zones; ctrl+p/ctrl+n alias ↑/↓
 	enterConfirms bool // Enter confirms from any zone, rather than leaving the search box
 
-	setFilter    func(query string)
+	refilter     func() // re-derive the filtered list after the search text changed
 	cycleControl func() // ←/→ on a focused control
 	activate     func() (tea.Model, tea.Cmd)
 	dismiss      func() (tea.Model, tea.Cmd)
@@ -1057,11 +1057,11 @@ func (m *FSModel) pickerBinding() (pickerBinding, bool) {
 	switch m.state {
 	case stateModelSelect:
 		return pickerBinding{
-			p:         &m.modelPicker,
-			budget:    m.fsPickerRows(),
-			setFilter: func(q string) { m.modelPicker.setFilter(q); m.filterModels() },
-			activate:  func() (tea.Model, tea.Cmd) { return m.confirmModelSelectionFS() },
-			dismiss:   func() (tea.Model, tea.Cmd) { return m.dismissModelPicker() },
+			p:        &m.modelPicker,
+			budget:   m.fsPickerRows(),
+			refilter: func() { m.filterModels() },
+			activate: func() (tea.Model, tea.Cmd) { return m.confirmModelSelectionFS() },
+			dismiss:  func() (tea.Model, tea.Cmd) { return m.dismissModelPicker() },
 			extraKey: func(key string) (tea.Model, tea.Cmd, bool) {
 				if key == "ctrl+r" {
 					md, cmd := m.openModelPicker(true)
@@ -1072,19 +1072,19 @@ func (m *FSModel) pickerBinding() (pickerBinding, bool) {
 		}, true
 	case stateAllocationSelect:
 		return pickerBinding{
-			p:         &m.allocationPicker,
-			budget:    m.fsPickerRows(),
-			setFilter: func(q string) { m.allocationFilter = q; m.allocationPicker.setFilter(q); m.filterAllocations() },
-			activate:  func() (tea.Model, tea.Cmd) { return m.confirmAllocationSelection() },
-			dismiss:   func() (tea.Model, tea.Cmd) { return m.dismissAllocationPicker() },
+			p:        &m.allocationPicker,
+			budget:   m.fsPickerRows(),
+			refilter: func() { m.filterAllocations() },
+			activate: func() (tea.Model, tea.Cmd) { return m.confirmAllocationSelection() },
+			dismiss:  func() (tea.Model, tea.Cmd) { return m.dismissAllocationPicker() },
 		}, true
 	case stateSettings:
 		return pickerBinding{
-			p:         &m.settingsPicker,
-			budget:    settingsMaxRows(m.height),
-			setFilter: func(q string) { m.applySettingsFilter(q) },
-			activate:  func() (tea.Model, tea.Cmd) { return m.activateSettingsRow(m.filteredSettings()) },
-			dismiss:   func() (tea.Model, tea.Cmd) { return m.dismissSettings() },
+			p:        &m.settingsPicker,
+			budget:   settingsMaxRows(m.height),
+			refilter: func() { m.refreshSettingsRows() },
+			activate: func() (tea.Model, tea.Cmd) { return m.activateSettingsRow(m.filteredSettings()) },
+			dismiss:  func() (tea.Model, tea.Cmd) { return m.dismissSettings() },
 			takeover: func(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 				if m.settingsEditRow != 0 {
 					md, cmd := m.handleSettingsEditKey(msg)
@@ -1101,7 +1101,7 @@ func (m *FSModel) pickerBinding() (pickerBinding, bool) {
 			pageBudget:    m.fsPickerRows(),
 			cyclesZones:   true,
 			enterConfirms: true,
-			setFilter:     func(q string) { m.sessionPicker.setFilter(q); m.sessionPicker.recompute() },
+			refilter:      func() { m.sessionPicker.recompute() },
 			cycleControl:  func() { m.sessionPicker.changeOption() },
 			activate: func() (tea.Model, tea.Cmd) {
 				sel, ok := m.sessionPicker.selected()
@@ -1172,8 +1172,9 @@ func (m FSModel) handlePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	switch key {
 	case "esc":
-		if b.p.filter != "" {
-			b.setFilter("")
+		if b.p.query() != "" {
+			b.p.setQuery("")
+			b.refilter()
 			return m, nil
 		}
 		return b.dismiss()
@@ -1214,16 +1215,21 @@ func (m FSModel) handlePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return b.activate()
-	case "backspace":
-		if b.p.filter != "" {
-			b.setFilter(trimLastRune(b.p.filter))
-		}
-		return m, nil
 	}
-	if t := typedRune(msg); t != "" {
-		b.setFilter(b.p.filter + t)
+	// The search box owns text editing: full readline motion when it is focused,
+	// and type/backspace anywhere else so typing filters without leaving the list.
+	if b.p.onSearch() || isSearchEditKey(msg) {
+		if b.p.editSearch(msg) {
+			b.refilter()
+		}
 	}
 	return m, nil
+}
+
+// isSearchEditKey reports whether a key edits the search box while another zone
+// is focused — a printable rune or backspace, keeping type-anywhere-to-filter.
+func isSearchEditKey(msg tea.KeyPressMsg) bool {
+	return typedRune(msg) != "" || msg.String() == "backspace"
 }
 
 // dismissModelPicker closes the model picker without selecting, returning to the
@@ -1300,15 +1306,14 @@ func (m FSModel) handleSettingsEditKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 		return m, nil
 	case "esc":
 		m.settingsEditRow = 0
-		m.settingsEditValue = ""
-		return m, nil
-	case "backspace":
-		m.settingsEditValue = trimLastRune(m.settingsEditValue)
+		m.settingsEdit.SetValue("")
 		return m, nil
 	}
-	if t := typedRune(msg); len(t) == 1 && t >= "0" && t <= "9" && len(m.settingsEditValue) < 3 {
-		m.settingsEditValue += t
+	// Digit-only: swallow non-digit runes; forward digits and editing keys.
+	if t := typedRune(msg); t != "" && (len(t) != 1 || t < "0" || t > "9") {
+		return m, nil
 	}
+	m.settingsEdit, _ = m.settingsEdit.Update(normalizeRuneKey(msg))
 	return m, nil
 }
 
@@ -1344,7 +1349,6 @@ func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
 // enterSettings opens the settings menu with a fresh, unfiltered view.
 func (m *FSModel) enterSettings() {
 	m.pickerReturn = stateReady
-	m.settingsFilter = ""
 	m.settingsPicker = newPickerWithSearch(0)
 	m.refreshSettingsRows()
 	m.state = stateSettings

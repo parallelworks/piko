@@ -6,6 +6,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
+	"charm.land/bubbles/v2/textinput"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -108,7 +109,6 @@ type composer struct {
 	modelsCache []parallelworks.ModelEntry
 
 	settingsPicker picker
-	settingsFilter string
 	// effortCursor is the highlighted stop while the /effort slider is open;
 	// effortLevels are the stops themselves, computed from the current model's
 	// supported levels when the slider opens.
@@ -119,9 +119,9 @@ type composer struct {
 	effortWavePhase int
 	effortWaveGen   int
 	// settingsEditRow is the numeric settings row being edited in the type-in
-	// box (zero value = not editing); settingsEditValue is the typed number.
-	settingsEditRow   settingKind
-	settingsEditValue string
+	// box (zero value = not editing); settingsEdit holds the typed number.
+	settingsEditRow settingKind
+	settingsEdit    textinput.Model
 	// pickerReturn is the state to return to when a model/allocation picker
 	// closes: stateSettings when launched from the settings menu, else the zero
 	// value (stateReady).
@@ -176,10 +176,10 @@ func modelShortName(model parallelworks.ModelEntry) string {
 }
 
 func (c *composer) filterModels() {
-	if c.modelPicker.filter == "" {
+	if c.modelPicker.query() == "" {
 		c.modelList = c.modelListAll
 	} else {
-		lower := strings.ToLower(c.modelPicker.filter)
+		lower := strings.ToLower(c.modelPicker.query())
 		filtered := make([]parallelworks.ModelEntry, 0)
 		for _, model := range c.modelListAll {
 			if strings.Contains(strings.ToLower(model.ID), lower) {
@@ -316,13 +316,13 @@ func (c *composer) refreshFileMatches() {
 	if !ok {
 		c.fileMatches = nil
 		c.fileQuery = ""
-		c.filePicker.setFilter("")
+		c.filePicker.resetTop()
 		return
 	}
 	if q != c.fileQuery || c.fileMatches == nil {
 		c.fileQuery = q
 		c.fileMatches = c.agent.SearchFiles(q)
-		c.filePicker.setFilter(q)
+		c.filePicker.resetTop()
 	}
 }
 
@@ -354,5 +354,5 @@ func (c *composer) insertFileSelection() {
 	c.textarea.SetValue(val[:i] + "@" + sel + " ")
 	c.fileMatches = nil
 	c.fileQuery = ""
-	c.filePicker.setFilter("")
+	c.filePicker.resetTop()
 }

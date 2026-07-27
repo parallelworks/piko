@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 type settingKind int
@@ -83,10 +84,10 @@ func (c composer) settingsItems() []settingRow {
 // (case-insensitive substring on the label).
 func (c composer) filteredSettings() []settingRow {
 	all := c.settingsItems()
-	if c.settingsFilter == "" {
+	if c.settingsPicker.query() == "" {
 		return all
 	}
-	lower := strings.ToLower(c.settingsFilter)
+	lower := strings.ToLower(c.settingsPicker.query())
 	filtered := make([]settingRow, 0, len(all))
 	for _, r := range all {
 		if strings.Contains(strings.ToLower(r.label), lower) {
@@ -101,16 +102,6 @@ func (c composer) filteredSettings() []settingRow {
 // row's own change cannot slide the selection onto another setting.
 func (c *composer) refreshSettingsRows() {
 	c.settingsPicker.setRows(len(c.filteredSettings()), func(int) string { return "" })
-}
-
-// applySettingsFilter narrows the menu and returns to the top: the row under
-// the cursor is not the row the user was on once the list changes. The query is
-// mirrored into the picker's own filter so the shared chrome renders it in the
-// search box.
-func (c *composer) applySettingsFilter(filter string) {
-	c.settingsFilter = filter
-	c.settingsPicker.setFilter(filter)
-	c.refreshSettingsRows()
 }
 
 // settingsActivate applies the change for the given row, persisting to disk, and
@@ -136,7 +127,7 @@ func (c *composer) settingsActivate(ctx context.Context, row settingRow) setting
 	case rowNumberSubagentConcurrency, rowNumberSubagentDepth, rowNumberSessionRetention:
 		// Numeric rows open a type-in box instead of changing anything yet.
 		c.settingsEditRow = row.kind
-		c.settingsEditValue = ""
+		c.settingsEdit = newNumberInput()
 		c.settingsPicker.focus = c.settingsPicker.listZone()
 	case rowLaunchModel:
 		c.pickerReturn = stateSettings
@@ -186,9 +177,9 @@ func (c composer) settingsEditContext() (label, current string) {
 // Empty or invalid input keeps the current value.
 func (c *composer) applySettingsEdit() {
 	kind := c.settingsEditRow
-	value := strings.TrimSpace(c.settingsEditValue)
+	value := strings.TrimSpace(c.settingsEdit.Value())
 	c.settingsEditRow = 0
-	c.settingsEditValue = ""
+	c.settingsEdit.SetValue("")
 	n, err := strconv.Atoi(value)
 	if err != nil {
 		return
@@ -214,11 +205,9 @@ func (c composer) settingsEditView(width int) string {
 	label, current := c.settingsEditContext()
 	var body strings.Builder
 	body.WriteString("  " + label + dimStyle.Render("  (current "+current+")") + "\n")
-	content := c.settingsEditValue + caretStyle.Render(" ")
-	if c.settingsEditValue == "" {
-		content = caretStyle.Render(" ") + dimStyle.Render("type a number, empty keeps "+current)
-	}
-	body.WriteString(searchBoxFocusedStyle.Width(width).Render(content) + "\n")
+	c.settingsEdit.Placeholder = "type a number, empty keeps " + current
+	c.settingsEdit.SetWidth(max(width-lipgloss.Width(c.settingsEdit.Prompt), 1))
+	body.WriteString(searchBoxFocusedStyle.Width(width).Render(c.settingsEdit.View()) + "\n")
 	return panelView("Settings", body.String(), "enter apply · esc cancel", width)
 }
 
@@ -273,16 +262,6 @@ func settingRowLine(it settingRow, selected bool) string {
 // settingsHint is the key hint shown under the settings menu.
 func settingsHint() string {
 	return "type to filter · ↑/↓ move · enter change · esc close"
-}
-
-// trimLastRune drops the final UTF-8 rune of s, so backspace deletes a whole
-// character rather than one byte of a multi-byte rune.
-func trimLastRune(s string) string {
-	if s == "" {
-		return s
-	}
-	_, size := utf8.DecodeLastRuneInString(s)
-	return s[:len(s)-size]
 }
 
 // typedRune extracts a single typed character from a key press for type-ahead

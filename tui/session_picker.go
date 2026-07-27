@@ -87,7 +87,7 @@ func newSessionPicker(all []SessionInfo, workspace string) *sessionPicker {
 
 // recompute re-derives the filtered+sorted view and rebuilds the picker rows.
 func (p *sessionPicker) recompute() {
-	q := strings.ToLower(strings.TrimSpace(p.filter))
+	q := strings.ToLower(strings.TrimSpace(p.query()))
 	filtered := make([]SessionInfo, 0, len(p.all))
 	for _, s := range p.all {
 		if p.scope == scopeCwd && p.workspace != "" && s.Workspace != p.workspace {
@@ -106,9 +106,8 @@ func (p *sessionPicker) recompute() {
 	})
 	p.filtered = filtered
 	p.setRows(len(filtered), func(int) string { return "" })
-	// Scope/sort toggles rebuild the list without setFilter, so reset to the top here too.
-	p.cursor = 0
-	p.scroll = 0
+	// Scope/sort toggles rebuild the list without editSearch, so reset to the top here too.
+	p.resetTop()
 }
 
 func sessionMatches(s SessionInfo, lowerQuery string) bool {
@@ -146,7 +145,7 @@ func (p *sessionPicker) toggleDensity() {
 }
 
 func (p *sessionPicker) editQuery(text string) {
-	p.setFilter(p.filter + text)
+	p.setQuery(p.query() + text)
 	p.recompute()
 }
 
@@ -189,7 +188,7 @@ func (p *sessionPicker) view(width, height int) string {
 		return panelView(title, body.String(), p.hint(), width)
 	}
 	if len(p.filtered) == 0 {
-		body.WriteString(dimStyle.Render(fmt.Sprintf("  No sessions match %q", strings.TrimSpace(p.filter))) + "\n")
+		body.WriteString(dimStyle.Render(fmt.Sprintf("  No sessions match %q", strings.TrimSpace(p.query()))) + "\n")
 		return panelView(title, body.String(), p.hint(), width)
 	}
 
@@ -206,9 +205,9 @@ func (p *sessionPicker) headerRow(width int) string {
 	controls := p.controlsLine()
 	boxW := width - lipgloss.Width(controls) - 4
 	if boxW < 24 {
-		return searchField(p.focus == focusSearch, p.filter, "Type to search…", width) + "\n" + controls
+		return searchField(p.focus == focusSearch, &p.search, "Type to search…", width) + "\n" + controls
 	}
-	search := searchField(p.focus == focusSearch, p.filter, "Type to search…", boxW)
+	search := searchField(p.focus == focusSearch, &p.search, "Type to search…", boxW)
 	return lipgloss.JoinHorizontal(lipgloss.Center, search, "  ", controls)
 }
 

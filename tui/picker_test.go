@@ -207,19 +207,19 @@ func TestPickerRowAtY(t *testing.T) {
 	}
 }
 
-// TestPickerSetFilterResets checks the filter text is stored and the cursor and
+// TestPickerSetQueryResets checks the search text is stored and the cursor and
 // scroll reset to the top so the best matches are in view.
-func TestPickerSetFilterResets(t *testing.T) {
-	var p picker
+func TestPickerSetQueryResets(t *testing.T) {
+	p := newPickerWithSearch(0)
 	p.setRows(10, func(int) string { return "" })
 	p.cursor = 7
 	p.scroll = 5
-	p.setFilter("gpt")
-	if p.filter != "gpt" {
-		t.Errorf("filter = %q, want gpt", p.filter)
+	p.setQuery("gpt")
+	if p.query() != "gpt" {
+		t.Errorf("query = %q, want gpt", p.query())
 	}
 	if p.cursor != 0 || p.scroll != 0 {
-		t.Errorf("setFilter did not reset: cursor=%d scroll=%d", p.cursor, p.scroll)
+		t.Errorf("setQuery did not reset: cursor=%d scroll=%d", p.cursor, p.scroll)
 	}
 }
 

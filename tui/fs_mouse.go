@@ -159,7 +159,7 @@ func (m FSModel) activateSettingsFromClick() (tea.Model, tea.Cmd) {
 // title (model, allocation, settings), then the bordered search box: the footer
 // starts just below the viewport, then those rows.
 func (m FSModel) pickerFirstRowY() int {
-	return m.vp.Height() + 3 + lipgloss.Height(searchField(false, "", "", m.width))
+	return m.vp.Height() + 3 + searchFieldHeight()
 }
 
 // sessionPickerFirstRowY measures the header height, which can wrap on a narrow terminal.

@@ -68,12 +68,12 @@ func TestModelPickerEscClearsFilterThenDismisses(t *testing.T) {
 		{ID: "org:OpenAI/gpt-5", Provider: &openai},
 	})
 	m = fsType(t, m, "gpt")
-	if m.modelPicker.filter != "gpt" {
-		t.Fatalf("filter = %q, want gpt", m.modelPicker.filter)
+	if m.modelPicker.query() != "gpt" {
+		t.Fatalf("filter = %q, want gpt", m.modelPicker.query())
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.modelPicker.filter != "" {
-		t.Errorf("first esc should clear the filter, got %q", m.modelPicker.filter)
+	if m.modelPicker.query() != "" {
+		t.Errorf("first esc should clear the filter, got %q", m.modelPicker.query())
 	}
 	if m.state != stateModelSelect {
 		t.Errorf("first esc should keep the picker open, state = %v", m.state)
@@ -92,8 +92,8 @@ func TestSettingsPickerSearchBoxShowsTypedFilter(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 	m.enterSettings()
 	m = fsType(t, m, "auto")
-	if m.settingsPicker.filter != "auto" {
-		t.Fatalf("settings picker filter = %q, want auto", m.settingsPicker.filter)
+	if m.settingsPicker.query() != "auto" {
+		t.Fatalf("settings picker filter = %q, want auto", m.settingsPicker.query())
 	}
 	if out := ansi.Strip(m.View().Content); !strings.Contains(out, "auto") {
 		t.Errorf("typed filter should render in the search box:\n%s", out)

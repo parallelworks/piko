@@ -219,7 +219,7 @@ func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, e
 		b.WriteString(dimStyle.Render(c.titleSuffix))
 	}
 	b.WriteString("\n")
-	b.WriteString(searchField(p.onSearch(), p.filter, c.placeholder, width) + "\n")
+	b.WriteString(searchField(p.onSearch(), &p.search, c.placeholder, width) + "\n")
 	if p.count == 0 {
 		b.WriteString(empty + "\n")
 	} else {
@@ -233,8 +233,8 @@ func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, e
 
 func (m FSModel) modelSelectView() string {
 	empty := dimStyle.Render("  No models available")
-	if m.modelPicker.filter != "" {
-		empty = dimStyle.Render(fmt.Sprintf("  No models match %q", m.modelPicker.filter))
+	if m.modelPicker.query() != "" {
+		empty = dimStyle.Render(fmt.Sprintf("  No models match %q", m.modelPicker.query()))
 	}
 	chrome := searchPickerChrome{
 		title:       "Select a model",
@@ -252,8 +252,8 @@ const allocationHint = "type to filter · ↑/↓ move · enter select · esc cl
 
 func (m FSModel) allocationSelectView() string {
 	empty := dimStyle.Render("  No allocations available")
-	if m.allocationFilter != "" {
-		empty = dimStyle.Render(fmt.Sprintf("  No allocations match %q", m.allocationFilter))
+	if m.allocationPicker.query() != "" {
+		empty = dimStyle.Render(fmt.Sprintf("  No allocations match %q", m.allocationPicker.query()))
 	}
 	chrome := searchPickerChrome{
 		title:       "Select an allocation",

@@ -5,6 +5,9 @@ import (
 	"slices"
 	"strings"
 
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -24,7 +27,8 @@ type picker struct {
 	rows   []pickerRow
 	cursor int
 	scroll int
-	filter string
+	// search backs the type-ahead filter; palette/@ pickers leave it zero-valued.
+	search textinput.Model
 	count  int
 
 	// Zone/focus navigation. Zones are laid out [search?][controls...][list] and
@@ -45,9 +49,87 @@ type picker struct {
 // newPickerWithSearch builds a picker whose first zone is a search box, with
 // controlCount control zones between it and the list, opened focused on the list.
 func newPickerWithSearch(controlCount int) picker {
-	p := picker{searchZone: true, controlCount: controlCount}
+	p := picker{searchZone: true, controlCount: controlCount, search: newSearchInput()}
 	p.focus = p.listZone()
 	return p
+}
+
+// baseTextInput builds a text field with the composer's readline editing.
+func baseTextInput() textinput.Model {
+	ti := textinput.New()
+	ti.SetVirtualCursor(true)
+	styles := textinput.DefaultStyles(mdDark)
+	styles.Cursor.Blink = false // match the composer, whose cursor never actually blinks
+	styles.Focused.Prompt = lipgloss.NewStyle()
+	styles.Blurred.Prompt = lipgloss.NewStyle()
+	ti.SetStyles(styles)
+	ti.Focus()
+	return ti
+}
+
+// newSearchInput builds the picker search field; the placeholder is set per
+// picker at render time by searchField.
+func newSearchInput() textinput.Model {
+	ti := baseTextInput()
+	ti.Prompt = "⌕ "
+	return ti
+}
+
+// newNumberInput builds the numeric settings field; the key handler enforces digit-only entry.
+func newNumberInput() textinput.Model {
+	ti := baseTextInput()
+	ti.Prompt = ""
+	ti.CharLimit = 3
+	return ti
+}
+
+// normalizeRuneKey copies a printable rune into Text so textinput will insert it;
+// some terminals and most test key messages set only Code.
+func normalizeRuneKey(msg tea.KeyPressMsg) tea.KeyPressMsg {
+	if msg.Text == "" && msg.Mod == 0 {
+		if r := typedRune(msg); r != "" {
+			msg.Text = r
+		}
+	}
+	return msg
+}
+
+func (p picker) query() string {
+	return p.search.Value()
+}
+
+// editSearch applies a key to the search field, resetting to the top and
+// returning true when the text changed so the caller can re-filter.
+func (p *picker) editSearch(msg tea.KeyPressMsg) bool {
+	before := p.search.Value()
+	p.search, _ = p.search.Update(normalizeRuneKey(msg))
+	if p.search.Value() == before {
+		return false
+	}
+	p.resetTop()
+	return true
+}
+
+// searchField renders the bordered search box, focused (live field with cursor)
+// or blurred (dimmed value, or placeholder when empty).
+func searchField(focused bool, ti *textinput.Model, placeholder string, width int) string {
+	ti.Placeholder = placeholder
+	if focused {
+		ti.SetWidth(max(width-lipgloss.Width(ti.Prompt), 1))
+		return searchBoxFocusedStyle.Width(width).Render(ti.View())
+	}
+	content := ti.Prompt
+	if v := ti.Value(); v != "" {
+		content += dimStyle.Render(v)
+	} else {
+		content += dimStyle.Render(placeholder)
+	}
+	return searchBoxStyle.Width(width).Render(content)
+}
+
+// searchFieldHeight is the box's height (border + one line), constant regardless of content.
+func searchFieldHeight() int {
+	return lipgloss.Height(searchBoxStyle.Render(""))
 }
 
 func (p picker) firstControlZone() int {
@@ -189,11 +271,15 @@ func (p *picker) page(key string, maxVisible int) bool {
 	return true
 }
 
-// setFilter stores the type-ahead text and resets to the top of the narrowed
-// list so the best matches are immediately in view. The caller re-runs its own
-// filter predicate and setRows afterward.
-func (p *picker) setFilter(s string) {
-	p.filter = s
+// setQuery replaces the search text (cursor to end) and resets to the top; the
+// caller re-runs its own filter predicate and setRows afterward.
+func (p *picker) setQuery(s string) {
+	p.search.SetValue(s)
+	p.search.CursorEnd()
+	p.resetTop()
+}
+
+func (p *picker) resetTop() {
 	p.cursor = 0
 	p.scroll = 0
 }

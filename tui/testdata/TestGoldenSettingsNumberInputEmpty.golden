@@ -18,7 +18,7 @@ I'll guard the parse and return the error.
 Settings
   Subagent nesting depth  (current 1)
 ╭──────────────────────────────────────────────────────────────────────────────╮
-│  type a number, empty keeps 1                                                │
+│ type a number, empty keeps 1                                                 │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   enter apply · esc cancel
                                                                   me:test/model

@@ -151,7 +151,7 @@ func TestFSModelPickerFilterNarrows(t *testing.T) {
 		m = u.(FSModel)
 	}
 	if len(m.modelList) != 1 || m.modelList[0].ID != "org:Z.ai/glm-5" {
-		t.Fatalf("filter %q narrowed to %d models, want just glm-5", m.modelPicker.filter, len(m.modelList))
+		t.Fatalf("filter %q narrowed to %d models, want just glm-5", m.modelPicker.query(), len(m.modelList))
 	}
 	if m.modelPicker.cursor != 0 || m.modelPicker.scroll != 0 {
 		t.Errorf("filter should reset to top: cursor=%d scroll=%d", m.modelPicker.cursor, m.modelPicker.scroll)
@@ -2218,20 +2218,6 @@ func TestFSSessionPickerPageKeysPageCursor(t *testing.T) {
 	}
 }
 
-func TestTrimLastRune(t *testing.T) {
-	for _, tc := range []struct{ in, want string }{
-		{"", ""},
-		{"ab", "a"},
-		{"café", "caf"},
-		{"日本", "日"},
-		{"🎉", ""},
-	} {
-		if got := trimLastRune(tc.in); got != tc.want {
-			t.Errorf("trimLastRune(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
 // TestFSSlashCommandQueuesDuringTurn verifies a slash command submitted while
 // the agent is streaming is queued, not executed mid-turn — a /model switch
 // applies to the next turn, not the one in flight (matching Claude Code).
@@ -3414,8 +3400,8 @@ func TestSettingsMenuSubagentRows(t *testing.T) {
 
 	// Numeric rows open a type-in box: digits accumulate, enter applies.
 	m.settingsActivate(t.Context(), byLabel["Subagent concurrency"])
-	if m.settingsEditRow != rowNumberSubagentConcurrency || m.settingsEditValue != "" {
-		t.Fatalf("edit box not opened empty: row=%v value=%q", m.settingsEditRow, m.settingsEditValue)
+	if m.settingsEditRow != rowNumberSubagentConcurrency || m.settingsEdit.Value() != "" {
+		t.Fatalf("edit box not opened empty: row=%v value=%q", m.settingsEditRow, m.settingsEdit.Value())
 	}
 	for _, r := range "12" {
 		next, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
@@ -5367,8 +5353,8 @@ func TestFSAgentListYieldsKeysToModal(t *testing.T) {
 	if m.inAgentList {
 		t.Error("the agent list kept the caret behind the modal")
 	}
-	if m.settingsFilter != "x" {
-		t.Errorf("settings filter = %q, want the key to reach the menu", m.settingsFilter)
+	if m.settingsPicker.query() != "x" {
+		t.Errorf("settings filter = %q, want the key to reach the menu", m.settingsPicker.query())
 	}
 }
 
@@ -5575,15 +5561,15 @@ func TestFSSettingsNumberInputGuards(t *testing.T) {
 	for _, r := range "12x345" {
 		m = fsKey(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
-	if m.settingsEditValue != "123" {
-		t.Fatalf("edit value = %q, want three digits with the rest ignored", m.settingsEditValue)
+	if m.settingsEdit.Value() != "123" {
+		t.Fatalf("edit value = %q, want three digits with the rest ignored", m.settingsEdit.Value())
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
-	if m.settingsEditValue != "12" {
-		t.Fatalf("after backspace = %q, want 12", m.settingsEditValue)
+	if m.settingsEdit.Value() != "12" {
+		t.Fatalf("after backspace = %q, want 12", m.settingsEdit.Value())
 	}
 
-	m.settingsEditValue = "0"
+	m.settingsEdit.SetValue("0")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if stub.subConcurrency != 4 {
 		t.Errorf("concurrency = %d, want the current value kept for an out-of-range number", stub.subConcurrency)
