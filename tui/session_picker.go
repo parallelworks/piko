@@ -26,16 +26,14 @@ const (
 	sortCreated
 )
 
-// sessionFocus is the zone Tab cycles through; ←/→ act on the focused control,
-// and ↑ at the list's top edge steps into the search box.
-type sessionFocus int
-
+// The resume picker's zone indices into the shared picker's focus, in Tab order:
+// the search box, the Scope and Sort controls, then the list. ←/→ act on the
+// focused control, and ↑ at the list's top edge steps into the search box.
 const (
-	focusSearch sessionFocus = iota
+	focusSearch = iota
 	focusFilter
 	focusSort
 	focusList
-	focusCount
 )
 
 type sessionDensity int
@@ -53,7 +51,6 @@ type sessionPicker struct {
 	filtered  []SessionInfo
 	scope     sessionScope
 	sortBy    sessionSort
-	focus     sessionFocus
 	density   sessionDensity
 	expanded  bool
 	workspace string    // current cwd, for the Cwd scope
@@ -75,11 +72,11 @@ type sessionPicker struct {
 
 func newSessionPicker(all []SessionInfo, workspace string) *sessionPicker {
 	p := &sessionPicker{
+		picker:    newPickerWithSearch(2),
 		all:       all,
 		workspace: workspace,
 		scope:     scopeCwd,
 		sortBy:    sortUpdated,
-		focus:     focusList,
 		density:   densityCompact,
 		now:       time.Now(),
 	}
@@ -127,43 +124,14 @@ func (p *sessionPicker) selected() (SessionInfo, bool) {
 	return p.filtered[p.cursor], true
 }
 
-// focusUp browses up, stepping into the search box at the list's top edge.
-func (p *sessionPicker) focusUp() {
-	switch p.focus {
-	case focusList:
-		if p.cursor == 0 {
-			p.focus = focusSearch
-		} else {
-			p.moveUp()
-		}
-	case focusFilter, focusSort:
-		p.focus = focusSearch
-	}
-}
-
-func (p *sessionPicker) focusDown() {
-	switch p.focus {
-	case focusSearch, focusFilter, focusSort:
-		p.focus = focusList
-	case focusList:
-		p.moveDown()
-	}
-}
-
-func (p *sessionPicker) cycleFocus(back bool) {
-	if back {
-		p.focus = sessionFocus((int(p.focus) + int(focusCount) - 1) % int(focusCount))
-		return
-	}
-	p.focus = sessionFocus((int(p.focus) + 1) % int(focusCount))
-}
-
+// changeOption cycles the focused control's value; ←/→ dispatch here. The two
+// controls are indexed in Tab order: 0 is Scope, 1 is Sort.
 func (p *sessionPicker) changeOption() {
-	switch p.focus {
-	case focusFilter:
+	switch p.controlIndex() {
+	case 0:
 		p.scope = sessionScope((int(p.scope) + 1) % 2)
 		p.recompute()
-	case focusSort:
+	case 1:
 		p.sortBy = sessionSort((int(p.sortBy) + 1) % 2)
 		p.recompute()
 	}
@@ -179,19 +147,6 @@ func (p *sessionPicker) toggleDensity() {
 
 func (p *sessionPicker) editQuery(text string) {
 	p.setFilter(p.filter + text)
-	p.recompute()
-}
-
-func (p *sessionPicker) backspaceQuery() {
-	if p.filter == "" {
-		return
-	}
-	p.setFilter(trimLastRune(p.filter))
-	p.recompute()
-}
-
-func (p *sessionPicker) clearSearch() {
-	p.setFilter("")
 	p.recompute()
 }
 

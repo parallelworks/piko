@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -123,9 +122,6 @@ type composer struct {
 	// box (zero value = not editing); settingsEditValue is the typed number.
 	settingsEditRow   settingKind
 	settingsEditValue string
-	// searchFocused highlights the picker's search box and routes ↑/↓ to it;
-	// false means the row list is focused. Typing filters either way.
-	searchFocused bool
 	// pickerReturn is the state to return to when a model/allocation picker
 	// closes: stateSettings when launched from the settings menu, else the zero
 	// value (stateReady).
@@ -195,12 +191,6 @@ func (c *composer) filterModels() {
 		c.modelList = filtered
 	}
 	c.modelPicker.setRows(len(c.modelList), func(i int) string { return providerLabel(c.modelList[i]) })
-}
-
-// modelPickerHeader is the title line for the model picker.
-func (c composer) modelPickerHeader() string {
-	return boldStyle.Render("Select a model") +
-		dimStyle.Render(fmt.Sprintf("  %d models · %d providers · Ctrl+R refresh", len(c.modelList), countProviders(c.modelPicker.rows)))
 }
 
 // modelRenderItem renders one model row: the friendly name (falling back to the

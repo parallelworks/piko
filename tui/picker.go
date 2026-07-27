@@ -27,10 +27,87 @@ type picker struct {
 	filter string
 	count  int
 
+	// Zone/focus navigation. Zones are laid out [search?][controls...][list] and
+	// focus is the active zone index. searchZone reserves zone 0 for a search box;
+	// controlCount is the number of control zones between it and the list. A plain
+	// search+list picker has searchZone=true, controlCount=0; the resume picker
+	// adds two controls (scope, sort).
+	searchZone   bool
+	controlCount int
+	focus        int
+
 	// rowHeight gives an item's height in screen lines; nil means one line each.
 	// An extending picker sets it so comfy/expanded rows can span several lines
 	// while the windowing and click hit-testing below stay correct.
 	rowHeight func(itemIdx int) int
+}
+
+// newPickerWithSearch builds a picker whose first zone is a search box, with
+// controlCount control zones between it and the list, opened focused on the list.
+func newPickerWithSearch(controlCount int) picker {
+	p := picker{searchZone: true, controlCount: controlCount}
+	p.focus = p.listZone()
+	return p
+}
+
+func (p picker) firstControlZone() int {
+	if p.searchZone {
+		return 1
+	}
+	return 0
+}
+
+func (p picker) listZone() int { return p.firstControlZone() + p.controlCount }
+
+func (p picker) zoneCount() int { return p.listZone() + 1 }
+
+func (p picker) onSearch() bool { return p.searchZone && p.focus == 0 }
+
+func (p picker) onList() bool { return p.focus == p.listZone() }
+
+// controlIndex is the focused control's 0-based index, or -1 when a control is
+// not focused.
+func (p picker) controlIndex() int {
+	if p.focus >= p.firstControlZone() && p.focus < p.listZone() {
+		return p.focus - p.firstControlZone()
+	}
+	return -1
+}
+
+// focusUp moves focus toward the search box: within the list it steps the cursor
+// up, and at the list's top edge (or from a control) it jumps to the search box.
+func (p *picker) focusUp(maxVisible int) {
+	switch {
+	case p.onSearch():
+		return
+	case p.onList() && p.cursor > 0:
+		p.moveUp()
+	case p.searchZone:
+		p.focus = 0
+	}
+	p.followCursor(maxVisible)
+}
+
+// focusDown moves focus toward the list: from the search box or a control it
+// jumps to the list, and within the list it steps the cursor down.
+func (p *picker) focusDown(maxVisible int) {
+	if p.onList() {
+		p.moveDown()
+	} else {
+		p.focus = p.listZone()
+	}
+	p.followCursor(maxVisible)
+}
+
+// cycleFocus advances the focused zone (Tab), wrapping; back steps in reverse
+// (Shift+Tab).
+func (p *picker) cycleFocus(back bool) {
+	n := p.zoneCount()
+	if back {
+		p.focus = (p.focus + n - 1) % n
+		return
+	}
+	p.focus = (p.focus + 1) % n
 }
 
 // lineSpan is a row's height in screen lines (headers are always one).

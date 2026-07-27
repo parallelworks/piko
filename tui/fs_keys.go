@@ -107,28 +107,16 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 
-	if m.state == stateConfirm {
+	switch m.state {
+	case stateConfirm:
 		return m.handleConfirmKey(msg)
-	}
-	if m.state == stateModelSelect {
-		return m.handleModelSelectKey(msg)
-	}
-	if m.state == stateAllocationSelect {
-		return m.handleAllocationSelectKey(msg)
-	}
-	if m.state == stateSessionSelect {
-		return m.handleSessionSelectKey(msg)
-	}
-	if m.state == stateMCPSelect {
+	case stateModelSelect, stateAllocationSelect, stateSettings, stateSessionSelect:
+		return m.handlePickerKey(msg)
+	case stateMCPSelect:
 		return m.handleMCPSelectKey(msg)
-	}
-	if m.state == stateSettings {
-		return m.handleSettingsKey(msg)
-	}
-	if m.state == stateEffortSelect {
+	case stateEffortSelect:
 		return m.handleEffortKey(msg)
-	}
-	if m.state == stateAskUser {
+	case stateAskUser:
 		return m.handleAskKey(msg)
 	}
 
@@ -1043,74 +1031,216 @@ func (m *FSModel) resetAsk() {
 	m.textarea.Placeholder = "Type a message (or /help for commands)..."
 }
 
-func (m FSModel) handleModelSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.modelPicker.page(msg.String(), m.fsPickerRows()) {
-		m.searchFocused = false
+// pickerBinding supplies the per-picker semantics that handlePickerKey layers on
+// the shared navigation engine. Zero-valued fields opt out of the corresponding
+// behavior (no zone cycling, no controls, no extra keys, no sub-mode takeover).
+type pickerBinding struct {
+	p          *picker
+	budget     int // visible-row budget for focus movement / followCursor
+	pageBudget int // cursor step for pgup/pgdn; defaults to budget when zero
+
+	cyclesZones   bool // Tab/Shift+Tab traverse zones; ctrl+p/ctrl+n alias ↑/↓
+	enterConfirms bool // Enter confirms from any zone, rather than leaving the search box
+
+	setFilter    func(query string)
+	cycleControl func() // ←/→ on a focused control
+	activate     func() (tea.Model, tea.Cmd)
+	dismiss      func() (tea.Model, tea.Cmd)
+	extraKey     func(key string) (tea.Model, tea.Cmd, bool)
+	takeover     func(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool)
+}
+
+// pickerBinding returns the open footer list picker's binding, or ok=false when
+// none is open. The closures capture the model pointer so they act on the state
+// as it stands when the key resolves, mirroring overlayPickerBinding.
+func (m *FSModel) pickerBinding() (pickerBinding, bool) {
+	switch m.state {
+	case stateModelSelect:
+		return pickerBinding{
+			p:         &m.modelPicker,
+			budget:    m.fsPickerRows(),
+			setFilter: func(q string) { m.modelPicker.setFilter(q); m.filterModels() },
+			activate:  func() (tea.Model, tea.Cmd) { return m.confirmModelSelectionFS() },
+			dismiss:   func() (tea.Model, tea.Cmd) { return m.dismissModelPicker() },
+			extraKey: func(key string) (tea.Model, tea.Cmd, bool) {
+				if key == "ctrl+r" {
+					md, cmd := m.openModelPicker(true)
+					return md, cmd, true
+				}
+				return nil, nil, false
+			},
+		}, true
+	case stateAllocationSelect:
+		return pickerBinding{
+			p:         &m.allocationPicker,
+			budget:    m.fsPickerRows(),
+			setFilter: func(q string) { m.allocationFilter = q; m.allocationPicker.setFilter(q); m.filterAllocations() },
+			activate:  func() (tea.Model, tea.Cmd) { return m.confirmAllocationSelection() },
+			dismiss:   func() (tea.Model, tea.Cmd) { return m.dismissAllocationPicker() },
+		}, true
+	case stateSettings:
+		return pickerBinding{
+			p:         &m.settingsPicker,
+			budget:    settingsMaxRows(m.height),
+			setFilter: func(q string) { m.applySettingsFilter(q) },
+			activate:  func() (tea.Model, tea.Cmd) { return m.activateSettingsRow(m.filteredSettings()) },
+			dismiss:   func() (tea.Model, tea.Cmd) { return m.dismissSettings() },
+			takeover: func(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
+				if m.settingsEditRow != 0 {
+					md, cmd := m.handleSettingsEditKey(msg)
+					return md, cmd, true
+				}
+				return nil, nil, false
+			},
+		}, true
+	case stateSessionSelect:
+		budget := m.sessionPicker.rowBudget(m.height)
+		return pickerBinding{
+			p:             &m.sessionPicker.picker,
+			budget:        budget,
+			pageBudget:    m.fsPickerRows(),
+			cyclesZones:   true,
+			enterConfirms: true,
+			setFilter:     func(q string) { m.sessionPicker.setFilter(q); m.sessionPicker.recompute() },
+			cycleControl:  func() { m.sessionPicker.changeOption() },
+			activate: func() (tea.Model, tea.Cmd) {
+				sel, ok := m.sessionPicker.selected()
+				if !ok {
+					return m.leaveSessionPicker()
+				}
+				return m.resumeSelected(sel)
+			},
+			dismiss: func() (tea.Model, tea.Cmd) { return m.leaveSessionPicker() },
+			extraKey: func(key string) (tea.Model, tea.Cmd, bool) {
+				switch key {
+				case "ctrl+o":
+					m.sessionPicker.toggleDensity()
+					m.sessionPicker.followCursor(budget)
+					return *m, nil, true
+				case "ctrl+e":
+					m.sessionPicker.expanded = !m.sessionPicker.expanded
+					m.sessionPicker.followCursor(budget)
+					return *m, nil, true
+				case "ctrl+t":
+					md, cmd := m.openSessionPreview()
+					return md, cmd, true
+				}
+				return nil, nil, false
+			},
+			takeover: func(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
+				if m.sessionPicker.previewing {
+					md, cmd := m.handleSessionPreviewKey(msg)
+					return md, cmd, true
+				}
+				return nil, nil, false
+			},
+		}, true
+	}
+	return pickerBinding{}, false
+}
+
+// handlePickerKey is the single key handler for the footer list pickers (model,
+// allocation, settings, session): the base engine owns zone navigation and the
+// filter text, and the binding supplies each picker's confirm/dismiss/control/
+// extra-key semantics and any sub-mode takeover.
+func (m FSModel) handlePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if m.state == stateSessionSelect && m.sessionPicker == nil {
+		return m.leaveSessionPicker()
+	}
+	b, ok := (&m).pickerBinding()
+	if !ok {
 		return m, nil
 	}
-	switch msg.String() {
+	if b.takeover != nil {
+		if md, cmd, handled := b.takeover(msg); handled {
+			return md, cmd
+		}
+	}
+	key := msg.String()
+	pageBudget := b.pageBudget
+	if pageBudget == 0 {
+		pageBudget = b.budget
+	}
+	if b.p.page(key, pageBudget) {
+		b.p.focus = b.p.listZone()
+		return m, nil
+	}
+	if b.extraKey != nil {
+		if md, cmd, handled := b.extraKey(key); handled {
+			return md, cmd
+		}
+	}
+	switch key {
 	case "esc":
-		if m.modelPicker.filter != "" {
-			return m.applyModelFilter(""), nil
-		}
-		m.modelList = nil
-		m.modelListAll = nil
-		m.modelPicker = picker{}
-		// A dismissed subagent-model pick must not retarget the next /model.
-		m.pickerForSubagent = false
-		if m.pickerReturn == stateSettings {
-			m.enterSettings()
+		if b.p.filter != "" {
+			b.setFilter("")
 			return m, nil
 		}
-		m.state = stateReady
-		m.textarea.Focus()
-		return m.drainQueue(nil)
-	case "ctrl+r":
-		return m.openModelPicker(true)
+		return b.dismiss()
 	case "up":
-		if m.searchFocused {
-			return m, nil
-		}
-		if m.modelPicker.cursor == 0 {
-			m.searchFocused = true
-		} else {
-			m.modelPicker.moveUp()
-			m.modelPicker.followCursor(m.fsPickerRows())
-		}
+		b.p.focusUp(b.budget)
 		return m, nil
 	case "down":
-		if m.searchFocused {
-			m.searchFocused = false
-			return m, nil
-		}
-		m.modelPicker.moveDown()
-		m.modelPicker.followCursor(m.fsPickerRows())
+		b.p.focusDown(b.budget)
 		return m, nil
-	case "enter":
-		if m.searchFocused {
-			m.searchFocused = false
+	case "ctrl+p":
+		if b.cyclesZones {
+			b.p.focusUp(b.budget)
 			return m, nil
 		}
-		return m.confirmModelSelectionFS()
+	case "ctrl+n":
+		if b.cyclesZones {
+			b.p.focusDown(b.budget)
+			return m, nil
+		}
+	case "tab":
+		if b.cyclesZones {
+			b.p.cycleFocus(false)
+			return m, nil
+		}
+	case "shift+tab":
+		if b.cyclesZones {
+			b.p.cycleFocus(true)
+			return m, nil
+		}
+	case "left", "right":
+		if b.cycleControl != nil && b.p.controlIndex() >= 0 {
+			b.cycleControl()
+			return m, nil
+		}
+	case "enter":
+		if b.p.onSearch() && !b.enterConfirms {
+			b.p.focusDown(b.budget)
+			return m, nil
+		}
+		return b.activate()
 	case "backspace":
-		if m.modelPicker.filter != "" {
-			return m.applyModelFilter(trimLastRune(m.modelPicker.filter)), nil
+		if b.p.filter != "" {
+			b.setFilter(trimLastRune(b.p.filter))
 		}
 		return m, nil
 	}
-
 	if t := typedRune(msg); t != "" {
-		return m.applyModelFilter(m.modelPicker.filter + t), nil
+		b.setFilter(b.p.filter + t)
 	}
 	return m, nil
 }
 
-// applyModelFilter sets the type-ahead text, re-runs the filter, and resets the
-// picker to the top of the narrowed list so the best matches are in view.
-func (m FSModel) applyModelFilter(filter string) FSModel {
-	m.modelPicker.setFilter(filter)
-	m.filterModels()
-	return m
+// dismissModelPicker closes the model picker without selecting, returning to the
+// settings menu when it was opened from there, else to the prompt.
+func (m FSModel) dismissModelPicker() (tea.Model, tea.Cmd) {
+	m.modelList = nil
+	m.modelListAll = nil
+	m.modelPicker = picker{}
+	// A dismissed subagent-model pick must not retarget the next /model.
+	m.pickerForSubagent = false
+	if m.pickerReturn == stateSettings {
+		m.enterSettings()
+		return m, nil
+	}
+	m.state = stateReady
+	m.textarea.Focus()
+	return m.drainQueue(nil)
 }
 
 // confirmModelSelectionFS applies the model at the picker cursor and advances,
@@ -1160,76 +1290,32 @@ func (m FSModel) confirmModelSelectionFS() (tea.Model, tea.Cmd) {
 	return m.drainQueue(nil)
 }
 
-func (m FSModel) handleSettingsKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.settingsEditRow != 0 {
-		switch msg.String() {
-		case "enter":
-			m.applySettingsEdit()
-			m.refreshSettingsRows()
-			return m, nil
-		case "esc":
-			m.settingsEditRow = 0
-			m.settingsEditValue = ""
-			return m, nil
-		case "backspace":
-			m.settingsEditValue = trimLastRune(m.settingsEditValue)
-			return m, nil
-		}
-		if t := typedRune(msg); len(t) == 1 && t >= "0" && t <= "9" && len(m.settingsEditValue) < 3 {
-			m.settingsEditValue += t
-		}
-		return m, nil
-	}
-	if m.settingsPicker.page(msg.String(), settingsMaxRows(m.height)) {
-		m.searchFocused = false
-		return m, nil
-	}
-	rows := m.filteredSettings()
+// handleSettingsEditKey drives the numeric type-in box that replaces the settings
+// list while a number row is being edited.
+func (m FSModel) handleSettingsEditKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "esc":
-		if m.settingsFilter != "" {
-			m.applySettingsFilter("")
-			return m, nil
-		}
-		m.state = stateReady
-		m.textarea.Focus()
-		return m.drainQueue(nil)
-	case "up":
-		if m.searchFocused {
-			return m, nil
-		}
-		if m.settingsPicker.cursor == 0 {
-			m.searchFocused = true
-		} else {
-			m.settingsPicker.moveUp()
-			m.settingsPicker.followCursor(settingsMaxRows(m.height))
-		}
-		return m, nil
-	case "down":
-		if m.searchFocused {
-			m.searchFocused = false
-			return m, nil
-		}
-		m.settingsPicker.moveDown()
-		m.settingsPicker.followCursor(settingsMaxRows(m.height))
-		return m, nil
 	case "enter":
-		if m.searchFocused {
-			m.searchFocused = false
-			return m, nil
-		}
-		return m.activateSettingsRow(rows)
+		m.applySettingsEdit()
+		m.refreshSettingsRows()
+		return m, nil
+	case "esc":
+		m.settingsEditRow = 0
+		m.settingsEditValue = ""
+		return m, nil
 	case "backspace":
-		if m.settingsFilter != "" {
-			m.applySettingsFilter(trimLastRune(m.settingsFilter))
-		}
+		m.settingsEditValue = trimLastRune(m.settingsEditValue)
 		return m, nil
 	}
-
-	if t := typedRune(msg); t != "" {
-		m.applySettingsFilter(m.settingsFilter + t)
+	if t := typedRune(msg); len(t) == 1 && t >= "0" && t <= "9" && len(m.settingsEditValue) < 3 {
+		m.settingsEditValue += t
 	}
 	return m, nil
+}
+
+func (m FSModel) dismissSettings() (tea.Model, tea.Cmd) {
+	m.state = stateReady
+	m.textarea.Focus()
+	return m.drainQueue(nil)
 }
 
 // activateSettingsRow applies the row under the cursor, opening a picker when the
@@ -1259,9 +1345,8 @@ func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
 func (m *FSModel) enterSettings() {
 	m.pickerReturn = stateReady
 	m.settingsFilter = ""
-	m.settingsPicker = picker{}
+	m.settingsPicker = newPickerWithSearch(0)
 	m.refreshSettingsRows()
-	m.searchFocused = false
 	m.state = stateSettings
 	m.textarea.Blur()
 }
@@ -1313,9 +1398,8 @@ func (m FSModel) openModelPicker(force bool) (tea.Model, tea.Cmd) {
 	m.textarea.Blur()
 	if !force && m.modelsCache != nil {
 		m.modelListAll = sortModelsByProvider(m.modelsCache)
-		m.modelPicker = picker{}
+		m.modelPicker = newPickerWithSearch(0)
 		m.filterModels()
-		m.searchFocused = false
 		m.state = stateModelSelect
 		return m, nil
 	}
@@ -1363,76 +1447,25 @@ func isAuthSlashCommand(text string) bool {
 	return text == "/auth" || strings.HasPrefix(text, "/auth ")
 }
 
-func (m FSModel) handleAllocationSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.allocationPicker.page(msg.String(), m.fsPickerRows()) {
-		m.searchFocused = false
+// dismissAllocationPicker closes the allocation picker without selecting. A
+// deferred prompt that triggered the picker is handed back to the input rather
+// than dropped, since its echo is already in the transcript.
+func (m FSModel) dismissAllocationPicker() (tea.Model, tea.Cmd) {
+	m.allocationList = nil
+	m.allocationListAll = nil
+	if m.pendingPrompt.text != "" {
+		m.textarea.SetValue(m.pendingPrompt.text)
+		m.restoreImages(m.pendingImages)
+	}
+	m.pendingPrompt = promptSpec{}
+	m.pendingImages = nil
+	if m.pickerReturn == stateSettings {
+		m.enterSettings()
 		return m, nil
 	}
-	switch msg.String() {
-	case "esc":
-		if m.allocationFilter != "" {
-			return m.applyAllocationFilter(""), nil
-		}
-		m.allocationList = nil
-		m.allocationListAll = nil
-		// Give the deferred message back instead of dropping it: its echo is
-		// already in the transcript and its images left the pending map.
-		if m.pendingPrompt.text != "" {
-			m.textarea.SetValue(m.pendingPrompt.text)
-			m.restoreImages(m.pendingImages)
-		}
-		m.pendingPrompt = promptSpec{}
-		m.pendingImages = nil
-		if m.pickerReturn == stateSettings {
-			m.enterSettings()
-			return m, nil
-		}
-		m.state = stateReady
-		m.textarea.Focus()
-		return m.drainQueue(nil)
-	case "up":
-		if m.searchFocused {
-			return m, nil
-		}
-		if m.allocationPicker.cursor == 0 {
-			m.searchFocused = true
-		} else {
-			m.allocationPicker.moveUp()
-			m.allocationPicker.followCursor(m.fsPickerRows())
-		}
-		return m, nil
-	case "down":
-		if m.searchFocused {
-			m.searchFocused = false
-			return m, nil
-		}
-		m.allocationPicker.moveDown()
-		m.allocationPicker.followCursor(m.fsPickerRows())
-		return m, nil
-	case "enter":
-		if m.searchFocused {
-			m.searchFocused = false
-			return m, nil
-		}
-		return m.confirmAllocationSelection()
-	case "backspace":
-		if m.allocationFilter != "" {
-			return m.applyAllocationFilter(trimLastRune(m.allocationFilter)), nil
-		}
-		return m, nil
-	}
-	if t := typedRune(msg); t != "" {
-		return m.applyAllocationFilter(m.allocationFilter + t), nil
-	}
-	return m, nil
-}
-
-// applyAllocationFilter sets the filter text and re-runs the allocation filter.
-func (m FSModel) applyAllocationFilter(filter string) FSModel {
-	m.allocationFilter = filter
-	m.allocationPicker.setFilter(filter)
-	m.filterAllocations()
-	return m
+	m.state = stateReady
+	m.textarea.Focus()
+	return m.drainQueue(nil)
 }
 
 // confirmAllocationSelection applies the allocation at the picker cursor, shared
@@ -1472,85 +1505,6 @@ func (m FSModel) confirmAllocationSelection() (tea.Model, tea.Cmd) {
 	m.textarea.Focus()
 	m.rebuild()
 	return m.drainQueue(nil)
-}
-
-func (m FSModel) handleSessionSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	p := m.sessionPicker
-	if p == nil {
-		return m.leaveSessionPicker()
-	}
-	// The preview peek owns every key (including scroll) while it is open.
-	if p.previewing {
-		return m.handleSessionPreviewKey(msg)
-	}
-	if p.page(msg.String(), m.fsPickerRows()) {
-		m.searchFocused = false
-		return m, nil
-	}
-	budget := p.rowBudget(m.height)
-	switch msg.String() {
-	case "esc":
-		// First esc clears an active query; a second (empty) esc leaves the picker.
-		if p.filter != "" {
-			p.clearSearch()
-			return m, nil
-		}
-		return m.leaveSessionPicker()
-	case "up", "ctrl+p":
-		p.focusUp()
-		p.followCursor(budget)
-		return m, nil
-	case "down", "ctrl+n":
-		p.focusDown()
-		p.followCursor(budget)
-		return m, nil
-	case "tab":
-		p.cycleFocus(false)
-		return m, nil
-	case "shift+tab":
-		p.cycleFocus(true)
-		return m, nil
-	case "ctrl+o":
-		p.toggleDensity()
-		p.followCursor(budget)
-		return m, nil
-	case "ctrl+e":
-		p.expanded = !p.expanded
-		p.followCursor(budget)
-		return m, nil
-	case "ctrl+t":
-		return m.openSessionPreview()
-	case "enter":
-		sel, ok := p.selected()
-		if !ok {
-			return m.leaveSessionPicker()
-		}
-		return m.resumeSelected(sel)
-	}
-	if p.focus == focusSearch {
-		switch msg.String() {
-		case "backspace":
-			p.backspaceQuery()
-		default:
-			if r := typedRune(msg); r != "" {
-				p.editQuery(r)
-			}
-		}
-		return m, nil
-	}
-	switch msg.String() {
-	case "left", "right":
-		p.changeOption()
-		return m, nil
-	case "backspace":
-		p.backspaceQuery()
-		return m, nil
-	}
-	// Typing filters in place without moving focus to the search box.
-	if r := typedRune(msg); r != "" {
-		p.editQuery(r)
-	}
-	return m, nil
 }
 
 // resumeSelected loads the chosen session into the root agent and redraws the

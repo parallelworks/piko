@@ -133,7 +133,7 @@ func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(
 			return nil, 0, nil, nil, false
 		}
 		mv := settingsMaxRows(m.height)
-		fy := m.settingsFirstRowY()
+		fy := m.pickerFirstRowY()
 		return &m.settingsPicker, mv, func(y int) (int, bool) { return m.settingsPicker.rowAtY(y, fy, mv) },
 			func() (tea.Model, tea.Cmd) { return m.activateSettingsFromClick() }, true
 	// stateConfirm deliberately has no binding: a permission approval must be
@@ -154,11 +154,12 @@ func (m FSModel) activateSettingsFromClick() (tea.Model, tea.Cmd) {
 	return m.activateSettingsRow(m.filteredSettings())
 }
 
-// settingsFirstRowY is the screen row of the first settings row: the panel rule
-// (1) + blank (1) + title (1), then the bordered search box.
-func (m FSModel) settingsFirstRowY() int {
-	box := searchField(m.searchFocused, m.settingsFilter, "Search settings…", m.width)
-	return m.vp.Height() + 3 + lipgloss.Height(box)
+// pickerFirstRowY is the absolute screen row of the first drawn window row for a
+// search-box picker whose panel is the accent rule (1) + blank (1) + a 1-line
+// title (model, allocation, settings), then the bordered search box: the footer
+// starts just below the viewport, then those rows.
+func (m FSModel) pickerFirstRowY() int {
+	return m.vp.Height() + 3 + lipgloss.Height(searchField(false, "", "", m.width))
 }
 
 // sessionPickerFirstRowY measures the header height, which can wrap on a narrow terminal.
@@ -242,7 +243,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				if idx, hit := rowAt(e.Mouse().Y); hit {
 					p.cursor = idx
-					m.searchFocused = false
+					p.focus = p.listZone()
 				}
 				return m, nil
 			case tea.MouseClickMsg:
@@ -251,7 +252,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				if idx, hit := rowAt(e.Mouse().Y); hit {
 					p.cursor = idx
-					m.searchFocused = false
+					p.focus = p.listZone()
 					return confirm()
 				}
 			}

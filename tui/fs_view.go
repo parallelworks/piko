@@ -199,60 +199,78 @@ func (m FSModel) fsPickerRows() int {
 	return pickerRowBudget(m.height, 10)
 }
 
-func (m FSModel) modelSelectView() string {
+// searchPickerChrome is the static text framing a search-box list picker.
+type searchPickerChrome struct {
+	title       string
+	titleSuffix string
+	placeholder string
+	hint        string
+}
+
+// searchPickerView renders the shared chrome for a search-box list picker: the
+// accent rule, the title line, the full-width search box, the windowed rows (or
+// the pre-rendered empty-state line when the list is empty), and an optional
+// hint. renderHeader may be nil for a flat list.
+func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, empty string, renderItem func(itemIdx int, selected bool) string, renderHeader func(h string) string) string {
 	var b strings.Builder
-	b.WriteString(panelRule(m.width) + "\n\n")
-	b.WriteString(m.modelPickerHeader() + "\n")
-	b.WriteString(searchField(m.searchFocused, m.modelPicker.filter, "Search models…", m.width) + "\n")
-	if len(m.modelList) == 0 {
-		if m.modelPicker.filter != "" {
-			b.WriteString(dimStyle.Render(fmt.Sprintf("  No models match %q", m.modelPicker.filter)) + "\n")
-		} else {
-			b.WriteString(dimStyle.Render("  No models available") + "\n")
-		}
-		return b.String()
+	b.WriteString(panelRule(width) + "\n\n")
+	b.WriteString(boldStyle.Render(c.title))
+	if c.titleSuffix != "" {
+		b.WriteString(dimStyle.Render(c.titleSuffix))
 	}
-	m.modelPicker.writeRows(&b, m.fsPickerRows(), m.width, func(itemIdx int, selected bool) string {
-		return m.modelRenderItem(itemIdx, selected && !m.searchFocused)
-	}, func(h string) string {
-		return slashCmdStyle.Render("  " + h)
-	})
+	b.WriteString("\n")
+	b.WriteString(searchField(p.onSearch(), p.filter, c.placeholder, width) + "\n")
+	if p.count == 0 {
+		b.WriteString(empty + "\n")
+	} else {
+		p.writeRows(&b, maxRows, width, renderItem, renderHeader)
+	}
+	if c.hint != "" {
+		b.WriteString(dimStyle.Render("  "+c.hint) + "\n")
+	}
 	return b.String()
 }
 
-// pickerFirstRowY is the absolute screen row of the first drawn window row for a
-// picker whose panel is the accent rule (1) + blank (1) + a 1-line header
-// (model, allocation, session), then the bordered search box: the footer starts
-// just below the viewport, then those rows.
-func (m FSModel) pickerFirstRowY() int {
-	return m.vp.Height() + 3 + lipgloss.Height(searchField(false, "", "", m.width))
+func (m FSModel) modelSelectView() string {
+	empty := dimStyle.Render("  No models available")
+	if m.modelPicker.filter != "" {
+		empty = dimStyle.Render(fmt.Sprintf("  No models match %q", m.modelPicker.filter))
+	}
+	chrome := searchPickerChrome{
+		title:       "Select a model",
+		titleSuffix: fmt.Sprintf("  %d models · %d providers · Ctrl+R refresh", len(m.modelList), countProviders(m.modelPicker.rows)),
+		placeholder: "Search models…",
+	}
+	return searchPickerView(m.width, &m.modelPicker, chrome, m.fsPickerRows(), empty, func(itemIdx int, selected bool) string {
+		return m.modelRenderItem(itemIdx, selected && !m.modelPicker.onSearch())
+	}, func(h string) string {
+		return slashCmdStyle.Render("  " + h)
+	})
 }
 
+const allocationHint = "type to filter · ↑/↓ move · enter select · esc close"
+
 func (m FSModel) allocationSelectView() string {
-	var b strings.Builder
-	b.WriteString(panelRule(m.width) + "\n\n")
-	b.WriteString(boldStyle.Render("Select an allocation") + "\n")
-	b.WriteString(searchField(m.searchFocused, m.allocationPicker.filter, "Search allocations…", m.width) + "\n")
-	if len(m.allocationList) == 0 {
-		if m.allocationFilter != "" {
-			b.WriteString(dimStyle.Render(fmt.Sprintf("  No allocations match %q", m.allocationFilter)) + "\n")
-		} else {
-			b.WriteString(dimStyle.Render("  No allocations available") + "\n")
-		}
-		return b.String()
+	empty := dimStyle.Render("  No allocations available")
+	if m.allocationFilter != "" {
+		empty = dimStyle.Render(fmt.Sprintf("  No allocations match %q", m.allocationFilter))
 	}
-	m.allocationPicker.writeRows(&b, m.fsPickerRows(), m.width, func(itemIdx int, selected bool) string {
+	chrome := searchPickerChrome{
+		title:       "Select an allocation",
+		placeholder: "Search allocations…",
+		hint:        allocationHint,
+	}
+	return searchPickerView(m.width, &m.allocationPicker, chrome, m.fsPickerRows(), empty, func(itemIdx int, selected bool) string {
 		alloc := m.allocationList[itemIdx]
 		usage := ""
 		if alloc.Used != nil {
 			usage = dimStyle.Render(fmt.Sprintf(" ($%.2f / $%.2f used)", *alloc.Used, alloc.Total))
 		}
-		if selected && !m.searchFocused {
+		if selected && !m.allocationPicker.onSearch() {
 			return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(alloc.Name) + usage
 		}
 		return pickerNoPointer + alloc.Name + usage
 	}, nil)
-	return b.String()
 }
 
 const confirmHint = "↑/↓ navigate · enter select · esc deny"

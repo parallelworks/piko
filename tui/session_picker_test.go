@@ -114,11 +114,11 @@ func TestSessionPickerFocusUpEntersSearch(t *testing.T) {
 	if p.focus != focusList {
 		t.Fatalf("initial focus = %v, want focusList", p.focus)
 	}
-	p.focusUp()
+	p.focusUp(10)
 	if p.focus != focusSearch {
 		t.Errorf("focus after ↑ at top = %v, want focusSearch", p.focus)
 	}
-	p.focusDown()
+	p.focusDown(10)
 	if p.focus != focusList {
 		t.Errorf("focus after ↓ from search = %v, want focusList", p.focus)
 	}

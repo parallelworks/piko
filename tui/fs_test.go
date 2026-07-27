@@ -339,7 +339,7 @@ func TestFSSettingsPickerClick(t *testing.T) {
 	// Rows: [Permission mode][Co-authored-by trailer][Auto-scroll]...
 	// Clicking the "Co-authored-by trailer" row (offset 1) toggles attribution.
 	before := agent.attribution
-	y := m.settingsFirstRowY() + 1
+	y := m.pickerFirstRowY() + 1
 	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
 	if agent.attribution == before {
 		t.Errorf("clicking the attribution row did not toggle it (still %v)", agent.attribution)

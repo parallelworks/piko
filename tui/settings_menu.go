@@ -104,11 +104,12 @@ func (c *composer) refreshSettingsRows() {
 }
 
 // applySettingsFilter narrows the menu and returns to the top: the row under
-// the cursor is not the row the user was on once the list changes.
+// the cursor is not the row the user was on once the list changes. The query is
+// mirrored into the picker's own filter so the shared chrome renders it in the
+// search box.
 func (c *composer) applySettingsFilter(filter string) {
 	c.settingsFilter = filter
-	c.settingsPicker.cursor = 0
-	c.settingsPicker.scroll = 0
+	c.settingsPicker.setFilter(filter)
 	c.refreshSettingsRows()
 }
 
@@ -136,7 +137,7 @@ func (c *composer) settingsActivate(ctx context.Context, row settingRow) setting
 		// Numeric rows open a type-in box instead of changing anything yet.
 		c.settingsEditRow = row.kind
 		c.settingsEditValue = ""
-		c.searchFocused = false
+		c.settingsPicker.focus = c.settingsPicker.listZone()
 	case rowLaunchModel:
 		c.pickerReturn = stateSettings
 		c.pickerForSubagent = false
@@ -237,19 +238,15 @@ func (c composer) settingsView(width, height int) string {
 	if c.settingsEditRow != 0 {
 		return c.settingsEditView(width)
 	}
-	var body strings.Builder
-	body.WriteString(searchField(c.searchFocused, c.settingsFilter, "Search settings…", width) + "\n")
-
 	rows := c.filteredSettings()
-	if len(rows) == 0 {
-		body.WriteString(dimStyle.Render("  no matches") + "\n")
-		return panelView("Settings", body.String(), settingsHint(), width)
+	chrome := searchPickerChrome{
+		title:       "Settings",
+		placeholder: "Search settings…",
+		hint:        settingsHint(),
 	}
-
-	c.settingsPicker.writeRows(&body, settingsMaxRows(height), width, func(itemIdx int, selected bool) string {
-		return settingRowLine(rows[itemIdx], selected && !c.searchFocused)
+	return searchPickerView(width, &c.settingsPicker, chrome, settingsMaxRows(height), dimStyle.Render("  no matches"), func(itemIdx int, selected bool) string {
+		return settingRowLine(rows[itemIdx], selected && !c.settingsPicker.onSearch())
 	}, nil)
-	return panelView("Settings", body.String(), settingsHint(), width)
 }
 
 // settingRowLine renders one settings row, highlighted when selected.

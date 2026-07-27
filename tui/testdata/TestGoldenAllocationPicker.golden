@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+                                                                                
+me:test/model                                                                   
+I'll guard the parse and return the error.                                      
+                                                                                
+  ● EditFile(file_path: "config.go")                                            
+      - return cfg                                                              
+      + if err != nil {                                                         
+      +     return nil, err                                                     
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Select an allocation
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ ⌕ Search allocations…                                                        │
+╰──────────────────────────────────────────────────────────────────────────────╯
+❯ prod-east ($12.50 / $100.00 used)
+  staging
+  type to filter · ↑/↓ move · enter select · esc close
+                                                                  me:test/model

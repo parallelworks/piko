@@ -663,7 +663,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.agent.SetModelCatalog(msg.Models)
 		m.modelListAll = sortModelsByProvider(msg.Models)
 		m.modelsCache = msg.Models
-		m.modelPicker = picker{}
+		m.modelPicker = newPickerWithSearch(0)
 		m.filterModels()
 		// Cancel any in-progress transcript drag so it doesn't linger behind the picker.
 		if m.selecting {
@@ -671,7 +671,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.selShown = false
 			m.applyOverlays()
 		}
-		m.searchFocused = false
 		m.state = stateModelSelect
 		return m, nil
 
@@ -697,10 +696,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.allocationListAll = msg.Allocations
-		m.allocationPicker = picker{}
+		m.allocationPicker = newPickerWithSearch(0)
 		m.allocationFilter = ""
 		m.filterAllocations()
-		m.searchFocused = false
 		m.state = stateAllocationSelect
 		return m, nil
 
@@ -1626,7 +1624,6 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			// the saved session's file).
 			m.sessionPicker = newSessionPicker(m.sessions[0].agent.ResumableSessions(), m.workspace)
 			m.textarea.Blur()
-			m.searchFocused = false
 			m.state = stateSessionSelect
 			return m, nil
 		case cmdName == "mcp" && cmdArgs == "":
