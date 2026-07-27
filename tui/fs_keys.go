@@ -1117,7 +1117,7 @@ func (m *FSModel) pickerBinding() (pickerBinding, bool) {
 					m.sessionPicker.toggleDensity()
 					m.sessionPicker.followCursor(budget)
 					return *m, nil, true
-				case "ctrl+e":
+				case "ctrl+g":
 					m.sessionPicker.expanded = !m.sessionPicker.expanded
 					m.sessionPicker.followCursor(budget)
 					return *m, nil, true

@@ -53,6 +53,21 @@ func TestSessionPickerSearch(t *testing.T) {
 	}
 }
 
+// ctrl+g toggles the highlighted row's expand/collapse. It lives on ctrl+g (not
+// ctrl+e) because many terminals send ctrl+e for cmd+→ / move-to-end-of-line.
+func TestSessionPickerCtrlGTogglesExpand(t *testing.T) {
+	m := newPickerModel(t, &stubAgent{mode: "accept-edits"}, []SessionInfo{{Id: "a", Preview: "hello"}})
+	p := m.sessionPicker
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
+	if !p.expanded {
+		t.Fatal("ctrl+g should expand the highlighted row")
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
+	if p.expanded {
+		t.Fatal("ctrl+g again should collapse the row")
+	}
+}
+
 func TestSessionPickerSort(t *testing.T) {
 	old := time.Now().Add(-48 * time.Hour)
 	recent := time.Now().Add(-1 * time.Hour)

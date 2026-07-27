@@ -309,9 +309,9 @@ func (p *sessionPicker) hint() string {
 	if p.density == densityComfy {
 		density = "ctrl+o compact"
 	}
-	exp := "ctrl+e expand"
+	exp := "ctrl+g expand"
 	if p.expanded {
-		exp = "ctrl+e collapse"
+		exp = "ctrl+g collapse"
 	}
 	switch p.focus {
 	case focusSearch:
