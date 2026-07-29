@@ -20,6 +20,8 @@ type agentSession struct {
 
 	events        <-chan any
 	cancelTurn    context.CancelFunc
+	compaction    *compactItem
+	compactCancel context.CancelFunc
 	turnStart     time.Time
 	queued        []string
 	draft         string // composer text typed while this session was viewed
@@ -46,14 +48,16 @@ type agentSession struct {
 // session — a user message landing between an assistant's tool calls and their
 // results corrupts the live history the provider sees.
 func (s *agentSession) turnInFlight() bool {
-	return s.events != nil || s.cancelTurn != nil || s.taskRunning
+	// A running compaction counts: it holds the agent's turn slot, so anything
+	// typed meanwhile must queue behind it rather than race it.
+	return s.events != nil || s.cancelTurn != nil || s.taskRunning || s.compaction != nil
 }
 
 // anyAgentRunning reports whether any session (active or background) has a live
 // turn or an in-flight subagent task, so the spinner keeps ticking.
 func (m FSModel) anyAgentRunning() bool {
 	for _, s := range m.sessions {
-		if s.events != nil || s.taskRunning {
+		if s.events != nil || s.taskRunning || s.compaction != nil {
 			return true
 		}
 	}

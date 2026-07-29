@@ -65,6 +65,7 @@ type stubAgent struct {
 	slashWait          <-chan struct{}
 	slashStarted       chan<- struct{}
 	slashResult        string
+	compactRefuses     bool // CompactConversation returns its message with compacted=false
 
 	mcpServers     []MCPServerInfo
 	reconnected    []string        // captures ReconnectMCPServer calls
@@ -166,12 +167,21 @@ func (s *stubAgent) MouseClicksEnabled() bool                 { return s.mouseCl
 func (s *stubAgent) SetMouseClicks(v bool)                    { s.mouseClicks = v }
 func (s *stubAgent) ReduceMotionEnabled() bool                { return s.reduceMotion }
 func (s *stubAgent) SetReduceMotion(v bool)                   { s.reduceMotion = v }
-func (s *stubAgent) HandleSlashCommand(context.Context, string, string) (string, error) {
+func (s *stubAgent) CompactConversation(ctx context.Context, args string) (string, bool, error) {
+	result, err := s.HandleSlashCommand(ctx, "compact", args)
+	return result, err == nil && !s.compactRefuses, err
+}
+
+func (s *stubAgent) HandleSlashCommand(ctx context.Context, _, _ string) (string, error) {
 	if s.slashStarted != nil {
 		s.slashStarted <- struct{}{}
 	}
 	if s.slashWait != nil {
-		<-s.slashWait
+		select {
+		case <-s.slashWait:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
 	}
 	if s.slashResult != "" {
 		return s.slashResult, nil

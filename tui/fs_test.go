@@ -1995,6 +1995,251 @@ func TestFSSkillsCommandRunsOffUpdateLoop(t *testing.T) {
 	}
 }
 
+// /compact is a model round trip; running it on the update loop would leave the
+// last painted frame — typed command and all — frozen on screen until it returns.
+func TestFSCompactRunsOffUpdateLoop(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	agent := &stubAgent{
+		mode: "accept-edits", slashStarted: started, slashWait: release,
+		slashResult: "Compacted 40 messages into a summary.",
+	}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+
+	next, cmd := m.submitMessage("/compact")
+	m = next.(FSModel)
+	if m.cur().compaction == nil || cmd == nil {
+		t.Fatalf("/compact progress/cmd = %v/%v, want a nonblocking compaction", m.cur().compaction != nil, cmd != nil)
+	}
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatal("/compact did not produce a command batch")
+	}
+	results := make(chan tea.Msg, len(batch))
+	for _, child := range batch {
+		go func() { results <- child() }()
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("background /compact handler did not start")
+	}
+	// The composer stays usable and the progress block lives in the transcript,
+	// matching how a running turn behaves.
+	if m.state != stateReady {
+		t.Fatalf("state during compaction = %v, want ready so the composer stays live", m.state)
+	}
+	if !transcriptHas(m.cur().items, "Compacting conversation") {
+		t.Error("no progress block in the transcript while compaction runs")
+	}
+	if !transcriptHas(m.cur().items, "/compact") {
+		t.Error("the invocation was not echoed into the transcript")
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	m = next.(FSModel)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	if !slices.Equal(m.cur().queued, []string{"q"}) {
+		t.Errorf("input sent during compaction did not queue: %v", m.cur().queued)
+	}
+	close(release)
+
+	var result compactCommandResultMsg
+	for range batch {
+		if typed, ok := (<-results).(compactCommandResultMsg); ok {
+			result = typed
+		}
+	}
+	next, _ = m.Update(result)
+	m = next.(FSModel)
+	if m.cur().compaction != nil {
+		t.Error("progress block still marked running after the result landed")
+	}
+	if !transcriptHas(m.cur().items, "Compacted 40 messages into a summary.") {
+		t.Error("/compact result was not rendered")
+	}
+	if !transcriptHas(m.cur().items, "Compacted the conversation in") {
+		t.Error("progress block did not close out with its elapsed time")
+	}
+	if !m.cur().dirty {
+		t.Error("compacted session must be marked dirty so switch-in reseeds it")
+	}
+}
+
+// Cancelling must abort the request, not just release the UI: a compaction left
+// running would rewrite the history under whatever the user does next.
+func TestFSCompactCancelAbortsRequest(t *testing.T) {
+	started := make(chan struct{}, 1)
+	agent := &stubAgent{
+		mode: "accept-edits", slashStarted: started, slashWait: make(chan struct{}),
+		slashResult: "Compacted 40 messages into a summary.",
+	}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+
+	next, cmd := m.submitMessage("/compact")
+	m = next.(FSModel)
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatal("/compact did not produce a command batch")
+	}
+	results := make(chan tea.Msg, len(batch))
+	for _, child := range batch {
+		go func() { results <- child() }()
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("background /compact handler did not start")
+	}
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(FSModel)
+	if m.cur().compaction != nil {
+		t.Fatal("compaction still marked running after cancel")
+	}
+	if !transcriptHas(m.cur().items, "Compaction cancelled") {
+		t.Error("cancel was not reported in the transcript")
+	}
+
+	// The handler observes the cancelled context and returns; its late result
+	// must not land on a session the user has moved on from.
+	var late compactCommandResultMsg
+	for range batch {
+		select {
+		case msg := <-results:
+			if typed, ok := msg.(compactCommandResultMsg); ok {
+				late = typed
+			}
+		case <-time.After(time.Second):
+			t.Fatal("cancel did not abort the in-flight request")
+		}
+	}
+	next, _ = m.Update(late)
+	m = next.(FSModel)
+	if transcriptHas(m.cur().items, "Compacted 40 messages into a summary.") || m.cur().dirty {
+		t.Error("a cancelled compaction still applied its result")
+	}
+}
+
+// startCompaction dispatches /compact and runs its command batch in the
+// background, returning the model with the request in flight and a channel of
+// the batch's messages.
+func startCompaction(t *testing.T, m FSModel, started <-chan struct{}) (FSModel, chan tea.Msg, int) {
+	t.Helper()
+	next, cmd := m.submitMessage("/compact")
+	m = next.(FSModel)
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatal("/compact did not produce a command batch")
+	}
+	results := make(chan tea.Msg, len(batch))
+	for _, child := range batch {
+		go func() { results <- child() }()
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("background /compact handler did not start")
+	}
+	return m, results, len(batch)
+}
+
+// An agent that declines to compact (too short a history, or busy) must not be
+// reported as a completed compaction.
+func TestFSCompactRefusalIsNotReportedAsSuccess(t *testing.T) {
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	agent := &stubAgent{
+		mode: "accept-edits", slashStarted: started, slashWait: release,
+		slashResult: "Not enough messages to compact.", compactRefuses: true,
+	}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+
+	m, results, count := startCompaction(t, m, started)
+	close(release)
+	var result compactCommandResultMsg
+	for range count {
+		if typed, ok := (<-results).(compactCommandResultMsg); ok {
+			result = typed
+		}
+	}
+	next, _ := m.Update(result)
+	m = next.(FSModel)
+
+	if transcriptHas(m.cur().items, "Compacted the conversation in") {
+		t.Error("a refused compaction was rendered as a completed one")
+	}
+	if transcriptHas(m.cur().items, "Compacting conversation") {
+		t.Error("the progress block should be dropped when nothing was compacted")
+	}
+	if !transcriptHas(m.cur().items, "Not enough messages to compact.") {
+		t.Error("the agent's reason was not shown")
+	}
+	if m.cur().dirty {
+		t.Error("a refused compaction must not mark the session for reseeding")
+	}
+}
+
+// Esc belongs to whatever the user has open first: cancelling the compaction
+// underneath would be a surprise.
+func TestFSCompactCancelYieldsToOpenPalette(t *testing.T) {
+	started := make(chan struct{}, 1)
+	agent := &stubAgent{
+		mode: "accept-edits", slashStarted: started, slashWait: make(chan struct{}),
+		paletteCommands: []SlashCommandInfo{{Name: "model", Description: "pick a model"}},
+	}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+	m.commands = agent.paletteCommands
+
+	m, _, _ = startCompaction(t, m, started)
+	for _, r := range "/mo" {
+		next, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = next.(FSModel)
+	}
+	if !m.paletteActive() {
+		t.Fatal("typing a slash prefix during compaction should open the palette")
+	}
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(FSModel)
+	if m.paletteActive() {
+		t.Error("esc did not close the palette")
+	}
+	if m.cur().compaction == nil {
+		t.Error("esc closing the palette also cancelled the compaction")
+	}
+	// A second esc, with nothing else open, does reach the compaction.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if next.(FSModel).cur().compaction != nil {
+		t.Error("esc with no overlay open should cancel the compaction")
+	}
+}
+
+// Stopping a session has to take its compaction with it, or the request lands
+// later on history the user believes is settled.
+func TestFSStopSessionAbortsCompaction(t *testing.T) {
+	started := make(chan struct{}, 1)
+	agent := &stubAgent{mode: "accept-edits", slashStarted: started, slashWait: make(chan struct{})}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+
+	m, results, count := startCompaction(t, m, started)
+	m.stopSession(m.active)
+	if m.cur().compaction != nil || m.cur().compactCancel != nil {
+		t.Fatal("stopSession left the compaction running")
+	}
+	for range count {
+		select {
+		case <-results:
+		case <-time.After(time.Second):
+			t.Fatal("stopSession did not abort the in-flight request")
+		}
+	}
+}
+
 // A second leading skill invocation is rejected with a clear message instead
 // of silently becoming literal arguments to the first.
 func TestFSStackedSkillInvocationRejected(t *testing.T) {

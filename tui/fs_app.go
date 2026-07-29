@@ -387,6 +387,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
+			if item := m.cur().compaction; item != nil {
+				item.spinnerFrame = m.blockSpinnerFrame()
+				item.phase++
+				if !m.repaintItem(item) {
+					m.rebuild()
+				}
+			}
 			if m.confirm.ch == nil && (len(m.confirmQueue) > 0 || m.pendingAsk != nil) && m.confirmTakeoverSafe() {
 				// A confirm or question that queued behind a modal replays once the
 				// modal closes; its requester is still blocked on the answer.
@@ -737,6 +744,35 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m.startTurn(msg.echo, promptSpec{text: msg.prompt}, nil)
+
+	case compactCommandResultMsg:
+		// The session tracks the run it is waiting on, so a cancelled or
+		// superseded compaction's late result finds no match and is dropped.
+		compacted := m.session(msg.session)
+		if compacted == nil || compacted.compaction != msg.item {
+			return m, nil
+		}
+		compacted.releaseCompact()
+		item := compacted.compaction
+		compacted.compaction = nil
+		switch {
+		case msg.err != nil:
+			item.finish(msg.err)
+		case msg.compacted:
+			item.finish(nil)
+			// Compaction rewrote that session's history behind the transcript;
+			// the next switch-in must reseed.
+			compacted.dirty = true
+			m.addNoticeTo(compacted, msg.result, lipgloss.NewStyle())
+		default:
+			// Nothing was compacted (too short a history, or the agent was busy);
+			// drop the progress block so only the reason remains.
+			compacted.items = slices.DeleteFunc(compacted.items, func(it transcriptItem) bool { return it == transcriptItem(item) })
+			m.addNoticeTo(compacted, msg.result, dimStyle)
+		}
+		m.rebuild()
+		model, cmd := m.drainQueue(nil)
+		return model, tea.Batch(clearStrayWrites(), cmd)
 
 	case skillsCommandResultMsg:
 		if m.state != stateLoadingSkills {
@@ -1214,7 +1250,11 @@ func (m *FSModel) repaintStrayWrites() tea.Cmd {
 }
 
 func (m *FSModel) addNotice(text string, style lipgloss.Style) {
-	m.cur().items = append(m.cur().items, &noticeItem{text: text, style: style, local: true})
+	m.addNoticeTo(m.cur(), text, style)
+}
+
+func (m *FSModel) addNoticeTo(s *agentSession, text string, style lipgloss.Style) {
+	s.items = append(s.items, &noticeItem{text: text, style: style, local: true})
 }
 
 // armTick schedules a markdown batch tick if one isn't already pending.
@@ -1584,6 +1624,44 @@ func runSkillsCommandCmd(ctx context.Context, agent AgentRunner, args string) te
 	}
 }
 
+func (s *agentSession) releaseCompact() {
+	if s.compactCancel != nil {
+		s.compactCancel()
+		s.compactCancel = nil
+	}
+}
+
+// abortCompaction stops a session's compaction wherever the session is being
+// torn down or interrupted, so the request cannot outlive the UI that started
+// it and land on history the user believes is settled.
+func (s *agentSession) abortCompaction() {
+	s.releaseCompact()
+	if s.compaction != nil {
+		s.compaction.cancel()
+		s.compaction = nil
+	}
+}
+
+func (m *FSModel) cancelCompaction() {
+	m.cur().abortCompaction()
+	m.rebuild()
+}
+
+type compactCommandResultMsg struct {
+	item      *compactItem
+	session   string
+	result    string
+	compacted bool
+	err       error
+}
+
+func runCompactCommandCmd(ctx context.Context, agent AgentRunner, args, session string, item *compactItem) tea.Cmd {
+	return func() tea.Msg {
+		result, compacted, err := agent.CompactConversation(ctx, args)
+		return compactCommandResultMsg{item: item, session: session, result: result, compacted: compacted, err: err}
+	}
+}
+
 // runReadOnlyCommand executes a read-only slash command immediately, displaying
 // its result as a notice. It must not be called for commands that mutate state.
 func (m FSModel) runReadOnlyCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd) {
@@ -1676,6 +1754,23 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.state = stateLoadingSkills
 			return m, tea.Batch(m.spinner.Tick, runSkillsCommandCmd(m.ctx, target.agent, cmdArgs))
 		}
+		if cmdName == "compact" {
+			// Summarization is a full model round trip; running it here would
+			// freeze the UI on the last painted frame until it returns. The
+			// composer stays live so the next prompt can queue behind it.
+			ctx, cancel := context.WithCancel(m.ctx)
+			target.compactCancel = cancel
+			target.compaction = &compactItem{start: time.Now(), spinnerFrame: m.blockSpinnerFrame()}
+			// Echoed like a turn's prompt: the progress block alone leaves no
+			// record of what was asked for once it closes out.
+			target.items = append(target.items,
+				&userItem{text: slashInvocationText(cmdName, cmdArgs), who: m.agent.Username()},
+				target.compaction)
+			target.assistantOpen = false
+			m.follow = true
+			m.rebuild()
+			return m, tea.Batch(m.spinner.Tick, runCompactCommandCmd(ctx, target.agent, cmdArgs, target.id, target.compaction))
+		}
 		result, err := target.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 		if err != nil {
 			m.addNotice("Error: "+err.Error(), errorStyle)
@@ -1693,11 +1788,6 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.follow = true
 			m.rebuild()
 			return m, clearStrayWrites()
-		}
-		if cmdName == "compact" {
-			// Compaction rewrote this session's history behind the transcript;
-			// the next switch-in must reseed.
-			m.cur().dirty = true
 		}
 		m.agent.RecordCommandOutput(cmdName, cmdArgs, result)
 		m.addNotice(result, lipgloss.NewStyle())

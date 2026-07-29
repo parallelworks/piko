@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -31,11 +33,94 @@ type noticeItem struct {
 }
 
 func (n *noticeItem) render(int) []string {
-	lines := strings.Split(n.text, "\n")
-	for i, l := range lines {
-		lines[i] = n.style.Render(l)
+	return styledLines(n.style, "", n.text)
+}
+
+// styledLines renders each line of text separately: a transcript item must
+// return one entry per display line or repaintItem's line accounting drifts.
+func styledLines(style lipgloss.Style, indent, text string) []string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = indent + style.Render(line)
 	}
 	return lines
+}
+
+const compactProgressCells = 24
+
+// compactItem is the in-transcript progress block for a running /compact. Its
+// bar is indeterminate: compaction is one model round trip with no completion
+// fraction to report, so a sweeping window stands in for a percentage.
+type compactItem struct {
+	start        time.Time
+	elapsed      time.Duration // frozen once the run ends
+	phase        int
+	spinnerFrame string
+	done         bool
+	cancelled    bool
+	err          error
+}
+
+// age is the live duration while the run is going and the frozen one after.
+func (c *compactItem) age() time.Duration {
+	if c.elapsed > 0 {
+		return c.elapsed
+	}
+	return time.Since(c.start).Truncate(time.Second)
+}
+
+func (c *compactItem) finish(err error) {
+	c.elapsed = c.age()
+	c.done, c.err = true, err
+}
+
+func (c *compactItem) cancel() {
+	c.elapsed = c.age()
+	c.done, c.cancelled = true, true
+}
+
+func (c *compactItem) glyph() string {
+	if c.spinnerFrame != "" {
+		return c.spinnerFrame
+	}
+	return toolDotStyle.Render("●") + " "
+}
+
+// progressTrack renders the sweeping window. An empty spinner frame means
+// reduce-motion is on, so the window parks at the start instead of moving.
+func (c *compactItem) progressTrack() string {
+	const window = 4
+	cells := make([]rune, compactProgressCells)
+	for i := range cells {
+		cells[i] = '▱'
+	}
+	head := 0
+	if c.spinnerFrame != "" {
+		// The window leads by its own width so it sweeps off the end, but the
+		// cycle stops one short of that: a full window past the last cell would
+		// render a frame with nothing lit, reading as a dead bar.
+		head = c.phase % (compactProgressCells + window - 1)
+	}
+	for i := range window {
+		if cell := head - i; cell >= 0 && cell < compactProgressCells {
+			cells[cell] = '▰'
+		}
+	}
+	return string(cells)
+}
+
+func (c *compactItem) render(int) []string {
+	switch {
+	case c.cancelled:
+		return styledLines(dimStyle, "  ", fmt.Sprintf("Compaction cancelled after %s", c.elapsed))
+	case c.err != nil:
+		return styledLines(errorStyle, "  ", "Compaction failed: "+c.err.Error())
+	case c.done:
+		return styledLines(toolResultStyle, "  ", fmt.Sprintf("Compacted the conversation in %s", c.elapsed))
+	}
+	header := "  " + c.glyph() + activityStyle.Render("Compacting conversation…")
+	meta := fmt.Sprintf("%s · esc to interrupt", c.age())
+	return []string{header, "    " + toolGutterStyle.Render(c.progressTrack()) + " " + dimStyle.Render(meta)}
 }
 
 // stickyHeaderer is a transcript item that can pin a one-line summary of itself

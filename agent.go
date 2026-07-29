@@ -1511,6 +1511,32 @@ func (a *Agent) compactAndSave(ctx context.Context, emit turnEmitter) {
 	}
 }
 
+// CompactConversation compacts the history and reports whether it actually did:
+// a refusal ("nothing to compact", "still working") is a normal result with no
+// error, and a caller showing progress must not present it as a compaction.
+func (a *Agent) CompactConversation(ctx context.Context, args string) (string, bool, error) {
+	// Claim the turn slot rather than sampling turnActive(): a viewed subagent
+	// window sits in stateReady while a delegated turn runs on a detached
+	// goroutine, and a bare check is TOCTOU — a Task(task_id) follow-up can start
+	// during the compaction round-trip and have its appends overwritten by
+	// SetMessages. tryBeginTurn holds the slot so a follow-up queues behind us; if
+	// a turn is already in flight it rejects without disturbing the turn chain.
+	release, ok := a.tryBeginTurn()
+	if !ok {
+		return "This agent is still working; wait for its turn to finish before compacting.", false, nil
+	}
+	defer release()
+
+	summary, compacted, err := a.compactConversation(ctx, strings.TrimSpace(args))
+	if err != nil {
+		return "", false, fmt.Errorf("compaction failed: %w", err)
+	}
+	if !compacted {
+		return "Not enough messages to compact.", false, nil
+	}
+	return fmt.Sprintf("Compacted conversation. Summary:\n%s", summary), true, nil
+}
+
 func (a *Agent) compactConversation(ctx context.Context, focus string) (string, bool, error) {
 	snapshot := a.snapshotMessages()
 	if len(snapshot) <= DefaultPreserveMessages+1 {
@@ -2407,8 +2433,8 @@ func (a *Agent) beginTurn() (prev <-chan struct{}, release func()) {
 }
 
 // tryBeginTurn claims the turn slot only when no turn is currently running, for a
-// caller that must reject rather than queue (a synchronous UI-loop command like
-// /compact). On success it installs this turn on the queue exactly like beginTurn,
+// caller that must reject rather than queue (/compact). On success it installs
+// this turn on the queue exactly like beginTurn,
 // so a rapid follow-up chains behind it, and returns its release. On a busy slot it
 // returns ok=false WITHOUT touching turnDone: installing then releasing a node we
 // never waited on would drop the live turn from the chain and let the next caller

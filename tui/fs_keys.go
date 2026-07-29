@@ -89,6 +89,12 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m.nextConfirm()
 		}
+		// A compaction runs with the composer live, so it is interrupted here
+		// rather than ahead of the modal cases above, which own the key first.
+		if m.cur().compaction != nil {
+			m.cancelCompaction()
+			return m.drainQueue(nil)
+		}
 		if m.state == stateReady {
 			if strings.TrimSpace(m.textarea.Value()) != "" {
 				m.textarea.Reset()
@@ -238,6 +244,12 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		switch m.state {
 		case stateReady:
+			// Interrupting the run wins over the composer, matching how esc
+			// treats a streaming turn typed over.
+			if m.cur().compaction != nil {
+				m.cancelCompaction()
+				return m.drainQueue(nil)
+			}
 			// First esc arms the clear and shows the hint; the second one clears.
 			if strings.TrimSpace(m.textarea.Value()) != "" {
 				if !m.clearArmed {
@@ -536,6 +548,7 @@ func (m *FSModel) stopSession(idx int) {
 		return
 	}
 	s := m.sessions[idx]
+	s.abortCompaction()
 	if s.id != rootSessionID && !s.taskRunning && s.events == nil && s.cancelTurn == nil {
 		m.dismissSession(idx)
 		return
@@ -616,6 +629,7 @@ func (m *FSModel) stopAllSessions() {
 	m.state = stateReady
 	m.textarea.Focus()
 	for _, s := range m.sessions {
+		s.abortCompaction()
 		if s.cancelTurn != nil {
 			s.cancelTurn()
 			s.cancelTurn = nil
