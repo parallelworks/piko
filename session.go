@@ -103,8 +103,11 @@ func SessionDir() (string, error) {
 		return "", fmt.Errorf("get state dir: %w", err)
 	}
 	dir := filepath.Join(base, "code-sessions")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create session dir: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return "", fmt.Errorf("restrict session dir: %w", err)
 	}
 	return dir, nil
 }
@@ -652,16 +655,22 @@ func LatestSessionId() string {
 // appendJSONL appends each value as one JSON line in a single open; the parent
 // directory is created only on the first write's failure, not per append.
 func appendJSONL(path string, vs ...any) error {
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		if mkErr := os.MkdirAll(filepath.Dir(path), 0o755); mkErr != nil {
+		if mkErr := os.MkdirAll(filepath.Dir(path), 0o700); mkErr != nil {
 			return fmt.Errorf("create jsonl dir: %w", mkErr)
 		}
-		if f, err = os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err != nil {
+		if f, err = os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err != nil {
 			return fmt.Errorf("open jsonl file: %w", err)
 		}
 	}
 	defer f.Close()
+
+	// Network homes (NFS, SMB, some FUSE mounts) can reject chmod outright, and
+	// losing the transcript there is worse than leaving a loose mode.
+	if info, err := f.Stat(); err == nil && info.Mode().Perm() != 0o600 {
+		_ = f.Chmod(0o600)
+	}
 
 	var buf []byte
 	for _, v := range vs {
