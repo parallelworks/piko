@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // GrepTool searches file contents using regex patterns.
@@ -149,7 +151,7 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		return t.executeRipgrep(ctx, rgPath, args, searchPath, outputMode, headLimit, offset)
 	}
 
-	return t.executeFallback(args, searchPath, outputMode, headLimit, offset)
+	return t.executeFallback(ctx, args, searchPath, outputMode, headLimit, offset)
 }
 
 func (t *GrepTool) executeRipgrep(ctx context.Context, rgPath string, args grepArgs, searchPath, outputMode string, headLimit, offset int) (string, error) {
@@ -276,7 +278,9 @@ func resolveContextLines(args grepArgs) contextSpec {
 	return spec
 }
 
-func (t *GrepTool) executeFallback(args grepArgs, searchPath, outputMode string, headLimit, offset int) (string, error) {
+var errGrepLimitReached = errors.New("limit reached")
+
+func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPath, outputMode string, headLimit, offset int) (string, error) {
 	flags := ""
 	if args.CaseInsens != nil && *args.CaseInsens {
 		flags = "(?i)"
@@ -286,11 +290,19 @@ func (t *GrepTool) executeFallback(args grepArgs, searchPath, outputMode string,
 		return "", fmt.Errorf("invalid regex: %w", err)
 	}
 
+	globPattern := filepath.ToSlash(args.Glob)
+	if globPattern != "" && !doublestar.ValidatePattern(globPattern) {
+		return "", fmt.Errorf("invalid glob: %q", args.Glob)
+	}
+
 	var results strings.Builder
 	count := 0
 	emitted := 0
 
 	walkErr := filepath.Walk(searchPath, func(path string, info os.FileInfo, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			return nil
 		}
@@ -301,8 +313,8 @@ func (t *GrepTool) executeFallback(args grepArgs, searchPath, outputMode string,
 			return nil
 		}
 		// Apply glob filter.
-		if args.Glob != "" {
-			matched, _ := filepath.Match(args.Glob, info.Name())
+		if globPattern != "" {
+			matched, _ := doublestar.Match(globPattern, info.Name())
 			if !matched {
 				return nil
 			}
@@ -337,7 +349,7 @@ func (t *GrepTool) executeFallback(args grepArgs, searchPath, outputMode string,
 					continue
 				}
 				if emitted >= headLimit {
-					return errors.New("limit reached")
+					return errGrepLimitReached
 				}
 
 				switch outputMode {
@@ -359,7 +371,7 @@ func (t *GrepTool) executeFallback(args grepArgs, searchPath, outputMode string,
 		return nil
 	})
 
-	if walkErr != nil && walkErr.Error() != "limit reached" {
+	if walkErr != nil && !errors.Is(walkErr, errGrepLimitReached) {
 		return "", walkErr
 	}
 

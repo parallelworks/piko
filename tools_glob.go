@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/bmatcuk/doublestar/v4"
 )
 
 // GlobTool searches for files matching a glob pattern.
@@ -24,7 +27,7 @@ type globArgs struct {
 func (t *GlobTool) Name() string { return "GlobSearch" }
 
 func (t *GlobTool) Description() string {
-	return "Find files matching a glob pattern (e.g. \"**/*.go\", \"src/**/*.ts\"). Returns matching file paths relative to the search directory."
+	return "Find files matching a glob pattern (e.g. \"**/*.go\", \"src/**/*.ts\", \"*.{json,yaml}\"). Returns matching file paths relative to the search directory, most recently modified first."
 }
 
 func (t *GlobTool) Parameters() map[string]any {
@@ -33,7 +36,7 @@ func (t *GlobTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"pattern": map[string]any{
 				"type":        "string",
-				"description": "Glob pattern to match (supports ** for recursive matching)",
+				"description": "Glob pattern to match. Supports ** for recursive matching and {a,b} alternates, e.g. \"**/*.{ts,tsx}\".",
 			},
 			"path": map[string]any{
 				"type":        "string",
@@ -54,15 +57,33 @@ var skipDirs = map[string]bool{
 	"dist":         true,
 }
 
-const maxGlobResults = 500
+// maxGlobResults mirrors Claude Code's Glob, which returns the 100 most
+// recently modified matches and flags the result as truncated beyond that.
+const maxGlobResults = 100
 
-func (t *GlobTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, error) {
+// maxGlobCollected bounds memory on a pattern that matches most of a large
+// tree, since ranking by modification time cannot short-circuit on the first
+// maxGlobResults hits the way an alphabetical cap could.
+const maxGlobCollected = 10000
+
+var errTooManyGlobResults = errors.New("too many results")
+
+type globMatch struct {
+	path     string
+	modified time.Time
+}
+
+func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
 	args, err := parseArgs[globArgs](rawArgs)
 	if err != nil {
 		return "", err
 	}
 	if args.Pattern == "" {
 		return "", errors.New("pattern is required")
+	}
+	pattern := filepath.ToSlash(args.Pattern)
+	if !doublestar.ValidatePattern(pattern) {
+		return "", fmt.Errorf("invalid pattern: %q", args.Pattern)
 	}
 
 	baseDir := t.workspace
@@ -74,8 +95,11 @@ func (t *GlobTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, 
 		baseDir = resolved
 	}
 
-	var matches []string
+	var matches []globMatch
 	err = filepath.Walk(baseDir, func(path string, info os.FileInfo, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			//nolint:nilerr // Glob discovery skips inaccessible paths.
 			return nil // skip inaccessible paths
@@ -93,36 +117,46 @@ func (t *GlobTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, 
 			return nil
 		}
 
-		matched, err := matchGlob(args.Pattern, relPath)
+		matched, err := doublestar.Match(pattern, filepath.ToSlash(relPath))
 		if err != nil {
 			return fmt.Errorf("invalid pattern: %w", err)
 		}
 		if matched {
-			matches = append(matches, relPath)
+			matches = append(matches, globMatch{filepath.ToSlash(relPath), info.ModTime()})
 		}
-		if len(matches) > maxGlobResults {
-			return errors.New("too many results")
+		if len(matches) >= maxGlobCollected {
+			return errTooManyGlobResults
 		}
 		return nil
 	})
 
-	if err != nil && err.Error() != "too many results" {
+	if err != nil && !errors.Is(err, errTooManyGlobResults) {
 		return "", err
 	}
-
-	sort.Strings(matches)
 
 	if len(matches) == 0 {
 		return "No files matched the pattern.", nil
 	}
 
+	sort.SliceStable(matches, func(i, j int) bool {
+		if !matches[i].modified.Equal(matches[j].modified) {
+			return matches[i].modified.After(matches[j].modified)
+		}
+		return matches[i].path < matches[j].path
+	})
+
+	truncated := len(matches) > maxGlobResults
+	if truncated {
+		matches = matches[:maxGlobResults]
+	}
+
 	var result strings.Builder
 	for _, m := range matches {
-		result.WriteString(m)
+		result.WriteString(m.path)
 		result.WriteString("\n")
 	}
-	if len(matches) > maxGlobResults {
-		fmt.Fprintf(&result, "... (truncated at %d results)\n", maxGlobResults)
+	if truncated {
+		fmt.Fprintf(&result, "... (truncated at %d most recently modified results; narrow the pattern)\n", maxGlobResults)
 	}
 	return result.String(), nil
 }
@@ -185,50 +219,4 @@ func RankFiles(files []string, query string, limit int) []string {
 		}
 	}
 	return out
-}
-
-// matchGlob supports ** patterns by splitting on ** and matching segments.
-func matchGlob(pattern, path string) (bool, error) {
-	// If pattern contains **, do recursive matching.
-	if strings.Contains(pattern, "**") {
-		parts := strings.SplitN(pattern, "**", 2)
-		prefix := parts[0]
-		suffix := ""
-		if len(parts) > 1 {
-			suffix = strings.TrimPrefix(parts[1], "/")
-			suffix = strings.TrimPrefix(suffix, string(filepath.Separator))
-		}
-
-		// Prefix must match the start of the path.
-		if prefix != "" {
-			prefix = strings.TrimSuffix(prefix, "/")
-			prefix = strings.TrimSuffix(prefix, string(filepath.Separator))
-			if !strings.HasPrefix(path, prefix+string(filepath.Separator)) && path != prefix {
-				return false, nil
-			}
-		}
-
-		if suffix == "" {
-			return true, nil
-		}
-
-		// Check if any suffix of the path matches the suffix pattern.
-		segments := strings.Split(path, string(filepath.Separator))
-		for i := range segments {
-			subPath := strings.Join(segments[i:], string(filepath.Separator))
-			matched, err := filepath.Match(suffix, subPath)
-			if err != nil {
-				return false, err
-			}
-			if matched {
-				return true, nil
-			}
-			// Also try matching just the filename against the suffix.
-		}
-		// Try matching just the filename.
-		matched, err := filepath.Match(suffix, filepath.Base(path))
-		return matched, err
-	}
-
-	return filepath.Match(pattern, path)
 }

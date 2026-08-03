@@ -299,15 +299,24 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	if rt, ok := t.(resultTool); ok {
 		res, err := rt.ExecuteResult(ctx, args)
 		if err != nil {
-			return TextResult(fmt.Sprintf("Error executing %s: %s", call.Function.Name, err.Error())), nil
+			return TextResult(toolErrorText(ctx, call.Function.Name, err)), nil
 		}
 		return r.limitToolResult(call.Function.Name, res), nil
 	}
 	result, err := t.Execute(ctx, args)
 	if err != nil {
-		return TextResult(fmt.Sprintf("Error executing %s: %s", call.Function.Name, err.Error())), nil
+		return TextResult(toolErrorText(ctx, call.Function.Name, err)), nil
 	}
 	return r.limitToolResult(call.Function.Name, TextResult(result)), nil
+}
+
+// toolErrorText keeps an interrupted tool out of the transcript as a failure, since a
+// raw "context canceled" reads to the model as a transient error worth retrying.
+func toolErrorText(ctx context.Context, name string, err error) string {
+	if ctx.Err() != nil {
+		return fmt.Sprintf("The user interrupted %s before it finished.", name)
+	}
+	return fmt.Sprintf("Error executing %s: %s", name, err.Error())
 }
 
 // mcpConfirmPreview renders a short tool-name + truncated-args label for the confirmation prompt.
