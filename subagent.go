@@ -346,7 +346,7 @@ func (child *Agent) applyChildFraming(ctx context.Context, workspace string, mod
 	suffix := subagentPreamble(isolated, child.hasTool("Task"), child.hasTool("SendMessage"), forked)
 	suffix += specializationSuffix(def.Prompt)
 	child.systemPromptSuffix = suffix
-	return BuildSystemPrompt(ctx, workspace, mode, child.Tools(), child.skillsSnapshot()) + suffix
+	return BuildSystemPrompt(ctx, workspace, mode, child.Tools(), child.skillsSnapshot(), child.ToolsEffectivelyDisabled()) + suffix
 }
 
 // backgroundStartedPrefix opens the detachment notice a background spawn

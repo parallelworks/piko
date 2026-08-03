@@ -1081,7 +1081,10 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 	if dropTools {
 		attempts = append(attempts, attempt{outgoing, nil, "",
 			"*Tool calling failed for this model. Retrying in chat-only mode...*\n\n",
-			func() { a.setToolsDisabled(true) }})
+			func() {
+				a.setToolsDisabled(true)
+				a.rebuildSystemPrompt(ctx)
+			}})
 	}
 
 	for _, at := range attempts {
@@ -2112,7 +2115,7 @@ func (a *Agent) SetReduceMotion(enabled bool) {
 // rebuildSystemPrompt regenerates the system prompt from current settings,
 // replacing the existing system message in place (or prepending one if absent).
 func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
-	prompt := BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools(), a.skillsSnapshot()) + a.systemPromptSuffix
+	prompt := BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools(), a.skillsSnapshot(), a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix
 	a.messagesMu.Lock()
 	if len(a.messages) > 0 && a.messages[0].Role == "system" {
 		a.messages[0].Content = prompt
@@ -2948,13 +2951,13 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	if session.Model != "" {
 		a.SetModel(session.Model)
 	}
-	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools(), skills) + a.systemPromptSuffix}
+	a.setToolsDisabled(a.disableToolsCfg)
+	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix}
 	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.messagesMu.Unlock()
 	a.usage.Reset()
 	a.refreshLiveContextEstimate()
-	a.setToolsDisabled(a.disableToolsCfg)
 	a.interacted.Store(true)
 	a.rehydrateSubagents(ctx)
 }

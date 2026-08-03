@@ -24,7 +24,7 @@ func TestBuildSystemPromptIncludesAttributionByDefault(t *testing.T) {
 	setTestHome(t)
 
 	ws := t.TempDir()
-	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil)
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil, false)
 	if !strings.Contains(prompt, attributionMarker) {
 		t.Error("expected attribution instruction in the default system prompt")
 	}
@@ -41,7 +41,7 @@ func TestBuildSystemPromptSkillsSection(t *testing.T) {
 			"deploy": {Name: "deploy", Description: "Deploy the app.", UserInvocable: true},
 			"secret": {Name: "secret", Description: "Hidden.", DisableModelInvocation: true, UserInvocable: true},
 		}
-		prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), skills)
+		prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), skills, false)
 		if !strings.Contains(prompt, "# Skills") {
 			t.Fatal("missing # Skills section")
 		}
@@ -66,7 +66,7 @@ func TestBuildSystemPromptSkillsSection(t *testing.T) {
 			"nil":     nil,
 			"all-dmi": {"secret": {Name: "secret", DisableModelInvocation: true}},
 		} {
-			if prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), skills); strings.Contains(prompt, "# Skills") {
+			if prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), skills, false); strings.Contains(prompt, "# Skills") {
 				t.Errorf("%s: unexpected # Skills section", name)
 			}
 		}
@@ -74,7 +74,7 @@ func TestBuildSystemPromptSkillsSection(t *testing.T) {
 	t.Run("long-description-truncated", func(t *testing.T) {
 		long := strings.Repeat("x", maxSkillDescriptionLen+500)
 		skills := map[string]Skill{"big": {Name: "big", Description: long, UserInvocable: true}}
-		prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), skills)
+		prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), skills, false)
 		if strings.Contains(prompt, long) {
 			t.Error("description not truncated in system prompt")
 		}
@@ -111,7 +111,7 @@ func TestBuildSystemPromptOmitsAttributionWhenDisabled(t *testing.T) {
 	}
 	settings.SaveWorkspaceSettingsTrust(ws, true)
 
-	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil)
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil, false)
 	if !strings.Contains(prompt, "You are a coding agent") {
 		t.Fatal("system prompt did not render; the absence assertion would be vacuous")
 	}
@@ -134,7 +134,7 @@ func TestBuildSystemPromptIncludesPRTemplate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil)
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil, false)
 	if !strings.Contains(prompt, "# Pull Request Template") {
 		t.Error("expected PR template instructions when the repo defines a template")
 	}
@@ -149,7 +149,7 @@ func TestBuildSystemPromptOmitsPRTemplateWhenAbsent(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 
 	ws := t.TempDir()
-	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil)
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil, false)
 	if !strings.Contains(prompt, "You are a coding agent") {
 		t.Fatal("system prompt did not render; the absence assertion would be vacuous")
 	}
@@ -165,7 +165,7 @@ func TestBuildSystemPromptDelegationMatchesTaskBehavior(t *testing.T) {
 	setTestHome(t)
 
 	ws := t.TempDir()
-	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil)
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil, false)
 	if !strings.Contains(prompt, "# Delegating to Subagents") {
 		t.Fatal("expected the delegation block when the Task tool is registered")
 	}
@@ -187,12 +187,58 @@ func TestBuildSystemPromptOmitsDelegationWithoutTaskTool(t *testing.T) {
 		DisableTask: true,
 	})
 
-	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, tools, nil)
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, tools, nil, false)
 	if !strings.Contains(prompt, "You are a coding agent") {
 		t.Fatal("system prompt did not render; the absence assertion would be vacuous")
 	}
 	if strings.Contains(prompt, "# Delegating to Subagents") {
 		t.Error("expected no delegation block when the Task tool is withheld")
+	}
+}
+
+func TestBuildSystemPromptChatOnlyAdvertisesNoTools(t *testing.T) {
+	setTestHome(t)
+
+	ws := t.TempDir()
+	skills := map[string]Skill{"deploy": {Name: "deploy", Description: "Deploy the app.", UserInvocable: true}}
+
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), skills, true)
+	if !strings.Contains(prompt, "You are a coding agent") {
+		t.Fatal("system prompt did not render; the absence assertions would be vacuous")
+	}
+	if !strings.Contains(prompt, "# Chat-Only Mode") {
+		t.Error("expected the chat-only block")
+	}
+	if !strings.Contains(prompt, "Never emit a tool call") {
+		t.Error("expected an explicit ban on emitting tool-call markup")
+	}
+	for _, section := range []string{"# Available Tools", "# Using Tools", "# Skills", "# Delegating to Subagents"} {
+		if strings.Contains(prompt, section) {
+			t.Errorf("chat-only prompt still advertises %q", section)
+		}
+	}
+	for _, tool := range []string{"**Bash**", "**ReadFile**", "**EditFile**", "**GrepSearch**"} {
+		if strings.Contains(prompt, tool) {
+			t.Errorf("chat-only prompt still names tool %q", tool)
+		}
+	}
+	if strings.Contains(prompt, "Permission mode:") {
+		t.Error("chat-only prompt describes a tool-permission system it does not have")
+	}
+}
+
+func TestBuildSystemPromptWithToolsKeepsToolGuidance(t *testing.T) {
+	setTestHome(t)
+
+	ws := t.TempDir()
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil, false)
+	for _, section := range []string{"# Available Tools", "# Using Tools", "# Doing Tasks", "# Git Commits"} {
+		if !strings.Contains(prompt, section) {
+			t.Errorf("expected %q when tools are enabled", section)
+		}
+	}
+	if strings.Contains(prompt, "# Chat-Only Mode") {
+		t.Error("chat-only block leaked into a tools-enabled prompt")
 	}
 }
 
@@ -204,7 +250,7 @@ func TestBuildSystemPromptIncludesAgentsInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil)
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil, false)
 	if !strings.Contains(prompt, "# Project Instructions") {
 		t.Fatal("expected project instructions section")
 	}
@@ -221,7 +267,7 @@ func TestBuildSystemPromptIgnoresClaudeInstructions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil)
+	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil, false)
 	if strings.Contains(prompt, "claude-only rule") {
 		t.Fatal("expected CLAUDE.md to be ignored")
 	}

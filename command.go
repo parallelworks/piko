@@ -711,7 +711,7 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 	if mainAgentDef != nil {
 		agent.systemPromptSuffix = specializationSuffix(mainAgentDef.Prompt)
 	}
-	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools(), agent.skillsSnapshot()) + agent.systemPromptSuffix)
+	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools(), agent.skillsSnapshot(), agent.ToolsEffectivelyDisabled()) + agent.systemPromptSuffix)
 
 	// Resolve "/skill args" and "/custom-command args" invocations the same way
 	// the interactive TUIs do. An unknown plausible command name is a command
@@ -885,7 +885,7 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 	if mainAgentDef != nil {
 		agent.systemPromptSuffix = specializationSuffix(mainAgentDef.Prompt)
 	}
-	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools(), agent.skillsSnapshot()) + agent.systemPromptSuffix)
+	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools(), agent.skillsSnapshot(), agent.ToolsEffectivelyDisabled()) + agent.systemPromptSuffix)
 
 	resumedHistory := false
 	if rc.resumeSession != nil {
