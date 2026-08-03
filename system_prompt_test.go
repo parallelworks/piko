@@ -212,12 +212,12 @@ func TestBuildSystemPromptChatOnlyAdvertisesNoTools(t *testing.T) {
 	if !strings.Contains(prompt, "Never emit a tool call") {
 		t.Error("expected an explicit ban on emitting tool-call markup")
 	}
-	for _, section := range []string{"# Available Tools", "# Using Tools", "# Skills", "# Delegating to Subagents"} {
+	for _, section := range []string{"# Using Tools", "# Skills", "# Delegating to Subagents"} {
 		if strings.Contains(prompt, section) {
 			t.Errorf("chat-only prompt still advertises %q", section)
 		}
 	}
-	for _, tool := range []string{"**Bash**", "**ReadFile**", "**EditFile**", "**GrepSearch**"} {
+	for _, tool := range []string{"Bash", "ReadFile", "EditFile", "GrepSearch"} {
 		if strings.Contains(prompt, tool) {
 			t.Errorf("chat-only prompt still names tool %q", tool)
 		}
@@ -232,7 +232,7 @@ func TestBuildSystemPromptWithToolsKeepsToolGuidance(t *testing.T) {
 
 	ws := t.TempDir()
 	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil, false)
-	for _, section := range []string{"# Available Tools", "# Using Tools", "# Doing Tasks", "# Git Commits"} {
+	for _, section := range []string{"# Using Tools", "# Doing Tasks", "# Git Commits"} {
 		if !strings.Contains(prompt, section) {
 			t.Errorf("expected %q when tools are enabled", section)
 		}
