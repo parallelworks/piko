@@ -231,6 +231,15 @@ func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, e
 	return b.String()
 }
 
+// modelHint advertises mouse interactions only when capture is actually on
+// (PW_CODE_MOUSE=0 disables it).
+func modelHint(mouse bool) string {
+	if mouse {
+		return "type to filter · ↑/↓ or scroll move · click or enter select · ctrl+r refresh · esc close"
+	}
+	return "type to filter · ↑/↓ move · enter select · ctrl+r refresh · esc close"
+}
+
 func (m FSModel) modelSelectView() string {
 	empty := dimStyle.Render("  No models available")
 	if m.modelPicker.query() != "" {
@@ -238,8 +247,9 @@ func (m FSModel) modelSelectView() string {
 	}
 	chrome := searchPickerChrome{
 		title:       "Select a model",
-		titleSuffix: fmt.Sprintf("  %d models · %d providers · Ctrl+R refresh", len(m.modelList), countProviders(m.modelPicker.rows)),
+		titleSuffix: fmt.Sprintf("  %d models · %d providers", len(m.modelList), countProviders(m.modelPicker.rows)),
 		placeholder: "Search models…",
+		hint:        modelHint(m.mouseOn && m.mouseClicks),
 	}
 	return searchPickerView(m.width, &m.modelPicker, chrome, m.fsPickerRows(), empty, func(itemIdx int, selected bool) string {
 		return m.modelRenderItem(itemIdx, selected && !m.modelPicker.onSearch())

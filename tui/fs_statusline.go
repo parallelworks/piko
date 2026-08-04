@@ -94,16 +94,7 @@ func (m FSModel) statusLine() string {
 		}
 	case stateShellExec:
 		left = "esc: interrupt"
-	case stateModelSelect:
-		// Only advertise mouse interactions when capture is actually on
-		// (PW_CODE_MOUSE=0 disables it). The grouped picker renders no hint under
-		// the panel, so the status line carries it.
-		if m.mouseOn && m.mouseClicks {
-			left = "type to filter · ↑/↓ or scroll · click or enter · esc"
-		} else {
-			left = "type to filter · ↑/↓ · enter · esc"
-		}
-	case stateAllocationSelect, stateSessionSelect, stateSettings, stateEffortSelect:
+	case stateModelSelect, stateAllocationSelect, stateSessionSelect, stateSettings, stateEffortSelect:
 		left = "" // these menus render their key hint under the panel, not here
 	case stateLoadingAllocations:
 		left = "fetching allocations..."

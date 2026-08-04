@@ -10,10 +10,9 @@ I'll guard the parse and return the error.
                                                                                 
   ● EditFile(file_path: "config.go")                                            
       - return cfg                                                              
-      + if err != nil {                                                         
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Select a model  2 models · 2 providers · Ctrl+R refresh
+Select a model  2 models · 2 providers
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ⌕ Search models…                                                             │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -21,4 +20,5 @@ Select a model  2 models · 2 providers · Ctrl+R refresh
 ❯ GPT-5.2  me:openai/gpt-5.2
   Anthropic
   claude-sonnet-5  me:anthropic/claude-sonnet-5
-type to filter · ↑/↓ · enter · esc                                me:test/model
+  type to filter · ↑/↓ move · enter select · ctrl+r refresh · esc close
+                                                                  me:test/model
