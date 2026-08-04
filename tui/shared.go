@@ -147,6 +147,9 @@ type AgentRunner interface {
 	// ResumeSession loads the given session into the agent (messages, model,
 	// conversation id) so the conversation continues where it left off.
 	ResumeSession(ctx context.Context, id string) error
+	// RenameSavedSession relabels a saved session by id, which may or may not be
+	// the active session.
+	RenameSavedSession(id, name string) error
 	ConversationHistory() []HistoryItem
 	// SessionHistory returns a saved session's conversation as display items,
 	// read-only — for previewing a session without resuming it.

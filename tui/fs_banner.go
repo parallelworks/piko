@@ -7,11 +7,15 @@ import (
 )
 
 func panelView(title, body, hint string, width int) string {
-	out := panelHeader(title, width) + "\n" + body
-	if hint != "" {
-		out += dimStyle.Render("  "+hint) + "\n"
+	var b strings.Builder
+	b.WriteString(panelHeader(title, width) + "\n" + body)
+	// A hint may span several lines; each gets the same two-space gutter.
+	for line := range strings.SplitSeq(hint, "\n") {
+		if line != "" {
+			b.WriteString(dimStyle.Render("  "+line) + "\n")
+		}
 	}
-	return out
+	return b.String()
 }
 
 // Overlays render as a full-width footer panel while the transcript is frozen;

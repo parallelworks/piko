@@ -1138,12 +1138,20 @@ func (m *FSModel) pickerBinding() (pickerBinding, bool) {
 				case "ctrl+t":
 					md, cmd := m.openSessionPreview()
 					return md, cmd, true
+				case "f2":
+					m.sessionPicker.beginRename()
+					return *m, nil, true
 				}
 				return nil, nil, false
 			},
 			takeover: func(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
 				if m.sessionPicker.previewing {
 					md, cmd := m.handleSessionPreviewKey(msg)
+					return md, cmd, true
+				}
+				// The inline rename editor owns typing while it is open.
+				if m.sessionPicker.renaming {
+					md, cmd := m.handleSessionRenameKey(msg)
 					return md, cmd, true
 				}
 				return nil, nil, false
@@ -1523,6 +1531,42 @@ func (m FSModel) confirmAllocationSelection() (tea.Model, tea.Cmd) {
 	m.textarea.Focus()
 	m.rebuild()
 	return m.drainQueue(nil)
+}
+
+// handleSessionRenameKey drives the inline rename editor: enter commits, esc
+// cancels, and every other key edits the name through the text field.
+func (m FSModel) handleSessionRenameKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	p := m.sessionPicker
+	switch msg.String() {
+	case "enter":
+		return m.commitRename()
+	case "esc":
+		p.cancelRename()
+		return m, nil
+	}
+	p.editRename(msg)
+	return m, nil
+}
+
+// commitRename persists the edited label and reflects it in the list in place,
+// keeping the cursor on the renamed row. An empty name cancels instead of
+// committing: clearing a label would also drop a header-only named session out
+// of the picker. A failed write surfaces a notice and closes the editor.
+func (m FSModel) commitRename() (tea.Model, tea.Cmd) {
+	p := m.sessionPicker
+	id := p.renameID
+	name := strings.TrimSpace(p.renameInput.Value())
+	p.cancelRename()
+	if id == "" || name == "" {
+		return m, nil
+	}
+	if err := m.agent.RenameSavedSession(id, name); err != nil {
+		m.addNotice("Failed to rename session: "+err.Error(), errorStyle)
+		m.rebuild()
+		return m, nil
+	}
+	p.applyRename(id, name)
+	return m, nil
 }
 
 // resumeSelected loads the chosen session into the root agent and redraws the

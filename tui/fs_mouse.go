@@ -113,7 +113,9 @@ func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(
 		return &m.allocationPicker, mv, func(y int) (int, bool) { return m.allocationPicker.rowAtY(y, m.pickerFirstRowY(), mv) },
 			func() (tea.Model, tea.Cmd) { return m.confirmAllocationSelection() }, true
 	case stateSessionSelect:
-		if m.sessionPicker == nil {
+		// The inline rename editor replaces the row's title with a text field;
+		// a click that resumed or reselected mid-edit would discard the edit.
+		if m.sessionPicker == nil || m.sessionPicker.renaming {
 			return nil, 0, nil, nil, false
 		}
 		mv := m.sessionPicker.rowBudget(m.height)

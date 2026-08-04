@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/parallelworks/core/cmd/cli/lib"
 )
@@ -55,6 +57,12 @@ type sessionPicker struct {
 	expanded  bool
 	workspace string    // current cwd, for the Cwd scope
 	now       time.Time // reference for relative ages, frozen at open
+
+	// Inline rename of the highlighted row: renameID pins the target against a
+	// re-sort so the edit follows the session, not the cursor position.
+	renaming    bool
+	renameInput textinput.Model
+	renameID    string
 
 	// ctrl+t preview: a read-only peek that renders like a resume, minus the prompt box.
 	previewing      bool
@@ -149,6 +157,46 @@ func (p *sessionPicker) editQuery(text string) {
 	p.recompute()
 }
 
+// beginRename opens the inline editor on the highlighted row, seeded with the
+// session's current label. It reports false when there is no row to rename.
+func (p *sessionPicker) beginRename() bool {
+	sel, ok := p.selected()
+	if !ok {
+		return false
+	}
+	p.renaming = true
+	p.renameID = sel.Id
+	p.renameInput = newRenameInput()
+	p.renameInput.SetValue(sel.Name)
+	p.renameInput.CursorEnd()
+	return true
+}
+
+func (p *sessionPicker) editRename(msg tea.KeyPressMsg) {
+	p.renameInput, _ = p.renameInput.Update(normalizeRuneKey(msg))
+}
+
+func (p *sessionPicker) cancelRename() {
+	p.renaming = false
+	p.renameInput = textinput.Model{}
+	p.renameID = ""
+}
+
+// applyRename reflects a committed name onto the in-memory rows in place, so the
+// cursor and scroll position survive the edit (recompute would reset them).
+func (p *sessionPicker) applyRename(id, name string) {
+	for i := range p.all {
+		if p.all[i].Id == id {
+			p.all[i].Name = name
+		}
+	}
+	for i := range p.filtered {
+		if p.filtered[i].Id == id {
+			p.filtered[i].Name = name
+		}
+	}
+}
+
 // itemHeight is the picker's rowHeight hook; its count must match rowLines.
 func (p *sessionPicker) itemHeight(i int) int {
 	h := 1
@@ -166,9 +214,10 @@ func (p *sessionPicker) itemHeight(i int) int {
 
 // rowBudget caps the list's screen-line height so it never fills the terminal.
 // The reserve is larger than the plain pickers' since the header row carries the
-// scope/sort controls and a trailing blank alongside the search box.
+// scope/sort controls and a trailing blank alongside the search box, plus the
+// two-line hint legend below the list.
 func (p *sessionPicker) rowBudget(height int) int {
-	return pickerRowBudget(height, 12)
+	return pickerRowBudget(height, 13)
 }
 
 // sessionPickerWidth caps the content column so it stays readable on wide terminals.
@@ -193,7 +242,7 @@ func (p *sessionPicker) view(width, height int) string {
 	}
 
 	p.writeRows(&body, p.rowBudget(height), contentW, func(itemIdx int, selected bool) string {
-		return strings.Join(p.rowLines(p.filtered[itemIdx], selected), "\n")
+		return strings.Join(p.rowLines(p.filtered[itemIdx], selected, contentW), "\n")
 	}, nil)
 	body.WriteString(p.positionLine(contentW) + "\n")
 	return panelView(title, body.String(), p.hint(), width)
@@ -248,12 +297,15 @@ func (p *sessionPicker) age(s SessionInfo) string {
 const sessionDetailIndent = "            "
 
 // rowLines builds a session's screen lines; the count must match itemHeight.
-func (p *sessionPicker) rowLines(s SessionInfo, selected bool) []string {
+func (p *sessionPicker) rowLines(s SessionInfo, selected bool, width int) []string {
 	age := dimStyle.Render(fmt.Sprintf("%-8s", p.age(s)))
 	var head string
-	if selected {
+	switch {
+	case selected && p.renaming && s.Id == p.renameID:
+		head = boldStyle.Render(pickerPointer) + age + "  " + p.renameField(width)
+	case selected:
 		head = boldStyle.Render(pickerPointer) + age + "  " + boldStyle.Underline(true).Render(s.Title())
-	} else {
+	default:
 		head = pickerNoPointer + age + "  " + s.Title()
 	}
 	lines := []string{head}
@@ -269,6 +321,25 @@ func (p *sessionPicker) rowLines(s SessionInfo, selected bool) []string {
 		lines = append(lines, "")
 	}
 	return lines
+}
+
+// newRenameInput builds the inline rename field: no prompt and bold text so the
+// edited name reads like the row title it replaces.
+func newRenameInput() textinput.Model {
+	ti := baseTextInput()
+	ti.Prompt = ""
+	ti.Placeholder = "type a name…"
+	styles := ti.Styles()
+	styles.Focused.Text = styles.Focused.Text.Bold(true)
+	ti.SetStyles(styles)
+	return ti
+}
+
+// renameField renders the inline rename editor shown in place of the row title,
+// sized to the space left after the pointer and age columns.
+func (p *sessionPicker) renameField(width int) string {
+	p.renameInput.SetWidth(max(width-lipgloss.Width(sessionDetailIndent), 1))
+	return p.renameInput.View()
 }
 
 func (p *sessionPicker) metaLine(s SessionInfo) string {
@@ -304,7 +375,13 @@ func (p *sessionPicker) positionLine(width int) string {
 	return strings.Repeat(" ", pad) + dimStyle.Render(label)
 }
 
+// hint is a two-line key legend: line one is navigation for the focused zone
+// plus the primary resume/back actions, line two the ctrl-key tools. Splitting
+// keeps the legend from overflowing 80 columns on one line.
 func (p *sessionPicker) hint() string {
+	if p.renaming {
+		return "type a name · enter save · esc cancel"
+	}
 	density := "ctrl+o comfy"
 	if p.density == densityComfy {
 		density = "ctrl+o compact"
@@ -313,16 +390,19 @@ func (p *sessionPicker) hint() string {
 	if p.expanded {
 		exp = "ctrl+g collapse"
 	}
+	var nav string
 	switch p.focus {
 	case focusSearch:
-		return "type to filter · ↓ list · tab → scope · enter resume · esc back"
+		nav = "type to filter · ↓ list · tab → scope"
 	case focusFilter:
-		return "←/→ toggle scope · tab → sort · ↑ search · ↓ list · enter resume · esc back"
+		nav = "←/→ toggle scope · tab → sort · ↑ search · ↓ list"
 	case focusSort:
-		return "←/→ toggle sort · tab → list · ↑ search · ↓ list · enter resume · esc back"
+		nav = "←/→ toggle sort · tab → list · ↑ search · ↓ list"
 	default: // focusList
-		return "↑/↓ browse · ↑ at top: search · type to filter · tab → search · " + density + " · " + exp + " · ctrl+t preview · enter resume · esc back"
+		nav = "↑/↓ browse · type to filter · tab → search"
 	}
+	tools := density + " · " + exp + " · F2 rename · ctrl+t preview"
+	return nav + " · enter resume · esc back\n" + tools
 }
 
 func (p *sessionPicker) previewHint() string {

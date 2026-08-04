@@ -573,3 +573,41 @@ func TestCleanupOldSessionsReclaimsOrphanedDirs(t *testing.T) {
 		t.Error("fresh orphaned dir was deleted before aging out")
 	}
 }
+
+// RenameSession relabels a saved session on disk without adopting it; a reload
+// must see the new name while the messages are untouched by the header append.
+func TestRenameSession(t *testing.T) {
+	setTestHome(t)
+
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hello"}, ""); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+
+	if err := RenameSession(id, "my label"); err != nil {
+		t.Fatalf("RenameSession: %v", err)
+	}
+
+	session, messages, _, err := LoadSession(id)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if session.Name != "my label" {
+		t.Errorf("session name = %q, want %q", session.Name, "my label")
+	}
+	if len(messages) != 1 || contentText(messages[0].Content) != "hello" {
+		t.Errorf("rename should not disturb messages, got %+v", messages)
+	}
+}
+
+// Renaming a session that has no file on disk surfaces the load error rather
+// than silently creating a stray header.
+func TestRenameSessionMissing(t *testing.T) {
+	setTestHome(t)
+	if err := RenameSession("does-not-exist", "x"); err == nil {
+		t.Fatal("renaming a missing session should return an error")
+	}
+}

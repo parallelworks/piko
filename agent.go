@@ -3281,6 +3281,19 @@ func (a *Agent) RenameSession(name string) error {
 	return a.saveHeader()
 }
 
+// RenameSavedSession relabels a saved session by id. When the id is the active
+// session it routes through the in-memory path so a later header save can't
+// clobber the new name; otherwise it edits the header on disk directly.
+func (a *Agent) RenameSavedSession(id, name string) error {
+	if id == "" {
+		return errors.New("no session to rename")
+	}
+	if id == a.sessionId {
+		return a.RenameSession(name)
+	}
+	return RenameSession(id, name)
+}
+
 // contentText extracts the concatenated text parts of a message Content, which
 // may be a plain string, []contentPart, or the []any shape after JSONL reload.
 func contentText(c any) string {

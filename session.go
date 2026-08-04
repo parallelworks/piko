@@ -275,6 +275,18 @@ func TouchSession(sessionId string) {
 	}
 }
 
+// RenameSession relabels a saved session by id. Headers are append-only and
+// last-write-wins on load, so this appends a fresh header; UpdatedAt is left
+// untouched so a rename doesn't reorder the list.
+func RenameSession(id, name string) error {
+	session, _, _, _, err := loadSessionEntries(id)
+	if err != nil {
+		return err
+	}
+	session.Name = name
+	return SaveSession(session)
+}
+
 // SaveSession writes/updates the session header.
 func SaveSession(session *Session) error {
 	path, err := sessionFilePath(session.Id)

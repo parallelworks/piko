@@ -25,6 +25,7 @@ type stubAgent struct {
 	sessions         []SessionInfo
 	convHistory      []HistoryItem            // returned by ConversationHistory when set
 	resumedSession   string                   // captures the last ResumeSession call
+	renamedSession   [2]string                // captures the last RenameSavedSession(id, name) call
 	previewedSession string                   // captures SessionHistory calls
 	sessionHistories map[string][]HistoryItem // per-id history for SessionHistory
 	sessionErr       error                    // returned by SessionHistory when set
@@ -220,6 +221,15 @@ func (s *stubAgent) CurrentClient() *parallelworks.Client { return s.client }
 func (s *stubAgent) ResumableSessions() []SessionInfo     { return s.sessions }
 func (s *stubAgent) ResumeSession(_ context.Context, id string) error {
 	s.resumedSession = id
+	return nil
+}
+func (s *stubAgent) RenameSavedSession(id, name string) error {
+	s.renamedSession = [2]string{id, name}
+	for i := range s.sessions {
+		if s.sessions[i].Id == id {
+			s.sessions[i].Name = name
+		}
+	}
 	return nil
 }
 func (s *stubAgent) SessionHistory(id string) ([]HistoryItem, error) {

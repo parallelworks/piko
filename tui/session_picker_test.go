@@ -11,7 +11,20 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-var ctrlT = tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl}
+var (
+	ctrlT   = tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl}
+	renameK = tea.KeyPressMsg{Code: tea.KeyF2}
+)
+
+// typePicker feeds each rune of s into the picker via Update, setting Text so
+// spaces and other printable runes reach the type-ahead/rename handlers.
+func typePicker(t *testing.T, m FSModel, s string) FSModel {
+	t.Helper()
+	for _, r := range s {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	return m
+}
 
 func mkSession(id, preview, workspace string, created, updated time.Time) SessionInfo {
 	return SessionInfo{Id: id, Preview: preview, Workspace: workspace, CreatedAt: created, UpdatedAt: updated}
@@ -398,6 +411,121 @@ func TestRenderPreviewLines(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("preview missing %q:\n%s", want, joined)
 		}
+	}
+}
+
+func TestSessionPickerRenameCommits(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", sessions: []SessionInfo{{Id: "a", Preview: "hello"}, {Id: "b", Preview: "beta"}}}
+	m := newPickerModel(t, agent, []SessionInfo{{Id: "a", Preview: "hello"}, {Id: "b", Preview: "beta"}})
+
+	m = fsKey(t, m, renameK)
+	if p := m.sessionPicker; !p.renaming || p.renameID != "a" {
+		t.Fatalf("F2 should start renaming the highlighted session, got renaming=%v id=%q", p.renaming, p.renameID)
+	}
+	// The empty editor advertises what to do before anything is typed.
+	if !strings.Contains(ansi.Strip(m.View().Content), "type a name…") {
+		t.Fatal("empty rename editor should show its placeholder")
+	}
+
+	m = typePicker(t, m, "My Session")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if m.sessionPicker.renaming {
+		t.Fatal("enter should close the rename editor")
+	}
+	if agent.renamedSession != [2]string{"a", "My Session"} {
+		t.Fatalf("rename should persist id+name, got %v", agent.renamedSession)
+	}
+	if got := m.sessionPicker.filtered[0].Name; got != "My Session" {
+		t.Fatalf("picker row should show the new name, got %q", got)
+	}
+	if m.state != stateSessionSelect {
+		t.Fatalf("committing a rename should stay in the picker, got state %d", m.state)
+	}
+}
+
+func TestSessionPickerRenameSeedsAndCancels(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	m := newPickerModel(t, agent, []SessionInfo{{Id: "a", Name: "keep", Preview: "hello"}})
+
+	m = fsKey(t, m, renameK)
+	if got := m.sessionPicker.renameInput.Value(); got != "keep" {
+		t.Fatalf("rename should seed with the current name, got %q", got)
+	}
+	m = typePicker(t, m, "xyz")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	if m.sessionPicker.renaming {
+		t.Fatal("esc should cancel the rename editor")
+	}
+	if agent.renamedSession != [2]string{} {
+		t.Fatalf("esc should not persist a rename, got %v", agent.renamedSession)
+	}
+	if got := m.sessionPicker.filtered[0].Name; got != "keep" {
+		t.Fatalf("esc should leave the name unchanged, got %q", got)
+	}
+}
+
+func TestSessionPickerRenameEmptyIsCancel(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	m := newPickerModel(t, agent, []SessionInfo{{Id: "a", Name: "keep", Preview: "hello"}})
+
+	m = fsKey(t, m, renameK)
+	for range len("keep") {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if m.sessionPicker.renaming {
+		t.Fatal("enter should close the rename editor")
+	}
+	if agent.renamedSession != [2]string{} {
+		t.Fatalf("committing an empty name should not persist a rename, got %v", agent.renamedSession)
+	}
+	if got := m.sessionPicker.filtered[0].Name; got != "keep" {
+		t.Fatalf("empty commit should leave the name unchanged, got %q", got)
+	}
+}
+
+func TestSessionPickerRenameBackspace(t *testing.T) {
+	m := newPickerModel(t, &stubAgent{mode: "accept-edits"}, []SessionInfo{{Id: "a", Preview: "hello"}})
+	m = fsKey(t, m, renameK)
+	m = typePicker(t, m, "abc")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if got := m.sessionPicker.renameInput.Value(); got != "ab" {
+		t.Fatalf("backspace should delete the last rune, got %q", got)
+	}
+}
+
+func TestSessionPickerRenameNoRowIsNoop(t *testing.T) {
+	m := newPickerModel(t, &stubAgent{mode: "accept-edits"}, nil)
+	m = fsKey(t, m, renameK)
+	if m.sessionPicker.renaming {
+		t.Fatal("F2 with no sessions should not open the rename editor")
+	}
+}
+
+func TestSessionPickerHintSplitsAndAdvertisesRename(t *testing.T) {
+	now := time.Now()
+	p := newSessionPicker([]SessionInfo{mkSession("a", "one", "", now, now)}, "")
+	lines := strings.Split(p.hint(), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("the list hint should be two lines, got %d: %q", len(lines), p.hint())
+	}
+	if !strings.Contains(lines[1], "F2 rename") {
+		t.Fatalf("the actions line should advertise rename, got %q", lines[1])
+	}
+	// Both hint lines survive into the rendered panel under the shared gutter.
+	body := ansi.Strip(p.view(120, 30))
+	for _, want := range []string{"↑/↓ browse", "F2 rename"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("panel should render hint %q:\n%s", want, body)
+		}
+	}
+
+	p.beginRename()
+	if got := p.hint(); got != "type a name · enter save · esc cancel" {
+		t.Fatalf("rename hint = %q", got)
 	}
 }
 

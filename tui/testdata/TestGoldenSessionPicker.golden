@@ -9,7 +9,6 @@ me:test/model
 I'll guard the parse and return the error.                                      
                                                                                 
   ● EditFile(file_path: "config.go")                                            
-      - return cfg                                                              
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 Resume a previous session
@@ -20,5 +19,6 @@ Resume a previous session
 ❯ 5m ago    add error handling to the config loader
   3h ago    billing refactor
                                                                      1 / 2 · 0%
-  ↑/↓ browse · ↑ at top: search · type to filter · tab → search · ctrl+o comfy ·
+  ↑/↓ browse · type to filter · tab → search · enter resume · esc back
+  ctrl+o comfy · ctrl+g expand · F2 rename · ctrl+t preview
                                                                   me:test/model
