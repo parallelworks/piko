@@ -396,6 +396,8 @@ func readNextAgentEvent(ch <-chan any, session string) tea.Cmd {
 				return agentStreamChunkMsg{Content: e.GetContent(), Session: session}
 			case "notice":
 				return agentNoticeMsg{Content: e.GetContent(), Session: session}
+			case "warning":
+				return agentNoticeMsg{Content: e.GetContent(), Session: session, Warn: true}
 			case "tool_start":
 				return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), Session: session}
 			case "tool_end":

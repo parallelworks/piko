@@ -32,8 +32,8 @@ type noticeItem struct {
 	local bool // written by the UI, not derived from the conversation history
 }
 
-func (n *noticeItem) render(int) []string {
-	return styledLines(n.style, "", n.text)
+func (n *noticeItem) render(width int) []string {
+	return styledLines(n.style, "", ansi.Wrap(n.text, max(width, 1), ""))
 }
 
 // styledLines renders each line of text separately: a transcript item must

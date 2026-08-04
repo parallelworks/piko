@@ -41,9 +41,11 @@ type agentStreamChunkMsg struct {
 }
 
 // agentNoticeMsg delivers authoritative turn feedback outside assistant text.
+// Warn renders it in the warning style instead of dim.
 type agentNoticeMsg struct {
 	Content string
 	Session string
+	Warn    bool
 }
 
 // agentToolStartMsg signals a tool is about to execute.

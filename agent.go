@@ -906,6 +906,18 @@ func isUnauthorizedError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnauthorized
 }
 
+// isToolEmulationFailure matches the gateway's tool_call_emulation_failed
+// failure, arriving as a typed 502 or as a mid-stream SSE error string.
+func isToolEmulationFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if apiErr, ok := errors.AsType[*parallelworks.APIError](err); ok && strings.Contains(string(apiErr.Body), "tool_call_emulation_failed") {
+		return true
+	}
+	return strings.Contains(err.Error(), "could not produce a valid tool call")
+}
+
 func isContextLengthError(err error) bool {
 	var streamErr *responsesStreamError
 	if errors.As(err, &streamErr) && streamErr.Code == "context_length_exceeded" {
@@ -1136,6 +1148,9 @@ type turnEmitter struct {
 	// unset they fall back onto onChunk; one-shot mode sets it so diagnostics
 	// reach stderr instead of polluting the piped answer.
 	onNotice func(string)
+	// onWarning carries notices the TUI renders in the warning style; unset
+	// falls back onto onNotice.
+	onWarning func(string)
 }
 
 func (e turnEmitter) notice(s string) {
@@ -1146,6 +1161,14 @@ func (e turnEmitter) notice(s string) {
 	if e.onChunk != nil {
 		e.onChunk(s)
 	}
+}
+
+func (e turnEmitter) warning(s string) {
+	if e.onWarning != nil {
+		e.onWarning(s)
+		return
+	}
+	e.notice(s)
 }
 
 const limitSummaryInstruction = `The agentic step limit has been reached. Do not call tools. Return a concise final response that summarizes completed work and evidence, then names any remaining work or uncertainty. Do not claim unfinished work was completed.`
@@ -1337,6 +1360,18 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				return "", nil
 			}
 			if result.Err != nil {
+				// The gateway reports an emulation failure only after its corrective
+				// retry also failed, so warn about the model instead of erroring.
+				if ctx.Err() == nil && isToolEmulationFailure(result.Err) {
+					const guidance = "couldn't produce a valid tool call — a limitation of the model's tool-calling ability. Try again, give a more detailed prompt, or switch to a more capable model with `/model`"
+					// A caller with no warning channel is piped output or a subagent
+					// report, where an empty successful turn reads as an empty answer.
+					if emit.onWarning == nil {
+						return "", errors.New("this model " + guidance)
+					}
+					emit.warning("\nThis model " + guidance + ".\n")
+					return "", nil
+				}
 				// 401 means expired/invalid credentials; the SDK won't retry, so nudge /auth.
 				if ctx.Err() == nil && isUnauthorizedError(result.Err) {
 					emit.notice("\n⚠️ Authentication failed: your token or API key is expired or invalid.\nRun `/auth` to re-authenticate without leaving this session.\n")
@@ -2407,7 +2442,7 @@ func (a *Agent) providerUsageTarget(ctx context.Context) (providerUsageTarget, b
 // AgentStreamEvent is an event emitted during a streaming agent turn.
 // Matches tui.AgentEvent shape for interface compatibility.
 type AgentStreamEvent struct {
-	Type       string // "chunk", "tool_start", "tool_end", "done", "error", "subagent_start", "subagent_action", "subagent_end"
+	Type       string // "chunk", "notice", "warning", "tool_start", "tool_end", "done", "error", "subagent_start", "subagent_action", "subagent_end"
 	Content    string
 	Name       string
 	Args       string
@@ -2576,6 +2611,9 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			},
 			onNotice: func(notice string) {
 				send(AgentStreamEvent{Type: "notice", Content: notice})
+			},
+			onWarning: func(warning string) {
+				send(AgentStreamEvent{Type: "warning", Content: warning})
 			},
 			onToolStart: func(name, args string) {
 				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args})

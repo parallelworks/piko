@@ -472,7 +472,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil || s.events == nil {
 			return m, nil
 		}
-		s.items = append(s.items, &noticeItem{text: strings.TrimSpace(msg.Content), style: dimStyle, local: true})
+		style := dimStyle
+		if msg.Warn {
+			style = warnStyle
+		}
+		s.items = append(s.items, &noticeItem{text: strings.TrimSpace(msg.Content), style: style, local: true})
 		if m.isActive(msg.Session) {
 			m.rebuild()
 		}
