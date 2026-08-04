@@ -59,6 +59,16 @@ func (u *UsageTracker) SetContextLimit(limit int64, estimated bool) {
 	u.contextLimitEstimated = estimated
 }
 
+// ReduceLiveContext subtracts a locally measured saving from the
+// provider-reported window size, keeping the provider's figure as the baseline
+// for the part of the conversation that did not change.
+func (u *UsageTracker) ReduceLiveContext(tokens int64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.LastInputTokens = max(0, u.LastInputTokens-tokens)
+	u.lastInputEstimated = true
+}
+
 func (u *UsageTracker) SetLiveContextEstimate(tokens int64) {
 	u.mu.Lock()
 	defer u.mu.Unlock()

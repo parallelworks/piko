@@ -1425,7 +1425,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		}
 
 		pendingTokens := a.dispatchToolCalls(ctx, result.ToolCalls, emit)
-		if !compactFailed && shouldCompactWithPending(a.usage, CompactThreshold(a.compactAt, a.platformContextWindow()), pendingTokens) {
+		if !compactFailed && a.needsCompaction(pendingTokens) {
 			_, compacted, compactErr := a.compactConversation(ctx, "")
 			switch {
 			case compactErr == nil && compacted:
@@ -1533,8 +1533,36 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	return estimatedTokens
 }
 
+// pruneToolOutput drops stale tool output from the live history so a full
+// compaction can be skipped. The saving is measured with the local estimator,
+// which undercounts against the provider's tokenizer, so subtracting it from the
+// provider-reported size can only overstate what remains — never enough to
+// suppress a compaction that is genuinely needed.
+func (a *Agent) pruneToolOutput(minProtect int64) int64 {
+	window := a.platformContextWindow()
+	a.messagesMu.Lock()
+	freed := pruneLiveToolOutput(a.messages, window, minProtect)
+	a.messagesMu.Unlock()
+	if freed > 0 {
+		a.usage.ReduceLiveContext(freed)
+	}
+	return freed
+}
+
+// needsCompaction reports whether the context is still over the threshold once
+// stale tool output has been dropped. Pruning is free where a summarization
+// round trip is not, so it always gets the first attempt.
+func (a *Agent) needsCompaction(pendingTokens int64) bool {
+	threshold := CompactThreshold(a.compactAt, a.platformContextWindow())
+	if !shouldCompactWithPending(a.usage, threshold, pendingTokens) {
+		return false
+	}
+	a.pruneToolOutput(pendingTokens)
+	return shouldCompactWithPending(a.usage, threshold, pendingTokens)
+}
+
 func (a *Agent) compactAndSave(ctx context.Context, emit turnEmitter) {
-	if ShouldCompact(a.usage, CompactThreshold(a.compactAt, a.platformContextWindow())) {
+	if a.needsCompaction(0) {
 		_, compacted, err := a.compactConversation(ctx, "")
 		switch {
 		case err != nil:
@@ -1577,7 +1605,7 @@ func (a *Agent) CompactConversation(ctx context.Context, args string) (string, b
 
 func (a *Agent) compactConversation(ctx context.Context, focus string) (string, bool, error) {
 	snapshot := a.snapshotMessages()
-	if len(snapshot) <= DefaultPreserveMessages+1 {
+	if tooShortToCompact(snapshot) {
 		return "", false, nil
 	}
 	originalCount := len(snapshot)
@@ -1587,10 +1615,13 @@ func (a *Agent) compactConversation(ctx context.Context, focus string) (string, 
 		a.currentClient(),
 		model,
 		snapshot,
-		a.Allocation(),
-		a.modelUsesResponses(ctx),
-		a.skillRuntime.ActiveRecords(),
-		focus,
+		CompactOptions{
+			Allocation:    a.Allocation(),
+			UseResponses:  a.modelUsesResponses(ctx),
+			ActiveSkills:  a.skillRuntime.ActiveRecords(),
+			Focus:         focus,
+			ContextWindow: a.platformContextWindow(),
+		},
 	)
 	a.usage.AddAuxiliaryUsage(model, compactionUsage)
 	if err != nil {

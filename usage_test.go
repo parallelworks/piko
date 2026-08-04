@@ -83,12 +83,12 @@ func TestUsageTrackerUnknownModelNoCost(t *testing.T) {
 func TestShouldCompactUsesLiveContext(t *testing.T) {
 	u := &UsageTracker{}
 	u.AddUsage("sonnet", &parallelworks.Usage{PromptTokens: 120_000, CompletionTokens: 1000})
-	if !ShouldCompact(u, 100_000) {
+	if !shouldCompactWithPending(u, 100_000, 0) {
 		t.Error("expected compaction when the live context exceeds the threshold")
 	}
 	// Post-compaction: a small context, but cumulative is now 125K.
 	u.AddUsage("sonnet", &parallelworks.Usage{PromptTokens: 5_000, CompletionTokens: 500})
-	if ShouldCompact(u, 100_000) {
+	if shouldCompactWithPending(u, 100_000, 0) {
 		t.Error("must not compact when the live context is small, even though cumulative tokens exceed the threshold")
 	}
 }
@@ -110,7 +110,7 @@ func TestShouldCompactIncludesLatestCompletion(t *testing.T) {
 		PromptTokens:     95_000,
 		CompletionTokens: 6_000,
 	})
-	if !ShouldCompact(tracker, 100_000) {
+	if !shouldCompactWithPending(tracker, 100_000, 0) {
 		t.Error("completion tokens that cross the threshold should trigger compaction")
 	}
 }
@@ -159,6 +159,24 @@ func TestStatusLineShowsLiveContext(t *testing.T) {
 	}
 	if !strings.Contains(line, "126.5K total") {
 		t.Errorf("status line should show cumulative 126.5K total, got %q", line)
+	}
+}
+
+func TestReduceLiveContextKeepsProviderBaseline(t *testing.T) {
+	u := &UsageTracker{}
+	u.AddUsage("sonnet", &parallelworks.Usage{PromptTokens: 95_000, CompletionTokens: 1_000})
+
+	u.ReduceLiveContext(30_000)
+	if got := u.LiveContextTokens(); got != 66_000 {
+		t.Errorf("a 30K saving off a 96K baseline should leave 66K, got %d", got)
+	}
+	if line := u.StatusLine(); !strings.Contains(line, "~66.0K") {
+		t.Errorf("a locally measured reduction should read as estimated, got %q", line)
+	}
+
+	u.ReduceLiveContext(1_000_000)
+	if got := u.LiveContextTokens(); got != 0 {
+		t.Errorf("the live figure should floor at zero, got %d", got)
 	}
 }
 

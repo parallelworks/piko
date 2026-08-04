@@ -19,13 +19,89 @@ const (
 	DefaultPreserveMessages = 4
 	// defaultContextWindow is assumed for models with an unknown context window (custom/session providers).
 	defaultContextWindow = int64(128_000)
-	// maxCompactReserve caps the reserved headroom: the response, next turn's
-	// growth, and the summarization request don't grow with the window, so a
-	// plain 20% reserve would idle 200K usable tokens on a 1M-window model.
+	// maxCompactReserve caps the reserved headroom: the response and next turn's
+	// growth don't grow with the window, so a plain 20% reserve would idle 200K
+	// usable tokens on a 1M-window model.
 	maxCompactReserve = int64(100_000)
 	// compactSummaryMarker prefixes the synthetic summary message; lets sessions written before IsCompactSummary still be excluded from user counts.
 	compactSummaryMarker = "[Conversation summary from automatic compaction]"
+	// summaryResponseReserve leaves room for the summary the model writes back.
+	summaryResponseReserve = int64(8_000)
+	// minCompactInputTokens is the smallest input worth sending; below it the window cannot hold a summarization request at all.
+	minCompactInputTokens = int64(1_000)
+	// minSummaryEntryTokens is the smallest slice of budget worth spending on one more message.
+	minSummaryEntryTokens = int64(50)
+	// summaryEntryOverheadTokens covers a rendered message's role prefix and separator.
+	summaryEntryOverheadTokens = int64(4)
+	// maxSummaryMessageBytes caps one message even when the whole budget is free.
+	maxSummaryMessageBytes = 2_000
+	// maxPreserveTokens caps the conversation tail carried through a compaction.
+	maxPreserveTokens = int64(20_000)
+	// maxPruneProtectTokens caps the newest tool output that pruning always leaves alone.
+	maxPruneProtectTokens = int64(40_000)
+	// maxPruneMinimumTokens caps the saving a live prune must reach to be worth invalidating the provider's prompt cache.
+	maxPruneMinimumTokens = int64(20_000)
+	// maxPrunedToolOutputEdgeBytes is the most of a pruned tool result's head and tail that survives in the live history.
+	maxPrunedToolOutputEdgeBytes = 2_000
+	// summaryPrunedEdgeBytes is the edge kept in the summarization input, where hundreds
+	// of pruned results share one budget and fitSummaryText re-truncates the rest away.
+	summaryPrunedEdgeBytes = 200
+	summaryTruncationNote  = "... [truncated]"
 )
+
+func windowShare(limit, contextWindow, divisor int64) int64 {
+	return min(limit, ContextWindowFor(contextWindow)/divisor)
+}
+
+// livePruneEdgeBytes scales the surviving preview to the window so a small one
+// does not spend a tenth of itself on each pruned result.
+func livePruneEdgeBytes(contextWindow int64) int {
+	return int(windowShare(maxPrunedToolOutputEdgeBytes, contextWindow, 16))
+}
+
+// livePruneProtectTokens is how much of the newest tool output is never pruned:
+// the results the model has most recently read and is still reasoning about.
+func livePruneProtectTokens(contextWindow int64) int64 {
+	return windowShare(maxPruneProtectTokens, contextWindow, 4)
+}
+
+// livePruneMinimumTokens is the smallest saving worth applying: a prune rewrites
+// a prefix message and invalidates the provider's prompt cache from there.
+func livePruneMinimumTokens(contextWindow int64) int64 {
+	return windowShare(maxPruneMinimumTokens, contextWindow, 8)
+}
+
+// pruneLiveToolOutput trims older tool output out of the live history in place,
+// protecting at least minProtect tokens of the newest output. It reports the
+// tokens freed, leaving messages untouched and reporting 0 when the saving is
+// too small to be worth the cache invalidation.
+func pruneLiveToolOutput(messages []parallelworks.ChatMessage, contextWindow, minProtect int64) int64 {
+	candidate := slices.Clone(messages)
+	freed := pruneOldToolOutput(candidate,
+		max(livePruneProtectTokens(contextWindow), minProtect),
+		livePruneEdgeBytes(contextWindow))
+	if freed < livePruneMinimumTokens(contextWindow) {
+		return 0
+	}
+	copy(messages, candidate)
+	return freed
+}
+
+// compactTailBudget is the token ceiling for the conversation tail preserved
+// through a compaction. The half-history clamp keeps compacting a short session
+// worthwhile: without it the tail could swallow most of what there was to summarize.
+func compactTailBudget(contextWindow int64, messages []parallelworks.ChatMessage) int64 {
+	return min(windowShare(maxPreserveTokens, contextWindow, 8), estimateMessagesTokens(messages)/2)
+}
+
+// CompactOptions carries the per-session inputs of a compaction pass.
+type CompactOptions struct {
+	Allocation    string
+	UseResponses  bool
+	ActiveSkills  []SessionSkillActivation
+	Focus         string
+	ContextWindow int64
+}
 
 // ContextWindowFor returns the window to size against: the platform-reported
 // value when known, else a conservative default. The platform resolves a
@@ -56,16 +132,24 @@ func CompactThreshold(compactAt, apiContextWindow int64) int64 {
 	return sized
 }
 
-// ShouldCompact checks the live context window (not the cumulative total) against the threshold; 0 uses DefaultCompactThreshold.
-func ShouldCompact(usage *UsageTracker, threshold int64) bool {
-	return shouldCompactWithPending(usage, threshold, 0)
-}
-
+// shouldCompactWithPending checks the live context window (not the cumulative
+// total) plus tokens the last response could not have counted, against the
+// threshold; 0 uses DefaultCompactThreshold.
 func shouldCompactWithPending(usage *UsageTracker, threshold, pendingTokens int64) bool {
 	if threshold <= 0 {
 		threshold = DefaultCompactThreshold
 	}
 	return usage.LiveContextTokens()+pendingTokens > threshold
+}
+
+// compactInputBudget is the token ceiling for the summarization request: the
+// window less room for the summary itself and a margin for the gap between our
+// estimate and the provider's tokenizer. The request carries no system prompt
+// and no tool definitions, so nothing else needs reserving.
+func compactInputBudget(contextWindow int64) int64 {
+	window := ContextWindowFor(contextWindow)
+	budget := window - min(summaryResponseReserve, window/4)
+	return budget - budget/10
 }
 
 func estimateTextTokens(text string) int64 {
@@ -85,10 +169,20 @@ func estimateTextTokens(text string) int64 {
 // message list, the summary text, the names of active skills whose prompts no
 // longer fit the compacted context (callers must deactivate those so the Skill
 // tool can re-inject them on demand), and provider usage.
-func CompactMessages(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, allocation string, useResponses bool, activeSkills []SessionSkillActivation, focus string) ([]parallelworks.ChatMessage, string, []string, *parallelworks.Usage, error) {
-	if len(messages) <= DefaultPreserveMessages+1 {
-		return messages, "", nil, nil, nil // nothing to compact
+func CompactMessages(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, opts CompactOptions) ([]parallelworks.ChatMessage, string, []string, *parallelworks.Usage, error) {
+	if tooShortToCompact(messages) {
+		return messages, "", nil, nil, nil
 	}
+
+	budget := compactInputBudget(opts.ContextWindow)
+	if budget < minCompactInputTokens {
+		return messages, "", nil, nil, fmt.Errorf("compaction failed: a %d-token context window is too small to summarize a conversation", ContextWindowFor(opts.ContextWindow))
+	}
+	// Roughly a quarter of the input budget in bytes, so a small window is not
+	// handed a 64KB skill blob it can never fit. Read before the retry loop
+	// shrinks the budget: this block rides in the compacted conversation, not
+	// in the summarization request.
+	skillContextBytes := min(maxActiveSkillsCompactionLen, int(budget))
 
 	// Find the system message (if any) to preserve.
 	var systemMsg *parallelworks.ChatMessage
@@ -98,10 +192,16 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 		msgStart = 1
 	}
 
-	recentStart := compactRecentStart(messages, msgStart)
+	recentStart := compactRecentStart(messages, msgStart, compactTailBudget(opts.ContextWindow, messages[msgStart:]))
 	oldMessages := messages[msgStart:recentStart]
 	recentMessages := messages[recentStart:]
-	missingSkills := skillsMissingFromMessages(activeSkills, recentMessages)
+	// Backtracking to keep an assistant tool call with all of its results only
+	// ever grows the tail, so one block can overshoot the budget on its own.
+	if protect := livePruneProtectTokens(opts.ContextWindow); estimateMessagesTokens(recentMessages) > protect {
+		recentMessages = slices.Clone(recentMessages)
+		pruneOldToolOutput(recentMessages, protect, livePruneEdgeBytes(opts.ContextWindow))
+	}
+	missingSkills := skillsMissingFromMessages(opts.ActiveSkills, recentMessages)
 
 	// Skill bodies are separately preserved below through authenticated,
 	// budgeted activation envelopes; feeding them to the summarizer could
@@ -109,24 +209,33 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 	// When the summarization request itself overflows the context window,
 	// retry over a smaller, most-recent slice of the old history instead of
 	// failing the whole compaction.
-	summarize := skillSafeSummaryMessages(oldMessages, activeSkills)
+	summarize := skillSafeSummaryMessages(oldMessages, opts.ActiveSkills)
+	pruneOldToolOutput(summarize, budget/4, summaryPrunedEdgeBytes)
 	dropped := 0
 	var result StreamResult
 	for attempt := 0; ; attempt++ {
-		summaryPrompt := buildSummaryPrompt(summarize, focus)
+		summaryPrompt, overBudget := buildSummaryPrompt(summarize, opts.Focus, budget)
 		summaryMessages := []parallelworks.ChatMessage{
 			{Role: "user", Content: summaryPrompt},
 		}
 		// Summarization runs at the provider's default effort regardless of the
 		// session setting; a compaction pass never needs deep reasoning.
-		ch := startTurnStream(ctx, client, model, summaryMessages, nil, allocation, "", useResponses)
+		ch := startTurnStream(ctx, client, model, summaryMessages, nil, opts.Allocation, "", opts.UseResponses)
 		result = collectStream(ch, nil)
-		if result.Err == nil || attempt >= 3 || len(summarize) < 4 || !isContextLengthError(result.Err) {
+		if result.Err == nil {
+			dropped += overBudget
 			break
 		}
+		if attempt >= 3 || len(summarize) < 4 || !isContextLengthError(result.Err) {
+			break
+		}
+		// The provider's tokenizer disagreed with the estimate. Halving only the
+		// slice would rebuild the same budget-filling prompt from the messages
+		// that survived, so halve the budget with it.
 		half := len(summarize) / 2
 		dropped += half
 		summarize = summarize[half:]
+		budget = max(budget/2, minCompactInputTokens)
 	}
 	if result.Err != nil {
 		if msg := ApiErrorMessage(result.Err); msg != "" {
@@ -148,7 +257,7 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 	if dropped > 0 {
 		summary += fmt.Sprintf("\n\n[Note: the %d earliest messages did not fit the summarization request and are not reflected in this summary.]", dropped)
 	}
-	skillContext, omittedSkills := activeSkillsCompactionContext(missingSkills)
+	skillContext, omittedSkills := activeSkillsCompactionContext(missingSkills, skillContextBytes)
 
 	// Build the new message list: system + summary + recent.
 	var compacted []parallelworks.ChatMessage
@@ -250,7 +359,7 @@ const maxActiveSkillsCompactionLen = 64 * 1024
 // activation order; when the budget is exceeded the most recently activated
 // skills are kept and older ones dropped individually, so one large prompt
 // can't evict everything after it.
-func activeSkillsCompactionContext(records []SessionSkillActivation) (string, []string) {
+func activeSkillsCompactionContext(records []SessionSkillActivation, maxBytes int) (string, []string) {
 	if len(records) == 0 {
 		return "", nil
 	}
@@ -266,7 +375,7 @@ func activeSkillsCompactionContext(records []SessionSkillActivation) (string, []
 	}
 	kept := make([]bool, len(records))
 	var omitted []string
-	budget := maxActiveSkillsCompactionLen - len(header) - len(footer) - len(omissionNote(len(records)))
+	budget := maxBytes - len(header) - len(footer) - len(omissionNote(len(records)))
 	for i, rec := range slices.Backward(records) {
 		cost := len(skillActivationEnvelope(rec)) + 1
 		if cost <= budget {
@@ -277,7 +386,7 @@ func activeSkillsCompactionContext(records []SessionSkillActivation) (string, []
 		omitted = append(omitted, rec.Name)
 	}
 	var b strings.Builder
-	b.Grow(maxActiveSkillsCompactionLen - budget)
+	b.Grow(maxBytes - budget)
 	b.WriteString(header)
 	b.WriteString(omissionNote(len(omitted)))
 	for i, rec := range records {
@@ -290,13 +399,34 @@ func activeSkillsCompactionContext(records []SessionSkillActivation) (string, []
 	return b.String(), omitted
 }
 
-func compactRecentStart(messages []parallelworks.ChatMessage, msgStart int) int {
+// tooShortToCompact reports whether a history is too small for a summarization
+// round trip to be worth making.
+func tooShortToCompact(messages []parallelworks.ChatMessage) bool {
+	return len(messages) <= DefaultPreserveMessages+1
+}
+
+// compactRecentStart returns the index where the preserved tail begins: the
+// newest messages fitting tailBudget, never fewer than DefaultPreserveMessages.
+// Keeping a tool block whole wins over the budget, so the tail can overshoot it.
+func compactRecentStart(messages []parallelworks.ChatMessage, msgStart int, tailBudget int64) int {
+	recentStart := max(msgStart, len(messages)-DefaultPreserveMessages)
+	kept := estimateMessagesTokens(messages[recentStart:])
+	// Stop strictly above msgStart so there is always something left to summarize.
+	for i := recentStart - 1; i > msgStart; i-- {
+		cost := estimateMessagesTokens(messages[i : i+1])
+		if kept+cost > tailBudget {
+			break
+		}
+		kept += cost
+		recentStart = i
+	}
 	// Keep an assistant tool call with all of its results when the split lands inside the block.
-	recentStart := len(messages) - DefaultPreserveMessages
 	for recentStart > msgStart && messages[recentStart].Role == "tool" {
 		recentStart--
 	}
-	return recentStart
+	// A tail that swallows everything would have the summarizer describe an empty
+	// history, and compaction would "succeed" while growing the conversation.
+	return max(recentStart, msgStart+1)
 }
 
 // isCompactSummaryMessage reports whether a message is the synthetic compaction summary, inferred from content for the flattened ChatMessage and pre-flag sessions.
@@ -308,7 +438,124 @@ func isCompactSummaryMessage(msg parallelworks.ChatMessage) bool {
 	return ok && strings.HasPrefix(s, compactSummaryMarker)
 }
 
-func buildSummaryPrompt(messages []parallelworks.ChatMessage, focus string) string {
+// pruneOldToolOutput replaces the body of older tool results with a short
+// placeholder, keeping the newest protect tokens of tool output intact and
+// edgeBytes of each pruned result's head and tail. The tool messages themselves
+// stay in place so assistant tool calls remain paired with their results.
+// Callers must pass a slice they own; elements are rewritten.
+func pruneOldToolOutput(messages []parallelworks.ChatMessage, protect int64, edgeBytes int) int64 {
+	var seen, freed int64
+	for i := range slices.Backward(messages) {
+		message := &messages[i]
+		if message.Role != "tool" || skillActivationMessageMarker(*message) != "" {
+			continue
+		}
+		// Image-bearing results carry their pixels in non-text parts that
+		// rewriting to a string would silently discard.
+		text, ok := message.Content.(string)
+		if !ok || text == "" {
+			continue
+		}
+		size := estimateTextTokens(text)
+		if seen += size; seen <= protect {
+			continue
+		}
+		pruned := prunedToolOutput(text, edgeBytes)
+		freed += size - estimateTextTokens(pruned)
+		message.Content = pruned
+	}
+	return freed
+}
+
+// prunedToolOutput keeps a tool result's head and tail. The tail matters: it
+// carries whatever closing notice the result had, such as the path
+// limitToolResult writes for output it already truncated.
+func prunedToolOutput(text string, edgeBytes int) string {
+	if len(text) <= 2*edgeBytes {
+		return text
+	}
+	head := truncateUTF8([]byte(text), edgeBytes)
+	tail := truncateUTF8Suffix([]byte(text), edgeBytes)
+	pruned := fmt.Sprintf("%s\n[... tool output pruned: %d bytes ...]\n%s", head, len(text)-len(head)-len(tail), tail)
+	// Just over twice the edge, the marker costs more than the middle it replaces.
+	if len(pruned) >= len(text) {
+		return text
+	}
+	return pruned
+}
+
+// summaryMessageText renders a message for the summarization input, or "" when
+// it carries nothing worth summarizing.
+func summaryMessageText(msg parallelworks.ChatMessage) string {
+	var content strings.Builder
+	content.WriteString(contentText(msg.Content))
+	for _, call := range msg.ToolCalls {
+		if content.Len() > 0 {
+			content.WriteByte('\n')
+		}
+		fmt.Fprintf(&content, "Tool call %s: %s", call.Function.Name, call.Function.Arguments)
+	}
+	return content.String()
+}
+
+func summaryRolePrefix(role string) (string, bool) {
+	switch role {
+	case "user":
+		return "User: ", true
+	case "assistant":
+		return "Assistant: ", true
+	case "tool":
+		return "Tool result: ", true
+	}
+	return "", false
+}
+
+// fitSummaryText caps one message against the per-message limit and, when the
+// remaining budget is tighter than that, against the budget. A byte cap equal to
+// the remaining tokens can never overrun it: the estimate charges at least one
+// token per four ASCII bytes and one per multibyte rune.
+func fitSummaryText(text string, remaining int64) string {
+	limit := maxSummaryMessageBytes
+	if remaining < int64(limit) {
+		limit = int(remaining)
+	}
+	if len(text) <= limit {
+		return text
+	}
+	return string(truncateUTF8([]byte(text), max(0, limit-len(summaryTruncationNote)))) + summaryTruncationNote
+}
+
+// selectSummaryMessages fills the budget newest-first so recent user intent and
+// the most recent tool activity always reach the summarizer, and reports how
+// many older messages did not fit. Entries are returned in conversation order.
+func selectSummaryMessages(messages []parallelworks.ChatMessage, budget int64) ([]string, int) {
+	entries := make([]string, 0, len(messages))
+	dropped := 0
+	remaining := budget
+	for i := range slices.Backward(messages) {
+		prefix, ok := summaryRolePrefix(messages[i].Role)
+		if !ok {
+			continue
+		}
+		text := summaryMessageText(messages[i])
+		if text == "" {
+			continue
+		}
+		if remaining < minSummaryEntryTokens && len(entries) > 0 {
+			dropped++
+			continue
+		}
+		text = fitSummaryText(text, remaining)
+		remaining -= estimateTextTokens(text) + summaryEntryOverheadTokens
+		entries = append(entries, prefix+text)
+	}
+	slices.Reverse(entries)
+	return entries, dropped
+}
+
+// buildSummaryPrompt renders the summarization request within budget and reports
+// how many older messages it had to leave out.
+func buildSummaryPrompt(messages []parallelworks.ChatMessage, focus string, budget int64) (string, int) {
 	var b strings.Builder
 	b.WriteString("Summarize the following conversation concisely. Focus on:\n")
 	b.WriteString("- Key decisions and conclusions reached\n")
@@ -323,38 +570,14 @@ func buildSummaryPrompt(messages []parallelworks.ChatMessage, focus string) stri
 	b.WriteString("Do NOT include pleasantries or meta-commentary. Be direct and factual.\n\n")
 	b.WriteString("--- Conversation to summarize ---\n\n")
 
-	for _, msg := range messages {
-		var content strings.Builder
-		content.WriteString(contentText(msg.Content))
-		for _, call := range msg.ToolCalls {
-			if content.Len() > 0 {
-				content.WriteByte('\n')
-			}
-			fmt.Fprintf(&content, "Tool call %s: %s", call.Function.Name, call.Function.Arguments)
-		}
-		if content.Len() == 0 {
-			continue
-		}
-
-		switch msg.Role {
-		case "user":
-			b.WriteString("User: ")
-		case "assistant":
-			b.WriteString("Assistant: ")
-		case "tool":
-			b.WriteString("Tool result: ")
-		default:
-			continue
-		}
-
-		// Truncate very long messages in the summary input.
-		text := content.String()
-		if len(text) > 2000 {
-			text = string(truncateUTF8([]byte(text), 2000)) + "... [truncated]"
-		}
-		b.WriteString(text)
+	entries, dropped := selectSummaryMessages(messages, budget-estimateTextTokens(b.String()))
+	if dropped > 0 {
+		fmt.Fprintf(&b, "[... %d earliest messages omitted from this summary input ...]\n\n", dropped)
+	}
+	for _, entry := range entries {
+		b.WriteString(entry)
 		b.WriteString("\n\n")
 	}
 
-	return b.String()
+	return b.String(), dropped
 }

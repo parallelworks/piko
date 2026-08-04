@@ -1708,6 +1708,75 @@ func TestRunTurnCompactsBeforeToolFollowUpWouldExceedThreshold(t *testing.T) {
 	assert.Contains(t, notices.String(), "Compacted the conversation before continuing")
 }
 
+func TestRunTurnPrunesToolOutputInsteadOfCompacting(t *testing.T) {
+	setTestHome(t)
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch len(requests) {
+		case 1:
+			fmt.Fprint(w, `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ContextHeavy","arguments":"{}"}}`+"\n\n")
+			fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_tools","status":"completed","output":[{"type":"function_call","id":"fc_1","call_id":"call_1","name":"ContextHeavy","arguments":"{}"}],"usage":{"input_tokens":95000,"output_tokens":1000,"total_tokens":96000}}}`+"\n\n")
+		case 2:
+			fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"continued safely"}`+"\n\n")
+			fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_done","status":"completed","usage":{"input_tokens":5000,"output_tokens":2,"total_tokens":5002}}}`+"\n\n")
+		default:
+			t.Errorf("unexpected request %d", len(requests))
+		}
+	}))
+	defer srv.Close()
+
+	var notices strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:    parallelworks.NewClient(srv.URL),
+		Model:     "me:test/model",
+		CompactAt: 100_000,
+		OnNotice:  func(s string) { notices.WriteString(s) },
+		SessionId: NewSessionId(),
+	})
+	supportsResponses := true
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{
+		ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native",
+	}})
+	agent.tools.AddTools([]ToolImpl{contextHeavyTool{}})
+	agent.SetMessages(compactToolTestMessages(strings.Repeat("o", 40_000), 8), nil)
+
+	content, err := agent.RunTurn(t.Context(), "continue")
+	require.NoError(t, err)
+	assert.Equal(t, "continued safely", content)
+	require.Len(t, requests, 2)
+	assert.NotContains(t, requests[1], "Summarize the following conversation")
+	assert.Contains(t, requests[1], "tool output pruned")
+	assert.Contains(t, requests[1], "tool-output-start")
+	assert.NotContains(t, notices.String(), "Compacted the conversation")
+	assert.NotContains(t, notices.String(), "Auto-compaction failed")
+}
+
+func TestPrunedToolOutputStaysOutOfTheSessionFile(t *testing.T) {
+	setTestHome(t)
+	id := NewSessionId()
+	messages := compactToolTestMessages(strings.Repeat("o", 40_000), 8)
+	require.NoError(t, AppendMessagesBulk(id, messages))
+
+	agent := NewAgent(AgentConfig{Model: "me:test/model", SessionId: id})
+	agent.SetMessages(messages, nil)
+
+	if freed := agent.pruneToolOutput(0); freed <= 0 {
+		t.Fatalf("pruning an 80K-token tool history should free tokens, got %d", freed)
+	}
+	require.Contains(t, contentText(agent.snapshotMessages()[3].Content), "tool output pruned")
+
+	_, reloaded, _, err := LoadSession(id)
+	require.NoError(t, err)
+	for i, msg := range reloaded {
+		if strings.Contains(contentText(msg.Content), "tool output pruned") {
+			t.Fatalf("message %d was pruned on disk; live pruning must not touch the transcript", i)
+		}
+	}
+}
+
 func TestIsContextLengthErrorRecognizesProviderVariants(t *testing.T) {
 	for _, message := range []string{
 		"request_too_large",
