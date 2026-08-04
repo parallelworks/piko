@@ -157,14 +157,36 @@ func replayResponsesOutput(items []any) []responses.ResponseInputItemUnionParam 
 		if err != nil {
 			continue
 		}
-		var typed responses.ResponseInputItemUnionParam
-		if err := typed.UnmarshalJSON(raw); err != nil {
+		typed, err := replayResponsesItem(raw)
+		if err != nil {
 			log.Debug().Err(err).Msg("pw code: dropping unreplayable responses item")
 			continue
 		}
 		replayed = append(replayed, typed)
 	}
 	return replayed
+}
+
+// An assistant message needs the output-message variant explicitly: the union
+// resolves type:"message" to the easy-input shape, which has no output_text
+// content variant and so drops the text.
+func replayResponsesItem(raw []byte) (responses.ResponseInputItemUnionParam, error) {
+	var head struct {
+		Type string `json:"type"`
+		Role string `json:"role"`
+	}
+	if err := json.Unmarshal(raw, &head); err == nil && head.Type == "message" && head.Role == "assistant" {
+		var msg responses.ResponseOutputMessageParam
+		if err := json.Unmarshal(raw, &msg); err != nil {
+			return responses.ResponseInputItemUnionParam{}, err
+		}
+		return responses.ResponseInputItemUnionParam{OfOutputMessage: &msg}, nil
+	}
+	var typed responses.ResponseInputItemUnionParam
+	if err := typed.UnmarshalJSON(raw); err != nil {
+		return responses.ResponseInputItemUnionParam{}, err
+	}
+	return typed, nil
 }
 
 // responsesUserMessage builds a user message item, preserving image parts.

@@ -1963,6 +1963,53 @@ func TestRunTurnImageRejectedWithEffortStillReports(t *testing.T) {
 	}
 }
 
+func TestRunTurnBareErrorAfterAcceptedImageReportsRealCause(t *testing.T) {
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		if len(requests) == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"a red square\"}}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"message":"conversation must not be empty"}`)
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "gpt-5-mini",
+		DisableTools: true,
+		OnContent:    func(s string) { streamed.WriteString(s) },
+	})
+	agent.modelMetadataLoaded = true
+
+	if _, err := agent.RunTurn(t.Context(), "whats this [Image #1]", tui.ImageAttachment{
+		Placeholder: "[Image #1]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng"),
+	}); err != nil {
+		t.Fatalf("first image turn: %v", err)
+	}
+	if !messagesHaveImages(agent.messages) {
+		t.Fatal("the accepted image must stay in history")
+	}
+
+	_, err := agent.RunTurn(t.Context(), "describe it again")
+	if err == nil {
+		t.Fatal("an unrelated 400 must surface as an error, not be swallowed as an image rejection")
+	}
+	if !strings.Contains(err.Error(), "conversation must not be empty") {
+		t.Errorf("real cause was lost: %v", err)
+	}
+	if strings.Contains(streamed.String(), "doesn't support image input") {
+		t.Errorf("a text-only turn must not be blamed on image input: %q", streamed.String())
+	}
+}
+
 func TestShareModelMetadataCopiesReasoningEfforts(t *testing.T) {
 	parent := NewAgent(AgentConfig{Model: "org:prov/model-a"})
 	parent.SetModelCatalog([]parallelworks.ModelEntry{

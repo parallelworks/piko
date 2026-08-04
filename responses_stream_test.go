@@ -213,6 +213,45 @@ func TestBuildResponsesRequest_ReplaysResponsesOutput(t *testing.T) {
 	assert.Equal(t, "function_call_output", out["type"])
 }
 
+func TestBuildResponsesRequest_ReplaysAssistantMessageContent(t *testing.T) {
+	raw := requestJSON(t, []parallelworks.ChatMessage{
+		{Role: "user", Content: "describe this"},
+		{
+			Role:    "assistant",
+			Content: "a red square",
+			ResponsesOutput: []any{
+				map[string]any{"type": "reasoning", "id": "rs_1", "summary": []any{}, "encrypted_content": "opaque-blob"},
+				map[string]any{
+					"type":   "message",
+					"id":     "msg_1",
+					"role":   "assistant",
+					"status": "completed",
+					"phase":  "final_answer",
+					"content": []any{
+						map[string]any{"type": "output_text", "text": "a red square", "annotations": []any{}},
+					},
+				},
+			},
+		},
+		{Role: "user", Content: "and now?"},
+	}, nil)
+
+	items := inputItems(t, raw)
+	require.Len(t, items, 4)
+
+	msg := items[2].(map[string]any)
+	assert.Equal(t, "message", msg["type"])
+	assert.Equal(t, "msg_1", msg["id"])
+	assert.Equal(t, "completed", msg["status"])
+	assert.Equal(t, "final_answer", msg["phase"], "codex models degrade when phase is dropped from replayed messages")
+	content, ok := msg["content"].([]any)
+	require.True(t, ok, "replayed assistant message must carry its content: %v", msg)
+	require.Len(t, content, 1)
+	part := content[0].(map[string]any)
+	assert.Equal(t, "output_text", part["type"])
+	assert.Equal(t, "a red square", part["text"])
+}
+
 func collectSSE(t *testing.T, sse string) StreamResult {
 	t.Helper()
 	ch := make(chan streamEvent, 64)

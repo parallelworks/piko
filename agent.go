@@ -1219,11 +1219,15 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	var activation SessionSkillActivation
 	var isSkillInvocation bool
 	userMsgIndex := -1
+	a.messagesMu.Lock()
+	turnStart := len(a.messages)
+	a.messagesMu.Unlock()
 	stageUserMessage := func() {
 		a.messagesMu.Lock()
 		userMsgIndex = len(a.messages)
 		a.messages = append(a.messages, userMsg)
 		a.messagesMu.Unlock()
+		turnStart = userMsgIndex
 		userMsgSaved = false
 	}
 	if !continuation {
@@ -1317,7 +1321,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		if finalizing {
 			outgoing = withLimitSummaryInstruction(outgoing)
 		}
-		sentImages := messagesHaveImages(outgoing)
+		sentImages := messagesHaveImages(outgoing[min(turnStart, len(outgoing)):])
 		effort := a.requestEffort()
 		requestModel := a.Model()
 		result := collectStream(startTurnStream(ctx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.modelUsesResponses(ctx)), emit.onChunk)
@@ -1347,6 +1351,8 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			// A model that got images and rejected the request almost always
 			// can't take images (a clean 400, an upstream 400 forwarded as a
 			// mid-stream SSE error string, or a message that names the modality).
+			// Only this turn's images count; images already accepted into history
+			// would blame every later rejection on image support.
 			// A bare 400 on a turn that also carried an effort is ambiguous,
 			// though: let the downgrade retries drop the effort first and only
 			// call it an image rejection once those fail too.
