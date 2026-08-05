@@ -119,7 +119,7 @@ func toAgentChatMessages(messages []parallelworks.ChatMessage) []agentChatMessag
 	return simpleMessages
 }
 
-func startStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string) <-chan streamEvent {
+func startStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, opts ...parallelworks.StreamOption) <-chan streamEvent {
 	ch := make(chan streamEvent, 64)
 
 	go func() {
@@ -159,7 +159,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 		// pw code intentionally omits X-Persist/X-Conversation-Id: its sessions are local-only and must not surface in the web chats UI (usage/cost is metered server-side regardless).
 		headers := aiRequestHeaders(allocation)
 
-		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/chat/completions", bytes.NewReader(jsonBody), headers, parallelworks.WithStreamRetry())
+		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/chat/completions", bytes.NewReader(jsonBody), headers, opts...)
 		if err != nil {
 			log.Debug().Err(err).Msg("pw code: stream request failed")
 			ch <- streamEvent{Err: fmt.Errorf("%w", err)}
@@ -187,11 +187,16 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 
 		reader := parallelworks.NewSSEReader(resp.Body)
 		chunkCount := 0
+		complete := false
 		for {
 			chunk, err := reader.Next()
 			if errors.Is(err, io.EOF) {
 				log.Debug().Int("chunks", chunkCount).Msg("pw code: stream completed")
-				ch <- streamEvent{Done: true}
+				if !reader.Done() && !complete {
+					ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+				} else {
+					ch <- streamEvent{Done: true}
+				}
 				return
 			}
 			if err != nil {
@@ -225,6 +230,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 				}
 
 				if choice.FinishReason != nil {
+					complete = true
 					log.Debug().Str("finishReason", *choice.FinishReason).Msg("pw code: finish reason")
 				}
 

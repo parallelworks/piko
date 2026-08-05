@@ -2,9 +2,13 @@ package code
 
 import (
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/require"
 )
 
 func marshalMessages(t *testing.T, messages []parallelworks.ChatMessage) string {
@@ -14,6 +18,63 @@ func marshalMessages(t *testing.T, messages []parallelworks.ChatMessage) string 
 		t.Fatalf("marshal: %v", err)
 	}
 	return string(out)
+}
+
+func TestStartStreamEmptyBodyIsUnexpectedEOF(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+	}))
+	defer srv.Close()
+
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil)
+	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
+}
+
+func TestStartStreamDoneWithoutChunksCompletes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil)
+	require.NoError(t, result.Err)
+}
+
+func TestStartStreamDoneAfterChunksCompletes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"choices":[{"delta":{"content":"done"}}]}` + "\n\ndata: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil)
+	require.NoError(t, result.Err)
+	require.Equal(t, "done", result.Content)
+}
+
+func TestStartStreamFinishReasonAllowsCleanEOF(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}` + "\n\n"))
+	}))
+	defer srv.Close()
+
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil)
+	require.NoError(t, result.Err)
+	require.Equal(t, "done", result.Content)
+}
+
+func TestStartStreamPartialCleanEOFIsUnexpectedEOF(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"choices":[{"delta":{"content":"partial"}}]}` + "\n\n"))
+	}))
+	defer srv.Close()
+
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil)
+	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
+	require.Equal(t, "partial", result.Content)
 }
 
 func TestAgentChatRequestReasoningEffort(t *testing.T) {

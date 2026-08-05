@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,6 +29,7 @@ import (
 	"github.com/parallelworks/core/internal/jwt"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"golang.org/x/net/http2"
 )
 
 // Agent orchestrates the agentic coding loop.
@@ -1058,7 +1061,7 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 // no tools) and latches the capability flags of the shape that worked, so later
 // turns send that shape pre-flight. Image rejection is handled in runTurn, not
 // here.
-func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoing []parallelworks.ChatMessage, toolDefs []parallelworks.Tool, emit turnEmitter) StreamResult {
+func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoing []parallelworks.ChatMessage, toolDefs []parallelworks.Tool, emit turnEmitter, retryState *transientStreamRetryState) StreamResult {
 	// Only emulated mode proves the gateway itself serves tools; native is a
 	// pass-through whose upstream may still reject them, so keep the fallback.
 	dropTools := a.iterations == 1 && !a.toolsDisabled() && len(toolDefs) > 0 && a.modelToolCallingMode() != "emulated"
@@ -1104,9 +1107,14 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 			break
 		}
 		emit.notice(at.notice)
-		retry := collectStream(startTurnStream(ctx, a.currentClient(), a.Model(), at.msgs, at.tools, a.Allocation(), at.effort, a.modelUsesResponses(ctx)), emit.onChunk)
+		retry := collectStreamWithRetry(ctx, func() <-chan streamEvent {
+			return startTurnStream(ctx, a.currentClient(), a.Model(), at.msgs, at.tools, a.Allocation(), at.effort, a.modelUsesResponses(ctx))
+		}, emit, retryState)
 		if retry.Err == nil {
 			at.latch()
+			return retry
+		}
+		if streamResultHasOutput(retry) || !isBadRequestError(retry.Err) {
 			return retry
 		}
 	}
@@ -1138,6 +1146,97 @@ func hasImagePart(c any) bool {
 		}
 	}
 	return false
+}
+
+const maxTransientStreamRetries = 3
+
+type transientStreamRetryState struct {
+	retries int
+}
+
+func transientStreamRetryDelay(attempt int, sample float64) time.Duration {
+	base := time.Second << attempt
+	jitter := time.Duration((sample*2 - 1) * float64(base) / 5)
+	return base + jitter
+}
+
+var waitForTransientStreamRetry = func(ctx context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func isContextError(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "context canceled") || strings.Contains(msg, "context deadline exceeded")
+}
+
+// isTransientStreamError recognizes failures where re-sending a request on a
+// fresh connection is safe before the response has emitted anything.
+func isTransientStreamError(err error) bool {
+	if err == nil || isContextError(err) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var goAway http2.GoAwayError
+	if errors.As(err, &goAway) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	var opErr *net.OpError
+	return errors.As(err, &opErr)
+}
+
+func streamResultHasOutput(result StreamResult) bool {
+	return result.Content != "" || len(result.ToolCalls) > 0 || len(result.ResponsesOutput) > 0
+}
+
+// collectStreamWithRetry replays only silent attempts. Once text, a tool call,
+// or terminal Responses output is observed, the caller must preserve it instead.
+func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent, emit turnEmitter, retryState *transientStreamRetryState) StreamResult {
+	for {
+		result := collectStream(start(), emit.onChunk)
+		if ctx.Err() != nil {
+			result.Err = ctx.Err()
+			return result
+		}
+		if result.Err == nil || !isTransientStreamError(result.Err) || streamResultHasOutput(result) || retryState.retries >= maxTransientStreamRetries {
+			return result
+		}
+
+		delay := transientStreamRetryDelay(retryState.retries, rand.Float64())
+		retryState.retries++
+		countdown := max(time.Second, delay.Round(time.Second))
+		emit.notice(fmt.Sprintf("\nConnection interrupted (%v).\nReconnecting in about %s… (attempt %d/%d)\n\n", result.Err, countdown, retryState.retries, maxTransientStreamRetries))
+		if err := waitForTransientStreamRetry(ctx, delay); err != nil {
+			result.Err = err
+			return result
+		}
+	}
+}
+
+func interruptedAssistantContent(result StreamResult) string {
+	notice := "[Response interrupted by a connection error before completion.]"
+	if len(result.ToolCalls) > 0 {
+		notice = "[Response interrupted by a connection error before completion. An incomplete tool call was discarded; no tool was run.]"
+	}
+	if result.Content == "" {
+		return notice
+	}
+	return result.Content + "\n\n" + notice
 }
 
 type turnEmitter struct {
@@ -1324,9 +1423,30 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		sentImages := messagesHaveImages(outgoing[min(turnStart, len(outgoing)):])
 		effort := a.requestEffort()
 		requestModel := a.Model()
-		result := collectStream(startTurnStream(ctx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.modelUsesResponses(ctx)), emit.onChunk)
+		retryState := transientStreamRetryState{}
+		result := collectStreamWithRetry(ctx, func() <-chan streamEvent {
+			return startTurnStream(ctx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.modelUsesResponses(ctx))
+		}, emit, &retryState)
 
 		if result.Err != nil {
+			if ctx.Err() == nil && isTransientStreamError(result.Err) && (result.Content != "" || len(result.ToolCalls) > 0) {
+				acceptUserMessage()
+				partial := interruptedAssistantContent(result)
+				assistantMsg := parallelworks.ChatMessage{Role: "assistant", Content: partial}
+				a.appendMessage(assistantMsg)
+				if result.Usage != nil {
+					a.usage.AddUsage(requestModel, result.Usage)
+				} else if result.Content != "" {
+					completionTokens := estimateTextTokens(result.Content)
+					a.usage.AddEstimatedUsage(requestModel, &parallelworks.Usage{
+						CompletionTokens: completionTokens,
+						TotalTokens:      completionTokens,
+					})
+				}
+				emit.notice(fmt.Sprintf("\n*Response interrupted (%v). Partial output was preserved and marked incomplete; ask me to continue when the connection is stable.*\n", result.Err))
+				a.compactAndSave(ctx, emit)
+				return contentText(assistantMsg.Content), fmt.Errorf("stream error after partial output: %w", result.Err)
+			}
 			if ctx.Err() == nil && result.Content == "" && len(result.ToolCalls) == 0 && !contextLimitRetried && isContextLengthError(result.Err) {
 				// Compact only the accepted history. The rejected prompt and its
 				// pending skill authority are staged again for the retry so a
@@ -1359,7 +1479,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			// Preserve a real context overflow instead of misreporting an image capability error.
 			imageRejected := ctx.Err() == nil && sentImages && !isContextLengthError(result.Err) && imageTurnRejected(result.Err)
 			if ctx.Err() == nil && isBadRequestError(result.Err) && (!imageRejected || effort != "") {
-				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, emit)
+				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, emit, &retryState)
 			}
 			if result.Err != nil && imageRejected && ctx.Err() == nil {
 				emit.notice("\n⚠️ This model doesn't support image input. Remove the image and resend, or switch to a vision model with `/model`.\n")

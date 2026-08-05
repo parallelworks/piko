@@ -2,6 +2,8 @@ package code
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -326,6 +328,45 @@ func TestReadResponsesStream_CapturesOutputItemsForReplay(t *testing.T) {
 	assert.Equal(t, "message", second["type"])
 	third := marshalRoundTrip(t, result.ResponsesOutput[2])
 	assert.Equal(t, "function_call", third["type"])
+}
+
+func TestReadResponsesStream_TruncatedBeforeTerminalEvent(t *testing.T) {
+	result := collectSSE(t, strings.Join([]string{
+		`data: {"type":"response.output_text.delta","output_index":0,"delta":"partial"}`,
+		``,
+	}, "\n"))
+
+	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
+	assert.Equal(t, "partial", result.Content)
+}
+
+func TestReadResponsesStream_ReadError(t *testing.T) {
+	ch := make(chan streamEvent, 2)
+	go func() {
+		defer close(ch)
+		readResponsesStream(errorReader{err: io.ErrUnexpectedEOF}, ch)
+	}()
+	result := collectStream(ch, nil)
+
+	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
+}
+
+type errorReader struct {
+	err error
+}
+
+func (r errorReader) Read([]byte) (int, error) {
+	return 0, r.err
+}
+
+func TestReadResponsesStream_TerminalEventCompletes(t *testing.T) {
+	result := collectSSE(t, strings.Join([]string{
+		`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}`,
+		``,
+	}, "\n"))
+
+	require.NoError(t, result.Err)
+	assert.False(t, errors.Is(result.Err, io.ErrUnexpectedEOF))
 }
 
 func TestReadResponsesStream_FailedSurfacesError(t *testing.T) {

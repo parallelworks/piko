@@ -1,0 +1,24 @@
+you                                                                             
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+                                                                                
+me:test/model                                                                   
+I'll guard the parse and return the error.                                      
+                                                                                
+  ● EditFile(file_path: "config.go")                                            
+      - return cfg                                                              
+      + if err != nil {                                                         
+      +     return nil, err                                                     
+      + }                                                                       
+      + return cfg, nil                                                         
+    ⎿ ok                                                                        
+                                                                                
+Connection interrupted (unexpected EOF).                                        
+Reconnecting in about 1s… (attempt 1/3)                                         
+⣾ Thinking…  (esc to interrupt)
+────────────────────────────────────────────────────────────────────────────────
+> Type a message (or /help for commands)...                                     
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)
+ctrl+c: stop · enter: queue a message                             me:test/model

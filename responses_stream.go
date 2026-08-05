@@ -18,11 +18,11 @@ import (
 
 // startTurnStream picks the transport for a model: native Responses when the
 // gateway advertises support for it, chat completions otherwise.
-func startTurnStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, useResponses bool) <-chan streamEvent {
+func startTurnStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, useResponses bool, opts ...parallelworks.StreamOption) <-chan streamEvent {
 	if useResponses {
-		return startResponsesStream(ctx, client, model, messages, tools, allocation, effort)
+		return startResponsesStream(ctx, client, model, messages, tools, allocation, effort, opts...)
 	}
-	return startStream(ctx, client, model, messages, tools, allocation, effort)
+	return startStream(ctx, client, model, messages, tools, allocation, effort, opts...)
 }
 
 // buildResponsesRequest converts the chat-shaped conversation into typed
@@ -271,7 +271,7 @@ func forEachChatContentPart(content any, onText func(string), onImageURL func(st
 	}
 }
 
-func startResponsesStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string) <-chan streamEvent {
+func startResponsesStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, opts ...parallelworks.StreamOption) <-chan streamEvent {
 	ch := make(chan streamEvent, 64)
 
 	go func() {
@@ -294,7 +294,7 @@ func startResponsesStream(ctx context.Context, client *parallelworks.Client, mod
 
 		headers := aiRequestHeaders(allocation)
 
-		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/responses", bytes.NewReader(jsonBody), headers, parallelworks.WithStreamRetry())
+		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/responses", bytes.NewReader(jsonBody), headers, opts...)
 		if err != nil {
 			log.Debug().Err(err).Msg("pw code: responses stream request failed")
 			ch <- streamEvent{Err: fmt.Errorf("%w", err)}
@@ -340,7 +340,6 @@ func marshalResponsesRequest(req responses.ResponseNewParams) ([]byte, error) {
 func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		data, ok := bytes.CutPrefix(line, []byte("data: "))
@@ -397,6 +396,8 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 				}
 			}
 			ch <- evt
+			ch <- streamEvent{Done: true}
+			return
 
 		case "response.failed":
 			msg := event.Response.Error.Message
@@ -431,7 +432,7 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 		ch <- streamEvent{Err: err}
 		return
 	}
-	ch <- streamEvent{Done: true}
+	ch <- streamEvent{Err: io.ErrUnexpectedEOF}
 }
 
 // rawOutputItems captures the byte-exact output items for verbatim replay on
