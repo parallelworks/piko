@@ -78,6 +78,35 @@ func highlightRanges(styled string, ranges [][2]int, on string) string {
 	return b.String()
 }
 
+// paintBackground fills behind a styled line, keeping its own colors — unlike
+// highlightRanges, which flattens them to mark a span.
+func paintBackground(styled, bg string, width int) string {
+	if pad := width - ansi.StringWidth(styled); pad > 0 {
+		styled += strings.Repeat(" ", pad)
+	}
+	var b strings.Builder
+	b.Grow(len(styled) + 32)
+	b.WriteString(bg)
+	for i := 0; i < len(styled); {
+		if styled[i] == 0x1b {
+			n := escLen(styled[i:])
+			seq := styled[i : i+n]
+			b.WriteString(seq)
+			// lipgloss writes the short "\x1b[m" reset, which a search for
+			// "\x1b[0m" misses.
+			if isSGR(seq) && isResetSGR(seq) {
+				b.WriteString(bg)
+			}
+			i += n
+			continue
+		}
+		b.WriteByte(styled[i])
+		i++
+	}
+	b.WriteString(sgrReset)
+	return b.String()
+}
+
 // paintSelection reverse-videos the selection between a and b onto styled lines in
 // place. colOff shifts columns past a prompt prefix (0 for the transcript,
 // inputPromptWidth for the input box); widthAt gives each row's width to bound it.

@@ -1,0 +1,1081 @@
+package tui
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+// runTools drives a turn's worth of tool calls through the live event path.
+func runTools(t *testing.T, m FSModel, calls ...[3]string) FSModel {
+	t.Helper()
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: make(chan any)})
+	m = started.(FSModel)
+	for _, c := range calls {
+		s, _ := m.Update(agentToolStartMsg{Name: c[0], Args: c[1]})
+		m = s.(FSModel)
+		e, _ := m.Update(agentToolEndMsg{Name: c[0], Result: c[2]})
+		m = e.(FSModel)
+	}
+	return m
+}
+
+// openCall and openRun record the choice a click would, so a test opens a block
+// the way the user does rather than writing the derived flag.
+func openCall(m FSModel, ordinal int) { m.cur().collapse.set(blockRef{ordinal: ordinal}, false) }
+func openRun(m FSModel, ordinal int) {
+	m.cur().collapse.set(blockRef{ordinal: ordinal, run: true}, false)
+}
+
+func itemTypes(items []transcriptItem) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		switch v := it.(type) {
+		case *toolGroupItem:
+			out[i] = "group"
+			if len(v.tools) > 1 {
+				out[i] = "group" + strings.Repeat("+", len(v.tools)-1)
+			}
+		case *toolItem:
+			out[i] = "tool:" + v.name
+		case *turnHeaderItem:
+			out[i] = "header"
+		case *assistantItem:
+			out[i] = "assistant"
+		case *userItem:
+			out[i] = "user"
+		case *noticeItem:
+			out[i] = "notice"
+		default:
+			out[i] = "other"
+		}
+	}
+	return out
+}
+
+func TestAppendToolBlockGrouping(t *testing.T) {
+	read := func() *toolItem { return &toolItem{name: "ReadFile"} }
+	grep := func() *toolItem { return &toolItem{name: "GrepSearch"} }
+	edit := func() *toolItem { return &toolItem{name: "EditFile"} }
+
+	t.Run("a lone call keeps its own block", func(t *testing.T) {
+		got := appendToolBlock(nil, read())
+		if want := []string{"tool:ReadFile"}; !equalStrings(itemTypes(got), want) {
+			t.Errorf("items = %v, want %v", itemTypes(got), want)
+		}
+	})
+
+	t.Run("the second call promotes the pair", func(t *testing.T) {
+		got := appendToolBlock(appendToolBlock(nil, read()), grep())
+		if want := []string{"group+"}; !equalStrings(itemTypes(got), want) {
+			t.Errorf("items = %v, want %v", itemTypes(got), want)
+		}
+	})
+
+	t.Run("a third call extends the run", func(t *testing.T) {
+		got := appendToolBlock(appendToolBlock(appendToolBlock(nil, read()), grep()), read())
+		if g := got[0].(*toolGroupItem); len(g.tools) != 3 {
+			t.Errorf("run holds %d calls, want 3", len(g.tools))
+		}
+	})
+
+	t.Run("an edit stands alone and splits the run", func(t *testing.T) {
+		var items []transcriptItem
+		for _, tl := range []*toolItem{read(), grep(), edit(), read(), grep()} {
+			items = appendToolBlock(items, tl)
+		}
+		want := []string{"group+", "tool:EditFile", "group+"}
+		if !equalStrings(itemTypes(items), want) {
+			t.Errorf("items = %v, want %v", itemTypes(items), want)
+		}
+	})
+
+	t.Run("a non-tool item splits the run", func(t *testing.T) {
+		items := appendToolBlock(nil, read())
+		items = append(items, &assistantItem{raw: "thinking"})
+		items = appendToolBlock(items, grep())
+		want := []string{"tool:ReadFile", "assistant", "tool:GrepSearch"}
+		if !equalStrings(itemTypes(items), want) {
+			t.Errorf("items = %v, want %v", itemTypes(items), want)
+		}
+	})
+
+	t.Run("Task never joins a run", func(t *testing.T) {
+		items := appendToolBlock(appendToolBlock(nil, &toolItem{name: "Task"}), &toolItem{name: "Task"})
+		want := []string{"tool:Task", "tool:Task"}
+		if !equalStrings(itemTypes(items), want) {
+			t.Errorf("items = %v, want %v", itemTypes(items), want)
+		}
+	})
+}
+
+// The live and replayed paths must produce the same transcript shape, or a
+// resume would redraw a conversation differently from how it was watched.
+func TestRollupLiveAndReplayAgree(t *testing.T) {
+	calls := [][3]string{
+		{"ReadFile", `{"file_path":"a.go"}`, "     1\tpackage a\n"},
+		{"GrepSearch", `{"pattern":"x"}`, "a.go\nb.go"},
+		{"Bash", `{"command":"ls"}`, "a.go"},
+		{"EditFile", `{"file_path":"a.go","old_string":"a","new_string":"b"}`, "Edited a.go: replaced 1 occurrence(s)"},
+		{"ReadFile", `{"file_path":"b.go"}`, "     1\tpackage b\n"},
+		{"GrepSearch", `{"pattern":"y"}`, "No matches found."},
+	}
+
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m = runTools(t, m, calls...)
+
+	history := []HistoryItem{}
+	for _, c := range calls {
+		history = append(history,
+			HistoryItem{Kind: "tool_call", ToolName: c[0], ToolArgs: c[1]},
+			HistoryItem{Kind: "tool_result", Text: c[2]},
+		)
+	}
+	replayed := buildTranscriptItems(history, "me:test/model", "bob", 80, "")
+
+	// Only the replay emits a turn header (the live path tracks the open
+	// assistant section separately), so compare the tool blocks themselves.
+	live := withoutHeaders(itemTypes(m.cur().items))
+	if got := withoutHeaders(itemTypes(replayed)); !equalStrings(got, live) {
+		t.Errorf("replay = %v\nlive   = %v", got, live)
+	}
+	if want := []string{"group++", "tool:EditFile", "group+"}; !equalStrings(live, want) {
+		t.Errorf("grouping = %v, want %v", live, want)
+	}
+}
+
+func TestRollupCollapsedRendersOneLine(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m,
+		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tx\n", 40)},
+		[3]string{"GrepSearch", `{"pattern":"x"}`, strings.Repeat("hit.go\n", 30)},
+		[3]string{"Bash", `{"command":"ls"}`, strings.Repeat("out\n", 30)},
+	)
+
+	g, ok := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
+	if !ok {
+		t.Fatalf("tail is %T, want a rollup", m.cur().items[len(m.cur().items)-1])
+	}
+	lines := g.render(m.contentWidth())
+	if len(lines) != 1 {
+		t.Fatalf("collapsed rollup rendered %d lines, want 1:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	if got := ansi.Strip(lines[0]); !strings.Contains(got, "Searched for 1 pattern, read 1 file, ran 1 shell command") {
+		t.Errorf("rollup line = %q", got)
+	}
+}
+
+// A call still in flight is never hidden behind the counter.
+func TestRollupShowsTheRunningCall(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"a.go"}`, "     1\tx\n"})
+	s, _ := m.Update(agentToolStartMsg{Name: "GrepSearch", Args: `{"pattern":"slow"}`})
+	m = s.(FSModel)
+
+	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
+	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
+	if !strings.Contains(body, "Read 1 file") {
+		t.Errorf("finished call missing from the rollup:\n%s", body)
+	}
+	if !strings.Contains(body, `GrepSearch(pattern: "slow")`) {
+		t.Errorf("running call not shown under the rollup:\n%s", body)
+	}
+}
+
+// An error message is worth more than a tally, so a failed call keeps its block
+// and stays out of the counts.
+func TestRollupKeepsFailuresVisible(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"a.go"}`, "     1\tx\n"})
+	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"nope"}`})
+	m = s.(FSModel)
+	e, _ := m.Update(agentToolEndMsg{Name: "Bash", Result: "command not found", IsError: true})
+	m = e.(FSModel)
+
+	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
+	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
+	if strings.Contains(body, "shell command") {
+		t.Errorf("a failed call was counted into the rollup:\n%s", body)
+	}
+	if !strings.Contains(body, "command not found") {
+		t.Errorf("error message hidden by the rollup:\n%s", body)
+	}
+}
+
+func TestCtrlOTogglesVerboseTranscriptWide(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m,
+		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tx\n", 20)},
+		[3]string{"GrepSearch", `{"pattern":"x"}`, strings.Repeat("hit.go\n", 20)},
+	)
+	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
+	collapsed := len(g.render(m.contentWidth()))
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if !m.verbose {
+		t.Fatal("ctrl+o did not turn verbose on")
+	}
+	if g.collapsed {
+		t.Error("verbose left the rollup collapsed")
+	}
+	for _, tl := range g.tools {
+		if tl.collapsed {
+			t.Errorf("verbose left %s collapsed", tl.name)
+		}
+	}
+	if got := len(g.render(m.contentWidth())); got <= collapsed {
+		t.Errorf("expanded rollup (%d lines) not larger than collapsed (%d)", got, collapsed)
+	}
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if m.verbose || !g.collapsed {
+		t.Error("a second ctrl+o did not collapse everything again")
+	}
+}
+
+// Tools that arrive while verbose is on show their full output immediately.
+func TestVerboseSeedsNewBlocksExpanded(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tx\n", 20)})
+
+	if tl := m.cur().lastTool; tl == nil || tl.collapsed {
+		t.Fatalf("block appended under verbose should be expanded: %+v", tl)
+	}
+}
+
+// A row resolves to the one member under it; the rollup line and separators
+// belong to the run itself.
+func TestRollupRowResolvesToOneMember(t *testing.T) {
+	g := &toolGroupItem{collapsed: true, tools: []*toolItem{
+		{name: "ReadFile", args: `{"file_path":"a.go"}`, result: "     1\tx\n", done: true, collapsed: true},
+		{name: "GrepSearch", args: `{"pattern":"x"}`, result: "a.go\nb.go", done: true, collapsed: true},
+	}}
+	g.render(80) // collapsed: only the rollup line
+	if got := g.memberAt(0); got != -1 {
+		t.Errorf("the rollup line belongs to the run, got member %d", got)
+	}
+
+	g.setCollapsed(false)
+	lines := g.render(80)
+	if len(lines) < 4 {
+		t.Fatalf("expanded run rendered %d lines:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	// The rollup line heads the expanded run, so it stays the row that closes it.
+	if got := g.memberAt(0); got != -1 {
+		t.Errorf("the rollup header belongs to the run, got member %d", got)
+	}
+	if got := g.memberAt(1); got != 0 {
+		t.Errorf("row 1 should be the first call, got member %d", got)
+	}
+	if got := g.memberAt(len(lines) - 1); got != 1 {
+		t.Errorf("last row should be the second call, got member %d", got)
+	}
+	if got := g.memberAt(999); got != -1 {
+		t.Errorf("an out-of-range row should fall back to the run, got member %d", got)
+	}
+}
+
+// An interrupted call never receives its end event; close it out so it does not
+// read as forever-running inside its rollup.
+func TestInterruptFinalizesTheInFlightCall(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"a.go"}`, "     1\tx\n"})
+	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"sleep 100"}`})
+	m = s.(FSModel)
+	pending := m.cur().lastTool
+
+	next, _ := m.interruptTurn()
+	m = next.(FSModel)
+
+	if !pending.done || !pending.isError {
+		t.Fatalf("interrupted call left unfinished: %+v", pending)
+	}
+	if pending.result != "(interrupted)" {
+		t.Errorf("result = %q, want (interrupted)", pending.result)
+	}
+}
+
+// runWithRollup builds a transcript ending in one rollup of two calls.
+func runWithRollup(t *testing.T, clicks bool) (FSModel, *toolGroupItem) {
+	t.Helper()
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: clicks}})
+	m = sizedFS(t, m, 100, 40)
+	m.mouseClicks = clicks
+	m = runTools(t, m,
+		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tbody\n", 20)},
+		[3]string{"GrepSearch", `{"pattern":"x"}`, "a.go\nb.go"},
+	)
+	m.rebuild()
+	return m, m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
+}
+
+// clickRow sends a bare click at a content row and returns the updated model.
+func clickRow(t *testing.T, m FSModel, row int) FSModel {
+	t.Helper()
+	y := row - m.vp.YOffset()
+	next, _ := m.Update(tea.MouseClickMsg{X: 3, Y: y, Button: tea.MouseLeft})
+	m = next.(FSModel)
+	next, _ = m.Update(tea.MouseReleaseMsg{X: 3, Y: y, Button: tea.MouseLeft})
+	return next.(FSModel)
+}
+
+// rowOf finds the content row whose text contains want.
+func rowOf(t *testing.T, m FSModel, want string) int {
+	t.Helper()
+	for i, l := range m.plainLines {
+		if strings.Contains(l, want) {
+			return i
+		}
+	}
+	t.Fatalf("no transcript row contains %q:\n%s", want, strings.Join(m.plainLines, "\n"))
+	return -1
+}
+
+// Clicking one rollup opens only that run: ctrl+o is the transcript-wide
+// control, a click is the per-block one.
+func TestClickRollupExpandsOnlyThatRun(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", mouseClicks: true}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 100, 40)
+	m.mouseClicks = true
+	m = runTools(t, m,
+		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tfirst run\n", 20)},
+		[3]string{"GrepSearch", `{"pattern":"alpha"}`, "a.go\nb.go"},
+	)
+	m.cur().items = append(m.cur().items, &assistantItem{raw: "now the second run"})
+	m = runTools(t, m,
+		[3]string{"ReadFile", `{"file_path":"b.go"}`, strings.Repeat("     1\tsecond run\n", 20)},
+		[3]string{"GrepSearch", `{"pattern":"beta"}`, "c.go\nd.go"},
+	)
+	m.rebuild()
+
+	first := m.cur().items[len(m.cur().items)-3].(*toolGroupItem)
+	second := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
+	if !first.collapsed || !second.collapsed {
+		t.Fatal("both runs should start collapsed")
+	}
+
+	m = clickRow(t, m, rowOf(t, m, "Searched for 1 pattern, read 1 file"))
+
+	if first.collapsed {
+		t.Error("clicking the rollup line did not expand its run")
+	}
+	if !second.collapsed {
+		t.Error("clicking one rollup expanded the other run too")
+	}
+	if m.verbose {
+		t.Error("a click must not flip transcript-wide verbose mode")
+	}
+	// Opening a run reveals the calls it folded, each still on its own summary
+	// line; their full output is the next level down.
+	body := strings.Join(m.plainLines, "\n")
+	if !strings.Contains(body, `ReadFile(file_path: "a.go")`) {
+		t.Errorf("expanding the run did not reveal its calls:\n%s", body)
+	}
+	if strings.Contains(body, "first run") {
+		t.Errorf("expanding the run should not dump a call's output too:\n%s", body)
+	}
+}
+
+// The mouse-clicks setting defaults off, so gating the rollup behind it would
+// leave its single line a dead end for most users. Expanding is navigation, not
+// an activation, and works without the setting.
+func TestClickRollupWorksWithClicksOff(t *testing.T) {
+	m, g := runWithRollup(t, false)
+	if m.mouseClicks {
+		t.Fatal("this test needs the default (clicks off)")
+	}
+
+	m = clickRow(t, m, rowOf(t, m, "Searched for 1 pattern, read 1 file"))
+	if g.collapsed {
+		t.Error("clicking the rollup did nothing with the mouse-clicks setting off")
+	}
+}
+
+// Opening a run must not be undone by auto-follow. Following pins every rebuild
+// to the bottom, so a click that left it on scrolled the revealed lines straight
+// back out of view — the run stayed open but looked like it had snapped shut.
+func TestClickRollupStopsFollowingOutput(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	// Enough history to scroll, with the run near the tail and the assistant's
+	// wrap-up under it — the shape a real turn ends in.
+	for range 30 {
+		m.cur().items = append(m.cur().items, &noticeItem{text: "earlier conversation", style: dimStyle})
+	}
+	m = runTools(t, m,
+		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tbody\n", 20)},
+		[3]string{"GrepSearch", `{"pattern":"x"}`, "a.go"},
+	)
+	m.cur().items = append(m.cur().items, &noticeItem{text: "assistant wraps up", style: dimStyle})
+	m.follow = true
+	m.rebuild()
+
+	const sentence = "Searched for 1 pattern, read 1 file"
+	screenRow := func(m FSModel) int { return rowOf(t, m, sentence) - m.vp.YOffset() }
+	before := screenRow(m)
+	if before < 0 || before >= m.vp.Height() {
+		t.Fatalf("test needs the rollup on screen, got row %d of %d", before, m.vp.Height())
+	}
+
+	m = clickRow(t, m, rowOf(t, m, sentence))
+	if m.follow {
+		t.Error("opening a run left auto-follow on")
+	}
+	if got := screenRow(m); got != before {
+		t.Errorf("the clicked line moved from screen row %d to %d", before, got)
+	}
+
+	// Later output must not drag the view off it either.
+	next, _ := m.Update(agentNoticeMsg{Content: "still working", Session: rootSessionID})
+	m = next.(FSModel)
+	if got := screenRow(m); got != before {
+		t.Errorf("later output slid the opened run from screen row %d to %d", before, got)
+	}
+}
+
+// The rollup line heads the run in both states, so the same click closes it.
+func TestClickRollupHeaderCollapsesAgain(t *testing.T) {
+	m, g := runWithRollup(t, true)
+
+	sentence := "Searched for 1 pattern, read 1 file"
+	m = clickRow(t, m, rowOf(t, m, sentence))
+	if g.collapsed {
+		t.Fatal("first click should expand")
+	}
+	m = clickRow(t, m, rowOf(t, m, sentence))
+	if !g.collapsed {
+		t.Error("clicking the rollup header again should collapse the run")
+	}
+}
+
+// Inside an expanded run, a click reveals the output of the one call under the
+// cursor and leaves its siblings and the run alone.
+func TestClickMemberInsideExpandedRun(t *testing.T) {
+	m, g := runWithRollup(t, true)
+	openRun(m, 0)
+	m.rebuild()
+
+	m = clickRow(t, m, rowOf(t, m, `ReadFile(file_path: "a.go")`))
+
+	if g.tools[0].collapsed {
+		t.Error("clicking a call's header did not open its output")
+	}
+	if !g.tools[1].collapsed {
+		t.Error("clicking one call opened its sibling too")
+	}
+	if g.collapsed {
+		t.Error("clicking a call collapsed the whole run")
+	}
+	if !strings.Contains(strings.Join(m.plainLines, "\n"), "body") {
+		t.Error("the clicked call's output is still hidden")
+	}
+}
+
+// ABC-123: ctrl+o did nothing at all on a transcript of short tool calls,
+// because it only toggled a block whose body already exceeded 12 lines. The
+// transcript below is the one from that report — a todo list, a one-line Bash
+// error, a one-line 404 — and every block is under the old threshold.
+func TestCtrlOTogglesShortBlocks(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 40)
+	m = runTools(t, m,
+		[3]string{"TodoWrite", `{}`, "Todo List:\n#1: inspect\n#2: worktree\n#3: fix\n#4: verify\n#5: ship"},
+		[3]string{"Bash", `{"command":"gh run view"}`, "Error: plan mode forbids shell execution"},
+		[3]string{"WebFetch", `{"url":"https://github.com/x"}`, "HTTP 404: 404 Not Found"},
+	)
+
+	for _, it := range m.cur().items {
+		if b, ok := it.(collapsibleBlock); ok && b.canCollapse(m.contentWidth()) {
+			goto found
+		}
+	}
+	t.Fatal("no block reports itself collapsible, so ctrl+o would have nothing to act on")
+found:
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if !m.verbose {
+		t.Fatal("ctrl+o did not enter verbose mode")
+	}
+	for _, it := range m.cur().items {
+		if tl, ok := it.(*toolItem); ok && tl.collapsed {
+			t.Errorf("%s still collapsed after ctrl+o", tl.name)
+		}
+		if g, ok := it.(*toolGroupItem); ok && g.collapsed {
+			t.Error("rollup still collapsed after ctrl+o")
+		}
+	}
+}
+
+// The todo list is the whole value of a TodoWrite block, so it survives a
+// collapse rather than folding to "Todo List:  (+5 lines)".
+func TestTodoListSurvivesCollapse(t *testing.T) {
+	tl := &toolItem{
+		name: "TodoWrite", args: `{}`, done: true, collapsed: true,
+		result: "Todo List:\n#1: inspect\n#2: worktree\n#3: fix",
+	}
+	body := ansi.Strip(strings.Join(tl.render(80), "\n"))
+	for _, want := range []string{"#1: inspect", "#2: worktree", "#3: fix"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("collapsed TodoWrite hid %q:\n%s", want, body)
+		}
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func withoutHeaders(list []string) []string {
+	out := make([]string, 0, len(list))
+	for _, s := range list {
+		if s != "header" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// paintBackground must survive lipgloss's short "\x1b[m" reset; a plain search
+// for "\x1b[0m" misses it and the band dies at the first colored span.
+func TestPaintBackgroundSurvivesShortReset(t *testing.T) {
+	const bg = "\x1b[48;5;237m"
+	got := paintBackground("ab\x1b[90mcd\x1b[mef", bg, 10)
+
+	if !strings.HasPrefix(got, bg) {
+		t.Errorf("band does not open the line: %q", got)
+	}
+	if !strings.Contains(got, "\x1b[m"+bg) {
+		t.Errorf("band not re-armed after the short reset: %q", got)
+	}
+	if !strings.Contains(got, "\x1b[90m") {
+		t.Errorf("band flattened the line's own color: %q", got)
+	}
+	if w := ansi.StringWidth(got); w != 10 {
+		t.Errorf("padded width = %d, want 10", w)
+	}
+	if !strings.HasSuffix(got, sgrReset) {
+		t.Errorf("band not closed: %q", got)
+	}
+}
+
+// An opened run is shaded end to end so its extent is obvious; a collapsed one
+// is not.
+func TestExpandedRunIsBanded(t *testing.T) {
+	g := &toolGroupItem{collapsed: true, tools: []*toolItem{
+		{name: "ReadFile", args: `{"file_path":"a.go"}`, result: "     1\tx\n", done: true, collapsed: true},
+		{name: "Bash", args: `{"command":"ls"}`, result: "a.go", done: true, collapsed: true},
+	}}
+	const width = 40
+	bg := bandSGR()
+
+	for _, l := range g.render(width) {
+		if strings.Contains(l, bg) {
+			t.Errorf("collapsed run should not be banded: %q", l)
+		}
+	}
+
+	g.setCollapsed(false)
+	lines := g.render(width)
+	if len(lines) < 4 {
+		t.Fatalf("expanded run rendered %d lines", len(lines))
+	}
+	for i, l := range lines {
+		if !strings.HasPrefix(l, bg) {
+			t.Errorf("row %d not banded: %q", i, l)
+		}
+		if w := ansi.StringWidth(l); w != width {
+			t.Errorf("row %d width = %d, want %d (band must reach the edge)", i, w, width)
+		}
+	}
+}
+
+func rollupIn(t *testing.T, m FSModel) *toolGroupItem {
+	t.Helper()
+	for _, it := range m.cur().items {
+		if g, ok := it.(*toolGroupItem); ok {
+			return g
+		}
+	}
+	t.Fatalf("no rollup in the transcript: %v", itemTypes(m.cur().items))
+	return nil
+}
+
+// A running subagent reseeds its viewed transcript from history on every action,
+// which rebuilds every block from scratch. A block the user opened must survive
+// that, or it snaps shut within a fraction of a second.
+func TestReseedKeepsUserExpandedBlocks(t *testing.T) {
+	m, _ := childViewing(t, twoCallHistory)
+	rollupIn(t, m)
+	openRun(m, 0)
+	m.rebuild()
+
+	// One subagent action, then the spinner tick that applies the queued reseed.
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "GrepSearch"})
+	m = next.(FSModel)
+	if !m.reseedPending {
+		t.Fatal("a subagent action on the viewed child should queue a reseed")
+	}
+	next, _ = m.Update(spinner.TickMsg{})
+	m = next.(FSModel)
+
+	if rollupIn(t, m).collapsed {
+		t.Error("the reseed re-collapsed a rollup the user had opened")
+	}
+}
+
+// A Task block the user opened stays open when its subagent finishes.
+func TestSubagentEndKeepsAnOpenedTaskBlock(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 30)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "audit", Background: true})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "ReadFile"})
+	m = next.(FSModel)
+
+	block := m.subBlocks["task-1"]
+	if block == nil {
+		t.Fatal("no Task block on the root transcript")
+	}
+	openCall(m, 0)
+	m.rebuild()
+
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "3 tool uses"})
+	m = next.(FSModel)
+
+	if block.collapsed {
+		t.Error("finishing the subagent shut a Task block the user had opened")
+	}
+}
+
+// Choices are keyed by tool-call ordinal, so a transcript that grew keeps the
+// leading calls' state and new ones stay at the default.
+func TestCollapseChoicesToleratesGrowth(t *testing.T) {
+	var c collapseChoices
+	c.set(blockRef{ordinal: 0}, false)
+
+	items := []transcriptItem{
+		&toolItem{name: "ReadFile"},
+		&subagentItem{},
+		&toolItem{name: "Bash"},
+	}
+	c.applyTo(items, true)
+
+	if items[0].(*toolItem).collapsed {
+		t.Error("the opened call was not restored")
+	}
+	if !items[2].(*toolItem).collapsed {
+		t.Error("a call with no choice should keep the default")
+	}
+	c.applyTo(nil, true) // must not panic on an empty transcript
+}
+
+// The ordinal survives a call being folded into a rollup: the call keeps its own
+// choice wherever it now sits. A position among rendered blocks would not — the
+// run takes the call's slot and everything after shifts by one.
+func TestCollapseChoicesSurvivePromotion(t *testing.T) {
+	var c collapseChoices
+	c.set(blockRef{ordinal: 0}, false)
+	c.set(blockRef{ordinal: 0, run: true}, false)
+
+	promoted := &toolGroupItem{tools: []*toolItem{
+		{name: "ReadFile"},
+		{name: "GrepSearch"},
+	}}
+	c.applyTo([]transcriptItem{promoted}, true)
+
+	if promoted.collapsed {
+		t.Error("the run did not take its own choice")
+	}
+	if promoted.tools[0].collapsed {
+		t.Error("the opened call lost its choice when it was folded into the run")
+	}
+	if !promoted.tools[1].collapsed {
+		t.Error("the newly arrived call should keep the default")
+	}
+}
+
+// childViewing builds a viewed subagent session over the given history.
+func childViewing(t *testing.T, hist []HistoryItem) (FSModel, *stubAgent) {
+	t.Helper()
+	childAgent := &stubAgent{mode: "accept-edits", convHistory: hist}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 40)
+	child := &agentSession{id: "task-1", name: "audit", agent: childAgent, fromHistory: true, activity: "working", taskRunning: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1)
+	return m, childAgent
+}
+
+var oneReadHistory = []HistoryItem{
+	{Kind: "user", Text: "audit", FromMain: true},
+	{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"file_path":"config.go"}`},
+	{Kind: "tool_result", Text: "     1\tUNIQUEBODY\n     2\tmore\n"},
+}
+
+var oneGrepMore = []HistoryItem{
+	{Kind: "tool_call", ToolName: "GrepSearch", ToolArgs: `{"pattern":"err"}`},
+	{Kind: "tool_result", Text: "config.go"},
+}
+
+// twoCallHistory already holds a run of two groupable calls, i.e. one rollup.
+var twoCallHistory = append(append([]HistoryItem{}, oneReadHistory...), oneGrepMore...)
+
+func loneToolIn(t *testing.T, m FSModel) *toolItem {
+	t.Helper()
+	for _, it := range m.cur().items {
+		if tl, ok := it.(*toolItem); ok {
+			return tl
+		}
+	}
+	t.Fatalf("no lone tool block: %v", itemTypes(m.cur().items))
+	return nil
+}
+
+// The hardest case: the user opens a lone call, then history grows so the
+// rebuild folds it into a rollup. Keying by tool-call ordinal survives that;
+// keying by position among the rendered blocks does not, because the run takes
+// the call's slot and shifts everything after it. The new run is folded, so the
+// body goes off screen with it — but the choice is intact and opening the run
+// brings it straight back.
+func TestReseedKeepsExpansionAcrossPromotion(t *testing.T) {
+	m, childAgent := childViewing(t, oneReadHistory)
+	loneToolIn(t, m)
+	openCall(m, 0)
+	m.rebuild()
+	if !strings.Contains(strings.Join(m.plainLines, "\n"), "UNIQUEBODY") {
+		t.Fatal("the opened call's body should be on screen to begin with")
+	}
+
+	childAgent.convHistory = append(childAgent.convHistory, oneGrepMore...)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "GrepSearch"})
+	m = next.(FSModel)
+	next, _ = m.Update(spinner.TickMsg{})
+	m = next.(FSModel)
+
+	g := rollupIn(t, m)
+	if !g.collapsed {
+		t.Error("one opened member expanded the whole run around it")
+	}
+	if g.tools[0].collapsed {
+		t.Error("the opened call was folded into the run and lost its choice")
+	}
+	if !g.tools[1].collapsed {
+		t.Error("the newly arrived call should keep the default")
+	}
+
+	openRun(m, 0)
+	m.rebuild()
+	if !strings.Contains(strings.Join(m.plainLines, "\n"), "UNIQUEBODY") {
+		t.Error("opening the run did not bring back the call the user had opened")
+	}
+}
+
+// The tick is not the only reseed: switching away and back reseeds a dirty
+// child too, so an expansion has to survive that path as well.
+func TestReseedKeepsExpansionAcrossSwitchIn(t *testing.T) {
+	m, _ := childViewing(t, twoCallHistory)
+	rollupIn(t, m)
+	openRun(m, 0)
+	m.rebuild()
+
+	m.cur().dirty = true
+	m.switchSession(0)
+	m.switchSession(1)
+
+	if rollupIn(t, m).collapsed {
+		t.Error("switching back into the child re-collapsed a rollup the user had opened")
+	}
+}
+
+// History records no error flag, so a rebuilt transcript has to read failure off
+// the recorded text. Without that a failed call folds into the rollup and is
+// tallied as a success. A tool_result carries no tool name either, so the
+// predicate has to be given the name off the call it is pairing with — the
+// in-band records (Bash's exit-code footer, WebFetch's HTTP status) are the ones
+// that need it, and they are how a real failure is recorded.
+func TestReseedKeepsFailuresOutOfTheTally(t *testing.T) {
+	m, _ := childViewing(t, []HistoryItem{
+		{Kind: "user", Text: "audit", FromMain: true},
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"file_path":"a.go"}`},
+		{Kind: "tool_result", Text: "     1\tbody\n"},
+		{Kind: "tool_call", ToolName: "Bash", ToolArgs: `{"command":"go test ./..."}`},
+		{Kind: "tool_result", Text: "--- FAIL: TestFoo\nFAIL\tpkg\n\nExit code: 1"},
+		{Kind: "tool_call", ToolName: "WebFetch", ToolArgs: `{"url":"https://x"}`},
+		{Kind: "tool_result", Text: "HTTP 500: Internal Server Error"},
+	})
+
+	g := rollupIn(t, m)
+	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
+	for _, tallied := range []string{"shell command", "URL"} {
+		if strings.Contains(body, tallied) {
+			t.Errorf("a failed call was tallied as a success (%q):\n%s", tallied, body)
+		}
+	}
+	for _, want := range []string{"--- FAIL: TestFoo", "HTTP 500"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("a failed call was folded away by the rollup (%q):\n%s", want, body)
+		}
+	}
+}
+
+// diffStartLine feeds the diff's line-number gutter and is not in history, so a
+// rebuild has to recompute it or every replayed edit loses its gutter.
+func TestReseedKeepsTheDiffGutter(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.go")
+	// diffStartLine locates the hunk by finding new_string in the post-edit file.
+	if err := os.WriteFile(path, []byte("package main\n\nfunc Load() error {\n\treturn err\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := `{"path":"config.go","old_string":"return nil","new_string":"return err"}`
+	items := buildTranscriptItems([]HistoryItem{
+		{Kind: "tool_call", ToolName: "EditFile", ToolArgs: args},
+		{Kind: "tool_result", Text: "Edited config.go: replaced 1 occurrence(s)"},
+	}, "me:test/model", "bob", 80, dir)
+
+	for _, it := range items {
+		if tl, ok := it.(*toolItem); ok {
+			if want := diffStartLine(dir, "EditFile", args); tl.startLine != want || want == 0 {
+				t.Errorf("startLine = %d, want the live path's %d", tl.startLine, want)
+			}
+			return
+		}
+	}
+	t.Fatal("no tool block in the rebuilt transcript")
+}
+
+// Bash and WebFetch report failure in the result text with a nil error, so a
+// rollup reading only the harness flag tallies them as successes and folds their
+// output away — the one thing a failure must not do.
+func TestRollupKeepsInBandFailuresVisible(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 40)
+	m = runTools(t, m,
+		[3]string{"ReadFile", `{"file_path":"a.go"}`, "     1\tx\n"},
+		[3]string{"Bash", `{"command":"go test ./..."}`, "--- FAIL: TestFoo\nFAIL\tpkg\n\nExit code: 1"},
+		[3]string{"WebFetch", `{"url":"https://x"}`, "HTTP 500: Internal Server Error"},
+	)
+
+	g := rollupIn(t, m)
+	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
+	for _, want := range []string{"--- FAIL: TestFoo", "HTTP 500"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the rollup folded away a failure (%q):\n%s", want, body)
+		}
+	}
+	for _, tallied := range []string{"shell command", "URL"} {
+		if strings.Contains(body, tallied) {
+			t.Errorf("a failed call was tallied as a success (%q):\n%s", tallied, body)
+		}
+	}
+}
+
+// A failed member stays visible under a collapsed run, so opening it must show
+// that one call rather than unfolding the whole run around it.
+func TestClickErrorMemberKeepsTheRunClosed(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
+	m = sizedFS(t, m, 100, 40)
+	m.mouseClicks = true
+	m = runTools(t, m,
+		[3]string{"Bash", `{"command":"go test ./..."}`, strings.Repeat("FAIL\tpkg\n", 20) + "\nExit code: 1"},
+		[3]string{"ReadFile", `{"file_path":"a.go"}`, "     1\tx\n"},
+	)
+	g := rollupIn(t, m)
+
+	m = clickRow(t, m, rowOf(t, m, "go test ./..."))
+
+	if !g.collapsed {
+		t.Error("opening the failed member expanded the whole run")
+	}
+	if g.tools[0].collapsed {
+		t.Error("the click did not open the failed call")
+	}
+	if !g.tools[1].collapsed {
+		t.Error("opening one member opened its sibling")
+	}
+}
+
+// Closing a block shows less transcript, so the tail can keep the view; only
+// opening one has to stop following.
+func TestClickCollapsingKeepsFollowing(t *testing.T) {
+	m, g := runWithRollup(t, true)
+	sentence := "Searched for 1 pattern, read 1 file"
+
+	m = clickRow(t, m, rowOf(t, m, sentence))
+	if g.collapsed {
+		t.Fatal("first click should expand")
+	}
+	m.follow = true
+	m = clickRow(t, m, rowOf(t, m, sentence))
+	if !g.collapsed {
+		t.Fatal("second click should collapse")
+	}
+	if !m.follow {
+		t.Error("collapsing a run stopped the transcript following the tail")
+	}
+}
+
+// ctrl+o changes the height of every block at once, so an absolute line offset
+// lands on unrelated content. The item at the top of the viewport stays put.
+func TestCtrlOKeepsTheScrolledPosition(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	// The runs sit above the anchor, so expanding them is what moves its row.
+	m = runTools(t, m,
+		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tbody\n", 40)},
+		[3]string{"GrepSearch", `{"pattern":"x"}`, strings.Repeat("hit.go\n", 40)},
+	)
+	for i := range 30 {
+		text := "later conversation"
+		if i == 12 {
+			text = "ANCHORLINE"
+		}
+		m.cur().items = append(m.cur().items, &noticeItem{text: text, style: dimStyle})
+	}
+	m.follow = false
+	m.rebuild()
+	before := rowOf(t, m, "ANCHORLINE")
+	m.vp.SetYOffset(before)
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+
+	if after := rowOf(t, m, "ANCHORLINE"); after == before {
+		t.Fatalf("test needs ctrl+o to move the anchored line; it stayed at row %d", before)
+	} else if after != m.vp.YOffset() {
+		t.Errorf("ctrl+o scrolled off the anchored line: it sits at row %d, the viewport top is %d", after, m.vp.YOffset())
+	}
+}
+
+// A tool kept out of rollups still caps its body when collapsed; without that a
+// nested Task dumps its whole report into the transcript.
+func TestNonGroupableBodyIsCappedWhenCollapsed(t *testing.T) {
+	tl := &toolItem{name: "Task", args: `{}`, done: true, collapsed: true, result: strings.Repeat("report\n", 60)}
+
+	body := ansi.Strip(strings.Join(tl.render(80), "\n"))
+	if got := strings.Count(body, "report"); got > fsToolBodyLines {
+		t.Errorf("collapsed Task rendered %d body lines, want at most %d:\n%s", got, fsToolBodyLines, body)
+	}
+	if !strings.Contains(body, "more lines") {
+		t.Errorf("the capped body has no note saying so:\n%s", body)
+	}
+
+	tl.collapsed = false
+	if got := strings.Count(ansi.Strip(strings.Join(tl.render(80), "\n")), "report"); got != 60 {
+		t.Errorf("expanded Task rendered %d body lines, want 60", got)
+	}
+}
+
+// Choices are keyed by tool-call ordinal, so /clear and /resume have to drop
+// them or the next conversation's calls inherit the last one's.
+func TestResetDropsCollapseChoices(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tbody\n", 40)})
+	openCall(m, 0)
+	m.rebuild()
+
+	m.resetToRootSession()
+	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"b.go"}`, strings.Repeat("     1\tbody\n", 40)})
+	m.rebuild()
+
+	if !loneToolIn(t, m).collapsed {
+		t.Error("the new conversation's first call inherited the old one's expansion")
+	}
+}
+
+// Compaction replaces the history, so the ordinals the choices are keyed by now
+// point at different calls.
+func TestCompactingReseedDropsStaleChoices(t *testing.T) {
+	m, childAgent := childViewing(t, twoCallHistory)
+	rollupIn(t, m)
+	openCall(m, 0)
+	m.rebuild()
+
+	childAgent.convHistory = []HistoryItem{
+		{Kind: "user", Text: "summary of the work so far", FromMain: true},
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"file_path":"z.go"}`},
+		{Kind: "tool_result", Text: strings.Repeat("     1\tAFTERCOMPACT\n", 40)},
+	}
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "ReadFile"})
+	m = next.(FSModel)
+	next, _ = m.Update(spinner.TickMsg{})
+	m = next.(FSModel)
+
+	if !loneToolIn(t, m).collapsed {
+		t.Error("a choice recorded before the compaction was applied to a different call")
+	}
+}
+
+// The session preview has no workspace, so a relative edit path must not be
+// resolved against wherever the CLI happens to be running.
+func TestDiffStartLineNeedsAWorkspace(t *testing.T) {
+	decoy := t.TempDir()
+	body := []byte("package main\n\nfunc Load() error {\n\treturn err\n}\n")
+	if err := os.WriteFile(filepath.Join(decoy, "config.go"), body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(decoy)
+
+	args := `{"path":"config.go","old_string":"return nil","new_string":"return err"}`
+	if got := diffStartLine("", "EditFile", args); got != 0 {
+		t.Errorf("an empty workspace read ./config.go and reported line %d, want 0", got)
+	}
+	if got := diffStartLine(decoy, "EditFile", args); got != 4 {
+		t.Errorf("diffStartLine inside the workspace = %d, want 4", got)
+	}
+}
+
+// Closing a run closes what is inside it. Opening a run, opening one call in it,
+// then clicking the rollup again must leave one line — not a folded rollup with
+// the opened call still dumped underneath.
+func TestClickRollupClosesAnOpenedMember(t *testing.T) {
+	m, g := runWithRollup(t, true)
+	sentence := "Searched for 1 pattern, read 1 file"
+
+	m = clickRow(t, m, rowOf(t, m, sentence))
+	if g.collapsed {
+		t.Fatal("first click should open the run")
+	}
+	m = clickRow(t, m, rowOf(t, m, `ReadFile(file_path: "a.go")`))
+	if g.tools[0].collapsed {
+		t.Fatal("clicking a call inside the run should open it")
+	}
+	if !strings.Contains(strings.Join(m.plainLines, "\n"), "body") {
+		t.Fatal("the opened call's output should be on screen to begin with")
+	}
+
+	m = clickRow(t, m, rowOf(t, m, sentence))
+
+	if !g.collapsed {
+		t.Fatal("clicking the rollup again should close the run")
+	}
+	if strings.Contains(strings.Join(m.plainLines, "\n"), "body") {
+		t.Errorf("closing the run left the opened call on screen:\n%s", strings.Join(m.plainLines, "\n"))
+	}
+	if g.tools[0].collapsed {
+		t.Error("the call's own choice should survive the run closing over it")
+	}
+}

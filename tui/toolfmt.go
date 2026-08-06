@@ -3,7 +3,9 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -201,10 +203,6 @@ func Clip(s string, max int) string { return clip(s, max) }
 // non-interactive (-p) output to match the transcript's tool header.
 func SummarizeToolArgs(argsJSON string) string { return summarizeToolArgs(argsJSON) }
 
-// SummarizeToolResult condenses a tool result to one line, for the
-// non-interactive (-p) output to match the collapsed transcript block.
-func SummarizeToolResult(result string) string { return summarizeToolResult(result) }
-
 // clip shortens s to at most max runes, appending an ellipsis when truncated. It
 // is rune-aware so it never splits a multi-byte UTF-8 character mid-sequence.
 func clip(s string, max int) string {
@@ -231,6 +229,312 @@ func summarizeToolResult(result string) string {
 		return fmt.Sprintf("%s  (+%d lines)", first, len(lines)-1)
 	}
 	return first
+}
+
+// toolOutputTruncationMarker opens the notice limitToolResult (tool_output.go)
+// appends to an oversized result; summaries cut it off before counting.
+const toolOutputTruncationMarker = "\n\n... output truncated to "
+
+// plural renders "1 file" / "3 files", with -es for sibilant nouns ("match").
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	suffix := "s"
+	switch {
+	case strings.HasSuffix(noun, "s"), strings.HasSuffix(noun, "x"),
+		strings.HasSuffix(noun, "ch"), strings.HasSuffix(noun, "sh"):
+		suffix = "es"
+	}
+	return strconv.Itoa(n) + " " + noun + suffix
+}
+
+// ToolSummary condenses a finished tool call to one line, for the
+// non-interactive (-p) output to match the collapsed transcript block.
+func ToolSummary(name, args, result string, isError bool) string {
+	return toolSummary(name, args, result, isError)
+}
+
+// toolSummary reads only the recorded name, args, and result — replayed
+// history carries nothing else, so a resumed transcript renders like a live one.
+func toolSummary(name, args, result string, isError bool) string {
+	body, spilled := trimToolOutputNotice(strings.TrimRight(result, "\n"))
+	if isError || strings.TrimSpace(body) == "" || isErrorResult(body) {
+		return summarizeToolResult(result)
+	}
+	var s string
+	switch name {
+	case "ReadFile":
+		s = readFileSummary(body)
+	case "GrepSearch":
+		s = grepSearchSummary(args, body)
+	case "GlobSearch":
+		s = globSearchSummary(body)
+	case "Bash":
+		s = bashSummary(body)
+	case "WebFetch":
+		s = webFetchSummary(body)
+	default:
+		return summarizeToolResult(result)
+	}
+	if spilled {
+		s += " (output truncated)"
+	}
+	return s
+}
+
+func trimToolOutputNotice(body string) (string, bool) {
+	if i := strings.LastIndex(body, toolOutputTruncationMarker); i >= 0 {
+		return strings.TrimRight(body[:i], "\n"), true
+	}
+	return body, false
+}
+
+// isErrorResult reports whether a recorded result is a failure. History has no
+// flag for it, but executeToolCall formats every failure as "Error: …", so the
+// text is the record.
+func isErrorResult(text string) bool {
+	return strings.HasPrefix(strings.TrimSpace(text), "Error:")
+}
+
+// ripgrepErrorPrefix is how tools_grep.go reports a ripgrep failure — in the
+// result text, with a nil error.
+const ripgrepErrorPrefix = "ripgrep error (exit "
+
+// resultFailed reports whether a recorded result is a failure. The live path has
+// the harness's own flag, but replayed history carries none and the tools below
+// report failure in-band with a nil error, so the text is the record for both —
+// and a rollup that tallies a failure as a success hides it outright.
+func resultFailed(name, result string) bool {
+	body := strings.TrimSpace(result)
+	switch name {
+	case "Bash":
+		// Raw stdout may legitimately open with "Error:", so the exit-code footer
+		// is the record. The harness's own "Error: …" for a malformed call never
+		// reaches a shell, hence no footer and nothing after the one line.
+		if _, _, ok := bashExitCode(body); ok {
+			return true
+		}
+		return isErrorResult(body) && !strings.Contains(body, "\n")
+	case "WebFetch":
+		return webFetchFailed(body)
+	case "GrepSearch":
+		return strings.HasPrefix(body, ripgrepErrorPrefix) || isErrorResult(body)
+	}
+	return isErrorResult(body)
+}
+
+func webFetchFailed(body string) bool {
+	// "Error fetching URL: …" and "Error reading response: …".
+	if strings.HasPrefix(body, "Error ") {
+		return true
+	}
+	status := 0
+	if _, err := fmt.Sscanf(body, "HTTP %d", &status); err == nil {
+		return status >= 400
+	}
+	return false
+}
+
+// trailingNote splits off the "... (…)" footer a tool adds when it caps itself.
+func trailingNote(body string) (rest, note string) {
+	i := strings.LastIndex(body, "\n")
+	if last := body[i+1:]; strings.HasPrefix(last, "... (") {
+		return body[:max(i, 0)], last
+	}
+	return body, ""
+}
+
+func readFileSummary(body string) string {
+	switch {
+	case body == "(empty file)":
+		return "Empty file"
+	case strings.HasPrefix(body, "Read image "):
+		return "Read image"
+	}
+	lines, note := contentLines(body)
+	more := 0
+	if note != "" {
+		_, _ = fmt.Sscanf(note, "... (truncated, %d more lines)", &more)
+	}
+	if more > 0 {
+		return fmt.Sprintf("Read %s (%d more)", plural(len(lines), "line"), more)
+	}
+	return "Read " + plural(len(lines), "line")
+}
+
+func grepSearchSummary(argsJSON, body string) string {
+	switch {
+	case body == "No matches found." || body == "No results after applying offset.":
+		return "No matches"
+	case strings.HasPrefix(body, ripgrepErrorPrefix):
+		return summarizeToolResult(body)
+	}
+	lines, note := contentLines(body)
+	var a struct {
+		OutputMode string `json:"output_mode"`
+		LineNums   *bool  `json:"n"`
+	}
+	_ = json.Unmarshal([]byte(argsJSON), &a)
+
+	var s string
+	switch a.OutputMode {
+	case "content":
+		files := make(map[string]bool, len(lines))
+		matches := 0
+		for _, l := range lines {
+			path, ok := grepMatchPath(l, a.LineNums == nil || *a.LineNums)
+			if !ok {
+				continue
+			}
+			matches++
+			files[path] = true
+		}
+		s = fmt.Sprintf("Found %s in %s", plural(matches, "match"), plural(len(files), "file"))
+	case "count":
+		total := 0
+		for _, l := range lines {
+			n := 0
+			// A single-file search prints the bare count with no path prefix.
+			if i := strings.LastIndex(l, ":"); i >= 0 {
+				l = l[i+1:]
+			}
+			_, _ = fmt.Sscanf(l, "%d", &n)
+			total += n
+		}
+		s = fmt.Sprintf("Found %s in %s", plural(total, "match"), plural(len(lines), "file"))
+	default:
+		s = "Found " + plural(len(lines), "file")
+	}
+	if note != "" {
+		s += " (truncated)"
+	}
+	return s
+}
+
+// grepMatchPath takes the path off a ripgrep content line, reporting false for
+// the rows that are not matches: a context line (`path-line-text`) and the `--`
+// separator between context groups. Without line numbers a match is only
+// `path:text`, which a context line can imitate, so those are counted.
+func grepMatchPath(line string, lineNums bool) (string, bool) {
+	if !lineNums {
+		path, _, ok := strings.Cut(line, ":")
+		return path, ok
+	}
+	m := grepContentPath.FindStringSubmatch(line)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
+// grepContentPath takes the path off a `path:line:text` match. The lazy group
+// stops at the first line-number boundary, so colons in either part survive.
+var grepContentPath = regexp.MustCompile(`^(.+?):\d+:`)
+
+func globSearchSummary(body string) string {
+	if body == "No files matched the pattern." {
+		return "No files matched"
+	}
+	lines, note := contentLines(body)
+	s := "Found " + plural(len(lines), "file")
+	if note != "" {
+		s += " (truncated)"
+	}
+	return s
+}
+
+func bashSummary(body string) string {
+	if body == "(no output)" {
+		return "(no output)"
+	}
+	out, code, ok := bashExitCode(body)
+	switch {
+	case !ok:
+		return summarizeToolResult(body)
+	case out == "":
+		return fmt.Sprintf("Exit %d", code)
+	}
+	return fmt.Sprintf("Exit %d · %s", code, plural(len(strings.Split(out, "\n")), "line"))
+}
+
+// bashExitCode splits a Bash result into the command's output and the exit code
+// from the "Exit code: N" footer tools_bash.go appends. ok is false for a
+// successful run, which has no footer. The blank line the footer is separated by
+// is not output, so it is trimmed rather than counted.
+func bashExitCode(body string) (out string, code int, ok bool) {
+	i := strings.LastIndex(body, "\nExit code: ")
+	if i < 0 {
+		if !strings.HasPrefix(body, "Exit code: ") {
+			return body, 0, false
+		}
+		i = 0
+	}
+	_, _ = fmt.Sscanf(strings.TrimPrefix(body[i:], "\n"), "Exit code: %d", &code)
+	return strings.TrimRight(body[:i], "\n"), code, true
+}
+
+func webFetchSummary(body string) string {
+	status := 0
+	if _, err := fmt.Sscanf(body, "HTTP %d", &status); err != nil || status == 0 {
+		return summarizeToolResult(body)
+	}
+	head, rest, ok := strings.Cut(body, "\n\n")
+	if !ok {
+		// The failure form is "HTTP 404: not found" with no body to count.
+		return clip(head, 100)
+	}
+	return fmt.Sprintf("HTTP %d · %s", status, plural(len(strings.Split(rest, "\n")), "line"))
+}
+
+func contentLines(body string) ([]string, string) {
+	rest, note := trailingNote(body)
+	if rest == "" {
+		return nil, note
+	}
+	return strings.Split(rest, "\n"), note
+}
+
+// toolRollupCategories are the clauses of a rollup line, in the order they
+// read. The final entry matches anything, so lookup always succeeds.
+var toolRollupCategories = []struct {
+	matches func(name string) bool
+	clause  func(n int) string
+}{
+	// Grep and Glob share a clause: both take a pattern, and there is no
+	// directory-listing tool to justify a second search-shaped category.
+	{func(n string) bool { return n == "GrepSearch" || n == "GlobSearch" }, func(n int) string { return "searched for " + plural(n, "pattern") }},
+	{func(n string) bool { return n == "ReadFile" }, func(n int) string { return "read " + plural(n, "file") }},
+	{func(n string) bool { return n == "Bash" }, func(n int) string { return "ran " + plural(n, "shell command") }},
+	{func(n string) bool { return n == "WebFetch" }, func(n int) string { return "fetched " + plural(n, "URL") }},
+	{func(n string) bool { return n == "Skill" }, func(n int) string { return "loaded " + plural(n, "skill") }},
+	{func(n string) bool { return n == "SendMessage" }, func(n int) string { return "sent " + plural(n, "message") }},
+	{func(n string) bool { return strings.HasPrefix(n, "mcp__") }, func(n int) string { return "called " + plural(n, "MCP tool") }},
+	{func(string) bool { return true }, func(n int) string { return "ran " + plural(n, "tool") }},
+}
+
+// rollupSentence renders "Searched for 7 patterns, read 6 files".
+func rollupSentence(names []string) string {
+	counts := make([]int, len(toolRollupCategories))
+	for _, name := range names {
+		for i, c := range toolRollupCategories {
+			if c.matches(name) {
+				counts[i]++
+				break
+			}
+		}
+	}
+	var parts []string
+	for i, n := range counts {
+		if n > 0 {
+			parts = append(parts, toolRollupCategories[i].clause(n))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	s := strings.Join(parts, ", ")
+	return strings.ToUpper(s[:1]) + s[1:]
 }
 
 // AgentColorNames lists every renderable agent color, ordered for

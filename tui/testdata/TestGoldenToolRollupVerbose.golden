@@ -1,0 +1,24 @@
+> add error handling to the config loader                                     
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+      log.go:9:zerolog                                                          
+                                                                                
+  ● Bash(command: "go vet ./...")                                               
+    ⎿ ok                                                                        
+────────────────────────────────────────────────────────────────────────────────
+> Type a message (or /help for commands)...                                     
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)
+? for shortcuts                                          verbose  me:test/model

@@ -1,11 +1,13 @@
 package code
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -41,4 +43,25 @@ func TestLimitToolResultUsesSharedDefaultForOtherTools(t *testing.T) {
 	registry := &ToolRegistry{}
 	result := registry.limitToolResult("mcp__docs__lookup", TextResult(strings.Repeat("x", maxToolOutputBytes+1)))
 	assert.Contains(t, result.Text, "output truncated to 50KB")
+}
+
+// The transcript detects a spilled result by the opening text of the notice
+// below, which it cannot import (tui cannot depend on code). This pins the two
+// ends together so a reworded notice fails here rather than silently turning
+// every oversized result's summary into a wrong line count.
+func TestOversizedResultReadsAsTruncated(t *testing.T) {
+	setTestHome(t)
+	registry := &ToolRegistry{approvedReadDirs: map[string]bool{}}
+	var full strings.Builder
+	for i := 1; full.Len() <= maxToolOutputBytes; i++ {
+		fmt.Fprintf(&full, "%6d\tline %d\n", i, i)
+	}
+
+	limited := registry.limitToolResult("ReadFile", TextResult(full.String()))
+
+	summary := tui.ToolSummary("ReadFile", `{"file_path":"big.go"}`, limited.Text, false)
+	assert.Contains(t, summary, "(output truncated)")
+	assert.Contains(t, summary, "Read ")
+	// The notice itself must not be counted as file content.
+	assert.NotContains(t, summary, "output truncated to")
 }

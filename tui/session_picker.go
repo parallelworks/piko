@@ -470,14 +470,8 @@ func renderPreviewLines(history []HistoryItem, banner, model string, width int, 
 	if banner != "" {
 		items = append(items, &bannerItem{text: banner})
 	}
-	items = append(items, buildTranscriptItems(history, model, "", width)...)
-	if expanded {
-		for _, it := range items {
-			if t, ok := it.(*toolItem); ok {
-				t.collapsed = false
-			}
-		}
-	}
+	items = append(items, buildTranscriptItems(history, model, "", width, "")...)
+	collapseChoices{}.applyTo(items, !expanded)
 	lines, _ := renderItemLines(items, width)
 	return lines
 }

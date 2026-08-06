@@ -319,6 +319,11 @@ func diffStartLine(workspace, toolName, argsJSON string) int {
 	}
 	p := a.Path
 	if !filepath.IsAbs(p) {
+		if workspace == "" {
+			// Joining onto "" resolves against the process directory, which for the
+			// session preview is wherever the CLI was launched, not the session's.
+			return 0
+		}
 		p = filepath.Join(workspace, p)
 	}
 	data, err := os.ReadFile(p)

@@ -66,6 +66,9 @@ func (m FSModel) statusLine() string {
 	case m.agent.ToolCallingMode() == "emulated":
 		rightParts = append(rightParts, "emulated tools")
 	}
+	if m.verbose {
+		rightParts = append(rightParts, "verbose")
+	}
 	if effort, active := m.agent.EffectiveEffort(); effort != "" {
 		if active {
 			rightParts = append(rightParts, "effort: "+effort)

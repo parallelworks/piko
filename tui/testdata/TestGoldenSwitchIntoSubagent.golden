@@ -5,7 +5,7 @@ me:test/model
 Checking the loader for unhandled errors.                                       
                                                                                 
   ● ReadFile(file_path: "config.go")                                            
-    ⎿ func Load() (*Config, error)                                              
+    ⎿ Read 1 line                                                               
                                                                                 
                                                                                 
                                                                                 

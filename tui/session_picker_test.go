@@ -366,7 +366,7 @@ func TestSessionPickerPreviewCtrlOExpandsTools(t *testing.T) {
 	m = fsKey(t, m, ctrlT)
 	p := m.sessionPicker
 	collapsed := len(p.previewLines)
-	if joined := strings.Join(p.previewLines, "\n"); !strings.Contains(joined, "more lines") {
+	if joined := strings.Join(p.previewLines, "\n"); !strings.Contains(joined, "(+39 lines)") {
 		t.Fatalf("test needs a collapsed tool block:\n%s", joined)
 	}
 

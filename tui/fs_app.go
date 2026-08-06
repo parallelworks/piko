@@ -44,6 +44,7 @@ type FSModel struct {
 	inAgentList    bool                     // cursor is in the agent list (↑/↓ move the caret, not the input)
 	subBlocks      map[string]*subagentItem // per-subagent Done block appended to the root transcript
 	follow         bool
+	verbose        bool // ctrl+o: every tool block and rollup renders expanded
 	mdDirty        bool
 	tickArmed      bool
 	reseedPending  bool // a viewed child acted; reseed its transcript on the next spinner tick
@@ -493,8 +494,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.lastTool = nil
 		} else {
 			t := &toolItem{name: msg.Name, args: msg.Args}
-			t.collapsed = t.collapsible(m.contentWidth())
-			s.items = append(s.items, t)
+			s.items = appendToolBlock(s.items, t)
 			s.lastTool = t
 		}
 		if m.isActive(msg.Session) {
@@ -512,10 +512,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if s.lastTool != nil {
 			s.lastTool.result = msg.Result
-			s.lastTool.isError = msg.IsError
+			s.lastTool.isError = msg.IsError || resultFailed(s.lastTool.name, msg.Result)
 			s.lastTool.done = true
 			s.lastTool.startLine = diffStartLine(m.workspace, s.lastTool.name, s.lastTool.args)
-			s.lastTool.collapsed = s.lastTool.collapsible(m.contentWidth())
 		}
 		if m.isActive(msg.Session) {
 			m.rebuild()
@@ -1033,6 +1032,9 @@ func (m *FSModel) resetToRootSession() {
 	m.cur().lastTool = nil
 	root := m.sessions[0]
 	root.items, root.streaming, root.lastTool = nil, nil, nil
+	// Choices are keyed by tool-call ordinal, so keeping them would re-apply this
+	// conversation's expansions to unrelated calls in the next one.
+	root.collapse.clear()
 	root.events, root.cancelTurn, root.activity = nil, nil, ""
 	root.draft = ""
 	m.pendingAsk = nil // a question deferred from the abandoned conversation must not replay
@@ -1270,6 +1272,15 @@ func (m *FSModel) armTick() tea.Cmd {
 	return tea.Tick(30*time.Millisecond, func(time.Time) tea.Msg { return fsBatchTickMsg{} })
 }
 
+// setVerbose applies one detail level to every session. ctrl+o is a mode, not a
+// per-block toggle, so it drops whatever blocks were clicked open.
+func (m *FSModel) setVerbose(v bool) {
+	m.verbose = v
+	for _, s := range m.sessions {
+		s.collapse.clear()
+	}
+}
+
 // renderItemLines renders items to content lines with a blank separator between
 // items; owners maps each line to its item index (-1 for separators).
 func renderItemLines(items []transcriptItem, width int) (lines []string, owners []int) {
@@ -1332,6 +1343,8 @@ func (m *FSModel) repaintItem(target transcriptItem) bool {
 // rebuild re-renders every transcript item into the viewport content, keeping
 // the view pinned to the bottom when following the tail.
 func (m *FSModel) rebuild() {
+	s := m.cur()
+	s.collapse.applyTo(s.items, !m.verbose)
 	w := m.contentWidth()
 	lines, owners := renderItemLines(m.cur().items, w)
 	m.lineOwner = owners
@@ -1349,6 +1362,26 @@ func (m *FSModel) rebuild() {
 	}
 	m.refreshSearch()
 	m.applyOverlays()
+}
+
+// rebuildAnchored rebuilds while holding the item at the top of the viewport in
+// place. Every block changing height at once moves an absolute line offset onto
+// unrelated content, so a scrolled-up reader keeps their place instead.
+func (m *FSModel) rebuildAnchored() {
+	anchor := -1
+	for r := m.vp.YOffset(); !m.follow && r < len(m.lineOwner); r++ {
+		if m.lineOwner[r] >= 0 {
+			anchor = m.lineOwner[r]
+			break
+		}
+	}
+	m.rebuild()
+	if anchor < 0 {
+		return
+	}
+	if row := slices.Index(m.lineOwner, anchor); row >= 0 {
+		m.vp.SetYOffset(row)
+	}
 }
 
 // applyOverlays paints search matches and the active mouse selection onto the
@@ -1476,6 +1509,14 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	s.cancelTurn = nil
 	s.state = stateReady
 	s.activity = ""
+	// The end event will never arrive, and an unfinished block renders as
+	// permanently running inside its rollup.
+	if s.lastTool != nil && !s.lastTool.done {
+		s.lastTool.result = "(interrupted)"
+		s.lastTool.isError = true
+		s.lastTool.done = true
+	}
+	s.lastTool = nil
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
 		// A question deferred behind a dialog belongs to the root turn just
@@ -1864,7 +1905,8 @@ func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 
 // seedHistory converts a resumed conversation into transcript items.
 func (m *FSModel) seedHistory(items []HistoryItem) {
-	m.cur().items = append(m.cur().items, buildTranscriptItems(items, m.agent.Model(), m.agent.Username(), m.contentWidth())...)
+	seeded := buildTranscriptItems(items, m.agent.Model(), m.agent.Username(), m.contentWidth(), m.workspace)
+	m.cur().items = append(m.cur().items, seeded...)
 	m.cur().lastTool = nil
 	m.cur().assistantOpen = assistantOpenAfter(m.cur().items)
 }
@@ -1885,7 +1927,7 @@ func assistantOpenAfter(items []transcriptItem) bool {
 
 // buildTranscriptItems converts a conversation into transcript items, shared by
 // live resume (seedHistory) and the read-only preview so the two can't diverge.
-func buildTranscriptItems(items []HistoryItem, model, who string, width int) []transcriptItem {
+func buildTranscriptItems(items []HistoryItem, model, who string, width int, workspace string) []transcriptItem {
 	var out []transcriptItem
 	open := false
 	// Tool blocks awaiting their results, in call order — including a hidden
@@ -1935,14 +1977,13 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int) []t
 				// Rebuild the live Task widget rather than dumping the raw
 				// call (whose args carry the whole prompt).
 				desc, agentType := taskCallFromArgs(it.ToolArgs)
-				blk := &subagentItem{description: sanitizeLabel(desc), agentType: sanitizeLabel(agentType), done: true, collapsed: true}
+				blk := &subagentItem{description: sanitizeLabel(desc), agentType: sanitizeLabel(agentType), done: true}
 				out = append(out, blk)
 				pending = append(pending, blk)
 				continue
 			}
-			t := &toolItem{name: it.ToolName, args: it.ToolArgs}
-			t.collapsed = t.collapsible(width)
-			out = append(out, t)
+			t := &toolItem{name: it.ToolName, args: it.ToolArgs, startLine: diffStartLine(workspace, it.ToolName, it.ToolArgs)}
+			out = appendToolBlock(out, t)
 			pending = append(pending, t)
 		case "tool_result":
 			if len(pending) == 0 {
@@ -1956,7 +1997,10 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int) []t
 			case *toolItem:
 				b.result = it.Text
 				b.done = true
-				b.collapsed = b.collapsible(width)
+				// History records no error flag, so the same text the live path
+				// reads is the only record a rebuild has. The name comes off the
+				// block: a tool_result item carries none.
+				b.isError = resultFailed(b.name, it.Text)
 			}
 			pending = pending[1:]
 		}

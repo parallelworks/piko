@@ -362,8 +362,12 @@ func TestOneShotToolRendering(t *testing.T) {
 	if got := oneShotToolHeader("ReadFile", `{"path":"x.go"}`); got != `● ReadFile(path: "x.go")` {
 		t.Errorf("ReadFile header = %q", got)
 	}
-	if got := oneShotToolResult("wrote 3 bytes\nextra\nlines"); got != "  ⎿ wrote 3 bytes  (+2 lines)" {
+	if got := oneShotToolResult("WriteFile", `{"file_path":"x.go"}`, "wrote 3 bytes\nextra\nlines", false); got != "  ⎿ wrote 3 bytes  (+2 lines)" {
 		t.Errorf("result = %q", got)
+	}
+	// Read-only tools get the semantic line the collapsed transcript block shows.
+	if got := oneShotToolResult("ReadFile", `{"file_path":"x.go"}`, "     1\tpackage main\n     2\t\n", false); got != "  ⎿ Read 2 lines" {
+		t.Errorf("ReadFile result = %q", got)
 	}
 	// No-TTY output must carry no escape codes so a redirected log stays clean.
 	if h := oneShotToolHeader("Bash", `{"command":"ls"}`); h != ansi.Strip(h) {

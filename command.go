@@ -610,8 +610,8 @@ func oneShotToolHeader(name, args string) string {
 
 // oneShotToolResult renders a tool result under its call with the transcript's
 // gutter glyph, condensed to one line the way the collapsed block shows it.
-func oneShotToolResult(result string) string {
-	return decorate("  " + oneShotGutterStyle.Render("⎿ "+tui.SummarizeToolResult(result)))
+func oneShotToolResult(name, args, result string, isError bool) string {
+	return decorate("  " + oneShotGutterStyle.Render("⎿ "+tui.ToolSummary(name, args, result, isError)))
 }
 
 func runOneShot(ctx context.Context, rc runConfig) error {
@@ -671,9 +671,9 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 				fmt.Fprint(os.Stderr, "\n"+oneShotToolHeader(name, args)+"\n")
 			}
 		},
-		OnToolEnd: func(name, result string, isError bool) {
+		OnToolEnd: func(name, args, result string, isError bool) {
 			if flagOutputFormat == "text" {
-				fmt.Fprintln(os.Stderr, oneShotToolResult(result))
+				fmt.Fprintln(os.Stderr, oneShotToolResult(name, args, result, isError))
 			}
 		},
 	}

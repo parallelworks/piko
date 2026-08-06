@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -348,8 +347,6 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, m.copySelection(selectionTextLines(m.inputContentLines(), anchor, cursor))
 		}
 		if anchor == cursor {
-			// A bare click follows a hyperlink under it, else toggles a tool
-			// block — both are activations, gated on the mouse-clicks setting.
 			m.selShown = false
 			m.applyOverlays()
 			// A bare click on the pinned header jumps back to its message, ungated
@@ -359,15 +356,25 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.vp.SetYOffset(start)
 				return m, nil
 			}
-			if !m.mouseClicks {
-				return m, nil
+			// A row can carry both a link and a block (a WebFetch header's url
+			// arg); leaving the app wins, and stays behind the setting.
+			if m.mouseClicks {
+				if url := m.linkAt(cursor); url != "" {
+					_ = lib.OpenBrowser(m.ctx, url)
+					return m, nil
+				}
 			}
-			if url := m.linkAt(cursor); url != "" {
-				_ = lib.OpenBrowser(m.ctx, url)
-				return m, nil
-			}
-			if b := m.collapsibleAt(cursor.row); b != nil && b.canCollapse(m.contentWidth()) {
-				b.toggleCollapsed()
+			// Expanding only changes how much transcript is on screen, so it is
+			// ungated like the wheel and the pinned header.
+			if b, ref, ok := m.collapsibleAt(cursor.row); ok && b.canCollapse(m.contentWidth()) {
+				opening := b.isCollapsed()
+				m.cur().collapse.set(ref, !opening)
+				if opening {
+					// Left following, this rebuild and every later one re-pins to
+					// the bottom, sliding what was just opened off the screen.
+					// Closing one shows less, so the tail can keep the view.
+					m.follow = false
+				}
 				m.rebuild()
 			}
 			return m, nil
@@ -505,29 +512,32 @@ func sliceCols(s string, start, end int) string {
 
 // collapsibleAt returns the expandable block owning a content row, if that row
 // belongs to one (a tool block or a subagent Task block).
-func (m FSModel) collapsibleAt(row int) collapsibleBlock {
+func (m FSModel) collapsibleAt(row int) (collapsibleBlock, blockRef, bool) {
 	if row < 0 || row >= len(m.lineOwner) {
-		return nil
+		return nil, blockRef{}, false
 	}
 	idx := m.lineOwner[row]
 	if idx < 0 || idx >= len(m.cur().items) {
-		return nil
+		return nil, blockRef{}, false
 	}
-	if b, ok := m.cur().items[idx].(collapsibleBlock); ok {
-		return b
-	}
-	return nil
-}
-
-// lastCollapsible returns the most recent expandable block in the transcript,
-// so ctrl+o toggles whatever tool or subagent block was touched last.
-func (m FSModel) lastCollapsible() collapsibleBlock {
-	for _, it := range slices.Backward(m.cur().items) {
-		if b, ok := it.(collapsibleBlock); ok && b.canCollapse(m.contentWidth()) {
-			return b
+	items := m.cur().items
+	base := callsBefore(items, idx)
+	// A run draws sub-blocks, so the click resolves to the member under the row
+	// rather than to the whole item.
+	if g, ok := items[idx].(*toolGroupItem); ok {
+		start := row
+		for start > 0 && m.lineOwner[start-1] == idx {
+			start--
 		}
+		if k := g.memberAt(row - start); k >= 0 {
+			return g.tools[k], blockRef{ordinal: base + k}, true
+		}
+		return g, blockRef{ordinal: base, run: true}, true
 	}
-	return nil
+	if b, ok := items[idx].(collapsibleBlock); ok {
+		return b, blockRef{ordinal: base}, true
+	}
+	return nil, blockRef{}, false
 }
 
 // linkAt returns the hyperlink URL under a cell, if any.

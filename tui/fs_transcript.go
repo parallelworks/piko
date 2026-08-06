@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -246,9 +247,11 @@ type turnHeaderItem struct{ model string }
 func (h *turnHeaderItem) render(int) []string { return []string{aiPrefixStyle.Render(h.model)} }
 
 // collapsibleBlock is a transcript item whose body can be expanded or collapsed
-// (tool output, subagent activity). ctrl+o and a click toggle the block.
+// (tool output, subagent activity, a rollup of consecutive tool calls). The
+// collapsed flag is derived state: collapseChoices.applyTo is its only writer.
 type collapsibleBlock interface {
-	toggleCollapsed()
+	setCollapsed(bool)
+	isCollapsed() bool
 	canCollapse(width int) bool
 }
 
@@ -270,7 +273,8 @@ type subagentItem struct {
 	color        string // agent-type display color for the task dot
 }
 
-func (s *subagentItem) toggleCollapsed()     { s.collapsed = !s.collapsed }
+func (s *subagentItem) setCollapsed(v bool)  { s.collapsed = v }
+func (s *subagentItem) isCollapsed() bool    { return s.collapsed }
 func (s *subagentItem) canCollapse(int) bool { return len(s.actions) > 0 }
 
 func (s *subagentItem) doneStyle() lipgloss.Style {
@@ -349,9 +353,12 @@ func (s *subagentItem) render(width int) []string {
 // toolItem renders a Claude Code-style tool block: `● Name(args)` header, an
 // optional +/- diff, and a `⎿ result` gutter line once the tool finishes.
 type toolItem struct {
-	name      string
-	args      string
-	result    string
+	name   string
+	args   string
+	result string
+	// isError is set once the call finishes, from the harness flag and from the
+	// result text — Bash, WebFetch and GrepSearch report failure in-band with a
+	// nil error, and replayed history has no flag at all.
 	isError   bool
 	done      bool
 	collapsed bool
@@ -359,7 +366,8 @@ type toolItem struct {
 	startLine int
 }
 
-func (t *toolItem) toggleCollapsed()           { t.collapsed = !t.collapsed }
+func (t *toolItem) setCollapsed(v bool)        { t.collapsed = v }
+func (t *toolItem) isCollapsed() bool          { return t.collapsed }
 func (t *toolItem) canCollapse(width int) bool { return t.collapsible(width) }
 
 func (t *toolItem) render(width int) []string {
@@ -381,16 +389,229 @@ func (t *toolItem) render(width int) []string {
 
 	out := append([]string{header}, diff...)
 	if t.done {
-		// Edit tools already show the change as a diff, so their gutter stays a
-		// one-line summary. Every other tool records its full output in the
-		// transcript, collapsed to fsToolBodyLines until expanded with Ctrl+O.
-		if len(diff) > 0 {
+		// A diff already shows the change; a tool kept out of rollups is kept out
+		// because its body is the point; and a failure's body is the point too.
+		// Everything else collapses to its summary and shows full output only
+		// under ctrl+o.
+		switch {
+		case len(diff) > 0:
 			out = append(out, t.resultGutter()+t.resultStyle().Render(summarizeToolResult(t.result)))
-		} else {
+		case t.collapsed && groupableTool(t.name) && !t.isError:
+			out = append(out, t.resultGutter()+t.resultStyle().Render(t.summary()))
+		default:
 			out = append(out, t.resultBody()...)
 		}
 	}
 	return out
+}
+
+func (t *toolItem) summary() string { return toolSummary(t.name, t.args, t.result, t.isError) }
+
+// blockRef identifies a collapsible block by tool-call ordinal — a call's index
+// in conversation order, counting a rollup's members individually. run marks the
+// rollup starting at that ordinal rather than the call itself. Grouping changes
+// the block layout but not the call order, so a ref outlives a rebuild that
+// folds a call into a run.
+type blockRef struct {
+	ordinal int
+	run     bool
+}
+
+// collapseChoices records the blocks a session's user has explicitly opened or
+// closed. It is the session's state, not the items': a block's collapsed field
+// is derived from it by applyTo and written nowhere else, so rebuilding the
+// transcript from history cannot lose a choice. An absent ref means the block
+// still follows the transcript-wide default.
+type collapseChoices struct {
+	calls map[int]bool
+	runs  map[int]bool
+}
+
+func (c *collapseChoices) set(ref blockRef, collapsed bool) {
+	m := &c.calls
+	if ref.run {
+		m = &c.runs
+	}
+	if *m == nil {
+		*m = make(map[int]bool)
+	}
+	(*m)[ref.ordinal] = collapsed
+}
+
+// clear drops every choice, so the transcript-wide default governs again.
+func (c *collapseChoices) clear() { c.calls, c.runs = nil, nil }
+
+// applyTo derives each block's collapsed flag from the choices, falling back to
+// the default. It is the only writer of that flag.
+func (c collapseChoices) applyTo(items []transcriptItem, collapsed bool) {
+	n := 0
+	for _, it := range items {
+		switch v := it.(type) {
+		case *toolGroupItem:
+			v.collapsed = choiceOr(c.runs, n, collapsed)
+			for _, t := range v.tools {
+				t.collapsed = choiceOr(c.calls, n, collapsed)
+				n++
+			}
+		case collapsibleBlock:
+			v.setCollapsed(choiceOr(c.calls, n, collapsed))
+			n++
+		}
+	}
+}
+
+func choiceOr(m map[int]bool, ordinal int, fallback bool) bool {
+	if v, ok := m[ordinal]; ok {
+		return v
+	}
+	return fallback
+}
+
+// callsBefore counts the tool calls preceding an item, giving it its ordinal.
+func callsBefore(items []transcriptItem, idx int) int {
+	n := 0
+	for _, it := range items[:idx] {
+		switch v := it.(type) {
+		case *toolGroupItem:
+			n += len(v.tools)
+		case collapsibleBlock:
+			n++
+		}
+	}
+	return n
+}
+
+// groupableTool reports whether a call may be folded into a rollup. Edits and
+// the todo list are excluded because their body is the point; Task because a
+// viewed child emits its starts and ends in batches a run would swallow.
+func groupableTool(name string) bool {
+	switch name {
+	case "EditFile", "WriteFile", "TodoWrite", "Task":
+		return false
+	}
+	return true
+}
+
+// appendToolBlock extends the run of consecutive calls above it. A lone call
+// keeps its own block, so the second groupable call promotes the pair; anything
+// else appended in between ends the run. Live and replayed transcripts both
+// route through here so the two cannot drift.
+func appendToolBlock(items []transcriptItem, t *toolItem) []transcriptItem {
+	if !groupableTool(t.name) {
+		return append(items, t)
+	}
+	if n := len(items); n > 0 {
+		switch prev := items[n-1].(type) {
+		case *toolGroupItem:
+			prev.tools = append(prev.tools, t)
+			return items
+		case *toolItem:
+			if groupableTool(prev.name) {
+				items[n-1] = &toolGroupItem{tools: []*toolItem{prev, t}}
+				return items
+			}
+		}
+	}
+	return append(items, t)
+}
+
+// toolGroupItem rolls a run of consecutive tool calls into one line —
+// "Read 6 files, searched for 7 patterns" — the way Claude Code does. It owns
+// its members' layout rather than being a span of items because lineOwner maps
+// each content row to a single transcript index.
+type toolGroupItem struct {
+	tools     []*toolItem
+	collapsed bool
+	// shown and owners map each rendered row back to the member that drew it,
+	// refreshed by render, so a click resolves to one call rather than the run.
+	// An owner of -1 is the rollup line or a separator.
+	shown  []*toolItem
+	owners []int
+}
+
+func (g *toolGroupItem) setCollapsed(v bool)  { g.collapsed = v }
+func (g *toolGroupItem) isCollapsed() bool    { return g.collapsed }
+func (g *toolGroupItem) canCollapse(int) bool { return len(g.tools) > 0 }
+
+// visibleMembers are the calls that render as their own block. Collapsed, that
+// is only the ones the rollup line cannot speak for: a call still running, and
+// any that failed — an error message is never worth folding into a tally. A
+// member the user opened is not one of them: folding the run has to fold what is
+// inside it, or closing a run leaves the call you opened stranded under it. The
+// choice is kept, so reopening the run brings the call back expanded.
+func (g *toolGroupItem) visibleMembers() []*toolItem {
+	if !g.collapsed {
+		return g.tools
+	}
+	var out []*toolItem
+	for _, t := range g.tools {
+		if !t.done || t.isError {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (g *toolGroupItem) render(width int) []string {
+	g.shown = g.visibleMembers()
+
+	var names []string
+	for _, t := range g.tools {
+		if t.done && !t.isError {
+			names = append(names, t.name)
+		}
+	}
+
+	var out []string
+	g.owners = nil
+	// The rollup line is drawn in both states: collapsed it stands in for the
+	// run, expanded it heads it — and either way it is the row a click toggles,
+	// so an expanded run can always be closed again.
+	if s := rollupSentence(names); s != "" {
+		out = append(out, "  "+toolResultStyle.Render(s))
+		g.owners = append(g.owners, -1)
+	}
+
+	// renderItemLines gives the members the same blank-separator layout they had
+	// as top-level items, so an expanded run is indistinguishable from the
+	// ungrouped blocks it replaced.
+	items := make([]transcriptItem, len(g.shown))
+	for i, t := range g.shown {
+		items[i] = t
+	}
+	body, owners := renderItemLines(items, width)
+	out = append(out, body...)
+	g.owners = append(g.owners, owners...)
+
+	if len(out) == 0 {
+		// Nothing to say yet: hold a row so the separators around the item keep
+		// bracketing something and the line accounting stays honest.
+		out = append(out, "  "+dimStyle.Render("(no tool calls)"))
+		g.owners = append(g.owners, -1)
+	}
+
+	// An opened run sits on a band so its extent is obvious: everything shaded
+	// belongs to the run, and clicking the shading (rather than a call inside
+	// it) closes the run back to its one line.
+	if !g.collapsed {
+		bg := bandSGR()
+		for i, l := range out {
+			out[i] = paintBackground(l, bg, max(width, 1))
+		}
+	}
+	return out
+}
+
+// memberAt resolves a row inside the run to the member that drew it; the rollup
+// line and the separators belong to the run itself and report -1.
+func (g *toolGroupItem) memberAt(offset int) int {
+	if offset < 0 || offset >= len(g.owners) {
+		return -1
+	}
+	if o := g.owners[offset]; o >= 0 && o < len(g.shown) {
+		return slices.Index(g.tools, g.shown[o])
+	}
+	return -1
 }
 
 func (t *toolItem) resultStyle() lipgloss.Style {
@@ -404,8 +625,10 @@ func (t *toolItem) resultGutter() string {
 	return "    " + toolGutterStyle.Render("⎿") + " "
 }
 
-// resultBody renders a tool's full recorded output under the ⎿ gutter, aligning
-// continuation lines and collapsing to fsToolBodyLines with a "+N more" note.
+// resultBody renders a tool's recorded output under the ⎿ gutter, aligning
+// continuation lines and capping a collapsed body at fsToolBodyLines. It is the
+// form for the blocks summary() cannot speak for: a failure, and a tool kept out
+// of rollups because its body is the point.
 func (t *toolItem) resultBody() []string {
 	style := t.resultStyle()
 	result := strings.TrimRight(t.result, "\n")
@@ -434,16 +657,20 @@ func (t *toolItem) resultBody() []string {
 	return out
 }
 
-// collapsible reports whether the diff or recorded output is long enough to
-// warrant a Ctrl+O toggle; used to seed the default collapse state and to skip
-// no-op toggles. Measure at the same width render() uses so the seed and the
-// click gate agree.
+// collapsible reports whether the block has a body worth a toggle, gating
+// no-op clicks. Measure at the same width render() uses so the gate and the
+// rendered block agree about the diff.
 func (t *toolItem) collapsible(width int) bool {
 	if diff := renderEditDiff(t.name, t.args, width, t.startLine); diff != "" {
 		return len(strings.Split(diff, "\n")) > fsToolBodyLines
 	}
-	if result := strings.TrimRight(t.result, "\n"); strings.TrimSpace(result) != "" {
-		return len(strings.Split(result, "\n")) > fsToolBodyLines
+	if !t.done || strings.TrimSpace(t.result) == "" {
+		return false
 	}
-	return false
+	if groupableTool(t.name) && !t.isError {
+		// Collapsing folds the whole body to one summary line, so any body at all
+		// renders differently.
+		return true
+	}
+	return len(strings.Split(strings.TrimRight(t.result, "\n"), "\n")) > fsToolBodyLines
 }

@@ -110,7 +110,7 @@ func TestDispatchSequentialNonTask(t *testing.T) {
 	var starts, ends []string
 	emit := turnEmitter{
 		onToolStart: func(name, _ string) { starts = append(starts, name) },
-		onToolEnd:   func(name, _ string, _ bool) { ends = append(ends, name) },
+		onToolEnd:   func(name, _, _ string, _ bool) { ends = append(ends, name) },
 	}
 	calls := []parallelworks.ToolCall{
 		{ID: new("call_e"), Function: parallelworks.FunctionCall{Name: "Echo", Arguments: `{}`}},
@@ -230,7 +230,7 @@ func TestDispatchTaskEmitsToolEventsInOneShot(t *testing.T) {
 	var starts, ends []string
 	emit := turnEmitter{
 		onToolStart: func(name, _ string) { starts = append(starts, name) },
-		onToolEnd:   func(name, _ string, _ bool) { ends = append(ends, name) },
+		onToolEnd:   func(name, _, _ string, _ bool) { ends = append(ends, name) },
 	}
 	calls := []parallelworks.ToolCall{
 		{ID: new("call_t"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: `{"description":"t","prompt":"T"}`}},

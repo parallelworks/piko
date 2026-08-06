@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -61,6 +62,110 @@ func TestSummarizeToolResult(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := summarizeToolResult(tt.in); got != tt.want {
 				t.Errorf("summarizeToolResult(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestToolSummary(t *testing.T) {
+	numbered := func(n int) string {
+		var b strings.Builder
+		for i := 1; i <= n; i++ {
+			fmt.Fprintf(&b, "%6d\tline %d\n", i, i)
+		}
+		return b.String()
+	}
+	tests := []struct {
+		name    string
+		tool    string
+		args    string
+		result  string
+		isError bool
+		want    string
+	}{
+		{"read one line", "ReadFile", `{"file_path":"a.go"}`, numbered(1), false, "Read 1 line"},
+		{"read many lines", "ReadFile", `{"file_path":"a.go"}`, numbered(213), false, "Read 213 lines"},
+		{"read truncated", "ReadFile", `{}`, numbered(2000) + "... (truncated, 312 more lines)\n", false, "Read 2000 lines (312 more)"},
+		{"read empty file", "ReadFile", `{}`, "(empty file)", false, "Empty file"},
+		{"read image", "ReadFile", `{}`, "Read image logo.png (attached below).", false, "Read image"},
+		{"read binary", "ReadFile", `{}`, "Error: a.bin appears to be a binary file", false, "Error: a.bin appears to be a binary file"},
+
+		{"grep files by default", "GrepSearch", `{"pattern":"x"}`, "a.go\nb.go\nc.go", false, "Found 3 files"},
+		{"grep one file", "GrepSearch", `{"pattern":"x","output_mode":"files_with_matches"}`, "a.go", false, "Found 1 file"},
+		{"grep no matches", "GrepSearch", `{"pattern":"x"}`, "No matches found.", false, "No matches"},
+		{"grep offset past end", "GrepSearch", `{"pattern":"x"}`, "No results after applying offset.", false, "No matches"},
+		{"grep content mode", "GrepSearch", `{"pattern":"x","output_mode":"content"}`, "a.go:1:hit\na.go:9:hit\nb.go:4:hit", false, "Found 3 matches in 2 files"},
+		{"grep content with colons in text", "GrepSearch", `{"output_mode":"content"}`, "a.go:1:url := \"http://x\"", false, "Found 1 match in 1 file"},
+		{"grep count mode", "GrepSearch", `{"pattern":"x","output_mode":"count"}`, "a.go:7\nb.go:2", false, "Found 9 matches in 2 files"},
+		{"grep truncated", "GrepSearch", `{"pattern":"x"}`, "a.go\nb.go\n... (showing 250 of more results)", false, "Found 2 files (truncated)"},
+		{"grep error", "GrepSearch", `{"pattern":"["}`, "ripgrep error (exit 2): regex parse error", true, "ripgrep error (exit 2): regex parse error"},
+		// ripgrep reports its own failures with a nil error, so isError is false.
+		{"grep error in band", "GrepSearch", `{"pattern":"["}`, "ripgrep error (exit 2): regex parse error", false, "ripgrep error (exit 2): regex parse error"},
+		{"grep content skips context rows", "GrepSearch", `{"output_mode":"content","C":1}`, "a.go-1-before\na.go:2:hit\na.go-3-after\n--\nb.go:9:hit", false, "Found 2 matches in 2 files"},
+		{"grep content without line numbers", "GrepSearch", `{"output_mode":"content","n":false}`, "a.go:hit\na.go:hit\nb.go:hit", false, "Found 3 matches in 2 files"},
+		{"grep count of one file has no path", "GrepSearch", `{"output_mode":"count","path":"a.go"}`, "41", false, "Found 41 matches in 1 file"},
+
+		{"glob files", "GlobSearch", `{"pattern":"**/*.go"}`, "a.go\nb.go", false, "Found 2 files"},
+		{"glob none", "GlobSearch", `{"pattern":"**/*.rs"}`, "No files matched the pattern.", false, "No files matched"},
+		{"glob truncated", "GlobSearch", `{}`, "a.go\n... (truncated at 100 most recently modified results; narrow the pattern)", false, "Found 1 file (truncated)"},
+
+		{"bash first line", "Bash", `{"command":"ls"}`, "a.go\nb.go\nc.go", false, "a.go  (+2 lines)"},
+		{"bash no output", "Bash", `{"command":"true"}`, "(no output)", false, "(no output)"},
+		{"bash failure", "Bash", `{"command":"false"}`, "oops\nbad\nExit code: 1", false, "Exit 1 · 2 lines"},
+		// tools_bash.go separates the footer with a blank line, which is not output.
+		{"bash failure after a trailing newline", "Bash", `{"command":"false"}`, "hello\n\nExit code: 1", false, "Exit 1 · 1 line"},
+		{"bash failure with no output", "Bash", `{"command":"false"}`, "Exit code: 127", false, "Exit 127"},
+
+		{"webfetch", "WebFetch", `{"url":"https://x"}`, "HTTP 200\n\nline\nline\nline", false, "HTTP 200 · 3 lines"},
+		{"webfetch failure has no body", "WebFetch", `{"url":"https://x"}`, "HTTP 404: not found", false, "HTTP 404: not found"},
+
+		{"edit falls through", "EditFile", `{}`, "Edited a.go: replaced 1 occurrence(s)", false, "Edited a.go: replaced 1 occurrence(s)"},
+		{"mcp falls through", "mcp__linear__list_issues", `{}`, "one\ntwo", false, "one  (+1 lines)"},
+		{"unknown falls through", "TotallyUnknown", `{}`, "hello", false, "hello"},
+		{"error short-circuits counting", "ReadFile", `{}`, "permission denied", true, "permission denied"},
+		{"empty result", "GrepSearch", `{}`, "   \n", false, "(no output)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := toolSummary(tt.tool, tt.args, tt.result, tt.isError); got != tt.want {
+				t.Errorf("toolSummary(%s) = %q, want %q", tt.tool, got, tt.want)
+			}
+		})
+	}
+}
+
+// A result the registry spilled to disk still reports the lines it did read,
+// flagged so the count is not mistaken for the whole file.
+func TestToolSummaryOversizedResult(t *testing.T) {
+	body := "     1\tone\n     2\ttwo\n" + toolOutputTruncationMarker + "50KB ...\n\nFull output saved to: /tmp/tool-1.txt"
+	if got := toolSummary("ReadFile", `{}`, body, false); got != "Read 2 lines (output truncated)" {
+		t.Errorf("summary = %q", got)
+	}
+}
+
+func TestRollupSentence(t *testing.T) {
+	tests := []struct {
+		name  string
+		names []string
+		want  string
+	}{
+		{"empty", nil, ""},
+		{"one read", []string{"ReadFile"}, "Read 1 file"},
+		{"two reads", []string{"ReadFile", "ReadFile"}, "Read 2 files"},
+		{"grep and glob share a clause", []string{"GrepSearch", "GlobSearch"}, "Searched for 2 patterns"},
+		{"fixed clause order regardless of call order", []string{"Bash", "ReadFile", "GrepSearch"}, "Searched for 1 pattern, read 1 file, ran 1 shell command"},
+		{"the ticket's sentence", []string{
+			"GrepSearch", "GrepSearch", "GrepSearch", "GrepSearch", "GrepSearch", "GrepSearch", "GrepSearch",
+			"ReadFile", "ReadFile", "ReadFile", "ReadFile", "ReadFile", "ReadFile",
+			"Bash", "Bash", "Bash", "Bash", "Bash",
+		}, "Searched for 7 patterns, read 6 files, ran 5 shell commands"},
+		{"mcp and unknown", []string{"mcp__linear__get_issue", "Frobnicate"}, "Called 1 MCP tool, ran 1 tool"},
+		{"webfetch and skill", []string{"WebFetch", "Skill", "SendMessage"}, "Fetched 1 URL, loaded 1 skill, sent 1 message"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := rollupSentence(tt.names); got != tt.want {
+				t.Errorf("rollupSentence(%v) = %q, want %q", tt.names, got, tt.want)
 			}
 		})
 	}

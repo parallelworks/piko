@@ -17,6 +17,7 @@ type agentSession struct {
 	items     []transcriptItem
 	streaming *assistantItem
 	lastTool  *toolItem
+	collapse  collapseChoices // the user's expand/collapse choices, by tool-call ordinal
 
 	events        <-chan any
 	cancelTurn    context.CancelFunc
@@ -82,11 +83,17 @@ func (m *FSModel) reseedFromHistory(s *agentSession) {
 		}
 	}
 	s.dirty = false
+	before := callsBefore(s.items, len(s.items))
 	s.items = nil
 	s.lastTool = nil
 	s.streaming = nil
 	m.seedHistory(s.agent.ConversationHistory())
 	s.items = append(s.items, local...)
+	// A history that lost calls was compacted, which renumbers every ordinal the
+	// choices are keyed by; keeping them would open blocks the user never touched.
+	if callsBefore(s.items, len(s.items)) < before {
+		s.collapse.clear()
+	}
 }
 
 // localOnlyItem reports whether a transcript item exists only in the UI and is
@@ -166,7 +173,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 			m.appendToRoot(&turnHeaderItem{model: root.agent.Model()})
 			root.assistantOpen = true
 		}
-		block := &subagentItem{description: desc, background: background, color: color, agentType: agentType, collapsed: true}
+		block := &subagentItem{description: desc, background: background, color: color, agentType: agentType}
 		m.subBlocks[id] = block
 		m.appendToRoot(block)
 	}
@@ -238,7 +245,8 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 	block.summary = summary
 	block.done = true
 	block.isError = isError
-	block.collapsed = true
+	// Collapse state is left alone: the block starts collapsed, so forcing it
+	// here could only undo a deliberate expansion.
 	if m.activeID() == rootSessionID {
 		m.rebuild()
 	}
@@ -334,7 +342,6 @@ func (m *FSModel) markSubagentBlockInterrupted(id string) {
 	block.done = true
 	block.isError = true
 	block.summary = "interrupted"
-	block.collapsed = true
 }
 
 // populateSubagentRows adds switcher rows for root children that have no row
@@ -469,12 +476,12 @@ func (m *FSModel) switchSession(target int) {
 	}
 }
 
-func (s *agentSession) addToolSnapshot(name, args string, collapsed bool) {
+func (s *agentSession) addToolSnapshot(name, args string) {
 	if !s.assistantOpen {
 		s.items = append(s.items, &turnHeaderItem{model: s.agent.Model()})
 		s.assistantOpen = true
 	}
-	t := &toolItem{name: name, args: args, collapsed: collapsed}
-	s.items = append(s.items, t)
+	t := &toolItem{name: name, args: args}
+	s.items = appendToolBlock(s.items, t)
 	s.lastTool = t
 }

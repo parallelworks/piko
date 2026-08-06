@@ -194,10 +194,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "ctrl+o":
-			if blk := m.lastCollapsible(); blk != nil {
-				blk.toggleCollapsed()
-				m.rebuild()
-			}
+			m.setVerbose(!m.verbose)
+			m.rebuildAnchored()
 			return m, nil
 		case "ctrl+f":
 			m.searching = true

@@ -3961,7 +3961,7 @@ func TestFSUserItemFromMainHeader(t *testing.T) {
 	items := buildTranscriptItems([]HistoryItem{
 		{Kind: "user", Text: "count the files", FromMain: true},
 		{Kind: "user", Text: "typed directly"},
-	}, "m", "", 80)
+	}, "m", "", 80, "")
 	if len(items) != 2 {
 		t.Fatalf("got %d items", len(items))
 	}
@@ -4463,16 +4463,19 @@ func TestFSToolFirstTurnOpensAssistantHeader(t *testing.T) {
 	s := m.cur()
 	s.items = append(s.items, &userItem{text: "run the checks", who: "bob"})
 	s.assistantOpen = false
-	s.addToolSnapshot("Bash", `{"command":"go vet"}`, true)
+	s.addToolSnapshot("Bash", `{"command":"go vet"}`)
 	if len(s.items) != 3 {
 		t.Fatalf("items = %d, want user+header+tool", len(s.items))
 	}
 	if _, ok := s.items[1].(*turnHeaderItem); !ok {
 		t.Fatalf("no assistant header before a tool-first turn's tool block: %T", s.items[1])
 	}
-	s.addToolSnapshot("ReadFile", `{}`, true)
-	if len(s.items) != 4 {
-		t.Fatal("second tool in the same turn must not add another header")
+	s.addToolSnapshot("ReadFile", `{}`)
+	if len(s.items) != 3 {
+		t.Fatal("second tool in the same turn must join the rollup, not add a header")
+	}
+	if g, ok := s.items[2].(*toolGroupItem); !ok || len(g.tools) != 2 {
+		t.Fatalf("expected a 2-call rollup at the tail, got %T", s.items[2])
 	}
 
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "vet", Background: true})
@@ -4486,7 +4489,7 @@ func TestFSToolFirstTurnOpensAssistantHeader(t *testing.T) {
 		{Kind: "user", Text: "check it"},
 		{Kind: "tool_call", ToolName: "Bash", ToolArgs: "{}"},
 		{Kind: "assistant", Text: "done"},
-	}, "me:test/model", "bob", 80)
+	}, "me:test/model", "bob", 80, "")
 	if len(built) != 4 {
 		t.Fatalf("history items = %d, want user+header+tool+assistant", len(built))
 	}
@@ -4520,9 +4523,11 @@ func TestFSUserMessageBackgroundBand(t *testing.T) {
 	}
 }
 
-// Mouse clicks default off: the wheel scrolls and drag-selection copies, but
-// activations (block toggles, picker rows) stay inert. Toggling the setting
-// turns activations back on live.
+// Mouse clicks default off: the wheel scrolls and drag-selection copies, and
+// activations that leave the app or answer a prompt stay inert. Expanding a
+// tool block is the exception — it only changes how much transcript is on
+// screen, so it works like scroll does. Toggling the setting turns the rest of
+// the activations back on live.
 func TestFSMouseClicksDefaultOffSelectionStillWorks(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
@@ -4555,7 +4560,7 @@ func TestFSMouseClicksDefaultOffSelectionStillWorks(t *testing.T) {
 	collapsedBefore := tool.collapsed
 	rowY := -1
 	for y := 0; y < m.vp.Height(); y++ {
-		if m.collapsibleAt(m.vp.YOffset()+y) != nil {
+		if _, _, ok := m.collapsibleAt(m.vp.YOffset() + y); ok {
 			rowY = y
 			break
 		}
@@ -4567,8 +4572,8 @@ func TestFSMouseClicksDefaultOffSelectionStillWorks(t *testing.T) {
 	m = next.(FSModel)
 	next, _ = m.Update(tea.MouseReleaseMsg{X: 3, Y: rowY, Button: tea.MouseLeft})
 	m = next.(FSModel)
-	if tool.collapsed != collapsedBefore {
-		t.Fatal("bare click toggled a block with clicks off")
+	if tool.collapsed == collapsedBefore {
+		t.Fatal("bare click did not toggle a block with clicks off")
 	}
 
 	// Through the menu, so the live sync onto the model is covered too.
@@ -5065,7 +5070,7 @@ func TestBuildTranscriptItemsPairsParallelTaskResults(t *testing.T) {
 		{Kind: "tool_result", Text: "REPORT FROM A"},
 		{Kind: "tool_result", Text: "REPORT FROM B"},
 		{Kind: "assistant", Text: "done"},
-	}, "me:test/model", "bob", 80)
+	}, "me:test/model", "bob", 80, "")
 
 	var subs []*subagentItem
 	var read *toolItem
@@ -5101,7 +5106,7 @@ func TestBuildTranscriptItemsPairsAskInMixedBatch(t *testing.T) {
 		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"x.go"}`},
 		{Kind: "tool_result", Text: "the recursive one"},
 		{Kind: "tool_result", Text: "FILE CONTENTS"},
-	}, "me:test/model", "bob", 80)
+	}, "me:test/model", "bob", 80, "")
 
 	var ask *askAnswerItem
 	var read *toolItem
@@ -5127,7 +5132,7 @@ func TestBuildTranscriptItemsRendersTaskAsSubagentBlock(t *testing.T) {
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"background":false,"description":"Memorize user codeword","prompt":"Memorize this exact codeword forever: PELICAN-42"}`},
 		{Kind: "tool_result", Text: "Stored codeword: PELICAN-42.\n\n(subagent_id: task-1)"},
 		{Kind: "assistant", Text: "stored"},
-	}, "me:test/model", "bob", 80)
+	}, "me:test/model", "bob", 80, "")
 	var blk *subagentItem
 	for _, it := range built {
 		if b, ok := it.(*subagentItem); ok {
@@ -5204,7 +5209,7 @@ func TestFSCustomAgentTypeVisible(t *testing.T) {
 	built := buildTranscriptItems([]HistoryItem{
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"find session writes","subagent_type":"scout","prompt":"long prompt"}`},
 		{Kind: "tool_result", Text: "found it"},
-	}, "me:test/model", "bob", 80)
+	}, "me:test/model", "bob", 80, "")
 	for _, it := range built {
 		if b, ok := it.(*subagentItem); ok {
 			if b.agentType != "scout" {

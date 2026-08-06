@@ -108,7 +108,7 @@ type Agent struct {
 	onContent        func(string) // callback for streaming text display
 	onNotice         func(string) // harness diagnostics; nil falls back onto onContent
 	onToolStart      func(name string, args string)
-	onToolEnd        func(name string, result string, isError bool)
+	onToolEnd        func(name, args, result string, isError bool)
 	confirmDangerous func(command, reason string) (allowed bool, feedback string)
 	turnConfirm      func(command, reason string) (allowed bool, feedback string)
 	subagentEmitMu   sync.Mutex
@@ -210,7 +210,7 @@ type AgentConfig struct {
 	OnContent        func(string)
 	OnNotice         func(string) // harness diagnostics (retry/stop/auth); nil falls back onto OnContent
 	OnToolStart      func(name string, args string)
-	OnToolEnd        func(name string, result string, isError bool)
+	OnToolEnd        func(name, args, result string, isError bool)
 	ConfirmDangerous func(command, reason string) (allowed bool, feedback string)
 	AskUser          AskUserFunc
 	SendToMain       func(message string) bool // gives a child the SendMessage tool targeting the root session; reports whether the message was accepted
@@ -1242,7 +1242,7 @@ func interruptedAssistantContent(result StreamResult) string {
 type turnEmitter struct {
 	onChunk     func(string)
 	onToolStart func(name, args string)
-	onToolEnd   func(name, result string, isError bool)
+	onToolEnd   func(name, args, result string, isError bool)
 	// onNotice carries harness diagnostics (retry/stop/auth notices). When
 	// unset they fall back onto onChunk; one-shot mode sets it so diagnostics
 	// reach stderr instead of polluting the piped answer.
@@ -1627,14 +1627,14 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 		}
 		outcomes[i] = a.executeToolCall(ctx, tc)
 		if emit.onToolEnd != nil {
-			emit.onToolEnd(tc.Function.Name, outcomes[i].text, outcomes[i].isError)
+			emit.onToolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError)
 		}
 	}
 	wg.Wait()
 
 	for i, tc := range calls {
 		if taskToolEmit && tc.Function.Name == "Task" && emit.onToolEnd != nil {
-			emit.onToolEnd(tc.Function.Name, outcomes[i].text, outcomes[i].isError)
+			emit.onToolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError)
 		}
 		message := parallelworks.ChatMessage{
 			Role:       "tool",
@@ -2329,7 +2329,7 @@ type AgentCallbacks struct {
 	OnContent   func(string)
 	OnNotice    func(string)
 	OnToolStart func(name string, args string)
-	OnToolEnd   func(name string, result string, isError bool)
+	OnToolEnd   func(name, args, result string, isError bool)
 }
 
 // SetCallbacks updates the agent's event callbacks.
@@ -2775,7 +2775,7 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			onToolStart: func(name, args string) {
 				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args})
 			},
-			onToolEnd: func(name, result string, isError bool) {
+			onToolEnd: func(name, _, result string, isError bool) {
 				send(AgentStreamEvent{Type: "tool_end", Name: name, Result: result, IsError: isError})
 			},
 		}
