@@ -1627,10 +1627,10 @@ func TestFSResumePickerNoModelFetchesModels(t *testing.T) {
 	}
 }
 
-// Esc during a running turn recalls the most recent queued message to the
-// composer instead of interrupting — the ecosystem-standard behavior, and what
-// keeps a queued message from stranding.
-func TestEscRecallsQueuedMessage(t *testing.T) {
+// Esc during a running turn interrupts it without touching the queue: the
+// queued messages submit as the next turn instead of being retracted into the
+// composer. Only ↑ unqueues.
+func TestEscInterruptSendsQueuedMessages(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateStreaming
@@ -1639,11 +1639,36 @@ func TestEscRecallsQueuedMessage(t *testing.T) {
 	u, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = u.(FSModel)
 
+	if got := m.textarea.Value(); got != "" {
+		t.Errorf("esc retracted a queued message into the composer: %q", got)
+	}
+	if m.state != stateStreaming || m.cur().cancelTurn == nil {
+		t.Errorf("queued message did not start the next turn; state = %d", m.state)
+	}
+	if got := m.cur().lastSent; got != "first queued" {
+		t.Errorf("sent %q, want the oldest queued message first", got)
+	}
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "second queued" {
+		t.Errorf("queue after interrupt = %v, want [second queued]", m.cur().queued)
+	}
+}
+
+// ↑ during a running turn recalls the most recent queued message to the
+// composer for editing — the unqueue gesture.
+func TestUpArrowRecallsQueuedMessage(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.state = stateStreaming
+	m.cur().queued = []string{"first queued", "second queued"}
+
+	u, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m = u.(FSModel)
+
 	if m.state != stateStreaming {
-		t.Errorf("esc interrupted the turn instead of recalling the queue; state = %d", m.state)
+		t.Errorf("↑ disturbed the running turn; state = %d", m.state)
 	}
 	if got := m.textarea.Value(); got != "second queued" {
-		t.Errorf("esc recalled %q, want the most recent queued message", got)
+		t.Errorf("↑ recalled %q, want the most recent queued message", got)
 	}
 	if len(m.cur().queued) != 1 || m.cur().queued[0] != "first queued" {
 		t.Errorf("queue after recall = %v, want [first queued]", m.cur().queued)

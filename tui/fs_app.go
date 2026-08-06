@@ -1538,15 +1538,14 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	m.state = stateReady
 	m.textarea.Focus()
 	// With nothing queued, restore the interrupted message for editing;
-	// restoring it over discarded queued text would revive a stale prompt in
-	// place of the user's newest intent.
-	if len(m.cur().queued) > 0 {
-		m.cur().queued = nil
-		m.addNotice("  (interrupted — discarded queued messages)", dimStyle)
-	} else {
+	// restoring it over queued text would revive a stale prompt in place of
+	// the user's newest intent. Queued messages survive the interrupt and
+	// submit as the next turn via nextConfirm's drain — Esc stops the turn in
+	// flight, not the messages waiting behind it (↑ recalls those instead).
+	if len(m.cur().queued) == 0 {
 		m.restoreLastSent(m.cur().lastSent)
-		m.addNotice("  (interrupted)", dimStyle)
 	}
+	m.addNotice("  (interrupted)", dimStyle)
 	m.rebuild()
 	// A surviving background child's request may still be queued; show it.
 	model, cmd := m.nextConfirm()

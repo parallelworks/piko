@@ -231,13 +231,6 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.showShortcuts = false
 			return m, nil
 		}
-		// With queued input, Esc recalls the most recent queued message to the
-		// composer rather than interrupting the turn — the ecosystem-standard
-		// behavior, and what keeps a stopped/viewed session's queue from
-		// stranding.
-		if m.state != stateReady && m.recallQueuedToInput() {
-			return m, nil
-		}
 		if m.escStopsViewedChild() {
 			m.stopSession(m.active)
 			m.rebuild()
@@ -426,10 +419,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 // recallQueuedToInput pops the viewed session's most recent queued message back
-// into an empty composer, reporting whether it did. It is the ecosystem-standard
-// Esc/up-arrow behavior: a queued message is recalled for editing rather than
-// interrupting the turn, and it is the only thing that drains a queue the turn
-// would otherwise strand.
+// into an empty composer, reporting whether it did. The up arrow is the only
+// unqueue gesture: Esc leaves the queue alone, so an interrupt still sends
+// what was queued.
 func (m *FSModel) recallQueuedToInput() bool {
 	s := m.cur()
 	if strings.TrimSpace(m.textarea.Value()) != "" || len(s.queued) == 0 {
@@ -581,8 +573,8 @@ func (m *FSModel) stopSession(idx int) {
 		m.textarea.Focus()
 	}
 	// Nothing drains a stopped session's queue, so text queued behind the turn
-	// would render under the composer forever and never send. Drop it, matching
-	// interruptTurn.
+	// would render under the composer forever and never send. An explicit stop
+	// means the user is done with this session, so drop it.
 	if len(s.queued) > 0 {
 		s.queued = nil
 		if idx == m.active {
