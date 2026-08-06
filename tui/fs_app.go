@@ -1904,6 +1904,14 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int) []t
 			open = false
 			out = append(out, &userItem{text: it.Text, who: who, fromMain: it.FromMain})
 		case "notice":
+			// The recorded notice carries the whole report because the model reads
+			// it; the child's own Task block is the transcript's record of it.
+			if n := parseSubagentNotice(it.Text); n != nil {
+				if !n.silent {
+					out = append(out, &noticeItem{text: subagentDeliveryLine(n.description, n.id, "", n.preview, n.interim), style: plainStyle})
+				}
+				continue
+			}
 			out = append(out, &noticeItem{text: "  " + strings.ReplaceAll(it.Text, "\n", "\n  "), style: dimStyle})
 		case "assistant":
 			open = true

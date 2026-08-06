@@ -38,6 +38,56 @@ func taskCallFromArgs(argsJSON string) (description, agentType string) {
 	return a.Description, a.SubagentType
 }
 
+// subagentNoticeHeads open the user-role message the harness writes when a
+// child reports back.
+var subagentNoticeHeads = map[string]bool{"Background subagent": true, "Message from subagent": true}
+
+// subagentNotice is a parsed delivery header. silent marks the interrupted
+// form, which the live path writes for the model alone — the child's own block
+// already reads interrupted — so a replay must not draw a line for it either.
+type subagentNotice struct {
+	id, description, preview string
+	interim, silent          bool
+}
+
+// parseSubagentNotice reads a "[Background subagent <id> (<desc>) completed]"
+// header; nil for any other notice, which keeps its full text.
+func parseSubagentNotice(text string) *subagentNotice {
+	head, body, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	if !strings.HasPrefix(head, "[") || !strings.HasSuffix(head, "]") {
+		return nil
+	}
+	head = head[1 : len(head)-1]
+	kind, rest, found := strings.Cut(head, " subagent ")
+	if !found || !subagentNoticeHeads[kind+" subagent"] {
+		return nil
+	}
+	id, rest, found := strings.Cut(rest, " (")
+	if !found {
+		return nil
+	}
+	// A spawner-chosen description may hold its own parentheses, so the header's
+	// closer is the last one, not the first.
+	end := strings.LastIndex(rest, ")")
+	if end < 0 {
+		return nil
+	}
+	n := &subagentNotice{
+		id:          id,
+		description: rest[:end],
+		interim:     kind == "Message from",
+		silent:      strings.Contains(rest[end+1:], "was interrupted"),
+	}
+	// The closing "(pass <id> as task_id …)" line is addressed to the model, and
+	// is the whole body when an interrupted child returned no report.
+	lines := strings.Split(body, "\n")
+	if k := len(lines); k > 0 && strings.HasPrefix(strings.TrimSpace(lines[k-1]), "(pass ") {
+		body = strings.Join(lines[:k-1], "\n")
+	}
+	n.preview = firstNonEmptyLine(body, 70)
+	return n
+}
+
 // firstNonEmptyLine clips a report to its first non-blank line.
 func firstNonEmptyLine(text string, max int) string {
 	for line := range strings.SplitSeq(text, "\n") {

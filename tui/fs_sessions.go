@@ -290,6 +290,12 @@ func (m *FSModel) applySubagentDelivered(id, description, preview string, interi
 	if s := m.sessionByID[id]; s != nil {
 		color = s.color
 	}
+	m.appendToRoot(&noticeItem{text: subagentDeliveryLine(description, id, color, preview, interim), style: plainStyle})
+}
+
+// subagentDeliveryLine marks a child's report entering the main conversation.
+// A resume rebuilds it from the recorded notice, so both paths share it.
+func subagentDeliveryLine(description, id, color, preview string, interim bool) string {
 	name := styledAgentName(description, id, color)
 	label := dimStyle.Render("  ↳ ") + name + dimStyle.Render(" reported back")
 	if interim {
@@ -298,7 +304,7 @@ func (m *FSModel) applySubagentDelivered(id, description, preview string, interi
 	if preview != "" {
 		label += dimStyle.Render(": " + sanitizeLabel(preview))
 	}
-	m.appendToRoot(&noticeItem{text: label, style: plainStyle})
+	return label
 }
 
 // markSubagentsInterrupted reflects a cancellation onto running children so
