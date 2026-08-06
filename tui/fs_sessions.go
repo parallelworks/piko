@@ -35,6 +35,7 @@ type agentSession struct {
 	activity     string    // switcher activity line ("reading foo.go", "idle", "Done (...)")
 	todos        []todoRow // this agent's working plan, pinned above the composer
 	taskRunning  bool      // a subagent's initial Task is still running
+	failed       bool      // the last run ended in error; the switcher paints the activity in errorStyle
 	background   bool      // task detached from the spawning turn; a root interrupt does not stop it
 	producedText bool      // the running turn committed assistant text (else the empty-response notice)
 	fromHistory  bool      // child transcript is rebuilt from ConversationHistory on switch-in
@@ -149,6 +150,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 	if s, exists := m.sessionByID[id]; exists {
 		// A resumed child runs again: reopen its session and block.
 		s.taskRunning = true
+		s.failed = false
 		s.activity = "resuming…"
 		s.dirty = true
 		s.background = background
@@ -227,6 +229,7 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 	if child := m.session(id); child != nil {
 		desc = child.name
 		child.taskRunning = false
+		child.failed = isError
 		status := "Done"
 		if isError {
 			status = "Failed"

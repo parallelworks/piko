@@ -4287,6 +4287,20 @@ func TestFSSubagentFailureUsesFailedLabels(t *testing.T) {
 	if !strings.Contains(rendered, "Failed (provider overloaded)") || strings.Contains(rendered, "Done (provider overloaded)") {
 		t.Fatalf("failed task rendered as:\n%s", rendered)
 	}
+	if sw := m.switcherView(); !strings.Contains(sw, errorStyle.Render("  Failed (provider overloaded)")) {
+		t.Fatalf("switcher row does not use error style for the failure:\n%q", sw)
+	}
+
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "audit", Background: true})
+	m = next.(FSModel)
+	if s := m.sessionByID["task-1"]; s.failed {
+		t.Fatal("rerun did not clear the failed mark; the new run's activity would render in error style")
+	}
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "2 tool uses"})
+	m = next.(FSModel)
+	if sw := m.switcherView(); strings.Contains(sw, errorStyle.Render("  Done (2 tool uses)")) {
+		t.Fatalf("successful rerun still painted in error style:\n%q", sw)
+	}
 }
 
 // x on a finished child dismisses its row (it must not relabel a Done agent

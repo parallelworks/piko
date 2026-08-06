@@ -439,6 +439,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		s.events = msg.events
 		s.taskRunning = false
+		s.failed = false
 		s.assistantOpen = false
 		s.producedText = false
 		// A permission dialog or question can take the footer during the async gap
@@ -659,6 +660,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.events = nil
 		s.state = stateReady
 		s.activity = "error"
+		s.failed = true
 		s.turnStart = time.Time{}
 		s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: true})
 		if !m.isActive(msg.Session) {

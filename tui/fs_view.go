@@ -435,7 +435,11 @@ func (m FSModel) switcherView() string {
 			row += dimStyle.Render(" · " + sanitizeLabel(s.agentType))
 		}
 		if s.activity != "" {
-			row += dimStyle.Render("  " + clip(sanitizeLabel(s.activity), 60))
+			activityStyle := dimStyle
+			if s.failed {
+				activityStyle = errorStyle
+			}
+			row += activityStyle.Render("  " + clip(sanitizeLabel(s.activity), 60))
 		}
 		rows = append(rows, row)
 	}
