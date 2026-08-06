@@ -612,6 +612,7 @@ func ListSessions() ([]SessionSummary, error) {
 		}
 
 		preview := ""
+		commandFallback := ""
 		userMessages := 0
 		for _, entry := range entries {
 			msg := *entry.Message
@@ -623,17 +624,28 @@ func ListSessions() ([]SessionSummary, error) {
 				s = contentText(msg.Content)
 			}
 			if isSyntheticUserMessage(s) {
+				// A session with no typed prompt at all still previews as
+				// "/status" rather than empty.
+				if commandFallback == "" {
+					commandFallback = recordedCommandLabel(s)
+				}
 				continue
 			}
 			userMessages++
 			if preview == "" && s != "" {
-				// Collapse newlines and indentation into single spaces so a
-				// multi-line first message reads as one clean preview line.
-				preview = strings.Join(strings.Fields(s), " ")
-				if len(preview) > 80 {
-					preview = preview[:80] + "..."
-				}
+				preview = s
 			}
+		}
+		if preview == "" {
+			preview = commandFallback
+		}
+		// Collapse newlines and indentation into single spaces so a multi-line
+		// message reads as one preview line.
+		preview = strings.Join(strings.Fields(preview), " ")
+		if len(preview) > 80 {
+			// ToValidUTF8 drops the rune the byte cut lands inside, so a
+			// multi-byte preview truncates without a mojibake tail.
+			preview = strings.ToValidUTF8(preview[:80], "") + "..."
 		}
 
 		summaries = append(summaries, SessionSummary{

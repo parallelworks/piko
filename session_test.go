@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -495,6 +497,126 @@ func TestMultimodalMessageRoundTrip(t *testing.T) {
 	}
 	if len(summaries) != 1 || summaries[0].Preview != "describe [Image #1]" {
 		t.Errorf("preview should use the text part, got %+v", summaries)
+	}
+}
+
+// A session whose only user messages are recorded slash/shell commands previews
+// its first command instead of listing as an empty session.
+func TestCommandOnlySessionPreview(t *testing.T) {
+	setTestHome(t)
+
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	for _, m := range []parallelworks.ChatMessage{
+		{Role: "user", Content: "<command-input>/status</command-input>\n<command-stdout>all good</command-stdout>"},
+		{Role: "assistant", Content: "ok"},
+		{Role: "user", Content: "<command-input>/cost</command-input>\n<command-stdout>Token Usage: 0</command-stdout>"},
+	} {
+		if err := AppendMessageAs(id, m, ""); err != nil {
+			t.Fatalf("AppendMessage: %v", err)
+		}
+	}
+
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("expected 1 summary, got %d", len(summaries))
+	}
+	if got := summaries[0].Preview; got != "/status" {
+		t.Errorf("preview = %q, want the first command %q", got, "/status")
+	}
+}
+
+// A shell-only session previews the command behind its `!` prefix, matching
+// how the composer showed it when it was typed.
+func TestShellOnlySessionPreview(t *testing.T) {
+	setTestHome(t)
+
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	msg := parallelworks.ChatMessage{
+		Role:    "user",
+		Content: "<shell-input>ls -la\n  /tmp</shell-input>\n<shell-stdout>file.txt</shell-stdout>",
+	}
+	if err := AppendMessageAs(id, msg, ""); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("expected 1 summary, got %d", len(summaries))
+	}
+	if got := summaries[0].Preview; got != "! ls -la /tmp" {
+		t.Errorf("preview = %q, want the shell command", got)
+	}
+}
+
+// An over-long preview is cut at a rune boundary, so a multi-byte first message
+// never previews with a partial-rune tail.
+func TestLongPreviewTruncatesOnRuneBoundary(t *testing.T) {
+	setTestHome(t)
+
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	msg := parallelworks.ChatMessage{Role: "user", Content: strings.Repeat("あ", 60)}
+	if err := AppendMessageAs(id, msg, ""); err != nil {
+		t.Fatalf("AppendMessage: %v", err)
+	}
+
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("expected 1 summary, got %d", len(summaries))
+	}
+	got := summaries[0].Preview
+	if !utf8.ValidString(got) {
+		t.Errorf("preview = %q, want valid UTF-8", got)
+	}
+	if want := strings.Repeat("あ", 26) + "..."; got != want {
+		t.Errorf("preview = %q, want %q", got, want)
+	}
+}
+
+// A typed prompt wins over a recorded command however early the command
+// appears, since the command label is only a fallback.
+func TestTypedPromptPreferredOverCommand(t *testing.T) {
+	setTestHome(t)
+
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	for _, m := range []parallelworks.ChatMessage{
+		{Role: "user", Content: "<command-input>/status</command-input>\n<command-stdout>all good</command-stdout>"},
+		{Role: "user", Content: "what is my current balance"},
+	} {
+		if err := AppendMessageAs(id, m, ""); err != nil {
+			t.Fatalf("AppendMessage: %v", err)
+		}
+	}
+
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("expected 1 summary, got %d", len(summaries))
+	}
+	if got := summaries[0].Preview; got != "what is my current balance" {
+		t.Errorf("preview = %q, want the typed prompt", got)
 	}
 }
 

@@ -3315,6 +3315,32 @@ func (a *Agent) RecordCommandOutput(name, args, output string) {
 	})
 }
 
+// recordedCommandLabel returns the command from a recorded slash-command
+// (/status) or shell (! ls) block, or "" if text is neither.
+func recordedCommandLabel(text string) string {
+	t := strings.TrimSpace(text)
+	if cmd, ok := innerTag(t, "command-input"); ok {
+		return cmd
+	}
+	if cmd, ok := innerTag(t, "shell-input"); ok {
+		return "! " + cmd
+	}
+	return ""
+}
+
+// innerTag returns the text between <tag> and </tag> when text opens with <tag>.
+func innerTag(text, tag string) (string, bool) {
+	open := "<" + tag + ">"
+	if !strings.HasPrefix(text, open) {
+		return "", false
+	}
+	inner, _, ok := strings.Cut(text[len(open):], "</"+tag+">")
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(inner), true
+}
+
 // SearchFiles returns matches for the @ picker. A path-like query (~, /, ./,
 // ../) browses the filesystem so out-of-workspace paths like @~/Downloads are
 // discoverable; anything else fuzzy-matches the workspace file list, which is
