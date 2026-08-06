@@ -2928,7 +2928,16 @@ func TestHandleForkExplainsItself(t *testing.T) {
 		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
 	})
 	agent.modelMetadataLoaded = true
-	agent.uiSend = func(any) bool { return true }
+	forkDone := make(chan struct{}, 1)
+	agent.uiSend = func(msg any) bool {
+		if _, ok := msg.(tui.SubagentWorkQueuedMsg); ok {
+			select {
+			case forkDone <- struct{}{}:
+			default:
+			}
+		}
+		return true
+	}
 
 	out, err := handleFork(t.Context(), agent, "fix 1 and 2 in a separate pass")
 	if err != nil {
@@ -2938,6 +2947,13 @@ func TestHandleForkExplainsItself(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("fork notice missing %q:\n%s", want, out)
 		}
+	}
+	// The detached fork must finish before the test does: left running, it
+	// races later tests that swap the package-level waitForTransientStreamRetry.
+	select {
+	case <-forkDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background fork never queued its result")
 	}
 
 	// Without a TUI the fork runs inline and its result returns directly.
