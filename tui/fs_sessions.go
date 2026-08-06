@@ -145,7 +145,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 	// Sanitized at the storage point: subagentItem.render titles the block
 	// with it, and a repo-supplied type name must not smuggle control bytes
 	// into the terminal.
-	agentType = sanitizeLabel(agentType)
+	agentType = agentTypeLabel(agentType)
 	if s, exists := m.sessionByID[id]; exists {
 		// A resumed child runs again: reopen its session and block.
 		s.taskRunning = true
@@ -365,7 +365,7 @@ func (m *FSModel) populateSubagentRows() {
 		if child == nil {
 			continue
 		}
-		s := &agentSession{id: info.ID, name: sanitizeLabel(info.Description), agent: child, fromHistory: true, background: info.Background, color: info.Color, agentType: sanitizeLabel(info.AgentType)}
+		s := &agentSession{id: info.ID, name: sanitizeLabel(info.Description), agent: child, fromHistory: true, background: info.Background, color: info.Color, agentType: agentTypeLabel(info.AgentType)}
 		m.sessions = append(m.sessions, s)
 		m.sessionByID[info.ID] = s
 	}

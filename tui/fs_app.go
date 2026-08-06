@@ -1994,7 +1994,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				// Rebuild the live Task widget rather than dumping the raw
 				// call (whose args carry the whole prompt).
 				desc, agentType := taskCallFromArgs(it.ToolArgs)
-				blk := &subagentItem{description: sanitizeLabel(desc), agentType: sanitizeLabel(agentType), done: true}
+				blk := &subagentItem{description: sanitizeLabel(desc), agentType: agentTypeLabel(agentType), done: true}
 				out = append(out, blk)
 				pending = append(pending, blk)
 				continue

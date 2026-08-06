@@ -163,6 +163,16 @@ func hyperlink(uri, text string) string {
 	return ansi.SetHyperlink(uri) + text + ansi.ResetHyperlink()
 }
 
+// agentTypeLabel is the display form of a subagent type. The built-in
+// "default" type is the same general-purpose agent an untyped Task spawns, so
+// showing it as an agent name ("default(fix tests)") would only add noise.
+func agentTypeLabel(t string) string {
+	if t == "default" {
+		return ""
+	}
+	return sanitizeLabel(t)
+}
+
 // sanitizeLabel makes model-controlled text safe for UI chrome: newlines and
 // tabs flatten to spaces, and remaining control/escape characters are stripped
 // so the text cannot move the cursor or spoof other rows.

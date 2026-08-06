@@ -689,6 +689,7 @@ func TestRestrictedParentCannotMintToolsForGrandchildren(t *testing.T) {
 func TestTaskToolLabel(t *testing.T) {
 	cases := []struct{ args, want string }{
 		{`{"description":"count files","subagent_type":"scout"}`, "scout(count files)"},
+		{`{"description":"count files","subagent_type":"default"}`, "Task(count files)"},
 		{`{"description":"count files"}`, "Task(count files)"},
 		{`{"prompt":"do a very long thing that exceeds the clip boundary for sure"}`, "Task(do a very long thing that exceeds the...)"},
 		{`{"subagent_type":"scout"}`, "scout"},

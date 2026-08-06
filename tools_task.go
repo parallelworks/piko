@@ -84,7 +84,9 @@ func taskToolLabel(argsJSON string) string {
 	var a taskArgs
 	_ = json.Unmarshal([]byte(argsJSON), &a)
 	name := "Task"
-	if a.SubagentType != "" {
+	// The built-in "default" type is the same agent an untyped spawn runs, so
+	// it keeps the plain Task title instead of reading as an agent name.
+	if a.SubagentType != "" && a.SubagentType != "default" {
 		name = a.SubagentType
 	}
 	label := a.Description

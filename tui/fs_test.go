@@ -5251,6 +5251,40 @@ func TestFSCustomAgentTypeVisible(t *testing.T) {
 	t.Fatal("no Task widget in rebuilt history")
 }
 
+// The built-in "default" type is the same general-purpose agent an untyped
+// Task spawns, so it never appears as an agent name: the block stays titled
+// Task and the switcher row carries no type suffix.
+func TestFSDefaultAgentTypeHidden(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "find session writes", Color: "blue", AgentType: "default", Background: true})
+	m = next.(FSModel)
+
+	block := m.subBlocks["task-1"]
+	header := ansi.Strip(strings.Join(block.render(80), "\n"))
+	if !strings.Contains(header, "Task(find session writes)") {
+		t.Fatalf("default child not titled Task: %q", header)
+	}
+	if row := ansi.Strip(m.switcherView()); strings.Contains(row, "· default") {
+		t.Fatalf("switcher row names the default agent type: %q", row)
+	}
+
+	built := buildTranscriptItems([]HistoryItem{
+		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"find session writes","subagent_type":"default","prompt":"long prompt"}`},
+		{Kind: "tool_result", Text: "found it"},
+	}, "me:test/model", "bob", 80, "")
+	for _, it := range built {
+		if b, ok := it.(*subagentItem); ok {
+			if b.agentType != "" {
+				t.Fatalf("history rebuild kept the default agent type: %+v", b)
+			}
+			return
+		}
+	}
+	t.Fatal("no Task widget in rebuilt history")
+}
+
 // Esc while viewing a running subagent stops that child (its initial task runs
 // outside the TUI turn loop, so the state-based interrupt never covers it).
 func TestFSEscStopsViewedRunningChild(t *testing.T) {
