@@ -12,7 +12,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-var hiddenTranscriptTools = map[string]bool{"AskUserQuestion": true}
+// TodoWrite's plan pins above the composer instead; a block too would repeat it on every update.
+var hiddenTranscriptTools = map[string]bool{"AskUserQuestion": true, "TodoWrite": true}
 
 func hiddenTranscriptTool(name string) bool { return hiddenTranscriptTools[name] }
 

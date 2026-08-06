@@ -27,6 +27,7 @@ var fullscreenShortcuts = []shortcut{
 	{"ctrl+l", "to clear screen"},
 	{"esc", "to clear input"},
 	{"ctrl+o", "for verbose mode"},
+	{"ctrl+t", "to toggle todos"},
 	{"ctrl+r", "to follow output"},
 	{"ctrl+f", "to search"},
 	{"ctrl+v", "to paste images"},

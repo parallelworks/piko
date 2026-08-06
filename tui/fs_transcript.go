@@ -481,9 +481,11 @@ func callsBefore(items []transcriptItem, idx int) int {
 	return n
 }
 
-// groupableTool reports whether a call may be folded into a rollup. Edits and
-// the todo list are excluded because their body is the point; Task because a
-// viewed child emits its starts and ends in batches a run would swallow.
+// groupableTool reports whether a call may be folded into a rollup. Edits are
+// excluded because their body is the point; Task because a viewed child emits
+// its starts and ends in batches a run would swallow. TodoWrite never gets here
+// (it is hidden from the transcript) but stays listed so that reversing the
+// hiding cannot silently fold plans into a run.
 func groupableTool(name string) bool {
 	switch name {
 	case "EditFile", "WriteFile", "TodoWrite", "Task":

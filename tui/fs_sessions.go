@@ -30,13 +30,14 @@ type agentSession struct {
 	state         agentState
 	assistantOpen bool // an assistant header has rendered since the last user message
 
-	color        string // agent-type display color for the switcher dot
-	agentType    string // custom agent type the child runs as; empty for plain Task children
-	activity     string // switcher activity line ("reading foo.go", "idle", "Done (...)")
-	taskRunning  bool   // a subagent's initial Task is still running
-	background   bool   // task detached from the spawning turn; a root interrupt does not stop it
-	producedText bool   // the running turn committed assistant text (else the empty-response notice)
-	fromHistory  bool   // child transcript is rebuilt from ConversationHistory on switch-in
+	color        string    // agent-type display color for the switcher dot
+	agentType    string    // custom agent type the child runs as; empty for plain Task children
+	activity     string    // switcher activity line ("reading foo.go", "idle", "Done (...)")
+	todos        []todoRow // this agent's working plan, pinned above the composer
+	taskRunning  bool      // a subagent's initial Task is still running
+	background   bool      // task detached from the spawning turn; a root interrupt does not stop it
+	producedText bool      // the running turn committed assistant text (else the empty-response notice)
+	fromHistory  bool      // child transcript is rebuilt from ConversationHistory on switch-in
 	// dirty marks history changes made outside the TUI event stream (Task
 	// turns, compaction); switch-in reseeds only then, so local-only items
 	// (decision notices) survive idle switches.

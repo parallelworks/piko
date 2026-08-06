@@ -155,19 +155,15 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 }
 
 // inheritRuntimeState carries tool-owned runtime state that must outlive a
-// rebuild — the todo list and Bash's out-of-workspace approvals — from the
-// previous registry, mirroring how ApprovedRead/WriteDirs are threaded in. Both
-// maps are read under their own lock: a mid-session rebuild (a subagent settings
-// toggle) can race a background MCP-server disable mutating prev.
+// rebuild — Bash's out-of-workspace approvals — from the previous registry,
+// mirroring how ApprovedRead/WriteDirs are threaded in. The map is read under
+// its own lock: a mid-session rebuild (a subagent settings toggle) can race a
+// background MCP-server disable mutating prev.
 func (r *ToolRegistry) inheritRuntimeState(prev *ToolRegistry) {
 	if prev == nil {
 		return
 	}
-	oldTodo, _ := prev.tool("TodoWrite").(*TodoWriteTool)
 	oldBash, _ := prev.tool("Bash").(*BashTool)
-	if cur, ok := r.tool("TodoWrite").(*TodoWriteTool); ok && oldTodo != nil {
-		cur.adopt(oldTodo)
-	}
 	if cur, ok := r.tool("Bash").(*BashTool); ok && oldBash != nil && oldBash.approvedDirs != nil {
 		cur.approvedDirs = oldBash.approvedDirs
 	}

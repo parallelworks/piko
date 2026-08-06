@@ -95,6 +95,7 @@ func (m FSModel) footerView() (string, int) {
 		if m.state == stateStreaming || m.state == stateToolExec {
 			b.WriteString(m.activityView() + "\n")
 		}
+		b.WriteString(m.todoPanelView())
 		if m.searching {
 			b.WriteString(m.searchBarView())
 		}

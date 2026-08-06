@@ -601,6 +601,11 @@ func oneShotToolHeader(name, args string) string {
 	if name == "Task" {
 		return decorate(oneShotDotStyle.Render("●") + " " + oneShotNameStyle.Render(taskToolLabel(args)))
 	}
+	if name == "TodoWrite" {
+		// No pinned panel out here, so the plan itself is the progress line.
+		lines := append([]string{oneShotDotStyle.Render("●") + " " + oneShotNameStyle.Render("Update Todos")}, tui.RenderTodoLines(args)...)
+		return decorate(strings.Join(lines, "\n"))
+	}
 	label := oneShotNameStyle.Render(name)
 	if s := tui.SummarizeToolArgs(args); s != "" {
 		label += oneShotGutterStyle.Render("(" + s + ")")
@@ -672,7 +677,9 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 			}
 		},
 		OnToolEnd: func(name, args, result string, isError bool) {
-			if flagOutputFormat == "text" {
+			// TodoWrite's success result is a fixed acknowledgement and the plan
+			// already printed, but a rejected call still has to surface.
+			if flagOutputFormat == "text" && (isError || name != "TodoWrite") {
 				fmt.Fprintln(os.Stderr, oneShotToolResult(name, args, result, isError))
 			}
 		},

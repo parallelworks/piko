@@ -1270,7 +1270,7 @@ func TestToolRegistryConcurrentAccessSafe(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for range 500 {
-			_ = reg.tool("TodoWrite") // what inheritRuntimeState reads
+			_ = reg.tool("TodoWrite")
 		}
 	}()
 	go func() {

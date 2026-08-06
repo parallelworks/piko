@@ -51,6 +51,7 @@ type FSModel struct {
 
 	turnWord          string // status word for the current turn, picked once at turn start
 	repaintedThisTurn bool   // whether this turn already forced a stray-write repaint
+	todosHidden       bool   // ctrl+t collapsed the pinned todo panel
 
 	vp      viewport.Model
 	spinner spinner.Model
@@ -490,6 +491,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		s.activity = msg.Name
 		m.finalizeStreamingFor(s)
+		if msg.Name == "TodoWrite" {
+			// The args carry the whole list, so the panel needn't wait for the result.
+			if todos, ok := todosFromArgs(msg.Args); ok {
+				s.todos = todos
+			}
+		}
 		if hiddenTranscriptTool(msg.Name) {
 			s.lastTool = nil
 		} else {
@@ -1037,6 +1044,8 @@ func (m *FSModel) resetToRootSession() {
 	root.collapse.clear()
 	root.events, root.cancelTurn, root.activity = nil, nil, ""
 	root.draft = ""
+	// An abandoned conversation's plan must not stay pinned over the next one.
+	root.todos = nil
 	m.pendingAsk = nil // a question deferred from the abandoned conversation must not replay
 	m.sessions = []*agentSession{root}
 	m.sessionByID = map[string]*agentSession{rootSessionID: root}
@@ -1909,6 +1918,9 @@ func (m *FSModel) seedHistory(items []HistoryItem) {
 	m.cur().items = append(m.cur().items, seeded...)
 	m.cur().lastTool = nil
 	m.cur().assistantOpen = assistantOpenAfter(m.cur().items)
+	if todos, ok := todosFromHistory(items); ok {
+		m.cur().todos = todos
+	}
 }
 
 // assistantOpenAfter reports whether the transcript's tail is inside an
@@ -1961,6 +1973,11 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			a.rendered = RenderMarkdown(it.Text, width)
 			out = append(out, a)
 		case "tool_call":
+			if it.ToolName == "TodoWrite" {
+				// No block, but the result still needs a slot so later ones pair correctly.
+				pending = append(pending, &toolItem{})
+				continue
+			}
 			if hiddenTranscriptTool(it.ToolName) {
 				// The answer arrives in the following tool_result; reserve a queue
 				// slot so a mixed batch's later results still pair correctly.

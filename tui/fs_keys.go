@@ -197,6 +197,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.setVerbose(!m.verbose)
 			m.rebuildAnchored()
 			return m, nil
+		case "ctrl+t":
+			m.todosHidden = !m.todosHidden
+			return m, nil
 		case "ctrl+f":
 			m.searching = true
 			m.searchQuery = ""

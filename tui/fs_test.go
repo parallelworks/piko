@@ -5126,6 +5126,36 @@ func TestBuildTranscriptItemsPairsAskInMixedBatch(t *testing.T) {
 	}
 }
 
+// TodoWrite's plan lives in the pinned panel, so replay must emit no block for
+// it while still reserving a FIFO slot — otherwise the next tool's result binds
+// to the wrong call.
+func TestBuildTranscriptItemsSkipsTodoWrite(t *testing.T) {
+	built := buildTranscriptItems([]HistoryItem{
+		{Kind: "assistant", Text: "planning"},
+		{Kind: "tool_call", ToolName: "TodoWrite", ToolArgs: threeTodos},
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"x.go"}`},
+		{Kind: "tool_result", Text: "Todos have been modified successfully."},
+		{Kind: "tool_result", Text: "FILE CONTENTS"},
+	}, "me:test/model", "bob", 80, "")
+
+	var read *toolItem
+	for _, it := range built {
+		tl, ok := it.(*toolItem)
+		if !ok {
+			continue
+		}
+		if tl.name == "TodoWrite" {
+			t.Fatal("TodoWrite should leave no transcript block")
+		}
+		if tl.name == "ReadFile" {
+			read = tl
+		}
+	}
+	if read == nil || read.result != "FILE CONTENTS" {
+		t.Fatalf("ReadFile block = %+v, want its own result", read)
+	}
+}
+
 func TestBuildTranscriptItemsRendersTaskAsSubagentBlock(t *testing.T) {
 	built := buildTranscriptItems([]HistoryItem{
 		{Kind: "user", Text: "memorize the codeword"},
