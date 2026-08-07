@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // SendMessageTool lets a subagent surface an interim message to the main
@@ -18,6 +20,10 @@ type sendMessageArgs struct {
 }
 
 func (t *SendMessageTool) Name() string { return "SendMessage" }
+
+func (t *SendMessageTool) Header() tui.ToolHeader {
+	return tui.ToolHeader{Label: "SendMessage", Arg: "message"}
+}
 
 func (t *SendMessageTool) Description() string {
 	return "Send a short interim message to the main session that delegated this task — a load-bearing finding, a blocker, or a scope concern you can keep working past. It is delivered at the main session's next model boundary; you get no reply mid-task, and any direction arrives later as a follow-up message in this conversation. Keep working after sending. Do not use this for progress chatter or for your final summary (return that normally)."

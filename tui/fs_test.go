@@ -1286,12 +1286,53 @@ func TestFSCollapsedKeepsResult(t *testing.T) {
 		done:      true,
 		collapsed: true,
 	}
-	joined := strings.Join(tl.render(80), "\n")
-	if !strings.Contains(joined, "wrote the file") {
-		t.Errorf("collapsed block dropped the result line:\n%s", ansi.Strip(joined))
+	joined := ansi.Strip(strings.Join(tl.render(80), "\n"))
+	// The outcome row states what changed, not the tool's own acknowledgement.
+	if !strings.Contains(joined, "Wrote 30 lines") {
+		t.Errorf("collapsed block dropped the outcome row:\n%s", joined)
 	}
 	if !strings.Contains(joined, "more lines (ctrl+o)") {
 		t.Error("collapsed block missing the +N more note")
+	}
+}
+
+// Dimming the whole row would leave the words in the gutter color and let it
+// bleed back in after each bold run.
+func TestFSEditOutcomeRowIsNotDimmed(t *testing.T) {
+	tl := &toolItem{
+		name:   "EditFile",
+		args:   `{"path":"a.go","old_string":"a\nb","new_string":"x"}`,
+		result: "Edited a.go: replaced 1 occurrence(s)",
+		done:   true,
+	}
+	row := rawLineWith(strings.Join(tl.render(80), "\n"), "Added")
+	if row == "" {
+		t.Fatal("no outcome row rendered")
+	}
+	// toolResultStyle is color 8; the words must not carry it.
+	if strings.Contains(row, "\x1b[38;5;8m") {
+		t.Errorf("outcome row is dimmed:\n%q", row)
+	}
+	if !strings.Contains(row, "\x1b[1m") {
+		t.Errorf("outcome row lost its bold counts:\n%q", row)
+	}
+}
+
+// A failed edit reports "Error: ..." with a nil Go error, so isError is false
+// and only the text marks the failure.
+func TestFSFailedEditShowsItsError(t *testing.T) {
+	tl := &toolItem{
+		name:   "EditFile",
+		args:   `{"path":"a.go","old_string":"missing","new_string":"new"}`,
+		result: "Error: old_string not found in file. Make sure the string matches exactly.",
+		done:   true,
+	}
+	joined := ansi.Strip(strings.Join(tl.render(80), "\n"))
+	if !strings.Contains(joined, "Error: old_string not found") {
+		t.Errorf("failed edit hid its error:\n%s", joined)
+	}
+	if strings.Contains(joined, "Added 1 line") {
+		t.Errorf("failed edit claimed a change it did not make:\n%s", joined)
 	}
 }
 

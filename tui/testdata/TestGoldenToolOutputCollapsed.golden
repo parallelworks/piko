@@ -7,15 +7,15 @@ you
 me:test/model                                                                   
 I'll guard the parse and return the error.                                      
                                                                                 
-  ● EditFile(file_path: "config.go")                                            
+  ● Update(config.go)                                                           
+    ⎿ Added 4 lines, removed 1 line                                             
       - return cfg                                                              
       + if err != nil {                                                         
       +     return nil, err                                                     
       + }                                                                       
       + return cfg, nil                                                         
-    ⎿ ok                                                                        
                                                                                 
-  ● Bash(command: "seq 20")                                                     
+  ● Bash(seq 20)                                                                
     ⎿ line 1  (+19 lines)                                                       
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // EditFileTool performs exact string replacement in an existing file.
@@ -23,6 +25,11 @@ type editFileArgs struct {
 }
 
 func (t *EditFileTool) Name() string { return "EditFile" }
+
+// The wire name stays EditFile: permission rules and agent tool lists match on it.
+func (t *EditFileTool) Header() tui.ToolHeader {
+	return tui.ToolHeader{Label: "Update", Arg: "path"}
+}
 
 func (t *EditFileTool) Description() string {
 	return "Replace an exact string in a file. By default old_string must be unique. Set replace_all to true to replace every occurrence."

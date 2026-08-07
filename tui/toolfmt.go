@@ -17,6 +17,31 @@ var hiddenTranscriptTools = map[string]bool{"AskUserQuestion": true, "TodoWrite"
 
 func hiddenTranscriptTool(name string) bool { return hiddenTranscriptTools[name] }
 
+// ToolHeader is how a tool titles itself in the transcript: Label replaces the
+// wire name, Arg is the one argument shown bare instead of as key: "value".
+type ToolHeader struct {
+	Label string
+	Arg   string
+}
+
+// toolHeaders is process-wide so a live transcript, a resumed one and the
+// picker's preview cannot name the same tool differently.
+var toolHeaders map[string]ToolHeader
+
+// SetToolHeaders installs the registry's headers; call once before the UI renders.
+func SetToolHeaders(h map[string]ToolHeader) { toolHeaders = h }
+
+// ToolHeaderFor exposes toolHeaderFor to the non-interactive (-p) output.
+func ToolHeaderFor(name string) ToolHeader { return toolHeaderFor(name) }
+
+// toolHeaderFor defaults an unmapped tool to its wire name.
+func toolHeaderFor(name string) ToolHeader {
+	if h, ok := toolHeaders[name]; ok {
+		return h
+	}
+	return ToolHeader{Label: name}
+}
+
 func askQuestionFromArgs(argsJSON string) string {
 	var a struct {
 		Question string `json:"question"`
@@ -101,8 +126,10 @@ func firstNonEmptyLine(text string, max int) string {
 	return ""
 }
 
-// summarizeToolArgs renders a compact argument summary, omitting large/noisy fields like file contents.
-func summarizeToolArgs(argsJSON string) string {
+// summarizeToolArgs renders a compact argument summary, omitting large/noisy
+// fields like file contents. primary leads, rendered bare; the rest follow as
+// key: "value" so nothing is dropped.
+func summarizeToolArgs(primary, argsJSON string) string {
 	var m map[string]any
 	if err := json.Unmarshal([]byte(argsJSON), &m); err != nil || len(m) == 0 {
 		return ""
@@ -119,6 +146,10 @@ func summarizeToolArgs(argsJSON string) string {
 		parts = append(parts, formatArgKV(k, v))
 	}
 
+	if v, ok := m[primary]; primary != "" && ok {
+		seen[primary] = true
+		parts = append(parts, formatArgBare(primary, v))
+	}
 	// Salient keys first, in a stable order, then the rest alphabetically.
 	for _, k := range []string{"command", "pattern", "path", "file_path", "glob", "url", "query", "output_mode", "question", "header"} {
 		add(k)
@@ -146,16 +177,34 @@ func summarizeToolArgs(argsJSON string) string {
 func formatArgKV(k string, v any) string {
 	vs, ok := v.(string)
 	if !ok {
-		return fmt.Sprintf("%s: %v", k, v)
+		return fmt.Sprintf("%s: %s", k, nonStringArg(v))
 	}
-	display := fmt.Sprintf("%q", clip(strings.ReplaceAll(vs, "\n", " "), 50))
-	if k == "url" && (strings.HasPrefix(vs, "http://") || strings.HasPrefix(vs, "https://")) {
-		// Target the full URL with an OSC 8 hyperlink so cmd+click follows it.
-		// Otherwise the terminal linkifies the visible text, which ends in a
-		// truncation ellipsis and resolves to a broken link.
-		display = hyperlink(vs, display)
+	return fmt.Sprintf("%s: %s", k, linkedArg(k, vs, fmt.Sprintf("%q", clipArg(vs))))
+}
+
+// formatArgBare drops the key and the quotes. %q is what neutralises control
+// characters in the quoted form, so the bare form has to sanitize instead.
+func formatArgBare(k string, v any) string {
+	vs, ok := v.(string)
+	if !ok {
+		return nonStringArg(v)
 	}
-	return fmt.Sprintf("%s: %s", k, display)
+	return linkedArg(k, vs, sanitizeLabel(clipArg(vs)))
+}
+
+// nonStringArg renders a number, bool, array or object unquoted. %v prints the
+// strings inside an array or object verbatim, so it still has to be sanitized.
+func nonStringArg(v any) string { return sanitizeLabel(clipArg(fmt.Sprintf("%v", v))) }
+
+func clipArg(s string) string { return clip(strings.ReplaceAll(s, "\n", " "), 50) }
+
+// linkedArg targets the full URL: the terminal would otherwise linkify the
+// visible text, which ends in a truncation ellipsis and resolves to a broken link.
+func linkedArg(k, raw, display string) string {
+	if k == "url" && (strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://")) {
+		return hyperlink(raw, display)
+	}
+	return display
 }
 
 // hyperlink wraps text in an OSC 8 link so terminals make it clickable.
@@ -212,7 +261,9 @@ func Clip(s string, max int) string { return clip(s, max) }
 
 // SummarizeToolArgs renders a compact one-line tool-argument summary, for the
 // non-interactive (-p) output to match the transcript's tool header.
-func SummarizeToolArgs(argsJSON string) string { return summarizeToolArgs(argsJSON) }
+func SummarizeToolArgs(primary, argsJSON string) string {
+	return summarizeToolArgs(primary, argsJSON)
+}
 
 // clip shortens s to at most max runes, appending an ellipsis when truncated. It
 // is rune-aware so it never splits a multi-byte UTF-8 character mid-sequence.
@@ -248,16 +299,20 @@ const toolOutputTruncationMarker = "\n\n... output truncated to "
 
 // plural renders "1 file" / "3 files", with -es for sibilant nouns ("match").
 func plural(n int, noun string) string {
+	return strconv.Itoa(n) + " " + pluralNoun(n, noun)
+}
+
+// pluralNoun is plural's noun half, for styling the count separately.
+func pluralNoun(n int, noun string) string {
 	if n == 1 {
-		return "1 " + noun
+		return noun
 	}
-	suffix := "s"
 	switch {
 	case strings.HasSuffix(noun, "s"), strings.HasSuffix(noun, "x"),
 		strings.HasSuffix(noun, "ch"), strings.HasSuffix(noun, "sh"):
-		suffix = "es"
+		return noun + "es"
 	}
-	return strconv.Itoa(n) + " " + noun + suffix
+	return noun + "s"
 }
 
 // ToolSummary condenses a finished tool call to one line, for the
@@ -275,6 +330,12 @@ func toolSummary(name, args, result string, isError bool) string {
 	}
 	var s string
 	switch name {
+	case "EditFile", "WriteFile":
+		// The result reports bytes and occurrences, not lines.
+		if e := editSummary(name, args, plainText); e != "" {
+			return e
+		}
+		return summarizeToolResult(result)
 	case "ReadFile":
 		s = readFileSummary(body)
 	case "GrepSearch":

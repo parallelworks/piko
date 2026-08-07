@@ -16,7 +16,22 @@ import (
 // opt back in.
 func TestMain(m *testing.M) {
 	confirmKeyGrace = 0
+	SetToolHeaders(testToolHeaders)
 	os.Exit(m.Run())
+}
+
+// testToolHeaders stands in for the registry, which this package cannot import.
+// TestToolHeadersMatchTUITestStub in package code pins these to the real ones.
+var testToolHeaders = map[string]ToolHeader{
+	"EditFile":    {Label: "Update", Arg: "path"},
+	"WriteFile":   {Label: "Write", Arg: "path"},
+	"ReadFile":    {Label: "Read", Arg: "path"},
+	"GlobSearch":  {Label: "Glob", Arg: "pattern"},
+	"GrepSearch":  {Label: "Grep", Arg: "pattern"},
+	"Bash":        {Label: "Bash", Arg: "command"},
+	"WebFetch":    {Label: "WebFetch", Arg: "url"},
+	"Skill":       {Label: "Skill", Arg: "name"},
+	"SendMessage": {Label: "SendMessage", Arg: "message"},
 }
 
 // stubAgent is a no-op AgentRunner for exercising the TUI's view/update layer.

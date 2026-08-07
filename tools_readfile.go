@@ -41,6 +41,10 @@ type readFileArgs struct {
 
 func (t *ReadFileTool) Name() string { return "ReadFile" }
 
+func (t *ReadFileTool) Header() tui.ToolHeader {
+	return tui.ToolHeader{Label: "Read", Arg: "path"}
+}
+
 func (t *ReadFileTool) Description() string {
 	return "Read a file's contents. Returns line-numbered output. Supports offset and limit for reading specific portions of large files."
 }

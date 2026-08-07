@@ -371,8 +371,9 @@ func (t *toolItem) isCollapsed() bool          { return t.collapsed }
 func (t *toolItem) canCollapse(width int) bool { return t.collapsible(width) }
 
 func (t *toolItem) render(width int) []string {
-	header := "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(t.name)
-	if s := summarizeToolArgs(t.args); s != "" {
+	h := toolHeaderFor(t.name)
+	header := "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(h.Label)
+	if s := summarizeToolArgs(h.Arg, t.args); s != "" {
 		header += toolArgsStyle.Render("(" + s + ")")
 	}
 
@@ -387,15 +388,16 @@ func (t *toolItem) render(width int) []string {
 		diff = append(diff[:fsToolBodyLines:fsToolBodyLines], moreLinesNote(more, " (ctrl+o)"))
 	}
 
-	out := append([]string{header}, diff...)
-	if t.done {
-		// A diff already shows the change; a tool kept out of rollups is kept out
-		// because its body is the point; and a failure's body is the point too.
-		// Everything else collapses to its summary and shows full output only
-		// under ctrl+o.
+	out := []string{header}
+	if t.done && len(diff) > 0 {
+		out = append(out, t.resultGutter()+t.editOutcome())
+	}
+	out = append(out, diff...)
+	if t.done && len(diff) == 0 {
+		// A tool kept out of rollups is kept out because its body is the point,
+		// and a failure's body is the point too. Everything else collapses to its
+		// summary and shows full output only under ctrl+o.
 		switch {
-		case len(diff) > 0:
-			out = append(out, t.resultGutter()+t.resultStyle().Render(summarizeToolResult(t.result)))
 		case t.collapsed && groupableTool(t.name) && !t.isError:
 			out = append(out, t.resultGutter()+t.resultStyle().Render(t.summary()))
 		default:
@@ -406,6 +408,18 @@ func (t *toolItem) render(width int) []string {
 }
 
 func (t *toolItem) summary() string { return toolSummary(t.name, t.args, t.result, t.isError) }
+
+// editOutcome is the row above an edit's diff, returned already rendered rather
+// than wrapped in the dim result style, which would bleed through the gaps
+// between its bold runs. A failure keeps the dim (or red) styling.
+func (t *toolItem) editOutcome() string {
+	if !t.isError && !resultFailed(t.name, t.result) {
+		if s := editSummary(t.name, t.args, boldText); s != "" {
+			return s
+		}
+	}
+	return t.resultStyle().Render(summarizeToolResult(t.result))
+}
 
 // blockRef identifies a collapsible block by tool-call ordinal — a call's index
 // in conversation order, counting a rollup's members individually. run marks the

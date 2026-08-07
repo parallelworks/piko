@@ -15,6 +15,7 @@ import (
 
 	"github.com/giraffesyo/downmark"
 	downmarkhtml "github.com/giraffesyo/downmark/convert/html"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // WebFetchTool fetches content from a URL.
@@ -26,6 +27,10 @@ type webFetchArgs struct {
 }
 
 func (t *WebFetchTool) Name() string { return "WebFetch" }
+
+func (t *WebFetchTool) Header() tui.ToolHeader {
+	return tui.ToolHeader{Label: "WebFetch", Arg: "url"}
+}
 
 func (t *WebFetchTool) Description() string {
 	return "Fetch content from a URL. Returns Markdown from HTML pages and bounded text from other responses. Useful for reading documentation, APIs, or web pages."

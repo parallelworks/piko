@@ -606,8 +606,9 @@ func oneShotToolHeader(name, args string) string {
 		lines := append([]string{oneShotDotStyle.Render("●") + " " + oneShotNameStyle.Render("Update Todos")}, tui.RenderTodoLines(args)...)
 		return decorate(strings.Join(lines, "\n"))
 	}
-	label := oneShotNameStyle.Render(name)
-	if s := tui.SummarizeToolArgs(args); s != "" {
+	h := tui.ToolHeaderFor(name)
+	label := oneShotNameStyle.Render(h.Label)
+	if s := tui.SummarizeToolArgs(h.Arg, args); s != "" {
 		label += oneShotGutterStyle.Render("(" + s + ")")
 	}
 	return decorate(oneShotDotStyle.Render("●") + " " + label)
@@ -687,6 +688,8 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 	applyMainAgentDef(&agentCfg)
 	agent := NewAgent(agentCfg)
 	defer func() { _ = agent.Close(context.WithoutCancel(ctx)) }()
+
+	tui.SetToolHeaders(agent.tools.ToolHeaders())
 
 	// Restore before prepending the system prompt: SetMessages replaces the whole history and the prompt is not persisted.
 	if len(rc.resumeMessages) > 0 {
@@ -910,6 +913,8 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 		fmt.Fprintln(&bannerBuf, repoLine)
 	}
 	bannerStr := strings.TrimRight(bannerBuf.String(), "\n")
+
+	tui.SetToolHeaders(agent.tools.ToolHeaders())
 
 	cfg := tui.Config{
 		Ctx:           ctx,

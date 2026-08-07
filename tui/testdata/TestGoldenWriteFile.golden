@@ -2,21 +2,21 @@
 me:test/model                                                                   
 I'll guard the parse and return the error.                                      
                                                                                 
-  ● EditFile(file_path: "config.go")                                            
+  ● Update(config.go)                                                           
+    ⎿ Added 4 lines, removed 1 line                                             
       - return cfg                                                              
       + if err != nil {                                                         
       +     return nil, err                                                     
       + }                                                                       
       + return cfg, nil                                                         
-    ⎿ ok                                                                        
                                                                                 
-  ● WriteFile(path: "greet.go")                                                 
+  ● Write(greet.go)                                                             
+    ⎿ Wrote 5 lines to greet.go                                                 
       1  package main                                                           
       2                                                                         
       3  func greet() {                                                         
       4      println("hi")                                                      
       5  }                                                                      
-    ⎿ Wrote 5 lines                                                             
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────

@@ -490,7 +490,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil || s.events == nil {
 			return m, nil
 		}
-		s.activity = msg.Name
+		s.activity = toolHeaderFor(msg.Name).Label
 		m.finalizeStreamingFor(s)
 		if msg.Name == "TodoWrite" {
 			// The args carry the whole list, so the panel needn't wait for the result.

@@ -95,6 +95,72 @@ func renderEditDiff(toolName, argsJSON string, width, startLine int) string {
 	return b.String()
 }
 
+// plainText is the no-op emphasis, for callers that style the whole row.
+func plainText(s string) string { return s }
+
+func boldText(s string) string { return boldStyle.Render(s) }
+
+// editSummary is the one-line outcome under an edit tool's header, counting the
+// whole edit rather than the capped diff below it. Rows that are dimmed as a
+// whole pass plainText for emph: a styled run inside a styled string lets the
+// outer color back in after it.
+func editSummary(toolName, argsJSON string, emph func(string) string) string {
+	count := func(n int) string { return emph(strconv.Itoa(n)) + " " + pluralNoun(n, "line") }
+
+	switch toolName {
+	case "EditFile":
+		var a struct {
+			OldString string `json:"old_string"`
+			NewString string `json:"new_string"`
+		}
+		if json.Unmarshal([]byte(argsJSON), &a) != nil {
+			return ""
+		}
+		added, removed := lineDelta(splitLines(a.OldString), splitLines(a.NewString))
+		switch {
+		case added > 0 && removed > 0:
+			return "Added " + count(added) + ", removed " + count(removed)
+		case added > 0:
+			return "Added " + count(added)
+		case removed > 0:
+			return "Removed " + count(removed)
+		}
+		return ""
+	case "WriteFile":
+		var a struct {
+			Path string `json:"path"`
+			// A pointer separates a missing argument from a deliberate empty file.
+			Content *string `json:"content"`
+		}
+		if json.Unmarshal([]byte(argsJSON), &a) != nil || a.Content == nil {
+			return ""
+		}
+		s := "Wrote " + count(len(splitLines(*a.Content)))
+		if a.Path != "" {
+			s += " to " + emph(sanitizeLabel(a.Path))
+		}
+		return s
+	}
+	return ""
+}
+
+// GetOpCodes, not GetGroupedOpCodes: the grouped form windows to the context
+// radius and would undercount an edit spanning several hunks.
+func lineDelta(oldLines, newLines []string) (added, removed int) {
+	for _, op := range difflib.NewMatcher(oldLines, newLines).GetOpCodes() {
+		switch op.Tag {
+		case 'd':
+			removed += op.I2 - op.I1
+		case 'i':
+			added += op.J2 - op.J1
+		case 'r':
+			removed += op.I2 - op.I1
+			added += op.J2 - op.J1
+		}
+	}
+	return added, removed
+}
+
 type diffBuilder struct {
 	pal   diffPalette
 	limit int

@@ -15,7 +15,7 @@
       log.go:9:zerolog                                                          
       log.go:9:zerolog                                                          
                                                                                 
-  ● Bash(command: "go vet ./...")                                               
+  ● Bash(go vet ./...)                                                          
     ⎿ ok                                                                        
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

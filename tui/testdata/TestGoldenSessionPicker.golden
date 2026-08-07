@@ -8,7 +8,7 @@ you
 me:test/model                                                                   
 I'll guard the parse and return the error.                                      
                                                                                 
-  ● EditFile(file_path: "config.go")                                            
+  ● Update(config.go)                                                           
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 Resume a previous session

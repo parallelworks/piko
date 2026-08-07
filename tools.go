@@ -197,6 +197,21 @@ func (r *ToolRegistry) AddTools(tools []ToolImpl) {
 	}
 }
 
+// headerProvider is optional; a tool without it keeps its wire name.
+type headerProvider interface{ Header() tui.ToolHeader }
+
+// ToolHeaders collects each tool's transcript header. The TUI cannot gather them
+// itself: this package already imports tui.
+func (r *ToolRegistry) ToolHeaders() map[string]tui.ToolHeader {
+	out := map[string]tui.ToolHeader{}
+	for _, t := range r.snapshot() {
+		if h, ok := t.(headerProvider); ok {
+			out[t.Name()] = h.Header()
+		}
+	}
+	return out
+}
+
 // has reports whether a tool is registered, under the registry lock.
 func (r *ToolRegistry) has(name string) bool {
 	r.mu.RLock()

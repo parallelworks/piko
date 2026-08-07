@@ -1,8 +1,9 @@
 > add error handling to the config loader                                     
+      + }                                                                       
       + return cfg, nil                                                         
-    ⎿ ok                                                                        
                                                                                 
-  ● WriteFile                                                                   
+  ● Write                                                                       
+    ⎿ Wrote 30 lines                                                            
        1  line                                                                  
        2  line                                                                  
        3  line                                                                  
@@ -16,7 +17,6 @@
       11  line                                                                  
       12  line                                                                  
       … +18 more lines (ctrl+o)                                                 
-    ⎿ wrote the file                                                            
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // WriteFileTool writes content to a file, creating parent directories as needed.
@@ -21,6 +23,10 @@ type writeFileArgs struct {
 }
 
 func (t *WriteFileTool) Name() string { return "WriteFile" }
+
+func (t *WriteFileTool) Header() tui.ToolHeader {
+	return tui.ToolHeader{Label: "Write", Arg: "path"}
+}
 
 func (t *WriteFileTool) Description() string {
 	return "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Parent directories are created automatically."

@@ -1,22 +1,22 @@
 > add error handling to the config loader                                     
 I'll guard the parse and return the error.                                      
                                                                                 
-  ● EditFile(file_path: "config.go")                                            
+  ● Update(config.go)                                                           
+    ⎿ Added 4 lines, removed 1 line                                             
       - return cfg                                                              
       + if err != nil {                                                         
       +     return nil, err                                                     
       + }                                                                       
       + return cfg, nil                                                         
-    ⎿ ok                                                                        
                                                                                 
-  ● EditFile(path: "a.go")                                                      
+  ● Update(a.go)                                                                
+    ⎿ Added 3 lines                                                             
       41    func load() {                                                       
       42  +     if err != nil {                                                 
       43  +         return err                                                  
       44  +     }                                                               
       45        return cfg                                                      
       46    }                                                                   
-    ⎿ ok                                                                        
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────

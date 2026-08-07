@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // GlobTool searches for files matching a glob pattern.
@@ -25,6 +26,10 @@ type globArgs struct {
 }
 
 func (t *GlobTool) Name() string { return "GlobSearch" }
+
+func (t *GlobTool) Header() tui.ToolHeader {
+	return tui.ToolHeader{Label: "Glob", Arg: "pattern"}
+}
 
 func (t *GlobTool) Description() string {
 	return "Find files matching a glob pattern (e.g. \"**/*.go\", \"src/**/*.ts\", \"*.{json,yaml}\"). Returns matching file paths relative to the search directory, most recently modified first."

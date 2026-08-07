@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // BashTool executes shell commands in the workspace directory.
@@ -53,6 +54,10 @@ func (b *boundedCommandOutput) Len() int      { return b.buf.Len() }
 func (b *boundedCommandOutput) Bytes() []byte { return b.buf.Bytes() }
 
 func (t *BashTool) Name() string { return "Bash" }
+
+func (t *BashTool) Header() tui.ToolHeader {
+	return tui.ToolHeader{Label: "Bash", Arg: "command"}
+}
 
 func (t *BashTool) Description() string {
 	return "Execute a bash command in the workspace directory. Returns stdout, stderr, and exit code. Use this for running build commands, tests, git operations, and other shell tasks."

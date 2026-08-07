@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 func TestParseCommandFile(t *testing.T) {
@@ -359,6 +361,7 @@ func TestOneShotToolRendering(t *testing.T) {
 	if got := oneShotToolHeader("Task", `{"description":"count files","subagent_type":"scout"}`); got != "● scout(count files)" {
 		t.Errorf("Task header = %q", got)
 	}
+	// No headers installed: an unmapped tool keeps its wire name and key: "value".
 	if got := oneShotToolHeader("ReadFile", `{"path":"x.go"}`); got != `● ReadFile(path: "x.go")` {
 		t.Errorf("ReadFile header = %q", got)
 	}
@@ -379,6 +382,24 @@ func TestOneShotToolRendering(t *testing.T) {
 		t.Error("tty header should carry color codes")
 	}
 	oneShotColor = false
+}
+
+// -p heads its blocks from the same declarations as the transcript.
+func TestOneShotToolHeaderUsesRegistryHeaders(t *testing.T) {
+	oneShotColor = false
+	reg := NewToolRegistry(ToolRegistryConfig{
+		Workspace: t.TempDir(),
+		Engine:    permissions.NewEngine(permissions.ModeBypass, nil),
+	})
+	tui.SetToolHeaders(reg.ToolHeaders())
+	t.Cleanup(func() { tui.SetToolHeaders(nil) })
+
+	if got := oneShotToolHeader("ReadFile", `{"path":"x.go"}`); got != "● Read(x.go)" {
+		t.Errorf("ReadFile header = %q, want ● Read(x.go)", got)
+	}
+	if got := oneShotToolHeader("EditFile", `{"path":"x.go"}`); got != "● Update(x.go)" {
+		t.Errorf("EditFile header = %q, want ● Update(x.go)", got)
+	}
 }
 
 func TestJSONOutputReportsActivatedSkills(t *testing.T) {

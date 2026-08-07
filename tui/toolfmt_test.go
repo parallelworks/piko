@@ -10,29 +10,63 @@ import (
 
 func TestSummarizeToolArgs(t *testing.T) {
 	tests := []struct {
-		name string
-		in   string
-		want string
+		name    string
+		primary string
+		in      string
+		want    string
 	}{
-		{"grep priority order", `{"output_mode":"count","pattern":"admin"}`, `pattern: "admin", output_mode: "count"`},
-		{"command", `{"command":"git status"}`, `command: "git status"`},
-		{"omits content", `{"path":"a.txt","content":"a very long file body that should not appear"}`, `path: "a.txt"`},
-		{"ask user question", `{"question":"Pick one","header":"Choice","multiSelect":true,"options":[{"label":"A","description":"first"}]}`, `question: "Pick one", header: "Choice", multiSelect: true`},
-		{"empty", `{}`, ""},
-		{"invalid json", `not json`, ""},
+		{"grep priority order", "", `{"output_mode":"count","pattern":"admin"}`, `pattern: "admin", output_mode: "count"`},
+		{"command", "", `{"command":"git status"}`, `command: "git status"`},
+		{"omits content", "", `{"path":"a.txt","content":"a very long file body that should not appear"}`, `path: "a.txt"`},
+		{"ask user question", "", `{"question":"Pick one","header":"Choice","multiSelect":true,"options":[{"label":"A","description":"first"}]}`, `question: "Pick one", header: "Choice", multiSelect: true`},
+		{"empty", "", `{}`, ""},
+		{"invalid json", "", `not json`, ""},
+
+		// The headline argument reads bare, the way Claude Code heads a block.
+		{"bare primary", "path", `{"path":"config.go"}`, "config.go"},
+		{"bare primary keeps the rest", "path", `{"path":"agent.go","limit":20}`, `agent.go, limit: 20`},
+		{"bare primary leads", "pattern", `{"path":"cmd","pattern":"handleFoo"}`, `handleFoo, path: "cmd"`},
+		{"bare command", "command", `{"command":"ls -1"}`, "ls -1"},
+		{"primary absent falls back", "path", `{"command":"ls -1"}`, `command: "ls -1"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := summarizeToolArgs(tt.in); got != tt.want {
-				t.Errorf("summarizeToolArgs(%s) = %q, want %q", tt.in, got, tt.want)
+			if got := summarizeToolArgs(tt.primary, tt.in); got != tt.want {
+				t.Errorf("summarizeToolArgs(%q, %s) = %q, want %q", tt.primary, tt.in, got, tt.want)
 			}
 		})
 	}
 }
 
+// The bare form has no %q to neutralise control characters, so it must sanitize.
+func TestSummarizeToolArgsBareSanitizes(t *testing.T) {
+	// \u001b keeps the JSON valid; the decoded value carries a real escape.
+	got := summarizeToolArgs("path", `{"path":"a\u001b[31mred\nnext.go"}`)
+	if strings.ContainsAny(got, "\x1b\n") {
+		t.Errorf("bare argument leaked a control character: %q", got)
+	}
+	if !strings.Contains(got, "red") || !strings.Contains(got, "next.go") {
+		t.Errorf("sanitizing should strip the escape, not the text: %q", got)
+	}
+}
+
+// %v prints the strings inside an array or object verbatim, so a non-string
+// argument needs the same sanitizing a string one gets.
+func TestSummarizeToolArgsSanitizesNonStringArgs(t *testing.T) {
+	for _, in := range []string{
+		`{"path":["a\u001b[31mred"]}`,
+		`{"path":{"k":"v\u001b[2J"}}`,
+		`{"command":"ls","extra":["x\u001b[2J"]}`,
+	} {
+		if got := summarizeToolArgs("path", in); strings.ContainsRune(got, 0x1b) {
+			t.Errorf("summarizeToolArgs(%s) leaked an escape: %q", in, got)
+		}
+	}
+}
+
 func TestSummarizeToolArgsHyperlinkURL(t *testing.T) {
 	longURL := "https://example.com/very/long/path/segment/that/exceeds/the/fifty/rune/display/budget?q=1"
-	got := summarizeToolArgs(`{"url":` + `"` + longURL + `"}`)
+	got := summarizeToolArgs("", `{"url":`+`"`+longURL+`"}`)
 
 	if !strings.Contains(got, ansi.SetHyperlink(longURL)) {
 		t.Errorf("expected OSC 8 hyperlink targeting full URL, got %q", got)

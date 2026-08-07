@@ -119,11 +119,11 @@ func TestAppendToolBlockGrouping(t *testing.T) {
 // resume would redraw a conversation differently from how it was watched.
 func TestRollupLiveAndReplayAgree(t *testing.T) {
 	calls := [][3]string{
-		{"ReadFile", `{"file_path":"a.go"}`, "     1\tpackage a\n"},
+		{"ReadFile", `{"path":"a.go"}`, "     1\tpackage a\n"},
 		{"GrepSearch", `{"pattern":"x"}`, "a.go\nb.go"},
 		{"Bash", `{"command":"ls"}`, "a.go"},
-		{"EditFile", `{"file_path":"a.go","old_string":"a","new_string":"b"}`, "Edited a.go: replaced 1 occurrence(s)"},
-		{"ReadFile", `{"file_path":"b.go"}`, "     1\tpackage b\n"},
+		{"EditFile", `{"path":"a.go","old_string":"a","new_string":"b"}`, "Edited a.go: replaced 1 occurrence(s)"},
+		{"ReadFile", `{"path":"b.go"}`, "     1\tpackage b\n"},
 		{"GrepSearch", `{"pattern":"y"}`, "No matches found."},
 	}
 
@@ -155,7 +155,7 @@ func TestRollupCollapsedRendersOneLine(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
 	m = runTools(t, m,
-		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tx\n", 40)},
+		[3]string{"ReadFile", `{"path":"a.go"}`, strings.Repeat("     1\tx\n", 40)},
 		[3]string{"GrepSearch", `{"pattern":"x"}`, strings.Repeat("hit.go\n", 30)},
 		[3]string{"Bash", `{"command":"ls"}`, strings.Repeat("out\n", 30)},
 	)
@@ -177,7 +177,7 @@ func TestRollupCollapsedRendersOneLine(t *testing.T) {
 func TestRollupShowsTheRunningCall(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
-	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"a.go"}`, "     1\tx\n"})
+	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
 	s, _ := m.Update(agentToolStartMsg{Name: "GrepSearch", Args: `{"pattern":"slow"}`})
 	m = s.(FSModel)
 
@@ -186,7 +186,7 @@ func TestRollupShowsTheRunningCall(t *testing.T) {
 	if !strings.Contains(body, "Read 1 file") {
 		t.Errorf("finished call missing from the rollup:\n%s", body)
 	}
-	if !strings.Contains(body, `GrepSearch(pattern: "slow")`) {
+	if !strings.Contains(body, `Grep(slow)`) {
 		t.Errorf("running call not shown under the rollup:\n%s", body)
 	}
 }
@@ -196,7 +196,7 @@ func TestRollupShowsTheRunningCall(t *testing.T) {
 func TestRollupKeepsFailuresVisible(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
-	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"a.go"}`, "     1\tx\n"})
+	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
 	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"nope"}`})
 	m = s.(FSModel)
 	e, _ := m.Update(agentToolEndMsg{Name: "Bash", Result: "command not found", IsError: true})
@@ -216,7 +216,7 @@ func TestCtrlOTogglesVerboseTranscriptWide(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
 	m = runTools(t, m,
-		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tx\n", 20)},
+		[3]string{"ReadFile", `{"path":"a.go"}`, strings.Repeat("     1\tx\n", 20)},
 		[3]string{"GrepSearch", `{"pattern":"x"}`, strings.Repeat("hit.go\n", 20)},
 	)
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
@@ -249,7 +249,7 @@ func TestVerboseSeedsNewBlocksExpanded(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
-	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tx\n", 20)})
+	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, strings.Repeat("     1\tx\n", 20)})
 
 	if tl := m.cur().lastTool; tl == nil || tl.collapsed {
 		t.Fatalf("block appended under verbose should be expanded: %+v", tl)
@@ -260,7 +260,7 @@ func TestVerboseSeedsNewBlocksExpanded(t *testing.T) {
 // belong to the run itself.
 func TestRollupRowResolvesToOneMember(t *testing.T) {
 	g := &toolGroupItem{collapsed: true, tools: []*toolItem{
-		{name: "ReadFile", args: `{"file_path":"a.go"}`, result: "     1\tx\n", done: true, collapsed: true},
+		{name: "ReadFile", args: `{"path":"a.go"}`, result: "     1\tx\n", done: true, collapsed: true},
 		{name: "GrepSearch", args: `{"pattern":"x"}`, result: "a.go\nb.go", done: true, collapsed: true},
 	}}
 	g.render(80) // collapsed: only the rollup line
@@ -293,7 +293,7 @@ func TestRollupRowResolvesToOneMember(t *testing.T) {
 func TestInterruptFinalizesTheInFlightCall(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
-	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"a.go"}`, "     1\tx\n"})
+	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
 	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"sleep 100"}`})
 	m = s.(FSModel)
 	pending := m.cur().lastTool
@@ -316,7 +316,7 @@ func runWithRollup(t *testing.T, clicks bool) (FSModel, *toolGroupItem) {
 	m = sizedFS(t, m, 100, 40)
 	m.mouseClicks = clicks
 	m = runTools(t, m,
-		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tbody\n", 20)},
+		[3]string{"ReadFile", `{"path":"a.go"}`, strings.Repeat("     1\tbody\n", 20)},
 		[3]string{"GrepSearch", `{"pattern":"x"}`, "a.go\nb.go"},
 	)
 	m.rebuild()
@@ -353,12 +353,12 @@ func TestClickRollupExpandsOnlyThatRun(t *testing.T) {
 	m = sizedFS(t, m, 100, 40)
 	m.mouseClicks = true
 	m = runTools(t, m,
-		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tfirst run\n", 20)},
+		[3]string{"ReadFile", `{"path":"a.go"}`, strings.Repeat("     1\tfirst run\n", 20)},
 		[3]string{"GrepSearch", `{"pattern":"alpha"}`, "a.go\nb.go"},
 	)
 	m.cur().items = append(m.cur().items, &assistantItem{raw: "now the second run"})
 	m = runTools(t, m,
-		[3]string{"ReadFile", `{"file_path":"b.go"}`, strings.Repeat("     1\tsecond run\n", 20)},
+		[3]string{"ReadFile", `{"path":"b.go"}`, strings.Repeat("     1\tsecond run\n", 20)},
 		[3]string{"GrepSearch", `{"pattern":"beta"}`, "c.go\nd.go"},
 	)
 	m.rebuild()
@@ -383,7 +383,7 @@ func TestClickRollupExpandsOnlyThatRun(t *testing.T) {
 	// Opening a run reveals the calls it folded, each still on its own summary
 	// line; their full output is the next level down.
 	body := strings.Join(m.plainLines, "\n")
-	if !strings.Contains(body, `ReadFile(file_path: "a.go")`) {
+	if !strings.Contains(body, `Read(a.go)`) {
 		t.Errorf("expanding the run did not reveal its calls:\n%s", body)
 	}
 	if strings.Contains(body, "first run") {
@@ -418,7 +418,7 @@ func TestClickRollupStopsFollowingOutput(t *testing.T) {
 		m.cur().items = append(m.cur().items, &noticeItem{text: "earlier conversation", style: dimStyle})
 	}
 	m = runTools(t, m,
-		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tbody\n", 20)},
+		[3]string{"ReadFile", `{"path":"a.go"}`, strings.Repeat("     1\tbody\n", 20)},
 		[3]string{"GrepSearch", `{"pattern":"x"}`, "a.go"},
 	)
 	m.cur().items = append(m.cur().items, &noticeItem{text: "assistant wraps up", style: dimStyle})
@@ -470,7 +470,7 @@ func TestClickMemberInsideExpandedRun(t *testing.T) {
 	openRun(m, 0)
 	m.rebuild()
 
-	m = clickRow(t, m, rowOf(t, m, `ReadFile(file_path: "a.go")`))
+	m = clickRow(t, m, rowOf(t, m, `Read(a.go)`))
 
 	if g.tools[0].collapsed {
 		t.Error("clicking a call's header did not open its output")
@@ -584,7 +584,7 @@ func TestPaintBackgroundSurvivesShortReset(t *testing.T) {
 // is not.
 func TestExpandedRunIsBanded(t *testing.T) {
 	g := &toolGroupItem{collapsed: true, tools: []*toolItem{
-		{name: "ReadFile", args: `{"file_path":"a.go"}`, result: "     1\tx\n", done: true, collapsed: true},
+		{name: "ReadFile", args: `{"path":"a.go"}`, result: "     1\tx\n", done: true, collapsed: true},
 		{name: "Bash", args: `{"command":"ls"}`, result: "a.go", done: true, collapsed: true},
 	}}
 	const width = 40
@@ -731,7 +731,7 @@ func childViewing(t *testing.T, hist []HistoryItem) (FSModel, *stubAgent) {
 
 var oneReadHistory = []HistoryItem{
 	{Kind: "user", Text: "audit", FromMain: true},
-	{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"file_path":"config.go"}`},
+	{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"config.go"}`},
 	{Kind: "tool_result", Text: "     1\tUNIQUEBODY\n     2\tmore\n"},
 }
 
@@ -819,7 +819,7 @@ func TestReseedKeepsExpansionAcrossSwitchIn(t *testing.T) {
 func TestReseedKeepsFailuresOutOfTheTally(t *testing.T) {
 	m, _ := childViewing(t, []HistoryItem{
 		{Kind: "user", Text: "audit", FromMain: true},
-		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"file_path":"a.go"}`},
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"a.go"}`},
 		{Kind: "tool_result", Text: "     1\tbody\n"},
 		{Kind: "tool_call", ToolName: "Bash", ToolArgs: `{"command":"go test ./..."}`},
 		{Kind: "tool_result", Text: "--- FAIL: TestFoo\nFAIL\tpkg\n\nExit code: 1"},
@@ -874,7 +874,7 @@ func TestRollupKeepsInBandFailuresVisible(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 40)
 	m = runTools(t, m,
-		[3]string{"ReadFile", `{"file_path":"a.go"}`, "     1\tx\n"},
+		[3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"},
 		[3]string{"Bash", `{"command":"go test ./..."}`, "--- FAIL: TestFoo\nFAIL\tpkg\n\nExit code: 1"},
 		[3]string{"WebFetch", `{"url":"https://x"}`, "HTTP 500: Internal Server Error"},
 	)
@@ -901,7 +901,7 @@ func TestClickErrorMemberKeepsTheRunClosed(t *testing.T) {
 	m.mouseClicks = true
 	m = runTools(t, m,
 		[3]string{"Bash", `{"command":"go test ./..."}`, strings.Repeat("FAIL\tpkg\n", 20) + "\nExit code: 1"},
-		[3]string{"ReadFile", `{"file_path":"a.go"}`, "     1\tx\n"},
+		[3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"},
 	)
 	g := rollupIn(t, m)
 
@@ -945,7 +945,7 @@ func TestCtrlOKeepsTheScrolledPosition(t *testing.T) {
 	m = sizedFS(t, m, 100, 24)
 	// The runs sit above the anchor, so expanding them is what moves its row.
 	m = runTools(t, m,
-		[3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tbody\n", 40)},
+		[3]string{"ReadFile", `{"path":"a.go"}`, strings.Repeat("     1\tbody\n", 40)},
 		[3]string{"GrepSearch", `{"pattern":"x"}`, strings.Repeat("hit.go\n", 40)},
 	)
 	for i := range 30 {
@@ -993,12 +993,12 @@ func TestNonGroupableBodyIsCappedWhenCollapsed(t *testing.T) {
 func TestResetDropsCollapseChoices(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
-	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"a.go"}`, strings.Repeat("     1\tbody\n", 40)})
+	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, strings.Repeat("     1\tbody\n", 40)})
 	openCall(m, 0)
 	m.rebuild()
 
 	m.resetToRootSession()
-	m = runTools(t, m, [3]string{"ReadFile", `{"file_path":"b.go"}`, strings.Repeat("     1\tbody\n", 40)})
+	m = runTools(t, m, [3]string{"ReadFile", `{"path":"b.go"}`, strings.Repeat("     1\tbody\n", 40)})
 	m.rebuild()
 
 	if !loneToolIn(t, m).collapsed {
@@ -1016,7 +1016,7 @@ func TestCompactingReseedDropsStaleChoices(t *testing.T) {
 
 	childAgent.convHistory = []HistoryItem{
 		{Kind: "user", Text: "summary of the work so far", FromMain: true},
-		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"file_path":"z.go"}`},
+		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"z.go"}`},
 		{Kind: "tool_result", Text: strings.Repeat("     1\tAFTERCOMPACT\n", 40)},
 	}
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "ReadFile"})
@@ -1059,7 +1059,7 @@ func TestClickRollupClosesAnOpenedMember(t *testing.T) {
 	if g.collapsed {
 		t.Fatal("first click should open the run")
 	}
-	m = clickRow(t, m, rowOf(t, m, `ReadFile(file_path: "a.go")`))
+	m = clickRow(t, m, rowOf(t, m, `Read(a.go)`))
 	if g.tools[0].collapsed {
 		t.Fatal("clicking a call inside the run should open it")
 	}

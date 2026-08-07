@@ -2,6 +2,7 @@ package tui
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -217,6 +218,55 @@ func TestRenderEditDiffTheme(t *testing.T) {
 	}
 	if ctx := diffLine(light, "ctx"); bgRe.MatchString(ctx) {
 		t.Errorf("context line should have no background:\n%q", ctx)
+	}
+}
+
+func TestEditSummary(t *testing.T) {
+	tests := []struct {
+		name string
+		tool string
+		args string
+		want string
+	}{
+		{"replace counts both sides", "EditFile", editArgs(t, "a\nb\nc", "x\ny\nz"), "Added 3 lines, removed 3 lines"},
+		{"singular reads naturally", "EditFile", editArgs(t, "a", "b"), "Added 1 line, removed 1 line"},
+		{"pure insertion omits removed", "EditFile", editArgs(t, "a", "a\nb\nc"), "Added 2 lines"},
+		{"pure deletion omits added", "EditFile", editArgs(t, "a\nb\nc", "a"), "Removed 2 lines"},
+		{"no change has nothing to say", "EditFile", editArgs(t, "a", "a"), ""},
+		{"write names the file", "WriteFile", writeArgs(t, "greet.go", "package main\nfunc main() {}"), "Wrote 2 lines to greet.go"},
+		{"write without a path", "WriteFile", `{"content":"one\ntwo"}`, "Wrote 2 lines"},
+		{"write of an empty file", "WriteFile", `{"path":"e.go","content":""}`, "Wrote 0 lines to e.go"},
+		// No content argument: fall back rather than claim "Wrote 0 lines".
+		{"write with no content argument", "WriteFile", `{"path":"e.go"}`, ""},
+		{"other tools have no summary", "Bash", `{"command":"ls"}`, ""},
+		{"invalid json", "EditFile", `not json`, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ansi.Strip(editSummary(tt.tool, tt.args, plainText)); got != tt.want {
+				t.Errorf("editSummary(%s) = %q, want %q", tt.tool, got, tt.want)
+			}
+		})
+	}
+}
+
+// The count carries the bold SGR; the words around it stay plain.
+func TestEditSummaryBoldsTheCount(t *testing.T) {
+	got := editSummary("EditFile", editArgs(t, "a", "b"), boldText)
+	if !strings.Contains(got, "\x1b[1m") {
+		t.Errorf("expected a bold count, got %q", got)
+	}
+}
+
+// The counts describe the whole edit, not the diff capped at maxDiffLines.
+func TestEditSummaryCountsPastTheDiffCap(t *testing.T) {
+	var b strings.Builder
+	for i := range maxDiffLines + 15 {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+	got := ansi.Strip(editSummary("EditFile", editArgs(t, "", b.String()), plainText))
+	if want := fmt.Sprintf("Added %d lines", maxDiffLines+15); got != want {
+		t.Errorf("editSummary = %q, want %q", got, want)
 	}
 }
 
