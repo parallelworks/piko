@@ -3421,8 +3421,8 @@ func TestFSBackgroundSubagentLifecycle(t *testing.T) {
 
 // lastLaunchItem finds the newest background-launch notice on a transcript.
 func lastLaunchItem(items []transcriptItem) *subagentLaunchItem {
-	for i := len(items) - 1; i >= 0; i-- {
-		if g, ok := items[i].(*subagentLaunchItem); ok {
+	for _, it := range slices.Backward(items) {
+		if g, ok := it.(*subagentLaunchItem); ok {
 			return g
 		}
 	}

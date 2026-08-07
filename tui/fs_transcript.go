@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -273,7 +274,7 @@ func (s *subagentLaunchItem) render(width int) []string {
 	if len(s.rows) == 1 {
 		noun = "agent"
 	}
-	out := []string{"  " + toolDotStyle.Render("●") + " " + boldStyle.Render(fmt.Sprintf("%d", len(s.rows))) +
+	out := []string{"  " + toolDotStyle.Render("●") + " " + boldStyle.Render(strconv.Itoa(len(s.rows))) +
 		" background " + noun + " launched " + dimStyle.Render("(↓ to manage)")}
 	for i, r := range s.rows {
 		branch := "├"

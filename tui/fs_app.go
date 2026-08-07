@@ -2045,8 +2045,8 @@ const backgroundStartedPrefix = "Started background subagent"
 // folding it into the preceding group so a batch of detached spawns rebuilds as
 // the one tree the live path drew.
 func replaceWithBackgroundLaunch(out []transcriptItem, blk *subagentItem) []transcriptItem {
-	for i := len(out) - 1; i >= 0; i-- {
-		if out[i] != transcriptItem(blk) {
+	for i, item := range slices.Backward(out) {
+		if item != transcriptItem(blk) {
 			continue
 		}
 		row := subagentLaunchRow{description: blk.description}
