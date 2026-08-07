@@ -649,26 +649,6 @@ func (a *Agent) SetSystemPrompt(prompt string) {
 	a.refreshLiveContextEstimate()
 }
 
-// InjectInstructions adds project instruction content as a user message.
-// This is separate from the system prompt to avoid provider limitations.
-func (a *Agent) InjectInstructions(content string) {
-	if content == "" {
-		return
-	}
-	a.messagesMu.Lock()
-	a.messages = append(a.messages, parallelworks.ChatMessage{
-		Role:    "user",
-		Content: content,
-	})
-	// Add a brief assistant acknowledgment so the conversation flow is natural.
-	a.messages = append(a.messages, parallelworks.ChatMessage{
-		Role:    "assistant",
-		Content: "I've read the project instructions and will follow them.",
-	})
-	a.messagesMu.Unlock()
-	a.refreshLiveContextEstimate()
-}
-
 // SetMessages replaces the message history (used for session resume);
 // activations are the session's structured skill activation records.
 func (a *Agent) SetMessages(messages []parallelworks.ChatMessage, activations []SessionSkillActivation) {
