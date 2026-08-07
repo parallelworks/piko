@@ -1,6 +1,10 @@
 package tui
 
-import "testing"
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
 
 // Rendered markdown is memoized per width so transcript reseeds don't re-run
 // glamour over every assistant message.
@@ -25,6 +29,122 @@ func TestRenderMarkdownMemoized(t *testing.T) {
 	}
 	if mdCacheWidth != 40 {
 		t.Fatal("width change did not rotate the cache")
+	}
+}
+
+var stripANSI = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func renderPlain(t *testing.T, src string, width int) string {
+	t.Helper()
+	cache, cacheWidth := mdCache, mdCacheWidth
+	t.Cleanup(func() { mdCache, mdCacheWidth = cache, cacheWidth })
+	mdCache, mdCacheWidth = map[string]string{}, 0
+	return stripANSI.ReplaceAllString(RenderMarkdown(src, width), "")
+}
+
+// Tag-like text must render literally instead of being stripped as raw HTML.
+func TestRenderMarkdownKeepsAngleBracketText(t *testing.T) {
+	plain := renderPlain(t, "The generic type is List<String> and use <br> tags.", 80)
+	for _, want := range []string{"List<String>", "<br>"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("rendered output %q lost %q", plain, want)
+		}
+	}
+}
+
+// Single newlines are how models separate lines; they must not be joined into
+// one paragraph.
+func TestRenderMarkdownPreservesSingleNewlines(t *testing.T) {
+	plain := renderPlain(t, "**Step 1:** do this\n**Step 2:** do that", 80)
+	lines := strings.Split(plain, "\n")
+	var one, two int
+	for i, ln := range lines {
+		if strings.Contains(ln, "Step 1:") {
+			one = i
+		}
+		if strings.Contains(ln, "Step 2:") {
+			two = i
+		}
+	}
+	if one == two {
+		t.Fatalf("both steps rendered on one line: %q", plain)
+	}
+}
+
+// A long line in a fenced block must wrap with every continuation still inside
+// the block's gutter, or the block's left edge goes ragged.
+func TestRenderMarkdownKeepsCodeBlockGutter(t *testing.T) {
+	const width = 60
+	long := strings.Repeat("premise design review words ", 6)
+	plain := renderPlain(t, "Prompt:\n\n```text\n"+long+"\n```", width)
+
+	var body []string
+	for ln := range strings.SplitSeq(plain, "\n") {
+		if strings.Contains(ln, "premise") {
+			body = append(body, ln)
+		}
+	}
+	if len(body) < 2 {
+		t.Fatalf("expected the long code line to wrap, got %d line(s):\n%s", len(body), plain)
+	}
+	for i, ln := range body {
+		if !strings.HasPrefix(ln, strings.Repeat(" ", codeBlockGutter)) {
+			t.Errorf("code line %d lost the gutter: %q", i, ln)
+		}
+		if w := len([]rune(ln)); w > width {
+			t.Errorf("code line %d is %d wide, want <= %d: %q", i, w, width, ln)
+		}
+	}
+}
+
+func TestWrapFencedCode(t *testing.T) {
+	// Only fenced content wraps; prose outside is glamour's job.
+	prose := strings.Repeat("x", 40)
+	if got := wrapFencedCode(prose, 20); got != prose {
+		t.Errorf("prose outside a fence was rewrapped: %q", got)
+	}
+	src := "```\n" + strings.Repeat("y", 40) + "\n```"
+	got := wrapFencedCode(src, 20)
+	for ln := range strings.SplitSeq(got, "\n") {
+		if len(ln) > 20-codeBlockGutter {
+			t.Errorf("fenced line wider than the limit: %q", ln)
+		}
+	}
+	// A width at or under the gutter leaves the content alone rather than
+	// wrapping to a nonsense limit.
+	if got := wrapFencedCode(src, codeBlockGutter); got != src {
+		t.Errorf("degenerate width altered the content: %q", got)
+	}
+}
+
+// While a fence is still open mid-stream the raw text is shown preformatted;
+// it must be wrapped, since the transcript ellipsizes overlong lines.
+func TestRenderAssistantWrapsOpenFence(t *testing.T) {
+	a := &assistantItem{raw: "```text\n" + strings.Repeat("z", 200), streaming: true}
+	renderAssistant(a, 40)
+	for ln := range strings.SplitSeq(stripANSI.ReplaceAllString(a.rendered, ""), "\n") {
+		if len([]rune(ln)) > 40 {
+			t.Fatalf("streaming line is %d wide, want <= 40: %q", len([]rune(ln)), ln)
+		}
+	}
+}
+
+func TestEscapeRawHTML(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"tag", "a <placeholder> b", `a \<placeholder> b`},
+		{"already-escaped", `a \<p> b`, `a \<p> b`},
+		{"autolink", "see <https://example.com> now", "see <https://example.com> now"},
+		{"email-autolink", "mail <a@b.com> now", "mail <a@b.com> now"},
+		{"inline-code", "use `a <b>` here", "use `a <b>` here"},
+		{"unmatched-backtick", "a ` and <b>", "a ` and \\<b>"},
+		{"fence", "```java\nList<String> xs;\n```", "```java\nList<String> xs;\n```"},
+		{"after-fence", "```\nx\n```\nuse <p>", "```\nx\n```\nuse \\<p>"},
+		{"lone-lt", "a < b", `a \< b`},
+	}
+	for _, c := range cases {
+		if got := escapeRawHTML(c.in); got != c.want {
+			t.Errorf("%s: escapeRawHTML(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
 	}
 }
 

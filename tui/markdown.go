@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/glamour/ansi"
 	"github.com/charmbracelet/glamour/styles"
+	xansi "github.com/charmbracelet/x/ansi"
 )
 
 var (
@@ -71,8 +72,16 @@ func markdownStyle(dark bool) ansi.StyleConfig {
 	cfg.Code.Suffix = ""
 	cfg.Code.Color = &codeColor
 
+	// Pinned rather than left at glamour's default so codeBlockGutter, which
+	// wrapFencedCode reserves, is guaranteed to match the real indent.
+	gutter := uint(codeBlockGutter)
+	cfg.CodeBlock.Margin = &gutter
+
 	return cfg
 }
+
+// codeBlockGutter is the left indent glamour gives fenced code blocks.
+const codeBlockGutter = 2
 
 func getMarkdownRenderer(width int) *glamour.TermRenderer {
 	if mdRenderer != nil && mdRendererWidth == width {
@@ -81,6 +90,9 @@ func getMarkdownRenderer(width int) *glamour.TermRenderer {
 	r, err := glamour.NewTermRenderer(
 		glamour.WithStyles(markdownStyle(mdDark)),
 		glamour.WithWordWrap(width),
+		// Models separate lines with single newlines expecting them to show;
+		// CommonMark soft breaks would join those lines into one paragraph.
+		glamour.WithPreservedNewLines(),
 	)
 	if err != nil {
 		return nil
@@ -123,7 +135,7 @@ func renderMarkdownUncached(content string, width int) string {
 	if r == nil {
 		return content
 	}
-	rendered, err := r.Render(content)
+	rendered, err := r.Render(wrapFencedCode(escapeRawHTML(content), width))
 	if err != nil {
 		return content
 	}
@@ -137,4 +149,89 @@ func renderMarkdownUncached(content string, width int) string {
 		}
 	}
 	return strings.Trim(strings.Join(lines, "\n"), "\n")
+}
+
+var autolinkStart = regexp.MustCompile(`^<(?:[A-Za-z][A-Za-z0-9+.-]*:[^<>\s]*|[^<>\s]+@[^<>\s]+)>`)
+
+// mapFencedLines rewrites each line with fn, which is told whether the line
+// sits inside a fenced code block. Fence markers themselves pass through.
+func mapFencedLines(content string, fn func(line string, inFence bool) string) string {
+	var b strings.Builder
+	inFence := false
+	lines := strings.Split(content, "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimLeft(line, " \t")
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			inFence = !inFence
+			b.WriteString(line)
+		} else {
+			b.WriteString(fn(line, inFence))
+		}
+		if i < len(lines)-1 {
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+// wrapFencedCode hard-wraps long lines inside fenced code blocks to the width
+// glamour leaves them. Glamour indents code lines but then word-wraps the whole
+// document, so an overlong code line breaks with its continuation at column 0
+// and the block's left edge goes ragged.
+func wrapFencedCode(content string, width int) string {
+	limit := width - codeBlockGutter
+	if limit < 1 {
+		return content
+	}
+	return mapFencedLines(content, func(line string, inFence bool) string {
+		if !inFence || xansi.StringWidth(line) <= limit {
+			return line
+		}
+		return xansi.Wrap(line, limit, "")
+	})
+}
+
+// escapeRawHTML backslash-escapes < outside code so tag-like text survives:
+// glamour strips anything goldmark parses as raw HTML, silently swallowing
+// spans like List<String> or <placeholder>. Autolinks keep their brackets.
+func escapeRawHTML(content string) string {
+	return mapFencedLines(content, func(line string, inFence bool) string {
+		if inFence {
+			return line
+		}
+		var b strings.Builder
+		escapeRawHTMLLine(&b, line)
+		return b.String()
+	})
+}
+
+func escapeRawHTMLLine(b *strings.Builder, line string) {
+	for i := 0; i < len(line); {
+		switch line[i] {
+		case '`':
+			// An inline code span runs to a matching backtick run; its contents
+			// stay verbatim, and an unmatched run is literal text.
+			n := 0
+			for i+n < len(line) && line[i+n] == '`' {
+				n++
+			}
+			if idx := strings.Index(line[i+n:], line[i:i+n]); idx >= 0 {
+				b.WriteString(line[i : i+n+idx+n])
+				i += n + idx + n
+			} else {
+				b.WriteString(line[i : i+n])
+				i += n
+			}
+		case '<':
+			if autolinkStart.MatchString(line[i:]) || (i > 0 && line[i-1] == '\\') {
+				b.WriteByte('<')
+			} else {
+				b.WriteString("\\<")
+			}
+			i++
+		default:
+			b.WriteByte(line[i])
+			i++
+		}
+	}
 }

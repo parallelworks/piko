@@ -1192,7 +1192,9 @@ func renderAssistant(a *assistantItem, w int) {
 	}
 	if a.streaming {
 		if strings.Count(a.raw, "```")%2 == 1 {
-			a.rendered = dimStyle.Render(a.raw)
+			// Wrapped, not raw: the transcript truncates overlong lines with an
+			// ellipsis, so an unwrapped dump loses everything past the margin.
+			a.rendered = dimStyle.Render(ansi.Wrap(a.raw, max(w, 1), ""))
 			return
 		}
 		// Uncached: every 30ms tick renders a strictly-longer prefix that is
