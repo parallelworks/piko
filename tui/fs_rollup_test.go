@@ -298,8 +298,7 @@ func TestInterruptFinalizesTheInFlightCall(t *testing.T) {
 	m = s.(FSModel)
 	pending := m.cur().lastTool
 
-	next, _ := m.interruptTurn()
-	m = next.(FSModel)
+	m.interruptTurn()
 
 	if !pending.done || !pending.isError {
 		t.Fatalf("interrupted call left unfinished: %+v", pending)
@@ -457,7 +456,7 @@ func TestClickRollupHeaderCollapsesAgain(t *testing.T) {
 	if g.collapsed {
 		t.Fatal("first click should expand")
 	}
-	m = clickRow(t, m, rowOf(t, m, sentence))
+	clickRow(t, m, rowOf(t, m, sentence))
 	if !g.collapsed {
 		t.Error("clicking the rollup header again should collapse the run")
 	}
