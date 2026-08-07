@@ -664,19 +664,23 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	toolUses := 0
 	var partial strings.Builder
 	ended := false
-	emitEnd := func(isError bool) {
+	emitEnd := func(isError bool, failure error) {
 		if ended {
 			return
 		}
 		ended = true
+		summary := fmt.Sprintf("%d tool uses · %s", toolUses, child.usage.StatusLine())
+		if reason := subagentFailureReason(failure, child.turnTimeout); reason != "" {
+			summary = reason + " · " + summary
+		}
 		root.emitSubagent(AgentStreamEvent{
 			Type:    "subagent_end",
 			ID:      req.ID,
-			Result:  fmt.Sprintf("%d tool uses · %s", toolUses, child.usage.StatusLine()),
+			Result:  summary,
 			IsError: isError,
 		})
 	}
-	defer func() { emitEnd(true) }()
+	defer func() { emitEnd(true, nil) }()
 
 	prev, release := child.beginTurn()
 	if prev != nil {
@@ -736,8 +740,25 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	if strings.TrimSpace(content) != "" {
 		content = scanSubagentReport(content)
 	}
-	emitEnd(err != nil)
+	emitEnd(err != nil, err)
 	return content, err
+}
+
+// subagentFailureReason renders the error that ended a child's turn as a short
+// single-line reason for its Failed row, which is the only failure surface the
+// user sees without the model relaying it. Cancellation returns "": a stop is
+// the user's own action, and the interrupt paths already label the block.
+func subagentFailureReason(err error, timeout time.Duration) string {
+	if err == nil || errors.Is(err, context.Canceled) {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		if timeout > 0 {
+			return "timed out after " + timeout.String()
+		}
+		return "timed out"
+	}
+	return tui.Clip(strings.Join(strings.Fields(err.Error()), " "), 160)
 }
 
 func (a *Agent) replaceSubagentCancel(id string, cancel context.CancelFunc) {

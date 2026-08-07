@@ -225,6 +225,9 @@ func (m *FSModel) applySubagentAction(id, action string) {
 }
 
 func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
+	// The summary can carry a provider error's text; strip control bytes before
+	// it lands in the block, the switcher row, and the child's transcript.
+	summary = sanitizeLabel(summary)
 	desc := id
 	if child := m.session(id); child != nil {
 		desc = child.name
@@ -236,6 +239,12 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 		}
 		child.activity = status + " (" + summary + ")"
 		child.dirty = true
+		if isError {
+			// The child's conversation history has no record of the turn error,
+			// so without this a failed child's view just stops mid-task. Local:
+			// reseeds from history keep it.
+			m.addNoticeTo(child, "Task failed: "+summary, errorStyle)
+		}
 		if child.id == m.activeID() {
 			m.reseedActiveFromHistory()
 		}

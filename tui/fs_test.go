@@ -4356,6 +4356,20 @@ func TestFSSubagentFailureUsesFailedLabels(t *testing.T) {
 	if sw := m.switcherView(); !strings.Contains(sw, errorStyle.Render("  Failed (provider overloaded)")) {
 		t.Fatalf("switcher row does not use error style for the failure:\n%q", sw)
 	}
+	if n := failureNotices(m.sessionByID["task-1"]); n != 1 {
+		t.Fatalf("failure notices on the child transcript = %d, want 1", n)
+	}
+	// Entering the child reseeds its transcript from history; the failure notice
+	// is local-only and must survive, or the child's view shows a task that just
+	// stops with no explanation.
+	m.switchSession(1)
+	if m.activeID() != "task-1" {
+		t.Fatalf("switched to %q, want task-1", m.activeID())
+	}
+	if n := failureNotices(m.cur()); n != 1 {
+		t.Fatalf("failure notices after entering the child = %d, want 1", n)
+	}
+	m.switchSession(0)
 
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "audit", Background: true})
 	m = next.(FSModel)
@@ -4367,6 +4381,19 @@ func TestFSSubagentFailureUsesFailedLabels(t *testing.T) {
 	if sw := m.switcherView(); strings.Contains(sw, errorStyle.Render("  Done (2 tool uses)")) {
 		t.Fatalf("successful rerun still painted in error style:\n%q", sw)
 	}
+	if n := failureNotices(m.sessionByID["task-1"]); n != 1 {
+		t.Fatalf("failure notices after a successful rerun = %d, want the original 1", n)
+	}
+}
+
+func failureNotices(s *agentSession) int {
+	count := 0
+	for _, it := range s.items {
+		if n, ok := it.(*noticeItem); ok && strings.HasPrefix(n.text, "Task failed: ") {
+			count++
+		}
+	}
+	return count
 }
 
 // x on a finished child dismisses its row (it must not relabel a Done agent

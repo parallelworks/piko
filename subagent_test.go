@@ -198,6 +198,69 @@ func TestDeliverEmitsSubagentDelivered(t *testing.T) {
 	}
 }
 
+func TestSubagentFailureReason(t *testing.T) {
+	if got := subagentFailureReason(nil, time.Minute); got != "" {
+		t.Errorf("nil error reason = %q", got)
+	}
+	if got := subagentFailureReason(fmt.Errorf("stream error: %w", context.Canceled), time.Minute); got != "" {
+		t.Errorf("cancellation reason = %q, want none (a stop is the user's own action)", got)
+	}
+	if got := subagentFailureReason(fmt.Errorf("stream error: %w", context.DeadlineExceeded), 10*time.Minute); got != "timed out after 10m0s" {
+		t.Errorf("timeout reason = %q", got)
+	}
+	if got := subagentFailureReason(context.DeadlineExceeded, 0); got != "timed out" {
+		t.Errorf("timeout reason without a limit = %q", got)
+	}
+	if got := subagentFailureReason(errors.New("api error\n  status 500\n"), 0); got != "api error status 500" {
+		t.Errorf("multi-line error reason = %q, want it flattened", got)
+	}
+	long := strings.Repeat("x", 500)
+	if got := subagentFailureReason(errors.New(long), 0); len([]rune(got)) > 160 {
+		t.Errorf("long error reason not clipped: %d runes", len([]rune(got)))
+	}
+}
+
+// A child whose turn errors ends its task block with the reason, not just the
+// bare usage counts: the Failed row is the only failure surface the user sees
+// without the model relaying it.
+func TestSubagentEndEventCarriesFailureReason(t *testing.T) {
+	setTestHome(t)
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient("http://127.0.0.1:0"), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
+	})
+	parent.modelMetadataLoaded = true
+	// A tool-calling mode of "none" fails the child's turn deterministically
+	// before any request leaves the process.
+	parent.toolCallingModes = map[string]string{"glm-4.6": "none"}
+	var events []tui.SubagentEventMsg
+	parent.uiSend = func(msg any) bool {
+		if ev, ok := msg.(tui.SubagentEventMsg); ok {
+			events = append(events, ev)
+		}
+		return true
+	}
+
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "count files"}); err == nil {
+		t.Fatal("expected the child turn to fail")
+	}
+	var end *tui.SubagentEventMsg
+	for i, ev := range events {
+		if ev.Type == "subagent_end" {
+			end = &events[i]
+		}
+	}
+	if end == nil || !end.IsError {
+		t.Fatalf("no failing subagent_end event in %+v", events)
+	}
+	if !strings.Contains(end.Summary, "does not support tool calling") {
+		t.Errorf("failure summary carries no reason: %q", end.Summary)
+	}
+	if !strings.Contains(end.Summary, "tool uses") {
+		t.Errorf("failure summary lost the usage counts: %q", end.Summary)
+	}
+}
+
 // Session-picker previews identify a session by its first real prompt; harness-
 // written user messages (shell records, delivered subagent results) neither
 // title the session nor count as its messages.
