@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -32,6 +33,7 @@ type agentSession struct {
 
 	color        string    // agent-type display color for the switcher dot
 	agentType    string    // custom agent type the child runs as; empty for plain Task children
+	started      time.Time // when the child's current delegated task began, for the finished line's duration
 	activity     string    // switcher activity line ("reading foo.go", "idle", "Done (...)")
 	todos        []todoRow // this agent's working plan, pinned above the composer
 	taskRunning  bool      // a subagent's initial Task is still running
@@ -65,6 +67,25 @@ func (m FSModel) anyAgentRunning() bool {
 		}
 	}
 	return false
+}
+
+// runningBackgroundCount is the number of detached children still on their
+// initial task, for the waiting notice's count.
+func (m FSModel) runningBackgroundCount() int {
+	n := 0
+	for _, s := range m.sessions {
+		if s.id != rootSessionID && s.background && s.taskRunning {
+			n++
+		}
+	}
+	return n
+}
+
+func backgroundAgentsLabel(n int) string {
+	if n == 1 {
+		return "1 background agent"
+	}
+	return fmt.Sprintf("%d background agents", n)
 }
 
 // reseedFromHistory resets a session's transcript state and reseeds it from
@@ -154,6 +175,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 		s.activity = "resuming…"
 		s.dirty = true
 		s.background = background
+		s.started = time.Now()
 		if agentType != "" {
 			s.agentType = agentType
 		}
@@ -163,6 +185,8 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 			if agentType != "" {
 				block.agentType = agentType
 			}
+		} else if background {
+			m.appendBackgroundLaunch(s.name, s.color)
 		}
 		return
 	}
@@ -171,6 +195,8 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 		// rather than keep showing the previous run's Done summary.
 		block.done = false
 		block.background = background
+	} else if background {
+		m.appendBackgroundLaunch(desc, color)
 	} else {
 		if root := m.session(rootSessionID); root != nil && !root.assistantOpen {
 			m.appendToRoot(&turnHeaderItem{model: root.agent.Model()})
@@ -197,6 +223,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 		background:  background,
 		color:       color,
 		agentType:   agentType,
+		started:     time.Now(),
 		activity:    "starting…",
 	}
 	m.sessions = append(m.sessions, child)
@@ -229,8 +256,16 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 	// it lands in the block, the switcher row, and the child's transcript.
 	summary = sanitizeLabel(summary)
 	desc := id
+	color := ""
+	background := false
+	var elapsed time.Duration
 	if child := m.session(id); child != nil {
 		desc = child.name
+		color = child.color
+		background = child.background
+		if !child.started.IsZero() {
+			elapsed = time.Since(child.started)
+		}
 		child.taskRunning = false
 		child.failed = isError
 		status := "Done"
@@ -250,6 +285,16 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 		}
 	}
 	block := m.subBlocks[id]
+	if block == nil && background {
+		// A background child has no block; its launch notice already stands in
+		// the transcript, so its completion is announced as its own line.
+		verb := "finished"
+		if isError {
+			verb = "failed"
+		}
+		m.appendToRoot(&noticeItem{text: subagentFinishedLine(desc, id, color, verb, elapsed), style: plainStyle})
+		return
+	}
 	if block == nil {
 		block = &subagentItem{description: desc}
 		m.subBlocks[id] = block
@@ -262,6 +307,59 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 	// here could only undo a deliberate expansion.
 	if m.activeID() == rootSessionID {
 		m.rebuild()
+	}
+}
+
+// appendBackgroundLaunch announces a detached child on the root transcript.
+// Children spawned back-to-back join the same launch group, so one batch of
+// Task calls reads as a single tree rather than a stack of blocks.
+func (m *FSModel) appendBackgroundLaunch(description, color string) {
+	root := m.session(rootSessionID)
+	if root == nil {
+		return
+	}
+	if !root.assistantOpen {
+		m.appendToRoot(&turnHeaderItem{model: root.agent.Model()})
+		root.assistantOpen = true
+	}
+	row := subagentLaunchRow{description: description, color: color}
+	if len(root.items) > 0 {
+		if group, ok := root.items[len(root.items)-1].(*subagentLaunchItem); ok {
+			group.rows = append(group.rows, row)
+			if m.activeID() == rootSessionID {
+				m.rebuild()
+			}
+			return
+		}
+	}
+	m.appendToRoot(&subagentLaunchItem{rows: []subagentLaunchRow{row}})
+}
+
+// subagentFinishedLine announces a background child's completion on the root
+// transcript: ● Agent "scan the repo" finished · 2m 59s
+func subagentFinishedLine(description, id, color, verb string, elapsed time.Duration) string {
+	dot := toolDotStyle.Render("●")
+	if verb != "finished" {
+		dot = errorStyle.Render("●")
+	}
+	line := "  " + dot + " Agent \"" + styledAgentName(description, id, color) + "\" " + verb
+	if elapsed > 0 {
+		line += dimStyle.Render(" · " + formatAgentDuration(elapsed))
+	}
+	return line
+}
+
+// formatAgentDuration renders an elapsed run time the way the finished line
+// shows it: 42s, 2m 59s, 1h 4m.
+func formatAgentDuration(d time.Duration) string {
+	d = d.Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
+	default:
+		return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
 	}
 }
 
@@ -339,17 +437,28 @@ func (m *FSModel) markSubagentsInterrupted(includeBackground bool) {
 		if s.id != rootSessionID && s.taskRunning && (includeBackground || !s.background) {
 			s.taskRunning = false
 			s.activity = "interrupted"
-			m.markSubagentBlockInterrupted(s.id)
+			m.markSubagentBlockInterrupted(s)
 		}
 	}
 }
 
 // markSubagentBlockInterrupted stops one child's task block from spinning; the
 // spinner animation only runs for blocks that are not done, so a stopped child
-// whose block stays open would freeze mid-frame.
-func (m *FSModel) markSubagentBlockInterrupted(id string) {
-	block := m.subBlocks[id]
-	if block == nil || block.done {
+// whose block stays open would freeze mid-frame. A background child has no
+// block, so the stop is recorded as its own transcript line instead.
+func (m *FSModel) markSubagentBlockInterrupted(s *agentSession) {
+	block := m.subBlocks[s.id]
+	if block == nil {
+		if s.background {
+			var elapsed time.Duration
+			if !s.started.IsZero() {
+				elapsed = time.Since(s.started)
+			}
+			m.appendToRoot(&noticeItem{text: subagentFinishedLine(s.name, s.id, s.color, "interrupted", elapsed), style: plainStyle})
+		}
+		return
+	}
+	if block.done {
 		return
 	}
 	block.done = true

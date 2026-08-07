@@ -648,7 +648,7 @@ func TestReseedKeepsUserExpandedBlocks(t *testing.T) {
 func TestSubagentEndKeepsAnOpenedTaskBlock(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 30)
-	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "audit", Background: true})
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "audit"})
 	m = next.(FSModel)
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "ReadFile"})
 	m = next.(FSModel)

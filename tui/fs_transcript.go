@@ -255,6 +255,41 @@ type collapsibleBlock interface {
 	canCollapse(width int) bool
 }
 
+// subagentLaunchItem announces the background children spawned back-to-back in
+// one turn as a single grouped notice: a count line with the switcher hint and
+// one bold description row per child. Completions arrive later as their own
+// lines, so the group only ever grows.
+type subagentLaunchItem struct {
+	rows []subagentLaunchRow
+}
+
+type subagentLaunchRow struct {
+	description string
+	color       string
+}
+
+func (s *subagentLaunchItem) render(width int) []string {
+	noun := "agents"
+	if len(s.rows) == 1 {
+		noun = "agent"
+	}
+	out := []string{"  " + toolDotStyle.Render("●") + " " + boldStyle.Render(fmt.Sprintf("%d", len(s.rows))) +
+		" background " + noun + " launched " + dimStyle.Render("(↓ to manage)")}
+	for i, r := range s.rows {
+		branch := "├"
+		if i == len(s.rows)-1 {
+			branch = "└"
+		}
+		desc := clip(r.description, max(width-6, 20))
+		name := boldStyle.Render(desc)
+		if st, ok := agentColorStyle(r.color); ok {
+			name = st.Bold(true).Render(desc)
+		}
+		out = append(out, "    "+toolGutterStyle.Render(branch)+" "+name)
+	}
+	return out
+}
+
 // subagentItem renders a delegated Task as a nested block. Collapsed (default)
 // it shows a spinner + latest action while running, or a completion summary once
 // finished. Expanded (ctrl+o / click) it shows the full live activity feed so

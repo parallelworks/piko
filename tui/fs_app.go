@@ -585,7 +585,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.textarea.Focus()
 		}
 		if !s.producedText {
-			if s.agent.PendingSubagentWork() || m.anyAgentRunning() {
+			if n := m.runningBackgroundCount(); n > 0 {
+				m.addNotice("  ✻ Waiting for "+backgroundAgentsLabel(n)+" to finish", dimStyle)
+			} else if s.agent.PendingSubagentWork() || m.anyAgentRunning() {
 				m.addNotice("  (waiting on background subagents)", dimStyle)
 			} else {
 				m.addNotice("  (empty response from model)", dimStyle)
@@ -2013,6 +2015,13 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			case *askAnswerItem:
 				b.answer = it.Text
 			case *subagentItem:
+				if strings.HasPrefix(it.Text, backgroundStartedPrefix) {
+					// The call detached: the child's record is its launch notice
+					// (plus the completion notice further down the history), not
+					// a Task block frozen on the detachment text.
+					out = replaceWithBackgroundLaunch(out, b)
+					break
+				}
 				b.summary = sanitizeLabel(firstNonEmptyLine(it.Text, 60))
 			case *toolItem:
 				b.result = it.Text
@@ -2024,6 +2033,31 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			}
 			pending = pending[1:]
 		}
+	}
+	return out
+}
+
+// backgroundStartedPrefix opens the tool result a backgrounded Task call
+// returns; it must match the detachment notice subagent.go writes.
+const backgroundStartedPrefix = "Started background subagent"
+
+// replaceWithBackgroundLaunch swaps a replayed Task block for a launch row,
+// folding it into the preceding group so a batch of detached spawns rebuilds as
+// the one tree the live path drew.
+func replaceWithBackgroundLaunch(out []transcriptItem, blk *subagentItem) []transcriptItem {
+	for i := len(out) - 1; i >= 0; i-- {
+		if out[i] != transcriptItem(blk) {
+			continue
+		}
+		row := subagentLaunchRow{description: blk.description}
+		if i > 0 {
+			if group, ok := out[i-1].(*subagentLaunchItem); ok {
+				group.rows = append(group.rows, row)
+				return append(out[:i], out[i+1:]...)
+			}
+		}
+		out[i] = &subagentLaunchItem{rows: []subagentLaunchRow{row}}
+		return out
 	}
 	return out
 }

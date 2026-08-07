@@ -3373,8 +3373,9 @@ func TestReadNextAgentEventPreservesConfirmSession(t *testing.T) {
 }
 
 // Background subagent events arrive out-of-band via SubagentEventMsg with no
-// turn channel at all; they must drive the same session/block lifecycle, and a
-// root interrupt must not mark a background child as interrupted.
+// turn channel at all; they must drive the same session lifecycle, and a root
+// interrupt must not mark a background child as interrupted. On the transcript
+// a detached child is a launch notice and, later, a finished line, never a block.
 func TestFSBackgroundSubagentLifecycle(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-8": &stubAgent{mode: "accept-edits"}}}})
 	m = sizedFS(t, m, 80, 24)
@@ -3385,8 +3386,12 @@ func TestFSBackgroundSubagentLifecycle(t *testing.T) {
 	if s == nil || !s.taskRunning || !s.background {
 		t.Fatalf("background session not created running: %+v", s)
 	}
-	if m.subBlocks["task-8"] == nil {
-		t.Fatal("no transcript block for background task")
+	if m.subBlocks["task-8"] != nil {
+		t.Fatal("background task wrongly got a transcript block")
+	}
+	launch := lastLaunchItem(m.sessions[0].items)
+	if launch == nil || len(launch.rows) != 1 || launch.rows[0].description != "long scan" {
+		t.Fatalf("no launch notice for the background task; transcript:\n%s", rootTranscriptText(m))
 	}
 
 	m.state = stateStreaming
@@ -3396,9 +3401,6 @@ func TestFSBackgroundSubagentLifecycle(t *testing.T) {
 	m = next.(FSModel)
 	if !s.taskRunning || s.activity == "interrupted" {
 		t.Error("root interrupt wrongly stopped the background child")
-	}
-	if m.subBlocks["task-8"].done {
-		t.Error("root interrupt wrongly finalized the background block")
 	}
 
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-8", Action: "GrepSearch"})
@@ -3412,8 +3414,138 @@ func TestFSBackgroundSubagentLifecycle(t *testing.T) {
 	if s.taskRunning || !strings.HasPrefix(s.activity, "Done") {
 		t.Error("background end not applied to the session")
 	}
-	if b := m.subBlocks["task-8"]; !b.done || b.summary != "5 tool uses" {
-		t.Errorf("background end not applied to the block: %+v", b)
+	if got := rootTranscriptText(m); !strings.Contains(got, `Agent "long scan" finished`) {
+		t.Errorf("no finished line for the background task:\n%s", got)
+	}
+}
+
+// lastLaunchItem finds the newest background-launch notice on a transcript.
+func lastLaunchItem(items []transcriptItem) *subagentLaunchItem {
+	for i := len(items) - 1; i >= 0; i-- {
+		if g, ok := items[i].(*subagentLaunchItem); ok {
+			return g
+		}
+	}
+	return nil
+}
+
+// rootTranscriptText renders the root session's items to plain text.
+func rootTranscriptText(m FSModel) string {
+	var lines []string
+	for _, it := range m.sessions[0].items {
+		lines = append(lines, it.render(80)...)
+	}
+	return ansi.Strip(strings.Join(lines, "\n"))
+}
+
+// Back-to-back background launches join one grouped notice; a launch after
+// other transcript activity starts a new group.
+func TestFSBackgroundLaunchGrouping(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{
+		"task-1": &stubAgent{mode: "accept-edits"},
+		"task-2": &stubAgent{mode: "accept-edits"},
+		"task-3": &stubAgent{mode: "accept-edits"},
+	}}})
+	m = sizedFS(t, m, 80, 24)
+
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan cmd", Background: true})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-2", Description: "scan pkg", Background: true})
+	m = next.(FSModel)
+
+	launch := lastLaunchItem(m.sessions[0].items)
+	if launch == nil || len(launch.rows) != 2 {
+		t.Fatalf("two spawns did not group:\n%s", rootTranscriptText(m))
+	}
+	got := ansi.Strip(strings.Join(launch.render(80), "\n"))
+	if !strings.Contains(got, "2 background agents launched (↓ to manage)") ||
+		!strings.Contains(got, "├ scan cmd") || !strings.Contains(got, "└ scan pkg") {
+		t.Fatalf("grouped launch rendered as:\n%s", got)
+	}
+
+	m.appendToRoot(&noticeItem{text: "text between", style: dimStyle})
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-3", Description: "scan docs", Background: true})
+	m = next.(FSModel)
+	g := lastLaunchItem(m.sessions[0].items)
+	if g == launch || len(g.rows) != 1 {
+		t.Fatalf("a separated spawn joined the old group: %+v", g)
+	}
+	if got := ansi.Strip(strings.Join(g.render(80), "\n")); !strings.Contains(got, "1 background agent launched") {
+		t.Fatalf("singular launch rendered as:\n%s", got)
+	}
+}
+
+// Resuming a detached child announces the run again; background children have
+// no block to reopen, so the record is a fresh launch row under its name.
+func TestFSBackgroundResumeAnnouncesLaunch(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan repo", Background: true})
+	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "2 tool uses"})
+	m = next.(FSModel)
+
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "follow up on the scan", Background: true})
+	m = next.(FSModel)
+	items := m.sessions[0].items
+	g, ok := items[len(items)-1].(*subagentLaunchItem)
+	if !ok || len(g.rows) != 1 || g.rows[0].description != "scan repo" {
+		t.Fatalf("resume not announced as a launch row:\n%s", rootTranscriptText(m))
+	}
+}
+
+// A replayed transcript rebuilds a batch of detached Task calls as the grouped
+// launch notice the live path drew, not as Task blocks frozen on the
+// detachment text; a blocking Task still rebuilds as a block.
+func TestReplayedBackgroundTasksRebuildLaunchGroup(t *testing.T) {
+	built := buildTranscriptItems([]HistoryItem{
+		{Kind: "user", Text: "map the repo"},
+		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"scan cmd","prompt":"p"}`},
+		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"scan pkg","prompt":"p"}`},
+		{Kind: "tool_result", Text: "Started background subagent task-1 (scan cmd). Its result will be delivered to you when it completes."},
+		{Kind: "tool_result", Text: "Started background subagent task-2 (scan pkg). Its result will be delivered to you when it completes."},
+		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"inline check","prompt":"p"}`},
+		{Kind: "tool_result", Text: "all clear\n\n(subagent_id: task-3 — pass it as task_id for follow-up work in the same context)"},
+	}, "me:test/model", "bob", 80, "")
+
+	var launch *subagentLaunchItem
+	blocks := 0
+	for _, it := range built {
+		switch v := it.(type) {
+		case *subagentLaunchItem:
+			if launch != nil {
+				t.Fatal("one batch rebuilt as two launch groups")
+			}
+			launch = v
+		case *subagentItem:
+			blocks++
+			if v.description != "inline check" {
+				t.Fatalf("a detached Task rebuilt as a block: %+v", v)
+			}
+		}
+	}
+	if launch == nil || len(launch.rows) != 2 || launch.rows[0].description != "scan cmd" || launch.rows[1].description != "scan pkg" {
+		t.Fatalf("launch group = %+v", launch)
+	}
+	if blocks != 1 {
+		t.Fatalf("blocking Task blocks = %d, want 1", blocks)
+	}
+}
+
+func TestFormatAgentDuration(t *testing.T) {
+	tests := []struct {
+		in   time.Duration
+		want string
+	}{
+		{400 * time.Millisecond, "0s"},
+		{42 * time.Second, "42s"},
+		{179 * time.Second, "2m 59s"},
+		{time.Hour + 4*time.Minute + 30*time.Second, "1h 4m"},
+	}
+	for _, tt := range tests {
+		if got := formatAgentDuration(tt.in); got != tt.want {
+			t.Errorf("formatAgentDuration(%v) = %q, want %q", tt.in, got, tt.want)
+		}
 	}
 }
 
@@ -4013,7 +4145,7 @@ func TestFSTurnDoneEmptyNoticeWhileChildWorks(t *testing.T) {
 	m = next.(FSModel)
 
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "waiting on background subagents") {
+	if !strings.Contains(view, "Waiting for 1 background agent to finish") {
 		t.Error("empty turn with a running child does not read as waiting")
 	}
 	if strings.Contains(view, "empty response from model") {
@@ -4166,7 +4298,7 @@ func TestFSSubagentDeliveredNoticeAppendsToRoot(t *testing.T) {
 func TestFSSpinnerTickAnimatesRunningBlocks(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
 	m = sizedFS(t, m, 80, 24)
-	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
 	m = next.(FSModel)
 	block := m.subBlocks["task-1"]
 	block.spinnerFrame = "STALE"
@@ -4326,8 +4458,8 @@ func TestFSCtrlXStopsBackgroundChildren(t *testing.T) {
 	if len(m.sessions) != 1 || m.sessionByID["task-1"] != nil {
 		t.Fatalf("ctrl+x left %d sessions; want the child row cleared", len(m.sessions))
 	}
-	if b := m.subBlocks["task-1"]; !b.done || !b.isError || b.summary != "interrupted" {
-		t.Fatalf("background block not finalized as interrupted after stop-all: %+v", b)
+	if got := rootTranscriptText(m); !strings.Contains(got, `Agent "long scan" interrupted`) {
+		t.Fatalf("no interrupted line for the background child after stop-all:\n%s", got)
 	}
 	if m.inAgentList {
 		t.Fatal("ctrl+x did not return to the input")
@@ -4349,8 +4481,8 @@ func TestFSSubagentFailureUsesFailedLabels(t *testing.T) {
 	if got := m.sessionByID["task-1"].activity; got != "Failed (provider overloaded)" {
 		t.Fatalf("failed child activity = %q", got)
 	}
-	rendered := strings.Join(m.subBlocks["task-1"].render(80), "\n")
-	if !strings.Contains(rendered, "Failed (provider overloaded)") || strings.Contains(rendered, "Done (provider overloaded)") {
+	rendered := rootTranscriptText(m)
+	if !strings.Contains(rendered, `Agent "audit" failed`) || strings.Contains(rendered, `Agent "audit" finished`) {
 		t.Fatalf("failed task rendered as:\n%s", rendered)
 	}
 	if sw := m.switcherView(); !strings.Contains(sw, errorStyle.Render("  Failed (provider overloaded)")) {
@@ -4422,8 +4554,8 @@ func TestFSStopKeyDismissesFinishedChild(t *testing.T) {
 	if m.inAgentList {
 		t.Error("list still focused with only the root row left")
 	}
-	if b := m.subBlocks["task-1"]; b == nil || b.isError {
-		t.Errorf("dismiss altered the done transcript block: %+v", b)
+	if got := rootTranscriptText(m); !strings.Contains(got, `Agent "scan" finished`) || strings.Contains(got, "interrupted") {
+		t.Errorf("dismiss altered the done transcript record:\n%s", got)
 	}
 
 	// The same id running again gets its row back.
@@ -4588,8 +4720,8 @@ func TestFSToolFirstTurnOpensAssistantHeader(t *testing.T) {
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "vet", Background: true})
 	m = next.(FSModel)
 	items := m.cur().items
-	if _, ok := items[len(items)-1].(*subagentItem); !ok {
-		t.Fatalf("expected the Task block last, got %T", items[len(items)-1])
+	if _, ok := items[len(items)-1].(*subagentLaunchItem); !ok {
+		t.Fatalf("expected the launch notice last, got %T", items[len(items)-1])
 	}
 
 	built := buildTranscriptItems([]HistoryItem{
@@ -5330,13 +5462,12 @@ func TestFSCustomAgentTypeVisible(t *testing.T) {
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "find session writes", Color: "cyan", AgentType: "scout", Background: true})
 	m = next.(FSModel)
 
-	block := m.subBlocks["task-1"]
-	header := ansi.Strip(strings.Join(block.render(80), "\n"))
-	if !strings.Contains(header, "scout(find session writes)") {
-		t.Fatalf("block title does not name the custom agent: %q", header)
+	launch := lastLaunchItem(m.sessions[0].items)
+	if launch == nil || len(launch.rows) != 1 || launch.rows[0].description != "find session writes" {
+		t.Fatalf("no launch notice for the typed child:\n%s", rootTranscriptText(m))
 	}
-	if strings.Contains(header, "Task(") {
-		t.Fatalf("custom child still titled Task: %q", header)
+	if launch.rows[0].color != "cyan" {
+		t.Fatalf("launch row lost the agent color: %+v", launch.rows[0])
 	}
 	row := ansi.Strip(m.switcherView())
 	if !strings.Contains(row, "· scout") {
@@ -5368,10 +5499,9 @@ func TestFSDefaultAgentTypeHidden(t *testing.T) {
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "find session writes", Color: "blue", AgentType: "default", Background: true})
 	m = next.(FSModel)
 
-	block := m.subBlocks["task-1"]
-	header := ansi.Strip(strings.Join(block.render(80), "\n"))
-	if !strings.Contains(header, "Task(find session writes)") {
-		t.Fatalf("default child not titled Task: %q", header)
+	got := rootTranscriptText(m)
+	if !strings.Contains(got, "find session writes") || strings.Contains(got, "default") {
+		t.Fatalf("default child not announced by description alone:\n%s", got)
 	}
 	if row := ansi.Strip(m.switcherView()); strings.Contains(row, "· default") {
 		t.Fatalf("switcher row names the default agent type: %q", row)

@@ -560,7 +560,7 @@ func (m *FSModel) stopSession(idx int) {
 		m.sessions[0].agent.StopSubagent(s.id)
 		s.taskRunning = false
 		s.activity = "interrupted"
-		m.markSubagentBlockInterrupted(s.id)
+		m.markSubagentBlockInterrupted(s)
 	}
 	// Finalize the stopped session's own streaming item, viewed or not: leaving
 	// it open would splice its next turn's reply onto the interrupted message.
