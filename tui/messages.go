@@ -50,9 +50,10 @@ type agentNoticeMsg struct {
 
 // agentToolStartMsg signals a tool is about to execute.
 type agentToolStartMsg struct {
-	Name    string
-	Args    string
-	Session string
+	Name      string
+	Args      string
+	StartLine int // resolved by the producer before the edit landed; 0 = unknown
+	Session   string
 }
 
 // agentToolEndMsg signals a tool finished executing.

@@ -2,8 +2,11 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -1335,6 +1338,40 @@ func TestFSEditOutcomeRowIsNotDimmed(t *testing.T) {
 	}
 	if !strings.Contains(row, "\x1b[1m") {
 		t.Errorf("outcome row lost its bold counts:\n%q", row)
+	}
+}
+
+// A deletion's new_string is empty, so nothing in the post-edit file can anchor its hunk:
+// the number survives only because the producer resolved it before writing.
+func TestFSEditDeletionKeepsLineNumbers(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, "a.go")
+	if err := os.WriteFile(path, []byte("package main\n\nfunc main() {\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}, Workspace: ws})
+	m = sizedFS(t, m, 100, 24)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: make(chan any)})
+	m = started.(FSModel)
+
+	args, err := json.Marshal(map[string]string{
+		"path": "a.go", "old_string": "\tprintln(\"hi\")\n", "new_string": "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := m.Update(agentToolStartMsg{Name: "EditFile", Args: string(args), StartLine: 4})
+	m = s.(FSModel)
+	e, _ := m.Update(agentToolEndMsg{Name: "EditFile", Result: "Edited a.go"})
+	m = e.(FSModel)
+
+	if got := m.cur().lastTool.startLine; got != 4 {
+		t.Fatalf("startLine = %d, want 4", got)
+	}
+	if body := ansi.Strip(strings.Join(m.cur().lastTool.render(m.contentWidth()), "\n")); !strings.Contains(body, "4  - ") {
+		t.Errorf("removed line missing its number:\n%s", body)
 	}
 }
 

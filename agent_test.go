@@ -2740,6 +2740,61 @@ func TestDisallowedToolsFrontmatterDenies(t *testing.T) {
 	}
 }
 
+// A deletion's hunk can only be located before the edit lands, so the resolved line has to
+// travel with the event rather than be re-derived when the TUI drains the channel.
+func TestToolStartCarriesTheEditHunkLine(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, "a.go")
+	if err := os.WriteFile(path, []byte("package main\n\nfunc main() {\n\tprintln(\"hi\")\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	editArgs, err := json.Marshal(map[string]string{
+		"path": "a.go", "old_string": "\tprintln(\"hi\")\n", "new_string": "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{
+		"tool_calls": []any{map[string]any{"index": 0, "id": "c1", "function": map[string]any{
+			"name": "EditFile", "arguments": string(editArgs),
+		}}},
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests.Add(1) == 1 {
+			fmt.Fprint(w, "data: "+string(call)+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Removed it.\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	a := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: ws, Mode: permissions.ModeBypass,
+	})
+	a.modelMetadataLoaded = true
+
+	var startLine int
+	for event := range a.RunTurnStreaming(t.Context(), "drop the println") {
+		if e, ok := event.(AgentStreamEvent); ok && e.Type == "tool_start" && e.Name == "EditFile" {
+			startLine = e.StartLine
+		}
+	}
+	if startLine != 4 {
+		t.Errorf("tool_start StartLine = %d, want 4", startLine)
+	}
+	// The edit has landed, so this is all a TUI-side lookup would have found.
+	if got := tui.DiffStartLine(ws, "EditFile", string(editArgs)); got != 0 {
+		t.Errorf("post-edit file still resolved to %d; the test no longer proves the ordering", got)
+	}
+}
+
 func TestMaxTurnsForcesFinalSummaryWithoutTools(t *testing.T) {
 	toolCall := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"ListDir","arguments":"{}"}}]}}]}` + "\n\n" + "data: [DONE]\n\n"
 	var requests atomic.Int32

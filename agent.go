@@ -2608,6 +2608,7 @@ type AgentStreamEvent struct {
 	Color      string // agent-type display color for the child's dot
 	AgentType  string // custom agent type (subagent_type) the child runs as
 	Interim    bool   // a subagent_delivered event carries a mid-task message, not a completion
+	StartLine  int    // 1-based file line an EditFile hunk begins at; 0 = unknown
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -2770,7 +2771,10 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 				send(AgentStreamEvent{Type: "warning", Content: warning})
 			},
 			onToolStart: func(name, args string) {
-				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args})
+				// Resolved here, not in the TUI: the event only has to reach a buffered
+				// channel, which this turn's own write outruns, and a deletion's hunk can
+				// only be found while the file is still pre-edit.
+				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args, StartLine: tui.DiffStartLine(a.workspace, name, args)})
 			},
 			onToolEnd: func(name, _, result string, isError bool) {
 				send(AgentStreamEvent{Type: "tool_end", Name: name, Result: result, IsError: isError})
@@ -2939,6 +2943,7 @@ func (e AgentStreamEvent) GetBackground() bool  { return e.Background }
 func (e AgentStreamEvent) GetColor() string     { return e.Color }
 func (e AgentStreamEvent) GetAgentType() string { return e.AgentType }
 func (e AgentStreamEvent) GetInterim() bool     { return e.Interim }
+func (e AgentStreamEvent) GetStartLine() int    { return e.StartLine }
 
 // approvalRoot is what a file approval covers: the file's directory, so
 // sibling accesses don't re-prompt. Directly under the home directory (or a

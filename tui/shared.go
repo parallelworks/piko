@@ -368,6 +368,7 @@ type StreamEvent interface {
 	GetColor() string
 	GetAgentType() string
 	GetInterim() bool
+	GetStartLine() int
 }
 
 // readNextAgentEvent pumps one event off a session's channel and tags the
@@ -402,7 +403,7 @@ func readNextAgentEvent(ch <-chan any, session string) tea.Cmd {
 			case "warning":
 				return agentNoticeMsg{Content: e.GetContent(), Session: session, Warn: true}
 			case "tool_start":
-				return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), Session: session}
+				return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), StartLine: e.GetStartLine(), Session: session}
 			case "tool_end":
 				return agentToolEndMsg{Name: e.GetName(), Result: e.GetResult(), IsError: e.GetIsError(), Session: session}
 			case "done":

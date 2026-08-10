@@ -501,7 +501,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if hiddenTranscriptTool(msg.Name) {
 			s.lastTool = nil
 		} else {
-			t := &toolItem{name: msg.Name, args: msg.Args}
+			t := &toolItem{name: msg.Name, args: msg.Args, startLine: msg.StartLine}
 			s.items = appendToolBlock(s.items, t)
 			s.lastTool = t
 		}
@@ -522,7 +522,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.lastTool.result = msg.Result
 			s.lastTool.isError = msg.IsError || resultFailed(s.lastTool.name, msg.Result)
 			s.lastTool.done = true
-			s.lastTool.startLine = diffStartLine(m.workspace, s.lastTool.name, s.lastTool.args)
 		}
 		if m.isActive(msg.Session) {
 			m.rebuild()
@@ -2004,7 +2003,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				pending = append(pending, blk)
 				continue
 			}
-			t := &toolItem{name: it.ToolName, args: it.ToolArgs, startLine: diffStartLine(workspace, it.ToolName, it.ToolArgs)}
+			t := &toolItem{name: it.ToolName, args: it.ToolArgs, startLine: DiffStartLine(workspace, it.ToolName, it.ToolArgs)}
 			out = appendToolBlock(out, t)
 			pending = append(pending, t)
 		case "tool_result":

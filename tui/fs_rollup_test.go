@@ -840,12 +840,12 @@ func TestReseedKeepsFailuresOutOfTheTally(t *testing.T) {
 	}
 }
 
-// diffStartLine feeds the diff's line-number gutter and is not in history, so a
+// DiffStartLine feeds the diff's line-number gutter and is not in history, so a
 // rebuild has to recompute it or every replayed edit loses its gutter.
 func TestReseedKeepsTheDiffGutter(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.go")
-	// diffStartLine locates the hunk by finding new_string in the post-edit file.
+	// DiffStartLine locates the hunk by finding new_string in the post-edit file.
 	if err := os.WriteFile(path, []byte("package main\n\nfunc Load() error {\n\treturn err\n}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -857,7 +857,7 @@ func TestReseedKeepsTheDiffGutter(t *testing.T) {
 
 	for _, it := range items {
 		if tl, ok := it.(*toolItem); ok {
-			if want := diffStartLine(dir, "EditFile", args); tl.startLine != want || want == 0 {
+			if want := DiffStartLine(dir, "EditFile", args); tl.startLine != want || want == 0 {
 				t.Errorf("startLine = %d, want the live path's %d", tl.startLine, want)
 			}
 			return
@@ -1039,11 +1039,11 @@ func TestDiffStartLineNeedsAWorkspace(t *testing.T) {
 	t.Chdir(decoy)
 
 	args := `{"path":"config.go","old_string":"return nil","new_string":"return err"}`
-	if got := diffStartLine("", "EditFile", args); got != 0 {
+	if got := DiffStartLine("", "EditFile", args); got != 0 {
 		t.Errorf("an empty workspace read ./config.go and reported line %d, want 0", got)
 	}
-	if got := diffStartLine(decoy, "EditFile", args); got != 4 {
-		t.Errorf("diffStartLine inside the workspace = %d, want 4", got)
+	if got := DiffStartLine(decoy, "EditFile", args); got != 4 {
+		t.Errorf("DiffStartLine inside the workspace = %d, want 4", got)
 	}
 }
 

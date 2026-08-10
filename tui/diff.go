@@ -29,37 +29,48 @@ const (
 
 func editDiffTool(name string) bool { return name == "EditFile" || name == "WriteFile" }
 
+type editToolArgs struct {
+	Path      string `json:"path"`
+	OldString string `json:"old_string"`
+	NewString string `json:"new_string"`
+	// A pointer separates a missing argument from a deliberate empty file.
+	Content    *string `json:"content"`
+	ReplaceAll bool    `json:"replace_all"`
+}
+
+func parseEditArgs(argsJSON string) (editToolArgs, bool) {
+	var a editToolArgs
+	if json.Unmarshal([]byte(argsJSON), &a) != nil {
+		return editToolArgs{}, false
+	}
+	return a, true
+}
+
 // renderEditDiff renders the diff shown under a tool block. EditFile produces a +/- diff
 // (line-numbered when startLine > 0); WriteFile shows the new file's contents numbered 1..N
 // with no +/- marker or background. startLine is ignored for WriteFile.
 func renderEditDiff(toolName, argsJSON string, width, startLine int) string {
 	b := &diffBuilder{pal: activeDiffTheme(), limit: max(width-len(diffIndent), 8)}
 
+	a, ok := parseEditArgs(argsJSON)
+	if !ok {
+		return ""
+	}
+
 	switch toolName {
 	case "EditFile":
-		var a struct {
-			Path      string `json:"path"`
-			OldString string `json:"old_string"`
-			NewString string `json:"new_string"`
-		}
-		if json.Unmarshal([]byte(argsJSON), &a) != nil {
-			return ""
-		}
 		b.maxLines = maxEditDiffLines
 		// The lexer describes the file as it will be, so the removed side gets no
 		// token data and falls back to codeFg.
 		b.lineDiff(startLine, splitLines(a.OldString), splitLines(a.NewString),
 			highlightLines(a.NewString, a.Path))
 	case "WriteFile":
-		var a struct {
-			Path    string `json:"path"`
-			Content string `json:"content"`
-		}
-		if json.Unmarshal([]byte(argsJSON), &a) != nil {
-			return ""
+		var written string
+		if a.Content != nil {
+			written = *a.Content
 		}
 		// Cap the input, not just the output, so the lexer never sees the whole file.
-		content, dropped := capDiffLines(a.Content, maxWriteDiffLines)
+		content, dropped := capDiffLines(written, maxWriteDiffLines)
 		b.more = dropped
 		lines := splitLines(content)
 		b.gutterW = len(strconv.Itoa(max(len(lines), 1)))
@@ -85,15 +96,13 @@ func boldText(s string) string { return boldStyle.Render(s) }
 func editSummary(toolName, argsJSON string, emph func(string) string) string {
 	count := func(n int) string { return emph(strconv.Itoa(n)) + " " + pluralNoun(n, "line") }
 
+	a, ok := parseEditArgs(argsJSON)
+	if !ok {
+		return ""
+	}
+
 	switch toolName {
 	case "EditFile":
-		var a struct {
-			OldString string `json:"old_string"`
-			NewString string `json:"new_string"`
-		}
-		if json.Unmarshal([]byte(argsJSON), &a) != nil {
-			return ""
-		}
 		added, removed := lineDelta(splitLines(a.OldString), splitLines(a.NewString))
 		switch {
 		case added > 0 && removed > 0:
@@ -105,12 +114,7 @@ func editSummary(toolName, argsJSON string, emph func(string) string) string {
 		}
 		return ""
 	case "WriteFile":
-		var a struct {
-			Path string `json:"path"`
-			// A pointer separates a missing argument from a deliberate empty file.
-			Content *string `json:"content"`
-		}
-		if json.Unmarshal([]byte(argsJSON), &a) != nil || a.Content == nil {
+		if a.Content == nil {
 			return ""
 		}
 		s := "Wrote " + count(len(splitLines(*a.Content)))
@@ -362,18 +366,15 @@ func moreLinesNote(more int, hint string) string {
 	return diffIndent + dimStyle.Render(fmt.Sprintf("… +%d more lines%s", more, hint))
 }
 
-// diffStartLine returns the 1-based file line where an EditFile hunk begins, or 0 when it
-// can't be determined unambiguously (non-EditFile, unreadable file, or new_string not unique).
-// Returning 0 makes the renderer omit line numbers rather than show a wrong one.
-func diffStartLine(workspace, toolName, argsJSON string) int {
+// DiffStartLine returns the 1-based line where an EditFile hunk begins, or 0 when ambiguous —
+// the renderer omits numbers rather than show a wrong one. new_string is tried first as the
+// only needle that means the same thing whether the file is pre-edit or already written.
+func DiffStartLine(workspace, toolName, argsJSON string) int {
 	if toolName != "EditFile" {
 		return 0
 	}
-	var a struct {
-		Path      string `json:"path"`
-		NewString string `json:"new_string"`
-	}
-	if json.Unmarshal([]byte(argsJSON), &a) != nil || a.Path == "" || a.NewString == "" {
+	a, ok := parseEditArgs(argsJSON)
+	if !ok || a.Path == "" {
 		return 0
 	}
 	p := a.Path
@@ -390,10 +391,30 @@ func diffStartLine(workspace, toolName, argsJSON string) int {
 		return 0
 	}
 	content := string(data)
-	if strings.Count(content, a.NewString) != 1 {
+	// replace_all makes old_string non-unique by construction; the hunk drawn is the first.
+	if a.ReplaceAll {
+		return firstLine(content, a.OldString)
+	}
+	if n := uniqueLine(content, a.NewString); n > 0 {
+		return n
+	}
+	return uniqueLine(content, a.OldString)
+}
+
+func uniqueLine(content, needle string) int {
+	if strings.Count(content, needle) != 1 {
 		return 0
 	}
-	return strings.Count(content[:strings.Index(content, a.NewString)], "\n") + 1
+	return firstLine(content, needle)
+}
+
+func firstLine(content, needle string) int {
+	idx := strings.Index(content, needle)
+	// An empty needle matches at index 0 and would report line 1.
+	if needle == "" || idx < 0 {
+		return 0
+	}
+	return strings.Count(content[:idx], "\n") + 1
 }
 
 // wseg pairs tokens with a parallel changed flag (index-aligned).
