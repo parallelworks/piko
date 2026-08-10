@@ -10,7 +10,12 @@ import (
 
 const (
 	todoIndent    = "  "
+	todoRowIndent = "    "
 	todoPanelRows = 6
+
+	todoBoxPending = "□"
+	todoBoxRunning = "■"
+	todoBoxDone    = "✔"
 )
 
 type todoRow struct {
@@ -75,11 +80,11 @@ func todosFromHistory(items []HistoryItem) ([]todoRow, bool) {
 	return rows, found
 }
 
-// Keeps the running item in view; the reported count is everything not shown.
-func todoWindow(rows []todoRow, limit int) ([]todoRow, int) {
+// Keeps the running item in view; elisions count by status since the tail can hide pending rows.
+func todoWindow(rows []todoRow, limit int) (visible []todoRow, hiddenDone, hiddenOther int) {
 	limit = max(limit, 1)
 	if len(rows) <= limit {
-		return rows, 0
+		return rows, 0, 0
 	}
 	start := 0
 	for i, r := range rows {
@@ -89,17 +94,39 @@ func todoWindow(rows []todoRow, limit int) ([]todoRow, int) {
 		}
 	}
 	start = min(start, len(rows)-limit)
-	return rows[start : start+limit], len(rows) - limit
+	for i, r := range rows {
+		if i >= start && i < start+limit {
+			continue
+		}
+		if r.status == "completed" {
+			hiddenDone++
+		} else {
+			hiddenOther++
+		}
+	}
+	return rows[start : start+limit], hiddenDone, hiddenOther
 }
 
+func todoBox(status string) string {
+	switch status {
+	case "completed":
+		return todoBoxDone
+	case "in_progress":
+		return todoBoxRunning
+	default:
+		return todoBoxPending
+	}
+}
+
+// Marker and label are styled apart so the strikethrough stops before the tick.
 func renderTodoRow(r todoRow) string {
 	switch r.status {
 	case "completed":
-		return todoDoneStyle.Render("☒ " + r.label)
+		return successStyle.Render(todoBoxDone) + " " + todoDoneStyle.Render(r.label)
 	case "in_progress":
-		return boldStyle.Render("☐ " + r.label)
+		return activityStyle.Render(todoBoxRunning) + " " + boldStyle.Render(r.label)
 	default:
-		return dimStyle.Render("☐ " + r.label)
+		return dimStyle.Render(todoBoxPending + " " + r.label)
 	}
 }
 
@@ -112,16 +139,30 @@ func (m FSModel) todoPanelView() string {
 	if len(rows) == 0 {
 		return ""
 	}
-	visible, hidden := todoWindow(rows, min(todoPanelRows, max(m.height/4, 3)))
+	visible, hiddenDone, hiddenOther := todoWindow(rows, min(todoPanelRows, max(m.height/4, 3)))
+
+	// Only drawn when there is an activity line above for the plan to hang from.
+	lead := todoRowIndent
+	if m.state == stateStreaming || m.state == stateToolExec {
+		lead = todoIndent + toolGutterStyle.Render("⎿") + " "
+	}
 
 	var b strings.Builder
-	for _, r := range visible {
-		b.WriteString(ansi.Truncate(todoIndent+renderTodoRow(r), m.lineW(), "…") + "\n")
+	for i, r := range visible {
+		prefix := todoRowIndent
+		if i == 0 {
+			prefix = lead
+		}
+		b.WriteString(ansi.Truncate(prefix+renderTodoRow(r), m.lineW(), "…") + "\n")
 	}
-	if hidden > 0 {
-		b.WriteString(todoIndent + dimStyle.Render(fmt.Sprintf("… +%d more", hidden)) + "\n")
+	if hidden := hiddenDone + hiddenOther; hidden > 0 {
+		summary := fmt.Sprintf("… +%d completed", hiddenDone)
+		if hiddenOther > 0 {
+			summary = fmt.Sprintf("… +%d more", hidden)
+		}
+		b.WriteString(todoRowIndent + dimStyle.Render(summary) + "\n")
 	}
-	return b.String()
+	return b.String() + "\n"
 }
 
 // RenderTodoLines renders a TodoWrite call as plain checkbox rows, for -p output.
@@ -129,11 +170,7 @@ func RenderTodoLines(argsJSON string) []string {
 	rows, _ := parseTodos(argsJSON)
 	out := make([]string, 0, len(rows))
 	for _, r := range rows {
-		box := "☐"
-		if r.status == "completed" {
-			box = "☒"
-		}
-		out = append(out, todoIndent+box+" "+r.label)
+		out = append(out, todoIndent+todoBox(r.status)+" "+r.label)
 	}
 	return out
 }

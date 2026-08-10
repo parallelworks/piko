@@ -21,7 +21,7 @@ var (
 	errorStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Bold(true)
 	warnStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true) // yellow — non-fatal warnings
 	dimStyle         = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	todoDoneStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Strikethrough(true)
+	todoDoneStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("8")).Strikethrough(true) // label only; the tick stays unscored
 	statusBarStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	jumpPillStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("15")).Background(lipgloss.Color("8"))
 	slashCmdStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)

@@ -145,9 +145,9 @@ func TestTodoWindowKeepsRunningItemVisible(t *testing.T) {
 	}
 	rows[8] = todoRow{label: "running", status: "in_progress"}
 
-	visible, hidden := todoWindow(rows, 3)
-	if hidden != 7 {
-		t.Errorf("hidden = %d, want 7", hidden)
+	visible, hiddenDone, hiddenOther := todoWindow(rows, 3)
+	if hiddenDone != 7 || hiddenOther != 0 {
+		t.Errorf("hidden = %d completed / %d other, want 7 / 0", hiddenDone, hiddenOther)
 	}
 	if len(visible) != 3 {
 		t.Fatalf("got %d visible rows, want 3", len(visible))
@@ -165,9 +165,9 @@ func TestTodoWindowKeepsRunningItemVisible(t *testing.T) {
 
 func TestTodoWindowKeepsShortListWhole(t *testing.T) {
 	rows := []todoRow{{label: "a"}, {label: "b"}}
-	visible, hidden := todoWindow(rows, 6)
-	if hidden != 0 || len(visible) != 2 {
-		t.Errorf("got %d visible / %d hidden, want 2 / 0", len(visible), hidden)
+	visible, hiddenDone, hiddenOther := todoWindow(rows, 6)
+	if hiddenDone+hiddenOther != 0 || len(visible) != 2 {
+		t.Errorf("got %d visible / %d hidden, want 2 / 0", len(visible), hiddenDone+hiddenOther)
 	}
 }
 
@@ -176,7 +176,7 @@ func TestTodoPanelView(t *testing.T) {
 	m.sessions = []*agentSession{{todos: firstTodos(threeTodos)}}
 
 	got := ansi.Strip(m.todoPanelView())
-	for _, want := range []string{"☒ Inspect the failed job", "☐ Reproducing the failing test", "☐ Open a PR"} {
+	for _, want := range []string{"✔ Inspect the failed job", "■ Reproducing the failing test", "□ Open a PR"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("panel missing %q:\n%s", want, got)
 		}
@@ -185,6 +185,78 @@ func TestTodoPanelView(t *testing.T) {
 	m.todosHidden = true
 	if m.todoPanelView() != "" {
 		t.Error("ctrl+t should hide the panel")
+	}
+}
+
+// The tick must survive the completed row's strikethrough: only the label is scored.
+func TestTodoPanelViewLeavesTheTickUnscored(t *testing.T) {
+	m := FSModel{width: 60, height: 24}
+	m.sessions = []*agentSession{{todos: firstTodos(threeTodos)}}
+
+	got := m.todoPanelView()
+	tick := strings.Index(got, todoBoxDone)
+	strike := strings.Index(got, "9m") // SGR 9 opens strikethrough
+	if tick < 0 || strike < 0 {
+		t.Fatalf("want a tick and a strikethrough run:\n%q", got)
+	}
+	if strike < tick {
+		t.Errorf("strikethrough opens before the tick, so it scores through it:\n%q", got)
+	}
+}
+
+// The gutter ties the plan to the activity line, so it only appears with one.
+func TestTodoPanelViewGutterFollowsTheActivityLine(t *testing.T) {
+	m := FSModel{width: 60, height: 24}
+	m.sessions = []*agentSession{{todos: firstTodos(threeTodos)}}
+
+	for _, tc := range []struct {
+		state agentState
+		want  bool
+	}{
+		{stateStreaming, true},
+		{stateToolExec, true},
+		{stateReady, false},
+	} {
+		m.state = tc.state
+		got := ansi.Strip(m.todoPanelView())
+		if strings.Contains(got, "⎿") != tc.want {
+			t.Errorf("state %v: gutter present = %v, want %v:\n%s", tc.state, !tc.want, tc.want, got)
+		}
+		if !strings.Contains(got, todoRowIndent+todoBoxRunning) {
+			t.Errorf("state %v: markers must hold their column:\n%s", tc.state, got)
+		}
+	}
+}
+
+// Elided rows are named only when they can all be accounted for as completed.
+func TestTodoPanelViewSummaryNamesCompletedRows(t *testing.T) {
+	done := make([]todoRow, 8)
+	for i := range done {
+		done[i] = todoRow{label: "task", status: "completed"}
+	}
+	done[7] = todoRow{label: "running", status: "in_progress"}
+
+	mixed := make([]todoRow, 8)
+	for i := range mixed {
+		mixed[i] = todoRow{label: "task", status: "pending"}
+	}
+	mixed[1] = todoRow{label: "running", status: "in_progress"}
+
+	for _, tc := range []struct {
+		name string
+		rows []todoRow
+		want string
+	}{
+		{"all hidden rows completed", done, "… +2 completed"},
+		{"a pending row is hidden too", mixed, "… +2 more"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := FSModel{width: 60, height: 40}
+			m.sessions = []*agentSession{{todos: tc.rows}}
+			if got := ansi.Strip(m.todoPanelView()); !strings.Contains(got, tc.want) {
+				t.Errorf("want %q:\n%s", tc.want, got)
+			}
+		})
 	}
 }
 
@@ -210,7 +282,7 @@ func TestTodoPanelViewShrinksOnShortScreens(t *testing.T) {
 	m := FSModel{width: 60, height: 10}
 	m.sessions = []*agentSession{{todos: rows}}
 
-	if got := strings.Count(m.todoPanelView(), "\n"); got > 4 {
+	if got := strings.Count(m.todoPanelView(), "\n"); got > 5 {
 		t.Errorf("panel used %d lines of a 10-row screen", got)
 	}
 }
@@ -232,7 +304,7 @@ func TestTodoLifecycleThroughAgentEvents(t *testing.T) {
 		t.Errorf("TodoWrite added %d transcript items, want 0", len(m.cur().items)-before)
 	}
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "☐ Reproducing the failing test") {
+	if !strings.Contains(view, "■ Reproducing the failing test") {
 		t.Errorf("plan not pinned in the view:\n%s", view)
 	}
 	if strings.Contains(view, "TodoWrite(") {
@@ -278,7 +350,7 @@ func TestRenderTodoLinesIsPlain(t *testing.T) {
 			t.Errorf("line %q should carry no styling", l)
 		}
 	}
-	if !strings.Contains(lines[0], "☒") || !strings.Contains(lines[2], "☐") {
+	if !strings.Contains(lines[0], "✔") || !strings.Contains(lines[2], "□") {
 		t.Errorf("unexpected checkboxes: %v", lines)
 	}
 }
