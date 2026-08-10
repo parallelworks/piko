@@ -206,7 +206,8 @@ var envRefRe = regexp.MustCompile(`\$\{(\w+)\}`)
 
 func expandEnvRefs(s string) string {
 	return envRefRe.ReplaceAllStringFunc(s, func(m string) string {
-		return env.Lookup(m[2 : len(m)-1])
+		v, _ := env.Lookup(m[2 : len(m)-1])
+		return v
 	})
 }
 

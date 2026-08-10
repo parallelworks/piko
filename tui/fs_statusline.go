@@ -7,10 +7,16 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// activityView is the animated "it's working" line shown during a turn.
+// activityView is the animated "it's working" line shown during a turn. A
+// running hook dispatch names itself here, so a slow hook is distinguishable
+// from a slow model.
 func (m FSModel) activityView() string {
 	in, out := m.agent.UsageTokens()
-	return renderActivity(m.spinner.View(), m.reduceMotion, m.cur().turnStart, m.turnWord, in, out, len(m.cur().queued))
+	word := m.turnWord
+	if m.hookStatus != "" {
+		word = m.hookStatus
+	}
+	return renderActivity(m.spinner.View(), m.reduceMotion, m.cur().turnStart, word, in, out, len(m.cur().queued))
 }
 
 // shellActivityView is the "running a ! shell command" line.

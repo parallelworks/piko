@@ -382,6 +382,9 @@ type toolItem struct {
 	isError   bool
 	done      bool
 	collapsed bool
+	// hookModified marks args rewritten by a PreToolUse hook, so the displayed
+	// call is visibly not what the model originally sent.
+	hookModified bool
 	// startLine is the 1-based file line the diff begins at (0 = unknown → no gutter).
 	startLine int
 }
@@ -395,6 +398,9 @@ func (t *toolItem) render(width int) []string {
 	header := "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(h.Label)
 	if s := summarizeToolArgs(h.Arg, t.args); s != "" {
 		header += toolArgsStyle.Render("(" + s + ")")
+	}
+	if t.hookModified {
+		header += dimStyle.Render(" (args rewritten by hook)")
 	}
 
 	// An edit renders its whole diff, collapsed or not: ctrl+o is a transcript-wide

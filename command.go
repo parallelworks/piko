@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -690,6 +691,15 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 	agent := NewAgent(agentCfg)
 	defer func() { _ = agent.Close(context.WithoutCancel(ctx)) }()
 
+	// Attach before reviving subagents: children capture the root's engine at
+	// construction, so a later attach leaves rehydrated children unhooked.
+	hookEngine, hookWarns := newHookEngine(ctx, rc.workspace, agent)
+	agent.AttachHooks(hookEngine)
+	defer hookEngine.Shutdown(5 * time.Second)
+	for _, w := range hookWarns {
+		fmt.Fprintf(os.Stderr, "hooks: %s\n", w)
+	}
+
 	tui.SetToolHeaders(agent.tools.ToolHeaders())
 
 	// Restore before prepending the system prompt: SetMessages replaces the whole history and the prompt is not persisted.
@@ -723,6 +733,9 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 		agent.systemPromptSuffix = specializationSuffix(mainAgentDef.Prompt)
 	}
 	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools(), agent.skillsSnapshot(), agent.ToolsEffectivelyDisabled()) + agent.systemPromptSuffix)
+
+	startHooks(ctx, agent, rc.resumeSession, flagOutputFormat == "text")
+	defer fireSessionEnd(ctx, agent, "other")
 
 	// Resolve "/skill args" and "/custom-command args" invocations the same way
 	// the interactive TUIs do. An unknown plausible command name is a command
@@ -770,6 +783,15 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 		return fmt.Errorf("unknown command /%s: no such skill or custom command in this workspace", slashName)
 	}
 	content, err := agent.RunTurn(ctx, prompt)
+	var blocked promptBlockedError
+	if errors.As(err, &blocked) {
+		// A hook rejecting the prompt must not read as a successful empty
+		// answer: emit the structured envelope, then exit non-zero.
+		if flagOutputFormat == "json" {
+			printJSONOutputBlocked(agent, blocked.reason)
+		}
+		return err
+	}
 	if err != nil {
 		return err
 	}
@@ -898,6 +920,12 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 	}
 	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools(), agent.skillsSnapshot(), agent.ToolsEffectivelyDisabled()) + agent.systemPromptSuffix)
 
+	hookEngine, hookWarns := newHookEngine(ctx, rc.workspace, agent)
+	agent.AttachHooks(hookEngine)
+	// The engine pointer is stable for the whole session; /hooks trust and
+	// /hooks reload swap its config in place.
+	defer func() { agent.Hooks().Shutdown(5 * time.Second) }()
+
 	resumedHistory := false
 	if rc.resumeSession != nil {
 		// Reuse the header/messages run() already loaded rather than parsing the
@@ -912,6 +940,14 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 	banner.Print(&bannerBuf, previewServiceName(), build.ReleaseVersion)
 	if repoLine := gitRepoBanner(ctx, rc.workspace); repoLine != "" {
 		fmt.Fprintln(&bannerBuf, repoLine)
+	}
+	for _, w := range hookWarns {
+		fmt.Fprintf(&bannerBuf, "hooks: %s\n", w)
+	}
+	if notes := startHooks(ctx, agent, rc.resumeSession, false); len(notes) > 0 {
+		for _, n := range notes {
+			fmt.Fprintf(&bannerBuf, "hook: %s\n", n)
+		}
 	}
 	bannerStr := strings.TrimRight(bannerBuf.String(), "\n")
 
@@ -957,8 +993,10 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 	})
 
 	if _, err := prog.Run(); err != nil {
+		fireSessionEnd(ctx, agent, "other")
 		return err
 	}
+	fireSessionEnd(ctx, agent, "prompt_input_exit")
 
 	// On exit, tell the user how to pick this conversation back up — whenever a
 	// turn ran or a session was resumed this run. After /clear the fresh session
@@ -978,6 +1016,9 @@ type JSONOutput struct {
 	ActivatedSkills []string  `json:"activated_skills,omitempty"`
 	Usage           JSONUsage `json:"usage"`
 	Cost            string    `json:"estimated_cost"`
+	// BlockedByHook carries the reason when a UserPromptSubmit/Expansion hook
+	// rejected the prompt, so automation can tell "blocked" from "empty".
+	BlockedByHook string `json:"blocked_by_hook,omitempty"`
 }
 
 // JSONUsage holds token counts.
@@ -988,12 +1029,20 @@ type JSONUsage struct {
 }
 
 func printJSONOutput(agent *Agent, content string) {
-	output := buildJSONOutput(agent, content)
+	printJSONOutputEnvelope(agent, content, "")
+}
+
+func printJSONOutputBlocked(agent *Agent, reason string) {
+	printJSONOutputEnvelope(agent, "", reason)
+}
+
+func printJSONOutputEnvelope(agent *Agent, content, blockedByHook string) {
+	output := buildJSONOutput(agent, content, blockedByHook)
 	data, _ := json.MarshalIndent(output, "", "  ")
 	fmt.Println(string(data))
 }
 
-func buildJSONOutput(agent *Agent, content string) JSONOutput {
+func buildJSONOutput(agent *Agent, content, blockedByHook string) JSONOutput {
 	u := agent.Usage()
 	activeRecords := agent.skillRuntime.ActiveRecords()
 	activeSkills := make([]string, len(activeRecords))
@@ -1011,7 +1060,8 @@ func buildJSONOutput(agent *Agent, content string) JSONOutput {
 			OutputTokens: u.TotalOutputTokens,
 			TotalTokens:  u.TotalInputTokens + u.TotalOutputTokens,
 		},
-		Cost: fmt.Sprintf("$%.4f", u.EstimateCost()),
+		Cost:          fmt.Sprintf("$%.4f", u.EstimateCost()),
+		BlockedByHook: blockedByHook,
 	}
 }
 

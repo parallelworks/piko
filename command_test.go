@@ -414,7 +414,7 @@ func TestJSONOutputReportsActivatedSkills(t *testing.T) {
 		skillRuntime: runtime,
 	}
 
-	output := buildJSONOutput(agent, "done")
+	output := buildJSONOutput(agent, "done", "")
 	if !slices.Equal(output.ActivatedSkills, []string{"review"}) {
 		t.Fatalf("activated skills = %v, want [review]", output.ActivatedSkills)
 	}

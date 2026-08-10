@@ -1,6 +1,7 @@
 package code
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -8,6 +9,20 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
+
+func writeJSON(t *testing.T, path string, v any) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // Even a trusted workspace can never pre-approve tools, though its other
 // overrides (like maxTurnTokens) still merge.
@@ -101,6 +116,87 @@ func isolatedHome(t *testing.T) string {
 		t.Setenv(v, "")
 	}
 	return home
+}
+
+func TestLoadSettingsSixLayerPrecedence(t *testing.T) {
+	home := isolatedHome(t)
+	ws := t.TempDir()
+
+	// User layer (~/.config/agents/settings.json, top-level shape; LoadCode
+	// migrates the legacy ~/.config/pw file into it when absent).
+	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"),
+		map[string]any{"model": "agents-user", "allocation": "alloc-user", "compactAt": 1})
+	// Legacy project.
+	writeJSON(t, filepath.Join(ws, ".pw", "code", "settings.json"),
+		map[string]any{"model": "legacy-project", "maxTurnTokens": 2})
+	// New project.
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"),
+		map[string]any{"model": "agents-project"})
+	// New local (highest precedence).
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.local.json"),
+		map[string]any{"model": "agents-local"})
+
+	// Workspace layers apply only once the user has approved their content.
+	settings.SaveWorkspaceSettingsTrust(ws, true)
+
+	got := LoadSettings(ws)
+	if got.Model != "agents-local" {
+		t.Errorf("highest layer must win: %q", got.Model)
+	}
+	if got.Allocation != "alloc-user" || got.CompactAt != 1 || got.MaxTurnTokens != 2 {
+		t.Errorf("lower-layer scalars must survive: %+v", got)
+	}
+}
+
+func TestLoadHookLayersAdditiveWithSourcesAndUserLevel(t *testing.T) {
+	home := isolatedHome(t)
+	ws := t.TempDir()
+
+	group := func(cmd string) []any {
+		return []any{map[string]any{"matcher": "Bash", "hooks": []any{map[string]any{"command": cmd}}}}
+	}
+	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"),
+		map[string]any{"hooks": map[string]any{"PreToolUse": group("user.sh")}, "allowedEnvVars": []string{"TOKEN"}})
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"),
+		map[string]any{"hooks": map[string]any{"PreToolUse": group("project.sh")}})
+
+	layers := LoadHookLayers(ws)
+	var userHooks, projectHooks int
+	for _, l := range layers {
+		n := len(l.Hooks["PreToolUse"])
+		if l.UserLevel {
+			userHooks += n
+			continue
+		}
+		projectHooks += n
+	}
+	// The vendor-neutral user file and its code.json migration seed both carry
+	// the hook; identical defs dedup at dispatch, not at layer load.
+	if userHooks != 2 || projectHooks != 1 {
+		t.Errorf("hooks must stay per-layer: user=%d project=%d", userHooks, projectHooks)
+	}
+}
+
+// Once code.json exists, the migration seed never re-reads the vendor-neutral
+// file, so its hooks must load as a live user layer instead.
+func TestLoadHookLayersReadsVendorNeutralUserFile(t *testing.T) {
+	home := isolatedHome(t)
+	ws := t.TempDir()
+	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{})
+	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"),
+		map[string]any{"hooks": map[string]any{
+			"Stop": []any{map[string]any{"hooks": []any{map[string]any{"command": "vendor.sh"}}}},
+		}})
+
+	var found bool
+	for _, l := range LoadHookLayers(ws) {
+		if l.UserLevel && len(l.Hooks["Stop"]) == 1 {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("hooks in ~/.config/agents/settings.json must load as a user layer")
+	}
 }
 
 // A repo's agent definitions, slash commands, and skills run as agent

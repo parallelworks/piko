@@ -34,6 +34,7 @@ const (
 	stateLoadingPrompt // an MCP prompt command is being rendered server-side
 	stateLoadingSkills // /skills may scan or hash bundles; run it off the update loop
 	stateMCPSelect
+	stateHooksSelect
 	stateEffortSelect
 )
 
@@ -92,6 +93,9 @@ type AgentRunner interface {
 	PermissionModeString() string
 	// CyclePermissionMode advances to the next permission mode.
 	CyclePermissionMode() string
+	// NotifyIdle fires the idle_prompt notification hook after the UI has sat
+	// ready with no input for a while.
+	NotifyIdle()
 
 	// Interactive settings menu preferences.
 	AttributionEnabled() bool
@@ -161,6 +165,9 @@ type AgentRunner interface {
 	LoadInputHistory() []string
 	// AppendInputHistory persists a submitted prompt for recall in later runs.
 	AppendInputHistory(text string)
+
+	// HookStatus returns the configured-hooks snapshot for the /hooks browser.
+	HookStatus() HooksStatus
 
 	// MCP server management for the /mcp browser.
 	MCPServers() []MCPServerInfo
@@ -404,6 +411,8 @@ func readNextAgentEvent(ch <-chan any, session string) tea.Cmd {
 				return agentNoticeMsg{Content: e.GetContent(), Session: session, Warn: true}
 			case "tool_start":
 				return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), StartLine: e.GetStartLine(), Session: session}
+			case "tool_update":
+				return agentToolUpdateMsg{Name: e.GetName(), Args: e.GetArgs(), Session: session}
 			case "tool_end":
 				return agentToolEndMsg{Name: e.GetName(), Result: e.GetResult(), IsError: e.GetIsError(), Session: session}
 			case "done":

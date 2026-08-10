@@ -50,6 +50,8 @@ type FSModel struct {
 	reseedPending  bool // a viewed child acted; reseed its transcript on the next spinner tick
 
 	turnWord          string // status word for the current turn, picked once at turn start
+	hookStatus        string // "Running <event> hook…" while a sync hook dispatch is in flight
+	idleGen           int    // invalidates armed idle_prompt notifications once anything happens
 	repaintedThisTurn bool   // whether this turn already forced a stray-write repaint
 	todosHidden       bool   // ctrl+t collapsed the pinned todo panel
 
@@ -68,6 +70,8 @@ type FSModel struct {
 	mcp mcpBrowser
 	// mcpPromptGen invalidates a cancelled prompt fetch's late result
 	mcpPromptGen int
+
+	hooksMenu hooksBrowser
 
 	pendingPrompt promptSpec
 	pendingImages []ImageAttachment
@@ -537,6 +541,28 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, readNextAgentEvent(s.events, msg.Session)
 
+	case idleNotifyMsg:
+		if msg.Gen == m.idleGen && m.state == stateReady {
+			m.agent.NotifyIdle()
+		}
+		return m, nil
+
+	case agentToolUpdateMsg:
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
+			return m, nil
+		}
+		if s.lastTool != nil && s.lastTool.name == msg.Name {
+			s.lastTool.args = msg.Args
+			// tool_update only ever reports a PreToolUse hook rewriting the args.
+			s.lastTool.hookModified = true
+			s.lastTool.collapsed = s.lastTool.collapsible(m.contentWidth())
+		}
+		if m.isActive(msg.Session) {
+			m.rebuild()
+		}
+		return m, readNextAgentEvent(s.events, msg.Session)
+
 	case agentToolEndMsg:
 		s := m.session(msg.Session)
 		if s == nil || s.events == nil {
@@ -636,6 +662,14 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if modalUp {
 			return m, nil
+		}
+		// Truly idle: arm the idle-prompt notification for the root session.
+		if msg.Session == rootSessionID {
+			m.idleGen++
+			gen := m.idleGen
+			return m.drainQueue([]tea.Cmd{tea.Tick(time.Minute, func(time.Time) tea.Msg {
+				return idleNotifyMsg{Gen: gen}
+			})})
 		}
 		return m.drainQueue(nil)
 
@@ -755,6 +789,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.textarea.Focus()
 		m.addNotice("Error fetching allocations: "+msg.Err.Error(), errorStyle)
 		m.rebuild()
+		return m, nil
+
+	case HookStatusMsg:
+		m.hookStatus = msg.Text
 		return m, nil
 
 	case MCPStatusMsg:
@@ -1814,6 +1852,7 @@ func (m FSModel) runReadOnlyCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd
 }
 
 func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
+	m.idleGen++
 	// A leading `!` is always shell mode, never a message to the model; a bare `!`
 	// (empty command) is a no-op, matching the shell-mode hint shown while typing.
 	if strings.HasPrefix(text, "!") {
@@ -1843,6 +1882,13 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.mcp.open(m.agent.MCPServers())
 			m.textarea.Blur()
 			m.state = stateMCPSelect
+			return m, nil
+		case cmdName == "hooks" && cmdArgs == "":
+			// Bare /hooks opens the read-only browser; trust|reload mutate config
+			// and stay on the slash-handler path below.
+			m.hooksMenu.open(m.agent.HookStatus())
+			m.textarea.Blur()
+			m.state = stateHooksSelect
 			return m, nil
 		case cmdName == "settings":
 			m.enterSettings()

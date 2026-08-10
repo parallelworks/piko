@@ -1,0 +1,369 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+)
+
+// loadHookConfig reads, gates, and parses the hook config from all settings
+// layers.
+func loadHookConfig(workspace string) (hooks.Config, []hooks.Warning) {
+	layers, trustWarns := gateProjectHooks(workspace, LoadHookLayers(workspace))
+	cfg, warns := hooks.ParseConfig(layers)
+	return cfg, append(append(settingsParseWarnings(workspace), trustWarns...), warns...)
+}
+
+// newHookEngine builds the session's hook engine from the settings snapshot.
+// Returned warnings should be shown once at startup.
+func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.Engine, []hooks.Warning) {
+	cfg, warns := loadHookConfig(workspace)
+	transcript, _ := sessionFilePath(agent.sessionId)
+	engine := hooks.NewEngine(ctx, cfg, hooks.Deps{
+		Workspace:      workspace,
+		SessionID:      agent.sessionId,
+		TranscriptPath: transcript,
+		PermissionMode: func() string { return agent.engine.Mode().HookString() },
+		Completer:      promptCompleter{agent},
+		Agent:          agentHookRunner{agent},
+		MCP:            mcpHookCaller{agent},
+		OnHookStart: func(event string, displays []string) {
+			if agent.uiSend == nil {
+				return
+			}
+			label := "Running " + event + " hook"
+			if len(displays) > 1 {
+				label = fmt.Sprintf("Running %d %s hooks", len(displays), event)
+			} else if len(displays) == 1 {
+				label += ": " + truncateHookLabel(displays[0])
+			}
+			agent.uiSend(tui.HookStatusMsg{Text: label})
+		},
+		OnHookEnd: func() {
+			if agent.uiSend == nil {
+				return
+			}
+			agent.uiSend(tui.HookStatusMsg{})
+		},
+	})
+	return engine, warns
+}
+
+func truncateHookLabel(s string) string {
+	const maxHookLabel = 48
+	if len(s) <= maxHookLabel {
+		return s
+	}
+	return string(textutil.TruncateUTF8([]byte(s), maxHookLabel)) + "…"
+}
+
+// mcpHookCaller lets mcp_tool hooks invoke the session's MCP tools. It calls
+// the tool directly, bypassing the permission engine: a hook is user-
+// configured code, not a model action.
+type mcpHookCaller struct{ agent *Agent }
+
+func (m mcpHookCaller) CallTool(ctx context.Context, server, tool string, args []byte) (string, error) {
+	name := permissions.MCPToolPrefix + server + "__" + tool
+	t, ok := m.agent.currentTools().lookup(name)
+	if !ok {
+		return "", fmt.Errorf("MCP tool %s is not available (server not connected or tool unknown)", name)
+	}
+	return t.Execute(ctx, json.RawMessage(args))
+}
+
+// promptBlockedError reports a hook rejecting the prompt, so one-shot runs exit
+// non-zero; interactive turns unwrap it back to a clean stop.
+type promptBlockedError struct{ reason string }
+
+func (e promptBlockedError) Error() string { return e.reason }
+
+// AttachHooks installs the hook engine on the agent and its tool registry.
+func (a *Agent) AttachHooks(engine *hooks.Engine) {
+	a.hooks = engine
+	a.attachRegistryHooks()
+}
+
+// attachRegistryHooks re-points the current tool registry (and hook-aware
+// tools) at the engine; called again whenever the registry is rebuilt.
+func (a *Agent) attachRegistryHooks() {
+	if a.hooks == nil || a.tools == nil {
+		return
+	}
+	a.tools.hooks = a.hooks
+	for _, t := range a.tools.tools {
+		switch tt := t.(type) {
+		case *BashTool:
+			tt.hooks = a.hooks
+			tt.queueNotices = a.queueHookNotices
+		case *WriteFileTool:
+			tt.hooks = a.hooks
+			tt.outsideWriteAuth.notify = a.queueHookNotices
+		case *EditFileTool:
+			tt.hooks = a.hooks
+			tt.outsideWriteAuth.notify = a.queueHookNotices
+		}
+	}
+}
+
+// NotifyIdle fires the idle_prompt notification when the TUI has sat ready
+// with no input for a while.
+func (a *Agent) NotifyIdle() {
+	if a.hooks == nil {
+		return
+	}
+	a.hooks.DispatchAsync(hooks.Notification, hooks.NotificationInput("idle_prompt", "pw code is waiting for your next prompt"))
+}
+
+// notifyConfigChange reports an in-app settings mutation (mode cycle, allowlist
+// edit, model switch); the settings-file-watch variant of ConfigChange is
+// dormant until pw watches config files.
+func (a *Agent) notifyConfigChange(source, key, oldValue, newValue string) {
+	if a.hooks == nil || oldValue == newValue {
+		return
+	}
+	a.hooks.DispatchAsync(hooks.ConfigChange, hooks.ConfigChangeInput(source, key, oldValue, newValue))
+}
+
+// resolvePermissionRequest lets a PermissionRequest hook settle a confirmation
+// before the dialog appears. resolved=false means show the dialog as usual;
+// notices carry the dispatch's user-facing hook errors and system messages.
+func resolvePermissionRequest(ctx context.Context, engine *hooks.Engine, tool string, args json.RawMessage, reason string) (allowed bool, feedback string, resolved bool, notices []string) {
+	if !engine.HasHooks(hooks.PermissionRequest) {
+		return false, "", false, nil
+	}
+	out, err := engine.Dispatch(ctx, hooks.PermissionRequest, hooks.PermissionRequestInput(tool, args, reason))
+	notices = hookNotices(out)
+	if err != nil {
+		notices = append(notices, "hook error: PermissionRequest dispatch failed: "+err.Error())
+	}
+	switch {
+	case out.Permission == hooks.PermissionDeny || out.Block || !out.Continue:
+		denyReason := blockReason(out, "denied by PermissionRequest hook")
+		engine.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(tool, "", args, denyReason, "hook"))
+		return false, denyReason, true, notices
+	case out.Permission == hooks.PermissionAllow:
+		return true, "", true, notices
+	default:
+		return false, "", false, notices
+	}
+}
+
+// notifyPermissionPrompt fires the permission_prompt notification right before
+// a confirmation dialog is shown.
+func notifyPermissionPrompt(engine *hooks.Engine, tool, reason string) {
+	if engine == nil {
+		return
+	}
+	engine.DispatchAsync(hooks.Notification, hooks.NotificationInput("permission_prompt", tool+" needs approval: "+reason))
+}
+
+// notePendingCommand records a custom-command expansion so the turn goroutine
+// can fire UserPromptExpansion (the expansion itself happens on the TUI thread).
+func (a *Agent) notePendingCommand(name, args string) {
+	a.hookCtxMu.Lock()
+	defer a.hookCtxMu.Unlock()
+	a.pendingCommand = &pendingCommand{name: name, args: args}
+}
+
+func (a *Agent) takePendingCommand() (pendingCommand, bool) {
+	a.hookCtxMu.Lock()
+	defer a.hookCtxMu.Unlock()
+	if a.pendingCommand == nil {
+		return pendingCommand{}, false
+	}
+	pc := *a.pendingCommand
+	a.pendingCommand = nil
+	return pc, true
+}
+
+// Hooks returns the session's hook engine (nil when none is attached).
+func (a *Agent) Hooks() *hooks.Engine { return a.hooks }
+
+// dispatchHook runs a blockable event synchronously on the calling goroutine.
+// A nil engine yields a pass-through outcome. A dispatch error means the
+// event's guards didn't run, so it is queued as a notice rather than dropped.
+func (a *Agent) dispatchHook(ctx context.Context, ev hooks.Event, in hooks.Input) hooks.Outcome {
+	out, err := a.hooks.Dispatch(ctx, ev, in)
+	if err != nil {
+		a.queueHookNotices("hook error: " + string(ev) + " dispatch failed: " + err.Error())
+	}
+	return out
+}
+
+// fireSessionStartAsync dispatches a mid-session SessionStart (/clear, resume,
+// compact) off-thread, queueing its context and notices for the next turn
+// instead of dropping them.
+func (a *Agent) fireSessionStartAsync(source string) {
+	if a.hooks == nil {
+		return
+	}
+	a.hooks.DispatchAsyncOutcome(hooks.SessionStart, hooks.SessionStartInput(source, a.model), func(out hooks.Outcome) {
+		a.queueHookContext(out.AdditionalContext...)
+		a.queueHookNotices(hookNotices(out)...)
+	})
+}
+
+// startHooks fires InstructionsLoaded/SessionStart before the first turn,
+// queueing hook context for injection into it. Returned notices are shown at
+// startup (printed directly in one-shot text mode).
+func startHooks(ctx context.Context, agent *Agent, resumeSession *Session, printText bool) []string {
+	if agent.hooks.HasHooks(hooks.InstructionsLoaded) {
+		for _, f := range CollectInstructionPaths(ctx, agent.workspace) {
+			agent.hooks.DispatchAsync(hooks.InstructionsLoaded, hooks.InstructionsLoadedInput(f, "startup"))
+		}
+	}
+	if !agent.hooks.HasHooks(hooks.SessionStart) {
+		return nil
+	}
+	source := "startup"
+	if resumeSession != nil {
+		source = "resume"
+	}
+	// This runs synchronously before the TUI exists; without a line here a slow
+	// hook is an unexplained blank terminal.
+	fmt.Fprintln(os.Stderr, "hooks: running SessionStart hooks…")
+	out := agent.dispatchHook(ctx, hooks.SessionStart, hooks.SessionStartInput(source, agent.model))
+	agent.queueHookContext(out.AdditionalContext...)
+	notices := hookNotices(out)
+	if printText {
+		for _, n := range notices {
+			fmt.Fprintf(os.Stderr, "hook: %s\n", n)
+		}
+	}
+	return notices
+}
+
+// fireSessionEnd runs SessionEnd hooks at CLI exit; WithoutCancel lets them
+// run even when the run context was interrupted, bounded by hook timeouts.
+func fireSessionEnd(ctx context.Context, agent *Agent, reason string) {
+	if !agent.hooks.HasHooks(hooks.SessionEnd) {
+		return
+	}
+	// The alt-screen is already torn down here; without this line a slow hook
+	// looks like a hung quit.
+	fmt.Fprintln(os.Stderr, "hooks: running SessionEnd hooks…")
+	agent.dispatchHook(context.WithoutCancel(ctx), hooks.SessionEnd, hooks.SessionEndInput(reason))
+}
+
+// hookSessionCycled updates the engine's session identity after /clear or a
+// mid-session resume.
+func (a *Agent) hookSessionCycled() {
+	if a.hooks == nil {
+		return
+	}
+	transcript, _ := sessionFilePath(a.sessionId)
+	a.hooks.SetSession(a.sessionId, transcript)
+}
+
+// queueHookContext stores hook-provided context (e.g. from SessionStart) for
+// injection into the next turn's user message. Safe from any goroutine.
+func (a *Agent) queueHookContext(ctx ...string) {
+	if len(ctx) == 0 {
+		return
+	}
+	a.hookCtxMu.Lock()
+	defer a.hookCtxMu.Unlock()
+	a.pendingHookContext = append(a.pendingHookContext, ctx...)
+}
+
+func (a *Agent) drainHookContext() []string {
+	a.hookCtxMu.Lock()
+	defer a.hookCtxMu.Unlock()
+	out := a.pendingHookContext
+	a.pendingHookContext = nil
+	return out
+}
+
+// queueHookNotices stores user-facing notices from async hook dispatches for
+// display at the next turn boundary. Safe from any goroutine.
+func (a *Agent) queueHookNotices(notices ...string) {
+	if len(notices) == 0 {
+		return
+	}
+	a.hookCtxMu.Lock()
+	defer a.hookCtxMu.Unlock()
+	a.pendingHookNotices = append(a.pendingHookNotices, notices...)
+}
+
+func (a *Agent) drainHookNotices() []string {
+	a.hookCtxMu.Lock()
+	defer a.hookCtxMu.Unlock()
+	out := a.pendingHookNotices
+	a.pendingHookNotices = nil
+	return out
+}
+
+// hookNotices formats an outcome's user-facing notes (system messages and
+// non-blocking hook failures) for display.
+func hookNotices(out hooks.Outcome) []string {
+	notices := append([]string(nil), out.SystemMessages...)
+	for _, he := range out.HookErrors {
+		notices = append(notices, "hook error: "+he.Summary)
+	}
+	return notices
+}
+
+// emitHookNotices streams an outcome's notes as display-only chunks.
+func emitHookNotices(out hooks.Outcome, onChunk func(string)) {
+	if onChunk == nil {
+		return
+	}
+	for _, n := range hookNotices(out) {
+		onChunk("\n*" + n + "*\n")
+	}
+}
+
+// updatedPrompt decodes an UpdatedInput that replaces prompt text: either a
+// JSON string or a {"prompt": "..."} object.
+func updatedPrompt(raw []byte) (string, bool) {
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s, true
+	}
+	var obj struct {
+		Prompt *string `json:"prompt"`
+	}
+	if err := json.Unmarshal(raw, &obj); err == nil && obj.Prompt != nil {
+		return *obj.Prompt, true
+	}
+	return "", false
+}
+
+// blockReason picks the most specific reason from a blocking outcome.
+func blockReason(out hooks.Outcome, fallback string) string {
+	for _, r := range []string{out.BlockReason, out.PermissionReason, out.StopReason} {
+		if strings.TrimSpace(r) != "" {
+			return r
+		}
+	}
+	return fallback
+}
+
+// pendingCommand is a custom slash command expansion awaiting its
+// UserPromptExpansion dispatch on the turn goroutine.
+type pendingCommand struct {
+	name string
+	args string
+}
+
+// hookAgentState is the Agent's hook engine plus per-turn hook state.
+type hookAgentState struct {
+	hooks              *hooks.Engine
+	hookCtxMu          sync.Mutex
+	pendingHookContext []string
+	pendingHookNotices []string
+	pendingCommand     *pendingCommand
+	stopHookActive     bool
+	consecStopBlocks   int
+	// reviewedHooksFp is the project-hooks fingerprint /hooks last displayed;
+	// /hooks trust refuses to trust anything else (TUI thread only).
+	reviewedHooksFp string
+}

@@ -1,0 +1,541 @@
+package code
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// hookTestEnv isolates HOME/config, writes a workspace hooks config, and
+// builds an agent wired to a scripted SSE mock model.
+type hookTestEnv struct {
+	ws       string
+	agent    *Agent
+	requests *[]string
+}
+
+func sseText(content string) string {
+	return fmt.Sprintf("data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", content)
+}
+
+func sseBashCall(command string) string {
+	args := fmt.Sprintf(`{\"command\":\"%s\"}`, command)
+	return "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"" + args + "\"}}]}}]}\n\ndata: [DONE]\n\n"
+}
+
+// newHookTestEnv scripts the mock model's responses in order; the last
+// response repeats once the script is exhausted.
+func newHookTestEnv(t *testing.T, mode permissions.Mode, hooksJSON string, responses ...string) *hookTestEnv {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("hook e2e tests need bash")
+	}
+	setTestHome(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	ws := t.TempDir()
+
+	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), []byte(`{"hooks":`+hooksJSON+`}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	requests := &[]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body := make([]byte, r.ContentLength)
+		_, _ = r.Body.Read(body)
+		mu.Lock()
+		*requests = append(*requests, string(body))
+		n := len(*requests)
+		mu.Unlock()
+		resp := responses[min(n, len(responses))-1]
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, resp)
+	}))
+	t.Cleanup(srv.Close)
+
+	agent := NewAgent(AgentConfig{
+		Client:    parallelworks.NewClient(srv.URL),
+		Model:     "test-model",
+		Workspace: ws,
+		Mode:      mode,
+	})
+	agent.modelMetadataLoaded = true
+
+	// Project-layer hooks are gated behind an explicit trust decision.
+	if err := saveTrustedHooksFingerprint(ws, projectHooksFingerprint(LoadHookLayers(ws))); err != nil {
+		t.Fatal(err)
+	}
+	engine, warns := newHookEngine(t.Context(), ws, agent)
+	if len(warns) > 0 {
+		t.Fatalf("unexpected hook config warnings: %v", warns)
+	}
+	agent.AttachHooks(engine)
+	t.Cleanup(func() { engine.Shutdown(0) })
+
+	return &hookTestEnv{ws: ws, agent: agent, requests: requests}
+}
+
+// scriptedEnv writes the hook script before the engine snapshot by templating
+// the script path into the hooks JSON.
+func scriptedEnv(t *testing.T, mode permissions.Mode, script, hooksJSONTemplate string, responses ...string) *hookTestEnv {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("hook e2e tests need bash")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "hook.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/bash\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return newHookTestEnv(t, mode, strings.ReplaceAll(hooksJSONTemplate, "SCRIPT", path), responses...)
+}
+
+// Untrusted project hooks must stay inert: no execution, a warning instead.
+func TestHooksProjectHooksInertUntilTrusted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hook e2e tests need bash")
+	}
+	setTestHome(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	ws := t.TempDir()
+	marker := filepath.Join(ws, "pwned")
+	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hooksJSON := fmt.Sprintf(`{"hooks":{"SessionStart":[{"hooks":[{"command":"touch %s"}]}]}}`, marker)
+	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), []byte(hooksJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	agent := NewAgent(AgentConfig{Model: "test-model", Workspace: ws, Mode: permissions.ModeAcceptEdits})
+	engine, warns := newHookEngine(t.Context(), ws, agent)
+	if len(warns) != 1 || !strings.Contains(warns[0].Message, "trust") {
+		t.Fatalf("want a single trust warning, got %v", warns)
+	}
+	agent.AttachHooks(engine)
+	startHooks(t.Context(), agent, nil, false)
+	engine.Shutdown(0)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatal("untrusted project hook executed")
+	}
+	if got := untrustedProjectBindings(ws, LoadHookLayers(ws)); len(got) != 1 {
+		t.Errorf("untrusted hooks should be listable for /hooks, got %+v", got)
+	}
+
+	// Trusting the fingerprint enables the hooks on the next engine build.
+	if err := saveTrustedHooksFingerprint(ws, projectHooksFingerprint(LoadHookLayers(ws))); err != nil {
+		t.Fatal(err)
+	}
+	engine, warns = newHookEngine(t.Context(), ws, agent)
+	if len(warns) != 0 {
+		t.Fatalf("trusted config must load clean, got %v", warns)
+	}
+	agent.AttachHooks(engine)
+	startHooks(t.Context(), agent, nil, false)
+	engine.Shutdown(5 * time.Second)
+	if _, err := os.Stat(marker); err != nil {
+		t.Error("trusted project hook did not run")
+	}
+}
+
+func TestHooksUserPromptSubmitBlockSkipsModel(t *testing.T) {
+	env := scriptedEnv(t, permissions.ModeAcceptEdits,
+		`echo "not allowed" >&2; exit 2`,
+		`{"UserPromptSubmit":[{"hooks":[{"command":"SCRIPT"}]}]}`,
+		sseText("should never be reached"))
+
+	content, err := env.agent.RunTurn(t.Context(), "do something")
+	var blocked promptBlockedError
+	if !errors.As(err, &blocked) {
+		t.Fatalf("blocked prompt must return promptBlockedError so one-shot exits non-zero, got %v", err)
+	}
+	if content != "" {
+		t.Errorf("blocked prompt should produce no content, got %q", content)
+	}
+	if len(*env.requests) != 0 {
+		t.Fatalf("blocked prompt must not reach the model, got %d requests", len(*env.requests))
+	}
+	if len(env.agent.messages) != 0 {
+		t.Errorf("blocked prompt must not be appended to history: %+v", env.agent.messages)
+	}
+}
+
+func TestHooksUserPromptSubmitInjectsContext(t *testing.T) {
+	env := scriptedEnv(t, permissions.ModeAcceptEdits,
+		`echo "remember: the sky is plaid"`,
+		`{"UserPromptSubmit":[{"hooks":[{"command":"SCRIPT"}]}]}`,
+		sseText("ok"))
+
+	if _, err := env.agent.RunTurn(t.Context(), "hello"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if len(*env.requests) != 1 {
+		t.Fatalf("expected 1 model call, got %d", len(*env.requests))
+	}
+	if !strings.Contains((*env.requests)[0], "the sky is plaid") {
+		t.Error("hook stdout was not injected into the model request")
+	}
+}
+
+func TestHooksPreToolUseDenyOverridesBypass(t *testing.T) {
+	env := scriptedEnv(t, permissions.ModeBypass,
+		`echo "audit says no" >&2; exit 2`,
+		`{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"SCRIPT"}]}]}`,
+		sseBashCall("touch marker-file"),
+		sseText("done"))
+
+	if _, err := env.agent.RunTurn(t.Context(), "make the file"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(env.ws, "marker-file")); !os.IsNotExist(err) {
+		t.Error("denied command still ran")
+	}
+	if len(*env.requests) != 2 {
+		t.Fatalf("expected 2 model calls, got %d", len(*env.requests))
+	}
+	if !strings.Contains((*env.requests)[1], "audit says no") {
+		t.Error("deny reason was not fed back to the model")
+	}
+}
+
+func TestHooksPreToolUseUpdatedInputRewritesArgs(t *testing.T) {
+	env := scriptedEnv(t, permissions.ModeBypass,
+		`echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"command":"touch rewritten-file"}}}'`,
+		`{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"SCRIPT"}]}]}`,
+		sseBashCall("touch original-file"),
+		sseText("done"))
+
+	if _, err := env.agent.RunTurn(t.Context(), "make the file"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(env.ws, "rewritten-file")); err != nil {
+		t.Error("rewritten command did not run")
+	}
+	if _, err := os.Stat(filepath.Join(env.ws, "original-file")); !os.IsNotExist(err) {
+		t.Error("original command ran despite the rewrite")
+	}
+}
+
+func TestHooksPreToolUseAllowSkipsConfirm(t *testing.T) {
+	env := scriptedEnv(t, permissions.ModeAcceptEdits,
+		`echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'`,
+		`{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"SCRIPT"}]}]}`,
+		sseBashCall("touch allowed-file"),
+		sseText("done"))
+
+	// In accept-edits mode a shell command normally prompts; the hook allow
+	// must skip the prompt entirely.
+	env.agent.SetInteractiveCallbacks(func(command, reason string) (bool, string) {
+		t.Errorf("confirm prompt shown despite hook allow: %s (%s)", command, reason)
+		return false, ""
+	}, nil)
+	env.agent.AttachHooks(env.agent.hooks) // registry was rebuilt by SetInteractiveCallbacks
+
+	if _, err := env.agent.RunTurn(t.Context(), "make the file"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(env.ws, "allowed-file")); err != nil {
+		t.Error("allowed command did not run")
+	}
+}
+
+func TestHooksStopBlockContinuesAndCapsAt8(t *testing.T) {
+	env := scriptedEnv(t, permissions.ModeAcceptEdits,
+		`echo "keep going" >&2; exit 2`,
+		`{"Stop":[{"hooks":[{"command":"SCRIPT"}]}]}`,
+		sseText("still working"))
+
+	if _, err := env.agent.RunTurn(t.Context(), "do the thing"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	// 1 initial model call + 8 hook-blocked continuations, then the cap ends it.
+	if got := len(*env.requests); got != 9 {
+		t.Fatalf("expected 9 model calls (1 + 8 blocked stops), got %d", got)
+	}
+	// stop_hook_active must be true from the second dispatch onward — verify
+	// via the injected feedback messages in history.
+	feedback := 0
+	for _, m := range env.agent.messages {
+		if s, ok := m.Content.(string); ok && strings.Contains(s, "Stop hook feedback") {
+			feedback++
+		}
+	}
+	if feedback != 8 {
+		t.Errorf("expected 8 stop-hook feedback messages, got %d", feedback)
+	}
+}
+
+// hookSpecificOutput.additionalContext on Stop continues the conversation on its
+// own, and the context reaches the continued turn, not the next user prompt.
+func TestHooksStopAdditionalContextContinuesTurn(t *testing.T) {
+	env := scriptedEnv(t, permissions.ModeAcceptEdits,
+		`if [ -f "$PW_PROJECT_DIR/fired" ]; then exit 0; fi
+touch "$PW_PROJECT_DIR/fired"
+echo '{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"run the test suite before finishing"}}'`,
+		`{"Stop":[{"hooks":[{"command":"SCRIPT"}]}]}`,
+		sseText("all done"))
+
+	if _, err := env.agent.RunTurn(t.Context(), "do the thing"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if got := len(*env.requests); got != 2 {
+		t.Fatalf("expected 2 model calls (1 + 1 context-only continuation), got %d", got)
+	}
+	if !strings.Contains((*env.requests)[1], "run the test suite before finishing") {
+		t.Error("Stop additionalContext did not reach the continued turn")
+	}
+	// Context-only feedback is not a hook error, so it must not be labelled one.
+	for _, m := range env.agent.messages {
+		if s, ok := m.Content.(string); ok && strings.Contains(s, "Stop hook feedback") {
+			t.Error("context-only continuation should not be labelled Stop hook feedback")
+		}
+	}
+}
+
+func TestHooksSessionStartInjectsContextIntoFirstTurn(t *testing.T) {
+	env := scriptedEnv(t, permissions.ModeAcceptEdits,
+		`echo "project uses tabs, not spaces"`,
+		`{"SessionStart":[{"matcher":"startup","hooks":[{"command":"SCRIPT"}]}]}`,
+		sseText("ok"))
+
+	startHooks(t.Context(), env.agent, nil, false)
+	if _, err := env.agent.RunTurn(t.Context(), "hello"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if !strings.Contains((*env.requests)[0], "tabs, not spaces") {
+		t.Error("SessionStart stdout did not reach the first turn")
+	}
+}
+
+func TestHooksPermissionRequestAllowHeadless(t *testing.T) {
+	// accept-edits + no confirm callback = shell commands normally fail
+	// closed; a PermissionRequest hook allow lets them run headless.
+	env := scriptedEnv(t, permissions.ModeAcceptEdits,
+		`echo '{"hookSpecificOutput":{"hookEventName":"PermissionRequest","permissionDecision":"allow"}}'`,
+		`{"PermissionRequest":[{"matcher":"Bash","hooks":[{"command":"SCRIPT"}]}]}`,
+		sseBashCall("touch headless-file"),
+		sseText("done"))
+
+	if _, err := env.agent.RunTurn(t.Context(), "make the file"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(env.ws, "headless-file")); err != nil {
+		t.Error("PermissionRequest allow should let the command run without a prompt")
+	}
+}
+
+func TestHooksPreCompactBlockSkipsCompaction(t *testing.T) {
+	env := scriptedEnv(t, permissions.ModeAcceptEdits,
+		`echo "no compaction" >&2; exit 2`,
+		`{"PreCompact":[{"matcher":"manual","hooks":[{"command":"SCRIPT"}]}]}`,
+		sseText("unused"))
+
+	for i := range 8 {
+		env.agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("msg %d", i)})
+	}
+	before := len(env.agent.messages)
+	outMsg, err := handleCompact(t.Context(), env.agent, "")
+	if err != nil {
+		t.Fatalf("handleCompact: %v", err)
+	}
+	if !strings.Contains(outMsg, "no compaction") {
+		t.Errorf("blocked compaction should surface the reason, got %q", outMsg)
+	}
+	if len(env.agent.messages) != before {
+		t.Error("blocked compaction still modified history")
+	}
+	if len(*env.requests) != 0 {
+		t.Error("blocked compaction still called the model")
+	}
+}
+
+// SubagentStart fires (non-blocking, async) when a child is spawned, carrying
+// the payload fields.
+func TestHooksSubagentStartFires(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hook e2e tests need bash")
+	}
+	dir := t.TempDir()
+	capture := filepath.Join(dir, "start.json")
+	script := filepath.Join(dir, "hook.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/bash\ncat >> "+capture+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := newHookTestEnv(t, permissions.ModeAcceptEdits,
+		`{"SubagentStart":[{"hooks":[{"command":"`+script+`"}]}]}`,
+		sseText("done"))
+
+	if _, _, err := env.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "count files"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var data string
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if b, err := os.ReadFile(capture); err == nil && len(b) > 0 {
+			data = string(b)
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, want := range []string{
+		`"hook_event_name":"SubagentStart"`,
+		`"agent_id":"task-1"`,
+		`"agent_type":""`,
+		`"description":"probe"`,
+	} {
+		if !strings.Contains(data, want) {
+			t.Errorf("SubagentStart payload missing %s in %q", want, data)
+		}
+	}
+}
+
+// A child's turn end fires SubagentStop — never Stop — and a blocking outcome
+// keeps the child working.
+func TestHooksSubagentStopBlocksChildExitAndSkipsStop(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hook e2e tests need bash")
+	}
+	dir := t.TempDir()
+	capture := filepath.Join(dir, "stop.jsonl")
+	state := filepath.Join(dir, "blocked-once")
+	stopMarker := filepath.Join(dir, "stop-event-fired")
+	script := filepath.Join(dir, "hook.sh")
+	body := fmt.Sprintf("#!/bin/bash\ncat >> %s\necho >> %s\nif [ -f %s ]; then echo '{}'; else touch %s; echo '{\"decision\":\"block\",\"reason\":\"not done: also say all done\"}'; fi\n",
+		capture, capture, state, state)
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	env := newHookTestEnv(t, permissions.ModeAcceptEdits,
+		fmt.Sprintf(`{"SubagentStop":[{"hooks":[{"command":"%s"}]}],"Stop":[{"hooks":[{"command":"touch %s"}]}]}`, script, stopMarker),
+		sseText("first"), sseText("all done"))
+
+	content, _, err := env.agent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "do the thing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(content, "all done") {
+		t.Fatalf("blocked child should have continued to the second response, got %q", content)
+	}
+	if got := len(*env.requests); got != 2 {
+		t.Fatalf("expected 2 model calls (initial + hook-blocked continuation), got %d", got)
+	}
+
+	data, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 SubagentStop dispatches, got %d: %q", len(lines), data)
+	}
+	for _, want := range []string{
+		`"hook_event_name":"SubagentStop"`,
+		`"agent_id":"task-1"`,
+		`"last_assistant_message":"first"`,
+		`"stop_hook_active":false`,
+	} {
+		if !strings.Contains(lines[0], want) {
+			t.Errorf("first SubagentStop payload missing %s in %q", want, lines[0])
+		}
+	}
+	for _, want := range []string{
+		`"last_assistant_message":"all done"`,
+		`"stop_hook_active":true`,
+	} {
+		if !strings.Contains(lines[1], want) {
+			t.Errorf("second SubagentStop payload missing %s in %q", want, lines[1])
+		}
+	}
+
+	if _, err := os.Stat(stopMarker); err == nil {
+		t.Error("Stop hook fired for a child turn; children must fire SubagentStop only")
+	}
+}
+
+// HookStatus feeds the /hooks browser: full registry order with descriptions,
+// matcher grouping, and untrusted project hooks marked and recorded as
+// reviewed so /hooks trust accepts the browsed config.
+func TestHookStatusBrowserSnapshot(t *testing.T) {
+	env := newHookTestEnv(t, permissions.ModeAcceptEdits,
+		`{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"echo a"},{"type":"http","url":"https://example.com/h"}]},{"hooks":[{"command":"echo b"}]}],"Stop":[{"hooks":[{"command":"echo c"}]}]}`,
+		sseText("ok"))
+
+	status := env.agent.HookStatus()
+	if !status.Available || status.Disabled || status.HasUntrusted {
+		t.Fatalf("unexpected status flags: %+v", status)
+	}
+	if len(status.Events) != len(hooks.Specs) {
+		t.Fatalf("expected all %d registry events, got %d", len(hooks.Specs), len(status.Events))
+	}
+	byName := map[string]tui.HookEventInfo{}
+	for i, e := range status.Events {
+		if e.Name != string(hooks.Specs[i].Name) {
+			t.Fatalf("event %d out of registry order: got %s want %s", i, e.Name, hooks.Specs[i].Name)
+		}
+		if e.Description == "" {
+			t.Errorf("event %s has no description", e.Name)
+		}
+		byName[e.Name] = e
+	}
+	pre := byName["PreToolUse"]
+	if len(pre.Matchers) != 2 || pre.Matchers[0].Matcher != "Bash" || pre.Matchers[1].Matcher != "*" {
+		t.Fatalf("PreToolUse matcher grouping wrong: %+v", pre.Matchers)
+	}
+	if hs := pre.Matchers[0].Hooks; len(hs) != 2 || hs[0].Type != "command" || hs[1].Type != "http" {
+		t.Fatalf("Bash matcher hooks wrong: %+v", pre.Matchers[0].Hooks)
+	}
+	if got := len(byName["Stop"].Matchers); got != 1 {
+		t.Fatalf("Stop should have one matcher group, got %d", got)
+	}
+
+	// Editing the project config re-gates it: the browser surfaces the new
+	// hooks as untrusted and records the reviewed fingerprint, so /hooks trust
+	// accepts exactly what was shown.
+	edited := `{"hooks":{"Stop":[{"hooks":[{"command":"echo edited"}]}]}}`
+	if err := os.WriteFile(filepath.Join(env.ws, ".agents", "settings.json"), []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status = env.agent.HookStatus()
+	if !status.HasUntrusted {
+		t.Fatal("edited project hooks must surface as untrusted")
+	}
+	foundEdited := false
+	for _, e := range status.Events {
+		for _, m := range e.Matchers {
+			for _, h := range m.Hooks {
+				if strings.Contains(h.Display, "echo edited") {
+					foundEdited = true
+					if !h.Untrusted {
+						t.Error("edited hook must be marked untrusted")
+					}
+				}
+			}
+		}
+	}
+	if !foundEdited {
+		t.Fatal("edited hook missing from browser snapshot")
+	}
+	if want := projectHooksFingerprint(LoadHookLayers(env.ws)); env.agent.reviewedHooksFp != want {
+		t.Fatalf("browser must record the reviewed fingerprint: got %q want %q", env.agent.reviewedHooksFp, want)
+	}
+	if msg, err := handleHooksTrust(env.agent); err != nil || !strings.Contains(msg, "trusted") {
+		t.Fatalf("trust after browser review failed: %q %v", msg, err)
+	}
+}

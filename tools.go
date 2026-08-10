@@ -9,7 +9,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -26,8 +28,15 @@ type ToolImpl interface {
 // can view. Text-only tools are wrapped by the registry via TextResult; image
 // content is populated by image-returning tools (see #16724).
 type ToolResult struct {
-	Text            string
-	Images          []tui.ImageAttachment
+	Text   string
+	Images []tui.ImageAttachment
+	// EndTurn is set when a PreToolUse/PostToolUse hook returned continue:false;
+	// the turn loop skips remaining tool calls and returns EndReason.
+	EndTurn   bool
+	EndReason string
+	// HookNotices are system messages and non-blocking failures from this
+	// call's hook dispatches, shown so a broken guard never fails invisibly.
+	HookNotices     []string
 	skillActivation *SessionSkillActivation
 }
 
@@ -44,13 +53,17 @@ type resultTool interface {
 // be added concurrently (e.g. MCP servers connecting in the background), so the
 // tools map is guarded by mu.
 type ToolRegistry struct {
-	mu               sync.RWMutex
-	tools            map[string]ToolImpl
-	only             map[string]bool // when non-nil, registration is limited to these names
-	deny             map[string]bool // names removed from whatever would register; wins over only
-	workspace        string
-	engine           *permissions.Engine
-	confirmDangerous func(command, reason string) (allowed bool, feedback string)
+	mu        sync.RWMutex
+	tools     map[string]ToolImpl
+	only      map[string]bool // when non-nil, registration is limited to these names
+	deny      map[string]bool // names removed from whatever would register; wins over only
+	workspace string
+	engine    *permissions.Engine
+	hooks     *hooks.Engine
+	confirm   func(command, reason string) (allowed bool, feedback string)
+	// onToolUpdate reports a PreToolUse hook rewriting the args, so the UI can
+	// re-render the call.
+	onToolUpdate     func(name, args string)
 	toolOutputMu     sync.Mutex
 	toolOutputDir    string
 	approvedReadDirs map[string]bool
@@ -84,10 +97,10 @@ type ToolRegistryConfig struct {
 // NewToolRegistry creates a registry with all built-in tools.
 func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	r := &ToolRegistry{
-		tools:            make(map[string]ToolImpl),
-		workspace:        cfg.Workspace,
-		engine:           cfg.Engine,
-		confirmDangerous: cfg.ConfirmDangerous,
+		tools:     make(map[string]ToolImpl),
+		workspace: cfg.Workspace,
+		engine:    cfg.Engine,
+		confirm:   cfg.ConfirmDangerous,
 	}
 	if len(cfg.OnlyTools) > 0 {
 		r.only = make(map[string]bool, len(cfg.OnlyTools))
@@ -284,42 +297,187 @@ func (r *ToolRegistry) Definitions() []parallelworks.Tool {
 	return defs
 }
 
-func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall) (ToolResult, error) {
+// lookup returns a registered tool implementation by name.
+func (r *ToolRegistry) lookup(name string) (ToolImpl, bool) {
 	r.mu.RLock()
-	t, ok := r.tools[call.Function.Name]
-	r.mu.RUnlock()
+	defer r.mu.RUnlock()
+	t, ok := r.tools[name]
+	return t, ok
+}
+
+func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall) (ToolResult, error) {
+	name := call.Function.Name
+	t, ok := r.lookup(name)
 	if !ok {
-		return TextResult(fmt.Sprintf("Error: unknown tool %q", call.Function.Name)), nil
+		return TextResult(fmt.Sprintf("Error: unknown tool %q", name)), nil
 	}
 
 	args := json.RawMessage(call.Function.Arguments)
-	d := r.engine.Decide(call.Function.Name, args)
-	if !d.Allow {
-		return TextResult(fmt.Sprintf("Error: %s", d.Reason)), nil
+	useID := toolUseID(call)
+
+	// PreToolUse fires before any permission check, so a hook deny overrides
+	// even bypass-permissions mode.
+	var preContext, preNotices []string
+	// Every early return must carry PreToolUse notices (including a dispatch
+	// failure), or the failure-visibility they provide is silently lost.
+	attachNotices := func(res ToolResult) ToolResult {
+		res.HookNotices = append(append([]string(nil), preNotices...), res.HookNotices...)
+		return res
 	}
-	// Bash handles its own NeedsConfirm internally; MCP tools confirm here.
-	if d.NeedsConfirm && strings.HasPrefix(call.Function.Name, permissions.MCPToolPrefix) {
-		if r.confirmDangerous == nil {
-			return TextResult(fmt.Sprintf("Error: %s requires confirmation but cannot prompt in this mode — re-run with --allowedTools %s or --permission-mode bypass-permissions.", call.Function.Name, call.Function.Name)), nil
-		}
-		allowed, feedback := r.confirmDangerous(mcpConfirmPreview(call.Function.Name, args), d.Reason)
-		if !allowed {
-			return TextResult(denyMessage("Error: user denied MCP tool call", feedback)), nil
-		}
-	}
-	if rt, ok := t.(resultTool); ok {
-		res, err := rt.ExecuteResult(ctx, args)
+	if r.hooks.HasHooks(hooks.PreToolUse) {
+		out, err := r.hooks.Dispatch(ctx, hooks.PreToolUse, hooks.PreToolUseInput(name, useID, args))
 		if err != nil {
-			return TextResult(toolErrorText(ctx, call.Function.Name, err)), nil
+			preNotices = append(preNotices, "hook error: PreToolUse dispatch failed: "+err.Error())
 		}
-		return r.limitToolResult(call.Function.Name, res), nil
+		preContext = out.AdditionalContext
+		preNotices = append(preNotices, hookNotices(out)...)
+		if out.Permission == hooks.PermissionDeny || out.Block || !out.Continue {
+			reason := blockReason(out, "blocked")
+			r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, reason, "hook"))
+			denied := TextResult(fmt.Sprintf("Error: PreToolUse hook denied %s: %s", name, reason))
+			denied.HookNotices = preNotices
+			// continue:false is a whole-turn hard stop, not just a tool deny.
+			if !out.Continue {
+				denied.EndTurn = true
+				denied.EndReason = out.StopReason
+			}
+			return denied, nil
+		}
+		// Rewritten args feed the permission engine below, so allowlist globs
+		// and plan-mode gating evaluate the final input.
+		if len(out.UpdatedInput) > 0 {
+			args = json.RawMessage(out.UpdatedInput)
+			call.Function.Arguments = string(out.UpdatedInput)
+			if r.onToolUpdate != nil {
+				r.onToolUpdate(name, call.Function.Arguments)
+			}
+		}
+		switch out.Permission {
+		case hooks.PermissionAllow:
+			// Skip interactive confirmation only; engine denials still stand.
+			ctx = hooks.WithPreApproved(ctx)
+		case hooks.PermissionAsk:
+			allowed, feedback := r.askConfirm(name, args, out.PermissionReason)
+			if !allowed {
+				r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, feedback, "user"))
+				return attachNotices(TextResult(denyMessage("Error: user denied "+name, feedback))), nil
+			}
+			ctx = hooks.WithPreApproved(ctx)
+		}
 	}
-	result, err := t.Execute(ctx, args)
-	if err != nil {
-		return TextResult(toolErrorText(ctx, call.Function.Name, err)), nil
+
+	d := r.engine.Decide(name, args)
+	if !d.Allow {
+		r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, d.Reason, "mode"))
+		return attachNotices(TextResult(fmt.Sprintf("Error: %s", d.Reason))), nil
 	}
-	return r.limitToolResult(call.Function.Name, TextResult(result)), nil
+	if name == "AskUser" && r.hooks.HasHooks(hooks.Notification) {
+		r.hooks.DispatchAsync(hooks.Notification, hooks.NotificationInput("user_input_request", "pw code is asking for your input"))
+	}
+	// Bash handles its own NeedsConfirm internally; MCP tools confirm here unless
+	// a PreToolUse hook already approved the call.
+	if d.NeedsConfirm && strings.HasPrefix(name, permissions.MCPToolPrefix) && !hooks.PreApproved(ctx) {
+		// A PermissionRequest hook can settle the dialog first, same as Bash.
+		if allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, r.hooks, name, args, d.Reason); resolved {
+			preNotices = append(preNotices, notices...)
+			if !allowed {
+				denied := TextResult(denyMessage("Error: PermissionRequest hook denied "+name, feedback))
+				denied.HookNotices = preNotices
+				return denied, nil
+			}
+		} else {
+			preNotices = append(preNotices, notices...)
+			if r.confirm == nil {
+				return attachNotices(TextResult(fmt.Sprintf("Error: %s requires confirmation but cannot prompt in this mode — re-run with --allowedTools %s or --permission-mode bypass-permissions.", name, name))), nil
+			}
+			notifyPermissionPrompt(r.hooks, name, d.Reason)
+			allowed, feedback := r.confirm(mcpConfirmPreview(name, args), d.Reason)
+			if !allowed {
+				r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, feedback, "user"))
+				return attachNotices(TextResult(denyMessage("Error: user denied MCP tool call", feedback))), nil
+			}
+		}
+	}
+	var result ToolResult
+	var execErr error
+	if rt, ok := t.(resultTool); ok {
+		result, execErr = rt.ExecuteResult(ctx, args)
+	} else {
+		var text string
+		text, execErr = t.Execute(ctx, args)
+		result = TextResult(text)
+	}
+	if execErr != nil {
+		r.hooks.DispatchAsync(hooks.PostToolUseFailure, hooks.PostToolUseFailureInput(name, useID, args, execErr.Error()))
+		return attachNotices(TextResult(toolErrorText(ctx, name, execErr))), nil
+	}
+
+	// Cap oversized output first, then let PostToolUse see the capped text; the
+	// PreToolUse context is prepended afterwards for the model only.
+	result = r.limitToolResult(call.Function.Name, result)
+	result = r.postToolUse(ctx, name, useID, args, result)
+	result.Text = prependContext(result.Text, preContext)
+	result.HookNotices = append(preNotices, result.HookNotices...)
+	return result, nil
 }
+
+// postToolUse applies PostToolUse hook outcomes to a successful tool result.
+func (r *ToolRegistry) postToolUse(ctx context.Context, name, useID string, args json.RawMessage, result ToolResult) ToolResult {
+	if !r.hooks.HasHooks(hooks.PostToolUse) {
+		return result
+	}
+	out, err := r.hooks.Dispatch(ctx, hooks.PostToolUse, hooks.PostToolUseInput(name, useID, args, truncateForHook(result.Text)))
+	if err != nil {
+		result.HookNotices = append(result.HookNotices, "hook error: PostToolUse dispatch failed: "+err.Error())
+	}
+	result.HookNotices = append(result.HookNotices, hookNotices(out)...)
+	if out.Block {
+		result.Text += "\n\nPostToolUse hook feedback: " + out.BlockReason
+	}
+	for _, c := range out.AdditionalContext {
+		result.Text += "\n\n" + systemReminder(c)
+	}
+	if !out.Continue {
+		result.EndTurn = true
+		result.EndReason = out.StopReason
+	}
+	return result
+}
+
+// askConfirm routes a hook "ask" decision through the interactive confirm
+// callback; with no way to prompt (one-shot) it fails closed.
+func (r *ToolRegistry) askConfirm(name string, args json.RawMessage, reason string) (bool, string) {
+	if reason == "" {
+		reason = "requested by PreToolUse hook"
+	}
+	if r.confirm == nil {
+		return false, "confirmation required by hook but no prompt available in this mode"
+	}
+	summary := name + " " + string(args)
+	return r.confirm(summary, reason)
+}
+
+const maxHookToolResponseBytes = 50 * 1024
+
+func truncateForHook(s string) string {
+	if len(s) <= maxHookToolResponseBytes {
+		return s
+	}
+	return string(textutil.TruncateUTF8([]byte(s), maxHookToolResponseBytes)) + "\n[truncated]"
+}
+
+func prependContext(text string, ctx []string) string {
+	var b strings.Builder
+	for _, c := range ctx {
+		b.WriteString(systemReminder(c))
+		b.WriteString("\n\n")
+	}
+	b.WriteString(text)
+	return b.String()
+}
+
+// systemReminder wraps hook-provided context for injection into model-facing text.
+func systemReminder(s string) string { return "<system-reminder>" + s + "</system-reminder>" }
 
 // toolErrorText keeps an interrupted tool out of the transcript as a failure, since a
 // raw "context canceled" reads to the model as a transient error worth retrying.

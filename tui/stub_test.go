@@ -73,6 +73,8 @@ type stubAgent struct {
 	reduceMotion       bool
 	mouseClicks        bool
 
+	hookStatus HooksStatus // returned by HookStatus
+
 	// slashPrompts marks names HasSlashPrompt claims.
 	slashPrompts       map[string]string
 	resolvedSkills     []string
@@ -175,6 +177,7 @@ func (s *stubAgent) CyclePermissionMode() string {
 	s.mode = m.Cycle().String()
 	return s.mode
 }
+func (s *stubAgent) NotifyIdle()                              {}
 func (s *stubAgent) AttributionEnabled() bool                 { return s.attribution }
 func (s *stubAgent) SetAttribution(_ context.Context, v bool) { s.attribution = v }
 func (s *stubAgent) AutoScrollEnabled() bool                  { return !s.autoScrollDisabled }
@@ -275,6 +278,7 @@ func (s *stubAgent) SearchFiles(query string) []string {
 	return out
 }
 
+func (s *stubAgent) HookStatus() HooksStatus     { return s.hookStatus }
 func (s *stubAgent) MCPServers() []MCPServerInfo { return s.mcpServers }
 func (s *stubAgent) ReconnectMCPServer(_ context.Context, name string) {
 	s.reconnected = append(s.reconnected, name)

@@ -8,12 +8,14 @@ import (
 	"os"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // EditFileTool performs exact string replacement in an existing file.
 type EditFileTool struct {
 	workspace string
+	hooks     *hooks.Engine
 	outsideWriteAuth
 }
 
@@ -60,7 +62,7 @@ func (t *EditFileTool) Parameters() map[string]any {
 	}
 }
 
-func (t *EditFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, error) {
+func (t *EditFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
 	args, err := parseArgs[editFileArgs](rawArgs)
 	if err != nil {
 		return "", err
@@ -77,7 +79,7 @@ func (t *EditFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (stri
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 	if err != nil {
-		if msg, ok := t.authorizeOutsideWrite(t.Name(), resolved); !ok {
+		if msg, ok := t.authorizeOutsideWrite(ctx, t.hooks, t.Name(), resolved, rawArgs); !ok {
 			return msg, nil
 		}
 	}
@@ -109,6 +111,7 @@ func (t *EditFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (stri
 	if err := atomicWrite(resolved, []byte(newContent)); err != nil {
 		return "", err
 	}
+	t.hooks.DispatchAsync(hooks.FileChanged, hooks.FileChangedInput(resolved, "modified", "EditFile"))
 
 	return fmt.Sprintf("Edited %s: replaced %d occurrence(s)", args.Path, count), nil
 }

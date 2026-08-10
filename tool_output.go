@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/internal/paths"
 )
 
@@ -44,7 +45,7 @@ func (r *ToolRegistry) limitToolResult(name string, result ToolResult) ToolResul
 		previewBudget := max(0, limit-len(notice)-len(middle))
 		headBudget := previewBudget / 2
 		tailBudget := previewBudget - headBudget
-		head = truncateUTF8([]byte(result.Text), headBudget)
+		head = textutil.TruncateUTF8([]byte(result.Text), headBudget)
 		tail = truncateUTF8Suffix([]byte(result.Text), tailBudget)
 		omitted = len(result.Text) - len(head) - len(tail)
 	}

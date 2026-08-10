@@ -8,12 +8,14 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // WriteFileTool writes content to a file, creating parent directories as needed.
 type WriteFileTool struct {
 	workspace string
+	hooks     *hooks.Engine
 	outsideWriteAuth
 }
 
@@ -49,7 +51,7 @@ func (t *WriteFileTool) Parameters() map[string]any {
 	}
 }
 
-func (t *WriteFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (string, error) {
+func (t *WriteFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
 	args, err := parseArgs[writeFileArgs](rawArgs)
 	if err != nil {
 		return "", err
@@ -60,7 +62,7 @@ func (t *WriteFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (str
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 	if err != nil {
-		if msg, ok := t.authorizeOutsideWrite(t.Name(), resolved); !ok {
+		if msg, ok := t.authorizeOutsideWrite(ctx, t.hooks, t.Name(), resolved, rawArgs); !ok {
 			return msg, nil
 		}
 	}
@@ -69,9 +71,16 @@ func (t *WriteFileTool) Execute(_ context.Context, rawArgs json.RawMessage) (str
 		return "", fmt.Errorf("create directories: %w", err)
 	}
 
+	_, statErr := os.Stat(resolved)
 	if err := atomicWrite(resolved, []byte(args.Content)); err != nil {
 		return "", err
 	}
+
+	changeType := "modified"
+	if statErr != nil {
+		changeType = "created"
+	}
+	t.hooks.DispatchAsync(hooks.FileChanged, hooks.FileChangedInput(resolved, changeType, "WriteFile"))
 
 	return fmt.Sprintf("Wrote %d bytes to %s", len(args.Content), args.Path), nil
 }

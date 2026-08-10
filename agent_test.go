@@ -980,7 +980,7 @@ func TestCompactConversationUpdatesLiveContextEstimate(t *testing.T) {
 	a.SetMessages(compactTestMessages(strings.Repeat("old context ", 100), 8), nil)
 	a.usage.AddUsage("model", &parallelworks.Usage{PromptTokens: 120_000})
 
-	_, compacted, err := a.compactConversation(t.Context(), "")
+	_, compacted, err := a.compactConversation(t.Context(), "auto", "")
 	if err != nil {
 		t.Fatal(err)
 	}

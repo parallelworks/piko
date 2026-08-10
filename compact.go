@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -165,10 +166,11 @@ func estimateTextTokens(text string) int64 {
 }
 
 // CompactMessages asks the LLM to summarize old messages, keeping recent ones.
-// An optional focus steers what the summary emphasizes. Returns the compacted
-// message list, the summary text, the names of active skills whose prompts no
-// longer fit the compacted context (callers must deactivate those so the Skill
-// tool can re-inject them on demand), and provider usage.
+// An optional focus (e.g. /compact args or a PreCompact hook's instructions)
+// steers what the summary emphasizes. Returns the compacted message list, the
+// summary text, the names of active skills whose prompts no longer fit the
+// compacted context (callers must deactivate those so the Skill tool can
+// re-inject them on demand), and provider usage.
 func CompactMessages(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, opts CompactOptions) ([]parallelworks.ChatMessage, string, []string, *parallelworks.Usage, error) {
 	if tooShortToCompact(messages) {
 		return messages, "", nil, nil, nil
@@ -474,7 +476,7 @@ func prunedToolOutput(text string, edgeBytes int) string {
 	if len(text) <= 2*edgeBytes {
 		return text
 	}
-	head := truncateUTF8([]byte(text), edgeBytes)
+	head := textutil.TruncateUTF8([]byte(text), edgeBytes)
 	tail := truncateUTF8Suffix([]byte(text), edgeBytes)
 	pruned := fmt.Sprintf("%s\n[... tool output pruned: %d bytes ...]\n%s", head, len(text)-len(head)-len(tail), tail)
 	// Just over twice the edge, the marker costs more than the middle it replaces.
@@ -522,7 +524,7 @@ func fitSummaryText(text string, remaining int64) string {
 	if len(text) <= limit {
 		return text
 	}
-	return string(truncateUTF8([]byte(text), max(0, limit-len(summaryTruncationNote)))) + summaryTruncationNote
+	return string(textutil.TruncateUTF8([]byte(text), max(0, limit-len(summaryTruncationNote)))) + summaryTruncationNote
 }
 
 // selectSummaryMessages fills the budget newest-first so recent user intent and

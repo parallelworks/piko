@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
@@ -20,11 +22,21 @@ import (
 type BashTool struct {
 	workspace string
 	engine    *permissions.Engine
+	hooks     *hooks.Engine
 	// ConfirmDangerous is called for destructive or out-of-workspace commands; nil means fail closed.
 	ConfirmDangerous func(command, reason string) (allowed bool, feedback string)
+	// queueNotices surfaces hook notices from the confirm path (set by
+	// attachRegistryHooks; nil in tests).
+	queueNotices func(notices ...string)
 
 	// approvedDirs tracks directories the user has approved for out-of-workspace writes.
 	approvedDirs map[string]bool
+}
+
+func (t *BashTool) notifyHookNotices(notices []string) {
+	if t.queueNotices != nil && len(notices) > 0 {
+		t.queueNotices(notices...)
+	}
 }
 
 type bashArgs struct {
@@ -129,13 +141,40 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			}
 		}
 
+		// A PreToolUse hook "allow" (or an already-answered hook "ask") skips
+		// confirmation prompts, but never the hard Blocked check above.
+		if needConfirm && hooks.PreApproved(ctx) {
+			needConfirm = false
+			if recordPaths {
+				t.recordApprovedPaths(args.Command)
+			}
+		}
+
+		if needConfirm {
+			// A PermissionRequest hook can settle the dialog before it appears
+			// (including headless one-shot runs, which otherwise fail closed).
+			allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, t.hooks, "Bash", rawArgs, reason)
+			t.notifyHookNotices(notices)
+			if resolved {
+				if !allowed {
+					return denyMessage(denyLabel, feedback), nil
+				}
+				needConfirm = false
+				if recordPaths {
+					t.recordApprovedPaths(args.Command)
+				}
+			}
+		}
+
 		if needConfirm {
 			// Fail closed when there's no way to ask (e.g. one-shot mode).
 			if t.ConfirmDangerous == nil {
 				return fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s. Re-run with --permission-mode bypass-permissions to allow.", reason), nil
 			}
+			notifyPermissionPrompt(t.hooks, "Bash", reason)
 			allowed, feedback := t.ConfirmDangerous(args.Command, reason)
 			if !allowed {
+				t.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput("Bash", "", rawArgs, feedback, "user"))
 				return denyMessage(denyLabel, feedback), nil
 			}
 			if recordPaths {
@@ -176,9 +215,9 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 	cmd := exec.CommandContext(cmdCtx, shell, "-c", command)
 	cmd.Dir = workspace
 	cmd.Env = childEnv()
-	setProcessGroup(cmd)
+	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the timeout.
-	cmd.Cancel = func() error { return killProcessGroup(cmd) }
+	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
 	cmd.WaitDelay = 2 * time.Second
 
 	var stdout, stderr boundedCommandOutput
@@ -193,7 +232,7 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 
 	var result bytes.Buffer
 	if stdout.Len() > 0 {
-		out := truncateUTF8(stdout.Bytes(), maxOutputBytes)
+		out := textutil.TruncateUTF8(stdout.Bytes(), maxOutputBytes)
 		if stdout.truncated {
 			result.WriteString("[output truncated]\n")
 		}
@@ -203,7 +242,7 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 		if result.Len() > 0 {
 			result.WriteString("\n")
 		}
-		errOut := truncateUTF8(stderr.Bytes(), maxOutputBytes)
+		errOut := textutil.TruncateUTF8(stderr.Bytes(), maxOutputBytes)
 		if stderr.truncated {
 			result.WriteString("[stderr truncated]\n")
 		}
@@ -285,17 +324,3 @@ func (t *BashTool) recordApprovedPaths(command string) {
 }
 
 const maxOutputBytes = 100 * 1024 // 100KB
-
-// truncateUTF8 truncates bytes to at most maxBytes, ensuring the result
-// is valid UTF-8 (won't split multi-byte characters).
-func truncateUTF8(data []byte, maxBytes int) []byte {
-	if len(data) <= maxBytes {
-		return data
-	}
-	// Walk back from maxBytes to find a valid UTF-8 boundary.
-	truncated := data[:maxBytes]
-	for len(truncated) > 0 && !utf8.Valid(truncated) {
-		truncated = truncated[:len(truncated)-1]
-	}
-	return truncated
-}

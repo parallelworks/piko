@@ -118,6 +118,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handlePickerKey(msg)
 	case stateMCPSelect:
 		return m.handleMCPSelectKey(msg)
+	case stateHooksSelect:
+		return m.handleHooksSelectKey(msg)
 	case stateEffortSelect:
 		return m.handleEffortKey(msg)
 	case stateAskUser:

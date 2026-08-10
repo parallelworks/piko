@@ -67,6 +67,12 @@ type CodeSettings struct {
 	AutoScroll *bool `json:"autoScroll,omitempty"`
 	// ReduceMotion disables the working-spinner animation. nil defaults to off.
 	ReduceMotion *bool `json:"reduceMotion,omitempty"`
+	// Hooks holds raw per-event matcher groups; kept unparsed so the hooks
+	// package owns validation without an import cycle.
+	Hooks           map[string][]json.RawMessage `json:"hooks,omitempty"`
+	DisableAllHooks *bool                        `json:"disableAllHooks,omitempty"`
+	// AllowedEnvVars whitelists ${VAR} interpolation in http hook headers.
+	AllowedEnvVars []string `json:"allowedEnvVars,omitempty"`
 	// TrustedSkills records user-approved project skills, bound to the complete
 	// bundle hash so editing instructions or resources requires re-approval.
 	// Project settings never merge this field, so a repository cannot trust

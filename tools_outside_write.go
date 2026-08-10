@@ -1,8 +1,11 @@
 package code
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
 
@@ -16,9 +19,12 @@ type outsideWriteAuth struct {
 	engine       *permissions.Engine
 	confirm      func(command, reason string) (allowed bool, feedback string)
 	approvedDirs map[string]bool
+	// notify surfaces hook notices from the confirm path (set by
+	// attachRegistryHooks; nil in tests).
+	notify func(notices ...string)
 }
 
-func (o *outsideWriteAuth) authorizeOutsideWrite(tool, path string) (string, bool) {
+func (o *outsideWriteAuth) authorizeOutsideWrite(ctx context.Context, hookEngine *hooks.Engine, tool, path string, rawArgs json.RawMessage) (string, bool) {
 	if dirSetContains(o.approvedDirs, path) {
 		return "", true
 	}
@@ -34,11 +40,25 @@ func (o *outsideWriteAuth) authorizeOutsideWrite(tool, path string) (string, boo
 			}
 		}
 	}
+	// A PermissionRequest hook can settle the confirmation before the dialog
+	// appears, mirroring the Bash and MCP confirm sites.
+	allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, hookEngine, tool, rawArgs, outsideFileConfirmReason)
+	if o.notify != nil {
+		o.notify(notices...)
+	}
+	if resolved {
+		if !allowed {
+			return denyMessage("Error: PermissionRequest hook denied writing outside the workspace", feedback), false
+		}
+		return "", true
+	}
 	if o.confirm == nil {
 		return fmt.Sprintf("Error: %s is outside the workspace and requires confirmation but cannot prompt in this mode. Write within the workspace or re-run with --permission-mode bypass-permissions.", path), false
 	}
-	allowed, feedback := o.confirm(tool+" "+path, outsideFileConfirmReason)
+	notifyPermissionPrompt(hookEngine, tool, outsideFileConfirmReason)
+	allowed, feedback = o.confirm(tool+" "+path, outsideFileConfirmReason)
 	if !allowed {
+		hookEngine.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(tool, "", rawArgs, feedback, "user"))
 		return denyMessage("Error: user denied writing outside the workspace", feedback), false
 	}
 	return "", true

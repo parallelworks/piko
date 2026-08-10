@@ -2,67 +2,155 @@ package code
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
-// LoadSettings loads code-agent settings — global (~/.config/pw/code.json)
-// then workspace overrides — with MCP servers also read from <workspace>/.mcp.json.
-// Project files prefer <workspace>/.agents/, falling back to legacy <workspace>/.pw/code/.
+// settingsLayer is one settings source, low-to-high precedence for scalars.
+// Hooks are additive across layers; allowedEnvVars is honored from user layers
+// only so a cloned repo cannot whitelist secrets for its own http hooks.
+type settingsLayer struct {
+	source    string
+	userLevel bool
+	// hooksOnly layers feed LoadHookLayers but not the scalar settings merge:
+	// the vendor-neutral user file is only seeded into code.json once, so its
+	// hooks would otherwise be silently ignored after that first launch.
+	hooksOnly bool
+	load      func() *settings.CodeSettings
+}
+
+func settingsLayers(workspace string) []settingsLayer {
+	// Label the user layer with the file LoadCode actually reads, so /hooks and
+	// parse warnings point at code.json, not its migration seed.
+	userSource := "~/.config/pw/code.json"
+	if p, err := settings.FilePath(); err == nil {
+		userSource = p
+	}
+	var layers []settingsLayer
+	if p, err := configdirs.UserSettings(); err == nil {
+		layers = append(layers, settingsLayer{source: p, userLevel: true, hooksOnly: true, load: func() *settings.CodeSettings {
+			return loadLocalCodeSettings(p)
+		}})
+	}
+	layers = append(layers, settingsLayer{
+		source: userSource, userLevel: true, load: func() *settings.CodeSettings {
+			s := settings.LoadCode()
+			return &s
+		}},
+	)
+	for _, p := range []string{
+		filepath.Join(workspace, ".mcp.json"),
+		configdirs.LegacyProjectSettings(workspace),
+		configdirs.ProjectSettings(workspace),
+		configdirs.LegacyLocalSettings(workspace),
+		configdirs.LocalSettings(workspace),
+	} {
+		path := p
+		layers = append(layers, settingsLayer{source: path, load: func() *settings.CodeSettings {
+			return loadLocalCodeSettings(path)
+		}})
+	}
+	return layers
+}
+
+// LoadSettings merges code agent settings across the user, project, and local
+// layers of both the legacy pw layout and the vendor-neutral .agents layout.
+// MCP servers are also read from the cross-tool standard <workspace>/.mcp.json.
+// Workspace layers apply only after the user approved their exact content: a
+// cloned repo must not silently set the permission mode, pre-approve tools, or
+// add MCP servers. The launch prompt records the answer.
 func LoadSettings(workspace string) settings.CodeSettings {
-	base := settings.LoadCode()
-	globalDisableShell := base.DisableSkillShellExecution
-
-	// Workspace files apply only after the user approved their exact content:
-	// a cloned repo must not silently set the permission mode, pre-approve
-	// tools, or add MCP servers. The launch prompt records the answer.
-	if !base.WorkspaceTrusted(workspace) {
-		return base
+	// WorkspaceSettingsTrust is user-level and deliberately dropped by the
+	// workspace merge, so read trust from the full user settings, not from the
+	// accumulating base.
+	globalDisableShell := settings.LoadCode().DisableSkillShellExecution
+	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
+	var base settings.CodeSettings
+	for _, layer := range settingsLayers(workspace) {
+		if layer.hooksOnly {
+			continue
+		}
+		if !layer.userLevel && !trusted {
+			continue
+		}
+		if s := layer.load(); s != nil {
+			mergeCodeSettings(&base, s)
+		}
 	}
-
-	// MCP servers from the cross-tool standard <workspace>/.mcp.json.
-	if mcp := loadLocalCodeSettings(filepath.Join(workspace, ".mcp.json")); mcp != nil {
-		mergeCodeSettings(&base, mcp)
-	}
-	if proj := loadLocalCodeSettings(projectSettingsPath(workspace, "settings.json")); proj != nil {
-		mergeCodeSettings(&base, proj)
-	}
-	if local := loadLocalCodeSettings(projectSettingsPath(workspace, "settings.local.json")); local != nil {
-		mergeCodeSettings(&base, local)
-	}
-
 	// Skill shell execution is a trust boundary: a repo-controlled workspace file
 	// may tighten a global opt-out but never loosen it back on.
 	if globalDisableShell != nil && *globalDisableShell {
 		base.DisableSkillShellExecution = globalDisableShell
 	}
-
 	return base
 }
 
-// projectSettingsPath returns the effective workspace config file for name:
-// <workspace>/.agents/<name> when present, else the legacy <workspace>/.pw/code/<name>.
-func projectSettingsPath(workspace, name string) string {
-	return settings.ProjectSettingsPath(workspace, name)
+// settingsParseWarnings reports settings files that exist but fail to parse;
+// otherwise the whole layer (hooks included) is dropped with no signal.
+func settingsParseWarnings(workspace string) []hooks.Warning {
+	var warns []hooks.Warning
+	for _, layer := range settingsLayers(workspace) {
+		data, err := os.ReadFile(layer.source)
+		if err != nil {
+			continue
+		}
+		var s settings.CodeSettings
+		if err := json.Unmarshal(data, &s); err != nil {
+			warns = append(warns, hooks.Warning{Source: layer.source,
+				Message: fmt.Sprintf("settings file failed to parse and is ignored entirely: %v", err)})
+		}
+	}
+	return warns
+}
+
+// LoadHookLayers extracts the raw hooks config from every settings layer, in
+// precedence order, for hooks.ParseConfig.
+func LoadHookLayers(workspace string) []hooks.Layer {
+	var out []hooks.Layer
+	for _, layer := range settingsLayers(workspace) {
+		s := layer.load()
+		if s == nil {
+			continue
+		}
+		out = append(out, hooks.Layer{
+			Source:          layer.source,
+			UserLevel:       layer.userLevel,
+			Hooks:           s.Hooks,
+			DisableAllHooks: s.DisableAllHooks,
+			AllowedEnvVars:  s.AllowedEnvVars,
+		})
+	}
+	return out
 }
 
 // MCPConfigPath returns the file that supplies the effective mcpServers map
-// (local > project > .mcp.json > global precedence), or "" when none configure any.
+// (local > project > .mcp.json > user > global precedence), or "" when none
+// configure any. Used for /mcp display, so it resolves to a real file path.
 func MCPConfigPath(workspace string) string {
 	base := settings.LoadCode()
 	if base.WorkspaceTrusted(workspace) {
 		for _, p := range []string{
-			projectSettingsPath(workspace, "settings.local.json"),
-			projectSettingsPath(workspace, "settings.json"),
+			configdirs.LocalSettings(workspace),
+			configdirs.LegacyLocalSettings(workspace),
+			configdirs.ProjectSettings(workspace),
+			configdirs.LegacyProjectSettings(workspace),
 			filepath.Join(workspace, ".mcp.json"),
 		} {
 			if s := loadLocalCodeSettings(p); s != nil && len(s.MCPServers) > 0 {
 				return p
 			}
+		}
+	}
+	if userPath, err := configdirs.UserSettings(); err == nil {
+		if s := loadLocalCodeSettings(userPath); s != nil && len(s.MCPServers) > 0 {
+			return userPath
 		}
 	}
 	if len(base.MCPServers) > 0 {
@@ -280,6 +368,19 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	}
 	if override.ReduceMotion != nil {
 		base.ReduceMotion = override.ReduceMotion
+	}
+	// Hooks accumulate across layers; scalars override.
+	for ev, groups := range override.Hooks {
+		if base.Hooks == nil {
+			base.Hooks = map[string][]json.RawMessage{}
+		}
+		base.Hooks[ev] = append(base.Hooks[ev], groups...)
+	}
+	if override.DisableAllHooks != nil {
+		base.DisableAllHooks = override.DisableAllHooks
+	}
+	if len(override.AllowedEnvVars) > 0 {
+		base.AllowedEnvVars = append(base.AllowedEnvVars, override.AllowedEnvVars...)
 	}
 	if override.DisableSkillShellExecution != nil {
 		base.DisableSkillShellExecution = override.DisableSkillShellExecution

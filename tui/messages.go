@@ -107,6 +107,19 @@ type activeConfirm struct {
 	shownAt time.Time
 }
 
+// agentToolUpdateMsg signals a PreToolUse hook rewrote the pending tool's args.
+type agentToolUpdateMsg struct {
+	Name    string
+	Args    string
+	Session string
+}
+
+// idleNotifyMsg fires the idle_prompt notification hook if the UI is still
+// idle when it lands (Gen guards against activity since it was armed).
+type idleNotifyMsg struct {
+	Gen int
+}
+
 // modelsLoadedMsg delivers the list of available models.
 type modelsLoadedMsg struct {
 	Models []parallelworks.ModelEntry
@@ -143,6 +156,10 @@ type agentErrorMsg struct {
 	Err     error
 	Session string
 }
+
+// HookStatusMsg names the hook dispatch currently running (empty = done) so
+// the activity line can show what the turn is actually waiting on.
+type HookStatusMsg struct{ Text string }
 
 // MCPStatusMsg announces the outcome of connecting to one MCP server, sent as
 // servers resolve in the background.

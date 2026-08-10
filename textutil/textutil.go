@@ -1,0 +1,25 @@
+// Package textutil holds small text helpers shared by the code agent and its
+// subpackages.
+package textutil
+
+import "unicode/utf8"
+
+// TruncateUTF8 truncates b to at most n bytes, dropping at most one trailing
+// rune cut in half by the boundary. Invalid bytes elsewhere in the data were
+// there before the cut and are preserved.
+func TruncateUTF8(b []byte, n int) []byte {
+	if len(b) <= n {
+		return b
+	}
+	b = b[:n]
+	for i := 1; i <= utf8.UTFMax && i <= len(b); i++ {
+		if !utf8.RuneStart(b[len(b)-i]) {
+			continue
+		}
+		if r, size := utf8.DecodeRune(b[len(b)-i:]); r == utf8.RuneError && size == 1 {
+			return b[:len(b)-i]
+		}
+		return b
+	}
+	return b
+}

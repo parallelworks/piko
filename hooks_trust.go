@@ -1,0 +1,140 @@
+package code
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"os"
+	"path/filepath"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/internal/paths"
+)
+
+// Project settings ship with the repo, so their hooks are arbitrary code from
+// whoever authored the clone. They stay inert until the user trusts the exact
+// config (fingerprint match) via /hooks trust; any later edit re-gates them.
+
+type hooksTrustStore struct {
+	// Workspaces maps workspace path -> approved project-hooks fingerprint.
+	Workspaces map[string]string `json:"workspaces"`
+}
+
+func hooksTrustPath() (string, error) {
+	return paths.StateFile("code-hooks-trust.json")
+}
+
+func loadHooksTrust() hooksTrustStore {
+	store := hooksTrustStore{Workspaces: map[string]string{}}
+	path, err := hooksTrustPath()
+	if err != nil {
+		return store
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return store
+	}
+	_ = json.Unmarshal(data, &store)
+	if store.Workspaces == nil {
+		store.Workspaces = map[string]string{}
+	}
+	return store
+}
+
+func saveTrustedHooksFingerprint(workspace, fingerprint string) error {
+	store := loadHooksTrust()
+	store.Workspaces[workspace] = fingerprint
+	data, err := json.MarshalIndent(store, "", "  ")
+	if err != nil {
+		return err
+	}
+	path, err := hooksTrustPath()
+	if err != nil {
+		return err
+	}
+	// Atomic replace so a concurrent reader never sees a torn write. Two
+	// sessions racing can still last-write-win, but only ever toward un-trust.
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".code-hooks-trust-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+// unmarshalableFingerprint marks a config that could not be hashed; it never
+// compares equal to a trusted entry (fail closed) and is refused by trust.
+const unmarshalableFingerprint = "unmarshalable"
+
+// projectHooksFingerprint hashes the non-user layers' hook config; "" means no
+// project hooks exist.
+func projectHooksFingerprint(layers []hooks.Layer) string {
+	type entry struct {
+		Source string                       `json:"source"`
+		Hooks  map[string][]json.RawMessage `json:"hooks"`
+	}
+	var entries []entry
+	for _, l := range layers {
+		if l.UserLevel || len(l.Hooks) == 0 {
+			continue
+		}
+		entries = append(entries, entry{Source: l.Source, Hooks: l.Hooks})
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(entries)
+	if err != nil {
+		return unmarshalableFingerprint
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// gateProjectHooks strips project-layer hooks unless the user has trusted the
+// current config; a warning tells them how to review and enable.
+func gateProjectHooks(workspace string, layers []hooks.Layer) ([]hooks.Layer, []hooks.Warning) {
+	fp := projectHooksFingerprint(layers)
+	if fp == "" || (fp != unmarshalableFingerprint && fp == loadHooksTrust().Workspaces[workspace]) {
+		return layers, nil
+	}
+	var kept []hooks.Layer
+	var warns []hooks.Warning
+	for _, l := range layers {
+		if l.UserLevel || len(l.Hooks) == 0 {
+			kept = append(kept, l)
+			continue
+		}
+		warns = append(warns, hooks.Warning{Source: l.Source,
+			Message: "project hooks are disabled until you trust them — run /hooks to review, then /hooks trust"})
+	}
+	return kept, warns
+}
+
+// untrustedProjectBindings lists the gated project hooks so /hooks can show
+// what /hooks trust would enable. It takes the caller's layer snapshot so the
+// listing and the recorded reviewed-fingerprint describe the same bytes.
+func untrustedProjectBindings(workspace string, layers []hooks.Layer) []hooks.BindingInfo {
+	if _, warns := gateProjectHooks(workspace, layers); len(warns) == 0 {
+		return nil
+	}
+	var project []hooks.Layer
+	for _, l := range layers {
+		if !l.UserLevel && len(l.Hooks) > 0 {
+			project = append(project, l)
+		}
+	}
+	cfg, _ := hooks.ParseConfig(project)
+	return cfg.Bindings()
+}

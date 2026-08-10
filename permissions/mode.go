@@ -30,6 +30,23 @@ func (m Mode) String() string {
 	}
 }
 
+// HookString is the permission_mode value in hook payloads: the upstream names
+// where modes align, "readOnly" as a pw extension (stricter than CC "default").
+func (m Mode) HookString() string {
+	switch m {
+	case ModeReadOnly:
+		return "readOnly"
+	case ModeAcceptEdits:
+		return "acceptEdits"
+	case ModeBypass:
+		return "bypassPermissions"
+	case ModePlan:
+		return "plan"
+	default:
+		return "unknown"
+	}
+}
+
 // rank orders modes by authority, so a subagent can be narrowed below its
 // session but never widened past it. The Mode constants are not declared in
 // authority order, so the ranking is explicit. Plan is not strictly ordered —

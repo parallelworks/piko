@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -431,6 +432,9 @@ func (a *Agent) subagentRoot() *Agent {
 // calling turn and queue their result; foreground requests block until done.
 // Resume requests run a follow-up turn on an existing child's retained context.
 func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, bool, error) {
+	// A hook approving the delegating Task call must not silently approve every
+	// tool the subagent then runs: start the child with a clean permission slate.
+	ctx = hooks.WithoutPreApproved(ctx)
 	req.rootSessionId = a.subagentRoot().sessionId
 	run := a.runSubagentBlocking
 	if req.Resume {
@@ -647,6 +651,7 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 type childSpec struct {
 	taskId       string
 	description  string
+	agentType    string // subagent_type name ("" for the default); the subagent hooks' matcher value
 	model        string
 	workspace    string
 	mode         permissions.Mode
@@ -700,6 +705,11 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	// its ceiling, and narrowing immediately.
 	child.engine.Follow(a.engine, spec.ceiling)
 	child.parentRoot = root
+	child.taskId = spec.taskId
+	child.agentType = spec.agentType
+	// Children share the session's hook engine: their tool calls fire
+	// Pre/PostToolUse and their turn ends fire SubagentStop, never Stop.
+	child.AttachHooks(root.hooks)
 	// The spawner owns this child: only it may resume the child by task_id, so a
 	// restricted sibling cannot drive a more-privileged one through the flat root
 	// registry.
@@ -974,6 +984,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	child := a.newChildAgent(root, childSpec{
 		taskId:       req.ID,
 		description:  req.Description,
+		agentType:    req.Type,
 		model:        model,
 		workspace:    workspace,
 		mode:         mode,
@@ -1036,6 +1047,8 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	}
 
 	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: req.Type})
+	// SubagentStart is non-blocking: it cannot stop the spawn.
+	root.hooks.DispatchAsync(hooks.SubagentStart, hooks.SubagentStartInput(req.ID, req.Type, req.Description))
 	for _, note := range []string{clampNote, isolationNote} {
 		if note != "" {
 			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: note})
@@ -1181,6 +1194,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		child := a.newChildAgent(a, childSpec{
 			taskId:       taskId,
 			description:  hdr.Description,
+			agentType:    hdr.AgentType,
 			model:        model,
 			workspace:    workspace,
 			mode:         mode,

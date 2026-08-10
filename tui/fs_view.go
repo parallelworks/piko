@@ -78,6 +78,11 @@ func (m FSModel) footerView() (string, int) {
 		b.WriteString(panelRule(m.width) + "\n\n")
 		b.WriteString(clampLines(m.mcp.view(m.lineW()), max(3, m.height-7)) + "\n")
 		b.WriteString(dimStyle.Render("  "+m.mcp.hint()) + "\n")
+	case stateHooksSelect:
+		b.WriteString(panelRule(m.width) + "\n\n")
+		// The event list self-windows; the clamp only guards the taller detail views.
+		b.WriteString(clampLines(m.hooksMenu.view(m.lineW(), hooksListBudget(m.height)), hooksListBudget(m.height)) + "\n")
+		b.WriteString(dimStyle.Render("  "+m.hooksMenu.hint()) + "\n")
 	case stateSettings:
 		b.WriteString(m.settingsView(m.width, m.height))
 	case stateEffortSelect:

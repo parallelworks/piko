@@ -14,11 +14,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
@@ -72,6 +74,8 @@ type Agent struct {
 	subagentTimeoutMinutes int    // delegated no-progress budget; 0 = ecosystem default, negative = unlimited
 	parentRoot             *Agent // session root for depth > 0; owns the child registry and budget
 	spawnedBy              *Agent // the agent that spawned this child; only it may resume this child by task_id
+	taskId                 string // a child's task id (agent_id in subagent hook payloads); "" on the root
+	agentType              string // a child's agent-type name; the SubagentStart/SubagentStop matcher value
 
 	agentDefs    map[string]AgentDef // subagent types selectable via subagent_type
 	agentColor   string              // agent-type display color
@@ -165,6 +169,8 @@ type Agent struct {
 	contextRefreshTried bool
 	providerUsageModels map[string]providerUsageTarget
 	modelMetadataMu     sync.RWMutex
+
+	hookAgentState // lifecycle hook engine + per-turn hook state (hooks_wiring.go)
 }
 
 type providerUsageTarget struct {
@@ -1279,17 +1285,62 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		a.rebuildTools()
 	}
 	a.iterations = 0
+	a.stopHookActive = false
+	a.consecStopBlocks = 0
 	a.turnHitLimit = false
 	a.ensureModelMetadata(ctx)
 	a.refreshUnknownContextWindow(ctx)
 	startIn, startOut := a.usage.ownSnapshot()
 	turnStartTokens := startIn + startOut
 
+	// Notices from async hook dispatches (SessionStart on /clear or resume)
+	// surface at the next turn boundary rather than vanishing.
+	for _, n := range a.drainHookNotices() {
+		emit.notice("*" + n + "*\n")
+	}
+
 	// Queued background-task completions land before this turn's prompt so the
 	// persisted order matches memory (the prompt itself is held out until the
 	// model accepts it).
 	delivered := a.deliverPendingSubagentResults()
 	delivered += a.deliverPendingUserNotes()
+
+	// A custom slash command expanded on the TUI thread; its hook fires here,
+	// before UserPromptSubmit sees the expanded prompt.
+	if pc, ok := a.takePendingCommand(); ok && a.hooks.HasHooks(hooks.UserPromptExpansion) {
+		out := a.dispatchHook(ctx, hooks.UserPromptExpansion, hooks.UserPromptExpansionInput(pc.name, pc.args, userPrompt))
+		emitHookNotices(out, emit.notice)
+		if out.Block || !out.Continue {
+			msg := "Command /" + pc.name + " blocked by UserPromptExpansion hook: " + blockReason(out, "no reason given")
+			emit.notice("*" + msg + "*\n")
+			return "", promptBlockedError{msg}
+		}
+		if len(out.UpdatedInput) > 0 {
+			if p, ok := updatedPrompt(out.UpdatedInput); ok {
+				userPrompt = p
+			}
+		}
+		a.queueHookContext(out.AdditionalContext...)
+	}
+
+	// UserPromptSubmit sees the raw prompt so a rewrite feeds through @-ref
+	// expansion below. Root only: a child's task prompt is model-authored, not a
+	// user prompt.
+	if a.parentRoot == nil && a.hooks.HasHooks(hooks.UserPromptSubmit) {
+		out := a.dispatchHook(ctx, hooks.UserPromptSubmit, hooks.UserPromptSubmitInput(userPrompt))
+		emitHookNotices(out, emit.notice)
+		if out.Block || !out.Continue {
+			msg := "Prompt blocked by UserPromptSubmit hook: " + blockReason(out, "no reason given")
+			emit.notice("*" + msg + "*\n")
+			return "", promptBlockedError{msg}
+		}
+		if len(out.UpdatedInput) > 0 {
+			if p, ok := updatedPrompt(out.UpdatedInput); ok {
+				userPrompt = p
+			}
+		}
+		a.queueHookContext(out.AdditionalContext...)
+	}
 
 	// A continuation turn (empty prompt) runs on queued subagent notices alone;
 	// with nothing delivered there is no new input, so skip the request.
@@ -1319,6 +1370,16 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		activation, isSkillInvocation = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
 		expanded, refImages := a.resolveTurnFileRefs(userPrompt, activation, isSkillInvocation)
 		images = append(images, refImages...)
+		if pending := a.drainHookContext(); len(pending) > 0 {
+			var b strings.Builder
+			b.WriteString(expanded)
+			for _, c := range pending {
+				b.WriteString("\n\n<hook-context>")
+				b.WriteString(c)
+				b.WriteString("</hook-context>")
+			}
+			expanded = b.String()
+		}
 		userMsg = parallelworks.ChatMessage{
 			Role:    "user",
 			Content: multimodalContent(expanded, images),
@@ -1384,6 +1445,11 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				limitNoticeSent = true
 			}
 		}
+		if a.iterations > maxIterationsPerTurn {
+			err := fmt.Errorf("exceeded maximum iterations (%d) per turn — possible infinite loop", maxIterationsPerTurn)
+			a.fireStopFailure(err)
+			return "", err
+		}
 		if a.maxTurnTokens > 0 {
 			curIn, curOut := a.usage.ownSnapshot()
 			if (curIn+curOut)-turnStartTokens > a.maxTurnTokens {
@@ -1439,7 +1505,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				// pending skill authority are staged again for the retry so a
 				// failed retry cannot leave either one persisted or active.
 				rollbackUnaccepted()
-				_, compacted, compactErr := a.compactConversation(ctx, "")
+				_, compacted, compactErr := a.compactConversation(ctx, "auto", "")
 				if compactErr == nil && compacted {
 					contextLimitRetried = true
 					if isSkillInvocation {
@@ -1473,6 +1539,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				return "", nil
 			}
 			if result.Err != nil {
+				if ctx.Err() == nil {
+					a.fireStopFailure(result.Err)
+				}
 				// The gateway reports an emulation failure only after its corrective
 				// retry also failed, so warn about the model instead of erroring.
 				if ctx.Err() == nil && isToolEmulationFailure(result.Err) {
@@ -1515,6 +1584,12 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			assistantMsg.Content = fmt.Sprintf("Agentic step limit of %d reached before a final summary was produced.", a.maxTurns)
 		}
 		a.appendMessage(assistantMsg)
+		// Root only: a child's text reaches the session as a scanned tool result,
+		// not a displayed message.
+		if a.parentRoot == nil && result.Content != "" && a.hooks.HasHooks(hooks.MessageDisplay) {
+			a.hooks.DispatchAsync(hooks.MessageDisplay, hooks.MessageDisplayInput(result.Content))
+		}
+
 		if result.Usage != nil {
 			a.usage.AddUsage(requestModel, result.Usage)
 		} else {
@@ -1539,13 +1614,39 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: emptyTurnNudge})
 				continue
 			}
+			// A Stop hook at the natural end of a turn may ask to keep working;
+			// a finalizing turn skips it since the limit already forced the end.
+			if len(result.ToolCalls) == 0 && !finalizing {
+				if reason, blocked := a.fireStopHook(ctx, emit, result.Content); blocked {
+					var parts []string
+					if reason != "" {
+						parts = append(parts, systemReminder("Stop hook feedback:\n"+reason))
+					}
+					// Deliver the Stop hook's queued context now; the continued turn
+					// would otherwise only see it on the next user prompt.
+					for _, c := range a.drainHookContext() {
+						parts = append(parts, systemReminder(c))
+					}
+					var content strings.Builder
+					content.WriteString(strings.Join(parts, "\n\n"))
+					a.appendMessage(parallelworks.ChatMessage{
+						Role:    "user",
+						Content: content.String(),
+					})
+					continue
+				}
+			}
 			a.compactAndSave(ctx, emit)
 			return contentText(assistantMsg.Content), nil
 		}
 
-		pendingTokens := a.dispatchToolCalls(ctx, result.ToolCalls, emit)
+		endReason, end, pendingTokens := a.dispatchToolCalls(ctx, result.ToolCalls, emit)
+		if end {
+			a.compactAndSave(ctx, emit)
+			return endReason, nil
+		}
 		if !compactFailed && a.needsCompaction(pendingTokens) {
-			_, compacted, compactErr := a.compactConversation(ctx, "")
+			_, compacted, compactErr := a.compactConversation(ctx, "auto", "")
 			switch {
 			case compactErr == nil && compacted:
 				userMsgSaved = true
@@ -1568,6 +1669,9 @@ type toolCallOutcome struct {
 	images          []tui.ImageAttachment
 	skillActivation *SessionSkillActivation
 	isError         bool
+	endTurn         bool
+	endReason       string
+	hookNotices     []string
 }
 
 // executeToolCall runs one tool call and normalizes its outcome, mirroring the
@@ -1578,8 +1682,12 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 		return toolCallOutcome{text: fmt.Sprintf("Error: %s", err.Error()), isError: true}
 	}
 	return toolCallOutcome{
-		text: toolResult.Text, images: toolResult.Images,
+		text:            toolResult.Text,
+		images:          toolResult.Images,
 		skillActivation: toolResult.skillActivation,
+		endTurn:         toolResult.EndTurn,
+		endReason:       toolResult.EndReason,
+		hookNotices:     toolResult.HookNotices,
 	}
 }
 
@@ -1587,8 +1695,10 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 // original order. Task calls fan out into goroutines so several delegated
 // subagents in one turn run concurrently; their progress renders through
 // subagent_* events rather than the tool block, so they emit no tool_start/end.
-// Non-Task tools keep the sequential, emit-wrapped behavior.
-func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.ToolCall, emit turnEmitter) int64 {
+// Non-Task tools keep the sequential, emit-wrapped behavior. It returns the
+// turn-ending reason (and true) when a tool result or the PostToolBatch hook
+// ends the turn, plus the estimated pending-token count for the compaction check.
+func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.ToolCall, emit turnEmitter) (string, bool, int64) {
 	outcomes := make([]toolCallOutcome, len(calls))
 	// Subagent progress is always emitted on the session root, so a child's own
 	// Task calls render nowhere in its window, and a root with no surface at all
@@ -1625,9 +1735,15 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	}
 	wg.Wait()
 
+	var endTurn bool
+	var endReason string
+	batch := make([]hooks.BatchToolCall, 0, len(calls))
 	for i, tc := range calls {
 		if taskToolEmit && tc.Function.Name == "Task" && emit.onToolEnd != nil {
 			emit.onToolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError)
+		}
+		for _, n := range outcomes[i].hookNotices {
+			emit.notice("\n*" + n + "*\n")
 		}
 		message := parallelworks.ChatMessage{
 			Role:       "tool",
@@ -1639,17 +1755,143 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 			markSkillActivationName(&message, rec.Name)
 		}
 		a.appendMessage(message)
+		batch = append(batch, hooks.BatchToolCall{ToolName: tc.Function.Name, ToolUseID: toolUseID(tc), IsError: outcomes[i].isError})
+		if outcomes[i].endTurn && !endTurn {
+			endTurn = true
+			endReason = outcomes[i].endReason
+		}
 	}
+	// Notices queued mid-batch (PermissionRequest dispatches inside Bash or the
+	// file tools) surface right after the batch instead of a turn later.
+	for _, n := range a.drainHookNotices() {
+		emit.notice("\n*" + n + "*\n")
+	}
+
 	// A background task that finished mid-turn is delivered before the next
 	// request, right after the batch's tool results keep their pairing intact;
 	// mid-task direction injects at the same clean boundary.
 	a.deliverPendingSubagentResults()
 	a.deliverPendingUserNotes()
-	var estimatedTokens int64
+	var pendingTokens int64
 	for _, outcome := range outcomes {
-		estimatedTokens += estimateTextTokens(outcome.text)
+		pendingTokens += estimateTextTokens(outcome.text)
 	}
-	return estimatedTokens
+
+	if endTurn {
+		if endReason == "" {
+			endReason = "Turn ended by hook."
+		}
+		return endReason, true, pendingTokens
+	}
+
+	if a.hooks.HasHooks(hooks.PostToolBatch) {
+		out := a.dispatchHook(ctx, hooks.PostToolBatch, hooks.PostToolBatchInput(batch))
+		emitHookNotices(out, emit.notice)
+		for _, c := range out.AdditionalContext {
+			a.appendMessage(parallelworks.ChatMessage{
+				Role:    "user",
+				Content: systemReminder(c),
+			})
+		}
+		if !out.Continue || out.Block {
+			return blockReason(out, "Turn ended by PostToolBatch hook."), true, pendingTokens
+		}
+	}
+	return "", false, pendingTokens
+}
+
+// maxIterationsPerTurn is the hard safety cap on tool-call iterations in one
+// turn, guarding against a model stuck in an infinite tool loop.
+const maxIterationsPerTurn = 50
+
+// maxConsecutiveStopBlocks caps Stop-hook continuation loops, matching Claude
+// Code's 8-block limit.
+const maxConsecutiveStopBlocks = 8
+
+// toolUseID is the provider's id for one tool call, used as hooks' tool_use_id.
+func toolUseID(tc parallelworks.ToolCall) string {
+	if tc.ID == nil {
+		return ""
+	}
+	return *tc.ID
+}
+
+// fireStopHook runs Stop hooks at the natural end of a turn, SubagentStop on a
+// child. A blocking outcome means "keep working"; the reason is the next
+// instruction.
+func (a *Agent) fireStopHook(ctx context.Context, emit turnEmitter, lastMessage string) (string, bool) {
+	ev, in := hooks.Stop, hooks.StopInput(a.stopHookActive, lastMessage)
+	if a.parentRoot != nil {
+		// transcript_path is the parent session's; this is the child's own.
+		var childTranscript string
+		if a.sessionId != "" {
+			childTranscript, _ = sessionFilePath(a.sessionId)
+		}
+		ev, in = hooks.SubagentStop, hooks.SubagentStopInput(a.taskId, a.agentType, childTranscript, lastMessage, a.stopHookActive)
+	}
+	if !a.hooks.HasHooks(ev) {
+		return "", false
+	}
+	if a.consecStopBlocks >= maxConsecutiveStopBlocks {
+		emit.notice("\n*" + string(ev) + " hook blocked " + strconv.Itoa(maxConsecutiveStopBlocks) + " consecutive times — ignoring it and ending the turn.*\n")
+		return "", false
+	}
+	out := a.dispatchHook(ctx, ev, in)
+	emitHookNotices(out, emit.notice)
+	a.queueHookContext(out.AdditionalContext...)
+	// additionalContext alone also continues, under the same loop protections as
+	// decision:"block", but presented as feedback rather than a hook error.
+	contextOnly := !out.Block && len(out.AdditionalContext) > 0
+	if (!out.Block && !contextOnly) || !out.Continue {
+		if !out.Continue && strings.TrimSpace(out.StopReason) != "" {
+			emit.notice("\n*" + string(ev) + " hook stopped the turn: " + out.StopReason + "*\n")
+		}
+		a.stopHookActive = false
+		a.consecStopBlocks = 0
+		return "", false
+	}
+	a.stopHookActive = true
+	a.consecStopBlocks++
+	if contextOnly {
+		if emit.onChunk != nil {
+			emit.onChunk("\n*" + string(ev) + " hook feedback: continuing.*\n")
+		}
+		return "", true
+	}
+	reason := blockReason(out, "continue working")
+	if emit.onChunk != nil {
+		emit.onChunk("\n*" + string(ev) + " hook: continuing — " + reason + "*\n")
+	}
+	return reason, true
+}
+
+// fireStopFailure reports a turn that ended in an API/loop error; outcomes are
+// informational only. Root only: a child's failure reaches the delegator as a
+// tool error, not a session stop failure.
+func (a *Agent) fireStopFailure(err error) {
+	if a.parentRoot != nil || !a.hooks.HasHooks(hooks.StopFailure) {
+		return
+	}
+	a.hooks.DispatchAsync(hooks.StopFailure, hooks.StopFailureInput(stopFailureType(err), err.Error()))
+}
+
+// stopFailureType maps turn errors onto the error matcher values, best-effort.
+func stopFailureType(err error) string {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "exceeded maximum iterations"):
+		return "max_iterations"
+	case strings.Contains(msg, "429") || strings.Contains(strings.ToLower(msg), "rate limit"):
+		return "rate_limit"
+	case strings.Contains(msg, "401") || strings.Contains(msg, "403"):
+		return "auth_error"
+	case strings.Contains(msg, "400"):
+		return "bad_request"
+	case strings.Contains(msg, "500") || strings.Contains(msg, "502") || strings.Contains(msg, "503"):
+		return "server_error"
+	default:
+		return "unknown"
+	}
 }
 
 // pruneToolOutput drops stale tool output from the live history so a full
@@ -1682,7 +1924,7 @@ func (a *Agent) needsCompaction(pendingTokens int64) bool {
 
 func (a *Agent) compactAndSave(ctx context.Context, emit turnEmitter) {
 	if a.needsCompaction(0) {
-		_, compacted, err := a.compactConversation(ctx, "")
+		_, compacted, err := a.compactConversation(ctx, "auto", "")
 		switch {
 		case err != nil:
 			// Otherwise the oversized history is silently kept and re-sent every turn.
@@ -1700,32 +1942,48 @@ func (a *Agent) compactAndSave(ctx context.Context, emit turnEmitter) {
 // a refusal ("nothing to compact", "still working") is a normal result with no
 // error, and a caller showing progress must not present it as a compaction.
 func (a *Agent) CompactConversation(ctx context.Context, args string) (string, bool, error) {
-	// Claim the turn slot rather than sampling turnActive(): a viewed subagent
-	// window sits in stateReady while a delegated turn runs on a detached
-	// goroutine, and a bare check is TOCTOU — a Task(task_id) follow-up can start
-	// during the compaction round-trip and have its appends overwritten by
-	// SetMessages. tryBeginTurn holds the slot so a follow-up queues behind us; if
-	// a turn is already in flight it rejects without disturbing the turn chain.
+	// Claim the turn slot instead of sampling turnActive(): a delegated turn can run on a
+	// detached goroutine, so a bare check is TOCTOU and a follow-up's appends would be lost.
 	release, ok := a.tryBeginTurn()
 	if !ok {
 		return "This agent is still working; wait for its turn to finish before compacting.", false, nil
 	}
 	defer release()
 
-	summary, compacted, err := a.compactConversation(ctx, strings.TrimSpace(args))
+	summary, compacted, err := a.compactConversation(ctx, "manual", strings.TrimSpace(args))
 	if err != nil {
 		return "", false, fmt.Errorf("compaction failed: %w", err)
 	}
 	if !compacted {
+		// A non-empty summary here is a PreCompact hook's skip reason.
+		if summary != "" {
+			return "Compaction skipped: " + summary, false, nil
+		}
 		return "Not enough messages to compact.", false, nil
 	}
 	return fmt.Sprintf("Compacted conversation. Summary:\n%s", summary), true, nil
 }
 
-func (a *Agent) compactConversation(ctx context.Context, focus string) (string, bool, error) {
+// compactConversation runs one compaction pass. trigger ("auto"/"manual")
+// labels the PreCompact/PostCompact hooks; a PreCompact block returns its reason
+// with compacted=false and a nil error. An optional focus steers the summary.
+func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) (string, bool, error) {
 	snapshot := a.snapshotMessages()
 	if tooShortToCompact(snapshot) {
 		return "", false, nil
+	}
+	if a.hooks.HasHooks(hooks.PreCompact) {
+		out := a.dispatchHook(ctx, hooks.PreCompact, hooks.PreCompactInput(trigger, ""))
+		if out.Block || !out.Continue {
+			return blockReason(out, "compaction blocked by PreCompact hook"), false, nil
+		}
+		if extra := strings.Join(out.AdditionalContext, "\n"); extra != "" {
+			if focus == "" {
+				focus = extra
+			} else {
+				focus += "\n" + extra
+			}
+		}
 	}
 	originalCount := len(snapshot)
 	model := a.Model()
@@ -1752,6 +2010,12 @@ func (a *Agent) compactConversation(ctx context.Context, focus string) (string, 
 	a.usage.SetLiveContextEstimate(estimateMessagesTokens(compacted))
 	a.skillRuntime.Deactivate(omittedSkills...)
 	PersistCompaction(a.sessionId, compacted, summary, originalCount, a.skillRuntime.ActiveRecords())
+	if a.hooks.HasHooks(hooks.PostCompact) {
+		a.hooks.DispatchAsync(hooks.PostCompact, hooks.PostCompactInput(trigger, summary, originalCount, len(compacted)))
+	}
+	// Compaction re-fires SessionStart(source:"compact") so re-inject-context
+	// hooks can restore what the summary dropped.
+	a.fireSessionStartAsync("compact")
 	return summary, true, nil
 }
 
@@ -1814,7 +2078,8 @@ func (a *Agent) Model() string {
 // SetModel updates the model for subsequent turns, dropping per-model state so ensureModelMetadata re-resolves it.
 func (a *Agent) SetModel(model string) {
 	a.modelMu.Lock()
-	changed := model != a.model
+	old := a.model
+	changed := model != old
 	a.model = model
 	// A different model may accept the tools or effort the previous one rejected.
 	a.disableTools = a.disableToolsCfg
@@ -1834,6 +2099,7 @@ func (a *Agent) SetModel(model string) {
 		a.modelMetadataMu.Unlock()
 		a.refreshLiveContextEstimate()
 	}
+	a.notifyConfigChange("model", "model", old, model)
 }
 
 // platformContextWindow returns the active model's platform-reported context window (0 = unknown).
@@ -2072,6 +2338,13 @@ func (a *Agent) SetAllocation(allocation string) {
 	a.allocation = allocation
 }
 
+// modelSnapshot reads the model/allocation pair safely from hook goroutines.
+func (a *Agent) modelSnapshot() (model, allocation string) {
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
+	return a.model, a.allocation
+}
+
 // SaveAllocationPreference persists the allocation choice to user config.
 func (a *Agent) SaveAllocationPreference(allocation string) {
 	a.persistGlobal(func() { SaveLastAllocation(allocation) })
@@ -2086,9 +2359,12 @@ func (a *Agent) PermissionModeString() string {
 // last-chosen mode, and returns its name. The registry shares the same engine
 // pointer, so no rebuild is needed.
 func (a *Agent) CyclePermissionMode() string {
-	mode := a.engine.CycleMode().String()
-	a.persistGlobal(func() { SaveLastPermissionMode(mode) })
-	return mode
+	oldMode := a.engine.Mode()
+	mode := a.engine.CycleMode()
+	a.persistGlobal(func() { SaveLastPermissionMode(mode.String()) })
+	// HookString so old/new match the envelope's permission_mode spelling.
+	a.notifyConfigChange("permission_mode", "permissionMode", oldMode.HookString(), mode.HookString())
+	return mode.String()
 }
 
 // AllowedRules returns the allow rules in effect for this session.
@@ -2238,6 +2514,7 @@ func (a *Agent) AddAllowedRule(rule string) error {
 	}
 	a.engine.SetAllowlist(permissions.NewAllowlist(append(rules, rule)))
 	a.persistGlobal(func() { AddSavedAllowRule(rule) })
+	a.notifyConfigChange("allowlist", "allowedTools", "", rule)
 	return nil
 }
 
@@ -2251,6 +2528,7 @@ func (a *Agent) RemoveAllowedRule(rule string) bool {
 	}
 	a.engine.SetAllowlist(permissions.NewAllowlist(slices.Delete(rules, i, i+1)))
 	a.persistGlobal(func() { RemoveSavedAllowRule(rule) })
+	a.notifyConfigChange("allowlist", "allowedTools", rule, "")
 	return true
 }
 
@@ -2406,6 +2684,7 @@ func (a *Agent) rebuildTools() {
 		},
 	})
 	a.tools.inheritRuntimeState(prev)
+	a.attachRegistryHooks()
 }
 
 // confirm dispatches a permission request to the active streaming turn's
@@ -2431,6 +2710,8 @@ func (a *Agent) UsageTokens() (int64, int64) {
 	return in, out
 }
 
+// ensureModelMetadata resolves per-model pricing and capabilities once per
+// session; non-fatal — models without a rate contribute no cost.
 func (a *Agent) ensureModelMetadata(ctx context.Context) {
 	a.modelMetadataMu.RLock()
 	loaded := a.modelMetadataLoaded
@@ -2737,6 +3018,13 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 		// sendCtx has its own cancel so teardown can self-unwedge regardless of
 		// how the turn ctx is managed.
 		sendCtx, cancelSend := context.WithCancel(ctx)
+		a.tools.onToolUpdate = func(name, args string) {
+			select {
+			case ch <- AgentStreamEvent{Type: "tool_update", Name: name, Args: args}:
+			case <-sendCtx.Done():
+			}
+		}
+		defer func() { a.tools.onToolUpdate = nil }()
 		send := func(ev AgentStreamEvent) {
 			select {
 			case ch <- ev:
@@ -2781,6 +3069,13 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			},
 		}
 		content, err := a.runTurn(ctx, userPrompt, emit, images)
+		// A hook-blocked prompt ends the turn cleanly interactively (the notice
+		// already fired); the error shape only lets one-shot runs exit non-zero.
+		var blocked promptBlockedError
+		if errors.As(err, &blocked) {
+			err = nil
+			content = ""
+		}
 		// Direction queued mid-turn (a task_id follow-up delivered while the user
 		// prompts this child from the switcher) is drained only at a turn
 		// boundary; a text-only turn would otherwise strand it, since a finished
@@ -3124,7 +3419,16 @@ func (a *Agent) ResumeSession(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	// SessionEnd for the abandoned conversation, symmetric with /clear; the
+	// async dispatch snapshots the old session identity at call time.
+	if a.hooks != nil {
+		a.hooks.DispatchAsync(hooks.SessionEnd, hooks.SessionEndInput("resume"))
+	}
 	a.ResumeLoadedSession(ctx, session, messages, activations)
+	// Mid-session resume changes the session id; the launch-time -r path fires
+	// SessionStart via startHooks instead. Runs on the TUI thread, so async.
+	a.hookSessionCycled()
+	a.fireSessionStartAsync("resume")
 	return nil
 }
 
@@ -3644,6 +3948,9 @@ func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bo
 	if !ok || s.Disabled || !s.UserInvocable || isReservedSlashName(name) {
 		return "", false
 	}
+	// The UserPromptExpansion hook fires later on the turn goroutine so blocking
+	// hooks can't stall the UI.
+	a.notePendingCommand(name, args)
 	prompt, _ := prepareSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, s, args, false)
 	return prompt, true
 }
@@ -3660,6 +3967,8 @@ func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (st
 	if !ok || isReservedSlashName(name) {
 		return "", false
 	}
+	// The UserPromptExpansion hook fires later on the turn goroutine.
+	a.notePendingCommand(name, args)
 	trusted := a.skillRuntime.IsTrustedCommand(cmd)
 	prompt, fullArgsConsumed := ResolveCommandTemplate(cmd.Body, args, nil)
 	if args != "" && !fullArgsConsumed {
