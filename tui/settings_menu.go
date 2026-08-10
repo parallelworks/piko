@@ -109,7 +109,7 @@ func (c *composer) refreshSettingsRows() {
 func (c *composer) settingsActivate(ctx context.Context, row settingRow) settingsAction {
 	switch row.kind {
 	case rowCycle:
-		c.agent.CyclePermissionMode()
+		c.agent.CyclePermissionMode(ctx)
 	case rowToggleAttribution:
 		c.agent.SetAttribution(ctx, !c.agent.AttributionEnabled())
 	case rowToggleAutoScroll:

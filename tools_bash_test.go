@@ -53,6 +53,67 @@ func TestBashAcceptEditsPromptsForBenignCommand(t *testing.T) {
 	}
 }
 
+// Plan mode is where a plan gets grounded, so an inspection runs unprompted; a
+// command the classifier can't vouch for goes to the user; a mutation is refused
+// outright, with no prompt that could turn plan mode into an implementation run.
+func TestBashPlanModeTiers(t *testing.T) {
+	newTool := func(prompted *bool) *BashTool {
+		return &BashTool{
+			workspace: t.TempDir(),
+			engine:    permissions.NewEngine(permissions.ModePlan, nil),
+			ConfirmDangerous: func(command, reason string) (bool, string) {
+				*prompted = true
+				return false, ""
+			},
+		}
+	}
+
+	t.Run("inspection runs", func(t *testing.T) {
+		prompted := false
+		args, _ := json.Marshal(bashArgs{Command: "echo grounded"})
+		result, err := newTool(&prompted).Execute(t.Context(), args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prompted {
+			t.Error("plan mode prompted for a read-only command")
+		}
+		if !strings.Contains(result, "grounded") {
+			t.Errorf("expected the inspection to run, got: %s", result)
+		}
+	})
+
+	t.Run("unrecognized asks", func(t *testing.T) {
+		prompted := false
+		args, _ := json.Marshal(bashArgs{Command: "gh pr create --fill"})
+		result, err := newTool(&prompted).Execute(t.Context(), args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !prompted {
+			t.Error("plan mode ran an unrecognized command without asking")
+		}
+		if !strings.Contains(result, "denied") {
+			t.Errorf("expected denial when the prompt is declined, got: %s", result)
+		}
+	})
+
+	t.Run("mutation is refused", func(t *testing.T) {
+		prompted := false
+		args, _ := json.Marshal(bashArgs{Command: "git commit -am wip"})
+		result, err := newTool(&prompted).Execute(t.Context(), args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prompted {
+			t.Error("plan mode offered a prompt for a mutating command")
+		}
+		if !strings.Contains(result, "blocked") {
+			t.Errorf("expected the mutation to be blocked, got: %s", result)
+		}
+	})
+}
+
 // bypass mode never prompts: the command runs without confirmation.
 func TestBashBypassNeverPrompts(t *testing.T) {
 	prompted := false

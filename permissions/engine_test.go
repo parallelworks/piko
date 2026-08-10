@@ -41,7 +41,9 @@ func TestEngineDecide(t *testing.T) {
 		{"ro/web", ModeReadOnly, "WebFetch", `{}`, true, false, ""},
 		{"ro/edit", ModeReadOnly, "EditFile", `{}`, false, false, "read-only"},
 		{"ro/write", ModeReadOnly, "WriteFile", `{}`, false, false, "read-only"},
-		{"ro/bash", ModeReadOnly, "Bash", `{}`, false, false, "read-only"},
+		{"ro/bash-readonly", ModeReadOnly, "Bash", `{"command":"git log"}`, true, false, ""},
+		{"ro/bash-mutating", ModeReadOnly, "Bash", `{"command":"git commit -am wip"}`, false, false, "read-only mode allows only non-mutating"},
+		{"ro/bash-unrecognized", ModeReadOnly, "Bash", `{"command":"make install"}`, true, true, "not a known read-only command"},
 
 		{"ae/read", ModeAcceptEdits, "ReadFile", `{}`, true, false, ""},
 		{"ae/edit", ModeAcceptEdits, "EditFile", `{}`, true, false, ""},
@@ -54,7 +56,9 @@ func TestEngineDecide(t *testing.T) {
 
 		{"plan/read", ModePlan, "ReadFile", `{}`, true, false, ""},
 		{"plan/glob", ModePlan, "GlobSearch", `{}`, true, false, ""},
-		{"plan/bash", ModePlan, "Bash", `{"command":"ls"}`, false, false, "forbids shell"},
+		{"plan/bash-readonly", ModePlan, "Bash", `{"command":"ls"}`, true, false, ""},
+		{"plan/bash-mutating", ModePlan, "Bash", `{"command":"npm install -g foo"}`, false, false, "non-mutating shell"},
+		{"plan/bash-unrecognized", ModePlan, "Bash", `{"command":"gh pr create"}`, true, true, "not a known read-only command"},
 		{"plan/edit-planmd", ModePlan, "EditFile", `{"path":"PLAN.md"}`, true, false, ""},
 		{"plan/edit-plansdir", ModePlan, "EditFile", `{"path":"docs/plans/x.md"}`, true, false, ""},
 		{"plan/edit-src", ModePlan, "EditFile", `{"path":"src/main.go"}`, false, false, "plan files"},
@@ -94,9 +98,12 @@ func TestDecideAllowlistShortCircuit(t *testing.T) {
 }
 
 func TestDecideAllowlistIgnoredInPlan(t *testing.T) {
-	e := NewEngine(ModePlan, NewAllowlist([]string{"Bash(git status:*)"}))
-	if d := e.Decide("Bash", json.RawMessage(`{"command":"git status"}`)); d.Allow {
-		t.Errorf("plan mode must deny Bash even when allowlisted, got %+v", d)
+	e := NewEngine(ModePlan, NewAllowlist([]string{"Bash(rm:*)", "WriteFile"}))
+	if d := e.Decide("Bash", json.RawMessage(`{"command":"rm -rf build"}`)); d.Allow {
+		t.Errorf("plan mode must deny mutating Bash even when allowlisted, got %+v", d)
+	}
+	if d := e.Decide("WriteFile", json.RawMessage(`{"file_path":"src/main.go"}`)); d.Allow {
+		t.Errorf("plan mode must deny non-plan writes even when allowlisted, got %+v", d)
 	}
 }
 
@@ -112,13 +119,15 @@ func TestAddSkillAllowedTools(t *testing.T) {
 	}
 
 	// Skill grants must not lift the read-only or plan ceilings.
+	rmBuild := json.RawMessage(`{"command":"rm -rf build"}`)
+	e.AddSkillAllowedTools([]string{"Bash(rm:*)"})
 	e.SetMode(ModePlan)
-	if d := e.Decide("Bash", npmTest); d.Allow {
-		t.Errorf("plan mode must deny Bash even after a skill grant, got %+v", d)
+	if d := e.Decide("Bash", rmBuild); d.Allow {
+		t.Errorf("plan mode must deny mutating Bash even after a skill grant, got %+v", d)
 	}
 	e.SetMode(ModeReadOnly)
-	if d := e.Decide("Bash", npmTest); d.Allow {
-		t.Errorf("read-only must deny Bash even after a skill grant, got %+v", d)
+	if d := e.Decide("Bash", npmTest); !d.NeedsConfirm {
+		t.Errorf("read-only must still prompt for a skill-granted command, got %+v", d)
 	}
 
 	// ResetSkillAllowedTools drops the grant.
@@ -327,8 +336,9 @@ func TestCycleModeEveryPressChangesEffectiveMode(t *testing.T) {
 }
 
 // A session in plan mode is an emergency brake: a child clamped below plan
-// (read-only ceiling) must still lose the tools plan denies — Task and
-// SendMessage default to CapRead, which read-only alone would allow.
+// (read-only ceiling) must still lose what plan denies. SendMessage defaults to
+// CapRead, which read-only alone would allow, and it reaches a session this
+// engine does not gate.
 func TestPlanSessionGatesClampedChild(t *testing.T) {
 	parent := NewEngine(ModePlan, nil)
 	child := NewEngine(ModeReadOnly, nil)
@@ -337,20 +347,36 @@ func TestPlanSessionGatesClampedChild(t *testing.T) {
 	if child.Mode() != ModeReadOnly {
 		t.Fatalf("child mode = %v, want read-only (clamped)", child.Mode())
 	}
-	for _, tool := range []string{"Task", "SendMessage", "Bash"} {
-		if d := child.Decide(tool, nil); d.Allow {
-			t.Errorf("%s allowed for a child of a plan-mode session", tool)
-		}
+	if d := child.Decide("SendMessage", nil); d.Allow {
+		t.Error("SendMessage allowed for a child of a plan-mode session")
 	}
+	if d := child.Decide("Bash", json.RawMessage(`{"command":"git commit -am wip"}`)); d.Allow {
+		t.Error("a mutating command allowed for a child of a plan-mode session")
+	}
+	// The child still grounds its own research: plan mode's point is that
+	// nothing changes, not that nothing can be looked at.
+	if d := child.Decide("Bash", json.RawMessage(`{"command":"git log --oneline"}`)); !d.Allow || d.NeedsConfirm {
+		t.Errorf("inspection denied to a child of a plan-mode session: %+v", d)
+	}
+	// An allow rule doesn't buy the child what the plan session itself would
+	// stop to ask about.
+	child.SetAllowlist(NewAllowlist([]string{"Bash(pnpm:*)"}))
+	if d := child.Decide("Bash", json.RawMessage(`{"command":"pnpm run deploy"}`)); !d.NeedsConfirm {
+		t.Errorf("an allowlisted unrecognized command skipped plan's prompt: %+v", d)
+	}
+	child.SetAllowlist(nil)
 	// Plan's own allowances don't widen the child past its narrower mode:
 	// read-only still denies edits that plan mode would permit on a plan file.
+	if d := child.Decide("EditFile", json.RawMessage(`{"path":"PLAN.md"}`)); d.Allow {
+		t.Error("read-only child allowed a plan-file edit that only plan mode permits")
+	}
 	if d := child.Decide("ReadFile", nil); !d.Allow {
 		t.Errorf("ReadFile denied: %v", d.Reason)
 	}
 
 	// Leaving plan restores the child's ordinary read-only surface.
 	parent.SetMode(ModeAcceptEdits)
-	if d := child.Decide("Task", nil); !d.Allow {
-		t.Errorf("Task still denied after the session left plan mode: %v", d.Reason)
+	if d := child.Decide("SendMessage", nil); !d.Allow {
+		t.Errorf("SendMessage still denied after the session left plan mode: %v", d.Reason)
 	}
 }

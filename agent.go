@@ -2357,11 +2357,16 @@ func (a *Agent) PermissionModeString() string {
 
 // CyclePermissionMode advances to the next permission mode, persists it as the
 // last-chosen mode, and returns its name. The registry shares the same engine
-// pointer, so no rebuild is needed.
-func (a *Agent) CyclePermissionMode() string {
+// pointer, so tool decisions need no rebuild; the system prompt does, because
+// plan mode carries instructions that would otherwise arrive a session late (or
+// linger after the user approves the plan and cycles out).
+func (a *Agent) CyclePermissionMode(ctx context.Context) string {
 	oldMode := a.engine.Mode()
 	mode := a.engine.CycleMode()
 	a.persistGlobal(func() { SaveLastPermissionMode(mode.String()) })
+	if oldMode == permissions.ModePlan || mode == permissions.ModePlan {
+		a.rebuildSystemPrompt(ctx)
+	}
 	// HookString so old/new match the envelope's permission_mode spelling.
 	a.notifyConfigChange("permission_mode", "permissionMode", oldMode.HookString(), mode.HookString())
 	return mode.String()

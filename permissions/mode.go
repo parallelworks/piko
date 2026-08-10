@@ -4,13 +4,13 @@ package permissions
 type Mode int
 
 const (
-	// ModeReadOnly allows only read tools; all edits and shell are denied.
+	// ModeReadOnly allows read tools and non-mutating shell; edits are denied.
 	ModeReadOnly Mode = iota
 	// ModeAcceptEdits auto-approves in-workspace file edits; shell still prompts.
 	ModeAcceptEdits
 	// ModeBypass executes every tool without prompting.
 	ModeBypass
-	// ModePlan allows reads plus plan-file edits; shell is hard-denied.
+	// ModePlan allows reads, non-mutating shell, and plan-file edits.
 	ModePlan
 )
 

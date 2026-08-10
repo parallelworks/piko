@@ -7,6 +7,9 @@ import (
 )
 
 // planAllowedTools are auto-approved in plan mode: reads plus planning tools.
+// Task is here because a child follows this engine (Engine.Follow), so plan's
+// gate reaches everything it does; delegated exploration is how a large plan
+// gets researched. SendMessage stays out: the session it reaches is not gated.
 var planAllowedTools = map[string]bool{
 	"ReadFile":        true,
 	"GlobSearch":      true,
@@ -18,16 +21,18 @@ var planAllowedTools = map[string]bool{
 	"Skill":           true,
 	"ToolSearch":      true,
 	"ExitPlanMode":    true,
+	"Task":            true,
 }
 
 // decidePlan gates tool calls while in plan mode. Reads and planning tools are
-// allowed, file edits are allowed only against plan files, and shell is denied.
+// allowed, shell is allowed only where it inspects without mutating, and file
+// edits are allowed only against plan files.
 func decidePlan(tool string, args json.RawMessage) Decision {
 	if strings.HasPrefix(tool, "lsp_") || planAllowedTools[tool] {
 		return Decision{Allow: true}
 	}
 	if tool == "Bash" {
-		return Decision{Allow: false, Reason: "plan mode forbids shell execution"}
+		return decideNonMutatingBash(extractCommand(args), ModePlan)
 	}
 	if tool == "EditFile" || tool == "WriteFile" {
 		if isPlanFile(extractPath(args)) {
@@ -54,6 +59,15 @@ func isPlanFile(p string) bool {
 		}
 	}
 	return false
+}
+
+// extractCommand pulls the shell command from raw Bash tool args.
+func extractCommand(args json.RawMessage) string {
+	var m struct {
+		Command string `json:"command"`
+	}
+	_ = json.Unmarshal(args, &m)
+	return m.Command
 }
 
 // extractPath pulls the "path", "file_path", or "url" field from raw tool args; WebFetch uses "url" so all three are checked.

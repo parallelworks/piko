@@ -92,7 +92,7 @@ type AgentRunner interface {
 	// PermissionModeString returns the current permission mode as a string.
 	PermissionModeString() string
 	// CyclePermissionMode advances to the next permission mode.
-	CyclePermissionMode() string
+	CyclePermissionMode(ctx context.Context) string
 	// NotifyIdle fires the idle_prompt notification hook after the UI has sat
 	// ready with no input for a while.
 	NotifyIdle()

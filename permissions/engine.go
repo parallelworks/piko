@@ -158,10 +158,10 @@ func (e *Engine) CycleMode() Mode {
 }
 
 // planGated reports whether this engine or any session above it is in plan
-// mode. Plan is a hard gate, not a rung on the authority ladder: it denies
-// tools (Task, SendMessage, shell) that lower-ranked read-only allows, so a
-// child clamped below plan must still intersect with plan's denials or the
-// session's emergency brake would not reach it.
+// mode. Plan is a hard gate, not a rung on the authority ladder: it denies tools
+// (SendMessage, edits outside a plan file) that lower-ranked read-only allows or
+// treats differently, so a child clamped below plan must still intersect with
+// plan's denials or the session's emergency brake would not reach it.
 func (e *Engine) planGated() bool {
 	if p := e.parent.Load(); p != nil {
 		return Mode(e.ceiling.Load()) == ModePlan || p.planGated()
@@ -172,14 +172,16 @@ func (e *Engine) planGated() bool {
 func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 	mode := e.Mode()
 
-	// Plan mode's hard constraints (Bash denied even if allowlisted) take precedence over the allowlist.
+	// Plan mode's hard constraints (mutating Bash denied even if allowlisted) take precedence over the allowlist.
 	if mode == ModePlan {
 		return decidePlan(tool, args)
 	}
 	// Plan anywhere above intersects: what plan denies stays denied, while an
-	// allowed call still falls through to this engine's own narrower mode.
+	// allowed call still falls through to this engine's own narrower mode. A
+	// confirmation plan requires is part of that gate — dropping it would let an
+	// allow rule run in a clamped child what the plan session itself prompts for.
 	if e.planGated() {
-		if d := decidePlan(tool, args); !d.Allow {
+		if d := decidePlan(tool, args); !d.Allow || d.NeedsConfirm {
 			return d
 		}
 	}
@@ -194,8 +196,11 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 		return Decision{Allow: true}
 
 	case ModeReadOnly:
-		if CapabilityFor(tool) == CapRead {
+		switch CapabilityFor(tool) {
+		case CapRead:
 			return Decision{Allow: true}
+		case CapBash:
+			return decideNonMutatingBash(extractCommand(args), ModeReadOnly)
 		}
 		return Decision{Allow: false, Reason: tool + " is not available in read-only mode"}
 

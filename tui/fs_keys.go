@@ -292,7 +292,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// New mode applies to the next tool decision, not the in-flight tool.
 		switch m.state {
 		case stateReady, stateStreaming, stateToolExec:
-			m.agent.CyclePermissionMode()
+			m.agent.CyclePermissionMode(m.ctx)
 		}
 		return m, nil
 

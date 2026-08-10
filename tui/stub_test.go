@@ -172,7 +172,7 @@ func (s *stubAgent) SaveModelPreference(string)      {}
 func (s *stubAgent) SaveEffortPreference(e string)   { s.savedEffort = e }
 func (s *stubAgent) SaveAllocationPreference(string) {}
 func (s *stubAgent) PermissionModeString() string    { return s.mode }
-func (s *stubAgent) CyclePermissionMode() string {
+func (s *stubAgent) CyclePermissionMode(context.Context) string {
 	m, _ := permissions.ParseMode(s.mode)
 	s.mode = m.Cycle().String()
 	return s.mode

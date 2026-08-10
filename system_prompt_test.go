@@ -205,6 +205,49 @@ func TestBuildSystemPromptOmitsDelegationWithoutTaskTool(t *testing.T) {
 	}
 }
 
+// The model only learns plan mode's boundary from the prompt: told nothing, it
+// reads a shell denial as "no shell here" and stops grounding the plan.
+func TestBuildSystemPromptPlanModeStatesTheBoundary(t *testing.T) {
+	setTestHome(t)
+
+	ws := t.TempDir()
+	plan := BuildSystemPrompt(t.Context(), ws, permissions.ModePlan, newTestRegistry(ws), nil, false)
+	if !strings.Contains(plan, "# Plan Mode") {
+		t.Fatal("plan mode did not add its instruction block")
+	}
+	for _, want := range []string{"git status", "planning, not implementing", "plans/**/*.md"} {
+		if !strings.Contains(plan, want) {
+			t.Errorf("plan-mode block missing %q", want)
+		}
+	}
+
+	other := BuildSystemPrompt(t.Context(), ws, permissions.ModeAcceptEdits, newTestRegistry(ws), nil, false)
+	if strings.Contains(other, "# Plan Mode") {
+		t.Error("plan-mode block leaked into accept-edits")
+	}
+}
+
+// shift+tab is how most sessions reach plan mode, so the block has to arrive on
+// the cycle rather than one session late — and leave again on the way out.
+func TestCyclePermissionModeRefreshesPlanInstructions(t *testing.T) {
+	setTestHome(t)
+
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	a.SetSystemPrompt(BuildSystemPrompt(t.Context(), a.workspace, a.engine.Mode(), a.Tools(), nil, false))
+
+	if mode := a.CyclePermissionMode(t.Context()); mode != permissions.ModePlan.String() {
+		t.Fatalf("cycled to %s, want plan", mode)
+	}
+	if !strings.Contains(contentText(a.messages[0].Content), "# Plan Mode") {
+		t.Error("cycling into plan mode left the prompt without its instruction block")
+	}
+
+	a.CyclePermissionMode(t.Context())
+	if strings.Contains(contentText(a.messages[0].Content), "# Plan Mode") {
+		t.Error("plan-mode instructions survived the cycle out of plan mode")
+	}
+}
+
 func TestBuildSystemPromptChatOnlyAdvertisesNoTools(t *testing.T) {
 	setTestHome(t)
 

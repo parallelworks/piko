@@ -843,21 +843,35 @@ func TestShellInjectionGateModes(t *testing.T) {
 		return renderShellInjections(ctx, ws, body, newShellInjectionGate(engine, ws, false, true))
 	}
 
-	t.Run("read-only-denies", func(t *testing.T) {
-		if got := run(permissions.ModeReadOnly, nil); strings.Contains(got, "hi") || !strings.Contains(got, "skipped") {
-			t.Errorf("read-only mode executed a shell placeholder: %q", got)
-		}
-	})
 	t.Run("read-only-honors-explicit-user-rule", func(t *testing.T) {
 		if got := run(permissions.ModeReadOnly, []string{"Bash(echo:*)"}); got != "out: hi" {
 			t.Errorf("dynamic shell diverged from explicitly allowlisted Bash behavior: %q", got)
 		}
 	})
-	t.Run("plan-denies", func(t *testing.T) {
-		if got := run(permissions.ModePlan, nil); strings.Contains(got, "hi") || !strings.Contains(got, "skipped") {
-			t.Errorf("plan mode executed a shell placeholder: %q", got)
-		}
-	})
+	// The write-forbidding modes track what the model's Bash tool may do without
+	// prompting: a placeholder that only inspects runs, a mutating one is skipped,
+	// and one that would prompt is skipped too since a body cannot ask.
+	for _, mode := range []permissions.Mode{permissions.ModeReadOnly, permissions.ModePlan} {
+		t.Run(mode.String()+"-runs-non-mutating", func(t *testing.T) {
+			if got := run(mode, nil); got != "out: hi" {
+				t.Errorf("%s skipped a non-mutating shell placeholder: %q", mode, got)
+			}
+		})
+		t.Run(mode.String()+"-skips-mutating", func(t *testing.T) {
+			engine := permissions.NewEngine(mode, nil)
+			got := renderShellInjections(ctx, ws, "out: !`rm -rf build`", newShellInjectionGate(engine, ws, false, true))
+			if !strings.Contains(got, "skipped") {
+				t.Errorf("%s executed a mutating shell placeholder: %q", mode, got)
+			}
+		})
+		t.Run(mode.String()+"-skips-unrecognized", func(t *testing.T) {
+			engine := permissions.NewEngine(mode, nil)
+			got := renderShellInjections(ctx, ws, "out: !`./deploy.sh`", newShellInjectionGate(engine, ws, false, true))
+			if !strings.Contains(got, shellNotAllowedNotice) {
+				t.Errorf("%s ran a placeholder that would have needed a prompt: %q", mode, got)
+			}
+		})
+	}
 	t.Run("accept-edits-requires-allowlist", func(t *testing.T) {
 		if got := run(permissions.ModeAcceptEdits, nil); strings.Contains(got, "hi") || !strings.Contains(got, shellNotAllowedNotice) {
 			t.Errorf("unapproved command executed without confirmation: %q", got)

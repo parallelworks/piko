@@ -1692,12 +1692,12 @@ func newShellInjectionGate(engine *permissions.Engine, workspace string, disable
 		if !trusted {
 			return false, shellUntrustedNotice
 		}
-		validation := ValidateBashCommand(command, engine.Mode(), workspace)
+		validation := permissions.ValidateBashCommand(command, engine.Mode(), workspace)
 		if validation.Blocked {
 			return false, fmt.Sprintf("[shell command skipped: %s]", validation.Reason)
 		}
 		if engine.Mode() != permissions.ModeBypass &&
-			(validation.Risk == BashRiskDestructive || validation.NeedsConfirm) {
+			(validation.Risk == permissions.BashRiskDestructive || validation.NeedsConfirm) {
 			reason := validation.Reason
 			if validation.ConfirmReason != "" {
 				reason = validation.ConfirmReason

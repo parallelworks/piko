@@ -114,19 +114,19 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass
 
 	if !skipValidation {
-		validation := ValidateBashCommand(args.Command, mode, t.workspace)
+		validation := permissions.ValidateBashCommand(args.Command, mode, t.workspace)
 		if validation.Blocked {
 			return fmt.Sprintf("Error: command blocked — %s. Current permission mode: %s",
 				validation.Reason, mode), nil
 		}
 
-		// At most one confirmation: destructive/out-of-workspace from the classifier, or every non-allowlisted shell command in accept-edits mode from the engine.
+		// At most one confirmation: destructive/out-of-workspace from the classifier, or from the engine (every non-allowlisted shell command in accept-edits, and a command read-only or plan mode can't recognize as read-only).
 		needConfirm := false
 		reason := ""
 		denyLabel := "Error: user denied command execution"
 		recordPaths := false
 		switch {
-		case validation.Risk == BashRiskDestructive && mode != permissions.ModeBypass:
+		case validation.Risk == permissions.BashRiskDestructive && mode != permissions.ModeBypass:
 			needConfirm, reason = true, validation.Reason
 			denyLabel = "Error: user denied execution of destructive command"
 		case validation.NeedsConfirm:
@@ -136,8 +136,8 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 				denyLabel = "Error: user denied out-of-workspace operation"
 			}
 		default:
-			if t.engine.Decide("Bash", rawArgs).NeedsConfirm {
-				needConfirm, reason = true, "shell command"
+			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm {
+				needConfirm, reason = true, d.Reason
 			}
 		}
 
@@ -274,7 +274,7 @@ func (t *BashTool) isPathApproved(command string) bool {
 	if len(t.approvedDirs) == 0 {
 		return false
 	}
-	paths := extractPaths(command)
+	paths := permissions.CommandPaths(command)
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
 			continue
@@ -283,7 +283,7 @@ func (t *BashTool) isPathApproved(command string) bool {
 		approved := dirSetContains(t.approvedDirs, cleaned)
 		if !approved {
 			// Check if ~/ was approved.
-			if referencesHomeDir(command) {
+			if permissions.ReferencesHomeDir(command) {
 				if t.approvedDirs["~"] {
 					approved = true
 				}
@@ -294,7 +294,7 @@ func (t *BashTool) isPathApproved(command string) bool {
 		}
 	}
 	// If command has ~/ but no absolute paths extracted, check ~ approval.
-	if len(paths) == 0 && referencesHomeDir(command) {
+	if len(paths) == 0 && permissions.ReferencesHomeDir(command) {
 		return t.approvedDirs["~"]
 	}
 	return len(paths) > 0
@@ -306,7 +306,7 @@ func (t *BashTool) recordApprovedPaths(command string) {
 	if t.approvedDirs == nil {
 		t.approvedDirs = make(map[string]bool)
 	}
-	paths := extractPaths(command)
+	paths := permissions.CommandPaths(command)
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
 			continue
@@ -318,7 +318,7 @@ func (t *BashTool) recordApprovedPaths(command string) {
 		}
 		t.approvedDirs[dir] = true
 	}
-	if referencesHomeDir(command) {
+	if permissions.ReferencesHomeDir(command) {
 		t.approvedDirs["~"] = true
 	}
 }

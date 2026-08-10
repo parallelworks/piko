@@ -29,6 +29,15 @@ func TestDecidePlanLspAllowed(t *testing.T) {
 	}
 }
 
+func TestExtractCommand(t *testing.T) {
+	if got := extractCommand(json.RawMessage(`{"command":"git log"}`)); got != "git log" {
+		t.Errorf("extractCommand = %q, want %q", got, "git log")
+	}
+	if got := extractCommand(json.RawMessage(`{}`)); got != "" {
+		t.Errorf("extractCommand of empty args = %q, want empty", got)
+	}
+}
+
 func TestExtractPath(t *testing.T) {
 	cases := []struct {
 		in   string

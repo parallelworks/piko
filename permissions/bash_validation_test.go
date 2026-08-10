@@ -1,0 +1,233 @@
+package permissions
+
+import (
+	"strings"
+	"testing"
+)
+
+// Both write-forbidding modes sort shell into the same three tiers.
+func TestDecideNonMutatingBash(t *testing.T) {
+	inspections := []string{
+		"git status --short && git diff --stat",
+		"git log --oneline -20",
+		"gh pr view 18299",
+		"gh run view 42 --log-failed",
+		"go doc net/http Handler",
+		"go test ./cmd/cli/...",
+		"go vet ./...",
+		"ls -la",
+		"cat foo | grep bar",
+		"git -C ../other log",
+		"GOFLAGS=-mod=mod go list ./...",
+		"/usr/bin/git status",
+		// A quoted operator is text, not another stage.
+		"grep -rn 'a|b' .",
+		"awk '{print $1; print $2}' out.txt",
+		// Descriptor duplication and /dev/null reach no file.
+		"go test ./... 2>&1 | tail -20",
+		"git log --oneline 2>/dev/null",
+		// Navigating to a subdirectory changes nothing.
+		"cd packages/web && git log --oneline",
+		// Substitution whose inner command also only inspects.
+		"echo $(git rev-parse HEAD)",
+		"diff <(git show a:f) <(git show b:f)",
+	}
+
+	// A command the deny-list has no opinion on may still mutate something, so
+	// it goes to the user instead of running.
+	unrecognized := []string{
+		"gh pr create --fill",
+		"curl -X POST https://example.com/api",
+		"make",
+		"pnpm test",
+		"./scripts/deploy.sh",
+		"gofmt -w main.go",
+		"go mod tidy",
+		"git status | ./notify.sh",
+		// Forms safeGitSubcommands lets pass but that write.
+		"git stash",
+		"git config user.name someone",
+		"git tag v1.0.0",
+		"git branch -d old",
+		// Wrappers and flags that run something else under a safe name.
+		"env pnpm run deploy",
+		"find . -name '*.go' -delete",
+		"find . -type f -exec rm {} +",
+	}
+
+	mutations := []string{
+		"npm install -g typescript",
+		"git commit -m wip",
+		"git push origin main",
+		"rm -rf build",
+		"sed -i s/a/b/ main.go",
+		"echo hi > notes.txt",
+		"sudo systemctl restart nginx",
+		"go install ./cmd/cli",
+		"git status && git commit -am wip",
+		// A mutation inside substitution or a subshell is still the mutation,
+		// including inside double quotes, where the shell still expands it.
+		"echo $(git commit -am wip)",
+		"echo \"$(git commit -am wip)\"",
+		"echo `rm notes.txt`",
+		"echo \"`rm notes.txt`\"",
+		"(rm -rf build)",
+		"echo hi 2> notes.txt",
+	}
+
+	for _, mode := range []Mode{ModePlan, ModeReadOnly} {
+		for _, cmd := range inspections {
+			if d := decideNonMutatingBash(cmd, mode); !d.Allow || d.NeedsConfirm {
+				t.Errorf("%s should run non-mutating %q unprompted: %+v", mode, cmd, d)
+			}
+		}
+		for _, cmd := range unrecognized {
+			if d := decideNonMutatingBash(cmd, mode); !d.Allow || !d.NeedsConfirm {
+				t.Errorf("%s should ask before running unrecognized %q: %+v", mode, cmd, d)
+			}
+		}
+		for _, cmd := range mutations {
+			d := decideNonMutatingBash(cmd, mode)
+			if d.Allow {
+				t.Errorf("%s allowed mutating %q", mode, cmd)
+				continue
+			}
+			if !strings.Contains(d.Reason, "non-mutating shell") {
+				t.Errorf("%s denial for %q should name the rule, got %q", mode, cmd, d.Reason)
+			}
+		}
+	}
+}
+
+func TestValidateBashCommand(t *testing.T) {
+	tests := []struct {
+		name        string
+		command     string
+		mode        Mode
+		wantRisk    BashRisk
+		wantBlocked bool
+	}{
+		// Safe read-only commands.
+		{"ls", "ls -la", ModeReadOnly, BashRiskReadOnly, false},
+		{"git status", "git status", ModeReadOnly, BashRiskReadOnly, false},
+		{"git log", "git log --oneline", ModeReadOnly, BashRiskReadOnly, false},
+		{"git diff", "git diff HEAD", ModeReadOnly, BashRiskReadOnly, false},
+		{"cat via pipe", "cat foo | grep bar", ModeReadOnly, BashRiskReadOnly, false},
+
+		// Destructive commands.
+		{"rm -rf root", "rm -rf /", ModeAcceptEdits, BashRiskDestructive, false},
+		{"rm -rf home", "rm -rf ~/", ModeReadOnly, BashRiskDestructive, true},
+		{"git force push", "git push --force origin main", ModeReadOnly, BashRiskDestructive, true},
+		{"git reset hard", "git reset --hard HEAD~1", ModeReadOnly, BashRiskDestructive, true},
+
+		// Write commands blocked in read-only.
+		{"cp blocked", "cp a b", ModeReadOnly, BashRiskWrite, true},
+		{"mv blocked", "mv a b", ModeReadOnly, BashRiskWrite, true},
+		{"cp allowed", "cp a b", ModeAcceptEdits, BashRiskWrite, false},
+
+		// Git write ops.
+		{"git commit", "git commit -m 'test'", ModeReadOnly, BashRiskWrite, true},
+		{"git add", "git add .", ModeReadOnly, BashRiskWrite, true},
+		{"git commit allowed", "git commit -m 'test'", ModeAcceptEdits, BashRiskWrite, false},
+		// git -C <dir> must not let a write subcommand pass as read-only.
+		{"git -C dir commit", "git -C /tmp/x commit -m y", ModeReadOnly, BashRiskWrite, true},
+		// ...nor make an inspection look like one: -C and -c consume their value.
+		{"git -C dir log", "git -C ../other log --oneline", ModeReadOnly, BashRiskReadOnly, false},
+		{"git -c flag diff", "git -c core.pager=cat diff", ModeReadOnly, BashRiskReadOnly, false},
+		{"git --git-dir=x status", "git --git-dir=/tmp/x/.git status", ModeReadOnly, BashRiskReadOnly, false},
+		// Multi-token read-only git forms must not be over-blocked.
+		{"git stash list", "git stash list", ModeReadOnly, BashRiskReadOnly, false},
+		{"git config get", "git config --get user.name", ModeReadOnly, BashRiskReadOnly, false},
+		// git read-only ops in a chain segment are still classified.
+		{"chained git commit", "ls && git commit -m y", ModeReadOnly, BashRiskWrite, true},
+
+		// System commands.
+		{"sudo", "sudo apt update", ModeAcceptEdits, BashRiskSystem, true},
+		{"systemctl", "systemctl restart nginx", ModeAcceptEdits, BashRiskSystem, true},
+		{"sudo full access", "sudo apt update", ModeBypass, BashRiskSystem, false},
+
+		// Sed in-place.
+		{"sed -i", "sed -i 's/foo/bar/' file.txt", ModeReadOnly, BashRiskWrite, true},
+		{"sed -i allowed", "sed -i 's/foo/bar/' file.txt", ModeAcceptEdits, BashRiskWrite, false},
+
+		// Write redirections.
+		{"redirect", "echo foo > bar.txt", ModeReadOnly, BashRiskWrite, true},
+		{"append redirect", "echo foo >> bar.txt", ModeReadOnly, BashRiskWrite, true},
+		{"stderr to file", "go vet ./... 2> errs.txt", ModeReadOnly, BashRiskWrite, true},
+		// Descriptor duplication and /dev/null write no file.
+		{"stderr to stdout", "go vet ./... 2>&1 | tail", ModeReadOnly, BashRiskReadOnly, false},
+		{"discard stderr", "git log 2>/dev/null", ModeReadOnly, BashRiskReadOnly, false},
+		{"discard all", "git log &>/dev/null", ModeReadOnly, BashRiskReadOnly, false},
+
+		// Substitution and subshells are classified by what runs inside them.
+		{"substituted commit", "echo $(git commit -am wip)", ModeReadOnly, BashRiskWrite, true},
+		{"quoted substituted commit", `echo "$(git commit -am wip)"`, ModeReadOnly, BashRiskWrite, true},
+		{"backticked rm", "echo `rm notes.txt`", ModeReadOnly, BashRiskWrite, true},
+		{"quoted backticked rm", "echo \"`rm notes.txt`\"", ModeReadOnly, BashRiskWrite, true},
+		{"subshell rm", "(rm notes.txt)", ModeReadOnly, BashRiskWrite, true},
+		{"substituted inspection", "git diff $(git rev-parse HEAD~1)", ModeReadOnly, BashRiskReadOnly, false},
+
+		// A quoted operator is literal text, not another stage.
+		{"quoted pipe", "grep -rn 'a|b' .", ModeReadOnly, BashRiskReadOnly, false},
+		{"quoted semicolons", "awk '{print $1; print $2}' out.txt", ModeReadOnly, BashRiskReadOnly, false},
+		// A single quote can't be escaped, so this stage really does end there.
+		{"escaped quote ends the stage", `echo 'a\' ; rm notes.txt`, ModeReadOnly, BashRiskWrite, true},
+
+		// State-modifying commands.
+		{"docker run", "docker run -d nginx", ModeAcceptEdits, BashRiskSystem, true},
+		{"npm install -g", "npm install -g typescript", ModeAcceptEdits, BashRiskSystem, true},
+		// State-modifying must not be masked by a redirect or a sibling write
+		// command (first-match classification ran the write/redirect checks first).
+		{"docker run with redirect", "docker run -d nginx > out.log", ModeAcceptEdits, BashRiskSystem, true},
+		{"kubectl apply system path", "kubectl apply -f /etc/x.yaml", ModeAcceptEdits, BashRiskSystem, true},
+		{"write masks state-modifying", "cp a b && docker system prune -af", ModeAcceptEdits, BashRiskSystem, true},
+		// System/state-modifying commands after a newline or background & must
+		// still be detected.
+		{"system after newline", "ls\nsystemctl restart nginx", ModeAcceptEdits, BashRiskSystem, true},
+		{"state after background &", "ls & brew install evil", ModeAcceptEdits, BashRiskSystem, true},
+		// Plain rm (no -r/-f) is a write, not read-only.
+		{"plain rm", "rm file.go", ModeReadOnly, BashRiskWrite, true},
+		{"rm glob", "rm *", ModeReadOnly, BashRiskWrite, true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := ValidateBashCommand(tt.command, tt.mode, "")
+			if result.Risk != tt.wantRisk {
+				t.Errorf("ValidateBashCommand(%q, %v).Risk = %v, want %v", tt.command, tt.mode, result.Risk, tt.wantRisk)
+			}
+			if result.Blocked != tt.wantBlocked {
+				t.Errorf("ValidateBashCommand(%q, %v).Blocked = %v, want %v", tt.command, tt.mode, result.Blocked, tt.wantBlocked)
+			}
+		})
+	}
+}
+
+func TestValidateBashCommand_WorkspaceBoundary(t *testing.T) {
+	workspace := "/home/user/project"
+
+	tests := []struct {
+		name        string
+		command     string
+		wantConfirm bool
+	}{
+		{"relative path ok", "mkdir src/new", false},
+		{"workspace absolute ok", "cat /home/user/project/main.go", false},
+		{"outside absolute needs confirm", "mkdir /tmp/other", true},
+		{"home dir ref needs confirm", "cp file.txt ~/Desktop/", true},
+		{"read outside ok", "cat /etc/hosts", false},
+		{"write outside needs confirm", "cp file.txt /opt/output/", true},
+		{"relative traversal escape needs confirm", "cp file.txt ../../etc/evil", true},
+		{"relative within workspace ok", "cp file.txt src/../lib/out", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := ValidateBashCommand(tt.command, ModeAcceptEdits, workspace)
+			if result.NeedsConfirm != tt.wantConfirm {
+				t.Errorf("ValidateBashCommand(%q).NeedsConfirm = %v, want %v (reason: %s)",
+					tt.command, result.NeedsConfirm, tt.wantConfirm, result.ConfirmReason)
+			}
+		})
+	}
+}

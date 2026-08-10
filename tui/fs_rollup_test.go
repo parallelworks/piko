@@ -494,7 +494,7 @@ func TestCtrlOTogglesShortBlocks(t *testing.T) {
 	m = sizedFS(t, m, 100, 40)
 	m = runTools(t, m,
 		[3]string{"TodoWrite", `{}`, "Todo List:\n#1: inspect\n#2: worktree\n#3: fix\n#4: verify\n#5: ship"},
-		[3]string{"Bash", `{"command":"gh run view"}`, "Error: plan mode forbids shell execution"},
+		[3]string{"Bash", `{"command":"npm install -g x"}`, "Error: plan mode allows only non-mutating shell commands (state-modifying command: npm install -g)"},
 		[3]string{"WebFetch", `{"url":"https://github.com/x"}`, "HTTP 404: 404 Not Found"},
 	)
 
