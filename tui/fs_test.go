@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -823,14 +824,15 @@ func TestFSCollapseToggle(t *testing.T) {
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 
+	// Bash, not an edit tool: an edit block renders its whole diff either way, so it
+	// has nothing for the toggle to change.
 	var big strings.Builder
 	for range 30 {
 		big.WriteString("line\n")
 	}
-	args := `{"content":"` + strings.ReplaceAll(big.String(), "\n", `\n`) + `"}`
-	s, _ := m.Update(agentToolStartMsg{Name: "WriteFile", Args: args})
+	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"ls"}`})
 	m = s.(FSModel)
-	e, _ := m.Update(agentToolEndMsg{Name: "WriteFile", Result: "ok"})
+	e, _ := m.Update(agentToolEndMsg{Name: "Bash", Result: big.String()})
 	m = e.(FSModel)
 
 	if m.cur().lastTool == nil || !m.cur().lastTool.collapsed {
@@ -1278,7 +1280,9 @@ func TestSliceColsWideRunes(t *testing.T) {
 	}
 }
 
-func TestFSCollapsedKeepsResult(t *testing.T) {
+// A collapsed edit block still shows its outcome row and its whole diff: ctrl+o is a
+// transcript-wide mode, so the change itself must not be hidden behind it.
+func TestFSCollapsedEditKeepsWholeDiff(t *testing.T) {
 	tl := &toolItem{
 		name:      "WriteFile",
 		args:      `{"content":"` + strings.Repeat("x\\n", 30) + `"}`,
@@ -1286,15 +1290,27 @@ func TestFSCollapsedKeepsResult(t *testing.T) {
 		done:      true,
 		collapsed: true,
 	}
-	joined := ansi.Strip(strings.Join(tl.render(80), "\n"))
+	lines := tl.render(80)
+	joined := ansi.Strip(strings.Join(lines, "\n"))
+
 	// The outcome row states what changed, not the tool's own acknowledgement.
 	if !strings.Contains(joined, "Wrote 30 lines") {
 		t.Errorf("collapsed block dropped the outcome row:\n%s", joined)
 	}
-	if !strings.Contains(joined, "more lines (ctrl+o)") {
-		t.Error("collapsed block missing the +N more note")
+	if strings.Contains(joined, "(ctrl+o)") {
+		t.Errorf("collapsed edit block hid part of its diff behind ctrl+o:\n%s", joined)
+	}
+	numbered := regexp.MustCompile(`(?m)^\s*\d+\s+x$`)
+	if got := len(numbered.FindAllString(joined, -1)); got != 30 {
+		t.Errorf("collapsed block rendered %d of 30 content lines:\n%s", got, joined)
+	}
+	if tl.collapsible(80) {
+		t.Error("an edit block showing its whole diff should not offer a toggle")
 	}
 }
+
+// dimSGR is what lipgloss emits for color 8 — bright black, not 38;5;8.
+const dimSGR = "\x1b[90m"
 
 // Dimming the whole row would leave the words in the gutter color and let it
 // bleed back in after each bold run.
@@ -1309,12 +1325,30 @@ func TestFSEditOutcomeRowIsNotDimmed(t *testing.T) {
 	if row == "" {
 		t.Fatal("no outcome row rendered")
 	}
-	// toolResultStyle is color 8; the words must not carry it.
-	if strings.Contains(row, "\x1b[38;5;8m") {
+	// The ⎿ gutter is legitimately dim; nothing after it may be.
+	_, text, ok := strings.Cut(row, "⎿")
+	if !ok {
+		t.Fatalf("outcome row lost its gutter:\n%q", row)
+	}
+	if strings.Contains(text, dimSGR) {
 		t.Errorf("outcome row is dimmed:\n%q", row)
 	}
 	if !strings.Contains(row, "\x1b[1m") {
 		t.Errorf("outcome row lost its bold counts:\n%q", row)
+	}
+}
+
+// The header reads as one line, so the argument keeps the label's color instead of the
+// dim gutter color the result rows use.
+func TestFSToolHeaderArgsAreNotDimmed(t *testing.T) {
+	tl := &toolItem{name: "ReadFile", args: `{"path":"cmd/cli/cmd/code/tui/diff.go"}`}
+
+	header := rawLineWith(strings.Join(tl.render(80), "\n"), "Read(")
+	if header == "" {
+		t.Fatal("no header rendered")
+	}
+	if strings.Contains(header, dimSGR) {
+		t.Errorf("header argument is dimmed:\n%q", header)
 	}
 }
 
@@ -1474,7 +1508,8 @@ func TestFSClickTogglesToolBlock(t *testing.T) {
 	for range 30 {
 		big.WriteString("x\\n")
 	}
-	tl := &toolItem{name: "WriteFile", args: `{"content":"` + big.String() + `"}`, result: "ok", done: true, collapsed: true}
+	// Bash, not an edit tool: an edit block has nothing for a click to reveal.
+	tl := &toolItem{name: "Bash", args: `{"command":"ls"}`, result: big.String(), done: true, collapsed: true}
 	m.cur().items = []transcriptItem{tl}
 	m.rebuild()
 

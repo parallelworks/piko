@@ -16,7 +16,7 @@ var (
 	toolNameStyle    = lipgloss.NewStyle().Bold(true)
 	toolDotStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("4")) // blue status dot
 	toolGutterStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	toolArgsStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	toolArgsStyle    = lipgloss.NewStyle() // header args share the label's color: one line, one weight
 	toolResultStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	errorStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("1")).Bold(true)
 	warnStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("3")).Bold(true) // yellow — non-fatal warnings

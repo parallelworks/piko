@@ -6,10 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
+	"github.com/alecthomas/chroma/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -43,11 +46,15 @@ func setDark(t *testing.T, dark bool) {
 	t.Cleanup(func() { mdDark = prev })
 }
 
-// diffLine returns the first rendered line whose visible text (after the indent)
-// starts with prefix, e.g. "- ", "+ ", or "ctx". Only valid for unnumbered diffs.
+// gutterRe matches the line-number column a numbered diff puts before the marker.
+var gutterRe = regexp.MustCompile(`^\d+ +`)
+
+// diffLine returns the first rendered line whose visible text starts with prefix,
+// e.g. "- ", "+ ", or "ctx", skipping the indent and any line-number gutter.
 func diffLine(out, prefix string) string {
 	for ln := range strings.SplitSeq(out, "\n") {
-		if strings.HasPrefix(strings.TrimLeft(ansi.Strip(ln), " "), prefix) {
+		text := gutterRe.ReplaceAllString(strings.TrimLeft(ansi.Strip(ln), " "), "")
+		if strings.HasPrefix(text, prefix) {
 			return ln
 		}
 	}
@@ -62,6 +69,27 @@ func rawLineWith(out, substr string) string {
 		}
 	}
 	return ""
+}
+
+// codeFgs returns the distinct foregrounds on a diff line minus the marker's, so an
+// assertion about syntax highlighting cannot be satisfied by the +/- color alone.
+func codeFgs(t *testing.T, out, prefix string, side diffSide) []string {
+	t.Helper()
+	mark := fgRe.FindString(lipgloss.NewStyle().Foreground(side.markFg).Render("x"))
+	if mark == "" {
+		t.Fatal("marker foreground did not render an SGR")
+	}
+	line := diffLine(out, prefix)
+	if line == "" {
+		t.Fatalf("no %q line in:\n%s", prefix, ansi.Strip(out))
+	}
+	var got []string
+	for _, f := range distinct(fgRe, line) {
+		if f != mark {
+			got = append(got, f)
+		}
+	}
+	return got
 }
 
 func distinct(re *regexp.Regexp, s string) []string {
@@ -137,7 +165,26 @@ func TestRuneMask(t *testing.T) {
 	}
 }
 
-// A line shared by old_string and new_string renders once as a dim context line,
+// Context lines are syntax-highlighted like the rest of the diff, but keep a dim gutter
+// and no background so they stay visibly unchanged.
+func TestRenderEditDiffContextIsHighlighted(t *testing.T) {
+	setDark(t, true)
+	out := renderEditDiff("EditFile", editArgs(t,
+		"func add(a int) int {\nreturn 1", "func add(a int) int {\nreturn 2"), 80, 0)
+
+	ctx := diffLine(out, "func")
+	if ctx == "" {
+		t.Fatalf("no context line rendered:\n%s", ansi.Strip(out))
+	}
+	if bgRe.MatchString(ctx) {
+		t.Errorf("context line should have no background:\n%q", ctx)
+	}
+	if got := distinct(fgRe, ctx); len(got) < 2 {
+		t.Errorf("context line should be syntax-highlighted, got %d foregrounds: %v", len(got), got)
+	}
+}
+
+// A line shared by old_string and new_string renders once as a context line,
 // never duplicated as a red removal and a green addition.
 func TestRenderEditDiffContext(t *testing.T) {
 	out := renderEditDiff("EditFile", editArgs(t, "alpha\nfoo\nbeta", "alpha\nbar\nbeta"), 80, 0)
@@ -175,13 +222,104 @@ func TestRenderEditDiffWordHighlight(t *testing.T) {
 	}
 }
 
-// Code on the diff background is syntax-highlighted, so a changed line shows more
-// than one foreground color.
+// Added code is syntax-highlighted; removed code is not, because the lexer describes
+// the new file.
 func TestRenderEditDiffSyntax(t *testing.T) {
 	setDark(t, true)
+	theme := activeDiffTheme()
 	out := renderEditDiff("EditFile", editArgs(t, "return foo(1)", "return bar(2)"), 80, 0)
-	if got := distinct(fgRe, diffLine(out, "- ")); len(got) < 2 {
-		t.Errorf("expected multiple syntax foregrounds, got %d: %v", len(got), got)
+
+	if got := codeFgs(t, out, "+ ", theme.add); len(got) < 2 {
+		t.Errorf("added line should be syntax-highlighted, got %d foregrounds: %v", len(got), got)
+	}
+	if got := codeFgs(t, out, "- ", theme.del); len(got) != 1 {
+		t.Errorf("removed line should be one flat foreground, got %d: %v", len(got), got)
+	}
+}
+
+// The +/- marker and its gutter carry markFg, distinct from any color on the code.
+func TestRenderEditDiffMarkerColor(t *testing.T) {
+	setDark(t, true)
+	theme := activeDiffTheme()
+	out := renderEditDiff("EditFile", editArgs(t, "x := 1", "x := 2"), 80, 41)
+
+	for _, tc := range []struct {
+		prefix string
+		side   diffSide
+	}{{"- ", theme.del}, {"+ ", theme.add}} {
+		mark := fgRe.FindString(lipgloss.NewStyle().Foreground(tc.side.markFg).Render("x"))
+		line := rawLineWith(out, strings.TrimSuffix(tc.prefix, " "))
+		if !strings.Contains(line, mark) {
+			t.Errorf("%q line missing marker foreground %s:\n%q", tc.prefix, mark, line)
+		}
+		for _, f := range codeFgs(t, out, tc.prefix, tc.side) {
+			if f == mark {
+				t.Errorf("%q code shares the marker foreground %s", tc.prefix, mark)
+			}
+		}
+	}
+}
+
+// A word-level change shifts the syntax color of the run it covers away from the
+// background: monokai's #ae81ff brightens to #c4a4ff on dark.
+func TestRenderEditDiffEmphasisLift(t *testing.T) {
+	setDark(t, true)
+	theme := activeDiffTheme()
+	out := renderEditDiff("EditFile", editArgs(t, "return foo(1)", "return foo(2)"), 80, 0)
+
+	added := codeFgs(t, out, "+ ", theme.add)
+	lifted := fgRe.FindString(lipgloss.NewStyle().Foreground(lipgloss.Color("#c4a4ff")).Render("x"))
+	plain := fgRe.FindString(lipgloss.NewStyle().Foreground(lipgloss.Color("#ae81ff")).Render("x"))
+	if !slices.Contains(added, lifted) {
+		t.Errorf("changed number should carry the lifted color %s, got %v", lifted, added)
+	}
+	if slices.Contains(added, plain) {
+		t.Errorf("changed number kept its unlifted color %s", plain)
+	}
+}
+
+// The lift has to move away from the scheme's background, or the emphasized token is the
+// least legible thing on the line. Per-channel direction is what a sign flip trips.
+func TestLiftHexMovesAwayFromBackground(t *testing.T) {
+	// The empty hex marks a rune the style left uncolored; it has to stay empty so codeFg wins.
+	for _, lift := range []float64{emphasisLift, -emphasisLift} {
+		if got := liftHex("", lift); got != "" {
+			t.Errorf("liftHex(%q, %v) = %q, want %q", "", lift, got, "")
+		}
+	}
+
+	const src = "#8f8d7f"
+	for _, tc := range []struct {
+		name     string
+		lift     float64
+		brighter bool
+	}{
+		{"dark lifts toward white", emphasisLift, true},
+		{"light lifts toward black", -emphasisLift, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// codeLine feeds the result back to lipgloss.Color, so it has to stay a hex.
+			got := liftHex(src, tc.lift)
+			if !regexp.MustCompile(`^#[0-9a-f]{6}$`).MatchString(got) {
+				t.Fatalf("liftHex(%q, %v) = %q, want #rrggbb", src, tc.lift, got)
+			}
+			from, to := chroma.ParseColour(src), chroma.ParseColour(got)
+			for _, ch := range []struct {
+				name     string
+				from, to uint8
+			}{
+				{"red", from.Red(), to.Red()},
+				{"green", from.Green(), to.Green()},
+				{"blue", from.Blue(), to.Blue()},
+			} {
+				if tc.brighter && ch.to <= ch.from {
+					t.Errorf("%s: %d -> %d, want brighter", ch.name, ch.from, ch.to)
+				}
+				if !tc.brighter && ch.to >= ch.from {
+					t.Errorf("%s: %d -> %d, want darker", ch.name, ch.from, ch.to)
+				}
+			}
+		})
 	}
 }
 
@@ -258,14 +396,14 @@ func TestEditSummaryBoldsTheCount(t *testing.T) {
 	}
 }
 
-// The counts describe the whole edit, not the diff capped at maxDiffLines.
+// The counts describe the whole edit, not the diff capped at maxEditDiffLines.
 func TestEditSummaryCountsPastTheDiffCap(t *testing.T) {
 	var b strings.Builder
-	for i := range maxDiffLines + 15 {
+	for i := range maxEditDiffLines + 15 {
 		fmt.Fprintf(&b, "line %d\n", i)
 	}
 	got := ansi.Strip(editSummary("EditFile", editArgs(t, "", b.String()), plainText))
-	if want := fmt.Sprintf("Added %d lines", maxDiffLines+15); got != want {
+	if want := fmt.Sprintf("Added %d lines", maxEditDiffLines+15); got != want {
 		t.Errorf("editSummary = %q, want %q", got, want)
 	}
 }
@@ -316,20 +454,20 @@ func TestRenderEditFileNumbered(t *testing.T) {
 	}
 }
 
-// A WriteFile larger than maxDiffLines renders exactly maxDiffLines lines plus an
+// A WriteFile larger than maxWriteDiffLines renders exactly maxWriteDiffLines lines plus an
 // accurate "… +N more lines" indicator.
 func TestRenderWriteFileDiffTruncates(t *testing.T) {
-	lines := make([]string, maxDiffLines+15)
+	lines := make([]string, maxWriteDiffLines+15)
 	for i := range lines {
 		lines[i] = "line " + strconv.Itoa(i)
 	}
 	content := strings.Join(lines, "\n")
 	out := renderEditDiff("WriteFile", writeArgs(t, "a.go", content), 80, 0)
 
-	// maxDiffLines content lines + 1 "... more lines" line.
+	// maxWriteDiffLines content lines + 1 "... more lines" line.
 	got := strings.Split(ansi.Strip(out), "\n")
-	if len(got) != maxDiffLines+1 {
-		t.Fatalf("got %d visible lines, want %d", len(got), maxDiffLines+1)
+	if len(got) != maxWriteDiffLines+1 {
+		t.Fatalf("got %d visible lines, want %d", len(got), maxWriteDiffLines+1)
 	}
 	if !strings.Contains(got[len(got)-1], "+15 more lines") {
 		t.Errorf("last line = %q, want it to mention +15 more lines", got[len(got)-1])

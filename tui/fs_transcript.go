@@ -413,15 +413,11 @@ func (t *toolItem) render(width int) []string {
 		header += toolArgsStyle.Render("(" + s + ")")
 	}
 
-	// Collapse truncates the diff only; the result line is always kept so the
-	// outcome stays visible in a collapsed block.
+	// An edit renders its whole diff, collapsed or not: ctrl+o is a transcript-wide
+	// mode, so hiding the change behind it expands everything else too.
 	var diff []string
 	if d := renderEditDiff(t.name, t.args, width, t.startLine); d != "" {
 		diff = strings.Split(d, "\n")
-	}
-	if t.collapsed && len(diff) > fsToolBodyLines {
-		more := len(diff) - fsToolBodyLines
-		diff = append(diff[:fsToolBodyLines:fsToolBodyLines], moreLinesNote(more, " (ctrl+o)"))
 	}
 
 	out := []string{header}
@@ -709,12 +705,12 @@ func (t *toolItem) resultBody() []string {
 	return out
 }
 
-// collapsible reports whether the block has a body worth a toggle, gating
-// no-op clicks. Measure at the same width render() uses so the gate and the
-// rendered block agree about the diff.
-func (t *toolItem) collapsible(width int) bool {
-	if diff := renderEditDiff(t.name, t.args, width, t.startLine); diff != "" {
-		return len(strings.Split(diff, "\n")) > fsToolBodyLines
+// collapsible reports whether the block has a body worth a toggle, gating no-op clicks.
+func (t *toolItem) collapsible(int) bool {
+	// An edit already shows its whole diff, so a toggle would reveal nothing. Answered by
+	// name because this is on the click path, where rendering one to check costs ~600ms.
+	if editDiffTool(t.name) {
+		return false
 	}
 	if !t.done || strings.TrimSpace(t.result) == "" {
 		return false

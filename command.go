@@ -580,6 +580,7 @@ var (
 	oneShotDotStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("4")) // blue tool dot, matching the transcript
 	oneShotNameStyle   = lipgloss.NewStyle().Bold(true)
 	oneShotGutterStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("8")) // dim gutter + result
+	oneShotArgsStyle   = lipgloss.NewStyle()                                 // header args match the label, as in the TUI
 )
 
 // oneShotColor colorizes -p progress only when stderr is a terminal, so a
@@ -609,7 +610,7 @@ func oneShotToolHeader(name, args string) string {
 	h := tui.ToolHeaderFor(name)
 	label := oneShotNameStyle.Render(h.Label)
 	if s := tui.SummarizeToolArgs(h.Arg, args); s != "" {
-		label += oneShotGutterStyle.Render("(" + s + ")")
+		label += oneShotArgsStyle.Render("(" + s + ")")
 	}
 	return decorate(oneShotDotStyle.Render("●") + " " + label)
 }
