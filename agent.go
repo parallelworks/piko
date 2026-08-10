@@ -1252,6 +1252,8 @@ func (e turnEmitter) warning(s string) {
 
 const limitSummaryInstruction = `The agentic step limit has been reached. Do not call tools. Return a concise final response that summarizes completed work and evidence, then names any remaining work or uncertainty. Do not claim unfinished work was completed.`
 
+const emptyTurnNudge = `[Your previous message was empty and made no tool calls, so the user saw nothing and the turn was about to end. Nothing runs between turns and every tool result above is complete and final — no further results will arrive on their own. If the task is finished, state the outcome now; otherwise continue it with tool calls.]`
+
 func withLimitSummaryInstruction(messages []parallelworks.ChatMessage) []parallelworks.ChatMessage {
 	for i := range messages {
 		if messages[i].Role == "system" {
@@ -1367,6 +1369,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	}
 
 	limitNoticeSent := false
+	emptyNudgeSent := false
 	for {
 		a.iterations++
 		finalizing := a.maxTurns > 0 && a.iterations > a.maxTurns
@@ -1526,6 +1529,12 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		}
 
 		if len(result.ToolCalls) == 0 || finalizing {
+			if !finalizing && !emptyNudgeSent && a.iterations > 1 && len(toolDefs) > 0 &&
+				len(assistantMsg.ResponsesOutput) == 0 && strings.TrimSpace(contentText(assistantMsg.Content)) == "" {
+				emptyNudgeSent = true
+				a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: emptyTurnNudge})
+				continue
+			}
 			a.compactAndSave(ctx, emit)
 			return contentText(assistantMsg.Content), nil
 		}

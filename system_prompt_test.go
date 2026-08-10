@@ -172,6 +172,9 @@ func TestBuildSystemPromptDelegationMatchesTaskBehavior(t *testing.T) {
 	if !strings.Contains(prompt, "except fork") {
 		t.Error("fork continues this conversation; the fresh-context claim must carve it out")
 	}
+	if !strings.Contains(prompt, "Detached Tasks are the sole exception") {
+		t.Error("detached Tasks are the only tool results that arrive after the turn ends; the block must carve them out of the turn-ending rules")
+	}
 	if strings.Contains(prompt, "Tasks run in the background by default") {
 		t.Error("background is forced off for one-shot and nested runs; the block must not promise it")
 	}
@@ -194,6 +197,12 @@ func TestBuildSystemPromptOmitsDelegationWithoutTaskTool(t *testing.T) {
 	if strings.Contains(prompt, "# Delegating to Subagents") {
 		t.Error("expected no delegation block when the Task tool is withheld")
 	}
+	if strings.Contains(prompt, "Detached Tasks are the sole exception") {
+		t.Error("the Task carve-out must not appear when the Task tool is withheld")
+	}
+	if !strings.Contains(prompt, "# Ending Your Turn") {
+		t.Error("expected the turn-ending rules even without the Task tool")
+	}
 }
 
 func TestBuildSystemPromptChatOnlyAdvertisesNoTools(t *testing.T) {
@@ -212,7 +221,7 @@ func TestBuildSystemPromptChatOnlyAdvertisesNoTools(t *testing.T) {
 	if !strings.Contains(prompt, "Never emit a tool call") {
 		t.Error("expected an explicit ban on emitting tool-call markup")
 	}
-	for _, section := range []string{"# Using Tools", "# Skills", "# Delegating to Subagents"} {
+	for _, section := range []string{"# Using Tools", "# Ending Your Turn", "# Skills", "# Delegating to Subagents"} {
 		if strings.Contains(prompt, section) {
 			t.Errorf("chat-only prompt still advertises %q", section)
 		}
@@ -232,7 +241,7 @@ func TestBuildSystemPromptWithToolsKeepsToolGuidance(t *testing.T) {
 
 	ws := t.TempDir()
 	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, newTestRegistry(ws), nil, false)
-	for _, section := range []string{"# Using Tools", "# Doing Tasks", "# Git Commits"} {
+	for _, section := range []string{"# Using Tools", "# Doing Tasks", "# Ending Your Turn", "# Git Commits"} {
 		if !strings.Contains(prompt, section) {
 			t.Errorf("expected %q when tools are enabled", section)
 		}

@@ -267,7 +267,7 @@ func isSyntheticUserMessage(text string) bool {
 		return true
 	}
 	t := strings.TrimSpace(text)
-	for _, p := range append([]string{"<shell-input>", "<command-input>"}, mainAuthoredMarkers...) {
+	for _, p := range append([]string{"<shell-input>", "<command-input>", "[Your previous message was empty"}, mainAuthoredMarkers...) {
 		if strings.HasPrefix(t, p) {
 			return true
 		}

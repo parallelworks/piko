@@ -3172,3 +3172,79 @@ func TestSetModelCatalogClearsOnlyLegacyToolDowngrade(t *testing.T) {
 	chatOnly.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", ToolCallingMode: "native"}})
 	assert.True(t, chatOnly.disableTools)
 }
+
+func TestRunTurnNudgesEmptyFinalMessageAfterToolUse(t *testing.T) {
+	setTestHome(t)
+	var requests []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, string(body))
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch len(requests) {
+		case 1:
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"Echo","arguments":"{}"}}]}}]}`+"\n\ndata: [DONE]\n\n")
+		case 2:
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"  \"}}]}\n\ndata: [DONE]\n\n")
+		default:
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"compiled test.out\"}}]}\n\ndata: [DONE]\n\n")
+		}
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test"})
+	agent.modelMetadataLoaded = true
+	agent.tools.AddTools([]ToolImpl{echoTool{}})
+
+	content, err := agent.RunTurn(t.Context(), "collect and compile")
+	require.NoError(t, err)
+	assert.Equal(t, "compiled test.out", content)
+	require.Len(t, requests, 3)
+	assert.Contains(t, requests[2], "previous message was empty")
+	assert.True(t, slices.ContainsFunc(agent.Messages(), func(m parallelworks.ChatMessage) bool {
+		return m.Role == "user" && strings.HasPrefix(contentText(m.Content), "[Your previous message was empty")
+	}))
+}
+
+func TestRunTurnEmptyNudgeFiresOnce(t *testing.T) {
+	setTestHome(t)
+	var requestCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requestCount == 1 {
+			fmt.Fprint(w, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"Echo","arguments":"{}"}}]}}]}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test"})
+	agent.modelMetadataLoaded = true
+	agent.tools.AddTools([]ToolImpl{echoTool{}})
+
+	content, err := agent.RunTurn(t.Context(), "collect and compile")
+	require.NoError(t, err)
+	assert.Equal(t, "", content)
+	assert.Equal(t, 3, requestCount)
+}
+
+func TestRunTurnEmptyFirstResponseNotNudged(t *testing.T) {
+	setTestHome(t)
+	var requestCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requestCount++
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test"})
+	agent.modelMetadataLoaded = true
+	agent.tools.AddTools([]ToolImpl{echoTool{}})
+
+	content, err := agent.RunTurn(t.Context(), "hello")
+	require.NoError(t, err)
+	assert.Equal(t, "", content)
+	assert.Equal(t, 1, requestCount)
+}
