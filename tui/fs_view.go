@@ -94,7 +94,8 @@ func (m FSModel) footerView() (string, int) {
 			b.WriteString(m.jumpToBottomView() + "\n")
 		}
 		if m.state == stateStreaming || m.state == stateToolExec {
-			b.WriteString(m.activityView() + "\n")
+			// The pill's click target is footer line 0, so the blank follows it.
+			b.WriteString("\n" + m.activityView() + "\n\n")
 		}
 		b.WriteString(m.todoPanelView())
 		if m.searching {
@@ -118,7 +119,7 @@ func (m FSModel) footerView() (string, int) {
 		if m.scrolledUp() {
 			b.WriteString(m.jumpToBottomView() + "\n")
 		}
-		b.WriteString(m.shellActivityView() + "\n")
+		b.WriteString("\n" + m.shellActivityView() + "\n\n")
 	}
 
 	if m.state == stateReady && m.showShortcuts {
