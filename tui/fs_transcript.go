@@ -146,16 +146,6 @@ func (u *userItem) render(width int) []string {
 	}
 	out := []string{userPrefixStyle.Render(header)}
 	w := max(width, 4)
-	if u.fromMain {
-		// The leader's relayed prompts stay plain so the band keeps meaning
-		// "a person typed this".
-		for line := range strings.SplitSeq(u.text, "\n") {
-			out = append(out, strings.Split(ansi.Wrap(line, w, ""), "\n")...)
-		}
-		return out
-	}
-	// The user's own words sit on an edge-to-edge background band with a
-	// breathing row above and below.
 	bandStyle := userBandStyle()
 	band := func(s string) string {
 		if pad := w - ansi.StringWidth(s); pad > 0 {
@@ -164,7 +154,6 @@ func (u *userItem) render(width int) []string {
 		return bandStyle.Render(s)
 	}
 	out = append(out, band(""))
-	// A "> " prompt opens the message; continuation lines hang under it.
 	prefix := "> "
 	for line := range strings.SplitSeq(u.text, "\n") {
 		for wrapped := range strings.SplitSeq(ansi.Wrap(line, w-2, ""), "\n") {
@@ -175,18 +164,13 @@ func (u *userItem) render(width int) []string {
 	return append(out, band(""))
 }
 
-// stickyLine is the one-line pinned form of the message: its first line on the
-// message band (plain for a relayed main prompt), ellipsized when it overflows
-// the row or the message continues on lines the pin can't show.
+// stickyLine ellipsizes when the message continues past the line it can pin.
 func (u *userItem) stickyLine(width int) string {
 	head, rest, _ := strings.Cut(u.text, "\n")
 	if strings.TrimSpace(rest) != "" {
 		head += "…"
 	}
 	w := max(width, 4)
-	if u.fromMain {
-		return ansi.Truncate("main  "+head, w, "…")
-	}
 	s := ansi.Truncate("> "+head, w, "…")
 	if pad := w - ansi.StringWidth(s); pad > 0 {
 		s += strings.Repeat(" ", pad)

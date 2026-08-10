@@ -4809,29 +4809,31 @@ func TestFSToolFirstTurnOpensAssistantHeader(t *testing.T) {
 	}
 }
 
-// The user's own messages render on an edge-to-edge background band (padding
-// rows above and below); the leader's relayed prompts in a child window stay
-// plain.
+// The band marks a turn's prompt whoever wrote it: a leader's relayed prompt in
+// a child window is shaded like the user's own, and only the header says who spoke.
 func TestFSUserMessageBackgroundBand(t *testing.T) {
-	mine := (&userItem{text: "hello there", who: "bob"}).render(40)
-	if len(mine) != 4 {
-		t.Fatalf("lines = %d, want header+pad+text+pad", len(mine))
-	}
-	for i, ln := range mine[1:] {
-		if !strings.Contains(ln, "\x1b[48;") {
-			t.Fatalf("band line %d has no background: %q", i+1, ln)
+	banded := func(t *testing.T, lines []string, header, text string) {
+		t.Helper()
+		if len(lines) != 4 {
+			t.Fatalf("lines = %d, want header+pad+text+pad", len(lines))
 		}
-		if w := ansi.StringWidth(ln); w != 40 {
-			t.Fatalf("band line %d width = %d, want edge-to-edge 40", i+1, w)
+		if got := ansi.Strip(lines[0]); got != header {
+			t.Fatalf("header = %q, want %q", got, header)
+		}
+		for i, ln := range lines[1:] {
+			if !strings.Contains(ln, "\x1b[48;") {
+				t.Fatalf("band line %d has no background: %q", i+1, ln)
+			}
+			if w := ansi.StringWidth(ln); w != 40 {
+				t.Fatalf("band line %d width = %d, want edge-to-edge 40", i+1, w)
+			}
+		}
+		if got := strings.TrimSpace(ansi.Strip(lines[2])); got != text {
+			t.Fatalf("band changed the text: %q", got)
 		}
 	}
-	if got := strings.TrimSpace(ansi.Strip(mine[2])); got != "> hello there" {
-		t.Fatalf("band changed the text: %q", got)
-	}
-	relayed := (&userItem{text: "do the task", fromMain: true}).render(40)
-	if len(relayed) != 2 || strings.Contains(relayed[1], "\x1b[48;") {
-		t.Fatalf("leader-relayed prompt should stay plain: %q", relayed)
-	}
+	banded(t, (&userItem{text: "hello there", who: "bob"}).render(40), "bob", "> hello there")
+	banded(t, (&userItem{text: "do the task", fromMain: true}).render(40), "main", "> do the task")
 }
 
 // Mouse clicks default off: the wheel scrolls and drag-selection copies, and
