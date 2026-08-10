@@ -261,7 +261,7 @@ func collectSSE(t *testing.T, sse string) StreamResult {
 		defer close(ch)
 		readResponsesStream(strings.NewReader(sse), ch)
 	}()
-	return collectStream(ch, nil)
+	return collectStream(ch, nil, nil)
 }
 
 func TestReadResponsesStream_TextAndUsage(t *testing.T) {
@@ -346,7 +346,7 @@ func TestReadResponsesStream_ReadError(t *testing.T) {
 		defer close(ch)
 		readResponsesStream(errorReader{err: io.ErrUnexpectedEOF}, ch)
 	}()
-	result := collectStream(ch, nil)
+	result := collectStream(ch, nil, nil)
 
 	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
 }

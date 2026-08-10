@@ -221,7 +221,7 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 		// Summarization runs at the provider's default effort regardless of the
 		// session setting; a compaction pass never needs deep reasoning.
 		ch := startTurnStream(ctx, client, model, summaryMessages, nil, opts.Allocation, "", opts.UseResponses, parallelworks.WithStreamRetry())
-		result = collectStream(ch, nil)
+		result = collectStream(ch, nil, nil)
 		if result.Err == nil {
 			dropped += overBudget
 			break

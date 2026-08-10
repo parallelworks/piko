@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -17,7 +18,11 @@ import (
 
 const (
 	defaultSubagentMaxTurns = 30
-	defaultSubagentTimeout  = 10 * time.Minute
+	// A stall budget, not a wall clock: it bounds how long a child may go
+	// without making progress, so a long task that keeps working is never cut
+	// off at a fixed age. It sits above the 10-minute ceiling on a single Bash
+	// call, so the slowest tool a child can run cannot trip it.
+	defaultSubagentStallTimeout = 15 * time.Minute
 )
 
 func effectiveSubagentMaxTurns(global, perAgent int) int {
@@ -43,9 +48,61 @@ func effectiveSubagentTimeout(global, perAgent int) time.Duration {
 		return 0
 	}
 	if minutes == 0 {
-		return defaultSubagentTimeout
+		return defaultSubagentStallTimeout
 	}
 	return time.Duration(minutes) * time.Minute
+}
+
+var errSubagentStalled = errors.New("subagent stopped making progress")
+
+func stalledError(d time.Duration) error {
+	return fmt.Errorf("%w for %s", errSubagentStalled, d)
+}
+
+// withStallTimeout cancels the returned context once d passes with no call to
+// touch, so only a child that has genuinely stopped making progress is cut off.
+// A wall-clock deadline would instead kill a child that is still working, which
+// is the common case for a long delegated task. The cancel cause carries
+// DeadlineExceeded so the outcome reads as a stall rather than a user stop.
+func withStallTimeout(parent context.Context, d time.Duration) (context.Context, func(), func()) {
+	ctx, cancel := context.WithCancelCause(parent)
+	var mu sync.Mutex
+	timer := time.AfterFunc(d, func() { cancel(context.DeadlineExceeded) })
+	touch := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if timer != nil && ctx.Err() == nil {
+			timer.Reset(d)
+		}
+	}
+	stop := func() {
+		mu.Lock()
+		if timer != nil {
+			timer.Stop()
+			timer = nil
+		}
+		mu.Unlock()
+		cancel(context.Canceled)
+	}
+	return ctx, touch, stop
+}
+
+// endedByUserStop reports whether a child's context died because the user (or
+// the calling turn) stopped it, as opposed to the stall watchdog firing. The
+// watchdog cancels with a DeadlineExceeded cause, so ctx.Err() alone reads
+// every stall as a cancellation.
+func endedByUserStop(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.Canceled) && !errors.Is(context.Cause(ctx), context.DeadlineExceeded)
+}
+
+// stallError re-labels the watchdog's cancellation as a stall, so a child that
+// stopped making progress is reported as a failure with a reason instead of
+// being mistaken for a user stop (which is silent by design).
+func stallError(ctx context.Context, err error, d time.Duration) error {
+	if err == nil || !errors.Is(err, context.Canceled) || endedByUserStop(ctx) {
+		return err
+	}
+	return stalledError(d)
 }
 
 // SubagentRequest is one delegated sub-task handed to a child agent.
@@ -441,7 +498,7 @@ func childToolScope(parentOnly, parentDeny, defOnly, defDeny []string) (only, de
 // after it already produced text into a partial result with a note, so the
 // work isn't discarded. Cancellation (interrupt/stop) keeps its error.
 func preservePartialOutput(ctx context.Context, content string, err error, partial *strings.Builder, background bool) (string, error) {
-	if err == nil || errors.Is(ctx.Err(), context.Canceled) || strings.TrimSpace(partial.String()) == "" {
+	if err == nil || endedByUserStop(ctx) || strings.TrimSpace(partial.String()) == "" {
 		return content, err
 	}
 	content = partial.String() + "\n\n[subagent cut off by an error before finishing its task: " + err.Error() + "]"
@@ -588,18 +645,18 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 
 // childSpec is what differs between a freshly-spawned and a rehydrated child.
 type childSpec struct {
-	taskId      string
-	description string
-	model       string
-	workspace   string
-	mode        permissions.Mode
-	ceiling     permissions.Mode // most authority this child may reach; it tracks the parent below that
-	only, deny  []string
-	maxTurns    int
-	turnTimeout time.Duration
-	color       string
-	sessionId   string
-	epoch       int // the subagent epoch this child belongs to; a stale one's results are dropped
+	taskId       string
+	description  string
+	model        string
+	workspace    string
+	mode         permissions.Mode
+	ceiling      permissions.Mode // most authority this child may reach; it tracks the parent below that
+	only, deny   []string
+	maxTurns     int
+	stallTimeout time.Duration
+	color        string
+	sessionId    string
+	epoch        int // the subagent epoch this child belongs to; a stale one's results are dropped
 }
 
 // newChildAgent builds a subagent wired to report to the session root. Shared
@@ -626,7 +683,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		OnlyTools:              spec.only,
 		DenyTools:              spec.deny,
 		MaxTurns:               spec.maxTurns,
-		TurnTimeout:            spec.turnTimeout,
+		StallTimeout:           spec.stallTimeout,
 		Color:                  agentColorOrAuto(spec.color, spec.taskId),
 		CustomCommands:         commands,
 		Skills:                 skills,
@@ -670,7 +727,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		}
 		ended = true
 		summary := fmt.Sprintf("%d tool uses · %s", toolUses, child.usage.StatusLine())
-		if reason := subagentFailureReason(failure, child.turnTimeout); reason != "" {
+		if reason := subagentFailureReason(failure, child.stallTimeout); reason != "" {
 			summary = reason + " · " + summary
 		}
 		root.emitSubagent(AgentStreamEvent{
@@ -688,10 +745,11 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	}
 	defer release()
 	defer child.hibernate()
-	if child.turnTimeout > 0 {
-		var cancel context.CancelFunc
-		childCtx, cancel = context.WithTimeout(childCtx, child.turnTimeout)
-		defer cancel()
+	touch := func() {}
+	if child.stallTimeout > 0 {
+		var stop func()
+		childCtx, touch, stop = withStallTimeout(childCtx, child.stallTimeout)
+		defer stop()
 	}
 	// The turn's context dies with this call, and a confirm forwarder armed on
 	// a dead context denies everything instantly. Re-arm on a long-lived
@@ -703,15 +761,25 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	if setup != nil {
 		setup(childCtx)
 	}
+	// Every callback touches the stall watchdog. OnStreamProgress is the one
+	// that matters: it fires for events that render nothing, so a request
+	// streaming only reasoning or tool-call arguments still counts as working.
 	child.SetCallbacks(AgentCallbacks{
-		OnContent: func(chunk string) { partial.WriteString(chunk) },
+		OnContent: func(chunk string) {
+			touch()
+			partial.WriteString(chunk)
+		},
 		OnNotice: func(notice string) {
+			touch()
 			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: strings.TrimSpace(notice)})
 		},
 		OnToolStart: func(name, args string) {
+			touch()
 			toolUses++
 			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: name})
 		},
+		OnToolEnd:        func(name, args, result string, isError bool) { touch() },
+		OnStreamProgress: touch,
 	})
 	content, err := child.RunTurn(childCtx, mainAuthoredPrompt(marker, req))
 	// Direction queued mid-turn is only drained at a turn boundary, so a turn
@@ -730,6 +798,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 		}
 	}
 
+	err = stallError(childCtx, err, child.stallTimeout)
 	content, err = preservePartialOutput(childCtx, content, err, &partial, req.Background)
 	if errors.Is(err, context.Canceled) && strings.TrimSpace(partial.String()) != "" {
 		// Cancellation keeps its error (the caller decides whether a stop was
@@ -903,19 +972,19 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		childSessionId = SubagentSessionId(req.rootSessionId, req.ID)
 	}
 	child := a.newChildAgent(root, childSpec{
-		taskId:      req.ID,
-		description: req.Description,
-		model:       model,
-		workspace:   workspace,
-		mode:        mode,
-		ceiling:     ceiling,
-		only:        childOnly,
-		deny:        childDeny,
-		maxTurns:    effectiveSubagentMaxTurns(a.subagentMaxTurns, def.MaxTurns),
-		turnTimeout: effectiveSubagentTimeout(a.subagentTimeoutMinutes, def.TimeoutMinutes),
-		color:       def.Color,
-		sessionId:   childSessionId,
-		epoch:       epoch,
+		taskId:       req.ID,
+		description:  req.Description,
+		model:        model,
+		workspace:    workspace,
+		mode:         mode,
+		ceiling:      ceiling,
+		only:         childOnly,
+		deny:         childDeny,
+		maxTurns:     effectiveSubagentMaxTurns(a.subagentMaxTurns, def.MaxTurns),
+		stallTimeout: effectiveSubagentTimeout(a.subagentTimeoutMinutes, def.TimeoutMinutes),
+		color:        def.Color,
+		sessionId:    childSessionId,
+		epoch:        epoch,
 	})
 	if childSessionId != "" {
 		child.session = &Session{Id: childSessionId, Description: req.Description, AgentType: req.Type, Depth: a.depth + 1}
@@ -1110,19 +1179,19 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			}
 		}
 		child := a.newChildAgent(a, childSpec{
-			taskId:      taskId,
-			description: hdr.Description,
-			model:       model,
-			workspace:   workspace,
-			mode:        mode,
-			ceiling:     ceiling,
-			only:        revivedOnly,
-			deny:        revivedDeny,
-			maxTurns:    effectiveSubagentMaxTurns(a.subagentMaxTurns, def.MaxTurns),
-			turnTimeout: effectiveSubagentTimeout(a.subagentTimeoutMinutes, def.TimeoutMinutes),
-			color:       def.Color,
-			sessionId:   childId,
-			epoch:       epoch,
+			taskId:       taskId,
+			description:  hdr.Description,
+			model:        model,
+			workspace:    workspace,
+			mode:         mode,
+			ceiling:      ceiling,
+			only:         revivedOnly,
+			deny:         revivedDeny,
+			maxTurns:     effectiveSubagentMaxTurns(a.subagentMaxTurns, def.MaxTurns),
+			stallTimeout: effectiveSubagentTimeout(a.subagentTimeoutMinutes, def.TimeoutMinutes),
+			color:        def.Color,
+			sessionId:    childId,
+			epoch:        epoch,
 		})
 		child.isFork = hdr.AgentType == "fork"
 		req := SubagentRequest{ID: taskId, Description: hdr.Description, Type: hdr.AgentType}

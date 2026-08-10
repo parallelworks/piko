@@ -317,12 +317,19 @@ func (a *toolCallAccumulator) Complete() []parallelworks.ToolCall {
 
 // collectStream reads from the event channel and accumulates the full result.
 // It calls onContent for each text chunk (for live display).
-func collectStream(ch <-chan streamEvent, onContent func(string)) StreamResult {
+// onProgress, when set, fires for every event received, including tool-call
+// argument deltas and reasoning-only events that produce no text. A delegated
+// turn's stall watchdog rides on it, so a request that is streaming something
+// the user cannot see still reads as progress rather than silence.
+func collectStream(ch <-chan streamEvent, onContent func(string), onProgress func()) StreamResult {
 	acc := newToolCallAccumulator()
 	var result StreamResult
 	var contentBuf bytes.Buffer
 
 	for evt := range ch {
+		if onProgress != nil {
+			onProgress()
+		}
 		if evt.Err != nil {
 			result.Err = evt.Err
 			break

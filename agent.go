@@ -69,18 +69,18 @@ type Agent struct {
 	depth                  int    // 0 = root; children get parent depth + 1
 	maxSubagentDepth       int    // configured Task nesting limit (subagentDepth setting; default 1)
 	subagentMaxTurns       int    // delegated default; 0 = ecosystem default, negative = unlimited
-	subagentTimeoutMinutes int    // delegated default; 0 = ecosystem default, negative = unlimited
+	subagentTimeoutMinutes int    // delegated no-progress budget; 0 = ecosystem default, negative = unlimited
 	parentRoot             *Agent // session root for depth > 0; owns the child registry and budget
 	spawnedBy              *Agent // the agent that spawned this child; only it may resume this child by task_id
 
-	agentDefs   map[string]AgentDef // subagent types selectable via subagent_type
-	agentColor  string              // agent-type display color
-	isFork      bool                // child seeded with the parent conversation; forks cannot re-fork
-	onlyTools   []string            // agent-type tool restriction; survives registry rebuilds
-	denyTools   []string            // agent-type tool denylist; survives registry rebuilds
-	maxTurns    int                 // agentic iteration cap per turn (agent-type maxTurns)
-	turnTimeout time.Duration       // delegated-turn wall-clock limit; 0 = unlimited
-	interacted  atomic.Bool         // a turn ran or a session was resumed this run; written from the TUI, turn, and Task goroutines
+	agentDefs    map[string]AgentDef // subagent types selectable via subagent_type
+	agentColor   string              // agent-type display color
+	isFork       bool                // child seeded with the parent conversation; forks cannot re-fork
+	onlyTools    []string            // agent-type tool restriction; survives registry rebuilds
+	denyTools    []string            // agent-type tool denylist; survives registry rebuilds
+	maxTurns     int                 // agentic iteration cap per turn (agent-type maxTurns)
+	stallTimeout time.Duration       // how long a delegated turn may go without progress; 0 = unlimited
+	interacted   atomic.Bool         // a turn ran or a session was resumed this run; written from the TUI, turn, and Task goroutines
 
 	skillStateMu     sync.RWMutex
 	customCommands   map[string]CustomCommand
@@ -106,6 +106,7 @@ type Agent struct {
 	fileListOnce sync.Once // guards the one-time workspace walk
 
 	onContent        func(string) // callback for streaming text display
+	onStreamProgress func()       // every stream event, rendered or not; feeds a child's stall watchdog
 	onNotice         func(string) // harness diagnostics; nil falls back onto onContent
 	onToolStart      func(name string, args string)
 	onToolEnd        func(name, args, result string, isError bool)
@@ -187,14 +188,14 @@ type AgentConfig struct {
 	SubagentDepth     int  // this agent's depth (0 = root)
 	MaxSubagentDepth  int  // Task nesting limit; <= 0 means the default of 1
 	AgentTypes        map[string]AgentDef
-	OnlyTools         []string // restrict the agent to these tool names (agent-type scoping)
-	DenyTools         []string // remove these tool names (agent-type denylist)
-	MaxTurns          int      // agentic iteration cap per turn; 0 = unlimited
-	TurnTimeout       time.Duration
-	Color             string // agent-type display color (switcher/task dots)
-	CompactAt         int64  // auto-compaction token threshold (0 = size from the model's context window)
-	MaxTurnTokens     int64  // per-turn token budget (0 = unlimited)
-	DisableSkillShell bool   // policy: skip dynamic-context shell placeholders
+	OnlyTools         []string      // restrict the agent to these tool names (agent-type scoping)
+	DenyTools         []string      // remove these tool names (agent-type denylist)
+	MaxTurns          int           // agentic iteration cap per turn; 0 = unlimited
+	StallTimeout      time.Duration // delegated-turn no-progress limit; 0 = unlimited
+	Color             string        // agent-type display color (switcher/task dots)
+	CompactAt         int64         // auto-compaction token threshold (0 = size from the model's context window)
+	MaxTurnTokens     int64         // per-turn token budget (0 = unlimited)
+	DisableSkillShell bool          // policy: skip dynamic-context shell placeholders
 
 	// MaxConcurrentSubagents bounds simultaneous subagent tasks; 0 = default (10).
 	MaxConcurrentSubagents int
@@ -266,7 +267,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		onlyTools:              cfg.OnlyTools,
 		denyTools:              cfg.DenyTools,
 		maxTurns:               cfg.MaxTurns,
-		turnTimeout:            cfg.TurnTimeout,
+		stallTimeout:           cfg.StallTimeout,
 		// Runtime directory approvals live on the agent, not the tools, so a
 		// registry rebuild (settings toggle, every subagent turn end) does not
 		// discard a "whitelist this directory for the session" grant. The maps
@@ -1188,7 +1189,7 @@ func streamResultHasOutput(result StreamResult) bool {
 // or terminal Responses output is observed, the caller must preserve it instead.
 func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent, emit turnEmitter, retryState *transientStreamRetryState) StreamResult {
 	for {
-		result := collectStream(start(), emit.onChunk)
+		result := collectStream(start(), emit.onChunk, emit.onProgress)
 		if ctx.Err() != nil {
 			result.Err = ctx.Err()
 			return result
@@ -1223,6 +1224,9 @@ type turnEmitter struct {
 	onChunk     func(string)
 	onToolStart func(name, args string)
 	onToolEnd   func(name, args, result string, isError bool)
+	// onProgress fires for every stream event, including ones that render
+	// nothing. Only a delegated turn's stall watchdog uses it.
+	onProgress func()
 	// onNotice carries harness diagnostics (retry/stop/auth notices). When
 	// unset they fall back onto onChunk; one-shot mode sets it so diagnostics
 	// reach stderr instead of polluting the piped answer.
@@ -1758,6 +1762,7 @@ func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...tui.Im
 		onNotice:    a.onNotice,
 		onToolStart: a.onToolStart,
 		onToolEnd:   a.onToolEnd,
+		onProgress:  a.onStreamProgress,
 	}, images)
 }
 
@@ -2319,6 +2324,8 @@ type AgentCallbacks struct {
 	OnNotice    func(string)
 	OnToolStart func(name string, args string)
 	OnToolEnd   func(name, args, result string, isError bool)
+	// OnStreamProgress fires for every stream event, whether or not it renders.
+	OnStreamProgress func()
 }
 
 // SetCallbacks updates the agent's event callbacks.
@@ -2327,6 +2334,7 @@ func (a *Agent) SetCallbacks(cb AgentCallbacks) {
 	a.onNotice = cb.OnNotice
 	a.onToolStart = cb.OnToolStart
 	a.onToolEnd = cb.OnToolEnd
+	a.onStreamProgress = cb.OnStreamProgress
 }
 
 // SetUISend installs the out-of-band TUI delivery function (prog.Send). It must

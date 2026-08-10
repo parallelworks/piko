@@ -23,7 +23,7 @@ type AgentDef struct {
 	PermissionMode string   // requested mode; clamped to never exceed the parent's
 	Isolation      string   // "worktree" runs the child in a temporary git worktree
 	MaxTurns       int      // agentic iteration cap; 0 = delegated default, negative = unlimited
-	TimeoutMinutes int      // delegated-turn timeout; 0 = default, negative = unlimited
+	TimeoutMinutes int      // how long a turn may make no progress; 0 = default, negative = unlimited
 	Background     bool     // always run detached, even when asked for an inline result
 	Color          string   // switcher/task-list display color
 	InitialPrompt  string   // auto-submitted first turn when run as the main session

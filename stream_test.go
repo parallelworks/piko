@@ -26,7 +26,7 @@ func TestStartStreamEmptyBodyIsUnexpectedEOF(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil)
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil)
 	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
 }
 
@@ -37,7 +37,7 @@ func TestStartStreamDoneWithoutChunksCompletes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil)
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil)
 	require.NoError(t, result.Err)
 }
 
@@ -48,7 +48,7 @@ func TestStartStreamDoneAfterChunksCompletes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil)
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil)
 	require.NoError(t, result.Err)
 	require.Equal(t, "done", result.Content)
 }
@@ -60,7 +60,7 @@ func TestStartStreamFinishReasonAllowsCleanEOF(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil)
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil)
 	require.NoError(t, result.Err)
 	require.Equal(t, "done", result.Content)
 }
@@ -72,7 +72,7 @@ func TestStartStreamPartialCleanEOFIsUnexpectedEOF(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil)
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil)
 	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
 	require.Equal(t, "partial", result.Content)
 }
@@ -110,7 +110,7 @@ func TestCollectStreamCapturesAppliedEffort(t *testing.T) {
 	ch <- streamEvent{Done: true}
 	close(ch)
 
-	result := collectStream(ch, nil)
+	result := collectStream(ch, nil, nil)
 	if result.AppliedEffort != "high" {
 		t.Errorf("AppliedEffort = %q, want high", result.AppliedEffort)
 	}

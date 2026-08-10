@@ -211,6 +211,9 @@ func TestSubagentFailureReason(t *testing.T) {
 	if got := subagentFailureReason(context.DeadlineExceeded, 0); got != "timed out" {
 		t.Errorf("timeout reason without a limit = %q", got)
 	}
+	if got := subagentFailureReason(stalledError(15*time.Minute), 15*time.Minute); got != "subagent stopped making progress for 15m0s" {
+		t.Errorf("stall reason = %q", got)
+	}
 	if got := subagentFailureReason(errors.New("api error\n  status 500\n"), 0); got != "api error status 500" {
 		t.Errorf("multi-line error reason = %q, want it flattened", got)
 	}
@@ -703,8 +706,8 @@ func TestDelegatedTurnDefaultsAndOptOuts(t *testing.T) {
 	if got := effectiveSubagentMaxTurns(12, 4); got != 4 {
 		t.Fatalf("per-agent max turns = %d, want 4", got)
 	}
-	if got := effectiveSubagentTimeout(0, 0); got != 10*time.Minute {
-		t.Fatalf("default timeout = %v, want 10m", got)
+	if got := effectiveSubagentTimeout(0, 0); got != 15*time.Minute {
+		t.Fatalf("default stall budget = %v, want 15m", got)
 	}
 	if got := effectiveSubagentTimeout(-1, 0); got != 0 {
 		t.Fatalf("unlimited timeout = %v, want 0", got)
@@ -733,20 +736,20 @@ func TestSubagentUsesSessionDefaultsUnlessTypeOverrides(t *testing.T) {
 	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "general", Prompt: "work"}); err != nil {
 		t.Fatal(err)
 	}
-	if child := parent.subagents["task-1"]; child.maxTurns != 8 || child.turnTimeout != 6*time.Minute {
-		t.Fatalf("general child limits = %d / %v", child.maxTurns, child.turnTimeout)
+	if child := parent.subagents["task-1"]; child.maxTurns != 8 || child.stallTimeout != 6*time.Minute {
+		t.Fatalf("general child limits = %d / %v", child.maxTurns, child.stallTimeout)
 	}
 	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "short", Prompt: "work", Type: "short"}); err != nil {
 		t.Fatal(err)
 	}
-	if child := parent.subagents["task-2"]; child.maxTurns != 3 || child.turnTimeout != 2*time.Minute {
-		t.Fatalf("typed child limits = %d / %v", child.maxTurns, child.turnTimeout)
+	if child := parent.subagents["task-2"]; child.maxTurns != 3 || child.stallTimeout != 2*time.Minute {
+		t.Fatalf("typed child limits = %d / %v", child.maxTurns, child.stallTimeout)
 	}
 }
 
-func TestRunChildTurnEnforcesWallClockTimeout(t *testing.T) {
+func TestRunChildTurnCutsOffStalledChild(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(2 * time.Second)
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"too late\"}}]}\n\ndata: [DONE]\n\n")
 	}))
@@ -754,18 +757,94 @@ func TestRunChildTurnEnforcesWallClockTimeout(t *testing.T) {
 
 	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
 	child := NewAgent(AgentConfig{
-		Client:      parallelworks.NewClient(srv.URL),
-		Model:       "glm-4.6",
-		Workspace:   root.workspace,
-		Mode:        permissions.ModeBypass,
-		TurnTimeout: 20 * time.Millisecond,
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "glm-4.6",
+		Workspace:    root.workspace,
+		Mode:         permissions.ModeBypass,
+		StallTimeout: 50 * time.Millisecond,
 	})
 	child.modelMetadataLoaded = true
 	content, err := runChildTurn(root, child, t.Context(), SubagentRequest{
-		ID: "task-1", Description: "slow", Prompt: "wait", Background: true,
+		ID: "task-1", Description: "stalled", Prompt: "wait", Background: true,
 	}, taskFromMainMarker, nil)
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("timed child content = %q, err = %v; want deadline exceeded", content, err)
+	if err == nil || !errors.Is(err, errSubagentStalled) {
+		t.Fatalf("stalled child content = %q, err = %v; want stall", content, err)
+	}
+}
+
+// A request can stream for a long time while rendering nothing (reasoning, or a
+// large tool-call argument). Those events must re-arm the watchdog too, or a
+// thinking child looks identical to a wedged one.
+func TestRunChildTurnCountsUnrenderedStreamEventsAsProgress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for range 5 {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":null,\"index\":0}]}\n\n")
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			time.Sleep(60 * time.Millisecond)
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"report\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	child := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "glm-4.6",
+		Workspace:    root.workspace,
+		Mode:         permissions.ModeBypass,
+		StallTimeout: 100 * time.Millisecond,
+	})
+	child.modelMetadataLoaded = true
+	content, err := runChildTurn(root, child, t.Context(), SubagentRequest{
+		ID: "task-1", Description: "thinking", Prompt: "work", Background: true,
+	}, taskFromMainMarker, nil)
+	if err != nil {
+		t.Fatalf("silently streaming child err = %v, content = %q; want no error", err, content)
+	}
+}
+
+// A working child must never be cut off for being old: the stall budget covers
+// each gap between progress, not the task's total wall clock.
+func TestRunChildTurnKeepsWorkingChildPastTheStallBudget(t *testing.T) {
+	var calls int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		calls++
+		n := calls
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n < 4 {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"still working\"},\"finish_reason\":null}]}\n\n")
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			time.Sleep(60 * time.Millisecond)
+			fmt.Fprint(w, "data: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"report\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	child := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "glm-4.6",
+		Workspace:    root.workspace,
+		Mode:         permissions.ModeBypass,
+		StallTimeout: 100 * time.Millisecond,
+	})
+	child.modelMetadataLoaded = true
+	// Each request streams within the budget but the run as a whole outlives it.
+	content, err := runChildTurn(root, child, t.Context(), SubagentRequest{
+		ID: "task-1", Description: "long", Prompt: "work", Background: true,
+	}, taskFromMainMarker, nil)
+	if err != nil {
+		t.Fatalf("working child err = %v, content = %q; want no error", err, content)
 	}
 }
 

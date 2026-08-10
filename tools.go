@@ -325,6 +325,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 // raw "context canceled" reads to the model as a transient error worth retrying.
 func toolErrorText(ctx context.Context, name string, err error) string {
 	if ctx.Err() != nil {
+		if !endedByUserStop(ctx) {
+			return fmt.Sprintf("%s was cut off before it finished: the turn ran out of time.", name)
+		}
 		return fmt.Sprintf("The user interrupted %s before it finished.", name)
 	}
 	return fmt.Sprintf("Error executing %s: %s", name, err.Error())
