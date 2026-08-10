@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -34,6 +35,7 @@ type agentSession struct {
 	color        string    // agent-type display color for the switcher dot
 	agentType    string    // custom agent type the child runs as; empty for plain Task children
 	started      time.Time // when the child's current delegated task began, for the finished line's duration
+	doneAt       time.Time // when its last task ended, so the fold keeps the newest finishers listed
 	activity     string    // switcher activity line ("reading foo.go", "idle", "Done (...)")
 	todos        []todoRow // this agent's working plan, pinned above the composer
 	taskRunning  bool      // a subagent's initial Task is still running
@@ -41,6 +43,9 @@ type agentSession struct {
 	background   bool      // task detached from the spawning turn; a root interrupt does not stop it
 	producedText bool      // the running turn committed assistant text (else the empty-response notice)
 	fromHistory  bool      // child transcript is rebuilt from ConversationHistory on switch-in
+	// hidden keeps the row off the switcher; the session stays live and
+	// registered, so this is not a dismissal and a rerun brings the row back.
+	hidden bool
 	// dirty marks history changes made outside the TUI event stream (Task
 	// turns, compaction); switch-in reseeds only then, so local-only items
 	// (decision notices) survive idle switches.
@@ -69,6 +74,31 @@ func (m FSModel) anyAgentRunning() bool {
 	return false
 }
 
+const idleRowsShown = 3
+
+// evictable exempts the rows whose only route in is the row itself: the root is
+// the way back to the main conversation, the viewed child owns the window, a
+// failed child's row leads to its "Task failed" notice, and a child holding an
+// unsent draft would lose that text with no way to reach it again.
+func (m FSModel) evictable(i int) bool {
+	s := m.sessions[i]
+	return s.id != rootSessionID && i != m.active && !s.failed &&
+		strings.TrimSpace(s.draft) == "" && !s.turnInFlight()
+}
+
+// agentsIdle starts the evict countdown. Undelivered subagent work counts as
+// busy: it becomes a root continuation turn moments later, so evicting on it
+// would only evict and undo.
+func (m FSModel) agentsIdle() bool {
+	for _, s := range m.sessions {
+		if s.turnInFlight() {
+			return false
+		}
+	}
+	// The root owns the delivery queue; m.agent is whichever session is viewed.
+	return !m.sessions[0].agent.PendingSubagentWork()
+}
+
 // runningBackgroundCount is the number of detached children still on their
 // initial task, for the waiting notice's count.
 func (m FSModel) runningBackgroundCount() int {
@@ -79,13 +109,6 @@ func (m FSModel) runningBackgroundCount() int {
 		}
 	}
 	return n
-}
-
-func backgroundAgentsLabel(n int) string {
-	if n == 1 {
-		return "1 background agent"
-	}
-	return fmt.Sprintf("%d background agents", n)
 }
 
 // reseedFromHistory resets a session's transcript state and reseeds it from
@@ -172,6 +195,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 		// A resumed child runs again: reopen its session and block.
 		s.taskRunning = true
 		s.failed = false
+		s.hidden = false
 		s.activity = "resuming…"
 		s.dirty = true
 		s.background = background
@@ -268,6 +292,7 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 		}
 		child.taskRunning = false
 		child.failed = isError
+		child.doneAt = time.Now()
 		status := "Done"
 		if isError {
 			status = "Failed"
@@ -466,8 +491,9 @@ func (m *FSModel) markSubagentBlockInterrupted(s *agentSession) {
 	block.summary = "interrupted"
 }
 
-// populateSubagentRows adds switcher rows for root children that have no row
-// yet — children revived by a session resume arrive without any start event.
+// populateSubagentRows registers root children revived by a session resume,
+// which arrive without any start event. They start hidden because a resume
+// restores no activity, failure or summary for their rows to show.
 func (m *FSModel) populateSubagentRows() {
 	rootAgent := m.sessions[0].agent
 	blocks := m.unclaimedSubagentBlocks()
@@ -486,7 +512,7 @@ func (m *FSModel) populateSubagentRows() {
 		if child == nil {
 			continue
 		}
-		s := &agentSession{id: info.ID, name: sanitizeLabel(info.Description), agent: child, fromHistory: true, background: info.Background, color: info.Color, agentType: agentTypeLabel(info.AgentType)}
+		s := &agentSession{id: info.ID, name: sanitizeLabel(info.Description), agent: child, fromHistory: true, hidden: true, background: info.Background, color: info.Color, agentType: agentTypeLabel(info.AgentType)}
 		m.sessions = append(m.sessions, s)
 		m.sessionByID[info.ID] = s
 	}

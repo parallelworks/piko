@@ -27,15 +27,13 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if m.inAgentList {
 		if !m.switcherFocusable() {
-			// A state change opened a modal over the switcher; its keys belong
-			// to that overlay, not to the agent list behind it.
-			m.inAgentList = false
+			// A state change opened a modal over the switcher, or the list emptied
+			// under the caret; either way the list no longer owns these keys.
+			m.leaveAgentList()
 		} else if model, cmd, handled := m.handleAgentListKey(msg); handled {
 			return model, cmd
 		} else {
-			// Any other key leaves the list and is handled normally (e.g. typing).
-			m.inAgentList = false
-			m.textarea.Focus()
+			m.leaveAgentList() // any other key leaves the list and is handled normally
 		}
 	}
 
@@ -458,7 +456,7 @@ func (m FSModel) escStopsViewedChild() bool {
 func (m FSModel) switcherFocusable() bool {
 	switch m.state {
 	case stateReady, stateStreaming, stateToolExec:
-		return len(m.sessions) > 1
+		return m.switcherVisible()
 	}
 	return false
 }
@@ -469,7 +467,7 @@ func (m FSModel) switcherFocusable() bool {
 // never a dead key; a multi-line draft still lets ↓ move the cursor until the
 // last line.
 func (m *FSModel) enterAgentList() bool {
-	if len(m.sessions) < 2 {
+	if !m.switcherVisible() {
 		return false
 	}
 	if m.historyIdx < len(m.inputHistory) {
@@ -479,7 +477,8 @@ func (m *FSModel) enterAgentList() bool {
 		return false // multi-line draft: ↓ moves the cursor first
 	}
 	m.inAgentList = true
-	m.switcherCursor = m.active
+	m.switcherCursor = rowIndexOf(m.switcherRows(), m.active)
+	m.switcherAnchor = m.sessions[m.active].id
 	// The composer cursor follows the focus: hidden while the caret browses the
 	// list, back when typing returns, so it is obvious where keys will land.
 	m.textarea.Blur()
@@ -492,45 +491,73 @@ func (m *FSModel) enterAgentList() bool {
 // arrows keep moving between agents; x/ctrl+x stop. It returns handled=false
 // for any other key so typing leaves the list and is handled normally.
 func (m FSModel) handleAgentListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	n := len(m.sessions)
+	rows := m.switcherRows()
+	// Indexing rows below panics if the caret is stale, and relayout's clamp has
+	// not seen a fold applied by this same keystroke yet.
+	m.switcherCursor = min(max(m.switcherCursor, 0), len(rows)-1)
 	switch msg.String() {
 	case "down", "ctrl+n":
-		if m.switcherCursor < n-1 {
+		if m.switcherCursor < len(rows)-1 {
 			m.switcherCursor++
+			m.setSwitcherAnchor(rows)
 		}
 		return m, nil, true
 	case "up", "ctrl+p":
 		if m.switcherCursor > 0 {
 			m.switcherCursor--
+			m.setSwitcherAnchor(rows)
 		} else {
-			m.inAgentList = false // past the top row → back to the input
-			m.textarea.Focus()
+			m.leaveAgentList() // past the top row → back to the input
 		}
 		return m, nil, true
 	case "enter":
-		m.switchSession(m.switcherCursor)
+		if rows[m.switcherCursor].session < 0 {
+			m.idleRowsExpanded = true
+			// The summary row the anchor names is gone now; re-take it from the
+			// agent that unfolded into its place.
+			m.setSwitcherAnchor(m.switcherRows())
+			return m, nil, true
+		}
+		m.switchSession(rows[m.switcherCursor].session)
 		if m.state != stateReady && m.state != stateStreaming && m.state != stateToolExec {
-			m.inAgentList = false // a modal in this window owns ↑/↓/enter now
+			m.leaveAgentList() // a modal in this window owns ↑/↓/enter now
 		} else {
 			m.textarea.Blur() // switchSession focuses; the caret is still in the list
 		}
 		return m, nil, true
 	case "esc":
-		m.inAgentList = false
-		m.textarea.Focus()
+		// Only when there is something to refold, or esc silently does nothing
+		// instead of returning to the composer.
+		if m.idleRowsExpanded && m.foldable() {
+			m.idleRowsExpanded = false // first esc refolds, second leaves the list
+			return m, nil, true
+		}
+		m.leaveAgentList()
 		return m, nil, true
 	case "x":
-		m.stopSession(m.switcherCursor)
+		if rows[m.switcherCursor].session < 0 {
+			return m, nil, true // nothing behind the summary row to stop
+		}
+		m.stopSession(rows[m.switcherCursor].session)
 		if m.inAgentList {
 			m.textarea.Blur() // stopSession focuses; the caret is still in the list
 		}
 		return m, nil, true
 	case "ctrl+x":
 		m.stopAllSessions()
-		m.inAgentList = false
+		m.leaveAgentList()
 		return m, nil, true
 	}
 	return m, nil, false
+}
+
+// leaveAgentList returns the cursor to the composer, refolding on the way out:
+// an expansion is for browsing, not a mode carried back to the input.
+func (m *FSModel) leaveAgentList() {
+	m.inAgentList = false
+	m.idleRowsExpanded = false
+	m.switcherAnchor = ""
+	m.textarea.Focus()
 }
 
 // stopSession stops the session at the given switcher index: its user-prompted
@@ -601,12 +628,14 @@ func (m *FSModel) dismissSession(idx int) {
 	if idx < m.active {
 		m.active--
 	}
-	if m.switcherCursor >= len(m.sessions) {
-		m.switcherCursor = len(m.sessions) - 1
+	// Hand the caret to the session that took this one's place, by identity: a
+	// fold dissolving on the way out re-inserts rows above it, so holding the
+	// index instead would drop the caret on an agent that was never on screen.
+	if len(m.sessions) > 1 {
+		m.switcherAnchor = m.sessions[min(idx, len(m.sessions)-1)].id
 	}
-	if len(m.sessions) < 2 {
-		m.inAgentList = false
-		m.textarea.Focus()
+	if !m.switcherVisible() {
+		m.leaveAgentList()
 	}
 	m.rebuild()
 }

@@ -4664,6 +4664,555 @@ func TestFSDismissViewedChildReturnsToRoot(t *testing.T) {
 	}
 }
 
+// idleChildrenFS builds a root with n finished background children, "scout 1..n".
+func idleChildrenFS(t *testing.T, n int) FSModel {
+	t.Helper()
+	subs := map[string]AgentRunner{}
+	for i := 1; i <= n; i++ {
+		subs[fmt.Sprintf("task-%d", i)] = &stubAgent{mode: "accept-edits"}
+	}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: subs}})
+	m = sizedFS(t, m, 80, 24)
+	for i := 1; i <= n; i++ {
+		id := fmt.Sprintf("task-%d", i)
+		next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: id, Description: fmt.Sprintf("scout %d", i), Background: true})
+		m = next.(FSModel)
+		next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: id, Summary: "2 tool uses"})
+		m = next.(FSModel)
+	}
+	return m
+}
+
+func fireEvict(t *testing.T, m FSModel) FSModel {
+	t.Helper()
+	next, _ := m.Update(idleEvictMsg{gen: m.idleEvictGen})
+	return next.(FSModel)
+}
+
+func switcherText(m FSModel) string { return ansi.Strip(m.switcherView()) }
+
+// caretToSummaryRow enters the agent list and walks the caret onto the idle
+// summary row. The walk is bounded because ↓ clamps at the last row, so a
+// missing summary would otherwise spin forever.
+func caretToSummaryRow(t *testing.T, m FSModel) FSModel {
+	t.Helper()
+	return caretTo(t, m, "the idle summary row", func(m FSModel) bool {
+		return m.switcherRows()[m.switcherCursor].session < 0
+	})
+}
+
+func caretToAnchor(t *testing.T, m FSModel, id string) FSModel {
+	t.Helper()
+	return caretTo(t, m, id, func(m FSModel) bool { return m.switcherAnchor == id })
+}
+
+func caretTo(t *testing.T, m FSModel, want string, at func(FSModel) bool) FSModel {
+	t.Helper()
+	for range len(m.sessions) + 2 {
+		next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+		m = next.(FSModel)
+		if m.inAgentList && at(m) {
+			return m
+		}
+	}
+	t.Fatalf("caret never reached %s", want)
+	return m
+}
+
+// Once every agent is idle, finished rows leave the switcher — but the sessions
+// stay registered and live, so this is a hide and not a dismissal.
+func TestFSIdleRowsEvictAfterDelay(t *testing.T) {
+	m := idleChildrenFS(t, 2)
+	if got := switcherText(m); !strings.Contains(got, "scout 1") {
+		t.Fatalf("finished child missing from the switcher before the timer:\n%s", got)
+	}
+	m = fireEvict(t, m)
+
+	if m.switcherVisible() {
+		t.Fatalf("switcher still renders after eviction:\n%s", switcherText(m))
+	}
+	if len(m.sessions) != 3 {
+		t.Fatalf("sessions = %d, want the 2 children still registered", len(m.sessions))
+	}
+	for _, id := range []string{"task-1", "task-2"} {
+		s := m.sessionByID[id]
+		if s == nil {
+			t.Fatalf("%s was dismissed, not hidden", id)
+		}
+		if !s.hidden {
+			t.Fatalf("%s not marked hidden", id)
+		}
+	}
+	if got := rootTranscriptText(m); !strings.Contains(got, `Agent "scout 1" finished`) {
+		t.Fatalf("eviction altered the transcript record:\n%s", got)
+	}
+}
+
+// A resume rebuilds rows for children that already finished, and restores no
+// activity, failure or summary for them to show. They stay hidden rather than
+// flashing a bare nameplate for the idle window, and arm no timer at all — but
+// a rerun brings the row back with live state.
+func TestFSResumedChildrenStartHidden(t *testing.T) {
+	root := &stubAgent{
+		mode:          "accept-edits",
+		subagentInfos: []SubagentInfo{{ID: "task-1", Description: "scan repo"}},
+		subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}},
+	}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: root, ResumeHistory: true})
+	m = sizedFS(t, m, 80, 24)
+
+	s := m.sessionByID["task-1"]
+	if s == nil {
+		t.Fatal("resume did not register the child")
+	}
+	if !s.hidden {
+		t.Fatal("resumed child listed a row with no status to show")
+	}
+	if m.switcherVisible() {
+		t.Fatalf("switcher renders after a resume:\n%s", switcherText(m))
+	}
+	if m.idleEvictArmed {
+		t.Fatal("armed the idle timer for rows that are already hidden")
+	}
+
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan repo"})
+	m = next.(FSModel)
+	if m.sessionByID["task-1"].hidden || !m.switcherVisible() {
+		t.Fatal("rerunning a resumed child did not bring its row back")
+	}
+}
+
+// The countdown is armed off the panel's own state after every message, since
+// the turn-ending paths that would otherwise have to arm it are void mutators.
+// A child starting again must disarm it, or its stale fire would evict rows
+// mid-run.
+func TestFSIdleEvictArmsAndDisarms(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+
+	m = sizedFS(t, m, 80, 24)
+	if m.idleEvictArmed {
+		t.Fatal("armed with no children to evict")
+	}
+
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
+	m = next.(FSModel)
+	if m.idleEvictArmed {
+		t.Fatal("armed while the child was still running")
+	}
+
+	next, cmd := m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "2 tool uses"})
+	m = next.(FSModel)
+	if !m.idleEvictArmed || cmd == nil {
+		t.Fatalf("armed=%v cmd=%v, want the countdown started once the panel went idle", m.idleEvictArmed, cmd != nil)
+	}
+	gen := m.idleEvictGen
+
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
+	m = next.(FSModel)
+	if m.idleEvictArmed || m.idleEvictGen == gen {
+		t.Fatalf("armed=%v gen=%d, want the pending fire invalidated by the rerun", m.idleEvictArmed, m.idleEvictGen)
+	}
+	// The superseded fire must now be inert.
+	next, _ = m.Update(idleEvictMsg{gen: gen})
+	if next.(FSModel).sessionByID["task-1"].hidden {
+		t.Fatal("the invalidated fire still evicted the row")
+	}
+}
+
+// A fire from a superseded generation must not evict: new work re-arms the
+// timer, and the stale one is still in flight behind it.
+func TestFSIdleEvictStaleGenerationIgnored(t *testing.T) {
+	m := idleChildrenFS(t, 1)
+	next, _ := m.Update(idleEvictMsg{gen: m.idleEvictGen - 1})
+	m = next.(FSModel)
+	if m.sessionByID["task-1"].hidden {
+		t.Fatal("a stale generation evicted the row")
+	}
+}
+
+// An idle row stays while any sibling is still working; that is the whole point
+// of gating on the panel rather than on each child's own completion.
+func TestFSWorkingSiblingBlocksEvict(t *testing.T) {
+	m := idleChildrenFS(t, 2)
+	m.sessionByID["task-2"].taskRunning = true
+	m = fireEvict(t, m)
+
+	if m.sessionByID["task-1"].hidden {
+		t.Fatal("evicted an idle row while a sibling was still working")
+	}
+	if got := switcherText(m); !strings.Contains(got, "scout 1") {
+		t.Fatalf("idle row gone from the switcher mid-run:\n%s", got)
+	}
+}
+
+// Queued subagent results become a root continuation turn moments later, so
+// they count as busy — evicting on them would only evict and undo.
+func TestFSPendingSubagentWorkBlocksEvict(t *testing.T) {
+	m := idleChildrenFS(t, 1)
+	m.sessions[0].agent.(*stubAgent).pendingWork = true
+	m = fireEvict(t, m)
+
+	if m.sessionByID["task-1"].hidden {
+		t.Fatal("evicted with a subagent result still undelivered")
+	}
+}
+
+// A failed child's row is the only route to its "Task failed" notice, and the
+// viewed child owns the window; neither may be evicted.
+func TestFSEvictKeepsFailedAndViewedRows(t *testing.T) {
+	m := idleChildrenFS(t, 3)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-2", Summary: "provider overloaded", IsError: true})
+	m = next.(FSModel)
+	m.switchSession(3) // view scout 3
+	m = fireEvict(t, m)
+
+	if !m.sessionByID["task-1"].hidden {
+		t.Error("plain idle child not evicted")
+	}
+	if m.sessionByID["task-2"].hidden {
+		t.Error("failed child evicted; its failure notice is unreachable now")
+	}
+	if m.sessionByID["task-3"].hidden {
+		t.Error("viewed child evicted out from under the window")
+	}
+	got := switcherText(m)
+	if strings.Contains(got, "scout 1") || !strings.Contains(got, "scout 2") || !strings.Contains(got, "scout 3") {
+		t.Fatalf("wrong rows survived eviction:\n%s", got)
+	}
+}
+
+// The fold keeps the newest finishers — their Done summary is the one still
+// worth reading — and folds the rest behind one summary row, even while a
+// sibling is still working.
+func TestFSSurplusIdleRowsFold(t *testing.T) {
+	m := idleChildrenFS(t, 6)
+	m.sessionByID["task-6"].taskRunning = true // keeps the panel busy, so no eviction
+	// scout 1 finished first, scout 5 last.
+	for i := 1; i <= 5; i++ {
+		m.sessionByID[fmt.Sprintf("task-%d", i)].doneAt = time.Unix(int64(i), 0)
+	}
+
+	rows := m.switcherRows()
+	// root + the 3 newest idle + the working child + the trailing summary.
+	if len(rows) != 6 {
+		t.Fatalf("rows = %d, want 6:\n%s", len(rows), switcherText(m))
+	}
+	if last := rows[len(rows)-1]; last.session != -1 || last.folded != 2 {
+		t.Fatalf("summary row = %+v, want it last standing for 2", last)
+	}
+	for _, r := range rows[:len(rows)-1] {
+		if r.session < 0 {
+			t.Fatal("a summary row rendered above the agents it stands for")
+		}
+	}
+	got := switcherText(m)
+	if !strings.Contains(got, "2 more idle agents") {
+		t.Fatalf("no summary row rendered:\n%s", got)
+	}
+	for _, gone := range []string{"scout 1", "scout 2"} {
+		if strings.Contains(got, gone) {
+			t.Fatalf("%s is an older finisher and should have folded:\n%s", gone, got)
+		}
+	}
+	for _, want := range []string{"scout 3", "scout 4", "scout 5", "scout 6"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("%s missing from the switcher:\n%s", want, got)
+		}
+	}
+}
+
+// Folding a single row behind a summary row trades one line for one line, so
+// the fold waits until it actually reclaims height.
+func TestFSFoldWaitsUntilItSavesALine(t *testing.T) {
+	m := idleChildrenFS(t, 5)
+	m.sessionByID["task-5"].taskRunning = true // 4 idle
+
+	for _, r := range m.switcherRows() {
+		if r.session < 0 {
+			t.Fatalf("folded 4 idle rows into a summary that saves nothing:\n%s", switcherText(m))
+		}
+	}
+	if m.foldable() {
+		t.Fatal("foldable() true when folding would reclaim no height")
+	}
+}
+
+// Expanding replaces the summary line with the rows it stands for, in place.
+// The fold picks by completion time while the list renders in spawn order, so
+// revealing them back in spawn order would shuffle every row above the line.
+func TestFSExpandRevealsFoldedRowsInPlace(t *testing.T) {
+	m := idleChildrenFS(t, 6)
+	m.sessionByID["task-6"].taskRunning = true
+	for i := 1; i <= 5; i++ {
+		m.sessionByID[fmt.Sprintf("task-%d", i)].doneAt = time.Unix(int64(i), 0)
+	}
+
+	before := m.switcherRows()
+	summary := len(before) - 1
+	if before[summary].session >= 0 {
+		t.Fatalf("expected a trailing summary row, got %+v", before[summary])
+	}
+
+	m.idleRowsExpanded = true
+	after := m.switcherRows()
+	for i := range summary {
+		if after[i].session != before[i].session {
+			t.Fatalf("row %d moved on expand: %+v → %+v", i, before[i], after[i])
+		}
+	}
+	// The revealed rows land where the summary line was, oldest finishers last.
+	revealed := []string{}
+	for _, r := range after[summary:] {
+		revealed = append(revealed, m.sessions[r.session].name)
+	}
+	if len(revealed) != 2 || revealed[0] != "scout 1" || revealed[1] != "scout 2" {
+		t.Fatalf("revealed %v, want the two oldest finishers where the summary stood", revealed)
+	}
+}
+
+// Enter on the summary row unfolds it; the first esc refolds and keeps the
+// caret in the list, and only a second esc leaves for the input.
+func TestFSSummaryRowExpandsAndCollapses(t *testing.T) {
+	m := idleChildrenFS(t, 6)
+	m.sessionByID["task-6"].taskRunning = true
+
+	m = caretToSummaryRow(t, m)
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+	press(tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if !m.idleRowsExpanded {
+		t.Fatal("enter on the summary row did not expand it")
+	}
+	// The summary the anchor named is gone; it must re-take a real agent or the
+	// caret loses its protection until the next keypress.
+	row := m.switcherRows()[m.switcherCursor]
+	if row.session < 0 || m.switcherAnchor != m.sessions[row.session].id {
+		t.Fatalf("anchor %q does not name the row under the caret after expanding", m.switcherAnchor)
+	}
+	if got := switcherText(m); !strings.Contains(got, "scout 4") || strings.Contains(got, "idle agent") {
+		t.Fatalf("expanded switcher still folded:\n%s", got)
+	}
+
+	press(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.idleRowsExpanded {
+		t.Fatal("esc did not refold the summary row")
+	}
+	if !m.inAgentList {
+		t.Fatal("the refolding esc also left the list; it should take a second press")
+	}
+	press(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.inAgentList {
+		t.Fatal("second esc did not return to the input")
+	}
+}
+
+// x on the summary row has no session behind it to stop or dismiss.
+func TestFSStopKeyIgnoresSummaryRow(t *testing.T) {
+	m := idleChildrenFS(t, 6)
+	stub := m.sessions[0].agent.(*stubAgent)
+	m.sessionByID["task-6"].taskRunning = true
+
+	m = caretToSummaryRow(t, m)
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m = next.(FSModel)
+
+	if len(m.sessions) != 7 {
+		t.Fatalf("x on the summary row changed the session list: %d", len(m.sessions))
+	}
+	if len(stub.stopped) != 0 {
+		t.Fatalf("x on the summary row called StopSubagent: %v", stub.stopped)
+	}
+}
+
+// Browsing must not suspend eviction: enter deliberately keeps the caret in the
+// list, so deferring on inAgentList would stall the feature for the session.
+func TestFSIdleEvictProceedsWhileBrowsing(t *testing.T) {
+	m := idleChildrenFS(t, 2)
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+	press(tea.KeyPressMsg{Code: tea.KeyDown})
+	if !m.inAgentList {
+		t.Fatal("↓ did not enter the agent list")
+	}
+	m = fireEvict(t, m)
+
+	if !m.sessionByID["task-1"].hidden {
+		t.Fatal("browsing the list suspended eviction")
+	}
+	// Evicting empties the switcher out from under the caret. Leaving the list
+	// focused with nothing drawn strands a blurred composer that eats every key.
+	if m.inAgentList {
+		t.Fatal("the agent list stayed focused after its last row was evicted")
+	}
+	if !m.textarea.Focused() {
+		t.Fatal("composer left blurred with no switcher on screen; input is swallowed")
+	}
+	press(tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.textarea.Value() != "h" {
+		t.Fatalf("keystroke dropped after eviction; composer holds %q", m.textarea.Value())
+	}
+}
+
+// A fold landing between keystrokes reorders rows, so the caret has to follow
+// the agent it was on — otherwise x stops whichever agent slid into its slot.
+func TestFSCaretFollowsItsAgentAcrossAFold(t *testing.T) {
+	m := idleChildrenFS(t, 6)
+	stub := m.sessions[0].agent.(*stubAgent)
+	m.sessionByID["task-6"].taskRunning = true
+	for i := 1; i <= 5; i++ {
+		m.sessionByID[fmt.Sprintf("task-%d", i)].doneAt = time.Unix(int64(i), 0)
+	}
+
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+	m = caretToAnchor(t, m, "task-6")
+
+	// The folded children run again, so the summary row dissolves and every row
+	// below it shifts — the caret must still be on task-6.
+	for _, id := range []string{"task-1", "task-2"} {
+		next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: id, Description: id, Background: true})
+		m = next.(FSModel)
+	}
+	if got := m.switcherRows()[m.switcherCursor]; got.session < 0 || m.sessions[got.session].id != "task-6" {
+		t.Fatalf("caret drifted off task-6 to %+v", got)
+	}
+
+	press(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if len(stub.stopped) != 1 || stub.stopped[0] != "task-6" {
+		t.Fatalf("x stopped %v, want only the agent under the caret", stub.stopped)
+	}
+}
+
+// A child holding text the user typed but never sent must keep its row: the row
+// is the only way back to that draft.
+func TestFSEvictKeepsChildWithUnsentDraft(t *testing.T) {
+	m := idleChildrenFS(t, 2)
+	m.sessionByID["task-1"].draft = "also check go.mod before you finish"
+	m = fireEvict(t, m)
+
+	if m.sessionByID["task-1"].hidden {
+		t.Fatal("evicted a child holding an unsent draft")
+	}
+	if !m.sessionByID["task-2"].hidden {
+		t.Fatal("the draft exemption leaked to a child with no draft")
+	}
+}
+
+// Leaving the list by any route refolds it; an expansion is for browsing, not a
+// mode carried back to the composer.
+func TestFSLeavingListRefoldsIdleRows(t *testing.T) {
+	m := idleChildrenFS(t, 6)
+	m.sessionByID["task-6"].taskRunning = true
+	m = caretToSummaryRow(t, m)
+
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+	press(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.idleRowsExpanded {
+		t.Fatal("enter did not expand the summary row")
+	}
+	for m.inAgentList {
+		press(tea.KeyPressMsg{Code: tea.KeyUp}) // walk off the top of the list
+	}
+	if m.idleRowsExpanded {
+		t.Fatal("expansion survived leaving the list")
+	}
+}
+
+// esc only refolds when something is folded; otherwise it must return to the
+// composer instead of silently consuming the keypress.
+func TestFSEscLeavesListWhenNothingFolded(t *testing.T) {
+	m := idleChildrenFS(t, 6)
+	m.sessionByID["task-6"].taskRunning = true
+	m = caretToSummaryRow(t, m)
+
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+	press(tea.KeyPressMsg{Code: tea.KeyEnter}) // expand
+	// Dismiss two idle children, dropping the group below the fold threshold.
+	for _, id := range []string{"task-1", "task-2"} {
+		for i, s := range m.sessions {
+			if s.id == id {
+				m.dismissSession(i)
+				break
+			}
+		}
+	}
+	if m.foldable() {
+		t.Fatal("still foldable; the test no longer covers the nothing-folded case")
+	}
+	press(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.inAgentList {
+		t.Fatal("esc refolded nothing instead of returning to the composer")
+	}
+}
+
+// A child finishing can push the idle group past the fold and shorten the list
+// under the caret; the caret must stay addressable and enter must not panic.
+func TestFSSwitcherCursorFallsBackWhenItsAgentGoes(t *testing.T) {
+	m := idleChildrenFS(t, 6)
+	stub := m.sessions[0].agent.(*stubAgent)
+	m.sessionByID["task-6"].taskRunning = true
+	for i := 1; i <= 5; i++ {
+		m.sessionByID[fmt.Sprintf("task-%d", i)].doneAt = time.Unix(int64(i), 0)
+	}
+	// 5 idle folds, so scouts 1-2 sit behind the summary and are not on screen.
+	m = caretToAnchor(t, m, "task-4")
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+	press(tea.KeyPressMsg{Code: 'x', Text: "x"}) // dismissing drops idle to 4, dissolving the fold
+
+	if m.foldable() {
+		t.Fatal("the fold survived; this no longer covers rows re-inserting above the caret")
+	}
+	row := m.switcherRows()[m.switcherCursor]
+	if row.session < 0 {
+		t.Fatal("caret left on a summary row that no longer exists")
+	}
+	if landed := m.sessions[row.session].name; landed == "scout 1" || landed == "scout 2" {
+		t.Fatalf("caret landed on %s, which was hidden behind the summary and never rendered", landed)
+	}
+	press(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if slices.Contains(stub.stopped, "task-1") || slices.Contains(stub.stopped, "task-2") {
+		t.Fatalf("x stopped a previously folded agent: %v", stub.stopped)
+	}
+}
+
+// A dismissed or evicted agent must not keep the anchor: reusing its id later
+// would teleport the caret onto the restarted agent with no user input.
+func TestFSAnchorDoesNotSurviveItsAgent(t *testing.T) {
+	m := idleChildrenFS(t, 3)
+	stub := m.sessions[0].agent.(*stubAgent)
+	m = caretToAnchor(t, m, "task-2")
+
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+	press(tea.KeyPressMsg{Code: 'x', Text: "x"}) // dismisses task-2
+	if m.switcherAnchor == "task-2" {
+		t.Fatal("anchor still names the dismissed agent")
+	}
+	held := m.switcherAnchor
+
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-2", Description: "scout 2", Background: true})
+	m = next.(FSModel)
+	if m.switcherAnchor != held {
+		t.Fatalf("anchor moved to %q when task-2 came back; the caret teleported", m.switcherAnchor)
+	}
+	if len(stub.stopped) != 0 {
+		t.Fatalf("unexpected stops: %v", stub.stopped)
+	}
+}
+
+// /clear abandons the conversation's children, so its fold state must not carry
+// into the next one.
+func TestFSClearResetsIdleFold(t *testing.T) {
+	m := idleChildrenFS(t, 5)
+	m.idleRowsExpanded = true
+	m.resetToRootSession()
+
+	if m.idleRowsExpanded || m.switcherCursor != 0 {
+		t.Fatalf("expanded=%v cursor=%d after reset", m.idleRowsExpanded, m.switcherCursor)
+	}
+	if m.switcherVisible() {
+		t.Fatal("switcher still visible with only the root session left")
+	}
+}
+
 // Finalizing a non-viewed session's stream must clear THAT session's pointer,
 // not the viewed one's: a background turn ending while the user watches a
 // streaming child would otherwise split the child's reply and glue the

@@ -134,6 +134,17 @@ type FSModel struct {
 	// re-arms the debounce timer, and only the newest generation fires.
 	autoWakeGen int
 
+	// idleEvictGen invalidates a pending row eviction once an agent works again;
+	// idleEvictArmed keeps the condition from arming a second timer each message.
+	idleEvictGen     int
+	idleEvictArmed   bool
+	idleEvictRows    int  // evictable rows when the countdown armed; growth restarts it
+	idleRowsExpanded bool // the summary row is open, unfolding the idle rows behind it
+	// switcherAnchor is the session id under the browse caret (summaryAnchor for
+	// the summary row); a fold reorders rows, so position alone would silently
+	// repoint the caret at a different agent.
+	switcherAnchor string
+
 	// initialPrompt is auto-submitted as the first user turn (--agent
 	// initialPrompt); queued instead when startup lands in a picker.
 	initialPrompt string
@@ -148,6 +159,13 @@ type autoWakeMsg struct{ gen int }
 // autoWakeDebounce batches completions that land close together into one
 // continuation turn instead of one turn each.
 const autoWakeDebounce = 600 * time.Millisecond
+
+// idleEvictMsg fires after the whole panel has sat idle for idleEvictDelay.
+type idleEvictMsg struct{ gen int }
+
+// idleEvictDelay leaves a finished row up long enough to read its Done summary,
+// which the transcript's completion line does not carry.
+const idleEvictDelay = 20 * time.Second
 
 // NewFullscreenModel creates the full-screen agent TUI model.
 func NewFullscreenModel(cfg Config) FSModel {
@@ -261,6 +279,12 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// footer must re-render to show it.
 	if _, isMotion := msg.(tea.MouseMotionMsg); isMotion && !fm.selecting && !isPickerState(fm.state) {
 		return fm, cmd
+	}
+	// Several turn-ending paths are void mutators that cannot return a command,
+	// so the countdown refreshes here instead — below the motion return, to keep
+	// the agent's subagent lock off the hover path.
+	if evict := fm.refreshIdleEvict(); evict != nil {
+		cmd = tea.Batch(cmd, evict)
 	}
 	fm.relayout()
 	return fm, cmd
@@ -561,6 +585,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.state = stateReady
 		s.activity = "idle"
 		s.turnStart = time.Time{}
+		if s.id != rootSessionID {
+			// A turn the user prompted also makes this the freshest child, or the
+			// fold would rank it stalest and hide the one just interacted with.
+			s.doneAt = time.Now()
+		}
 		if !active {
 			if start := m.startQueuedTurn(s); start != nil {
 				cmds := []tea.Cmd{start}
@@ -585,7 +614,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if !s.producedText {
 			if n := m.runningBackgroundCount(); n > 0 {
-				m.addNotice("  ✻ Waiting for "+backgroundAgentsLabel(n)+" to finish", dimStyle)
+				m.addNotice("  ✻ Waiting for "+plural(n, "background agent")+" to finish", dimStyle)
 			} else if s.agent.PendingSubagentWork() || m.anyAgentRunning() {
 				m.addNotice("  (waiting on background subagents)", dimStyle)
 			} else {
@@ -866,6 +895,24 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.startRootContinuation()
 
+	case idleEvictMsg:
+		if msg.gen != m.idleEvictGen || !m.agentsIdle() {
+			return m, nil
+		}
+		m.idleEvictArmed = false
+		for i := range m.sessions {
+			if m.evictable(i) {
+				m.sessions[i].hidden = true
+			}
+		}
+		m.idleRowsExpanded = false
+		if m.inAgentList && !m.switcherVisible() {
+			// The list emptied under the caret. Without this the composer stays
+			// blurred with no switcher on screen, and every key is swallowed.
+			m.leaveAgentList()
+		}
+		return m, nil
+
 	case ConfirmRequestMsg:
 		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
 			// Another request is on screen, or a modal (picker, settings,
@@ -982,6 +1029,34 @@ func (m *FSModel) drainChildQueue(id string) []tea.Cmd {
 	return nil
 }
 
+// refreshIdleEvict arms on the panel's condition rather than a busy→idle edge,
+// since a resume can populate evictable rows without the panel ever having been
+// busy. The spinner tick stops while idle, so this needs a timer of its own.
+func (m *FSModel) refreshIdleEvict() tea.Cmd {
+	if !m.agentsIdle() {
+		if m.idleEvictArmed {
+			m.idleEvictGen++
+			m.idleEvictArmed = false
+		}
+		return nil
+	}
+	n := len(m.idleRowIndexes())
+	if n == 0 {
+		return nil
+	}
+	// A row that becomes evictable mid-countdown (the user leaves the child they
+	// were viewing, say) restarts the clock rather than inheriting the remainder
+	// and vanishing before it can be read.
+	if m.idleEvictArmed && n <= m.idleEvictRows {
+		return nil
+	}
+	m.idleEvictArmed = true
+	m.idleEvictRows = n
+	m.idleEvictGen++
+	gen := m.idleEvictGen
+	return tea.Tick(idleEvictDelay, func(time.Time) tea.Msg { return idleEvictMsg{gen: gen} })
+}
+
 // scheduleAutoWake (re)arms the debounced continuation timer; each call
 // invalidates earlier pending fires so bursts of completions coalesce.
 func (m *FSModel) scheduleAutoWake() tea.Cmd {
@@ -1056,6 +1131,7 @@ func (m *FSModel) resetToRootSession() {
 	m.agent = root.agent
 	m.switcherCursor = 0
 	m.inAgentList = false
+	m.idleRowsExpanded = false
 	m.subBlocks = map[string]*subagentItem{}
 	m.cur().events = nil
 }
@@ -1448,6 +1524,9 @@ func (m *FSModel) relayout() {
 	if m.width <= 0 || m.height <= 0 {
 		return
 	}
+	// A finishing child folds the list between keystrokes, so re-anchor where the
+	// footer is drawn rather than at every mutation site.
+	m.reanchorSwitcherCursor()
 	// Render the footer once here and let View reuse it, rather than building it
 	// twice per frame (measure + draw).
 	footer, inputTop := m.footerView()
