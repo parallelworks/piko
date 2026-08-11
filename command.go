@@ -66,6 +66,10 @@ var Cmd = &cobra.Command{
 
 		If no model is specified, you'll be prompted to choose one.
 		Run 'pw ai models ls' to list the model IDs available to you.
+
+		Sessions are saved locally under **~/.local/state/pw/code-sessions** and can be
+		resumed with **--resume**. Settings such as trusted workspaces live in
+		**~/.config/pw/code.json**.
 	`),
 	Example: templates.Examples(`
 		# Pick a model interactively
@@ -113,7 +117,8 @@ func init() {
 }
 
 // resumePickSentinel is the value of --resume when given without an argument.
-const resumePickSentinel = "\x00pick"
+// It must be printable: pflag renders NoOptDefVal in the help flag listing.
+const resumePickSentinel = "pick"
 
 // sessionIdPattern matches the NewSessionId format; suffix width is a range so older IDs still parse.
 var sessionIdPattern = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-fA-F]{4,8}$`)
