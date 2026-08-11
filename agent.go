@@ -50,6 +50,9 @@ type Agent struct {
 	messages      []parallelworks.ChatMessage
 	tools         *ToolRegistry
 	engine        *permissions.Engine
+	// modeNotice is a permission-mode change waiting to be announced on the next
+	// user message; the TUI writes it, the turn goroutine takes it.
+	modeNotice    atomic.Pointer[string]
 	usage         *UsageTracker
 	sessionId     string
 	session       *Session // in-memory header state; see sessionHeader
@@ -1380,6 +1383,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			}
 			expanded = b.String()
 		}
+		if notice := a.drainModeNotice(); notice != "" {
+			expanded += "\n\n" + systemReminder(notice)
+		}
 		userMsg = parallelworks.ChatMessage{
 			Role:    "user",
 			Content: multimodalContent(expanded, images),
@@ -2357,9 +2363,10 @@ func (a *Agent) PermissionModeString() string {
 
 // CyclePermissionMode advances to the next permission mode, persists it as the
 // last-chosen mode, and returns its name. The registry shares the same engine
-// pointer, so tool decisions need no rebuild; the system prompt does, because
-// plan mode carries instructions that would otherwise arrive a session late (or
-// linger after the user approves the plan and cycles out).
+// pointer, so tool decisions need no rebuild, and the change reaches the model as
+// a reminder on the next user message: rewriting the system prompt would drop the
+// provider's prompt cache for the whole session. Plan mode is the exception, its
+// instructions live in the prompt and have to appear and disappear with it.
 func (a *Agent) CyclePermissionMode(ctx context.Context) string {
 	oldMode := a.engine.Mode()
 	mode := a.engine.CycleMode()
@@ -2367,9 +2374,28 @@ func (a *Agent) CyclePermissionMode(ctx context.Context) string {
 	if oldMode == permissions.ModePlan || mode == permissions.ModePlan {
 		a.rebuildSystemPrompt(ctx)
 	}
+	a.queueModeNotice(mode)
 	// HookString so old/new match the envelope's permission_mode spelling.
 	a.notifyConfigChange("permission_mode", "permissionMode", oldMode.HookString(), mode.HookString())
 	return mode.String()
+}
+
+func modeNoticeText(mode permissions.Mode) string {
+	return fmt.Sprintf("The permission mode is now %s. It decides which tool calls run, which ask the user first, and which are denied.", mode)
+}
+
+// queueModeNotice replaces any undelivered notice, so cycling several modes in a
+// row announces where it landed rather than every rung on the way.
+func (a *Agent) queueModeNotice(mode permissions.Mode) {
+	notice := modeNoticeText(mode)
+	a.modeNotice.Store(&notice)
+}
+
+func (a *Agent) drainModeNotice() string {
+	if notice := a.modeNotice.Swap(nil); notice != nil {
+		return *notice
+	}
+	return ""
 }
 
 // AllowedRules returns the allow rules in effect for this session.

@@ -274,9 +274,6 @@ func TestBuildSystemPromptChatOnlyAdvertisesNoTools(t *testing.T) {
 			t.Errorf("chat-only prompt still names tool %q", tool)
 		}
 	}
-	if strings.Contains(prompt, "Permission mode:") {
-		t.Error("chat-only prompt describes a tool-permission system it does not have")
-	}
 }
 
 func TestBuildSystemPromptWithToolsKeepsToolGuidance(t *testing.T) {

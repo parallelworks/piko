@@ -100,6 +100,46 @@ func TestResolveSkill(t *testing.T) {
 	}
 }
 
+// The system prompt is the cached prefix of every request, so cycling among the
+// non-plan modes announces the new mode on the next user message instead of
+// rewriting it. A read-only session cycled to accept-edits still has to reach the
+// model, or it keeps refusing edits it is now allowed to make.
+func TestCyclePermissionModeAnnouncesWithoutRewritingPrompt(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
+		Workspace: t.TempDir(), Mode: permissions.ModeReadOnly,
+	})
+	agent.SetSystemPrompt(BuildSystemPrompt(t.Context(), agent.workspace, agent.engine.Mode(), agent.Tools(), nil, false))
+	systemPrompt := contentText(agent.messages[0].Content)
+
+	mode := agent.CyclePermissionMode(t.Context())
+	require.NotEqual(t, permissions.ModePlan.String(), mode, "cycled into plan mode, which rebuilds the prompt by design")
+	assert.Equal(t, systemPrompt, contentText(agent.messages[0].Content),
+		"cycling between non-plan modes rewrote the system prompt, dropping the provider's prompt cache")
+
+	for range 2 {
+		if _, err := agent.RunTurn(t.Context(), "hi"); err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+	}
+	want := systemReminder(modeNoticeText(agent.engine.Mode()))
+	var announcements int
+	for _, msg := range agent.Messages() {
+		if msg.Role != "user" {
+			continue
+		}
+		announcements += strings.Count(contentText(msg.Content), want)
+	}
+	assert.Equal(t, 1, announcements, "want the new mode announced once, on the first user message after the cycle")
+}
+
 func TestRunTurnPersistsSlashSkillActivationProvenance(t *testing.T) {
 	setTestHome(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
