@@ -16,6 +16,7 @@ import (
 	"github.com/giraffesyo/downmark"
 	downmarkhtml "github.com/giraffesyo/downmark/convert/html"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/internal/netguard"
 )
 
 // WebFetchTool fetches content from a URL.
@@ -73,8 +74,6 @@ func (t *WebFetchTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 	client := &http.Client{
 		Timeout:   30 * time.Second,
 		Transport: ssrfSafeTransport(),
-		// Re-check the host on each redirect hop so an external URL can't 302 to
-		// an internal address.
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 10 {
 				return errors.New("stopped after 10 redirects")
@@ -163,35 +162,16 @@ func isHTMLContent(contentType string, body []byte) bool {
 	return strings.HasPrefix(prefix, "<!doctype html") || strings.HasPrefix(prefix, "<html")
 }
 
-// ssrfSafeTransport rejects loopback, private, and link-local addresses at dial time, covering redirect hops and DNS rebinding.
+// ssrfSafeTransport refuses non-public addresses from inside the dial, so the
+// address checked is the one connected to on every hop. Validating a separate
+// lookup would leave the connection free to use a later, different answer.
 func ssrfSafeTransport() *http.Transport {
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	return &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, _, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
-			if err != nil {
-				return nil, err
-			}
-			for _, ip := range ips {
-				if isDisallowedIP(ip) {
-					return nil, fmt.Errorf("refusing to connect to non-public address %s", ip)
-				}
-			}
-			return dialer.DialContext(ctx, network, addr)
-		},
-	}
+	return guardedTransport(nil)
 }
 
-// isDisallowedIP reports whether ip is an internal/non-public address a fetch
-// must not reach.
-func isDisallowedIP(ip net.IP) bool {
-	return ip.IsLoopback() ||
-		ip.IsPrivate() || // RFC1918 + IPv6 ULA (fc00::/7)
-		ip.IsLinkLocalUnicast() || // 169.254.0.0/16 (metadata), fe80::/10
-		ip.IsLinkLocalMulticast() ||
-		ip.IsUnspecified()
+// guardedTransport takes the resolver so tests can supply a rebinding one; a
+// nil resolver is the system default.
+func guardedTransport(resolver *net.Resolver) *http.Transport {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: netguard.RejectPrivateAddr, Resolver: resolver}
+	return &http.Transport{DialContext: dialer.DialContext}
 }

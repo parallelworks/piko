@@ -3,45 +3,65 @@ package code
 import (
 	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
 
-func TestIsDisallowedIP(t *testing.T) {
-	blocked := []string{
-		"127.0.0.1", "::1", // loopback
-		"10.1.2.3", "192.168.0.1", "172.16.0.1", // private
-		"169.254.169.254", // cloud metadata (link-local)
-		"fe80::1",         // link-local v6
-		"fc00::1",         // unique-local v6
-		"0.0.0.0",         // unspecified
+func fetchURL(t *testing.T, url string) string {
+	t.Helper()
+
+	args, err := json.Marshal(webFetchArgs{URL: url})
+	if err != nil {
+		t.Fatalf("marshal args: %v", err)
 	}
-	for _, s := range blocked {
-		if !isDisallowedIP(net.ParseIP(s)) {
-			t.Errorf("expected %s to be disallowed", s)
-		}
+	out, err := (&WebFetchTool{}).Execute(t.Context(), json.RawMessage(args))
+	if err != nil {
+		return err.Error()
 	}
-	allowed := []string{"8.8.8.8", "1.1.1.1", "93.184.216.34"}
-	for _, s := range allowed {
-		if isDisallowedIP(net.ParseIP(s)) {
-			t.Errorf("expected %s to be allowed", s)
-		}
-	}
+	return out
 }
 
 // A fetch of an internal address must be refused by the SSRF-safe dialer.
 func TestWebFetchBlocksInternalAddress(t *testing.T) {
-	tool := &WebFetchTool{}
-	out, err := tool.Execute(t.Context(), json.RawMessage(`{"url":"http://169.254.169.254/latest/meta-data/"}`))
-	if err != nil {
-		// A returned error is also an acceptable refusal.
-		if !strings.Contains(err.Error(), "non-public") {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		return
+	for _, url := range []string{
+		"http://169.254.169.254/latest/meta-data/", // cloud metadata
+		"http://10.1.2.3/",
+		"http://[::1]/",
+		"http://100.64.0.1/",         // CGNAT
+		"http://[::ffff:127.0.0.1]/", // IPv4-mapped loopback
+		"http://[64:ff9b::a9fe:a9fe]/",
+	} {
+		t.Run(url, func(t *testing.T) {
+			if got := fetchURL(t, url); !strings.Contains(got, "non-public address") {
+				t.Errorf("expected %s to be refused, got: %s", url, got)
+			}
+		})
 	}
-	if !strings.Contains(out, "non-public") && !strings.Contains(out, "Error fetching") {
-		t.Errorf("expected the metadata fetch to be refused, got: %s", out)
+}
+
+// The address is resolved inside the dial, so a hostname pointing at an
+// internal address is refused even though the URL carries no literal IP. A
+// listener is running, so reaching it would produce a response rather than a
+// connection error.
+func TestWebFetchBlocksHostnameResolvingToInternalAddress(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("reached the internal listener"))
+	}))
+	t.Cleanup(server.Close)
+
+	_, port, err := net.SplitHostPort(strings.TrimPrefix(server.URL, "http://"))
+	if err != nil {
+		t.Fatalf("split server address: %v", err)
+	}
+
+	got := fetchURL(t, "http://localhost:"+port+"/")
+	if strings.Contains(got, "reached the internal listener") {
+		t.Fatalf("fetched an internal listener through a hostname: %s", got)
+	}
+	if !strings.Contains(got, "non-public address") {
+		t.Errorf("expected the hostname fetch to be refused, got: %s", got)
 	}
 }
 
