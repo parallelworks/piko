@@ -90,7 +90,7 @@ func (m FSModel) footerView() (string, int) {
 	case stateAskUser:
 		b.WriteString(m.fsAskModalView())
 	case stateConfirm:
-		b.WriteString(m.confirmView(m.width))
+		b.WriteString(m.confirmView(m.width, m.height))
 	}
 
 	switch m.state {
@@ -303,17 +303,25 @@ const confirmTitle = "Permission approval required"
 // lines hang under the value.
 const confirmLabelWidth = 16
 
+// confirmChromeLines is what the panel costs beyond its rows: a line of
+// transcript, the rule, a blank, the title, the hint, and the status line.
+const confirmChromeLines = 6
+
+// confirmReasonLines caps the reason, which a model-authored path can grow as
+// freely as the command, so that the command keeps a height budget to spend.
+const confirmReasonLines = 4
+
 // confirmView keeps the whole prompt in one footer panel so transcript content
 // can't wedge between its details and its options.
-func (m FSModel) confirmView(width int) string {
+func (m FSModel) confirmView(width, height int) string {
 	command := m.confirm.command
 	if path, ok := strings.CutPrefix(command, "ReadFile "); ok {
 		command = path
 	}
-	var body strings.Builder
-	body.WriteString(dimStyle.Render("  Tool          ") + confirmToolLabel(m.confirm.command) + "\n")
+	var head strings.Builder
+	head.WriteString(dimStyle.Render("  Tool          ") + confirmToolLabel(m.confirm.command) + "\n")
 	if m.confirm.agent != "" {
-		body.WriteString(dimStyle.Render("  Agent         ") + sanitizeLabel(m.confirm.agent) + "\n")
+		head.WriteString(dimStyle.Render("  Agent         ") + sanitizeLabel(m.confirm.agent) + "\n")
 	}
 	// The mode shown must be the REQUESTING agent's (a child may be clamped
 	// tighter than the viewed window), not the window the dialog happens to
@@ -326,22 +334,31 @@ func (m FSModel) confirmView(width int) string {
 			mode = s.agent.PermissionModeString()
 		}
 	}
-	body.WriteString(dimStyle.Render("  Mode          ") + mode + "\n")
-	body.WriteString(dimStyle.Render("  Reason        ") + wrapPanelText(m.confirm.reason, width, confirmLabelWidth) + "\n")
-	body.WriteString(dimStyle.Render("  Command       ") + wrapPanelText(command, width, confirmLabelWidth) + "\n")
+	head.WriteString(dimStyle.Render("  Mode          ") + mode + "\n")
+	reason := clampLines(wrapPanelText(m.confirm.reason, width, confirmLabelWidth), confirmReasonLines)
+	head.WriteString(dimStyle.Render("  Reason        ") + reason + "\n")
+
+	var tail strings.Builder
 	if n := len(m.confirmQueue); n > 0 {
-		body.WriteString(dimStyle.Render(fmt.Sprintf("  (%d more request(s) waiting)", n)) + "\n")
+		tail.WriteString(dimStyle.Render(fmt.Sprintf("  (%d more request(s) waiting)", n)) + "\n")
 	}
-	body.WriteString("\n")
+	tail.WriteString("\n")
 	for i, opt := range confirmOptions {
 		opt = m.confirmOptionLabel(i, opt)
 		if i == m.confirmPicker.cursor {
-			body.WriteString(boldStyle.Render("> ") + boldStyle.Underline(true).Render(opt) + "\n")
+			tail.WriteString(boldStyle.Render("> ") + boldStyle.Underline(true).Render(opt) + "\n")
 		} else {
-			body.WriteString(dimStyle.Render("  "+opt) + "\n")
+			tail.WriteString(dimStyle.Render("  "+opt) + "\n")
 		}
 	}
-	return panelView(confirmTitle, body.String(), confirmHint, width)
+
+	// The command is the last unbounded part, so it is what gives way when the
+	// panel would outgrow the terminal and corrupt the frame.
+	rows := confirmChromeLines + strings.Count(head.String(), "\n") + strings.Count(tail.String(), "\n")
+	shown := clampLines(wrapPanelText(sanitizePanelText(command), width, confirmLabelWidth), max(height-rows, 2))
+
+	body := head.String() + dimStyle.Render("  Command       ") + shown + "\n" + tail.String()
+	return panelView(confirmTitle, body, confirmHint, width)
 }
 
 // confirmOptionLabel specializes the allow-directory option for an outside-

@@ -778,6 +778,52 @@ func TestFSConfirmWrapsLongCommand(t *testing.T) {
 	}
 }
 
+// A command taller than the terminal must give way to the options: a footer
+// panel that outgrows the screen corrupts the frame and ghosts on resize.
+func TestFSConfirmClampsTallCommand(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.state = stateConfirm
+	m.confirm.reason = "command is destructive"
+	var cmd strings.Builder
+	for i := 1; i <= 40; i++ {
+		fmt.Fprintf(&cmd, "echo \"=== %d ===\"; ls /workspaces/core/packages;\n", i)
+	}
+	m.confirm.command = cmd.String()
+	m.relayout()
+
+	view := ansi.Strip(m.View().Content)
+	if got := len(strings.Split(view, "\n")); got > 24 {
+		t.Errorf("confirm frame is %d rows tall on a 24-row terminal:\n%s", got, view)
+	}
+	for _, want := range []string{"Yes, allow this command", "No, deny this command", "=== 1 ==="} {
+		if !strings.Contains(view, want) {
+			t.Errorf("clamped confirm dropped %q:\n%s", want, view)
+		}
+	}
+}
+
+// The dialog is the last place a command is read before it runs, so escapes in
+// it must not be able to move the cursor or repaint the prompt's own rows.
+func TestFSConfirmSanitizesCommand(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.state = stateConfirm
+	m.confirm.command = "echo safe\n\x1b[2J\x1b[Hrm -rf /"
+	m.relayout()
+
+	// The panel's own styling is escape codes; only the command's are the bug.
+	body := m.confirmView(80, 24)
+	for _, injected := range []string{"\x1b[2J", "\x1b[H"} {
+		if strings.Contains(body, injected) {
+			t.Errorf("confirm dialog passed %q through from the command:\n%q", injected, body)
+		}
+	}
+	if !strings.Contains(ansi.Strip(body), "rm -rf /") {
+		t.Errorf("sanitizing should strip the escape, not the command:\n%q", ansi.Strip(body))
+	}
+}
+
 func TestFSIncrementalMarkdown(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
@@ -1401,6 +1447,153 @@ func TestFSCollapsedEditKeepsWholeDiff(t *testing.T) {
 	}
 	if tl.collapsible(80) {
 		t.Error("an edit block showing its whole diff should not offer a toggle")
+	}
+}
+
+// The header used to clip every argument to 50 runes with no way to see the
+// rest, so a long command was unreadable however the block was expanded.
+func TestFSExpandedHeaderShowsWholeCommand(t *testing.T) {
+	tl := &toolItem{name: "Bash", args: bashArgs(t, 24), result: "ok", done: true}
+
+	lines := tl.headerLines(80)
+	joined := ansi.Strip(strings.Join(lines, "\n"))
+	for _, want := range []string{"step 1 ", "step 12 ", "step 24 "} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("expanded header dropped %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "...") {
+		t.Errorf("expanded header still clipped the command:\n%s", joined)
+	}
+	// Wrapped rows hang under the tool name: text in column 0 could forge a "●"
+	// row, and a row past the width it was given is truncated by the renderer.
+	for _, ln := range lines[1:] {
+		if got := ansi.Strip(ln); !strings.HasPrefix(got, strings.Repeat(" ", toolArgIndent)+"echo") {
+			t.Errorf("wrapped row is not hung under the tool name: %q", got)
+		}
+	}
+	for i, ln := range lines {
+		if w := lipgloss.Width(ansi.Strip(ln)); w > 80 {
+			t.Errorf("header row %d is %d cells wide, past the 80 it was given", i, w)
+		}
+	}
+}
+
+// Collapsed, the header is capped like the body: enough to recognize the call,
+// with the rest a keystroke away.
+func TestFSCollapsedHeaderCapsCommand(t *testing.T) {
+	tl := &toolItem{name: "Bash", args: bashArgs(t, 24), result: "ok", done: true, collapsed: true}
+
+	lines := tl.headerLines(80)
+	if len(lines) != fsToolArgLines+1 {
+		t.Errorf("collapsed header rendered %d rows, want %d plus the note:\n%s",
+			len(lines), fsToolArgLines, ansi.Strip(strings.Join(lines, "\n")))
+	}
+	note := ansi.Strip(lines[len(lines)-1])
+	if !strings.Contains(note, "more lines (ctrl+o)") {
+		t.Errorf("capped header did not say how to see the rest: %q", note)
+	}
+	if strings.HasSuffix(note, "))") {
+		t.Errorf("the hint's own paren is closing the argument list twice: %q", note)
+	}
+	if !tl.headerCapped(80) {
+		t.Error("a capped header should report itself capped")
+	}
+}
+
+// A url arg is wrapped along with everything else, and a wrapped OSC 8 sequence
+// is worse than no link at all: the opening half hands the link to every row
+// drawn below it, and the cap can drop the closing half entirely.
+func TestFSWrappedHeaderKeepsLinksWhole(t *testing.T) {
+	longURL := "https://example.com/" + strings.Repeat("segment/", 90) + "end?q=1"
+	tl := &toolItem{name: "WebFetch", args: `{"url":"` + longURL + `"}`, collapsed: true}
+
+	lines := tl.headerLines(60)
+	if len(lines) != fsToolArgLines+1 {
+		t.Fatalf("test setup: the url should overflow the cap, got %d rows", len(lines))
+	}
+	for i, ln := range lines {
+		if strings.Count(ln, "\x1b]8;")%2 != 0 {
+			t.Errorf("header row %d leaves an OSC 8 hyperlink open: %q", i, ln)
+		}
+	}
+	for i, ln := range lines[:fsToolArgLines] {
+		spans := extractLinkSpans(ln)
+		if len(spans) != 1 {
+			t.Errorf("header row %d resolves to %d links, want the url: %q", i, len(spans), ln)
+			continue
+		}
+		if spans[0].url != longURL {
+			t.Errorf("header row %d links to %q, want the whole url", i, spans[0].url)
+		}
+	}
+}
+
+// The reason is as model-authored as the command — it quotes the path the
+// command reached for — so clamping only the command leaves the panel able to
+// outgrow the terminal.
+func TestFSConfirmClampsLongReason(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.state = stateConfirm
+	m.confirm.reason = "command targets path " + strings.Repeat("deep/", 200) + "x outside the workspace"
+	m.confirm.command = "rm -rf /tmp/scratch"
+	m.relayout()
+
+	view := ansi.Strip(m.View().Content)
+	if got := len(strings.Split(view, "\n")); got > 24 {
+		t.Errorf("confirm frame is %d rows tall on a 24-row terminal:\n%s", got, view)
+	}
+	for _, want := range []string{"Yes, allow this command", "rm -rf /tmp/scratch"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("clamped confirm dropped %q:\n%s", want, view)
+		}
+	}
+}
+
+// A PreToolUse hook rewrites the args in place, so the header has to re-wrap
+// what it already wrapped, and the marker saying so has to survive a header that
+// no longer fits on the title row.
+func TestFSHookRewrittenHeaderRewraps(t *testing.T) {
+	tl := &toolItem{name: "Bash", args: `{"command":"ls -1"}`, collapsed: true}
+	if lines := tl.render(80); len(lines) != 1 {
+		t.Fatalf("test setup: the short call should render one header row, got %d", len(lines))
+	}
+
+	tl.args = bashArgs(t, 6)
+	tl.hookModified = true
+	lines := tl.render(80)
+	if len(lines) != 6 {
+		t.Errorf("rewritten args rendered %d header rows, want 6:\n%s",
+			len(lines), ansi.Strip(strings.Join(lines, "\n")))
+	}
+	if last := ansi.Strip(lines[len(lines)-1]); !strings.HasSuffix(last, "(args rewritten by hook)") {
+		t.Errorf("the hook marker did not follow the wrapped args: %q", last)
+	}
+}
+
+// A short call reads as one row, the way it always has.
+func TestFSShortHeaderStaysOneRow(t *testing.T) {
+	tl := &toolItem{name: "Bash", args: `{"command":"ls -1"}`, result: "a.go", done: true, collapsed: true}
+
+	if lines := tl.headerLines(80); len(lines) != 1 {
+		t.Errorf("short command rendered %d header rows:\n%s", len(lines), strings.Join(lines, "\n"))
+	}
+	if tl.headerCapped(80) {
+		t.Error("a one-row header should not report itself capped")
+	}
+}
+
+// Reading the command is the reason to expand a call that is still running, so
+// the click gate cannot wait for a result the way it does for output.
+func TestFSRunningLongCommandIsExpandable(t *testing.T) {
+	tl := &toolItem{name: "Bash", args: bashArgs(t, 24), collapsed: true}
+
+	if tl.done {
+		t.Fatal("test setup: the call should still be running")
+	}
+	if !tl.collapsible(80) {
+		t.Error("a running call with a capped header should offer a toggle")
 	}
 }
 

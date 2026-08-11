@@ -19,8 +19,15 @@ type transcriptItem interface {
 	render(width int) []string
 }
 
-// fsToolBodyLines caps a collapsed tool block's body before the "+N more" note.
-const fsToolBodyLines = 12
+const (
+	// What a collapsed tool block shows of its body and of its header, before
+	// the "+N more" note.
+	fsToolBodyLines = 12
+	fsToolArgLines  = 10
+	// toolArgIndent hangs wrapped argument rows under the tool name, which also
+	// keeps model-authored text out of column 0 where it could forge a "●" row.
+	toolArgIndent = 4
+)
 
 type bannerItem struct{ text string }
 
@@ -387,6 +394,10 @@ type toolItem struct {
 	hookModified bool
 	// startLine is the 1-based file line the diff begins at (0 = unknown → no gutter).
 	startLine int
+	// rows is argRows' last answer, valid for the width and the args it wrapped.
+	rows      []string
+	rowsWidth int
+	rowsArgs  string
 }
 
 func (t *toolItem) setCollapsed(v bool)        { t.collapsed = v }
@@ -394,15 +405,6 @@ func (t *toolItem) isCollapsed() bool          { return t.collapsed }
 func (t *toolItem) canCollapse(width int) bool { return t.collapsible(width) }
 
 func (t *toolItem) render(width int) []string {
-	h := toolHeaderFor(t.name)
-	header := "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(h.Label)
-	if s := summarizeToolArgs(h.Arg, t.args); s != "" {
-		header += toolArgsStyle.Render("(" + s + ")")
-	}
-	if t.hookModified {
-		header += dimStyle.Render(" (args rewritten by hook)")
-	}
-
 	// An edit renders its whole diff, collapsed or not: ctrl+o is a transcript-wide
 	// mode, so hiding the change behind it expands everything else too.
 	var diff []string
@@ -410,7 +412,10 @@ func (t *toolItem) render(width int) []string {
 		diff = strings.Split(d, "\n")
 	}
 
-	out := []string{header}
+	out := t.headerLines(width)
+	if t.hookModified {
+		out[len(out)-1] += dimStyle.Render(" (args rewritten by hook)")
+	}
 	if t.done && len(diff) > 0 {
 		out = append(out, t.resultGutter()+t.editOutcome())
 	}
@@ -427,6 +432,75 @@ func (t *toolItem) render(width int) []string {
 		}
 	}
 	return out
+}
+
+func toolTitle(name string) string {
+	return "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(toolHeaderFor(name).Label)
+}
+
+// headerLines renders "● Name(args)" over as many rows as the arguments need,
+// capped at fsToolArgLines while the block is collapsed.
+func (t *toolItem) headerLines(width int) []string {
+	title := toolTitle(t.name)
+	rows := t.argRows(width)
+	if len(rows) == 0 {
+		return []string{title}
+	}
+
+	more := 0
+	if t.collapsed && len(rows) > fsToolArgLines {
+		more = len(rows) - fsToolArgLines
+		rows = rows[:fsToolArgLines]
+	}
+
+	pad := strings.Repeat(" ", toolArgIndent)
+	out := make([]string, 0, len(rows)+1)
+	for i, r := range rows {
+		if i == 0 {
+			r = "(" + r
+		}
+		if more == 0 && i == len(rows)-1 {
+			r += ")"
+		}
+		if i == 0 {
+			out = append(out, title+toolArgsStyle.Render(r))
+			continue
+		}
+		out = append(out, pad+toolArgsStyle.Render(r))
+	}
+	if more > 0 {
+		out = append(out, moreLinesNote(pad, more, " (ctrl+o)"))
+	}
+	return out
+}
+
+// argRows wraps the arguments to the transcript width. The first row starts
+// after "● Name(", so it gets a narrower budget than the rows hanging below it.
+// The rows are kept: every frame renders them and every click asks whether they
+// are capped, and wrapping an argument the size of a heredoc is not free.
+func (t *toolItem) argRows(width int) []string {
+	if t.rows != nil && t.rowsWidth == width && t.rowsArgs == t.args {
+		return t.rows
+	}
+	out := []string{}
+	if args := fullToolArgs(toolHeaderFor(t.name).Arg, t.args); args != "" {
+		first := max(width-lipgloss.Width(toolTitle(t.name))-1, 1)
+		rest := max(width-toolArgIndent, 1)
+		for hard := range strings.SplitSeq(args, "\n") {
+			budget := rest
+			if len(out) == 0 {
+				budget = first
+			}
+			out = append(out, strings.Split(ansi.Wrap(hard, budget, ""), "\n")...)
+		}
+		closeRowLinks(out)
+	}
+	t.rows, t.rowsWidth, t.rowsArgs = out, width, t.args
+	return out
+}
+
+func (t *toolItem) headerCapped(width int) bool {
+	return len(t.argRows(width)) > fsToolArgLines
 }
 
 func (t *toolItem) summary() string { return toolSummary(t.name, t.args, t.result, t.isError) }
@@ -690,13 +764,18 @@ func (t *toolItem) resultBody() []string {
 		out = append(out, prefix+style.Render(l))
 	}
 	if more > 0 {
-		out = append(out, moreLinesNote(more, " (ctrl+o)"))
+		out = append(out, moreLinesNote(diffIndent, more, " (ctrl+o)"))
 	}
 	return out
 }
 
 // collapsible reports whether the block has a body worth a toggle, gating no-op clicks.
-func (t *toolItem) collapsible(int) bool {
+func (t *toolItem) collapsible(width int) bool {
+	// Reading the command is reason enough to expand a call that has not
+	// finished, so a capped header answers before the result gates below.
+	if t.headerCapped(width) {
+		return true
+	}
 	// An edit already shows its whole diff, so a toggle would reveal nothing. Answered by
 	// name because this is on the click path, where rendering one to check costs ~600ms.
 	if editDiffTool(t.name) {

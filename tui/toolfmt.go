@@ -126,10 +126,27 @@ func firstNonEmptyLine(text string, max int) string {
 	return ""
 }
 
+// argStyle is how much of an argument a surface can afford to show; a zero clip
+// means unclipped.
+type argStyle struct {
+	valueClip int
+	totalClip int
+	multiline bool
+}
+
 // summarizeToolArgs renders a compact argument summary, omitting large/noisy
 // fields like file contents. primary leads, rendered bare; the rest follow as
 // key: "value" so nothing is dropped.
 func summarizeToolArgs(primary, argsJSON string) string {
+	return formatToolArgs(primary, argsJSON, argStyle{valueClip: 50, totalClip: 100})
+}
+
+// fullToolArgs renders the same summary with nothing clipped, for an expanded block.
+func fullToolArgs(primary, argsJSON string) string {
+	return formatToolArgs(primary, argsJSON, argStyle{multiline: true})
+}
+
+func formatToolArgs(primary, argsJSON string, style argStyle) string {
 	var m map[string]any
 	if err := json.Unmarshal([]byte(argsJSON), &m); err != nil || len(m) == 0 {
 		return ""
@@ -143,12 +160,12 @@ func summarizeToolArgs(primary, argsJSON string) string {
 			return
 		}
 		seen[k] = true
-		parts = append(parts, formatArgKV(k, v))
+		parts = append(parts, formatArgKV(k, v, style))
 	}
 
 	if v, ok := m[primary]; primary != "" && ok {
 		seen[primary] = true
-		parts = append(parts, formatArgBare(primary, v))
+		parts = append(parts, formatArgBare(primary, v, style))
 	}
 	// Salient keys first, in a stable order, then the rest alphabetically.
 	for _, k := range []string{"command", "pattern", "path", "file_path", "glob", "url", "query", "output_mode", "question", "header"} {
@@ -169,34 +186,86 @@ func summarizeToolArgs(primary, argsJSON string) string {
 		add(k)
 	}
 
+	// A multi-line value ends its own row, so a comma-joined tail would dangle
+	// off the last line of a command.
+	sep := ", "
+	if style.multiline && strings.Contains(strings.Join(parts, ""), "\n") {
+		sep = "\n"
+	}
+	joined := strings.Join(parts, sep)
+	if style.totalClip <= 0 {
+		return joined
+	}
 	// ansi.Truncate counts display width (escape codes are zero-width) and never
 	// splits a sequence, so the OSC 8 hyperlink emitted for url args survives.
-	return ansi.Truncate(strings.Join(parts, ", "), 100, "...")
+	return ansi.Truncate(joined, style.totalClip, "...")
 }
 
-func formatArgKV(k string, v any) string {
+func formatArgKV(k string, v any, style argStyle) string {
 	vs, ok := v.(string)
 	if !ok {
-		return fmt.Sprintf("%s: %s", k, nonStringArg(v))
+		return fmt.Sprintf("%s: %s", k, nonStringArg(v, style))
 	}
-	return fmt.Sprintf("%s: %s", k, linkedArg(k, vs, fmt.Sprintf("%q", clipArg(vs))))
+	quoted := fmt.Sprintf("%q", clipArg(vs, style))
+	if style.multiline {
+		quoted = quotePanelValue(clipArg(vs, style))
+	}
+	return fmt.Sprintf("%s: %s", k, linkedArg(k, vs, quoted))
 }
 
-// formatArgBare drops the key and the quotes. %q is what neutralises control
-// characters in the quoted form, so the bare form has to sanitize instead.
-func formatArgBare(k string, v any) string {
+// quotePanelValue quotes a value the way %q would, except for the newlines the
+// multiline form is kept for: a value that could close its own quotes would
+// otherwise read as further arguments the call never carried.
+func quotePanelValue(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for i, line := range strings.Split(s, "\n") {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		q := strconv.Quote(line)
+		b.WriteString(q[1 : len(q)-1])
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// formatArgBare drops the key and the quotes.
+func formatArgBare(k string, v any, style argStyle) string {
 	vs, ok := v.(string)
 	if !ok {
-		return nonStringArg(v)
+		return nonStringArg(v, style)
 	}
-	return linkedArg(k, vs, sanitizeLabel(clipArg(vs)))
+	return linkedArg(k, vs, displayArg(vs, style))
 }
 
-// nonStringArg renders a number, bool, array or object unquoted. %v prints the
-// strings inside an array or object verbatim, so it still has to be sanitized.
-func nonStringArg(v any) string { return sanitizeLabel(clipArg(fmt.Sprintf("%v", v))) }
+// nonStringArg renders a number, bool, array or object unquoted.
+func nonStringArg(v any, style argStyle) string {
+	return displayArg(fmt.Sprintf("%v", v), style)
+}
 
-func clipArg(s string) string { return clip(strings.ReplaceAll(s, "\n", " "), 50) }
+// displayArg is an argument cut to size and stripped of the control characters
+// a model-authored value could move the cursor with.
+func displayArg(s string, style argStyle) string {
+	if style.multiline {
+		return sanitizePanelText(clipArg(s, style))
+	}
+	return sanitizeLabel(clipArg(s, style))
+}
+
+func clipArg(s string, style argStyle) string {
+	if style.multiline {
+		// A script argument usually ends in a newline, which would otherwise
+		// render as a blank row inside the parentheses.
+		s = strings.TrimRight(s, "\n")
+	} else {
+		s = strings.ReplaceAll(s, "\n", " ")
+	}
+	if style.valueClip <= 0 {
+		return s
+	}
+	return clip(s, style.valueClip)
+}
 
 // linkedArg targets the full URL: the terminal would otherwise linkify the
 // visible text, which ends in a truncation ellipsis and resolves to a broken link.
@@ -210,6 +279,34 @@ func linkedArg(k, raw, display string) string {
 // hyperlink wraps text in an OSC 8 link so terminals make it clickable.
 func hyperlink(uri, text string) string {
 	return ansi.SetHyperlink(uri) + text + ansi.ResetHyperlink()
+}
+
+// osc8SeqRe matches one OSC 8 sequence and captures its URI; an empty URI is the
+// reset that closes a link.
+var osc8SeqRe = regexp.MustCompile("\x1b\\]8;[^;]*;([^\x07\x1b]*)(?:\x07|\x1b\\\\)")
+
+// closeRowLinks reopens and closes a hyperlink on every row it spans. Wrapping
+// leaves the opening sequence and the reset on different rows, which hands the
+// link every row drawn below it — and a capped block can drop the reset
+// entirely — while extractLinkSpans needs both on one row to resolve a click.
+func closeRowLinks(rows []string) {
+	open := ""
+	for i, r := range rows {
+		if open == "" && !strings.Contains(r, "\x1b]8;") {
+			continue
+		}
+		row := open + r
+		for _, m := range osc8SeqRe.FindAllStringSubmatch(r, -1) {
+			open = m[0]
+			if m[1] == "" {
+				open = ""
+			}
+		}
+		if open != "" {
+			row += ansi.ResetHyperlink()
+		}
+		rows[i] = row
+	}
 }
 
 // agentTypeLabel is the display form of a subagent type. The built-in

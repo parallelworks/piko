@@ -165,7 +165,7 @@ func (b *diffBuilder) String() string {
 	}
 	out := strings.Join(b.lines, "\n")
 	if more > 0 {
-		out += "\n" + moreLinesNote(more, "")
+		out += "\n" + moreLinesNote(diffIndent, more, "")
 	}
 	return out
 }
@@ -362,8 +362,8 @@ func runeStyle(fg []string, mask []bool, i int) (hex string, changed bool) {
 
 // moreLinesNote is the dim "… +N more lines" footer shared by the diff cap and the
 // full-screen renderer's collapse (which passes hint " (ctrl+o)").
-func moreLinesNote(more int, hint string) string {
-	return diffIndent + dimStyle.Render(fmt.Sprintf("… +%d more lines%s", more, hint))
+func moreLinesNote(indent string, more int, hint string) string {
+	return indent + dimStyle.Render(fmt.Sprintf("… +%d more lines%s", more, hint))
 }
 
 // DiffStartLine returns the 1-based line where an EditFile hunk begins, or 0 when ambiguous —

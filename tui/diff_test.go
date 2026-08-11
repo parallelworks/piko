@@ -30,6 +30,20 @@ func editArgs(t *testing.T, old, new string) string {
 	return string(b)
 }
 
+// bashArgs is a Bash call whose command spans the given number of source lines.
+func bashArgs(t *testing.T, lines int) string {
+	t.Helper()
+	var cmd strings.Builder
+	for i := 1; i <= lines; i++ {
+		fmt.Fprintf(&cmd, "echo \"=== step %d ===\"; ls /workspaces/core/packages | wc -l;\n", i)
+	}
+	b, err := json.Marshal(map[string]string{"command": cmd.String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func writeArgs(t *testing.T, path, content string) string {
 	t.Helper()
 	b, err := json.Marshal(map[string]string{"path": path, "content": content})

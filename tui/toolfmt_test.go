@@ -80,6 +80,72 @@ func TestSummarizeToolArgsHyperlinkURL(t *testing.T) {
 	}
 }
 
+// An expanded block shows the call as it was made: nothing clipped, and the
+// command's own lines intact.
+func TestFullToolArgs(t *testing.T) {
+	long := strings.Repeat("go test ./cmd/cli/... && ", 6) + "echo done"
+	tests := []struct {
+		name    string
+		primary string
+		in      string
+		want    string
+	}{
+		{"keeps a long value whole", "command", `{"command":"` + long + `"}`, long},
+		{"keeps the value's own lines", "command", `{"command":"one\ntwo\nthree"}`, "one\ntwo\nthree"},
+		{"drops a trailing newline", "command", `{"command":"one\ntwo\n"}`, "one\ntwo"},
+		{"a multi-line call puts the rest on their own rows", "command",
+			`{"command":"one\ntwo","timeout":30}`, "one\ntwo\ntimeout: 30"},
+		{"a one-line call still reads inline", "command",
+			`{"command":"ls -1","timeout":30}`, "ls -1, timeout: 30"},
+		{"still omits content", "path", `{"path":"a.txt","content":"a very long file body"}`, "a.txt"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := fullToolArgs(tt.primary, tt.in); got != tt.want {
+				t.Errorf("fullToolArgs(%q, %s) = %q, want %q", tt.primary, tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+// Keeping the newlines must not keep the escapes: a command is model-authored,
+// and the compact form's %q is not there to neutralise them.
+func TestFullToolArgsSanitizes(t *testing.T) {
+	for _, in := range []string{
+		`{"command":"echo one\n\u001b[2Jecho two"}`,
+		`{"command":"ls","note":"a\u001b[31mb"}`,
+		`{"command":"ls","extra":["x\u001b[2J"]}`,
+	} {
+		got := fullToolArgs("command", in)
+		if strings.ContainsRune(got, 0x1b) {
+			t.Errorf("fullToolArgs(%s) leaked an escape: %q", in, got)
+		}
+	}
+}
+
+// Keeping the newlines must not keep the quotes open either: a value that closes
+// its own would read as further arguments the call never carried.
+func TestFullToolArgsQuotesValues(t *testing.T) {
+	got := fullToolArgs("command", `{"command":"ls","note":"a\" , faked: \"b"}`)
+	if want := `ls, note: "a\" , faked: \"b"`; got != want {
+		t.Errorf("fullToolArgs = %q, want %q", got, want)
+	}
+}
+
+// The compact form truncates the visible URL, so only the full form can carry
+// text and link that agree.
+func TestFullToolArgsHyperlinkURL(t *testing.T) {
+	longURL := "https://example.com/very/long/path/segment/that/exceeds/the/fifty/rune/display/budget?q=1"
+	got := fullToolArgs("", `{"url":"`+longURL+`"}`)
+
+	if !strings.Contains(got, ansi.SetHyperlink(longURL)) {
+		t.Errorf("expected OSC 8 hyperlink targeting full URL, got %q", got)
+	}
+	if visible := ansi.Strip(got); !strings.Contains(visible, longURL) {
+		t.Errorf("expected the whole URL visible, got %q", visible)
+	}
+}
+
 func TestSummarizeToolResult(t *testing.T) {
 	tests := []struct {
 		name string

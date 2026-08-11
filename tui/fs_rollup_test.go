@@ -332,6 +332,54 @@ func clickRow(t *testing.T, m FSModel, row int) FSModel {
 	return next.(FSModel)
 }
 
+// A run maps each rendered row back to the member that drew it, and a header now
+// spans several rows, so a click on a wrapped command line has to resolve to
+// that call rather than to the run around it.
+func TestFSRunResolvesClickOnWrappedHeaderRow(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
+	m = sizedFS(t, m, 90, 40)
+	m.mouseClicks = true
+	m = runTools(t, m,
+		[3]string{"ReadFile", `{"path":"a.go"}`, strings.Repeat("     1\tbody\n", 20)},
+		[3]string{"Bash", bashArgs(t, 8), "14"},
+		[3]string{"GrepSearch", `{"pattern":"handleFoo"}`, "a.go\nb.go"},
+	)
+	m.rebuild()
+	m = clickRow(t, m, rowOf(t, m, "Searched"))
+
+	// "step 5" can only be a wrapped continuation row of the Bash header.
+	b, ref, ok := m.collapsibleAt(rowOf(t, m, "step 5"))
+	if !ok || ref.run {
+		t.Fatalf("click on a wrapped header row resolved to ok=%v run=%v, want the call itself", ok, ref.run)
+	}
+	if tl, isTool := b.(*toolItem); !isTool || tl.name != "Bash" {
+		t.Errorf("click resolved to %T (%v), want the Bash call", b, ref)
+	}
+}
+
+// Clicking a Bash block used to reveal only its output: the command itself was
+// clipped to 50 runes with nothing in the UI able to show the rest.
+func TestFSClickShowsWholeCommand(t *testing.T) {
+	args := bashArgs(t, 20)
+
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
+	m = sizedFS(t, m, 100, 40)
+	m.mouseClicks = true
+	m = runTools(t, m, [3]string{"Bash", args, "14"})
+	m.rebuild()
+
+	joined := strings.Join(m.plainLines, "\n")
+	if strings.Contains(joined, "step 20") {
+		t.Fatalf("test setup: the collapsed header already showed the whole command:\n%s", joined)
+	}
+
+	m = clickRow(t, m, rowOf(t, m, "step 1"))
+
+	if joined := strings.Join(m.plainLines, "\n"); !strings.Contains(joined, "step 20") {
+		t.Errorf("clicking the block did not reveal the rest of the command:\n%s", joined)
+	}
+}
+
 // rowOf finds the content row whose text contains want.
 func rowOf(t *testing.T, m FSModel, want string) int {
 	t.Helper()
