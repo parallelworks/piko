@@ -1,0 +1,24 @@
+main                                                                            
+                                                                                
+> audit the config loader                                                       
+                                                                                
+                                                                                
+me:test/model                                                                   
+Checking the loader for unhandled errors.                                       
+                                                                                
+                                                                                
+                                                                                
+
+⣾ Percolating…  (esc to interrupt)
+
+  ⎿ ■ read the loader
+    □ report findings
+
+────────────────────────────────────────────────────────────────────────────────
+> Type a message (or /help for commands)...                                     
+────────────────────────────────────────────────────────────────────────────────
+   ○ main
+   ● audit config  ReadFile config.go
+  ↓ for agents
+  ⏵⏵ accept edits on (shift+tab to cycle)
+esc: stop · enter: queue a message                                me:test/model

@@ -7,16 +7,17 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// activityView is the animated "it's working" line shown during a turn. A
-// running hook dispatch names itself here, so a slow hook is distinguishable
-// from a slow model.
+// activityView is the animated "it's working" line, shown for a turn or for a
+// viewed child's delegated task. A running hook dispatch names itself here, so
+// a slow hook is distinguishable from a slow model.
 func (m FSModel) activityView() string {
+	s := m.cur()
 	in, out := m.agent.UsageTokens()
-	word := m.turnWord
+	word := s.turnWord
 	if m.hookStatus != "" {
 		word = m.hookStatus
 	}
-	return renderActivity(m.spinner.View(), m.reduceMotion, m.cur().turnStart, word, in, out, len(m.cur().queued))
+	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, len(s.queued))
 }
 
 // shellActivityView is the "running a ! shell command" line.
@@ -50,6 +51,16 @@ func (m FSModel) permissionLine() string {
 		line += dimStyle.Render("  ·  " + m.copyNote)
 	}
 	return line
+}
+
+// workingHint is the status-line hint while the viewed session works. The
+// interrupt key differs by state: a turn takes ctrl+c, a child's delegated
+// task takes esc.
+func (m FSModel) workingHint(stopKey string) string {
+	if n := len(m.cur().queued); n > 0 {
+		return fmt.Sprintf("%s: stop · %d queued · ↑: edit", stopKey, n)
+	}
+	return stopKey + ": stop · enter: queue a message"
 }
 
 func (m FSModel) statusLine() string {
@@ -90,17 +101,19 @@ func (m FSModel) statusLine() string {
 	var left string
 	switch m.state {
 	case stateReady:
-		if m.exitArmed {
+		empty := strings.TrimSpace(m.textarea.Value()) == ""
+		switch {
+		case m.exitArmed:
 			left = "press ctrl+c again to exit"
-		} else if strings.TrimSpace(m.textarea.Value()) == "" {
+		// ctrl+c arms the exit in this state, and a draft gives esc to the
+		// two-press clear, so only an empty composer's esc reaches the child.
+		case m.viewedChildWorking() && empty:
+			left = m.workingHint("esc")
+		case empty:
 			left = shortcutHint
 		}
 	case stateStreaming, stateToolExec:
-		if n := len(m.cur().queued); n > 0 {
-			left = fmt.Sprintf("ctrl+c: stop · %d queued · ↑: edit", n)
-		} else {
-			left = "ctrl+c: stop · enter: queue a message"
-		}
+		left = m.workingHint("ctrl+c")
 	case stateShellExec:
 		left = "esc: interrupt"
 	case stateModelSelect, stateAllocationSelect, stateSessionSelect, stateSettings, stateEffortSelect:

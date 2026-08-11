@@ -98,7 +98,7 @@ func (m FSModel) footerView() (string, int) {
 		if m.scrolledUp() {
 			b.WriteString(m.jumpToBottomView() + "\n")
 		}
-		if m.state == stateStreaming || m.state == stateToolExec {
+		if m.activityVisible() {
 			// The pill's click target is footer line 0, so the blank follows it.
 			b.WriteString("\n" + m.activityView() + "\n\n")
 		}
@@ -152,6 +152,10 @@ const jumpPillLabel = " Jump to bottom (ctrl+end) ↓ "
 // jump-to-bottom pill.
 func (m FSModel) scrolledUp() bool {
 	return !m.follow && !m.vp.AtBottom()
+}
+
+func (m FSModel) activityVisible() bool {
+	return m.state == stateStreaming || m.state == stateToolExec || m.viewedChildWorking()
 }
 
 // stickyHeader returns the line to pin at the top of the transcript and the

@@ -433,14 +433,12 @@ func (m *FSModel) recallQueuedToInput() bool {
 	return true
 }
 
-// escStopsViewedChild reports whether Esc stops the viewed subagent: its
-// initial task runs outside the TUI turn loop, so the state-based interrupt
-// never fires for it. Only the conversation states qualify — a `!` shell, a
-// picker or a menu keeps its own Esc — and a typed draft keeps the two-press
-// clear flow, which Esc resumes owning once the box is empty.
+// escStopsViewedChild reports whether Esc stops the viewed subagent. Only the
+// conversation states qualify — a `!` shell, a picker or a menu keeps its own
+// Esc — and a typed draft keeps the two-press clear flow, which Esc resumes
+// owning once the box is empty.
 func (m FSModel) escStopsViewedChild() bool {
-	cur := m.cur()
-	if cur.id == rootSessionID || (!cur.taskRunning && cur.events == nil) {
+	if !m.viewedChildWorking() {
 		return false
 	}
 	switch m.state {

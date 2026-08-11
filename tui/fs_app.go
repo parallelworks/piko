@@ -49,7 +49,6 @@ type FSModel struct {
 	tickArmed      bool
 	reseedPending  bool // a viewed child acted; reseed its transcript on the next spinner tick
 
-	turnWord          string // status word for the current turn, picked once at turn start
 	hookStatus        string // "Running <event> hook…" while a sync hook dispatch is in flight
 	idleGen           int    // invalidates armed idle_prompt notifications once anything happens
 	repaintedThisTurn bool   // whether this turn already forced a stray-write repaint
@@ -470,6 +469,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.failed = false
 		s.assistantOpen = false
 		s.producedText = false
+		s.turnWord = randomActivityWord()
 		// A permission dialog or question can take the footer during the async gap
 		// between startTurn and this late start (a background child prompting).
 		// Resetting the state would orphan its channel and wedge every later
@@ -478,7 +478,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.isActive(msg.session) && m.state != stateConfirm && m.state != stateAskUser {
 			m.state = stateStreaming
 			s.turnStart = time.Now()
-			m.turnWord = randomActivityWord()
 			m.repaintedThisTurn = false
 		}
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(msg.events, msg.session))

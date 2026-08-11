@@ -26,6 +26,7 @@ type agentSession struct {
 	compaction    *compactItem
 	compactCancel context.CancelFunc
 	turnStart     time.Time
+	turnWord      string // status word for the current turn, picked once at turn start
 	queued        []string
 	draft         string // composer text typed while this session was viewed
 	lastSent      string // this session's most recent submission, restored on interrupt
@@ -61,6 +62,23 @@ func (s *agentSession) turnInFlight() bool {
 	// A running compaction counts: it holds the agent's turn slot, so anything
 	// typed meanwhile must queue behind it rather than race it.
 	return s.events != nil || s.cancelTurn != nil || s.taskRunning || s.compaction != nil
+}
+
+// activityStart is when the work the activity line describes began: the TUI
+// turn's start, or the delegated task's, which sets only started.
+func (s *agentSession) activityStart() time.Time {
+	if !s.turnStart.IsZero() {
+		return s.turnStart
+	}
+	return s.started
+}
+
+// viewedChildWorking reports whether the viewed subagent is mid-work. Its
+// delegated task runs outside the TUI turn loop, so the session sits in
+// stateReady and the state-based gates miss it.
+func (m FSModel) viewedChildWorking() bool {
+	cur := m.cur()
+	return cur.id != rootSessionID && (cur.taskRunning || cur.events != nil)
 }
 
 // anyAgentRunning reports whether any session (active or background) has a live
@@ -200,6 +218,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 		s.dirty = true
 		s.background = background
 		s.started = time.Now()
+		s.turnWord = randomActivityWord()
 		if agentType != "" {
 			s.agentType = agentType
 		}
@@ -248,6 +267,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 		color:       color,
 		agentType:   agentType,
 		started:     time.Now(),
+		turnWord:    randomActivityWord(),
 		activity:    "starting…",
 	}
 	m.sessions = append(m.sessions, child)

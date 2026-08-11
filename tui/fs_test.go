@@ -67,7 +67,10 @@ func TestFSViewSetsWindowTitle(t *testing.T) {
 }
 
 func TestFSStatusLineShowsEffectiveToolMode(t *testing.T) {
-	m := FSModel{composer: composer{agent: &stubAgent{toolCallingMode: "emulated"}}}
+	m := FSModel{
+		composer: composer{agent: &stubAgent{toolCallingMode: "emulated"}},
+		sessions: []*agentSession{{id: rootSessionID}},
+	}
 	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "emulated tools") {
 		t.Fatalf("status line %q does not show emulated tools", line)
 	}
@@ -1166,6 +1169,94 @@ func TestFSActivityIndicator(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("activity line missing a status word:\n%s", out)
+	}
+}
+
+// viewedRunningChild drives a real subagent_start and switches into the child,
+// with its task backdated so the elapsed segment is a fixed 12s.
+func viewedRunningChild(t *testing.T) FSModel {
+	t.Helper()
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{
+		mode:          "accept-edits",
+		subagentsByID: map[string]AgentRunner{"task-9": &stubAgent{mode: "accept-edits", inTok: 1200, outTok: 400}},
+	}})
+	m = sizedFS(t, m, 80, 24)
+	m.cur().events = make(chan any, 4)
+	m.cur().cancelTurn = func() {}
+	m.state = stateStreaming
+
+	next, _ := m.Update(SubagentEventMsg{
+		Type: "subagent_start", ID: "task-9", Description: "audit the config loader",
+		Session: rootSessionID, Chain: true,
+	})
+	m = next.(FSModel)
+	child := m.sessionByID["task-9"]
+	if child == nil || !child.taskRunning {
+		t.Fatalf("child session = %+v, want a running task", child)
+	}
+	child.started = time.Now().Add(-12 * time.Second)
+	m.switchSession(len(m.sessions) - 1)
+	m.relayout()
+	return m
+}
+
+// A child's delegated task runs outside the TUI turn loop, so the viewed child
+// sits in stateReady and the state-based gate skipped the working line
+// entirely. It must render on the child's own clock, tokens, and spinner.
+func TestFSActivityLineForViewedSubagentTask(t *testing.T) {
+	m := viewedRunningChild(t)
+
+	if m.state != stateReady {
+		t.Fatalf("state = %v, want stateReady: a delegated task never enters a streaming state", m.state)
+	}
+	out := ansi.Strip(m.View().Content)
+	for _, want := range []string{"12s", "↑1.2k ↓400 tokens", "esc to interrupt"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("working line missing %q in the viewed child:\n%s", want, out)
+		}
+	}
+	if !m.escStopsViewedChild() {
+		t.Error(`the line offers "esc to interrupt" but esc does not reach the child`)
+	}
+
+	// The tick loop must survive on the child's task alone, or the line freezes.
+	before := ansi.Strip(m.activityView())
+	ticked, cmd := m.Update(m.spinner.Tick())
+	m = ticked.(FSModel)
+	if cmd == nil {
+		t.Fatal("spinner tick loop stopped while the viewed child works")
+	}
+	if got := ansi.Strip(m.activityView()); got == before {
+		t.Errorf("spinner frame did not advance: still %q", got)
+	}
+
+	// The gate is the viewed child's own work, not "some agent is busy": the
+	// root shows its children as Task blocks, never as its own working line.
+	m.switchSession(0)
+	if m.viewedChildWorking() {
+		t.Error("root view counted a child's task as its own work")
+	}
+}
+
+// Enter queues into a working child, so the status line offers the stop and the
+// recall — naming esc, since ctrl+c arms the exit in this state.
+func TestFSStatusLineWhileViewedChildWorks(t *testing.T) {
+	m := viewedRunningChild(t)
+
+	if left := ansi.Strip(m.statusLine()); !strings.Contains(left, "esc: stop · enter: queue a message") {
+		t.Errorf("status line = %q, want the child's stop/queue hint", left)
+	}
+
+	m.cur().queued = []string{"also check the defaults"}
+	if left := ansi.Strip(m.statusLine()); !strings.Contains(left, "esc: stop · 1 queued · ↑: edit") {
+		t.Errorf("status line = %q, want the queued recall hint", left)
+	}
+
+	// A draft gives esc back to the two-press clear, so the hint must go too.
+	m.textarea.SetValue("wait")
+	left, stops := ansi.Strip(m.statusLine()), m.escStopsViewedChild()
+	if strings.Contains(left, "esc: stop") || stops {
+		t.Errorf("status line = %q (escStops=%v), want no stop hint while esc arms the clear", left, stops)
 	}
 }
 
