@@ -1,4 +1,3 @@
-pw code                                                                         
                                                                                 
 you                                                                             
                                                                                 
@@ -17,6 +16,7 @@ I'll guard the parse and return the error.
       + return cfg, nil                                                         
                                                                                 
   Searched for 2 patterns, read 1 file, ran 1 shell command                     
+
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────

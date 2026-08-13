@@ -1,5 +1,4 @@
 > add error handling to the config loader                                     
-      + if err != nil {                                                         
       +     return nil, err                                                     
       + }                                                                       
       + return cfg, nil                                                         
@@ -17,6 +16,7 @@
     echo "=== step 11 ==="; ls /workspaces/core/packages | wc -l;               
     echo "=== step 12 ==="; ls /workspaces/core/packages | wc -l;)              
     ⎿ 14                                                                        
+
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────

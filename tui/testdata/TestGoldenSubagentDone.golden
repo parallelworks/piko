@@ -1,4 +1,3 @@
-                                                                                
 you                                                                             
                                                                                 
 > add error handling to the config loader                                       
@@ -17,6 +16,7 @@ I'll guard the parse and return the error.
                                                                                 
   ● Task(audit the config loader)                                               
     ⎿ Done (3 tool uses · 4.2K total)                                           
+
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────

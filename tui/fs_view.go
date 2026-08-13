@@ -115,6 +115,10 @@ func (m FSModel) footerView() (string, int) {
 		if m.clearArmed {
 			b.WriteString(escAgainHintView(m.width) + "\n")
 		}
+		// Only pad when nothing above ended in a blank of its own.
+		if b.Len() == 0 {
+			b.WriteString("\n")
+		}
 		inputTop = strings.Count(b.String(), "\n")
 		b.WriteString(m.inputView() + "\n")
 		if m.switcherVisible() {

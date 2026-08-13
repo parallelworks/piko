@@ -1,5 +1,4 @@
 > add error handling to the config loader                                     
-log line 17                                                                     
                                                                                 
 log line 18                                                                     
                                                                                 
@@ -16,6 +15,7 @@ log line 23
 log line 24                                                                     
                                                                                 
 log line 25                                                                     
+                                                                                
                           Jump to bottom (ctrl+end) ↓ 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
