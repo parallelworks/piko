@@ -26,6 +26,10 @@ const (
 	maxCompactReserve = int64(100_000)
 	// compactSummaryMarker prefixes the synthetic summary message; lets sessions written before IsCompactSummary still be excluded from user counts.
 	compactSummaryMarker = "[Conversation summary from automatic compaction]"
+	// imagePartTokens is a flat per-image cost. Providers bill an image as vision
+	// tokens, not as the length of its base64 data URL, so measuring the payload
+	// would overstate one screenshot by three orders of magnitude.
+	imagePartTokens = int64(1_500)
 	// summaryResponseReserve leaves room for the summary the model writes back.
 	summaryResponseReserve = int64(8_000)
 	// minCompactInputTokens is the smallest input worth sending; below it the window cannot hold a summarization request at all.
@@ -196,11 +200,10 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 
 	recentStart := compactRecentStart(messages, msgStart, compactTailBudget(opts.ContextWindow, messages[msgStart:]))
 	oldMessages := messages[msgStart:recentStart]
-	recentMessages := messages[recentStart:]
+	recentMessages := preservedRecentMessages(messages, recentStart)
 	// Backtracking to keep an assistant tool call with all of its results only
 	// ever grows the tail, so one block can overshoot the budget on its own.
 	if protect := livePruneProtectTokens(opts.ContextWindow); estimateMessagesTokens(recentMessages) > protect {
-		recentMessages = slices.Clone(recentMessages)
 		pruneOldToolOutput(recentMessages, protect, livePruneEdgeBytes(opts.ContextWindow))
 	}
 	missingSkills := skillsMissingFromMessages(opts.ActiveSkills, recentMessages)
@@ -288,12 +291,85 @@ func estimateMessagesTokens(messages []parallelworks.ChatMessage) int64 {
 			}
 		}
 		total += estimateTextTokens(contentText(msg.Content))
+		total += imagePartTokens * countImageParts(msg.Content)
 		for _, call := range msg.ToolCalls {
 			total += estimateTextTokens(call.Function.Name)
 			total += estimateTextTokens(call.Function.Arguments)
 		}
 	}
 	return total
+}
+
+// preservedRecentMessages returns the tail compaction keeps, with the image
+// payloads of every message before the latest user turn replaced by a text
+// placeholder. Without this the summary reclaims only the text it replaced and
+// the images ride along into every later request.
+func preservedRecentMessages(messages []parallelworks.ChatMessage, recentStart int) []parallelworks.ChatMessage {
+	recent := slices.Clone(messages[recentStart:])
+	strip := min(max(latestUserTurnStart(messages)-recentStart, 0), len(recent))
+	for i := range recent[:strip] {
+		recent[i].Content = withoutImagePayloads(recent[i].Role, recent[i].Content)
+	}
+	return recent
+}
+
+// latestUserTurnStart is the index of the message opening the most recent user
+// turn, or len(messages) when the history holds no user message at all.
+func latestUserTurnStart(messages []parallelworks.ChatMessage) int {
+	for i, msg := range slices.Backward(messages) {
+		if msg.Role == "user" {
+			return i
+		}
+	}
+	return len(messages)
+}
+
+// withoutImagePayloads rewrites multimodal content so each image becomes a text
+// part naming where it came from. Text parts and their order are untouched, and
+// the result stays a parts array so tool results keep their multimodal shape.
+func withoutImagePayloads(role string, content any) any {
+	if !hasImagePart(content) {
+		return content
+	}
+	var parts []contentPart
+	forEachChatContentPart(content,
+		func(text string) {
+			if text != "" {
+				parts = append(parts, contentPart{Type: "text", Text: text})
+			}
+		},
+		func(url string) {
+			parts = append(parts, contentPart{Type: "text", Text: omittedImageNote(role, url)})
+		},
+	)
+	// Content the walker could make nothing of stays as it is: an empty parts
+	// array would be a message the provider rejects.
+	if len(parts) == 0 {
+		return content
+	}
+	return parts
+}
+
+func omittedImageNote(role, url string) string {
+	source := "Image"
+	switch role {
+	case "user":
+		source = "User-supplied image"
+	case "tool":
+		source = "Tool result image"
+	}
+	if data, ok := strings.CutPrefix(url, "data:"); ok {
+		if mime, _, found := strings.Cut(data, ";"); found && mime != "" {
+			source += " (" + mime + ")"
+		}
+	}
+	return "[" + source + " omitted from the compacted context.]"
+}
+
+func countImageParts(content any) int64 {
+	var count int64
+	forEachChatContentPart(content, func(string) {}, func(string) { count++ })
+	return count
 }
 
 func skillSafeSummaryMessages(messages []parallelworks.ChatMessage, records []SessionSkillActivation) []parallelworks.ChatMessage {

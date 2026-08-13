@@ -657,6 +657,159 @@ func TestEstimateMessagesTokensIncludesReplayedToolCalls(t *testing.T) {
 	}
 }
 
+func TestEstimateMessagesTokensCountsImageParts(t *testing.T) {
+	url := "data:image/png;base64," + strings.Repeat("A", 4_000)
+	typed := []parallelworks.ChatMessage{{
+		Role:    "user",
+		Content: []contentPart{{Type: "text", Text: "look"}, {Type: "image_url", ImageURL: &imageURLPart{URL: url}}},
+	}}
+	decoded := []parallelworks.ChatMessage{{
+		Role: "user",
+		Content: []any{
+			map[string]any{"type": "text", "text": "look"},
+			map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}},
+		},
+	}}
+	text := []parallelworks.ChatMessage{{Role: "user", Content: "look"}}
+
+	textOnly := estimateMessagesTokens(text)
+	for name, messages := range map[string][]parallelworks.ChatMessage{"contentPart": typed, "decoded": decoded} {
+		got := estimateMessagesTokens(messages)
+		if got != textOnly+imagePartTokens {
+			t.Errorf("%s estimate = %d, want %d (text %d plus one image)", name, got, textOnly+imagePartTokens, textOnly)
+		}
+	}
+}
+
+func summarizingServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(sseHandler(func(string) (int, string) {
+		return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"a fine summary\"}}]}\n\ndata: [DONE]\n\n"
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func imageDataURL() string {
+	return "data:image/png;base64," + strings.Repeat("A", 20_000)
+}
+
+// Compaction replaces the images of earlier turns with a text placeholder while
+// the latest turn keeps its own, so the freed context is real and the model can
+// still see what the user just sent.
+func TestCompactMessagesReplacesHistoricalUserImages(t *testing.T) {
+	url := imageDataURL()
+	messages := []parallelworks.ChatMessage{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "first question"},
+		{Role: "assistant", Content: "first answer"},
+		{Role: "assistant", Content: "thinking"},
+		{Role: "assistant", Content: "still thinking"},
+		{Role: "user", Content: []contentPart{
+			{Type: "text", Text: "what is in this diagram?"},
+			{Type: "image_url", ImageURL: &imageURLPart{URL: url}},
+		}},
+		{Role: "assistant", Content: "a flowchart"},
+		{Role: "user", Content: []contentPart{
+			{Type: "text", Text: "and this one?"},
+			{Type: "image_url", ImageURL: &imageURLPart{URL: url}},
+		}},
+		{Role: "assistant", Content: "a bar chart"},
+	}
+	windowStart := len(messages) - DefaultPreserveMessages
+
+	compacted, _, _, _, err := CompactMessages(
+		t.Context(), parallelworks.NewClient(summarizingServer(t).URL), "m", messages, CompactOptions{})
+	if err != nil {
+		t.Fatalf("CompactMessages: %v", err)
+	}
+
+	historical, latest := compacted[2], compacted[4]
+	if hasImagePart(historical.Content) {
+		t.Errorf("historical user image survived compaction: %#v", historical.Content)
+	}
+	if historical.Role != "user" {
+		t.Errorf("historical message role = %q, want user", historical.Role)
+	}
+	text := contentText(historical.Content)
+	if !strings.Contains(text, "what is in this diagram?") {
+		t.Errorf("historical text was dropped: %q", text)
+	}
+	if !strings.Contains(text, "[User-supplied image (image/png) omitted from the compacted context.]") {
+		t.Errorf("historical image placeholder missing: %q", text)
+	}
+	if !hasImagePart(latest.Content) {
+		t.Errorf("latest turn lost its image: %#v", latest.Content)
+	}
+
+	before := estimateMessagesTokens(messages[windowStart:])
+	after := estimateMessagesTokens(compacted[2:])
+	if after >= before {
+		t.Errorf("preserved window estimate %d -> %d, want a drop", before, after)
+	}
+	t.Logf("preserved window estimate %d -> %d", before, after)
+
+	if !hasImagePart(messages[windowStart].Content) {
+		t.Error("CompactMessages mutated the caller's messages")
+	}
+}
+
+// A rewritten tool result must stay a tool result: same role, same call id, and
+// still paired with the assistant message that requested it.
+func TestCompactMessagesReplacesHistoricalToolResultImage(t *testing.T) {
+	url := imageDataURL()
+	messages := []parallelworks.ChatMessage{
+		{Role: "system", Content: "sys"},
+		{Role: "user", Content: "first question"},
+		{Role: "assistant", Content: "first answer"},
+		{Role: "user", Content: "read the screenshot"},
+		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{
+			ID:       new("call-1"),
+			Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{"path":"shot.png"}`},
+		}}},
+		{Role: "tool", ToolCallID: new("call-1"), Content: []any{
+			map[string]any{"type": "text", "text": "Read image shot.png"},
+			map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}},
+		}},
+		{Role: "assistant", Content: "it shows a login form"},
+		{Role: "user", Content: "thanks"},
+		{Role: "assistant", Content: "anytime"},
+	}
+
+	compacted, _, _, _, err := CompactMessages(
+		t.Context(), parallelworks.NewClient(summarizingServer(t).URL), "m", messages, CompactOptions{})
+	if err != nil {
+		t.Fatalf("CompactMessages: %v", err)
+	}
+
+	// compactRecentStart pulls the assistant tool call in with its result, so the
+	// preserved window is [assistant call, tool result, assistant, user, assistant].
+	call, result := compacted[2], compacted[3]
+	if len(call.ToolCalls) != 1 || call.ToolCalls[0].ID == nil || *call.ToolCalls[0].ID != "call-1" {
+		t.Fatalf("assistant tool call was not preserved: %#v", call)
+	}
+	if result.Role != "tool" || result.ToolCallID == nil || *result.ToolCallID != "call-1" {
+		t.Fatalf("tool result identity changed: role %q, id %v", result.Role, result.ToolCallID)
+	}
+	if hasImagePart(result.Content) {
+		t.Errorf("historical tool result image survived compaction: %#v", result.Content)
+	}
+	text := contentText(result.Content)
+	if !strings.Contains(text, "Read image shot.png") {
+		t.Errorf("tool result text was dropped: %q", text)
+	}
+	if !strings.Contains(text, "[Tool result image (image/png) omitted from the compacted context.]") {
+		t.Errorf("tool result placeholder missing: %q", text)
+	}
+
+	before := estimateMessagesTokens(messages[4:])
+	after := estimateMessagesTokens(compacted[2:])
+	if after >= before {
+		t.Errorf("preserved window estimate %d -> %d, want a drop", before, after)
+	}
+	t.Logf("preserved window estimate %d -> %d", before, after)
+}
+
 // A subagent inherits the parent's catalog so its compaction threshold sizes
 // to its own model's window rather than the unknown-model default.
 func TestShareModelMetadataSeedsContextWindow(t *testing.T) {
