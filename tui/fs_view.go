@@ -98,11 +98,6 @@ func (m FSModel) footerView() (string, int) {
 		if m.scrolledUp() {
 			b.WriteString(m.jumpToBottomView() + "\n")
 		}
-		if m.activityVisible() {
-			// The pill's click target is footer line 0, so the blank follows it.
-			b.WriteString("\n" + m.activityView() + "\n\n")
-		}
-		b.WriteString(m.todoPanelView())
 		if m.searching {
 			b.WriteString(m.searchBarView())
 		}
@@ -111,7 +106,6 @@ func (m FSModel) footerView() (string, int) {
 		} else if m.filePickerActive() {
 			b.WriteString(renderFilePickerList(m.fileMatches, &m.filePicker, m.width))
 		}
-		b.WriteString(m.queuedView())
 		if m.clearArmed {
 			b.WriteString(escAgainHintView(m.width) + "\n")
 		}
@@ -128,7 +122,9 @@ func (m FSModel) footerView() (string, int) {
 		if m.scrolledUp() {
 			b.WriteString(m.jumpToBottomView() + "\n")
 		}
-		b.WriteString("\n" + m.shellActivityView() + "\n\n")
+		if b.Len() == 0 {
+			b.WriteString("\n")
+		}
 	}
 
 	if m.state == stateReady && m.showShortcuts {
@@ -419,16 +415,66 @@ func (m FSModel) searchBarView() string {
 	return slashCmdStyle.Render("search: ") + m.searchQuery + dimStyle.Render(pos+"  ↑/↓ next · esc close") + "\n"
 }
 
-func (m FSModel) queuedView() string {
-	if len(m.cur().queued) == 0 {
-		return ""
+// A queued message is styled like the sent one it becomes, so the indent is
+// the only thing marking it as still waiting.
+const queuedIndent = "  "
+
+// The queue renders above the composer while the turn streams above it, so a
+// pasted wall of text would push the running turn off screen; ↑ recalls it whole.
+const queuedPreviewRows = 6
+
+// activityLineVisible reports whether an activity line heads the tail, whether
+// it names the turn or a `!` shell command.
+func (m FSModel) activityLineVisible() bool {
+	return m.activityVisible() || m.state == stateShellExec
+}
+
+func (m FSModel) tailVisible() bool {
+	return m.activityLineVisible() || len(m.cur().queued) > 0 || m.todosVisible()
+}
+
+// tailLines renders the activity line, the plan, and the queue at the end of
+// the transcript. They are content lines owned by no transcriptItem, so none of
+// them can enter the conversation, take a tool ordinal, or pin as a header.
+// While the itemRows above leave room the tail hangs from the bottom of the
+// viewport; once they don't it follows the last item and scrolls away with it.
+func (m FSModel) tailLines(width, itemRows int) []string {
+	if !m.tailVisible() {
+		return nil
 	}
-	var b strings.Builder
-	for _, q := range m.cur().queued {
-		preview := strings.ReplaceAll(q, "\n", " ")
-		b.WriteString(dimStyle.Render("  ↳ "+preview) + "\n")
+	var activity string
+	switch {
+	case m.state == stateShellExec:
+		activity = m.shellActivityView()
+	case m.activityVisible():
+		activity = m.activityView()
 	}
-	return b.String()
+	s := m.cur()
+	var out []string
+	if len(s.items) > 0 {
+		out = append(out, "")
+	}
+	if activity != "" {
+		out = append(out, activity)
+	}
+	// No blank before the plan: its ⎿ hangs off the activity line.
+	out = append(out, m.todoPanelLines()...)
+	// No trailing blank: the row above the input box belongs to the footer.
+	for _, q := range s.queued {
+		if len(out) > 0 && out[len(out)-1] != "" {
+			out = append(out, "")
+		}
+		block := messageBandLines(q, width, queuedIndent, userBandStyle(), false)
+		if hidden := len(block) - queuedPreviewRows; hidden > 0 {
+			block = append(block[:queuedPreviewRows:queuedPreviewRows],
+				moreLinesNote(queuedIndent, hidden, ""))
+		}
+		out = append(out, block...)
+	}
+	if gap := m.vp.Height() - itemRows - len(out); gap > 0 {
+		out = append(make([]string, gap), out...)
+	}
+	return out
 }
 
 // switcherRow is one rendered line of the agent switcher: a session, or the
@@ -684,6 +730,10 @@ func (m FSModel) runningDot() string {
 func (m FSModel) inputView() string {
 	if isShellPrefix(m.textarea.Value()) {
 		m.textarea.SetPromptFunc(2, shellPromptFunc)
+	}
+	// Only over the default: the ask modal's prompt is more specific.
+	if len(m.cur().queued) > 0 && m.textarea.Placeholder == defaultPlaceholder {
+		m.textarea.Placeholder = queuedPlaceholder
 	}
 	body := m.textarea.View()
 	if m.selInput && m.selShown {

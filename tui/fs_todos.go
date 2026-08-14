@@ -3,7 +3,6 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -130,39 +129,39 @@ func renderTodoRow(r todoRow) string {
 	}
 }
 
+func (m FSModel) todosVisible() bool {
+	return !m.todosHidden && len(m.cur().todos) > 0
+}
+
 // Capped at a fraction of the screen so a long plan cannot crowd out the transcript.
-func (m FSModel) todoPanelView() string {
-	if m.todosHidden {
-		return ""
+func (m FSModel) todoPanelLines() []string {
+	if !m.todosVisible() {
+		return nil
 	}
-	rows := m.cur().todos
-	if len(rows) == 0 {
-		return ""
-	}
-	visible, hiddenDone, hiddenOther := todoWindow(rows, min(todoPanelRows, max(m.height/4, 3)))
+	visible, hiddenDone, hiddenOther := todoWindow(m.cur().todos, min(todoPanelRows, max(m.height/4, 3)))
 
 	// Only drawn when there is an activity line above for the plan to hang from.
 	lead := todoRowIndent
-	if m.activityVisible() {
+	if m.activityLineVisible() {
 		lead = todoIndent + toolGutterStyle.Render("⎿") + " "
 	}
 
-	var b strings.Builder
+	var out []string
 	for i, r := range visible {
 		prefix := todoRowIndent
 		if i == 0 {
 			prefix = lead
 		}
-		b.WriteString(ansi.Truncate(prefix+renderTodoRow(r), m.lineW(), "…") + "\n")
+		out = append(out, ansi.Truncate(prefix+renderTodoRow(r), m.lineW(), "…"))
 	}
 	if hidden := hiddenDone + hiddenOther; hidden > 0 {
 		summary := fmt.Sprintf("… +%d completed", hiddenDone)
 		if hiddenOther > 0 {
 			summary = fmt.Sprintf("… +%d more", hidden)
 		}
-		b.WriteString(todoRowIndent + dimStyle.Render(summary) + "\n")
+		out = append(out, todoRowIndent+dimStyle.Render(summary))
 	}
-	return b.String() + "\n"
+	return out
 }
 
 // RenderTodoLines renders a TodoWrite call as plain checkbox rows, for -p output.

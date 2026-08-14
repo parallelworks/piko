@@ -1,4 +1,3 @@
-you                                                                             
                                                                                 
 > add error handling to the config loader                                       
                                                                                 
@@ -13,9 +12,10 @@ I'll guard the parse and return the error.
       +     return nil, err                                                     
       + }                                                                       
       + return cfg, nil                                                         
-    ✔ Inspect the failed job
-    ■ Reproducing the failing test
-    □ Open a PR
+                                                                                
+    ✔ Inspect the failed job                                                    
+    ■ Reproducing the failing test                                              
+    □ Open a PR                                                                 
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

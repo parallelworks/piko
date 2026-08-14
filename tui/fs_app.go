@@ -123,6 +123,8 @@ type FSModel struct {
 	plainFull     []string     // ANSI-stripped untruncated lines, for selection copy
 	lineLinks     [][]linkSpan // per-line OSC 8 hyperlink column spans
 	lineOwner     []int        // per content line → items index (-1 for blank separators)
+	tailStart     int          // first content line of the live tail, which follows the items
+	tailRendered  []string     // its last render, to skip the repaint when nothing changed
 
 	footerCache string // footer rendered once by relayout, reused by View
 	reflowGen   int    // guards debounced resize reflows against stale timers
@@ -1455,6 +1457,12 @@ func (m *FSModel) repaintItem(target transcriptItem) bool {
 	if len(rendered) != end-start {
 		return false
 	}
+	m.writeContentLines(start, rendered)
+	m.applyOverlays()
+	return true
+}
+
+func (m *FSModel) writeContentLines(start int, rendered []string) {
 	maxW := m.lineW()
 	for i, ln := range rendered {
 		m.plainFull[start+i] = ansi.Strip(ln)
@@ -1463,6 +1471,21 @@ func (m *FSModel) repaintItem(target transcriptItem) bool {
 		m.plainLines[start+i] = ansi.Strip(ln)
 		m.lineLinks[start+i] = extractLinkSpans(ln)
 	}
+}
+
+// repaintTail re-renders the live tail in place, sparing the transcript a
+// rebuild per spinner tick. Reports false (caller rebuilds) when its line count
+// changed; a stale tail is cheaper than rebuilding under an open search bar.
+func (m *FSModel) repaintTail() bool {
+	tail := m.tailLines(m.contentWidth(), m.tailStart)
+	if len(tail) != len(m.tailRendered) || m.tailStart+len(tail) > len(m.baseLines) {
+		return false
+	}
+	if len(tail) == 0 || m.searching || slices.Equal(tail, m.tailRendered) {
+		return true
+	}
+	m.tailRendered = tail
+	m.writeContentLines(m.tailStart, tail)
 	m.applyOverlays()
 	return true
 }
@@ -1474,19 +1497,18 @@ func (m *FSModel) rebuild() {
 	s.collapse.applyTo(s.items, !m.verbose)
 	w := m.contentWidth()
 	lines, owners := renderItemLines(m.cur().items, w)
+	m.tailStart = len(lines)
+	m.tailRendered = m.tailLines(w, m.tailStart)
+	for range m.tailRendered {
+		owners = append(owners, -1)
+	}
+	lines = append(lines, m.tailRendered...)
 	m.lineOwner = owners
-	maxW := m.lineW()
 	m.baseLines = make([]string, len(lines))
 	m.plainLines = make([]string, len(lines))
 	m.plainFull = make([]string, len(lines))
 	m.lineLinks = make([][]linkSpan, len(lines))
-	for i, ln := range lines {
-		m.plainFull[i] = ansi.Strip(ln)
-		ln = ansi.Truncate(ln, maxW, "…")
-		m.baseLines[i] = ln
-		m.plainLines[i] = ansi.Strip(ln)
-		m.lineLinks[i] = extractLinkSpans(ln)
-	}
+	m.writeContentLines(0, lines)
 	m.refreshSearch()
 	m.applyOverlays()
 }
@@ -1579,10 +1601,22 @@ func (m *FSModel) relayout() {
 		m.inputBoxTop = m.vp.Height() + inputTop
 		m.inputBoxLines = lipgloss.Height(m.textarea.View())
 	}
+	// After the height, which the tail hangs from. Refreshed here so the dozens of
+	// sites mutating the queue or the spinner need not each remember to.
+	frozen := m.transcriptFrozen()
+	off := m.vp.YOffset()
+	if !m.repaintTail() {
+		m.rebuild()
+	}
 	// While the settings menu (or the slash palette / @ picker) is up the transcript
 	// is frozen: skip the bottom-pin so the growing footer covers the bottom rows
 	// without scrolling the chat the user was reading. Pinning resumes on close.
-	if m.follow && !m.transcriptFrozen() {
+	switch {
+	case frozen:
+		// The refresh above pushes content through applyOverlays, which pins the
+		// bottom itself; put the offset back so a spinner tick can't unfreeze it.
+		m.vp.SetYOffset(off)
+	case m.follow:
 		m.vp.GotoBottom()
 	}
 }

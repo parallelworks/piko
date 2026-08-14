@@ -171,11 +171,14 @@ func TestTodoWindowKeepsShortListWhole(t *testing.T) {
 	}
 }
 
+// todoPanel joins the panel's rows for the substring assertions below.
+func todoPanel(m FSModel) string { return strings.Join(m.todoPanelLines(), "\n") }
+
 func TestTodoPanelView(t *testing.T) {
 	m := FSModel{width: 60, height: 24}
 	m.sessions = []*agentSession{{todos: firstTodos(threeTodos)}}
 
-	got := ansi.Strip(m.todoPanelView())
+	got := ansi.Strip(todoPanel(m))
 	for _, want := range []string{"✔ Inspect the failed job", "■ Reproducing the failing test", "□ Open a PR"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("panel missing %q:\n%s", want, got)
@@ -183,7 +186,7 @@ func TestTodoPanelView(t *testing.T) {
 	}
 
 	m.todosHidden = true
-	if m.todoPanelView() != "" {
+	if len(m.todoPanelLines()) != 0 {
 		t.Error("ctrl+t should hide the panel")
 	}
 }
@@ -193,7 +196,7 @@ func TestTodoPanelViewLeavesTheTickUnscored(t *testing.T) {
 	m := FSModel{width: 60, height: 24}
 	m.sessions = []*agentSession{{todos: firstTodos(threeTodos)}}
 
-	got := m.todoPanelView()
+	got := todoPanel(m)
 	tick := strings.Index(got, todoBoxDone)
 	strike := strings.Index(got, "9m") // SGR 9 opens strikethrough
 	if tick < 0 || strike < 0 {
@@ -218,7 +221,7 @@ func TestTodoPanelViewGutterFollowsTheActivityLine(t *testing.T) {
 		{stateReady, false},
 	} {
 		m.state = tc.state
-		got := ansi.Strip(m.todoPanelView())
+		got := ansi.Strip(todoPanel(m))
 		if strings.Contains(got, "⎿") != tc.want {
 			t.Errorf("state %v: gutter present = %v, want %v:\n%s", tc.state, !tc.want, tc.want, got)
 		}
@@ -253,7 +256,7 @@ func TestTodoPanelViewSummaryNamesCompletedRows(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := FSModel{width: 60, height: 40}
 			m.sessions = []*agentSession{{todos: tc.rows}}
-			if got := ansi.Strip(m.todoPanelView()); !strings.Contains(got, tc.want) {
+			if got := ansi.Strip(todoPanel(m)); !strings.Contains(got, tc.want) {
 				t.Errorf("want %q:\n%s", tc.want, got)
 			}
 		})
@@ -268,7 +271,7 @@ func TestTodoPanelViewNotesTruncation(t *testing.T) {
 	m := FSModel{width: 60, height: 40}
 	m.sessions = []*agentSession{{todos: rows}}
 
-	if got := ansi.Strip(m.todoPanelView()); !strings.Contains(got, "… +6 more") {
+	if got := ansi.Strip(todoPanel(m)); !strings.Contains(got, "… +6 more") {
 		t.Errorf("panel should note the elided rows:\n%s", got)
 	}
 }
@@ -282,7 +285,7 @@ func TestTodoPanelViewShrinksOnShortScreens(t *testing.T) {
 	m := FSModel{width: 60, height: 10}
 	m.sessions = []*agentSession{{todos: rows}}
 
-	if got := strings.Count(m.todoPanelView(), "\n"); got > 5 {
+	if got := len(m.todoPanelLines()); got > 5 {
 		t.Errorf("panel used %d lines of a 10-row screen", got)
 	}
 }

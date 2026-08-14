@@ -13,11 +13,14 @@ import (
 const (
 	minInputHeight = 1
 	maxInputHeight = 10
+
+	defaultPlaceholder = "Type a message (or /help for commands)..."
+	queuedPlaceholder  = "Press up to edit queued messages"
 )
 
 func newInputTextarea() textarea.Model {
 	ta := textarea.New()
-	ta.Placeholder = "Type a message (or /help for commands)..."
+	ta.Placeholder = defaultPlaceholder
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 0
 	// Sized by visual rows, so soft-wrapped pastes expand the input too.

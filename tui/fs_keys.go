@@ -429,7 +429,6 @@ func (m *FSModel) recallQueuedToInput() bool {
 	}
 	m.textarea.SetValue(s.queued[len(s.queued)-1])
 	s.queued = s.queued[:len(s.queued)-1]
-	m.rebuild()
 	return true
 }
 
@@ -1064,7 +1063,7 @@ func (m *FSModel) resetAsk() {
 	m.askOther = false
 	m.askChat = false
 	m.askFeedback = false
-	m.textarea.Placeholder = "Type a message (or /help for commands)..."
+	m.textarea.Placeholder = defaultPlaceholder
 }
 
 // pickerBinding supplies the per-picker semantics that handlePickerKey layers on
