@@ -135,7 +135,7 @@ func renderMarkdownUncached(content string, width int) string {
 	if r == nil {
 		return content
 	}
-	rendered, err := r.Render(wrapFencedCode(escapeRawHTML(content), width))
+	rendered, err := r.Render(wrapFencedCode(escapeRawHTML(unicodeMath(content)), width))
 	if err != nil {
 		return content
 	}
@@ -205,23 +205,26 @@ func escapeRawHTML(content string) string {
 	})
 }
 
+// copyCodeSpan copies the inline code span starting at i verbatim. A span runs
+// to a matching backtick run; an unmatched run is literal text.
+func copyCodeSpan(b *strings.Builder, line string, i int) int {
+	n := 0
+	for i+n < len(line) && line[i+n] == '`' {
+		n++
+	}
+	if idx := strings.Index(line[i+n:], line[i:i+n]); idx >= 0 {
+		b.WriteString(line[i : i+n+idx+n])
+		return i + n + idx + n
+	}
+	b.WriteString(line[i : i+n])
+	return i + n
+}
+
 func escapeRawHTMLLine(b *strings.Builder, line string) {
 	for i := 0; i < len(line); {
 		switch line[i] {
 		case '`':
-			// An inline code span runs to a matching backtick run; its contents
-			// stay verbatim, and an unmatched run is literal text.
-			n := 0
-			for i+n < len(line) && line[i+n] == '`' {
-				n++
-			}
-			if idx := strings.Index(line[i+n:], line[i:i+n]); idx >= 0 {
-				b.WriteString(line[i : i+n+idx+n])
-				i += n + idx + n
-			} else {
-				b.WriteString(line[i : i+n])
-				i += n
-			}
+			i = copyCodeSpan(b, line, i)
 		case '<':
 			if autolinkStart.MatchString(line[i:]) || (i > 0 && line[i-1] == '\\') {
 				b.WriteByte('<')
