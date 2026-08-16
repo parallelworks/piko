@@ -123,6 +123,18 @@ type Agent struct {
 	subagentEmit     func(AgentStreamEvent) bool // funnels subagent progress onto the active turn's channel, false = teardown dropped it; guarded (background children read it after the turn)
 	uiSend           func(any) bool              // out-of-band delivery to the TUI (prog.Send); set once before any turn runs
 	askUser          AskUserFunc
+	approvePlan      PlanApprovalFunc
+
+	// planMu guards planPath: the TUI goroutine assigns it while rebuilding the
+	// system prompt, and the turn goroutine reads it from ExitPlanMode.
+	planMu   sync.Mutex
+	planPath string
+	// planPetName is the plan file's unique suffix, generated once so renaming
+	// the readable half keeps the same file identity.
+	planPetName string
+	// planUnnamed marks a path assigned before the first request existed, so it
+	// is re-derived (and the file renamed) once there is something to name it after.
+	planUnnamed bool
 
 	turnMu   sync.Mutex
 	turnDone chan struct{} // closed when the active turn goroutine exits; gates the next turn
@@ -284,6 +296,18 @@ func NewAgent(cfg AgentConfig) *Agent {
 		approvedReadDirs:  nonNilDirSet(approvedDirSet(cfg.AddDirs)),
 		approvedWriteDirs: map[string]bool{},
 	}
+	// The plan directory sits outside the workspace, so without this every plan
+	// write would raise an out-of-workspace confirmation the user never asked for.
+	if dir, err := PlanDir(); err == nil {
+		canon := canonicalizePath(dir)
+		a.approvedReadDirs[canon] = true
+		// Writing there is the session root's: a child cannot leave plan mode, and
+		// pre-approving it would let one overwrite the plan under review with no
+		// prompt at all.
+		if cfg.SubagentDepth == 0 {
+			a.approvedWriteDirs[canon] = true
+		}
+	}
 	a.usage.SetContextLimit(defaultContextWindow, true)
 
 	// Servers connect later via ConnectMCP so startup never blocks; failures
@@ -307,11 +331,14 @@ func NewAgent(cfg AgentConfig) *Agent {
 		}
 	}
 
+	approvePlan, savePlan := a.planToolHooks()
 	a.tools = NewToolRegistry(ToolRegistryConfig{
 		Workspace:         cfg.Workspace,
 		Engine:            a.engine,
 		ConfirmDangerous:  cfg.ConfirmDangerous,
 		AskUser:           cfg.AskUser,
+		ApprovePlan:       approvePlan,
+		SavePlan:          savePlan,
 		Skills:            cfg.Skills,
 		SkillRuntime:      skillRuntime,
 		DisableSkillShell: cfg.DisableSkillShell,
@@ -1287,6 +1314,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		// task_id or prompted from the switcher) sees the root's current tools.
 		a.rebuildTools()
 	}
+	a.namePlanFile(ctx, userPrompt)
 	a.iterations = 0
 	a.stopHookActive = false
 	a.consecStopBlocks = 0
@@ -2370,6 +2398,32 @@ func (a *Agent) PermissionModeString() string {
 func (a *Agent) CyclePermissionMode(ctx context.Context) string {
 	oldMode := a.engine.Mode()
 	mode := a.engine.CycleMode()
+	a.recordModeChange(ctx, oldMode, mode)
+	return mode.String()
+}
+
+// SetPermissionModeByName moves to a named mode; an unknown name is ignored.
+func (a *Agent) SetPermissionModeByName(ctx context.Context, mode string) {
+	if parsed, ok := permissions.ParseMode(mode); ok {
+		a.SetPermissionMode(ctx, parsed)
+	}
+}
+
+// SetPermissionMode moves the session to a specific mode, as approving a plan
+// does.
+func (a *Agent) SetPermissionMode(ctx context.Context, mode permissions.Mode) {
+	oldMode := a.engine.Mode()
+	if oldMode == mode {
+		return
+	}
+	a.engine.SetMode(mode)
+	a.recordModeChange(ctx, oldMode, mode)
+}
+
+// recordModeChange is the bookkeeping a mode change owes however it was made:
+// persisted as the last chosen mode, system prompt rebuilt across a plan-mode
+// boundary, the model told where it landed, hooks told.
+func (a *Agent) recordModeChange(ctx context.Context, oldMode, mode permissions.Mode) {
 	a.persistGlobal(func() { SaveLastPermissionMode(mode.String()) })
 	if oldMode == permissions.ModePlan || mode == permissions.ModePlan {
 		a.rebuildSystemPrompt(ctx)
@@ -2377,7 +2431,6 @@ func (a *Agent) CyclePermissionMode(ctx context.Context) string {
 	a.queueModeNotice(mode)
 	// HookString so old/new match the envelope's permission_mode spelling.
 	a.notifyConfigChange("permission_mode", "permissionMode", oldMode.HookString(), mode.HookString())
-	return mode.String()
 }
 
 func modeNoticeText(mode permissions.Mode) string {
@@ -2610,7 +2663,7 @@ func (a *Agent) SetReduceMotion(enabled bool) {
 // rebuildSystemPrompt regenerates the system prompt from current settings,
 // replacing the existing system message in place (or prepending one if absent).
 func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
-	prompt := BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools(), a.skillsSnapshot(), a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix
+	prompt := BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), a.skillsSnapshot(), a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix
 	a.messagesMu.Lock()
 	if len(a.messages) > 0 && a.messages[0].Role == "system" {
 		a.messages[0].Content = prompt
@@ -2655,9 +2708,10 @@ func (a *Agent) SetUISend(send func(any) bool) {
 
 // SetInteractiveCallbacks sets the confirmation and user-input callbacks.
 // These are set separately because they may reference the agent itself.
-func (a *Agent) SetInteractiveCallbacks(confirm func(command, reason string) (allowed bool, feedback string), ask AskUserFunc) {
+func (a *Agent) SetInteractiveCallbacks(confirm func(command, reason string) (allowed bool, feedback string), ask AskUserFunc, approvePlan PlanApprovalFunc) {
 	a.confirmDangerous = confirm
 	a.askUser = ask
+	a.approvePlan = approvePlan
 	a.rebuildTools()
 }
 
@@ -2692,11 +2746,14 @@ func (a *Agent) rebuildTools() {
 	a.mcpMu.Lock()
 	defer a.mcpMu.Unlock()
 	prev := a.tools
+	approvePlan, savePlan := a.planToolHooks()
 	a.tools = NewToolRegistry(ToolRegistryConfig{
 		Workspace:         a.workspace,
 		Engine:            a.engine,
 		ConfirmDangerous:  a.confirm,
 		AskUser:           a.askUser,
+		ApprovePlan:       approvePlan,
+		SavePlan:          savePlan,
 		Skills:            skills,
 		SkillRuntime:      a.skillRuntime,
 		DisableSkillShell: a.disableSkillShell,
@@ -3377,6 +3434,10 @@ func (a *Agent) sessionHeader() *Session {
 func (a *Agent) SeedSessionHeader(session *Session) {
 	a.session = session
 	a.headerSaved = true
+	// The plan file is part of the conversation's identity: adopting a header
+	// without it leaves the session planning into whatever path this process
+	// assigned before it knew which conversation it had.
+	a.adoptPlanFile(session.PlanPath)
 }
 
 // HasSavedSession reports whether the current session has a file on disk.
@@ -3484,7 +3545,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 		a.SetModel(session.Model)
 	}
 	a.setToolsDisabled(a.disableToolsCfg)
-	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix}
+	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix}
 	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.messagesMu.Unlock()

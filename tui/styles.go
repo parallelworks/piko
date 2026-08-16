@@ -44,4 +44,8 @@ var (
 				Border(lipgloss.RoundedBorder()).
 				BorderForeground(lipgloss.Color("12")).
 				Padding(0, 1)
+
+	// Border around a decided plan in the transcript: the same accent box as a
+	// focused field, so it reads as the object the approval pane showed.
+	planBoxStyle = searchBoxFocusedStyle
 )

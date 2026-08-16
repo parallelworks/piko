@@ -528,7 +528,7 @@ func TestRebuildSystemPromptKeepsChildSuffix(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SubagentDepth: 1})
 	a.systemPromptSuffix = "\n\n# Your specialization\naudit things"
-	a.SetSystemPrompt(BuildSystemPrompt(t.Context(), a.workspace, permissions.ModeBypass, a.tools, a.skillsSnapshot(), false) + a.systemPromptSuffix)
+	a.SetSystemPrompt(BuildSystemPrompt(t.Context(), a.workspace, permissions.ModeBypass, "", a.tools, a.skillsSnapshot(), false) + a.systemPromptSuffix)
 	a.rebuildSystemPrompt(t.Context())
 	a.messagesMu.Lock()
 	prompt := contentText(a.messages[0].Content)

@@ -26,6 +26,9 @@ type Session struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	Model     string    `json:"model"`
 	Workspace string    `json:"workspace"`
+	// PlanPath is this session's plan file. It rides the header so a resumed
+	// session reuses the file it was planning into instead of minting a second.
+	PlanPath string `json:"plan_path,omitempty"`
 	// Set only on subagent transcripts (stored under the parent session's
 	// directory): the task label and the agent type that spawned the child.
 	Description string `json:"description,omitempty"`

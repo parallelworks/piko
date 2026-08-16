@@ -177,6 +177,12 @@ func (s *stubAgent) CyclePermissionMode(context.Context) string {
 	s.mode = m.Cycle().String()
 	return s.mode
 }
+
+func (s *stubAgent) SetPermissionModeByName(_ context.Context, mode string) {
+	if _, ok := permissions.ParseMode(mode); ok {
+		s.mode = mode
+	}
+}
 func (s *stubAgent) NotifyIdle()                              {}
 func (s *stubAgent) AttributionEnabled() bool                 { return s.attribution }
 func (s *stubAgent) SetAttribution(_ context.Context, v bool) { s.attribution = v }

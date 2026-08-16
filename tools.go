@@ -75,6 +75,8 @@ type ToolRegistryConfig struct {
 	Engine            *permissions.Engine
 	ConfirmDangerous  func(command, reason string) (allowed bool, feedback string)
 	AskUser           AskUserFunc
+	ApprovePlan       PlanApprovalFunc
+	SavePlan          func(plan string) (path string, err error)
 	Skills            map[string]Skill
 	SkillRuntime      *SkillRuntime
 	DisableSkillShell bool
@@ -144,6 +146,9 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	r.register(&GlobTool{workspace: cfg.Workspace})
 	r.register(&GrepTool{workspace: cfg.Workspace})
 	r.register(&AskUserTool{askUser: cfg.AskUser})
+	if cfg.SavePlan != nil {
+		r.register(&ExitPlanModeTool{engine: cfg.Engine, approve: cfg.ApprovePlan, savePlan: cfg.SavePlan})
+	}
 	r.register(&TodoWriteTool{})
 	r.register(&WebFetchTool{})
 	if hasModelInvocableSkill(cfg.Skills) {
@@ -184,6 +189,9 @@ func (r *ToolRegistry) inheritRuntimeState(prev *ToolRegistry) {
 
 // tool returns the registered tool by name under the registry lock, or nil.
 func (r *ToolRegistry) tool(name string) ToolImpl {
+	if r == nil {
+		return nil
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	return r.tools[name]
@@ -225,8 +233,12 @@ func (r *ToolRegistry) ToolHeaders() map[string]tui.ToolHeader {
 	return out
 }
 
-// has reports whether a tool is registered, under the registry lock.
+// has reports whether a tool is registered, under the registry lock. A nil
+// registry is a session with no tools at all, not a programming error.
 func (r *ToolRegistry) has(name string) bool {
+	if r == nil {
+		return false
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	_, ok := r.tools[name]

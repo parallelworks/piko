@@ -208,6 +208,31 @@ func (a *askAnswerItem) render(int) []string {
 	return []string{header, line}
 }
 
+// planItem renders a plan the user has decided on. The body is markdown the
+// model wrote, boxed rather than gutter-marked like a tool result: a plan is a
+// document, and the border is what makes it read as one.
+type planItem struct {
+	plan string
+	// lines is the last render, kept because RenderMarkdown's memo is keyed by
+	// one width: a plan asking for its inner width flushes what the assistant
+	// items rendered at the outer one, and re-rendering both on every rebuild is
+	// the cost. Invalidated by width, and by replacePlanItem on a ctrl+g edit.
+	lines []string
+	width int
+}
+
+func (p *planItem) render(width int) []string {
+	if p.lines != nil && p.width == width {
+		return p.lines
+	}
+	// Two border columns plus a padding column each side; the box must stay
+	// inside lineW, which truncates every transcript line.
+	body := RenderMarkdown(p.plan, max(width-4, 20))
+	boxed := planBoxStyle.Width(max(width, 20)).Render(strings.TrimRight(body, "\n"))
+	p.lines, p.width = strings.Split(boxed, "\n"), width
+	return p.lines
+}
+
 // shellEchoItem is the `! command` line echoed when a shell shortcut runs.
 type shellEchoItem struct{ command string }
 
@@ -402,6 +427,9 @@ type toolItem struct {
 	// hookModified marks args rewritten by a PreToolUse hook, so the displayed
 	// call is visibly not what the model originally sent.
 	hookModified bool
+	// planFile marks a write to the harness's own plan file, whose diff the plan
+	// block below it repeats in full.
+	planFile bool
 	// startLine is the 1-based file line the diff begins at (0 = unknown → no gutter).
 	startLine int
 	// rows is argRows' last answer, valid for the width and the args it wrapped.
@@ -416,21 +444,28 @@ func (t *toolItem) canCollapse(width int) bool { return t.collapsible(width) }
 
 func (t *toolItem) render(width int) []string {
 	// An edit renders its whole diff, collapsed or not: ctrl+o is a transcript-wide
-	// mode, so hiding the change behind it expands everything else too.
+	// mode, so hiding the change behind it expands everything else too. The plan
+	// file is the exception, and stays folded until asked for: during review the
+	// plan block below prints the same content, and during implementation the
+	// user is reading code changes, not the agent's plan bookkeeping.
 	var diff []string
+	edited := false
 	if d := renderEditDiff(t.name, t.args, width, t.startLine); d != "" {
-		diff = strings.Split(d, "\n")
+		edited = true
+		if !t.planFile || !t.collapsed {
+			diff = strings.Split(d, "\n")
+		}
 	}
 
 	out := t.headerLines(width)
 	if t.hookModified {
 		out[len(out)-1] += dimStyle.Render(" (args rewritten by hook)")
 	}
-	if t.done && len(diff) > 0 {
+	if t.done && edited {
 		out = append(out, t.resultGutter()+t.editOutcome())
 	}
 	out = append(out, diff...)
-	if t.done && len(diff) == 0 {
+	if t.done && !edited {
 		// A tool kept out of rollups is kept out because its body is the point,
 		// and a failure's body is the point too. Everything else collapses to its
 		// summary and shows full output only under ctrl+o.
@@ -786,10 +821,11 @@ func (t *toolItem) collapsible(width int) bool {
 	if t.headerCapped(width) {
 		return true
 	}
-	// An edit already shows its whole diff, so a toggle would reveal nothing. Answered by
+	// An edit already shows its whole diff, so a toggle would reveal nothing —
+	// except a plan save, which is the one edit that renders folded. Answered by
 	// name because this is on the click path, where rendering one to check costs ~600ms.
 	if editDiffTool(t.name) {
-		return false
+		return t.planFile
 	}
 	if !t.done || strings.TrimSpace(t.result) == "" {
 		return false

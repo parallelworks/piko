@@ -29,6 +29,7 @@ const (
 	stateLoadingModels
 	stateAskUser
 	stateConfirm
+	statePlanApprove
 	stateSessionSelect
 	stateSettings
 	stateLoadingPrompt // an MCP prompt command is being rendered server-side
@@ -37,6 +38,17 @@ const (
 	stateHooksSelect
 	stateEffortSelect
 )
+
+// agentModalOpen reports whether a prompt the agent raised owns the footer.
+// Resetting the state under one orphans its response channel, which wedges every
+// later prompt, so callers leave the state alone while it is up.
+func agentModalOpen(s agentState) bool {
+	switch s {
+	case stateConfirm, stateAskUser, statePlanApprove:
+		return true
+	}
+	return false
+}
 
 // modalOpen reports whether a user-opened modal owns the screen.
 func modalOpen(s agentState) bool {
@@ -93,6 +105,9 @@ type AgentRunner interface {
 	PermissionModeString() string
 	// CyclePermissionMode advances to the next permission mode.
 	CyclePermissionMode(ctx context.Context) string
+	// SetPermissionModeByName moves to a named mode, as approving a plan does.
+	// An unknown name is ignored.
+	SetPermissionModeByName(ctx context.Context, mode string)
 	// NotifyIdle fires the idle_prompt notification hook after the UI has sat
 	// ready with no input for a while.
 	NotifyIdle()
@@ -285,6 +300,7 @@ type Config struct {
 	ResumeHistory bool               // render the agent's loaded conversation on start
 	Banner        string             // re-shown on /clear
 	Workspace     string             // workspace root, for resolving edited-file paths to line numbers
+	PlanDir       string             // where plans are saved, so a plan save isn't printed twice
 	InitialPrompt string             // auto-submitted as the first user turn (--agent initialPrompt)
 }
 

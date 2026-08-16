@@ -12,9 +12,12 @@ func TestIsPlanFile(t *testing.T) {
 		"Plan.MD":          true,
 		"docs/plans/v2.md": true,
 		"plans/x.md":       true,
-		"src/plan.go":      false,
-		"README.md":        false,
-		"":                 false,
+		// The absolute form the harness hands the model; a plan file it cannot
+		// write is a plan mode that cannot save anything.
+		"/home/dev/.local/state/pw/plans/add-gzip-20260810.md": true,
+		"src/plan.go": false,
+		"README.md":   false,
+		"":            false,
 	}
 	for p, want := range cases {
 		if got := isPlanFile(p); got != want {

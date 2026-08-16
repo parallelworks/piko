@@ -27,6 +27,7 @@ type FSModel struct {
 	ctx       context.Context
 	banner    string
 	workspace string
+	planDir   string
 
 	shellCancel  context.CancelFunc // cancels the in-flight `!` shell command, if any
 	shellCommand string             // the `!` command currently running, for the activity line
@@ -96,6 +97,13 @@ type FSModel struct {
 	// it is shown once the dialog resolves rather than stealing (and orphaning)
 	// the dialog's footer.
 	pendingAsk *AskUserRequestMsg
+
+	plan planReview
+	// pendingPlan holds an approval that arrived while a dialog owned the footer.
+	pendingPlan *PlanRequestMsg
+	// planRestarting marks an approved plan whose /clear is still draining, so an
+	// interrupt in that window cancels the restart instead of being swallowed by it.
+	planRestarting bool
 
 	searching     bool
 	searchQuery   string
@@ -215,6 +223,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		ctx:           cfg.Ctx,
 		banner:        cfg.Banner,
 		workspace:     cfg.Workspace,
+		planDir:       cfg.PlanDir,
 		state:         initialState,
 		sessionPicker: picker,
 		spinner:       sp,
@@ -316,6 +325,16 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		// The plan pane's last row is a live field like any other, so a pasted
+		// note belongs to it rather than to the composer behind the pane.
+		if m.state == statePlanApprove {
+			if !m.plan.onFeedbackRow() {
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.plan.feedback, cmd = m.plan.feedback.Update(msg)
+			return m, cmd
+		}
 		if m.state != stateReady && m.state != stateStreaming && m.state != stateToolExec && (m.state != stateAskUser || !m.askOther) {
 			return m, nil
 		}
@@ -382,6 +401,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if p := m.sessionPicker; p != nil {
 				p.previewWidth = 0
 			}
+			// Same debounce for the plan pane: re-running glamour on every
+			// intermediate width during a drag is what the reflow tick avoids.
+			m.plan.width = 0
 		}
 		return m, nil
 
@@ -425,7 +447,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.rebuild()
 				}
 			}
-			if m.confirm.ch == nil && (len(m.confirmQueue) > 0 || m.pendingAsk != nil) && m.confirmTakeoverSafe() {
+			if m.confirm.ch == nil && (len(m.confirmQueue) > 0 || m.pendingAsk != nil || m.pendingPlan != nil) && m.confirmTakeoverSafe() {
 				// A confirm or question that queued behind a modal replays once the
 				// modal closes; its requester is still blocked on the answer.
 				model, show := m.nextConfirm()
@@ -477,7 +499,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Resetting the state would orphan its channel and wedge every later
 		// prompt, so leave a live modal in place — the session state above still
 		// updates either way.
-		if m.isActive(msg.session) && m.state != stateConfirm && m.state != stateAskUser {
+		if m.isActive(msg.session) && !agentModalOpen(m.state) {
 			m.state = stateStreaming
 			s.turnStart = time.Now()
 			m.repaintedThisTurn = false
@@ -492,7 +514,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.activity = "responding"
 		m.appendStreamTo(s, msg.Content)
 		if m.isActive(msg.Session) {
-			if m.state != stateConfirm && m.state != stateAskUser {
+			if !agentModalOpen(m.state) {
 				m.state = stateStreaming
 			}
 			return m, tea.Batch(m.armTick(), readNextAgentEvent(s.events, msg.Session))
@@ -530,12 +552,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if hiddenTranscriptTool(msg.Name) {
 			s.lastTool = nil
 		} else {
-			t := &toolItem{name: msg.Name, args: msg.Args, startLine: msg.StartLine}
+			t := &toolItem{name: msg.Name, args: msg.Args, startLine: msg.StartLine, planFile: planFileEdit(msg.Name, msg.Args, m.planDir)}
 			s.items = appendToolBlock(s.items, t)
 			s.lastTool = t
 		}
 		if m.isActive(msg.Session) {
-			if !hiddenTranscriptTool(msg.Name) && m.state != stateConfirm && m.state != stateAskUser {
+			if !hiddenTranscriptTool(msg.Name) && !agentModalOpen(m.state) {
 				m.state = stateToolExec
 			}
 			m.rebuild()
@@ -634,7 +656,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// when this turn ends — its requester is still blocked on the answer.
 		// Resetting the view would orphan the dialog: the channel stays armed,
 		// every later confirm queues behind it, and no prompt ever shows again.
-		modalUp := m.state == stateConfirm || m.state == stateAskUser
+		modalUp := agentModalOpen(m.state)
 		if !modalUp && !modalOpen(m.state) {
 			m.state = stateReady
 			m.textarea.Focus()
@@ -695,7 +717,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// A subagent's permission dialog (or a question) can have taken the footer
 		// while /auth's subprocess ran; resetting to ready would orphan it and
 		// wedge every later prompt, so leave a live modal in place.
-		if m.state != stateConfirm && m.state != stateAskUser {
+		if !agentModalOpen(m.state) {
 			m.state = stateReady
 			m.textarea.Focus()
 		}
@@ -731,7 +753,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.isActive(msg.Session) {
 			return m, nil
 		}
-		if m.state != stateConfirm && m.state != stateAskUser {
+		if !agentModalOpen(m.state) {
 			m.state = stateReady
 			m.textarea.Focus()
 		}
@@ -952,6 +974,48 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case PlanRequestMsg:
+		// Same liveness and takeover rules as a question: the plan belongs to the
+		// root turn, and a dialog already owning the footer must not be stolen.
+		if root := m.session(rootSessionID); root == nil || root.events == nil {
+			msg.Response <- PlanDecision{}
+			return m, nil
+		}
+		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
+			m.pendingPlan = &msg
+			return m, nil
+		}
+		return m.showPlan(msg)
+
+	case planEditedMsg:
+		if m.state != statePlanApprove {
+			return m, nil
+		}
+		m.plan.editing = false
+		// The root's transcript, like every other notice this prompt writes: the
+		// pane can be open over a child's window, and the plan block is not there.
+		root := m.session(rootSessionID)
+		if msg.err != nil {
+			m.addNoticeTo(root, "Error: "+msg.err.Error(), errorStyle)
+		} else if body := strings.TrimSpace(msg.plan); body == "" {
+			// Emptying the file is not a plan. Say so, or the pane silently keeps
+			// showing a plan the file no longer holds.
+			m.addNoticeTo(root, "  The plan file is empty; keeping the plan as it was", dimStyle)
+		} else if body != strings.TrimSpace(m.plan.body) {
+			m.plan.body = body
+			// Invalidate the pane's line cache and start it at the top: the
+			// document was rewritten outside pw code, so both the rendered lines
+			// and the offset into them describe a plan that no longer exists.
+			m.plan.width, m.plan.scroll = 0, 0
+			m.replacePlanItem(body)
+			m.addNoticeTo(root, "  Plan updated from "+m.plan.path, dimStyle)
+		}
+		m.rebuild()
+		return m, nil
+
+	case planClearedMsg:
+		return m.startPlanImplementation(msg)
+
 	case ConfirmRequestMsg:
 		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
 			// Another request is on screen, or a modal (picker, settings,
@@ -1163,7 +1227,9 @@ func (m *FSModel) resetToRootSession() {
 	root.draft = ""
 	// An abandoned conversation's plan must not stay pinned over the next one.
 	root.todos = nil
-	m.pendingAsk = nil // a question deferred from the abandoned conversation must not replay
+	m.pendingAsk = nil  // a question deferred from the abandoned conversation must not replay
+	m.pendingPlan = nil // likewise a plan approval; the conversation it belongs to is gone
+	m.planRestarting = false
 	m.sessions = []*agentSession{root}
 	m.sessionByID = map[string]*agentSession{rootSessionID: root}
 	m.active = 0
@@ -1193,6 +1259,11 @@ func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
 			ask := *m.pendingAsk
 			m.pendingAsk = nil
 			return m.showAsk(ask)
+		}
+		if m.pendingPlan != nil {
+			plan := *m.pendingPlan
+			m.pendingPlan = nil
+			return m.showPlan(plan)
 		}
 		// No modal left: the footer is free, so drain a viewed session's queue
 		// that a just-closed dialog had blocked (drainQueue no-ops unless the
@@ -1586,6 +1657,14 @@ func (m *FSModel) relayout() {
 	// A finishing child folds the list between keystrokes, so re-anchor where the
 	// footer is drawn rather than at every mutation site.
 	m.reanchorSwitcherCursor()
+	// The pane's line cache and scroll clamp have to settle on the model, not on
+	// the copy footerView renders from, or the plan is re-rendered every frame
+	// and the scroll never sticks.
+	if m.state == statePlanApprove {
+		m.plan.render(m.width)
+		m.plan.clampScroll(m.plan.budget(m.width, m.height))
+		m.plan.setFeedbackWidth(m.width)
+	}
 	// Render the footer once here and let View reuse it, rather than building it
 	// twice per frame (measure + draw).
 	footer, inputTop := m.footerView()
@@ -1621,11 +1700,12 @@ func (m *FSModel) relayout() {
 	}
 }
 
-// transcriptFrozen reports whether a user-opened menu owns the screen, so the
-// transcript must not auto-scroll while you navigate it. The live conversation
-// (including `!` shell exec) and the agent-driven prompts (ask, confirm) keep the
-// default bottom-pin so recent output stays in view; the slash palette / @ file
-// picker freeze since they grow the footer as you type in stateReady.
+// transcriptFrozen reports whether an overlay owns the screen, so the transcript
+// must not auto-scroll while you work in it. The live conversation (including
+// `!` shell exec) and the agent-driven prompts (ask, confirm) keep the default
+// bottom-pin so recent output stays in view; the slash palette / @ file picker
+// freeze since they grow the footer as you type in stateReady, and the plan pane
+// freezes because it covers the transcript entirely.
 func (m FSModel) transcriptFrozen() bool {
 	if m.paletteActive() || m.filePickerActive() {
 		return true
@@ -1687,6 +1767,8 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 		// stopped; drop it so nextConfirm below doesn't resurrect it (its callback
 		// already unblocked via the cancelled turn's context).
 		m.pendingAsk = nil
+		m.pendingPlan = nil
+		m.planRestarting = false
 	}
 	m.state = stateReady
 	m.textarea.Focus()
@@ -2076,7 +2158,7 @@ func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 
 // seedHistory converts a resumed conversation into transcript items.
 func (m *FSModel) seedHistory(items []HistoryItem) {
-	seeded := buildTranscriptItems(items, m.agent.Model(), m.agent.Username(), m.contentWidth(), m.workspace)
+	seeded := buildTranscriptItems(items, m.agent.Model(), m.agent.Username(), m.contentWidth(), m.workspace, m.planDir)
 	m.cur().items = append(m.cur().items, seeded...)
 	m.cur().lastTool = nil
 	m.cur().assistantOpen = assistantOpenAfter(m.cur().items)
@@ -2101,7 +2183,7 @@ func assistantOpenAfter(items []transcriptItem) bool {
 
 // buildTranscriptItems converts a conversation into transcript items, shared by
 // live resume (seedHistory) and the read-only preview so the two can't diverge.
-func buildTranscriptItems(items []HistoryItem, model, who string, width int, workspace string) []transcriptItem {
+func buildTranscriptItems(items []HistoryItem, model, who string, width int, workspace, planDir string) []transcriptItem {
 	var out []transcriptItem
 	open := false
 	// Tool blocks awaiting their results, in call order — including a hidden
@@ -2140,6 +2222,13 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				pending = append(pending, &toolItem{})
 				continue
 			}
+			if it.ToolName == "ExitPlanMode" {
+				// The plan is the whole argument, so it rebuilds as the block the
+				// live prompt showed rather than as a question-and-answer pair.
+				pending = append(pending, &toolItem{})
+				out = append(out, &planItem{plan: planFromArgs(it.ToolArgs)})
+				continue
+			}
 			if hiddenTranscriptTool(it.ToolName) {
 				// The answer arrives in the following tool_result; reserve a queue
 				// slot so a mixed batch's later results still pair correctly.
@@ -2161,7 +2250,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				pending = append(pending, blk)
 				continue
 			}
-			t := &toolItem{name: it.ToolName, args: it.ToolArgs, startLine: DiffStartLine(workspace, it.ToolName, it.ToolArgs)}
+			t := &toolItem{name: it.ToolName, args: it.ToolArgs, startLine: DiffStartLine(workspace, it.ToolName, it.ToolArgs), planFile: planFileEdit(it.ToolName, it.ToolArgs, planDir)}
 			out = appendToolBlock(out, t)
 			pending = append(pending, t)
 		case "tool_result":

@@ -116,7 +116,7 @@ func TestCyclePermissionModeAnnouncesWithoutRewritingPrompt(t *testing.T) {
 		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
 		Workspace: t.TempDir(), Mode: permissions.ModeReadOnly,
 	})
-	agent.SetSystemPrompt(BuildSystemPrompt(t.Context(), agent.workspace, agent.engine.Mode(), agent.Tools(), nil, false))
+	agent.SetSystemPrompt(BuildSystemPrompt(t.Context(), agent.workspace, agent.engine.Mode(), agent.planPathForPrompt(), agent.Tools(), nil, false))
 	systemPrompt := contentText(agent.messages[0].Content)
 
 	mode := agent.CyclePermissionMode(t.Context())

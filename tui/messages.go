@@ -194,6 +194,26 @@ type AskUserRequestMsg struct {
 	Response    chan<- AskAnswer
 }
 
+// PlanDecision is the user's answer to a plan approval prompt. Mode names the
+// permission mode the session switched to on approval, Clear means the
+// conversation is being restarted from the plan alone, and Plan carries the
+// body as approved — ctrl+g may have edited it.
+type PlanDecision struct {
+	Approved bool
+	Mode     string
+	Clear    bool
+	Feedback string
+	Plan     string
+}
+
+// PlanRequestMsg is sent when the agent has finished a plan and wants to leave
+// plan mode to build it.
+type PlanRequestMsg struct {
+	Plan     string
+	Path     string
+	Response chan<- PlanDecision
+}
+
 // ConfirmResult holds the user's decision from a permission prompt.
 type ConfirmResult struct {
 	Allowed     bool

@@ -12,8 +12,10 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// TodoWrite's plan pins above the composer instead; a block too would repeat it on every update.
-var hiddenTranscriptTools = map[string]bool{"AskUserQuestion": true, "TodoWrite": true}
+// TodoWrite's plan pins above the composer instead; a block too would repeat it
+// on every update. ExitPlanMode's whole argument is the plan, rendered as its
+// own transcript block, so a tool block would print the plan twice.
+var hiddenTranscriptTools = map[string]bool{"AskUserQuestion": true, "TodoWrite": true, "ExitPlanMode": true}
 
 func hiddenTranscriptTool(name string) bool { return hiddenTranscriptTools[name] }
 
@@ -48,6 +50,15 @@ func askQuestionFromArgs(argsJSON string) string {
 	}
 	_ = json.Unmarshal([]byte(argsJSON), &a)
 	return a.Question
+}
+
+// planFromArgs recovers the plan body an ExitPlanMode call presented.
+func planFromArgs(argsJSON string) string {
+	var a struct {
+		Plan string `json:"plan"`
+	}
+	_ = json.Unmarshal([]byte(argsJSON), &a)
+	return a.Plan
 }
 
 // taskCallFromArgs recovers a Task call's display label the way the tool

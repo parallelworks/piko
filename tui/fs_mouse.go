@@ -69,11 +69,13 @@ func (m FSModel) mouseMode() tea.MouseMode {
 		// Pickers report motion so hover highlights the row under the cursor and a
 		// wheel over the list scrolls its window.
 		mode = tea.MouseModeAllMotion
-	case stateMCPSelect, stateHooksSelect, stateConfirm, stateEffortSelect:
+	case stateMCPSelect, stateHooksSelect, stateConfirm, stateEffortSelect, statePlanApprove:
 		// Overlays report the wheel so it scrolls the transcript behind them, but no
 		// drag motion, so their own keys and native select aren't fought over.
 		// The permission dialog is deliberately in this group: approving is a
-		// keystroke, never a hover or click.
+		// keystroke, never a hover or click. Leaving the plan pane out reports
+		// MouseModeNone, and the terminal then turns wheel notches into arrow keys,
+		// which move the option cursor instead of scrolling the plan.
 		mode = tea.MouseModeCellMotion
 	}
 	// With clicks off the wheel still needs button-event reporting, but motion
@@ -89,7 +91,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 func isPickerState(state agentState) bool {
 	switch state {
 	case stateModelSelect, stateAllocationSelect, stateSessionSelect,
-		stateSettings, stateAskUser, stateConfirm:
+		stateSettings, stateAskUser, stateConfirm, statePlanApprove:
 		return true
 	default:
 		return false
@@ -145,6 +147,13 @@ func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(
 			return nil, 0, nil, nil, false
 		}
 		return &m.askPicker, len(m.askPicker.rows), m.askRowAtY, func() (tea.Model, tea.Cmd) { return m.confirmAskSelection() }, true
+	case statePlanApprove:
+		// An editor open on the plan file owns the answer: a click must not
+		// approve the plan as it stood before the edits still being typed.
+		if m.plan.editing {
+			return nil, 0, nil, nil, false
+		}
+		return &m.plan.picker, len(m.plan.picker.rows), m.planRowAtY, func() (tea.Model, tea.Cmd) { return m.planSelection() }, true
 	}
 	return nil, 0, nil, nil, false
 }
@@ -214,6 +223,20 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	// The plan pane owns the wheel wherever the cursor is: it covers the screen,
+	// so scrolling the sliver of transcript behind it, or the four-row option
+	// window, is never what the user meant.
+	if m.state == statePlanApprove {
+		if e, ok := msg.(tea.MouseWheelMsg); ok {
+			switch e.Mouse().Button {
+			case tea.MouseWheelUp:
+				m.scrollPlan(-wheelStep)
+			case tea.MouseWheelDown:
+				m.scrollPlan(wheelStep)
+			}
+			return m, nil
+		}
+	}
 	if isPickerState(m.state) {
 		if p, mv, rowAt, confirm, ok := m.overlayPickerBinding(); ok {
 			switch e := msg.(type) {
@@ -252,6 +275,13 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				if idx, hit := rowAt(e.Mouse().Y); hit {
+					// The plan pane swaps in asynchronously over the transcript, so a
+					// click aimed at what was underneath must not answer a plan the
+					// user has not read, nor move the row that Enter would take. It
+					// waits out the same grace the pane's answer keys do.
+					if m.state == statePlanApprove && m.plan.inGrace() {
+						return m, nil
+					}
 					p.cursor = idx
 					p.focus = p.listZone()
 					return confirm()

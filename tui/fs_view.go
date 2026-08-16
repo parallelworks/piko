@@ -91,6 +91,8 @@ func (m FSModel) footerView() (string, int) {
 		b.WriteString(m.fsAskModalView())
 	case stateConfirm:
 		b.WriteString(m.confirmView(m.width, m.height))
+	case statePlanApprove:
+		b.WriteString(m.plan.view(m.width, m.height))
 	}
 
 	switch m.state {

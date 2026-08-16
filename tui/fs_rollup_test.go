@@ -138,7 +138,7 @@ func TestRollupLiveAndReplayAgree(t *testing.T) {
 			HistoryItem{Kind: "tool_result", Text: c[2]},
 		)
 	}
-	replayed := buildTranscriptItems(history, "me:test/model", "bob", 80, "")
+	replayed := buildTranscriptItems(history, "me:test/model", "bob", 80, "", "")
 
 	// Only the replay emits a turn header (the live path tracks the open
 	// assistant section separately), so compare the tool blocks themselves.
@@ -901,7 +901,7 @@ func TestReseedKeepsTheDiffGutter(t *testing.T) {
 	items := buildTranscriptItems([]HistoryItem{
 		{Kind: "tool_call", ToolName: "EditFile", ToolArgs: args},
 		{Kind: "tool_result", Text: "Edited config.go: replaced 1 occurrence(s)"},
-	}, "me:test/model", "bob", 80, dir)
+	}, "me:test/model", "bob", 80, dir, "")
 
 	for _, it := range items {
 		if tl, ok := it.(*toolItem); ok {

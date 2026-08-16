@@ -1,0 +1,354 @@
+package code
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+func TestPlanSlug(t *testing.T) {
+	for _, tc := range []struct {
+		request string
+		want    string
+	}{
+		{"", ""},
+		{"Add gzip to the CLI upgrade path", "add-gzip-to-the-cli"},
+		{"  Fix   the   flaky  test  ", "fix-the-flaky-test"},
+		{"ABC-123: plan mode!", "abc-123-plan-mode"},
+		// Newlines separate words like any other space, rather than running the
+		// words on either side together.
+		{"Add tests\nand docs", "add-tests-and-docs"},
+		{"Refactor the storage layer so bucket operations avoid the SDK", "refactor-the-storage-layer-so"},
+		// One long word has no boundary to stop on, so it is cut.
+		{strings.Repeat("x", 60), strings.Repeat("x", planSlugMaxLen)},
+	} {
+		if got := planSlug(tc.request); got != tc.want {
+			t.Errorf("planSlug(%q) = %q, want %q", tc.request, got, tc.want)
+		}
+	}
+}
+
+func TestPlanFileNameFallsBackToThePetName(t *testing.T) {
+	if got, want := planFileName("", "keen-pearl"), "keen-pearl.md"; got != want {
+		t.Errorf("planFileName without a request = %q, want %q", got, want)
+	}
+	if got, want := planFileName("fix it", "keen-pearl"), "fix-it-keen-pearl.md"; got != want {
+		t.Errorf("planFileName = %q, want %q", got, want)
+	}
+}
+
+// A plan file has to satisfy the plan-mode edit gate, or the model would be
+// told to write to a path its own permissions refuse.
+func TestPlanFilePathIsEditableInPlanMode(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan})
+
+	path := a.PlanFilePath()
+	if path == "" {
+		t.Fatal("no plan file path assigned")
+	}
+	args := []byte(`{"path":` + quote(path) + `}`)
+	if d := a.engine.Decide("WriteFile", args); !d.Allow {
+		t.Fatalf("plan mode refused a write to its own plan file %q: %s", path, d.Reason)
+	}
+	if got := a.PlanFilePath(); got != path {
+		t.Errorf("plan path changed between calls: %q then %q", path, got)
+	}
+}
+
+// Without the pre-approval the plan file, which lives outside the workspace,
+// would raise an out-of-workspace confirmation on every write.
+func TestPlanDirIsPreApprovedForWrites(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan})
+
+	dir, err := PlanDir()
+	if err != nil {
+		t.Fatalf("PlanDir: %v", err)
+	}
+	if !dirSetContains(a.approvedWriteDirs, canonicalizePath(dir)) {
+		t.Error("plan directory is not pre-approved for writes")
+	}
+	if !dirSetContains(a.approvedReadDirs, canonicalizePath(dir)) {
+		t.Error("plan directory is not pre-approved for reads")
+	}
+
+	// A child cannot leave plan mode, so it has no business writing the plan the
+	// user is reviewing; pre-approving it would let one do that with no prompt.
+	child := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan, SubagentDepth: 1})
+	if dirSetContains(child.approvedWriteDirs, canonicalizePath(dir)) {
+		t.Error("a subagent may write the session's plan file without a prompt")
+	}
+	if !dirSetContains(child.approvedReadDirs, canonicalizePath(dir)) {
+		t.Error("a subagent cannot read the plan it is researching for")
+	}
+
+	// Assigning a path must not be what creates the directory: every agent asks
+	// for it, subagents included, and only a saved plan needs it to exist.
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the plan directory exists before any plan was saved (%v)", err)
+	}
+}
+
+func TestWritePlanFile(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan})
+
+	path, err := a.WritePlanFile("# Plan\n\nDo the thing.")
+	if err != nil {
+		t.Fatalf("WritePlanFile: %v", err)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read back: %v", err)
+	}
+	if !strings.Contains(string(body), "Do the thing.") {
+		t.Errorf("plan file does not hold the plan: %q", body)
+	}
+	if filepath.Base(filepath.Dir(path)) != "plans" {
+		t.Errorf("plan file is not under a plans directory: %q", path)
+	}
+}
+
+// --permission-mode plan builds the system prompt before any request exists, so
+// the first path is a bare pet name.
+func TestPlanFileIsRenamedOnceThereIsARequest(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan})
+
+	provisional := a.PlanFilePath()
+	if a.planPetName == "" || filepath.Base(provisional) != a.planPetName+".md" {
+		t.Fatalf("startup plan path = %q, want the bare pet name", provisional)
+	}
+	if _, err := a.WritePlanFile("# Draft"); err != nil {
+		t.Fatalf("WritePlanFile: %v", err)
+	}
+
+	a.namePlanFile(t.Context(), "Add a Subtract function to demo.go")
+
+	named := a.PlanFilePath()
+	if !strings.Contains(filepath.Base(named), "add-a-subtract-function") {
+		t.Errorf("plan path = %q, want it named after the request", named)
+	}
+	body, err := os.ReadFile(named)
+	if err != nil {
+		t.Fatalf("the plan written under the provisional name did not move: %v", err)
+	}
+	if !strings.Contains(string(body), "Draft") {
+		t.Errorf("renamed plan holds %q", body)
+	}
+	if _, err := os.Stat(provisional); err == nil {
+		t.Error("the provisional plan file was left behind")
+	}
+
+	// A second request must not rename it again mid-session.
+	a.namePlanFile(t.Context(), "actually, do something else")
+	if got := a.PlanFilePath(); got != named {
+		t.Errorf("plan path moved on a later request: %q", got)
+	}
+	if !strings.HasSuffix(named, "-"+a.planPetName+".md") {
+		t.Errorf("plan path = %q, want it to keep the pet name %q it was assigned", named, a.planPetName)
+	}
+}
+
+// The request that opens planning names the file. Reading the conversation
+// instead used to name it after whichever message survived a /compact, which is
+// how a plan ended up called "ok-now-try-it-again-on-the-test-cluster".
+func TestPlanFileIsNamedByTheRequestNotTheConversation(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan})
+	a.messages = append(a.messages, parallelworks.ChatMessage{Role: "user", Content: "an earlier unrelated message"})
+
+	if base := filepath.Base(a.PlanFilePath()); base != a.planPetName+".md" {
+		t.Fatalf("plan path = %q, want it not derived from the conversation", base)
+	}
+
+	a.namePlanFile(t.Context(), "Guard the config loader")
+	named := filepath.Base(a.PlanFilePath())
+	if !strings.HasPrefix(named, "guard-the-config-loader-") {
+		t.Errorf("plan path = %q, want it named after the request that opened planning", named)
+	}
+	if strings.Contains(named, "earlier") {
+		t.Errorf("plan path = %q, named after the conversation", named)
+	}
+}
+
+// Resuming has to adopt the resumed conversation's plan file.
+// The launch is already in plan mode by then — the mode is remembered across
+// runs — so it has assigned a path of its own, and keeping it planned the
+// resumed session into a second file named after the resume request. Two
+// identical plans then sat in the directory and the approved one was whichever
+// the last run happened to mint.
+func TestResumeAdoptsTheSessionsPlanFile(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	planned := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModePlan, SessionId: NewSessionId()})
+	planned.PlanFilePath()
+	planned.namePlanFile(t.Context(), "Add a Subtract function to demo.go")
+	original, err := planned.WritePlanFile("# Plan\n\nSubtract.")
+	if err != nil {
+		t.Fatalf("WritePlanFile: %v", err)
+	}
+
+	resumed := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModePlan, SessionId: NewSessionId()})
+	resumed.PlanFilePath() // the startup prompt, built before a session is picked
+	resumed.ResumeLoadedSession(t.Context(), planned.sessionHeader(), nil, nil)
+
+	if got := resumed.PlanFilePath(); got != original {
+		t.Errorf("the resumed session plans into %q, want the file it was planning into: %q", got, original)
+	}
+	resumed.namePlanFile(t.Context(), "show me the plan preview again")
+	if got := resumed.PlanFilePath(); got != original {
+		t.Errorf("the resume request renamed the plan to %q", got)
+	}
+	if _, err := resumed.WritePlanFile("# Plan\n\nSubtract, revised."); err != nil {
+		t.Fatalf("WritePlanFile: %v", err)
+	}
+
+	dir, err := PlanDir()
+	if err != nil {
+		t.Fatalf("PlanDir: %v", err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 {
+		names := make([]string, len(entries))
+		for i, e := range entries {
+			names[i] = e.Name()
+		}
+		t.Errorf("the plan directory holds %v, want only the file the session planned into", names)
+	}
+}
+
+// Resuming a conversation that never planned must not inherit the launch's own
+// provisional file, or the resumed session plans into a file named after a
+// request from a different conversation.
+func TestResumeWithoutAPlanDropsTheProvisionalFile(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	other := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModePlan, SessionId: NewSessionId()})
+	other.namePlanFile(t.Context(), "the launch request")
+	provisional := other.PlanFilePath()
+
+	unplanned := &Session{Id: NewSessionId(), Workspace: ws}
+	if err := SaveSession(unplanned); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	other.ResumeLoadedSession(t.Context(), unplanned, nil, nil)
+
+	if got := other.PlanFilePath(); got == provisional {
+		t.Errorf("the resumed session kept the launch's plan file %q", got)
+	}
+}
+
+// /clear releases the plan file — not through the transcript, the header, or the
+// preserved system prompt — and the conversation that follows names its own from
+// its opening request. Releasing it without marking it unnamed left the next plan
+// under a bare pet name, and the kept system prompt still pointing at the cleared
+// conversation's file.
+func TestClearReleasesThePlanFile(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan, SessionId: NewSessionId()})
+	first := a.PlanFilePath()
+	if _, err := handleClear(t.Context(), a, ""); err != nil {
+		t.Fatalf("handleClear: %v", err)
+	}
+	if second := a.PlanFilePath(); second == first {
+		t.Errorf("the cleared conversation kept the old plan file: %q", second)
+	}
+	if got := a.sessionHeader().PlanPath; got == first {
+		t.Errorf("the fresh header carries the old session's plan file: %q", got)
+	}
+	if system, _ := a.Messages()[0].Content.(string); strings.Contains(system, first) {
+		t.Error("the cleared conversation's system prompt still names the previous plan file")
+	}
+
+	a.namePlanFile(t.Context(), "Add a Subtract function to demo.go")
+	named := filepath.Base(a.PlanFilePath())
+	if !strings.HasPrefix(named, "add-a-subtract-function") {
+		t.Errorf("plan file after /clear = %q, want it named after the request that opened planning", named)
+	}
+}
+
+// A rename after a save has to move the header with the file, or a resume adopts
+// a path that no longer exists and plans into a fresh empty one.
+func TestRenamingAPlanFileMovesTheSessionHeader(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan, SessionId: NewSessionId()})
+	if _, err := a.WritePlanFile("# Draft"); err != nil {
+		t.Fatalf("WritePlanFile: %v", err)
+	}
+
+	a.namePlanFile(t.Context(), "Add a Subtract function to demo.go")
+
+	if got, want := a.sessionHeader().PlanPath, a.PlanFilePath(); got != want {
+		t.Errorf("the header names %q, want the renamed plan %q", got, want)
+	}
+	if _, err := os.Stat(a.sessionHeader().PlanPath); err != nil {
+		t.Errorf("the header names a file that is not there: %v", err)
+	}
+}
+
+// Entering plan mode assigns a path, which must not persist anything on its own:
+// the system prompt is built before the session has messages and before the
+// resume picker settles which session the conversation belongs to, so a header
+// written there left an empty session file behind and recorded the plan against
+// an id that was about to be replaced.
+func TestAssigningAPlanPathSavesNoSession(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan, SessionId: NewSessionId()})
+
+	a.PlanFilePath()
+	a.namePlanFile(t.Context(), "plan the gzip work")
+	if a.HasSavedSession() {
+		t.Error("assigning a plan file created a session file for a conversation with no messages")
+	}
+
+	if _, err := a.WritePlanFile("# Plan"); err != nil {
+		t.Fatalf("WritePlanFile: %v", err)
+	}
+	if got := a.sessionHeader().PlanPath; got != a.PlanFilePath() {
+		t.Errorf("saving the plan recorded %q, want %q", got, a.PlanFilePath())
+	}
+}
+
+// /clear keeps the system message, so rebuilding it is only worth its git
+// context and instruction-file walk in the mode that put a plan path in it —
+// /clear runs on the update loop, where that I/O is a freeze the user sees.
+func TestClearRebuildsThePromptOnlyWhilePlanning(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: NewSessionId()})
+	a.SetMessages([]parallelworks.ChatMessage{{Role: "system", Content: "sentinel prompt"}}, nil)
+
+	if _, err := handleClear(t.Context(), a, ""); err != nil {
+		t.Fatalf("handleClear: %v", err)
+	}
+	if got, _ := a.Messages()[0].Content.(string); got != "sentinel prompt" {
+		t.Errorf("a clear outside plan mode rebuilt the system prompt: %q", got)
+	}
+}
+
+// The prompt only names a plan file while the session root is planning.
+func TestPlanPathForPromptOnlyWhilePlanning(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	if got := a.planPathForPrompt(); got != "" {
+		t.Errorf("accept-edits named a plan file: %q", got)
+	}
+	a.SetPermissionMode(t.Context(), permissions.ModePlan)
+	if a.planPathForPrompt() == "" {
+		t.Error("plan mode named no plan file")
+	}
+
+	child := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan, SubagentDepth: 1})
+	if got := child.planPathForPrompt(); got != "" {
+		t.Errorf("subagent named a plan file: %q", got)
+	}
+}
+
+func quote(s string) string {
+	return `"` + strings.ReplaceAll(s, `\`, `\\`) + `"`
+}

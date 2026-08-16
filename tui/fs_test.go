@@ -3863,7 +3863,7 @@ func TestReplayedBackgroundTasksRebuildLaunchGroup(t *testing.T) {
 		{Kind: "tool_result", Text: "Started background subagent task-2 (scan pkg). Its result will be delivered to you when it completes."},
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"inline check","prompt":"p"}`},
 		{Kind: "tool_result", Text: "all clear\n\n(subagent_id: task-3 — pass it as task_id for follow-up work in the same context)"},
-	}, "me:test/model", "bob", 80, "")
+	}, "me:test/model", "bob", 80, "", "")
 
 	var launch *subagentLaunchItem
 	blocks := 0
@@ -4516,7 +4516,7 @@ func TestFSUserItemFromMainHeader(t *testing.T) {
 	items := buildTranscriptItems([]HistoryItem{
 		{Kind: "user", Text: "count the files", FromMain: true},
 		{Kind: "user", Text: "typed directly"},
-	}, "m", "", 80, "")
+	}, "m", "", 80, "", "")
 	if len(items) != 2 {
 		t.Fatalf("got %d items", len(items))
 	}
@@ -5634,7 +5634,7 @@ func TestFSToolFirstTurnOpensAssistantHeader(t *testing.T) {
 		{Kind: "user", Text: "check it"},
 		{Kind: "tool_call", ToolName: "Bash", ToolArgs: "{}"},
 		{Kind: "assistant", Text: "done"},
-	}, "me:test/model", "bob", 80, "")
+	}, "me:test/model", "bob", 80, "", "")
 	if len(built) != 4 {
 		t.Fatalf("history items = %d, want user+header+tool+assistant", len(built))
 	}
@@ -6217,7 +6217,7 @@ func TestBuildTranscriptItemsPairsParallelTaskResults(t *testing.T) {
 		{Kind: "tool_result", Text: "REPORT FROM A"},
 		{Kind: "tool_result", Text: "REPORT FROM B"},
 		{Kind: "assistant", Text: "done"},
-	}, "me:test/model", "bob", 80, "")
+	}, "me:test/model", "bob", 80, "", "")
 
 	var subs []*subagentItem
 	var read *toolItem
@@ -6253,7 +6253,7 @@ func TestBuildTranscriptItemsPairsAskInMixedBatch(t *testing.T) {
 		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"x.go"}`},
 		{Kind: "tool_result", Text: "the recursive one"},
 		{Kind: "tool_result", Text: "FILE CONTENTS"},
-	}, "me:test/model", "bob", 80, "")
+	}, "me:test/model", "bob", 80, "", "")
 
 	var ask *askAnswerItem
 	var read *toolItem
@@ -6283,7 +6283,7 @@ func TestBuildTranscriptItemsSkipsTodoWrite(t *testing.T) {
 		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"x.go"}`},
 		{Kind: "tool_result", Text: "Todos have been modified successfully."},
 		{Kind: "tool_result", Text: "FILE CONTENTS"},
-	}, "me:test/model", "bob", 80, "")
+	}, "me:test/model", "bob", 80, "", "")
 
 	var read *toolItem
 	for _, it := range built {
@@ -6309,7 +6309,7 @@ func TestBuildTranscriptItemsRendersTaskAsSubagentBlock(t *testing.T) {
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"background":false,"description":"Memorize user codeword","prompt":"Memorize this exact codeword forever: PELICAN-42"}`},
 		{Kind: "tool_result", Text: "Stored codeword: PELICAN-42.\n\n(subagent_id: task-1)"},
 		{Kind: "assistant", Text: "stored"},
-	}, "me:test/model", "bob", 80, "")
+	}, "me:test/model", "bob", 80, "", "")
 	var blk *subagentItem
 	for _, it := range built {
 		if b, ok := it.(*subagentItem); ok {
@@ -6385,7 +6385,7 @@ func TestFSCustomAgentTypeVisible(t *testing.T) {
 	built := buildTranscriptItems([]HistoryItem{
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"find session writes","subagent_type":"scout","prompt":"long prompt"}`},
 		{Kind: "tool_result", Text: "found it"},
-	}, "me:test/model", "bob", 80, "")
+	}, "me:test/model", "bob", 80, "", "")
 	for _, it := range built {
 		if b, ok := it.(*subagentItem); ok {
 			if b.agentType != "scout" {
@@ -6418,7 +6418,7 @@ func TestFSDefaultAgentTypeHidden(t *testing.T) {
 	built := buildTranscriptItems([]HistoryItem{
 		{Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"find session writes","subagent_type":"default","prompt":"long prompt"}`},
 		{Kind: "tool_result", Text: "found it"},
-	}, "me:test/model", "bob", 80, "")
+	}, "me:test/model", "bob", 80, "", "")
 	for _, it := range built {
 		if b, ok := it.(*subagentItem); ok {
 			if b.agentType != "" {

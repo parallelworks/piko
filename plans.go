@@ -1,0 +1,229 @@
+package code
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	randv2 "math/rand/v2"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/internal/slug"
+)
+
+const (
+	// planSlugMaxLen caps the readable half of a plan filename; the pet name
+	// suffix keeps it unique regardless.
+	planSlugMaxLen = 48
+	// planSlugWords keeps the readable half to the opening words of the request,
+	// which is as much as identifies a plan in a directory listing.
+	planSlugWords = 5
+)
+
+// PlanDir returns the directory holding saved plans, without creating it: every
+// agent asks for the path to pre-approve it, and only a saved plan needs the
+// directory to exist. The final segment must stay "plans":
+// permissions.isPlanFile recognizes a plan file by that path segment, which is
+// what lets plan mode write here without an allow rule.
+func PlanDir() (string, error) {
+	base, err := paths.StateDir()
+	if err != nil {
+		return "", fmt.Errorf("get state dir: %w", err)
+	}
+	return filepath.Join(base, "plans"), nil
+}
+
+// PlanFilePath returns this session's plan file, assigning one on first call.
+// It is a bare pet name until namePlanFile has a request to name it after: the
+// conversation is not the source, since compaction rewrites it and the plan
+// would end up named after whichever message survived. A resumed session's file
+// arrives through adoptPlanFile instead — reading the header here would touch it
+// from the TUI goroutine, which is the turn's to write.
+func (a *Agent) PlanFilePath() string {
+	a.planMu.Lock()
+	defer a.planMu.Unlock()
+	if a.planPath == "" {
+		a.assignPlanPath("")
+	}
+	return a.planPath
+}
+
+// rememberPlanPath records the plan file on the session header, which is how a
+// resume finds it again. Headers are append-only and last-write-wins on load, so
+// a later rename appends a second one and the final name is what comes back.
+//
+// It runs when a plan is saved rather than when its path is assigned. Assigning
+// happens while the system prompt is built, which is before the session has any
+// messages and before the resume picker settles which session the conversation
+// belongs to — recording there wrote the path onto a session id that was about
+// to be replaced, and left an empty session file behind for a launch that never
+// sent anything.
+func (a *Agent) rememberPlanPath(path string) {
+	if a.sessionId == "" || path == "" {
+		return
+	}
+	if h := a.sessionHeader(); h.PlanPath != path {
+		h.PlanPath = path
+		_ = a.saveHeader()
+	}
+}
+
+// adoptPlanFile takes over a session's plan file as its header is adopted, or
+// drops the current one when that session never planned. A launch in plan mode
+// assigns a path while its system prompt is built, which is before the resume
+// picker settles which conversation this is; keeping that path planned the
+// resumed session into a second file named after the resume request.
+func (a *Agent) adoptPlanFile(path string) {
+	if a.depth > 0 {
+		return
+	}
+	a.planMu.Lock()
+	defer a.planMu.Unlock()
+	a.planPath = path
+	a.planPetName = ""
+	a.planUnnamed = false
+}
+
+// namePlanFile renames a plan file assigned before there was a request to name
+// it after. `--permission-mode plan` builds the system prompt at startup, so its
+// path is a bare pet name until the first prompt arrives.
+func (a *Agent) namePlanFile(ctx context.Context, request string) {
+	if a.depth > 0 || strings.TrimSpace(request) == "" || a.engine.Mode() != permissions.ModePlan {
+		return
+	}
+	a.planMu.Lock()
+	// An unassigned path counts as unnamed: /clear releases the file, and without
+	// this the next plan lands under a bare pet name with no request in it.
+	if a.planPath != "" && !a.planUnnamed {
+		a.planMu.Unlock()
+		return
+	}
+	previous := a.planPath
+	a.assignPlanPath(request)
+	// A request with no sluggable words leaves the file where it was, and the
+	// rebuild below re-reads the instruction files and shells out for the git
+	// context — every turn, for as long as the path stays unnamed.
+	unchanged := previous == a.planPath
+	a.planMu.Unlock()
+	if unchanged {
+		return
+	}
+	// The prompt named the provisional path, so it has to be rebuilt or the
+	// model writes its plan to a file nothing else looks at.
+	a.rebuildSystemPrompt(ctx)
+}
+
+// assignPlanPath sets the plan file, carrying an already-written plan over from
+// a previous name. Callers hold planMu.
+func (a *Agent) assignPlanPath(request string) {
+	dir, err := PlanDir()
+	if err != nil {
+		return
+	}
+	if a.planPetName == "" {
+		// Seeded from the concurrency-safe v2 global, as session names are: two
+		// sessions starting in the same nanosecond would otherwise pick the same
+		// name from an identical time seed.
+		a.planPetName = slug.GeneratePetName(rand.New(rand.NewSource(randv2.Int64())))
+	}
+	previous := a.planPath
+	a.planPath = filepath.Join(dir, planFileName(request, a.planPetName))
+	a.planUnnamed = planSlug(request) == ""
+	if previous != "" && previous != a.planPath {
+		_ = os.Rename(previous, a.planPath)
+		// Correct a header that already names the old path, from a plan saved
+		// before the rename; left there, a resume adopts a file that is gone. Only
+		// an existing header is touched, so a conversation with nothing in it still
+		// writes no session file.
+		if a.session != nil && a.session.PlanPath == previous {
+			a.rememberPlanPath(a.planPath)
+		}
+	}
+}
+
+// planToolHooks returns the ExitPlanMode wiring, which only the session root
+// gets. A subagent inherits plan mode and can research inside it, but must not
+// approve a plan, elevate the session's permissions, or overwrite its plan file.
+//
+// A session with no way to ask (-p / --output-format) gets no tool either: the
+// prompt advertises ExitPlanMode whenever it is registered, and a model told to
+// call it there spends a round trip on a call that can only answer that nobody
+// can approve it.
+func (a *Agent) planToolHooks() (PlanApprovalFunc, func(string) (string, error)) {
+	if a.depth > 0 || a.approvePlan == nil {
+		return nil, nil
+	}
+	return a.approvePlan, a.WritePlanFile
+}
+
+// planPathForPrompt returns the plan file the system prompt should name, which
+// is only while the session root is actually planning. Assigning it any earlier
+// would create a plan file for every session that never plans anything.
+func (a *Agent) planPathForPrompt() string {
+	if a.depth > 0 || a.engine.Mode() != permissions.ModePlan {
+		return ""
+	}
+	return a.PlanFilePath()
+}
+
+// resetPlanFile drops the assigned plan file so the next plan session gets its
+// own; /clear starts a new conversation.
+func (a *Agent) resetPlanFile() {
+	a.planMu.Lock()
+	defer a.planMu.Unlock()
+	a.planPath = ""
+	a.planPetName = ""
+	a.planUnnamed = false
+}
+
+// WritePlanFile saves plan to this session's plan file and returns the path.
+func (a *Agent) WritePlanFile(plan string) (string, error) {
+	path := a.PlanFilePath()
+	if path == "" {
+		return "", errors.New("no plan directory available")
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", fmt.Errorf("create plan dir: %w", err)
+	}
+	body := strings.TrimSpace(plan)
+	if body != "" {
+		body += "\n"
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		return "", fmt.Errorf("write plan file: %w", err)
+	}
+	a.rememberPlanPath(path)
+	return path, nil
+}
+
+// planFileName builds "<slug>-<pet name>.md", falling back to the bare pet name
+// when plan mode starts before the first request.
+func planFileName(request, petName string) string {
+	name := planSlug(request)
+	if name == "" {
+		return petName + ".md"
+	}
+	return name + "-" + petName + ".md"
+}
+
+// planSlug kebab-cases the opening words of a request into a filename fragment.
+// It cuts on a word boundary, since half a word reads as noise.
+func planSlug(request string) string {
+	words := strings.Fields(request)
+	if len(words) > planSlugWords {
+		words = words[:planSlugWords]
+	}
+	name := slug.SanitizeForSlug(strings.Join(words, " "))
+	if len(name) <= planSlugMaxLen {
+		return name
+	}
+	name = name[:planSlugMaxLen]
+	if cut := strings.LastIndex(name, "-"); cut > 0 {
+		return name[:cut]
+	}
+	return name
+}

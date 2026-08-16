@@ -87,6 +87,25 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m.nextConfirm()
 		}
+		if m.state == statePlanApprove {
+			// The plan prompt belongs to the root's turn; unblock it as unapproved
+			// and stop that turn rather than exiting the session — or, when the
+			// prompt was answered over a child's window, rather than stopping the
+			// child, which interruptTurn would take for the turn to end.
+			m.replyPlan(PlanDecision{})
+			if m.activeID() == rootSessionID {
+				return m.interruptTurn()
+			}
+			for i, s := range m.sessions {
+				if s.id == rootSessionID {
+					m.stopSession(i)
+					break
+				}
+			}
+			m.restoreTurnView()
+			m.rebuild()
+			return m.nextConfirm()
+		}
 		// A compaction runs with the composer live, so it is interrupted here
 		// rather than ahead of the modal cases above, which own the key first.
 		if m.cur().compaction != nil {
@@ -114,6 +133,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch m.state {
 	case stateConfirm:
 		return m.handleConfirmKey(msg)
+	case statePlanApprove:
+		return m.handlePlanKey(msg)
 	case stateModelSelect, stateAllocationSelect, stateSettings, stateSessionSelect:
 		return m.handlePickerKey(msg)
 	case stateMCPSelect:
@@ -580,6 +601,8 @@ func (m *FSModel) stopSession(idx int) {
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
 		m.pendingAsk = nil // a question deferred behind a dialog belongs to this root turn
+		m.pendingPlan = nil
+		m.planRestarting = false
 	} else {
 		// The root agent owns every child, and the initial-task cancel is
 		// separate from a user-prompted turn's, so stop it regardless.

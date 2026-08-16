@@ -737,7 +737,7 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 	if mainAgentDef != nil {
 		agent.systemPromptSuffix = specializationSuffix(mainAgentDef.Prompt)
 	}
-	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools(), agent.skillsSnapshot(), agent.ToolsEffectivelyDisabled()) + agent.systemPromptSuffix)
+	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.planPathForPrompt(), agent.Tools(), agent.skillsSnapshot(), agent.ToolsEffectivelyDisabled()) + agent.systemPromptSuffix)
 
 	startHooks(ctx, agent, rc.resumeSession, flagOutputFormat == "text")
 	defer fireSessionEnd(ctx, agent, "other")
@@ -898,6 +898,19 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 				return tui.AskAnswer{}, ctx.Err()
 			}
 		},
+		func(ctx context.Context, plan, path string) (tui.PlanDecision, error) {
+			if prog == nil {
+				return tui.PlanDecision{}, errors.New("interactive input not available")
+			}
+			ch := make(chan tui.PlanDecision, 1)
+			prog.Send(tui.PlanRequestMsg{Plan: plan, Path: path, Response: ch})
+			select {
+			case decision := <-ch:
+				return decision, nil
+			case <-ctx.Done():
+				return tui.PlanDecision{}, ctx.Err()
+			}
+		},
 	)
 	// Out-of-band UI sends go through one buffered forwarder rather than calling
 	// prog.Send directly: prog.Send blocks on Bubble Tea's unbuffered channel, and
@@ -923,7 +936,7 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 	if mainAgentDef != nil {
 		agent.systemPromptSuffix = specializationSuffix(mainAgentDef.Prompt)
 	}
-	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.Tools(), agent.skillsSnapshot(), agent.ToolsEffectivelyDisabled()) + agent.systemPromptSuffix)
+	agent.SetSystemPrompt(BuildSystemPrompt(ctx, rc.workspace, rc.mode, agent.planPathForPrompt(), agent.Tools(), agent.skillsSnapshot(), agent.ToolsEffectivelyDisabled()) + agent.systemPromptSuffix)
 
 	hookEngine, hookWarns := newHookEngine(ctx, rc.workspace, agent)
 	agent.AttachHooks(hookEngine)
@@ -967,6 +980,9 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 		ResumeHistory: resumedHistory,
 		Banner:        bannerStr,
 		Workspace:     rc.workspace,
+	}
+	if planDir, err := PlanDir(); err == nil {
+		cfg.PlanDir = planDir
 	}
 	if mainAgentDef != nil {
 		cfg.InitialPrompt = mainAgentDef.InitialPrompt

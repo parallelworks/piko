@@ -244,7 +244,7 @@ func TestHooksPreToolUseAllowSkipsConfirm(t *testing.T) {
 	env.agent.SetInteractiveCallbacks(func(command, reason string) (bool, string) {
 		t.Errorf("confirm prompt shown despite hook allow: %s (%s)", command, reason)
 		return false, ""
-	}, nil)
+	}, nil, nil)
 	env.agent.AttachHooks(env.agent.hooks) // registry was rebuilt by SetInteractiveCallbacks
 
 	if _, err := env.agent.RunTurn(t.Context(), "make the file"); err != nil {

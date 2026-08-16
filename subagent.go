@@ -404,7 +404,7 @@ func (child *Agent) applyChildFraming(ctx context.Context, workspace string, mod
 	suffix := subagentPreamble(isolated, child.hasTool("Task"), child.hasTool("SendMessage"), forked)
 	suffix += specializationSuffix(def.Prompt)
 	child.systemPromptSuffix = suffix
-	return BuildSystemPrompt(ctx, workspace, mode, child.Tools(), child.skillsSnapshot(), child.ToolsEffectivelyDisabled()) + suffix
+	return BuildSystemPrompt(ctx, workspace, mode, "", child.Tools(), child.skillsSnapshot(), child.ToolsEffectivelyDisabled()) + suffix
 }
 
 // backgroundStartedPrefix opens the detachment notice a background spawn
@@ -635,7 +635,7 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	// running turn's cancel and Stop would miss the turn actually in flight.
 	content, err := runChildTurn(root, child, childCtx, req, followUpFromMainMarker, func(turnCtx context.Context) {
 		root.replaceSubagentCancel(req.ID, cancel)
-		child.SetInteractiveCallbacks(a.subagentConfirmFunc(turnCtx, req, child), nil)
+		child.SetInteractiveCallbacks(a.subagentConfirmFunc(turnCtx, req, child), nil, nil)
 		if req.Model != "" {
 			// A per-invocation model sticks: the child stays on it for later turns.
 			child.SetModel(req.Model)
@@ -766,7 +766,7 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 	// context — still inside the turn window, so it cannot stomp a queued
 	// turn's own arming — and via defer so a panicking turn re-arms too.
 	defer func() {
-		child.SetInteractiveCallbacks(root.subagentConfirmFunc(context.WithoutCancel(childCtx), req, child), nil)
+		child.SetInteractiveCallbacks(root.subagentConfirmFunc(context.WithoutCancel(childCtx), req, child), nil, nil)
 	}()
 	if setup != nil {
 		setup(childCtx)
@@ -1004,7 +1004,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	childCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Rebuilds the child's registry, picking up the inherited MCP tools too.
-	child.SetInteractiveCallbacks(a.subagentConfirmFunc(childCtx, req, child), nil)
+	child.SetInteractiveCallbacks(a.subagentConfirmFunc(childCtx, req, child), nil, nil)
 	// Tool names are never validated against the registry, so a definition
 	// whose allowlist is all typos (or another vendor's names) would otherwise
 	// launch a toolless child that fabricates a report having read nothing.
@@ -1209,7 +1209,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		})
 		child.isFork = hdr.AgentType == "fork"
 		req := SubagentRequest{ID: taskId, Description: hdr.Description, Type: hdr.AgentType}
-		child.SetInteractiveCallbacks(a.subagentConfirmFunc(ctx, req, child), nil)
+		child.SetInteractiveCallbacks(a.subagentConfirmFunc(ctx, req, child), nil, nil)
 
 		sys := child.applyChildFraming(ctx, workspace, mode, isolated, hdr.AgentType == "fork", def)
 		// Revive as a hibernated shell: the transcript stays on disk until the
