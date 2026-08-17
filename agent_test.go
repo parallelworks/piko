@@ -2898,6 +2898,43 @@ func TestToolStartCarriesTheEditHunkLine(t *testing.T) {
 	}
 }
 
+// A long turn is not a runaway turn: with no step cap configured, the agent
+// keeps working past the 50 iterations that used to abort it outright.
+func TestLongTurnRunsPastFiftyIterations(t *testing.T) {
+	const steps = 60
+	toolCall := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"ListDir","arguments":"{}"}}]}}]}` + "\n\n" + "data: [DONE]\n\n"
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := requests.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		if int(n) <= steps {
+			fmt.Fprint(w, toolCall)
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	a := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeBypass,
+	})
+	a.modelMetadataLoaded = true
+
+	out, err := a.RunTurn(t.Context(), "keep going")
+	if err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if out != "Done." {
+		t.Fatalf("turn result = %q, want the model's own final answer", out)
+	}
+	if got := requests.Load(); got != steps+1 {
+		t.Fatalf("requests = %d, want %d", got, steps+1)
+	}
+	if a.turnHitLimit {
+		t.Fatal("turn was marked limit-hit without a configured step cap")
+	}
+}
+
 func TestMaxTurnsForcesFinalSummaryWithoutTools(t *testing.T) {
 	toolCall := `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"ListDir","arguments":"{}"}}]}}]}` + "\n\n" + "data: [DONE]\n\n"
 	var requests atomic.Int32

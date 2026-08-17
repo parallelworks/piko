@@ -304,6 +304,18 @@ func TestApplySavedDisabledSkillsMatchesExactWinnerIdentity(t *testing.T) {
 	}
 }
 
+func TestMergeCodeSettingsAppliesMaxTurns(t *testing.T) {
+	base := settings.CodeSettings{MaxTurns: 40}
+	mergeCodeSettings(&base, &settings.CodeSettings{})
+	if base.MaxTurns != 40 {
+		t.Fatalf("an unset workspace value dropped the user's step cap: %d", base.MaxTurns)
+	}
+	mergeCodeSettings(&base, &settings.CodeSettings{MaxTurns: 12})
+	if base.MaxTurns != 12 {
+		t.Fatalf("maxTurns not merged: %d", base.MaxTurns)
+	}
+}
+
 func TestMergeCodeSettingsAppliesSubagentBudgets(t *testing.T) {
 	base := settings.CodeSettings{SubagentMaxTurns: 30, SubagentTimeoutMinutes: 10}
 	mergeCodeSettings(&base, &settings.CodeSettings{SubagentMaxTurns: 12, SubagentTimeoutMinutes: -1})

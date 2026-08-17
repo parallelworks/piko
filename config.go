@@ -330,6 +330,9 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.MaxTurnTokens > 0 {
 		base.MaxTurnTokens = override.MaxTurnTokens
 	}
+	if override.MaxTurns > 0 {
+		base.MaxTurns = override.MaxTurns
+	}
 	if override.CompactAt > 0 {
 		base.CompactAt = override.CompactAt
 	}

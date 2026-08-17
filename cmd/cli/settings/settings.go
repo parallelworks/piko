@@ -38,7 +38,11 @@ type CodeSettings struct {
 	PermissionMode string   `json:"permissionMode,omitempty"`
 	AllowedTools   []string `json:"allowedTools,omitempty"`
 	MaxTurnTokens  int64    `json:"maxTurnTokens,omitempty"`
-	CompactAt      int64    `json:"compactAt,omitempty"`
+	// MaxTurns caps agentic steps in one of the main session's turns; 0 =
+	// unlimited. Reaching it asks the model for a final summary rather than
+	// ending the turn with an error.
+	MaxTurns  int   `json:"maxTurns,omitempty"`
+	CompactAt int64 `json:"compactAt,omitempty"`
 	// SubagentDepth is the maximum Task nesting depth; 0/1 = subagents cannot
 	// spawn their own subagents.
 	SubagentDepth int `json:"subagentDepth,omitempty"`

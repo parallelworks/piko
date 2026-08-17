@@ -1479,11 +1479,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				limitNoticeSent = true
 			}
 		}
-		if a.iterations > maxIterationsPerTurn {
-			err := fmt.Errorf("exceeded maximum iterations (%d) per turn — possible infinite loop", maxIterationsPerTurn)
-			a.fireStopFailure(err)
-			return "", err
-		}
 		if a.maxTurnTokens > 0 {
 			curIn, curOut := a.usage.ownSnapshot()
 			if (curIn+curOut)-turnStartTokens > a.maxTurnTokens {
@@ -1834,10 +1829,6 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	return "", false, pendingTokens
 }
 
-// maxIterationsPerTurn is the hard safety cap on tool-call iterations in one
-// turn, guarding against a model stuck in an infinite tool loop.
-const maxIterationsPerTurn = 50
-
 // maxConsecutiveStopBlocks caps Stop-hook continuation loops, matching Claude
 // Code's 8-block limit.
 const maxConsecutiveStopBlocks = 8
@@ -1899,7 +1890,7 @@ func (a *Agent) fireStopHook(ctx context.Context, emit turnEmitter, lastMessage 
 	return reason, true
 }
 
-// fireStopFailure reports a turn that ended in an API/loop error; outcomes are
+// fireStopFailure reports a turn that ended in an API error; outcomes are
 // informational only. Root only: a child's failure reaches the delegator as a
 // tool error, not a session stop failure.
 func (a *Agent) fireStopFailure(err error) {
@@ -1913,8 +1904,6 @@ func (a *Agent) fireStopFailure(err error) {
 func stopFailureType(err error) string {
 	msg := err.Error()
 	switch {
-	case strings.Contains(msg, "exceeded maximum iterations"):
-		return "max_iterations"
 	case strings.Contains(msg, "429") || strings.Contains(strings.ToLower(msg), "rate limit"):
 		return "rate_limit"
 	case strings.Contains(msg, "401") || strings.Contains(msg, "403"):

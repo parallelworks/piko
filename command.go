@@ -395,6 +395,7 @@ func run(cmd *cobra.Command, args []string) error {
 		return runOneShot(ctx, runConfig{
 			client: sdkClient, workspace: ws, mode: mode, allowedTools: allowedTools,
 			compactAt: settings.CompactAt, maxTurnTokens: settings.MaxTurnTokens,
+			maxTurns:      settings.MaxTurns,
 			subagentDepth: settings.SubagentDepth, disableSubagents: settings.SubagentsDisabled(),
 			subagentConcurrency:    settings.SubagentConcurrency,
 			subagentMaxTurns:       settings.SubagentMaxTurns,
@@ -415,6 +416,7 @@ func run(cmd *cobra.Command, args []string) error {
 	return runInteractive(ctx, runConfig{
 		client: sdkClient, workspace: ws, mode: mode, allowedTools: allowedTools,
 		compactAt: settings.CompactAt, maxTurnTokens: settings.MaxTurnTokens,
+		maxTurns:      settings.MaxTurns,
 		subagentDepth: settings.SubagentDepth, disableSubagents: settings.SubagentsDisabled(),
 		subagentConcurrency:    settings.SubagentConcurrency,
 		subagentMaxTurns:       settings.SubagentMaxTurns,
@@ -565,6 +567,7 @@ type runConfig struct {
 	allowedTools           []string
 	compactAt              int64
 	maxTurnTokens          int64
+	maxTurns               int
 	subagentDepth          int
 	disableSubagents       bool
 	subagentConcurrency    int
@@ -650,6 +653,7 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 		SessionId:              rc.sessionId,
 		CompactAt:              rc.compactAt,
 		MaxTurnTokens:          rc.maxTurnTokens,
+		MaxTurns:               rc.maxTurns,
 		DisableTools:           flagNoTools,
 		DisableSkillShell:      rc.disableSkillShell,
 		CustomCommands:         customCmds,
@@ -835,6 +839,7 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 		SessionId:              rc.sessionId,
 		CompactAt:              rc.compactAt,
 		MaxTurnTokens:          rc.maxTurnTokens,
+		MaxTurns:               rc.maxTurns,
 		DisableTools:           flagNoTools,
 		DisableSkillShell:      rc.disableSkillShell,
 		CustomCommands:         customCmds,
