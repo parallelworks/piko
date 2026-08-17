@@ -37,6 +37,8 @@ var testToolHeaders = map[string]ToolHeader{
 // stubAgent is a no-op AgentRunner for exercising the TUI's view/update layer.
 type stubAgent struct {
 	mode             string
+	planBody         string // returned by SavedPlan
+	planPath         string
 	sessions         []SessionInfo
 	convHistory      []HistoryItem            // returned by ConversationHistory when set
 	resumedSession   string                   // captures the last ResumeSession call
@@ -183,6 +185,7 @@ func (s *stubAgent) SetPermissionModeByName(_ context.Context, mode string) {
 		s.mode = mode
 	}
 }
+func (s *stubAgent) SavedPlan() (string, string)              { return s.planBody, s.planPath }
 func (s *stubAgent) NotifyIdle()                              {}
 func (s *stubAgent) AttributionEnabled() bool                 { return s.attribution }
 func (s *stubAgent) SetAttribution(_ context.Context, v bool) { s.attribution = v }

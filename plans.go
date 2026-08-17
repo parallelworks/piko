@@ -27,7 +27,7 @@ const (
 // PlanDir returns the directory holding saved plans, without creating it: every
 // agent asks for the path to pre-approve it, and only a saved plan needs the
 // directory to exist. The final segment must stay "plans":
-// permissions.isPlanFile recognizes a plan file by that path segment, which is
+// permissions.IsPlanFile recognizes a plan file by that path segment, which is
 // what lets plan mode write here without an allow rule.
 func PlanDir() (string, error) {
 	base, err := paths.StateDir()
@@ -178,6 +178,27 @@ func (a *Agent) resetPlanFile() {
 	a.planPath = ""
 	a.planPetName = ""
 	a.planUnnamed = false
+}
+
+// SavedPlan returns this session's plan and the file holding it, both empty when
+// it has not planned. Unlike PlanFilePath it assigns nothing: /plan asks whether
+// there is a plan to show, and answering that must not mint a file.
+func (a *Agent) SavedPlan() (body, path string) {
+	a.planMu.Lock()
+	path = a.planPath
+	a.planMu.Unlock()
+	if path == "" {
+		return "", ""
+	}
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		return "", ""
+	}
+	body = strings.TrimSpace(string(saved))
+	if body == "" {
+		return "", ""
+	}
+	return body, path
 }
 
 // WritePlanFile saves plan to this session's plan file and returns the path.

@@ -104,6 +104,9 @@ type FSModel struct {
 	// planRestarting marks an approved plan whose /clear is still draining, so an
 	// interrupt in that window cancels the restart instead of being swallowed by it.
 	planRestarting bool
+	// planOpening is the file /plan open handed to an editor, which tells the edit
+	// coming back from one the approval pane asked for.
+	planOpening string
 
 	searching     bool
 	searchQuery   string
@@ -989,9 +992,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case planEditedMsg:
 		if m.state != statePlanApprove {
-			return m, nil
+			// `/plan open`, which has no review pane to fold the edit back into.
+			return m.planCommandEdited(msg)
 		}
 		m.plan.editing = false
+		// A GUI editor leaves the frame live, so a /plan open can still be waiting on
+		// this same edit; left armed, the field misfiles a later pane edit as an open.
+		m.planOpening = ""
 		// The root's transcript, like every other notice this prompt writes: the
 		// pane can be open over a child's window, and the plan block is not there.
 		root := m.session(rootSessionID)
@@ -1482,10 +1489,11 @@ func (m *FSModel) setVerbose(v bool) {
 }
 
 // renderItemLines renders items to content lines with a blank separator between
-// items; owners maps each line to its item index (-1 for separators).
+// items, except before one that attaches to the item above it; owners maps each
+// line to its item index (-1 for separators).
 func renderItemLines(items []transcriptItem, width int) (lines []string, owners []int) {
 	for i, it := range items {
-		if i > 0 {
+		if i > 0 && !attachesUp(it) {
 			lines = append(lines, "")
 			owners = append(owners, -1)
 		}
@@ -2013,6 +2021,8 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, m.armEffortWave()
 		case cmdName == "auth":
 			return m.handleAuthCommand(cmdArgs)
+		case cmdName == "plan":
+			return m.runPlanCommand(cmdArgs)
 		}
 
 		// Checked before MCP prompts so an mcp__-named user command stays reachable.
@@ -2201,6 +2211,20 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			}
 			open = false
 			out = append(out, &userItem{text: it.Text, who: who, fromMain: it.FromMain})
+		case "plan_view":
+			// The record names the plan file rather than carrying the plan, so this
+			// rebuilds from what the file says now. A plan the user has since deleted
+			// leaves the invocation and its path, which is the truth of it.
+			open = false
+			out = append(out, &userItem{text: it.ToolName, who: who},
+				&planAnswerItem{text: planAnswerLine(it.ToolName, it.Text, width), style: dimStyle})
+			if it.ToolName != planOpenInvocation {
+				if body, err := os.ReadFile(it.Text); err == nil {
+					if plan := strings.TrimSpace(string(body)); plan != "" {
+						out = append(out, &planItem{plan: plan})
+					}
+				}
+			}
 		case "notice":
 			// The recorded notice carries the whole report because the model reads
 			// it; the child's own Task block is the transcript's record of it.

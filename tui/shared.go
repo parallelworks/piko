@@ -108,6 +108,9 @@ type AgentRunner interface {
 	// SetPermissionModeByName moves to a named mode, as approving a plan does.
 	// An unknown name is ignored.
 	SetPermissionModeByName(ctx context.Context, mode string)
+	// SavedPlan returns the session's plan and the file holding it, both empty
+	// when it has not planned. It assigns no plan file.
+	SavedPlan() (body, path string)
 	// NotifyIdle fires the idle_prompt notification hook after the UI has sat
 	// ready with no input for a while.
 	NotifyIdle()
@@ -259,7 +262,10 @@ func SplitSlashInvocation(text string) (name, args string, ok bool) {
 // HistoryItem is one renderable entry of the conversation, used when a resumed
 // session is redrawn into the transcript.
 type HistoryItem struct {
-	Kind     string // "user", "assistant", "tool_call", "tool_result", "notice"
+	// Kind is "user", "assistant", "tool_call", "tool_result", "notice", or
+	// "plan_view" — a recorded /plan, whose ToolName is the invocation and whose
+	// Text is the plan file it named rather than anything to do with a tool.
+	Kind     string
 	Text     string
 	ToolName string
 	ToolArgs string

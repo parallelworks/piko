@@ -114,6 +114,115 @@ func TestWritePlanFile(t *testing.T) {
 	}
 }
 
+// /plan asks whether there is a plan to show, so answering must not create one.
+func TestSavedPlanAssignsNothing(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+
+	body, path := a.SavedPlan()
+	if body != "" || path != "" {
+		t.Errorf("SavedPlan before planning = (%q, %q), want empty", body, path)
+	}
+	if a.planPath != "" {
+		t.Errorf("SavedPlan assigned a plan path: %q", a.planPath)
+	}
+	dir, err := PlanDir()
+	if err != nil {
+		t.Fatalf("PlanDir: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("SavedPlan created the plan directory: %v", err)
+	}
+}
+
+func TestSavedPlanReturnsTheWrittenPlan(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan})
+
+	written, err := a.WritePlanFile("# Plan\n\nGuard the parse.")
+	if err != nil {
+		t.Fatalf("WritePlanFile: %v", err)
+	}
+	body, path := a.SavedPlan()
+	if path != written {
+		t.Errorf("SavedPlan path = %q, want %q", path, written)
+	}
+	if body != "# Plan\n\nGuard the parse." {
+		t.Errorf("SavedPlan body = %q", body)
+	}
+
+	// An emptied file is not a plan: /plan would otherwise print a blank box.
+	if err := os.WriteFile(written, []byte("  \n"), 0o600); err != nil {
+		t.Fatalf("empty the plan file: %v", err)
+	}
+	if body, path := a.SavedPlan(); body != "" || path != "" {
+		t.Errorf("SavedPlan on an emptied file = (%q, %q), want empty", body, path)
+	}
+}
+
+// A resumed session's plan arrives through its header, which is the only source
+// once the process that assigned the path is gone.
+func TestSavedPlanFollowsAnAdoptedHeader(t *testing.T) {
+	setTestHome(t)
+	first := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan})
+	written, err := first.WritePlanFile("# Plan\n\nResumed.")
+	if err != nil {
+		t.Fatalf("WritePlanFile: %v", err)
+	}
+
+	resumed := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan})
+	resumed.SeedSessionHeader(&Session{Id: "s1", PlanPath: written})
+
+	body, path := resumed.SavedPlan()
+	if path != written || body != "# Plan\n\nResumed." {
+		t.Errorf("SavedPlan after adopting a header = (%q, %q), want the seeded plan", body, path)
+	}
+}
+
+// The /plan record rides the conversation, which is what carries it into the
+// session file; messagesToHistory turns it back into the display record so a
+// resumed transcript rebuilds the block.
+func TestPlanViewRecordRoundTrip(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan})
+	path, err := a.WritePlanFile("# Plan")
+	if err != nil {
+		t.Fatalf("WritePlanFile: %v", err)
+	}
+	a.RecordCommandOutput("plan", "open", path)
+
+	items := messagesToHistory(a.Messages())
+	var found bool
+	for _, it := range items {
+		if it.Kind == "user" && strings.Contains(it.Text, "command-input") {
+			t.Error("the /plan record leaked through as a user message")
+		}
+		if it.Kind == "plan_view" {
+			found = true
+			if it.ToolName != "/plan open" || it.Text != path {
+				t.Errorf("plan_view = {%q, %q}, want {/plan open, %q}", it.ToolName, it.Text, path)
+			}
+		}
+	}
+	if !found {
+		t.Error("the recorded /plan produced no plan_view item")
+	}
+}
+
+func TestPlanViewRecordRejectsNonPlanRecords(t *testing.T) {
+	for _, text := range []string{
+		"<command-input>/status</command-input>\n<command-stdout>/tmp/plans/p.md</command-stdout>",
+		// Not a plan document, so there is nothing for a resumed transcript to show.
+		"<command-input>/plan</command-input>\n<command-stdout>No plan written yet.</command-stdout>",
+		"<command-input>/plan</command-input>",
+		"just a message",
+	} {
+		if _, ok := planViewRecord(text); ok {
+			t.Errorf("planViewRecord(%q) accepted a record it should not", text)
+		}
+	}
+}
+
 // --permission-mode plan builds the system prompt before any request exists, so
 // the first path is a bare pet name.
 func TestPlanFileIsRenamedOnceThereIsARequest(t *testing.T) {

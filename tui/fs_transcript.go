@@ -204,8 +204,29 @@ type askAnswerItem struct {
 func (a *askAnswerItem) render(int) []string {
 	header := "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render("User answered the question:")
 	q := clip(strings.ReplaceAll(a.question, "\n", " "), 100)
-	line := "    " + toolGutterStyle.Render("⎿") + " " + toolResultStyle.Render("· "+q+" → "+a.answer)
+	line := resultGutter() + toolResultStyle.Render("· "+q+" → "+a.answer)
 	return []string{header, line}
+}
+
+// planAnswerIndent is what planAnswerItem's gutter costs, so a caller can fit a
+// path to the columns that remain.
+const planAnswerIndent = 6
+
+// planAnswerItem is a /plan answer, gutter-marked under the invocation that asked
+// for it the way a tool result attaches to its header — without it a plan lands in
+// the transcript with nothing tying it to the command that produced it.
+type planAnswerItem struct {
+	text  string
+	style lipgloss.Style
+}
+
+func (p *planAnswerItem) attachesUp() bool { return true }
+
+func (p *planAnswerItem) render(int) []string {
+	// One line, whatever it was handed: an editor's stderr comes back with newlines
+	// in it, and an item that returns fewer entries than it draws drifts
+	// repaintItem's line accounting. The frame truncates what does not fit.
+	return []string{resultGutter() + p.style.Render(strings.ReplaceAll(p.text, "\n", " "))}
 }
 
 // planItem renders a plan the user has decided on. The body is markdown the
@@ -280,6 +301,17 @@ type collapsibleBlock interface {
 	setCollapsed(bool)
 	isCollapsed() bool
 	canCollapse(width int) bool
+}
+
+// attachedBlock is a transcript item that reads as a continuation of the one
+// above it, so renderItemLines drops the blank line it puts between blocks —
+// between a command and its own answer that gap reads as a missing reply.
+type attachedBlock interface{ attachesUp() bool }
+
+// attachesUp reports whether an item wants no separator above it.
+func attachesUp(it transcriptItem) bool {
+	a, ok := it.(attachedBlock)
+	return ok && a.attachesUp()
 }
 
 // subagentLaunchItem announces the background children spawned back-to-back in
@@ -462,7 +494,7 @@ func (t *toolItem) render(width int) []string {
 		out[len(out)-1] += dimStyle.Render(" (args rewritten by hook)")
 	}
 	if t.done && edited {
-		out = append(out, t.resultGutter()+t.editOutcome())
+		out = append(out, resultGutter()+t.editOutcome())
 	}
 	out = append(out, diff...)
 	if t.done && !edited {
@@ -471,7 +503,7 @@ func (t *toolItem) render(width int) []string {
 		// summary and shows full output only under ctrl+o.
 		switch {
 		case t.collapsed && groupableTool(t.name) && !t.isError:
-			out = append(out, t.resultGutter()+t.resultStyle().Render(t.summary()))
+			out = append(out, resultGutter()+t.resultStyle().Render(t.summary()))
 		default:
 			out = append(out, t.resultBody()...)
 		}
@@ -778,7 +810,9 @@ func (t *toolItem) resultStyle() lipgloss.Style {
 	return toolResultStyle
 }
 
-func (t *toolItem) resultGutter() string {
+// resultGutter is the ⎿ lead-in every answer that hangs off the block above it
+// shares — a tool's result, and a /plan answer under its invocation.
+func resultGutter() string {
 	return "    " + toolGutterStyle.Render("⎿") + " "
 }
 
@@ -790,7 +824,7 @@ func (t *toolItem) resultBody() []string {
 	style := t.resultStyle()
 	result := strings.TrimRight(t.result, "\n")
 	if strings.TrimSpace(result) == "" {
-		return []string{t.resultGutter() + style.Render("(no output)")}
+		return []string{resultGutter() + style.Render("(no output)")}
 	}
 
 	lines := strings.Split(result, "\n")
@@ -804,7 +838,7 @@ func (t *toolItem) resultBody() []string {
 	for i, l := range lines {
 		prefix := diffIndent
 		if i == 0 {
-			prefix = t.resultGutter()
+			prefix = resultGutter()
 		}
 		out = append(out, prefix+style.Render(l))
 	}

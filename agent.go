@@ -3602,6 +3602,10 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 				items = append(items, tui.HistoryItem{Kind: "notice", Text: text})
 				continue
 			}
+			if item, ok := planViewRecord(text); ok {
+				items = append(items, item)
+				continue
+			}
 			text, fromMain := splitMainMarker(text)
 			items = append(items, tui.HistoryItem{Kind: "user", Text: text, FromMain: fromMain})
 		case "assistant":
@@ -3698,6 +3702,13 @@ func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, er
 // user message so the model can reference it on the next turn. Commands not
 // marked Record, and empty output, are ignored. Runs synchronously from the TUI
 // event loop while no turn is active, so it appends directly.
+//
+// The conversation grew, so the session's recency grows with it: only runTurn's
+// tail saves a header, and without this a session the user added context to sorts
+// in the resume picker behind sessions nothing happened in. A command recorded
+// during a turn — the read-only ones run mid-turn — is left to that turn's own
+// save, which lands later anyway and keeps this off a.session while the turn owns
+// it.
 func (a *Agent) RecordCommandOutput(name, args, output string) {
 	if !SlashCommands()[name].Record || strings.TrimSpace(output) == "" {
 		return
@@ -3711,6 +3722,27 @@ func (a *Agent) RecordCommandOutput(name, args, output string) {
 		Role:    "user",
 		Content: fmt.Sprintf("<command-input>%s</command-input>\n<command-stdout>%s</command-stdout>", cmd, output),
 	})
+	if a.sessionId != "" && !a.turnActive() {
+		_ = a.saveHeader()
+	}
+}
+
+// planViewRecord translates a recorded /plan block into the display record a
+// resumed transcript rebuilds from: the invocation, and the plan file it named.
+// Only the path is recorded, never the plan — a resumed session then shows what
+// the plan says now instead of a copy that went stale, and a /plan costs the
+// conversation one line rather than the whole document.
+func planViewRecord(text string) (tui.HistoryItem, bool) {
+	invocation, ok := innerTag(text, "command-input")
+	if !ok || (invocation != "/plan" && !strings.HasPrefix(invocation, "/plan ")) {
+		return tui.HistoryItem{}, false
+	}
+	_, rest, _ := strings.Cut(text, "</command-input>")
+	path, ok := innerTag(strings.TrimSpace(rest), "command-stdout")
+	if !ok || !permissions.IsPlanFile(path) {
+		return tui.HistoryItem{}, false
+	}
+	return tui.HistoryItem{Kind: "plan_view", ToolName: invocation, Text: path}, true
 }
 
 // recordedCommandLabel returns the command from a recorded slash-command

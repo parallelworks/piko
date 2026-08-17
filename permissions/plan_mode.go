@@ -35,7 +35,7 @@ func decidePlan(tool string, args json.RawMessage) Decision {
 		return decideNonMutatingBash(extractCommand(args), ModePlan)
 	}
 	if tool == "EditFile" || tool == "WriteFile" {
-		if isPlanFile(extractPath(args)) {
+		if IsPlanFile(extractPath(args)) {
 			return Decision{Allow: true}
 		}
 		return Decision{Allow: false, Reason: "plan mode only allows edits to plan files (PLAN.md, plan.md, **/plans/**/*.md)"}
@@ -43,8 +43,8 @@ func decidePlan(tool string, args json.RawMessage) Decision {
 	return Decision{Allow: false, Reason: tool + " is not available in plan mode"}
 }
 
-// isPlanFile reports whether path is a plan document editable in plan mode.
-func isPlanFile(p string) bool {
+// IsPlanFile reports whether path is a plan document editable in plan mode.
+func IsPlanFile(p string) bool {
 	if p == "" {
 		return false
 	}

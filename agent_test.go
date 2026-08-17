@@ -899,6 +899,69 @@ func TestRecordCommandOutputSkipsControlAndEmpty(t *testing.T) {
 	}
 }
 
+// The resume picker sorts on the header's UpdatedAt, and only runTurn's tail saves
+// a header — so a command that adds context has to advance it or the session sorts
+// behind ones nothing happened in.
+func TestRecordCommandOutputAdvancesTheSessionsUpdatedAt(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir()})
+	a.sessionId = NewSessionId()
+	if err := a.saveHeader(); err != nil {
+		t.Fatalf("saveHeader: %v", err)
+	}
+	before, _, _, err := LoadSession(a.sessionId)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+
+	a.RecordCommandOutput("cost", "", "Total: 1,234 tokens ($0.05)")
+
+	after, messages, _, err := LoadSession(a.sessionId)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if !after.UpdatedAt.After(before.UpdatedAt) {
+		t.Errorf("UpdatedAt did not advance: %v then %v", before.UpdatedAt, after.UpdatedAt)
+	}
+	if len(messages) != 1 {
+		t.Errorf("recorded %d messages in the session file, want 1", len(messages))
+	}
+}
+
+// A read-only command runs mid-turn, where a.session belongs to the turn goroutine
+// and the turn's own tail saves a header once it finishes — later than this one
+// would have, so skipping loses nothing and keeps the write off a live turn.
+func TestRecordCommandOutputLeavesTheHeaderToARunningTurn(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir()})
+	a.sessionId = NewSessionId()
+	if err := a.saveHeader(); err != nil {
+		t.Fatalf("saveHeader: %v", err)
+	}
+	before, _, _, err := LoadSession(a.sessionId)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	release, ok := a.tryBeginTurn()
+	if !ok {
+		t.Fatal("tryBeginTurn refused an idle agent")
+	}
+	defer release()
+
+	a.RecordCommandOutput("cost", "", "Total: 1,234 tokens ($0.05)")
+
+	after, messages, _, err := LoadSession(a.sessionId)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	if !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Errorf("UpdatedAt moved during a turn: %v then %v", before.UpdatedAt, after.UpdatedAt)
+	}
+	if len(messages) != 1 {
+		t.Errorf("recorded %d messages in the session file, want 1", len(messages))
+	}
+}
+
 func TestRecordInterruptionClosesDanglingToolCalls(t *testing.T) {
 	id1, id2 := "call_1", "call_2"
 	a := &Agent{messages: []parallelworks.ChatMessage{

@@ -728,3 +728,29 @@ func TestHandleSkillsShowsDiagnostics(t *testing.T) {
 		t.Error("empty-state message shown despite diagnostics")
 	}
 }
+
+// /plan is registered for the palette and for reservation; the TUI intercepts it
+// before the handler runs, so the handler only ever answers a non-interactive
+// caller.
+func TestPlanIsARegisteredCommand(t *testing.T) {
+	cmd, ok := SlashCommands()["plan"]
+	if !ok {
+		t.Fatal("/plan is not registered")
+	}
+	if cmd.Usage != "/plan [open|<description>]" || cmd.Description == "" {
+		t.Errorf("/plan registry entry = %+v", cmd)
+	}
+	if !isReservedSlashName("plan") {
+		t.Error("/plan must be reserved so a skill cannot shadow it")
+	}
+	agent := NewAgent(AgentConfig{Workspace: t.TempDir()})
+	if !slices.ContainsFunc(agent.PaletteCommands(), func(c tui.SlashCommandInfo) bool {
+		return c.Name == "plan"
+	}) {
+		t.Error("/plan is missing from the command palette")
+	}
+	out, err := handlePlan(t.Context(), agent, "")
+	if err != nil || !strings.Contains(out, "interactive mode") {
+		t.Errorf("handlePlan = %q, %v", out, err)
+	}
+}

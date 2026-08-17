@@ -20,8 +20,8 @@ func TestIsPlanFile(t *testing.T) {
 		"":            false,
 	}
 	for p, want := range cases {
-		if got := isPlanFile(p); got != want {
-			t.Errorf("isPlanFile(%q) = %v, want %v", p, got, want)
+		if got := IsPlanFile(p); got != want {
+			t.Errorf("IsPlanFile(%q) = %v, want %v", p, got, want)
 		}
 	}
 }
