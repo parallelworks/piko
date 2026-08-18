@@ -11,6 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/builtinskills"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
 
@@ -448,8 +449,8 @@ func TestLoadSkillsRejectsNonStandardAndInvalidFrontmatter(t *testing.T) {
 		}
 	}
 	skills, diagnostics := LoadSkillsWithDiagnostics(ws)
-	if len(skills) != 0 {
-		t.Fatalf("invalid skills loaded: %+v", skills)
+	if discovered := discoveredSkills(skills); len(discovered) != 0 {
+		t.Fatalf("invalid skills loaded: %+v", discovered)
 	}
 	for name := range tests {
 		if !slices.ContainsFunc(diagnostics, func(d SkillDiagnostic) bool {
@@ -489,7 +490,7 @@ func TestLoadSkillsCapped(t *testing.T) {
 		writeSkill(t, filepath.Join(ws, ".agents", "skills"), fmt.Sprintf("repo-skill-%04d", i), "---\ndescription: r\n---\nr")
 	}
 
-	skills := LoadSkills(ws)
+	skills := discoveredSkills(LoadSkills(ws))
 	if len(skills) != maxLoadedSkills {
 		t.Errorf("loaded %d skills, want cap %d", len(skills), maxLoadedSkills)
 	}
@@ -510,8 +511,8 @@ func TestLoadSkillsBoundsInvalidDirectoryEnumeration(t *testing.T) {
 	}
 
 	skills, diags := LoadSkillsWithDiagnostics(ws)
-	if len(skills) != 0 {
-		t.Fatalf("loaded %d skills from an over-limit root", len(skills))
+	if discovered := discoveredSkills(skills); len(discovered) != 0 {
+		t.Fatalf("loaded %d skills from an over-limit root", len(discovered))
 	}
 	if len(diags) != 1 || !strings.Contains(diags[0].Reason, "entry inspection limit") {
 		t.Fatalf("diagnostics = %+v, want one bounded overflow summary", diags)
@@ -622,8 +623,8 @@ func TestLoadSkillsSkips(t *testing.T) {
 	}
 
 	skills, diags := LoadSkillsWithDiagnostics(ws)
-	if len(skills) != 1 {
-		t.Errorf("LoadSkills = %d skills (%v), want just good", len(skills), skills)
+	if discovered := discoveredSkills(skills); len(discovered) != 1 {
+		t.Errorf("LoadSkills = %d skills (%v), want just good", len(discovered), discovered)
 	}
 	if _, ok := skills["good"]; !ok {
 		t.Error("good skill missing")
@@ -1236,5 +1237,119 @@ func TestSkillRuntimeRejectsActivationOverflow(t *testing.T) {
 	}
 	if prompts[len(prompts)-1] != fmt.Sprintf("prompt-%03d", maxActiveSkillPrompts-1) {
 		t.Errorf("overflow changed activation order, last = %q", prompts[len(prompts)-1])
+	}
+}
+
+// discoveredSkills drops the always-present built-ins so a discovery assertion
+// counts only what the test wrote to disk.
+func discoveredSkills(skills map[string]Skill) map[string]Skill {
+	discovered := maps.Clone(skills)
+	for name, skill := range skills {
+		if skill.Source == SkillSourceBuiltin {
+			delete(discovered, name)
+		}
+	}
+	return discovered
+}
+
+func TestLoadSkillsIncludesBuiltIns(t *testing.T) {
+	setTestHome(t)
+	skills, diags := LoadSkillsWithDiagnostics(t.TempDir())
+	for name := range builtinskills.Skills() {
+		skill, ok := skills[name]
+		if !ok {
+			t.Fatalf("built-in skill %q missing from %v (diagnostics %+v)", name, slices.Sorted(maps.Keys(skills)), diags)
+		}
+		if skill.Source != SkillSourceBuiltin {
+			t.Errorf("%s source = %q, want %q", name, skill.Source, SkillSourceBuiltin)
+		}
+		if skill.Dir != "" || skill.ResourceDir != "" {
+			t.Errorf("%s has a resource directory (%q/%q); a built-in must grant no resource reads", name, skill.Dir, skill.ResourceDir)
+		}
+		if skill.InvalidReason != "" || skill.Description == "" || skill.Body == "" {
+			t.Errorf("%s did not parse: reason=%q description=%q", name, skill.InvalidReason, skill.Description)
+		}
+		if skill.ContentHash == "" {
+			t.Errorf("%s has no content hash", name)
+		}
+		if !skill.modelInvocable() {
+			t.Errorf("%s is not model-invocable", name)
+		}
+	}
+	for _, d := range diags {
+		if strings.HasPrefix(d.Path, builtInSkillLocation) {
+			t.Errorf("built-in skill diagnostic: %+v", d)
+		}
+	}
+}
+
+func TestLoadSkillsBuiltInLosesToDiskSkills(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		root   func(home, ws string) string
+		source SkillSource
+	}{
+		{"user", func(home, _ string) string { return filepath.Join(home, ".agents", "skills") }, SkillSourceUser},
+		{"project", func(_, ws string) string { return filepath.Join(ws, ".agents", "skills") }, SkillSourceProject},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			ws := t.TempDir()
+			root := tc.root(home, ws)
+			writeSkill(t, root, "activate", "---\nname: activate\ndescription: my own override\n---\noverride body")
+
+			skills := LoadSkills(ws)
+			skill := skills["activate"]
+			if skill.Source != tc.source {
+				t.Fatalf("source = %q, want %q", skill.Source, tc.source)
+			}
+			if skill.Body != "override body" {
+				t.Errorf("body = %q, want the disk skill's", skill.Body)
+			}
+			if !slices.Contains(skill.Shadowed, builtInSkillLocation) {
+				t.Errorf("shadowed = %v, want it to record the built-in", skill.Shadowed)
+			}
+		})
+	}
+}
+
+func TestBuiltInSkillTrustAndDisable(t *testing.T) {
+	setTestHome(t)
+	skills := LoadSkills(t.TempDir())
+	skill := skills["activate"]
+
+	runtime := NewSkillRuntime("", "", nil)
+	if !runtime.IsTrusted(skill) || !runtime.HasSavedTrust(skill) {
+		t.Error("built-in skill must be implicitly trusted")
+	}
+
+	setSavedSkillDisabled(skill, true)
+	applySavedDisabledSkills(skills)
+	if !skills["activate"].Disabled {
+		t.Fatal("disabling a built-in skill did not persist")
+	}
+
+	setSavedSkillDisabled(skill, false)
+	skills = LoadSkills(t.TempDir())
+	if skills["activate"].Disabled {
+		t.Error("re-enabling a built-in skill did not persist")
+	}
+}
+
+func TestBuiltInSkillActivationSurvivesResume(t *testing.T) {
+	setTestHome(t)
+	skill := LoadSkills(t.TempDir())["activate"]
+	rec := SessionSkillActivation{
+		Name: skill.Name, Prompt: "p", Marker: "m",
+		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,
+	}
+	if !sameSkillIdentity(rec, skill) {
+		t.Fatal("built-in activation record did not match its skill")
+	}
+	rec.ContentHash = "stale"
+	if sameSkillIdentity(rec, skill) {
+		t.Error("edited built-in content still matched its activation record")
 	}
 }

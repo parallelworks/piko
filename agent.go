@@ -2509,8 +2509,8 @@ func (a *Agent) TrustSkill(name string) (Skill, error) {
 	if !ok || isReservedSlashName(name) {
 		return Skill{}, fmt.Errorf("skill not found: %s", name)
 	}
-	if skill.Source == SkillSourceUser {
-		return skill, fmt.Errorf("personal skill %q is implicitly trusted", name)
+	if skill.Source == SkillSourceUser || skill.Source == SkillSourceBuiltin {
+		return skill, fmt.Errorf("%s skill %q is implicitly trusted", skillTrustKind(skill.Source), name)
 	}
 	if !skillNeedsTrust(skill) {
 		return skill, fmt.Errorf("skill %q does not declare allowed-tools or dynamic shell; no execution trust is needed", name)
@@ -2534,8 +2534,8 @@ func (a *Agent) UntrustSkill(name string) (Skill, error) {
 	if !ok || isReservedSlashName(name) {
 		return Skill{}, fmt.Errorf("skill not found: %s", name)
 	}
-	if skill.Source == SkillSourceUser {
-		return skill, fmt.Errorf("personal skill %q is implicitly trusted and cannot be untrusted; disable skill shell execution instead", name)
+	if skill.Source == SkillSourceUser || skill.Source == SkillSourceBuiltin {
+		return skill, fmt.Errorf("%s skill %q is implicitly trusted and cannot be untrusted; disable skill shell execution instead", skillTrustKind(skill.Source), name)
 	}
 	if !skillNeedsTrust(skill) {
 		return skill, fmt.Errorf("skill %q does not declare allowed-tools or dynamic shell; no execution trust exists to revoke", name)

@@ -52,8 +52,8 @@ func TestLoadSkillsSkipsNonDirectorySkillRoot(t *testing.T) {
 	}
 
 	skills, diags := LoadSkillsWithDiagnostics(ws)
-	if len(skills) != 0 {
-		t.Fatalf("skills loaded from a non-directory root: %+v", skills)
+	if discovered := discoveredSkills(skills); len(discovered) != 0 {
+		t.Fatalf("skills loaded from a non-directory root: %+v", discovered)
 	}
 	found := false
 	for _, d := range diags {

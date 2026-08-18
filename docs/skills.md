@@ -91,6 +91,13 @@ silently replace a skill you installed; a shadowed skill is surfaced by `/skills
 3. `.agents/skills/` in each **parent directory up to the git repository root** — so a
    skill committed at the repo root is found even when you launch `pw code` from a
    subdirectory. The nearest directory wins a name collision.
+4. **Built-in** — first-party skills compiled into the `pw` binary: `activate`, which
+   carries ACTIVATE product and `pw` CLI knowledge, and `diagnose-run`, which traces a
+   failed workflow run or a dead session to its cause. They load at the
+   lowest precedence, so a skill of the same name in either directory above overrides
+   one, and `/skills` shows the built-in as shadowed. They have no filesystem
+   directory, so they bundle no resources and grant no resource reads, and they are
+   implicitly trusted because a repository cannot alter them.
 
 Those are the complete discovery locations. Put portable skills in an
 `.agents/skills/` directory.
@@ -530,3 +537,8 @@ entries to satisfy its terminal UX requirement, keeps `/skills` as a manager, an
 filesystem discovery to the two defined `.agents/skills` scopes above. Additional
 vendor-specific, managed, extension, plugin, or configuration roots are not searched;
 place a portable skill in an explicitly supported `.agents/skills` directory.
+
+The built-in tier is not an exception to that. It is not an extension mechanism and
+takes no configuration: it ships first-party product knowledge with the binary so
+every user has it without an install step, and it loses every name collision so the
+user stays able to override it.

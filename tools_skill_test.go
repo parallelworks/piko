@@ -271,3 +271,25 @@ func TestRegistrySkillToolRegistration(t *testing.T) {
 		t.Error("Skill tool registered when every skill is disable-model-invocation")
 	}
 }
+
+// The built-in skills always load, so the Skill tool is registered even in a
+// workspace with no skill directories of its own.
+func TestSkillToolRegisteredForBuiltInSkills(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	skills := LoadSkills(ws)
+	if len(discoveredSkills(skills)) != 0 {
+		t.Fatalf("workspace unexpectedly has disk skills: %+v", discoveredSkills(skills))
+	}
+	if !hasModelInvocableSkill(skills) {
+		t.Fatal("built-in skills are not model-invocable")
+	}
+	registry := NewToolRegistry(ToolRegistryConfig{
+		Workspace: ws,
+		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		Skills:    skills,
+	})
+	if !registry.has("Skill") {
+		t.Error("Skill tool not registered")
+	}
+}

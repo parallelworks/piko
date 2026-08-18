@@ -1,0 +1,19 @@
+// Package builtinskills carries the first-party skills compiled into the pw
+// binary, so product knowledge reaches every user without an install step.
+package builtinskills
+
+import _ "embed"
+
+//go:embed activate/SKILL.md
+var activate string
+
+//go:embed diagnose-run/SKILL.md
+var diagnoseRun string
+
+// Skills returns each built-in skill's SKILL.md content keyed by skill name.
+func Skills() map[string]string {
+	return map[string]string{
+		"activate":     activate,
+		"diagnose-run": diagnoseRun,
+	}
+}

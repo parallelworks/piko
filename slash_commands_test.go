@@ -3,6 +3,7 @@ package code
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/x/exp/golden"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/builtinskills"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
@@ -416,8 +418,9 @@ func TestHandleSkillsReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Reloaded 1 skill(s)") {
-		t.Errorf("reload summary = %q", out)
+	wantReloaded := fmt.Sprintf("Reloaded %d skill(s)", len(builtinskills.Skills())+1)
+	if !strings.Contains(out, wantReloaded) {
+		t.Errorf("reload summary = %q, want %q", out, wantReloaded)
 	}
 	reloadedSkills := agent.skillsSnapshot()
 	if _, ok := reloadedSkills["added"]; !ok {
@@ -427,8 +430,10 @@ func TestHandleSkillsReload(t *testing.T) {
 		t.Error("removed skill still loaded after reload")
 	}
 	names := modelInvocableSkillNames(reloadedSkills)
-	if len(names) != 1 || names[0] != "added" {
-		t.Errorf("tool enum after reload = %v", names)
+	wantNames := slices.Sorted(maps.Keys(builtinskills.Skills()))
+	wantNames = slices.Sorted(slices.Values(append(wantNames, "added")))
+	if !slices.Equal(names, wantNames) {
+		t.Errorf("tool enum after reload = %v, want %v", names, wantNames)
 	}
 	if sys := contentText(agent.Messages()[0].Content); !strings.Contains(sys, "added") || strings.Contains(sys, "original") {
 		t.Errorf("system prompt not rebuilt after reload:\n%s", sys)
@@ -752,5 +757,39 @@ func TestPlanIsARegisteredCommand(t *testing.T) {
 	out, err := handlePlan(t.Context(), agent, "")
 	if err != nil || !strings.Contains(out, "interactive mode") {
 		t.Errorf("handlePlan = %q, %v", out, err)
+	}
+}
+
+func TestHandleSkillsListsBuiltInWithoutAPath(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	skills, diags := LoadSkillsWithDiagnostics(ws)
+	agent := NewAgent(AgentConfig{
+		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
+		Skills: skills, SkillDiagnostics: diags,
+	})
+
+	out, err := handleSkills(t.Context(), agent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "/activate") || !strings.Contains(out, string(SkillSourceBuiltin)) {
+		t.Errorf("listing does not show the built-in skill:\n%s", out)
+	}
+	if !strings.Contains(out, "location: "+builtInSkillLocation) {
+		t.Errorf("listing does not name where the built-in lives:\n%s", out)
+	}
+
+	if _, err := handleSkills(t.Context(), agent, "disable activate"); err != nil {
+		t.Fatal(err)
+	}
+	if !agent.skillsSnapshot()["activate"].Disabled {
+		t.Fatal("disable did not take effect")
+	}
+	if _, err := handleSkills(t.Context(), agent, "enable activate"); err != nil {
+		t.Fatal(err)
+	}
+	if agent.skillsSnapshot()["activate"].Disabled {
+		t.Error("enable did not take effect")
 	}
 }

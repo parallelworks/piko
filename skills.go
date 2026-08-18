@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/builtinskills"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"gopkg.in/yaml.v3"
 )
@@ -30,6 +31,7 @@ type SkillSource string
 const (
 	SkillSourceProject SkillSource = "project"
 	SkillSourceUser    SkillSource = "user"
+	SkillSourceBuiltin SkillSource = "built-in"
 )
 
 // Skill is a user- or model-invocable instruction set loaded from a
@@ -149,6 +151,7 @@ func LoadSkillsWithDiagnostics(workspace string) (map[string]Skill, []SkillDiagn
 		omittedDiags++
 	}
 	finish := func() (map[string]Skill, []SkillDiagnostic) {
+		addBuiltInSkills(skills, addDiag)
 		if omittedDiags > 0 {
 			diags = append(diags, SkillDiagnostic{
 				Path:   "skill discovery",
@@ -276,6 +279,42 @@ func LoadSkillsWithDiagnostics(workspace string) (map[string]Skill, []SkillDiagn
 		}
 	}
 	return finish()
+}
+
+// builtInSkillLocation stands in for the filesystem path a disk skill would
+// have, in diagnostics and in the shadowed list of a skill that overrides one.
+const builtInSkillLocation = "built-in (compiled into the pw binary)"
+
+// addBuiltInSkills loads the first-party skills compiled into the binary
+// through the same parser as disk skills. They are added last and lose every
+// name collision, so a user or project skill of the same name overrides one.
+// Dir stays empty: a built-in has no bundle, so it grants no resource reads.
+func addBuiltInSkills(skills map[string]Skill, addDiag func(path, reason string)) {
+	builtIn := builtinskills.Skills()
+	for _, name := range slices.Sorted(maps.Keys(builtIn)) {
+		if winner, taken := skills[name]; taken {
+			winner.Shadowed = append(winner.Shadowed, builtInSkillLocation)
+			skills[name] = winner
+			continue
+		}
+		content := builtIn[name]
+		skill, parseWarning := parseSkillFile(name, content, "")
+		skill.ContentHash = fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+		diagPath := builtInSkillLocation + " " + name
+		if skill.InvalidReason != "" {
+			addDiag(diagPath, skill.InvalidReason)
+			continue
+		}
+		if skill.DeclaredName != name {
+			addDiag(diagPath, fmt.Sprintf("frontmatter name %q does not match built-in skill name %q", skill.DeclaredName, name))
+			continue
+		}
+		if parseWarning != "" {
+			addDiag(diagPath, parseWarning)
+		}
+		skill.Source = SkillSourceBuiltin
+		skills[name] = skill
+	}
 }
 
 func readSkillFileBounded(path string) ([]byte, error) {
@@ -947,11 +986,11 @@ func skillBundleTrustHash(dir, expectedSkillHash string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// IsTrusted reports whether a skill's grants may take effect. Personal skills
-// are implicitly trusted; everything else needs a decision bound to the
-// current complete bundle hash.
+// IsTrusted reports whether a skill's grants may take effect. Personal and
+// built-in skills are implicitly trusted; everything else needs a decision
+// bound to the current complete bundle hash.
 func (r *SkillRuntime) IsTrusted(skill Skill) bool {
-	if skill.Source == SkillSourceUser {
+	if skill.Source == SkillSourceUser || skill.Source == SkillSourceBuiltin {
 		return true
 	}
 	if r == nil {
@@ -975,7 +1014,7 @@ func (r *SkillRuntime) IsTrusted(skill Skill) bool {
 // Callers that actually grant permissions must use IsTrusted, which verifies
 // the complete bundle at the point of invocation.
 func (r *SkillRuntime) HasSavedTrust(skill Skill) bool {
-	if skill.Source == SkillSourceUser {
+	if skill.Source == SkillSourceUser || skill.Source == SkillSourceBuiltin {
 		return true
 	}
 	if r == nil {
@@ -1481,10 +1520,17 @@ func activationRecordForEnvelope(records []SessionSkillActivation, content strin
 }
 
 func sameSkillIdentity(rec SessionSkillActivation, skill Skill) bool {
-	return rec.Dir != "" && rec.ContentHash != "" && rec.Source != "" &&
-		skill.Dir != "" && skill.ContentHash != "" && skill.Source != "" &&
-		canonicalSkillDir(rec.Dir) == skill.resourceDir() &&
-		rec.ContentHash == skill.ContentHash && rec.Source == skill.Source
+	if rec.ContentHash == "" || rec.Source == "" || rec.Source != skill.Source ||
+		rec.ContentHash != skill.ContentHash {
+		return false
+	}
+	// A built-in skill has no directory, so its content hash and source are the
+	// whole identity; disk skills must still match the directory they came from.
+	if skill.Source == SkillSourceBuiltin {
+		return rec.Dir == "" && skill.Dir == ""
+	}
+	return rec.Dir != "" && skill.Dir != "" &&
+		canonicalSkillDir(rec.Dir) == skill.resourceDir()
 }
 
 func sanitizeInactiveSkillMessages(messages []ChatMessageAlias, records []SessionSkillActivation, skills map[string]Skill) []ChatMessageAlias {
