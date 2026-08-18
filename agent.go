@@ -1089,7 +1089,7 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 // no tools) and latches the capability flags of the shape that worked, so later
 // turns send that shape pre-flight. Image rejection is handled in runTurn, not
 // here.
-func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoing []parallelworks.ChatMessage, toolDefs []parallelworks.Tool, emit turnEmitter, retryState *transientStreamRetryState) StreamResult {
+func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoing []parallelworks.ChatMessage, toolDefs []parallelworks.Tool, emit turnEmitter, retryState *streamRetryState) StreamResult {
 	// Only emulated mode proves the gateway itself serves tools; native is a
 	// pass-through whose upstream may still reject them, so keep the fallback.
 	dropTools := a.iterations == 1 && !a.toolsDisabled() && len(toolDefs) > 0 && a.modelToolCallingMode() != "emulated"
@@ -1176,22 +1176,28 @@ func hasImagePart(c any) bool {
 	return false
 }
 
-const maxTransientStreamRetries = 3
+// Attempts and backoff ceiling for a retried request, matching Claude Code's
+// budget: enough attempts to outlast a provider incident, capped so a late
+// attempt is not an unbounded wait.
+const (
+	maxStreamRetries    = 10
+	maxStreamRetryDelay = 30 * time.Second
+)
 
-type transientStreamRetryState struct {
+type streamRetryState struct {
 	retries int
 	// onDiscard reports an abandoned attempt so its spent tokens still land in
 	// the session's usage, which the replacement response never reports.
 	onDiscard func(StreamResult)
 }
 
-func transientStreamRetryDelay(attempt int, sample float64) time.Duration {
-	base := time.Second << attempt
+func streamRetryDelay(attempt int, sample float64) time.Duration {
+	base := min(time.Second<<min(attempt, 30), maxStreamRetryDelay)
 	jitter := time.Duration((sample*2 - 1) * float64(base) / 5)
 	return base + jitter
 }
 
-var waitForTransientStreamRetry = func(ctx context.Context, delay time.Duration) error {
+var waitForStreamRetry = func(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
@@ -1246,6 +1252,46 @@ func isTransientStreamError(err error) bool {
 	})
 }
 
+// isRetryableProviderError matches a failure the provider itself reports as
+// retryable: a 5xx or 429 response, and the same failure forwarded mid-stream as
+// an SSE error event, which arrives inside a 200 and so carries no status code.
+func isRetryableProviderError(err error) bool {
+	var apiErr *parallelworks.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode == http.StatusTooManyRequests || apiErr.StatusCode >= http.StatusInternalServerError
+	}
+	var streamErr *responsesStreamError
+	if errors.As(err, &streamErr) && slices.Contains([]string{"server_error", "internal_error", "rate_limit_exceeded", "overloaded_error"}, streamErr.Code) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return slices.ContainsFunc([]string{
+		"an error occurred while processing your request",
+		"internal server error",
+		"service unavailable",
+		"temporarily unavailable",
+		"overloaded",
+		"try again later",
+	}, func(phrase string) bool { return strings.Contains(msg, phrase) })
+}
+
+// shouldRetryStreamError decides whether re-sending the same request can
+// plausibly succeed. Failures with their own handling downstream — a context
+// overflow that compaction fixes, a model that cannot emit a tool call — are
+// left for it rather than burned through the retry budget.
+func shouldRetryStreamError(err error) bool {
+	if err == nil || isContextError(err) {
+		return false
+	}
+	if isTransientStreamError(err) {
+		return true
+	}
+	if isContextLengthError(err) || isToolEmulationFailure(err) {
+		return false
+	}
+	return isRetryableProviderError(err)
+}
+
 func streamResultHasOutput(result StreamResult) bool {
 	return result.Content != "" || len(result.ToolCalls) > 0 || len(result.ResponsesOutput) > 0
 }
@@ -1255,14 +1301,14 @@ func streamResultHasOutput(result StreamResult) bool {
 // output is replayed only where the surface can take back what it showed, since
 // the replacement response repeats it; where it cannot, the partial attempt is
 // returned for the caller to preserve.
-func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent, emit turnEmitter, retryState *transientStreamRetryState) StreamResult {
+func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent, emit turnEmitter, retryState *streamRetryState) StreamResult {
 	for {
 		result := collectStream(start(), emit.onChunk, emit.onProgress)
 		if ctx.Err() != nil {
 			result.Err = ctx.Err()
 			return result
 		}
-		if result.Err == nil || !isTransientStreamError(result.Err) || retryState.retries >= maxTransientStreamRetries {
+		if result.Err == nil || !shouldRetryStreamError(result.Err) || retryState.retries >= maxStreamRetries {
 			return result
 		}
 		partial := streamResultHasOutput(result)
@@ -1273,19 +1319,29 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			retryState.onDiscard(result)
 		}
 
-		delay := transientStreamRetryDelay(retryState.retries, rand.Float64())
+		delay := streamRetryDelay(retryState.retries, rand.Float64())
 		retryState.retries++
 		countdown := max(time.Second, delay.Round(time.Second))
-		reconnecting := "Reconnecting"
-		if partial {
-			reconnecting = "Discarding the partial response and reconnecting"
-		}
-		emit.notice(fmt.Sprintf("\nConnection interrupted (%v).\n%s in about %s… (attempt %d/%d)\n\n", result.Err, reconnecting, countdown, retryState.retries, maxTransientStreamRetries))
-		if err := waitForTransientStreamRetry(ctx, delay); err != nil {
+		emit.notice(fmt.Sprintf("\n%s (%v).\n%s in about %s… (attempt %d/%d)\n\n", streamFailureHeadline(result.Err), result.Err, retryAction(partial), countdown, retryState.retries, maxStreamRetries))
+		if err := waitForStreamRetry(ctx, delay); err != nil {
 			result.Err = err
 			return result
 		}
 	}
+}
+
+func streamFailureHeadline(err error) string {
+	if isTransientStreamError(err) {
+		return "Connection interrupted"
+	}
+	return "The request failed"
+}
+
+func retryAction(partial bool) string {
+	if partial {
+		return "Discarding the partial response and retrying"
+	}
+	return "Retrying"
 }
 
 // accountStreamUsage bills an attempt that never completed, estimating from the
@@ -1573,7 +1629,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		sentImages := messagesHaveImages(outgoing[min(turnStart, len(outgoing)):])
 		effort := a.requestEffort()
 		requestModel := a.Model()
-		retryState := transientStreamRetryState{onDiscard: func(discarded StreamResult) {
+		retryState := streamRetryState{onDiscard: func(discarded StreamResult) {
 			a.accountStreamUsage(requestModel, discarded)
 		}}
 		result := collectStreamWithRetry(ctx, func() <-chan streamEvent {
@@ -1581,7 +1637,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		}, emit, &retryState)
 
 		if result.Err != nil {
-			if ctx.Err() == nil && isTransientStreamError(result.Err) && (result.Content != "" || len(result.ToolCalls) > 0) {
+			if ctx.Err() == nil && shouldRetryStreamError(result.Err) && (result.Content != "" || len(result.ToolCalls) > 0) {
 				acceptUserMessage()
 				partial := interruptedAssistantContent(result)
 				assistantMsg := parallelworks.ChatMessage{Role: "assistant", Content: partial}

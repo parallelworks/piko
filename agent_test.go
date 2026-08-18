@@ -3038,6 +3038,10 @@ func TestAgentCallbacksKeepNoticesOutOfModelContent(t *testing.T) {
 }
 
 func TestPartialOutputSurvivesProviderCut(t *testing.T) {
+	// The cut repeats on every attempt, so this walks the whole retry budget
+	// down to the preserved-partial fallback.
+	withoutRetryDelay(t)
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"found the bug in parser.go\"}}]}\n\n")

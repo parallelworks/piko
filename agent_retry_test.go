@@ -58,9 +58,9 @@ func (timeoutError) Temporary() bool { return true }
 
 func withoutRetryDelay(t *testing.T) {
 	t.Helper()
-	oldWait := waitForTransientStreamRetry
-	waitForTransientStreamRetry = func(context.Context, time.Duration) error { return nil }
-	t.Cleanup(func() { waitForTransientStreamRetry = oldWait })
+	oldWait := waitForStreamRetry
+	waitForStreamRetry = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { waitForStreamRetry = oldWait })
 }
 
 func TestIsContextError(t *testing.T) {
@@ -70,17 +70,18 @@ func TestIsContextError(t *testing.T) {
 	assert.False(t, isContextError(io.ErrUnexpectedEOF))
 }
 
-func TestTransientStreamRetryDelay(t *testing.T) {
-	assert.Equal(t, 800*time.Millisecond, transientStreamRetryDelay(0, 0))
-	assert.Equal(t, time.Second, transientStreamRetryDelay(0, 0.5))
-	assert.Equal(t, 1200*time.Millisecond, transientStreamRetryDelay(0, 1))
-	assert.Equal(t, 4*time.Second, transientStreamRetryDelay(2, 0.5))
+func TestStreamRetryDelay(t *testing.T) {
+	assert.Equal(t, 800*time.Millisecond, streamRetryDelay(0, 0))
+	assert.Equal(t, time.Second, streamRetryDelay(0, 0.5))
+	assert.Equal(t, 1200*time.Millisecond, streamRetryDelay(0, 1))
+	assert.Equal(t, 4*time.Second, streamRetryDelay(2, 0.5))
+	assert.Equal(t, maxStreamRetryDelay, streamRetryDelay(maxStreamRetries-1, 0.5))
 }
 
 func TestCollectStreamWithRetry(t *testing.T) {
 	withoutRetryDelay(t)
 
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	attempts := 0
 	var notices []string
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
@@ -100,14 +101,14 @@ func TestCollectStreamWithRetry(t *testing.T) {
 	assert.Equal(t, "done", result.Content)
 	assert.Equal(t, 3, attempts)
 	require.Len(t, notices, 2)
-	assert.Equal(t, "\nConnection interrupted (unexpected EOF).\nReconnecting in about 1s… (attempt 1/3)\n\n", notices[0])
-	assert.Equal(t, "\nConnection interrupted (unexpected EOF).\nReconnecting in about 2s… (attempt 2/3)\n\n", notices[1])
+	assert.Equal(t, "\nConnection interrupted (unexpected EOF).\nRetrying in about 1s… (attempt 1/10)\n\n", notices[0])
+	assert.Equal(t, "\nConnection interrupted (unexpected EOF).\nRetrying in about 2s… (attempt 2/10)\n\n", notices[1])
 }
 
 func TestCollectStreamWithRetryReplaysRetractedPartialText(t *testing.T) {
 	withoutRetryDelay(t)
 
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	var discarded []StreamResult
 	retryState.onDiscard = func(r StreamResult) { discarded = append(discarded, r) }
 	attempts := 0
@@ -136,7 +137,7 @@ func TestCollectStreamWithRetryReplaysRetractedPartialText(t *testing.T) {
 	assert.Equal(t, []string{"partial", "the whole answer"}, chunks)
 	assert.Equal(t, []string{"partial"}, retracted)
 	require.Len(t, notices, 1)
-	assert.Contains(t, notices[0], "Discarding the partial response and reconnecting")
+	assert.Contains(t, notices[0], "Discarding the partial response and retrying")
 	require.Len(t, discarded, 1)
 	assert.Equal(t, "partial", discarded[0].Content)
 }
@@ -144,7 +145,7 @@ func TestCollectStreamWithRetryReplaysRetractedPartialText(t *testing.T) {
 func TestCollectStreamWithRetryReplaysRetractedPartialToolCall(t *testing.T) {
 	withoutRetryDelay(t)
 
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	attempts := 0
 	idx := int64(0)
 	retracted := 0
@@ -175,7 +176,7 @@ func TestCollectStreamWithRetryReplaysRetractedPartialToolCall(t *testing.T) {
 // A surface that cannot take back what it showed — piped stdout — keeps the
 // partial response instead of streaming a replacement on top of it.
 func TestCollectStreamWithRetryStopsAfterPartialText(t *testing.T) {
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	attempts := 0
 	var chunks []string
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
@@ -194,7 +195,7 @@ func TestCollectStreamWithRetryStopsAfterPartialText(t *testing.T) {
 }
 
 func TestCollectStreamWithRetryStopsAfterPartialToolCall(t *testing.T) {
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	attempts := 0
 	idx := int64(0)
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
@@ -217,7 +218,7 @@ func TestCollectStreamWithRetryStopsAfterPartialToolCall(t *testing.T) {
 func TestCollectStreamWithRetryStopsWhenRetractRefused(t *testing.T) {
 	withoutRetryDelay(t)
 
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	attempts := 0
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		attempts++
@@ -236,7 +237,7 @@ func TestCollectStreamWithRetryStopsWhenRetractRefused(t *testing.T) {
 
 func TestCollectStreamWithRetryUsesContextErrorAfterStreamCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	result := collectStreamWithRetry(ctx, func() <-chan streamEvent {
 		cancel()
 		ch := make(chan streamEvent, 1)
@@ -250,7 +251,7 @@ func TestCollectStreamWithRetryUsesContextErrorAfterStreamCancellation(t *testin
 
 func TestCollectStreamWithRetryCancellationDuringBackoff(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	attempts := 0
 	noticed := make(chan struct{})
 	done := make(chan StreamResult, 1)
@@ -272,7 +273,7 @@ func TestCollectStreamWithRetryCancellationDuringBackoff(t *testing.T) {
 }
 
 func TestCollectStreamWithRetryDoesNotRetryNonTransientError(t *testing.T) {
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	attempts := 0
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		attempts++
@@ -289,7 +290,7 @@ func TestCollectStreamWithRetryDoesNotRetryNonTransientError(t *testing.T) {
 func TestCollectStreamWithRetryExhaustsRetries(t *testing.T) {
 	withoutRetryDelay(t)
 
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	attempts := 0
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		attempts++
@@ -300,13 +301,13 @@ func TestCollectStreamWithRetryExhaustsRetries(t *testing.T) {
 	}, turnEmitter{}, &retryState)
 
 	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
-	assert.Equal(t, maxTransientStreamRetries+1, attempts)
+	assert.Equal(t, maxStreamRetries+1, attempts)
 }
 
 func TestCollectStreamWithRetrySharesBudget(t *testing.T) {
 	withoutRetryDelay(t)
 
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	firstAttempts := 0
 	first := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		firstAttempts++
@@ -332,8 +333,9 @@ func TestCollectStreamWithRetrySharesBudget(t *testing.T) {
 
 	require.ErrorIs(t, second.Err, io.ErrUnexpectedEOF)
 	assert.Equal(t, 3, firstAttempts)
-	assert.Equal(t, 2, secondAttempts)
-	assert.Equal(t, maxTransientStreamRetries, retryState.retries)
+	remaining := maxStreamRetries - 2
+	assert.Equal(t, remaining+1, secondAttempts)
+	assert.Equal(t, maxStreamRetries, retryState.retries)
 }
 
 type streamRoundTripperFunc func(*http.Request) (*http.Response, error)
@@ -353,13 +355,13 @@ func TestCollectStreamWithRetryBoundsPhysicalRequests(t *testing.T) {
 		})}),
 		parallelworks.WithRetry(parallelworks.RetryConfig{MaxRetries: 3, BaseDelay: time.Millisecond, MaxDelay: time.Millisecond, Multiplier: 2}),
 	)
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		return startStream(t.Context(), client, "model", nil, nil, "", "")
 	}, turnEmitter{}, &retryState)
 
 	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
-	assert.Equal(t, maxTransientStreamRetries+1, physicalAttempts)
+	assert.Equal(t, maxStreamRetries+1, physicalAttempts)
 }
 
 func TestInterruptedAssistantContent(t *testing.T) {
@@ -543,7 +545,7 @@ func TestCollectStreamWithRetryRecoversFromBundledHTTP2GoAway(t *testing.T) {
 	client := parallelworks.NewClient("http://"+srv.addr, parallelworks.WithHTTPClient(srv.client()))
 
 	var notices []string
-	retryState := transientStreamRetryState{}
+	retryState := streamRetryState{}
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		return startStream(t.Context(), client, "model", nil, nil, "", "")
 	}, turnEmitter{onNotice: func(s string) { notices = append(notices, s) }}, &retryState)
@@ -605,4 +607,108 @@ func TestRunTurnReplaysInterruptedResponse(t *testing.T) {
 	// The abandoned attempt still spent tokens, so it stays in the session total.
 	_, out := agent.usage.ownSnapshot()
 	assert.Positive(t, out)
+}
+
+// The upstream failure arrives inside a 200 as an SSE error event, so there is
+// no status code to match on — only the provider's own "you can retry" message.
+const upstreamServerErrorSSE = `data: {"type":"error","code":"server_error","message":"An error occurred while processing your request. You can retry your request, or contact us through our help center at help.openai.com if the error persists. Please include the request ID 01234567-89ab-4cde-8f01-23456789abcd in your message."}` + "\n\n"
+
+func TestShouldRetryStreamError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"canceled", context.Canceled, false},
+		{"goaway", errors.New("http2: server sent GOAWAY and closed the connection"), true},
+		{"sse server error", &responsesStreamError{Code: "server_error", Message: "An error occurred while processing your request. You can retry your request."}, true},
+		{"sse rate limit", &responsesStreamError{Code: "rate_limit_exceeded", Message: "Rate limit reached"}, true},
+		{"sse overloaded message", &responsesStreamError{Message: "The engine is currently overloaded, please try again later"}, true},
+		{"http 500", &parallelworks.APIError{StatusCode: http.StatusInternalServerError, Body: []byte("boom")}, true},
+		{"http 502", &parallelworks.APIError{StatusCode: http.StatusBadGateway}, true},
+		{"http 429", &parallelworks.APIError{StatusCode: http.StatusTooManyRequests}, true},
+		{"http 400", &parallelworks.APIError{StatusCode: http.StatusBadRequest}, false},
+		{"http 401", &parallelworks.APIError{StatusCode: http.StatusUnauthorized}, false},
+		{"context length", &responsesStreamError{Code: "context_length_exceeded", Message: "context length exceeded"}, false},
+		{"tool emulation", &parallelworks.APIError{StatusCode: http.StatusBadGateway, Body: []byte(`{"error":{"code":"tool_call_emulation_failed"}}`)}, false},
+		{"invalid model", errors.New("model not found"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, shouldRetryStreamError(tt.err))
+		})
+	}
+}
+
+func TestRunTurnRetriesUpstreamServerError(t *testing.T) {
+	setTestHome(t)
+	withoutRetryDelay(t)
+
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests == 1 {
+			_, _ = fmt.Fprint(w, upstreamServerErrorSSE)
+			return
+		}
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"recovered\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n")
+	}))
+	defer srv.Close()
+
+	var notices []string
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "model",
+		SessionId:    NewSessionId(),
+		DisableTools: true,
+		OnNotice:     func(s string) { notices = append(notices, s) },
+	})
+	agent.modelMetadataLoaded = true
+	agent.responsesModels = map[string]bool{"model": true}
+
+	content, err := agent.RunTurn(t.Context(), "hello")
+	require.NoError(t, err)
+	assert.Equal(t, "recovered", content)
+	assert.Equal(t, 2, requests)
+	require.Len(t, notices, 1)
+	assert.Contains(t, notices[0], "The request failed")
+	assert.Contains(t, notices[0], "Retrying in about 1s… (attempt 1/10)")
+}
+
+func TestRunTurnPreservesPartialAfterExhaustingUpstreamRetries(t *testing.T) {
+	setTestHome(t)
+	withoutRetryDelay(t)
+
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"as far as I got\"}\n\n")
+		_, _ = fmt.Fprint(w, upstreamServerErrorSSE)
+	}))
+	defer srv.Close()
+
+	sessionID := NewSessionId()
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "model",
+		SessionId:    sessionID,
+		DisableTools: true,
+		OnNotice:     func(string) {},
+		OnRetract:    func(string) bool { return true },
+	})
+	agent.modelMetadataLoaded = true
+	agent.responsesModels = map[string]bool{"model": true}
+
+	content, err := agent.RunTurn(t.Context(), "hello")
+	require.Error(t, err)
+	assert.Equal(t, maxStreamRetries+1, requests)
+	assert.Contains(t, content, "as far as I got")
+	assert.Contains(t, content, "Response interrupted by a connection error before completion")
+
+	_, messages, _, err := LoadSession(sessionID)
+	require.NoError(t, err)
+	assert.Contains(t, contentText(messages[len(messages)-1].Content), "as far as I got")
 }
