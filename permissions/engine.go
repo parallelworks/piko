@@ -86,6 +86,15 @@ func (e *Engine) Mode() Mode {
 	return Mode(e.mode.Load())
 }
 
+func (e *Engine) SessionMode() Mode {
+	if p := e.parent.Load(); p != nil {
+		return p.SessionMode()
+	}
+	return Mode(e.mode.Load())
+}
+
+func (e *Engine) PlanGated() bool { return e.planGated() }
+
 // SetMode changes the current mode. Callers holding the same *Engine pointer
 // (e.g. the tool registry) observe the change without rebuilding. On a
 // followed engine it sets the ceiling instead — a child can be narrowed on its

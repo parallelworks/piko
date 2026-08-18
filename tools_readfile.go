@@ -26,7 +26,7 @@ type ReadFileTool struct {
 
 	// approvedDirs tracks directories the user has approved for outside-workspace
 	// reads, seeded from --add-dir.
-	approvedDirs map[string]bool
+	approvedDirs *approvedDirectories
 
 	// skillRuntime grants reads inside active skill directories, so a skill's
 	// bundled resources work for active personal skills outside the workspace.
@@ -75,7 +75,7 @@ func (t *ReadFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 	return res.Text, err
 }
 
-func (t *ReadFileTool) ExecuteResult(_ context.Context, rawArgs json.RawMessage) (ToolResult, error) {
+func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessage) (ToolResult, error) {
 	args, err := parseArgs[readFileArgs](rawArgs)
 	if err != nil {
 		return ToolResult{}, err
@@ -87,7 +87,7 @@ func (t *ReadFileTool) ExecuteResult(_ context.Context, rawArgs json.RawMessage)
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 	resourceRoot, _ := t.skillRuntime.ResourceRootForRead(resolved)
 	if err != nil {
-		if msg, ok := t.authorizeOutsideRead(resolved); !ok {
+		if msg, ok := t.authorizeOutsideRead(ctx, resolved); !ok {
 			return TextResult(msg), nil
 		}
 	}
@@ -196,24 +196,30 @@ func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
 }
 
 // authorizeOutsideRead decides whether a resolved path outside the workspace may be read.
-func (t *ReadFileTool) authorizeOutsideRead(path string) (string, bool) {
-	if dirSetContains(t.approvedDirs, path) {
+func (t *ReadFileTool) authorizeOutsideRead(ctx context.Context, path string) (string, bool) {
+	if t.approvedDirs.contains(path) {
 		return "", true
 	}
 	if t.skillRuntime.AllowsResourceRead(path) {
 		return "", true
 	}
 	if t.engine != nil {
-		switch t.engine.Mode() {
-		case permissions.ModeBypass:
+		planGated := t.engine.PlanGated()
+		mode := t.engine.Mode()
+		if !planGated && t.engine.SessionMode() == permissions.ModeBypass {
 			return "", true
-		case permissions.ModePlan:
-			// Plan mode's hard constraints take precedence over the allowlist.
-		default:
-			// Only a path-scoped entry (e.g. ReadFile(/data/**)) widens the read
-			// scope; a bare ReadFile entry must not become a filesystem-wide grant.
-			if t.engine.Allowlist().MatchesResolvedPath(t.Name(), path) {
+		}
+		if !planGated {
+			switch mode {
+			case permissions.ModeBypass:
 				return "", true
+			case permissions.ModePlan:
+			default:
+				// Only a path-scoped entry (e.g. ReadFile(/data/**)) widens the read
+				// scope; a bare ReadFile entry must not become a filesystem-wide grant.
+				if t.engine.Allowlist().MatchesResolvedPath(t.Name(), path) {
+					return "", true
+				}
 			}
 		}
 	}
@@ -221,11 +227,34 @@ func (t *ReadFileTool) authorizeOutsideRead(path string) (string, bool) {
 		// Fail closed when there's no way to ask (e.g. one-shot mode).
 		return fmt.Sprintf("Error: %s is outside the workspace and requires confirmation but cannot prompt in this mode. Pass --add-dir %s or re-run with --permission-mode bypass-permissions to allow.", path, filepath.Dir(path)), false
 	}
-	allowed, feedback := t.confirm(readFileConfirmPrefix+path, outsideFileConfirmReason)
-	if !allowed {
-		return denyMessage("Error: user denied read outside the workspace", feedback), false
+	if t.approvedDirs == nil {
+		t.approvedDirs = newApprovedDirectories(nil)
 	}
-	return "", true
+	for {
+		pending, owner := t.approvedDirs.begin(path)
+		if pending == nil {
+			return "", true
+		}
+		if !owner {
+			select {
+			case <-pending.done:
+				if t.approvedDirs.contains(path) {
+					return "", true
+				}
+				continue
+			case <-ctx.Done():
+				return "Error: read approval was interrupted by user", false
+			}
+		}
+		approved := false
+		allowed, feedback := t.confirm(readFileConfirmPrefix+path, outsideFileConfirmReason)
+		approved = allowed && t.approvedDirs.contains(path)
+		t.approvedDirs.finish(path, pending, approved)
+		if !allowed {
+			return denyMessage("Error: user denied read outside the workspace", feedback), false
+		}
+		return "", true
+	}
 }
 
 // readFileConfirmPrefix marks a confirm command as an outside-workspace read so
@@ -240,9 +269,9 @@ const outsideFileConfirmReason = "file is outside the workspace"
 
 func (t *ReadFileTool) approveDir(dir string) {
 	if t.approvedDirs == nil {
-		t.approvedDirs = make(map[string]bool)
+		t.approvedDirs = newApprovedDirectories(nil)
 	}
-	t.approvedDirs[canonicalizePath(dir)] = true
+	t.approvedDirs.add(dir)
 }
 
 // maxLineBytes caps a single rendered line so an over-long line (e.g. minified

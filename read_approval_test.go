@@ -1,0 +1,187 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+)
+
+type readApprovalResult struct {
+	text string
+	err  error
+}
+
+func runReadApproval(tool *ReadFileTool, ctx context.Context, path string, results chan<- readApprovalResult) {
+	res, err := tool.ExecuteResult(ctx, json.RawMessage(`{"path":`+quote(path)+`}`))
+	results <- readApprovalResult{text: res.Text, err: err}
+}
+
+func TestReadApprovalCoalescesDirectoryAcrossTools(t *testing.T) {
+	workspace := t.TempDir()
+	dir := t.TempDir()
+	firstPath := filepath.Join(dir, "first.txt")
+	secondPath := filepath.Join(dir, "second.txt")
+	for _, path := range []string{firstPath, secondPath} {
+		if err := os.WriteFile(path, []byte("shared approval\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approved := newApprovedDirectories(nil)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var prompts atomic.Int32
+	confirm := func(command, reason string) (bool, string) {
+		prompts.Add(1)
+		started <- struct{}{}
+		<-release
+		approved.add(approvalRoot(strings.TrimPrefix(command, readFileConfirmPrefix)))
+		return true, ""
+	}
+	newTool := func() *ReadFileTool {
+		return &ReadFileTool{
+			workspace: workspace, engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+			approvedDirs: approved, confirm: confirm,
+		}
+	}
+	results := make(chan readApprovalResult, 2)
+	go runReadApproval(newTool(), t.Context(), firstPath, results)
+	<-started
+	go runReadApproval(newTool(), t.Context(), secondPath, results)
+	select {
+	case <-started:
+		t.Fatal("concurrent sibling read opened a duplicate prompt")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+
+	for range 2 {
+		select {
+		case got := <-results:
+			if got.err != nil || !strings.Contains(got.text, "shared approval") {
+				t.Fatalf("coalesced read failed: text=%q err=%v", got.text, got.err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("coalesced read did not finish")
+		}
+	}
+	if prompts.Load() != 1 {
+		t.Fatalf("coalesced reads opened %d prompts, want 1", prompts.Load())
+	}
+}
+
+func TestReadApprovalDenialWakesWaiters(t *testing.T) {
+	workspace := t.TempDir()
+	dir := t.TempDir()
+	firstPath := filepath.Join(dir, "first.txt")
+	secondPath := filepath.Join(dir, "second.txt")
+	for _, path := range []string{firstPath, secondPath} {
+		if err := os.WriteFile(path, []byte("denied\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approved := newApprovedDirectories(nil)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var prompts atomic.Int32
+	confirm := func(string, string) (bool, string) {
+		prompts.Add(1)
+		started <- struct{}{}
+		<-release
+		return false, "denied"
+	}
+	newTool := func() *ReadFileTool {
+		return &ReadFileTool{
+			workspace: workspace, engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+			approvedDirs: approved, confirm: confirm,
+		}
+	}
+	results := make(chan readApprovalResult, 2)
+	go runReadApproval(newTool(), t.Context(), firstPath, results)
+	<-started
+	go runReadApproval(newTool(), t.Context(), secondPath, results)
+	select {
+	case <-started:
+		t.Fatal("denied concurrent read opened a duplicate prompt")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+
+	select {
+	case got := <-results:
+		if got.err != nil || !strings.Contains(got.text, "denied") {
+			t.Fatalf("first denied read result = %q, %v", got.text, got.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first denied read did not finish")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("waiting sibling did not prompt after the first denial")
+	}
+	select {
+	case got := <-results:
+		if got.err != nil || !strings.Contains(got.text, "denied") {
+			t.Fatalf("second denied read result = %q, %v", got.text, got.err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("second denied read did not finish")
+	}
+	if prompts.Load() != 2 {
+		t.Fatalf("denied reads opened %d prompts, want 2 sequential prompts", prompts.Load())
+	}
+}
+
+func TestReadApprovalCancellationWakesWaiters(t *testing.T) {
+	workspace := t.TempDir()
+	dir := t.TempDir()
+	firstPath := filepath.Join(dir, "first.txt")
+	secondPath := filepath.Join(dir, "second.txt")
+	for _, path := range []string{firstPath, secondPath} {
+		if err := os.WriteFile(path, []byte("cancelled\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approved := newApprovedDirectories(nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	started := make(chan struct{}, 1)
+	confirm := func(string, string) (bool, string) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return false, "interrupted by user"
+	}
+	newTool := func() *ReadFileTool {
+		return &ReadFileTool{
+			workspace: workspace, engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+			approvedDirs: approved, confirm: confirm,
+		}
+	}
+	results := make(chan readApprovalResult, 2)
+	go runReadApproval(newTool(), ctx, firstPath, results)
+	<-started
+	go runReadApproval(newTool(), ctx, secondPath, results)
+	select {
+	case <-started:
+		t.Fatal("cancelled concurrent read opened a duplicate prompt")
+	case <-time.After(20 * time.Millisecond):
+	}
+	cancel()
+
+	for range 2 {
+		select {
+		case got := <-results:
+			if got.err != nil || !strings.Contains(got.text, "interrupted") {
+				t.Fatalf("cancelled read result = %q, %v", got.text, got.err)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("cancelled directory approval left a waiter blocked")
+		}
+	}
+}

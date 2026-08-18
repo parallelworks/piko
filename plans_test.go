@@ -73,7 +73,7 @@ func TestPlanDirIsPreApprovedForWrites(t *testing.T) {
 	if !dirSetContains(a.approvedWriteDirs, canonicalizePath(dir)) {
 		t.Error("plan directory is not pre-approved for writes")
 	}
-	if !dirSetContains(a.approvedReadDirs, canonicalizePath(dir)) {
+	if !a.approvedReadDirs.contains(canonicalizePath(dir)) {
 		t.Error("plan directory is not pre-approved for reads")
 	}
 
@@ -83,7 +83,7 @@ func TestPlanDirIsPreApprovedForWrites(t *testing.T) {
 	if dirSetContains(child.approvedWriteDirs, canonicalizePath(dir)) {
 		t.Error("a subagent may write the session's plan file without a prompt")
 	}
-	if !dirSetContains(child.approvedReadDirs, canonicalizePath(dir)) {
+	if !child.approvedReadDirs.contains(canonicalizePath(dir)) {
 		t.Error("a subagent cannot read the plan it is researching for")
 	}
 

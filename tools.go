@@ -66,7 +66,7 @@ type ToolRegistry struct {
 	onToolUpdate     func(name, args string)
 	toolOutputMu     sync.Mutex
 	toolOutputDir    string
-	approvedReadDirs map[string]bool
+	approvedReadDirs *approvedDirectories
 }
 
 // ToolRegistryConfig holds options for creating a tool registry.
@@ -85,7 +85,7 @@ type ToolRegistryConfig struct {
 	// ApprovedReadDirs/ApprovedWriteDirs are the agent-owned runtime approval
 	// sets. When set they are used directly (shared by reference), so approvals
 	// survive a registry rebuild; AddDirs is only consulted when the former is nil.
-	ApprovedReadDirs  map[string]bool
+	ApprovedReadDirs  *approvedDirectories
 	ApprovedWriteDirs map[string]bool
 	SpawnSubagent     SpawnSubagentFunc
 	DisableTask       bool                      // omit the Task tool so a subagent can't spawn nested subagents
@@ -123,10 +123,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	})
 	readDirs := cfg.ApprovedReadDirs
 	if readDirs == nil {
-		readDirs = approvedDirSet(cfg.AddDirs)
-	}
-	if readDirs == nil {
-		readDirs = map[string]bool{}
+		readDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
 	}
 	r.approvedReadDirs = readDirs
 	writeDirs := cfg.ApprovedWriteDirs

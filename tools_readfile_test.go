@@ -84,7 +84,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		tool := &ReadFileTool{
 			workspace:    ws,
 			engine:       permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-			approvedDirs: approvedDirSet([]string{outside}),
+			approvedDirs: newApprovedDirectories(approvedDirSet([]string{outside})),
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
 		if err != nil {
@@ -290,6 +290,23 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		}
 	})
 
+	t.Run("plan child ignores parent bypass for outside reads", func(t *testing.T) {
+		scoped := "ReadFile(" + canonicalizePath(outside) + "/**)"
+		root := permissions.NewEngine(permissions.ModeBypass, permissions.NewAllowlist([]string{scoped}))
+		plan := permissions.NewEngine(permissions.ModePlan, nil)
+		plan.Follow(root, permissions.ModePlan)
+		child := permissions.NewEngine(permissions.ModeReadOnly, nil)
+		child.Follow(plan, permissions.ModeReadOnly)
+		tool := &ReadFileTool{workspace: ws, engine: child}
+		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(res.Text, "outside the workspace") {
+			t.Errorf("parent bypass widened a descendant of plan mode outside the workspace: %q", res.Text)
+		}
+	})
+
 	t.Run("AllowDir approval routes to read approvals, not Bash", func(t *testing.T) {
 		// The confirm command carries the canonical resolved path, so mirror that here.
 		canonicalTarget := canonicalizePath(target)
@@ -306,7 +323,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 				bash = v
 			}
 		}
-		if rf == nil || !dirSetContains(rf.approvedDirs, canonicalTarget) {
+		if rf == nil || !rf.approvedDirs.contains(canonicalTarget) {
 			t.Error("expected the file's directory to be approved for reads")
 		}
 		if bash != nil && len(bash.approvedDirs) != 0 {

@@ -678,6 +678,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		Mode:                   spec.mode,
 		AllowedTools:           a.AllowedRules(),
 		AddDirs:                a.addDirs,
+		approvedReadDirs:       root.approvedReadDirs,
 		CompactAt:              a.compactAt,
 		MaxTurnTokens:          a.maxTurnTokens,
 		SubagentDepth:          a.depth + 1,
@@ -1299,11 +1300,11 @@ func childModeCeiling(def AgentDef) permissions.Mode {
 
 // subagentConfirmFunc builds a child's permission-confirm callback: the request
 // is delivered out-of-band to the TUI (naming the child and its session) and the
-// reply's dir-approval is applied to the CHILD's tools only, so one child's
-// approval can never widen a sibling or the parent. Without a TUI (one-shot
-// mode) it fails closed.
+// reply's read-directory approval is applied to the session root so sibling
+// agents honor the session-wide grant. Write approvals remain local to the
+// requesting child. Without a TUI (one-shot mode) it fails closed.
 func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentRequest, child *Agent) func(command, reason string) (bool, string) {
-	return func(command, reason string) (bool, string) {
+	confirm := func(command, reason string) (bool, string) {
 		if a.uiSend == nil {
 			return false, "no interactive session to approve this command"
 		}
@@ -1323,13 +1324,18 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 		select {
 		case r := <-resp:
 			if r.Allowed && r.AllowDir {
-				child.ApprovePathsFromCommand(command, reason)
+				approver := child
+				if reason == outsideFileConfirmReason && strings.HasPrefix(command, readFileConfirmPrefix) {
+					approver = a.subagentRoot()
+				}
+				approver.ApprovePathsFromCommand(command, reason)
 			}
 			return r.Allowed, r.DenyMessage
 		case <-childCtx.Done():
 			return false, "interrupted by user"
 		}
 	}
+	return confirm
 }
 
 func (a *Agent) reserveSubagentSlot() error {

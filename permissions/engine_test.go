@@ -218,6 +218,9 @@ func TestEngineFollowRespectsCeilingAndSession(t *testing.T) {
 	if got := child.Mode(); got != ModeReadOnly {
 		t.Fatalf("child mode = %v, want its own read-only ceiling under a bypass session", got)
 	}
+	if got := child.SessionMode(); got != ModeBypass {
+		t.Fatalf("child session mode = %v, want the parent's bypass mode", got)
+	}
 
 	// Cycling inside the child window raises its ceiling, still bounded by the
 	// session — here the session is wide, so the child follows its new ceiling.
@@ -340,7 +343,9 @@ func TestCycleModeEveryPressChangesEffectiveMode(t *testing.T) {
 // CapRead, which read-only alone would allow, and it reaches a session this
 // engine does not gate.
 func TestPlanSessionGatesClampedChild(t *testing.T) {
+	root := NewEngine(ModeBypass, nil)
 	parent := NewEngine(ModePlan, nil)
+	parent.Follow(root, ModePlan)
 	child := NewEngine(ModeReadOnly, nil)
 	child.Follow(parent, ModeReadOnly)
 

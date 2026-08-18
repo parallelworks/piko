@@ -67,7 +67,7 @@ type Agent struct {
 	disableTask       bool // no Task tool: explicit, or this agent sits at the nesting-depth limit
 
 	// Runtime dir approvals, shared into the tools so a registry rebuild keeps them.
-	approvedReadDirs  map[string]bool
+	approvedReadDirs  *approvedDirectories
 	approvedWriteDirs map[string]bool
 
 	depth                  int    // 0 = root; children get parent depth + 1
@@ -218,6 +218,8 @@ type AgentConfig struct {
 	MaxTurnTokens     int64         // per-turn token budget (0 = unlimited)
 	DisableSkillShell bool          // policy: skip dynamic-context shell placeholders
 
+	approvedReadDirs *approvedDirectories
+
 	// MaxConcurrentSubagents bounds simultaneous subagent tasks; 0 = default (10).
 	MaxConcurrentSubagents int
 	SubagentMaxTurns       int
@@ -295,14 +297,21 @@ func NewAgent(cfg AgentConfig) *Agent {
 		// registry rebuild (settings toggle, every subagent turn end) does not
 		// discard a "whitelist this directory for the session" grant. The maps
 		// must be non-nil so every rebuilt registry shares the same instance.
-		approvedReadDirs:  nonNilDirSet(approvedDirSet(cfg.AddDirs)),
+		approvedReadDirs:  cfg.approvedReadDirs,
 		approvedWriteDirs: map[string]bool{},
+	}
+	if a.approvedReadDirs == nil {
+		a.approvedReadDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
+	} else {
+		for dir := range approvedDirSet(cfg.AddDirs) {
+			a.approvedReadDirs.add(dir)
+		}
 	}
 	// The plan directory sits outside the workspace, so without this every plan
 	// write would raise an out-of-workspace confirmation the user never asked for.
 	if dir, err := PlanDir(); err == nil {
 		canon := canonicalizePath(dir)
-		a.approvedReadDirs[canon] = true
+		a.approvedReadDirs.add(canon)
 		// Writing there is the session root's: a child cannot leave plan mode, and
 		// pre-approving it would let one overwrite the plan under review with no
 		// prompt at all.

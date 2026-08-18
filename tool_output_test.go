@@ -15,7 +15,7 @@ import (
 func TestLimitToolResultSavesFullOutputAndKeepsHeadAndTail(t *testing.T) {
 	setTestHome(t)
 	approved := map[string]bool{}
-	registry := &ToolRegistry{approvedReadDirs: approved}
+	registry := &ToolRegistry{approvedReadDirs: newApprovedDirectories(approved)}
 	full := "HEAD\n" + strings.Repeat("é middle ", maxToolOutputBytes) + "\nTAIL"
 
 	result := registry.limitToolResult("WebFetch", TextResult(full))
@@ -51,7 +51,7 @@ func TestLimitToolResultUsesSharedDefaultForOtherTools(t *testing.T) {
 // every oversized result's summary into a wrong line count.
 func TestOversizedResultReadsAsTruncated(t *testing.T) {
 	setTestHome(t)
-	registry := &ToolRegistry{approvedReadDirs: map[string]bool{}}
+	registry := &ToolRegistry{approvedReadDirs: newApprovedDirectories(nil)}
 	var full strings.Builder
 	for i := 1; full.Len() <= maxToolOutputBytes; i++ {
 		fmt.Fprintf(&full, "%6d\tline %d\n", i, i)

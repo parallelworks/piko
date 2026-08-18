@@ -989,9 +989,10 @@ func TestRunningChildTracksSessionPermissionMode(t *testing.T) {
 		t.Fatalf("after narrowing the session, child = %v, want read-only", got)
 	}
 
-	// A definition asking for read-only keeps that ceiling even when the
-	// session is wider.
 	parent.engine.SetMode(permissions.ModeBypass)
+
+	// A custom definition asking for read-only keeps that ceiling even when the
+	// session is wider.
 	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "d", Prompt: "p", Type: "scout"}); err != nil {
 		t.Fatal(err)
 	}
@@ -1002,6 +1003,101 @@ func TestRunningChildTracksSessionPermissionMode(t *testing.T) {
 	// And the untyped child rose with the session, never above it.
 	if got := child.engine.Mode(); got != permissions.ModeBypass {
 		t.Fatalf("untyped child = %v, want it to follow the session to bypass", got)
+	}
+}
+
+func TestExploreInheritsBypassForOutsideReads(t *testing.T) {
+	setTestHome(t)
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	def := root.agentDefs["explore"]
+	mode, _ := clampChildMode(root.engine.Mode(), def)
+	child := root.newChildAgent(root, childSpec{
+		taskId: "task-1", model: "m", workspace: root.workspace,
+		mode: mode, ceiling: childModeCeiling(def), deny: def.Disallowed,
+	})
+
+	if got := child.engine.Mode(); got != permissions.ModeReadOnly {
+		t.Fatalf("explore mode = %v, want read-only safety ceiling", got)
+	}
+	outside := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(outside, []byte("outside worktree\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	read, ok := child.tools.tool("ReadFile").(*ReadFileTool)
+	if !ok {
+		t.Fatal("explore child has no ReadFile tool")
+	}
+	prompts := 0
+	read.confirm = func(string, string) (bool, string) {
+		prompts++
+		return false, "unexpected prompt"
+	}
+	res, err := read.ExecuteResult(t.Context(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, outside)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompts != 0 || !strings.Contains(res.Text, "outside worktree") {
+		t.Fatalf("bypass parent did not silently authorize explore read: prompts=%d result=%q", prompts, res.Text)
+	}
+
+	bash, ok := child.tools.tool("Bash").(*BashTool)
+	if !ok {
+		t.Fatal("explore child has no Bash tool")
+	}
+	out, err := bash.Execute(t.Context(), json.RawMessage(`{"command":"touch should-not-exist"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "command blocked") {
+		t.Fatalf("bypass parent widened explore's shell safety: %q", out)
+	}
+}
+
+func TestSubagentsShareSessionReadApprovals(t *testing.T) {
+	setTestHome(t)
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	root.uiSend = func(msg any) bool {
+		req, ok := msg.(tui.ConfirmRequestMsg)
+		if !ok {
+			return true
+		}
+		req.Result <- tui.ConfirmResult{Allowed: true, AllowDir: true}
+		return true
+	}
+	first := root.newChildAgent(root, childSpec{
+		taskId: "task-1", model: "m", workspace: root.workspace,
+		mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeBypass,
+	})
+	second := root.newChildAgent(root, childSpec{
+		taskId: "task-2", model: "m", workspace: root.workspace,
+		mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeBypass,
+	})
+
+	outside := t.TempDir()
+	target := filepath.Join(outside, "notes.txt")
+	if err := os.WriteFile(target, []byte("shared approval\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	confirm := root.subagentConfirmFunc(t.Context(), SubagentRequest{ID: "task-1", Description: "first"}, first)
+	if allowed, feedback := confirm(readFileConfirmPrefix+target, outsideFileConfirmReason); !allowed {
+		t.Fatalf("read approval denied: %s", feedback)
+	}
+
+	read, ok := second.tools.tool("ReadFile").(*ReadFileTool)
+	if !ok {
+		t.Fatal("second child has no ReadFile tool")
+	}
+	prompts := 0
+	read.confirm = func(string, string) (bool, string) {
+		prompts++
+		return false, "unexpected prompt"
+	}
+	res, err := read.ExecuteResult(t.Context(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, target)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompts != 0 || !strings.Contains(res.Text, "shared approval") {
+		t.Fatalf("sibling did not honor the session read approval: prompts=%d result=%q", prompts, res.Text)
 	}
 }
 
