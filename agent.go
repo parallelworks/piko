@@ -31,7 +31,6 @@ import (
 	"github.com/parallelworks/core/internal/jwt"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
-	"golang.org/x/net/http2"
 )
 
 // Agent orchestrates the agentic coding loop.
@@ -1196,6 +1195,19 @@ func isContextError(err error) bool {
 	return strings.Contains(msg, "context canceled") || strings.Contains(msg, "context deadline exceeded")
 }
 
+// The HTTP/2 implementation bundled into net/http, which serves every request
+// the platform client makes, reports a dropped connection through unexported
+// error types, so their messages are the only handle on them. The same messages
+// cover golang.org/x/net/http2, whose exported types format identically.
+var transientHTTP2Messages = []string{
+	"server sent goaway",
+	"graceful shutdown goaway",
+	"client connection lost",
+	"client conn is closed",
+	"client conn not usable",
+	"stream error: stream id",
+}
+
 // isTransientStreamError recognizes failures where re-sending a request on a
 // fresh connection is safe before the response has emitted anything.
 func isTransientStreamError(err error) bool {
@@ -1205,16 +1217,18 @@ func isTransientStreamError(err error) bool {
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
-	var goAway http2.GoAwayError
-	if errors.As(err, &goAway) {
-		return true
-	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return true
 	}
 	var opErr *net.OpError
-	return errors.As(err, &opErr)
+	if errors.As(err, &opErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return slices.ContainsFunc(transientHTTP2Messages, func(phrase string) bool {
+		return strings.Contains(msg, phrase)
+	})
 }
 
 func streamResultHasOutput(result StreamResult) bool {

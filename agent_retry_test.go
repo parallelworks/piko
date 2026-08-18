@@ -1,6 +1,8 @@
 package code
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/http2"
+	"golang.org/x/net/http2/hpack"
 )
 
 func TestIsTransientStreamError(t *testing.T) {
@@ -339,4 +343,123 @@ func TestRunTurnPersistsIncompleteResponseMarker(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, messages)
 	assert.Contains(t, contentText(messages[len(messages)-1].Content), "Response interrupted by a connection error before completion")
+}
+
+// h2cGoAwayServer speaks enough HTTP/2 to answer each connection with SSE
+// headers and then close the connection with a graceful GOAWAY, the shape a
+// load balancer's connection age limit produces mid-response. Later
+// connections get sse instead, so a retry succeeds.
+type h2cGoAwayServer struct {
+	addr        string
+	goAwayConns int
+	conns       atomic.Int64
+	sse         string
+}
+
+func startH2CGoAwayServer(t *testing.T, goAwayConns int, sse string) *h2cGoAwayServer {
+	t.Helper()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	srv := &h2cGoAwayServer{addr: ln.Addr().String(), goAwayConns: goAwayConns, sse: sse}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go srv.serve(t, conn)
+		}
+	}()
+	return srv
+}
+
+func (s *h2cGoAwayServer) client() *http.Client {
+	transport := &http.Transport{Protocols: &http.Protocols{}}
+	transport.Protocols.SetUnencryptedHTTP2(true)
+	return &http.Client{Transport: transport}
+}
+
+func (s *h2cGoAwayServer) serve(t *testing.T, conn net.Conn) {
+	defer conn.Close()
+	goAway := s.conns.Add(1) <= int64(s.goAwayConns)
+
+	reader := bufio.NewReader(conn)
+	if _, err := io.ReadFull(reader, make([]byte, len(http2.ClientPreface))); err != nil {
+		return
+	}
+	framer := http2.NewFramer(conn, reader)
+	if err := framer.WriteSettings(); err != nil {
+		return
+	}
+	var stream uint32
+	for done := false; !done; {
+		frame, err := framer.ReadFrame()
+		if err != nil {
+			return
+		}
+		switch frame := frame.(type) {
+		case *http2.SettingsFrame:
+			if !frame.IsAck() {
+				_ = framer.WriteSettingsAck()
+			}
+		case *http2.HeadersFrame:
+			stream = frame.StreamID
+			done = frame.StreamEnded()
+		case *http2.DataFrame:
+			done = frame.StreamEnded()
+		}
+	}
+
+	var header bytes.Buffer
+	encoder := hpack.NewEncoder(&header)
+	require.NoError(t, encoder.WriteField(hpack.HeaderField{Name: ":status", Value: "200"}))
+	require.NoError(t, encoder.WriteField(hpack.HeaderField{Name: "content-type", Value: "text/event-stream"}))
+	if err := framer.WriteHeaders(http2.HeadersFrameParam{StreamID: stream, BlockFragment: header.Bytes(), EndHeaders: true}); err != nil {
+		return
+	}
+	if goAway {
+		_ = framer.WriteData(stream, false, []byte(": keep-alive\n\n"))
+		_ = framer.WriteGoAway(stream, http2.ErrCodeNo, nil)
+		return
+	}
+	_ = framer.WriteData(stream, true, []byte(s.sse))
+}
+
+// A graceful GOAWAY arrives as an unexported net/http error type, so the
+// predicate has to recognize the real value and not just x/net's exported one.
+func TestIsTransientStreamErrorBundledHTTP2GoAway(t *testing.T) {
+	srv := startH2CGoAwayServer(t, 1, "")
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+srv.addr+"/api/openai/v1/responses", nil)
+	require.NoError(t, err)
+	resp, err := srv.client().Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	_, readErr := io.ReadAll(resp.Body)
+
+	require.Error(t, readErr)
+	require.Contains(t, readErr.Error(), "server sent GOAWAY")
+	assert.True(t, isTransientStreamError(readErr), "not retried: %v (%T)", readErr, readErr)
+}
+
+func TestCollectStreamWithRetryRecoversFromBundledHTTP2GoAway(t *testing.T) {
+	withoutRetryDelay(t)
+
+	srv := startH2CGoAwayServer(t, 1, "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"}}]}\n\ndata: [DONE]\n\n")
+	client := parallelworks.NewClient("http://"+srv.addr, parallelworks.WithHTTPClient(srv.client()))
+
+	var notices []string
+	retryState := transientStreamRetryState{}
+	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+		return startStream(t.Context(), client, "model", nil, nil, "", "")
+	}, turnEmitter{onNotice: func(s string) { notices = append(notices, s) }}, &retryState)
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, "recovered", result.Content)
+	assert.Equal(t, int64(2), srv.conns.Load())
+	require.Len(t, notices, 1)
+	assert.Contains(t, notices[0], "Connection interrupted")
 }
