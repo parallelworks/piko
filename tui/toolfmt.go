@@ -484,7 +484,7 @@ const ripgrepErrorPrefix = "ripgrep error (exit "
 // resultFailed reports whether a recorded result is a failure. The live path has
 // the harness's own flag, but replayed history carries none and the tools below
 // report failure in-band with a nil error, so the text is the record for both —
-// and a rollup that tallies a failure as a success hides it outright.
+// and a block that summarizes a failure hides the message that is the point.
 func resultFailed(name, result string) bool {
 	body := strings.TrimSpace(result)
 	switch name {
@@ -679,22 +679,25 @@ func contentLines(body string) ([]string, string) {
 // read. The final entry matches anything, so lookup always succeeds.
 var toolRollupCategories = []struct {
 	matches func(name string) bool
-	clause  func(n int) string
+	past    string
+	present string
+	noun    string
 }{
 	// Grep and Glob share a clause: both take a pattern, and there is no
 	// directory-listing tool to justify a second search-shaped category.
-	{func(n string) bool { return n == "GrepSearch" || n == "GlobSearch" }, func(n int) string { return "searched for " + plural(n, "pattern") }},
-	{func(n string) bool { return n == "ReadFile" }, func(n int) string { return "read " + plural(n, "file") }},
-	{func(n string) bool { return n == "Bash" }, func(n int) string { return "ran " + plural(n, "shell command") }},
-	{func(n string) bool { return n == "WebFetch" }, func(n int) string { return "fetched " + plural(n, "URL") }},
-	{func(n string) bool { return n == "Skill" }, func(n int) string { return "loaded " + plural(n, "skill") }},
-	{func(n string) bool { return n == "SendMessage" }, func(n int) string { return "sent " + plural(n, "message") }},
-	{func(n string) bool { return strings.HasPrefix(n, "mcp__") }, func(n int) string { return "called " + plural(n, "MCP tool") }},
-	{func(string) bool { return true }, func(n int) string { return "ran " + plural(n, "tool") }},
+	{func(n string) bool { return n == "GrepSearch" || n == "GlobSearch" }, "searched for", "searching for", "pattern"},
+	{func(n string) bool { return n == "ReadFile" }, "read", "reading", "file"},
+	{func(n string) bool { return n == "Bash" }, "ran", "running", "shell command"},
+	{func(n string) bool { return n == "WebFetch" }, "fetched", "fetching", "URL"},
+	{func(n string) bool { return n == "Skill" }, "loaded", "loading", "skill"},
+	{func(n string) bool { return n == "SendMessage" }, "sent", "sending", "message"},
+	{func(n string) bool { return strings.HasPrefix(n, "mcp__") }, "called", "calling", "MCP tool"},
+	{func(string) bool { return true }, "ran", "running", "tool"},
 }
 
-// rollupSentence renders "Searched for 7 patterns, read 6 files".
-func rollupSentence(names []string) string {
+// rollupSentence renders "Searched for 7 patterns, read 6 files", or the
+// present-tense "Searching for 7 patterns…" while a member is still running.
+func rollupSentence(names []string, active bool) string {
 	counts := make([]int, len(toolRollupCategories))
 	for _, name := range names {
 		for i, c := range toolRollupCategories {
@@ -706,14 +709,23 @@ func rollupSentence(names []string) string {
 	}
 	var parts []string
 	for i, n := range counts {
-		if n > 0 {
-			parts = append(parts, toolRollupCategories[i].clause(n))
+		if n == 0 {
+			continue
 		}
+		c := toolRollupCategories[i]
+		verb := c.past
+		if active {
+			verb = c.present
+		}
+		parts = append(parts, verb+" "+plural(n, c.noun))
 	}
 	if len(parts) == 0 {
 		return ""
 	}
 	s := strings.Join(parts, ", ")
+	if active {
+		s += "…"
+	}
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 

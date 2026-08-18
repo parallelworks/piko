@@ -709,8 +709,9 @@ func appendToolBlock(items []transcriptItem, t *toolItem) []transcriptItem {
 // its members' layout rather than being a span of items because lineOwner maps
 // each content row to a single transcript index.
 type toolGroupItem struct {
-	tools     []*toolItem
-	collapsed bool
+	tools        []*toolItem
+	collapsed    bool
+	spinnerFrame string
 	// shown and owners map each rendered row back to the member that drew it,
 	// refreshed by render, so a click resolves to one call rather than the run.
 	// An owner of -1 is the rollup line or a separator.
@@ -722,43 +723,88 @@ func (g *toolGroupItem) setCollapsed(v bool)  { g.collapsed = v }
 func (g *toolGroupItem) isCollapsed() bool    { return g.collapsed }
 func (g *toolGroupItem) canCollapse(int) bool { return len(g.tools) > 0 }
 
-// visibleMembers are the calls that render as their own block. Collapsed, that
-// is only the ones the rollup line cannot speak for: a call still running, and
-// any that failed — an error message is never worth folding into a tally. A
-// member the user opened is not one of them: folding the run has to fold what is
-// inside it, or closing a run leaves the call you opened stranded under it. The
+// visibleMembers are the calls that render as their own block, which collapsed
+// is none of them: the rollup line speaks for the run, counting the call still
+// running and naming it under the line. A member the user opened is no
+// exception, or closing a run leaves the call you opened stranded under it. The
 // choice is kept, so reopening the run brings the call back expanded.
 func (g *toolGroupItem) visibleMembers() []*toolItem {
 	if !g.collapsed {
 		return g.tools
 	}
-	var out []*toolItem
+	return nil
+}
+
+func (g *toolGroupItem) active() bool {
 	for _, t := range g.tools {
-		if !t.done || t.isError {
-			out = append(out, t)
+		if !t.done {
+			return true
 		}
 	}
-	return out
+	return false
+}
+
+func (g *toolGroupItem) failed() bool {
+	for _, t := range g.tools {
+		if t.isError {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *toolGroupItem) marker() string {
+	if g.spinnerFrame != "" {
+		return g.spinnerFrame
+	}
+	return toolDotStyle.Render("●")
+}
+
+// runningHint names the call the rollup line is currently counting, so folding
+// the running block away does not leave the run unattributable.
+func (g *toolGroupItem) runningHint() string {
+	for i := len(g.tools) - 1; i >= 0; i-- {
+		if t := g.tools[i]; !t.done {
+			label := toolHeaderFor(t.name).Label
+			if args := summarizeToolArgs(toolHeaderFor(t.name).Arg, t.args); args != "" {
+				return label + "(" + args + ")"
+			}
+			return label
+		}
+	}
+	return ""
 }
 
 func (g *toolGroupItem) render(width int) []string {
 	g.shown = g.visibleMembers()
 
-	var names []string
+	names := make([]string, 0, len(g.tools))
 	for _, t := range g.tools {
-		if t.done && !t.isError {
-			names = append(names, t.name)
-		}
+		names = append(names, t.name)
 	}
+	active := g.active()
 
 	var out []string
 	g.owners = nil
 	// The rollup line is drawn in both states: collapsed it stands in for the
 	// run, expanded it heads it — and either way it is the row a click toggles,
 	// so an expanded run can always be closed again.
-	if s := rollupSentence(names); s != "" {
-		out = append(out, "  "+toolResultStyle.Render(s))
+	if s := rollupSentence(names, active); s != "" {
+		lead, style := "  ", toolResultStyle
+		if active {
+			// A failure has no block of its own to be red, so while the run is
+			// working its line carries the color instead.
+			lead = g.marker() + " "
+			if g.failed() {
+				style = errorStyle
+			}
+		}
+		out = append(out, lead+style.Render(s))
 		g.owners = append(g.owners, -1)
+		if hint := g.runningHint(); active && g.collapsed && hint != "" {
+			out = append(out, resultGutter()+dimStyle.Render(hint))
+			g.owners = append(g.owners, -1)
+		}
 	}
 
 	// renderItemLines gives the members the same blank-separator layout they had

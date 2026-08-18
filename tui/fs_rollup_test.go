@@ -173,8 +173,9 @@ func TestRollupCollapsedRendersOneLine(t *testing.T) {
 	}
 }
 
-// A call still in flight is never hidden behind the counter.
-func TestRollupShowsTheRunningCall(t *testing.T) {
+// A call still in flight is counted like any other, with the line in the present
+// tense and the call itself named under it.
+func TestRollupFoldsTheRunningCall(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
 	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
@@ -183,17 +184,20 @@ func TestRollupShowsTheRunningCall(t *testing.T) {
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
 	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
-	if !strings.Contains(body, "Read 1 file") {
-		t.Errorf("finished call missing from the rollup:\n%s", body)
+	if !strings.Contains(body, "Searching for 1 pattern, reading 1 file…") {
+		t.Errorf("the running call did not put the rollup in the present tense:\n%s", body)
 	}
 	if !strings.Contains(body, `Grep(slow)`) {
-		t.Errorf("running call not shown under the rollup:\n%s", body)
+		t.Errorf("running call not named under the rollup:\n%s", body)
+	}
+	if strings.Count(body, "Grep") > 1 {
+		t.Errorf("running call kept its own block under the rollup:\n%s", body)
 	}
 }
 
-// An error message is worth more than a tally, so a failed call keeps its block
-// and stays out of the counts.
-func TestRollupKeepsFailuresVisible(t *testing.T) {
+// A failed call folds into the run like any other, counted in the tally rather
+// than kept as its own block.
+func TestRollupFoldsFailures(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
 	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
@@ -204,11 +208,40 @@ func TestRollupKeepsFailuresVisible(t *testing.T) {
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
 	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
-	if strings.Contains(body, "shell command") {
-		t.Errorf("a failed call was counted into the rollup:\n%s", body)
+	if !strings.Contains(body, "ran 1 shell command") {
+		t.Errorf("a failed call was left out of the rollup:\n%s", body)
 	}
-	if !strings.Contains(body, "command not found") {
-		t.Errorf("error message hidden by the rollup:\n%s", body)
+	if strings.Contains(body, "command not found") {
+		t.Errorf("a failed call kept its block under the rollup:\n%s", body)
+	}
+}
+
+// The run is the only thing on screen while it works, so it carries both the
+// spinner and, once a member has failed, the color that failure would have had.
+func TestRunningRollupAnimatesAndCarriesFailure(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
+	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"nope"}`})
+	m = s.(FSModel)
+	e, _ := m.Update(agentToolEndMsg{Name: "Bash", Result: "command not found", IsError: true})
+	m = e.(FSModel)
+	s, _ = m.Update(agentToolStartMsg{Name: "ReadFile", Args: `{"path":"b.go"}`})
+	m = s.(FSModel)
+
+	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
+	if got := m.animateRunningRollup(); got != g {
+		t.Fatalf("the working run was not animated (got %v)", got)
+	}
+	if g.spinnerFrame == "" {
+		t.Error("no spinner frame stamped on the working run")
+	}
+	line := g.render(m.contentWidth())[0]
+	if !strings.HasPrefix(ansi.Strip(line), ansi.Strip(g.spinnerFrame)) {
+		t.Errorf("the run's line does not lead with the spinner:\n%s", line)
+	}
+	if !strings.Contains(line, errorStyle.Render("Reading 2 files, running 1 shell command…")) {
+		t.Errorf("a failed member left the working run uncolored:\n%s", line)
 	}
 }
 
@@ -858,12 +891,12 @@ func TestReseedKeepsExpansionAcrossSwitchIn(t *testing.T) {
 }
 
 // History records no error flag, so a rebuilt transcript has to read failure off
-// the recorded text. Without that a failed call folds into the rollup and is
-// tallied as a success. A tool_result carries no tool name either, so the
-// predicate has to be given the name off the call it is pairing with — the
-// in-band records (Bash's exit-code footer, WebFetch's HTTP status) are the ones
-// that need it, and they are how a real failure is recorded.
-func TestReseedKeepsFailuresOutOfTheTally(t *testing.T) {
+// the recorded text or every replayed failure renders as a success. A
+// tool_result carries no tool name either, so the predicate has to be given the
+// name off the call it is pairing with — the in-band records (Bash's exit-code
+// footer, WebFetch's HTTP status) are the ones that need it, and they are how a
+// real failure is recorded.
+func TestReseedDetectsInBandFailures(t *testing.T) {
 	m, _ := childViewing(t, []HistoryItem{
 		{Kind: "user", Text: "audit", FromMain: true},
 		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"a.go"}`},
@@ -875,15 +908,9 @@ func TestReseedKeepsFailuresOutOfTheTally(t *testing.T) {
 	})
 
 	g := rollupIn(t, m)
-	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
-	for _, tallied := range []string{"shell command", "URL"} {
-		if strings.Contains(body, tallied) {
-			t.Errorf("a failed call was tallied as a success (%q):\n%s", tallied, body)
-		}
-	}
-	for _, want := range []string{"--- FAIL: TestFoo", "HTTP 500"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("a failed call was folded away by the rollup (%q):\n%s", want, body)
+	for _, i := range []int{1, 2} {
+		if !g.tools[i].isError {
+			t.Errorf("replayed %s failure read as a success", g.tools[i].name)
 		}
 	}
 }
@@ -915,9 +942,9 @@ func TestReseedKeepsTheDiffGutter(t *testing.T) {
 }
 
 // Bash and WebFetch report failure in the result text with a nil error, so a
-// rollup reading only the harness flag tallies them as successes and folds their
-// output away — the one thing a failure must not do.
-func TestRollupKeepsInBandFailuresVisible(t *testing.T) {
+// reader of only the harness flag calls them successes and renders their output
+// as a one-line summary, hiding the message that is the point.
+func TestInBandFailuresAreDetected(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 40)
 	m = runTools(t, m,
@@ -927,41 +954,14 @@ func TestRollupKeepsInBandFailuresVisible(t *testing.T) {
 	)
 
 	g := rollupIn(t, m)
+	for _, i := range []int{1, 2} {
+		if !g.tools[i].isError {
+			t.Errorf("%s's in-band failure read as a success", g.tools[i].name)
+		}
+	}
 	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
-	for _, want := range []string{"--- FAIL: TestFoo", "HTTP 500"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("the rollup folded away a failure (%q):\n%s", want, body)
-		}
-	}
-	for _, tallied := range []string{"shell command", "URL"} {
-		if strings.Contains(body, tallied) {
-			t.Errorf("a failed call was tallied as a success (%q):\n%s", tallied, body)
-		}
-	}
-}
-
-// A failed member stays visible under a collapsed run, so opening it must show
-// that one call rather than unfolding the whole run around it.
-func TestClickErrorMemberKeepsTheRunClosed(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
-	m = sizedFS(t, m, 100, 40)
-	m.mouseClicks = true
-	m = runTools(t, m,
-		[3]string{"Bash", `{"command":"go test ./..."}`, strings.Repeat("FAIL\tpkg\n", 20) + "\nExit code: 1"},
-		[3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"},
-	)
-	g := rollupIn(t, m)
-
-	m = clickRow(t, m, rowOf(t, m, "go test ./..."))
-
-	if !g.collapsed {
-		t.Error("opening the failed member expanded the whole run")
-	}
-	if g.tools[0].collapsed {
-		t.Error("the click did not open the failed call")
-	}
-	if !g.tools[1].collapsed {
-		t.Error("opening one member opened its sibling")
+	if !strings.Contains(body, "ran 1 shell command") || !strings.Contains(body, "fetched 1 URL") {
+		t.Errorf("a failed call was left out of the rollup:\n%s", body)
 	}
 }
 

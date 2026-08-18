@@ -443,6 +443,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
+			if g := m.animateRunningRollup(); g != nil && !m.repaintItem(g) {
+				m.rebuild()
+			}
 			if item := m.cur().compaction; item != nil {
 				item.spinnerFrame = m.blockSpinnerFrame()
 				item.phase++

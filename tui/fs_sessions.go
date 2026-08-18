@@ -425,6 +425,25 @@ func (m *FSModel) animateRunningBlocks() []*subagentItem {
 	return updated
 }
 
+// animateRunningRollup stamps the frame onto the run holding the call in flight.
+// Only the tail run can hold one, and the tool blocks the run replaced carry
+// their own spinner while they are still their own items.
+func (m *FSModel) animateRunningRollup() *toolGroupItem {
+	if m.reduceMotion {
+		return nil
+	}
+	items := m.cur().items
+	if len(items) == 0 {
+		return nil
+	}
+	g, ok := items[len(items)-1].(*toolGroupItem)
+	if !ok || !g.active() {
+		return nil
+	}
+	g.spinnerFrame = m.spinner.View()
+	return g
+}
+
 // blockSpinnerFrame is the frame stamped onto a running task block; reduce
 // motion leaves it empty so the block falls back to its static dot.
 func (m *FSModel) blockSpinnerFrame() string {
