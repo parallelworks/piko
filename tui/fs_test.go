@@ -7077,3 +7077,68 @@ func TestFSRetractDropsInterruptedResponse(t *testing.T) {
 		t.Fatalf("replacement response did not start clean: %+v", m.cur().streaming)
 	}
 }
+
+const streamFenceHead = "# Plan\n\nHere is the plan.\n\nThe fix lives in `markdown.go`:\n\n"
+
+// Text already rendered above a code block must not re-render as the block
+// streams in. Rendering the message unformatted while a fence sits open makes
+// the whole transcript flip between formatted and unformatted mid-response.
+func TestStreamingFenceKeepsSettledTextStable(t *testing.T) {
+	steps := []string{
+		streamFenceHead,
+		streamFenceHead + "```go\n",
+		streamFenceHead + "```go\nfunc main() {\n",
+		streamFenceHead + "```go\nfunc main() {\n\tfmt.Println(\"hi\")\n",
+		streamFenceHead + "```go\nfunc main() {\n\tfmt.Println(\"hi\")\n}\n```\n",
+	}
+	var settled []string
+	for i, raw := range steps {
+		a := &assistantItem{raw: raw, streaming: true}
+		renderAssistant(a, 60)
+		lines := strings.Split(a.rendered, "\n")
+		if i == 0 {
+			settled = lines
+			continue
+		}
+		if len(lines) < len(settled) {
+			t.Fatalf("step %d: render shrank to %d lines, want at least %d", i, len(lines), len(settled))
+		}
+		for j := range settled {
+			if lines[j] != settled[j] {
+				t.Fatalf("step %d: settled line %d re-rendered\n old: %q\n new: %q", i, j, settled[j], lines[j])
+			}
+		}
+	}
+}
+
+// Finalizing must not re-render the message either, or it flips one last time
+// the moment the turn ends.
+func TestStreamingFinalRenderSurvivesFinalize(t *testing.T) {
+	const full = streamFenceHead + "```go\nfunc main() {\n\tfmt.Println(\"hi\")\n}\n```\n\nThat should do it.\n"
+
+	streamed := &assistantItem{raw: full, streaming: true}
+	renderAssistant(streamed, 60)
+	finalized := &assistantItem{raw: full}
+	renderAssistant(finalized, 60)
+
+	if streamed.rendered != finalized.rendered {
+		t.Fatalf("finalize re-rendered the message\n streaming: %q\n finalized: %q", streamed.rendered, finalized.rendered)
+	}
+}
+
+// A message glamour cannot re-render within one tick paces itself back so
+// repaints cannot queue faster than they complete.
+func TestMarkdownTickBacksOffWithRenderCost(t *testing.T) {
+	m := &FSModel{}
+	if got := m.mdTickInterval(); got != mdTickFloor {
+		t.Errorf("interval with no measured cost = %v, want %v", got, mdTickFloor)
+	}
+	m.mdCost = 20 * time.Millisecond
+	if got := m.mdTickInterval(); got != 60*time.Millisecond {
+		t.Errorf("interval at 20ms render = %v, want 60ms", got)
+	}
+	m.mdCost = 5 * time.Second
+	if got := m.mdTickInterval(); got != mdTickCeiling {
+		t.Errorf("interval at a 5s render = %v, want the %v ceiling", got, mdTickCeiling)
+	}
+}

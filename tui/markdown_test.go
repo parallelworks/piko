@@ -117,8 +117,8 @@ func TestWrapFencedCode(t *testing.T) {
 	}
 }
 
-// While a fence is still open mid-stream the raw text is shown preformatted;
-// it must be wrapped, since the transcript ellipsizes overlong lines.
+// A fence still open mid-stream renders as a code block, whose overlong lines
+// must be wrapped since the transcript ellipsizes anything past the margin.
 func TestRenderAssistantWrapsOpenFence(t *testing.T) {
 	a := &assistantItem{raw: "```text\n" + strings.Repeat("z", 200), streaming: true}
 	renderAssistant(a, 40)

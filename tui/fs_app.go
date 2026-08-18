@@ -47,6 +47,7 @@ type FSModel struct {
 	follow         bool
 	verbose        bool // ctrl+o: every tool block and rollup renders expanded
 	mdDirty        bool
+	mdCost         time.Duration // how long the last streaming repaint took, which paces the next tick
 	tickArmed      bool
 	reseedPending  bool // a viewed child acted; reseed its transcript on the next spinner tick
 
@@ -467,8 +468,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.tickArmed = false
 		if m.mdDirty {
 			m.mdDirty = false
+			start := time.Now()
 			m.refreshStreaming()
 			m.rebuild()
+			m.mdCost = time.Since(start)
 		}
 		return m, nil
 
@@ -1390,21 +1393,13 @@ func (m *FSModel) appendStreamTo(s *agentSession, chunk string) {
 	}
 }
 
-// renderAssistant (re)renders an assistant message's markdown at width w. While
-// streaming, a code fence left open mid-stream is shown as dim preformatted text
-// to avoid flicker; the final render does the proper highlight.
+// renderAssistant (re)renders an assistant message's markdown at width w.
 func renderAssistant(a *assistantItem, w int) {
 	if a.raw == "" {
 		a.rendered = ""
 		return
 	}
 	if a.streaming {
-		if strings.Count(a.raw, "```")%2 == 1 {
-			// Wrapped, not raw: the transcript truncates overlong lines with an
-			// ellipsis, so an unwrapped dump loses everything past the margin.
-			a.rendered = dimStyle.Render(ansi.Wrap(a.raw, max(w, 1), ""))
-			return
-		}
 		// Uncached: every 30ms tick renders a strictly-longer prefix that is
 		// never asked for again, and caching them would evict the finalized
 		// messages the cache exists for.
@@ -1505,7 +1500,19 @@ func (m *FSModel) armTick() tea.Cmd {
 		return nil
 	}
 	m.tickArmed = true
-	return tea.Tick(30*time.Millisecond, func(time.Time) tea.Msg { return fsBatchTickMsg{} })
+	return tea.Tick(m.mdTickInterval(), func(time.Time) tea.Msg { return fsBatchTickMsg{} })
+}
+
+const (
+	mdTickFloor   = 30 * time.Millisecond
+	mdTickCeiling = 250 * time.Millisecond
+)
+
+// mdTickInterval slows the repaint cadence for a message glamour cannot
+// re-render within one tick. Every repaint re-renders the whole in-flight
+// message, so a fixed floor would queue renders faster than they complete.
+func (m *FSModel) mdTickInterval() time.Duration {
+	return min(max(mdTickFloor, 3*m.mdCost), mdTickCeiling)
 }
 
 // setVerbose applies one detail level to every session. ctrl+o is a mode, not a
