@@ -681,6 +681,11 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 				fmt.Fprint(os.Stderr, notice)
 			}
 		},
+		OnRetract: func(string) bool {
+			// Text mode streams the answer straight to stdout, where a replayed
+			// response would land twice; a buffered format prints once at the end.
+			return flagOutputFormat != "text"
+		},
 		OnToolStart: func(name, args string) {
 			// Tool progress is diagnostic — stderr, so it never pollutes the
 			// piped result.

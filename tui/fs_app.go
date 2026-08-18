@@ -524,6 +524,17 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, readNextAgentEvent(s.events, msg.Session)
 
+	case agentRetractMsg:
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
+			return m, nil
+		}
+		m.discardStreamingFor(s)
+		if m.isActive(msg.Session) {
+			m.rebuild()
+		}
+		return m, readNextAgentEvent(s.events, msg.Session)
+
 	case agentNoticeMsg:
 		s := m.session(msg.Session)
 		if s == nil || s.events == nil {
@@ -1404,6 +1415,21 @@ func renderAssistant(a *assistantItem, w int) {
 func (m *FSModel) refreshStreaming() {
 	if m.cur().streaming != nil {
 		renderAssistant(m.cur().streaming, m.contentWidth())
+	}
+}
+
+// discardStreamingFor drops the in-flight assistant message without finalizing
+// it, so a response the connection cut short leaves nothing behind for the
+// replacement to duplicate.
+func (m *FSModel) discardStreamingFor(s *agentSession) {
+	if s.streaming == nil {
+		return
+	}
+	s.items = dropItemFrom(s.items, s.streaming)
+	s.streaming = nil
+	s.assistantOpen = false
+	if s == m.cur() {
+		m.mdDirty = true
 	}
 }
 

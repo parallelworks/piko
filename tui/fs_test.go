@@ -7047,3 +7047,33 @@ func TestSubagentBlockClipsDescription(t *testing.T) {
 		t.Errorf("clipped header has no ellipsis: %q", ansi.Strip(lines[0]))
 	}
 }
+
+func TestFSRetractDropsInterruptedResponse(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	next, _ := m.Update(agentStreamChunkMsg{Content: "half an ans"})
+	m = next.(FSModel)
+	retracted, _ := m.Update(agentRetractMsg{})
+	m = retracted.(FSModel)
+
+	if m.cur().streaming != nil {
+		t.Fatalf("interrupted response left streaming: %+v", m.cur().streaming)
+	}
+	for _, it := range m.cur().items {
+		if a, ok := it.(*assistantItem); ok {
+			t.Fatalf("interrupted response left a transcript item: %q", a.raw)
+		}
+	}
+
+	replayed, _ := m.Update(agentStreamChunkMsg{Content: "the whole answer"})
+	m = replayed.(FSModel)
+	if m.cur().streaming == nil || m.cur().streaming.raw != "the whole answer" {
+		t.Fatalf("replacement response did not start clean: %+v", m.cur().streaming)
+	}
+}

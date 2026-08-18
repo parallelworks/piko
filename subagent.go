@@ -783,6 +783,14 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 			touch()
 			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: strings.TrimSpace(notice)})
 		},
+		OnRetract: func(streamed string) bool {
+			touch()
+			if kept, ok := strings.CutSuffix(partial.String(), streamed); ok {
+				partial.Reset()
+				partial.WriteString(kept)
+			}
+			return true
+		},
 		OnToolStart: func(name, args string) {
 			touch()
 			toolUses++

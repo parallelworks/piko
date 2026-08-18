@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -103,6 +104,76 @@ func TestCollectStreamWithRetry(t *testing.T) {
 	assert.Equal(t, "\nConnection interrupted (unexpected EOF).\nReconnecting in about 2s… (attempt 2/3)\n\n", notices[1])
 }
 
+func TestCollectStreamWithRetryReplaysRetractedPartialText(t *testing.T) {
+	withoutRetryDelay(t)
+
+	retryState := transientStreamRetryState{}
+	var discarded []StreamResult
+	retryState.onDiscard = func(r StreamResult) { discarded = append(discarded, r) }
+	attempts := 0
+	var chunks, retracted, notices []string
+	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+		attempts++
+		ch := make(chan streamEvent, 3)
+		if attempts == 1 {
+			ch <- streamEvent{Content: "partial"}
+			ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+		} else {
+			ch <- streamEvent{Content: "the whole answer"}
+			ch <- streamEvent{Done: true}
+		}
+		close(ch)
+		return ch
+	}, turnEmitter{
+		onChunk:   func(s string) { chunks = append(chunks, s) },
+		onNotice:  func(s string) { notices = append(notices, s) },
+		onRetract: func(s string) bool { retracted = append(retracted, s); return true },
+	}, &retryState)
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, "the whole answer", result.Content)
+	assert.Equal(t, 2, attempts)
+	assert.Equal(t, []string{"partial", "the whole answer"}, chunks)
+	assert.Equal(t, []string{"partial"}, retracted)
+	require.Len(t, notices, 1)
+	assert.Contains(t, notices[0], "Discarding the partial response and reconnecting")
+	require.Len(t, discarded, 1)
+	assert.Equal(t, "partial", discarded[0].Content)
+}
+
+func TestCollectStreamWithRetryReplaysRetractedPartialToolCall(t *testing.T) {
+	withoutRetryDelay(t)
+
+	retryState := transientStreamRetryState{}
+	attempts := 0
+	idx := int64(0)
+	retracted := 0
+	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+		attempts++
+		ch := make(chan streamEvent, 2)
+		if attempts == 1 {
+			ch <- streamEvent{ToolCallDeltas: []parallelworks.ToolCall{{
+				Index:    &idx,
+				Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{"path":`},
+			}}}
+			ch <- streamEvent{Err: http2.GoAwayError{LastStreamID: 271, ErrCode: http2.ErrCodeNo}}
+		} else {
+			ch <- streamEvent{Content: "recovered"}
+			ch <- streamEvent{Done: true}
+		}
+		close(ch)
+		return ch
+	}, turnEmitter{onRetract: func(string) bool { retracted++; return true }}, &retryState)
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, "recovered", result.Content)
+	assert.Empty(t, result.ToolCalls)
+	assert.Equal(t, 2, attempts)
+	assert.Equal(t, 1, retracted)
+}
+
+// A surface that cannot take back what it showed — piped stdout — keeps the
+// partial response instead of streaming a replacement on top of it.
 func TestCollectStreamWithRetryStopsAfterPartialText(t *testing.T) {
 	retryState := transientStreamRetryState{}
 	attempts := 0
@@ -141,6 +212,26 @@ func TestCollectStreamWithRetryStopsAfterPartialToolCall(t *testing.T) {
 	require.Error(t, result.Err)
 	require.Len(t, result.ToolCalls, 1)
 	assert.Equal(t, 1, attempts)
+}
+
+func TestCollectStreamWithRetryStopsWhenRetractRefused(t *testing.T) {
+	withoutRetryDelay(t)
+
+	retryState := transientStreamRetryState{}
+	attempts := 0
+	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+		attempts++
+		ch := make(chan streamEvent, 2)
+		ch <- streamEvent{Content: "partial"}
+		ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+		close(ch)
+		return ch
+	}, turnEmitter{onRetract: func(string) bool { return false }}, &retryState)
+
+	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
+	assert.Equal(t, "partial", result.Content)
+	assert.Equal(t, 1, attempts)
+	assert.Equal(t, 0, retryState.retries)
 }
 
 func TestCollectStreamWithRetryUsesContextErrorAfterStreamCancellation(t *testing.T) {
@@ -462,4 +553,56 @@ func TestCollectStreamWithRetryRecoversFromBundledHTTP2GoAway(t *testing.T) {
 	assert.Equal(t, int64(2), srv.conns.Load())
 	require.Len(t, notices, 1)
 	assert.Contains(t, notices[0], "Connection interrupted")
+}
+
+func TestRunTurnReplaysInterruptedResponse(t *testing.T) {
+	setTestHome(t)
+	withoutRetryDelay(t)
+
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests == 1 {
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"half an ans\"}}]}\n\n")
+			return
+		}
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"the whole answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	sessionID := NewSessionId()
+	var streamed []string
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "model",
+		SessionId:    sessionID,
+		DisableTools: true,
+		OnContent:    func(chunk string) { streamed = append(streamed, chunk) },
+		OnNotice:     func(string) {},
+		OnRetract: func(chunk string) bool {
+			streamed = slices.DeleteFunc(streamed, func(s string) bool { return s == chunk })
+			return true
+		},
+	})
+	agent.modelMetadataLoaded = true
+
+	content, err := agent.RunTurn(t.Context(), "hello")
+	require.NoError(t, err)
+	assert.Equal(t, "the whole answer", content)
+	assert.Equal(t, 2, requests)
+	assert.Equal(t, []string{"the whole answer"}, streamed)
+
+	_, messages, _, err := LoadSession(sessionID)
+	require.NoError(t, err)
+	require.NotEmpty(t, messages)
+	last := messages[len(messages)-1]
+	assert.Equal(t, "assistant", last.Role)
+	assert.Equal(t, "the whole answer", contentText(last.Content))
+	for _, msg := range messages {
+		assert.NotContains(t, contentText(msg.Content), "Response interrupted by a connection error")
+	}
+	// The abandoned attempt still spent tokens, so it stays in the session total.
+	_, out := agent.usage.ownSnapshot()
+	assert.Positive(t, out)
 }

@@ -111,9 +111,10 @@ type Agent struct {
 	fileList     []string  // cached workspace file list for the @ picker
 	fileListOnce sync.Once // guards the one-time workspace walk
 
-	onContent        func(string) // callback for streaming text display
-	onStreamProgress func()       // every stream event, rendered or not; feeds a child's stall watchdog
-	onNotice         func(string) // harness diagnostics; nil falls back onto onContent
+	onContent        func(string)      // callback for streaming text display
+	onStreamProgress func()            // every stream event, rendered or not; feeds a child's stall watchdog
+	onNotice         func(string)      // harness diagnostics; nil falls back onto onContent
+	onRetract        func(string) bool // takes streamed text back off the surface; nil = cannot be taken back
 	onToolStart      func(name string, args string)
 	onToolEnd        func(name, args, result string, isError bool)
 	confirmDangerous func(command, reason string) (allowed bool, feedback string)
@@ -229,7 +230,8 @@ type AgentConfig struct {
 	MCPConfigPath          string // settings file the MCP servers came from (for /mcp display)
 
 	OnContent        func(string)
-	OnNotice         func(string) // harness diagnostics (retry/stop/auth); nil falls back onto OnContent
+	OnNotice         func(string)               // harness diagnostics (retry/stop/auth); nil falls back onto OnContent
+	OnRetract        func(streamed string) bool // takes streamed text back off the surface; nil = cannot be taken back
 	OnToolStart      func(name string, args string)
 	OnToolEnd        func(name, args, result string, isError bool)
 	ConfirmDangerous func(command, reason string) (allowed bool, feedback string)
@@ -276,6 +278,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		disableSkillShell:      cfg.DisableSkillShell,
 		onContent:              cfg.OnContent,
 		onNotice:               cfg.OnNotice,
+		onRetract:              cfg.OnRetract,
 		onToolStart:            cfg.OnToolStart,
 		onToolEnd:              cfg.OnToolEnd,
 		confirmDangerous:       cfg.ConfirmDangerous,
@@ -1168,6 +1171,9 @@ const maxTransientStreamRetries = 3
 
 type transientStreamRetryState struct {
 	retries int
+	// onDiscard reports an abandoned attempt so its spent tokens still land in
+	// the session's usage, which the replacement response never reports.
+	onDiscard func(StreamResult)
 }
 
 func transientStreamRetryDelay(attempt int, sample float64) time.Duration {
@@ -1235,8 +1241,11 @@ func streamResultHasOutput(result StreamResult) bool {
 	return result.Content != "" || len(result.ToolCalls) > 0 || len(result.ResponsesOutput) > 0
 }
 
-// collectStreamWithRetry replays only silent attempts. Once text, a tool call,
-// or terminal Responses output is observed, the caller must preserve it instead.
+// collectStreamWithRetry replays an interrupted request on a fresh connection.
+// An attempt that already streamed text, a tool call, or terminal Responses
+// output is replayed only where the surface can take back what it showed, since
+// the replacement response repeats it; where it cannot, the partial attempt is
+// returned for the caller to preserve.
 func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent, emit turnEmitter, retryState *transientStreamRetryState) StreamResult {
 	for {
 		result := collectStream(start(), emit.onChunk, emit.onProgress)
@@ -1244,19 +1253,47 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			result.Err = ctx.Err()
 			return result
 		}
-		if result.Err == nil || !isTransientStreamError(result.Err) || streamResultHasOutput(result) || retryState.retries >= maxTransientStreamRetries {
+		if result.Err == nil || !isTransientStreamError(result.Err) || retryState.retries >= maxTransientStreamRetries {
 			return result
+		}
+		partial := streamResultHasOutput(result)
+		if partial && !emit.retract(result.Content) {
+			return result
+		}
+		if retryState.onDiscard != nil {
+			retryState.onDiscard(result)
 		}
 
 		delay := transientStreamRetryDelay(retryState.retries, rand.Float64())
 		retryState.retries++
 		countdown := max(time.Second, delay.Round(time.Second))
-		emit.notice(fmt.Sprintf("\nConnection interrupted (%v).\nReconnecting in about %s… (attempt %d/%d)\n\n", result.Err, countdown, retryState.retries, maxTransientStreamRetries))
+		reconnecting := "Reconnecting"
+		if partial {
+			reconnecting = "Discarding the partial response and reconnecting"
+		}
+		emit.notice(fmt.Sprintf("\nConnection interrupted (%v).\n%s in about %s… (attempt %d/%d)\n\n", result.Err, reconnecting, countdown, retryState.retries, maxTransientStreamRetries))
 		if err := waitForTransientStreamRetry(ctx, delay); err != nil {
 			result.Err = err
 			return result
 		}
 	}
+}
+
+// accountStreamUsage bills an attempt that never completed, estimating from the
+// text it did stream when the response died before reporting usage.
+func (a *Agent) accountStreamUsage(model string, result StreamResult) {
+	if result.Usage != nil {
+		a.usage.AddUsage(model, result.Usage)
+		return
+	}
+	if result.Content == "" {
+		return
+	}
+	completionTokens := estimateTextTokens(result.Content)
+	a.usage.AddEstimatedUsage(model, &parallelworks.Usage{
+		CompletionTokens: completionTokens,
+		TotalTokens:      completionTokens,
+	})
 }
 
 func interruptedAssistantContent(result StreamResult) string {
@@ -1284,6 +1321,10 @@ type turnEmitter struct {
 	// onWarning carries notices the TUI renders in the warning style; unset
 	// falls back onto onNotice.
 	onWarning func(string)
+	// onRetract takes back text already handed to the surface and reports
+	// whether it is gone. Unset means the text cannot be taken back — piped
+	// stdout — so an interrupted response is preserved rather than replayed.
+	onRetract func(streamed string) bool
 }
 
 func (e turnEmitter) notice(s string) {
@@ -1294,6 +1335,10 @@ func (e turnEmitter) notice(s string) {
 	if e.onChunk != nil {
 		e.onChunk(s)
 	}
+}
+
+func (e turnEmitter) retract(streamed string) bool {
+	return e.onRetract != nil && e.onRetract(streamed)
 }
 
 func (e turnEmitter) warning(s string) {
@@ -1519,7 +1564,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		sentImages := messagesHaveImages(outgoing[min(turnStart, len(outgoing)):])
 		effort := a.requestEffort()
 		requestModel := a.Model()
-		retryState := transientStreamRetryState{}
+		retryState := transientStreamRetryState{onDiscard: func(discarded StreamResult) {
+			a.accountStreamUsage(requestModel, discarded)
+		}}
 		result := collectStreamWithRetry(ctx, func() <-chan streamEvent {
 			return startTurnStream(ctx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.modelUsesResponses(ctx))
 		}, emit, &retryState)
@@ -1530,15 +1577,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				partial := interruptedAssistantContent(result)
 				assistantMsg := parallelworks.ChatMessage{Role: "assistant", Content: partial}
 				a.appendMessage(assistantMsg)
-				if result.Usage != nil {
-					a.usage.AddUsage(requestModel, result.Usage)
-				} else if result.Content != "" {
-					completionTokens := estimateTextTokens(result.Content)
-					a.usage.AddEstimatedUsage(requestModel, &parallelworks.Usage{
-						CompletionTokens: completionTokens,
-						TotalTokens:      completionTokens,
-					})
-				}
+				a.accountStreamUsage(requestModel, result)
 				emit.notice(fmt.Sprintf("\n*Response interrupted (%v). Partial output was preserved and marked incomplete; ask me to continue when the connection is stable.*\n", result.Err))
 				a.compactAndSave(ctx, emit)
 				return contentText(assistantMsg.Content), fmt.Errorf("stream error after partial output: %w", result.Err)
@@ -2061,6 +2100,7 @@ func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...tui.Im
 	return a.runTurn(ctx, userPrompt, turnEmitter{
 		onChunk:     a.onContent,
 		onNotice:    a.onNotice,
+		onRetract:   a.onRetract,
 		onToolStart: a.onToolStart,
 		onToolEnd:   a.onToolEnd,
 		onProgress:  a.onStreamProgress,
@@ -2687,6 +2727,7 @@ func (a *Agent) Tools() *ToolRegistry {
 type AgentCallbacks struct {
 	OnContent   func(string)
 	OnNotice    func(string)
+	OnRetract   func(streamed string) bool
 	OnToolStart func(name string, args string)
 	OnToolEnd   func(name, args, result string, isError bool)
 	// OnStreamProgress fires for every stream event, whether or not it renders.
@@ -2697,6 +2738,7 @@ type AgentCallbacks struct {
 func (a *Agent) SetCallbacks(cb AgentCallbacks) {
 	a.onContent = cb.OnContent
 	a.onNotice = cb.OnNotice
+	a.onRetract = cb.OnRetract
 	a.onToolStart = cb.OnToolStart
 	a.onToolEnd = cb.OnToolEnd
 	a.onStreamProgress = cb.OnStreamProgress
@@ -3116,10 +3158,12 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			}
 		}
 		defer func() { a.tools.onToolUpdate = nil }()
-		send := func(ev AgentStreamEvent) {
+		send := func(ev AgentStreamEvent) bool {
 			select {
 			case ch <- ev:
+				return true
 			case <-sendCtx.Done():
+				return false
 			}
 		}
 		// Subagent progress rides the same ordered channel as tool/confirm
@@ -3145,6 +3189,11 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			},
 			onNotice: func(notice string) {
 				send(AgentStreamEvent{Type: "notice", Content: notice})
+			},
+			onRetract: func(string) bool {
+				// The session drops its own in-flight message, so the text it
+				// already showed need not ride along.
+				return send(AgentStreamEvent{Type: "retract"})
 			},
 			onWarning: func(warning string) {
 				send(AgentStreamEvent{Type: "warning", Content: warning})

@@ -48,6 +48,12 @@ type agentNoticeMsg struct {
 	Warn    bool
 }
 
+// agentRetractMsg withdraws the in-flight assistant message: the connection
+// dropped mid-response and the replacement will stream it again from the start.
+type agentRetractMsg struct {
+	Session string
+}
+
 // agentToolStartMsg signals a tool is about to execute.
 type agentToolStartMsg struct {
 	Name      string
