@@ -1788,14 +1788,57 @@ func TestExploreBuiltInIsReadOnlyAndToolScoped(t *testing.T) {
 		t.Errorf("explore mode = %v, want read-only", got)
 	}
 	defs := child.currentTools().Definitions()
-	for _, name := range []string{"ReadFile", "GlobSearch", "GrepSearch"} {
+	// Bash and WebFetch are how an explore child answers questions about
+	// commits, history, and CI; read-only mode is what keeps them harmless.
+	for _, name := range []string{"ReadFile", "GlobSearch", "GrepSearch", "Bash", "WebFetch"} {
 		if !hasTool(defs, name) {
 			t.Errorf("explore is missing %s", name)
 		}
 	}
-	for _, name := range []string{"Bash", "WriteFile", "EditFile", "Task", "WebFetch"} {
+	for _, name := range []string{"WriteFile", "EditFile", "Task"} {
 		if hasTool(defs, name) {
 			t.Errorf("explore unexpectedly has %s", name)
+		}
+	}
+}
+
+// The explore child's shell is bounded by read-only mode, not by withholding
+// Bash: a git inspection runs unprompted while a mutation is refused outright.
+func TestExploreShellInspectsButCannotMutate(t *testing.T) {
+	engine := permissions.NewEngine(permissions.ModeReadOnly, nil)
+	bash := &BashTool{workspace: t.TempDir(), engine: engine}
+
+	out, err := bash.Execute(t.Context(), json.RawMessage(`{"command":"git log --oneline -1"}`))
+	if err != nil {
+		t.Fatalf("git log: %v", err)
+	}
+	if strings.Contains(out, "command blocked") || strings.Contains(out, "requires confirmation") {
+		t.Errorf("git log was gated under read-only: %s", out)
+	}
+
+	// Withholding WriteFile/EditFile is only half the guarantee; the other half
+	// is that the shell the child keeps cannot be turned into a write.
+	for _, cmd := range []string{
+		"git commit -am wip",
+		"echo pwned > notes.md",
+		"echo pwned >> notes.md",
+		"cp a b",
+		"mv a b",
+		"touch newfile",
+		"mkdir -p newdir",
+		"sed -i '' s/a/b/ f.go",
+		"bash -c 'echo pwned > p'",
+	} {
+		args, err := json.Marshal(map[string]string{"command": cmd})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := bash.Execute(t.Context(), args)
+		if err != nil {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+		if !strings.Contains(out, "command blocked") {
+			t.Errorf("%q was not blocked under read-only: %s", cmd, out)
 		}
 	}
 }

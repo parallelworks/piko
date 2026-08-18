@@ -30,8 +30,11 @@ func TestBuiltInAgentDefs(t *testing.T) {
 	if explore.PermissionMode != "read-only" {
 		t.Errorf("explore permission mode = %q", explore.PermissionMode)
 	}
-	if !slices.Equal(explore.Tools, []string{"ReadFile", "GlobSearch", "GrepSearch"}) {
-		t.Errorf("explore tools = %v", explore.Tools)
+	if len(explore.Tools) != 0 {
+		t.Errorf("explore should scope by denylist, not allowlist: tools = %v", explore.Tools)
+	}
+	if !slices.Equal(explore.Disallowed, []string{"WriteFile", "EditFile", "Task", "ExitPlanMode"}) {
+		t.Errorf("explore disallowed = %v", explore.Disallowed)
 	}
 
 	custom := map[string]AgentDef{

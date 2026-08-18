@@ -40,12 +40,14 @@ func builtInAgentDefs() map[string]AgentDef {
 			Source:      "built-in",
 		},
 		"explore": {
-			Name:           "explore",
-			Description:    "Fast, read-only agent for searching code and explaining the codebase.",
-			Tools:          []string{"ReadFile", "GlobSearch", "GrepSearch"},
+			Name:        "explore",
+			Description: "Fast, read-only agent for searching code and explaining the codebase.",
+			// Read-only mode already denies writes and admits only non-mutating
+			// shell, so withholding Bash would only cost the child `git show`.
+			Disallowed:     []string{"WriteFile", "EditFile", "Task", "ExitPlanMode"},
 			PermissionMode: "read-only",
 			Color:          "cyan",
-			Prompt:         "Search and read the codebase to answer the delegated question. Return concise findings with file paths and relevant symbols. Do not make edits.",
+			Prompt:         "Search and read the codebase to answer the delegated question. Shell commands that only inspect state (git log/show/diff, gh view/list, go vet) are available and are the right way to answer questions about commits, history, and CI. Return concise findings with file paths and relevant symbols. Do not make edits.",
 			Source:         "built-in",
 		},
 	}

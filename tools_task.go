@@ -121,10 +121,29 @@ func (t *TaskTool) Description() string {
 		if d.Isolation == "worktree" {
 			line += " (isolated: runs in its own git worktree)"
 		}
+		line += " (" + agentScopeSummary(d) + ")"
 		lines = append(lines, line)
 	}
 	desc += "\nAvailable subagent_type values:\n" + strings.Join(lines, "\n")
 	return desc
+}
+
+// agentScopeSummary renders a type's tool and permission scope, so a caller
+// can rule out types that cannot answer the question before delegating to one.
+func agentScopeSummary(d AgentDef) string {
+	scope := "Tools: *"
+	switch {
+	case len(d.Tools) > 0 && len(d.Disallowed) > 0:
+		scope = "Tools: " + strings.Join(d.Tools, ", ") + ", minus " + strings.Join(d.Disallowed, ", ")
+	case len(d.Tools) > 0:
+		scope = "Tools: " + strings.Join(d.Tools, ", ") + " only"
+	case len(d.Disallowed) > 0:
+		scope = "Tools: all except " + strings.Join(d.Disallowed, ", ")
+	}
+	if d.PermissionMode != "" {
+		scope += "; permission mode: " + d.PermissionMode
+	}
+	return scope
 }
 
 func (t *TaskTool) anyIsolated() bool {

@@ -92,6 +92,10 @@ func (t *ReadFileTool) ExecuteResult(_ context.Context, rawArgs json.RawMessage)
 		}
 	}
 
+	if inGitObjectStore(resolved) {
+		return TextResult(fmt.Sprintf("Error: %s is inside git's object store, which holds compressed binary objects rather than readable files. Use git to inspect history instead: `git show <rev>` for a commit, `git cat-file -p <sha>` for a raw object, `git log` for the sequence.", args.Path)), nil
+	}
+
 	f, err := openReadFile(t.workspace, resourceRoot, resolved)
 	if err != nil {
 		return ToolResult{}, fmt.Errorf("open file: %w", err)
@@ -254,4 +258,16 @@ func truncateLine(line string) string {
 
 func isBinary(data []byte) bool {
 	return bytes.ContainsRune(data, 0)
+}
+
+// inGitObjectStore reports whether a path lands in `.git/objects`. Glob and
+// Grep skip `.git`, so a reconstructed object path arrives only here.
+func inGitObjectStore(path string) bool {
+	parts := strings.Split(filepath.ToSlash(path), "/")
+	for i, part := range parts[:max(len(parts)-1, 0)] {
+		if part == ".git" && parts[i+1] == "objects" {
+			return true
+		}
+	}
+	return false
 }

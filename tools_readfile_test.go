@@ -511,3 +511,46 @@ func TestReadFileOffsetLimit(t *testing.T) {
 		t.Errorf("expected remaining-line count, got: %q", out)
 	}
 }
+
+// Glob and Grep skip .git, so ReadFile is the only way a model reaches the
+// object store; it should be sent to git rather than left guessing at SHAs.
+func TestReadFileRedirectsGitObjectStore(t *testing.T) {
+	ws := t.TempDir()
+	objects := filepath.Join(ws, ".git", "objects", "64")
+	if err := os.MkdirAll(objects, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(objects, "7f33700aa9"), []byte("x\x00compressed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := &ReadFileTool{workspace: ws}
+	out, err := tool.Execute(t.Context(), json.RawMessage(`{"path":".git/objects/64/7f33700aa9"}`))
+	if err != nil {
+		t.Fatalf("Execute returned error: %v", err)
+	}
+	if !strings.Contains(out, "git cat-file") || !strings.Contains(out, "git show") {
+		t.Errorf("expected a pointer to git commands, got: %q", out)
+	}
+}
+
+// The guard keys on a .git/objects segment pair, so tracked files whose names
+// merely begin with ".git" stay readable.
+func TestReadFileAllowsGitAdjacentNames(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".github", "workflows"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".github", "workflows", "objects.yml"), []byte("name: ci\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tool := &ReadFileTool{workspace: ws}
+	out, err := tool.Execute(t.Context(), json.RawMessage(`{"path":".github/workflows/objects.yml"}`))
+	if err != nil {
+		t.Fatalf("Execute returned error: %v", err)
+	}
+	if !strings.Contains(out, "name: ci") {
+		t.Errorf("expected the workflow contents, got: %q", out)
+	}
+}

@@ -549,6 +549,26 @@ func TestTaskToolDescriptionMatchesCapabilities(t *testing.T) {
 	}
 }
 
+// A caller picks a subagent_type from this list, so each entry has to say what
+// the type can reach; otherwise a restricted type gets handed work it cannot do.
+func TestTaskToolDescriptionPublishesToolScope(t *testing.T) {
+	desc := (&TaskTool{types: withBuiltInAgentDefs(map[string]AgentDef{
+		"scout":  {Name: "scout", Description: "narrow", Tools: []string{"ReadFile"}},
+		"warden": {Name: "warden", Description: "mixed", Tools: []string{"ReadFile", "Bash"}, Disallowed: []string{"Bash"}},
+	})}).Description()
+
+	for _, want := range []string{
+		"- default: General-purpose agent for complex research and multi-step implementation work. (Tools: *)",
+		"Tools: all except WriteFile, EditFile, Task, ExitPlanMode; permission mode: read-only",
+		"Tools: ReadFile only",
+		"Tools: ReadFile, Bash, minus Bash",
+	} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("description missing %q:\n%s", want, desc)
+		}
+	}
+}
+
 func TestUsageRollupTransitive(t *testing.T) {
 	root := &UsageTracker{}
 	child := &UsageTracker{}
