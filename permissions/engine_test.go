@@ -149,6 +149,45 @@ func TestAddSkillAllowedToolsRejectsUnscopedBash(t *testing.T) {
 	}
 }
 
+// A remote turn must not inherit the owner's standing grants: the saved
+// allowlist and skill allowed-tools stop pre-approving and fall through to the
+// mode's confirm path, and the mode itself is clamped to the remote ceiling.
+func TestRemoteTurnCeiling(t *testing.T) {
+	gitPush := json.RawMessage(`{"command":"git push"}`)
+
+	e := NewEngine(ModeAcceptEdits, NewAllowlist([]string{"Bash(git push:*)"}))
+	if d := e.Decide("Bash", gitPush); !d.Allow || d.NeedsConfirm {
+		t.Fatalf("local turn should honor the saved allowlist, got %+v", d)
+	}
+	e.SetRemoteTurn(true)
+	if d := e.Decide("Bash", gitPush); !d.Allow || !d.NeedsConfirm {
+		t.Errorf("remote turn must fall through the allowlist to the confirm path, got %+v", d)
+	}
+
+	// A skill grant staged during a remote turn is withheld the same way.
+	e.AddSkillAllowedTools([]string{"Bash(git push:*)"})
+	if d := e.Decide("Bash", gitPush); !d.Allow || !d.NeedsConfirm {
+		t.Errorf("remote turn must withhold a skill grant, got %+v", d)
+	}
+
+	// Bypass is clamped to accept-edits for a remote turn: an edit auto-approves
+	// but shell still prompts, where a local bypass turn would run it outright.
+	e.SetMode(ModeBypass)
+	if d := e.Decide("EditFile", json.RawMessage(`{"file_path":"x"}`)); !d.Allow || d.NeedsConfirm {
+		t.Errorf("remote bypass clamps to accept-edits: edits still auto-approve, got %+v", d)
+	}
+	if d := e.Decide("Bash", json.RawMessage(`{"command":"whoami"}`)); !d.Allow || !d.NeedsConfirm {
+		t.Errorf("remote bypass clamps to accept-edits: shell prompts, got %+v", d)
+	}
+
+	// Clearing the flag restores the local user's standing authority.
+	e.SetMode(ModeAcceptEdits)
+	e.SetRemoteTurn(false)
+	if d := e.Decide("Bash", gitPush); !d.Allow || d.NeedsConfirm {
+		t.Errorf("local turn after a remote one keeps the saved allowlist, got %+v", d)
+	}
+}
+
 func TestDecideAllowlistMCP(t *testing.T) {
 	e := NewEngine(ModeAcceptEdits, NewAllowlist([]string{"mcp__example__sample_tool"}))
 	if d := e.Decide("mcp__example__sample_tool", json.RawMessage(`{}`)); !d.Allow || d.NeedsConfirm {

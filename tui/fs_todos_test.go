@@ -337,7 +337,7 @@ func TestTodoLifecycleThroughAgentEvents(t *testing.T) {
 func TestResetToRootSessionClearsTodos(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
 	m.cur().todos = firstTodos(threeTodos)
-	m.resetToRootSession()
+	m.resetToRootSession(true)
 	if m.cur().todos != nil {
 		t.Errorf("todos = %v, want nil after the session reset", m.cur().todos)
 	}

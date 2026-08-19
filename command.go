@@ -99,6 +99,7 @@ var Cmd = &cobra.Command{
 
 func init() {
 	Cmd.AddCommand(mcp.Cmd)
+	Cmd.AddCommand(newDaemonCmd())
 	Cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model ID, e.g. alice:openai/gpt-5.2 or org:openai/gpt-5.2 (run 'pw ai models ls' to list)")
 	Cmd.Flags().StringVar(&flagEffort, "effort", "", "Reasoning effort: default, none, minimal, low, medium, high, xhigh, or max (support varies by model)")
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
@@ -192,8 +193,11 @@ func promptWorkspaceSettingsTrust(ws string) {
 // instructions — a description reaches the Task tool schema, a body becomes a
 // system prompt, and a command file can shadow a built-in one — so they wait on
 // the same approval as the settings files. User-level definitions always load.
-func definitionWorkspace(c settings.CodeSettings, ws string) string {
-	if c.WorkspaceTrusted(ws) {
+// Trust is read from the user settings directly: the merged settings LoadSettings
+// returns deliberately drop WorkspaceSettingsTrust, so consulting them here
+// would read every workspace as unapproved.
+func definitionWorkspace(ws string) string {
+	if settings.LoadCode().WorkspaceTrusted(ws) {
 		return ws
 	}
 	return ""
@@ -226,7 +230,7 @@ func run(cmd *cobra.Command, args []string) error {
 	promptWorkspaceSettingsTrust(ws)
 	settings := LoadSettings(ws)
 
-	defsWorkspace := definitionWorkspace(settings, ws)
+	defsWorkspace := definitionWorkspace(ws)
 
 	// Resolve agent definitions and, with --agent, run one as the main session:
 	// its model and permission mode fill in when no flag overrides them.
@@ -238,14 +242,16 @@ func run(cmd *cobra.Command, args []string) error {
 		}
 		maps.Copy(agentTypes, adhoc)
 	}
-	// "fork" is the builtin conversation-fork type: a definition by that name
-	// would be advertised but silently skipped at spawn, dropping every
-	// restriction it declares.
+	// withBuiltInAgentDefs drops a "fork" definition for every caller; only an
+	// interactive run can tell the author about it.
 	if _, ok := agentTypes["fork"]; ok {
-		delete(agentTypes, "fork")
 		fmt.Fprintln(os.Stderr, `Warning: ignoring agent definition "fork": the name is reserved for the builtin conversation fork`)
 	}
 	agentTypes = withBuiltInAgentDefs(agentTypes)
+	// Whether -m was given explicitly, captured before the agent definition and
+	// settings fill it in: a resumed session's own model outranks those defaults
+	// but not an explicit flag.
+	userSetModel := flagModel != ""
 	mainAgentDef = nil
 	if flagAgent != "" {
 		def, ok := agentTypes[flagAgent]
@@ -262,6 +268,8 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 
 	// Apply config defaults for unset flags.
+	userSetEffort := flagEffort != ""
+	userSetAllocation := flagAllocation != ""
 	if flagModel == "" && settings.Model != "" {
 		flagModel = settings.Model
 	}
@@ -361,8 +369,40 @@ func run(cmd *cobra.Command, args []string) error {
 		resumeSession = session
 		resumeMessages = msgs
 		resumeActivations = activations
-		if flagModel == "" {
-			flagModel = session.Model
+		// Explicit -m wins; otherwise the resumed session's own model outranks the
+		// configured default, matching the daemon — letting the default win would
+		// silently move the conversation onto another model.
+		flagModel = resolveResumeModel(userSetModel, flagModel, session.Model)
+		// A recorded header (a set PermissionMode marks one that records all
+		// three) outranks saved defaults, as in the daemon: resuming at this
+		// run's defaults would rewrite the header on the first turn's save —
+		// silently widening a read-only session and moving an org-model one off
+		// its recorded budget. An explicit flag still wins.
+		if session.PermissionMode != "" {
+			if !userSetEffort {
+				flagEffort = ""
+				if level, ok := tui.ParseEffort(session.Effort); ok {
+					flagEffort = level
+				}
+			}
+			// A recorded allocation outranks the configured default, but a header
+			// that recorded none (a session created on a non-org model) must not
+			// erase it — resuming onto an org model would then fail for lack of one.
+			if !userSetAllocation && session.Allocation != "" {
+				flagAllocation = session.Allocation
+			}
+			if !userSetPermissionMode {
+				if parsed, ok := permissions.ParseMode(session.PermissionMode); ok {
+					restored := clampToMainAgentDef(parsed)
+					// The recorded mode can be wider than this run's configured
+					// default; -p has no status line, so widening tool authority
+					// must not be silent.
+					if permissions.Clamp(restored, mode) != restored {
+						fmt.Fprintf(os.Stderr, "Restoring permission mode %q from the resumed session (wider than the default %q)\n", restored.String(), mode.String())
+					}
+					mode = restored
+				}
+			}
 		}
 		// Diagnostic, not result: stderr keeps -p stdout clean (the alt-screen
 		// wipes it in interactive mode either way).
@@ -373,6 +413,24 @@ func run(cmd *cobra.Command, args []string) error {
 	if sessionId == "" {
 		sessionId = NewSessionId()
 	}
+
+	// The daemon leases every session it hosts so exactly one process writes a
+	// transcript. This run has to take the lease too, or a session already live
+	// in the daemon would get a second writer here and the two conversations
+	// would interleave in one file. The keeper moves the claim when the run
+	// changes sessions, so /clear and the resume picker neither strand the old
+	// lease nor leave the new session unclaimed.
+	leaseKeeper, err := newSessionLeaseKeeper(sessionId)
+	if err != nil {
+		if errors.Is(err, ErrSessionLeaseHeld) {
+			return fmt.Errorf("session %s is already open elsewhere: %w", sessionId, err)
+		}
+		return err
+	}
+	defer leaseKeeper.release()
+	leaseCtx, stopLease := context.WithCancel(cmd.Context())
+	defer stopLease()
+	go leaseKeeper.run(leaseCtx)
 
 	// The picker path enumerates every session the sweep could delete out from
 	// under it — and the user is there to resume one — so sweep on other paths.
@@ -404,6 +462,7 @@ func run(cmd *cobra.Command, args []string) error {
 			resumeSession:          resumeSession, resumeMessages: resumeMessages,
 			resumeActivations: resumeActivations, disableSkillShell: disableSkillShell,
 			mcpServers: settings.MCPServers, defsWorkspace: defsWorkspace,
+			claimSession: leaseKeeper.beginSwitch,
 		})
 	}
 
@@ -426,6 +485,7 @@ func run(cmd *cobra.Command, args []string) error {
 		resumeActivations: resumeActivations, disableSkillShell: disableSkillShell,
 		resumePicker: resumePicker, mcpServers: settings.MCPServers,
 		defsWorkspace: defsWorkspace,
+		claimSession:  leaseKeeper.beginSwitch,
 	})
 }
 
@@ -583,6 +643,10 @@ type runConfig struct {
 	// defsWorkspace is the workspace only when its definition files are
 	// approved; empty leaves repo-supplied agents, commands, and skills unloaded.
 	defsWorkspace string
+	// claimSession claims a new session while keeping the current claim until
+	// commit runs (abort gives the new claim back), so /clear and the resume
+	// picker can refuse before destroying anything and never strand either claim.
+	claimSession func(id string) (commit, abort func(), err error)
 }
 
 var (
@@ -628,6 +692,27 @@ func oneShotToolHeader(name, args string) string {
 // gutter glyph, condensed to one line the way the collapsed block shows it.
 func oneShotToolResult(name, args, result string, isError bool) string {
 	return decorate("  " + oneShotGutterStyle.Render("⎿ "+tui.ToolSummary(name, args, result, isError)))
+}
+
+// resolveResumeModel picks the model a resumed session runs on: an explicit -m
+// wins, otherwise the session's recorded model outranks the configured default
+// (resolved), matching the daemon so a resume never silently migrates the
+// conversation onto another model.
+func resolveResumeModel(userSetModel bool, resolved, sessionModel string) string {
+	if !userSetModel && sessionModel != "" {
+		return sessionModel
+	}
+	return resolved
+}
+
+// applyResumeModel re-applies the resolved model after ResumeLoadedSession has
+// restored the session's recorded one, so an explicit -m wins; a no-op when they
+// already match. Mirrors the daemon's resume path.
+func applyResumeModel(ctx context.Context, agent *Agent, resolvedModel string) {
+	if resolvedModel != "" && resolvedModel != agent.Model() {
+		agent.SetModel(resolvedModel)
+		agent.rebuildSystemPrompt(ctx)
+	}
 }
 
 func runOneShot(ctx context.Context, rc runConfig) error {
@@ -703,6 +788,7 @@ func runOneShot(ctx context.Context, rc runConfig) error {
 	}
 	applyMainAgentDef(&agentCfg)
 	agent := NewAgent(agentCfg)
+	agent.claimSession = rc.claimSession
 	defer func() { _ = agent.Close(context.WithoutCancel(ctx)) }()
 
 	// Attach before reviving subagents: children capture the root's engine at
@@ -862,6 +948,7 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 	}
 	applyMainAgentDef(&agentCfg)
 	agent := NewAgent(agentCfg)
+	agent.claimSession = rc.claimSession
 	defer func() { _ = agent.Close(context.WithoutCancel(ctx)) }()
 
 	if err := mainAgentToolMatchError(agent, true); err != nil {
@@ -960,6 +1047,10 @@ func runInteractive(ctx context.Context, rc runConfig) error {
 		// transcript a second time; this also restores the model and rebuilds the
 		// system prompt, which a bare SetMessages would lose.
 		agent.ResumeLoadedSession(ctx, rc.resumeSession, rc.resumeMessages, rc.resumeActivations)
+		// ResumeLoadedSession restored the session's recorded model; re-apply the
+		// model this run resolved (an explicit -m outranks the recorded one),
+		// mirroring the daemon's resume path.
+		applyResumeModel(ctx, agent, flagModel)
 		resumedHistory = true
 	}
 
@@ -1120,4 +1211,17 @@ func applyMainAgentDef(cfg *AgentConfig) {
 	cfg.OnlyTools = mainAgentDef.Tools
 	cfg.DenyTools = mainAgentDef.Disallowed
 	cfg.MaxTurns = mainAgentDef.MaxTurns
+}
+
+// clampToMainAgentDef narrows a restored permission mode with the main agent
+// definition's ceiling, when one declares any; both resume paths answer to it.
+func clampToMainAgentDef(mode permissions.Mode) permissions.Mode {
+	if mainAgentDef == nil || mainAgentDef.PermissionMode == "" {
+		return mode
+	}
+	requested, ok := permissions.ParseMode(mainAgentDef.PermissionMode)
+	if !ok {
+		return mode
+	}
+	return permissions.Clamp(requested, mode)
 }

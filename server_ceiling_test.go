@@ -1,0 +1,69 @@
+package code
+
+import (
+	"net/http"
+	"slices"
+	"testing"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/humatest"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// ceilingExemptRoutes are the mutating routes that deliberately do not answer to
+// the remote permission ceiling, each for a reason recorded at its handler:
+// interrupting only ever stops work, and rename and fork neither run the agent
+// nor destroy anything.
+var ceilingExemptRoutes = []string{
+	"POST /v1/sessions/{id}/interrupt",
+	"POST /v1/sessions/{id}/rename",
+	"POST /v1/sessions/{id}/fork",
+}
+
+// The ceiling is applied per route by binding X-PW-User on that route's input,
+// so a route added later escapes it silently — nothing in the type system, and
+// no other test, notices the omission. This walks what is actually registered
+// and makes the omission fail here instead of in production, with the exempt
+// list forcing a deliberate choice rather than an oversight.
+func TestEveryMutatingRouteResolvesRemoteOrigin(t *testing.T) {
+	setTestHome(t)
+	_, api := humatest.New(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	s.registerRoutes(api)
+
+	checked := 0
+	for path, item := range api.OpenAPI().Paths {
+		for method, op := range map[string]*huma.Operation{
+			http.MethodPost:   item.Post,
+			http.MethodPut:    item.Put,
+			http.MethodPatch:  item.Patch,
+			http.MethodDelete: item.Delete,
+		} {
+			if op == nil {
+				continue
+			}
+			route := method + " " + path
+			if slices.Contains(ceilingExemptRoutes, route) {
+				continue
+			}
+			checked++
+			if !bindsRemoteUser(op) {
+				t.Errorf("%s neither binds X-PW-User nor is listed as ceiling-exempt: it would drive a session from a remote origin with no ceiling applied", route)
+			}
+		}
+	}
+	// Without this the whole test passes on an empty route set, which is exactly
+	// how a guardrail stops guarding anything.
+	if checked < len(ceilingExemptRoutes) {
+		t.Fatalf("only %d mutating routes inspected; the walk is not seeing the registered API", checked)
+	}
+}
+
+func bindsRemoteUser(op *huma.Operation) bool {
+	for _, p := range op.Parameters {
+		if p.In == "header" && p.Name == "X-PW-User" {
+			return true
+		}
+	}
+	return false
+}

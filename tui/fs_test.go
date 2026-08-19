@@ -284,7 +284,8 @@ func TestFSSessionPickerHoverAndClick(t *testing.T) {
 	if m.sessionPicker.cursor != 1 {
 		t.Errorf("hover set cursor = %d, want 1", m.sessionPicker.cursor)
 	}
-	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
+	clicked, cmd := m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
+	completeSessionSwitch(t, clicked.(FSModel), cmd)
 	if agent.resumedSession != "sess-b" {
 		t.Errorf("click resumed session = %q, want sess-b", agent.resumedSession)
 	}
@@ -2232,6 +2233,31 @@ func fsKey(t *testing.T, m FSModel, k tea.KeyPressMsg) FSModel {
 	return u.(FSModel)
 }
 
+// completeSessionSwitch stands in for the tea runtime: /clear and a picker
+// resume run off the update loop, so the test executes the returned batch and
+// feeds the switch's result back into Update.
+func completeSessionSwitch(t *testing.T, m FSModel, cmd tea.Cmd) FSModel {
+	t.Helper()
+	if m.state != stateSwitchingSession {
+		t.Fatalf("state = %v, want stateSwitchingSession", m.state)
+	}
+	if cmd == nil {
+		t.Fatal("the session switch returned no command")
+	}
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok {
+		t.Fatalf("the session switch should return a command batch, got %T", cmd())
+	}
+	for _, child := range batch {
+		switch msg := child().(type) {
+		case clearCommandResultMsg, resumeSessionResultMsg:
+			next, _ := m.Update(msg)
+			m = next.(FSModel)
+		}
+	}
+	return m
+}
+
 // fsType feeds each rune of s through Update (e.g. into the settings filter).
 func fsType(t *testing.T, m FSModel, s string) FSModel {
 	t.Helper()
@@ -3567,6 +3593,52 @@ func TestFSStopSessionTargetsRoot(t *testing.T) {
 	}
 }
 
+// A session switch (/clear here, a picker resume below) must return to the
+// update loop before the agent work runs: done inline it blocks rendering and
+// every key — including the one that would quit — for as long as the old
+// conversation's writers take to unwind.
+func TestSessionSwitchRunsOffTheUpdateLoop(t *testing.T) {
+	rootStub := &stubAgent{mode: "accept-edits", sessions: []SessionInfo{{Id: "saved-1", Preview: "old work"}}}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: rootStub})
+	m = sizedFS(t, m, 80, 24)
+
+	next, cmd := m.submitMessage("/clear")
+	m = next.(FSModel)
+	if m.state != stateSwitchingSession {
+		t.Fatalf("state after /clear = %v, want stateSwitchingSession", m.state)
+	}
+	if rootStub.clearedCount != 0 {
+		t.Fatal("/clear ran on the update loop instead of the command goroutine")
+	}
+	m.relayout()
+	if !strings.Contains(ansi.Strip(m.View().Content), "Switching session...") {
+		t.Error("the switching state should render a progress line")
+	}
+	m = completeSessionSwitch(t, m, cmd)
+	if m.state != stateReady {
+		t.Fatalf("state after the clear completed = %v, want ready", m.state)
+	}
+	if rootStub.clearedCount != 1 {
+		t.Errorf("ClearSubagents calls after completion = %d, want 1", rootStub.clearedCount)
+	}
+
+	next, cmd = m.resumeSelected(SessionInfo{Id: "saved-1"})
+	m = next.(FSModel)
+	if m.state != stateSwitchingSession {
+		t.Fatalf("state after picking a session = %v, want stateSwitchingSession", m.state)
+	}
+	if rootStub.resumedSession != "" {
+		t.Fatal("the resume ran on the update loop instead of the command goroutine")
+	}
+	m = completeSessionSwitch(t, m, cmd)
+	if rootStub.resumedSession != "saved-1" {
+		t.Fatalf("resumedSession after completion = %q, want saved-1", rootStub.resumedSession)
+	}
+	if m.state != stateReady || !m.textarea.Focused() {
+		t.Errorf("completion should restore the composer (state=%v focused=%v)", m.state, m.textarea.Focused())
+	}
+}
+
 // Regression: /clear must cancel a child's user-prompted turn (it runs on its
 // own context, not the root turn's) and drop the agent-side child registry.
 func TestFSClearCancelsChildTurns(t *testing.T) {
@@ -3578,8 +3650,8 @@ func TestFSClearCancelsChildTurns(t *testing.T) {
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
 
-	next, _ := m.submitMessage("/clear")
-	m = next.(FSModel)
+	next, cmd := m.submitMessage("/clear")
+	m = completeSessionSwitch(t, next.(FSModel), cmd)
 
 	if ctx.Err() == nil {
 		t.Error("/clear did not cancel the child's user-prompted turn")
@@ -4029,14 +4101,17 @@ func TestFSResumeClearsSubagents(t *testing.T) {
 	m.sessionByID["task-1"] = child
 	m.subBlocks["task-1"] = &subagentItem{description: "worker"}
 
-	next, _ := m.resumeSelected(SessionInfo{Id: "saved-1"})
-	m = next.(FSModel)
+	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"})
+	m = completeSessionSwitch(t, next.(FSModel), cmd)
 
 	if rootStub.resumedSession != "saved-1" {
 		t.Fatalf("resumedSession = %q, want saved-1 on the root agent", rootStub.resumedSession)
 	}
-	if rootStub.clearedCount != 1 {
-		t.Errorf("ClearSubagents calls = %d, want 1 (children must be forgotten)", rootStub.clearedCount)
+	// The TUI collapses the switcher on a successful resume; the agent-side
+	// clearing of the old children (and rehydration of the resumed session's)
+	// is ResumeSession's own job, not a TUI call, so nothing clears here.
+	if rootStub.clearedCount != 0 {
+		t.Errorf("ClearSubagents calls = %d, want 0 (ResumeSession owns the agent-side clear)", rootStub.clearedCount)
 	}
 	if len(m.sessions) != 1 || m.active != 0 {
 		t.Errorf("switcher = %d sessions active=%d, want root only", len(m.sessions), m.active)
@@ -4046,6 +4121,40 @@ func TestFSResumeClearsSubagents(t *testing.T) {
 	}
 	if len(m.sessionByID) != 1 {
 		t.Errorf("sessionByID survived resume: %d entries", len(m.sessionByID))
+	}
+}
+
+// A resume refused by the claim (the session went live elsewhere in the window
+// after the cheap CanResumeSession check) must leave the outgoing conversation
+// untouched: its switcher children, subagent blocks, and draft all survive,
+// because nothing is torn down until the claim holds.
+func TestFSResumeRefusedLeavesConversationIntact(t *testing.T) {
+	rootStub := &stubAgent{mode: "accept-edits", sessions: []SessionInfo{{Id: "saved-1", Preview: "old work"}}, resumeErr: errors.New("session is live in another process")}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: rootStub})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "worker", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.subBlocks["task-1"] = &subagentItem{description: "worker"}
+	m.sessions[0].draft = "half-typed prompt"
+
+	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"})
+	m = completeSessionSwitch(t, next.(FSModel), cmd)
+
+	if rootStub.clearedCount != 0 || rootStub.stopAllCount != 0 {
+		t.Errorf("a refused resume must not touch the agent's children (cleared=%d stopped=%d)", rootStub.clearedCount, rootStub.stopAllCount)
+	}
+	if _, ok := m.sessionByID["task-1"]; !ok || len(m.sessions) != 2 {
+		t.Errorf("the running child must survive a refused resume: %d sessions", len(m.sessions))
+	}
+	if _, ok := m.subBlocks["task-1"]; !ok {
+		t.Error("the child's subagent block must survive a refused resume")
+	}
+	if m.sessions[0].draft != "half-typed prompt" {
+		t.Errorf("the draft must survive a refused resume, got %q", m.sessions[0].draft)
+	}
+	if m.state != stateReady {
+		t.Errorf("state after a refused resume = %v, want ready", m.state)
 	}
 }
 
@@ -4062,8 +4171,8 @@ func TestFSResumeFromChildSessionRoutesToRoot(t *testing.T) {
 		t.Fatal("setup: child session should be active")
 	}
 
-	next, _ := m.resumeSelected(SessionInfo{Id: "saved-1"})
-	m = next.(FSModel)
+	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"})
+	m = completeSessionSwitch(t, next.(FSModel), cmd)
 
 	if childStub.resumedSession != "" {
 		t.Fatalf("child adopted the saved session %q; it would append its transcript to that file", childStub.resumedSession)
@@ -4087,8 +4196,8 @@ func TestFSResumePopulatesRevivedChildren(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: rootStub})
 	m = sizedFS(t, m, 80, 24)
 
-	next, _ := m.resumeSelected(SessionInfo{Id: "saved-1"})
-	m = next.(FSModel)
+	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"})
+	m = completeSessionSwitch(t, next.(FSModel), cmd)
 
 	if len(m.sessions) != 2 || m.sessions[1].id != "task-3" {
 		t.Fatalf("switcher sessions after resume = %d, want root + revived child", len(m.sessions))
@@ -4484,6 +4593,64 @@ func TestFSAutoWakeFiresWhileViewingChild(t *testing.T) {
 	}
 }
 
+// A queued continuation must not start a root turn while a session switch is in
+// flight — even when a child window is active, the case the guard once missed:
+// the switch mutates the root agent's session on a background goroutine, and a
+// turn started here would race it onto an abandoned transcript.
+func TestFSAutoWakeBlockedDuringSessionSwitch(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1)
+
+	m.state = stateSwitchingSession
+	next, cmd := m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	m = next.(FSModel)
+	if m.sessions[0].cancelTurn != nil {
+		t.Fatal("continuation started during a session switch")
+	}
+	if cmd == nil {
+		t.Fatal("switch-blocked wake did not re-arm")
+	}
+
+	// Once the switch completes and the state returns to ready, the re-armed wake
+	// fires.
+	m.state = stateReady
+	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	m = next.(FSModel)
+	if m.sessions[0].cancelTurn == nil {
+		t.Fatal("wake did not fire after the switch completed")
+	}
+}
+
+// Resuming while the root turn streams must cancel that turn so the background
+// ResumeSession's WaitForTurn returns instead of wedging on the whole turn.
+func TestFSResumeCancelsStreamingRootTurn(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	cancelled := false
+	m.sessions[0].cancelTurn = func() { cancelled = true }
+	m.sessions[0].events = make(chan any, 1)
+	m.state = stateStreaming
+
+	next, _ := m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"})
+	m = next.(FSModel)
+	if !cancelled {
+		t.Fatal("resuming did not cancel the outgoing root turn")
+	}
+	if m.state != stateSwitchingSession {
+		t.Fatalf("state = %v, want stateSwitchingSession", m.state)
+	}
+	if m.sessions[0].cancelTurn != nil {
+		t.Fatal("the cancelled turn's cancelTurn should be cleared")
+	}
+}
+
 // A turn that ends with no text while children are still working reads as
 // waiting, not as a model failure.
 func TestFSTurnDoneEmptyNoticeWhileChildWorks(t *testing.T) {
@@ -4549,7 +4716,7 @@ func TestStopAllSessionsFinalizesAndClearsNonViewed(t *testing.T) {
 	m.sessionByID["task-1"] = child
 	m.switchSession(1) // view the child; root is now the non-viewed session
 
-	m.stopAllSessions()
+	m.stopAllSessions(true)
 
 	if root.streaming != nil {
 		t.Error("ctrl+x left the non-viewed root's streaming item open (its next reply would splice in)")
@@ -5488,7 +5655,7 @@ func TestFSAnchorDoesNotSurviveItsAgent(t *testing.T) {
 func TestFSClearResetsIdleFold(t *testing.T) {
 	m := idleChildrenFS(t, 5)
 	m.idleRowsExpanded = true
-	m.resetToRootSession()
+	m.resetToRootSession(true)
 
 	if m.idleRowsExpanded || m.switcherCursor != 0 {
 		t.Fatalf("expanded=%v cursor=%d after reset", m.idleRowsExpanded, m.switcherCursor)
@@ -6059,7 +6226,7 @@ func TestResetClearsPendingAsk(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.pendingAsk = &AskUserRequestMsg{Question: "stale?", Response: make(chan AskAnswer, 1)}
-	m.resetToRootSession()
+	m.resetToRootSession(true)
 	if m.pendingAsk != nil {
 		t.Error("a deferred question leaked across /clear into the next conversation")
 	}

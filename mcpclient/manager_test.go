@@ -181,7 +181,7 @@ func TestBuildTransport(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			tr, err := buildTransport(t.Context(), tc.cfg)
+			tr, err := buildTransport(t.Context(), tc.cfg, "")
 			if tc.want == nil {
 				if err == nil {
 					t.Fatalf("expected an error, got transport %T", tr)

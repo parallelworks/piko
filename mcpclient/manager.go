@@ -38,6 +38,10 @@ func connectTimeoutFor(cfg settings.MCPServerConfig) time.Duration {
 type Manager struct {
 	servers map[string]settings.MCPServerConfig
 	logf    func(format string, args ...any)
+	// Dir is the working directory stdio servers spawn in. The process cwd is
+	// wrong for them under the daemon, whose cwd is wherever `daemon start`
+	// ran; empty falls back to the process cwd.
+	Dir string
 
 	mu       sync.Mutex // guards sessions
 	sessions map[string]*mcp.ClientSession
@@ -103,7 +107,7 @@ func (m *Manager) CloseServer(name string) error {
 }
 
 func (m *Manager) connectOne(ctx context.Context, name string, cfg settings.MCPServerConfig) (*mcp.ClientSession, []Tool, []Prompt, error) {
-	transport, err := buildTransport(ctx, cfg)
+	transport, err := buildTransport(ctx, cfg, m.Dir)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -156,10 +160,10 @@ func (m *Manager) Close() error {
 	return errors.Join(errs...)
 }
 
-func buildTransport(ctx context.Context, cfg settings.MCPServerConfig) (mcp.Transport, error) {
+func buildTransport(ctx context.Context, cfg settings.MCPServerConfig, dir string) (mcp.Transport, error) {
 	switch cfg.EffectiveType() {
 	case "stdio":
-		return stdioTransport(ctx, cfg)
+		return stdioTransport(ctx, cfg, dir)
 	case "http":
 		return httpTransport(cfg)
 	case "sse":
@@ -171,11 +175,12 @@ func buildTransport(ctx context.Context, cfg settings.MCPServerConfig) (mcp.Tran
 	}
 }
 
-func stdioTransport(ctx context.Context, cfg settings.MCPServerConfig) (mcp.Transport, error) {
+func stdioTransport(ctx context.Context, cfg settings.MCPServerConfig, dir string) (mcp.Transport, error) {
 	if cfg.Command == "" {
 		return nil, errors.New("stdio MCP server requires a command")
 	}
 	cmd := exec.CommandContext(ctx, cfg.Command, cfg.Args...)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), envSlice(cfg.Env)...)
 	return &mcp.CommandTransport{Command: cmd}, nil
 }

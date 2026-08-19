@@ -12,6 +12,53 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
+// The one-shot resume path resolves the model as explicit -m > recorded session
+// model > configured default, matching the daemon.
+func TestResolveResumeModel(t *testing.T) {
+	cases := []struct {
+		name         string
+		userSetModel bool
+		resolved     string
+		sessionModel string
+		want         string
+	}{
+		{"explicit flag wins over session", true, "explicit/m", "session/m", "explicit/m"},
+		{"session outranks the configured default", false, "settings/m", "session/m", "session/m"},
+		{"configured default when the session has no model", false, "settings/m", "", "settings/m"},
+		{"session model when there is no default", false, "", "session/m", "session/m"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveResumeModel(tc.userSetModel, tc.resolved, tc.sessionModel); got != tc.want {
+				t.Errorf("resolveResumeModel(%v, %q, %q) = %q, want %q",
+					tc.userSetModel, tc.resolved, tc.sessionModel, got, tc.want)
+			}
+		})
+	}
+}
+
+// The interactive resume path re-applies the resolved model after
+// ResumeLoadedSession restores the session's recorded one, so an explicit -m
+// wins; when they match it is a no-op.
+func TestApplyResumeModelExplicitWins(t *testing.T) {
+	a := NewAgent(AgentConfig{Workspace: t.TempDir()})
+
+	// Stand in for ResumeLoadedSession having restored the session's model, then
+	// re-apply an explicit -m the run resolved: the explicit one must win.
+	a.SetModel("recorded:owner/session")
+	applyResumeModel(t.Context(), a, "explicit:owner/flag")
+	if a.Model() != "explicit:owner/flag" {
+		t.Errorf("model = %q, want the explicit -m to win over the recorded session model", a.Model())
+	}
+
+	// No explicit override (resolved == recorded): leave the restored model alone.
+	a.SetModel("recorded:owner/session")
+	applyResumeModel(t.Context(), a, "recorded:owner/session")
+	if a.Model() != "recorded:owner/session" {
+		t.Errorf("model = %q, want the recorded session model preserved", a.Model())
+	}
+}
+
 func TestParseCommandFile(t *testing.T) {
 	content := "---\ndescription: Review the diff\nargument-hint: <focus area>\n---\nReview $ARGUMENTS focusing on $1.\n"
 	cmd := parseCommandFile("review", content, "review.md")

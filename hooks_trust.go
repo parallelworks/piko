@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
-	"path/filepath"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/internal/paths"
@@ -54,23 +53,7 @@ func saveTrustedHooksFingerprint(workspace, fingerprint string) error {
 	}
 	// Atomic replace so a concurrent reader never sees a torn write. Two
 	// sessions racing can still last-write-win, but only ever toward un-trust.
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".code-hooks-trust-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return writeFileAtomic(path, data, 0o600)
 }
 
 // unmarshalableFingerprint marks a config that could not be hashed; it never

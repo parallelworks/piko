@@ -82,6 +82,12 @@ func LoadSettings(workspace string) settings.CodeSettings {
 		}
 		if s := layer.load(); s != nil {
 			mergeCodeSettings(&base, s)
+			// Only user layers may pre-approve tools (mergeCodeSettings drops
+			// the field for exactly that reason), so the user's saved allow
+			// rules are carried over here rather than in the shared merge.
+			if layer.userLevel {
+				base.AllowedTools = append(base.AllowedTools, s.AllowedTools...)
+			}
 		}
 	}
 	// Skill shell execution is a trust boundary: a repo-controlled workspace file

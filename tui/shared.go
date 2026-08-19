@@ -37,6 +37,10 @@ const (
 	stateMCPSelect
 	stateHooksSelect
 	stateEffortSelect
+	// stateSwitchingSession covers /clear and a picker resume: both wait out
+	// the old conversation's writers and move the lease claim, so they run off
+	// the update loop like /compact.
+	stateSwitchingSession
 )
 
 // agentModalOpen reports whether a prompt the agent raised owns the footer.
@@ -50,11 +54,20 @@ func agentModalOpen(s agentState) bool {
 	return false
 }
 
+// stateHoldsFooter reports whether an inbound agent event must leave m.state
+// untouched: an agent-raised modal owns the footer, or a session switch is
+// draining the old conversation off the update loop and owns the screen until
+// its result handler restores the ready state.
+func stateHoldsFooter(s agentState) bool {
+	return agentModalOpen(s) || s == stateSwitchingSession
+}
+
 // modalOpen reports whether a user-opened modal owns the screen.
 func modalOpen(s agentState) bool {
 	switch s {
 	case stateModelSelect, stateAllocationSelect, stateLoadingModels, stateLoadingAllocations,
-		stateSettings, stateSessionSelect, stateMCPSelect, stateLoadingPrompt, stateLoadingSkills, stateEffortSelect:
+		stateSettings, stateSessionSelect, stateMCPSelect, stateLoadingPrompt, stateLoadingSkills,
+		stateEffortSelect, stateSwitchingSession:
 		return true
 	}
 	return false
@@ -169,6 +182,10 @@ type AgentRunner interface {
 	// ResumeSession loads the given session into the agent (messages, model,
 	// conversation id) so the conversation continues where it left off.
 	ResumeSession(ctx context.Context, id string) error
+	// CanResumeSession reports whether resuming id would be refused (the
+	// session is live in another process) without changing any state, so the
+	// picker can refuse before the current conversation's view is torn down.
+	CanResumeSession(id string) error
 	// RenameSavedSession relabels a saved session by id, which may or may not be
 	// the active session.
 	RenameSavedSession(id, name string) error

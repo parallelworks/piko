@@ -522,24 +522,19 @@ func parseArgs[T any](raw json.RawMessage) (T, error) {
 	return args, nil
 }
 
-// atomicWrite writes via temp-file rename; preserves permission bits because a rename replaces the inode and would otherwise strip +x.
+// atomicWrite writes via temp-file rename; preserves permission bits because a
+// rename replaces the inode and would otherwise strip +x. The unique temp name
+// inside writeFileAtomic also keeps concurrent subagents writing one path from
+// truncating each other's in-flight temp, which a fixed suffix invited. Unique
+// names mean a killed write leaves a scratch file nothing overwrites, and the
+// session-store sweep never walks the user's workspace, so stale ones are
+// reclaimed here — once per directory per process, since only an earlier
+// killed process can have left any.
 func atomicWrite(path string, data []byte) error {
 	perm := os.FileMode(0o644)
 	if info, err := os.Stat(path); err == nil {
 		perm = info.Mode().Perm()
 	}
-	tmp := path + ".pw-tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
-		return fmt.Errorf("write temp file: %w", err)
-	}
-	// WriteFile honors the umask on create, so force the intended mode explicitly.
-	if err := os.Chmod(tmp, perm); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("chmod temp file: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("rename temp file: %w", err)
-	}
-	return nil
+	reclaimStaleSiblingTemps(path)
+	return writeFileAtomic(path, data, perm)
 }

@@ -150,7 +150,8 @@ func TestSessionPickerEnterResumesFromSearchZone(t *testing.T) {
 		{Id: "sess-a", Preview: "one"}, {Id: "sess-b", Preview: "two"},
 	})
 	m.sessionPicker.focus = focusSearch
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = completeSessionSwitch(t, next.(FSModel), cmd)
 	if agent.resumedSession != "sess-a" {
 		t.Errorf("enter from the search zone should resume the selected session, resumed %q", agent.resumedSession)
 	}

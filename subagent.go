@@ -635,6 +635,12 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	// running turn's cancel and Stop would miss the turn actually in flight.
 	content, err := runChildTurn(root, child, childCtx, req, followUpFromMainMarker, func(turnCtx context.Context) {
 		root.replaceSubagentCancel(req.ID, cancel)
+		// A child spawned by a local turn pins remoteTurn=false; if a remote turn
+		// now resumes it, that follow-up is remote-driven and must not let the
+		// child's standing grants pre-approve. Restrict for good — never widen.
+		if a.engine.RemoteTurn() {
+			child.engine.SetRemoteTurn(true)
+		}
 		child.SetInteractiveCallbacks(a.subagentConfirmFunc(turnCtx, req, child), nil, nil)
 		if req.Model != "" {
 			// A per-invocation model sticks: the child stays on it for later turns.
@@ -705,7 +711,15 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	// session-wide change (shift+tab) reaches it mid-flight — widening up to
 	// its ceiling, and narrowing immediately.
 	child.engine.Follow(a.engine, spec.ceiling)
+	// A child of a remote turn pins the remote ceiling for its own lifetime: a
+	// detached one outlives the turn, and the parent's flag moves with the next.
+	if a.engine.RemoteTurn() {
+		child.engine.SetRemoteTurn(true)
+	}
 	child.parentRoot = root
+	// A detached child's turn runs on its own goroutine; uncontained, its
+	// panic would end the daemon just as the root's would.
+	child.onTurnPanic = root.onTurnPanic
 	child.taskId = spec.taskId
 	child.agentType = spec.agentType
 	// Children share the session's hook engine: their tool calls fire

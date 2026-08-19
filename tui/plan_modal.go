@@ -693,7 +693,7 @@ func (m FSModel) startPlanImplementation(msg planClearedMsg) (tea.Model, tea.Cmd
 	}
 	m.resetImages()
 	m.clearSelection()
-	m.resetToRootSession()
+	m.resetToRootSession(true)
 	if m.banner != "" {
 		m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
 	}

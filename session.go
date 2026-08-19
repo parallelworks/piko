@@ -3,15 +3,18 @@ package code
 import (
 	"context"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/parallelworks/core/internal/paths"
@@ -26,6 +29,14 @@ type Session struct {
 	UpdatedAt time.Time `json:"updated_at"`
 	Model     string    `json:"model"`
 	Workspace string    `json:"workspace"`
+	// PermissionMode, Effort, and Allocation record what the session was
+	// running with; none of them is recoverable from the messages, and without
+	// them a daemon restart re-adopts a read-only session at the user's saved
+	// default. A set PermissionMode marks a header that records all three —
+	// Effort and Allocation legitimately persist as empty.
+	PermissionMode string `json:"permission_mode,omitempty"`
+	Effort         string `json:"effort,omitempty"`
+	Allocation     string `json:"allocation,omitempty"`
 	// PlanPath is this session's plan file. It rides the header so a resumed
 	// session reuses the file it was planning into instead of minting a second.
 	PlanPath string `json:"plan_path,omitempty"`
@@ -89,14 +100,17 @@ type SessionSkillActivation struct {
 
 // SessionSummary is a compact representation for listing sessions.
 type SessionSummary struct {
-	Id        string    `json:"id"`
-	Name      string    `json:"name,omitempty"`
-	Model     string    `json:"model"`
-	Workspace string    `json:"workspace"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Messages  int       `json:"messages"`
-	Preview   string    `json:"preview"`
+	Id             string    `json:"id"`
+	Name           string    `json:"name,omitempty"`
+	Model          string    `json:"model"`
+	Workspace      string    `json:"workspace"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
+	Messages       int       `json:"messages"`
+	Preview        string    `json:"preview"`
+	PermissionMode string    `json:"permission_mode,omitempty"`
+	Effort         string    `json:"effort,omitempty"`
+	Allocation     string    `json:"allocation,omitempty"`
 }
 
 // SessionDir returns the sessions directory.
@@ -185,14 +199,19 @@ func sessionFileExists(sessionId string) (bool, error) {
 	return true, nil
 }
 
+// randomHex returns n hex-encoded random bytes. Callers rely on uniqueness for
+// identity — a lease token collision would let a released holder delete a live
+// lease — so it comes from crypto/rand, which fills b entirely and crashes the
+// program rather than returning a weaker value.
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
 // NewSessionId generates a session ID; crypto/rand suffix prevents same-second collisions that would merge JSONL files.
 func NewSessionId() string {
-	prefix := time.Now().Format("20060102-150405")
-	var b [4]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return fmt.Sprintf("%s-%08x", prefix, time.Now().UnixNano()&0xFFFFFFFF)
-	}
-	return fmt.Sprintf("%s-%x", prefix, b[:])
+	return time.Now().Format("20060102-150405") + "-" + randomHex(4)
 }
 
 // CleanupOldSessions deletes session transcripts (and their subagent
@@ -200,18 +219,31 @@ func NewSessionId() string {
 // everything forever — the default; the sweep is opt-in via /settings. keepId
 // — the session being resumed — is never swept.
 func CleanupOldSessions(retentionDays int, keepId string) {
-	if retentionDays <= 0 {
-		return
-	}
 	dir, err := SessionDir()
 	if err != nil {
 		return
 	}
-	cutoff := time.Now().AddDate(0, 0, -retentionDays)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
+	// A session hosted by the daemon can sit past the retention window with an
+	// old mtime while it is still live; deleting its transcript from another
+	// process would pull the store out from under a running agent. The leases
+	// come from the listing already in hand: a second scan would both re-walk
+	// the store and, if it failed, read as "no leases" and reclaim live ones.
+	host, _ := os.Hostname()
+	leases := leasesIn(dir, entries)
+	// Every run leases its session before writing anything, so one killed
+	// outright strands a lease with no transcript. That is not a session under
+	// any retention policy, just a file every listing has to read, so it goes
+	// even when retention is off.
+	reclaimOrphanLeases(dir, entries, leases, host)
+	reclaimWriteTemps(dir, entries)
+	if retentionDays <= 0 {
+		return
+	}
+	cutoff := time.Now().AddDate(0, 0, -retentionDays)
 	for _, e := range entries {
 		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl") {
 			continue
@@ -224,20 +256,31 @@ func CleanupOldSessions(retentionDays int, keepId string) {
 		if id == keepId || slices.Contains([]string{"", ".", ".."}, id) {
 			continue
 		}
+		if lease, held := leases[id]; held && !lease.staleFor(host) {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil || info.ModTime().After(cutoff) {
 			continue
 		}
-		// Subagent dir first: the sweep is keyed on the transcript, so dying
-		// between the two deletes must leave the transcript for a retry, not
-		// an unreachable orphaned dir.
-		_ = os.RemoveAll(filepath.Join(dir, id))
-		_ = os.Remove(filepath.Join(dir, e.Name()))
+		// Re-read, not just the snapshot above: a session adopted after the scan
+		// has a lease but an mtime the adoption has not touched yet, and trusting
+		// the stale snapshot would delete the transcript under its running agent.
+		if leaseHeldNow(dir, id, host) {
+			continue
+		}
+		_ = removeSessionFiles(dir, id)
 	}
 	// A dir without its transcript is unreachable by the pass above (a sweep
-	// killed between deletes); reclaim it once it ages out.
+	// killed between deletes); reclaim it once it ages out. The lease guard
+	// matters here too: a live session's transcript write is lazy and
+	// best-effort, so its subagent tree can exist with no top-level file while
+	// its detached children are still writing under it.
 	for _, e := range entries {
 		if !e.IsDir() || e.Name() == keepId {
+			continue
+		}
+		if lease, held := leases[e.Name()]; held && !lease.staleFor(host) {
 			continue
 		}
 		if _, err := os.Stat(filepath.Join(dir, e.Name()+".jsonl")); err == nil {
@@ -247,8 +290,182 @@ func CleanupOldSessions(retentionDays int, keepId string) {
 		if err != nil || info.ModTime().After(cutoff) {
 			continue
 		}
+		// Re-read like the transcript pass: a session adopted after the scan can
+		// hold a fresh lease while its lazy transcript write has not landed, and
+		// its detached children are writing under this very dir.
+		if leaseHeldNow(dir, e.Name(), host) {
+			continue
+		}
 		_ = os.RemoveAll(filepath.Join(dir, e.Name()))
 	}
+}
+
+// writeTempStaleAfter is how long a writeFileAtomic temp file has to sit before
+// it is treated as abandoned rather than as a publish still in flight.
+const writeTempStaleAfter = time.Hour
+
+// reclaimWriteTemps removes writeFileAtomic scratch files a killed process left
+// between create and rename. Nothing else ever matches them — a
+// ".<id>.lease.pw-tmp-1234" is not a ".lease" — so with a lease heartbeat
+// publishing one every 20 seconds per live session they would accumulate for
+// good, and every listing scans past them.
+func reclaimWriteTemps(dir string, entries []os.DirEntry) {
+	cutoff := time.Now().Add(-writeTempStaleAfter)
+	for _, e := range entries {
+		if e.IsDir() || !isWriteTempName(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, e.Name()))
+	}
+}
+
+// sweptTempDirs remembers directories this process already swept for abandoned
+// scratch files. The leak source is an earlier killed process (this one removes
+// its own temps on every error path), so once per directory is enough — a
+// per-write sweep would put a full ReadDir on every Write/Edit tool call.
+var sweptTempDirs sync.Map
+
+// reclaimStaleSiblingTemps removes abandoned writeFileAtomic scratch files
+// around one target path, for writes into directories no store sweep ever
+// visits (the user's workspace). The age guard keeps a concurrent writer's
+// in-flight temp safe.
+func reclaimStaleSiblingTemps(path string) {
+	dir := filepath.Dir(path)
+	if _, swept := sweptTempDirs.LoadOrStore(dir, struct{}{}); swept {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	reclaimWriteTemps(dir, entries)
+}
+
+// writeTempMarker brands writeFileAtomic's scratch files so the reclaim sweeps
+// can recognize them. A bare ".<name>-<digits>" shape would also match files
+// this code has no claim on — a user's ".config-2" next to a "config" target.
+const writeTempMarker = ".pw-tmp-"
+
+// isWriteTempName matches writeFileAtomic's scratch shape — os.CreateTemp
+// appends a random decimal run to ".<basename>.pw-tmp-".
+func isWriteTempName(name string) bool {
+	idx := strings.LastIndex(name, writeTempMarker)
+	if !strings.HasPrefix(name, ".") || idx < 0 {
+		return false
+	}
+	random := name[idx+len(writeTempMarker):]
+	return random != "" && strings.IndexFunc(random, func(r rune) bool { return r < '0' || r > '9' }) < 0
+}
+
+// reclaimOrphanLeases removes lease files whose transcript is gone and whose
+// holder is no longer live.
+func reclaimOrphanLeases(dir string, entries []os.DirEntry, leases map[string]*SessionLease, host string) {
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".lease") {
+			continue
+		}
+		id := strings.TrimSuffix(e.Name(), ".lease")
+		if lease, held := leases[id]; held && !lease.staleFor(host) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, id+".jsonl")); err == nil {
+			continue
+		}
+		// Re-read like the retention passes: an adoption landing after the scan
+		// holds a fresh lease while its transcript write is still lazy, and
+		// trusting the snapshot would delete the live lease out from under it.
+		if leaseHeldNow(dir, id, host) {
+			continue
+		}
+		_ = os.Remove(filepath.Join(dir, e.Name()))
+	}
+}
+
+// sweepStateDirTemps reclaims writeFileAtomic scratch files in the state dir
+// root (hook-trust records land there), which no session-store sweep visits.
+func sweepStateDirTemps() {
+	dir, err := paths.StateDir()
+	if err != nil {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	reclaimWriteTemps(dir, entries)
+}
+
+// leaseHeldNow re-reads a session's lease at decision time and reports whether
+// it must be treated as held: fresh, unreadable — "cannot determine the
+// holder" never licenses deleting files an adoption may be writing — or this
+// process's own. The heartbeat deliberately survives lease-write failures, so
+// on a flapping store a lease the daemon itself holds can age past the stale
+// window while its session is still running; freshness alone would let the
+// daemon's own sweep delete that transcript out from under its agent.
+func leaseHeldNow(dir, id, host string) bool {
+	lease, err := readLeaseFile(filepath.Join(dir, id+".lease"))
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return !lease.staleFor(host) || lease.sameProcess()
+}
+
+// removeSessionFiles deletes one session's subagent transcripts, transcript,
+// and lease. The subagent dir goes first: the retention sweep is keyed on the
+// transcript, so dying between deletes must leave the transcript for a retry,
+// not an unreachable orphaned dir.
+func removeSessionFiles(dir, id string) error {
+	if err := os.RemoveAll(filepath.Join(dir, id)); err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, id+".jsonl")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, id+".lease")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// writeFileAtomic publishes data through a temp file in the same directory, so
+// a reader (possibly on another host over a shared filesystem) never sees a
+// torn record.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+writeTempMarker+"*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func(err error) error {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return cleanup(err)
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		return cleanup(err)
+	}
+	// Rename is ordered against the data only after a flush; without this a
+	// crash can publish an empty lease, which reads as "no lease" and lets
+	// another host adopt a session that is still running.
+	if err := tmp.Sync(); err != nil {
+		return cleanup(err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
 }
 
 // fileStamp identifies a session file's on-disk version for cache validation.
@@ -425,6 +642,11 @@ func AppendCompaction(sessionId string, compaction SessionCompaction) error {
 	return appendJSONL(path, entry)
 }
 
+// errNoSessionHeader marks a transcript with neither a header nor a parseable
+// message — a torn first write. The session cannot be adopted, only deleted,
+// and the daemon maps it to a client error rather than a store failure.
+var errNoSessionHeader = errors.New("session file has no header")
+
 // loadSessionEntries reads the session header and the surviving message entries
 // (those after the last compaction), preserving each entry's flags. hasContent
 // reports whether the file ever held a message or compaction line — surviving
@@ -482,7 +704,7 @@ func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []Session
 
 	if session == nil {
 		if !hasContent {
-			return nil, nil, nil, false, errors.New("session file has no header")
+			return nil, nil, nil, false, errNoSessionHeader
 		}
 		// A failed or interrupted header write must not strand the transcript;
 		// synthesize a header so the session stays loadable and listed. The file
@@ -527,7 +749,12 @@ func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, []Ses
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	return session, entriesToMessages(entries), activations, nil
+}
 
+// entriesToMessages restores the skill markers onto already-parsed entries and
+// repairs tool-call pairing left dangling by an interrupt.
+func entriesToMessages(entries []SessionMessage) []parallelworks.ChatMessage {
 	messages := make([]parallelworks.ChatMessage, 0, len(entries))
 	for _, entry := range entries {
 		message := *entry.Message
@@ -545,8 +772,7 @@ func LoadSession(sessionId string) (*Session, []parallelworks.ChatMessage, []Ses
 		}
 		messages = append(messages, message)
 	}
-
-	return session, repairToolCallPairing(messages), activations, nil
+	return repairToolCallPairing(messages)
 }
 
 // repairToolCallPairing drops unmatched tool calls and orphaned tool results left by a Ctrl+C interrupt, which would cause the API to reject every subsequent request.
@@ -584,83 +810,218 @@ func repairToolCallPairing(messages []parallelworks.ChatMessage) []parallelworks
 	return out
 }
 
+// summarizeSession parses one transcript into its listing summary. hidden
+// marks header-only files where nothing was ever sent, which stay out of the
+// list unless the user explicitly named one.
+func summarizeSession(sessionId string) (summary SessionSummary, hidden bool, err error) {
+	session, entries, _, hasContent, err := loadSessionEntries(sessionId)
+	if err != nil {
+		return SessionSummary{}, false, err
+	}
+	summary, hidden = summarizeEntries(session, entries, hasContent)
+	return summary, hidden, nil
+}
+
+// summarizeEntries derives the listing summary from already-parsed entries, so
+// a caller that also needs the messages doesn't re-read the transcript.
+func summarizeEntries(session *Session, entries []SessionMessage, hasContent bool) (summary SessionSummary, hidden bool) {
+	preview := ""
+	commandFallback := ""
+	userMessages := 0
+	for _, entry := range entries {
+		msg := *entry.Message
+		if msg.Role != "user" || entry.IsCompactSummary || isCompactSummaryMessage(msg) {
+			continue
+		}
+		s := entry.SkillInvocation
+		if s == "" {
+			s = contentText(msg.Content)
+		}
+		if isSyntheticUserMessage(s) {
+			// A session with no typed prompt at all still previews as
+			// "/status" rather than empty.
+			if commandFallback == "" {
+				commandFallback = recordedCommandLabel(s)
+			}
+			continue
+		}
+		userMessages++
+		if preview == "" && s != "" {
+			preview = s
+		}
+	}
+	if preview == "" {
+		preview = commandFallback
+	}
+	// Collapse newlines and indentation into single spaces so a multi-line
+	// message reads as one preview line.
+	preview = strings.Join(strings.Fields(preview), " ")
+	if len(preview) > 80 {
+		// ToValidUTF8 drops the rune the byte cut lands inside, so a
+		// multi-byte preview truncates without a mojibake tail.
+		preview = strings.ToValidUTF8(preview[:80], "") + "..."
+	}
+
+	return SessionSummary{
+		Id:             session.Id,
+		Name:           session.Name,
+		Model:          session.Model,
+		Workspace:      session.Workspace,
+		CreatedAt:      session.CreatedAt,
+		UpdatedAt:      session.UpdatedAt,
+		Messages:       userMessages,
+		Preview:        preview,
+		PermissionMode: session.PermissionMode,
+		Effort:         session.Effort,
+		Allocation:     session.Allocation,
+	}, !hasContent && session.Name == ""
+}
+
+// ListSessionsAndLeases returns the listing and every lease in the store from a
+// single directory scan. The daemon's listing needs both, and SessionDir mkdirs
+// and chmods on each call, so reading them separately doubles the syscall cost
+// of its hottest route on exactly the network homes leases exist for.
+func ListSessionsAndLeases() ([]SessionSummary, map[string]*SessionLease, error) {
+	dir, entries, err := readSessionDir()
+	if err != nil {
+		return nil, nil, err
+	}
+	leases := leasesIn(dir, entries)
+	// A leased session's transcript moves every turn, so caching its freshly
+	// parsed summary rewrites and fsyncs the whole index on every poll only to
+	// miss again on the next one.
+	host, _ := os.Hostname()
+	busy := make(map[string]bool, len(leases))
+	for id, lease := range leases {
+		if !lease.staleFor(host) {
+			busy[id] = true
+		}
+	}
+	summaries, err := summarize(dir, entries, busy)
+	if err != nil {
+		return nil, nil, err
+	}
+	return summaries, leases, nil
+}
+
 // ListSessions returns summaries of all saved sessions, newest first.
 func ListSessions() ([]SessionSummary, error) {
-	dir, err := SessionDir()
+	dir, entries, err := readSessionDir()
 	if err != nil {
 		return nil, err
 	}
+	return summarize(dir, entries, nil)
+}
 
+func readSessionDir() (string, []os.DirEntry, error) {
+	dir, err := SessionDir()
+	if err != nil {
+		return "", nil, err
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("read session dir: %w", err)
+		return "", nil, fmt.Errorf("read session dir: %w", err)
 	}
+	return dir, entries, nil
+}
+
+// summarize builds the listing, serving unchanged transcripts from the index.
+// busy names sessions whose fresh parse is not worth caching (their stamp will
+// have moved by the next call); they are summarized but never stored. The
+// parses run outside the index lock, as in cachedSummary: held across them, a
+// cold index would serialize every listing and detail request behind the
+// largest session's parse. Concurrent listings may then parse the same session
+// twice and last-write the index, which its own header licenses — the index is
+// derived state whose lost updates only cost a re-parse.
+func summarize(dir string, entries []os.DirEntry, busy map[string]bool) ([]SessionSummary, error) {
+	sessionIndexMu.Lock()
+	idx := loadSessionIndex(dir)
+	sessionIndexMu.Unlock()
+	fresh := map[string]sessionIndexEntry{}
 
 	var summaries []SessionSummary
+	live := make(map[string]bool, len(entries))
 	for _, entry := range entries {
 		if !strings.HasSuffix(entry.Name(), ".jsonl") {
 			continue
 		}
 
 		sessionId := strings.TrimSuffix(entry.Name(), ".jsonl")
-		session, entries, _, hasContent, err := loadSessionEntries(sessionId)
+		info, err := entry.Info()
 		if err != nil {
 			continue
 		}
+		live[sessionId] = true
 
-		// Header-only files are launches where nothing was ever sent; hide them
-		// unless the user explicitly named one.
-		if !hasContent && session.Name == "" {
+		if cached, ok := idx.Entries[sessionId]; ok && cached.Size == info.Size() && cached.MtimeNs == info.ModTime().UnixNano() {
+			if !cached.Hidden {
+				summaries = append(summaries, cached.Summary)
+			}
 			continue
 		}
-
-		preview := ""
-		commandFallback := ""
-		userMessages := 0
-		for _, entry := range entries {
-			msg := *entry.Message
-			if msg.Role != "user" || entry.IsCompactSummary || isCompactSummaryMessage(msg) {
-				continue
-			}
-			s := entry.SkillInvocation
-			if s == "" {
-				s = contentText(msg.Content)
-			}
-			if isSyntheticUserMessage(s) {
-				// A session with no typed prompt at all still previews as
-				// "/status" rather than empty.
-				if commandFallback == "" {
-					commandFallback = recordedCommandLabel(s)
+		// Busy sessions never reach the disk index, so without the in-process
+		// memo every listing re-parses exactly the transcripts being worked in.
+		if busy[sessionId] {
+			if cached, ok := memoSummary(sessionId, info.Size(), info.ModTime().UnixNano()); ok {
+				if !cached.Hidden {
+					summaries = append(summaries, cached.Summary)
 				}
 				continue
 			}
-			userMessages++
-			if preview == "" && s != "" {
-				preview = s
-			}
-		}
-		if preview == "" {
-			preview = commandFallback
-		}
-		// Collapse newlines and indentation into single spaces so a multi-line
-		// message reads as one preview line.
-		preview = strings.Join(strings.Fields(preview), " ")
-		if len(preview) > 80 {
-			// ToValidUTF8 drops the rune the byte cut lands inside, so a
-			// multi-byte preview truncates without a mojibake tail.
-			preview = strings.ToValidUTF8(preview[:80], "") + "..."
 		}
 
-		summaries = append(summaries, SessionSummary{
-			Id:        session.Id,
-			Name:      session.Name,
-			Model:     session.Model,
-			Workspace: session.Workspace,
-			CreatedAt: session.CreatedAt,
-			UpdatedAt: session.UpdatedAt,
-			Messages:  userMessages,
-			Preview:   preview,
-		})
+		summary, hidden, err := summarizeSession(sessionId)
+		if err != nil {
+			continue
+		}
+		entry := sessionIndexEntry{
+			Summary: summary,
+			Hidden:  hidden,
+			Size:    info.Size(),
+			MtimeNs: info.ModTime().UnixNano(),
+		}
+		if busy[sessionId] {
+			storeMemoSummary(sessionId, entry)
+		} else {
+			fresh[sessionId] = entry
+		}
+		if !hidden {
+			summaries = append(summaries, summary)
+		}
+	}
+	pruneMemoSummaries(live)
+
+	// A fully-cached listing with nothing to prune skips the write-back — and
+	// with it a second full load-and-parse of the index on the daemon's hottest
+	// route. Prune detection uses the already-loaded idx: a concurrent lister
+	// that pruned first only makes this one skip, which the derived-state
+	// contract allows.
+	pruneNeeded := false
+	for id := range idx.Entries {
+		if !live[id] {
+			pruneNeeded = true
+			break
+		}
+	}
+	if len(fresh) > 0 || pruneNeeded {
+		sessionIndexMu.Lock()
+		idx = loadSessionIndex(dir)
+		maps.Copy(idx.Entries, fresh)
+		dirty := len(fresh) > 0
+		for id := range idx.Entries {
+			if !live[id] {
+				delete(idx.Entries, id)
+				dirty = true
+			}
+		}
+		sessionIndexMu.Unlock()
+		// Written outside the lock: the save fsyncs, and holding a process-global
+		// mutex across that flush would serialize every listing and detail
+		// request behind it. A concurrent write is last-writer-wins, which the
+		// derived-state contract above already licenses.
+		if dirty {
+			saveSessionIndex(dir, idx)
+		}
 	}
 
 	sort.Slice(summaries, func(i, j int) bool {

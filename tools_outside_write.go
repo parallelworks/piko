@@ -25,17 +25,24 @@ type outsideWriteAuth struct {
 }
 
 func (o *outsideWriteAuth) authorizeOutsideWrite(ctx context.Context, hookEngine *hooks.Engine, tool, path string, rawArgs json.RawMessage) (string, bool) {
-	if dirSetContains(o.approvedDirs, path) {
+	// A remote turn withholds the local user's standing authority (the saved
+	// allowlist and any directory approved earlier this session), as Engine.Decide
+	// does: the daemon strips AllowDir from remote approvals, so those grants are
+	// provably the owner's and must not pre-approve a remote origin's write.
+	remote := o.engine != nil && o.engine.RemoteTurn()
+	if !remote && dirSetContains(o.approvedDirs, path) {
 		return "", true
 	}
 	if o.engine != nil {
 		switch o.engine.Mode() {
 		case permissions.ModeBypass:
-			return "", true
+			if !remote {
+				return "", true
+			}
 		case permissions.ModePlan:
 			// Plan mode's hard constraints take precedence over the allowlist.
 		default:
-			if o.engine.Allowlist().MatchesResolvedPath(tool, path) {
+			if !remote && o.engine.Allowlist().MatchesResolvedPath(tool, path) {
 				return "", true
 			}
 		}

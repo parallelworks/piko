@@ -1,0 +1,1824 @@
+package code
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/settings"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+func newTestServer(t *testing.T) (*appServer, *httptest.Server) {
+	t.Helper()
+	setTestHome(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	srv := httptest.NewServer(s.handler())
+	t.Cleanup(func() {
+		srv.Close()
+		s.shutdownAll("other")
+	})
+	return s, srv
+}
+
+// do sends one request and returns its status and payload, closing the body.
+func do(t *testing.T, method, url string, body io.Reader) (int, []byte) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, url, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, data
+}
+
+func getJSON[T any](t *testing.T, url string) T {
+	t.Helper()
+	status, data := do(t, http.MethodGet, url, nil)
+	if status != http.StatusOK {
+		t.Fatalf("GET %s: %d", url, status)
+	}
+	var out T
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func postJSON(t *testing.T, url string, body any) (int, []byte) {
+	t.Helper()
+	if body == nil {
+		return do(t, http.MethodPost, url, nil)
+	}
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return do(t, http.MethodPost, url, bytes.NewReader(data))
+}
+
+func TestServerStatusAndList(t *testing.T) {
+	_, srv := newTestServer(t)
+
+	status := getJSON[serverapi.Status](t, srv.URL+"/v1/status")
+	if status.ProtocolVersion != serverapi.ProtocolVersion || status.Version != "test" {
+		t.Fatalf("unexpected status: %+v", status)
+	}
+
+	seedSession(t, "20240101-000000-aaaa", "hello world")
+	sessions := getJSON[[]serverapi.Session](t, srv.URL+"/v1/sessions")
+	if len(sessions) != 1 || sessions[0].Id != "20240101-000000-aaaa" {
+		t.Fatalf("unexpected sessions: %+v", sessions)
+	}
+	if sessions[0].Status != serverapi.SessionStatusIdle {
+		t.Errorf("saved session with no lease should be idle, got %q", sessions[0].Status)
+	}
+}
+
+func TestServerSessionDetailFromDisk(t *testing.T) {
+	_, srv := newTestServer(t)
+	seedSession(t, "20240101-000000-bbbb", "transcript question")
+
+	detail := getJSON[serverapi.SessionDetail](t, srv.URL+"/v1/sessions/20240101-000000-bbbb")
+	if len(detail.History) != 1 || detail.History[0].Kind != "user" || !strings.Contains(detail.History[0].Text, "transcript question") {
+		t.Fatalf("unexpected history: %+v", detail.History)
+	}
+
+	if status, _ := do(t, http.MethodGet, srv.URL+"/v1/sessions/20249999-999999-ffff", nil); status != http.StatusNotFound {
+		t.Fatalf("missing session should 404, got %d", status)
+	}
+
+	if status, _ := do(t, http.MethodGet, srv.URL+"/v1/sessions/..%2Fescape", nil); status == http.StatusOK {
+		t.Fatal("traversal-shaped id must be rejected")
+	}
+}
+
+// A child's transcript lives under its parent's directory, and the forked
+// history names the parent's task ids. Copying only the top-level transcript
+// leaves the fork reviving no children, so a later spawn re-mints an id the
+// conversation already refers to and a task_id follow-up resolves to an
+// unrelated child.
+func TestForkCopiesSubagentTranscripts(t *testing.T) {
+	setTestHome(t)
+	id := "20240101-000000-9a9a"
+	seedSession(t, id, "parent")
+	childId := SubagentSessionId(id, "task-1")
+	if err := SaveSession(&Session{Id: childId, Model: "m", Workspace: "/w", CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(childId, parallelworks.ChatMessage{Role: "user", Content: "child work"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	forkId, err := forkSavedSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ListSubagentSessionIds(forkId); len(got) != 1 || got[0] != "task-1" {
+		t.Fatalf("fork's subagent task ids = %v, want [task-1]", got)
+	}
+	_, msgs, _, err := LoadSession(SubagentSessionId(forkId, "task-1"))
+	if err != nil {
+		t.Fatalf("fork's child transcript: %v", err)
+	}
+	if len(msgs) != 1 {
+		t.Fatalf("fork's child transcript has %d message(s), want 1", len(msgs))
+	}
+
+	// The tree is copied wholesale, and os.CopyFS creates 0666/0777 before
+	// umask; a fork whose children land group- and world-readable would be the
+	// one place the store stops keeping conversations to their owner.
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = filepath.WalkDir(filepath.Join(dir, forkId), func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := e.Info()
+		if err != nil {
+			return err
+		}
+		want := fs.FileMode(0o600)
+		if e.IsDir() {
+			want = 0o700
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s has mode %v, want %v", path, got, want)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServerRenameForkDelete(t *testing.T) {
+	_, srv := newTestServer(t)
+	seedSession(t, "20240101-000000-cccc", "origin")
+
+	if status, _ := postJSON(t, srv.URL+"/v1/sessions/20240101-000000-cccc/rename", serverapi.RenameRequest{Name: "labeled"}); status >= 300 {
+		t.Fatalf("rename: %d", status)
+	}
+
+	status, body := postJSON(t, srv.URL+"/v1/sessions/20240101-000000-cccc/fork", nil)
+	if status != http.StatusOK {
+		t.Fatalf("fork: %d", status)
+	}
+	var fork serverapi.ForkResponse
+	if err := json.Unmarshal(body, &fork); err != nil {
+		t.Fatal(err)
+	}
+	forkDetail := getJSON[serverapi.SessionDetail](t, srv.URL+"/v1/sessions/"+fork.Id)
+	if forkDetail.Name != "labeled (fork)" || len(forkDetail.History) != 1 {
+		t.Fatalf("unexpected fork detail: %+v", forkDetail.Session)
+	}
+
+	if status, _ := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+fork.Id, nil); status >= 300 {
+		t.Fatalf("delete: %d", status)
+	}
+	if exists, _ := sessionFileExists(fork.Id); exists {
+		t.Fatal("deleted session file should be gone")
+	}
+}
+
+func TestServerApprovalRoundTrip(t *testing.T) {
+	s, srv := newTestServer(t)
+
+	ls := &liveSession{
+		id:        "20240101-000000-dddd",
+		server:    s,
+		watchers:  map[chan serverapi.StreamEvent]struct{}{},
+		approvals: map[string]*pendingApproval{},
+	}
+	s.mu.Lock()
+	s.sessions[ls.id] = ls
+	s.mu.Unlock()
+
+	type result struct {
+		answer serverapi.ApprovalAnswer
+		ok     bool
+	}
+	got := make(chan result, 1)
+	go func() {
+		answer, ok := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+			Kind: serverapi.ApprovalKindConfirm, Command: "rm -rf build", Reason: "dangerous",
+		}, nil)
+		got <- result{answer, ok}
+	}()
+
+	var pending []serverapi.ApprovalRequest
+	deadline := time.Now().Add(5 * time.Second)
+	for len(pending) == 0 && time.Now().Before(deadline) {
+		pending = ls.pendingApprovals()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(pending) != 1 || pending[0].Command != "rm -rf build" {
+		t.Fatalf("unexpected pending approvals: %+v", pending)
+	}
+
+	url := fmt.Sprintf("%s/v1/sessions/%s/approvals/%s", srv.URL, ls.id, pending[0].Id)
+	if status, _ := postJSON(t, url, serverapi.ApprovalAnswer{Allowed: true, DenyMessage: ""}); status >= 300 {
+		t.Fatalf("answer approval: %d", status)
+	}
+
+	r := <-got
+	if !r.ok || !r.answer.Allowed {
+		t.Fatalf("approval should resolve allowed, got %+v", r)
+	}
+
+	// The second answer must conflict: first answer wins.
+	if status, _ := postJSON(t, url, serverapi.ApprovalAnswer{Allowed: false}); status != http.StatusConflict && status != http.StatusNotFound {
+		t.Fatalf("second answer should be rejected, got %d", status)
+	}
+}
+
+func TestServerEventsWSReplayAndLive(t *testing.T) {
+	s, srv := newTestServer(t)
+	seedSession(t, "20240101-000000-eeee", "watch me")
+
+	ls := &liveSession{
+		id:        "20240101-000000-eeee",
+		server:    s,
+		watchers:  map[chan serverapi.StreamEvent]struct{}{},
+		approvals: map[string]*pendingApproval{},
+	}
+	s.mu.Lock()
+	s.sessions[ls.id] = ls
+	s.mu.Unlock()
+	ls.emit(serverapi.StreamEvent{Type: "notice", Content: "before-connect"})
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/sessions/" + ls.id + "/events?after=0"
+	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
+	if err != nil {
+		t.Fatalf("dial: %v (%+v)", err, resp)
+	}
+	defer conn.Close()
+
+	var ev serverapi.StreamEvent
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.ReadJSON(&ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Content != "before-connect" || ev.Seq != 1 {
+		t.Fatalf("replay event mismatch: %+v", ev)
+	}
+
+	ls.emit(serverapi.StreamEvent{Type: "chunk", Content: "live"})
+	if err := conn.ReadJSON(&ev); err != nil {
+		t.Fatal(err)
+	}
+	if ev.Content != "live" || ev.Seq != 2 {
+		t.Fatalf("live event mismatch: %+v", ev)
+	}
+}
+
+// A watcher that registers after shutdown swapped the watcher set out would
+// never be closed, hanging the connection forever; and one resuming past the
+// sequence of a re-adopted session must replay from the start and be told the
+// sequence restarted, or every event it receives next carries a number below
+// the cursor it is filtering on and reads as one it already has.
+func TestWatchClosedSessionAndStaleCursor(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls := &liveSession{
+		id:        "20240101-000000-8888",
+		server:    s,
+		watchers:  map[chan serverapi.StreamEvent]struct{}{},
+		approvals: map[string]*pendingApproval{},
+	}
+	ls.emit(serverapi.StreamEvent{Type: "notice", Content: "first"})
+
+	_, replay, _ := ls.watch(500)
+	if len(replay) != 2 || replay[0].Type != serverapi.EventReplayTruncated || replay[1].Content != "first" {
+		t.Fatalf("a cursor past the current sequence must replay from the start behind a truncation marker, got %+v", replay)
+	}
+
+	ls.dropSelf("other")
+	events, _, unwatch := ls.watch(0)
+	defer unwatch()
+	select {
+	case _, ok := <-events:
+		if ok {
+			t.Fatal("a closed session must hand out a closed watcher channel")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("watch on a closed session left the watcher hanging")
+	}
+}
+
+// The remote ceiling has to land on the mode the daemon actually resolves: a
+// request that names no mode inherits the user's saved default, so a clamp that
+// only inspects the request field lets a saved bypass through.
+func TestCreateSessionRemoteCeiling(t *testing.T) {
+	s, _ := newTestServer(t)
+	req := serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}
+
+	remoteBypass := req
+	remoteBypass.PermissionMode = "bypass-permissions"
+	if _, err := s.createSession(NewSessionId(), remoteBypass, false, true); !errors.Is(err, errRemoteBypass) {
+		t.Fatalf("explicit remote bypass: err = %v, want errRemoteBypass", err)
+	}
+
+	settings.SaveCodePermissionMode("bypass-permissions")
+	inherited, err := s.createSession(NewSessionId(), req, false, true)
+	if err != nil {
+		t.Fatalf("a remote caller that never asked for bypass must not be refused: %v", err)
+	}
+	if got := inherited.agent.PermissionModeString(); got != "accept-edits" {
+		t.Fatalf("settings-supplied bypass must clamp to the remote ceiling, got %q", got)
+	}
+
+	id := NewSessionId()
+	ls, err := s.createSession(id, req, false, false)
+	if err != nil {
+		t.Fatalf("local session keeps the saved bypass: %v", err)
+	}
+	if got := ls.agent.PermissionModeString(); got != "bypass-permissions" {
+		t.Fatalf("local mode = %q, want bypass-permissions", got)
+	}
+
+	settings.SaveCodePermissionMode("plan")
+	planId := NewSessionId()
+	planned, err := s.createSession(planId, req, false, true)
+	if err != nil {
+		t.Fatalf("plan is below the ceiling and must pass through: %v", err)
+	}
+	if got := planned.agent.PermissionModeString(); got != "plan" {
+		t.Fatalf("remote plan mode = %q, want plan", got)
+	}
+
+	// The bypass session built locally above is already live, so the ceiling has
+	// to be re-checked per request: adopting it costs nothing and would otherwise
+	// hand a remote origin a bypass turn.
+	if err := ls.refuseRemoteDrive(true); !errors.Is(err, errRemoteAboveCeiling) {
+		t.Fatalf("remote drive of a live bypass session: err = %v, want errRemoteAboveCeiling", err)
+	}
+	if err := ls.refuseRemoteDrive(false); err != nil {
+		t.Fatalf("local drive of a bypass session must be allowed: %v", err)
+	}
+	if err := planned.refuseRemoteDrive(true); err != nil {
+		t.Fatalf("remote drive of a session at or below the ceiling: %v", err)
+	}
+}
+
+// Resuming through the daemon must keep the session's own workspace; the
+// daemon's cwd is wherever `daemon start` happened to run.
+func TestEnsureLiveKeepsSavedWorkspace(t *testing.T) {
+	s, _ := newTestServer(t)
+	ws := t.TempDir()
+	id := "20240101-000000-9999"
+	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: ws, CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	ls, err := s.ensureLive(id, "", false)
+	if err != nil {
+		t.Fatalf("ensureLive: %v", err)
+	}
+	want, err := resolveWorkspace(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ls.agent.workspace != want {
+		t.Fatalf("resumed workspace = %q, want %q", ls.agent.workspace, want)
+	}
+}
+
+// An interrupt must resolve every pending approval; otherwise the session
+// reports awaiting_approval forever with no live requester to answer.
+func TestInterruptResolvesPendingApprovals(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls := &liveSession{
+		id:        "20240101-000000-7777",
+		server:    s,
+		watchers:  map[chan serverapi.StreamEvent]struct{}{},
+		approvals: map[string]*pendingApproval{},
+	}
+
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+			Kind: serverapi.ApprovalKindConfirm, Command: "rm -rf /",
+		}, nil)
+		done <- ok
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(ls.pendingApprovals()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	ls.interrupt()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("an interrupted approval must not report an answer")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("interrupt left the approval pending")
+	}
+	if got := ls.status(); got != serverapi.SessionStatusIdle {
+		t.Fatalf("status after interrupt = %q, want idle", got)
+	}
+}
+
+// A detached subagent outlives the turn that spawned it, so its confirm watches
+// its own context and must survive an interrupt of the main turn. Shutdown, by
+// contrast, takes everything down with it.
+func TestInterruptSparesSelfCancellingApprovals(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls := &liveSession{
+		id:        "20240101-000000-6666",
+		server:    s,
+		watchers:  map[chan serverapi.StreamEvent]struct{}{},
+		approvals: map[string]*pendingApproval{},
+	}
+
+	childCtx, cancelChild := context.WithCancel(t.Context())
+	defer cancelChild()
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+			Kind: serverapi.ApprovalKindConfirm, Command: "make -j8", Agent: "builder",
+		}, childCtx.Done())
+		done <- ok
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(ls.pendingApprovals()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	ls.interrupt()
+	select {
+	case <-done:
+		t.Fatal("interrupting the main turn must not deny a detached child's confirm")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if got := ls.status(); got != serverapi.SessionStatusAwaitingApproval {
+		t.Fatalf("status = %q, want awaiting_approval while the child still waits", got)
+	}
+
+	ls.dropSelf("other")
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("shutdown must resolve the child's confirm as cancelled")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown left the child's approval pending")
+	}
+}
+
+// Opening a viewer must not start a session: adoption runs SessionStart hooks
+// and MCP servers. The watcher waits, and is handed the stream on adoption.
+func TestWatchDoesNotAdoptAndIsHandedOver(t *testing.T) {
+	s, _ := newTestServer(t)
+	id := "20240101-000000-5555"
+	seedSession(t, id, "saved")
+
+	events, replay, unwatch := s.watchSession(id, 0)
+	defer unwatch()
+	if len(replay) != 0 {
+		t.Fatalf("a session that is not live has no live events to replay, got %+v", replay)
+	}
+	if s.get(id) != nil {
+		t.Fatal("watching must not adopt the session")
+	}
+
+	ls := &liveSession{
+		id:        id,
+		server:    s,
+		watchers:  map[chan serverapi.StreamEvent]struct{}{},
+		approvals: map[string]*pendingApproval{},
+	}
+	s.mu.Lock()
+	s.sessions[id] = ls
+	s.adoptPendingLocked(ls)
+	s.mu.Unlock()
+
+	ls.emit(serverapi.StreamEvent{Type: "chunk", Content: "after adoption"})
+	select {
+	case ev := <-events:
+		if ev.Content != "after adoption" {
+			t.Fatalf("handed-over watcher got %+v", ev)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a pending watcher was never handed the adopted session's events")
+	}
+
+	// Unwatching a handed-over watcher must clear it from the session it moved
+	// to, not just from the pending set the handover already emptied: a watcher
+	// left registered pins the session against idle eviction forever.
+	unwatch()
+	s.mu.Lock()
+	_, stillPending := s.pending[id]
+	s.mu.Unlock()
+	if stillPending {
+		t.Error("handover should have emptied the pending set")
+	}
+	ls.mu.Lock()
+	remaining := len(ls.watchers)
+	ls.mu.Unlock()
+	if remaining != 0 {
+		t.Errorf("unwatch left %d watcher(s) on the adopting session", remaining)
+	}
+}
+
+// A delete refused because another host holds the lease must leave the session
+// running here: the refusal has to come before anything is torn down.
+func TestDeleteRefusedByForeignLeaseKeepsSession(t *testing.T) {
+	s, srv := newTestServer(t)
+	req := serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}
+	id := NewSessionId()
+	if _, err := s.createSession(id, req, false, false); err != nil {
+		t.Fatal(err)
+	}
+	writeLeaseFile(t, id, SessionLease{
+		Host: "other-node", Pid: 4242,
+		AcquiredAt: time.Now(), HeartbeatAt: time.Now(),
+	})
+
+	if status, _ := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id, nil); status != http.StatusConflict {
+		t.Fatalf("delete against a foreign lease should 409, got %d", status)
+	}
+	if s.get(id) == nil {
+		t.Error("a refused delete must not tear down the local session")
+	}
+}
+
+// Idle eviction unloads a session rather than ending it, so the user's
+// SessionEnd hooks must not fire once per idle gap.
+func TestInternalUnloadReasons(t *testing.T) {
+	if !internalUnload("idle") {
+		t.Error(`"idle" unloads the session without ending it`)
+	}
+	for _, reason := range []string{"lease lost", "delete", "other"} {
+		if internalUnload(reason) {
+			t.Errorf("%q ends the session and must fire SessionEnd", reason)
+		}
+	}
+}
+
+// Only the model and workspace live in the transcript, so an eviction that did
+// not carry the rest back would re-adopt an org-model session onto a different
+// budget (or none, failing every turn) and at the wrong reasoning effort.
+func TestReadoptionAfterEvictionKeepsEffortAndAllocation(t *testing.T) {
+	s, _ := newTestServer(t)
+	ws := t.TempDir()
+	id := NewSessionId()
+	if _, err := s.createSession(id, serverapi.CreateSessionRequest{
+		Workspace: ws, Model: "o:p/m", Effort: "xhigh", Allocation: "team-budget",
+	}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	// A transcript is needed for re-adoption; the session writes one lazily.
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+	settings.SaveCodeAllocation("some-other-budget")
+
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	if s.get(id) != nil {
+		t.Fatal("the session should have been evicted")
+	}
+
+	ls, err := s.ensureLive(id, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.agent.Allocation(); got != "team-budget" {
+		t.Errorf("re-adopted allocation = %q, want the session's own team-budget", got)
+	}
+	if got := ls.agent.Effort(); got != "xhigh" {
+		t.Errorf("re-adopted effort = %q, want xhigh", got)
+	}
+}
+
+// While a session runs above the ceiling, refuseRemoteDrive refuses a remote
+// message. Eviction must not turn that refusal into a clamp, or waiting out the
+// idle timeout would both hand the session over and strip the owner's mode.
+func TestRemoteReadoptionOfAnEvictedBypassSessionIsRefused(t *testing.T) {
+	s, _ := newTestServer(t)
+	ws := t.TempDir()
+	id := NewSessionId()
+	if _, err := s.createSession(id, serverapi.CreateSessionRequest{
+		Workspace: ws, Model: "o:p/m", PermissionMode: "bypass-permissions",
+	}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	if _, err := s.ensureLive(id, "", true); !errors.Is(err, errRemoteAboveCeiling) {
+		t.Fatalf("remote re-adoption of an evicted bypass session: err = %v, want errRemoteAboveCeiling", err)
+	}
+
+	// The refusal must not have consumed the carried mode.
+	ls, err := s.ensureLive(id, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.agent.PermissionModeString(); got != "bypass-permissions" {
+		t.Fatalf("re-adopted mode = %q, want bypass-permissions", got)
+	}
+}
+
+// The queue lives in daemon memory and every entry runs when the turn ends, so
+// a client looping on a busy session must be refused rather than allowed to
+// grow it without bound.
+func TestQueuedMessagesAreBounded(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls := &liveSession{
+		id:         "20240101-000000-4c4c",
+		server:     s,
+		watchers:   map[chan serverapi.StreamEvent]struct{}{},
+		approvals:  map[string]*pendingApproval{},
+		turnActive: true,
+	}
+
+	for i := range maxQueuedMessages {
+		queued, err := ls.submit(turnPrompt{text: "steer"})
+		if err != nil || !queued {
+			t.Fatalf("message %d should queue behind the turn: queued=%v err=%v", i, queued, err)
+		}
+	}
+	if _, err := ls.submit(turnPrompt{text: "one too many"}); !errors.Is(err, errQueueFull) {
+		t.Fatalf("past the cap: err = %v, want errQueueFull", err)
+	}
+}
+
+// panicTransport stands in for a panic anywhere inside the turn: the model
+// call is the first thing a turn does through an injectable seam.
+type panicTransport struct{}
+
+func (panicTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	panic("turn boom")
+}
+
+// A panic inside the turn goroutine itself — which guardSession cannot cover —
+// must drop the session it happened in, not the whole daemon.
+func TestTurnPanicDropsOnlyThatSession(t *testing.T) {
+	s, _ := newTestServer(t)
+	ws := t.TempDir()
+	victim, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bystander, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	victim.agent.clientMu.Lock()
+	victim.agent.client = parallelworks.NewClient("http://localhost:0", parallelworks.WithHTTPClient(&http.Client{Transport: panicTransport{}}))
+	victim.agent.clientMu.Unlock()
+
+	if _, err := victim.submit(turnPrompt{text: "boom"}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for s.get(victim.id) != nil && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s.get(victim.id) != nil {
+		t.Fatal("the panicking turn's session should have been dropped")
+	}
+	// The async drop deregisters the session at the start of teardown but
+	// releases the lease at the end, once the panicking turn has settled; poll
+	// for the release rather than sampling it the instant the session is gone.
+	leaseReleased := false
+	for time.Now().Before(deadline) {
+		if _, ok := ReadSessionLease(victim.id); !ok {
+			leaseReleased = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !leaseReleased {
+		t.Error("dropping the session should have released its lease")
+	}
+	if s.get(bystander.id) == nil {
+		t.Error("a turn panic in one session must not take another down with it")
+	}
+}
+
+// A panic in a `pw code` run ends that user's own process. In the daemon it
+// would end every session on the machine, so the daemon's own goroutines
+// contain one to the session it happened in.
+func TestPanicInSessionGoroutineDropsOnlyThatSession(t *testing.T) {
+	s, _ := newTestServer(t)
+	ws := t.TempDir()
+	victim, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bystander, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer victim.guardSession("a test panic")
+		panic("boom")
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the guarded goroutine never returned")
+	}
+
+	if s.get(victim.id) != nil {
+		t.Error("the panicking session should have been dropped")
+	}
+	if s.get(bystander.id) == nil {
+		t.Error("a panic in one session must not take another down with it")
+	}
+	if _, ok := ReadSessionLease(victim.id); ok {
+		t.Error("dropping the session should have released its lease")
+	}
+}
+
+// A message landing while the idle sweep unloads the session must re-adopt it,
+// not report a conflict the caller can do nothing about.
+func TestMessageRacingEvictionReadopts(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := "20240101-000000-7f7f"
+	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hello"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	ls, err := s.ensureLive(id, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stand in for the sweep winning the race: the session ends up closed and
+	// deregistered, exactly as sweepIdle leaves it.
+	if !ls.claimClose() {
+		t.Fatal("claiming the close should succeed on an untouched session")
+	}
+	s.mu.Lock()
+	delete(s.sessions, id)
+	s.mu.Unlock()
+	ls.teardown("idle")
+
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/messages", serverapi.MessageRequest{Text: "hi"}); status >= 300 {
+		t.Fatalf("a message after an eviction should re-adopt, got %d: %s", status, body)
+	}
+	if s.get(id) == nil {
+		t.Error("the session should be live again after the retry")
+	}
+}
+
+// Deleting a session id that was never there is a caller error: answering 200
+// leaves a client unable to tell a delete from a typo.
+func TestDeleteMissingSessionIsNotFound(t *testing.T) {
+	_, srv := newTestServer(t)
+	if status, _ := do(t, http.MethodDelete, srv.URL+"/v1/sessions/20990101-000000-abcd", nil); status != http.StatusNotFound {
+		t.Fatalf("delete of a session that never existed should 404, got %d", status)
+	}
+}
+
+// A workspace the caller named is caller input: the os.Stat failure inside the
+// error must not be read as a store failure and answered 500, which also hides
+// the reason behind "cannot read the session store".
+func TestCreateSessionRejectsUnusableWorkspace(t *testing.T) {
+	_, srv := newTestServer(t)
+
+	status, body := postJSON(t, srv.URL+"/v1/sessions", serverapi.CreateSessionRequest{
+		Workspace: filepath.Join(t.TempDir(), "nope"), Model: "o:p/m",
+	})
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("create against a missing workspace = %d (%s), want 422", status, body)
+	}
+
+	file := filepath.Join(t.TempDir(), "afile")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := postJSON(t, srv.URL+"/v1/sessions", serverapi.CreateSessionRequest{
+		Workspace: file, Model: "o:p/m",
+	}); status != http.StatusUnprocessableEntity {
+		t.Fatalf("create against a file workspace = %d (%s), want 422", status, body)
+	}
+}
+
+// A watcher parked on a session that is then deleted belongs to a session
+// nothing will ever adopt, so the delete has to close it; left registered it
+// holds its connection open for the daemon's life.
+func TestDeleteClosesPendingWatchers(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := "20240101-000000-0d0d"
+	seedSession(t, id, "watch me")
+
+	events, _, unwatch := s.watchSession(id, 0)
+	defer unwatch()
+
+	if status, body := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id, nil); status >= 300 {
+		t.Fatalf("delete: %d (%s)", status, body)
+	}
+	select {
+	case _, ok := <-events:
+		if ok {
+			t.Fatal("a deleted session's watcher should be closed, not handed an event")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("delete left a pending watcher hanging")
+	}
+}
+
+// A hosted session can be live with no transcript on disk — the header write is
+// best-effort and a store that refused it leaves the session running anyway.
+// Deleting one must succeed rather than tear it down and then report it was
+// never there.
+func TestDeleteLiveSessionWithNoTranscript(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := NewSessionId()
+	if _, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	// Creation always writes a header, so removing it is how the test reaches
+	// the headerless-live state.
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, id+".jsonl")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if exists, _ := sessionFileExists(id); exists {
+		t.Fatal("the transcript should be gone")
+	}
+
+	if status, body := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id, nil); status >= 300 {
+		t.Fatalf("delete of a live unwritten session = %d (%s), want success", status, body)
+	}
+	if s.get(id) != nil {
+		t.Error("delete should have dropped the hosted session")
+	}
+}
+
+// A watcher whose cursor predates the retained buffer can only be served with a
+// hole in it; emit refuses to leave one silently, and so must replay.
+func TestWatchSignalsTruncatedReplay(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls := &liveSession{
+		id:        "20240101-000000-3131",
+		server:    s,
+		watchers:  map[chan serverapi.StreamEvent]struct{}{},
+		approvals: map[string]*pendingApproval{},
+	}
+	for range eventBufferCap + 50 {
+		ls.emit(serverapi.StreamEvent{Type: "chunk", Content: "x"})
+	}
+
+	_, replay, unwatch := ls.watch(10)
+	defer unwatch()
+	if len(replay) == 0 || replay[0].Type != serverapi.EventReplayTruncated {
+		t.Fatalf("a cursor older than the buffer must lead with a truncation marker, got %+v", replay[0])
+	}
+
+	// A cursor still inside the buffer replays cleanly, with no marker.
+	_, fresh, unwatch2 := ls.watch(ls.seq - 5)
+	defer unwatch2()
+	if len(fresh) != 5 || fresh[0].Type == serverapi.EventReplayTruncated {
+		t.Fatalf("an in-window cursor should replay without a marker, got %d events %+v", len(fresh), fresh[0])
+	}
+}
+
+// A watcher parked on a session the daemon never adopted belongs to no session,
+// so shutdown has to close it or its connection outlives the server.
+func TestShutdownClosesPendingWatchers(t *testing.T) {
+	s, _ := newTestServer(t)
+	id := "20240101-000000-1111"
+	seedSession(t, id, "saved")
+
+	events, _, unwatch := s.watchSession(id, 0)
+	defer unwatch()
+
+	s.shutdownAll("other")
+	select {
+	case _, ok := <-events:
+		if ok {
+			t.Fatal("a pending watcher should be closed, not handed an event")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("shutdown left a pending watcher hanging")
+	}
+}
+
+// Resuming restores the model from the header, which must not silently undo a
+// model the caller asked for on the same request.
+func TestResumeHonorsRequestedModel(t *testing.T) {
+	s, _ := newTestServer(t)
+	ws := t.TempDir()
+	id := "20240101-000000-2222"
+	if err := SaveSession(&Session{Id: id, Model: "saved:p/m", Workspace: ws, CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Model: "asked:p/m"}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.agent.Model(); got != "asked:p/m" {
+		t.Fatalf("resumed model = %q, want the requested asked:p/m", got)
+	}
+
+	// With no model on the request, the header's model still wins — including
+	// over the user's saved default. Adoption happens on every message to a
+	// session that is not live here, so a default that outranked the header would
+	// silently move the conversation onto another model.
+	settings.SaveCodeModel("default:p/m")
+	s.drop(id, "other")
+	ls, err = s.createSession(id, serverapi.CreateSessionRequest{}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.agent.Model(); got != "saved:p/m" {
+		t.Fatalf("resumed model = %q, want the saved saved:p/m", got)
+	}
+}
+
+// Resuming rebuilds the system prompt, so re-setting it for a requested model
+// must replace that message rather than prepend a second one.
+func TestResumeWithRequestedModelKeepsOneSystemPrompt(t *testing.T) {
+	s, _ := newTestServer(t)
+	id := "20240101-000000-2323"
+	if err := SaveSession(&Session{Id: id, Model: "saved:p/m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Model: "asked:p/m"}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls.agent.messagesMu.Lock()
+	systems := 0
+	for _, m := range ls.agent.messages {
+		if m.Role == "system" {
+			systems++
+		}
+	}
+	ls.agent.messagesMu.Unlock()
+	if systems != 1 {
+		t.Fatalf("resumed session carries %d system messages, want 1", systems)
+	}
+}
+
+// Idle eviction unloads a session rather than ending it, so re-adopting it must
+// not restart it: the mode it was running at is not in the transcript, and
+// falling back to the user's default would silently widen a session created
+// read-only or plan. SessionStart is suppressed for the same reason SessionEnd
+// is — neither half of the pair belongs to an idle gap.
+func TestReadoptionAfterEvictionKeepsMode(t *testing.T) {
+	s, _ := newTestServer(t)
+	id := "20240101-000000-2424"
+	ws := t.TempDir()
+	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: ws, CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+	settings.SaveCodePermissionMode("accept-edits")
+
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", PermissionMode: "plan"}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.agent.PermissionModeString(); got != "plan" {
+		t.Fatalf("created mode = %q, want plan", got)
+	}
+
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	if s.get(id) != nil {
+		t.Fatal("an idle unwatched session should have been evicted")
+	}
+
+	readopted, err := s.ensureLive(id, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readopted.agent.PermissionModeString(); got != "plan" {
+		t.Fatalf("re-adopted mode = %q, want the evicted session's plan", got)
+	}
+}
+
+// The remembered mode is resolved before the lease is acquired, so a build the
+// lease then refuses must leave the record for the next attempt: spent here, the
+// session comes back at the user's default and silently widens.
+func TestRefusedAdoptionKeepsRememberedMode(t *testing.T) {
+	s, _ := newTestServer(t)
+	id := "20240101-000000-5150"
+	ws := t.TempDir()
+	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: ws, CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+	settings.SaveCodePermissionMode("bypass-permissions")
+
+	if _, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", PermissionMode: "read-only"}, true, false); err != nil {
+		t.Fatal(err)
+	}
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+
+	writeLeaseFile(t, id, SessionLease{
+		Host: "other-node", Pid: 4242,
+		AcquiredAt: time.Now(), HeartbeatAt: time.Now(),
+	})
+	if _, err := s.ensureLive(id, "", false); !errors.Is(err, ErrSessionLeaseHeld) {
+		t.Fatalf("adoption against a foreign lease: err = %v, want ErrSessionLeaseHeld", err)
+	}
+
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, id+".lease")); err != nil {
+		t.Fatal(err)
+	}
+	ls, err := s.ensureLive(id, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.agent.PermissionModeString(); got != "read-only" {
+		t.Fatalf("re-adopted mode = %q, want the evicted session's read-only", got)
+	}
+}
+
+// A rename against an id with no transcript is a caller error, not a server
+// fault: 500 also hands the caller the store's absolute path.
+func TestRenameMissingSessionIsNotFound(t *testing.T) {
+	_, srv := newTestServer(t)
+	status, body := postJSON(t, srv.URL+"/v1/sessions/20990101-000000-abcd/rename", serverapi.RenameRequest{Name: "x"})
+	if status != http.StatusNotFound {
+		t.Fatalf("rename of a session that never existed = %d (%s), want 404", status, body)
+	}
+	if strings.Contains(string(body), "code-sessions") {
+		t.Errorf("rename error leaked the session store path: %s", body)
+	}
+}
+
+// Tearing a session down must stop the work it started in the background, or an
+// MCP retry lands on an agent nobody holds and leaves a stray subprocess.
+func TestTeardownCancelsSessionContext(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.ctx.Err(); err != nil {
+		t.Fatalf("a live session's context must be open, got %v", err)
+	}
+
+	s.drop(ls.id, "other")
+	select {
+	case <-ls.ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("teardown left the session context open")
+	}
+}
+
+// The daemon's cwd is wherever `daemon start` ran, never the caller's, so a
+// create with no workspace is refused rather than silently pointed at it.
+func TestCreateSessionRequiresWorkspace(t *testing.T) {
+	s, srv := newTestServer(t)
+
+	if _, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Model: "o:p/m"}, false, false); !errors.Is(err, errInvalidRequest) {
+		t.Fatalf("create without a workspace: err = %v, want errInvalidRequest", err)
+	}
+	status, _ := postJSON(t, srv.URL+"/v1/sessions", serverapi.CreateSessionRequest{Model: "o:p/m"})
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("create without a workspace should 422, got %d", status)
+	}
+
+	// A resumed session whose header records no workspace is refused for the same
+	// reason rather than excepted from it: rooting the agent at the daemon's cwd
+	// would let it edit an unrelated tree.
+	id := "20240101-000000-3333"
+	if err := SaveSession(&Session{Id: id, Model: "o:p/m", CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ensureLive(id, "", false); !errors.Is(err, errInvalidRequest) {
+		t.Fatalf("resume of a session with no recorded workspace: err = %v, want errInvalidRequest", err)
+	}
+	// Naming one adopts it.
+	if _, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir()}, true, false); err != nil {
+		t.Fatalf("adopting it with an explicit workspace: %v", err)
+	}
+}
+
+// Idle sessions are released so a client that opens many of them does not pin
+// an agent, its MCP subprocesses, and a lease until the daemon exits.
+func TestSweepIdleEvictsOnlyQuietSessions(t *testing.T) {
+	s, _ := newTestServer(t)
+	req := serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}
+
+	idleId := NewSessionId()
+	idle, err := s.createSession(idleId, req, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	watchedId := NewSessionId()
+	watched, err := s.createSession(watchedId, req, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, unwatch := watched.watch(0)
+	defer unwatch()
+
+	// Nothing is old enough yet.
+	s.sweepIdle(time.Now())
+	if s.get(idleId) == nil || s.get(watchedId) == nil {
+		t.Fatal("a session that was just active must not be evicted")
+	}
+
+	past := time.Now().Add(2 * sessionIdleTimeout)
+	s.sweepIdle(past)
+	if s.get(idleId) != nil {
+		t.Error("an idle unwatched session should have been evicted")
+	}
+	if s.get(watchedId) == nil {
+		t.Error("a watched session must never be evicted")
+	}
+	if _, ok := ReadSessionLease(idleId); ok {
+		t.Error("eviction must release the session's lease")
+	}
+	idle.mu.Lock()
+	closed := idle.closed
+	idle.mu.Unlock()
+	if !closed {
+		t.Error("eviction should have shut the session down")
+	}
+}
+
+// Renaming a session this daemon hosts must route through its agent: the agent
+// caches the header and rewrites it at the end of every turn, so a rename
+// written straight to disk is clobbered by the next turn.
+func TestRenameLiveSessionUpdatesHostedAgent(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ls.agent.saveHeader(); err != nil {
+		t.Fatal(err)
+	}
+
+	if status, _ := postJSON(t, srv.URL+"/v1/sessions/"+id+"/rename", serverapi.RenameRequest{Name: "labeled"}); status >= 300 {
+		t.Fatalf("rename: %d", status)
+	}
+
+	// The header write every turn ends with.
+	if err := ls.agent.saveHeader(); err != nil {
+		t.Fatal(err)
+	}
+	session, _, _, err := LoadSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.Name != "labeled" {
+		t.Fatalf("session name after the next turn's header write = %q, want %q", session.Name, "labeled")
+	}
+}
+
+// Waiting the agent out is not enough on its own: the turn slot frees the
+// instant a turn ends, while the session may already have handed it to a queued
+// message. The rename would then race that turn's own header save over the
+// cached header, so the session lock, not the agent's turn wait, decides.
+func TestRenameRefusesWhileTheSessionHasATurn(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ls.mu.Lock()
+	ls.turnActive = true
+	ls.mu.Unlock()
+
+	if err := ls.rename("labeled"); !errors.Is(err, ErrTurnBusy) {
+		t.Fatalf("rename with a turn in flight: err = %v, want ErrTurnBusy", err)
+	}
+}
+
+// A detached subagent's completion has to wake an idle session. Nothing else
+// delivers the result, and the agent reports itself busy while it is
+// undelivered, so the session would also stay pinned against idle eviction.
+func TestSubagentCompletionWakesIdleSession(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ls.agent.queueSubagentResult(subagentOutcome{id: "task-1", description: "build", content: "done"})
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		ls.mu.Lock()
+		active := ls.turnActive
+		ls.mu.Unlock()
+		if active || !ls.agent.PendingSubagentWork() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("a background subagent completion never started a continuation turn")
+}
+
+// A watcher that falls a full buffer behind must have its feed closed rather
+// than events silently skipped: a hole in the sequence it is never told about
+// leaves it permanently out of date.
+func TestSlowWatcherIsClosedNotSilentlySkipped(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls := &liveSession{
+		id:        "20240101-000000-2222",
+		server:    s,
+		watchers:  map[chan serverapi.StreamEvent]struct{}{},
+		approvals: map[string]*pendingApproval{},
+	}
+
+	events, _, unwatch := ls.watch(0)
+	defer unwatch()
+	for range 600 {
+		ls.emit(serverapi.StreamEvent{Type: "chunk", Content: "x"})
+	}
+
+	for range 600 {
+		if _, ok := <-events; !ok {
+			return
+		}
+	}
+	t.Fatal("a watcher that fell behind kept its feed open with events silently dropped")
+}
+
+// Two clients adopting the same saved session at once must build it once: a
+// second build acquires the lease too, and whichever wrote its token last
+// leaves the surviving session heartbeating a lease it no longer owns.
+func TestConcurrentCreateBuildsOneSession(t *testing.T) {
+	s, _ := newTestServer(t)
+	id := "20240101-000000-4444"
+	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "adopt me"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	const callers = 4
+	results := make(chan *liveSession, callers)
+	for range callers {
+		go func() {
+			ls, err := s.ensureLive(id, "", false)
+			if err != nil {
+				results <- nil
+				return
+			}
+			results <- ls
+		}()
+	}
+	first := <-results
+	if first == nil {
+		t.Fatal("ensureLive failed")
+	}
+	for range callers - 1 {
+		if got := <-results; got != first {
+			t.Fatalf("concurrent adoption built a second session: %p != %p", got, first)
+		}
+	}
+
+	lease, ok := ReadSessionLease(id)
+	if !ok {
+		t.Fatal("the adopted session should hold a lease")
+	}
+	if !lease.heldBy(first.lease) {
+		t.Errorf("lease on disk is not the live session's acquisition: %+v", lease)
+	}
+}
+
+// Destroying a session is wider than driving it, and eviction parks the mode in
+// the unload record: a remote delete must answer to the same ceiling there, or
+// waiting out the idle timeout turns a refused delete into an allowed one.
+func TestRemoteDeleteOfEvictedAboveCeilingSessionIsRefused(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := NewSessionId()
+	if _, err := s.createSession(id, serverapi.CreateSessionRequest{
+		Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: "bypass-permissions",
+	}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	if s.get(id) != nil {
+		t.Fatal("the session should have been evicted")
+	}
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodDelete, srv.URL+"/v1/sessions/"+id, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-PW-User", "someone")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("remote delete of an evicted bypass session = %d, want 403", resp.StatusCode)
+	}
+	if exists, _ := sessionFileExists(id); !exists {
+		t.Fatal("the refused delete must leave the transcript in place")
+	}
+	if status, _ := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id, nil); status >= 300 {
+		t.Fatalf("a local delete of the same session should still succeed, got %d", status)
+	}
+}
+
+// A fresh lease this process holds with no registered session is a create or
+// teardown in flight here; reporting live_elsewhere would point the client at
+// the machine it is already talking to.
+func TestOwnLeaseWithoutLiveSessionIsNotLiveElsewhere(t *testing.T) {
+	s, _ := newTestServer(t)
+	id := "20240101-000000-a1a1"
+	seedSession(t, id, "hello")
+	held, err := AcquireSessionLease(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+	lease, ok := ReadSessionLease(id)
+	if !ok {
+		t.Fatal("the lease file should exist")
+	}
+	row := s.wireSession(SessionSummary{Id: id}, nil, lease)
+	if row.Status == serverapi.SessionStatusLiveElsewhere {
+		t.Fatalf("a lease held by this process must not read as live elsewhere: %+v", row)
+	}
+}
+
+// A panic drop is retried by the messages handler in the same breath, so
+// re-adoption must keep the mode the session was running at: falling back to
+// the default would silently widen a session created read-only.
+func TestReadoptionAfterPanicDropKeepsMode(t *testing.T) {
+	s, _ := newTestServer(t)
+	id := NewSessionId()
+	if _, err := s.createSession(id, serverapi.CreateSessionRequest{
+		Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: "read-only",
+	}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+	victim := s.get(id)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer victim.guardSession("a test panic")
+		panic("boom")
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the guarded goroutine never returned")
+	}
+	if s.get(id) != nil {
+		t.Fatal("the panicking session should have been dropped")
+	}
+
+	ls, err := s.ensureLive(id, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.agent.PermissionModeString(); got != "read-only" {
+		t.Fatalf("re-adopted mode after a panic drop = %q, want read-only", got)
+	}
+}
+
+// Mode, effort, and allocation survive a daemon restart through the header:
+// the in-memory unload record is gone, and falling back to the user's saved
+// defaults would silently widen a read-only session and re-bill an org one.
+func TestModeSurvivesDaemonRestart(t *testing.T) {
+	s, _ := newTestServer(t)
+	ws := t.TempDir()
+	id := NewSessionId()
+	if _, err := s.createSession(id, serverapi.CreateSessionRequest{
+		Workspace: ws, Model: "o:p/m", PermissionMode: "read-only", Effort: "xhigh", Allocation: "team-budget",
+	}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	bypassId := NewSessionId()
+	if _, err := s.createSession(bypassId, serverapi.CreateSessionRequest{
+		Workspace: ws, Model: "o:p/m", PermissionMode: "bypass-permissions",
+	}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	settings.SaveCodePermissionMode("bypass-permissions")
+	settings.SaveCodeAllocation("other-budget")
+	settings.SaveCodeEffort("low")
+
+	s.shutdownAll("other")
+	restarted := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	t.Cleanup(func() { restarted.shutdownAll("other") })
+
+	readopted, err := restarted.ensureLive(id, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := readopted.agent.PermissionModeString(); got != "read-only" {
+		t.Errorf("mode after restart = %q, want read-only", got)
+	}
+	if got := readopted.agent.Effort(); got != "xhigh" {
+		t.Errorf("effort after restart = %q, want xhigh", got)
+	}
+	if got := readopted.agent.Allocation(); got != "team-budget" {
+		t.Errorf("allocation after restart = %q, want team-budget", got)
+	}
+
+	// A recorded above-ceiling mode refuses remote adoption after a restart
+	// exactly as the in-memory record does after an eviction.
+	if _, err := restarted.ensureLive(bypassId, "", true); !errors.Is(err, errRemoteAboveCeiling) {
+		t.Fatalf("remote re-adoption of a recorded bypass session: err = %v, want errRemoteAboveCeiling", err)
+	}
+	local, err := restarted.ensureLive(bypassId, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := local.agent.PermissionModeString(); got != "bypass-permissions" {
+		t.Errorf("recorded bypass after restart = %q, want bypass-permissions", got)
+	}
+}
+
+// An approval nobody is left to answer must not pin the session forever: the
+// sweep denies it, lets the turn unwind, and evicts as usual, so the agent,
+// its MCP subprocesses, and the lease are released while the transcript stays.
+func TestSweepEvictsSessionAbandonedOnApproval(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+			Kind: serverapi.ApprovalKindConfirm, Command: "rm -rf /",
+		}, nil)
+		done <- ok
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(ls.pendingApprovals()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("an abandoned approval must resolve denied, not answered")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep left the abandoned approval pending")
+	}
+	if s.get(ls.id) != nil {
+		t.Error("the abandoned session should have been evicted")
+	}
+	if _, ok := ReadSessionLease(ls.id); ok {
+		t.Error("eviction must release the abandoned session's lease")
+	}
+}
+
+// A watched session parked on an approval is not abandoned: someone can still
+// answer, so the sweep must leave it alone.
+func TestSweepSparesWatchedSessionAwaitingApproval(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, unwatch := ls.watch(0)
+	defer unwatch()
+
+	go func() {
+		ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+			Kind: serverapi.ApprovalKindConfirm, Command: "make",
+		}, nil)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(ls.pendingApprovals()) == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	if s.get(ls.id) == nil {
+		t.Fatal("a watched session awaiting approval must not be evicted")
+	}
+	if got := ls.status(); got != serverapi.SessionStatusAwaitingApproval {
+		t.Fatalf("status = %q, want awaiting_approval", got)
+	}
+	ls.interrupt()
+}
+
+// A credential rotated after daemon start must reach the next session build;
+// a resolver failure falls back to the startup client rather than refusing.
+func TestCreateSessionUsesFreshSDKClient(t *testing.T) {
+	s, _ := newTestServer(t)
+	fresh := parallelworks.NewClient("http://localhost:0")
+	s.newClient = func() (*parallelworks.Client, error) { return fresh, nil }
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ls.agent.CurrentClient() != fresh {
+		t.Error("a new session should be built on the freshly resolved client")
+	}
+
+	s.newClient = func() (*parallelworks.Client, error) { return nil, errors.New("credential store unavailable") }
+	fallback, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fallback.agent.CurrentClient() != s.client {
+		t.Error("a failed resolution should fall back to the startup client")
+	}
+}
+
+// A transcript whose header records no workspace is adoptable by naming one on
+// the message, and the header then records it so the next adoption needs
+// nothing; a header that already names one wins over the request.
+func TestMessageAdoptsWorkspacelessSessionWithSuppliedWorkspace(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := "20240101-000000-6b6b"
+	if err := SaveSession(&Session{Id: id, Model: "o:p/m", CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	ws := t.TempDir()
+	status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/messages", serverapi.MessageRequest{Text: "hello", Workspace: ws})
+	if status >= 300 {
+		t.Fatalf("message with a workspace should adopt, got %d: %s", status, body)
+	}
+	want, err := resolveWorkspace(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := s.get(id)
+	if ls == nil || ls.agent.workspace != want {
+		t.Fatalf("adopted workspace = %v, want %q", ls, want)
+	}
+	// Settle the turn each message started before moving on: an unwinding turn
+	// left behind would write its transcript into whichever HOME the next test
+	// has set by then. The turn is interrupted first — its model call retries
+	// with backoff against an unreachable host, and the message content is not
+	// what this test verifies — and the session's own turn flag is what spans
+	// the gap between submit and the turn registering with the agent, so
+	// sampling the agent alone could read settled before the turn started.
+	waitSettled := func(ls *liveSession) {
+		t.Helper()
+		ls.interrupt()
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			ls.mu.Lock()
+			active := ls.turnActive
+			ls.mu.Unlock()
+			if !active && ls.agent.WaitTurnsSettled(0) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("turn never settled")
+	}
+	waitSettled(ls)
+
+	// The adoption persisted the workspace, so a re-adoption needs none.
+	s.drop(id, "other")
+	readopted, err := s.ensureLive(id, "", false)
+	if err != nil {
+		t.Fatalf("re-adoption after the workspace was persisted: %v", err)
+	}
+	if readopted.agent.workspace != want {
+		t.Fatalf("re-adopted workspace = %q, want %q", readopted.agent.workspace, want)
+	}
+
+	// A header that records a workspace wins over one supplied on a message.
+	other := t.TempDir()
+	s.drop(id, "other")
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/messages", serverapi.MessageRequest{Text: "again", Workspace: other}); status >= 300 {
+		t.Fatalf("message with a redundant workspace: %d (%s)", status, body)
+	}
+	final := s.get(id)
+	if got := final.agent.workspace; got != want {
+		t.Fatalf("header workspace should win, got %q want %q", got, want)
+	}
+	waitSettled(final)
+}
+
+// A session built by a local request keeps the owner's saved always-allow
+// rules on its engine; a remote turn withholds them and falls through to the
+// confirm path, while a local turn still uses them. The build no longer strips
+// the allowlist — origin is a property of each turn, enforced by the engine's
+// remote ceiling, not of the build.
+func TestRemoteDriveWithholdsSavedAllowlist(t *testing.T) {
+	s, _ := newTestServer(t)
+	settings.SaveCodeAllowedTools([]string{"Bash(git push:*)"})
+
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
+		Workspace: t.TempDir(), Model: "o:p/m",
+	}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitPush := json.RawMessage(`{"command":"git push origin main"}`)
+
+	if d := ls.agent.engine.Decide("Bash", gitPush); !d.Allow || d.NeedsConfirm {
+		t.Fatalf("a locally-built session must keep the saved allowlist, got %+v", d)
+	}
+	ls.agent.engine.SetRemoteTurn(true)
+	if d := ls.agent.engine.Decide("Bash", gitPush); !d.Allow || !d.NeedsConfirm {
+		t.Errorf("a remote turn must withhold the saved allowlist and prompt, got %+v", d)
+	}
+	ls.agent.engine.SetRemoteTurn(false)
+	if d := ls.agent.engine.Decide("Bash", gitPush); !d.Allow || d.NeedsConfirm {
+		t.Errorf("a local turn on the same session still uses the allowlist, got %+v", d)
+	}
+}
+
+// The origin of a prompt rides on the turn it starts: resolveUserPrompt stamps
+// it, submit records the last origin so an auto-wake continuation inherits it,
+// and pumpTurn applies it to the engine before expansion so a queued local turn
+// behind a remote one is not decided under the remote ceiling.
+func TestResolveUserPromptCarriesOrigin(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
+		Workspace: t.TempDir(), Model: "o:p/m",
+	}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, remote := range []bool{true, false} {
+		p, err := ls.resolveUserPrompt(t.Context(), "hello", remote)
+		if err != nil {
+			t.Fatalf("resolveUserPrompt(remote=%v): %v", remote, err)
+		}
+		if p.remote != remote {
+			t.Errorf("prompt origin = %v, want %v", p.remote, remote)
+		}
+	}
+
+	if _, err := ls.submit(turnPrompt{remote: true, resolve: func(ctx context.Context) string {
+		<-ctx.Done()
+		return ""
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	ls.mu.Lock()
+	gotRemote := ls.lastRemote
+	ls.mu.Unlock()
+	if !gotRemote {
+		t.Error("submit should record the prompt's origin for the auto-wake continuation")
+	}
+	ls.interrupt()
+	waitTurnFlagCleared(t, ls)
+}
+
+// pumpTurn applies the prompt's origin to the engine before expansion runs, so
+// a remote turn's decisions — including any skill shell — answer to the remote
+// ceiling, and a later local turn resets it.
+func TestPumpTurnAppliesRemoteOriginToEngine(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
+		Workspace: t.TempDir(), Model: "o:p/m",
+	}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertOrigin := func(remote bool) {
+		t.Helper()
+		reached := make(chan struct{})
+		// The resolve runs inside pumpTurn after SetRemoteTurn and blocks until
+		// the turn is cancelled, so no model call is ever made.
+		if _, err := ls.submit(turnPrompt{remote: remote, resolve: func(ctx context.Context) string {
+			close(reached)
+			<-ctx.Done()
+			return ""
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		<-reached
+		if got := ls.agent.engine.RemoteTurn(); got != remote {
+			t.Errorf("engine RemoteTurn during the turn = %v, want %v", got, remote)
+		}
+		ls.interrupt()
+		waitTurnFlagCleared(t, ls)
+	}
+	assertOrigin(true)
+	assertOrigin(false)
+}
+
+// A skill or command whose body runs shell during expansion cannot be invoked
+// from a remote origin — the remote caller has no way to see or approve what
+// the shell does — so the invocation is refused before anything runs; the same
+// invocation from a local origin is accepted.
+func TestRemoteShellInjectingSkillRefused(t *testing.T) {
+	setTestHome(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	ws := t.TempDir()
+	writeSkill(t, filepath.Join(ws, ".agents", "skills"), "deploy",
+		"---\nname: deploy\ndescription: deploy\nallowed-tools: Bash(git status:*)\n---\nEnv: !`git status`")
+	skill := LoadSkills(ws)["deploy"]
+	agent := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, Skills: map[string]Skill{"deploy": skill}})
+	ls := &liveSession{
+		id:        NewSessionId(),
+		server:    s,
+		agent:     agent,
+		watchers:  map[chan serverapi.StreamEvent]struct{}{},
+		approvals: map[string]*pendingApproval{},
+	}
+
+	if !agent.slashPromptDeclaresShell("deploy") {
+		t.Fatal("the seeded skill should declare shell injections")
+	}
+	if _, err := ls.resolveUserPrompt(t.Context(), "/deploy", true); err == nil || !strings.Contains(err.Error(), "remote origin") {
+		t.Fatalf("a remote shell-injecting skill invocation must be refused, got %v", err)
+	}
+	if _, err := ls.resolveUserPrompt(t.Context(), "/deploy", false); err != nil {
+		t.Fatalf("the same invocation from a local origin must be accepted, got %v", err)
+	}
+}
+
+// waitTurnFlagCleared waits out an interrupted turn's unwind so no goroutine is
+// left writing into a later test's HOME.
+func waitTurnFlagCleared(t *testing.T, ls *liveSession) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		ls.mu.Lock()
+		active := ls.turnActive
+		ls.mu.Unlock()
+		if !active && ls.agent.WaitTurnsSettled(0) {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("turn never settled")
+}

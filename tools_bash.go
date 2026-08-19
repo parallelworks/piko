@@ -130,8 +130,10 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			needConfirm, reason = true, validation.Reason
 			denyLabel = "Error: user denied execution of destructive command"
 		case validation.NeedsConfirm:
-			// Out-of-workspace write; honor a target dir approved earlier this session.
-			if !t.isPathApproved(args.Command) {
+			// Out-of-workspace write; honor a target dir approved earlier this
+			// session, but not on a remote turn — that approval is the local
+			// owner's standing authority, which the remote ceiling withholds.
+			if t.engine.RemoteTurn() || !t.isPathApproved(args.Command) {
 				needConfirm, reason, recordPaths = true, validation.ConfirmReason, true
 				denyLabel = "Error: user denied out-of-workspace operation"
 			}

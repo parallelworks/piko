@@ -125,12 +125,25 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, disarmExitCmd(m.exitArmGen)
 			}
 		}
+		// A switch (/clear or a picker resume) is mid lease-move on a background
+		// goroutine; a single ctrl+c would quit and orphan the half-claimed lease,
+		// so require the same double-press the ready state does.
+		if m.state == stateSwitchingSession && !m.exitArmed {
+			m.exitArmed = true
+			m.exitArmGen++
+			return m, disarmExitCmd(m.exitArmGen)
+		}
 		m.releaseTurn()
 		m.quitting = true
 		return m, tea.Quit
 	}
 
 	switch m.state {
+	case stateSwitchingSession:
+		// The switch owns the screen while it drains writers and moves the lease
+		// off the update loop; any other key here would fall through to the
+		// pickers below and move m.state, stranding the switch's result handler.
+		return m, nil
 	case stateConfirm:
 		return m.handleConfirmKey(msg)
 	case statePlanApprove:
@@ -564,7 +577,7 @@ func (m FSModel) handleAgentListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bo
 		}
 		return m, nil, true
 	case "ctrl+x":
-		m.stopAllSessions()
+		m.stopAllSessions(true)
 		m.leaveAgentList()
 		return m, nil, true
 	}
@@ -663,7 +676,10 @@ func (m *FSModel) dismissSession(idx int) {
 }
 
 // stopAllSessions cancels every session's turn/task and clears the agent list.
-func (m *FSModel) stopAllSessions() {
+// stopChildren also stops and marks the agent's subagents; the resume path
+// passes false because ResumeSession has already settled the outgoing children
+// and rehydrated the resumed session's own, which must not be torn down here.
+func (m *FSModel) stopAllSessions(stopChildren bool) {
 	m.denyQueuedConfirms("")
 	m.pendingAsk = nil // the root turn owning any deferred question is being stopped
 	m.releaseTurn()
@@ -687,8 +703,10 @@ func (m *FSModel) stopAllSessions() {
 		s.events = nil
 		s.state = stateReady
 	}
-	m.sessions[0].agent.StopAllSubagents()
-	m.markSubagentsInterrupted(true)
+	if stopChildren {
+		m.sessions[0].agent.StopAllSubagents()
+		m.markSubagentsInterrupted(true)
+	}
 	// Clear the agent list too: an explicit stop-all means the user is done
 	// with these children. They stay registered — task_id follow-ups work and
 	// a rerun brings its row back.
@@ -1605,6 +1623,9 @@ func (m FSModel) commitRename() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if err := m.agent.RenameSavedSession(id, name); err != nil {
+		// Shown in the picker itself: a transcript notice renders behind it and
+		// the refusal would read as a silent no-op until the picker closes.
+		p.notice = "Rename failed: " + err.Error()
 		m.addNotice("Failed to rename session: "+err.Error(), errorStyle)
 		m.rebuild()
 		return m, nil
@@ -1614,38 +1635,36 @@ func (m FSModel) commitRename() (tea.Model, tea.Cmd) {
 }
 
 // resumeSelected loads the chosen session into the root agent and redraws the
-// transcript. The current conversation's children are stopped and forgotten
-// first, exactly like /clear.
+// transcript. The outgoing conversation's turn is interrupted first so the
+// background ResumeSession's WaitForTurn returns promptly; its view, draft, and
+// children survive until the destructive reset runs in the success handler once
+// the claim holds — see resumeSessionResultMsg.
 func (m FSModel) resumeSelected(sel SessionInfo) (tea.Model, tea.Cmd) {
 	m.sessionPicker = nil
-	m.resetToRootSession()
-	m.textarea.Focus()
-	if err := m.agent.ResumeSession(m.ctx, sel.Id); err != nil {
+	// Saved sessions belong to the root agent, so the resume routes there even
+	// when a child is the viewed session — a child adopting one would append its
+	// transcript to that file. The reset that makes root active runs only on
+	// success (resumeSessionResultMsg), so it is chosen explicitly here.
+	root := m.sessions[0].agent
+	// The cheap early check catches the common refusal (a session live in
+	// another process) without moving any state; the claim inside ResumeSession
+	// is what actually decides. The picker can open while the root streams —
+	// viewing a child leaves m.state ready — so the outgoing turn is cancelled
+	// below to bound the switch's wait by its unwind, not the whole turn.
+	if err := root.CanResumeSession(sel.Id); err != nil {
 		m.addNotice("Failed to resume session: "+err.Error(), errorStyle)
 		m.rebuild()
-		model, cmd := m.drainQueue(nil)
+		// leaveSessionPicker restores the composer (state and focus); returning
+		// with the picker nil but the state still stateSessionSelect would blank
+		// the footer until the next keypress, which it would then swallow.
+		model, cmd := m.leaveSessionPicker()
 		return model, tea.Batch(clearStrayWrites(), cmd)
 	}
-	hist := m.agent.ConversationHistory()
-	m.inputHistory = seedFromConversation(m.inputHistory, hist)
-	m.historyIdx = len(m.inputHistory)
-	// Pending pastes belong to the previous session; drop them so recalled
-	// prompts can't attach them into this one.
-	m.resetImages()
-	m.seedImageCounter(hist)
-	m.clearSelection()
-	m.cur().items = nil
-	if m.banner != "" {
-		m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
-	}
-	m.addNotice("⏷ Resumed session — "+sel.Title(), dimStyle)
-	m.seedHistory(hist)
-	// After the transcript exists, so the revived children can claim the task
-	// blocks it rebuilt from history.
-	m.populateSubagentRows()
-	m.follow = true
-	m.rebuild()
-	return m.drainQueue(nil)
+	prevMode := root.PermissionModeString()
+	m.cancelOutgoingTurns()
+	m.textarea.Blur()
+	m.state = stateSwitchingSession
+	return m, tea.Batch(m.spinner.Tick, runResumeSessionCmd(m.ctx, root, sel, prevMode))
 }
 
 // leaveSessionPicker returns to the ready prompt after the resume picker is

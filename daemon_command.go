@@ -1,0 +1,401 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/build"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/paths"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/spf13/cobra"
+)
+
+func newDaemonCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "daemon",
+		Short: "Manage the pw code app-server daemon",
+		Long:  "The daemon hosts live pw code sessions on a local Unix socket so multiple clients (TUI, web, editors) can attach to them.",
+	}
+	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd())
+	return cmd
+}
+
+// cleanupSweepInterval paces the daemon's session-store housekeeping; the
+// sweep is cheap relative to the listing traffic and only reclaims files at
+// least an hour old, so a tight pace buys nothing.
+const cleanupSweepInterval = 6 * time.Hour
+
+func newDaemonRunCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:    "run",
+		Short:  "Run the daemon in the foreground",
+		Hidden: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			client, err := lib.GetSDKClient()
+			if err != nil {
+				return err
+			}
+			migrateSessionDir(ctx)
+			// The daemon produces the garbage this sweep reclaims — a lease
+			// heartbeat publishes a write temp every 20s per hosted session — and
+			// on a machine driven only through the daemon nothing else ever runs
+			// retention, orphan-lease reclaim, or the temp sweep. Periodic, not
+			// once: the daemon is the long-lived process, so a start-time sweep
+			// would never reclaim anything produced after minute zero.
+			go func() {
+				for {
+					func() {
+						defer recoverDaemonGoroutine("store housekeeping")
+						CleanupOldSessions(settings.LoadCode().SessionRetentionDays, "")
+						sweepStateDirTemps()
+					}()
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(cleanupSweepInterval):
+					}
+				}
+			}()
+			server := newAppServer(ctx, client, build.ReleaseVersion)
+			// Re-resolved per session build: the daemon outlives credential
+			// rotations that a per-invocation CLI never sees. GetSDKClient caches
+			// on inputs (context, platform host, PW_API_KEY) that never change
+			// inside the daemon, so the cache is dropped first — otherwise a
+			// `pw auth login` in another shell never reaches the daemon and every
+			// session built after the rotation runs on the dead token.
+			server.newClient = func() (*parallelworks.Client, error) {
+				lib.ResetSDKClient()
+				return lib.GetSDKClient()
+			}
+			return server.serve(ctx)
+		},
+	}
+}
+
+// daemonLogPath carries the hostname for the same reason the socket does: the
+// state dir can be a shared cluster home, and one shared name would let a
+// second node's start rotate the file out from under the first daemon's
+// inherited fd.
+func daemonLogPath() (string, error) {
+	return paths.StateFile("code-daemon-" + stateHostname() + ".log")
+}
+
+// maxDaemonLogBytes caps the daemon log, which carries every session's hook and
+// MCP subprocess output. The state dir lives in the user's home, which on a
+// cluster is quota'd and shared with the session store itself.
+const maxDaemonLogBytes = 8 << 20
+
+// rotateDaemonLog keeps one previous log rather than growing without bound.
+// The bound is per start, not per lifetime: the daemon writes through the fd it
+// was forked with, so it cannot reopen the file underneath itself, and a daemon
+// left up for weeks still grows. Capping that needs the daemon to log through
+// an indirection rather than inherited stdio.
+func rotateDaemonLog(path string) {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() < maxDaemonLogBytes {
+		return
+	}
+	_ = os.Rename(path, path+".1")
+}
+
+func newDaemonStartCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "start",
+		Short: "Start the daemon in the background",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			status, err := DaemonStatus(ctx)
+			if err == nil {
+				fmt.Printf("Daemon already running (pid %d)\n", status.Pid)
+				return nil
+			}
+			// A daemon that answered but disagreed on the protocol is still live;
+			// starting a second one would put two writers on the same store.
+			if status != nil || !daemonUnreachable(err) {
+				return err
+			}
+			status, err = StartDaemon(ctx)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("Daemon started (pid %d)\n", status.Pid)
+			return nil
+		},
+	}
+}
+
+func newDaemonStopCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "stop",
+		Short: "Stop the daemon",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			client, err := DaemonClient()
+			if err != nil {
+				return err
+			}
+			// Bounded like the status probe: a daemon wedged after accepting the
+			// connection would otherwise hang `stop` with nothing to give up on.
+			reqCtx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
+			defer cancel()
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://daemon/v1/shutdown", nil)
+			if err != nil {
+				return err
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				if daemonUnreachable(err) {
+					fmt.Println("Daemon is not running")
+					return nil
+				}
+				return err
+			}
+			resp.Body.Close()
+			if resp.StatusCode >= 300 {
+				return fmt.Errorf("daemon refused shutdown: %s", resp.Status)
+			}
+			// Shutdown is asynchronous, so returning here would let `stop && start`
+			// race the daemon that still owns the socket.
+			if err := awaitDaemonExit(cmd.Context()); err != nil {
+				return err
+			}
+			fmt.Println("Daemon stopped")
+			return nil
+		},
+	}
+}
+
+func newDaemonStatusCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status",
+		Short: "Show daemon status",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			status, err := DaemonStatus(cmd.Context())
+			if err != nil {
+				// Only an unreachable socket means "not running"; a protocol
+				// mismatch or a misconfigured state dir is a real failure to report.
+				if status != nil || !daemonUnreachable(err) {
+					return err
+				}
+				fmt.Println("Daemon is not running")
+				return nil
+			}
+			fmt.Printf("Daemon running: pid %d, version %s, protocol v%d, %d live session(s)\n",
+				status.Pid, status.Version, status.ProtocolVersion, status.Sessions)
+			return nil
+		},
+	}
+}
+
+// DaemonStatus asks the daemon for its status over the Unix socket.
+func DaemonStatus(ctx context.Context) (*serverapi.Status, error) {
+	client, err := DaemonClient()
+	if err != nil {
+		return nil, err
+	}
+	// Each call builds its own transport; the start/stop poll loops run dozens of
+	// them, so a pooled idle connection per probe would outlive the command.
+	defer client.CloseIdleConnections()
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://daemon/v1/status", nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("daemon status: %s", resp.Status)
+	}
+	var status serverapi.Status
+	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+		return nil, err
+	}
+	if status.ProtocolVersion != serverapi.ProtocolVersion {
+		return &status, fmt.Errorf("daemon speaks protocol v%d, this client v%d; restart the daemon", status.ProtocolVersion, serverapi.ProtocolVersion)
+	}
+	return &status, nil
+}
+
+// socketAccepting reports whether anything is bound to the daemon socket,
+// protocol agreement aside: an incompatible daemon still owns the socket and
+// the store. A successful connect proves something is listening, which is the
+// question actually being asked; an HTTP round-trip could only add false
+// negatives (a live daemon merely slow, swapped out, or blocked on a stalled
+// network home), and unlinking its socket over one puts two daemons on one
+// store. The dial is bounded because a wedged daemon with a full accept
+// backlog blocks an unbounded connect forever.
+func socketAccepting(ctx context.Context) bool {
+	path, err := DaemonSocketPath()
+	if err != nil {
+		return false
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	conn, err := (&net.Dialer{}).DialContext(dialCtx, "unix", path)
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
+
+// daemonExitWait bounds how long `stop` waits for the daemon to finish. It
+// covers full teardown — SessionEnd hooks, MCP subprocess reaping, lease
+// releases — not just the socket going away.
+var daemonExitWait = 60 * time.Second
+
+// awaitDaemonExit blocks until the daemon is fully stopped: nothing answers on
+// the socket and the daemon's life-long socket lock has been released, which
+// happens only after every session is torn down. Waiting on the socket alone
+// would report success while SessionEnd hooks and lease releases are still
+// running, letting a scripted `stop && start` overlap the two daemons.
+func awaitDaemonExit(ctx context.Context) error {
+	deadline := time.After(daemonExitWait)
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if daemonFullyStopped(ctx) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline:
+			return errors.New("daemon accepted the shutdown but has not finished tearing its sessions down")
+		case <-ticker.C:
+		}
+	}
+}
+
+// daemonFullyStopped reports that nothing answers on the socket and no live
+// process holds the daemon's socket lock.
+func daemonFullyStopped(ctx context.Context) bool {
+	if socketAccepting(ctx) {
+		return false
+	}
+	path, err := DaemonSocketPath()
+	if err != nil {
+		return false
+	}
+	held, err := paths.ProbeFileLock(path)
+	return err == nil && !held
+}
+
+// daemonUnreachable distinguishes "nothing is listening" from a daemon that
+// answered with a problem or a local misconfiguration.
+func daemonUnreachable(err error) bool {
+	var opErr *net.OpError
+	if !errors.As(err, &opErr) {
+		return false
+	}
+	// A dial that timed out is a daemon too wedged or slow to answer, not an
+	// absent one; forking a second daemon at its socket helps nobody.
+	if opErr.Timeout() {
+		return false
+	}
+	// A socket this user may not open is not an absent daemon; reporting it as
+	// one sends `daemon start` at a path it cannot bind either.
+	return !errors.Is(err, fs.ErrPermission)
+}
+
+// StartDaemon forks the daemon into its own session (gpg-agent style) and
+// waits until it answers on the socket, returning the status that answered.
+func StartDaemon(ctx context.Context) (*serverapi.Status, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	logPath, err := daemonLogPath()
+	if err != nil {
+		return nil, err
+	}
+	// Append rather than truncate: a start that follows a crash must not wipe the
+	// log explaining why the last daemon died.
+	rotateDaemonLog(logPath)
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer logFile.Close()
+
+	// The root command's --context and --platform-host land in process-global
+	// overrides, not the environment, so the re-exec must carry them or the
+	// daemon silently resolves credentials against the default context.
+	args := []string{"code", "daemon", "run"}
+	if lib.ContextOverride != "" {
+		args = append(args, "--context", lib.ContextOverride)
+	}
+	if lib.PlatformHostOverride != "" {
+		args = append(args, "--platform-host", lib.PlatformHostOverride)
+	}
+	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, args...)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.SysProcAttr = daemonSysProcAttr()
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	// Reap rather than Release: an unreaped child that dies on startup lingers as
+	// a zombie that still answers signal 0, so nothing short of the full deadline
+	// would notice a daemon that failed immediately (an expired login, say).
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+
+	socketPath, socketPathErr := DaemonSocketPath()
+	start := time.Now()
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if status, err := DaemonStatus(ctx); err == nil {
+			return status, nil
+		}
+		select {
+		case waitErr := <-exited:
+			// A rival `daemon start` that won the socket lock makes this child
+			// refuse to bind and exit. It only refuses because the winner already
+			// answers, so ask once more before calling the start a failure.
+			if status, err := DaemonStatus(ctx); err == nil {
+				return status, nil
+			}
+			if waitErr != nil {
+				return nil, fmt.Errorf("daemon exited during startup (%w); check %s", waitErr, logPath)
+			}
+			return nil, fmt.Errorf("daemon exited during startup; check %s", logPath)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
+		if time.Since(start) < 15*time.Second {
+			continue
+		}
+		// A predecessor still tearing its sessions down holds the socket lock
+		// for up to daemonExitWait past `stop`, and the child waits it out
+		// before binding; failing at 15s would report a doomed start for a
+		// launch that is about to succeed. Extend while a live process holds
+		// the lock, up to that teardown budget.
+		if time.Since(start) < daemonExitWait+15*time.Second && socketPathErr == nil {
+			if held, err := paths.ProbeFileLock(socketPath); err == nil && held {
+				continue
+			}
+		}
+		return nil, fmt.Errorf("daemon did not become ready; check %s", logPath)
+	}
+}

@@ -51,9 +51,19 @@ type Agent struct {
 	engine        *permissions.Engine
 	// modeNotice is a permission-mode change waiting to be announced on the next
 	// user message; the TUI writes it, the turn goroutine takes it.
-	modeNotice    atomic.Pointer[string]
-	usage         *UsageTracker
-	sessionId     string
+	modeNotice atomic.Pointer[string]
+	usage      *UsageTracker
+	sessionId  string
+	// claimSession claims the target session while keeping the current claim
+	// (commit releases the old one, abort gives the new one back), so a refusal —
+	// the target is live in another process — precedes anything destructive, and
+	// detached children still writing under the old id stay covered until commit.
+	claimSession func(id string) (commit, abort func(), err error)
+	// onTurnPanic, when set, contains a panic in the turn goroutine to this
+	// agent instead of letting it end the process. Only the daemon installs
+	// it: a `pw code` run dying with its own turn is one user's crash, while
+	// the daemon dying takes every hosted session on the machine with it.
+	onTurnPanic   func(recovered any)
 	session       *Session // in-memory header state; see sessionHeader
 	headerSaved   bool     // the session file is known to exist on disk
 	iterations    int      // tool call iterations in current turn
@@ -325,6 +335,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	// surface via the status callback and /mcp, never to the TUI-corrupting stderr.
 	if len(cfg.MCPServers) > 0 {
 		a.mcpManager = mcpclient.NewManager(cfg.MCPServers, nil)
+		a.mcpManager.Dir = cfg.Workspace
 		a.mcpInitDone = make(chan struct{})
 		a.mcpGen = make(map[string]int, len(cfg.MCPServers))
 		a.mcpConnMu = make(map[string]*sync.Mutex, len(cfg.MCPServers))
@@ -3147,6 +3158,46 @@ func (a *Agent) turnActive() bool {
 	}
 }
 
+// busy reports whether this agent, or any child it still owns, is mid-turn or
+// holding a completed child result that has yet to be delivered. A detached
+// subagent outlives the turn that spawned it, so an idle main turn alone does
+// not mean the session can be torn down.
+func (a *Agent) busy() bool {
+	return a.PendingSubagentWork() || !a.turnsSettled()
+}
+
+// turnsSettled reports that neither the main conversation nor any child is
+// mid-turn. Unlike busy it ignores undelivered results, so a caller that is
+// discarding the session anyway (delete) can wait out the writers alone.
+func (a *Agent) turnsSettled() bool {
+	if a.turnActive() {
+		return false
+	}
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	children := slices.Collect(maps.Values(root.subagents))
+	root.subagentsMu.Unlock()
+	for _, child := range children {
+		if child.turnActive() {
+			return false
+		}
+	}
+	return true
+}
+
+// WaitTurnsSettled polls turnsSettled until it holds or the budget lapses,
+// reporting whether the writers actually settled.
+func (a *Agent) WaitTurnsSettled(d time.Duration) bool {
+	deadline := time.Now().Add(d)
+	for !a.turnsSettled() {
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return true
+}
+
 // queueUserNote holds direction sent to this agent mid-turn until the next
 // clean model-call boundary; undelivered notes lead off the agent's next turn.
 func (a *Agent) queueUserNote(text string) {
@@ -3202,6 +3253,16 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			// A child idles hibernated between turns; LIFO puts this before
 			// release, inside the turn window.
 			defer a.hibernate()
+		}
+		if a.onTurnPanic != nil {
+			// Registered after the defers above so the recover runs first and
+			// they unwind in a non-panicking state: the turn still releases,
+			// the channel still closes, and the consumer's drain completes.
+			defer func() {
+				if r := recover(); r != nil {
+					a.onTurnPanic(r)
+				}
+			}()
 		}
 		if prevDone != nil {
 			<-prevDone
@@ -3525,6 +3586,26 @@ func (a *Agent) saveHeader() error {
 	return nil
 }
 
+// saveHeaderPreservingUpdatedAt is saveHeader for writes that persist state
+// without the user having touched the session — idle eviction — so the
+// timestamp `--resume latest` and the listing sort on still reflects real
+// activity rather than the daemon's housekeeping.
+func (a *Agent) saveHeaderPreservingUpdatedAt() error {
+	var prev time.Time
+	if a.session != nil {
+		prev = a.session.UpdatedAt
+	}
+	header := a.sessionHeader()
+	if !prev.IsZero() {
+		header.UpdatedAt = prev
+	}
+	if err := SaveSession(header); err != nil {
+		return err
+	}
+	a.headerSaved = true
+	return nil
+}
+
 // sessionHeader is the single source for header writes: headers are append-only
 // and last-write-wins on load, so every save must carry all fields or it would
 // clobber Name/CreatedAt written by an earlier one.
@@ -3539,6 +3620,11 @@ func (a *Agent) sessionHeader() *Session {
 	a.session.Id = a.sessionId
 	a.session.Model = a.Model()
 	a.session.Workspace = a.workspace
+	if a.engine != nil {
+		a.session.PermissionMode = a.PermissionModeString()
+	}
+	a.session.Effort = a.Effort()
+	a.session.Allocation = a.Allocation()
 	if a.session.CreatedAt.IsZero() {
 		a.session.CreatedAt = time.Now()
 	}
@@ -3622,10 +3708,72 @@ func (a *Agent) WaitForTurnTimeout(d time.Duration) bool {
 	}
 }
 
+// CanResumeSession reports whether a resume of id would be refused — the
+// session is live in another process, or its transcript is gone — without
+// moving any state, so the picker can refuse before tearing its view down.
+func (a *Agent) CanResumeSession(id string) error {
+	if exists, err := sessionFileExists(id); err != nil {
+		return err
+	} else if !exists {
+		return errors.New("session not found")
+	}
+	return requireNotLiveElsewhere(id)
+}
+
+// moveSessionClaim claims the target session, winds this conversation's
+// children down, and only then releases the old claim. The claim comes before
+// anything destructive: an ordinary "live elsewhere" refusal must leave the
+// running children alone, and the old claim stays held until commit so
+// detached children — whose transcript path is fixed at spawn — have their
+// trailing writes under the outgoing id covered. requireFree keeps a caller
+// with no claim hook refusing a session another live process owns; a fresh id
+// (/clear) cannot be held, so its callers skip the check.
+func (a *Agent) moveSessionClaim(ctx context.Context, id string, requireFree bool) error {
+	commitClaim, abortClaim := func() {}, func() {}
+	if a.claimSession != nil {
+		commit, abort, err := a.claimSession(id)
+		if err != nil {
+			return err
+		}
+		commitClaim, abortClaim = commit, abort
+	} else if requireFree {
+		if err := requireNotLiveElsewhere(id); err != nil {
+			return err
+		}
+	}
+	// StopAllSubagents cancels the children while the registry is still
+	// populated, so the settle wait actually covers them; ClearSubagents, which
+	// nils the registry, would otherwise make the wait a no-op and release the
+	// old claim while detached children are still writing the outgoing transcript.
+	a.StopAllSubagents()
+	if !a.WaitTurnsSettled(dropSettleWait) {
+		// A detached child never stopped writing the outgoing transcript. Releasing
+		// the old lease now would hand another process a second writer, so keep the
+		// old session and lease and give the target claim back instead.
+		abortClaim()
+		return errSwitchWritersBusy
+	}
+	a.ClearSubagents(ctx)
+	commitClaim()
+	return nil
+}
+
+// errSwitchWritersBusy reports that a session switch (/clear, resume) could not
+// finish because a background task was still writing the outgoing transcript.
+var errSwitchWritersBusy = errors.New("a background task is still writing; try again or stop it first")
+
 // ResumeSession loads a saved session into the agent; the system prompt is rebuilt rather than stored.
 func (a *Agent) ResumeSession(ctx context.Context, id string) error {
 	session, messages, activations, err := LoadSession(id)
 	if err != nil {
+		return err
+	}
+	// Drain the outgoing conversation before the claim moves, as /clear does:
+	// a turn still writing its interruption marker would otherwise land in a
+	// transcript this run no longer holds the lease on, which is exactly the
+	// second writer the lease exists to prevent.
+	a.WaitForTurn()
+	if err := a.moveSessionClaim(ctx, id, true); err != nil {
 		return err
 	}
 	// SessionEnd for the abandoned conversation, symmetric with /clear; the
@@ -3634,6 +3782,35 @@ func (a *Agent) ResumeSession(ctx context.Context, id string) error {
 		a.hooks.DispatchAsync(hooks.SessionEnd, hooks.SessionEndInput("resume"))
 	}
 	a.ResumeLoadedSession(ctx, session, messages, activations)
+	// A recorded header carries the mode, effort, and allocation the session
+	// ran with; keeping this run's values would rewrite them on the next header
+	// save — silently widening a read-only session and moving an org one off
+	// its budget. A set PermissionMode marks a header that records all three.
+	if session.PermissionMode != "" {
+		if parsed, ok := permissions.ParseMode(session.PermissionMode); ok && a.engine != nil {
+			// The launch-time -r path clamps the recorded mode with the main
+			// agent definition's; restoring it raw here would drop the
+			// restriction the definition declares.
+			parsed = clampToMainAgentDef(parsed)
+			if old := a.engine.Mode(); old != parsed {
+				a.engine.SetMode(parsed)
+				// As in CyclePermissionMode: crossing the plan boundary rebuilds
+				// the system prompt, and the change reaches the model's next
+				// message and the ConfigChange hook.
+				if old == permissions.ModePlan || parsed == permissions.ModePlan {
+					a.rebuildSystemPrompt(ctx)
+				}
+				a.queueModeNotice(parsed)
+				a.notifyConfigChange("permission_mode", "permissionMode", old.HookString(), parsed.HookString())
+			}
+		}
+		effort := ""
+		if level, ok := tui.ParseEffort(session.Effort); ok {
+			effort = level
+		}
+		a.SetEffort(effort)
+		a.SetAllocation(session.Allocation)
+	}
 	// Mid-session resume changes the session id; the launch-time -r path fires
 	// SessionStart via startHooks instead. Runs on the TUI thread, so async.
 	a.hookSessionCycled()
@@ -3984,7 +4161,41 @@ func (a *Agent) RenameSavedSession(id, name string) error {
 	if id == a.sessionId {
 		return a.RenameSession(name)
 	}
+	// A session hosted by another process caches its header in memory and
+	// rewrites it after every turn, so a rename written straight to disk here
+	// would report success and then be silently reverted.
+	if err := requireNotLiveElsewhere(id); err != nil {
+		return err
+	}
 	return RenameSession(id, name)
+}
+
+// ErrTurnBusy reports that a turn did not settle within the caller's budget.
+var ErrTurnBusy = errors.New("session is mid-turn")
+
+// RenameSavedSessionTimeout is RenameSavedSession for a caller that cannot
+// block indefinitely, such as a request handler: the rename must not race a
+// turn's own header save, so it gives up rather than waiting one out.
+func (a *Agent) RenameSavedSessionTimeout(id, name string, d time.Duration) error {
+	if id != a.sessionId {
+		return a.RenameSavedSession(id, name)
+	}
+	if !a.WaitForTurnTimeout(d) {
+		return ErrTurnBusy
+	}
+	// As the on-disk branch above: a rename is labelling, not activity, so it
+	// must not reorder the listing or move what `--resume latest` picks. The
+	// timestamp is captured before sessionHeader stamps it and put back so the
+	// preserving save keeps the real one.
+	var prev time.Time
+	if a.session != nil {
+		prev = a.session.UpdatedAt
+	}
+	a.sessionHeader().Name = name
+	if !prev.IsZero() {
+		a.session.UpdatedAt = prev
+	}
+	return a.saveHeaderPreservingUpdatedAt()
 }
 
 // contentText extracts the concatenated text parts of a message Content, which
@@ -4235,6 +4446,20 @@ func (a *Agent) HasSlashPrompt(name string) bool {
 	}
 	_, ok := commands[name]
 	return ok
+}
+
+// slashPromptDeclaresShell reports whether /name's skill or custom command body
+// carries dynamic-context shell placeholders, so a caller can refuse the
+// expansion before it runs anything.
+func (a *Agent) slashPromptDeclaresShell(name string) bool {
+	skills, commands, _ := a.skillStateSnapshot()
+	if s, ok := skills[name]; ok {
+		return declaresShellInjections(s.Body)
+	}
+	if c, ok := commands[name]; ok {
+		return declaresShellInjections(c.Body)
+	}
+	return false
 }
 
 func (a *Agent) ValidateSlashPrompt(name, args string) error {

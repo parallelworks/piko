@@ -223,7 +223,8 @@ func TestSessionPickerPreviewEnterResumes(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits"}
 	m := newPickerModel(t, agent, []SessionInfo{{Id: "sess-1", Preview: "hello"}})
 	m = fsKey(t, m, ctrlT)
-	resumed := fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	resumed := completeSessionSwitch(t, next.(FSModel), cmd)
 	if agent.resumedSession != "sess-1" {
 		t.Fatalf("enter in the preview should resume the highlighted session, got %q", agent.resumedSession)
 	}

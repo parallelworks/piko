@@ -1,0 +1,1792 @@
+package code
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// eventBufferCap bounds per-session replay history; watchers that fall further
+// behind refetch the transcript over REST instead.
+const eventBufferCap = 2048
+
+// eventBufferBytes bounds the same history by payload. A single tool result runs
+// to maxOutputBytes, so a count-only bound leaves one hosted session holding
+// hundreds of megabytes for the whole idle window, times every session the
+// daemon hosts.
+const eventBufferBytes = 8 << 20
+
+// eventPayloadBytes approximates one event's retained footprint; only the
+// variable-length fields matter against an 8MB budget.
+func eventPayloadBytes(ev serverapi.StreamEvent) int {
+	n := len(ev.Content) + len(ev.Args) + len(ev.Result) + len(ev.Name)
+	if ev.Approval == nil {
+		return n
+	}
+	// An AskUserQuestion envelope carries the question, its header, and every
+	// option; uncounted, a session that asks a lot holds them outside the budget.
+	n += len(ev.Approval.Command) + len(ev.Approval.Reason) +
+		len(ev.Approval.Question) + len(ev.Approval.Header)
+	for _, o := range ev.Approval.Options {
+		n += len(o.Label) + len(o.Description)
+	}
+	return n
+}
+
+const (
+	// sessionIdleTimeout is how long a hosted session with nothing happening and
+	// nobody watching is kept before it is evicted. Eviction only releases the
+	// in-memory agent, its MCP subprocesses, and the lease: the transcript is on
+	// disk, so the next message or watcher re-adopts it transparently.
+	sessionIdleTimeout = 30 * time.Minute
+	idleSweepInterval  = time.Minute
+	// autoWakeDebounce batches background completions that land close together
+	// into one continuation turn, mirroring the TUI's own wake.
+	autoWakeDebounce = 600 * time.Millisecond
+	// maxQueuedMessages caps steering messages waiting on a busy session. Far
+	// past anything a person types; it exists so a looping client cannot grow
+	// the queue, and the session's own memory, without bound.
+	maxQueuedMessages = 64
+)
+
+// appServer hosts live agent sessions and serves them to any number of
+// clients; it is the single writer for every session it runs.
+type appServer struct {
+	ctx      context.Context
+	client   *parallelworks.Client
+	version  string
+	hostname string
+	// newClient re-resolves credentials so a key rotated after daemon start
+	// reaches every session built after it; nil (tests, in-process servers)
+	// pins the startup client.
+	newClient func() (*parallelworks.Client, error)
+
+	// requestShutdown is set by serve; POST /v1/shutdown triggers it.
+	requestShutdown context.CancelFunc
+
+	mu       sync.Mutex
+	sessions map[string]*liveSession
+	// closed refuses registrations once shutdownAll has swapped the registry
+	// out: a build outliving the drain window would otherwise register a
+	// session nothing is left to tear down, stranding its lease and MCP
+	// subprocesses past the daemon's exit.
+	closed bool
+	// pending holds watchers attached to a session this daemon is not hosting.
+	// They are handed to the session if one is adopted, so opening a viewer
+	// never has to start an agent just to have somewhere to subscribe. The
+	// value is each watcher's ?after cursor, so the handover replays what it
+	// asked for rather than the whole buffer.
+	pending map[string]map[chan serverapi.StreamEvent]int64
+	// creating serializes builds per session id; two concurrent adoptions would
+	// otherwise both acquire the lease, and the one that wrote its token last
+	// would leave the surviving session heartbeating a lease it no longer owns.
+	creating map[string]chan struct{}
+	// unloaded remembers sessions this daemon released for its own reasons, so
+	// re-adoption resumes them rather than treating them as newly started.
+	unloaded map[string]unloadedSession
+	// seqFloor is the highest sequence number any generation is known to have
+	// reached; the next generation seeds strictly above it, so re-adoption
+	// within one clock tick — or under a backward clock step — cannot renumber
+	// into a range a watcher's cursor already consumed.
+	seqFloor int64
+}
+
+// nextSeqSeed returns a strictly increasing sequence base for a new session
+// generation. Microseconds, not nanoseconds: sequence numbers round-trip
+// through JSON clients whose numbers are float64, and a nanosecond epoch is
+// past 2^53 — cursors would round, collapse neighboring events, and break the
+// ?after contract for exactly the web clients the protocol exists for.
+func (s *appServer) nextSeqSeed() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seed := time.Now().UnixMicro()
+	if seed <= s.seqFloor {
+		seed = s.seqFloor + 1
+	}
+	s.seqFloor = seed
+	return seed
+}
+
+// noteSeqFloorLocked records a closing generation's high-water mark; the caller
+// holds the server lock.
+func (s *appServer) noteSeqFloorLocked(ls *liveSession) {
+	ls.mu.Lock()
+	if ls.seq > s.seqFloor {
+		s.seqFloor = ls.seq
+	}
+	ls.mu.Unlock()
+}
+
+// unloadedSession is the state an evicted session has to carry back. Only the
+// model and workspace live in the transcript, so without this a session created
+// read-only returns at the user's saved default, and one created against an org
+// model with an explicit allocation comes back billing a different budget — or
+// none, which fails every turn.
+type unloadedSession struct {
+	mode       permissions.Mode
+	effort     string
+	allocation string
+	// sessionEnded records that SessionEnd fired at unload (a panic drop, not an
+	// idle eviction), so re-adoption runs SessionStart again instead of
+	// suppressing it as an idle gap.
+	sessionEnded bool
+	// at orders the record against the header: a header another process wrote
+	// after this unload is fresher than the memory of what ran here before it.
+	at time.Time
+}
+
+// rememberUnload records a session released by idle eviction. forgetUnload
+// consumes it, so only the next adoption inherits it.
+func (s *appServer) rememberUnload(id string, prev unloadedSession) {
+	prev.at = time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unloaded[id] = prev
+}
+
+// peekUnload reads the record without consuming it: an adoption that fails part
+// way through has to leave it for the next attempt, or the session comes back
+// at the user's default instead of the mode it was running at.
+func (s *appServer) peekUnload(id string) (unloadedSession, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prev, ok := s.unloaded[id]
+	return prev, ok
+}
+
+func (s *appServer) forgetUnload(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.unloaded, id)
+}
+
+func newAppServer(ctx context.Context, client *parallelworks.Client, version string) *appServer {
+	hostname, _ := os.Hostname()
+	return &appServer{
+		ctx:      ctx,
+		client:   client,
+		version:  version,
+		hostname: hostname,
+		sessions: map[string]*liveSession{},
+		pending:  map[string]map[chan serverapi.StreamEvent]int64{},
+		creating: map[string]chan struct{}{},
+		unloaded: map[string]unloadedSession{},
+	}
+}
+
+// beginCreate claims the right to build session id, waiting out any build
+// already in flight. The returned func releases the claim.
+func (s *appServer) beginCreate(id string) func() {
+	for {
+		s.mu.Lock()
+		if inFlight, busy := s.creating[id]; busy {
+			s.mu.Unlock()
+			<-inFlight
+			continue
+		}
+		done := make(chan struct{})
+		s.creating[id] = done
+		s.mu.Unlock()
+		return func() {
+			s.mu.Lock()
+			delete(s.creating, id)
+			s.mu.Unlock()
+			close(done)
+		}
+	}
+}
+
+// liveSession is one hosted agent plus its fan-out state. The daemon owns the
+// turn lifecycle; UIs only observe and answer.
+type liveSession struct {
+	id     string
+	server *appServer
+	agent  *Agent
+	lease  *HeldSessionLease
+	// ctx bounds everything the session starts in the background — turns, the
+	// heartbeat, MCP connect retries — so teardown stops them instead of leaving
+	// a retry to spawn subprocesses onto an agent nobody references any more.
+	ctx       context.Context
+	cancelCtx context.CancelFunc
+	startedAt time.Time
+
+	mu         sync.Mutex
+	turnCancel context.CancelFunc
+	turnActive bool
+	// forking holds new turns off while the fork route copies the session's
+	// files: messages queue behind it exactly as behind a turn, and endFork
+	// drains them.
+	forking    bool
+	queued     []turnPrompt
+	events     []serverapi.StreamEvent
+	eventBytes int
+	seq        int64
+	// seqBase is the sequence this generation started at. createSession seeds
+	// it from nextSeqSeed so each re-adoption numbers above the last: a stale
+	// cursor from an earlier generation then lands below the window and is
+	// answered with a truncation marker instead of a silently re-numbered
+	// continuation.
+	seqBase    int64
+	watchers   map[chan serverapi.StreamEvent]struct{}
+	approvals  map[string]*pendingApproval
+	lastActive time.Time
+	closed     bool
+	// wakeGen invalidates earlier pending auto-wakes so a burst of background
+	// completions arms one continuation rather than one per result.
+	wakeGen int64
+	// lastRemote records the origin of the last turn that actually started so an
+	// auto-wake continuation — a turn no origin asked for — runs at the
+	// authority of whoever last drove the session rather than defaulting local.
+	// Set at turn start, not on submit: a message that only queues (or is
+	// rejected) must not redefine the origin of a turn already running.
+	lastRemote bool
+}
+
+type pendingApproval struct {
+	req    serverapi.ApprovalRequest
+	answer chan serverapi.ApprovalAnswer
+	// cancelled closes when an interrupt or shutdown resolves the request without
+	// an answer; the in-turn confirm path has no other cancellation signal.
+	cancelled chan struct{}
+	// selfCancels marks a request that already watches its asker's context, so an
+	// interrupt must leave it alone: a detached subagent's context survives the
+	// interrupted turn, and an inline one's is cancelled with it either way.
+	selfCancels bool
+	answered    bool
+}
+
+func (s *appServer) get(id string) *liveSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sessions[id]
+}
+
+// sdkClient is the client a new session is built on: freshly resolved when the
+// server has a resolver, falling back to the startup client when resolution
+// fails so a transient credential-store error doesn't refuse the build.
+func (s *appServer) sdkClient() *parallelworks.Client {
+	if s.newClient != nil {
+		if client, err := s.newClient(); err == nil {
+			return client
+		}
+	}
+	return s.client
+}
+
+// createSession builds and registers a hosted agent for a new or resumed
+// session id. It is the single chokepoint for the remote permission ceiling:
+// the clamp lands on the mode this actually resolves, whether it came from the
+// request or from the user's settings.
+func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest, resume, remote bool) (*liveSession, error) {
+	release := s.beginCreate(id)
+	defer release()
+	if existing := s.get(id); existing != nil {
+		return existing, nil
+	}
+
+	var resumeSession *Session
+	var resumeMessages []parallelworks.ChatMessage
+	var resumeActivations []SessionSkillActivation
+	var err error
+	if resume {
+		resumeSession, resumeMessages, resumeActivations, err = LoadSession(id)
+		if err != nil {
+			// The caller's existence check ran before this build won the per-id
+			// claim, so a delete finishing in between leaves ENOENT here — a gone
+			// session, not a store failure answering 500.
+			if errors.Is(err, os.ErrNotExist) {
+				return nil, errSessionNotFound
+			}
+			return nil, err
+		}
+	}
+
+	// A resumed session keeps the workspace it was started in: the header wins
+	// over a request value, since adoption happens on every message and a stray
+	// workspace on one must not move the session's root. A request value fills
+	// in only when the header records none (a synthesized header, from an
+	// interrupted first write), which is the one way such a session can be
+	// adopted at all.
+	workspace := req.Workspace
+	if resumeSession != nil && resumeSession.Workspace != "" {
+		workspace = resumeSession.Workspace
+	}
+	// The daemon is a detached child whose cwd is wherever `daemon start` ran, so
+	// it is never the caller's directory: falling back to it would root the agent
+	// in an unrelated tree and let it edit there.
+	if workspace == "" {
+		return nil, fmt.Errorf(`%w: workspace is required; this session's transcript records none, so supply one to adopt it (the message body's "workspace" field)`, errInvalidRequest)
+	}
+	// resolveWorkspace absolutizes against the process cwd, which for the daemon
+	// is wherever `daemon start` ran — a relative path would root the agent there.
+	if !filepath.IsAbs(workspace) {
+		return nil, fmt.Errorf("%w: workspace must be an absolute path", errInvalidRequest)
+	}
+	ws, err := resolveWorkspace(workspace)
+	if err != nil {
+		// A workspace the caller named is caller input, not a store failure: left
+		// bare, the os.Stat PathError inside it reads as "cannot read the session
+		// store" and answers 500.
+		return nil, fmt.Errorf("%w: %w", errInvalidRequest, err)
+	}
+	// Workspace trust is a stdin prompt in the CLI; the daemon has no stdin, so
+	// it takes the non-TTY stance: not-yet-trusted workspace settings and
+	// definitions stay unloaded until an interactive run approves them.
+	cfgSettings := LoadSettings(ws)
+	defsWorkspace := definitionWorkspace(ws)
+
+	// A resumed session's own model outranks the user's default: adoption happens
+	// on every message to a session that is not live here, so letting the default
+	// win would silently move a conversation onto another model.
+	model := req.Model
+	if model == "" && resumeSession != nil {
+		model = resumeSession.Model
+	}
+	if model == "" {
+		model = cfgSettings.Model
+	}
+	if model == "" {
+		return nil, fmt.Errorf("%w: model is required: pass one or set a default with the interactive TUI", errInvalidRequest)
+	}
+	// The CLI rejects this shape up front; without the same check the daemon
+	// builds the session, acquires its lease, and only fails on the first turn.
+	if !strings.Contains(model, "/") {
+		return nil, fmt.Errorf("%w: invalid model format %q; expected 'owner:provider/model-name'", errInvalidRequest, model)
+	}
+
+	// A session this daemon unloaded for its own reasons comes back on what it
+	// was running: falling through to the user's current defaults would widen a
+	// read-only session and re-bill an org one the moment eviction re-adopted
+	// it. The in-memory record is freshest; the header's copy (written with
+	// every header save) is what survives a daemon restart.
+	prev, unloaded := s.peekUnload(id)
+	recorded := resumeSession != nil && resumeSession.PermissionMode != ""
+	// A header written after the unload is another process's doing — the lease
+	// was free the whole time — and what it recorded outranks the memory of what
+	// ran here before it. Idle eviction's own header save preserves UpdatedAt,
+	// so it never outranks its own record.
+	if unloaded && recorded && resumeSession.UpdatedAt.After(prev.at) {
+		unloaded = false
+	}
+
+	// A hand-edited settings value falls back to the provider default rather than
+	// 400ing every turn, but a value the caller passed is reported back to it.
+	effort := ""
+	switch {
+	case req.Effort != "":
+		level, ok := tui.ParseEffort(req.Effort)
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid effort %q; expected one of: default, none, minimal, low, medium, high, xhigh, max", errInvalidRequest, req.Effort)
+		}
+		effort = level
+	case unloaded:
+		effort = prev.effort
+	case recorded:
+		if level, ok := tui.ParseEffort(resumeSession.Effort); ok {
+			effort = level
+		}
+	default:
+		if level, ok := tui.ParseEffort(cfgSettings.Effort); ok {
+			effort = level
+		}
+	}
+
+	// Ordered like effort rather than by first non-empty value: a session that ran
+	// with no allocation has to come back with none, or eviction quietly moves a
+	// personal-model conversation onto whatever budget the user has saved.
+	allocation := ""
+	switch {
+	case req.Allocation != "":
+		allocation = req.Allocation
+	case unloaded:
+		allocation = prev.allocation
+	case recorded:
+		allocation = resumeSession.Allocation
+	default:
+		allocation = cfgSettings.Allocation
+	}
+
+	// The CLI's one-shot path rejects this up front too; without it the daemon
+	// builds the session, takes its lease, answers 200, and every turn then
+	// fails on the missing X-Allocation header with no route to supply one.
+	if allocation == "" && chats.IsOrgModel(model) {
+		return nil, fmt.Errorf("%w: an allocation is required for org provider models", errInvalidRequest)
+	}
+
+	mode := permissions.ModeAcceptEdits
+	requested := false
+	switch {
+	case req.PermissionMode != "":
+		parsed, ok := permissions.ParseMode(req.PermissionMode)
+		if !ok {
+			return nil, fmt.Errorf("%w: invalid permission mode %q", errInvalidRequest, req.PermissionMode)
+		}
+		mode, requested = parsed, true
+	case unloaded:
+		mode = prev.mode
+	case recorded:
+		if parsed, ok := permissions.ParseMode(resumeSession.PermissionMode); ok {
+			mode = parsed
+		}
+	case cfgSettings.PermissionMode != "":
+		if parsed, ok := permissions.ParseMode(cfgSettings.PermissionMode); ok {
+			mode = parsed
+		}
+	}
+	allowedTools := cfgSettings.AllowedTools
+	if remote {
+		// Asking for bypass remotely is refused so the caller learns its request
+		// was rejected; inheriting it from the owner's saved default is silently
+		// clamped, since that caller never asked for it and erroring would make
+		// the daemon unusable remotely for anyone who runs bypass locally.
+		if requested && mode == permissions.ModeBypass {
+			return nil, errRemoteBypass
+		}
+		// A session the owner runs above the ceiling refuses remote drive while it
+		// is live, so neither eviction nor a daemon restart may turn that refusal
+		// into a clamp: waiting out either would otherwise both hand the remote
+		// origin the session and strip the mode its owner chose.
+		if (unloaded || recorded) && aboveRemoteCeiling(mode) {
+			return nil, fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode)
+		}
+		mode = permissions.Clamp(mode, remoteCeiling)
+	}
+	// The saved always-allow rules stay on the engine whichever origin builds
+	// the session: origin is a property of each turn, not of the build, so the
+	// engine's remote-turn ceiling (set per prompt in pumpTurn) is what keeps
+	// them from pre-approving on a remote origin's behalf while a local turn on
+	// the same session still uses them.
+
+	lease, err := AcquireSessionLease(id)
+	if err != nil {
+		return nil, err
+	}
+	// The build below runs user code (hook construction, SessionStart hooks) on
+	// the request goroutine, where a panic is recovered per-connection by
+	// net/http: without this unwind the lease would survive with no holder,
+	// refusing every other process for the whole stale window.
+	registered := false
+	var cancelUnregistered context.CancelFunc
+	var builtAgent *Agent
+	var builtLS *liveSession
+	var startFired bool
+	defer func() {
+		if registered {
+			return
+		}
+		// The heartbeat is already running once the session struct exists;
+		// claiming the close here stops a takeover it detects mid-unwind from
+		// tearing the same agent and lease down a second time. A lost claim means
+		// that takeover already ran teardown, so this path must not run it again.
+		if builtLS != nil && !builtLS.claimClose() {
+			return
+		}
+		if cancelUnregistered != nil {
+			cancelUnregistered()
+		}
+		// The build got as far as an agent (and possibly SessionStart hooks and
+		// MCP subprocesses); released like teardown does, or the hook engine's
+		// goroutines and the user's Start/End hook pairing would leak with it.
+		if builtAgent != nil {
+			if startFired {
+				fireSessionEnd(s.ctx, builtAgent, reasonOther)
+			}
+			_ = builtAgent.Close(context.WithoutCancel(s.ctx))
+			if builtAgent.Hooks() != nil {
+				builtAgent.Hooks().Shutdown(5 * time.Second)
+			}
+		}
+		lease.Release()
+	}()
+	customCmds := LoadCustomCommands(s.ctx, defsWorkspace)
+	skills, skillDiags := LoadSkillsWithDiagnostics(defsWorkspace)
+	applySavedDisabledSkills(skills)
+
+	agentCfg := AgentConfig{
+		Client:                 s.sdkClient(),
+		Model:                  model,
+		Effort:                 effort,
+		Allocation:             allocation,
+		Workspace:              ws,
+		Mode:                   mode,
+		AllowedTools:           allowedTools,
+		SessionId:              id,
+		CompactAt:              cfgSettings.CompactAt,
+		MaxTurns:               cfgSettings.MaxTurns,
+		MaxTurnTokens:          cfgSettings.MaxTurnTokens,
+		DisableSkillShell:      cfgSettings.DisableSkillShellExecution != nil && *cfgSettings.DisableSkillShellExecution,
+		CustomCommands:         customCmds,
+		Skills:                 skills,
+		SkillDiagnostics:       skillDiags,
+		DefsWorkspace:          defsWorkspace,
+		MCPServers:             cfgSettings.MCPServers,
+		MCPConfigPath:          MCPConfigPath(ws),
+		AgentTypes:             LoadAgentDefs(defsWorkspace),
+		MaxSubagentDepth:       cfgSettings.SubagentDepth,
+		DisableTask:            cfgSettings.SubagentsDisabled(),
+		MaxConcurrentSubagents: cfgSettings.SubagentConcurrency,
+		SubagentMaxTurns:       cfgSettings.SubagentMaxTurns,
+		SubagentTimeoutMinutes: cfgSettings.SubagentTimeoutMinutes,
+	}
+	agent := NewAgent(agentCfg)
+	builtAgent = agent
+
+	sessionCtx, cancelSession := context.WithCancel(s.ctx)
+	cancelUnregistered = cancelSession
+	// Each generation numbers its events above every earlier one, so a
+	// reconnecting watcher's cursor can be classified against the current
+	// window instead of colliding with a restarted count.
+	seqSeed := s.nextSeqSeed()
+	ls := &liveSession{
+		id:         id,
+		server:     s,
+		agent:      agent,
+		lease:      lease,
+		ctx:        sessionCtx,
+		cancelCtx:  cancelSession,
+		startedAt:  time.Now(),
+		seq:        seqSeed,
+		seqBase:    seqSeed,
+		watchers:   map[chan serverapi.StreamEvent]struct{}{},
+		approvals:  map[string]*pendingApproval{},
+		lastActive: time.Now(),
+	}
+	builtLS = ls
+	// Started before the build's user code, not after: SessionStart hooks and
+	// definition walks can outlast the lease's stale window, and a lease with no
+	// heartbeat mid-build invites the takeover it exists to prevent. The unwind
+	// defer's cancel stops it when the build fails.
+	go ls.heartbeatLoop(sessionCtx)
+
+	// A panic in the turn goroutine ends a `pw code` run's own process; here it
+	// would end every hosted session on the machine. Contained like
+	// guardSession: report, log the stack, drop this session only. The drop
+	// runs on its own goroutine because the turn — released only after this
+	// handler returns — is exactly what teardown's settle wait covers.
+	agent.onTurnPanic = func(r any) {
+		defer func() { _ = recover() }()
+		fmt.Fprintf(os.Stderr, "session %s: turn panicked: %v\n%s", ls.id, r, debug.Stack())
+		ls.emit(serverapi.StreamEvent{Type: "error", Content: fmt.Sprintf("session stopped: the turn panicked: %v", r)})
+		go func() {
+			defer func() { _ = recover() }()
+			ls.dropSelf(reasonPanic)
+		}()
+	}
+
+	agent.SetInteractiveCallbacks(
+		func(command, reason string) (bool, string) {
+			answer, ok := ls.requestApproval(s.ctx, serverapi.ApprovalRequest{
+				Kind:    serverapi.ApprovalKindConfirm,
+				Command: command,
+				Reason:  reason,
+				Mode:    agent.PermissionModeString(),
+			}, nil)
+			if !ok {
+				return false, ""
+			}
+			if answer.Allowed && answer.AllowDir {
+				agent.ApprovePathsFromCommand(command, reason)
+			}
+			return answer.Allowed, answer.DenyMessage
+		},
+		func(ctx context.Context, question, header string, multiSelect bool, options []tui.AskOption) (tui.AskAnswer, error) {
+			answer, ok := ls.requestApproval(ctx, serverapi.ApprovalRequest{
+				Kind:        serverapi.ApprovalKindAsk,
+				Question:    question,
+				Header:      header,
+				MultiSelect: multiSelect,
+				Options:     askOptionsToWire(options),
+			}, ctx.Done())
+			if !ok {
+				// A nil ctx error here means the session was torn down, not that the
+				// user dismissed the prompt, which is what an empty answer reports.
+				if err := ctx.Err(); err != nil {
+					return tui.AskAnswer{}, err
+				}
+				return tui.AskAnswer{}, errSessionClosed
+			}
+			return tui.AskAnswer{Text: answer.Text, Chat: answer.Chat}, nil
+		},
+		// No plan-approval wire kind exists yet; a nil callback makes ExitPlanMode
+		// tell the model to deliver the plan in its reply instead.
+		nil,
+	)
+	// Out-of-band sends (detached subagents, MCP status) flow through the same
+	// fan-out as turn events; a full pipe drops rather than blocks, matching
+	// the interactive forwarder's deadlock stance.
+	agent.SetUISend(ls.handleAgentMessage)
+
+	hookEngine, hookWarns := newHookEngine(s.ctx, ws, agent)
+	agent.AttachHooks(hookEngine)
+	for _, w := range hookWarns {
+		ls.emit(serverapi.StreamEvent{Type: "warning", Content: fmt.Sprintf("hooks: %s", w)})
+	}
+
+	if resumeSession != nil {
+		agent.ResumeLoadedSession(s.ctx, resumeSession, resumeMessages, resumeActivations)
+		// Resuming restores the model recorded in the header, which would silently
+		// undo a model the caller asked for on this request. rebuildSystemPrompt
+		// replaces the message ResumeLoadedSession just wrote; SetSystemPrompt
+		// prepends, which would leave the turn carrying two system messages.
+		if model != agent.Model() {
+			agent.SetModel(model)
+			agent.rebuildSystemPrompt(s.ctx)
+		}
+		// A workspace the caller just supplied for a header that recorded none is
+		// persisted, so the next adoption needs nothing.
+		if resumeSession.Workspace == "" {
+			if err := agent.saveHeader(); err != nil {
+				ls.emit(serverapi.StreamEvent{Type: "warning", Content: "save session header: " + err.Error()})
+			}
+		}
+	} else {
+		agent.rebuildSystemPrompt(s.ctx)
+		// The caller is handed this id before the first turn writes anything. With
+		// no header on disk the session stops existing the moment idle eviction
+		// releases it, and the id the caller is holding starts answering 404.
+		if err := agent.saveHeader(); err != nil {
+			ls.emit(serverapi.StreamEvent{Type: "warning", Content: "save session header: " + err.Error()})
+		}
+	}
+	// Re-adopting a session this daemon unloaded is not a new session: firing
+	// SessionStart again would run the user's hooks once per idle gap, against a
+	// SessionEnd eviction deliberately suppressed. An unload whose SessionEnd
+	// did fire (a panic drop) starts over, pairing the hooks up again.
+	if !unloaded || prev.sessionEnded {
+		startFired = true
+		for _, n := range startHooks(s.ctx, agent, resumeSession, false) {
+			ls.emit(serverapi.StreamEvent{Type: "notice", Content: "hook: " + n})
+		}
+	}
+	agent.ConnectMCPBackground(sessionCtx, func(server string, toolCount, promptCount int, err error) {
+		if err != nil {
+			ls.emit(serverapi.StreamEvent{Type: "warning", Content: fmt.Sprintf("mcp %s: %v", server, err)})
+			return
+		}
+		ls.emit(serverapi.StreamEvent{Type: "notice", Content: fmt.Sprintf("mcp %s connected (%d tools)", server, toolCount)})
+	})
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("%w: daemon is shutting down", errSessionClosed)
+	}
+	// Past the last thing that can refuse the build, so the remembered mode is
+	// only spent on an adoption that actually happens — a panic in the hook or
+	// MCP wiring above must leave it for the retry.
+	delete(s.unloaded, id)
+	s.sessions[id] = ls
+	s.adoptPendingLocked(ls)
+	s.mu.Unlock()
+	registered = true
+	return ls, nil
+}
+
+// checkSessionId rejects anything that is not a concrete stored session id;
+// "latest" resolves against the caller's store, which the daemon does not share.
+func checkSessionId(id string) error {
+	if !isSessionRef(id) || id == "latest" {
+		return fmt.Errorf("%w %q", errInvalidSessionId, id)
+	}
+	return nil
+}
+
+// ensureLive returns the hosted session, adopting a saved transcript when the
+// session is not currently live in this daemon. workspace matters only for a
+// transcript whose header records none; a recorded header always wins.
+func (s *appServer) ensureLive(id, workspace string, remote bool) (*liveSession, error) {
+	if ls := s.get(id); ls != nil {
+		return ls, nil
+	}
+	if err := checkSessionId(id); err != nil {
+		return nil, err
+	}
+	if exists, err := sessionFileExists(id); err != nil {
+		return nil, err
+	} else if !exists {
+		return nil, errSessionNotFound
+	}
+	return s.createSession(id, serverapi.CreateSessionRequest{Workspace: workspace}, true, remote)
+}
+
+var (
+	errSessionNotFound    = errors.New("session not found")
+	errSessionClosed      = errors.New("session is no longer live")
+	errRemoteBypass       = errors.New("bypass-permissions cannot be set from a remote origin")
+	errRemoteAboveCeiling = errors.New("session runs above the remote permission ceiling; drive it from the machine hosting it")
+	errInvalidSessionId   = errors.New("invalid session id")
+	errInvalidRequest     = errors.New("invalid request")
+	errQueueFull          = errors.New("too many messages queued on this session")
+)
+
+// refuseRemoteDrive reports whether a remote origin may not drive this session.
+// The ceiling is applied when a session is built, but one already live at a
+// wider mode belongs to the local user who chose it: narrowing it would change
+// a session out from under them, so the remote request is refused instead.
+func (ls *liveSession) refuseRemoteDrive(remote bool) error {
+	if !remote {
+		return nil
+	}
+	mode := ls.agent.engine.Mode()
+	if aboveRemoteCeiling(mode) {
+		return fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode)
+	}
+	return nil
+}
+
+// turnPrompt is one queued user message: literal text, or a deferred skill/
+// custom-command expansion. Expansion runs shell injections and grants the
+// skill's allowed-tools on the session's one permission engine, so it must run
+// on the turn it belongs to — expanded at submit time it would arm the turn
+// already running (and be wiped by that turn's exit before its own turn
+// starts), and a submit retried across an eviction would run the shell twice.
+type turnPrompt struct {
+	text    string
+	resolve func(ctx context.Context) string
+	// remote marks a prompt submitted from a remote origin; the turn it starts
+	// runs with the engine's remote ceiling in force, so the local user's
+	// standing grants never execute on a remote origin's behalf.
+	remote bool
+}
+
+func (p turnPrompt) value(ctx context.Context) string {
+	if p.resolve == nil {
+		return p.text
+	}
+	return p.resolve(ctx)
+}
+
+// submit sends a user message: it starts a turn when the session is idle and
+// queues the prompt otherwise, draining in order as turns finish.
+func (ls *liveSession) submit(p turnPrompt) (queued bool, err error) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	// A session dropped for a lost lease must never write again, even for a
+	// request that grabbed its pointer just before the takeover.
+	if ls.closed {
+		return false, errSessionClosed
+	}
+	ls.lastActive = time.Now()
+	if ls.turnActive || ls.forking {
+		// Bounded because the daemon holds the queue in memory and runs every
+		// entry back to back when the turn ends: a retry loop pointed at a busy
+		// session would otherwise grow it without limit and then execute all of it.
+		if len(ls.queued) >= maxQueuedMessages {
+			return false, errQueueFull
+		}
+		ls.queued = append(ls.queued, p)
+		return true, nil
+	}
+	ls.startTurnLocked(p)
+	return false, nil
+}
+
+// resolveUserPrompt validates a "/skill args" or "/custom-command args"
+// invocation the way the one-shot path does — a wire client must not have a
+// skill it named silently answered by the model — and refuses interactive-only
+// and unknown command names, so those still answer 422 at submit time. The
+// expansion itself is deferred into the returned prompt (see turnPrompt).
+// Slash-leading prose ("/etc/passwd is...") passes through untouched.
+func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remote bool) (turnPrompt, error) {
+	slashName, slashArgs, isSlash := tui.SplitSlashInvocation(text)
+	if !isSlash {
+		return turnPrompt{text: text, remote: remote}, nil
+	}
+	agent := ls.agent
+	switch {
+	case agent.HasSlashPrompt(slashName):
+		if err := agent.ValidateSlashPrompt(slashName, slashArgs); err != nil {
+			return turnPrompt{}, err
+		}
+		if next, _, ok := tui.SplitSlashInvocation(slashArgs); ok && agent.HasSlashPrompt(next) {
+			return turnPrompt{}, fmt.Errorf("stacking multiple skill or command invocations is not supported: /%s cannot be an argument to /%s; run them as separate prompts", next, slashName)
+		}
+		// A body with dynamic-context placeholders runs shell on this host at
+		// expansion; a remote origin has no way to see or approve what that
+		// shell does, so the invocation is refused rather than run partially. The
+		// args are appended to the body before expansion, so an injection smuggled
+		// through them runs the same way and is refused the same way.
+		if remote && (agent.slashPromptDeclaresShell(slashName) || declaresShellInjections(slashArgs)) {
+			return turnPrompt{}, fmt.Errorf("/%s runs shell during expansion, which cannot be invoked from a remote origin; run it from the machine hosting the session", slashName)
+		}
+		return turnPrompt{text: text, remote: remote, resolve: func(ctx context.Context) string {
+			if p, ok := agent.ResolveSkill(ctx, slashName, slashArgs); ok {
+				return p
+			}
+			if p, ok := agent.ResolveCustomCommand(ctx, slashName, slashArgs); ok {
+				return p
+			}
+			return text
+		}}, nil
+	case strings.HasPrefix(slashName, "mcp__"):
+		// MCP prompts are a server fetch with no local side effects, so the
+		// round trip stays eager and a bad prompt name still answers 422.
+		p, err := agent.ResolveMCPPrompt(ctx, slashName, slashArgs)
+		if err != nil {
+			return turnPrompt{}, err
+		}
+		return turnPrompt{text: p, remote: remote}, nil
+	case plausibleSlashName(slashName):
+		if isReservedSlashName(slashName) {
+			return turnPrompt{}, fmt.Errorf("/%s is an interactive command and cannot be sent as a session message", slashName)
+		}
+		if diagnostic, found := skillDiagnosticForName(agent.skillDiagnostics, slashName); found {
+			return turnPrompt{}, fmt.Errorf("skill /%s is unavailable: %s (%s); fix the definition and retry",
+				slashName, sanitizeMetadataText(diagnostic.Reason), sanitizeMetadataText(diagnostic.Path))
+		}
+		return turnPrompt{}, fmt.Errorf("unknown command /%s: no such skill or custom command in this workspace", slashName)
+	}
+	return turnPrompt{text: text, remote: remote}, nil
+}
+
+// beginFork claims a quiet window for copying the session's files: the fork
+// route's turn wait is only a sample — pumpTurn frees the agent's turn slot
+// before it pops the next queued message, and a message can land right after
+// the sample — so the verdict is taken under the session lock and new turns
+// are held off until endFork.
+func (ls *liveSession) beginFork() error {
+	if ls.agent != nil && !ls.agent.WaitTurnsSettled(renameTurnWait) {
+		return ErrTurnBusy
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	// A closed session has no writers left, and the caller's create claim keeps
+	// re-adoption out for the copy's duration.
+	if ls.closed {
+		return nil
+	}
+	if ls.turnActive || len(ls.queued) > 0 {
+		return ErrTurnBusy
+	}
+	ls.forking = true
+	return nil
+}
+
+// endFork lifts the fork window and starts a turn for anything queued behind it.
+func (ls *liveSession) endFork() {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	ls.forking = false
+	if !ls.closed && !ls.turnActive && len(ls.queued) > 0 {
+		next := ls.queued[0]
+		ls.queued = ls.queued[1:]
+		ls.startTurnLocked(next)
+	}
+}
+
+// rename relabels a hosted session through its agent, which caches the header
+// and rewrites it at the end of every turn. Waiting for the turn is not enough
+// on its own: a queued message drained the instant it ends starts its own
+// header save, and the two goroutines would then race over the cached header —
+// losing the new name, or worse. The fork window is what excludes that next
+// turn: the header save below can wait on a slow disk, and holding the session
+// lock across it would let the idle sweep — which takes this lock under the
+// registry lock — wedge every route behind one hung write.
+func (ls *liveSession) rename(name string) error {
+	if !ls.agent.WaitForTurnTimeout(renameTurnWait) {
+		return ErrTurnBusy
+	}
+	ls.mu.Lock()
+	if ls.closed {
+		ls.mu.Unlock()
+		return errSessionClosed
+	}
+	if ls.turnActive || ls.forking {
+		ls.mu.Unlock()
+		return ErrTurnBusy
+	}
+	ls.forking = true
+	ls.mu.Unlock()
+	defer ls.endFork()
+	return ls.agent.RenameSavedSessionTimeout(ls.id, name, renameTurnWait)
+}
+
+func (ls *liveSession) startTurnLocked(p turnPrompt) {
+	ls.lastRemote = p.remote
+	turnCtx, cancel := context.WithCancel(ls.ctx)
+	ls.turnCancel = cancel
+	ls.turnActive = true
+	go ls.pumpTurn(turnCtx, cancel, p)
+}
+
+// pumpTurn expands the prompt on the turn goroutine (expansion can run skill
+// shell, so it must neither hold the session lock nor block a request
+// handler), drains the turn's event channel into the watcher fan-out, bridging
+// in-turn confirm requests, then starts the next queued turn.
+func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelFunc, p turnPrompt) {
+	defer ls.guardSession("the turn pump")
+	defer cancel()
+	// Set before expansion, not just the turn: p.value can run skill shell
+	// through the engine, and turns are serialized so no other turn's decisions
+	// can be reading the flag here. A child spawned by this turn pins its own
+	// copy at spawn and keeps it after the flag moves with the next turn.
+	ls.agent.engine.SetRemoteTurn(p.remote)
+	text := p.value(ctx)
+	ch := ls.beginTurnStream(ctx, text)
+	if ch == nil {
+		return
+	}
+	for msg := range ch {
+		ls.handleAgentMessage(msg)
+	}
+	ls.finishTurn()
+}
+
+// beginTurnStream starts the turn under the session lock behind a closed
+// re-check and returns its event channel, or nil when the session closed or the
+// context was cancelled first (draining any message queued behind the turn, as
+// finishTurn does, so it is not stranded and pinning the session against
+// eviction and fork). RunTurnStreaming registers the turn with the agent before
+// returning; claimClose takes this same lock, so a teardown either lands first —
+// and nothing starts — or finds the turn registered and its settle wait covers
+// it. The unlock is deferred so a panic here leaves the lock released:
+// guardSession's report goes through emit, which waits on the same lock.
+func (ls *liveSession) beginTurnStream(ctx context.Context, text string) <-chan any {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.closed || ctx.Err() != nil {
+		ls.turnCancel = nil
+		if !ls.closed && len(ls.queued) > 0 {
+			next := ls.queued[0]
+			ls.queued = ls.queued[1:]
+			ls.startTurnLocked(next)
+			return nil
+		}
+		ls.turnActive = false
+		return nil
+	}
+	return ls.agent.RunTurnStreaming(ctx, text)
+}
+
+// finishTurn releases the turn slot and starts the next queued turn. The
+// unlock is deferred so a panic inside startTurnLocked leaves the lock
+// released: guardSession's own report goes through emit, which would otherwise
+// block on this lock forever and wedge the session instead of dropping it.
+func (ls *liveSession) finishTurn() {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	ls.turnCancel = nil
+	if len(ls.queued) > 0 && !ls.closed {
+		next := ls.queued[0]
+		ls.queued = ls.queued[1:]
+		ls.startTurnLocked(next)
+		return
+	}
+	ls.turnActive = false
+}
+
+// handleAgentMessage converts one agent-side value (turn event, out-of-band
+// send, or approval request) into wire events. It reports true so SetUISend
+// callers treat the sink as always attached.
+func (ls *liveSession) handleAgentMessage(msg any) bool {
+	switch m := msg.(type) {
+	case AgentStreamEvent:
+		ls.emit(serverapi.StreamEvent{
+			Type: m.Type, Content: m.Content, Name: m.Name, Args: m.Args,
+			Result: m.Result, IsError: m.IsError, Iters: m.Iters, Id: m.ID,
+			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
+			Interim: m.Interim, StartLine: m.StartLine,
+		})
+	case tui.ConfirmRequestMsg:
+		go ls.bridgeConfirm(m)
+	case tui.SubagentEventMsg:
+		ls.emit(serverapi.StreamEvent{
+			Type: m.Type, Id: m.ID, Name: m.Description, Content: m.Action,
+			Result: m.Summary, IsError: m.IsError, Background: m.Background,
+			Color: m.Color, AgentType: m.AgentType, Interim: m.Interim,
+		})
+	case tui.SubagentWorkQueuedMsg:
+		ls.scheduleAutoWake()
+	case tui.HookStatusMsg:
+		// The TUI renders this as a status line; without it a web client watches
+		// the turn stall through a slow hook with no indication why. Empty text
+		// means the dispatch finished.
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHookStatus, Content: m.Text})
+	}
+	return true
+}
+
+// scheduleAutoWake arms the debounced continuation that delivers a detached
+// subagent's result. Without it the result waits for the user's next message
+// and, because the agent reports itself busy while it is undelivered, pins the
+// session against idle eviction until the daemon exits.
+func (ls *liveSession) scheduleAutoWake() {
+	ls.mu.Lock()
+	if ls.closed {
+		ls.mu.Unlock()
+		return
+	}
+	ls.wakeGen++
+	gen := ls.wakeGen
+	ls.mu.Unlock()
+	time.AfterFunc(autoWakeDebounce, func() { ls.autoWake(gen) })
+}
+
+// autoWake starts a promptless turn, which delivers queued subagent results at
+// its first request boundary. A busy session re-arms rather than skipping: its
+// own boundary usually delivers the result, but a turn ending in the same
+// instant would strand it.
+func (ls *liveSession) autoWake(gen int64) {
+	defer ls.guardSession("the background-work wake")
+	if !ls.agent.PendingSubagentWork() {
+		return
+	}
+	if ls.wakeNow(gen) {
+		ls.scheduleAutoWake()
+	}
+}
+
+// wakeNow starts the continuation turn, reporting whether the session was busy
+// and the wake has to be re-armed instead. Split out so the lock is released by
+// defer: a panic in startTurnLocked would otherwise strand it, and
+// guardSession's own report goes through emit, which waits on the same lock.
+func (ls *liveSession) wakeNow(gen int64) (rearm bool) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.closed || gen != ls.wakeGen {
+		return false
+	}
+	if ls.turnActive || len(ls.queued) > 0 || ls.forking {
+		return true
+	}
+	ls.lastActive = time.Now()
+	ls.startTurnLocked(turnPrompt{remote: ls.lastRemote})
+	return false
+}
+
+// bridgeConfirm turns an in-band ConfirmRequestMsg (whose answer channel the
+// agent goroutine blocks on) into an approval envelope.
+func (ls *liveSession) bridgeConfirm(m tui.ConfirmRequestMsg) {
+	defer ls.guardSession("an approval bridge")
+	// The main agent's in-turn confirms carry no mode (only child confirms name
+	// theirs), and a UI showing the authority a command would run with must not
+	// be left guessing on the common case.
+	mode := cmp.Or(m.Mode, ls.agent.PermissionModeString())
+	answer, ok := ls.requestApproval(ls.server.ctx, serverapi.ApprovalRequest{
+		Kind:       serverapi.ApprovalKindConfirm,
+		Command:    m.Command,
+		Reason:     m.Reason,
+		Agent:      m.Agent,
+		SubagentId: m.Session,
+		Mode:       mode,
+	}, m.Done)
+	if !ok {
+		m.Result <- tui.ConfirmResult{Allowed: false}
+		return
+	}
+	m.Result <- tui.ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, DenyMessage: answer.DenyMessage}
+}
+
+// requestApproval broadcasts an approval envelope and blocks for the first
+// answer; done/ctx cancellation resolves it denied so agent goroutines never
+// park forever. ok=false means nobody answered before cancellation.
+func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.ApprovalRequest, done <-chan struct{}) (serverapi.ApprovalAnswer, bool) {
+	req.Id = newApprovalId()
+	req.CreatedAt = time.Now()
+	pending := &pendingApproval{
+		req:         req,
+		answer:      make(chan serverapi.ApprovalAnswer, 1),
+		cancelled:   make(chan struct{}),
+		selfCancels: done != nil,
+	}
+
+	ls.mu.Lock()
+	if ls.closed {
+		ls.mu.Unlock()
+		return serverapi.ApprovalAnswer{}, false
+	}
+	ls.approvals[req.Id] = pending
+	ls.mu.Unlock()
+	ls.emit(serverapi.StreamEvent{Type: serverapi.EventApprovalRequest, Approval: &req})
+
+	viaAnswer := false
+	defer func() {
+		ls.mu.Lock()
+		delete(ls.approvals, req.Id)
+		ls.mu.Unlock()
+		resolved := serverapi.StreamEvent{Type: serverapi.EventApprovalResolved, ApprovalId: req.Id}
+		if viaAnswer {
+			ls.emit(resolved)
+			return
+		}
+		// Resolution by cancellation is housekeeping, and the eviction path
+		// cancels exactly to make the session evictable: refreshing the idle
+		// clock here would re-pin it for another full idle window.
+		ls.emitQuiet(resolved)
+	}()
+
+	select {
+	case answer := <-pending.answer:
+		viaAnswer = true
+		return answer, true
+	case <-pending.cancelled:
+	case <-done:
+	case <-ctx.Done():
+	}
+	// An answer that raced cancellation still has to be honored: answerApproval
+	// already told its caller the decision landed, and dropping it would deny a
+	// command the user allowed. Claiming the slot here stops a later answer from
+	// reporting success into a channel nobody is left to read.
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	select {
+	case answer := <-pending.answer:
+		viaAnswer = true
+		return answer, true
+	default:
+		pending.answered = true
+		return serverapi.ApprovalAnswer{}, false
+	}
+}
+
+// cancelApprovalsLocked resolves unanswered approvals as cancelled, so nothing
+// leaves the session reporting awaiting_approval with nobody left to answer.
+// all=false is the interrupt case, which must spare requests whose asker
+// watches its own context: cancelling those would deny a detached subagent that
+// deliberately outlives the interrupted turn.
+func (ls *liveSession) cancelApprovalsLocked(all bool) {
+	for _, p := range ls.approvals {
+		if p.answered || (!all && p.selfCancels) {
+			continue
+		}
+		p.answered = true
+		close(p.cancelled)
+	}
+}
+
+// answerApproval resolves a pending approval; the first answer wins.
+func (ls *liveSession) answerApproval(id string, answer serverapi.ApprovalAnswer) error {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	pending, ok := ls.approvals[id]
+	if !ok || pending.answered {
+		return errors.New("approval not found or already answered")
+	}
+	pending.answered = true
+	// Published under the lock (the channel is buffered, so this never blocks)
+	// so a requester resolving on cancellation sees it in its final check.
+	pending.answer <- answer
+	return nil
+}
+
+func (ls *liveSession) pendingApprovals() []serverapi.ApprovalRequest {
+	ls.mu.Lock()
+	out := make([]serverapi.ApprovalRequest, 0, len(ls.approvals))
+	for _, p := range ls.approvals {
+		if !p.answered {
+			out = append(out, p.req)
+		}
+	}
+	ls.mu.Unlock()
+	// Map order would reshuffle the queue on every poll, so a UI could not tell
+	// which request is the oldest.
+	slices.SortFunc(out, func(a, b serverapi.ApprovalRequest) int {
+		if c := a.CreatedAt.Compare(b.CreatedAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Id, b.Id)
+	})
+	return out
+}
+
+// emit appends to the replay buffer and fans out to watchers, never blocking
+// on one of them.
+func (ls *liveSession) emit(ev serverapi.StreamEvent) {
+	ls.emitEvent(ev, true)
+}
+
+// emitQuiet is emit for the daemon's own housekeeping output: it must not
+// refresh the idle clock, or a lease write flapping once per half hour would
+// pin the session against eviction for the daemon's life.
+func (ls *liveSession) emitQuiet(ev serverapi.StreamEvent) {
+	ls.emitEvent(ev, false)
+}
+
+func (ls *liveSession) emitEvent(ev serverapi.StreamEvent, touch bool) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	ls.seq++
+	if touch {
+		ls.lastActive = time.Now()
+	}
+	ev.Seq = ls.seq
+	ls.events = append(ls.events, ev)
+	ls.eventBytes += eventPayloadBytes(ev)
+	for len(ls.events) > 1 && (len(ls.events) > eventBufferCap || ls.eventBytes > eventBufferBytes) {
+		ls.eventBytes -= eventPayloadBytes(ls.events[0])
+		// The backing array survives the reslice, so a dropped slot left in place
+		// keeps its payload strings reachable past the byte budget.
+		ls.events[0] = serverapi.StreamEvent{}
+		ls.events = ls.events[1:]
+	}
+	for ch := range ls.watchers {
+		select {
+		case ch <- ev:
+		default:
+			// Skipping the event instead would leave a hole in the watcher's
+			// sequence that it is never told about; closing its feed makes it
+			// reconnect with ?after=<last seq> and replay what it missed.
+			delete(ls.watchers, ch)
+			close(ch)
+		}
+	}
+}
+
+// watchSession attaches a watcher to a session whether or not this daemon is
+// hosting it. Watching is read-only, so a session that is not live is not
+// adopted: the watcher waits in the pending set and is handed over if the
+// session is later started. Both paths are resolved under the server lock so a
+// concurrent adoption cannot strand the watcher between them.
+func (s *appServer) watchSession(id string, after int64) (<-chan serverapi.StreamEvent, []serverapi.StreamEvent, func()) {
+	s.mu.Lock()
+	if ls, ok := s.sessions[id]; ok {
+		defer s.mu.Unlock()
+		return ls.watch(after)
+	}
+	// shutdownAll has already drained the pending set it swapped out; a watcher
+	// registered after that would sit in the fresh map with nothing left to
+	// adopt or close it.
+	if s.closed {
+		s.mu.Unlock()
+		ch := make(chan serverapi.StreamEvent)
+		close(ch)
+		return ch, nil, func() {}
+	}
+	ch := make(chan serverapi.StreamEvent, 256)
+	if s.pending[id] == nil {
+		s.pending[id] = map[chan serverapi.StreamEvent]int64{}
+	}
+	s.pending[id][ch] = after
+	s.mu.Unlock()
+	return ch, nil, func() {
+		s.mu.Lock()
+		if watchers, ok := s.pending[id]; ok {
+			delete(watchers, ch)
+			if len(watchers) == 0 {
+				delete(s.pending, id)
+			}
+		}
+		// A handover moved this channel onto the session and emptied the pending
+		// set, so the lookup above finds nothing; without this the watcher stays
+		// registered forever and pins the session against idle eviction.
+		ls := s.sessions[id]
+		s.mu.Unlock()
+		if ls != nil {
+			ls.mu.Lock()
+			delete(ls.watchers, ch)
+			ls.mu.Unlock()
+		}
+	}
+}
+
+// closePending closes watchers parked on a session id nothing can ever adopt,
+// so a viewer opened on a session that is then deleted learns it is gone
+// instead of holding its feed open for the daemon's life.
+func (s *appServer) closePending(id string) {
+	s.mu.Lock()
+	waiting := s.pending[id]
+	delete(s.pending, id)
+	s.mu.Unlock()
+	for ch := range waiting {
+		close(ch)
+	}
+}
+
+// adoptPendingLocked moves watchers waiting on a session id onto the session
+// now hosting it. The caller holds the server lock.
+func (s *appServer) adoptPendingLocked(ls *liveSession) {
+	waiting := s.pending[ls.id]
+	if len(waiting) == 0 {
+		return
+	}
+	delete(s.pending, ls.id)
+	ls.mu.Lock()
+	for ch, after := range waiting {
+		// Adoption emits before it registers (hook warnings, MCP notices), so
+		// without this replay a pending watcher silently never sees them. It goes
+		// through the same cursor handling as watch, or a watcher resuming an
+		// earlier generation would be handed a sequence that restarts under it with
+		// no truncation marker. A watcher too far behind to take the replay has its
+		// feed closed rather than holed, as in emit.
+		if !replayInto(ch, ls.replayFromLocked(after)) {
+			close(ch)
+			continue
+		}
+		ls.watchers[ch] = struct{}{}
+	}
+	ls.mu.Unlock()
+}
+
+// replayInto pushes buffered events onto a watcher without blocking, reporting
+// whether all of them landed.
+func replayInto(ch chan serverapi.StreamEvent, events []serverapi.StreamEvent) bool {
+	for _, ev := range events {
+		select {
+		case ch <- ev:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// replayFromLocked returns the buffered events a watcher resuming after the
+// given sequence missed. The caller holds the session lock.
+func (ls *liveSession) replayFromLocked(after int64) []serverapi.StreamEvent {
+	// A cursor outside this generation's window [seqBase+1, seq] — ahead of the
+	// high-water mark, or from an earlier generation of the same id — cannot be
+	// served contiguously: replay from the start behind a marker. The watcher is
+	// told rather than left to infer it, since a re-numbered continuation would
+	// read as events it already has (or silently skip the new generation's head).
+	// The marker echoes the cursor it answers (the types.go contract), so it
+	// carries the caller's value even when the reset discards it for replay.
+	cursor := after
+	generationReset := after > ls.seq || (after > 0 && after <= ls.seqBase)
+	if generationReset {
+		after = 0
+	}
+	var replay []serverapi.StreamEvent
+	// A cursor older than the retained window can only be served with a hole in
+	// it, which emit refuses to leave silently; say so instead so the watcher
+	// refetches rather than trusting a stream that skipped events. after=0 is no
+	// exception once the buffer has wrapped: the events before it are just as gone.
+	start := max(after, ls.seqBase)
+	if generationReset || (len(ls.events) > 0 && ls.events[0].Seq > start+1) {
+		replay = append(replay, serverapi.StreamEvent{Type: serverapi.EventReplayTruncated, Seq: cursor})
+	}
+	for _, ev := range ls.events {
+		if ev.Seq > after {
+			replay = append(replay, ev)
+		}
+	}
+	return replay
+}
+
+func (ls *liveSession) watch(after int64) (<-chan serverapi.StreamEvent, []serverapi.StreamEvent, func()) {
+	ch := make(chan serverapi.StreamEvent, 256)
+	ls.mu.Lock()
+	if ls.closed {
+		// shutdown already closed the watcher set it swapped out, so registering
+		// here would leave this watcher hanging on a channel nobody ever closes.
+		ls.mu.Unlock()
+		close(ch)
+		return ch, nil, func() {}
+	}
+	ls.lastActive = time.Now()
+	replay := ls.replayFromLocked(after)
+	ls.watchers[ch] = struct{}{}
+	ls.mu.Unlock()
+	return ch, replay, func() {
+		ls.mu.Lock()
+		delete(ls.watchers, ch)
+		ls.mu.Unlock()
+	}
+}
+
+// summary is the listing row for a session whose transcript does not exist yet:
+// the daemon writes it lazily, so until the first message the hosted agent is
+// the only source of its metadata.
+func (ls *liveSession) summary() SessionSummary {
+	return SessionSummary{
+		Id:             ls.id,
+		Model:          ls.agent.Model(),
+		Workspace:      ls.agent.workspace,
+		CreatedAt:      ls.startedAt,
+		UpdatedAt:      ls.startedAt,
+		PermissionMode: ls.agent.PermissionModeString(),
+		Effort:         ls.agent.Effort(),
+		Allocation:     ls.agent.Allocation(),
+	}
+}
+
+func (ls *liveSession) status() string {
+	// Sampled before the session lock, matching claimIdle's order (agent locks
+	// are never taken under ls.mu). A detached child still working after its
+	// parent turn ended must read as running: no other wire field surfaces it,
+	// and the idle sweep already refuses to call such a session idle.
+	busy := ls.agent != nil && ls.agent.busy()
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	for _, p := range ls.approvals {
+		if !p.answered {
+			return serverapi.SessionStatusAwaitingApproval
+		}
+	}
+	if ls.turnActive || busy {
+		return serverapi.SessionStatusRunning
+	}
+	return serverapi.SessionStatusIdle
+}
+
+func (ls *liveSession) interrupt() {
+	ls.stopWork(false, false)
+}
+
+// stopWork cancels the turn, drops the queue, and resolves approvals. all
+// spares or includes self-cancelling requests (a detached child's confirm);
+// quiet keeps the discard notice from refreshing the idle clock. Every watcher
+// was told the dropped messages were queued, so the notice is what clears
+// their queue display.
+func (ls *liveSession) stopWork(all, quiet bool) {
+	ls.mu.Lock()
+	cancel := ls.turnCancel
+	dropped := len(ls.queued)
+	ls.queued = nil
+	ls.cancelApprovalsLocked(all)
+	ls.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if dropped > 0 {
+		ev := serverapi.StreamEvent{
+			Type:    "notice",
+			Content: fmt.Sprintf("interrupted: discarded %d queued message(s)", dropped),
+		}
+		if quiet {
+			ls.emitQuiet(ev)
+		} else {
+			ls.emit(ev)
+		}
+	}
+}
+
+// abandonedApprovals reports a session pinned only by approvals nobody is left
+// to answer: unwatched, quiet past the idle window, and still awaiting one.
+func (ls *liveSession) abandonedApprovals(now time.Time) bool {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.closed || len(ls.watchers) > 0 || now.Sub(ls.lastActive) < sessionIdleTimeout {
+		return false
+	}
+	for _, p := range ls.approvals {
+		if !p.answered {
+			return true
+		}
+	}
+	return false
+}
+
+// denyForEviction resolves every pending approval as cancelled and stops the
+// turn parked on it — a detached child's included: with nobody watching, no
+// answer is ever coming. Quiet so the discard does not refresh the idle clock
+// it is clearing the way for.
+func (ls *liveSession) denyForEviction() {
+	ls.stopWork(true, true)
+}
+
+func (ls *liveSession) heartbeatLoop(ctx context.Context) {
+	defer ls.guardSession("the lease heartbeat")
+	ticker := time.NewTicker(LeaseHeartbeatInterval)
+	defer ticker.Stop()
+	warned := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			ls.mu.Lock()
+			closed := ls.closed
+			ls.mu.Unlock()
+			if closed {
+				return
+			}
+			err := ls.lease.Renew()
+			switch {
+			case err == nil:
+				warned = false
+			case errors.Is(err, errLeaseReleased):
+				return
+			case !errors.Is(err, ErrSessionLeaseHeld):
+				// A heartbeat that merely failed to write is not a takeover, and the
+				// stale window leaves several more attempts before one becomes
+				// possible; tearing the session down over a blip on the network home
+				// the lease exists for would be the worse outcome.
+				// Quiet: this is the daemon's own housekeeping, and on a share
+				// that flaps within every idle window an emit that refreshed the
+				// idle clock would pin the session against eviction forever.
+				if !warned {
+					warned = true
+					ls.emitQuiet(serverapi.StreamEvent{Type: "warning", Content: "session lease heartbeat: " + err.Error()})
+				}
+			default:
+				// Another host took the session over. This stops the session as
+				// fast as it can, but not instantly: cancelling the turn only asks
+				// its goroutine to unwind, and trailing writes (an interruption
+				// marker, an in-flight tool result) still reach a transcript the
+				// other host now owns. Closing that window means gating the appends
+				// themselves on lease ownership, in the session writer rather than
+				// here.
+				ls.emit(serverapi.StreamEvent{Type: "error", Content: err.Error()})
+				ls.interrupt()
+				ls.dropSelf(reasonLeaseLost)
+				return
+			}
+		}
+	}
+}
+
+// drop closes whichever session currently holds an id, for a caller that has
+// the id rather than the session.
+func (s *appServer) drop(id, reason string) {
+	if ls := s.get(id); ls != nil {
+		ls.dropSelf(reason)
+	}
+}
+
+// dropHoldingClaim is drop for a caller already holding the id's create claim,
+// which dropSelf would deadlock re-acquiring.
+func (s *appServer) dropHoldingClaim(id, reason string) {
+	if ls := s.get(id); ls != nil {
+		ls.dropSelfHoldingClaim(reason)
+	}
+}
+
+// guardSession turns a panic in one of the daemon's own goroutines into the
+// loss of that one session. In a `pw code` run a panic ends the user's own
+// process; here it would end every session on the machine, orphan each one's
+// MCP subprocesses, and leave their leases stale until they age out.
+//
+// It cannot cover the agent's own turn goroutine inside RunTurnStreaming, which
+// the TUI shares: guarding that is a change to the agent's crash semantics and
+// belongs with the agent, not here.
+func (ls *liveSession) guardSession(site string) {
+	r := recover()
+	if r == nil {
+		return
+	}
+	// The stack goes to stderr — the daemon's log file — not the event stream:
+	// without it a daemon-only panic can only be diagnosed by reproducing it.
+	fmt.Fprintf(os.Stderr, "session %s: %s panicked: %v\n%s", ls.id, site, r, debug.Stack())
+	ls.emit(serverapi.StreamEvent{Type: "error", Content: fmt.Sprintf("session stopped: %s panicked: %v", site, r)})
+	// The drop runs the user's SessionEnd hooks; a second panic there has no
+	// recover left above this frame and would end every session on the machine.
+	defer func() { _ = recover() }()
+	ls.dropSelf(reasonPanic)
+}
+
+// recoverDaemonGoroutine contains a panic in one of the daemon's own background
+// loops that no single session owns (store housekeeping, the idle sweep) to a
+// log line, upholding the same "a panic costs at most one session, never the
+// machine" invariant guardSession does.
+func recoverDaemonGoroutine(site string) {
+	if r := recover(); r != nil {
+		fmt.Fprintf(os.Stderr, "daemon %s panicked: %v\n%s", site, r, debug.Stack())
+	}
+}
+
+// dropSelf closes this session and deregisters it. Only this generation is
+// dropped — an evicted session is re-adopted under the same id, and dropping by
+// id alone would let a superseded generation tear down its replacement — and
+// the close is claimed while the registry is still locked, so a request that
+// took its pointer a moment earlier cannot start a turn on it while the next
+// adoption builds a second live session over the same transcript.
+func (ls *liveSession) dropSelf(reason string) {
+	// The create claim spans the teardown and the writers' unwind: teardown
+	// only cancels, so the turn and any detached children still append (an
+	// interruption marker, a last tool result), and a retrying client could
+	// otherwise build a second agent over the transcript in that window — the
+	// same-process lease bypass does not stop it.
+	release := ls.server.beginCreate(ls.id)
+	defer release()
+	ls.dropSelfHoldingClaim(reason)
+}
+
+// dropSettleWait bounds how long a drop holds the id's create claim waiting
+// for cancelled writers to unwind before re-adoption is allowed; a var so tests
+// can shorten it.
+var dropSettleWait = 5 * time.Second
+
+func (ls *liveSession) dropSelfHoldingClaim(reason string) {
+	s := ls.server
+	s.mu.Lock()
+	if s.sessions[ls.id] == ls {
+		delete(s.sessions, ls.id)
+	}
+	claimed := ls.claimClose()
+	if claimed {
+		s.noteSeqFloorLocked(ls)
+	}
+	s.mu.Unlock()
+	if !claimed {
+		return
+	}
+	// teardown itself waits out the cancelled writers before the lease goes,
+	// which also covers the delete handler's remove-after-drop.
+	ls.teardown(reason)
+}
+
+// Teardown reasons. They reach the user's SessionEnd hook verbatim, and
+// reasonIdle additionally decides whether that hook fires at all, so they are
+// named rather than spelled at each call site.
+const (
+	reasonIdle      = "idle"
+	reasonDelete    = "delete"
+	reasonLeaseLost = "lease lost"
+	reasonPanic     = "panic"
+	reasonOther     = "other"
+)
+
+// internalUnload reports whether a shutdown reason is the daemon reclaiming
+// resources rather than the user's session actually ending.
+func internalUnload(reason string) bool {
+	return reason == reasonIdle
+}
+
+// claimClose marks the session closed, reporting whether this caller won the
+// right to tear it down. It takes only the session lock, so a caller holding
+// the registry lock can close and deregister in one step.
+func (ls *liveSession) claimClose() bool {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if ls.closed {
+		return false
+	}
+	ls.closed = true
+	return true
+}
+
+// teardown releases everything the session holds; the caller has already won
+// claimClose.
+func (ls *liveSession) teardown(reason string) {
+	// Deferred unlock so a panic here leaves the lock released: guardSession's
+	// report goes through emit, which would otherwise block on it forever.
+	var cancel context.CancelFunc
+	var watchers map[chan serverapi.StreamEvent]struct{}
+	func() {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		cancel = ls.turnCancel
+		watchers = ls.watchers
+		ls.watchers = map[chan serverapi.StreamEvent]struct{}{}
+		ls.cancelApprovalsLocked(true)
+	}()
+
+	if cancel != nil {
+		cancel()
+	}
+	// Stops the heartbeat and any scheduled MCP connect retry before the agent is
+	// closed, so a retry cannot start a subprocess onto an agent nobody holds.
+	// SessionEnd hooks below deliberately run on the server context instead.
+	if ls.cancelCtx != nil {
+		ls.cancelCtx()
+	}
+	for ch := range watchers {
+		close(ch)
+	}
+	if ls.agent != nil {
+		// A detached subagent runs on a context of its own and outlives the turn
+		// that spawned it. Agent.Close only stops children when an isolated
+		// worktree needs reaping, and unlike the CLI the daemon does not exit
+		// behind this call, so nothing else stops one writing into a session the
+		// daemon has just disowned or deleted.
+		ls.agent.StopAllSubagents()
+		// Unloading a session is not the same as ending it: idle eviction
+		// re-adopts transparently, so neither half of the hook pair fires, and the
+		// mode it was running at is remembered because the transcript records none.
+		if !internalUnload(reason) {
+			fireSessionEnd(ls.server.ctx, ls.agent, reason)
+		}
+		// The mode is remembered for any unload the daemon may re-adopt, not just
+		// idle: a panic drop is retried by the messages handler in the same
+		// breath, and coming back at the user's saved default would silently
+		// widen a session created read-only. A lost lease is not remembered:
+		// the transcript belongs to the process that took it over, whose header
+		// is the truth for any later adoption, and a record nothing consumes
+		// would sit in s.unloaded for the daemon's life.
+		switch reason {
+		case reasonIdle, reasonPanic:
+			// Read live, not from what the session was built with: shift+tab, /clear,
+			// /effort, and /allocation can all move these after it starts.
+			ls.server.rememberUnload(ls.id, unloadedSession{
+				mode:         ls.agent.engine.Mode(),
+				effort:       ls.agent.Effort(),
+				allocation:   ls.agent.Allocation(),
+				sessionEnded: !internalUnload(reason),
+			})
+			// The header carries the same state across a daemon restart, which the
+			// in-memory record does not survive. Idle only: the session is settled
+			// then, while a panic or lease loss can leave writers unwinding — and a
+			// lost lease means the transcript is no longer this daemon's to write.
+			if reason == reasonIdle {
+				_ = ls.agent.saveHeaderPreservingUpdatedAt()
+			}
+		}
+		// The cancels above only ask the turn and any detached children to
+		// unwind, and their trailing appends still target this transcript. Wait
+		// for them before Close reaps their worktrees and MCP subprocesses and
+		// before the hook engine shuts down, so an unwinding tool call doesn't
+		// land on already-torn-down resources; and before the lease is released,
+		// so another process adopting cannot become the second writer.
+		ls.agent.WaitTurnsSettled(dropSettleWait)
+		_ = ls.agent.Close(context.WithoutCancel(ls.server.ctx))
+		if ls.agent.Hooks() != nil {
+			ls.agent.Hooks().Shutdown(5 * time.Second)
+		}
+	}
+	if ls.lease != nil {
+		ls.lease.Release()
+	}
+}
+
+// shutdownAll closes every hosted session, for daemon exit.
+func (s *appServer) shutdownAll(reason string) {
+	s.mu.Lock()
+	s.closed = true
+	all := make([]*liveSession, 0, len(s.sessions))
+	for _, ls := range s.sessions {
+		if ls.claimClose() {
+			all = append(all, ls)
+		}
+	}
+	s.sessions = map[string]*liveSession{}
+	// Watchers parked on a session this daemon never adopted belong to no
+	// session, so nothing else would ever close them; their connections would
+	// outlive an in-process server.
+	pending := s.pending
+	s.pending = map[string]map[chan serverapi.StreamEvent]int64{}
+	s.mu.Unlock()
+	for _, watchers := range pending {
+		for ch := range watchers {
+			close(ch)
+		}
+	}
+	// Each teardown waits on the session's hooks (up to 5s) and MCP subprocesses,
+	// and the caller is the in-flight shutdown request; serialized, a handful of
+	// sessions outlasts the client's wait for the socket to go away.
+	var wg sync.WaitGroup
+	for _, ls := range all {
+		wg.Go(func() {
+			// Teardown runs the user's SessionEnd hooks; unguarded, a panic there
+			// would kill the daemon mid-shutdown with sessions still to release.
+			defer ls.guardSession("shutdown")
+			ls.teardown(reason)
+		})
+	}
+	wg.Wait()
+}
+
+func newApprovalId() string {
+	return "ap-" + randomHex(8)
+}
+
+func askOptionsToWire(options []tui.AskOption) []serverapi.AskOption {
+	out := make([]serverapi.AskOption, len(options))
+	for i, o := range options {
+		out[i] = serverapi.AskOption{Label: o.Label, Description: o.Description}
+	}
+	return out
+}

@@ -422,7 +422,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMouse(msg)
 
 	case spinner.TickMsg:
-		if m.anyAgentRunning() || m.state == stateShellExec || m.state == stateLoadingAllocations || m.state == stateLoadingModels || m.state == stateLoadingPrompt || m.state == stateLoadingSkills {
+		if m.anyAgentRunning() || m.state == stateShellExec || m.state == stateLoadingAllocations || m.state == stateLoadingModels || m.state == stateLoadingPrompt || m.state == stateLoadingSkills || m.state == stateSwitchingSession {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			// Child actions coalesce to one reseed per tick: a busy child's
@@ -508,7 +508,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Resetting the state would orphan its channel and wedge every later
 		// prompt, so leave a live modal in place — the session state above still
 		// updates either way.
-		if m.isActive(msg.session) && !agentModalOpen(m.state) {
+		if m.isActive(msg.session) && !stateHoldsFooter(m.state) {
 			m.state = stateStreaming
 			s.turnStart = time.Now()
 			m.repaintedThisTurn = false
@@ -523,7 +523,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.activity = "responding"
 		m.appendStreamTo(s, msg.Content)
 		if m.isActive(msg.Session) {
-			if !agentModalOpen(m.state) {
+			if !stateHoldsFooter(m.state) {
 				m.state = stateStreaming
 			}
 			return m, tea.Batch(m.armTick(), readNextAgentEvent(s.events, msg.Session))
@@ -577,7 +577,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.lastTool = t
 		}
 		if m.isActive(msg.Session) {
-			if !hiddenTranscriptTool(msg.Name) && !agentModalOpen(m.state) {
+			if !hiddenTranscriptTool(msg.Name) && !stateHoldsFooter(m.state) {
 				m.state = stateToolExec
 			}
 			m.rebuild()
@@ -773,7 +773,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.isActive(msg.Session) {
 			return m, nil
 		}
-		if !agentModalOpen(m.state) {
+		if !stateHoldsFooter(m.state) {
 			m.state = stateReady
 			m.textarea.Focus()
 		}
@@ -913,6 +913,75 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		model, cmd := m.drainQueue(nil)
 		return model, tea.Batch(clearStrayWrites(), cmd)
+
+	case clearCommandResultMsg:
+		if m.state != stateSwitchingSession {
+			return m, nil
+		}
+		m.state = stateReady
+		m.textarea.Focus()
+		if msg.err != nil {
+			m.addNotice("Error: "+msg.err.Error(), errorStyle)
+			m.rebuild()
+			model, cmd := m.drainQueue(nil)
+			return model, tea.Batch(clearStrayWrites(), cmd)
+		}
+		m.resetImages()
+		m.clearSelection()
+		m.resetToRootSession(true)
+		if m.banner != "" {
+			m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
+		}
+		m.addNotice(msg.result, dimStyle)
+		m.follow = true
+		m.rebuild()
+		return m, clearStrayWrites()
+
+	case resumeSessionResultMsg:
+		if m.state != stateSwitchingSession {
+			return m, nil
+		}
+		m.state = stateReady
+		m.textarea.Focus()
+		if msg.err != nil {
+			// The outgoing turn was interrupted before the claim, but the
+			// conversation's history and view are left in place for the refused
+			// resume — only the notice is added.
+			m.addNotice("Failed to resume session: "+msg.err.Error(), errorStyle)
+			m.rebuild()
+			model, cmd := m.drainQueue(nil)
+			return model, tea.Batch(clearStrayWrites(), cmd)
+		}
+		// The claim held, so the outgoing conversation is now abandoned: reset
+		// the view without clearing the agent's children, which ResumeSession
+		// already settled (outgoing) and rehydrated (resumed).
+		m.resetToRootSession(false)
+		hist := m.agent.ConversationHistory()
+		m.inputHistory = seedFromConversation(m.inputHistory, hist)
+		m.historyIdx = len(m.inputHistory)
+		// Pending pastes belong to the previous session; drop them so recalled
+		// prompts can't attach them into this one.
+		m.resetImages()
+		m.seedImageCounter(hist)
+		m.clearSelection()
+		m.cur().items = nil
+		if m.banner != "" {
+			m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
+		}
+		m.addNotice("⏷ Resumed session — "+msg.sel.Title(), dimStyle)
+		// The resumed header restores the mode the session recorded, which can
+		// be wider than the one this run was at; the status line alone is too
+		// quiet a signal for authority the user did not just choose.
+		if cur := m.agent.PermissionModeString(); cur != msg.prevMode {
+			m.addNotice("Permission mode: "+cur+" (was "+msg.prevMode+"), restored from the resumed session", errorStyle)
+		}
+		m.seedHistory(hist)
+		// After the transcript exists, so the revived children can claim the
+		// task blocks it rebuilt from history.
+		m.populateSubagentRows()
+		m.follow = true
+		m.rebuild()
+		return m.drainQueue(nil)
 
 	case AskUserRequestMsg:
 		// A question surfacing after the turn was interrupted has no turn to
@@ -1195,8 +1264,9 @@ func (m *FSModel) scheduleAutoWake() tea.Cmd {
 // startRootContinuation runs a promptless root turn that delivers queued
 // subagent completions to the model. It needs the root idle with no draft
 // pending; while something blocks it — the root mid-turn, a half-typed root
-// draft, a modal or menu open over the root's window — the wake re-arms and
-// keeps checking, so a completion can never strand behind a transient blocker.
+// draft, a modal or menu open over the root's window, a session switch draining
+// the old conversation off the update loop — the wake re-arms and keeps
+// checking, so a completion can never strand behind a transient blocker.
 func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 	root := m.sessions[0]
 	if !root.agent.PendingSubagentWork() {
@@ -1207,8 +1277,12 @@ func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 	if rootActive {
 		draft = m.textarea.Value()
 	}
+	// stateSwitchingSession blocks regardless of which window is active: a switch
+	// runs on a background goroutine mutating the root agent's session id, and a
+	// continuation turn started here would race it onto an abandoned transcript.
 	blocked := root.events != nil || root.cancelTurn != nil ||
-		strings.TrimSpace(draft) != "" || (rootActive && m.state != stateReady)
+		strings.TrimSpace(draft) != "" || m.state == stateSwitchingSession ||
+		(rootActive && m.state != stateReady)
 	if blocked {
 		return m, m.scheduleAutoWake()
 	}
@@ -1231,14 +1305,17 @@ func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 }
 
 // resetToRootSession stops every session's turn (a child prompted via the
-// switcher runs on its own context, not the root turn's), drops the agent-side
-// child registry so retained histories are released, and collapses the switcher
-// back to the root session. Shared by /clear and /resume: both abandon the
-// current conversation's children, or their late results, switcher rows, and
-// spawn budget would leak into the next conversation.
-func (m *FSModel) resetToRootSession() {
-	m.stopAllSessions()
-	m.sessions[0].agent.ClearSubagents(m.ctx)
+// switcher runs on its own context, not the root turn's), collapses the
+// switcher back to the root session, and — when clearAgentChildren — drops the
+// agent-side child registry so retained histories are released. /clear passes
+// true; the resume path passes false, because ResumeSession has already settled
+// the outgoing children and rehydrated the resumed session's own, which a clear
+// here would tear back down.
+func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
+	m.stopAllSessions(clearAgentChildren)
+	if clearAgentChildren {
+		m.sessions[0].agent.ClearSubagents(m.ctx)
+	}
 	m.cur().items = nil
 	m.cur().streaming = nil
 	m.cur().lastTool = nil
@@ -1783,6 +1860,22 @@ func (m *FSModel) releaseTurn() {
 	}
 }
 
+// cancelOutgoingTurns interrupts every session's in-flight turn so a pending
+// session switch's WaitForTurn returns promptly instead of waiting out the whole
+// turn. The view is left intact until the switch commits (its result handler
+// runs the destructive reset), so a refused switch loses only the turn — the
+// same trade the synchronous resume path made before the switch moved off the
+// update loop.
+func (m *FSModel) cancelOutgoingTurns() {
+	for _, s := range m.sessions {
+		if s.cancelTurn != nil {
+			s.cancelTurn()
+			s.cancelTurn = nil
+		}
+		s.events = nil
+	}
+}
+
 func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	rearm := m.denyInterruptedConfirms()
 	m.releaseTurn()
@@ -1958,6 +2051,37 @@ func runSkillsCommandCmd(ctx context.Context, agent AgentRunner, args string) te
 	}
 }
 
+type clearCommandResultMsg struct {
+	result string
+	err    error
+}
+
+// runClearCommandCmd runs /clear off the update loop: it claims a fresh
+// session lease (fsync'd file I/O) and waits out detached children, either of
+// which would freeze the UI on the last painted frame.
+func runClearCommandCmd(ctx context.Context, agent AgentRunner, args string) tea.Cmd {
+	return func() tea.Msg {
+		result, err := agent.HandleSlashCommand(ctx, "clear", args)
+		return clearCommandResultMsg{result: result, err: err}
+	}
+}
+
+type resumeSessionResultMsg struct {
+	sel      SessionInfo
+	prevMode string
+	err      error
+}
+
+// runResumeSessionCmd loads the picked session off the update loop: the switch
+// waits out the outgoing conversation's turn and children and moves the lease
+// claim. resumeSelected has already cancelled the outgoing turn, so the wait is
+// bounded by its unwind rather than the whole in-flight turn.
+func runResumeSessionCmd(ctx context.Context, agent AgentRunner, sel SessionInfo, prevMode string) tea.Cmd {
+	return func() tea.Msg {
+		return resumeSessionResultMsg{sel: sel, prevMode: prevMode, err: agent.ResumeSession(ctx, sel.Id)}
+	}
+}
+
 func (s *agentSession) releaseCompact() {
 	if s.compactCancel != nil {
 		s.compactCancel()
@@ -2115,23 +2239,19 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m, tea.Batch(m.spinner.Tick, runCompactCommandCmd(ctx, target.agent, cmdArgs, target.id, target.compaction))
 		}
+		if cmdName == "clear" {
+			// Clearing claims a fresh session lease and waits out detached
+			// children; run it off the update loop like /compact, or the UI
+			// freezes on the last painted frame until they unwind.
+			m.textarea.Blur()
+			m.state = stateSwitchingSession
+			return m, tea.Batch(m.spinner.Tick, runClearCommandCmd(m.ctx, target.agent, cmdArgs))
+		}
 		result, err := target.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 		if err != nil {
 			m.addNotice("Error: "+err.Error(), errorStyle)
 			m.rebuild()
 			return m, nil
-		}
-		if cmdName == "clear" {
-			m.resetImages()
-			m.clearSelection()
-			m.resetToRootSession()
-			if m.banner != "" {
-				m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
-			}
-			m.addNotice(result, dimStyle)
-			m.follow = true
-			m.rebuild()
-			return m, clearStrayWrites()
 		}
 		m.agent.RecordCommandOutput(cmdName, cmdArgs, result)
 		m.addNotice(result, lipgloss.NewStyle())

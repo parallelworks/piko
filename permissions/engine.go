@@ -43,6 +43,10 @@ func CapabilityFor(tool string) Capability {
 	}
 }
 
+// RemoteCeiling is the widest authority a remotely-driven turn may exercise;
+// the daemon's route-level ceiling answers to the same value.
+const RemoteCeiling = ModeAcceptEdits
+
 // Engine decides whether a tool call is permitted under the current mode.
 // mode and allow are atomic: written from the TUI goroutine, read during tool
 // decisions on the turn goroutine.
@@ -56,7 +60,21 @@ type Engine struct {
 	ceiling atomic.Int32
 	// skill allowed-tools; only suppress the accept-edits shell confirm, never lift a mode ceiling
 	skillAllow *Allowlist
+	// remoteTurn applies RemoteCeiling to every decision: standing grants (the
+	// session allowlist, skill allowed-tools) stop pre-approving and fall
+	// through to the mode's own confirm path, and the mode is clamped. The
+	// daemon flips it per turn on a session's engine and pins it at spawn on a
+	// child of a remote turn, so the grants a local user saved never execute on
+	// a remote origin's behalf without an approval round-trip.
+	remoteTurn atomic.Bool
 }
+
+// SetRemoteTurn records whether the turn now driving this engine originated
+// from a remote client.
+func (e *Engine) SetRemoteTurn(v bool) { e.remoteTurn.Store(v) }
+
+// RemoteTurn reports whether decisions are currently made for a remote origin.
+func (e *Engine) RemoteTurn() bool { return e.remoteTurn.Load() }
 
 // Follow makes this engine resolve its mode from parent at decision time,
 // never exceeding ceiling. A followed engine's own SetMode adjusts the
@@ -180,6 +198,10 @@ func (e *Engine) planGated() bool {
 
 func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 	mode := e.Mode()
+	remote := e.remoteTurn.Load()
+	if remote {
+		mode = Clamp(mode, RemoteCeiling)
+	}
 
 	// Plan mode's hard constraints (mutating Bash denied even if allowlisted) take precedence over the allowlist.
 	if mode == ModePlan {
@@ -195,8 +217,10 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 		}
 	}
 
-	// An allowlist match pre-approves the call in any non-plan mode.
-	if e.Allowlist().Matches(tool, args) {
+	// An allowlist match pre-approves the call in any non-plan mode — except on
+	// a remote turn: the saved rules are the local user's standing authority,
+	// and a remote origin gets the confirm path instead of inheriting them.
+	if !remote && e.Allowlist().Matches(tool, args) {
 		return Decision{Allow: true}
 	}
 
@@ -218,8 +242,10 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 		case CapRead, CapEdit:
 			return Decision{Allow: true}
 		case CapBash:
-			// Skill allowed-tools suppress the confirmation; otherwise Bash prompts.
-			if e.skillAllow.Matches(tool, args) {
+			// Skill allowed-tools suppress the confirmation; otherwise Bash
+			// prompts. Not on a remote turn: a grant staged by a remote skill
+			// invocation must still round-trip an approval.
+			if !remote && e.skillAllow.Matches(tool, args) {
 				return Decision{Allow: true}
 			}
 			return Decision{Allow: true, NeedsConfirm: true, Reason: "shell command"}

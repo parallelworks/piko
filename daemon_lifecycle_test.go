@@ -1,0 +1,122 @@
+package code
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/paths"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// setShortStateDir points XDG_STATE_HOME at the shortest temp dir available:
+// the socket path must fit sun_path, and the TMPDIR that t.TempDir builds on
+// is long enough on macOS to push it over.
+func setShortStateDir(t *testing.T) {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "pw")
+	if err != nil {
+		if dir, err = os.MkdirTemp("", "pw"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Setenv("XDG_STATE_HOME", dir)
+}
+
+// The socket lock is the daemon's liveness signal: held from before the bind
+// until after every session is torn down, so `daemon stop` and a successor's
+// stale-socket pass wait out SessionEnd hooks and lease releases rather than
+// racing them. Waiting on the socket alone reports success the moment the
+// listener closes, which is before teardown even starts.
+func TestServeHoldsSocketLockUntilShutdownComplete(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	socketPath, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	served := make(chan error, 1)
+	go func() { served <- s.serve(ctx) }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !socketAccepting(t.Context()) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !socketAccepting(t.Context()) {
+		t.Fatal("daemon never started serving")
+	}
+	if held, err := paths.ProbeFileLock(socketPath); err != nil || !held {
+		t.Fatalf("a serving daemon must hold its socket lock (held=%v err=%v)", held, err)
+	}
+	if daemonFullyStopped(t.Context()) {
+		t.Fatal("a serving daemon must not read as stopped")
+	}
+
+	// A hosted session gives the shutdown real teardown work — a lease that
+	// must be released before the lock frees.
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
+		Workspace: t.TempDir(), Model: "o:p/m",
+	}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+	select {
+	case err := <-served:
+		if err != nil {
+			t.Fatalf("serve: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve never returned after shutdown")
+	}
+	// The lock frees only after shutdownAll, so at this point the session's
+	// lease must already be gone: a `stop` unblocked by the lock can never see
+	// a leftover live lease.
+	if _, ok := ReadSessionLease(ls.id); ok {
+		t.Error("the session's lease must be released before the lock frees")
+	}
+	if held, err := paths.ProbeFileLock(socketPath); err != nil || held {
+		t.Fatalf("the lock must be free once teardown completes (held=%v err=%v)", held, err)
+	}
+	if !daemonFullyStopped(t.Context()) {
+		t.Fatal("a fully stopped daemon must read as stopped")
+	}
+}
+
+// stop's wait must key on the daemon's socket lock, not just the socket: the
+// listener unlinks at the start of shutdown while sessions are still tearing
+// down, and returning then lets `stop && start` overlap the two daemons.
+func TestAwaitDaemonExitWaitsForTeardown(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	socketPath, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+
+	old := daemonExitWait
+	daemonExitWait = 500 * time.Millisecond
+	t.Cleanup(func() { daemonExitWait = old })
+
+	// Socket gone, lock held: a daemon mid-teardown.
+	unlock, err := paths.AcquireFileLock(socketPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := awaitDaemonExit(t.Context()); err == nil {
+		t.Fatal("stop must not report success while the daemon still holds its lock")
+	}
+
+	unlock()
+	if err := awaitDaemonExit(t.Context()); err != nil {
+		t.Fatalf("stop should succeed once the lock is released: %v", err)
+	}
+}

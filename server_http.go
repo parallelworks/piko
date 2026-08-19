@@ -1,0 +1,901 @@
+package code
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humachi"
+	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/websocket"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/internal/paths"
+)
+
+// remoteCeiling is the highest permission mode a remote origin may drive until
+// the sandbox epic lifts it. A request is remote when it carries the X-PW-User
+// header, which ingress injects from verified platform identity: its presence,
+// not its value, is what demotes the request (see the RemoteUser input fields).
+//
+// That signal is sound only while the sole way to reach this server is the
+// 0600 Unix socket, where every caller is already the owning user. Exposing the
+// daemon through the platform tunnel MUST NOT simply forward to that socket:
+// omitting the header would then read as local and escape the ceiling. Remote
+// traffic needs its own listener whose connections are remote by construction,
+// with ingress stripping any client-supplied X-PW-User before injecting its
+// own. Treat this as a gate on the tunnel work, not a detail of it.
+const remoteCeiling = permissions.RemoteCeiling
+
+// aboveRemoteCeiling is the one spelling of the ceiling predicate; every route
+// that refuses or clamps remote drive answers to it.
+func aboveRemoteCeiling(mode permissions.Mode) bool {
+	return permissions.Clamp(mode, remoteCeiling) != mode
+}
+
+// maxUnixSocketPath is the longest bindable socket path: sun_path holds 104
+// bytes on macOS (108 on Linux) and must include the terminating NUL.
+const maxUnixSocketPath = 103
+
+// renameTurnWait bounds how long a rename waits for an in-flight turn to settle
+// before reporting the session busy.
+const renameTurnWait = 2 * time.Second
+
+// DaemonSocketPath returns the app-server's Unix socket path. Binding past the
+// kernel's sun_path limit fails as a bare "invalid argument", so refuse early
+// with a real explanation.
+//
+// The name carries the hostname because the state dir can be a cluster home
+// shared across login nodes: a unix socket file only connects on the host that
+// bound it, so with one shared name a second node reads the first's live socket
+// as stale, unlinks it, and both daemons end up writing one session store.
+func DaemonSocketPath() (string, error) {
+	base, err := paths.StateDir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(base, "code-"+stateHostname()+".sock")
+	if len(path) > maxUnixSocketPath {
+		return "", fmt.Errorf("socket path %q exceeds the unix socket path limit; set XDG_STATE_HOME to a shorter path", path)
+	}
+	return path, nil
+}
+
+// stateHostname names per-host state files (socket, daemon log); a hostless
+// machine gets one stable fallback so the two always agree.
+func stateHostname() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return "local"
+	}
+	return host
+}
+
+func (s *appServer) handler() http.Handler {
+	router := chi.NewRouter()
+	config := huma.DefaultConfig("pw code app-server", s.version)
+	config.DocsPath = ""
+	api := humachi.New(router, config)
+	s.registerRoutes(api)
+	router.Get("/v1/sessions/{id}/events", s.handleEventsWS)
+	return router
+}
+
+type sessionIdPath struct {
+	Id string `path:"id"`
+}
+
+func (s *appServer) registerRoutes(api huma.API) {
+	huma.Get(api, "/v1/status", func(ctx context.Context, _ *struct{}) (*statusOutput, error) {
+		s.mu.Lock()
+		count := len(s.sessions)
+		s.mu.Unlock()
+		return &statusOutput{Body: serverapi.Status{
+			ProtocolVersion: serverapi.ProtocolVersion,
+			Version:         s.version,
+			Pid:             os.Getpid(),
+			Hostname:        s.hostname,
+			Sessions:        count,
+		}}, nil
+	})
+
+	huma.Get(api, "/v1/sessions", func(ctx context.Context, _ *struct{}) (*sessionsOutput, error) {
+		summaries, leases, err := ListSessionsAndLeases()
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// One snapshot of the registry serves every row; looking each id up again
+		// would relock the server for each session in the store.
+		s.mu.Lock()
+		live := maps.Clone(s.sessions)
+		s.mu.Unlock()
+
+		out := make([]serverapi.Session, 0, len(summaries))
+		seen := make(map[string]bool, len(summaries))
+		for _, sum := range summaries {
+			seen[sum.Id] = true
+			out = append(out, s.wireSession(sum, live[sum.Id], leases[sum.Id]))
+		}
+		// Live sessions write their transcript lazily; a just-created one has
+		// no file yet but must still be listed.
+		appended := false
+		for id, ls := range live {
+			if !seen[id] {
+				out = append(out, s.wireSession(ls.summary(), ls, leases[id]))
+				appended = true
+			}
+		}
+		// ListSessions already sorted; re-sort only when a row landed outside it,
+		// or the newest sessions would trail the list in map order.
+		if appended {
+			slices.SortFunc(out, func(a, b serverapi.Session) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+		}
+		return &sessionsOutput{Body: out}, nil
+	})
+
+	huma.Post(api, "/v1/sessions", func(ctx context.Context, input *createSessionInput) (*createSessionOutput, error) {
+		id := NewSessionId()
+		ls, err := s.createSession(id, input.Body, false, input.RemoteUser != "")
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// On a refused prompt the caller never learns this id, so nothing would
+		// ever release the agent, its MCP subprocesses, and the lease it just
+		// took — nor delete the header createSession already wrote, which
+		// retention off (the default) would otherwise keep forever.
+		discard := func() {
+			s.drop(id, reasonOther)
+			_ = deleteSession(id)
+		}
+		if input.Body.Prompt != "" {
+			prompt, err := ls.resolveUserPrompt(ctx, input.Body.Prompt, input.RemoteUser != "")
+			if err != nil {
+				discard()
+				return nil, mapSessionErr(fmt.Errorf("%w: %w", errInvalidRequest, err))
+			}
+			if _, err := ls.submit(prompt); err != nil {
+				discard()
+				return nil, mapSessionErr(err)
+			}
+		}
+		detail, err := s.sessionDetail(id)
+		if err != nil {
+			// The session itself is healthy — only the metadata read failed, and
+			// the first turn may already be running. Destroying in-flight work
+			// over a read blip would be worse than answering from the hosted
+			// agent's own state. History stays non-nil: every other path
+			// serializes an array, and a client indexes into it.
+			detail = &serverapi.SessionDetail{
+				Session: s.wireSession(ls.summary(), ls, nil),
+				History: []serverapi.HistoryItem{},
+			}
+		}
+		// The turn goroutine stages the user message after hook dispatch, so a
+		// detail read this early almost never carries the prompt just submitted;
+		// a client rendering the response would show an empty conversation.
+		if input.Body.Prompt != "" && len(detail.History) == 0 {
+			detail.History = append(detail.History, serverapi.HistoryItem{Kind: "user", Text: input.Body.Prompt})
+		}
+		return &createSessionOutput{Body: *detail}, nil
+	})
+
+	huma.Get(api, "/v1/sessions/{id}", func(ctx context.Context, input *sessionIdPath) (*sessionDetailOutput, error) {
+		detail, err := s.sessionDetail(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		return &sessionDetailOutput{Body: *detail}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/messages", func(ctx context.Context, input *messageInput) (*messageOutput, error) {
+		remote := input.RemoteUser != ""
+		// A message can land on a session the idle sweep is unloading in the same
+		// instant. That session is re-adoptable immediately, so one retry turns a
+		// conflict the caller can do nothing about into the adoption it asked for.
+		for attempt := range 2 {
+			ls, err := s.ensureLive(input.Id, input.Body.Workspace, remote)
+			if err != nil {
+				return nil, mapSessionErr(err)
+			}
+			if err := ls.refuseRemoteDrive(remote); err != nil {
+				return nil, mapSessionErr(err)
+			}
+			prompt, err := ls.resolveUserPrompt(ctx, input.Body.Text, remote)
+			if err != nil {
+				return nil, mapSessionErr(fmt.Errorf("%w: %w", errInvalidRequest, err))
+			}
+			queued, err := ls.submit(prompt)
+			if errors.Is(err, errSessionClosed) && attempt == 0 {
+				continue
+			}
+			if err != nil {
+				return nil, mapSessionErr(err)
+			}
+			return &messageOutput{Body: serverapi.MessageResponse{Queued: queued}}, nil
+		}
+		return nil, mapSessionErr(errSessionClosed)
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/interrupt", func(ctx context.Context, input *sessionIdPath) (*struct{}, error) {
+		ls := s.get(input.Id)
+		if ls == nil {
+			return nil, huma.Error404NotFound("session is not live")
+		}
+		// Deliberately not subject to the remote ceiling: interrupting only ever
+		// stops work, and the worst session to be unable to stop from the web is
+		// exactly the one running above the ceiling.
+		ls.interrupt()
+		return &struct{}{}, nil
+	})
+
+	// Rename and fork stay outside the remote ceiling on purpose: neither runs
+	// the agent nor destroys anything, so they are the verified owner labelling
+	// and copying their own store, which the web UI has to be able to do.
+	huma.Post(api, "/v1/sessions/{id}/rename", func(ctx context.Context, input *renameInput) (*struct{}, error) {
+		if err := checkSessionId(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// A blank name marks a header-only session hidden, vanishing it from the
+		// listing while its id stays live; the TUI's own rename refuses the same.
+		name := strings.TrimSpace(input.Body.Name)
+		if name == "" {
+			return nil, mapSessionErr(fmt.Errorf("%w: name must not be empty", errInvalidRequest))
+		}
+		// Held for the whole rename, as in delete: an adoption already in flight
+		// has loaded the header but not registered its session, so without this the
+		// on-disk path below would look like the right one and the adopted agent
+		// would then clobber the new name with its cached header on the next turn.
+		release := s.beginCreate(input.Id)
+		defer release()
+		if err := requireNotLiveElsewhere(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// A session hosted here caches its header in memory and rewrites it at the
+		// end of every turn, so a direct on-disk rename is clobbered by the next
+		// one; the agent's own path renames in memory too. The wait is bounded
+		// because a turn parked on an unanswered approval would otherwise hang
+		// this request with no way for the caller to give up.
+		if ls := s.get(input.Id); ls != nil {
+			if err := ls.rename(name); err != nil {
+				if errors.Is(err, ErrTurnBusy) {
+					return nil, huma.Error409Conflict("session is mid-turn; retry once it settles")
+				}
+				return nil, mapSessionErr(err)
+			}
+			return &struct{}{}, nil
+		}
+		if exists, err := sessionFileExists(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		} else if !exists {
+			return nil, huma.Error404NotFound("session not found")
+		}
+		if err := RenameSession(input.Id, name); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &struct{}{}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/fork", func(ctx context.Context, input *sessionIdPath) (*forkOutput, error) {
+		if err := checkSessionId(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// Held like rename and delete: a delete or eviction finishing mid-fork
+		// would otherwise interleave with the multi-step copy, producing a fork
+		// with messages but a missing or partial subagent tree.
+		release := s.beginCreate(input.Id)
+		defer release()
+		// A live holder elsewhere is still appending to the transcript and
+		// subagent tree the copy walks, so the fork would tear against it.
+		if err := requireNotLiveElsewhere(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// A session hosted here can be mid-turn for the same reason. Waiting the
+		// agent out is only a sample — the turn slot frees before the next queued
+		// message starts, and a fresh message can land mid-copy — so beginFork
+		// takes the verdict under the session lock and holds new turns off (they
+		// queue) until the copy is done.
+		if ls := s.get(input.Id); ls != nil && ls.agent != nil {
+			if err := ls.beginFork(); err != nil {
+				if errors.Is(err, ErrTurnBusy) {
+					return nil, huma.Error409Conflict("session is mid-turn; retry once it settles")
+				}
+				return nil, mapSessionErr(err)
+			}
+			defer ls.endFork()
+		}
+		id, err := forkSavedSession(input.Id)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &forkOutput{Body: serverapi.ForkResponse{Id: id}}, nil
+	})
+
+	huma.Delete(api, "/v1/sessions/{id}", func(ctx context.Context, input *deleteInput) (*struct{}, error) {
+		if err := checkSessionId(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// Held for the whole delete: an adoption already in flight has not
+		// registered its session yet, so without this it would finish against the
+		// transcript this deletes and resurrect the session as a live agent
+		// writing a fresh one.
+		release := s.beginCreate(input.Id)
+		defer release()
+		// Destroying a session is strictly wider than sending it a turn, so it is
+		// subject to the same ceiling.
+		ls := s.get(input.Id)
+		if ls != nil {
+			if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+				return nil, mapSessionErr(err)
+			}
+		} else if input.RemoteUser != "" {
+			// An evicted session keeps its owner's mode in the unload record, and
+			// across a daemon restart only in the header; without both checks a
+			// session that refuses remote drive while live becomes remotely
+			// deletable the moment the idle sweep unloads it or the daemon restarts.
+			// A header written after the unload outranks the record, exactly as in
+			// createSession: it is another process's fresher word on the mode.
+			mode, updatedAt, recorded := recordedSessionMode(input.Id)
+			if prev, ok := s.peekUnload(input.Id); ok && (!recorded || !updatedAt.After(prev.at)) {
+				mode, recorded = prev.mode, true
+			}
+			if recorded && aboveRemoteCeiling(mode) {
+				return nil, mapSessionErr(fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode))
+			}
+		}
+		// Refuse before tearing anything down: a lease this daemon holds reads as
+		// its own, so this rejects only foreign holders, and a delete that is
+		// going to be refused must not first destroy the session running here.
+		if err := requireNotLiveElsewhere(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// Resolved before the teardown so an unknown id still 404s without one:
+		// a hosted session writes its transcript lazily, so a just-created one is
+		// real with no file yet, and reporting "not found" after destroying it
+		// would be both wrong and untrue.
+		exists, err := sessionFileExists(input.Id)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if !exists && ls == nil {
+			return nil, huma.Error404NotFound("session not found")
+		}
+		// The drop waits out the cancelled writers before returning; without that
+		// their trailing appends (an interruption marker, a child's last tool
+		// result) would recreate (O_CREATE + MkdirAll) the very files this
+		// handler is about to remove, leaving a headerless ghost no route can adopt.
+		s.dropHoldingClaim(input.Id, reasonDelete)
+		// Nothing re-adopts a deleted session, so the state its eviction parked
+		// for the next adoption would otherwise sit there for the daemon's life,
+		// and a viewer parked on the id would hold its feed open just as long.
+		s.forgetUnload(input.Id)
+		delErr := deleteSession(input.Id)
+		// After the files are gone, so a watcher registering between the delete
+		// and this close fails its own existence re-check instead of parking on
+		// an id nothing will ever adopt.
+		s.closePending(input.Id)
+		if delErr != nil && !errors.Is(delErr, errSessionNotFound) {
+			return nil, mapSessionErr(delErr)
+		}
+		return &struct{}{}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/approvals/{approvalId}", func(ctx context.Context, input *approvalInput) (*struct{}, error) {
+		ls := s.get(input.Id)
+		if ls == nil {
+			return nil, huma.Error404NotFound("session is not live")
+		}
+		// Answering an approval authorizes the action it guards, so it is subject
+		// to the same ceiling as sending a turn.
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// AllowDir mints a standing directory grant that outlives this approval;
+		// a remote answer keeps the one-shot allow but never the grant, matching
+		// how the engine withholds the saved allowlist from remote turns.
+		if input.RemoteUser != "" {
+			input.Body.AllowDir = false
+		}
+		if err := ls.answerApproval(input.ApprovalId, input.Body); err != nil {
+			return nil, huma.Error409Conflict(err.Error())
+		}
+		return &struct{}{}, nil
+	})
+
+	huma.Post(api, "/v1/shutdown", func(ctx context.Context, input *shutdownInput) (*struct{}, error) {
+		// Stopping the daemon takes every session on this machine down with it,
+		// which is strictly more than the widest thing a remote origin may drive.
+		if input.RemoteUser != "" {
+			return nil, huma.Error403Forbidden("the daemon can only be stopped from the machine hosting it")
+		}
+		// A nil cancel means this handler was mounted without serve owning the
+		// lifecycle; `go nil()` panics on its own goroutine and takes the daemon down.
+		cancel := s.requestShutdown
+		if cancel == nil {
+			return nil, errors.New("this server does not own its lifecycle")
+		}
+		go cancel()
+		return &struct{}{}, nil
+	})
+}
+
+type statusOutput struct {
+	Body serverapi.Status
+}
+type sessionsOutput struct {
+	Body []serverapi.Session
+}
+type createSessionInput struct {
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.CreateSessionRequest
+}
+type createSessionOutput struct {
+	Body serverapi.SessionDetail
+}
+type sessionDetailOutput struct {
+	Body serverapi.SessionDetail
+}
+type messageInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.MessageRequest
+}
+type messageOutput struct {
+	Body serverapi.MessageResponse
+}
+type renameInput struct {
+	Id   string `path:"id"`
+	Body serverapi.RenameRequest
+}
+type deleteInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+}
+type shutdownInput struct {
+	RemoteUser string `header:"X-PW-User"`
+}
+type forkOutput struct {
+	Body serverapi.ForkResponse
+}
+type approvalInput struct {
+	Id         string `path:"id"`
+	ApprovalId string `path:"approvalId"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.ApprovalAnswer
+}
+
+func mapSessionErr(err error) error {
+	switch {
+	case errors.Is(err, errSessionNotFound):
+		return huma.Error404NotFound("session not found")
+	case errors.Is(err, errInvalidSessionId), errors.Is(err, errInvalidRequest):
+		return huma.Error422UnprocessableEntity(err.Error())
+	case errors.Is(err, ErrSessionLeaseHeld), errors.Is(err, errSessionClosed):
+		return huma.Error409Conflict(err.Error())
+	case errors.Is(err, errQueueFull):
+		return huma.Error429TooManyRequests(err.Error())
+	case errors.Is(err, errRemoteBypass), errors.Is(err, errRemoteAboveCeiling):
+		return huma.Error403Forbidden(err.Error())
+	// A torn first write leaves a transcript with no header: a caller problem
+	// with one remedy, not a store failure to answer 500 with forever.
+	case errors.Is(err, errNoSessionHeader):
+		return huma.Error422UnprocessableEntity("session transcript is corrupt (no header); delete the session to recover")
+	}
+	// A filesystem error from the store carries its absolute path, which reaches
+	// the caller verbatim as the 500 body — including a remote one once the
+	// tunnel lands.
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return huma.Error500InternalServerError("cannot read the session store")
+	}
+	return err
+}
+
+// wireSession renders one listing row. ls is the session's hosted instance and
+// lease its on-disk claim, both resolved by the caller so a listing pays one
+// registry snapshot and one lease pass rather than a lookup per row.
+func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *SessionLease) serverapi.Session {
+	out := serverapi.Session{
+		Id: sum.Id, Name: sum.Name, Model: sum.Model, Workspace: sum.Workspace,
+		CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
+		Messages: sum.Messages, Preview: sum.Preview,
+		PermissionMode: sum.PermissionMode, Effort: sum.Effort, Allocation: sum.Allocation,
+		Status: serverapi.SessionStatusIdle,
+	}
+	if ls != nil {
+		out.Status = ls.status()
+		out.LiveHost = s.hostname
+		// Live values, not the header's: the ceiling clamp, the unload record,
+		// and a model resolved at adoption are applied in memory, and the caller
+		// must see what actually runs.
+		if ls.agent != nil {
+			out.Model = ls.agent.Model()
+			out.Workspace = ls.agent.workspace
+			out.PermissionMode = ls.agent.PermissionModeString()
+			out.Effort = ls.agent.Effort()
+			out.Allocation = ls.agent.Allocation()
+		}
+		return out
+	}
+	// A fresh lease this process holds with no registered session is a create or
+	// teardown in flight right here, not a session live somewhere else; reporting
+	// live_elsewhere with this daemon's own hostname would send the client to the
+	// machine it is already talking to. An empty Host is leasesIn's sentinel for
+	// a lease file that could not be read: that fail-closed default belongs to
+	// the deletion sweeps, and rendering it here would mark an idle session
+	// live_elsewhere with no host to go to over one transient read blip.
+	if lease != nil && lease.Host != "" && !lease.staleFor(s.hostname) && !lease.sameProcess() {
+		out.Status = serverapi.SessionStatusLiveElsewhere
+		out.LiveHost = lease.Host
+	}
+	return out
+}
+
+func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
+	if err := checkSessionId(id); err != nil {
+		return nil, mapSessionErr(err)
+	}
+	ls := s.get(id)
+	var summary SessionSummary
+	var entries []SessionMessage
+	if ls != nil {
+		// A hosted session serves its history from memory, so parsing the
+		// transcript would buy only the summary — which the listing index
+		// already caches, keyed on the file's size and mtime. Nothing is written
+		// back: this session's transcript moves every turn, so the entry would be
+		// stale before the next poll reads it and the write is pure cost on the
+		// busiest sessions.
+		cached, err := cachedSummary(id)
+		switch {
+		case err == nil:
+			summary = cached
+		case errors.Is(err, os.ErrNotExist):
+			summary = ls.summary()
+		default:
+			return nil, mapSessionErr(err)
+		}
+	} else {
+		// One parse serves both the summary and the history; transcripts hold
+		// full message bodies, so reading them twice per request is not free.
+		session, parsed, _, hasContent, err := loadSessionEntries(id)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return nil, mapSessionErr(err)
+			}
+			return nil, huma.Error404NotFound("session not found")
+		}
+		entries = parsed
+		summary, _ = summarizeEntries(session, parsed, hasContent)
+	}
+	var lease *SessionLease
+	if ls == nil {
+		lease, _ = ReadSessionLease(id)
+	}
+	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease)}
+	if ls != nil {
+		detail.History = historyToWire(ls.agent.ConversationHistory())
+		detail.Approvals = ls.pendingApprovals()
+		return detail, nil
+	}
+	detail.History = historyToWire(messagesToHistory(entriesToMessages(entries)))
+	return detail, nil
+}
+
+func historyToWire(items []tui.HistoryItem) []serverapi.HistoryItem {
+	out := make([]serverapi.HistoryItem, len(items))
+	for i, item := range items {
+		out[i] = serverapi.HistoryItem{
+			Kind: item.Kind, Text: item.Text,
+			ToolName: item.ToolName, ToolArgs: item.ToolArgs, FromMain: item.FromMain,
+		}
+	}
+	return out
+}
+
+// wsWriteTimeout bounds one event write; it is generous because a watcher may
+// be reached over the platform tunnel, not just the local socket.
+const wsWriteTimeout = 30 * time.Second
+
+// A watcher reached over the tunnel can die without closing the connection, and
+// an idle session never writes, so nothing would fail: the read side would park
+// forever holding a registration that pins the session against eviction.
+const (
+	wsPingInterval = 30 * time.Second
+	wsReadTimeout  = 90 * time.Second
+	// wsReadLimit bounds a client frame. Answers arrive over REST, so the read
+	// side exists only to notice a disconnect and any payload at all is already
+	// unexpected; without a limit one frame is buffered whole in daemon memory.
+	wsReadLimit = 4 << 10
+)
+
+var wsUpgrader = websocket.Upgrader{
+	ReadBufferSize:  32 * 1024,
+	WriteBufferSize: 32 * 1024,
+	// The socket is reachable only by the owning user (0600 unix socket or the
+	// authenticated platform tunnel), so browser-origin checks don't apply.
+	CheckOrigin: func(*http.Request) bool { return true },
+}
+
+// writeStatusError renders an error on a plain http.ResponseWriter with the
+// status mapSessionErr assigns, so the websocket route classifies (and
+// sanitizes) errors exactly like the huma handlers.
+func writeStatusError(w http.ResponseWriter, err error) {
+	err = mapSessionErr(err)
+	status := http.StatusInternalServerError
+	var se huma.StatusError
+	if errors.As(err, &se) {
+		status = se.GetStatus()
+	}
+	http.Error(w, err.Error(), status)
+}
+
+func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	if err := checkSessionId(id); err != nil {
+		writeStatusError(w, err)
+		return
+	}
+	if s.get(id) == nil {
+		exists, err := sessionFileExists(id)
+		if err != nil {
+			writeStatusError(w, err)
+			return
+		}
+		if !exists {
+			writeStatusError(w, errSessionNotFound)
+			return
+		}
+	}
+	var after int64
+	if v := r.URL.Query().Get("after"); v != "" {
+		// Swallowing a bad cursor as 0 replays the whole buffer, which a client
+		// tracking sequence numbers reads as a stream it can trust.
+		parsed, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || parsed < 0 {
+			http.Error(w, "invalid after cursor", http.StatusUnprocessableEntity)
+			return
+		}
+		after = parsed
+	}
+
+	conn, err := wsUpgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+
+	events, replay, unwatch := s.watchSession(id, after)
+	defer unwatch()
+	// Re-checked after registering: a delete can land between the existence check
+	// above and the registration, and its closePending pass cannot see a watcher
+	// that was not yet parked — which would leave this feed open on an id nothing
+	// will ever adopt, for as long as the client keeps the tab open.
+	if s.get(id) == nil {
+		if exists, err := sessionFileExists(id); err != nil || !exists {
+			return
+		}
+	}
+	// A reader that stops draining its socket would otherwise park this goroutine
+	// in WriteJSON forever, holding the watcher registration that keeps the
+	// session from being evicted.
+	writeEvent := func(ev serverapi.StreamEvent) bool {
+		if conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout)) != nil {
+			return false
+		}
+		return conn.WriteJSON(ev) == nil
+	}
+	// A session another live process holds can produce nothing on this feed
+	// until that holder exits and something adopts it here, so the parked
+	// watcher is told once instead of left to read silence as idleness. Written
+	// straight to the conn, not the buffer, so it never perturbs the Seq cursor.
+	if s.get(id) == nil {
+		if lease, ok := ReadSessionLease(id); ok && !lease.staleFor(s.hostname) && !lease.sameProcess() {
+			if !writeEvent(serverapi.StreamEvent{
+				Type:    "notice",
+				Content: fmt.Sprintf("session is live on %s (pid %d); this feed stays quiet unless this daemon adopts it", lease.Host, lease.Pid),
+			}) {
+				return
+			}
+		}
+	}
+	for _, ev := range replay {
+		if !writeEvent(ev) {
+			return
+		}
+	}
+	// Reads only surface client disconnects; answers arrive over REST. net/http
+	// stops tracking a hijacked connection, so this read is the only signal that
+	// the client went away; without it an idle session leaks this goroutine and
+	// its watcher registration forever.
+	conn.SetReadLimit(wsReadLimit)
+	if conn.SetReadDeadline(time.Now().Add(wsReadTimeout)) != nil {
+		return
+	}
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(wsReadTimeout))
+	})
+	disconnected := make(chan struct{})
+	go func() {
+		defer close(disconnected)
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}()
+	ping := time.NewTicker(wsPingInterval)
+	defer ping.Stop()
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				return
+			}
+			if !writeEvent(ev) {
+				return
+			}
+		case <-ping.C:
+			if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteTimeout)) != nil {
+				return
+			}
+			// A session deleted by another process never triggers this daemon's
+			// closePending, so a parked watcher re-checks the store itself
+			// rather than holding its feed open on an id nothing can ever adopt.
+			if s.get(id) == nil {
+				if exists, err := sessionFileExists(id); err == nil && !exists {
+					return
+				}
+			}
+		case <-disconnected:
+			return
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+// acquireSocketLock waits out a predecessor still tearing its sessions down:
+// the previous daemon holds the lock for up to daemonExitWait after its socket
+// disappears, longer than the lock helper's own retry budget, and `stop &&
+// start` is the documented flow. A probe that finds the lock free is a
+// predecessor that released between the acquire giving up and the probe — the
+// retry then wins it; only a probe that itself fails surfaces the acquire
+// error at once.
+func acquireSocketLock(ctx context.Context, socketPath string) (func(), error) {
+	deadline := time.Now().Add(daemonExitWait)
+	for {
+		unlock, err := paths.AcquireFileLock(socketPath)
+		if err == nil {
+			return unlock, nil
+		}
+		if _, probeErr := paths.ProbeFileLock(socketPath); probeErr != nil || ctx.Err() != nil || time.Now().After(deadline) {
+			return nil, err
+		}
+	}
+}
+
+// serve runs the app-server on the Unix socket until ctx is cancelled or a
+// shutdown is requested; the socket is born 0600 via umask so there is no
+// permission race between listen and chmod.
+func (s *appServer) serve(ctx context.Context) error {
+	socketPath, err := DaemonSocketPath()
+	if err != nil {
+		return err
+	}
+	// The lock serializes the stale-socket probe and the bind that follows (two
+	// daemons starting at once can each judge the socket stale, and the loser's
+	// unlink then deletes the winner's freshly bound socket), and it is held for
+	// the daemon's whole life: closing the listener unlinks the socket before
+	// the sessions are torn down, so the lock — released by the deferred unlock
+	// only after shutdownAll returns — is the liveness signal `daemon stop` and
+	// a successor's stale-socket pass wait on while SessionEnd hooks run and
+	// leases release.
+	unlock, err := acquireSocketLock(ctx, socketPath)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := removeStaleSocket(ctx, socketPath); err != nil {
+		return err
+	}
+	restore := restrictiveUmask()
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", socketPath)
+	restore()
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", socketPath, err)
+	}
+
+	shutdownCtx, requestShutdown := context.WithCancel(ctx)
+	defer requestShutdown()
+	s.requestShutdown = requestShutdown
+	server := &http.Server{
+		Handler: s.handler(),
+		// A connection that opens and never finishes its headers otherwise holds
+		// a goroutine for the daemon's life; the platform tunnel makes that
+		// reachable by something other than the owning user's own socket.
+		ReadHeaderTimeout: 30 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	errCh := make(chan error, 1)
+	go func() { errCh <- server.Serve(ln) }()
+	// Joined before shutdownAll below: an in-flight sweep has already
+	// deregistered the session it is evicting, so shutdownAll cannot see it —
+	// waiting the loop out lets that eviction's teardown and lease release finish
+	// before the daemon exits, or the lease is left fresh for the stale window.
+	sweepDone := make(chan struct{})
+	go func() { defer close(sweepDone); s.sweepIdleLoop(shutdownCtx) }()
+
+	// Closing the listener unlinks the socket it created, and it happens first in
+	// both paths below. An os.Remove after that would race a successor daemon
+	// that has already rebound the path — `stop && start` is the documented flow
+	// — and delete its socket out from under it.
+	select {
+	case <-shutdownCtx.Done():
+	case err := <-errCh:
+		// Serve returning stops only the accept loop; the same drain as the
+		// shutdown path below keeps an already-accepted create from registering a
+		// session into the registry shutdownAll has just swapped out, which
+		// nothing would ever tear down.
+		failCtx, cancelFail := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancelFail()
+		_ = server.Shutdown(failCtx)
+		requestShutdown()
+		<-sweepDone
+		s.shutdownAll(reasonOther)
+		return err
+	}
+	// Shutdown rather than Close so the in-flight POST /v1/shutdown gets its
+	// response; hijacked websockets are untracked and never hold it up. It runs
+	// before the sessions go, because releasing them waits on hooks and MCP
+	// subprocesses: a request accepted during that wait would build a session
+	// nothing is left to tear down, stranding its lease and subprocesses.
+	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelDrain()
+	_ = server.Shutdown(drainCtx)
+	<-sweepDone
+	s.shutdownAll(reasonOther)
+	return nil
+}
+
+// removeStaleSocket unlinks a leftover socket only when nothing answers on it,
+// so a live daemon is never stomped, including one speaking a protocol version
+// this build does not but which still owns the store.
+func removeStaleSocket(ctx context.Context, path string) error {
+	if _, err := os.Stat(path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("stat socket %s: %w", path, err)
+	}
+	if socketAccepting(ctx) {
+		return fmt.Errorf("another daemon is already serving %s", path)
+	}
+	return os.Remove(path)
+}
+
+// DaemonClient returns an HTTP client that dials the daemon's Unix socket; the
+// host in request URLs is cosmetic.
+func DaemonClient() (*http.Client, error) {
+	socketPath, err := DaemonSocketPath()
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+			},
+		},
+	}, nil
+}

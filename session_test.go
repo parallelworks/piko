@@ -696,6 +696,51 @@ func TestCleanupOldSessionsReclaimsOrphanedDirs(t *testing.T) {
 	}
 }
 
+// A process killed between writeFileAtomic's create and rename leaves a scratch
+// file nothing else ever matches — ".<id>.lease.pw-tmp-1234" is not a ".lease" —
+// and a lease heartbeat publishes one every 20 seconds per live session, so
+// without this sweep they accumulate for good and every listing scans past them.
+func TestCleanupOldSessionsReclaimsAbandonedWriteTemps(t *testing.T) {
+	setTestHome(t)
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	abandoned := filepath.Join(dir, ".20260101-000000-cccc.lease.pw-tmp-123456")
+	if err := os.WriteFile(abandoned, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stale := time.Now().Add(-2 * writeTempStaleAfter)
+	if err := os.Chtimes(abandoned, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+	inFlight := filepath.Join(dir, ".index.json.pw-tmp-789012")
+	if err := os.WriteFile(inFlight, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A user file that merely looks temp-shaped is not writeFileAtomic's and
+	// must never be reclaimed, however old.
+	userFile := filepath.Join(dir, ".notes-2")
+	if err := os.WriteFile(userFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(userFile, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	// Retention is off, the default: these are not sessions under any policy.
+	CleanupOldSessions(0, "")
+	if _, err := os.Stat(abandoned); err == nil {
+		t.Error("an abandoned write temp survived the sweep")
+	}
+	if _, err := os.Stat(inFlight); err != nil {
+		t.Error("a publish still in flight was deleted out from under its writer")
+	}
+	if _, err := os.Stat(userFile); err != nil {
+		t.Error("a user dotfile without the temp marker was reclaimed")
+	}
+}
+
 // RenameSession relabels a saved session on disk without adopting it; a reload
 // must see the new name while the messages are untouched by the header append.
 func TestRenameSession(t *testing.T) {

@@ -1044,7 +1044,7 @@ func TestResetDropsCollapseChoices(t *testing.T) {
 	openCall(m, 0)
 	m.rebuild()
 
-	m.resetToRootSession()
+	m.resetToRootSession(true)
 	m = runTools(t, m, [3]string{"ReadFile", `{"path":"b.go"}`, strings.Repeat("     1\tbody\n", 40)})
 	m.rebuild()
 

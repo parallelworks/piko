@@ -37,6 +37,8 @@ var testToolHeaders = map[string]ToolHeader{
 // stubAgent is a no-op AgentRunner for exercising the TUI's view/update layer.
 type stubAgent struct {
 	mode             string
+	resumeErr        error  // returned by ResumeSession, e.g. a refused claim
+	canResumeErr     error  // returned by CanResumeSession, the cheap pre-check
 	planBody         string // returned by SavedPlan
 	planPath         string
 	sessions         []SessionInfo
@@ -248,8 +250,9 @@ func (s *stubAgent) CurrentClient() *parallelworks.Client { return s.client }
 func (s *stubAgent) ResumableSessions() []SessionInfo     { return s.sessions }
 func (s *stubAgent) ResumeSession(_ context.Context, id string) error {
 	s.resumedSession = id
-	return nil
+	return s.resumeErr
 }
+func (s *stubAgent) CanResumeSession(string) error { return s.canResumeErr }
 func (s *stubAgent) RenameSavedSession(id, name string) error {
 	s.renamedSession = [2]string{id, name}
 	for i := range s.sessions {

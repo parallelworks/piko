@@ -63,6 +63,9 @@ type sessionPicker struct {
 	renaming    bool
 	renameInput textinput.Model
 	renameID    string
+	// notice surfaces a refused rename inside the picker itself; notices added
+	// to the transcript render behind it and would read as a silent no-op.
+	notice string
 
 	// ctrl+t preview: a read-only peek that renders like a resume, minus the prompt box.
 	previewing      bool
@@ -165,6 +168,7 @@ func (p *sessionPicker) beginRename() bool {
 		return false
 	}
 	p.renaming = true
+	p.notice = ""
 	p.renameID = sel.Id
 	p.renameInput = newRenameInput()
 	p.renameInput.SetValue(sel.Name)
@@ -231,6 +235,9 @@ func (p *sessionPicker) view(width, height int) string {
 	contentW := min(width, sessionPickerWidth)
 	var body strings.Builder
 	body.WriteString(p.headerRow(contentW) + "\n\n")
+	if p.notice != "" {
+		body.WriteString(errorStyle.Render("  "+p.notice) + "\n\n")
+	}
 
 	if len(p.all) == 0 {
 		body.WriteString(dimStyle.Render("  No saved sessions. Press esc to start a new session.") + "\n")

@@ -197,7 +197,11 @@ func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
 
 // authorizeOutsideRead decides whether a resolved path outside the workspace may be read.
 func (t *ReadFileTool) authorizeOutsideRead(ctx context.Context, path string) (string, bool) {
-	if t.approvedDirs.contains(path) {
+	// A remote turn withholds the local user's standing authority (a directory
+	// approved earlier this session, the saved allowlist), as Engine.Decide does,
+	// so those grants never pre-approve a remote origin's read.
+	remote := t.engine != nil && t.engine.RemoteTurn()
+	if !remote && t.approvedDirs.contains(path) {
 		return "", true
 	}
 	if t.skillRuntime.AllowsResourceRead(path) {
@@ -206,18 +210,20 @@ func (t *ReadFileTool) authorizeOutsideRead(ctx context.Context, path string) (s
 	if t.engine != nil {
 		planGated := t.engine.PlanGated()
 		mode := t.engine.Mode()
-		if !planGated && t.engine.SessionMode() == permissions.ModeBypass {
+		if !planGated && !remote && t.engine.SessionMode() == permissions.ModeBypass {
 			return "", true
 		}
 		if !planGated {
 			switch mode {
 			case permissions.ModeBypass:
-				return "", true
+				if !remote {
+					return "", true
+				}
 			case permissions.ModePlan:
 			default:
 				// Only a path-scoped entry (e.g. ReadFile(/data/**)) widens the read
 				// scope; a bare ReadFile entry must not become a filesystem-wide grant.
-				if t.engine.Allowlist().MatchesResolvedPath(t.Name(), path) {
+				if !remote && t.engine.Allowlist().MatchesResolvedPath(t.Name(), path) {
 					return "", true
 				}
 			}
