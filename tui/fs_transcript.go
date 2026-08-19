@@ -763,8 +763,8 @@ func (g *toolGroupItem) marker() string {
 // runningHint names the call the rollup line is currently counting, so folding
 // the running block away does not leave the run unattributable.
 func (g *toolGroupItem) runningHint() string {
-	for i := len(g.tools) - 1; i >= 0; i-- {
-		if t := g.tools[i]; !t.done {
+	for _, t := range slices.Backward(g.tools) {
+		if !t.done {
 			label := toolHeaderFor(t.name).Label
 			if args := summarizeToolArgs(toolHeaderFor(t.name).Arg, t.args); args != "" {
 				return label + "(" + args + ")"
