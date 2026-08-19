@@ -173,9 +173,9 @@ func TestRollupCollapsedRendersOneLine(t *testing.T) {
 	}
 }
 
-// A call still in flight is counted like any other, with the line in the present
-// tense and the call itself named under it.
-func TestRollupFoldsTheRunningCall(t *testing.T) {
+// A call still in flight is counted in the present-tense line and keeps its own
+// block under it; the calls that already finished are the ones the run folds.
+func TestRollupShowsTheRunningCall(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
 	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
@@ -188,10 +188,36 @@ func TestRollupFoldsTheRunningCall(t *testing.T) {
 		t.Errorf("the running call did not put the rollup in the present tense:\n%s", body)
 	}
 	if !strings.Contains(body, `Grep(slow)`) {
-		t.Errorf("running call not named under the rollup:\n%s", body)
+		t.Errorf("running call not shown under the rollup:\n%s", body)
 	}
-	if strings.Count(body, "Grep") > 1 {
-		t.Errorf("running call kept its own block under the rollup:\n%s", body)
+	if strings.Contains(body, "a.go") {
+		t.Errorf("the finished call kept its block under the rollup:\n%s", body)
+	}
+
+	e, _ := m.Update(agentToolEndMsg{Name: "GrepSearch", Result: "hit\n"})
+	m = e.(FSModel)
+	body = ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
+	if strings.Contains(body, "Grep(slow)") {
+		t.Errorf("the call folded into the run only while it was still running:\n%s", body)
+	}
+}
+
+// The point of showing the running call is reading what it is about to do, so
+// its arguments are the full ones, not the clipped summary.
+func TestRunningCallShowsUnclippedArgs(t *testing.T) {
+	command := "pw workflows runs logs --run-level --tail 80 nightly-build-workflow-00001 2>&1 | tail -90"
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 100, 24)
+	m = runTools(t, m, [3]string{"Bash", `{"command":"go vet ./..."}`, "ok\n"})
+	s, _ := m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"` + command + `"}`})
+	m = s.(FSModel)
+
+	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
+	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
+	// The header wraps, so compare the command with its wrapping removed.
+	flat := strings.Join(strings.Fields(body), " ")
+	if !strings.Contains(flat, strings.Join(strings.Fields(command), " ")) {
+		t.Errorf("the running command was not shown in full:\n%s", body)
 	}
 }
 

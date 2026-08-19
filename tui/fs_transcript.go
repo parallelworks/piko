@@ -723,16 +723,23 @@ func (g *toolGroupItem) setCollapsed(v bool)  { g.collapsed = v }
 func (g *toolGroupItem) isCollapsed() bool    { return g.collapsed }
 func (g *toolGroupItem) canCollapse(int) bool { return len(g.tools) > 0 }
 
-// visibleMembers are the calls that render as their own block, which collapsed
-// is none of them: the rollup line speaks for the run, counting the call still
-// running and naming it under the line. A member the user opened is no
+// visibleMembers are the calls that render as their own block. Collapsed, that
+// is the calls still in flight — a run summarizes what it already did, but what
+// it is doing right now has to be readable in full, or a shell command scrolls
+// past having never shown what it ran. A finished member the user opened is no
 // exception, or closing a run leaves the call you opened stranded under it. The
 // choice is kept, so reopening the run brings the call back expanded.
 func (g *toolGroupItem) visibleMembers() []*toolItem {
 	if !g.collapsed {
 		return g.tools
 	}
-	return nil
+	var live []*toolItem
+	for _, t := range g.tools {
+		if !t.done {
+			live = append(live, t)
+		}
+	}
+	return live
 }
 
 func (g *toolGroupItem) active() bool {
@@ -758,21 +765,6 @@ func (g *toolGroupItem) marker() string {
 		return g.spinnerFrame
 	}
 	return toolDotStyle.Render("●")
-}
-
-// runningHint names the call the rollup line is currently counting, so folding
-// the running block away does not leave the run unattributable.
-func (g *toolGroupItem) runningHint() string {
-	for _, t := range slices.Backward(g.tools) {
-		if !t.done {
-			label := toolHeaderFor(t.name).Label
-			if args := summarizeToolArgs(toolHeaderFor(t.name).Arg, t.args); args != "" {
-				return label + "(" + args + ")"
-			}
-			return label
-		}
-	}
-	return ""
 }
 
 func (g *toolGroupItem) render(width int) []string {
@@ -801,10 +793,6 @@ func (g *toolGroupItem) render(width int) []string {
 		}
 		out = append(out, lead+style.Render(s))
 		g.owners = append(g.owners, -1)
-		if hint := g.runningHint(); active && g.collapsed && hint != "" {
-			out = append(out, resultGutter()+dimStyle.Render(hint))
-			g.owners = append(g.owners, -1)
-		}
 	}
 
 	// renderItemLines gives the members the same blank-separator layout they had
