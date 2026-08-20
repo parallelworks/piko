@@ -89,6 +89,8 @@ func (s *appServer) handler() http.Handler {
 	config.DocsPath = ""
 	api := humachi.New(router, config)
 	s.registerRoutes(api)
+	s.registerStateRoutes(api)
+	s.registerControlRoutes(api)
 	router.Get("/v1/sessions/{id}/events", s.handleEventsWS)
 	return router
 }
@@ -108,6 +110,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			Pid:             os.Getpid(),
 			Hostname:        s.hostname,
 			Sessions:        count,
+			Health:          s.daemonHealth(),
 		}}, nil
 	})
 
@@ -165,6 +168,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 				discard()
 				return nil, mapSessionErr(fmt.Errorf("%w: %w", errInvalidRequest, err))
 			}
+			prompt.turnId = newTurnId()
 			if _, err := ls.submit(prompt); err != nil {
 				discard()
 				return nil, mapSessionErr(err)
@@ -212,10 +216,18 @@ func (s *appServer) registerRoutes(api huma.API) {
 			if err := ls.refuseRemoteDrive(remote); err != nil {
 				return nil, mapSessionErr(err)
 			}
+			if err := ls.refuseForeignOwner(); err != nil {
+				return nil, mapSessionErr(err)
+			}
 			prompt, err := ls.resolveUserPrompt(ctx, input.Body.Text, remote)
 			if err != nil {
 				return nil, mapSessionErr(fmt.Errorf("%w: %w", errInvalidRequest, err))
 			}
+			prompt.images, err = ls.imageAttachments(input.Body.Images)
+			if err != nil {
+				return nil, mapSessionErr(err)
+			}
+			prompt.turnId = newTurnId()
 			queued, err := ls.submit(prompt)
 			if errors.Is(err, errSessionClosed) && attempt == 0 {
 				continue
@@ -223,7 +235,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			if err != nil {
 				return nil, mapSessionErr(err)
 			}
-			return &messageOutput{Body: serverapi.MessageResponse{Queued: queued}}, nil
+			return &messageOutput{Body: serverapi.MessageResponse{Queued: queued, TurnId: prompt.turnId}}, nil
 		}
 		return nil, mapSessionErr(errSessionClosed)
 	})
@@ -406,6 +418,20 @@ func (s *appServer) registerRoutes(api huma.API) {
 		// how the engine withholds the saved allowlist from remote turns.
 		if input.RemoteUser != "" {
 			input.Body.AllowDir = false
+			// A plan approval names the mode the session leaves plan mode into;
+			// a remote answer cannot pick one past the ceiling.
+			if input.Body.Mode != "" {
+				mode, ok := permissions.ParseMode(input.Body.Mode)
+				if !ok {
+					return nil, mapSessionErr(fmt.Errorf("%w: invalid permission mode %q", errInvalidRequest, input.Body.Mode))
+				}
+				if mode == permissions.ModeBypass {
+					return nil, mapSessionErr(errRemoteBypass)
+				}
+				if aboveRemoteCeiling(mode) {
+					return nil, mapSessionErr(fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode))
+				}
+			}
 		}
 		if err := ls.answerApproval(input.ApprovalId, input.Body); err != nil {
 			return nil, huma.Error409Conflict(err.Error())
@@ -485,7 +511,7 @@ func mapSessionErr(err error) error {
 		return huma.Error409Conflict(err.Error())
 	case errors.Is(err, errQueueFull):
 		return huma.Error429TooManyRequests(err.Error())
-	case errors.Is(err, errRemoteBypass), errors.Is(err, errRemoteAboveCeiling):
+	case errors.Is(err, errRemoteBypass), errors.Is(err, errRemoteAboveCeiling), errors.Is(err, errOwnerMismatch):
 		return huma.Error403Forbidden(err.Error())
 	// A torn first write leaves a transcript with no header: a caller problem
 	// with one remedy, not a store failure to answer 500 with forever.
@@ -584,8 +610,14 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 	}
 	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease)}
 	if ls != nil {
+		// Seq sampled before the history read: a turn finishing in between then
+		// replays past the cursor as a duplicate rather than vanishing from both.
+		ls.mu.Lock()
+		detail.LastSeq = ls.seq
+		ls.mu.Unlock()
 		detail.History = historyToWire(ls.agent.ConversationHistory())
 		detail.Approvals = ls.pendingApprovals()
+		detail.WorkspaceUntrusted = ls.untrustedDefs
 		return detail, nil
 	}
 	detail.History = historyToWire(messagesToHistory(entriesToMessages(entries)))

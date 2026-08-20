@@ -7309,3 +7309,95 @@ func TestMarkdownTickBacksOffWithRenderCost(t *testing.T) {
 		t.Errorf("interval at a 5s render = %v, want the %v ceiling", got, mdTickCeiling)
 	}
 }
+
+// The composer is one synced text state across windows: a peer's keystrokes
+// become the box's real value without echoing back, local typing mirrors out,
+// and either window can edit or send.
+func TestSharedComposerAcrossWindows(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	var mirrored []string
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, OnDraft: func(s string) { mirrored = append(mirrored, s) }})
+	m = sizedFS(t, m, 80, 24)
+	mirrored = nil
+
+	var exec func(c tea.Cmd)
+	exec = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		if batch, ok := c().(tea.BatchMsg); ok {
+			for _, cc := range batch {
+				exec(cc)
+			}
+		}
+	}
+
+	// A peer draft lands as the box's real value and does not echo back.
+	u, _ := m.Update(PeerDraftMsg{Text: "finish this thought"})
+	m = u.(FSModel)
+	if got := m.textarea.Value(); got != "finish this thought" {
+		t.Fatalf("peer draft in box = %q, want the peer's text", got)
+	}
+	if len(mirrored) != 0 {
+		t.Fatalf("applying a peer draft echoed %v back", mirrored)
+	}
+
+	// Enter sends it from this window; the reset mirrors out as an empty draft
+	// so the author's box clears too.
+	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u.(FSModel)
+	exec(cmd)
+	if len(agent.turnPrompts) != 1 || agent.turnPrompts[0] != "finish this thought" {
+		t.Fatalf("enter on a peer draft submitted %v, want the peer's text", agent.turnPrompts)
+	}
+	if len(mirrored) != 1 || mirrored[0] != "" {
+		t.Fatalf("submit mirrored %v, want one empty draft", mirrored)
+	}
+
+	// Typing continues the synced text and mirrors the whole value.
+	mirrored = nil
+	u, _ = m.Update(PeerDraftMsg{Text: "abc"})
+	m = u.(FSModel)
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m = u.(FSModel)
+	if got := m.textarea.Value(); got != "abcd" {
+		t.Fatalf("typing on a peer draft = %q, want %q", got, "abcd")
+	}
+	if len(mirrored) != 1 || mirrored[0] != "abcd" {
+		t.Fatalf("continuation mirrored %v, want the combined text", mirrored)
+	}
+
+	// A peer clearing their box clears this one.
+	u, _ = m.Update(PeerDraftMsg{Text: ""})
+	m = u.(FSModel)
+	if m.textarea.Value() != "" {
+		t.Fatalf("peer clear left %q in the box", m.textarea.Value())
+	}
+
+	// A foreign submit of the shared draft empties the box.
+	u, _ = m.Update(PeerDraftMsg{Text: "abcdex"})
+	m = u.(FSModel)
+	u, _ = m.Update(ForeignMessageMsg{Session: RootSessionID, Text: "abcdex"})
+	m = u.(FSModel)
+	if m.textarea.Value() != "" {
+		t.Fatal("a draft sent from another window must clear the box that held it")
+	}
+}
+
+// A message typed in another window attached to the same session renders as a
+// user message here, so both transcripts read the same.
+func TestForeignMessageAppendsUserItem(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+
+	u, _ := m.Update(ForeignMessageMsg{Session: RootSessionID, Text: "ghijkl"})
+	m = u.(FSModel)
+
+	items := m.sessions[0].items
+	if len(items) == 0 {
+		t.Fatal("no transcript item was appended")
+	}
+	last, ok := items[len(items)-1].(*userItem)
+	if !ok || last.text != "ghijkl" {
+		t.Fatalf("last item = %#v, want a userItem carrying the peer's message", items[len(items)-1])
+	}
+}

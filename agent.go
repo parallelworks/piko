@@ -54,11 +54,9 @@ type Agent struct {
 	modeNotice atomic.Pointer[string]
 	usage      *UsageTracker
 	sessionId  string
-	// claimSession claims the target session while keeping the current claim
-	// (commit releases the old one, abort gives the new one back), so a refusal —
-	// the target is live in another process — precedes anything destructive, and
-	// detached children still writing under the old id stay covered until commit.
-	claimSession func(id string) (commit, abort func(), err error)
+	// owner is the platform identity the session was created under; see Owner.
+	ownerMu sync.Mutex
+	owner   string
 	// onTurnPanic, when set, contains a panic in the turn goroutine to this
 	// agent instead of letting it end the process. Only the daemon installs
 	// it: a `pw code` run dying with its own turn is one user's crash, while
@@ -1037,6 +1035,14 @@ func (a *Agent) ReauthenticateWithCredential(ctx context.Context, credential str
 	return a.finishReauthentication(subject, err)
 }
 
+// ReauthenticateFromStore rebuilds the SDK client from the credential store and
+// swaps it across the session, for a daemon told the store just changed; the
+// daemon has no stdin to prompt on.
+func (a *Agent) ReauthenticateFromStore(context.Context) (string, error) {
+	lib.ResetSDKClient()
+	return a.finishReauthentication("", nil)
+}
+
 func (a *Agent) finishReauthentication(subject string, err error) (string, error) {
 	if errors.Is(err, lib.ErrNoCredentialProvided) {
 		return "Re-authentication cancelled.", nil
@@ -1089,10 +1095,14 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 		ag.usage.SetContextLimit(defaultContextWindow, true)
 	}
 
+	return reauthenticatedMessage(subject), nil
+}
+
+func reauthenticatedMessage(subject string) string {
 	if subject == "" {
-		return "Re-authenticated successfully. You can continue chatting.", nil
+		return "Re-authenticated successfully. You can continue chatting."
 	}
-	return fmt.Sprintf("Re-authenticated as %s. You can continue chatting.", subject), nil
+	return fmt.Sprintf("Re-authenticated as %s. You can continue chatting.", subject)
 }
 
 // retryDowngrades handles a 400 that may mean the model can't accept tools or
@@ -3099,6 +3109,7 @@ type AgentStreamEvent struct {
 	AgentType  string // custom agent type (subagent_type) the child runs as
 	Interim    bool   // a subagent_delivered event carries a mid-task message, not a completion
 	StartLine  int    // 1-based file line an EditFile hunk begins at; 0 = unknown
+	Blocked    string // on "done": the reason a UserPromptSubmit/Expansion hook rejected the prompt
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -3336,11 +3347,14 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 		}
 		content, err := a.runTurn(ctx, userPrompt, emit, images)
 		// A hook-blocked prompt ends the turn cleanly interactively (the notice
-		// already fired); the error shape only lets one-shot runs exit non-zero.
+		// already fired); the reason rides the done event so a wire client's
+		// one-shot mode can still exit non-zero on it.
+		blockedReason := ""
 		var blocked promptBlockedError
 		if errors.As(err, &blocked) {
 			err = nil
 			content = ""
+			blockedReason = blocked.reason
 		}
 		// Direction queued mid-turn (a task_id follow-up delivered while the user
 		// prompts this child from the switcher) is drained only at a turn
@@ -3368,7 +3382,7 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			send(AgentStreamEvent{Type: "error", Content: err.Error()})
 			return
 		}
-		send(AgentStreamEvent{Type: "done", Content: content, Iters: a.iterations})
+		send(AgentStreamEvent{Type: "done", Content: content, Iters: a.iterations, Blocked: blockedReason})
 	}()
 
 	return ch
@@ -3625,11 +3639,28 @@ func (a *Agent) sessionHeader() *Session {
 	}
 	a.session.Effort = a.Effort()
 	a.session.Allocation = a.Allocation()
+	if owner := a.Owner(); owner != "" {
+		a.session.Owner = owner
+	}
 	if a.session.CreatedAt.IsZero() {
 		a.session.CreatedAt = time.Now()
 	}
 	a.session.UpdatedAt = time.Now()
 	return a.session
+}
+
+// Owner is the platform identity the session was created under; SetOwner
+// re-stamps it, which only an explicit in-session /auth does.
+func (a *Agent) Owner() string {
+	a.ownerMu.Lock()
+	defer a.ownerMu.Unlock()
+	return a.owner
+}
+
+func (a *Agent) SetOwner(owner string) {
+	a.ownerMu.Lock()
+	a.owner = owner
+	a.ownerMu.Unlock()
 }
 
 // SeedSessionHeader adopts an already-loaded header so later saves don't re-read
@@ -3708,115 +3739,23 @@ func (a *Agent) WaitForTurnTimeout(d time.Duration) bool {
 	}
 }
 
-// CanResumeSession reports whether a resume of id would be refused — the
-// session is live in another process, or its transcript is gone — without
-// moving any state, so the picker can refuse before tearing its view down.
-func (a *Agent) CanResumeSession(id string) error {
-	if exists, err := sessionFileExists(id); err != nil {
-		return err
-	} else if !exists {
-		return errors.New("session not found")
-	}
-	return requireNotLiveElsewhere(id)
-}
-
-// moveSessionClaim claims the target session, winds this conversation's
-// children down, and only then releases the old claim. The claim comes before
-// anything destructive: an ordinary "live elsewhere" refusal must leave the
-// running children alone, and the old claim stays held until commit so
-// detached children — whose transcript path is fixed at spawn — have their
-// trailing writes under the outgoing id covered. requireFree keeps a caller
-// with no claim hook refusing a session another live process owns; a fresh id
-// (/clear) cannot be held, so its callers skip the check.
-func (a *Agent) moveSessionClaim(ctx context.Context, id string, requireFree bool) error {
-	commitClaim, abortClaim := func() {}, func() {}
-	if a.claimSession != nil {
-		commit, abort, err := a.claimSession(id)
-		if err != nil {
-			return err
-		}
-		commitClaim, abortClaim = commit, abort
-	} else if requireFree {
-		if err := requireNotLiveElsewhere(id); err != nil {
-			return err
-		}
-	}
-	// StopAllSubagents cancels the children while the registry is still
-	// populated, so the settle wait actually covers them; ClearSubagents, which
-	// nils the registry, would otherwise make the wait a no-op and release the
-	// old claim while detached children are still writing the outgoing transcript.
+// windDownForSwitch stops this conversation's children ahead of a session
+// switch (/clear). StopAllSubagents cancels them while the registry is still
+// populated, so the settle wait actually covers them; ClearSubagents, which
+// nils the registry, would otherwise make the wait a no-op and let a detached
+// child keep writing the outgoing transcript after the switch commits.
+func (a *Agent) windDownForSwitch(ctx context.Context) error {
 	a.StopAllSubagents()
 	if !a.WaitTurnsSettled(dropSettleWait) {
-		// A detached child never stopped writing the outgoing transcript. Releasing
-		// the old lease now would hand another process a second writer, so keep the
-		// old session and lease and give the target claim back instead.
-		abortClaim()
 		return errSwitchWritersBusy
 	}
 	a.ClearSubagents(ctx)
-	commitClaim()
 	return nil
 }
 
 // errSwitchWritersBusy reports that a session switch (/clear, resume) could not
 // finish because a background task was still writing the outgoing transcript.
 var errSwitchWritersBusy = errors.New("a background task is still writing; try again or stop it first")
-
-// ResumeSession loads a saved session into the agent; the system prompt is rebuilt rather than stored.
-func (a *Agent) ResumeSession(ctx context.Context, id string) error {
-	session, messages, activations, err := LoadSession(id)
-	if err != nil {
-		return err
-	}
-	// Drain the outgoing conversation before the claim moves, as /clear does:
-	// a turn still writing its interruption marker would otherwise land in a
-	// transcript this run no longer holds the lease on, which is exactly the
-	// second writer the lease exists to prevent.
-	a.WaitForTurn()
-	if err := a.moveSessionClaim(ctx, id, true); err != nil {
-		return err
-	}
-	// SessionEnd for the abandoned conversation, symmetric with /clear; the
-	// async dispatch snapshots the old session identity at call time.
-	if a.hooks != nil {
-		a.hooks.DispatchAsync(hooks.SessionEnd, hooks.SessionEndInput("resume"))
-	}
-	a.ResumeLoadedSession(ctx, session, messages, activations)
-	// A recorded header carries the mode, effort, and allocation the session
-	// ran with; keeping this run's values would rewrite them on the next header
-	// save — silently widening a read-only session and moving an org one off
-	// its budget. A set PermissionMode marks a header that records all three.
-	if session.PermissionMode != "" {
-		if parsed, ok := permissions.ParseMode(session.PermissionMode); ok && a.engine != nil {
-			// The launch-time -r path clamps the recorded mode with the main
-			// agent definition's; restoring it raw here would drop the
-			// restriction the definition declares.
-			parsed = clampToMainAgentDef(parsed)
-			if old := a.engine.Mode(); old != parsed {
-				a.engine.SetMode(parsed)
-				// As in CyclePermissionMode: crossing the plan boundary rebuilds
-				// the system prompt, and the change reaches the model's next
-				// message and the ConfigChange hook.
-				if old == permissions.ModePlan || parsed == permissions.ModePlan {
-					a.rebuildSystemPrompt(ctx)
-				}
-				a.queueModeNotice(parsed)
-				a.notifyConfigChange("permission_mode", "permissionMode", old.HookString(), parsed.HookString())
-			}
-		}
-		effort := ""
-		if level, ok := tui.ParseEffort(session.Effort); ok {
-			effort = level
-		}
-		a.SetEffort(effort)
-		a.SetAllocation(session.Allocation)
-	}
-	// Mid-session resume changes the session id; the launch-time -r path fires
-	// SessionStart via startHooks instead. Runs on the TUI thread, so async.
-	a.hookSessionCycled()
-	a.fireSessionStartAsync("resume")
-	return nil
-}
 
 // ResumeLoadedSession adopts an already-loaded session and its messages, so a
 // caller that just read the file (e.g. the resume path) doesn't parse it twice.
@@ -4431,6 +4370,25 @@ func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (st
 		prompt = fmt.Sprintf("[Command %q (%s) is untrusted. Its prompt was loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n%s", cmd.Name, cmd.Source, cmd.Name, prompt)
 	}
 	return prompt, true
+}
+
+// SlashPromptNames lists every /name HasSlashPrompt would accept, so a wire
+// client can answer the same question from a palette snapshot.
+func (a *Agent) SlashPromptNames() []string {
+	skills, commands, _ := a.skillStateSnapshot()
+	set := make(map[string]struct{}, len(skills)+len(commands))
+	for name := range skills {
+		if !isReservedSlashName(name) {
+			set[name] = struct{}{}
+		}
+	}
+	for name := range commands {
+		if !isReservedSlashName(name) {
+			set[name] = struct{}{}
+		}
+	}
+	names := slices.Sorted(maps.Keys(set))
+	return names
 }
 
 // HasSlashPrompt reports whether /name dispatches to a skill or custom command

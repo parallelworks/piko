@@ -40,6 +40,11 @@ type Session struct {
 	// PlanPath is this session's plan file. It rides the header so a resumed
 	// session reuses the file it was planning into instead of minting a second.
 	PlanPath string `json:"plan_path,omitempty"`
+	// Owner is the platform identity (user:<name>@<server>) the session was
+	// created under. A session never changes accounts silently: turns are
+	// refused while the machine is signed in as someone else, and only an
+	// explicit /auth run inside the session re-stamps it.
+	Owner string `json:"owner,omitempty"`
 	// Set only on subagent transcripts (stored under the parent session's
 	// directory): the task label and the agent type that spawned the child.
 	Description string `json:"description,omitempty"`

@@ -82,11 +82,17 @@ type sessionPicker struct {
 }
 
 func newSessionPicker(all []SessionInfo, workspace string) *sessionPicker {
+	return newSessionPickerScoped(all, workspace, scopeCwd)
+}
+
+// newSessionPickerScoped opens the picker in a chosen scope: `pw code -r`
+// scopes to the launch workspace, `pw agents` browses the whole machine.
+func newSessionPickerScoped(all []SessionInfo, workspace string, scope sessionScope) *sessionPicker {
 	p := &sessionPicker{
 		picker:    newPickerWithSearch(2),
 		all:       all,
 		workspace: workspace,
-		scope:     scopeCwd,
+		scope:     scope,
 		sortBy:    sortUpdated,
 		density:   densityCompact,
 		now:       time.Now(),
@@ -216,12 +222,16 @@ func (p *sessionPicker) itemHeight(i int) int {
 	return h
 }
 
-// rowBudget caps the list's screen-line height so it never fills the terminal.
-// The reserve is larger than the plain pickers' since the header row carries the
-// scope/sort controls and a trailing blank alongside the search box, plus the
-// two-line hint legend below the list.
+// rowBudget sizes the list to the terminal: the picker owns the screen, so the
+// list takes everything the chrome leaves. The reserve is larger than the
+// plain pickers' since the header row carries the scope/sort controls and a
+// trailing blank alongside the search box, plus the two-line hint legend below
+// the list.
 func (p *sessionPicker) rowBudget(height int) int {
-	return pickerRowBudget(height, 13)
+	if height <= 0 {
+		return 12
+	}
+	return max(height-13, 3)
 }
 
 // sessionPickerWidth caps the content column so it stays readable on wide terminals.
@@ -306,14 +316,15 @@ const sessionDetailIndent = "            "
 // rowLines builds a session's screen lines; the count must match itemHeight.
 func (p *sessionPicker) rowLines(s SessionInfo, selected bool, width int) []string {
 	age := dimStyle.Render(fmt.Sprintf("%-8s", p.age(s)))
+	dot := statusDot(s) + " "
 	var head string
 	switch {
 	case selected && p.renaming && s.Id == p.renameID:
-		head = boldStyle.Render(pickerPointer) + age + "  " + p.renameField(width)
+		head = boldStyle.Render(pickerPointer) + age + dot + p.renameField(width)
 	case selected:
-		head = boldStyle.Render(pickerPointer) + age + "  " + boldStyle.Underline(true).Render(s.Title())
+		head = boldStyle.Render(pickerPointer) + age + dot + boldStyle.Underline(true).Render(s.Title())
 	default:
-		head = pickerNoPointer + age + "  " + s.Title()
+		head = pickerNoPointer + age + dot + s.Title()
 	}
 	lines := []string{head}
 	if p.density == densityComfy {
@@ -349,8 +360,43 @@ func (p *sessionPicker) renameField(width int) string {
 	return p.renameInput.View()
 }
 
+// statusDot marks live sessions: green running, yellow awaiting approval,
+// blue live on another host; idle rows keep the column blank so the dots read
+// as signal, not decoration.
+func statusDot(s SessionInfo) string {
+	switch s.Status {
+	case "running":
+		return successStyle.Render("●")
+	case "awaiting_approval":
+		return warnStyle.Render("●")
+	case "live_elsewhere":
+		return toolDotStyle.Render("●")
+	}
+	return " "
+}
+
+// statusLabel is the meta-line spelling of the status dot.
+func statusLabel(s SessionInfo) string {
+	switch s.Status {
+	case "running":
+		return successStyle.Render("running")
+	case "awaiting_approval":
+		return warnStyle.Render("needs approval")
+	case "live_elsewhere":
+		host := s.LiveHost
+		if host == "" {
+			host = "another host"
+		}
+		return toolDotStyle.Render("live on " + host)
+	}
+	return ""
+}
+
 func (p *sessionPicker) metaLine(s SessionInfo) string {
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 4)
+	if label := statusLabel(s); label != "" {
+		parts = append(parts, label)
+	}
 	if s.Model != "" {
 		parts = append(parts, s.Model)
 	}
@@ -368,6 +414,7 @@ func (p *sessionPicker) expandedLines(s SessionInfo) []string {
 			lines = append(lines, sessionDetailIndent+dimStyle.Render(label+": "+val))
 		}
 	}
+	add("status", statusLabel(s))
 	add("workspace", s.Workspace)
 	add("model", s.Model)
 	add("created", s.CreatedAt.Format("2006-01-02 15:04"))

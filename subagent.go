@@ -1396,16 +1396,17 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 	child.usage.SetContextLimit(ContextWindowFor(seeded), seeded == 0)
 }
 
-// Subagent returns the live child agent for id as an AgentRunner, or nil.
-func (a *Agent) Subagent(id string) tui.AgentRunner {
-	a = a.subagentRoot()
-	a.subagentsMu.Lock()
-	child := a.subagents[id]
-	a.subagentsMu.Unlock()
-	if child == nil {
-		return nil // explicit: never wrap a nil *Agent in a non-nil interface
-	}
-	return child
+// Subagent returns the live child agent for id, or nil.
+func (a *Agent) Subagent(id string) *Agent {
+	return a.subagentById(id)
+}
+
+// subagentById returns the live child agent for id, or nil.
+func (a *Agent) subagentById(id string) *Agent {
+	root := a.subagentRoot()
+	root.subagentsMu.Lock()
+	defer root.subagentsMu.Unlock()
+	return root.subagents[id]
 }
 
 // Subagents lists the session root's live children in spawn order.

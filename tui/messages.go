@@ -167,6 +167,44 @@ type agentErrorMsg struct {
 // the activity line can show what the turn is actually waiting on.
 type HookStatusMsg struct{ Text string }
 
+// TurnStartedMsg announces a turn another client started on a session this
+// TUI watches: the model adopts Events exactly as it does its own turn's
+// channel and streams it live. Cancel asks the daemon to interrupt the turn
+// (Esc), since no local context backs it.
+type TurnStartedMsg struct {
+	Session string
+	Events  <-chan any
+	Cancel  func()
+}
+
+// HistoryChangedMsg reports the session's recorded conversation was rewritten
+// out of band — another client compacted or cleared it, or the event feed
+// truncated — so the transcript must reseed from ConversationHistory.
+type HistoryChangedMsg struct{ Session string }
+
+// ForeignMessageMsg carries a message another client submitted to the same
+// session, so every attached window shows the same conversation.
+type ForeignMessageMsg struct {
+	Session string
+	Text    string
+}
+
+// StateRefreshMsg reports the session's control surface (mode, model, effort,
+// usage) changed from another client; it exists purely to trigger a repaint,
+// since the runner's getters already serve the fresh values.
+type StateRefreshMsg struct{}
+
+// PeerDraftMsg mirrors another window's composer as it types; empty Text
+// clears the mirror (the peer submitted or erased the draft).
+type PeerDraftMsg struct{ Text string }
+
+// AmbientNoticeMsg is an out-of-band transcript notice from the session's
+// daemon (hook startup notes, connection warnings) that belongs to no turn.
+type AmbientNoticeMsg struct {
+	Text string
+	Warn bool
+}
+
 // MCPStatusMsg announces the outcome of connecting to one MCP server, sent as
 // servers resolve in the background.
 type MCPStatusMsg struct {

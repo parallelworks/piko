@@ -1,0 +1,183 @@
+package code
+
+import (
+	"context"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// childRunner drives one live subagent through the subagent routes. The TUI's
+// switcher only ever streams, prompts, and asks a child for cheap metadata;
+// everything session-wide delegates to the root runner.
+type childRunner struct {
+	root  *ClientRunner
+	subId string
+}
+
+var _ tui.AgentRunner = (*childRunner)(nil)
+
+func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, _ ...tui.ImageAttachment) <-chan any {
+	r := c.root
+	ch := make(chan any, 256)
+	r.mu.Lock()
+	pump := r.pump
+	r.mu.Unlock()
+	pump.beginSubmit()
+	resp, err := r.conn.subagentMessage(ctx, r.currentSession(), c.subId, prompt)
+	if err != nil {
+		pump.abortSubmit()
+		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error(), Id: c.subId}}
+		close(ch)
+		return ch
+	}
+	pump.bindTurn(resp.TurnId, c.subId, ch)
+	go r.relayInterrupt(ctx, c.subId)
+	return ch
+}
+
+func (c *childRunner) ConversationHistory() []tui.HistoryItem {
+	items, err := c.root.conn.subagentHistory(c.root.ctx, c.root.currentSession(), c.subId)
+	if err != nil {
+		return nil
+	}
+	return historyFromWire(items)
+}
+
+func (c *childRunner) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
+	return c.root.conn.subagentCommand(ctx, c.root.currentSession(), c.subId, name, args)
+}
+
+func (c *childRunner) Model() string {
+	for _, sub := range c.root.cachedSubagents() {
+		if sub.Id == c.subId {
+			return sub.Model
+		}
+	}
+	return c.root.Model()
+}
+
+// The child shares the session's control surface; mutating it from a child
+// window is not a TUI affordance, so setters fall through to the root.
+
+func (c *childRunner) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
+	return c.root.SaveImageAttachment(seq, data, mime)
+}
+func (c *childRunner) SetModel(model string) { c.root.SetModel(model) }
+func (c *childRunner) SetModelCatalog(models []parallelworks.ModelEntry) {
+	c.root.SetModelCatalog(models)
+}
+func (c *childRunner) ToolCallingMode() string            { return c.root.ToolCallingMode() }
+func (c *childRunner) NoToolsMode() bool                  { return c.root.NoToolsMode() }
+func (c *childRunner) ToolsEffectivelyDisabled() bool     { return c.root.ToolsEffectivelyDisabled() }
+func (c *childRunner) ProviderUsageAvailable() bool       { return c.root.ProviderUsageAvailable() }
+func (c *childRunner) Effort() string                     { return c.root.Effort() }
+func (c *childRunner) SetEffort(effort string)            { c.root.SetEffort(effort) }
+func (c *childRunner) SupportedEfforts() []string         { return c.root.SupportedEfforts() }
+func (c *childRunner) EffectiveEffort() (string, bool)    { return c.root.EffectiveEffort() }
+func (c *childRunner) Allocation() string                 { return c.root.Allocation() }
+func (c *childRunner) SetAllocation(allocation string)    { c.root.SetAllocation(allocation) }
+func (c *childRunner) UsageStatusLine() string            { return c.root.UsageStatusLine() }
+func (c *childRunner) UsageTokens() (int64, int64)        { return c.root.UsageTokens() }
+func (c *childRunner) SaveModelPreference(model string)   { c.root.SaveModelPreference(model) }
+func (c *childRunner) SaveEffortPreference(effort string) { c.root.SaveEffortPreference(effort) }
+func (c *childRunner) SaveAllocationPreference(allocation string) {
+	c.root.SaveAllocationPreference(allocation)
+}
+func (c *childRunner) PermissionModeString() string { return c.root.PermissionModeString() }
+func (c *childRunner) CyclePermissionMode(ctx context.Context) string {
+	return c.root.CyclePermissionMode(ctx)
+}
+func (c *childRunner) SetPermissionModeByName(ctx context.Context, mode string) {
+	c.root.SetPermissionModeByName(ctx, mode)
+}
+func (c *childRunner) SavedPlan() (string, string) { return c.root.SavedPlan() }
+func (c *childRunner) NotifyIdle()                 { c.root.NotifyIdle() }
+func (c *childRunner) AttributionEnabled() bool    { return c.root.AttributionEnabled() }
+func (c *childRunner) SetAttribution(ctx context.Context, enabled bool) {
+	c.root.SetAttribution(ctx, enabled)
+}
+func (c *childRunner) AutoScrollEnabled() bool      { return c.root.AutoScrollEnabled() }
+func (c *childRunner) SetAutoScroll(enabled bool)   { c.root.SetAutoScroll(enabled) }
+func (c *childRunner) ReduceMotionEnabled() bool    { return c.root.ReduceMotionEnabled() }
+func (c *childRunner) SetReduceMotion(enabled bool) { c.root.SetReduceMotion(enabled) }
+func (c *childRunner) MouseClicksEnabled() bool     { return c.root.MouseClicksEnabled() }
+func (c *childRunner) SetMouseClicks(enabled bool)  { c.root.SetMouseClicks(enabled) }
+func (c *childRunner) RunShellCommand(ctx context.Context, command string) (string, error) {
+	return c.root.RunShellCommand(ctx, command)
+}
+func (c *childRunner) CompactConversation(ctx context.Context, args string) (string, bool, error) {
+	return c.root.CompactConversation(ctx, args)
+}
+func (c *childRunner) HasSlashPrompt(name string) bool { return c.root.HasSlashPrompt(name) }
+func (c *childRunner) ValidateSlashPrompt(name, args string) error {
+	return c.root.ValidateSlashPrompt(name, args)
+}
+func (c *childRunner) PaletteCommands() []tui.SlashCommandInfo { return c.root.PaletteCommands() }
+func (c *childRunner) ResolveSkill(ctx context.Context, name, args string) (string, bool) {
+	return c.root.ResolveSkill(ctx, name, args)
+}
+func (c *childRunner) RecordCommandOutput(name, args, output string) {
+	c.root.RecordCommandOutput(name, args, output)
+}
+func (c *childRunner) ResolveCustomCommand(ctx context.Context, name, args string) (string, bool) {
+	return c.root.ResolveCustomCommand(ctx, name, args)
+}
+func (c *childRunner) Reauthenticate(ctx context.Context) (string, error) {
+	return c.root.Reauthenticate(ctx)
+}
+func (c *childRunner) ReauthenticateWithCredential(ctx context.Context, credential string) (string, error) {
+	return c.root.ReauthenticateWithCredential(ctx, credential)
+}
+func (c *childRunner) CurrentClient() *parallelworks.Client { return c.root.CurrentClient() }
+func (c *childRunner) ResumableSessions() []tui.SessionInfo { return c.root.ResumableSessions() }
+func (c *childRunner) ResumeSession(ctx context.Context, id string) error {
+	return c.root.ResumeSession(ctx, id)
+}
+func (c *childRunner) CanResumeSession(id string) error { return c.root.CanResumeSession(id) }
+func (c *childRunner) RenameSavedSession(id, name string) error {
+	return c.root.RenameSavedSession(id, name)
+}
+func (c *childRunner) SessionHistory(id string) ([]tui.HistoryItem, error) {
+	return c.root.SessionHistory(id)
+}
+func (c *childRunner) SearchFiles(query string) []string { return c.root.SearchFiles(query) }
+func (c *childRunner) LoadInputHistory() []string        { return c.root.LoadInputHistory() }
+func (c *childRunner) AppendInputHistory(text string)    { c.root.AppendInputHistory(text) }
+func (c *childRunner) HookStatus() tui.HooksStatus       { return c.root.HookStatus() }
+func (c *childRunner) MCPServers() []tui.MCPServerInfo   { return c.root.MCPServers() }
+func (c *childRunner) ReconnectMCPServer(ctx context.Context, name string) {
+	c.root.ReconnectMCPServer(ctx, name)
+}
+func (c *childRunner) SetMCPServerEnabled(ctx context.Context, name string, enabled bool) {
+	c.root.SetMCPServerEnabled(ctx, name, enabled)
+}
+func (c *childRunner) MCPPromptCommands() []tui.SlashCommandInfo { return c.root.MCPPromptCommands() }
+func (c *childRunner) ResolveMCPPrompt(ctx context.Context, name, args string) (string, error) {
+	return c.root.ResolveMCPPrompt(ctx, name, args)
+}
+func (c *childRunner) ReloadSkills(ctx context.Context) string { return c.root.ReloadSkills(ctx) }
+func (c *childRunner) SetSkillDisabled(ctx context.Context, name string, disabled bool) string {
+	return c.root.SetSkillDisabled(ctx, name, disabled)
+}
+func (c *childRunner) Subagent(id string) tui.AgentRunner { return c.root.Subagent(id) }
+func (c *childRunner) Subagents() []tui.SubagentInfo      { return c.root.Subagents() }
+func (c *childRunner) PendingSubagentWork() bool          { return c.root.PendingSubagentWork() }
+func (c *childRunner) Username() string                   { return c.root.Username() }
+func (c *childRunner) FetchUsername(ctx context.Context) string {
+	return c.root.FetchUsername(ctx)
+}
+func (c *childRunner) SubagentsDisabled() bool            { return c.root.SubagentsDisabled() }
+func (c *childRunner) SetSubagentsDisabled(disabled bool) { c.root.SetSubagentsDisabled(disabled) }
+func (c *childRunner) SubagentConcurrency() int           { return c.root.SubagentConcurrency() }
+func (c *childRunner) SetSubagentConcurrency(n int)       { c.root.SetSubagentConcurrency(n) }
+func (c *childRunner) SubagentDepthLimit() int            { return c.root.SubagentDepthLimit() }
+func (c *childRunner) SetSubagentDepthLimit(n int)        { c.root.SetSubagentDepthLimit(n) }
+func (c *childRunner) SubagentModel() string              { return c.root.SubagentModel() }
+func (c *childRunner) SetSubagentModel(model string)      { c.root.SetSubagentModel(model) }
+func (c *childRunner) SessionRetentionDays() int          { return c.root.SessionRetentionDays() }
+func (c *childRunner) SetSessionRetentionDays(n int)      { c.root.SetSessionRetentionDays(n) }
+func (c *childRunner) StopSubagent(id string)             { c.root.StopSubagent(id) }
+func (c *childRunner) StopAllSubagents()                  { c.root.StopAllSubagents() }
+func (c *childRunner) ClearSubagents(ctx context.Context) { c.root.ClearSubagents(ctx) }

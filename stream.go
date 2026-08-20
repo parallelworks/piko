@@ -156,7 +156,10 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			Int("bodySize", len(jsonBody)).
 			Msg("pw code: sending chat completion request")
 
-		// pw code intentionally omits X-Persist/X-Conversation-Id: its sessions are local-only and must not surface in the web chats UI (usage/cost is metered server-side regardless).
+			// pw code intentionally omits X-Persist/X-Conversation-Id: transcripts are never persisted
+		// platform-side and must not surface in the web chats UI (usage/cost is metered server-side
+		// regardless). Sessions reach the web Agents section by a different surface entirely — the
+		// summary registry plus live daemon tunnel — never through these headers.
 		headers := aiRequestHeaders(allocation)
 
 		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/chat/completions", bytes.NewReader(jsonBody), headers, opts...)

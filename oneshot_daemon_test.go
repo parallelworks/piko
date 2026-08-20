@@ -1,0 +1,201 @@
+package code
+
+import (
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+)
+
+// captureStdout runs fn with os.Stdout redirected to a pipe and returns what
+// it printed.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = orig }()
+	done := make(chan string, 1)
+	go func() {
+		data, _ := io.ReadAll(r)
+		done <- string(data)
+	}()
+	fn()
+	w.Close()
+	os.Stdout = orig
+	return <-done
+}
+
+// One-shot mode drives a daemon-hosted turn end to end and reproduces the JSON
+// envelope from the done event's turn summary.
+func TestOneShotOverDaemonJSONEnvelope(t *testing.T) {
+	rig := newClientTestRig(t)
+	// The turn starts before the test can reach the hosted agent, so the fake
+	// model must serve whatever metadata probes the agent makes too; the rig's
+	// SSE handler answers every path, which the metadata loader tolerates.
+
+	prevPrompt, prevFormat := flagPrompt, flagOutputFormat
+	flagPrompt, flagOutputFormat = "hello", "json"
+	t.Cleanup(func() { flagPrompt, flagOutputFormat = prevPrompt, prevFormat })
+
+	spec := sessionSpec{
+		workspace: rig.ws,
+		create:    serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m"},
+	}
+	var runErr error
+	out := captureStdout(t, func() {
+		runErr = runOneShot(t.Context(), newDaemonConn(rig.dial), spec)
+	})
+	if runErr != nil {
+		t.Fatalf("runOneShot: %v", runErr)
+	}
+	var envelope JSONOutput
+	if err := json.Unmarshal([]byte(out), &envelope); err != nil {
+		t.Fatalf("stdout is not the JSON envelope: %v\n%s", err, out)
+	}
+	if envelope.Message != "answer" || envelope.Model != "o:p/m" || envelope.SessionId == "" {
+		t.Fatalf("envelope = %+v", envelope)
+	}
+	if envelope.Iterations < 1 {
+		t.Errorf("iterations = %d", envelope.Iterations)
+	}
+	// The session stays resumable after the one-shot, exactly as before.
+	if exists, _ := sessionFileExists(envelope.SessionId); !exists {
+		t.Error("one-shot must leave a resumable transcript")
+	}
+}
+
+// Text mode keeps the answer alone on stdout, so `pw code -p … > out` captures
+// just the result.
+func TestOneShotOverDaemonTextStdout(t *testing.T) {
+	rig := newClientTestRig(t)
+
+	prevPrompt, prevFormat := flagPrompt, flagOutputFormat
+	flagPrompt, flagOutputFormat = "hello", "text"
+	t.Cleanup(func() { flagPrompt, flagOutputFormat = prevPrompt, prevFormat })
+
+	spec := sessionSpec{
+		workspace: rig.ws,
+		create:    serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m"},
+	}
+	var runErr error
+	out := captureStdout(t, func() {
+		runErr = runOneShot(t.Context(), newDaemonConn(rig.dial), spec)
+	})
+	if runErr != nil {
+		t.Fatalf("runOneShot: %v", runErr)
+	}
+	if strings.TrimSpace(out) != "answer" {
+		t.Fatalf("stdout = %q, want the bare answer", out)
+	}
+}
+
+// `pw agents` listing works with no daemon running: the store is read
+// directly, and a fresh foreign lease marks its session live on that host.
+func TestListAgentSessionsStoreFallback(t *testing.T) {
+	setShortStateDir(t)
+	seedSession(t, "20240101-000000-a1a1", "first question")
+	seedSession(t, "20240101-000000-b2b2", "second question")
+	writeLeaseFile(t, "20240101-000000-b2b2", SessionLease{
+		Host: "other-node", Pid: 4242,
+		AcquiredAt: time.Now(), HeartbeatAt: time.Now(),
+	})
+
+	sessions, err := ListAgentSessions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	byId := map[string]serverapi.Session{}
+	for _, s := range sessions {
+		byId[s.Id] = s
+	}
+	if got := byId["20240101-000000-a1a1"]; got.Status != serverapi.SessionStatusIdle {
+		t.Errorf("unleased session status = %q, want idle", got.Status)
+	}
+	if got := byId["20240101-000000-b2b2"]; got.Status != serverapi.SessionStatusLiveElsewhere || got.LiveHost != "other-node" {
+		t.Errorf("leased session = %+v, want live_elsewhere on other-node", got)
+	}
+}
+
+// The daemon's health self-check catches a deleted or swapped executable, so
+// the next client can heal what would otherwise be silent macOS TLS death.
+func TestDaemonHealthTracksExecutable(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/exe"
+	if err := os.WriteFile(path, []byte("one"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &appServer{execPath: path, execInfo: info}
+
+	if got := s.daemonHealth(); got != "" {
+		t.Fatalf("healthy daemon reports %q", got)
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.daemonHealth(); got != serverapi.HealthExecutableDeleted {
+		t.Fatalf("deleted executable reports %q", got)
+	}
+	if err := os.WriteFile(path, []byte("two"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.daemonHealth(); got != serverapi.HealthExecutableReplaced {
+		t.Fatalf("replaced executable reports %q", got)
+	}
+
+	// A deleted executable forces replacement even with live sessions; a
+	// swapped one waits for idle.
+	if replace, _ := daemonReplacementNeeded(&serverapi.Status{Health: serverapi.HealthExecutableDeleted, Sessions: 3}); !replace {
+		t.Error("deleted executable must be replaced despite live sessions")
+	}
+	if replace, _ := daemonReplacementNeeded(&serverapi.Status{Health: serverapi.HealthExecutableReplaced, Sessions: 3}); replace {
+		t.Error("swapped executable must wait for idle")
+	}
+	if replace, _ := daemonReplacementNeeded(&serverapi.Status{Health: serverapi.HealthExecutableReplaced, Sessions: 0}); !replace {
+		t.Error("swapped executable must be replaced once idle")
+	}
+	if replace, _ := daemonReplacementNeeded(&serverapi.Status{}); replace {
+		t.Error("a healthy daemon must be left alone")
+	}
+}
+
+// A protocol-stale daemon that still hosts live sessions is never restarted
+// out from under its clients; the caller is told to resolve it.
+func TestEnsureDaemonRefusesStaleBusyDaemon(t *testing.T) {
+	setShortStateDir(t)
+	socketPath, err := DaemonSocketPath()
+	if err != nil {
+		t.Skipf("socket path unusable: %v", err)
+	}
+	ln, err := net.Listen("unix", socketPath)
+	if err != nil {
+		t.Skipf("cannot bind test socket: %v", err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	stale := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(serverapi.Status{
+			ProtocolVersion: serverapi.ProtocolVersion - 1,
+			Version:         "old", Pid: 4242, Sessions: 2,
+		})
+	})}
+	go func() { _ = stale.Serve(ln) }()
+	t.Cleanup(func() { _ = stale.Close() })
+
+	err = ensureDaemon(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "live session") {
+		t.Fatalf("ensureDaemon against a busy stale daemon: err = %v, want a live-session refusal", err)
+	}
+}

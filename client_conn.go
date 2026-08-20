@@ -1,0 +1,414 @@
+package code
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+)
+
+// DaemonDialer opens one connection to a daemon socket: the local unix socket
+// by default, or an SSH exec bridge under `pw code attach`.
+type DaemonDialer func(ctx context.Context) (net.Conn, error)
+
+// LocalDaemonDialer dials this machine's daemon socket.
+func LocalDaemonDialer() (DaemonDialer, error) {
+	socketPath, err := DaemonSocketPath()
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
+	}, nil
+}
+
+// daemonConn is a typed HTTP+WS client for the app-server protocol. The host
+// in request URLs is cosmetic; every connection comes from the dialer.
+type daemonConn struct {
+	dial DaemonDialer
+	http *http.Client
+}
+
+func newDaemonConn(dial DaemonDialer) *daemonConn {
+	return &daemonConn{
+		dial: dial,
+		http: &http.Client{
+			Transport: &http.Transport{
+				DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+					return dial(ctx)
+				},
+			},
+		},
+	}
+}
+
+// daemonAPIError is a non-2xx daemon answer, preserving the status for callers
+// that branch on conflict/not-found.
+type daemonAPIError struct {
+	Status  int
+	Message string
+}
+
+func (e *daemonAPIError) Error() string { return e.Message }
+
+func daemonErrStatus(err error, status int) bool {
+	var apiErr *daemonAPIError
+	return errors.As(err, &apiErr) && apiErr.Status == status
+}
+
+// call runs one JSON round-trip. out may be nil for empty responses.
+func (c *daemonConn) call(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		data, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://daemon"+path, body)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return &daemonAPIError{Status: resp.StatusCode, Message: decodeDaemonError(resp)}
+	}
+	if out == nil {
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// decodeDaemonError extracts the human message from a huma error body,
+// falling back to the raw body.
+func decodeDaemonError(resp *http.Response) string {
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var humaErr struct {
+		Title  string `json:"title"`
+		Detail string `json:"detail"`
+	}
+	if json.Unmarshal(data, &humaErr) == nil && humaErr.Detail != "" {
+		return humaErr.Detail
+	}
+	if len(data) > 0 {
+		return string(bytes.TrimSpace(data))
+	}
+	return resp.Status
+}
+
+// dialEvents opens a session's watcher feed from the given cursor.
+func (c *daemonConn) dialEvents(ctx context.Context, sessionId string, after int64) (*websocket.Conn, error) {
+	dialer := &websocket.Dialer{
+		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return c.dial(ctx)
+		},
+		HandshakeTimeout: 15 * time.Second,
+	}
+	u := "ws://daemon/v1/sessions/" + url.PathEscape(sessionId) + "/events?after=" + strconv.FormatInt(after, 10)
+	conn, resp, err := dialer.DialContext(ctx, u, nil)
+	if resp != nil && resp.Body != nil {
+		defer resp.Body.Close()
+	}
+	if err != nil {
+		if resp != nil {
+			return nil, &daemonAPIError{Status: resp.StatusCode, Message: decodeDaemonError(resp)}
+		}
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (c *daemonConn) status(ctx context.Context) (*serverapi.Status, error) {
+	var out serverapi.Status
+	if err := c.call(ctx, http.MethodGet, "/v1/status", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.ProtocolVersion != serverapi.ProtocolVersion {
+		return &out, fmt.Errorf("daemon speaks protocol v%d, this client v%d; restart the daemon", out.ProtocolVersion, serverapi.ProtocolVersion)
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) listSessions(ctx context.Context) ([]serverapi.Session, error) {
+	var out []serverapi.Session
+	err := c.call(ctx, http.MethodGet, "/v1/sessions", nil, &out)
+	return out, err
+}
+
+func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSessionRequest) (*serverapi.SessionDetail, error) {
+	var out serverapi.SessionDetail
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) attach(ctx context.Context, id, workspace string) (*serverapi.SessionDetail, error) {
+	var out serverapi.SessionDetail
+	in := struct {
+		Workspace string `json:"workspace,omitempty"`
+	}{Workspace: workspace}
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/attach", in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) sessionDetail(ctx context.Context, id string) (*serverapi.SessionDetail, error) {
+	var out serverapi.SessionDetail
+	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) sessionState(ctx context.Context, id string) (*serverapi.SessionState, error) {
+	var out serverapi.SessionState
+	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/state", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) sendMessage(ctx context.Context, id string, req serverapi.MessageRequest) (*serverapi.MessageResponse, error) {
+	var out serverapi.MessageResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/messages", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) interrupt(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/interrupt", nil, nil)
+}
+
+func (c *daemonConn) rename(ctx context.Context, id, name string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/rename", serverapi.RenameRequest{Name: name}, nil)
+}
+
+func (c *daemonConn) answerApproval(ctx context.Context, id, approvalId string, answer serverapi.ApprovalAnswer) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/approvals/"+url.PathEscape(approvalId), answer, nil)
+}
+
+func (c *daemonConn) clear(ctx context.Context, id string) (string, error) {
+	var out serverapi.ClearResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/clear", nil, &out); err != nil {
+		return "", err
+	}
+	return out.Id, nil
+}
+
+func (c *daemonConn) compact(ctx context.Context, id, focus string) (*serverapi.CompactResponse, error) {
+	var out serverapi.CompactResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/compact", serverapi.CompactRequest{Focus: focus}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) command(ctx context.Context, id, name, args string) (string, error) {
+	var out serverapi.CommandResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out); err != nil {
+		return "", err
+	}
+	return out.Output, nil
+}
+
+func (c *daemonConn) recordCommandOutput(ctx context.Context, id, name, args, output string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/command-output", serverapi.CommandOutputRequest{Name: name, Args: args, Output: output}, nil)
+}
+
+func (c *daemonConn) uploadImage(ctx context.Context, id string, seq int, data []byte, mime string) (string, error) {
+	var out serverapi.ImageUploadResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/images", serverapi.ImageUploadRequest{Seq: seq, Mime: mime, Data: data}, &out); err != nil {
+		return "", err
+	}
+	return out.Path, nil
+}
+
+func (c *daemonConn) shell(ctx context.Context, id, command string) (string, error) {
+	var out serverapi.ShellResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/shell", serverapi.ShellRequest{Command: command}, &out); err != nil {
+		return "", err
+	}
+	return out.Output, nil
+}
+
+func (c *daemonConn) promptCheck(ctx context.Context, id, name, args string) (*serverapi.PromptCheckResponse, error) {
+	var out serverapi.PromptCheckResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/prompt-check", serverapi.PromptCheckRequest{Name: name, Args: args}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) palette(ctx context.Context, id string) (*serverapi.Palette, error) {
+	var out serverapi.Palette
+	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/palette", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) plan(ctx context.Context, id string) (*serverapi.PlanInfo, error) {
+	var out serverapi.PlanInfo
+	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/plan", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) hooksStatus(ctx context.Context, id string) (*serverapi.HooksStatus, error) {
+	var out serverapi.HooksStatus
+	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/hooks", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) mcpServers(ctx context.Context, id string) ([]serverapi.MCPServer, error) {
+	var out []serverapi.MCPServer
+	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/mcp", nil, &out)
+	return out, err
+}
+
+func (c *daemonConn) mcpReconnect(ctx context.Context, id, name string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/mcp/"+url.PathEscape(name)+"/reconnect", nil, nil)
+}
+
+func (c *daemonConn) mcpSetEnabled(ctx context.Context, id, name string, enabled bool) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/mcp/"+url.PathEscape(name)+"/enabled", serverapi.MCPEnabledRequest{Enabled: enabled}, nil)
+}
+
+func (c *daemonConn) mcpPrompt(ctx context.Context, id, name, args string) (string, error) {
+	var out serverapi.MCPPromptResponse
+	path := "/v1/sessions/" + url.PathEscape(id) + "/mcp-prompts/" + url.PathEscape(name) + "?args=" + url.QueryEscape(args)
+	if err := c.call(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return "", err
+	}
+	return out.Prompt, nil
+}
+
+func (c *daemonConn) searchFiles(ctx context.Context, id, query string) ([]string, error) {
+	var out []string
+	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/files?q="+url.QueryEscape(query), nil, &out)
+	return out, err
+}
+
+func (c *daemonConn) reauthenticate(ctx context.Context, id, credential string) (string, error) {
+	var out serverapi.ReauthResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/reauthenticate", serverapi.ReauthRequest{Credential: credential}, &out); err != nil {
+		return "", err
+	}
+	return out.Message, nil
+}
+
+func (c *daemonConn) notifyIdle(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/idle", nil, nil)
+}
+
+func (c *daemonConn) putDraft(ctx context.Context, id string, draft serverapi.DraftRequest) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/draft", draft, nil)
+}
+
+func (c *daemonConn) patchSettings(ctx context.Context, id string, patch serverapi.SessionSettingsPatch) (*serverapi.SessionState, error) {
+	var out serverapi.SessionState
+	if err := c.call(ctx, http.MethodPatch, "/v1/sessions/"+url.PathEscape(id)+"/settings", patch, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) subagents(ctx context.Context, id string) ([]serverapi.Subagent, error) {
+	var out []serverapi.Subagent
+	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/subagents", nil, &out)
+	return out, err
+}
+
+func (c *daemonConn) subagentHistory(ctx context.Context, id, subId string) ([]serverapi.HistoryItem, error) {
+	var out []serverapi.HistoryItem
+	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/history", nil, &out)
+	return out, err
+}
+
+func (c *daemonConn) subagentMessage(ctx context.Context, id, subId, text string) (*serverapi.MessageResponse, error) {
+	var out serverapi.MessageResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/messages", serverapi.MessageRequest{Text: text}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) subagentCommand(ctx context.Context, id, subId, name, args string) (string, error) {
+	var out serverapi.CommandResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out); err != nil {
+		return "", err
+	}
+	return out.Output, nil
+}
+
+func (c *daemonConn) subagentStop(ctx context.Context, id, subId string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/stop", nil, nil)
+}
+
+func (c *daemonConn) subagentStopAll(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/stop-all", nil, nil)
+}
+
+func (c *daemonConn) subagentClear(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/clear", nil, nil)
+}
+
+func (c *daemonConn) deleteSession(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil, nil)
+}
+
+// ListAgentSessions returns this machine's pw code sessions: the daemon's
+// listing (live status included) when one is serving, else the store's, with
+// leased sessions marked by their holder. Listing never starts a daemon.
+func ListAgentSessions(ctx context.Context) ([]serverapi.Session, error) {
+	if dial, err := LocalDaemonDialer(); err == nil {
+		if sessions, err := newDaemonConn(dial).listSessions(ctx); err == nil {
+			return sessions, nil
+		}
+	}
+	summaries, leases, err := ListSessionsAndLeases()
+	if err != nil {
+		return nil, err
+	}
+	hostname := stateHostname()
+	out := make([]serverapi.Session, 0, len(summaries))
+	for _, sum := range summaries {
+		row := serverapi.Session{
+			Id: sum.Id, Name: sum.Name, Model: sum.Model, Workspace: sum.Workspace,
+			CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
+			Messages: sum.Messages, Preview: sum.Preview,
+			PermissionMode: sum.PermissionMode, Effort: sum.Effort, Allocation: sum.Allocation,
+			Status: serverapi.SessionStatusIdle,
+		}
+		if lease := leases[sum.Id]; lease != nil && lease.Host != "" && !lease.staleFor(hostname) && !lease.sameProcess() {
+			row.Status = serverapi.SessionStatusLiveElsewhere
+			row.LiveHost = lease.Host
+		}
+		out = append(out, row)
+	}
+	return out, nil
+}

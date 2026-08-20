@@ -1,0 +1,472 @@
+package code
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+)
+
+type clearInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+}
+type clearOutput struct {
+	Body serverapi.ClearResponse
+}
+type compactInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.CompactRequest
+}
+type compactOutput struct {
+	Body serverapi.CompactResponse
+}
+type commandInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.CommandRequest
+}
+type commandOutput struct {
+	Body serverapi.CommandResponse
+}
+type commandOutputInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.CommandOutputRequest
+}
+type imageInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.ImageUploadRequest
+}
+type imageOutput struct {
+	Body serverapi.ImageUploadResponse
+}
+type shellInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.ShellRequest
+}
+type shellOutput struct {
+	Body serverapi.ShellResponse
+}
+type promptCheckInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.PromptCheckRequest
+}
+type promptCheckOutput struct {
+	Body serverapi.PromptCheckResponse
+}
+type mcpNameInput struct {
+	Id         string `path:"id"`
+	Name       string `path:"name"`
+	RemoteUser string `header:"X-PW-User"`
+}
+type mcpEnabledInput struct {
+	Id         string `path:"id"`
+	Name       string `path:"name"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.MCPEnabledRequest
+}
+type mcpPromptInput struct {
+	Id   string `path:"id"`
+	Name string `path:"name"`
+	Args string `query:"args"`
+}
+type mcpPromptOutput struct {
+	Body serverapi.MCPPromptResponse
+}
+type reauthInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.ReauthRequest
+}
+type reauthOutput struct {
+	Body serverapi.ReauthResponse
+}
+type idleInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+}
+type draftInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.DraftRequest
+}
+type childMessageInput struct {
+	Id         string `path:"id"`
+	SubId      string `path:"subId"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.MessageRequest
+}
+type childCommandInput struct {
+	Id         string `path:"id"`
+	SubId      string `path:"subId"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.CommandRequest
+}
+type childStopInput struct {
+	Id         string `path:"id"`
+	SubId      string `path:"subId"`
+	RemoteUser string `header:"X-PW-User"`
+}
+
+func (s *appServer) registerControlRoutes(api huma.API) {
+	huma.Post(api, "/v1/sessions/{id}/clear", func(ctx context.Context, input *clearInput) (*clearOutput, error) {
+		newId, _, err := s.clearSession(ctx, input.Id, input.RemoteUser != "")
+		if err != nil {
+			if errors.Is(err, ErrTurnBusy) {
+				return nil, huma.Error409Conflict("session is mid-turn; retry once it settles")
+			}
+			return nil, mapSessionErr(err)
+		}
+		return &clearOutput{Body: serverapi.ClearResponse{Id: newId}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/compact", func(ctx context.Context, input *compactInput) (*compactOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := ls.refuseForeignOwner(); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		output, compacted, err := ls.compact(ctx, input.Body.Focus)
+		if err != nil {
+			if errors.Is(err, ErrTurnBusy) {
+				return nil, huma.Error409Conflict("session is mid-turn; retry once it settles")
+			}
+			return nil, mapSessionErr(err)
+		}
+		return &compactOutput{Body: serverapi.CompactResponse{Output: output, Compacted: compacted}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/commands", func(ctx context.Context, input *commandInput) (*commandOutput, error) {
+		remote := input.RemoteUser != ""
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(remote); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		name := strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/")
+		switch name {
+		case "clear", "compact":
+			return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("/%s has its own route; POST /v1/sessions/{id}/%s", name, name))
+		}
+		// Standing grants persist past this session (always-allow rules, hook and
+		// skill trust); a remote origin keeps one-shot approvals only, matching
+		// how remote approval answers are stripped of allowDir.
+		if remote && mutatesStandingGrants(name, input.Body.Args) {
+			return nil, huma.Error403Forbidden(fmt.Sprintf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args))
+		}
+		output, err := ls.agent.HandleSlashCommand(ctx, name, input.Body.Args)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		ls.maybeEmitState()
+		return &commandOutput{Body: serverapi.CommandResponse{Output: output}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/command-output", func(ctx context.Context, input *commandOutputInput) (*struct{}, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		ls.agent.RecordCommandOutput(input.Body.Name, input.Body.Args, input.Body.Output)
+		return &struct{}{}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/images", func(ctx context.Context, input *imageInput) (*imageOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if len(input.Body.Data) == 0 {
+			return nil, huma.Error422UnprocessableEntity("image data is required")
+		}
+		if len(input.Body.Data) > maxImageUploadBytes {
+			return nil, huma.Error422UnprocessableEntity("image exceeds the 6MiB attachment limit")
+		}
+		path, err := ls.agent.SaveImageAttachment(input.Body.Seq, input.Body.Data, input.Body.Mime)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &imageOutput{Body: serverapi.ImageUploadResponse{Path: path}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/shell", func(ctx context.Context, input *shellInput) (*shellOutput, error) {
+		// An unprompted user shell on the daemon's host, same stance as the
+		// remote refusal of shell-declaring slash prompts.
+		if input.RemoteUser != "" {
+			return nil, huma.Error403Forbidden("shell commands cannot run from a remote origin")
+		}
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		output, err := ls.agent.RunShellCommand(ctx, input.Body.Command)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &shellOutput{Body: serverapi.ShellResponse{Output: output}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/prompt-check", func(ctx context.Context, input *promptCheckInput) (*promptCheckOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.agent.ValidateSlashPrompt(input.Body.Name, input.Body.Args); err != nil {
+			return &promptCheckOutput{Body: serverapi.PromptCheckResponse{Error: err.Error()}}, nil
+		}
+		return &promptCheckOutput{Body: serverapi.PromptCheckResponse{Ok: true}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/mcp/{name}/reconnect", func(ctx context.Context, input *mcpNameInput) (*struct{}, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		ls.agent.ReconnectMCPServer(ctx, input.Name)
+		ls.emitMCPStatus(input.Name)
+		return &struct{}{}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/mcp/{name}/enabled", func(ctx context.Context, input *mcpEnabledInput) (*struct{}, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		ls.agent.SetMCPServerEnabled(ctx, input.Name, input.Body.Enabled)
+		ls.emitMCPStatus(input.Name)
+		return &struct{}{}, nil
+	})
+
+	huma.Get(api, "/v1/sessions/{id}/mcp-prompts/{name}", func(ctx context.Context, input *mcpPromptInput) (*mcpPromptOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		prompt, err := ls.agent.ResolveMCPPrompt(ctx, input.Name, input.Args)
+		if err != nil {
+			return nil, mapSessionErr(fmt.Errorf("%w: %w", errInvalidRequest, err))
+		}
+		return &mcpPromptOutput{Body: serverapi.MCPPromptResponse{Prompt: prompt}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/reauthenticate", func(ctx context.Context, input *reauthInput) (*reauthOutput, error) {
+		// The credential is the platform token itself; it only ever travels the
+		// owner's 0600 local socket.
+		if input.RemoteUser != "" {
+			return nil, huma.Error403Forbidden("reauthentication is only available on the machine hosting the session")
+		}
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		// An empty credential means the caller already updated this machine's
+		// credential store; the daemon only re-resolves. It never prompts — it
+		// has no stdin.
+		var message string
+		if input.Body.Credential == "" {
+			message, err = ls.agent.ReauthenticateFromStore(ctx)
+		} else {
+			message, err = ls.agent.ReauthenticateWithCredential(ctx, input.Body.Credential)
+		}
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// An explicit /auth inside a session is a deliberate, visible act: this
+		// one session re-stamps to the new identity (persisted by the next
+		// header save). Every other session keeps its owner; only same-subject
+		// rotation reaches it.
+		if subject := currentPlatformSubject(); subject != "" && subject != ls.agent.Owner() {
+			ls.agent.SetOwner(subject)
+		}
+		s.rotateCredential(ctx, ls)
+		return &reauthOutput{Body: serverapi.ReauthResponse{Message: message}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/draft", func(ctx context.Context, input *draftInput) (*struct{}, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		ls.emitEphemeral(serverapi.StreamEvent{
+			Type:    serverapi.EventDraft,
+			Content: input.Body.Text,
+			Client:  input.Body.Client,
+		})
+		return &struct{}{}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/idle", func(ctx context.Context, input *idleInput) (*struct{}, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		ls.agent.NotifyIdle()
+		return &struct{}{}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/messages", func(ctx context.Context, input *childMessageInput) (*messageOutput, error) {
+		remote := input.RemoteUser != ""
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(remote); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := ls.refuseForeignOwner(); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		turnId, err := ls.submitChildTurn(input.SubId, input.Body.Text, remote)
+		if err != nil {
+			if errors.Is(err, ErrTurnBusy) {
+				return nil, huma.Error409Conflict("subagent is mid-turn; interrupt it or wait")
+			}
+			if errors.Is(err, errSessionNotFound) {
+				return nil, huma.Error404NotFound("no such subagent")
+			}
+			return nil, mapSessionErr(err)
+		}
+		return &messageOutput{Body: serverapi.MessageResponse{TurnId: turnId}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/commands", func(ctx context.Context, input *childCommandInput) (*commandOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		child := ls.agent.subagentById(input.SubId)
+		if child == nil {
+			return nil, huma.Error404NotFound("no such subagent")
+		}
+		name := strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/")
+		switch name {
+		case "clear", "compact":
+			return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("/%s is not available on a subagent", name))
+		}
+		if input.RemoteUser != "" && mutatesStandingGrants(name, input.Body.Args) {
+			return nil, huma.Error403Forbidden(fmt.Sprintf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args))
+		}
+		output, err := child.HandleSlashCommand(ctx, name, input.Body.Args)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &commandOutput{Body: serverapi.CommandResponse{Output: output}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/stop", func(ctx context.Context, input *childStopInput) (*struct{}, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		// Deliberately outside the remote ceiling, like interrupt: stopping only
+		// ever ends work.
+		ls.agent.StopSubagent(input.SubId)
+		return &struct{}{}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/subagents/stop-all", func(ctx context.Context, input *clearInput) (*struct{}, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		ls.agent.StopAllSubagents()
+		return &struct{}{}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/subagents/clear", func(ctx context.Context, input *clearInput) (*struct{}, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		ls.agent.ClearSubagents(ctx)
+		ls.maybeEmitState()
+		return &struct{}{}, nil
+	})
+}
+
+// maxImageUploadBytes caps one image attachment; the TUI's own paste cap is
+// 5MiB, so anything past this is not a paste the TUI produced.
+const maxImageUploadBytes = 6 << 20
+
+// mutatesStandingGrants reports whether a built-in command invocation would
+// mint permissions that outlive the answer: always-allow rules, hook trust, or
+// skill execution trust.
+func mutatesStandingGrants(name, args string) bool {
+	verb := strings.ToLower(strings.Fields(args + " ")[0])
+	switch name {
+	case "permissions":
+		return verb == "add" || verb == "remove"
+	case "hooks":
+		return verb == "trust"
+	case "skills":
+		return verb == "trust" || verb == "untrust"
+	}
+	return false
+}
+
+// compact runs a manual compaction inside the same quiet window rename and
+// fork use, so a turn cannot interleave with the history rewrite; queued
+// messages drain when it lifts. Watchers are told the history changed so they
+// refetch instead of trusting their cached transcript.
+func (ls *liveSession) compact(ctx context.Context, focus string) (string, bool, error) {
+	if err := ls.claimQuietWindow(); err != nil {
+		return "", false, err
+	}
+	defer ls.endFork()
+
+	output, compacted, err := ls.agent.CompactConversation(ctx, focus)
+	if err != nil {
+		return "", false, err
+	}
+	if compacted {
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "compact"})
+		ls.maybeEmitState()
+	}
+	return output, compacted, nil
+}
+
+// emitMCPStatus publishes one server's current state as a typed mcp_status
+// event, for routes that change it synchronously.
+func (ls *liveSession) emitMCPStatus(name string) {
+	for _, srv := range ls.agent.MCPServers() {
+		if srv.Name != name {
+			continue
+		}
+		status := serverapi.MCPStatus{Server: srv.Name, Tools: len(srv.Tools), Prompts: len(srv.Prompts), Err: srv.Err}
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventMCPStatus, Mcp: &status})
+		return
+	}
+}

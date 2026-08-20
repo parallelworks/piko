@@ -1,7 +1,6 @@
 package code
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -316,115 +315,6 @@ func (h *HeldSessionLease) Release() {
 	h.released = true
 	if current, err := readLeaseFile(h.path); err == nil && current.heldBy(h) {
 		_ = os.Remove(h.path)
-	}
-}
-
-// sessionLeaseKeeper holds the single-writer claim for whichever session a run
-// currently has open. A run can change sessions at runtime (/clear, the resume
-// picker), so the claim has to move with it: left pinned to the launch id it
-// would keep a session nobody is using locked against the daemon, while the
-// session actually being written carried no claim at all.
-type sessionLeaseKeeper struct {
-	mu     sync.Mutex
-	held   *HeldSessionLease
-	closed bool
-}
-
-func newSessionLeaseKeeper(id string) (*sessionLeaseKeeper, error) {
-	held, err := AcquireSessionLease(id)
-	if err != nil {
-		return nil, err
-	}
-	return &sessionLeaseKeeper{held: held}, nil
-}
-
-// beginSwitch claims the target session while keeping the current claim, so
-// the caller can wind down writers that still append under the old id —
-// detached children whose transcript path was fixed at spawn — before commit
-// releases it. abort gives the new claim back and keeps the current one, for a
-// caller that cannot safely finish the switch (a writer never settled). A
-// refusal (the target is live elsewhere, or the store is unwritable) leaves the
-// current claim, and everything it covers, untouched.
-func (k *sessionLeaseKeeper) beginSwitch(id string) (commit, abort func(), err error) {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	if k.held != nil && k.held.sessionId == id {
-		return func() {}, func() {}, nil
-	}
-	next, err := AcquireSessionLease(id)
-	if err != nil {
-		return nil, nil, err
-	}
-	commit = func() {
-		k.mu.Lock()
-		defer k.mu.Unlock()
-		// A quit racing the switch can release the keeper before this commit runs;
-		// re-arming it here would strand next's lease file until it went stale.
-		if k.closed {
-			next.Release()
-			return
-		}
-		if k.held != nil {
-			k.held.Release()
-		}
-		k.held = next
-	}
-	abort = func() { next.Release() }
-	return commit, abort, nil
-}
-
-// switchTo moves the claim to another session, keeping the old one when the new
-// session is already live elsewhere so the caller can refuse the switch.
-func (k *sessionLeaseKeeper) switchTo(id string) error {
-	commit, _, err := k.beginSwitch(id)
-	if err != nil {
-		return err
-	}
-	commit()
-	return nil
-}
-
-func (k *sessionLeaseKeeper) release() {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	k.closed = true
-	if k.held != nil {
-		k.held.Release()
-		k.held = nil
-	}
-}
-
-// run heartbeats whichever session the run currently holds. A write that merely
-// failed is retried: giving up on the first blip would let another host adopt
-// the session this run is still writing.
-func (k *sessionLeaseKeeper) run(ctx context.Context) {
-	ticker := time.NewTicker(LeaseHeartbeatInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			k.mu.Lock()
-			held := k.held
-			k.mu.Unlock()
-			if held == nil {
-				continue
-			}
-			// A released holder is this run having moved to another session, which
-			// the next tick picks up. A takeover means this acquisition is gone, so
-			// drop it and keep looping: the run can still switch sessions (/clear,
-			// the resume picker), and a keeper that returned here would leave every
-			// later claim unheartbeated until it went stale under the session this
-			// run is actively writing.
-			if err := held.Renew(); errors.Is(err, ErrSessionLeaseHeld) {
-				k.mu.Lock()
-				if k.held == held {
-					k.held = nil
-				}
-				k.mu.Unlock()
-			}
-		}
 	}
 }
 

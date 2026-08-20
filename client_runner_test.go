@@ -1,0 +1,694 @@
+package code
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/lib"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// clientTestRig hosts a real appServer over httptest plus a fake model
+// backend, and dials it the way a runner would dial the daemon socket.
+type clientTestRig struct {
+	server *appServer
+	dial   DaemonDialer
+	sdk    *parallelworks.Client
+	ws     string
+}
+
+func newClientTestRig(t *testing.T) *clientTestRig {
+	t.Helper()
+	setTestHome(t)
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(modelSrv.Close)
+	s := newAppServer(t.Context(), parallelworks.NewClient(modelSrv.URL), "test")
+	srv := httptest.NewServer(s.handler())
+	t.Cleanup(func() {
+		srv.Close()
+		s.shutdownAll("other")
+	})
+	addr := srv.Listener.Addr().String()
+	return &clientTestRig{
+		server: s,
+		dial: func(ctx context.Context) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+		},
+		sdk: parallelworks.NewClient(modelSrv.URL),
+		ws:  t.TempDir(),
+	}
+}
+
+// newSession creates a daemon-hosted session ready to run turns against the
+// fake model (metadata resolution skipped, as the agent tests do).
+func (rig *clientTestRig) newSession(t *testing.T) string {
+	t.Helper()
+	detail, err := newDaemonConn(rig.dial).createSession(t.Context(), serverapi.CreateSessionRequest{
+		Workspace: rig.ws, Model: "o:p/m",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.server.get(detail.Id).agent.modelMetadataLoaded = true
+	return detail.Id
+}
+
+func (rig *clientTestRig) runner(t *testing.T, id string) *ClientRunner {
+	t.Helper()
+	runner, _, err := NewClientRunner(t.Context(), rig.dial, rig.sdk, id, rig.ws, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(runner.Close)
+	return runner
+}
+
+// drainTurn collects a turn channel until it closes, returning the done event.
+func drainTurn(t *testing.T, ch <-chan any) (chunks []string, done *serverapi.StreamEvent) {
+	t.Helper()
+	deadline := time.After(15 * time.Second)
+	for {
+		select {
+		case evt, ok := <-ch:
+			if !ok {
+				return chunks, done
+			}
+			ev, isWire := evt.(wireEvent)
+			if !isWire {
+				continue
+			}
+			switch ev.ev.Type {
+			case "chunk":
+				chunks = append(chunks, ev.ev.Content)
+			case "done":
+				e := ev.ev
+				done = &e
+			case "error":
+				t.Fatalf("turn errored: %s", ev.ev.Content)
+			}
+		case <-deadline:
+			t.Fatal("turn never finished")
+		}
+	}
+}
+
+func awaitUI[T any](t *testing.T, runner *ClientRunner) T {
+	t.Helper()
+	deadline := time.After(15 * time.Second)
+	for {
+		select {
+		case msg := <-runner.UIEvents():
+			if typed, ok := msg.(T); ok {
+				return typed
+			}
+		case <-deadline:
+			var zero T
+			t.Fatalf("no %T arrived on the UI feed", zero)
+		}
+	}
+}
+
+// The runner streams its own turn end to end: chunks arrive live and the done
+// event carries the turn summary the status line and one-shot mode need.
+func TestClientRunnerStreamsOwnTurn(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+
+	chunks, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello"))
+	if strings.Join(chunks, "") != "answer" {
+		t.Fatalf("streamed chunks = %q, want %q", strings.Join(chunks, ""), "answer")
+	}
+	if done == nil || done.Content != "answer" || done.Turn == nil {
+		t.Fatalf("done event = %+v, want content and a turn summary", done)
+	}
+	if done.Turn.Model != "o:p/m" {
+		t.Errorf("turn model = %q", done.Turn.Model)
+	}
+	if !runner.Interacted() {
+		t.Error("a completed turn must mark the runner interacted")
+	}
+	// The turn boundary pushed a state snapshot; the cached status line serves
+	// the per-frame getters without a request.
+	deadline := time.Now().Add(5 * time.Second)
+	for runner.Model() == "" && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if runner.Model() != "o:p/m" {
+		t.Errorf("cached model = %q", runner.Model())
+	}
+}
+
+// A turn another client starts streams live into every attached runner: the
+// watcher gets a TurnStartedMsg whose channel carries the same event flow its
+// own turns would.
+func TestClientRunnerAdoptsForeignTurn(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	watcher := rig.runner(t, id)
+
+	// Another client: a bare connection posting a message.
+	if _, err := newDaemonConn(rig.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+
+	started := awaitUI[tui.TurnStartedMsg](t, watcher)
+	if started.Session != tui.RootSessionID || started.Events == nil {
+		t.Fatalf("unexpected TurnStartedMsg: %+v", started)
+	}
+	chunks, done := drainTurn(t, started.Events)
+	if strings.Join(chunks, "") != "answer" || done == nil {
+		t.Fatalf("foreign turn stream = %q done=%v", strings.Join(chunks, ""), done)
+	}
+}
+
+// Approval envelopes come back as the modal messages the TUI already renders,
+// and the reply channel posts the answer over REST; first answer wins.
+func TestClientRunnerConfirmRoundTrip(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	ls := rig.server.get(id)
+
+	type result struct {
+		answer serverapi.ApprovalAnswer
+		ok     bool
+	}
+	got := make(chan result, 1)
+	go func() {
+		answer, ok := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+			Kind: serverapi.ApprovalKindConfirm, Command: "rm -rf build", Reason: "dangerous",
+		}, nil)
+		got <- result{answer, ok}
+	}()
+
+	confirm := awaitUI[tui.ConfirmRequestMsg](t, runner)
+	if confirm.Command != "rm -rf build" || confirm.Done == nil {
+		t.Fatalf("unexpected confirm: %+v", confirm)
+	}
+	confirm.Result <- tui.ConfirmResult{Allowed: true}
+
+	select {
+	case r := <-got:
+		if !r.ok || !r.answer.Allowed {
+			t.Fatalf("approval resolved %+v", r)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("approval never resolved")
+	}
+	// The resolution event must close Done so a prompt answered elsewhere is
+	// dismissed locally.
+	select {
+	case <-confirm.Done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Done never closed after resolution")
+	}
+}
+
+// Plan approvals — the third kind — round-trip with the mode applied
+// daemon-side, so every attached client sees the session leave plan mode.
+func TestClientRunnerPlanApprovalRoundTrip(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	ls := rig.server.get(id)
+
+	type result struct {
+		answer serverapi.ApprovalAnswer
+		ok     bool
+	}
+	got := make(chan result, 1)
+	go func() {
+		answer, ok := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+			Kind: serverapi.ApprovalKindPlan, Plan: "the plan", PlanPath: "/tmp/plan.md",
+		}, nil)
+		got <- result{answer, ok}
+	}()
+
+	plan := awaitUI[tui.PlanRequestMsg](t, runner)
+	if plan.Plan != "the plan" || plan.Path != "/tmp/plan.md" {
+		t.Fatalf("unexpected plan request: %+v", plan)
+	}
+	plan.Response <- tui.PlanDecision{Approved: true, Mode: "accept-edits", Feedback: "ship it"}
+
+	select {
+	case r := <-got:
+		if !r.ok || !r.answer.Allowed || r.answer.Mode != "accept-edits" || r.answer.Feedback != "ship it" {
+			t.Fatalf("plan answer = %+v", r)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("plan approval never resolved")
+	}
+}
+
+// The daemon's plan callback is wired: an ExitPlanMode approval applies the
+// chosen mode to the hosted agent before the tool result reports it.
+func TestPlanApprovalAppliesModeDaemonSide(t *testing.T) {
+	rig := newClientTestRig(t)
+	detail, err := newDaemonConn(rig.dial).createSession(t.Context(), serverapi.CreateSessionRequest{
+		Workspace: rig.ws, Model: "o:p/m", PermissionMode: "plan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := detail.Id
+	ls := rig.server.get(id)
+
+	decisionCh := make(chan tui.PlanDecision, 1)
+	go func() {
+		decision, err := ls.agent.approvePlan(t.Context(), "plan body", "/tmp/p.md")
+		if err != nil {
+			t.Errorf("plan approval: %v", err)
+		}
+		decisionCh <- decision
+	}()
+
+	var pending []serverapi.ApprovalRequest
+	deadline := time.Now().Add(5 * time.Second)
+	for len(pending) == 0 && time.Now().Before(deadline) {
+		pending = ls.pendingApprovals()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(pending) != 1 || pending[0].Kind != serverapi.ApprovalKindPlan || pending[0].Plan != "plan body" {
+		t.Fatalf("pending approvals = %+v", pending)
+	}
+	if err := ls.answerApproval(pending[0].Id, serverapi.ApprovalAnswer{Allowed: true, Mode: "accept-edits"}); err != nil {
+		t.Fatal(err)
+	}
+	decision := <-decisionCh
+	if !decision.Approved || decision.Mode != "accept-edits" {
+		t.Fatalf("decision = %+v", decision)
+	}
+	waitFor(t, 5*time.Second, func() bool { return ls.agent.PermissionModeString() == "accept-edits" },
+		"the daemon must apply the approved mode to the hosted agent")
+}
+
+// /clear through the runner moves the live session to a fresh id: the daemon
+// keeps the same hosted agent, the runner re-points, and the old transcript
+// survives on disk.
+func TestClientRunnerClearRepoints(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello")); done == nil {
+		t.Fatal("seed turn never finished")
+	}
+
+	agentBefore := rig.server.get(id).agent
+	out, err := runner.HandleSlashCommand(t.Context(), "clear", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "cleared") {
+		t.Fatalf("clear output = %q", out)
+	}
+	newId := runner.SessionId()
+	if newId == id {
+		t.Fatal("clear must move the runner to a fresh session id")
+	}
+	ls := rig.server.get(newId)
+	if ls == nil {
+		t.Fatal("the fresh id must be registered")
+	}
+	if ls.agent != agentBefore {
+		t.Fatal("clear must keep the hosted agent (and its MCP connections) alive")
+	}
+	if rig.server.get(id) != nil {
+		t.Fatal("the outgoing id must no longer be registered")
+	}
+	if _, ok := ReadSessionLease(newId); !ok {
+		t.Fatal("the fresh id must carry the lease")
+	}
+	if _, ok := ReadSessionLease(id); ok {
+		t.Fatal("the outgoing id's lease must be released")
+	}
+	if exists, _ := sessionFileExists(id); !exists {
+		t.Fatal("the outgoing transcript must survive on disk")
+	}
+}
+
+// A clear is refused outright while a detached child is still writing the
+// outgoing transcript: the conversation, its children, and its lease stay put.
+func TestClearVerbRefusedWhileChildNeverSettles(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	prev := dropSettleWait
+	dropSettleWait = 50 * time.Millisecond
+	t.Cleanup(func() { dropSettleWait = prev })
+
+	ls := rig.server.get(id)
+	child := NewAgent(AgentConfig{Workspace: t.TempDir()})
+	child.turnDone = make(chan struct{}) // never closed: the child never settles
+	ls.agent.subagents = map[string]*Agent{"task-1": child}
+
+	if _, _, err := rig.server.clearSession(t.Context(), id, false); !errors.Is(err, errSwitchWritersBusy) {
+		t.Fatalf("clear with an unsettled child: err = %v, want errSwitchWritersBusy", err)
+	}
+	if rig.server.get(id) == nil {
+		t.Fatal("a refused clear must leave the session registered")
+	}
+	if _, ok := ReadSessionLease(id); !ok {
+		t.Fatal("a refused clear must leave the lease in place")
+	}
+	if ls.agent.subagents == nil {
+		t.Fatal("a refused clear must leave the child registry intact")
+	}
+	// Unblock the fake child so shutdown's settle wait doesn't ride the clock.
+	close(child.turnDone)
+}
+
+// Settings changes round-trip: the PATCH lands on the hosted agent and the
+// response refreshes the runner's cache.
+func TestClientRunnerSettingsPatch(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	ls := rig.server.get(id)
+
+	runner.SetPermissionModeByName(t.Context(), "read-only")
+	if got := ls.agent.PermissionModeString(); got != "read-only" {
+		t.Fatalf("daemon mode = %q, want read-only", got)
+	}
+	if got := runner.PermissionModeString(); got != "read-only" {
+		t.Fatalf("cached mode = %q, want read-only", got)
+	}
+
+	runner.SetEffort("high")
+	if got := ls.agent.Effort(); got != "high" {
+		t.Fatalf("daemon effort = %q", got)
+	}
+
+	// The remote ceiling holds on the settings route too.
+	status := patchSettingsRemote(t, rig, id, serverapi.SessionSettingsPatch{PermissionMode: strPtr("bypass-permissions")})
+	if status != http.StatusForbidden {
+		t.Fatalf("remote bypass patch = %d, want 403", status)
+	}
+}
+
+func strPtr(s string) *string { return &s }
+
+// patchSettingsRemote sends the PATCH as ingress would — with the verified
+// remote-identity header the daemon's ceiling keys on.
+func patchSettingsRemote(t *testing.T, rig *clientTestRig, id string, patch serverapi.SessionSettingsPatch) int {
+	t.Helper()
+	body, err := json.Marshal(patch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, "http://daemon/v1/sessions/"+id+"/settings", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-PW-User", "remote-user")
+	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return rig.dial(ctx)
+	}}}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode
+}
+
+// Resuming through the runner attaches to the picked session and reseeds the
+// caches from it.
+func TestClientRunnerResumeSwitchesSessions(t *testing.T) {
+	rig := newClientTestRig(t)
+	first := rig.newSession(t)
+	runner := rig.runner(t, first)
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello")); done == nil {
+		t.Fatal("seed turn never finished")
+	}
+
+	second := rig.newSession(t)
+	if err := runner.ResumeSession(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	if runner.SessionId() != second {
+		t.Fatalf("runner session = %q, want %q", runner.SessionId(), second)
+	}
+	if hist := runner.ConversationHistory(); len(hist) != 0 {
+		t.Fatalf("fresh session history = %+v", hist)
+	}
+}
+
+// The proxy bridge relays bytes both ways and half-closes cleanly.
+func TestProxyStdioBridges(t *testing.T) {
+	client, server := net.Pipe()
+	// The far side echoes one message then closes.
+	go func() {
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(server, buf); err != nil {
+			return
+		}
+		_, _ = server.Write([]byte("pong:"))
+		_, _ = server.Write(buf)
+		server.Close()
+	}()
+
+	in := strings.NewReader("hello")
+	var out strings.Builder
+	if err := proxyStdio(client, in, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "pong:hello" {
+		t.Fatalf("bridged output = %q", out.String())
+	}
+}
+
+func waitFor(t *testing.T, d time.Duration, cond func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal(msg)
+}
+
+// A bare subject renders in the TUI as a lone username with no sign anything happened.
+func TestClientRunnerReauthReportsMessage(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	t.Setenv("PW_PLATFORM_HOST", "platform.test")
+	t.Setenv("PW_API_KEY", "test-api-key")
+	lib.ResetSDKClient()
+
+	msg, err := runner.finishReauthentication(t.Context(), "bob", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg != "Re-authenticated as bob. You can continue chatting." {
+		t.Fatalf("unexpected re-authentication message: %q", msg)
+	}
+}
+
+func TestClientRunnerReauthCancelled(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+
+	msg, err := runner.finishReauthentication(t.Context(), "", lib.ErrNoCredentialProvided)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg != "Re-authentication cancelled." {
+		t.Fatalf("unexpected cancellation message: %q", msg)
+	}
+}
+
+// One daemon hosts many sessions off one credential store, so /auth in any
+// window has to rotate every session's pinned client, not just its own.
+func TestReauthRotatesEveryLiveSession(t *testing.T) {
+	rig := newClientTestRig(t)
+	target := rig.newSession(t)
+	other := rig.newSession(t)
+	t.Setenv("PW_PLATFORM_HOST", "platform.test")
+	t.Setenv("PW_API_KEY", "test-api-key")
+	lib.ResetSDKClient()
+
+	before := rig.server.get(other).agent.CurrentClient()
+	if _, err := newDaemonConn(rig.dial).reauthenticate(t.Context(), target, ""); err != nil {
+		t.Fatal(err)
+	}
+	if after := rig.server.get(other).agent.CurrentClient(); after == before {
+		t.Fatal("a session other than the one /auth ran on kept its old client")
+	}
+}
+
+// A message another client submits lands in this client's transcript too, and
+// the turn is adopted at the message — the watcher's spinner starts with it,
+// not seconds later at the first streamed token. awaitUI discards
+// non-matching messages, so awaiting the echo first proves it preceded the
+// turn adoption.
+func TestClientRunnerEchoesForeignMessage(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	watcher := rig.runner(t, id)
+
+	if _, err := newDaemonConn(rig.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "ghijkl"}); err != nil {
+		t.Fatal(err)
+	}
+
+	echo := awaitUI[tui.ForeignMessageMsg](t, watcher)
+	if echo.Text != "ghijkl" || echo.Session != tui.RootSessionID {
+		t.Fatalf("unexpected foreign message echo: %+v", echo)
+	}
+	started := awaitUI[tui.TurnStartedMsg](t, watcher)
+	if started.Events == nil {
+		t.Fatal("the foreign turn must be adopted at the message")
+	}
+	if chunks, done := drainTurn(t, started.Events); done == nil || len(chunks) == 0 {
+		t.Fatalf("adopted turn must stream: chunks=%v done=%v", chunks, done)
+	}
+}
+
+// A session belongs to the platform identity that created it: switching the
+// machine's signed-in account pauses other identities' sessions (no silent
+// billing/authority migration), leaves their credentials un-rotated, and only
+// an explicit /auth inside a session re-stamps it.
+func TestAccountSwitchPausesForeignSessions(t *testing.T) {
+	rig := newClientTestRig(t)
+	prevSubject := currentPlatformSubject
+	t.Cleanup(func() { currentPlatformSubject = prevSubject })
+	currentPlatformSubject = func() string { return "user:bob@platform-a.example.com" }
+	t.Setenv("PW_PLATFORM_HOST", "platform.test")
+	t.Setenv("PW_API_KEY", "test-api-key")
+	lib.ResetSDKClient()
+
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	if got := ls.agent.Owner(); got != "user:bob@platform-a.example.com" {
+		t.Fatalf("owner stamp = %q", got)
+	}
+	if header, _, _, err := LoadSession(id); err != nil || header.Owner != "user:bob@platform-a.example.com" {
+		t.Fatalf("persisted owner = %+v, %v", header, err)
+	}
+
+	// The machine signs in as someone else: turns on bob's session refuse.
+	currentPlatformSubject = func() string { return "user:frank@platform-b.example.com" }
+	conn := newDaemonConn(rig.dial)
+	_, err := conn.sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "still there?"})
+	if !daemonErrStatus(err, 403) || !strings.Contains(err.Error(), "bob@platform.example.com") {
+		t.Fatalf("foreign-owner message = %v, want a 403 naming the owner", err)
+	}
+
+	// /auth run in frank's own session rotates it but skips bob's.
+	frankSession := rig.newSession(t)
+	before := ls.agent.CurrentClient()
+	if _, err := conn.reauthenticate(t.Context(), frankSession, ""); err != nil {
+		t.Fatal(err)
+	}
+	if ls.agent.CurrentClient() != before {
+		t.Fatal("an account switch must not rotate another identity's session")
+	}
+
+	// /auth run inside bob's session is a deliberate migration: re-stamped
+	// and usable under the new identity.
+	if _, err := conn.reauthenticate(t.Context(), id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.agent.Owner(); got != "user:frank@platform-b.example.com" {
+		t.Fatalf("owner after explicit /auth = %q", got)
+	}
+	if _, err := conn.sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "hello again"}); err != nil {
+		t.Fatalf("message after explicit re-stamp: %v", err)
+	}
+}
+
+// A composer draft in one window mirrors live into the others — and never back
+// into its own, or every keystroke would echo.
+func TestDraftMirrorsToPeersOnly(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	typist := rig.runner(t, id)
+	watcher := rig.runner(t, id)
+
+	typist.SetDraft("hel")
+	typist.SetDraft("hello wor")
+
+	draft := awaitUI[tui.PeerDraftMsg](t, watcher)
+	if draft.Text != "hello wor" {
+		t.Fatalf("mirrored draft = %q, want the debounced latest", draft.Text)
+	}
+
+	// The typist's own feed must not echo the draft back.
+	select {
+	case msg := <-typist.UIEvents():
+		if echo, ok := msg.(tui.PeerDraftMsg); ok {
+			t.Fatalf("own draft echoed back: %+v", echo)
+		}
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	// Clearing (what submit does when the composer resets) clears the mirror.
+	typist.SetDraft("")
+	waitFor(t, 5*time.Second, func() bool {
+		select {
+		case msg := <-watcher.UIEvents():
+			d, ok := msg.(tui.PeerDraftMsg)
+			return ok && d.Text == ""
+		default:
+			return false
+		}
+	}, "the cleared draft never reached the watcher")
+}
+
+// A settings change from another client repaints idle windows: the state event
+// refreshes the cache and triggers a redraw.
+func TestClientRunnerStateChangeTriggersRefresh(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	watcher := rig.runner(t, id)
+
+	mode := "read-only"
+	if _, err := newDaemonConn(rig.dial).patchSettings(t.Context(), id, serverapi.SessionSettingsPatch{PermissionMode: &mode}); err != nil {
+		t.Fatal(err)
+	}
+	awaitUI[tui.StateRefreshMsg](t, watcher)
+	waitFor(t, 5*time.Second, func() bool { return watcher.PermissionModeString() == "read-only" },
+		"the watcher's cached mode must follow the other client's change")
+}
+
+// The submitting client already rendered its own message; a second copy from
+// the feed would double it.
+func TestClientRunnerDoesNotEchoOwnMessage(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello")); done == nil {
+		t.Fatal("turn never finished")
+	}
+	for {
+		select {
+		case msg := <-runner.UIEvents():
+			if echo, ok := msg.(tui.ForeignMessageMsg); ok {
+				t.Fatalf("own message echoed back as foreign: %+v", echo)
+			}
+		case <-time.After(200 * time.Millisecond):
+			return
+		}
+	}
+}

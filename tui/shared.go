@@ -16,6 +16,10 @@ import (
 // registry; every other id is a subagent task id.
 const rootSessionID = "root"
 
+// RootSessionID is rootSessionID for clients that address the main
+// conversation from outside the package (TurnStartedMsg, HistoryChangedMsg).
+const RootSessionID = rootSessionID
+
 type agentState int
 
 const (
@@ -299,6 +303,11 @@ type SessionInfo struct {
 	Messages  int
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// Status is the session's live state ("running", "awaiting_approval",
+	// "live_elsewhere"; empty or "idle" otherwise), rendered as the row's
+	// status dot. LiveHost names the holder for live_elsewhere.
+	Status   string
+	LiveHost string
 }
 
 // Title is the session's rename, else its first message, else a placeholder.
@@ -325,6 +334,13 @@ type Config struct {
 	Workspace     string             // workspace root, for resolving edited-file paths to line numbers
 	PlanDir       string             // where plans are saved, so a plan save isn't printed twice
 	InitialPrompt string             // auto-submitted as the first user turn (--agent initialPrompt)
+	// PickerAllWorkspaces opens the launch picker browsing every workspace's
+	// sessions (`pw agents`) instead of scoping to the launch directory.
+	PickerAllWorkspaces bool
+	// OnDraft, when set, receives the composer's text as it changes so other
+	// windows attached to the same session can mirror it live; the receiver
+	// owns debouncing. Nil (in-process, tests) disables mirroring.
+	OnDraft func(string)
 }
 
 // SlashCommandInfo describes a slash command for the palette overlay.

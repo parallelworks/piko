@@ -162,6 +162,15 @@ type FSModel struct {
 	// repoint the caret at a different agent.
 	switcherAnchor string
 
+	// The composer is one shared text state across every window on the session:
+	// onDraft mirrors local keystrokes out (see Config.OnDraft), lastDraft is
+	// the last value handed to it, and peerDraft/peerDraftPending hold a peer's
+	// keystrokes until the composer can take them as its real value.
+	onDraft          func(string)
+	lastDraft        string
+	peerDraft        string
+	peerDraftPending bool
+
 	// initialPrompt is auto-submitted as the first user turn (--agent
 	// initialPrompt); queued instead when startup lands in a picker.
 	initialPrompt string
@@ -201,7 +210,11 @@ func NewFullscreenModel(cfg Config) FSModel {
 	if cfg.ResumePicker {
 		ta.Blur()
 		initialState = stateSessionSelect
-		picker = newSessionPicker(cfg.Agent.ResumableSessions(), cfg.Workspace)
+		scope := scopeCwd
+		if cfg.PickerAllWorkspaces {
+			scope = scopeAll
+		}
+		picker = newSessionPickerScoped(cfg.Agent.ResumableSessions(), cfg.Workspace, scope)
 	} else if cfg.Agent.Model() == "" {
 		ta.Blur()
 		initialState = stateLoadingModels
@@ -237,6 +250,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		mouseClicks:   cfg.Agent.MouseClicksEnabled(),
 		subBlocks:     map[string]*subagentItem{},
 		initialPrompt: cfg.InitialPrompt,
+		onDraft:       cfg.OnDraft,
 	}
 	root := &agentSession{id: rootSessionID, name: "main", agent: cfg.Agent, state: initialState}
 	m.sessions = []*agentSession{root}
@@ -304,8 +318,30 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if evict := fm.refreshIdleEvict(); evict != nil {
 		cmd = tea.Batch(cmd, evict)
 	}
+	// A peer's keystrokes become the box's real value; stamping lastDraft keeps
+	// the applied text from echoing back to its author.
+	if fm.peerDraftPending && fm.composerActive() {
+		fm.peerDraftPending = false
+		if fm.textarea.Value() != fm.peerDraft {
+			fm.textarea.SetValue(fm.peerDraft)
+			fm.textarea.MoveToEnd()
+			fm.lastDraft = fm.peerDraft
+		}
+	}
+	// Mirror local keystrokes to the other windows; the sender debounces, so
+	// this is one comparison per Update.
+	if draft := fm.textarea.Value(); draft != fm.lastDraft {
+		fm.lastDraft = draft
+		if fm.onDraft != nil {
+			fm.onDraft(draft)
+		}
+	}
 	fm.relayout()
 	return fm, cmd
+}
+
+func (m FSModel) composerActive() bool {
+	return m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec
 }
 
 func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -514,6 +550,97 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.repaintedThisTurn = false
 		}
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(msg.events, msg.session))
+
+	case TurnStartedMsg:
+		// A turn another client started on this session; adopt its channel and
+		// stream it exactly like a turn of our own.
+		s := m.session(msg.Session)
+		if s == nil {
+			return m, nil
+		}
+		if s.events != nil || s.cancelTurn != nil {
+			// A turn of ours is already consuming (ours may be queued behind this
+			// very turn daemon-side). The pump blocks on an unconsumed channel,
+			// so drain it; the transcript catches up at the next reseed.
+			go func() {
+				for range msg.Events {
+				}
+			}()
+			return m, nil
+		}
+		if msg.Cancel != nil {
+			s.cancelTurn = context.CancelFunc(msg.Cancel)
+		}
+		s.events = msg.Events
+		s.taskRunning = false
+		s.failed = false
+		s.assistantOpen = false
+		s.producedText = false
+		s.turnWord = randomActivityWord()
+		if m.isActive(msg.Session) && !stateHoldsFooter(m.state) {
+			m.state = stateStreaming
+			s.turnStart = time.Now()
+			m.repaintedThisTurn = false
+		}
+		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(msg.Events, msg.Session))
+
+	case HistoryChangedMsg:
+		// The recorded conversation was rewritten out of band (another client
+		// compacted, or the event feed truncated); reseed from the store unless
+		// a live turn's stream is mid-flight and already authoritative.
+		if msg.Session != rootSessionID {
+			return m, nil
+		}
+		root := m.sessions[0]
+		if root.events != nil || m.state == stateSwitchingSession {
+			return m, nil
+		}
+		hist := m.agent.ConversationHistory()
+		root.items, root.streaming, root.lastTool = nil, nil, nil
+		if m.banner != "" && m.activeID() == rootSessionID {
+			m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
+		}
+		m.seedHistory(hist)
+		m.rebuild()
+		return m, nil
+
+	case ForeignMessageMsg:
+		if msg.Session != rootSessionID {
+			return m, nil
+		}
+		root := m.sessions[0]
+		root.items = append(root.items, &userItem{text: msg.Text, who: m.agent.Username()})
+		// The shared draft was sent from another window; empty the local box
+		// too, or the same message would be sitting here ready to send twice.
+		m.peerDraft, m.peerDraftPending = "", false
+		if strings.TrimSpace(m.textarea.Value()) == msg.Text {
+			m.textarea.Reset()
+			m.lastDraft = ""
+		}
+		m.rebuild()
+		return m, nil
+
+	case PeerDraftMsg:
+		// Update's tail applies it once the composer can take it, so a modal
+		// never has its input overwritten mid-answer.
+		m.peerDraft = msg.Text
+		m.peerDraftPending = true
+		return m, nil
+
+	case StateRefreshMsg:
+		// Another client moved the control surface (mode, model, effort); the
+		// runner's cache is already fresh, and Update's relayout repaints the
+		// status line from it.
+		return m, nil
+
+	case AmbientNoticeMsg:
+		style := dimStyle
+		if msg.Warn {
+			style = warnStyle
+		}
+		m.addNotice(strings.TrimSpace(msg.Text), style)
+		m.rebuild()
+		return m, nil
 
 	case agentStreamChunkMsg:
 		s := m.session(msg.Session)

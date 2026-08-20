@@ -180,6 +180,14 @@ func (a *Agent) resetPlanFile() {
 	a.planUnnamed = false
 }
 
+// PlanPathIfAny returns the session's plan file without assigning or reading
+// one, for state snapshots taken on every event.
+func (a *Agent) PlanPathIfAny() string {
+	a.planMu.Lock()
+	defer a.planMu.Unlock()
+	return a.planPath
+}
+
 // SavedPlan returns this session's plan and the file holding it, both empty when
 // it has not planned. Unlike PlanFilePath it assigns nothing: /plan asks whether
 // there is a plan to show, and answering that must not mint a file.

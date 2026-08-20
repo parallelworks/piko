@@ -1,0 +1,146 @@
+package agents
+
+import (
+	"fmt"
+	"os"
+	"text/tabwriter"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/cmd/cli/lib/templates"
+	"github.com/spf13/cobra"
+)
+
+var (
+	outputFormat string
+	showAll      bool
+)
+
+// recentIdleShown caps the idle history the default view appends after the
+// live sessions; the full store is behind --all.
+const recentIdleShown = 10
+
+// Cmd is the top-level `pw agents` command: the CLI view of the Agents
+// surface. Today it lists this machine's pw code sessions; the platform
+// registry extends it across machines.
+var Cmd = &cobra.Command{
+	Use:   "agents",
+	Short: "Browse and attach to pw code agent sessions on this machine",
+	Long: templates.LongDesc(`
+		Browse pw code agent sessions and their live status: running, awaiting
+		approval, idle, or live on another host sharing this session store.
+
+		The default interactive mode opens the session picker — choose a
+		session to attach to it, or start a fresh one. It downgrades to the
+		text listing when stdout is not a terminal. The text view shows every
+		live session plus the most recent idle ones; **--all** lists the whole
+		session store. Listing never starts a daemon; attaching does.
+	`),
+	Example: templates.Examples(`
+		# Pick a session and attach
+		pw agents
+
+		# Live sessions plus recent history, as text
+		pw agents -o text
+
+		# Every saved session
+		pw agents -o text --all
+
+		# List as JSON
+		pw agents -o json
+	`),
+	Args: cobra.NoArgs,
+	RunE: run,
+}
+
+func init() {
+	Cmd.Flags().StringVarP(&outputFormat, "output", "o", "interactive", "Output format (interactive, text, json); interactive opens the session picker and downgrades to text when stdout is not a terminal")
+	Cmd.Flags().BoolVarP(&showAll, "all", "a", false, "List every saved session, not just live ones and recent history")
+}
+
+func run(cmd *cobra.Command, _ []string) error {
+	outputFormat = lib.ResolveOutputFormat(cmd, outputFormat)
+	switch outputFormat {
+	case "interactive":
+		return code.RunAgentsInteractive(cmd.Context())
+	case "text", "json":
+	default:
+		return fmt.Errorf("invalid output format %q. Must be: interactive, text, json", outputFormat)
+	}
+	sessions, err := code.ListAgentSessions(cmd.Context())
+	if err != nil {
+		return err
+	}
+	omitted := 0
+	if !showAll {
+		sessions, omitted = defaultView(sessions)
+	}
+	if outputFormat == "json" {
+		if sessions == nil {
+			sessions = []serverapi.Session{}
+		}
+		return lib.PrintJSON(sessions)
+	}
+	if len(sessions) == 0 {
+		fmt.Println("No agent sessions on this machine. Start one with: " + lib.ProgramName() + " code")
+		return nil
+	}
+	now := time.Now()
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, "ID\tSTATUS\tMODEL\tMSGS\tUPDATED\tTITLE")
+	for _, s := range sessions {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n",
+			s.Id, renderStatus(s), s.Model, s.Messages,
+			lib.CompactAgeSince(s.UpdatedAt, now), title(s))
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if omitted > 0 {
+		fmt.Printf("… %d older idle session(s) not shown; use --all to list every session\n", omitted)
+	}
+	return nil
+}
+
+// defaultView keeps every live session and the most recent idle ones, both in
+// the listing's newest-first order, reporting how many idle rows were dropped.
+func defaultView(sessions []serverapi.Session) ([]serverapi.Session, int) {
+	var live, idle []serverapi.Session
+	for _, s := range sessions {
+		if s.Status == serverapi.SessionStatusIdle {
+			idle = append(idle, s)
+		} else {
+			live = append(live, s)
+		}
+	}
+	omitted := 0
+	if len(idle) > recentIdleShown {
+		omitted = len(idle) - recentIdleShown
+		idle = idle[:recentIdleShown]
+	}
+	return append(live, idle...), omitted
+}
+
+func renderStatus(s serverapi.Session) string {
+	if s.Status == serverapi.SessionStatusLiveElsewhere && s.LiveHost != "" {
+		return "live on " + s.LiveHost
+	}
+	return s.Status
+}
+
+// title mirrors the TUI picker's labeling: the rename, else the first message.
+func title(s serverapi.Session) string {
+	label := s.Name
+	if label == "" {
+		label = s.Preview
+	}
+	if label == "" {
+		label = "(empty session)"
+	}
+	if len(label) > 60 {
+		label = label[:57] + "..."
+	}
+	return label
+}

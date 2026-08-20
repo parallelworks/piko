@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -29,8 +32,57 @@ func newDaemonCmd() *cobra.Command {
 		Short: "Manage the pw code app-server daemon",
 		Long:  "The daemon hosts live pw code sessions on a local Unix socket so multiple clients (TUI, web, editors) can attach to them.",
 	}
-	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd())
+	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd())
 	return cmd
+}
+
+// newDaemonProxyCmd bridges stdio to this machine's daemon socket. It is the
+// remote half of `pw code attach`: deployed agents' SSH servers accept only
+// session and direct-tcpip channels, so attach execs this over a session
+// channel instead of forwarding the unix socket directly. Running here also
+// resolves the socket path with the remote host's own hostname and state dir,
+// so the local side needs no discovery.
+func newDaemonProxyCmd() *cobra.Command {
+	var ensure bool
+	cmd := &cobra.Command{
+		Use:    "proxy",
+		Short:  "Bridge stdio to the daemon socket (the pw code attach transport)",
+		Hidden: true,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			ctx := cmd.Context()
+			if ensure {
+				if err := ensureDaemon(ctx); err != nil {
+					return err
+				}
+			}
+			socketPath, err := DaemonSocketPath()
+			if err != nil {
+				return err
+			}
+			conn, err := net.Dial("unix", socketPath)
+			if err != nil {
+				return fmt.Errorf("dial daemon socket: %w (is the daemon running? try --ensure)", err)
+			}
+			defer conn.Close()
+			return proxyStdio(conn, os.Stdin, os.Stdout)
+		},
+	}
+	cmd.Flags().BoolVar(&ensure, "ensure", false, "Start the daemon first if it is not running")
+	return cmd
+}
+
+// proxyStdio bridges a stream pair onto a socket connection, half-close aware:
+// the input ending means the client finished writing, not that it is done
+// reading the response still in flight.
+func proxyStdio(conn net.Conn, in io.Reader, out io.Writer) error {
+	go func() {
+		_, _ = io.Copy(conn, in)
+		if uc, ok := conn.(*net.UnixConn); ok {
+			_ = uc.CloseWrite()
+		}
+	}()
+	_, err := io.Copy(out, conn)
+	return err
 }
 
 // cleanupSweepInterval paces the daemon's session-store housekeeping; the
@@ -144,39 +196,105 @@ func newDaemonStopCmd() *cobra.Command {
 		Use:   "stop",
 		Short: "Stop the daemon",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			client, err := DaemonClient()
+			stopped, err := shutdownDaemon(cmd.Context())
 			if err != nil {
 				return err
 			}
-			// Bounded like the status probe: a daemon wedged after accepting the
-			// connection would otherwise hang `stop` with nothing to give up on.
-			reqCtx, cancel := context.WithTimeout(cmd.Context(), 10*time.Second)
-			defer cancel()
-			req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://daemon/v1/shutdown", nil)
-			if err != nil {
-				return err
-			}
-			resp, err := client.Do(req)
-			if err != nil {
-				if daemonUnreachable(err) {
-					fmt.Println("Daemon is not running")
-					return nil
-				}
-				return err
-			}
-			resp.Body.Close()
-			if resp.StatusCode >= 300 {
-				return fmt.Errorf("daemon refused shutdown: %s", resp.Status)
-			}
-			// Shutdown is asynchronous, so returning here would let `stop && start`
-			// race the daemon that still owns the socket.
-			if err := awaitDaemonExit(cmd.Context()); err != nil {
-				return err
+			if !stopped {
+				fmt.Println("Daemon is not running")
+				return nil
 			}
 			fmt.Println("Daemon stopped")
 			return nil
 		},
 	}
+}
+
+// shutdownDaemon asks the running daemon to exit and waits until the socket
+// and its teardown lock are free; false means nothing was listening.
+func shutdownDaemon(ctx context.Context) (bool, error) {
+	client, err := DaemonClient()
+	if err != nil {
+		return false, err
+	}
+	// Bounded like the status probe: a daemon wedged after accepting the
+	// connection would otherwise hang the caller with nothing to give up on.
+	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, "http://daemon/v1/shutdown", nil)
+	if err != nil {
+		return false, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		if daemonUnreachable(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return false, fmt.Errorf("daemon refused shutdown: %s", resp.Status)
+	}
+	// Shutdown is asynchronous, so returning here would let a follow-up start
+	// race the daemon that still owns the socket.
+	if err := awaitDaemonExit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ensureDaemon guarantees a serviceable, protocol-compatible daemon serves
+// this machine's socket: absent, it is started; protocol-stale and idle, it is
+// restarted (nothing is lost — transcripts live on disk); protocol-stale with
+// live sessions, the caller is refused, since killing another client's running
+// turns is not this invocation's call to make. A daemon reporting itself
+// unhealthy is replaced per its Health verdict.
+func ensureDaemon(ctx context.Context) error {
+	status, err := DaemonStatus(ctx)
+	if err == nil {
+		replace, notice := daemonReplacementNeeded(status)
+		if !replace {
+			return nil
+		}
+		fmt.Fprintln(os.Stderr, notice)
+		if _, err := shutdownDaemon(ctx); err != nil {
+			return err
+		}
+		_, err = StartDaemon(ctx)
+		return err
+	}
+	switch {
+	case status != nil:
+		if status.Sessions > 0 {
+			return fmt.Errorf("%w (it hosts %d live session(s); finish them or run `%s code daemon stop`)", err, status.Sessions, lib.ProgramName())
+		}
+		if _, err := shutdownDaemon(ctx); err != nil {
+			return err
+		}
+	case !daemonUnreachable(err):
+		return err
+	}
+	_, err = StartDaemon(ctx)
+	return err
+}
+
+// daemonReplacementNeeded decides whether a protocol-compatible daemon must be
+// replaced anyway. A deleted executable is replaced unconditionally: macOS
+// refuses Security.framework calls from such a process, so TLS — and every
+// turn, live sessions included — is already dead and nothing is being
+// preserved. A merely replaced executable (pw was updated) still works, so it
+// waits for the daemon to go idle.
+func daemonReplacementNeeded(status *serverapi.Status) (bool, string) {
+	switch status.Health {
+	case serverapi.HealthExecutableDeleted:
+		return true, fmt.Sprintf("Replacing the pw code daemon (pid %d): its executable was deleted (a `go run` binary, or pw was removed), which breaks all TLS on macOS.", status.Pid)
+	case serverapi.HealthExecutableReplaced:
+		if status.Sessions == 0 {
+			return true, fmt.Sprintf("Restarting the pw code daemon (pid %d): pw was updated since it started.", status.Pid)
+		}
+	}
+	return false, ""
 }
 
 func newDaemonStatusCmd() *cobra.Command {
@@ -196,6 +314,11 @@ func newDaemonStatusCmd() *cobra.Command {
 			}
 			fmt.Printf("Daemon running: pid %d, version %s, protocol v%d, %d live session(s)\n",
 				status.Pid, status.Version, status.ProtocolVersion, status.Sessions)
+			if _, notice := daemonReplacementNeeded(status); notice != "" {
+				fmt.Println(notice)
+			} else if status.Health != "" {
+				fmt.Printf("Health: %s (replaced automatically once idle)\n", status.Health)
+			}
 			return nil
 		},
 	}
@@ -322,6 +445,13 @@ func StartDaemon(ctx context.Context) (*serverapi.Status, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err
+	}
+	// A `go run` temp binary is deleted the moment go run exits, and the daemon
+	// outlives it. On macOS a process whose executable is gone fails every
+	// Security.framework call — all TLS dies with SecPolicyCreateSSL errors —
+	// so warn while the path is still recognizable.
+	if strings.Contains(exe, string(filepath.Separator)+"go-build") {
+		fmt.Fprintf(os.Stderr, "Warning: starting the pw code daemon from a `go run` temp binary (%s); it is deleted when go run exits and the daemon's TLS will start failing. Use a built binary: go build -o pw ./cmd/cli\n", exe)
 	}
 	logPath, err := daemonLogPath()
 	if err != nil {

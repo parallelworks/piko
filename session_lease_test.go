@@ -1,7 +1,6 @@
 package code
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -13,67 +12,28 @@ import (
 )
 
 // The lease is the whole single-writer invariant, so a live holder must refuse
-// a second one whichever process it is: the daemon hosting a session and a
-// `pw code` run resuming the same id would otherwise interleave two
-// conversations in one transcript.
+// a second one whichever process it is: two daemons sharing one cluster home
+// would otherwise interleave two conversations in one transcript.
 func TestSecondHolderIsRefusedWhileTheFirstHeartbeats(t *testing.T) {
 	setTestHome(t)
 	id := "20240101-000000-abab"
 
-	keeper, err := newSessionLeaseKeeper(id)
+	held, err := AcquireSessionLease(id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, stop := context.WithCancel(t.Context())
-	go keeper.run(ctx)
-	t.Cleanup(func() { stop(); keeper.release() })
+	t.Cleanup(held.Release)
+	if err := held.Renew(); err != nil {
+		t.Fatal(err)
+	}
 
-	// Another process's fresh lease stands in for the daemon's.
+	// Another process's fresh lease stands in for a second daemon's.
 	writeLeaseFile(t, id, SessionLease{
 		Host: "other-node", Pid: 4242,
 		AcquiredAt: time.Now(), HeartbeatAt: time.Now(),
 	})
 	if _, err := AcquireSessionLease(id); !errors.Is(err, ErrSessionLeaseHeld) {
 		t.Fatalf("a live foreign lease must refuse a second holder, got %v", err)
-	}
-}
-
-// A run can change sessions at runtime (/clear, the resume picker). The claim
-// has to move with it: pinned to the launch id it locks a session nobody is
-// using against the daemon, while the session actually being written to carries
-// no claim at all.
-func TestSessionLeaseKeeperFollowsSessionSwitches(t *testing.T) {
-	setTestHome(t)
-	first, second := "20240101-000000-0001", "20240101-000000-0002"
-
-	keeper, err := newSessionLeaseKeeper(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(keeper.release)
-
-	if err := keeper.switchTo(second); err != nil {
-		t.Fatalf("switching to a free session: %v", err)
-	}
-	if _, ok := ReadSessionLease(first); ok {
-		t.Error("the abandoned session's lease should be released, not stranded")
-	}
-	if _, ok := ReadSessionLease(second); !ok {
-		t.Error("the newly opened session should be claimed")
-	}
-
-	// A session live in another process refuses the switch, and the run keeps
-	// the claim it already had rather than ending up holding nothing.
-	third := "20240101-000000-0003"
-	writeLeaseFile(t, third, SessionLease{
-		Host: "other-node", Pid: 4242,
-		AcquiredAt: time.Now(), HeartbeatAt: time.Now(),
-	})
-	if err := keeper.switchTo(third); !errors.Is(err, ErrSessionLeaseHeld) {
-		t.Fatalf("switching to a session live elsewhere: err = %v, want ErrSessionLeaseHeld", err)
-	}
-	if _, ok := ReadSessionLease(second); !ok {
-		t.Error("a refused switch must leave the current claim in place")
 	}
 }
 
@@ -187,36 +147,24 @@ func TestAcquireSessionLeaseReclaimsStaleClaim(t *testing.T) {
 	}
 }
 
-// A session switch must be refused rather than release the old lease while a
-// detached child is still writing the outgoing transcript: the new claim is
-// given back and the old session and lease stay intact.
-func TestMoveSessionClaimRefusesWhenChildNeverSettles(t *testing.T) {
+// A session switch must be refused rather than proceed while a detached child
+// is still writing the outgoing transcript.
+func TestWindDownForSwitchRefusesWhenChildNeverSettles(t *testing.T) {
 	setTestHome(t)
 	prev := dropSettleWait
 	dropSettleWait = 50 * time.Millisecond
 	t.Cleanup(func() { dropSettleWait = prev })
 
-	oldId, newId := "20240101-000000-oldx", "20240101-000000-newx"
-	keeper, err := newSessionLeaseKeeper(oldId)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(keeper.release)
-
 	a := NewAgent(AgentConfig{Workspace: t.TempDir()})
-	a.claimSession = keeper.beginSwitch
 	child := NewAgent(AgentConfig{Workspace: t.TempDir()})
 	child.turnDone = make(chan struct{}) // never closed: the child never settles
 	a.subagents = map[string]*Agent{"task-1": child}
 
-	if err := a.moveSessionClaim(t.Context(), newId, true); !errors.Is(err, errSwitchWritersBusy) {
-		t.Fatalf("moveSessionClaim with an unsettled child: err = %v, want errSwitchWritersBusy", err)
+	if err := a.windDownForSwitch(t.Context()); !errors.Is(err, errSwitchWritersBusy) {
+		t.Fatalf("windDownForSwitch with an unsettled child: err = %v, want errSwitchWritersBusy", err)
 	}
-	if _, ok := ReadSessionLease(oldId); !ok {
-		t.Error("the old session's lease must be kept when the switch is refused")
-	}
-	if _, ok := ReadSessionLease(newId); ok {
-		t.Error("the aborted switch must give back the new session's claim")
+	if a.subagents == nil {
+		t.Error("a refused wind-down must leave the child registry intact")
 	}
 }
 

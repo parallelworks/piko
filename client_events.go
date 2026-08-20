@@ -1,0 +1,502 @@
+package code
+
+import (
+	"context"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+)
+
+// wireEvent adapts one stream event to the getter interface the TUI's event
+// pump decodes turn traffic through.
+type wireEvent struct{ ev serverapi.StreamEvent }
+
+var _ tui.StreamEvent = wireEvent{}
+
+func (e wireEvent) GetType() string      { return e.ev.Type }
+func (e wireEvent) GetContent() string   { return e.ev.Content }
+func (e wireEvent) GetName() string      { return e.ev.Name }
+func (e wireEvent) GetArgs() string      { return e.ev.Args }
+func (e wireEvent) GetResult() string    { return e.ev.Result }
+func (e wireEvent) GetIsError() bool     { return e.ev.IsError }
+func (e wireEvent) GetIters() int        { return e.ev.Iters }
+func (e wireEvent) GetID() string        { return e.ev.Id }
+func (e wireEvent) GetBackground() bool  { return e.ev.Background }
+func (e wireEvent) GetColor() string     { return e.ev.Color }
+func (e wireEvent) GetAgentType() string { return e.ev.AgentType }
+func (e wireEvent) GetInterim() bool     { return e.ev.Interim }
+func (e wireEvent) GetStartLine() int    { return e.ev.StartLine }
+
+// boundTurn is one turn whose events this client routes to a consumer: a turn
+// it submitted (root or subagent) or a foreign turn it adopted for live view.
+type boundTurn struct {
+	ch chan any
+	// subId is the subagent the turn runs on; "" for root turns. The turn's
+	// terminal done/error event carries the same id.
+	subId string
+}
+
+// clientApproval tracks one outstanding approval envelope so a resolution by
+// another client (or an interrupt) can dismiss the local prompt via Done.
+type clientApproval struct {
+	done     chan struct{}
+	resolved bool
+}
+
+// eventPump owns one session's watcher feed: it reconnects with the ?after
+// cursor, converts frames to TUI traffic, and routes turn events to whoever
+// is consuming that turn.
+type eventPump struct {
+	runner *ClientRunner
+	id     string
+	cancel context.CancelFunc
+	donech chan struct{}
+
+	mu     sync.Mutex
+	cursor int64
+	turns  map[string]*boundTurn
+	// pendingSubmits counts message POSTs whose turn id is not yet known;
+	// while one is in flight, unroutable turn events park in parked instead of
+	// being adopted as foreign.
+	pendingSubmits int
+	parked         []serverapi.StreamEvent
+	approvals      map[string]*clientApproval
+	closed         bool
+}
+
+func newEventPump(r *ClientRunner, id string, after int64) *eventPump {
+	ctx, cancel := context.WithCancel(r.ctx)
+	p := &eventPump{
+		runner:    r,
+		id:        id,
+		cancel:    cancel,
+		donech:    make(chan struct{}),
+		cursor:    after,
+		turns:     map[string]*boundTurn{},
+		approvals: map[string]*clientApproval{},
+	}
+	go p.run(ctx)
+	return p
+}
+
+// stop ends the pump and closes every consumer it feeds.
+func (p *eventPump) stop() {
+	p.cancel()
+	<-p.donech
+	p.mu.Lock()
+	p.closed = true
+	turns := p.turns
+	p.turns = map[string]*boundTurn{}
+	approvals := p.approvals
+	p.approvals = map[string]*clientApproval{}
+	p.mu.Unlock()
+	for _, t := range turns {
+		close(t.ch)
+	}
+	for _, a := range approvals {
+		if !a.resolved {
+			a.resolved = true
+			close(a.done)
+		}
+	}
+}
+
+func (p *eventPump) run(ctx context.Context) {
+	defer close(p.donech)
+	backoff := 500 * time.Millisecond
+	for ctx.Err() == nil {
+		p.mu.Lock()
+		cursor := p.cursor
+		p.mu.Unlock()
+		conn, err := p.runner.conn.dialEvents(ctx, p.id, cursor)
+		if err != nil {
+			// A deleted session (or one whose transcript is gone) will never
+			// produce events again; anything else is worth retrying.
+			if daemonErrStatus(err, 404) || ctx.Err() != nil {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(backoff):
+			}
+			backoff = min(backoff*2, 5*time.Second)
+			continue
+		}
+		backoff = 500 * time.Millisecond
+		closeOnCancel := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		for {
+			var ev serverapi.StreamEvent
+			if err := conn.ReadJSON(&ev); err != nil {
+				break
+			}
+			p.dispatch(ev)
+		}
+		closeOnCancel()
+		_ = conn.Close()
+	}
+}
+
+func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
+	r := p.runner
+	// Out-of-band frames are classified by type before any cursor arithmetic:
+	// a truncation marker echoes the client's own cursor, and the "live
+	// elsewhere" notice rides Seq 0.
+	switch {
+	case ev.Type == serverapi.EventReplayTruncated:
+		r.invalidateHistory()
+		r.sendUI(tui.HistoryChangedMsg{Session: p.id})
+		return
+	case ev.Seq == 0:
+		switch ev.Type {
+		case "notice", "warning":
+			r.sendUI(tui.AmbientNoticeMsg{Text: ev.Content, Warn: ev.Type == "warning"})
+		case serverapi.EventDraft:
+			// Another window's composer, live; this window's own echo is
+			// suppressed by the client id it stamped on the way up.
+			if ev.Client != r.clientId {
+				r.sendUI(tui.PeerDraftMsg{Text: ev.Content})
+			}
+		}
+		return
+	}
+	p.mu.Lock()
+	stale := ev.Seq <= p.cursor
+	if !stale {
+		p.cursor = ev.Seq
+	}
+	p.mu.Unlock()
+	if stale {
+		return
+	}
+
+	switch ev.Type {
+	case serverapi.EventState:
+		if ev.State != nil {
+			r.setState(*ev.State)
+			// The cache is fresh but nothing else would repaint an idle
+			// window's status line to show it.
+			r.sendUI(tui.StateRefreshMsg{})
+		}
+		return
+	case serverapi.EventCleared:
+		// The live session moved to a fresh id; this feed continues unbroken,
+		// but REST calls must re-target and the transcript restarts.
+		if ev.NewId != "" {
+			r.repointSession(ev.NewId)
+		}
+		r.invalidateHistory()
+		return
+	case serverapi.EventHistoryChanged:
+		r.invalidateHistory()
+		r.sendUI(tui.HistoryChangedMsg{Session: p.id})
+		return
+	case serverapi.EventMCPStatus:
+		if ev.Mcp != nil {
+			r.invalidatePalette()
+			msg := tui.MCPStatusMsg{Server: ev.Mcp.Server, ToolCount: ev.Mcp.Tools, PromptCount: ev.Mcp.Prompts}
+			if ev.Mcp.Err != "" {
+				msg.Err = fmt.Errorf("%s", ev.Mcp.Err)
+			}
+			r.sendUI(msg)
+		}
+		return
+	case serverapi.EventHookStatus:
+		r.sendUI(tui.HookStatusMsg{Text: ev.Content})
+		return
+	case serverapi.EventApprovalRequest:
+		if ev.Approval != nil {
+			p.handleApproval(*ev.Approval)
+		}
+		return
+	case serverapi.EventApprovalResolved:
+		p.resolveApproval(ev.ApprovalId)
+		return
+	}
+
+	p.routeTurnEvent(ev)
+}
+
+// routeTurnEvent delivers a turn's event to its consumer, adopting turns other
+// clients started so they stream live.
+func (p *eventPump) routeTurnEvent(ev serverapi.StreamEvent) {
+	r := p.runner
+	if ev.TurnId == "" {
+		// Out-of-band traffic from detached children.
+		switch ev.Type {
+		case "subagent_start", "subagent_action", "subagent_end", "subagent_delivered":
+			// Session and Chain stay zero: out-of-band events apply
+			// unconditionally, exactly like the in-process uiSend path.
+			r.sendUI(subagentEventFromWire(ev))
+		case "notice", "warning":
+			r.sendUI(tui.AmbientNoticeMsg{Text: ev.Content, Warn: ev.Type == "warning"})
+		case "error":
+			r.sendUI(tui.AmbientNoticeMsg{Text: ev.Content, Warn: true})
+		}
+		return
+	}
+
+	if ev.Type == serverapi.EventUserMessage {
+		p.echoForeignMessage(ev)
+		return
+	}
+
+	p.mu.Lock()
+	turn := p.turns[ev.TurnId]
+	if turn == nil {
+		if p.pendingSubmits > 0 {
+			// A submission of ours is in flight; this may be its first events
+			// racing the POST response. Park them until the id binds.
+			p.parked = append(p.parked, ev)
+			p.mu.Unlock()
+			return
+		}
+		if ev.Id != "" {
+			// Another client is driving one of the subagents. Its transcript is
+			// reseeded from the child history route on switch-in; mirroring the
+			// live stream needs per-child adoption the TUI does not have.
+			p.mu.Unlock()
+			return
+		}
+		if terminalTurnEvent(ev) {
+			// The tail of a turn that already ended (replay overlap); adopting
+			// it would flash an empty turn.
+			p.mu.Unlock()
+			return
+		}
+		turn = &boundTurn{ch: make(chan any, 256)}
+		p.turns[ev.TurnId] = turn
+		p.mu.Unlock()
+		turnId := ev.TurnId
+		r.sendUI(tui.TurnStartedMsg{
+			Session: tui.RootSessionID,
+			Events:  turn.ch,
+			Cancel:  func() { _ = r.conn.interrupt(r.ctx, r.currentSession()) },
+		})
+		p.deliver(turnId, turn, ev)
+		return
+	}
+	p.mu.Unlock()
+	p.deliver(ev.TurnId, turn, ev)
+}
+
+// echoForeignMessage shows a message another client submitted and adopts its
+// turn on the spot, so the watcher's spinner starts with the message rather
+// than seconds later at the first streamed token. A message this client sent
+// is already in its own transcript, so only turns it does not own echo; while
+// one of its own POSTs is in flight the turn id is not bound yet, so the event
+// parks and is re-classified once it is.
+func (p *eventPump) echoForeignMessage(ev serverapi.StreamEvent) {
+	r := p.runner
+	p.mu.Lock()
+	if p.turns[ev.TurnId] != nil {
+		p.mu.Unlock()
+		return
+	}
+	if p.pendingSubmits > 0 {
+		p.parked = append(p.parked, ev)
+		p.mu.Unlock()
+		return
+	}
+	turn := &boundTurn{ch: make(chan any, 256)}
+	p.turns[ev.TurnId] = turn
+	p.mu.Unlock()
+	// Message before TurnStartedMsg, so the user block lands above the
+	// activity it started.
+	r.sendUI(tui.ForeignMessageMsg{Session: tui.RootSessionID, Text: ev.Content})
+	r.sendUI(tui.TurnStartedMsg{
+		Session: tui.RootSessionID,
+		Events:  turn.ch,
+		Cancel:  func() { _ = r.conn.interrupt(r.ctx, r.currentSession()) },
+	})
+}
+
+// deliver pushes one event onto a turn's channel, closing it on the turn's
+// terminal event. Delivery blocks — the reader is a UI that consumes one event
+// per frame — which is the same backpressure an in-process turn has.
+func (p *eventPump) deliver(turnId string, turn *boundTurn, ev serverapi.StreamEvent) {
+	terminal := terminalTurnEvent(ev) && ev.Id == turn.subId
+	turn.ch <- wireEvent{ev}
+	if terminal {
+		p.mu.Lock()
+		delete(p.turns, turnId)
+		p.mu.Unlock()
+		close(turn.ch)
+	}
+}
+
+func terminalTurnEvent(ev serverapi.StreamEvent) bool {
+	return ev.Type == "done" || ev.Type == "error"
+}
+
+// beginSubmit reserves routing for a message POST whose turn id is not yet
+// known; bindTurn or abortSubmit must follow.
+func (p *eventPump) beginSubmit() {
+	p.mu.Lock()
+	p.pendingSubmits++
+	p.mu.Unlock()
+}
+
+// bindTurn attaches a consumer channel to a submitted turn id and flushes any
+// events that raced the POST response.
+func (p *eventPump) bindTurn(turnId, subId string, ch chan any) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		close(ch)
+		return
+	}
+	p.pendingSubmits--
+	turn := &boundTurn{ch: ch, subId: subId}
+	p.turns[turnId] = turn
+	parked := p.parked
+	p.parked = nil
+	p.mu.Unlock()
+	for _, ev := range parked {
+		if ev.TurnId == turnId && ev.Type != serverapi.EventUserMessage {
+			p.deliver(turnId, turn, ev)
+		} else {
+			p.routeTurnEvent(ev)
+		}
+	}
+}
+
+// abortSubmit releases a reservation whose POST failed, re-routing anything
+// parked behind it.
+func (p *eventPump) abortSubmit() {
+	p.mu.Lock()
+	p.pendingSubmits--
+	parked := p.parked
+	p.parked = nil
+	p.mu.Unlock()
+	for _, ev := range parked {
+		p.routeTurnEvent(ev)
+	}
+}
+
+// handleApproval converts an approval envelope into the modal message the TUI
+// already understands, posts the answer back over REST, and keeps the Done
+// channel so a resolution elsewhere dismisses the local prompt.
+func (p *eventPump) handleApproval(req serverapi.ApprovalRequest) {
+	r := p.runner
+	ca := &clientApproval{done: make(chan struct{})}
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.approvals[req.Id] = ca
+	p.mu.Unlock()
+
+	answer := func(body serverapi.ApprovalAnswer) {
+		// A conflict means someone else answered first; the resolution event
+		// dismisses the prompt, so there is nothing to surface.
+		_ = r.conn.answerApproval(r.ctx, r.currentSession(), req.Id, body)
+	}
+
+	switch req.Kind {
+	case serverapi.ApprovalKindConfirm:
+		result := make(chan tui.ConfirmResult, 1)
+		msg := tui.ConfirmRequestMsg{
+			Command: req.Command,
+			Reason:  req.Reason,
+			Result:  result,
+			Session: req.SubagentId,
+			Agent:   req.Agent,
+			Mode:    req.Mode,
+			Done:    ca.done,
+		}
+		go func() {
+			select {
+			case res := <-result:
+				answer(serverapi.ApprovalAnswer{Allowed: res.Allowed, AllowDir: res.AllowDir, DenyMessage: res.DenyMessage})
+			case <-ca.done:
+			}
+		}()
+		// A root confirm belongs to the running turn's channel so it stays
+		// ordered after the tool_start that raised it; subagent confirms are
+		// out-of-band, exactly as in-process.
+		if req.SubagentId == "" && p.sendToActiveRootTurn(msg) {
+			return
+		}
+		r.sendUI(msg)
+	case serverapi.ApprovalKindAsk:
+		response := make(chan tui.AskAnswer, 1)
+		options := make([]tui.AskOption, len(req.Options))
+		for i, o := range req.Options {
+			options[i] = tui.AskOption{Label: o.Label, Description: o.Description}
+		}
+		go func() {
+			select {
+			case res := <-response:
+				answer(serverapi.ApprovalAnswer{Text: res.Text, Chat: res.Chat})
+			case <-ca.done:
+			}
+		}()
+		r.sendUI(tui.AskUserRequestMsg{
+			Question:    req.Question,
+			Header:      req.Header,
+			MultiSelect: req.MultiSelect,
+			Options:     options,
+			Response:    response,
+		})
+	case serverapi.ApprovalKindPlan:
+		response := make(chan tui.PlanDecision, 1)
+		go func() {
+			select {
+			case d := <-response:
+				answer(serverapi.ApprovalAnswer{Allowed: d.Approved, Mode: d.Mode, Clear: d.Clear, Feedback: d.Feedback, Plan: d.Plan})
+			case <-ca.done:
+			}
+		}()
+		r.sendUI(tui.PlanRequestMsg{Plan: req.Plan, Path: req.PlanPath, Response: response})
+	}
+}
+
+// sendToActiveRootTurn pushes a confirm onto the root turn this client is
+// consuming, reporting whether one was live to take it.
+func (p *eventPump) sendToActiveRootTurn(msg tui.ConfirmRequestMsg) bool {
+	p.mu.Lock()
+	var turn *boundTurn
+	for _, t := range p.turns {
+		if t.subId == "" {
+			turn = t
+			break
+		}
+	}
+	p.mu.Unlock()
+	if turn == nil {
+		return false
+	}
+	turn.ch <- msg
+	return true
+}
+
+func (p *eventPump) resolveApproval(id string) {
+	p.mu.Lock()
+	ca := p.approvals[id]
+	delete(p.approvals, id)
+	p.mu.Unlock()
+	if ca != nil && !ca.resolved {
+		ca.resolved = true
+		close(ca.done)
+	}
+}
+
+func subagentEventFromWire(ev serverapi.StreamEvent) tui.SubagentEventMsg {
+	return tui.SubagentEventMsg{
+		Type:        ev.Type,
+		ID:          ev.Id,
+		Description: ev.Name,
+		Action:      ev.Content,
+		Summary:     ev.Result,
+		IsError:     ev.IsError,
+		Background:  ev.Background,
+		Color:       ev.Color,
+		AgentType:   ev.AgentType,
+		Interim:     ev.Interim,
+	}
+}

@@ -2483,9 +2483,11 @@ func TestSubagentTranscriptPersistsAndRevives(t *testing.T) {
 		Workspace: ws, Mode: permissions.ModeAcceptEdits,
 	})
 	fresh.modelMetadataLoaded = true
-	if err := fresh.ResumeSession(t.Context(), parentId); err != nil {
+	session, msgs, acts, err := LoadSession(parentId)
+	if err != nil {
 		t.Fatal(err)
 	}
+	fresh.ResumeLoadedSession(t.Context(), session, msgs, acts)
 	child := fresh.subagents["task-7"]
 	if child == nil {
 		t.Fatal("persisted child not revived on session resume")
@@ -2542,9 +2544,11 @@ func TestRehydratedForkKeepsForkGuard(t *testing.T) {
 		Workspace: ws, Mode: permissions.ModeAcceptEdits,
 	})
 	fresh.modelMetadataLoaded = true
-	if err := fresh.ResumeSession(t.Context(), parentId); err != nil {
+	session, msgs, acts, err := LoadSession(parentId)
+	if err != nil {
 		t.Fatal(err)
 	}
+	fresh.ResumeLoadedSession(t.Context(), session, msgs, acts)
 	child := fresh.subagents["task-1"]
 	if child == nil {
 		t.Fatal("fork not revived on session resume")

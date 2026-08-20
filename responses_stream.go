@@ -75,7 +75,7 @@ func buildResponsesRequest(model string, messages []parallelworks.ChatMessage, t
 	req := responses.ResponseNewParams{
 		Model: model,
 		Input: responses.ResponseNewParamsInputUnion{OfInputItemList: input},
-		// Sessions are local-only; never let the provider persist responses.
+		// Transcripts live in the machine-local session store; never let the provider persist responses.
 		// Encrypted reasoning keeps chain-of-thought continuity across turns
 		// without server-side state.
 		Store:   param.NewOpt(false),

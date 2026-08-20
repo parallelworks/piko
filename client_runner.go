@@ -1,0 +1,987 @@
+package code
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/internal/jwt"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// ClientRunner drives a daemon-hosted session as the TUI's AgentRunner: the
+// daemon owns the agent, the transcript, and the turn lifecycle; this runner
+// renders and steers over HTTP+WS. Control-surface getters answer from a state
+// cache the event feed keeps fresh, so per-frame reads cost no request.
+type ClientRunner struct {
+	ctx  context.Context
+	conn *daemonConn
+	// remote marks a `pw code attach` connection: the workspace, shell, and
+	// plan files live on the daemon's host, not this machine.
+	remote    bool
+	workspace string
+
+	sdkMu sync.Mutex
+	sdk   *parallelworks.Client
+
+	mu         sync.Mutex
+	sessionId  string
+	state      serverapi.SessionState
+	palette    *serverapi.Palette
+	history    []tui.HistoryItem
+	subagents  []serverapi.Subagent
+	pump       *eventPump
+	interacted bool
+	username   string
+	// pendingCreate defers the session until a model exists (the TUI's launch
+	// picker chooses one): control-surface reads answer from it, and choosing
+	// a model or sending the first prompt creates and attaches the session.
+	pendingCreate *serverapi.CreateSessionRequest
+	// createMu serializes the deferred create so two triggers cannot mint two
+	// sessions.
+	createMu sync.Mutex
+
+	// ui carries out-of-band TUI messages (approvals, subagent events, foreign
+	// turns); command.go drains it onto prog.Send. Buffered like the in-process
+	// forwarder; a full pipe drops rather than blocks.
+	ui chan any
+
+	// clientId names this window on the wire so its own draft echoes are
+	// suppressed; draft* debounce composer mirroring to one POST per pause.
+	clientId   string
+	draftMu    sync.Mutex
+	draftText  string
+	draftSent  string
+	draftTimer *time.Timer
+}
+
+// draftDebounce coalesces composer keystrokes into draft POSTs; short enough
+// to read as live, long enough that a burst of typing is one request.
+const draftDebounce = 150 * time.Millisecond
+
+// SetDraft mirrors this window's composer to the session's other watchers,
+// debounced; empty text clears the mirror (submit does this naturally when
+// the composer resets).
+func (r *ClientRunner) SetDraft(text string) {
+	r.draftMu.Lock()
+	defer r.draftMu.Unlock()
+	r.draftText = text
+	if r.draftTimer != nil {
+		return
+	}
+	r.draftTimer = time.AfterFunc(draftDebounce, r.flushDraft)
+}
+
+func (r *ClientRunner) flushDraft() {
+	r.draftMu.Lock()
+	text := r.draftText
+	r.draftTimer = nil
+	unchanged := text == r.draftSent
+	if !unchanged {
+		r.draftSent = text
+	}
+	r.draftMu.Unlock()
+	if unchanged || r.ctx.Err() != nil {
+		return
+	}
+	_ = r.conn.putDraft(r.ctx, r.currentSession(), serverapi.DraftRequest{Text: text, Client: r.clientId})
+}
+
+var _ tui.AgentRunner = (*ClientRunner)(nil)
+
+// NewClientRunner connects a runner to one session, attaching it (making it
+// live) and starting the event pump from the detail read's cursor.
+func NewClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.Client, sessionId, workspace string, remote bool) (*ClientRunner, *serverapi.SessionDetail, error) {
+	r := &ClientRunner{
+		ctx:       ctx,
+		conn:      newDaemonConn(dial),
+		remote:    remote,
+		workspace: workspace,
+		sdk:       sdk,
+		sessionId: sessionId,
+		ui:        make(chan any, 8192),
+		clientId:  "win-" + randomHex(6),
+	}
+	detail, err := r.attach(sessionId)
+	if err != nil {
+		return nil, nil, err
+	}
+	return r, detail, nil
+}
+
+// NewDeferredClientRunner is NewClientRunner for a launch that has no model
+// yet: no session exists until the TUI's picker chooses one or the first
+// prompt is sent, so quitting an untouched TUI creates nothing at all.
+func NewDeferredClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.Client, create serverapi.CreateSessionRequest, workspace string, remote bool) *ClientRunner {
+	r := &ClientRunner{
+		ctx:           ctx,
+		conn:          newDaemonConn(dial),
+		remote:        remote,
+		workspace:     workspace,
+		sdk:           sdk,
+		ui:            make(chan any, 8192),
+		pendingCreate: &create,
+		clientId:      "win-" + randomHex(6),
+	}
+	// The status line renders from this before the session exists.
+	r.state = serverapi.SessionState{
+		Model:          create.Model,
+		Effort:         create.Effort,
+		Allocation:     create.Allocation,
+		PermissionMode: cmp.Or(create.PermissionMode, LoadSettings(workspace).PermissionMode, permissions.ModeAcceptEdits.String()),
+	}
+	return r
+}
+
+// ensureSession creates and attaches the deferred session; a no-op once one
+// exists.
+func (r *ClientRunner) ensureSession() error {
+	r.createMu.Lock()
+	defer r.createMu.Unlock()
+	r.mu.Lock()
+	pending := r.pendingCreate
+	r.mu.Unlock()
+	if pending == nil {
+		return nil
+	}
+	detail, err := r.conn.createSession(r.ctx, *pending)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	r.pendingCreate = nil
+	r.mu.Unlock()
+	_, err = r.attach(detail.Id)
+	return err
+}
+
+// deferredPatch applies a settings change to the pending create request,
+// reporting whether one was pending.
+func (r *ClientRunner) deferredPatch(p serverapi.SessionSettingsPatch) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.pendingCreate == nil {
+		return false
+	}
+	if p.Model != nil {
+		r.pendingCreate.Model = *p.Model
+		r.state.Model = *p.Model
+	}
+	if p.Effort != nil {
+		r.pendingCreate.Effort = *p.Effort
+		r.state.Effort = *p.Effort
+	}
+	if p.Allocation != nil {
+		r.pendingCreate.Allocation = *p.Allocation
+		r.state.Allocation = *p.Allocation
+	}
+	if p.PermissionMode != nil {
+		r.pendingCreate.PermissionMode = *p.PermissionMode
+		r.state.PermissionMode = *p.PermissionMode
+	}
+	return true
+}
+
+// attach makes the session live, seeds the caches, and (re)starts the pump
+// tailing from the detail read's high-water mark.
+func (r *ClientRunner) attach(id string) (*serverapi.SessionDetail, error) {
+	detail, err := r.conn.attach(r.ctx, id, r.workspace)
+	if err != nil {
+		return nil, err
+	}
+	state, err := r.conn.sessionState(r.ctx, detail.Id)
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	old := r.pump
+	r.sessionId = detail.Id
+	r.state = *state
+	r.history = historyFromWire(detail.History)
+	r.palette = nil
+	r.subagents = nil
+	r.mu.Unlock()
+	if old != nil {
+		old.stop()
+	}
+	pump := newEventPump(r, detail.Id, detail.LastSeq)
+	r.mu.Lock()
+	r.pump = pump
+	r.mu.Unlock()
+	// Approvals raised before this client attached never re-broadcast; replay
+	// them so a session parked on a prompt is answerable immediately.
+	for _, req := range detail.Approvals {
+		pump.handleApproval(req)
+	}
+	return detail, nil
+}
+
+// UIEvents is the out-of-band message feed for the bubbletea forwarder.
+func (r *ClientRunner) UIEvents() <-chan any { return r.ui }
+
+func (r *ClientRunner) sendUI(msg any) {
+	select {
+	case r.ui <- msg:
+	default:
+	}
+}
+
+func (r *ClientRunner) currentSession() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sessionId
+}
+
+// SessionId is the session this runner currently drives; /clear moves it.
+func (r *ClientRunner) SessionId() string { return r.currentSession() }
+
+// Remote reports whether the daemon runs on another machine (attach).
+func (r *ClientRunner) Remote() bool { return r.remote }
+
+// Interacted reports whether this connection ran at least one turn, for the
+// exit-time resume hint.
+func (r *ClientRunner) Interacted() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.interacted
+}
+
+func (r *ClientRunner) setState(state serverapi.SessionState) {
+	r.mu.Lock()
+	r.state = state
+	r.mu.Unlock()
+}
+
+func (r *ClientRunner) snapshotState() serverapi.SessionState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state
+}
+
+func (r *ClientRunner) repointSession(newId string) {
+	r.mu.Lock()
+	r.sessionId = newId
+	r.mu.Unlock()
+}
+
+func (r *ClientRunner) invalidateHistory() {
+	r.mu.Lock()
+	r.history = nil
+	r.mu.Unlock()
+}
+
+func (r *ClientRunner) invalidatePalette() {
+	r.mu.Lock()
+	r.palette = nil
+	r.mu.Unlock()
+}
+
+// cachedPalette fetches the palette once and serves it until an mcp_status or
+// skills change invalidates it.
+func (r *ClientRunner) cachedPalette() *serverapi.Palette {
+	r.mu.Lock()
+	p := r.palette
+	r.mu.Unlock()
+	if p != nil {
+		return p
+	}
+	fetched, err := r.conn.palette(r.ctx, r.currentSession())
+	if err != nil {
+		return &serverapi.Palette{}
+	}
+	r.mu.Lock()
+	r.palette = fetched
+	r.mu.Unlock()
+	return fetched
+}
+
+// --- Turn driving ---
+
+func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, images ...tui.ImageAttachment) <-chan any {
+	ch := make(chan any, 256)
+	if err := r.ensureSession(); err != nil {
+		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error()}}
+		close(ch)
+		return ch
+	}
+	r.mu.Lock()
+	pump := r.pump
+	r.interacted = true
+	r.mu.Unlock()
+	refs := make([]serverapi.ImageRef, len(images))
+	for i, img := range images {
+		refs[i] = serverapi.ImageRef{Placeholder: img.Placeholder, Path: img.Path, Mime: img.Mime}
+	}
+	pump.beginSubmit()
+	resp, err := r.conn.sendMessage(ctx, r.currentSession(), serverapi.MessageRequest{Text: prompt, Images: refs})
+	if err != nil {
+		pump.abortSubmit()
+		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error()}}
+		close(ch)
+		return ch
+	}
+	pump.bindTurn(resp.TurnId, "", ch)
+	// The TUI cancels the turn context to interrupt; no local turn goroutine
+	// watches it, so relay the cancellation to the daemon.
+	go r.relayInterrupt(ctx, "")
+	return ch
+}
+
+// relayInterrupt turns a cancelled turn context into the daemon interrupt (or
+// subagent stop) the TUI expects it to mean.
+func (r *ClientRunner) relayInterrupt(ctx context.Context, subId string) {
+	select {
+	case <-ctx.Done():
+		if r.ctx.Err() != nil {
+			return
+		}
+		if subId != "" {
+			_ = r.conn.subagentStop(r.ctx, r.currentSession(), subId)
+			return
+		}
+		_ = r.conn.interrupt(r.ctx, r.currentSession())
+	case <-r.ctx.Done():
+	}
+}
+
+func (r *ClientRunner) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
+	return r.conn.uploadImage(r.ctx, r.currentSession(), seq, data, mime)
+}
+
+// --- Model / effort / allocation / usage ---
+
+func (r *ClientRunner) Model() string { return r.snapshotState().Model }
+
+func (r *ClientRunner) SetModel(model string) {
+	if r.deferredPatch(serverapi.SessionSettingsPatch{Model: &model}) {
+		// The model was the one thing the deferred session waited on; create it
+		// now so the palette, hooks, and MCP servers come alive before the
+		// first prompt, as an eager launch's would be.
+		if err := r.ensureSession(); err != nil {
+			r.sendUI(tui.AmbientNoticeMsg{Text: err.Error(), Warn: true})
+		}
+		return
+	}
+	r.patch(serverapi.SessionSettingsPatch{Model: &model})
+}
+
+func (r *ClientRunner) SetModelCatalog([]parallelworks.ModelEntry) {
+	// The daemon resolves model metadata itself.
+}
+
+func (r *ClientRunner) ToolCallingMode() string { return r.snapshotState().ToolCallingMode }
+func (r *ClientRunner) NoToolsMode() bool       { return r.snapshotState().NoToolsMode }
+func (r *ClientRunner) ToolsEffectivelyDisabled() bool {
+	return r.snapshotState().ToolsDisabled
+}
+func (r *ClientRunner) ProviderUsageAvailable() bool {
+	return r.snapshotState().ProviderUsageAvailable
+}
+
+func (r *ClientRunner) Effort() string { return r.snapshotState().Effort }
+
+func (r *ClientRunner) SetEffort(effort string) {
+	r.patch(serverapi.SessionSettingsPatch{Effort: &effort})
+}
+
+func (r *ClientRunner) SupportedEfforts() []string { return r.snapshotState().SupportedEfforts }
+
+func (r *ClientRunner) EffectiveEffort() (string, bool) {
+	s := r.snapshotState()
+	return s.EffectiveEffort, s.EffortActive
+}
+
+func (r *ClientRunner) Allocation() string { return r.snapshotState().Allocation }
+
+func (r *ClientRunner) SetAllocation(allocation string) {
+	r.patch(serverapi.SessionSettingsPatch{Allocation: &allocation})
+}
+
+func (r *ClientRunner) UsageStatusLine() string { return r.snapshotState().UsageStatusLine }
+
+func (r *ClientRunner) UsageTokens() (int64, int64) {
+	s := r.snapshotState()
+	return s.InputTokens, s.OutputTokens
+}
+
+func (r *ClientRunner) SaveModelPreference(model string) {
+	r.patch(serverapi.SessionSettingsPatch{Model: &model, PersistModel: true})
+}
+
+func (r *ClientRunner) SaveEffortPreference(effort string) {
+	r.patch(serverapi.SessionSettingsPatch{Effort: &effort, PersistEffort: true})
+}
+
+func (r *ClientRunner) SaveAllocationPreference(allocation string) {
+	r.patch(serverapi.SessionSettingsPatch{Allocation: &allocation, PersistAllocation: true})
+}
+
+// patch applies one settings change and refreshes the state cache from the
+// response, so getters read the daemon's word rather than an optimistic guess.
+func (r *ClientRunner) patch(p serverapi.SessionSettingsPatch) {
+	if r.deferredPatch(p) {
+		return
+	}
+	state, err := r.conn.patchSettings(r.ctx, r.currentSession(), p)
+	if err != nil {
+		r.sendUI(tui.AmbientNoticeMsg{Text: err.Error(), Warn: true})
+		return
+	}
+	r.setState(*state)
+}
+
+// --- Permissions / plan / idle ---
+
+func (r *ClientRunner) PermissionModeString() string { return r.snapshotState().PermissionMode }
+
+func (r *ClientRunner) CyclePermissionMode(ctx context.Context) string {
+	mode, ok := permissions.ParseMode(r.snapshotState().PermissionMode)
+	if !ok {
+		mode = permissions.ModeAcceptEdits
+	}
+	next := mode.Cycle().String()
+	r.patch(serverapi.SessionSettingsPatch{PermissionMode: &next})
+	return r.snapshotState().PermissionMode
+}
+
+func (r *ClientRunner) SetPermissionModeByName(ctx context.Context, mode string) {
+	r.patch(serverapi.SessionSettingsPatch{PermissionMode: &mode})
+}
+
+func (r *ClientRunner) SavedPlan() (string, string) {
+	info, err := r.conn.plan(r.ctx, r.currentSession())
+	if err != nil {
+		return "", ""
+	}
+	return info.Body, info.Path
+}
+
+func (r *ClientRunner) NotifyIdle() {
+	_ = r.conn.notifyIdle(r.ctx, r.currentSession())
+}
+
+// --- UI-local preferences (the human's terminal, not the session) ---
+
+// Attribution shapes the commits the agent authors, so unlike the rendering
+// preferences below it lives with the hosted agent.
+func (r *ClientRunner) AttributionEnabled() bool { return r.snapshotState().Attribution }
+
+func (r *ClientRunner) SetAttribution(ctx context.Context, enabled bool) {
+	r.patch(serverapi.SessionSettingsPatch{Attribution: &enabled})
+}
+
+func (r *ClientRunner) AutoScrollEnabled() bool {
+	return LoadSettings(r.workspace).AutoScrollEnabled()
+}
+
+func (r *ClientRunner) SetAutoScroll(enabled bool) { SaveLastAutoScroll(enabled) }
+
+func (r *ClientRunner) ReduceMotionEnabled() bool {
+	return LoadSettings(r.workspace).ReduceMotionEnabled()
+}
+
+func (r *ClientRunner) SetReduceMotion(enabled bool) { SaveLastReduceMotion(enabled) }
+
+func (r *ClientRunner) MouseClicksEnabled() bool {
+	return LoadSettings(r.workspace).MouseClicksEnabled()
+}
+
+func (r *ClientRunner) SetMouseClicks(enabled bool) { SaveLastMouseClicks(enabled) }
+
+// --- Shell + slash ---
+
+func (r *ClientRunner) RunShellCommand(ctx context.Context, command string) (string, error) {
+	return r.conn.shell(ctx, r.currentSession(), command)
+}
+
+func (r *ClientRunner) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
+	switch name {
+	case "clear":
+		newId, err := r.conn.clear(ctx, r.currentSession())
+		if err != nil {
+			return "", err
+		}
+		r.repointSession(newId)
+		r.invalidateHistory()
+		r.invalidatePalette()
+		return "Conversation cleared. Starting fresh.", nil
+	case "compact":
+		output, _, err := r.CompactConversation(ctx, args)
+		return output, err
+	}
+	return r.conn.command(ctx, r.currentSession(), name, args)
+}
+
+func (r *ClientRunner) CompactConversation(ctx context.Context, args string) (string, bool, error) {
+	resp, err := r.conn.compact(ctx, r.currentSession(), args)
+	if err != nil {
+		return "", false, err
+	}
+	if resp.Compacted {
+		r.invalidateHistory()
+	}
+	return resp.Output, resp.Compacted, nil
+}
+
+func (r *ClientRunner) HasSlashPrompt(name string) bool {
+	for _, p := range r.cachedPalette().Prompts {
+		if p == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *ClientRunner) ValidateSlashPrompt(name, args string) error {
+	resp, err := r.conn.promptCheck(r.ctx, r.currentSession(), name, args)
+	if err != nil {
+		return err
+	}
+	if !resp.Ok {
+		return fmt.Errorf("%s", resp.Error)
+	}
+	return nil
+}
+
+func (r *ClientRunner) PaletteCommands() []tui.SlashCommandInfo {
+	return commandsFromWire(r.cachedPalette().Commands)
+}
+
+// ResolveSkill returns the typed invocation unchanged: expansion — shell
+// injections and allowed-tools grants included — happens daemon-side at
+// submit, on the host that owns the workspace and the permission engine.
+func (r *ClientRunner) ResolveSkill(ctx context.Context, name, args string) (string, bool) {
+	if !r.HasSlashPrompt(name) {
+		return "", false
+	}
+	return slashInvocationText(name, args), true
+}
+
+func (r *ClientRunner) ResolveCustomCommand(ctx context.Context, name, args string) (string, bool) {
+	return r.ResolveSkill(ctx, name, args)
+}
+
+func (r *ClientRunner) RecordCommandOutput(name, args, output string) {
+	_ = r.conn.recordCommandOutput(r.ctx, r.currentSession(), name, args, output)
+}
+
+func slashInvocationText(name, args string) string {
+	return strings.TrimSpace("/" + name + " " + args)
+}
+
+// --- Auth ---
+
+func (r *ClientRunner) Reauthenticate(ctx context.Context) (string, error) {
+	subject, err := lib.PromptAndAuthenticateCredential(ctx, "")
+	return r.finishReauthentication(ctx, subject, err)
+}
+
+func (r *ClientRunner) ReauthenticateWithCredential(ctx context.Context, credential string) (string, error) {
+	subject, err := lib.AuthenticateWithCredential(ctx, credential, "")
+	if err == nil && r.remote {
+		// The credential was persisted to this machine's store; the daemon's
+		// host has its own, so hand the credential across the attach bridge.
+		if _, remoteErr := r.conn.reauthenticate(ctx, r.currentSession(), credential); remoteErr != nil {
+			return "", remoteErr
+		}
+		return r.finishLocalClientSwap(subject)
+	}
+	return r.finishReauthentication(ctx, subject, err)
+}
+
+func (r *ClientRunner) finishReauthentication(ctx context.Context, subject string, err error) (string, error) {
+	if errors.Is(err, lib.ErrNoCredentialProvided) {
+		return "Re-authentication cancelled.", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("authentication failed: %w", err)
+	}
+	// The daemon shares this machine's credential store; tell it to re-resolve
+	// so the hosted agent's pinned client rotates too.
+	if _, err := r.conn.reauthenticate(ctx, r.currentSession(), ""); err != nil {
+		return "", err
+	}
+	return r.finishLocalClientSwap(subject)
+}
+
+func (r *ClientRunner) finishLocalClientSwap(subject string) (string, error) {
+	client, err := lib.GetSDKClient()
+	if err != nil {
+		return "", fmt.Errorf("failed to rebuild client after re-authentication: %w", err)
+	}
+	r.sdkMu.Lock()
+	r.sdk = client
+	r.sdkMu.Unlock()
+	return reauthenticatedMessage(subject), nil
+}
+
+func (r *ClientRunner) CurrentClient() *parallelworks.Client {
+	r.sdkMu.Lock()
+	defer r.sdkMu.Unlock()
+	return r.sdk
+}
+
+// --- Sessions ---
+
+func (r *ClientRunner) ResumableSessions() []tui.SessionInfo {
+	sessions, err := r.conn.listSessions(r.ctx)
+	if err != nil {
+		return nil
+	}
+	out := make([]tui.SessionInfo, 0, len(sessions))
+	for _, s := range sessions {
+		status := s.Status
+		if s.Status == serverapi.SessionStatusIdle {
+			status = ""
+		}
+		out = append(out, tui.SessionInfo{
+			Id:        s.Id,
+			Name:      s.Name,
+			Preview:   s.Preview,
+			Workspace: s.Workspace,
+			Model:     s.Model,
+			Messages:  s.Messages,
+			CreatedAt: s.CreatedAt,
+			UpdatedAt: s.UpdatedAt,
+			Status:    status,
+			LiveHost:  s.LiveHost,
+		})
+	}
+	return out
+}
+
+func (r *ClientRunner) ResumeSession(ctx context.Context, id string) error {
+	_, err := r.attach(id)
+	return err
+}
+
+func (r *ClientRunner) CanResumeSession(id string) error {
+	detail, err := r.conn.sessionDetail(r.ctx, id)
+	if err != nil {
+		return err
+	}
+	if detail.Status == serverapi.SessionStatusLiveElsewhere {
+		return fmt.Errorf("session is live on %s", detail.LiveHost)
+	}
+	return nil
+}
+
+func (r *ClientRunner) RenameSavedSession(id, name string) error {
+	return r.conn.rename(r.ctx, id, name)
+}
+
+func (r *ClientRunner) ConversationHistory() []tui.HistoryItem {
+	r.mu.Lock()
+	cached := r.history
+	r.mu.Unlock()
+	if cached != nil {
+		return cached
+	}
+	detail, err := r.conn.sessionDetail(r.ctx, r.currentSession())
+	if err != nil {
+		return nil
+	}
+	items := historyFromWire(detail.History)
+	r.mu.Lock()
+	r.history = items
+	r.mu.Unlock()
+	return items
+}
+
+func (r *ClientRunner) SessionHistory(id string) ([]tui.HistoryItem, error) {
+	detail, err := r.conn.sessionDetail(r.ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return historyFromWire(detail.History), nil
+}
+
+// SearchFiles asks the daemon: under attach the workspace lives on its host,
+// and locally it costs one socket round-trip against a warm cache.
+func (r *ClientRunner) SearchFiles(query string) []string {
+	matches, err := r.conn.searchFiles(r.ctx, r.currentSession(), query)
+	if err != nil {
+		return nil
+	}
+	return matches
+}
+
+// Input recall history belongs to the human's machine: under attach you keep
+// your own, exactly like your shell history.
+func (r *ClientRunner) LoadInputHistory() []string { return LoadInputHistory(r.workspace) }
+
+func (r *ClientRunner) AppendInputHistory(text string) {
+	_ = AppendInputHistory(r.workspace, text)
+}
+
+// --- Hooks / MCP ---
+
+func (r *ClientRunner) HookStatus() tui.HooksStatus {
+	status, err := r.conn.hooksStatus(r.ctx, r.currentSession())
+	if err != nil {
+		return tui.HooksStatus{}
+	}
+	return hooksStatusFromWire(*status)
+}
+
+func (r *ClientRunner) MCPServers() []tui.MCPServerInfo {
+	servers, err := r.conn.mcpServers(r.ctx, r.currentSession())
+	if err != nil {
+		return nil
+	}
+	return mcpServersFromWire(servers)
+}
+
+func (r *ClientRunner) ReconnectMCPServer(ctx context.Context, name string) {
+	_ = r.conn.mcpReconnect(ctx, r.currentSession(), name)
+}
+
+func (r *ClientRunner) SetMCPServerEnabled(ctx context.Context, name string, enabled bool) {
+	_ = r.conn.mcpSetEnabled(ctx, r.currentSession(), name, enabled)
+}
+
+func (r *ClientRunner) MCPPromptCommands() []tui.SlashCommandInfo {
+	return commandsFromWire(r.cachedPalette().MCPPrompts)
+}
+
+func (r *ClientRunner) ResolveMCPPrompt(ctx context.Context, name, args string) (string, error) {
+	return r.conn.mcpPrompt(ctx, r.currentSession(), name, args)
+}
+
+// --- Skills management ---
+
+func (r *ClientRunner) ReloadSkills(ctx context.Context) string {
+	output, err := r.conn.command(ctx, r.currentSession(), "skills", "reload")
+	if err != nil {
+		return err.Error()
+	}
+	r.invalidatePalette()
+	return output
+}
+
+func (r *ClientRunner) SetSkillDisabled(ctx context.Context, name string, disabled bool) string {
+	verb := "enable"
+	if disabled {
+		verb = "disable"
+	}
+	output, err := r.conn.command(ctx, r.currentSession(), "skills", verb+" "+name)
+	if err != nil {
+		return err.Error()
+	}
+	r.invalidatePalette()
+	return output
+}
+
+// --- Subagents ---
+
+func (r *ClientRunner) Subagent(id string) tui.AgentRunner {
+	for _, sub := range r.cachedSubagents() {
+		if sub.Id == id {
+			return &childRunner{root: r, subId: id}
+		}
+	}
+	return nil
+}
+
+func (r *ClientRunner) Subagents() []tui.SubagentInfo {
+	subs := r.refreshSubagents()
+	out := make([]tui.SubagentInfo, 0, len(subs))
+	for _, sub := range subs {
+		out = append(out, tui.SubagentInfo{
+			ID:          sub.Id,
+			Description: sub.Description,
+			Background:  sub.Background,
+			Color:       sub.Color,
+			AgentType:   sub.AgentType,
+		})
+	}
+	return out
+}
+
+func (r *ClientRunner) cachedSubagents() []serverapi.Subagent {
+	r.mu.Lock()
+	cached := r.subagents
+	r.mu.Unlock()
+	if cached != nil {
+		return cached
+	}
+	return r.refreshSubagents()
+}
+
+func (r *ClientRunner) refreshSubagents() []serverapi.Subagent {
+	subs, err := r.conn.subagents(r.ctx, r.currentSession())
+	if err != nil {
+		return nil
+	}
+	r.mu.Lock()
+	r.subagents = subs
+	r.mu.Unlock()
+	return subs
+}
+
+func (r *ClientRunner) PendingSubagentWork() bool { return r.snapshotState().PendingSubagentWork }
+
+func (r *ClientRunner) Username() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.username
+}
+
+func (r *ClientRunner) FetchUsername(ctx context.Context) string {
+	if u := r.Username(); u != "" {
+		return u
+	}
+	whoami, err := r.CurrentClient().GetWhoami(ctx)
+	if err != nil || whoami == nil {
+		return ""
+	}
+	name := strings.TrimPrefix(*whoami, jwt.UserSubjectPrefix+":")
+	r.mu.Lock()
+	r.username = name
+	r.mu.Unlock()
+	return name
+}
+
+func (r *ClientRunner) SubagentsDisabled() bool { return r.snapshotState().SubagentsDisabled }
+
+func (r *ClientRunner) SetSubagentsDisabled(disabled bool) {
+	r.patch(serverapi.SessionSettingsPatch{SubagentsDisabled: &disabled})
+}
+
+func (r *ClientRunner) SubagentConcurrency() int { return r.snapshotState().SubagentConcurrency }
+
+func (r *ClientRunner) SetSubagentConcurrency(n int) {
+	r.patch(serverapi.SessionSettingsPatch{SubagentConcurrency: &n})
+}
+
+func (r *ClientRunner) SubagentDepthLimit() int { return r.snapshotState().SubagentDepth }
+
+func (r *ClientRunner) SetSubagentDepthLimit(n int) {
+	r.patch(serverapi.SessionSettingsPatch{SubagentDepth: &n})
+}
+
+func (r *ClientRunner) SubagentModel() string { return r.snapshotState().SubagentModel }
+
+func (r *ClientRunner) SetSubagentModel(model string) {
+	r.patch(serverapi.SessionSettingsPatch{SubagentModel: &model})
+}
+
+func (r *ClientRunner) SessionRetentionDays() int { return r.snapshotState().SessionRetentionDays }
+
+func (r *ClientRunner) SetSessionRetentionDays(n int) {
+	r.patch(serverapi.SessionSettingsPatch{SessionRetentionDays: &n})
+}
+
+func (r *ClientRunner) StopSubagent(id string) {
+	_ = r.conn.subagentStop(r.ctx, r.currentSession(), id)
+}
+
+func (r *ClientRunner) StopAllSubagents() {
+	_ = r.conn.subagentStopAll(r.ctx, r.currentSession())
+}
+
+func (r *ClientRunner) ClearSubagents(ctx context.Context) {
+	_ = r.conn.subagentClear(ctx, r.currentSession())
+	r.mu.Lock()
+	r.subagents = nil
+	r.mu.Unlock()
+}
+
+// Close detaches from the daemon; the session and any running turn stay alive.
+func (r *ClientRunner) Close() {
+	r.mu.Lock()
+	pump := r.pump
+	r.pump = nil
+	r.mu.Unlock()
+	if pump != nil {
+		pump.stop()
+	}
+}
+
+// --- wire conversions ---
+
+func historyFromWire(items []serverapi.HistoryItem) []tui.HistoryItem {
+	out := make([]tui.HistoryItem, len(items))
+	for i, item := range items {
+		out[i] = tui.HistoryItem{
+			Kind: item.Kind, Text: item.Text,
+			ToolName: item.ToolName, ToolArgs: item.ToolArgs, FromMain: item.FromMain,
+		}
+	}
+	return out
+}
+
+func commandsFromWire(cmds []serverapi.SlashCommand) []tui.SlashCommandInfo {
+	out := make([]tui.SlashCommandInfo, len(cmds))
+	for i, c := range cmds {
+		out[i] = tui.SlashCommandInfo{Name: c.Name, Usage: c.Usage, Description: c.Description, MCP: c.MCP}
+	}
+	return out
+}
+
+func hooksStatusFromWire(hs serverapi.HooksStatus) tui.HooksStatus {
+	out := tui.HooksStatus{
+		Available:    hs.Available,
+		Disabled:     hs.Disabled,
+		HasUntrusted: hs.HasUntrusted,
+		Activity:     hs.Activity,
+	}
+	for _, ev := range hs.Events {
+		tuiEv := tui.HookEventInfo{
+			Name:         ev.Name,
+			Description:  ev.Description,
+			MatcherField: ev.MatcherField,
+			Dormant:      ev.Dormant,
+			DormantNote:  ev.DormantNote,
+		}
+		for _, m := range ev.Matchers {
+			tuiM := tui.HookMatcherInfo{Matcher: m.Matcher}
+			for _, h := range m.Hooks {
+				tuiM.Hooks = append(tuiM.Hooks, tui.HookInfo{
+					Display: h.Display, Type: h.Type, Timeout: h.Timeout, Source: h.Source,
+				})
+			}
+			tuiEv.Matchers = append(tuiEv.Matchers, tuiM)
+		}
+		out.Events = append(out.Events, tuiEv)
+	}
+	return out
+}
+
+func mcpServersFromWire(servers []serverapi.MCPServer) []tui.MCPServerInfo {
+	out := make([]tui.MCPServerInfo, 0, len(servers))
+	for _, srv := range servers {
+		row := tui.MCPServerInfo{
+			Name:       srv.Name,
+			Connected:  srv.Connected,
+			Connecting: srv.Connecting,
+			Disabled:   srv.Disabled,
+			Err:        srv.Err,
+			Transport:  srv.Transport,
+			Command:    srv.Command,
+			Args:       srv.Args,
+			URL:        srv.URL,
+			ConfigPath: srv.ConfigPath,
+		}
+		for _, t := range srv.Tools {
+			row.Tools = append(row.Tools, tui.MCPToolInfo{
+				Name: t.Name, FullName: t.FullName, Description: t.Description,
+			})
+		}
+		for _, p := range srv.Prompts {
+			row.Prompts = append(row.Prompts, tui.MCPPromptInfo{
+				Name: p.Name, FullName: p.FullName, Description: p.Description, Args: p.Args,
+			})
+		}
+		out = append(out, row)
+	}
+	return out
+}
