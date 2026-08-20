@@ -1269,8 +1269,7 @@ func isTransientStreamError(err error) bool {
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return true
 	}
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
+	if _, ok := errors.AsType[*net.OpError](err); ok {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
@@ -1283,8 +1282,7 @@ func isTransientStreamError(err error) bool {
 // retryable: a 5xx or 429 response, and the same failure forwarded mid-stream as
 // an SSE error event, which arrives inside a 200 and so carries no status code.
 func isRetryableProviderError(err error) bool {
-	var apiErr *parallelworks.APIError
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*parallelworks.APIError](err); ok {
 		return apiErr.StatusCode == http.StatusTooManyRequests || apiErr.StatusCode >= http.StatusInternalServerError
 	}
 	var streamErr *responsesStreamError
@@ -3357,8 +3355,7 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 		// already fired); the reason rides the done event so a wire client's
 		// one-shot mode can still exit non-zero on it.
 		blockedReason := ""
-		var blocked promptBlockedError
-		if errors.As(err, &blocked) {
+		if blocked, ok := errors.AsType[promptBlockedError](err); ok {
 			err = nil
 			content = ""
 			blockedReason = blocked.reason

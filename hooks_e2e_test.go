@@ -161,8 +161,7 @@ func TestHooksUserPromptSubmitBlockSkipsModel(t *testing.T) {
 		sseText("should never be reached"))
 
 	content, err := env.agent.RunTurn(t.Context(), "do something")
-	var blocked promptBlockedError
-	if !errors.As(err, &blocked) {
+	if _, ok := errors.AsType[promptBlockedError](err); !ok {
 		t.Fatalf("blocked prompt must return promptBlockedError so one-shot exits non-zero, got %v", err)
 	}
 	if content != "" {

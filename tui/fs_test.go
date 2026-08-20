@@ -967,7 +967,7 @@ func TestFSStickyHeader(t *testing.T) {
 	if !strings.Contains(ansi.Strip(h), "refactor the config loader") {
 		t.Errorf("expected the user message pinned at the tail, got %q", ansi.Strip(h))
 	}
-	if first := strings.SplitN(ansi.Strip(m.View().Content), "\n", 2)[0]; !strings.Contains(first, "refactor the config loader") {
+	if first, _, _ := strings.Cut(ansi.Strip(m.View().Content), "\n"); !strings.Contains(first, "refactor the config loader") {
 		t.Errorf("pinned message not on the first rendered row, got %q", first)
 	}
 

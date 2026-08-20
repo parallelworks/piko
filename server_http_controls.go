@@ -233,6 +233,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, err
 		}
 		if err := ls.agent.ValidateSlashPrompt(input.Body.Name, input.Body.Args); err != nil {
+			//nolint:nilerr // A failed check is the answer this endpoint reports, not a request error.
 			return &promptCheckOutput{Body: serverapi.PromptCheckResponse{Error: err.Error()}}, nil
 		}
 		return &promptCheckOutput{Body: serverapi.PromptCheckResponse{Ok: true}}, nil

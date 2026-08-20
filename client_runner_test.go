@@ -395,13 +395,11 @@ func TestClientRunnerSettingsPatch(t *testing.T) {
 	}
 
 	// The remote ceiling holds on the settings route too.
-	status := patchSettingsRemote(t, rig, id, serverapi.SessionSettingsPatch{PermissionMode: strPtr("bypass-permissions")})
+	status := patchSettingsRemote(t, rig, id, serverapi.SessionSettingsPatch{PermissionMode: new("bypass-permissions")})
 	if status != http.StatusForbidden {
 		t.Fatalf("remote bypass patch = %d, want 403", status)
 	}
 }
-
-func strPtr(s string) *string { return &s }
 
 // patchSettingsRemote sends the PATCH as ingress would — with the verified
 // remote-identity header the daemon's ceiling keys on.

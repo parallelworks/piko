@@ -521,8 +521,7 @@ func mapSessionErr(err error) error {
 	// A filesystem error from the store carries its absolute path, which reaches
 	// the caller verbatim as the 500 body — including a remote one once the
 	// tunnel lands.
-	var pathErr *fs.PathError
-	if errors.As(err, &pathErr) {
+	if _, ok := errors.AsType[*fs.PathError](err); ok {
 		return huma.Error500InternalServerError("cannot read the session store")
 	}
 	return err
@@ -665,8 +664,7 @@ var wsUpgrader = websocket.Upgrader{
 func writeStatusError(w http.ResponseWriter, err error) {
 	err = mapSessionErr(err)
 	status := http.StatusInternalServerError
-	var se huma.StatusError
-	if errors.As(err, &se) {
+	if se, ok := errors.AsType[huma.StatusError](err); ok {
 		status = se.GetStatus()
 	}
 	http.Error(w, err.Error(), status)

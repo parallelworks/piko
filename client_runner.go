@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -532,12 +533,7 @@ func (r *ClientRunner) CompactConversation(ctx context.Context, args string) (st
 }
 
 func (r *ClientRunner) HasSlashPrompt(name string) bool {
-	for _, p := range r.cachedPalette().Prompts {
-		if p == name {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(r.cachedPalette().Prompts, name)
 }
 
 func (r *ClientRunner) ValidateSlashPrompt(name, args string) error {

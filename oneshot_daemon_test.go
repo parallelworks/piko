@@ -180,7 +180,8 @@ func TestEnsureDaemonRefusesStaleBusyDaemon(t *testing.T) {
 	if err != nil {
 		t.Skipf("socket path unusable: %v", err)
 	}
-	ln, err := net.Listen("unix", socketPath)
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "unix", socketPath)
 	if err != nil {
 		t.Skipf("cannot bind test socket: %v", err)
 	}

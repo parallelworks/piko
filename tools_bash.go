@@ -284,8 +284,7 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 
 	if err != nil {
 		exitCode := -1
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			exitCode = exitErr.ExitCode()
 		}
 		if result.Len() > 0 {

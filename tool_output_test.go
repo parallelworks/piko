@@ -28,7 +28,7 @@ func TestLimitToolResultSavesFullOutputAndKeepsHeadAndTail(t *testing.T) {
 	marker := "Full output saved to: "
 	start := strings.Index(result.Text, marker)
 	require.NotEqual(t, -1, start)
-	path := strings.SplitN(result.Text[start+len(marker):], "\n", 2)[0]
+	path, _, _ := strings.Cut(result.Text[start+len(marker):], "\n")
 	saved, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, full, string(saved))

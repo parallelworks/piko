@@ -59,7 +59,8 @@ func newDaemonProxyCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			conn, err := net.Dial("unix", socketPath)
+			var dialer net.Dialer
+			conn, err := dialer.DialContext(ctx, "unix", socketPath)
 			if err != nil {
 				return fmt.Errorf("dial daemon socket: %w (is the daemon running? try --ensure)", err)
 			}
