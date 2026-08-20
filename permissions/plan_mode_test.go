@@ -32,6 +32,14 @@ func TestDecidePlanLspAllowed(t *testing.T) {
 	}
 }
 
+func TestDecidePlanBackgroundShellToolsAllowed(t *testing.T) {
+	for _, tool := range []string{"BashOutput", "KillShell"} {
+		if d := decidePlan(tool, json.RawMessage(`{}`)); !d.Allow {
+			t.Errorf("%s should be allowed in plan mode, got %+v", tool, d)
+		}
+	}
+}
+
 func TestExtractCommand(t *testing.T) {
 	if got := extractCommand(json.RawMessage(`{"command":"git log"}`)); got != "git log" {
 		t.Errorf("extractCommand = %q, want %q", got, "git log")

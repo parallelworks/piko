@@ -172,6 +172,7 @@ type Agent struct {
 	pendingResults    []subagentOutcome             // finished background tasks awaiting delivery to the model
 	subagentWorktrees map[string]subagentWorktree   // isolated children's worktrees, reaped when clean on /clear
 	subagentEpoch     int                           // bumped by ClearSubagents; a stale spawn may not register into the new conversation
+	shellTasks        *shellTaskRegistry
 
 	sendToMain func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
 	notesMu    sync.Mutex                // guards pendingNotes
@@ -328,6 +329,9 @@ func NewAgent(cfg AgentConfig) *Agent {
 		}
 	}
 	a.usage.SetContextLimit(defaultContextWindow, true)
+	if cfg.SubagentDepth == 0 {
+		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit)
+	}
 
 	// Servers connect later via ConnectMCP so startup never blocks; failures
 	// surface via the status callback and /mcp, never to the TUI-corrupting stderr.
@@ -371,6 +375,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		OnlyTools:         cfg.OnlyTools,
 		DenyTools:         cfg.DenyTools,
 		SendToMain:        a.sendToMain,
+		ShellTasks:        a.shellTasks,
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
@@ -687,6 +692,7 @@ func (a *Agent) waitMCPReady(ctx context.Context) {
 
 // Close releases resources held by the agent, including any MCP server sessions.
 func (a *Agent) Close(ctx context.Context) error {
+	a.shellTasks.KillAll()
 	a.reapCleanSubagentWorktrees(ctx)
 	if a.mcpManager != nil {
 		return a.mcpManager.Close()
@@ -2898,6 +2904,7 @@ func (a *Agent) rebuildTools() {
 		OnlyTools:         a.onlyTools,
 		DenyTools:         a.denyTools,
 		SendToMain:        a.sendToMain,
+		ShellTasks:        a.shellTasks,
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},

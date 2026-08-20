@@ -1,0 +1,277 @@
+package code
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+)
+
+func waitShellExit(t *testing.T, exited chan *shellTask) *shellTask {
+	t.Helper()
+	select {
+	case task := <-exited:
+		return task
+	case <-time.After(10 * time.Second):
+		t.Fatal("background command did not exit")
+		return nil
+	}
+}
+
+func TestShellBufferKeepsTail(t *testing.T) {
+	var b shellBuffer
+	if _, err := b.Write([]byte(strings.Repeat("a", maxShellBufferBytes))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Write([]byte("tail")); err != nil {
+		t.Fatal(err)
+	}
+	chunk, pos, dropped := b.readFrom(0)
+	if dropped != 4 {
+		t.Errorf("dropped = %d, want 4", dropped)
+	}
+	if len(chunk) != maxShellBufferBytes || !strings.HasSuffix(chunk, "tail") {
+		t.Errorf("chunk length = %d, suffix tail = %v", len(chunk), strings.HasSuffix(chunk, "tail"))
+	}
+	rest, _, restDropped := b.readFrom(pos)
+	if rest != "" || restDropped != 0 {
+		t.Errorf("second read = %q (dropped %d), want empty", rest, restDropped)
+	}
+}
+
+func TestBackgroundShellRoundtrip(t *testing.T) {
+	exited := make(chan *shellTask, 1)
+	reg := newShellTaskRegistry(func() int { return 0 }, func(task *shellTask) { exited <- task })
+	task, err := reg.Start(t.Context(), t.TempDir(), "printf out; printf err 1>&2; exit 3", "probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.id != "bash-1" {
+		t.Errorf("id = %q, want bash-1", task.id)
+	}
+	waitShellExit(t, exited)
+	status, exitCode := task.snapshot()
+	if status != shellCompleted || exitCode != 3 {
+		t.Errorf("status = %s exit %d, want completed exit 3", status, exitCode)
+	}
+	chunk, dropped := task.consume()
+	if !strings.Contains(chunk, "out") || !strings.Contains(chunk, "err") || dropped != 0 {
+		t.Errorf("consume = %q (dropped %d), want stdout and stderr", chunk, dropped)
+	}
+	if chunk, _ = task.consume(); chunk != "" {
+		t.Errorf("second consume = %q, want empty", chunk)
+	}
+}
+
+func TestBackgroundShellKillStaysSilent(t *testing.T) {
+	agent := &Agent{}
+	exited := make(chan *shellTask, 1)
+	reg := newShellTaskRegistry(agent.currentSubagentEpoch, func(task *shellTask) {
+		agent.queueShellExit(task)
+		exited <- task
+	})
+	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reg.Kill(task) {
+		t.Fatal("Kill reported the task was not running")
+	}
+	waitShellExit(t, exited)
+	if status, _ := task.snapshot(); status != shellKilled {
+		t.Errorf("status = %s, want killed", status)
+	}
+	if agent.PendingSubagentWork() {
+		t.Error("a killed command queued an exit notice")
+	}
+	if reg.Kill(task) {
+		t.Error("Kill reported an already-killed task as running")
+	}
+}
+
+func TestBashRunInBackgroundDeliversExitNotice(t *testing.T) {
+	agent := &Agent{}
+	exited := make(chan *shellTask, 1)
+	reg := newShellTaskRegistry(agent.currentSubagentEpoch, func(task *shellTask) {
+		agent.queueShellExit(task)
+		exited <- task
+	})
+	tool := &BashTool{workspace: t.TempDir(), engine: permissions.NewEngine(permissions.ModeBypass, nil), shells: reg}
+	args, _ := json.Marshal(bashArgs{Command: "printf hello", RunInBackground: new(true), Description: new("say hello")})
+	result, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result, "Command running in background with ID: bash-1") {
+		t.Errorf("result = %q, want the background id", result)
+	}
+	waitShellExit(t, exited)
+	if !agent.PendingSubagentWork() {
+		t.Fatal("exit was not queued for delivery")
+	}
+	if n := agent.deliverPendingSubagentResults(); n != 1 {
+		t.Fatalf("delivered = %d, want 1", n)
+	}
+	msgs := agent.Messages()
+	if len(msgs) != 1 {
+		t.Fatalf("messages = %d, want 1", len(msgs))
+	}
+	content, _ := msgs[0].Content.(string)
+	if !strings.HasPrefix(content, "[Background command bash-1 (say hello) exited with code 0]") {
+		t.Errorf("notice = %q", content)
+	}
+	if !isSyntheticUserMessage(content) {
+		t.Error("the exit notice is not treated as synthetic")
+	}
+
+	out := &BashOutputTool{shells: reg}
+	outArgs, _ := json.Marshal(bashOutputArgs{BashID: "bash-1"})
+	reply, err := out.Execute(t.Context(), outArgs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, "status: completed (exit code 0)") || !strings.Contains(reply, "hello") {
+		t.Errorf("BashOutput = %q", reply)
+	}
+	if reply, _ = out.Execute(t.Context(), outArgs); !strings.Contains(reply, "(no new output)") {
+		t.Errorf("second BashOutput = %q, want no new output", reply)
+	}
+}
+
+func TestBashRunInBackgroundUnavailableToSubagents(t *testing.T) {
+	tool := &BashTool{workspace: t.TempDir(), engine: permissions.NewEngine(permissions.ModeBypass, nil)}
+	args, _ := json.Marshal(bashArgs{Command: "printf hi", RunInBackground: new(true)})
+	result, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result, "Error: background execution is only available in the main session") {
+		t.Errorf("result = %q", result)
+	}
+}
+
+func TestBashOutputFilterAndUnknownID(t *testing.T) {
+	exited := make(chan *shellTask, 1)
+	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task })
+	if _, err := reg.Start(t.Context(), t.TempDir(), "printf 'keep 1\\nskip 2\\nkeep 3\\n'", "emit lines"); err != nil {
+		t.Fatal(err)
+	}
+	waitShellExit(t, exited)
+
+	out := &BashOutputTool{shells: reg}
+	args, _ := json.Marshal(bashOutputArgs{BashID: "bash-1", Filter: "^keep"})
+	reply, err := out.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply, "keep 1") || !strings.Contains(reply, "keep 3") || strings.Contains(reply, "skip 2") {
+		t.Errorf("filtered output = %q", reply)
+	}
+
+	args, _ = json.Marshal(bashOutputArgs{BashID: "bash-1", Filter: "("})
+	if reply, _ = out.Execute(t.Context(), args); !strings.Contains(reply, "Error: invalid filter regex") {
+		t.Errorf("bad regex reply = %q", reply)
+	}
+
+	args, _ = json.Marshal(bashOutputArgs{BashID: "bash-9"})
+	if reply, _ = out.Execute(t.Context(), args); reply != "Error: no background command with id bash-9" {
+		t.Errorf("unknown id reply = %q", reply)
+	}
+}
+
+func TestKillShellTool(t *testing.T) {
+	exited := make(chan *shellTask, 2)
+	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task })
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "server"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Start(t.Context(), t.TempDir(), "true", ""); err != nil {
+		t.Fatal(err)
+	}
+	waitShellExit(t, exited)
+
+	kill := &KillShellTool{shells: reg}
+	args, _ := json.Marshal(killShellArgs{ShellID: "bash-1"})
+	reply, err := kill.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reply != "Killed bash-1 (server)" {
+		t.Errorf("kill reply = %q", reply)
+	}
+	waitShellExit(t, exited)
+	if reply, _ = kill.Execute(t.Context(), args); reply != "bash-1 was already killed" {
+		t.Errorf("second kill reply = %q", reply)
+	}
+
+	args, _ = json.Marshal(killShellArgs{ShellID: "bash-2"})
+	if reply, _ = kill.Execute(t.Context(), args); reply != "bash-2 already exited with code 0; nothing to kill" {
+		t.Errorf("kill exited reply = %q", reply)
+	}
+
+	args, _ = json.Marshal(killShellArgs{ShellID: "bash-7"})
+	if reply, _ = kill.Execute(t.Context(), args); reply != "Error: no background command with id bash-7" {
+		t.Errorf("kill unknown reply = %q", reply)
+	}
+}
+
+func TestShellRegistryListAndKillAll(t *testing.T) {
+	exited := make(chan *shellTask, 2)
+	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task })
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := reg.Running(); got != 2 {
+		t.Fatalf("running = %d, want 2", got)
+	}
+	reg.KillAll()
+	waitShellExit(t, exited)
+	waitShellExit(t, exited)
+	if got := reg.Running(); got != 0 {
+		t.Errorf("running after KillAll = %d, want 0", got)
+	}
+	ids := []string{}
+	for _, task := range reg.List() {
+		ids = append(ids, task.id)
+	}
+	if strings.Join(ids, ",") != "bash-1,bash-2" {
+		t.Errorf("list order = %v", ids)
+	}
+}
+
+func TestClearSubagentsKillsShells(t *testing.T) {
+	agent := &Agent{}
+	exited := make(chan *shellTask, 1)
+	reg := newShellTaskRegistry(agent.currentSubagentEpoch, func(task *shellTask) {
+		agent.queueShellExit(task)
+		exited <- task
+	})
+	agent.shellTasks = reg
+	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent.ClearSubagents(t.Context())
+	waitShellExit(t, exited)
+	if status, _ := task.snapshot(); status != shellKilled {
+		t.Errorf("status = %s, want killed", status)
+	}
+	if agent.PendingSubagentWork() {
+		t.Error("a cleared conversation still queued a shell exit")
+	}
+}
+
+func TestStaleEpochShellExitIsDropped(t *testing.T) {
+	agent := &Agent{}
+	agent.subagentEpoch = 1
+	task := &shellTask{id: "bash-1", command: "true", status: shellCompleted}
+	agent.queueShellExit(task)
+	if agent.PendingSubagentWork() {
+		t.Error("an exit from an abandoned conversation was queued")
+	}
+}

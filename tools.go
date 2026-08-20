@@ -94,6 +94,7 @@ type ToolRegistryConfig struct {
 	OnlyTools         []string                  // restrict the registry to these tool names (agent-type scoping)
 	DenyTools         []string                  // remove these tool names from whatever would register (agent-type denylist)
 	SendToMain        func(message string) bool // child-only: enables the SendMessage tool targeting the root session; reports whether it was accepted
+	ShellTasks        *shellTaskRegistry
 }
 
 // NewToolRegistry creates a registry with all built-in tools.
@@ -120,7 +121,12 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		workspace:        cfg.Workspace,
 		engine:           cfg.Engine,
 		ConfirmDangerous: cfg.ConfirmDangerous,
+		shells:           cfg.ShellTasks,
 	})
+	if cfg.ShellTasks != nil {
+		r.register(&BashOutputTool{shells: cfg.ShellTasks})
+		r.register(&KillShellTool{shells: cfg.ShellTasks})
+	}
 	readDirs := cfg.ApprovedReadDirs
 	if readDirs == nil {
 		readDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))

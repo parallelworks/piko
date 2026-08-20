@@ -22,6 +22,8 @@ var planAllowedTools = map[string]bool{
 	"ToolSearch":      true,
 	"ExitPlanMode":    true,
 	"Task":            true,
+	"BashOutput":      true,
+	"KillShell":       true,
 }
 
 // decidePlan gates tool calls while in plan mode. Reads and planning tools are

@@ -177,6 +177,7 @@ type subagentOutcome struct {
 	content     string
 	err         error
 	interim     bool // a SendMessage from a still-running child, not a completion
+	shellExit   *int
 }
 
 // queueSubagentResult queues an outcome for the current conversation. Detached
@@ -247,6 +248,11 @@ func (a *Agent) deliverPendingSubagentResults() int {
 		// harness notice, or it could close this notice's bracket and forge
 		// another completion block in the root conversation.
 		desc := sanitizeNoticeField(r.description)
+		if r.shellExit != nil {
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Background command %s (%s) exited with code %d]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, *r.shellExit, r.id)})
+			a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Name: r.description, Result: fmt.Sprintf("exited with code %d", *r.shellExit)})
+			continue
+		}
 		if errors.Is(r.err, context.Canceled) {
 			// The user stopped this child themselves: its task block already
 			// reads interrupted, and a "reported back" notice would surface
@@ -302,7 +308,7 @@ func previewLine(text string) string {
 
 // subagentNoticePrefixes open the user-role messages deliverPendingSubagentResults
 // writes: a child's queued report or interim message entering the conversation.
-var subagentNoticePrefixes = []string{"[Background subagent ", "[Message from subagent "}
+var subagentNoticePrefixes = []string{"[Background subagent ", "[Message from subagent ", "[Background command "}
 
 // isSubagentNotice reports whether a user-role message is a delivered subagent
 // result rather than something a person typed.
@@ -1462,6 +1468,7 @@ func (a *Agent) StopAllSubagents() {
 // conversation starts with a clean slate.
 func (a *Agent) ClearSubagents(ctx context.Context) {
 	a = a.subagentRoot()
+	a.shellTasks.KillAll()
 	a.subagentsMu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(a.subagentCancels))
 	for _, c := range a.subagentCancels {

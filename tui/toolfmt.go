@@ -98,8 +98,13 @@ func parseSubagentNotice(text string) *subagentNotice {
 	}
 	head = head[1 : len(head)-1]
 	kind, rest, found := strings.Cut(head, " subagent ")
+	shell := false
 	if !found || !subagentNoticeHeads[kind+" subagent"] {
-		return nil
+		kind, rest, found = strings.Cut(head, " command ")
+		if !found || kind != "Background" {
+			return nil
+		}
+		shell = true
 	}
 	id, rest, found := strings.Cut(rest, " (")
 	if !found {
@@ -116,6 +121,10 @@ func parseSubagentNotice(text string) *subagentNotice {
 		description: rest[:end],
 		interim:     kind == "Message from",
 		silent:      strings.Contains(rest[end+1:], "was interrupted"),
+	}
+	if shell {
+		n.preview = strings.TrimSpace(rest[end+1:])
+		return n
 	}
 	// The closing "(pass <id> as task_id …)" line is addressed to the model, and
 	// is the whole body when an interrupted child returned no report.

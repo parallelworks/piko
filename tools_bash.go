@@ -31,6 +31,8 @@ type BashTool struct {
 
 	// approvedDirs tracks directories the user has approved for out-of-workspace writes.
 	approvedDirs map[string]bool
+
+	shells *shellTaskRegistry
 }
 
 func (t *BashTool) notifyHookNotices(notices []string) {
@@ -43,6 +45,7 @@ type bashArgs struct {
 	Command                   string  `json:"command"`
 	Timeout                   *int    `json:"timeout,omitempty"`
 	Description               *string `json:"description,omitempty"`
+	RunInBackground           *bool   `json:"run_in_background,omitempty"`
 	DangerouslyDisableSandbox *bool   `json:"dangerouslyDisableSandbox,omitempty"`
 }
 
@@ -76,27 +79,34 @@ func (t *BashTool) Description() string {
 }
 
 func (t *BashTool) Parameters() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"command": map[string]any{
-				"type":        "string",
-				"description": "The bash command to execute",
-			},
-			"timeout": map[string]any{
-				"type":        "integer",
-				"description": "Timeout in milliseconds (default 120000). Max 600000 (10 minutes).",
-			},
-			"description": map[string]any{
-				"type":        "string",
-				"description": "Brief description of what this command does",
-			},
-			"dangerouslyDisableSandbox": map[string]any{
-				"type":        "boolean",
-				"description": "Override sandbox restrictions for this command.",
-			},
+	props := map[string]any{
+		"command": map[string]any{
+			"type":        "string",
+			"description": "The bash command to execute",
 		},
-		"required": []string{"command"},
+		"timeout": map[string]any{
+			"type":        "integer",
+			"description": "Timeout in milliseconds (default 120000). Max 600000 (10 minutes).",
+		},
+		"description": map[string]any{
+			"type":        "string",
+			"description": "Brief description of what this command does",
+		},
+		"dangerouslyDisableSandbox": map[string]any{
+			"type":        "boolean",
+			"description": "Override sandbox restrictions for this command.",
+		},
+	}
+	if t.shells != nil {
+		props["run_in_background"] = map[string]any{
+			"type":        "boolean",
+			"description": "Run the command in the background and return immediately with an id. Use for long-running commands (servers, watchers, slow builds) so you can keep working; you are notified when it exits, so never wait or poll for it. Read its output with BashOutput, stop it with KillShell. The timeout parameter does not apply.",
+		}
+	}
+	return map[string]any{
+		"type":       "object",
+		"properties": props,
+		"required":   []string{"command"},
 	}
 }
 
@@ -185,12 +195,32 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		}
 	}
 
+	if args.RunInBackground != nil && *args.RunInBackground {
+		return t.runBackground(ctx, args)
+	}
+
 	timeout := 120 * time.Second
 	if args.Timeout != nil && *args.Timeout > 0 {
 		timeout = min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
 	}
 
 	return t.runForeground(ctx, args.Command, timeout)
+}
+
+func (t *BashTool) runBackground(ctx context.Context, args bashArgs) (string, error) {
+	if t.shells == nil {
+		return "Error: background execution is only available in the main session; run the command in the foreground instead.", nil
+	}
+	description := ""
+	if args.Description != nil {
+		description = *args.Description
+	}
+	task, err := t.shells.Start(ctx, t.workspace, args.Command, description)
+	if err != nil {
+		//nolint:nilerr // A failed start is serialized into the tool result for the model.
+		return "Error: failed to start background command: " + err.Error(), nil
+	}
+	return fmt.Sprintf("Command running in background with ID: %s\nRead its output with BashOutput (bash_id %s); stop it with KillShell. You will be notified when it exits: when you have nothing left to do, end your turn instead of polling.", task.id, task.id), nil
 }
 
 // denyMessage appends the user's optional feedback to a denial message so the
