@@ -26,7 +26,13 @@ const (
 	settingsFileName = "settings.json"
 	// codeSettingsFileName is pw code's own settings, under pw's namespace.
 	codeSettingsFileName = "code.json"
+	// localSettingsFileName is the private workspace settings file.
+	localSettingsFileName = "settings.local.json"
 )
+
+// privateFilePerm keeps settings files that can hold literal MCP credentials
+// (env values, bearer headers) owner-only.
+const privateFilePerm os.FileMode = 0o600
 
 // CodeSettings holds configuration for the pw code agent.
 type CodeSettings struct {
@@ -277,7 +283,7 @@ func migrateFromAgentsDir(newPath string) bool {
 	if json.Unmarshal(data, &parsed) != nil || reflect.DeepEqual(parsed, CodeSettings{}) {
 		return false
 	}
-	if os.WriteFile(newPath, data, 0o644) != nil {
+	if writeFileAtomic(newPath, data, privateFileMode(newPath)) != nil {
 		return false
 	}
 	// The old file is left in place: the dir is a shared convention, and
@@ -312,12 +318,12 @@ func migrateFromSharedPWSettings(newPath string) {
 	if json.Indent(&pretty, codeRaw, "", "  ") != nil {
 		return
 	}
-	if os.WriteFile(newPath, pretty.Bytes(), 0o644) != nil {
+	if writeFileAtomic(newPath, pretty.Bytes(), privateFileMode(newPath)) != nil {
 		return
 	}
 	delete(raw, "code")
 	if rest, err := json.MarshalIndent(raw, "", "  "); err == nil {
-		_ = os.WriteFile(oldPath, rest, 0o644)
+		_ = writeFileAtomic(oldPath, rest, privateFileMode(oldPath))
 	}
 }
 
@@ -410,19 +416,45 @@ func saveCode(c CodeSettings) error {
 	// Write-and-rename: subagent spawns read this file mid-session, and a
 	// truncating in-place write would hand them a partial file that parses to
 	// zero settings. FilePath created the parent dir.
-	return writeFileAtomic(path, data)
+	return writeFileAtomic(path, data, privateFileMode(path))
 }
 
-// writeFileAtomic replaces path via a uniquely-named temp file in the same
-// directory: codeMu only serializes one process, and a shared temp name lets
-// concurrent pw code processes interleave writes and rename the result into
-// place. The rename installs a new inode, so an existing file's mode is
-// carried over rather than reset.
-func writeFileAtomic(path string, data []byte) error {
-	perm := os.FileMode(0o644)
-	if info, err := os.Stat(path); err == nil {
-		perm = info.Mode().Perm()
+// privateFileMode is the mode to write a private settings file with: an
+// existing mode survives only when it already grants nobody but the owner.
+func privateFileMode(path string) os.FileMode {
+	if info, err := os.Stat(path); err == nil && info.Mode().Perm()&^privateFilePerm == 0 {
+		return info.Mode().Perm()
 	}
+	return privateFilePerm
+}
+
+// sharedFileMode is the mode to write a shared settings file with: an existing
+// mode is preserved, and a new file matches the 0644 a plain write would get.
+func sharedFileMode(path string) os.FileMode {
+	if info, err := os.Stat(path); err == nil {
+		return info.Mode().Perm()
+	}
+	return 0o644
+}
+
+// setFileMode applies perm to a freshly created file whose mode CreateTemp or
+// the umask set differently. A failed chmod is ignored: network homes (NFS,
+// SMB, some FUSE mounts) can reject it outright, and losing the settings there
+// is worse than keeping the owner-only mode CreateTemp made.
+func setFileMode(path string, perm os.FileMode) {
+	if info, err := os.Stat(path); err == nil && info.Mode().Perm() != perm {
+		_ = os.Chmod(path, perm)
+	}
+}
+
+// writeFileAtomic replaces path with data at perm via a uniquely-named temp
+// file in the same directory: codeMu only serializes one process, and a unique
+// temp name lets concurrent pw code processes interleave writes and rename the
+// result into place. The rename installs a new inode, so it never follows a
+// symlink or FIFO sitting at path, and the data only ever exists in the
+// owner-only temp file, so a loose mode already on path never covers the new
+// content.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
@@ -437,10 +469,7 @@ func writeFileAtomic(path string, data []byte) error {
 		_ = os.Remove(name)
 		return err
 	}
-	if err := os.Chmod(name, perm); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
+	setFileMode(name, perm)
 	if err := os.Rename(name, path); err != nil {
 		_ = os.Remove(name)
 		return err

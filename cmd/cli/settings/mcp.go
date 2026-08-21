@@ -102,7 +102,25 @@ func writeRawSettings(path string, raw, servers map[string]json.RawMessage) erro
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(path, data, 0o644)
+	if privateSettingsFile(path) {
+		return writeFileAtomic(path, data, privateFileMode(path))
+	}
+	return writeFileAtomic(path, data, sharedFileMode(path))
+}
+
+// privateSettingsFile reports whether path is a settings file that can hold
+// literal MCP credentials and is not meant to be shared: pw code's own user
+// settings and a workspace's local settings. The project .mcp.json and
+// .agents/settings.json are source-controlled by design, so their modes are
+// left alone. The parent directory is not narrowed either: the file mode is
+// the protection, and .agents also holds the source-controlled tree that the
+// rest of the host may need to read.
+func privateSettingsFile(path string) bool {
+	switch filepath.Base(path) {
+	case codeSettingsFileName, localSettingsFileName:
+		return true
+	}
+	return false
 }
 
 // projectDirCache memoizes the tree choice per workspace: callers stat once per
