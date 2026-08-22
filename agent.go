@@ -392,13 +392,6 @@ type mcpStatusFunc func(server string, toolCount, promptCount int, err error)
 // connect round so a slow/dead server can't stall a prompt for long.
 const mcpTurnReadyWait = 3 * time.Second
 
-// ConnectMCP connects to the configured MCP servers synchronously (initial
-// round only) and registers their tools. Used by one-shot mode, whose single
-// turn needs the tools ready before it runs.
-func (a *Agent) ConnectMCP(ctx context.Context, onStatus mcpStatusFunc) {
-	a.connectMCPOnce(ctx, onStatus)
-}
-
 // ConnectMCPBackground connects without blocking: it runs the initial round and
 // then retries any failed servers with backoff, registering tools and reporting
 // status as servers come online.

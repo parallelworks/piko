@@ -1036,15 +1036,6 @@ func summarize(dir string, entries []os.DirEntry, busy map[string]bool) ([]Sessi
 	return summaries, nil
 }
 
-// LatestSessionId returns the most recent session ID, or "" if none.
-func LatestSessionId() string {
-	sessions, err := ListSessions()
-	if err != nil || len(sessions) == 0 {
-		return ""
-	}
-	return sessions[0].Id
-}
-
 // appendJSONL appends each value as one JSON line in a single open; the parent
 // directory is created only on the first write's failure, not per append.
 func appendJSONL(path string, vs ...any) error {
