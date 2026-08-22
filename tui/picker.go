@@ -447,6 +447,61 @@ func (p picker) writeRows(b *strings.Builder, maxVisible, width int, renderItem 
 	}
 }
 
+// typeaheadRows is the shared shape of the composer's type-ahead lists (the
+// slash palette, the @ file picker, the : emoji picker): a flat, windowed list
+// drawn above the input. renderItem draws one row and is told whether it is the
+// cursor row; an empty list renders nothing.
+func typeaheadRows(count int, p *picker, maxRows, width int, renderItem func(itemIdx int, selected bool) string) string {
+	if count == 0 {
+		return ""
+	}
+	p.setRows(count, func(int) string { return "" })
+	var b strings.Builder
+	p.writeRows(&b, maxRows, width, renderItem, nil)
+	return b.String()
+}
+
+// typeaheadMarker is a row's cursor marker, or the blank stand-in that keeps
+// unselected rows aligned under it.
+func typeaheadMarker(selected bool, style lipgloss.Style) string {
+	if selected {
+		return "  " + style.Render("› ")
+	}
+	return "    "
+}
+
+// typeaheadStyle is a row's style in the list's accent color (empty for the
+// terminal's own foreground), bold on the cursor row.
+func typeaheadStyle(selected bool, color string) lipgloss.Style {
+	s := lipgloss.NewStyle()
+	if color != "" {
+		s = s.Foreground(lipgloss.Color(color))
+	}
+	if selected {
+		return s.Bold(true)
+	}
+	return s
+}
+
+// navKey applies a list-navigation key to a type-ahead list holding count items,
+// reporting whether it consumed the key. Rows are rebuilt first so the cursor
+// stays in range even for the keys it leaves to the caller.
+func (p *picker) navKey(key string, count, maxRows int) bool {
+	p.setRows(count, func(int) string { return "" })
+	switch key {
+	case "up", "ctrl+p":
+		p.moveUp()
+	case "down", "ctrl+n":
+		p.moveDown()
+	case "pgup", "pgdown":
+		return p.page(key, maxRows)
+	default:
+		return false
+	}
+	p.followCursor(maxRows)
+	return true
+}
+
 func moreAboveLine(n int) string {
 	return dimStyle.Render(fmt.Sprintf("  ↑ %d more", n)) + "\n"
 }

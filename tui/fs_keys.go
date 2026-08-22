@@ -162,19 +162,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if m.paletteActive() {
 		cmds := m.filteredCommands()
-		m.palettePicker.setRows(len(cmds), func(int) string { return "" })
+		if m.palettePicker.navKey(msg.String(), len(cmds), maxPaletteRows) {
+			return m, nil
+		}
 		switch msg.String() {
-		case "up", "ctrl+p":
-			m.palettePicker.moveUp()
-			m.palettePicker.followCursor(maxPaletteRows)
-			return m, nil
-		case "down", "ctrl+n":
-			m.palettePicker.moveDown()
-			m.palettePicker.followCursor(maxPaletteRows)
-			return m, nil
-		case "pgup", "pgdown":
-			m.palettePicker.page(msg.String(), maxPaletteRows)
-			return m, nil
 		case "tab":
 			if m.palettePicker.cursor < len(cmds) {
 				m.textarea.SetValue("/" + cmds[m.palettePicker.cursor].Name + " ")
@@ -195,24 +186,12 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.filePickerActive() {
-		m.filePicker.setRows(len(m.fileMatches), func(int) string { return "" })
-		switch msg.String() {
-		case "up", "ctrl+p":
-			m.filePicker.moveUp()
-			m.filePicker.followCursor(maxFileRows)
-			return m, nil
-		case "down", "ctrl+n":
-			m.filePicker.moveDown()
-			m.filePicker.followCursor(maxFileRows)
-			return m, nil
-		case "pgup", "pgdown":
-			m.filePicker.page(msg.String(), maxFileRows)
-			return m, nil
-		case "tab", "enter":
-			m.insertFileSelection()
-			return m, nil
-		}
+	if m.filePickerActive() && typeaheadKey(msg.String(), &m.filePicker, len(m.fileMatches), maxFileRows, m.insertFileSelection) {
+		return m, nil
+	}
+
+	if m.emojiPickerActive() && typeaheadKey(msg.String(), &m.emojiPicker, len(m.emojiMatches), maxEmojiRows, m.insertEmojiSelection) {
+		return m, nil
 	}
 
 	// Full-screen transcript controls, only in the interactive states.
@@ -307,7 +286,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		m.textarea, cmd = m.textarea.Update(msg)
-		m.refreshFileMatches()
+		m.refreshCompletions()
 		return m, cmd
 
 	case "ctrl+l":
@@ -408,7 +387,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.historyIdx = len(m.inputHistory)
 			m.historyDraft = ""
 		}
-		m.refreshFileMatches()
+		m.refreshCompletions()
 		if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
 			return nm, c
 		}
@@ -1747,4 +1726,22 @@ func (m FSModel) paletteActive() bool {
 
 func (m FSModel) filePickerActive() bool {
 	return m.state == stateReady && m.filePickerTyping()
+}
+
+func (m FSModel) emojiPickerActive() bool {
+	return m.state == stateReady && m.emojiPickerTyping()
+}
+
+// typeaheadKey routes a key to an open type-ahead list — the @ file picker or
+// the : emoji picker, whose keys are identical — moving the cursor or committing
+// the highlighted row, and reports whether it consumed the key.
+func typeaheadKey(key string, p *picker, count, maxRows int, insert func()) bool {
+	if p.navKey(key, count, maxRows) {
+		return true
+	}
+	if key == "tab" || key == "enter" {
+		insert()
+		return true
+	}
+	return false
 }

@@ -3,8 +3,6 @@ package tui
 import (
 	"sort"
 	"strings"
-
-	"charm.land/lipgloss/v2"
 )
 
 // maxPaletteRows caps how many commands the slash palette shows at once.
@@ -56,26 +54,14 @@ func filterCommands(cmds []SlashCommandInfo, value string) []SlashCommandInfo {
 // renderPaletteList renders the slash-command palette for the given filtered
 // commands, windowed and hinted via the shared picker.
 func renderPaletteList(cmds []SlashCommandInfo, p *picker, width int) string {
-	if len(cmds) == 0 {
-		return ""
-	}
-	p.setRows(len(cmds), func(int) string { return "" })
-
-	nameStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
-	selStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("12"))
-
-	var b strings.Builder
-	p.writeRows(&b, maxPaletteRows, width, func(itemIdx int, selected bool) string {
+	return typeaheadRows(len(cmds), p, maxPaletteRows, width, func(itemIdx int, selected bool) string {
 		c := cmds[itemIdx]
 		// Usage carries the argument hint ("/deploy <env>"); fall back to the name.
 		name := c.Usage
 		if name == "" {
 			name = "/" + c.Name
 		}
-		if selected {
-			return "  " + selStyle.Render("› "+name) + dimStyle.Render("  "+c.Description)
-		}
-		return "    " + nameStyle.Render(name) + dimStyle.Render("  "+c.Description)
-	}, nil)
-	return b.String()
+		style := typeaheadStyle(selected, "12")
+		return typeaheadMarker(selected, style) + style.Render(name) + dimStyle.Render("  "+c.Description)
+	})
 }

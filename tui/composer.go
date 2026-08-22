@@ -94,6 +94,10 @@ type composer struct {
 	fileQuery   string
 	filePicker  picker
 
+	emojiMatches []emojiEntry
+	emojiQuery   string
+	emojiPicker  picker
+
 	inputHistory []string
 	historyIdx   int
 	historyDraft string
@@ -313,6 +317,12 @@ func (c composer) paletteTyping() bool {
 		c.textarea.Value() != c.paletteDismissedFor && len(c.filteredCommands()) > 0
 }
 
+// refreshCompletions recomputes the type-ahead pickers the input drives.
+func (c *composer) refreshCompletions() {
+	c.refreshFileMatches()
+	c.refreshEmojiMatches()
+}
+
 // refreshFileMatches recomputes file matches only when the query changes, so the walk runs at most once per distinct query.
 func (c *composer) refreshFileMatches() {
 	q, ok := atQuery(c.textarea.Value())
@@ -358,4 +368,44 @@ func (c *composer) insertFileSelection() {
 	c.fileMatches = nil
 	c.fileQuery = ""
 	c.filePicker.resetTop()
+}
+
+// refreshEmojiMatches recomputes emoji matches only when the query changes, so
+// the picker keeps its cursor while the same shortcode is being typed.
+func (c *composer) refreshEmojiMatches() {
+	q, ok := colonQuery(c.textarea.Value())
+	if !ok {
+		c.emojiMatches = nil
+		c.emojiQuery = ""
+		c.emojiPicker.resetTop()
+		return
+	}
+	if q != c.emojiQuery || c.emojiMatches == nil {
+		c.emojiQuery = q
+		c.emojiMatches = searchEmoji(q)
+		c.emojiPicker.resetTop()
+	}
+}
+
+// emojiPickerTyping reports whether a :shortcode with matches is being typed;
+// callers add the ready-state gate.
+func (c composer) emojiPickerTyping() bool {
+	_, ok := colonQuery(c.textarea.Value())
+	return !c.browsingHistory() && ok && len(c.emojiMatches) > 0
+}
+
+// insertEmojiSelection replaces the trailing :shortcode with the chosen glyph.
+func (c *composer) insertEmojiSelection() {
+	if c.emojiPicker.cursor >= len(c.emojiMatches) {
+		return
+	}
+	val := c.textarea.Value()
+	i := strings.LastIndex(val, ":")
+	if i < 0 {
+		return
+	}
+	c.textarea.SetValue(val[:i] + c.emojiMatches[c.emojiPicker.cursor].glyph + " ")
+	c.emojiMatches = nil
+	c.emojiQuery = ""
+	c.emojiPicker.resetTop()
 }

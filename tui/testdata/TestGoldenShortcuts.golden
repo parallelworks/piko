@@ -12,13 +12,13 @@ pw code
                                                                                 
                                                                                 
                                                                                 
-                                                                                
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
 
-/ for commands            shift+tab to cycle mode   ctrl+t to toggle todos
-@ for file paths          ctrl+l to clear screen    ctrl+r to follow output
-shift+enter for newline   esc to clear input        ctrl+f to search
-↑/↓ for history           ctrl+o for verbose mode   ctrl+v to paste images
+/ for commands            shift+tab to cycle mode   ctrl+r to follow output
+@ for file paths          ctrl+l to clear screen    ctrl+f to search
+: for emoji               esc to clear input        ctrl+v to paste images
+shift+enter for newline   ctrl+o for verbose mode
+↑/↓ for history           ctrl+t to toggle todos

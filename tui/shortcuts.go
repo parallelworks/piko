@@ -21,6 +21,7 @@ type shortcut struct {
 var fullscreenShortcuts = []shortcut{
 	{"/", "for commands"},
 	{"@", "for file paths"},
+	{":", "for emoji"},
 	{"shift+enter", "for newline"},
 	{"↑/↓", "for history"},
 	{"shift+tab", "to cycle mode"},

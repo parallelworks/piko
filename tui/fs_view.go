@@ -109,6 +109,8 @@ func (m FSModel) footerView() (string, int) {
 			b.WriteString(renderPaletteList(m.filteredCommands(), &m.palettePicker, m.width))
 		} else if m.filePickerActive() {
 			b.WriteString(renderFilePickerList(m.fileMatches, &m.filePicker, m.width))
+		} else if m.emojiPickerActive() {
+			b.WriteString(renderEmojiList(m.emojiMatches, &m.emojiPicker, m.width))
 		}
 		if m.clearArmed {
 			b.WriteString(escAgainHintView(m.width) + "\n")

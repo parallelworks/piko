@@ -360,7 +360,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				_ = os.Remove(path)
 				if m.state == stateReady {
-					m.refreshFileMatches()
+					m.refreshCompletions()
 				}
 			}
 			return m, nil
@@ -381,7 +381,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.textarea, cmd = m.textarea.Update(msg)
 		if m.state == stateReady {
-			m.refreshFileMatches()
+			m.refreshCompletions()
 			if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
 				return nm, c
 			}
@@ -401,7 +401,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.textarea.InsertString(msg.text)
 			m.noteBufferEdited()
 			if m.state == stateReady {
-				m.refreshFileMatches()
+				m.refreshCompletions()
 			}
 			return m, nil
 		}
@@ -411,7 +411,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.state == stateReady {
-			m.refreshFileMatches()
+			m.refreshCompletions()
 		}
 		return m, nil
 
@@ -1955,7 +1955,7 @@ func (m *FSModel) relayout() {
 // freeze since they grow the footer as you type in stateReady, and the plan pane
 // freezes because it covers the transcript entirely.
 func (m FSModel) transcriptFrozen() bool {
-	if m.paletteActive() || m.filePickerActive() {
+	if m.paletteActive() || m.filePickerActive() || m.emojiPickerActive() {
 		return true
 	}
 	switch m.state {
