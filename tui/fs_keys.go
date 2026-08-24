@@ -186,7 +186,11 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.filePickerActive() && typeaheadKey(msg.String(), &m.filePicker, len(m.fileMatches), maxFileRows, m.insertFileSelection) {
+	if m.atPickerActive() && typeaheadKey(msg.String(), &m.atPicker, len(m.mentionMatches)+len(m.fileMatches), maxAtRows, func() {
+		if m.insertAtSelection() {
+			m.refreshCompletions()
+		}
+	}) {
 		return m, nil
 	}
 
@@ -321,6 +325,14 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		text := strings.TrimSpace(m.textarea.Value())
 		if text == "" {
 			return m, nil
+		}
+		if target, body, ok := m.mentionedSession(text); ok {
+			if body == "" {
+				return m, nil
+			}
+			m.recordHistory(text)
+			m.textarea.Reset()
+			return m.sendToSubagent(target, body)
 		}
 		if !isAuthSlashCommand(text) {
 			m.recordHistory(text)
@@ -1724,8 +1736,8 @@ func (m FSModel) paletteActive() bool {
 	return m.state == stateReady && m.paletteTyping()
 }
 
-func (m FSModel) filePickerActive() bool {
-	return m.state == stateReady && m.filePickerTyping()
+func (m FSModel) atPickerActive() bool {
+	return m.state == stateReady && m.atPickerTyping()
 }
 
 func (m FSModel) emojiPickerActive() bool {

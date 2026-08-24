@@ -250,6 +250,7 @@ type AgentRunner interface {
 	StopSubagent(id string)
 	// StopAllSubagents cancels every child subagent's in-flight turn.
 	StopAllSubagents()
+	DirectSubagent(ctx context.Context, id, text string) (bool, error)
 	// ClearSubagents stops every child subagent and forgets it, releasing the
 	// retained histories (used by /clear).
 	ClearSubagents(ctx context.Context)

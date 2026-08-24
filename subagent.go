@@ -600,15 +600,8 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	// A follow-up to a child that is mid-task is course correction, not a new
 	// turn: it injects at the child's next model-call boundary and this call
 	// returns immediately, so the sender isn't serialized behind the whole task.
-	if child.turnActive() {
-		child.queueUserNote(req.Prompt)
-		// The turn can end between the check and the queue; if the note is
-		// still unclaimed, pull it back and run a real follow-up turn below
-		// rather than reporting a delivery that would never happen.
-		if child.turnActive() || !child.withdrawUserNote(req.Prompt) {
-			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: "received direction"})
-			return fmt.Sprintf("Subagent %s is mid-task; your message was delivered as course correction at its next step (if its turn finishes first, it leads off the follow-up turn instead). Its result still arrives via the original call (or as a background completion).", req.ID), nil
-		}
+	if root.directSubagent(child, req.ID, req.Prompt) {
+		return fmt.Sprintf("Subagent %s is mid-task; your message was delivered as course correction at its next step (if its turn finishes first, it leads off the follow-up turn instead). Its result still arrives via the original call (or as a background completion).", req.ID), nil
 	}
 
 	// Nested resumers ride the parent's slot for the same reason spawns do
@@ -1405,6 +1398,30 @@ func (a *Agent) shareModelMetadata(child *Agent) {
 // Subagent returns the live child agent for id, or nil.
 func (a *Agent) Subagent(id string) *Agent {
 	return a.subagentById(id)
+}
+
+func (a *Agent) DirectSubagent(id, text string) bool {
+	root := a.subagentRoot()
+	child := root.subagentById(id)
+	if child == nil {
+		return false
+	}
+	return root.directSubagent(child, id, text)
+}
+
+func (a *Agent) directSubagent(child *Agent, id, text string) bool {
+	if !child.turnActive() {
+		return false
+	}
+	child.queueUserNote(text)
+	// The turn can end between the check and the queue; if the note is
+	// still unclaimed, pull it back so the caller runs a real follow-up turn
+	// rather than reporting a delivery that would never happen.
+	if !child.turnActive() && child.withdrawUserNote(text) {
+		return false
+	}
+	a.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: id, Content: "received direction"})
+	return true
 }
 
 // subagentById returns the live child agent for id, or nil.

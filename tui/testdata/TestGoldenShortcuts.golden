@@ -18,7 +18,7 @@ pw code
 ────────────────────────────────────────────────────────────────────────────────
 
 / for commands            shift+tab to cycle mode   ctrl+r to follow output
-@ for file paths          ctrl+l to clear screen    ctrl+f to search
+@ for files and agents    ctrl+l to clear screen    ctrl+f to search
 : for emoji               esc to clear input        ctrl+v to paste images
 shift+enter for newline   ctrl+o for verbose mode
 ↑/↓ for history           ctrl+t to toggle todos

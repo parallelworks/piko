@@ -110,6 +110,15 @@ type childCommandInput struct {
 	RemoteUser string `header:"X-PW-User"`
 	Body       serverapi.CommandRequest
 }
+type childDirectionInput struct {
+	Id         string `path:"id"`
+	SubId      string `path:"subId"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.DirectionRequest
+}
+type directionOutput struct {
+	Body serverapi.DirectionResponse
+}
 type childStopInput struct {
 	Id         string `path:"id"`
 	SubId      string `path:"subId"`
@@ -355,6 +364,29 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		return &messageOutput{Body: serverapi.MessageResponse{TurnId: turnId}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction", func(ctx context.Context, input *childDirectionInput) (*directionOutput, error) {
+		remote := input.RemoteUser != ""
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(remote); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := ls.refuseForeignOwner(); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		child := ls.agent.subagentById(input.SubId)
+		if child == nil {
+			return nil, huma.Error404NotFound("no such subagent")
+		}
+		if remote {
+			child.engine.SetRemoteTurn(true)
+		}
+		delivered := ls.agent.DirectSubagent(input.SubId, input.Body.Text)
+		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered}}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/commands", func(ctx context.Context, input *childCommandInput) (*commandOutput, error) {

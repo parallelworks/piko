@@ -680,3 +680,38 @@ func TestClientRunnerDoesNotEchoOwnMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestClientRunnerDirectSubagent(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	ls := rig.server.get(id)
+	child := ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", model: "o:p/m", workspace: rig.ws, mode: ls.agent.engine.Mode()})
+	if !ls.agent.registerSubagent(t.Context(), "task-1", child, func() {}, ls.agent.currentSubagentEpoch()) {
+		t.Fatal("child not registered")
+	}
+
+	delivered, err := runner.DirectSubagent(t.Context(), "task-1", "look again")
+	if err != nil || delivered {
+		t.Fatalf("idle child: delivered=%v err=%v, want false and no error", delivered, err)
+	}
+	if child.hasPendingNotes() {
+		t.Fatal("direction was queued on an idle child")
+	}
+
+	child.turnMu.Lock()
+	child.turnDone = make(chan struct{})
+	child.turnMu.Unlock()
+	delivered, err = runner.DirectSubagent(t.Context(), "task-1", "focus on cmd/cli")
+	if err != nil || !delivered {
+		t.Fatalf("mid-turn child: delivered=%v err=%v, want true and no error", delivered, err)
+	}
+	if !child.hasPendingNotes() {
+		t.Fatal("direction was not queued on the mid-turn child")
+	}
+	close(child.turnDone)
+
+	if _, err := runner.DirectSubagent(t.Context(), "task-9", "hello"); err == nil {
+		t.Fatal("direction to an unknown child must fail")
+	}
+}

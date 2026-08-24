@@ -178,6 +178,9 @@ func (c *childRunner) SubagentModel() string              { return c.root.Subage
 func (c *childRunner) SetSubagentModel(model string)      { c.root.SetSubagentModel(model) }
 func (c *childRunner) SessionRetentionDays() int          { return c.root.SessionRetentionDays() }
 func (c *childRunner) SetSessionRetentionDays(n int)      { c.root.SetSessionRetentionDays(n) }
+func (c *childRunner) DirectSubagent(ctx context.Context, id, text string) (bool, error) {
+	return c.root.DirectSubagent(ctx, id, text)
+}
 func (c *childRunner) StopSubagent(id string)             { c.root.StopSubagent(id) }
 func (c *childRunner) StopAllSubagents()                  { c.root.StopAllSubagents() }
 func (c *childRunner) ClearSubagents(ctx context.Context) { c.root.ClearSubagents(ctx) }

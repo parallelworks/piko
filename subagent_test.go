@@ -1976,3 +1976,66 @@ func TestStoppedChildResultScope(t *testing.T) {
 		t.Errorf("inline stop = %q ok=%v, want the partial output carried", out, ok)
 	}
 }
+
+func TestDirectSubagentIdleChildLeavesNoNote(t *testing.T) {
+	parent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	child := parent.newChildAgent(parent, childSpec{taskId: "task-1", model: "m", workspace: parent.workspace, mode: permissions.ModeBypass})
+	if !parent.registerSubagent(t.Context(), "task-1", child, func() {}, parent.currentSubagentEpoch()) {
+		t.Fatal("child not registered")
+	}
+	if parent.DirectSubagent("task-1", "look again") {
+		t.Fatal("an idle child reported mid-turn delivery")
+	}
+	if child.hasPendingNotes() {
+		t.Fatal("direction was left queued on an idle child")
+	}
+	if parent.DirectSubagent("task-9", "look again") {
+		t.Fatal("an unknown child reported delivery")
+	}
+}
+
+func TestDirectSubagentMidTurnQueuesDirection(t *testing.T) {
+	setTestHome(t)
+	var parentRef atomic.Pointer[Agent]
+	var delivered atomic.Bool
+	var once sync.Once
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		once.Do(func() {
+			if parent := parentRef.Load(); parent != nil {
+				delivered.Store(parent.DirectSubagent("task-1", "focus on cmd/cli"))
+			}
+		})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
+	})
+	parent.modelMetadataLoaded = true
+	child := parent.newChildAgent(parent, childSpec{taskId: "task-1", model: "glm-4.6", workspace: parent.workspace, mode: permissions.ModeAcceptEdits})
+	if !parent.registerSubagent(t.Context(), "task-1", child, func() {}, parent.currentSubagentEpoch()) {
+		t.Fatal("child not registered")
+	}
+	parentRef.Store(parent)
+
+	if _, err := runChildTurn(parent, child, t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "count files"}, taskFromMainMarker, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !delivered.Load() {
+		t.Fatal("direction to a mid-turn child was not reported as delivered")
+	}
+	if child.hasPendingNotes() {
+		t.Fatal("the direction was left queued after the turn ended")
+	}
+	var found bool
+	for _, m := range child.Messages() {
+		if strings.Contains(contentText(m.Content), "focus on cmd/cli") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("mid-turn direction never reached the child's conversation")
+	}
+}

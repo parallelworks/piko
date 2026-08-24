@@ -97,19 +97,22 @@ type stubAgent struct {
 	promptErr      error    // returned by ResolveMCPPrompt
 	promptResolved []string // captures ResolveMCPPrompt invocations as "name|args"
 
-	subagentsByID  map[string]AgentRunner // returned by Subagent
-	subagentInfos  []SubagentInfo         // returned by Subagents
-	pendingWork    bool                   // returned by PendingSubagentWork
-	username       string                 // returned by Username/FetchUsername
-	turnPrompts    []string               // captures RunTurnStreaming prompts
-	subDisabled    bool                   // subagent /settings state
-	subConcurrency int
-	subDepth       int
-	subModel       string
-	retentionDays  int
-	stopped        []string // captures StopSubagent calls
-	stopAllCount   int      // captures StopAllSubagents calls
-	clearedCount   int      // captures ClearSubagents calls
+	subagentsByID   map[string]AgentRunner // returned by Subagent
+	subagentInfos   []SubagentInfo         // returned by Subagents
+	pendingWork     bool                   // returned by PendingSubagentWork
+	username        string                 // returned by Username/FetchUsername
+	turnPrompts     []string               // captures RunTurnStreaming prompts
+	subDisabled     bool                   // subagent /settings state
+	subConcurrency  int
+	subDepth        int
+	subModel        string
+	retentionDays   int
+	stopped         []string // captures StopSubagent calls
+	stopAllCount    int      // captures StopAllSubagents calls
+	clearedCount    int      // captures ClearSubagents calls
+	directed        []string
+	directDelivered bool
+	directErr       error
 }
 
 func (s *stubAgent) RunShellCommand(_ context.Context, command string) (string, error) {
@@ -329,3 +332,7 @@ func (s *stubAgent) SetSessionRetentionDays(n int)  { s.retentionDays = n }
 func (s *stubAgent) StopSubagent(id string)         { s.stopped = append(s.stopped, id) }
 func (s *stubAgent) StopAllSubagents()              { s.stopAllCount++ }
 func (s *stubAgent) ClearSubagents(context.Context) { s.clearedCount++ }
+func (s *stubAgent) DirectSubagent(_ context.Context, id, text string) (bool, error) {
+	s.directed = append(s.directed, id+"|"+text)
+	return s.directDelivered, s.directErr
+}

@@ -90,9 +90,10 @@ type composer struct {
 	// palette stays hidden until the input changes, without touching the draft.
 	paletteDismissedFor string
 
-	fileMatches []string
-	fileQuery   string
-	filePicker  picker
+	fileMatches    []string
+	fileQuery      string
+	mentionMatches []mentionTarget
+	atPicker       picker
 
 	emojiMatches []emojiEntry
 	emojiQuery   string
@@ -317,57 +318,65 @@ func (c composer) paletteTyping() bool {
 		c.textarea.Value() != c.paletteDismissedFor && len(c.filteredCommands()) > 0
 }
 
-// refreshCompletions recomputes the type-ahead pickers the input drives.
-func (c *composer) refreshCompletions() {
-	c.refreshFileMatches()
-	c.refreshEmojiMatches()
-}
-
-// refreshFileMatches recomputes file matches only when the query changes, so the walk runs at most once per distinct query.
-func (c *composer) refreshFileMatches() {
+// refreshAtMatches recomputes the @ picker: live subagents matching the query
+// on every call (cheap), and file matches only when the query changes, so the
+// walk runs at most once per distinct query.
+func (c *composer) refreshAtMatches(targets []mentionTarget) {
 	q, ok := atQuery(c.textarea.Value())
 	if !ok {
-		c.fileMatches = nil
-		c.fileQuery = ""
-		c.filePicker.resetTop()
+		c.closeAtPicker()
 		return
 	}
+	c.mentionMatches = matchMentions(targets, q)
 	if q != c.fileQuery || c.fileMatches == nil {
 		c.fileQuery = q
 		c.fileMatches = c.agent.SearchFiles(q)
-		c.filePicker.resetTop()
+		c.atPicker.resetTop()
 	}
 }
 
-// filePickerTyping reports whether an @ file reference with matches is being
-// typed; callers add the ready-state gate.
-func (c composer) filePickerTyping() bool {
+// atPickerTyping reports whether an @ reference with matches is being typed;
+// callers add the ready-state gate.
+func (c composer) atPickerTyping() bool {
 	_, ok := atQuery(c.textarea.Value())
-	return !c.browsingHistory() && ok && len(c.fileMatches) > 0
+	return !c.browsingHistory() && ok && len(c.mentionMatches)+len(c.fileMatches) > 0
 }
 
-// insertFileSelection replaces the trailing @query with the chosen path.
-func (c *composer) insertFileSelection() {
-	if c.filePicker.cursor >= len(c.fileMatches) {
-		return
-	}
+// insertAtSelection replaces the trailing @query with the chosen subagent id
+// or path, reporting whether the picker should reopen on the inserted text.
+func (c *composer) insertAtSelection() bool {
 	val := c.textarea.Value()
 	i := strings.LastIndex(val, "@")
 	if i < 0 {
-		return
+		return false
 	}
-	sel := c.fileMatches[c.filePicker.cursor]
+	idx := c.atPicker.cursor
+	if idx < len(c.mentionMatches) {
+		c.textarea.SetValue(val[:i] + "@" + c.mentionMatches[idx].id + " ")
+		c.closeAtPicker()
+		return false
+	}
+	idx -= len(c.mentionMatches)
+	if idx >= len(c.fileMatches) {
+		return false
+	}
+	sel := c.fileMatches[idx]
 	if strings.HasSuffix(sel, "/") {
 		// A directory: insert without a trailing space and re-open the picker on
 		// its contents so the user keeps browsing inward.
 		c.textarea.SetValue(val[:i] + "@" + sel)
-		c.refreshFileMatches()
-		return
+		return true
 	}
 	c.textarea.SetValue(val[:i] + "@" + sel + " ")
+	c.closeAtPicker()
+	return false
+}
+
+func (c *composer) closeAtPicker() {
+	c.mentionMatches = nil
 	c.fileMatches = nil
 	c.fileQuery = ""
-	c.filePicker.resetTop()
+	c.atPicker.resetTop()
 }
 
 // refreshEmojiMatches recomputes emoji matches only when the query changes, so

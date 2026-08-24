@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+                                                                                
+> add error handling to the config loader                                       
+                                                                                
+                                                                                
+me:test/model                                                                   
+I'll guard the parse and return the error.                                      
+                                                                                
+  ● Update(config.go)                                                           
+    ⎿ Added 4 lines, removed 1 line                                             
+  › task-1  Summarize Go files in cmd/dev · explore  working
+    task-2  Review auth changes · reviewer
+    cmd/cli/tasks.go
+────────────────────────────────────────────────────────────────────────────────
+> tell @task                                                                    
+────────────────────────────────────────────────────────────────────────────────
+   ● main
+   ⣾  Summarize Go files in cmd/dev · explore  ReadFile main.go
+   ○ Review auth changes · reviewer  Done (9 tool uses)
+  ↓ for agents
+  ⏵⏵ accept edits on (shift+tab to cycle)
+                                                                  me:test/model

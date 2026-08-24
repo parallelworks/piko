@@ -1953,7 +1953,7 @@ func (m *FSModel) relayout() {
 // freeze since they grow the footer as you type in stateReady, and the plan pane
 // freezes because it covers the transcript entirely.
 func (m FSModel) transcriptFrozen() bool {
-	if m.paletteActive() || m.filePickerActive() || m.emojiPickerActive() {
+	if m.paletteActive() || m.atPickerActive() || m.emojiPickerActive() {
 		return true
 	}
 	switch m.state {

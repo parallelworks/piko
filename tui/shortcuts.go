@@ -20,7 +20,7 @@ type shortcut struct {
 // the scrollback controls (expand tools, follow output, search).
 var fullscreenShortcuts = []shortcut{
 	{"/", "for commands"},
-	{"@", "for file paths"},
+	{"@", "for files and agents"},
 	{":", "for emoji"},
 	{"shift+enter", "for newline"},
 	{"↑/↓", "for history"},

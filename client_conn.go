@@ -357,6 +357,14 @@ func (c *daemonConn) subagentMessage(ctx context.Context, id, subId, text string
 	return &out, nil
 }
 
+func (c *daemonConn) subagentDirection(ctx context.Context, id, subId, text string) (bool, error) {
+	var out serverapi.DirectionResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/direction", serverapi.DirectionRequest{Text: text}, &out); err != nil {
+		return false, err
+	}
+	return out.Delivered, nil
+}
+
 func (c *daemonConn) subagentCommand(ctx context.Context, id, subId, name, args string) (string, error) {
 	var out serverapi.CommandResponse
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out); err != nil {
