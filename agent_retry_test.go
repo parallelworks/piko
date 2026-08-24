@@ -508,8 +508,14 @@ func (s *h2cGoAwayServer) serve(t *testing.T, conn net.Conn) {
 
 	var header bytes.Buffer
 	encoder := hpack.NewEncoder(&header)
-	require.NoError(t, encoder.WriteField(hpack.HeaderField{Name: ":status", Value: "200"}))
-	require.NoError(t, encoder.WriteField(hpack.HeaderField{Name: "content-type", Value: "text/event-stream"}))
+	if err := encoder.WriteField(hpack.HeaderField{Name: ":status", Value: "200"}); err != nil {
+		t.Errorf("write :status header: %s", err)
+		return
+	}
+	if err := encoder.WriteField(hpack.HeaderField{Name: "content-type", Value: "text/event-stream"}); err != nil {
+		t.Errorf("write content-type header: %s", err)
+		return
+	}
 	if err := framer.WriteHeaders(http2.HeadersFrameParam{StreamID: stream, BlockFragment: header.Bytes(), EndHeaders: true}); err != nil {
 		return
 	}
