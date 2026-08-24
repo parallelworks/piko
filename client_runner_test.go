@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -145,10 +146,7 @@ func TestClientRunnerStreamsOwnTurn(t *testing.T) {
 	}
 	// The turn boundary pushed a state snapshot; the cached status line serves
 	// the per-frame getters without a request.
-	deadline := time.Now().Add(5 * time.Second)
-	for runner.Model() == "" && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.Within(t, 5*time.Second, "runner.Model() != \"\"", func() bool { return runner.Model() != "" })
 	if runner.Model() != "o:p/m" {
 		t.Errorf("cached model = %q", runner.Model())
 	}
@@ -279,11 +277,10 @@ func TestPlanApprovalAppliesModeDaemonSide(t *testing.T) {
 	}()
 
 	var pending []serverapi.ApprovalRequest
-	deadline := time.Now().Add(5 * time.Second)
-	for len(pending) == 0 && time.Now().Before(deadline) {
+	testwait.Within(t, 5*time.Second, "an approval to be pending", func() bool {
 		pending = ls.pendingApprovals()
-		time.Sleep(5 * time.Millisecond)
-	}
+		return len(pending) > 0
+	})
 	if len(pending) != 1 || pending[0].Kind != serverapi.ApprovalKindPlan || pending[0].Plan != "plan body" {
 		t.Fatalf("pending approvals = %+v", pending)
 	}
@@ -474,14 +471,7 @@ func TestProxyStdioBridges(t *testing.T) {
 
 func waitFor(t *testing.T, d time.Duration, cond func() bool, msg string) {
 	t.Helper()
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal(msg)
+	testwait.Within(t, d, msg, cond)
 }
 
 // A bare subject renders in the TUI as a lone username with no sign anything happened.

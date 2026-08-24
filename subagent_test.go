@@ -749,7 +749,7 @@ func TestSubagentUsesSessionDefaultsUnlessTypeOverrides(t *testing.T) {
 
 func TestRunChildTurnCutsOffStalledChild(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(2 * time.Second)
+		time.Sleep(2 * time.Second) //nolint:forbidigo // the stall is the input: the child must outlast the watchdog
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"too late\"}}]}\n\ndata: [DONE]\n\n")
 	}))
@@ -783,7 +783,7 @@ func TestRunChildTurnCountsUnrenderedStreamEventsAsProgress(t *testing.T) {
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
-			time.Sleep(60 * time.Millisecond)
+			time.Sleep(60 * time.Millisecond) //nolint:forbidigo // paces the stream so the watchdog sees progress events rather than one burst
 		}
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"report\"}}]}\n\ndata: [DONE]\n\n")
 	}))
@@ -822,7 +822,7 @@ func TestRunChildTurnKeepsWorkingChildPastTheStallBudget(t *testing.T) {
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
-			time.Sleep(60 * time.Millisecond)
+			time.Sleep(60 * time.Millisecond) //nolint:forbidigo // paces the stream so the watchdog sees progress events rather than one burst
 			fmt.Fprint(w, "data: [DONE]\n\n")
 			return
 		}

@@ -2,7 +2,6 @@ package code
 
 import (
 	"encoding/json"
-	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -90,7 +89,7 @@ func TestBuildResponsesRequest_AssistantToolCallsAndResult(t *testing.T) {
 	assert.Equal(t, "function_call", fc["type"])
 	assert.Equal(t, "call_1", fc["call_id"])
 	assert.Equal(t, "ReadFile", fc["name"])
-	assert.Equal(t, `{"path":"a.txt"}`, fc["arguments"])
+	assert.JSONEq(t, `{"path":"a.txt"}`, fc["arguments"].(string))
 
 	out := items[2].(map[string]any)
 	assert.Equal(t, "function_call_output", out["type"])
@@ -306,7 +305,7 @@ func TestReadResponsesStream_ToolCallAccumulation(t *testing.T) {
 	require.NotNil(t, first.ID)
 	assert.Equal(t, "call_a", *first.ID)
 	assert.Equal(t, "ReadFile", first.Function.Name)
-	assert.Equal(t, `{"path":"a.txt"}`, first.Function.Arguments)
+	assert.JSONEq(t, `{"path":"a.txt"}`, first.Function.Arguments)
 	second := result.ToolCalls[1]
 	require.NotNil(t, second.ID)
 	assert.Equal(t, "call_b", *second.ID)
@@ -366,7 +365,7 @@ func TestReadResponsesStream_TerminalEventCompletes(t *testing.T) {
 	}, "\n"))
 
 	require.NoError(t, result.Err)
-	assert.False(t, errors.Is(result.Err, io.ErrUnexpectedEOF))
+	assert.NotErrorIs(t, result.Err, io.ErrUnexpectedEOF)
 }
 
 func TestReadResponsesStream_FailedSurfacesError(t *testing.T) {

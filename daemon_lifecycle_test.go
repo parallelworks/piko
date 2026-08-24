@@ -8,6 +8,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -45,10 +46,7 @@ func TestServeHoldsSocketLockUntilShutdownComplete(t *testing.T) {
 	served := make(chan error, 1)
 	go func() { served <- s.serve(ctx) }()
 
-	deadline := time.Now().Add(5 * time.Second)
-	for !socketAccepting(t.Context()) && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Within(t, 5*time.Second, "socketAccepting(t.Context())", func() bool { return socketAccepting(t.Context()) })
 	if !socketAccepting(t.Context()) {
 		t.Fatal("daemon never started serving")
 	}

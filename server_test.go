@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -234,11 +235,10 @@ func TestServerApprovalRoundTrip(t *testing.T) {
 	}()
 
 	var pending []serverapi.ApprovalRequest
-	deadline := time.Now().Add(5 * time.Second)
-	for len(pending) == 0 && time.Now().Before(deadline) {
+	testwait.Within(t, 5*time.Second, "an approval to be pending", func() bool {
 		pending = ls.pendingApprovals()
-		time.Sleep(5 * time.Millisecond)
-	}
+		return len(pending) > 0
+	})
 	if len(pending) != 1 || pending[0].Command != "rm -rf build" {
 		t.Fatalf("unexpected pending approvals: %+v", pending)
 	}
@@ -436,10 +436,7 @@ func TestInterruptResolvesPendingApprovals(t *testing.T) {
 		}, nil)
 		done <- ok
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(ls.pendingApprovals()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.Within(t, 5*time.Second, "len(ls.pendingApprovals()) != 0", func() bool { return len(ls.pendingApprovals()) != 0 })
 
 	ls.interrupt()
 	select {
@@ -476,10 +473,7 @@ func TestInterruptSparesSelfCancellingApprovals(t *testing.T) {
 		}, childCtx.Done())
 		done <- ok
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(ls.pendingApprovals()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.Within(t, 5*time.Second, "len(ls.pendingApprovals()) != 0", func() bool { return len(ls.pendingApprovals()) != 0 })
 
 	ls.interrupt()
 	select {
@@ -711,27 +705,14 @@ func TestTurnPanicDropsOnlyThatSession(t *testing.T) {
 	if _, err := victim.submit(turnPrompt{text: "boom"}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
-	for s.get(victim.id) != nil && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if s.get(victim.id) != nil {
-		t.Fatal("the panicking turn's session should have been dropped")
-	}
-	// The async drop deregisters the session at the start of teardown but
-	// releases the lease at the end, once the panicking turn has settled; poll
-	// for the release rather than sampling it the instant the session is gone.
-	leaseReleased := false
-	for time.Now().Before(deadline) {
-		if _, ok := ReadSessionLease(victim.id); !ok {
-			leaseReleased = true
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !leaseReleased {
-		t.Error("dropping the session should have released its lease")
-	}
+	testwait.Within(t, 10*time.Second, "the panicking turn's session to be dropped",
+		func() bool { return s.get(victim.id) == nil })
+	// The async drop deregisters the session at the start of teardown but releases the lease at
+	// the end, once the panicking turn has settled, so the lease outlives the session briefly.
+	testwait.Within(t, 10*time.Second, "the dropped session's lease to be released", func() bool {
+		_, held := ReadSessionLease(victim.id)
+		return !held
+	})
 	if s.get(bystander.id) == nil {
 		t.Error("a turn panic in one session must not take another down with it")
 	}
@@ -1267,17 +1248,12 @@ func TestSubagentCompletionWakesIdleSession(t *testing.T) {
 
 	ls.agent.queueSubagentResult(subagentOutcome{id: "task-1", description: "build", content: "done"})
 
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Within(t, 15*time.Second, "a background subagent completion to start a continuation turn", func() bool {
 		ls.mu.Lock()
 		active := ls.turnActive
 		ls.mu.Unlock()
-		if active || !ls.agent.PendingSubagentWork() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("a background subagent completion never started a continuation turn")
+		return active || !ls.agent.PendingSubagentWork()
+	})
 }
 
 // A watcher that falls a full buffer behind must have its feed closed rather
@@ -1522,10 +1498,7 @@ func TestSweepEvictsSessionAbandonedOnApproval(t *testing.T) {
 		}, nil)
 		done <- ok
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(ls.pendingApprovals()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.Within(t, 5*time.Second, "len(ls.pendingApprovals()) != 0", func() bool { return len(ls.pendingApprovals()) != 0 })
 
 	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
 	select {
@@ -1560,10 +1533,7 @@ func TestSweepSparesWatchedSessionAwaitingApproval(t *testing.T) {
 			Kind: serverapi.ApprovalKindConfirm, Command: "make",
 		}, nil)
 	}()
-	deadline := time.Now().Add(5 * time.Second)
-	for len(ls.pendingApprovals()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(5 * time.Millisecond)
-	}
+	testwait.Within(t, 5*time.Second, "len(ls.pendingApprovals()) != 0", func() bool { return len(ls.pendingApprovals()) != 0 })
 
 	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
 	if s.get(ls.id) == nil {
@@ -1635,17 +1605,7 @@ func TestMessageAdoptsWorkspacelessSessionWithSuppliedWorkspace(t *testing.T) {
 	waitSettled := func(ls *liveSession) {
 		t.Helper()
 		ls.interrupt()
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			ls.mu.Lock()
-			active := ls.turnActive
-			ls.mu.Unlock()
-			if !active && ls.agent.WaitTurnsSettled(0) {
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
-		t.Fatal("turn never settled")
+		waitTurnFlagCleared(t, ls)
 	}
 	waitSettled(ls)
 
@@ -1810,15 +1770,10 @@ func TestRemoteShellInjectingSkillRefused(t *testing.T) {
 // left writing into a later test's HOME.
 func waitTurnFlagCleared(t *testing.T, ls *liveSession) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
+	testwait.Within(t, 10*time.Second, "the interrupted turn to finish unwinding", func() bool {
 		ls.mu.Lock()
 		active := ls.turnActive
 		ls.mu.Unlock()
-		if !active && ls.agent.WaitTurnsSettled(0) {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("turn never settled")
+		return !active && ls.agent.WaitTurnsSettled(0)
+	})
 }

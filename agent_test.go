@@ -25,6 +25,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/apierror"
+	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -2364,17 +2365,10 @@ func TestWorktreeIsolatedSubagent(t *testing.T) {
 	// reap runs off-thread after the children stop, so poll briefly.
 	wtDir := child.workspace
 	root.ClearSubagents(t.Context())
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(wtDir); os.IsNotExist(err) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Errorf("clean worktree not removed on clear")
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	testwait.Within(t, 5*time.Second, "the clean worktree to be reaped on clear", func() bool {
+		_, err := os.Stat(wtDir)
+		return os.IsNotExist(err)
+	})
 }
 
 func TestRemoveSubagentWorktreeKeepsDirty(t *testing.T) {
@@ -2420,7 +2414,7 @@ func TestSubagentConfirmSurvivesTaskCompletion(t *testing.T) {
 			// Reply asynchronously like the real TUI; a forwarder still holding
 			// the dead spawn context would deny before this arrives.
 			go func() {
-				time.Sleep(20 * time.Millisecond)
+				time.Sleep(20 * time.Millisecond) //nolint:forbidigo // the fake TUI answers asynchronously, which is what a forwarder holding a dead context would race
 				cm.Result <- tui.ConfirmResult{Allowed: true}
 			}()
 			return true
@@ -3428,7 +3422,7 @@ func TestRunTurnEmptyNudgeFiresOnce(t *testing.T) {
 
 	content, err := agent.RunTurn(t.Context(), "collect and compile")
 	require.NoError(t, err)
-	assert.Equal(t, "", content)
+	assert.Empty(t, content)
 	assert.Equal(t, 3, requestCount)
 }
 
@@ -3448,6 +3442,6 @@ func TestRunTurnEmptyFirstResponseNotNudged(t *testing.T) {
 
 	content, err := agent.RunTurn(t.Context(), "hello")
 	require.NoError(t, err)
-	assert.Equal(t, "", content)
+	assert.Empty(t, content)
 	assert.Equal(t, 1, requestCount)
 }

@@ -233,7 +233,7 @@ func TestAcquireSessionLeaseLifecycle(t *testing.T) {
 	}
 
 	before := lease.HeartbeatAt
-	time.Sleep(2 * time.Millisecond)
+	time.Sleep(2 * time.Millisecond) //nolint:forbidigo // the renewed heartbeat has to land on a later timestamp than the one it replaces
 	if err := held.Renew(); err != nil {
 		t.Fatalf("renew: %v", err)
 	}

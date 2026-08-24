@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -385,14 +386,14 @@ func TestHooksSubagentStartFires(t *testing.T) {
 	}
 
 	var data string
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if b, err := os.ReadFile(capture); err == nil && len(b) > 0 {
-			data = string(b)
-			break
+	testwait.Within(t, 10*time.Second, "the hook to write its capture file", func() bool {
+		b, err := os.ReadFile(capture)
+		if err != nil || len(b) == 0 {
+			return false
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		data = string(b)
+		return true
+	})
 	for _, want := range []string{
 		`"hook_event_name":"SubagentStart"`,
 		`"agent_id":"task-1"`,
