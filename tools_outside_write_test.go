@@ -25,13 +25,12 @@ func TestWriteFileOutsideWorkspacePrompts(t *testing.T) {
 	outside := filepath.Join(t.TempDir(), "elsewhere", "note.txt")
 	var confirmed []string
 	allow := true
-	tool := &WriteFileTool{workspace: t.TempDir(), outsideWriteAuth: outsideWriteAuth{
+	tool := &WriteFileTool{workspace: t.TempDir(),
 		approvedDirs: map[string]bool{},
 		confirm: func(command, reason string) (bool, string) {
 			confirmed = append(confirmed, command+" | "+reason)
 			return allow, "keep it in the repo"
-		},
-	}}
+		}}
 
 	out, err := tool.Execute(t.Context(), outsideWriteArgs(t, outside, "hi"))
 	if err != nil || !strings.Contains(out, "Wrote") {
@@ -57,7 +56,7 @@ func TestWriteFileOutsideWorkspacePrompts(t *testing.T) {
 
 // With no way to ask (one-shot mode), outside writes fail closed.
 func TestWriteFileOutsideWorkspaceFailsClosedWithoutConfirm(t *testing.T) {
-	tool := &WriteFileTool{workspace: t.TempDir(), outsideWriteAuth: outsideWriteAuth{approvedDirs: map[string]bool{}}}
+	tool := &WriteFileTool{workspace: t.TempDir(), approvedDirs: map[string]bool{}}
 	out, err := tool.Execute(t.Context(), outsideWriteArgs(t, filepath.Join(t.TempDir(), "x.txt"), "hi"))
 	if err != nil || !strings.Contains(out, "cannot prompt in this mode") {
 		t.Fatalf("fail-closed result = %q, %v", out, err)
@@ -148,7 +147,7 @@ func TestBashCommandCannotForgeWriteApproval(t *testing.T) {
 func TestWriteFileOutsideAllowlistedPath(t *testing.T) {
 	dir := t.TempDir()
 	engine := permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"WriteFile(" + canonicalizePath(dir) + "/**)"}))
-	tool := &WriteFileTool{workspace: t.TempDir(), outsideWriteAuth: outsideWriteAuth{engine: engine, approvedDirs: map[string]bool{}}}
+	tool := &WriteFileTool{workspace: t.TempDir(), engine: engine, approvedDirs: map[string]bool{}}
 	out, err := tool.Execute(t.Context(), outsideWriteArgs(t, filepath.Join(dir, "ok.txt"), "hi"))
 	if err != nil || !strings.Contains(out, "Wrote") {
 		t.Fatalf("allowlisted outside write = %q, %v", out, err)

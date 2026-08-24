@@ -228,14 +228,12 @@ func NewFullscreenModel(cfg Config) FSModel {
 	}
 
 	m := FSModel{
-		composer: composer{
-			agent:        cfg.Agent,
-			textarea:     ta,
-			commands:     cfg.Commands,
-			inputHistory: history,
-			historyIdx:   len(history),
-			reduceMotion: cfg.Agent.ReduceMotionEnabled(),
-		},
+		agent:         cfg.Agent,
+		textarea:      ta,
+		commands:      cfg.Commands,
+		inputHistory:  history,
+		historyIdx:    len(history),
+		reduceMotion:  cfg.Agent.ReduceMotionEnabled(),
 		client:        cfg.Client,
 		ctx:           cfg.Ctx,
 		banner:        cfg.Banner,

@@ -68,7 +68,7 @@ func TestFSViewSetsWindowTitle(t *testing.T) {
 
 func TestFSStatusLineShowsEffectiveToolMode(t *testing.T) {
 	m := FSModel{
-		composer: composer{agent: &stubAgent{toolCallingMode: "emulated"}},
+		agent:    &stubAgent{toolCallingMode: "emulated"},
 		sessions: []*agentSession{{id: rootSessionID}},
 	}
 	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "emulated tools") {
