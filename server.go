@@ -504,10 +504,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		allocation = cfgSettings.Allocation
 	}
 
-	// The CLI's one-shot path rejects this up front too; without it the daemon
-	// builds the session, takes its lease, answers 200, and every turn then
-	// fails on the missing X-Allocation header with no route to supply one.
-	if allocation == "" && chats.IsOrgModel(model) {
+	// Only a remote caller is refused here: a local create comes from the CLI,
+	// whose one-shot path rejects this up front and whose TUI prompts for an
+	// allocation before the first turn. A remote client would instead get a
+	// session whose every turn fails on the missing X-Allocation header.
+	if allocation == "" && remote && chats.IsOrgModel(model) {
 		return nil, fmt.Errorf("%w: an allocation is required for org provider models", errInvalidRequest)
 	}
 
