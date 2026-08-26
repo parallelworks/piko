@@ -267,6 +267,10 @@ type liveSession struct {
 	mu         sync.Mutex
 	turnCancel context.CancelFunc
 	turnActive bool
+	// pumps counts live turn pumps. The agent releases its turn slot when the
+	// event channel closes, but the pump keeps running past that to release the
+	// slot and emit the boundary state event, which reads settings off disk.
+	pumps sync.WaitGroup
 	// forking holds new turns off while the fork route copies the session's
 	// files: messages queue behind it exactly as behind a turn, and endFork
 	// drains them.
@@ -1271,7 +1275,11 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	turnCtx, cancel := context.WithCancel(ls.ctx)
 	ls.turnCancel = cancel
 	ls.turnActive = true
-	go ls.pumpTurn(turnCtx, cancel, p)
+	// Counted under the session lock, which claimClose also takes, so a teardown
+	// either wins and no pump starts or loses and waits for this one. A pump that
+	// chains the next queued turn registers it before returning, so the count
+	// cannot reach zero between two turns of the same session.
+	ls.pumps.Go(func() { ls.pumpTurn(turnCtx, cancel, p) })
 }
 
 // pumpTurn expands the prompt on the turn goroutine (expansion can run skill
@@ -2271,6 +2279,11 @@ func (ls *liveSession) teardown(reason string) {
 		// land on already-torn-down resources; and before the lease is released,
 		// so another process adopting cannot become the second writer.
 		ls.agent.WaitTurnsSettled(dropSettleWait)
+		// The agent's slot frees when the turn's channel closes, while the pump
+		// runs on to release the session slot and emit the turn-boundary state,
+		// which reads the settings files. Without this the daemon reports a
+		// session down with a writer still live in it.
+		ls.waitPumpsSettled(dropSettleWait)
 		_ = ls.agent.Close(context.WithoutCancel(ls.server.ctx))
 		if ls.agent.Hooks() != nil {
 			ls.agent.Hooks().Shutdown(5 * time.Second)
@@ -2281,6 +2294,22 @@ func (ls *liveSession) teardown(reason string) {
 	ls.mu.Unlock()
 	if lease != nil {
 		lease.Release()
+	}
+}
+
+// waitPumpsSettled waits out the turn pumps this session still has in flight,
+// bounded so a wedged pump delays a shutdown rather than hanging it.
+func (ls *liveSession) waitPumpsSettled(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		ls.pumps.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
 	}
 }
 

@@ -1777,3 +1777,15 @@ func waitTurnFlagCleared(t *testing.T, ls *liveSession) {
 		return !active && ls.agent.WaitTurnsSettled(0)
 	})
 }
+
+func TestWaitPumpsSettledBlocksOnLiveTurnPump(t *testing.T) {
+	ls := &liveSession{}
+	ls.pumps.Add(1)
+	if ls.waitPumpsSettled(10 * time.Millisecond) {
+		t.Fatal("a registered turn pump must hold the settle wait")
+	}
+	ls.pumps.Done()
+	if !ls.waitPumpsSettled(time.Second) {
+		t.Error("the settle wait must return once the pump is done")
+	}
+}
