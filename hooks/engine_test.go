@@ -142,26 +142,35 @@ func TestDispatchAdditionalContextConfigOrder(t *testing.T) {
 	}
 }
 
-func TestDispatchParallelWallClock(t *testing.T) {
+// Each hook signals its start and then waits for the other's signal before
+// declaring success, so the pair can only finish when both run at once. This
+// asserts the overlap itself, where a wall-clock bound flaked on loaded
+// runners.
+func TestDispatchRunsHooksConcurrently(t *testing.T) {
 	skipNoShell(t)
 	ws := t.TempDir()
-	a := writeScript(t, ws, "a.sh", "sleep 0.3")
-	b := writeScript(t, ws, "b.sh", "sleep 0.3 # b")
+	interlock := func(me, other string) string {
+		return `touch "` + filepath.Join(ws, me) + `.started"
+for i in $(seq 1 200); do
+  if [ -f "` + filepath.Join(ws, other) + `.started" ]; then
+    touch "` + filepath.Join(ws, me) + `.ok"
+    exit 0
+  fi
+  sleep 0.025
+done
+exit 1`
+	}
+	a := writeScript(t, ws, "a.sh", interlock("a", "b"))
+	b := writeScript(t, ws, "b.sh", interlock("b", "a"))
 	e := engineFor(t, ws, Stop, "", HookDef{Command: a}, HookDef{Command: b})
 
-	// First exec of a freshly written script pays a one-time OS scan (macOS
-	// Gatekeeper, ~250ms); warm both so the timed dispatch measures overlap,
-	// not spawn cost.
 	if _, err := e.Dispatch(t.Context(), Stop, StopInput(false, "")); err != nil {
 		t.Fatal(err)
 	}
-
-	start := time.Now()
-	if _, err := e.Dispatch(t.Context(), Stop, StopInput(false, "")); err != nil {
-		t.Fatal(err)
-	}
-	if elapsed := time.Since(start); elapsed >= 550*time.Millisecond {
-		t.Errorf("two 300ms hooks should overlap, took %v", elapsed)
+	for _, name := range []string{"a.ok", "b.ok"} {
+		if _, err := os.Stat(filepath.Join(ws, name)); err != nil {
+			t.Errorf("hook %s never saw its peer running; hooks did not overlap", name)
+		}
 	}
 }
 
