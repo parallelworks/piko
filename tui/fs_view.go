@@ -745,7 +745,23 @@ func (m FSModel) inputView() string {
 	if m.selInput && m.selShown {
 		body = m.highlightInputSelection(body)
 	}
-	return inputBoxView(m.width, body)
+	return inputBoxView(m.width, body, m.inputAgent())
+}
+
+func (m FSModel) inputAgent() *agentSession {
+	if m.state == stateAskUser {
+		if s := m.sessionByID[m.askSession]; s != nil && s.id != rootSessionID {
+			return s
+		}
+		return nil
+	}
+	if s, _, ok := m.mentionedSession(m.textarea.Value()); ok {
+		return s
+	}
+	if cur := m.cur(); cur.id != rootSessionID {
+		return cur
+	}
+	return nil
 }
 
 // highlightInputSelection paints the active selection onto the rendered textarea

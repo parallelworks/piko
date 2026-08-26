@@ -7,6 +7,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/textinput"
+	"charm.land/lipgloss/v2"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -16,6 +17,8 @@ const (
 
 	defaultPlaceholder = "Type a message (or /help for commands)..."
 	queuedPlaceholder  = "Press up to edit queued messages"
+
+	inputChipNameMax = 40
 )
 
 func newInputTextarea() textarea.Model {
@@ -50,9 +53,23 @@ func ruleLine(width int) string {
 }
 
 // inputBoxView wraps the input body in edge-to-edge rules.
-func inputBoxView(width int, body string) string {
-	rule := ruleLine(width)
-	return rule + "\n" + body + "\n" + rule
+func inputBoxView(width int, body string, agent *agentSession) string {
+	if agent == nil {
+		rule := ruleLine(width)
+		return rule + "\n" + body + "\n" + rule
+	}
+	width = max(width, 1)
+	ruleStyle, chipStyle := dimStyle, boldStyle
+	if st, ok := agentColorStyle(agent.color); ok {
+		ruleStyle, chipStyle = st, st.Bold(true)
+	}
+	chip := chipStyle.Render("@" + agent.id)
+	if name := sanitizeLabel(agent.name); name != "" && name != agent.id {
+		chip += ruleStyle.Render(" · " + clip(name, inputChipNameMax))
+	}
+	fill := strings.Repeat("─", max(width-3-lipgloss.Width(chip), 0))
+	top := ruleStyle.Render("─ ") + chip + ruleStyle.Render(" "+fill)
+	return top + "\n" + body + "\n" + ruleStyle.Render(strings.Repeat("─", width))
 }
 
 // shellPromptFunc swaps the input's leading "> " for a magenta "! " so a `!`

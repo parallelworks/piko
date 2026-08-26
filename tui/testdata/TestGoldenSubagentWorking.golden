@@ -14,7 +14,7 @@ Checking the loader for unhandled errors.
   ⎿ ■ read the loader                                                           
     □ report findings                                                           
 
-────────────────────────────────────────────────────────────────────────────────
+─ @task-1 · audit config ───────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
    ○ main

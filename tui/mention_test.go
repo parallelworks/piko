@@ -390,3 +390,49 @@ func TestMentionFromChildWindowReachesSibling(t *testing.T) {
 		t.Error("the viewed child's transcript is missing the delivery line")
 	}
 }
+
+func TestInputAgent(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.sessions = append(m.sessions,
+		&agentSession{id: "task-1", name: "audit config", color: "blue", agent: &stubAgent{mode: "accept-edits"}},
+		&agentSession{id: "task-2", name: "review auth", agentType: "reviewer", color: "green", agent: &stubAgent{mode: "accept-edits"}},
+	)
+	m.sessionByID["task-1"] = m.sessions[1]
+	m.sessionByID["task-2"] = m.sessions[2]
+	label := func(s *agentSession) string {
+		if s == nil {
+			return "main"
+		}
+		return s.id
+	}
+	check := func(name string, want *agentSession) {
+		t.Helper()
+		if got := m.inputAgent(); got != want {
+			t.Errorf("%s: inputAgent = %s, want %s", name, label(got), label(want))
+		}
+	}
+
+	check("root window, empty input", nil)
+	m.textarea.SetValue("look at @task-2 later")
+	check("root window, mention not leading", nil)
+	m.textarea.SetValue("@task-2 take another look")
+	check("root window, addressed by id", m.sessions[2])
+	m.textarea.SetValue("@reviewer take another look")
+	check("root window, addressed by agent type", m.sessions[2])
+	m.textarea.SetValue("@task-9 nobody")
+	check("root window, unknown mention", nil)
+
+	m.textarea.SetValue("")
+	m.switchSession(1)
+	check("child window", m.sessions[1])
+	m.textarea.SetValue("@task-2 take another look")
+	check("child window, addressing another child", m.sessions[2])
+
+	m.textarea.SetValue("")
+	m.state = stateAskUser
+	m.askSession = rootSessionID
+	check("root question shown over a child window", nil)
+	m.askSession = "task-2"
+	check("child question", m.sessions[2])
+}
