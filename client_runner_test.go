@@ -715,3 +715,23 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 		t.Fatal("direction to an unknown child must fail")
 	}
 }
+
+func TestClientRunnerSubagentSeesChildrenSpawnedAfterListing(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	if got := runner.Subagents(); len(got) != 0 {
+		t.Fatalf("Subagents = %v, want none before any spawn", got)
+	}
+	ls := rig.server.get(id)
+	child := ls.agent.newChildAgent(ls.agent, childSpec{taskId: "task-1", model: "o:p/m", workspace: rig.ws, mode: ls.agent.engine.Mode()})
+	if !ls.agent.registerSubagent(t.Context(), "task-1", child, func() {}, ls.agent.currentSubagentEpoch()) {
+		t.Fatal("child not registered")
+	}
+	if runner.Subagent("task-1") == nil {
+		t.Fatal("a child registered after the list was cached has no runner")
+	}
+	if runner.Subagent("task-9") != nil {
+		t.Fatal("an unknown child must have no runner")
+	}
+}

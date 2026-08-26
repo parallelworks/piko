@@ -779,12 +779,14 @@ func (r *ClientRunner) SetSkillDisabled(ctx context.Context, name string, disabl
 // --- Subagents ---
 
 func (r *ClientRunner) Subagent(id string) tui.AgentRunner {
-	for _, sub := range r.cachedSubagents() {
-		if sub.Id == id {
-			return &childRunner{root: r, subId: id}
-		}
+	if !hasSubagent(r.cachedSubagents(), id) && !hasSubagent(r.refreshSubagents(), id) {
+		return nil
 	}
-	return nil
+	return &childRunner{root: r, subId: id}
+}
+
+func hasSubagent(subs []serverapi.Subagent, id string) bool {
+	return slices.ContainsFunc(subs, func(sub serverapi.Subagent) bool { return sub.Id == id })
 }
 
 func (r *ClientRunner) Subagents() []tui.SubagentInfo {
