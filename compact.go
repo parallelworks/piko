@@ -42,6 +42,10 @@ const (
 	maxSummaryMessageBytes = 2_000
 	// maxPreserveTokens caps the conversation tail carried through a compaction.
 	maxPreserveTokens = int64(20_000)
+	// minLearnableWindow is the smallest window worth inferring from a rejected
+	// request: below it, adopting the bound makes compaction impossible rather
+	// than earlier.
+	minLearnableWindow = maxPreserveTokens + summaryResponseReserve
 	// maxPruneProtectTokens caps the newest tool output that pruning always leaves alone.
 	maxPruneProtectTokens = int64(40_000)
 	// maxPruneMinimumTokens caps the saving a live prune must reach to be worth invalidating the provider's prompt cache.

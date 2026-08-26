@@ -3445,3 +3445,42 @@ func TestRunTurnEmptyFirstResponseNotNudged(t *testing.T) {
 	assert.Empty(t, content)
 	assert.Equal(t, 1, requestCount)
 }
+
+func TestNoteContextOverflowTightensAndSurvivesCatalogRefresh(t *testing.T) {
+	setTestHome(t)
+
+	platform := int64(922_000)
+	a := NewAgent(AgentConfig{Model: "org:gateway/gpt-5.6-terra", Workspace: t.TempDir(), Mode: permissions.ModeReadOnly})
+	a.SetModelCatalog([]parallelworks.ModelEntry{{ID: "org:gateway/gpt-5.6-terra", ContextWindow: &platform}})
+	if got := a.platformContextWindow(); got != platform {
+		t.Fatalf("platformContextWindow = %d, want the platform figure %d", got, platform)
+	}
+
+	a.noteContextOverflow("org:gateway/gpt-5.6-terra", 200_000)
+	if got := a.platformContextWindow(); got != 180_000 {
+		t.Errorf("after a 200000-token rejection, window = %d, want 180000", got)
+	}
+	if got := a.usage.contextLimit; got != 180_000 {
+		t.Errorf("status-line limit = %d, want the tightened 180000", got)
+	}
+
+	a.SetModelCatalog([]parallelworks.ModelEntry{{ID: "org:gateway/gpt-5.6-terra", ContextWindow: &platform}})
+	if got := a.platformContextWindow(); got != 180_000 {
+		t.Errorf("a catalog refresh restored %d; the observed bound must survive it", got)
+	}
+
+	a.noteContextOverflow("org:gateway/gpt-5.6-terra", 400_000)
+	if got := a.platformContextWindow(); got != 180_000 {
+		t.Errorf("a larger rejection loosened the bound to %d, want 180000", got)
+	}
+
+	a.noteContextOverflow("org:gateway/gpt-5.6-terra", 100_000)
+	if got := a.platformContextWindow(); got != 90_000 {
+		t.Errorf("a smaller rejection should tighten to 90000, got %d", got)
+	}
+
+	a.noteContextOverflow("org:gateway/other-model", 50_000)
+	if got := a.platformContextWindow(); got != 90_000 {
+		t.Errorf("another model's overflow changed the active window to %d", got)
+	}
+}

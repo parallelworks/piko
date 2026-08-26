@@ -187,6 +187,7 @@ type Agent struct {
 	toolCallingModes    map[string]string
 	reasoningEfforts    map[string][]string // effort levels the platform reports per model; absent = unknown
 	contextWindows      map[string]int64    // context window in tokens the platform reports per model; absent = unknown
+	learnedWindows      map[string]int64    // per-model window bound observed from an overflow rejection
 	apiContextWindow    int64               // active model's context window from the platform (0 = unknown)
 	contextRefreshAfter time.Time           // retry point when cold provider discovery returned an unknown active window
 	contextRefreshModel string
@@ -1085,6 +1086,7 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 		ag.toolCallingModes = nil
 		ag.reasoningEfforts = nil
 		ag.contextWindows = nil
+		ag.learnedWindows = nil
 		ag.apiContextWindow = 0
 		ag.contextRefreshAfter = time.Time{}
 		ag.contextRefreshModel = ""
@@ -1670,6 +1672,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				// pending skill authority are staged again for the retry so a
 				// failed retry cannot leave either one persisted or active.
 				rollbackUnaccepted()
+				a.noteContextOverflow(requestModel, estimateMessagesTokens(outgoing))
 				_, compacted, compactErr := a.compactConversation(ctx, "auto", "")
 				if compactErr == nil && compacted {
 					contextLimitRetried = true
@@ -2260,6 +2263,34 @@ func (a *Agent) SetModel(model string) {
 		a.refreshLiveContextEstimate()
 	}
 	a.notifyConfigChange("model", "model", old, model)
+}
+
+// noteContextOverflow bounds a model's window below the size of a request the
+// provider rejected for exceeding it. The bound outlives a catalog refresh, or a
+// too-large platform figure would be restored and overflow again next turn.
+func (a *Agent) noteContextOverflow(model string, rejectedTokens int64) {
+	bound := rejectedTokens - rejectedTokens/10
+	if model == "" || bound < minLearnableWindow {
+		return
+	}
+	a.modelMetadataMu.Lock()
+	if prev, ok := a.learnedWindows[model]; ok && prev <= bound {
+		a.modelMetadataMu.Unlock()
+		return
+	}
+	if a.learnedWindows == nil {
+		a.learnedWindows = map[string]int64{}
+	}
+	a.learnedWindows[model] = bound
+	active := model == a.Model()
+	if active && (a.apiContextWindow == 0 || bound < a.apiContextWindow) {
+		a.apiContextWindow = bound
+	}
+	window := a.apiContextWindow
+	a.modelMetadataMu.Unlock()
+	if active {
+		a.usage.SetContextLimit(ContextWindowFor(window), window == 0)
+	}
 }
 
 // platformContextWindow returns the active model's platform-reported context window (0 = unknown).
@@ -3021,11 +3052,14 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	a.reasoningEfforts = reasoningEfforts
 	a.contextWindows = contextWindows
 	// Unconditional: a model absent from the refreshed catalog must not keep a stale window.
-	a.apiContextWindow = contextWindows[model]
+	window := contextWindows[model]
+	if learned, ok := a.learnedWindows[model]; ok && (window == 0 || learned < window) {
+		window = learned
+	}
+	a.apiContextWindow = window
 	a.providerUsageModels = providerUsageModels
 	a.modelMetadataLoaded = true
 	mode := toolCallingModes[model]
-	window := contextWindows[model]
 	if model != a.contextRefreshModel {
 		a.contextRefreshModel = model
 		a.contextRefreshTried = false
