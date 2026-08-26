@@ -284,9 +284,10 @@ func SplitSlashInvocation(text string) (name, args string, ok bool) {
 // HistoryItem is one renderable entry of the conversation, used when a resumed
 // session is redrawn into the transcript.
 type HistoryItem struct {
-	// Kind is "user", "assistant", "tool_call", "tool_result", "notice", or
-	// "plan_view" — a recorded /plan, whose ToolName is the invocation and whose
-	// Text is the plan file it named rather than anything to do with a tool.
+	// Kind is "user", "assistant", "thinking", "tool_call", "tool_result",
+	// "notice", or "plan_view" — a recorded /plan, whose ToolName is the
+	// invocation and whose Text is the plan file it named rather than anything
+	// to do with a tool.
 	Kind     string
 	Text     string
 	ToolName string
@@ -461,6 +462,8 @@ func readNextAgentEvent(ch <-chan any, session string) tea.Cmd {
 			switch e.GetType() {
 			case "chunk":
 				return agentStreamChunkMsg{Content: e.GetContent(), Session: session}
+			case "reasoning":
+				return agentReasoningMsg{Content: e.GetContent(), Session: session}
 			case "notice":
 				return agentNoticeMsg{Content: e.GetContent(), Session: session}
 			case "warning":

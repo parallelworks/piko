@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -3477,6 +3478,160 @@ func TestRunTurnEmptyFirstResponseNotNudged(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, content)
 	assert.Equal(t, 1, requestCount)
+}
+
+func TestRunTurnRecordsAndEchoesReasoning(t *testing.T) {
+	setTestHome(t)
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/openai/v1/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(body))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"weighing options\"}}]}\n\n"+
+			"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	lastBody := func() string {
+		mu.Lock()
+		defer mu.Unlock()
+		return bodies[len(bodies)-1]
+	}
+
+	var thoughts []string
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
+		Workspace:   t.TempDir(),
+		OnReasoning: func(s string) { thoughts = append(thoughts, s) },
+	})
+
+	content, err := agent.RunTurn(t.Context(), "hi")
+	require.NoError(t, err)
+	assert.Equal(t, "ok", content)
+	assert.Equal(t, []string{"weighing options"}, thoughts)
+	assert.NotContains(t, lastBody(), "reasoning_content")
+
+	msgs := agent.Messages()
+	last := msgs[len(msgs)-1]
+	require.Equal(t, "assistant", last.Role)
+	require.NotNil(t, last.ReasoningContent)
+	assert.Equal(t, "weighing options", *last.ReasoningContent)
+
+	_, err = agent.RunTurn(t.Context(), "and then?")
+	require.NoError(t, err)
+	assert.Contains(t, lastBody(), `"reasoning_content":"weighing options"`)
+}
+
+func TestMessagesToHistoryEmitsThinkingBeforeAssistantOutput(t *testing.T) {
+	reasoning := "because of the invariant"
+	items := messagesToHistory([]parallelworks.ChatMessage{
+		{Role: "user", Content: "why?"},
+		{Role: "assistant", Content: "Because.", ReasoningContent: &reasoning},
+		{Role: "assistant", ReasoningContent: &reasoning, ToolCalls: []parallelworks.ToolCall{{Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: "{}"}}}},
+		{Role: "assistant", Content: "no thinking here"},
+	})
+	kinds := make([]string, len(items))
+	for i, it := range items {
+		kinds[i] = it.Kind
+	}
+	assert.Equal(t, []string{"user", "thinking", "assistant", "thinking", "tool_call", "assistant"}, kinds)
+	assert.Equal(t, reasoning, items[1].Text)
+}
+
+func TestRunTurnStreamsResponsesReasoningSummary(t *testing.T) {
+	setTestHome(t)
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(body))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"type":"response.reasoning_summary_part.added","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}`+"\n\n")
+		fmt.Fprint(w, `data: {"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"weighing"}`+"\n\n")
+		fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":1,"delta":"ok"}`+"\n\n")
+		fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`+"\n\n")
+	}))
+	defer srv.Close()
+
+	var thoughts []string
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "me:test/model", SessionId: NewSessionId(), DisableTools: true,
+		Workspace:   t.TempDir(),
+		OnReasoning: func(s string) { thoughts = append(thoughts, s) },
+	})
+	supportsResponses := true
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native"}})
+
+	content, err := agent.RunTurn(t.Context(), "hi")
+	require.NoError(t, err)
+	assert.Equal(t, "ok", content)
+	assert.Equal(t, []string{"weighing"}, thoughts)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, bodies, 1)
+	assert.Contains(t, bodies[0], `"reasoning":{"summary":"auto"}`)
+	msgs := agent.Messages()
+	last := msgs[len(msgs)-1]
+	require.NotNil(t, last.ReasoningContent)
+	assert.Equal(t, "weighing", *last.ReasoningContent)
+}
+
+func TestRunTurnDropsRejectedReasoningSummary(t *testing.T) {
+	setTestHome(t)
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(body))
+		mu.Unlock()
+		if strings.Contains(string(body), `"summary":"auto"`) {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"Your organization must be verified to generate reasoning summaries.","type":"invalid_request_error"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"type":"response.output_text.delta","output_index":0,"delta":"ok"}`+"\n\n")
+		fmt.Fprint(w, `data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}`+"\n\n")
+	}))
+	defer srv.Close()
+
+	var notices strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "me:test/model", SessionId: NewSessionId(), DisableTools: true,
+		Workspace: t.TempDir(),
+		OnNotice:  func(s string) { notices.WriteString(s) },
+	})
+	supportsResponses := true
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native"}})
+
+	content, err := agent.RunTurn(t.Context(), "hi")
+	require.NoError(t, err)
+	assert.Equal(t, "ok", content)
+	assert.Contains(t, notices.String(), "Retrying without reasoning summaries")
+	assert.False(t, agent.turnTransport(t.Context()).summary)
+
+	_, err = agent.RunTurn(t.Context(), "again")
+	require.NoError(t, err)
+
+	mu.Lock()
+	require.Len(t, bodies, 3)
+	assert.Contains(t, bodies[0], `"summary":"auto"`)
+	assert.NotContains(t, bodies[1], `"summary"`)
+	assert.NotContains(t, bodies[2], `"summary"`)
+	mu.Unlock()
+
+	agent.SetModel("me:test/model")
+	assert.True(t, agent.turnTransport(t.Context()).summary, "a model change must re-offer summaries")
 }
 
 func TestNoteContextOverflowTightensAndSurvivesCatalogRefresh(t *testing.T) {

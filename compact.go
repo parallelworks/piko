@@ -229,8 +229,8 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 		}
 		// Summarization runs at the provider's default effort regardless of the
 		// session setting; a compaction pass never needs deep reasoning.
-		ch := startTurnStream(ctx, client, model, summaryMessages, nil, opts.Allocation, "", opts.UseResponses, parallelworks.WithStreamRetry())
-		result = collectStream(ch, nil, nil)
+		ch := startTurnStream(ctx, client, model, summaryMessages, nil, opts.Allocation, "", turnTransport{responses: opts.UseResponses}, parallelworks.WithStreamRetry())
+		result = collectStream(ch, nil, nil, nil)
 		if result.Err == nil {
 			dropped += overBudget
 			break
@@ -295,6 +295,9 @@ func estimateMessagesTokens(messages []parallelworks.ChatMessage) int64 {
 			}
 		}
 		total += estimateTextTokens(contentText(msg.Content))
+		if msg.ReasoningContent != nil {
+			total += estimateTextTokens(*msg.ReasoningContent)
+		}
 		total += imagePartTokens * countImageParts(msg.Content)
 		for _, call := range msg.ToolCalls {
 			total += estimateTextTokens(call.Function.Name)

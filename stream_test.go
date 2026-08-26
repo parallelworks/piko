@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -26,7 +27,7 @@ func TestStartStreamEmptyBodyIsUnexpectedEOF(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil)
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil, nil)
 	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
 }
 
@@ -37,7 +38,7 @@ func TestStartStreamDoneWithoutChunksCompletes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil)
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil, nil)
 	require.NoError(t, result.Err)
 }
 
@@ -48,7 +49,7 @@ func TestStartStreamDoneAfterChunksCompletes(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil)
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil, nil)
 	require.NoError(t, result.Err)
 	require.Equal(t, "done", result.Content)
 }
@@ -60,7 +61,7 @@ func TestStartStreamFinishReasonAllowsCleanEOF(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil)
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil, nil)
 	require.NoError(t, result.Err)
 	require.Equal(t, "done", result.Content)
 }
@@ -72,7 +73,7 @@ func TestStartStreamPartialCleanEOFIsUnexpectedEOF(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil)
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""), nil, nil, nil)
 	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
 	require.Equal(t, "partial", result.Content)
 }
@@ -110,7 +111,7 @@ func TestCollectStreamCapturesAppliedEffort(t *testing.T) {
 	ch <- streamEvent{Done: true}
 	close(ch)
 
-	result := collectStream(ch, nil, nil)
+	result := collectStream(ch, nil, nil, nil)
 	if result.AppliedEffort != "high" {
 		t.Errorf("AppliedEffort = %q, want high", result.AppliedEffort)
 	}
@@ -193,4 +194,35 @@ func TestContentText(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStartStreamSeparatesReasoningFromContent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"choices":[{"delta":{"reasoning_content":"let me "}}]}` + "\n\n" +
+			`data: {"choices":[{"delta":{"reasoning_content":"think"}}]}` + "\n\n" +
+			`data: {"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"))
+	}))
+	defer srv.Close()
+
+	var chunks, thoughts []string
+	result := collectStream(startStream(t.Context(), parallelworks.NewClient(srv.URL), "model", nil, nil, "", ""),
+		func(s string) { chunks = append(chunks, s) },
+		func(s string) { thoughts = append(thoughts, s) },
+		nil)
+	require.NoError(t, result.Err)
+	require.Equal(t, "answer", result.Content)
+	require.Equal(t, "let me think", result.Reasoning)
+	require.Equal(t, []string{"answer"}, chunks)
+	require.Equal(t, []string{"let me ", "think"}, thoughts)
+}
+
+func TestToAgentChatMessagesEchoesReasoningContent(t *testing.T) {
+	reasoning := "why"
+	out := marshalMessages(t, []parallelworks.ChatMessage{
+		{Role: "assistant", Content: "x", ReasoningContent: &reasoning},
+		{Role: "assistant", Content: "y"},
+	})
+	require.Contains(t, out, `"reasoning_content":"why"`)
+	require.Equal(t, 1, strings.Count(out, "reasoning_content"))
 }

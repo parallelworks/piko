@@ -13,9 +13,11 @@ import (
 )
 
 var (
-	mdRenderer      *glamour.TermRenderer
-	mdRendererWidth int
-	mdDark          bool
+	mdRenderer            *glamour.TermRenderer
+	mdRendererWidth       int
+	thinkingRenderer      *glamour.TermRenderer
+	thinkingRendererWidth int
+	mdDark                bool
 )
 
 // trailingPad strips glamour's per-line padding (individually ANSI-wrapped spaces that bleed into adjacent printed lines).
@@ -80,6 +82,34 @@ func markdownStyle(dark bool) ansi.StyleConfig {
 	return cfg
 }
 
+func thinkingMarkdownStyle(dark bool) ansi.StyleConfig {
+	cfg := markdownStyle(dark)
+	gray := "8"
+	italic := true
+	mute := func(p *ansi.StylePrimitive) {
+		p.Color = &gray
+		p.BackgroundColor = nil
+	}
+	for _, b := range []*ansi.StyleBlock{
+		&cfg.Document, &cfg.BlockQuote, &cfg.Paragraph, &cfg.List.StyleBlock, &cfg.Heading,
+		&cfg.H1, &cfg.H2, &cfg.H3, &cfg.H4, &cfg.H5, &cfg.H6, &cfg.Code, &cfg.CodeBlock.StyleBlock,
+		&cfg.Table.StyleBlock, &cfg.DefinitionList, &cfg.HTMLBlock, &cfg.HTMLSpan,
+	} {
+		mute(&b.StylePrimitive)
+	}
+	for _, p := range []*ansi.StylePrimitive{
+		&cfg.Text, &cfg.Strikethrough, &cfg.Emph, &cfg.Strong, &cfg.HorizontalRule, &cfg.Item,
+		&cfg.Enumeration, &cfg.Task.StylePrimitive, &cfg.Link, &cfg.LinkText, &cfg.Image, &cfg.ImageText,
+		&cfg.DefinitionTerm, &cfg.DefinitionDescription,
+	} {
+		mute(p)
+	}
+	cfg.Document.Italic = &italic
+	cfg.CodeBlock.Theme = ""
+	cfg.CodeBlock.Chroma = nil
+	return cfg
+}
+
 // codeBlockGutter is the left indent glamour gives fenced code blocks.
 const codeBlockGutter = 2
 
@@ -87,8 +117,23 @@ func getMarkdownRenderer(width int) *glamour.TermRenderer {
 	if mdRenderer != nil && mdRendererWidth == width {
 		return mdRenderer
 	}
+	mdRenderer = newRenderer(markdownStyle(mdDark), width)
+	mdRendererWidth = width
+	return mdRenderer
+}
+
+func getThinkingRenderer(width int) *glamour.TermRenderer {
+	if thinkingRenderer != nil && thinkingRendererWidth == width {
+		return thinkingRenderer
+	}
+	thinkingRenderer = newRenderer(thinkingMarkdownStyle(mdDark), width)
+	thinkingRendererWidth = width
+	return thinkingRenderer
+}
+
+func newRenderer(style ansi.StyleConfig, width int) *glamour.TermRenderer {
 	r, err := glamour.NewTermRenderer(
-		glamour.WithStyles(markdownStyle(mdDark)),
+		glamour.WithStyles(style),
 		glamour.WithWordWrap(width),
 		// Models separate lines with single newlines expecting them to show;
 		// CommonMark soft breaks would join those lines into one paragraph.
@@ -97,8 +142,6 @@ func getMarkdownRenderer(width int) *glamour.TermRenderer {
 	if err != nil {
 		return nil
 	}
-	mdRenderer = r
-	mdRendererWidth = width
 	return r
 }
 
@@ -115,23 +158,40 @@ var (
 // RenderMarkdown renders markdown content to styled terminal text, memoized
 // per width.
 func RenderMarkdown(content string, width int) string {
+	return renderCached(content, width, func() string { return renderMarkdownUncached(content, width) })
+}
+
+// RenderThinking renders the model's reasoning as muted markdown, memoized
+// per width.
+func RenderThinking(content string, width int) string {
+	return renderCached("\x00thinking\x00"+content, width, func() string { return renderThinkingUncached(content, width) })
+}
+
+func renderCached(key string, width int, render func() string) string {
 	if width != mdCacheWidth {
 		mdCache = map[string]string{}
 		mdCacheWidth = width
 	}
-	if out, ok := mdCache[content]; ok {
+	if out, ok := mdCache[key]; ok {
 		return out
 	}
-	out := renderMarkdownUncached(content, width)
+	out := render()
 	if len(mdCache) >= mdCacheCap {
 		mdCache = map[string]string{}
 	}
-	mdCache[content] = out
+	mdCache[key] = out
 	return out
 }
 
 func renderMarkdownUncached(content string, width int) string {
-	r := getMarkdownRenderer(width)
+	return renderWith(getMarkdownRenderer(width), content, width)
+}
+
+func renderThinkingUncached(content string, width int) string {
+	return renderWith(getThinkingRenderer(width), content, width)
+}
+
+func renderWith(r *glamour.TermRenderer, content string, width int) string {
 	if r == nil {
 		return content
 	}

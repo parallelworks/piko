@@ -16,11 +16,16 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+type turnTransport struct {
+	responses bool
+	summary   bool
+}
+
 // startTurnStream picks the transport for a model: native Responses when the
 // gateway advertises support for it, chat completions otherwise.
-func startTurnStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, useResponses bool, opts ...parallelworks.StreamOption) <-chan streamEvent {
-	if useResponses {
-		return startResponsesStream(ctx, client, model, messages, tools, allocation, effort, opts...)
+func startTurnStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, transport turnTransport, opts ...parallelworks.StreamOption) <-chan streamEvent {
+	if transport.responses {
+		return startResponsesStream(ctx, client, model, messages, tools, allocation, effort, transport.summary, opts...)
 	}
 	return startStream(ctx, client, model, messages, tools, allocation, effort, opts...)
 }
@@ -30,7 +35,7 @@ func startTurnStream(ctx context.Context, client *parallelworks.Client, model st
 // instructions. Assistant turns that carry raw Responses output items
 // (reasoning with encrypted_content, function calls) are replayed verbatim so
 // reasoning context survives across turns despite store=false.
-func buildResponsesRequest(model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, effort string) responses.ResponseNewParams {
+func buildResponsesRequest(model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, effort string, summary bool) responses.ResponseNewParams {
 	var instructions []string
 	input := make(responses.ResponseInputParam, 0, len(messages))
 
@@ -85,7 +90,10 @@ func buildResponsesRequest(model string, messages []parallelworks.ChatMessage, t
 		req.Instructions = param.NewOpt(joined)
 	}
 	if effort != "" {
-		req.Reasoning = shared.ReasoningParam{Effort: shared.ReasoningEffort(effort)}
+		req.Reasoning.Effort = shared.ReasoningEffort(effort)
+	}
+	if summary {
+		req.Reasoning.Summary = shared.ReasoningSummaryAuto
 	}
 
 	if len(tools) > 0 {
@@ -271,13 +279,13 @@ func forEachChatContentPart(content any, onText func(string), onImageURL func(st
 	}
 }
 
-func startResponsesStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, opts ...parallelworks.StreamOption) <-chan streamEvent {
+func startResponsesStream(ctx context.Context, client *parallelworks.Client, model string, messages []parallelworks.ChatMessage, tools []parallelworks.Tool, allocation, effort string, summary bool, opts ...parallelworks.StreamOption) <-chan streamEvent {
 	ch := make(chan streamEvent, 64)
 
 	go func() {
 		defer close(ch)
 
-		req := buildResponsesRequest(model, messages, tools, effort)
+		req := buildResponsesRequest(model, messages, tools, effort, summary)
 		jsonBody, err := marshalResponsesRequest(req)
 		if err != nil {
 			ch <- streamEvent{Err: fmt.Errorf("marshal request: %w", err)}
@@ -340,6 +348,7 @@ func marshalResponsesRequest(req responses.ResponseNewParams) ([]byte, error) {
 func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	reasoningParts := 0
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		data, ok := bytes.CutPrefix(line, []byte("data: "))
@@ -359,7 +368,22 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 				ch <- streamEvent{Content: event.Delta}
 			}
 
+		case "response.reasoning_summary_part.added":
+			reasoningParts++
+			if reasoningParts > 1 {
+				ch <- streamEvent{Reasoning: "\n\n"}
+			}
+
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+			if event.Delta != "" {
+				ch <- streamEvent{Reasoning: event.Delta}
+			}
+
 		case "response.output_item.added":
+			if event.Item.Type == "reasoning" {
+				ch <- streamEvent{ThinkingStarted: true}
+				continue
+			}
 			if event.Item.Type != "function_call" {
 				continue
 			}

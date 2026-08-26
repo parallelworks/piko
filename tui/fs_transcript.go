@@ -282,6 +282,66 @@ func (a *assistantItem) render(int) []string {
 	return append(out, strings.Split(body, "\n")...)
 }
 
+type thinkingItem struct {
+	raw       string
+	rendered  string
+	streaming bool
+	started   time.Time
+	duration  time.Duration
+	collapsed bool
+}
+
+const thinkingIndent = 4
+
+func (t *thinkingItem) setCollapsed(v bool)  { t.collapsed = v }
+func (t *thinkingItem) isCollapsed() bool    { return t.collapsed }
+func (t *thinkingItem) canCollapse(int) bool { return !t.streaming }
+
+func (t *thinkingItem) render(width int) []string {
+	if t.streaming {
+		return t.body(width)
+	}
+	out := []string{"  " + thinkingStyle.Render("∴ "+t.label())}
+	if t.collapsed {
+		return out
+	}
+	return append(out, t.body(width)...)
+}
+
+func (t *thinkingItem) body(width int) []string {
+	indent := strings.Repeat(" ", thinkingIndent)
+	if t.rendered != "" {
+		lines := strings.Split(t.rendered, "\n")
+		for i, line := range lines {
+			lines[i] = indent + line
+		}
+		return lines
+	}
+	raw := strings.TrimSpace(t.raw)
+	if raw == "" {
+		return nil
+	}
+	return styledLines(thinkingStyle, indent, ansi.Wrap(raw, max(width-thinkingIndent, 1), ""))
+}
+
+func (t *thinkingItem) label() string {
+	if t.duration > 0 {
+		return "Thought for " + formatThinkingDuration(t.duration)
+	}
+	return "Thinking"
+}
+
+func formatThinkingDuration(d time.Duration) string {
+	d = d.Round(time.Second)
+	if d < time.Second {
+		return "<1s"
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
+}
+
 // turnHeaderItem opens the assistant's section of a turn whose first visible
 // action is a tool call, so tool blocks never read as part of the user's
 // message above them.

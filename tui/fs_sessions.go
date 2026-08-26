@@ -18,6 +18,7 @@ type agentSession struct {
 
 	items     []transcriptItem
 	streaming *assistantItem
+	thinking  *thinkingItem
 	lastTool  *toolItem
 	collapse  collapseChoices // the user's expand/collapse choices, by tool-call ordinal
 
@@ -26,6 +27,7 @@ type agentSession struct {
 	compaction    *compactItem
 	compactCancel context.CancelFunc
 	turnStart     time.Time
+	requestStart  time.Time
 	turnWord      string // status word for the current turn, picked once at turn start
 	queued        []string
 	draft         string // composer text typed while this session was viewed

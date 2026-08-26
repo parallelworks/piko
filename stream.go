@@ -24,6 +24,8 @@ const effortDroppedPrefix = "dropped:"
 // StreamResult holds the accumulated result of a single streaming turn.
 type StreamResult struct {
 	Content   string
+	Reasoning string
+	Thinking  bool
 	ToolCalls []parallelworks.ToolCall
 	Usage     *parallelworks.Usage
 	// Raw Responses API output items for cross-turn reasoning replay
@@ -37,7 +39,9 @@ type StreamResult struct {
 // streamEvent is a single event emitted from the SSE goroutine.
 type streamEvent struct {
 	// Text content delta
-	Content string
+	Content         string
+	Reasoning       string
+	ThinkingStarted bool
 	// Tool call deltas (index-keyed)
 	ToolCallDeltas []parallelworks.ToolCall
 	// Usage stats (final chunk only)
@@ -69,10 +73,11 @@ type streamOptions struct {
 
 // agentChatMessage is a simplified message type for serialization.
 type agentChatMessage struct {
-	Role       string                   `json:"role"`
-	Content    any                      `json:"content,omitempty"`
-	ToolCalls  []parallelworks.ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID *string                  `json:"tool_call_id,omitempty"`
+	Role             string                   `json:"role"`
+	Content          any                      `json:"content,omitempty"`
+	ReasoningContent *string                  `json:"reasoning_content,omitempty"`
+	ToolCalls        []parallelworks.ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       *string                  `json:"tool_call_id,omitempty"`
 }
 
 // contentPart is one element of a multimodal message content array, in
@@ -110,10 +115,11 @@ func toAgentChatMessages(messages []parallelworks.ChatMessage) []agentChatMessag
 			}
 		}
 		simpleMessages[i] = agentChatMessage{
-			Role:       msg.Role,
-			Content:    content,
-			ToolCalls:  msg.ToolCalls,
-			ToolCallID: msg.ToolCallID,
+			Role:             msg.Role,
+			Content:          content,
+			ReasoningContent: msg.ReasoningContent,
+			ToolCalls:        msg.ToolCalls,
+			ToolCallID:       msg.ToolCallID,
 		}
 	}
 	return simpleMessages
@@ -225,6 +231,9 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 							evt.Content = v
 						}
 					}
+					if choice.Delta.ReasoningContent != nil {
+						evt.Reasoning = *choice.Delta.ReasoningContent
+					}
 					// Tool call deltas
 					if len(choice.Delta.ToolCalls) > 0 {
 						log.Debug().Int("toolCalls", len(choice.Delta.ToolCalls)).Msg("pw code: tool call delta received")
@@ -319,15 +328,16 @@ func (a *toolCallAccumulator) Complete() []parallelworks.ToolCall {
 }
 
 // collectStream reads from the event channel and accumulates the full result.
-// It calls onContent for each text chunk (for live display).
+// It calls onContent for each text chunk and onReasoning for each thinking
+// chunk (for live display).
 // onProgress, when set, fires for every event received, including tool-call
 // argument deltas and reasoning-only events that produce no text. A delegated
 // turn's stall watchdog rides on it, so a request that is streaming something
 // the user cannot see still reads as progress rather than silence.
-func collectStream(ch <-chan streamEvent, onContent func(string), onProgress func()) StreamResult {
+func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), onProgress func()) StreamResult {
 	acc := newToolCallAccumulator()
 	var result StreamResult
-	var contentBuf bytes.Buffer
+	var contentBuf, reasoningBuf bytes.Buffer
 
 	for evt := range ch {
 		if onProgress != nil {
@@ -339,6 +349,14 @@ func collectStream(ch <-chan streamEvent, onContent func(string), onProgress fun
 		}
 		if evt.Done {
 			break
+		}
+
+		if evt.ThinkingStarted || evt.Reasoning != "" {
+			result.Thinking = true
+			reasoningBuf.WriteString(evt.Reasoning)
+			if onReasoning != nil {
+				onReasoning(evt.Reasoning)
+			}
 		}
 
 		if evt.Content != "" {
@@ -364,6 +382,7 @@ func collectStream(ch <-chan streamEvent, onContent func(string), onProgress fun
 	}
 
 	result.Content = contentBuf.String()
+	result.Reasoning = reasoningBuf.String()
 	result.ToolCalls = acc.Complete()
 	return result
 }

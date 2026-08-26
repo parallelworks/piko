@@ -44,6 +44,7 @@ type Agent struct {
 	effort        string     // reasoning effort sent with requests; empty = provider default
 	effortDropped bool       // the current model rejected the configured effort; stop sending it
 	appliedEffort string     // the gateway's applied-effort report for the last turn
+	summaryDenied bool
 	allocation    string
 	workspace     string
 	addDirs       []string
@@ -124,6 +125,7 @@ type Agent struct {
 	onStreamProgress func()            // every stream event, rendered or not; feeds a child's stall watchdog
 	onNotice         func(string)      // harness diagnostics; nil falls back onto onContent
 	onRetract        func(string) bool // takes streamed text back off the surface; nil = cannot be taken back
+	onReasoning      func(string)
 	onToolStart      func(name string, args string)
 	onToolEnd        func(name, args, result string, isError bool)
 	confirmDangerous func(command, reason string) (allowed bool, feedback string)
@@ -243,6 +245,7 @@ type AgentConfig struct {
 	MCPConfigPath          string // settings file the MCP servers came from (for /mcp display)
 
 	OnContent        func(string)
+	OnReasoning      func(string)
 	OnNotice         func(string)               // harness diagnostics (retry/stop/auth); nil falls back onto OnContent
 	OnRetract        func(streamed string) bool // takes streamed text back off the surface; nil = cannot be taken back
 	OnToolStart      func(name string, args string)
@@ -290,6 +293,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		skillRuntime:           skillRuntime,
 		disableSkillShell:      cfg.DisableSkillShell,
 		onContent:              cfg.OnContent,
+		onReasoning:            cfg.OnReasoning,
 		onNotice:               cfg.OnNotice,
 		onRetract:              cfg.OnRetract,
 		onToolStart:            cfg.OnToolStart,
@@ -1140,34 +1144,44 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 	dropTools := a.iterations == 1 && !a.toolsDisabled() && len(toolDefs) > 0 && a.modelToolCallingMode() != "emulated"
 	effort := a.requestEffort()
 
+	transport := a.turnTransport(ctx)
+
 	type attempt struct {
-		msgs   []parallelworks.ChatMessage
-		tools  []parallelworks.Tool
-		effort string
-		notice string
-		latch  func()
+		msgs    []parallelworks.ChatMessage
+		tools   []parallelworks.Tool
+		effort  string
+		summary bool
+		notice  string
+		latch   func()
 	}
 	var attempts []attempt
 	// On the Responses transport, replayed reasoning items are the most likely
 	// 400 cause (e.g. items produced by a different model); retry without them
 	// first, and keep them stripped in the later fallbacks so a combined
 	// failure (reasoning + tools) is still salvageable.
-	if a.modelUsesResponses(ctx) && hasResponsesOutput(outgoing) {
-		attempts = append(attempts, attempt{withoutResponsesOutput(outgoing), toolDefs, effort,
+	if transport.responses && hasResponsesOutput(outgoing) {
+		attempts = append(attempts, attempt{withoutResponsesOutput(outgoing), toolDefs, effort, transport.summary,
 			"*Retrying without cached reasoning...*\n\n",
 			func() { a.clearResponsesOutput() }})
 		outgoing = withoutResponsesOutput(outgoing)
+	}
+	// OpenAI rejects reasoning summaries for unverified organizations, and a
+	// non-reasoning model rejects the reasoning block outright.
+	if transport.summary {
+		attempts = append(attempts, attempt{outgoing, toolDefs, effort, false,
+			"*Retrying without reasoning summaries...*\n\n",
+			func() { a.setSummaryDenied() }})
 	}
 	// Backstop for models the capability catalog doesn't cover (or covers
 	// stalely): an unsupported level surfaces as a 400, and dropping effort
 	// before tools keeps a working shape for models that never accepted it.
 	if effort != "" {
-		attempts = append(attempts, attempt{outgoing, toolDefs, "",
+		attempts = append(attempts, attempt{outgoing, toolDefs, "", false,
 			fmt.Sprintf("*Retrying without reasoning effort %q...*\n\n", effort),
 			func() { a.setEffortDropped() }})
 	}
 	if dropTools {
-		attempts = append(attempts, attempt{outgoing, nil, "",
+		attempts = append(attempts, attempt{outgoing, nil, "", false,
 			"*Tool calling failed for this model. Retrying in chat-only mode...*\n\n",
 			func() {
 				a.setToolsDisabled(true)
@@ -1181,7 +1195,7 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 		}
 		emit.notice(at.notice)
 		retry := collectStreamWithRetry(ctx, func() <-chan streamEvent {
-			return startTurnStream(ctx, a.currentClient(), a.Model(), at.msgs, at.tools, a.Allocation(), at.effort, a.modelUsesResponses(ctx))
+			return startTurnStream(ctx, a.currentClient(), a.Model(), at.msgs, at.tools, a.Allocation(), at.effort, turnTransport{responses: transport.responses, summary: at.summary})
 		}, emit, retryState)
 		if retry.Err == nil {
 			at.latch()
@@ -1346,7 +1360,7 @@ func streamResultHasOutput(result StreamResult) bool {
 // returned for the caller to preserve.
 func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent, emit turnEmitter, retryState *streamRetryState) StreamResult {
 	for {
-		result := collectStream(start(), emit.onChunk, emit.onProgress)
+		result := collectStream(start(), emit.onChunk, emit.onReasoning, emit.onProgress)
 		if ctx.Err() != nil {
 			result.Err = ctx.Err()
 			return result
@@ -1355,8 +1369,10 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			return result
 		}
 		partial := streamResultHasOutput(result)
-		if partial && !emit.retract(result.Content) {
-			return result
+		if partial || result.Thinking {
+			if !emit.retract(result.Content) && partial {
+				return result
+			}
 		}
 		if retryState.onDiscard != nil {
 			retryState.onDiscard(result)
@@ -1404,6 +1420,13 @@ func (a *Agent) accountStreamUsage(model string, result StreamResult) {
 	})
 }
 
+func setReasoningContent(msg *parallelworks.ChatMessage, reasoning string) {
+	if strings.TrimSpace(reasoning) == "" {
+		return
+	}
+	msg.ReasoningContent = &reasoning
+}
+
 func interruptedAssistantContent(result StreamResult) string {
 	notice := "[Response interrupted by a connection error before completion.]"
 	if len(result.ToolCalls) > 0 {
@@ -1417,6 +1440,7 @@ func interruptedAssistantContent(result StreamResult) string {
 
 type turnEmitter struct {
 	onChunk     func(string)
+	onReasoning func(string)
 	onToolStart func(name, args string)
 	onToolEnd   func(name, args, result string, isError bool)
 	// onProgress fires for every stream event, including ones that render
@@ -1676,7 +1700,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			a.accountStreamUsage(requestModel, discarded)
 		}}
 		result := collectStreamWithRetry(ctx, func() <-chan streamEvent {
-			return startTurnStream(ctx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.modelUsesResponses(ctx))
+			return startTurnStream(ctx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.turnTransport(ctx))
 		}, emit, &retryState)
 
 		if result.Err != nil {
@@ -1684,6 +1708,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				acceptUserMessage()
 				partial := interruptedAssistantContent(result)
 				assistantMsg := parallelworks.ChatMessage{Role: "assistant", Content: partial}
+				setReasoningContent(&assistantMsg, result.Reasoning)
 				a.appendMessage(assistantMsg)
 				a.accountStreamUsage(requestModel, result)
 				emit.notice(fmt.Sprintf("\n*Response interrupted (%v). Partial output was preserved and marked incomplete; ask me to continue when the connection is stable.*\n", result.Err))
@@ -1765,6 +1790,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			Role:    "assistant",
 			Content: result.Content,
 		}
+		setReasoningContent(&assistantMsg, result.Reasoning)
 		if len(result.ToolCalls) > 0 && !finalizing {
 			assistantMsg.ToolCalls = result.ToolCalls
 		}
@@ -2208,6 +2234,7 @@ func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...tui.Im
 	a.interacted.Store(true)
 	return a.runTurn(ctx, userPrompt, turnEmitter{
 		onChunk:     a.onContent,
+		onReasoning: a.onReasoning,
 		onNotice:    a.onNotice,
 		onRetract:   a.onRetract,
 		onToolStart: a.onToolStart,
@@ -2270,6 +2297,7 @@ func (a *Agent) SetModel(model string) {
 	// A different model may accept the tools or effort the previous one rejected.
 	a.disableTools = a.disableToolsCfg
 	a.effortDropped = false
+	a.summaryDenied = false
 	a.appliedEffort = ""
 	a.modelMu.Unlock()
 	if changed {
@@ -2390,6 +2418,22 @@ func (a *Agent) setEffortDropped() {
 	a.modelMu.Lock()
 	a.effortDropped = true
 	a.modelMu.Unlock()
+}
+
+func (a *Agent) setSummaryDenied() {
+	a.modelMu.Lock()
+	a.summaryDenied = true
+	a.modelMu.Unlock()
+}
+
+// turnTransport resolves the request shape for the current model: the
+// Responses transport where the gateway advertises it, with reasoning
+// summaries requested there unless the provider already rejected them.
+func (a *Agent) turnTransport(ctx context.Context) turnTransport {
+	responses := a.modelUsesResponses(ctx)
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
+	return turnTransport{responses: responses, summary: responses && !a.summaryDenied}
 }
 
 // SaveEffortPreference persists the effort choice to user config, from the
@@ -2863,6 +2907,7 @@ func (a *Agent) Tools() *ToolRegistry {
 // AgentCallbacks holds callback functions for agent events.
 type AgentCallbacks struct {
 	OnContent   func(string)
+	OnReasoning func(string)
 	OnNotice    func(string)
 	OnRetract   func(streamed string) bool
 	OnToolStart func(name string, args string)
@@ -2874,6 +2919,7 @@ type AgentCallbacks struct {
 // SetCallbacks updates the agent's event callbacks.
 func (a *Agent) SetCallbacks(cb AgentCallbacks) {
 	a.onContent = cb.OnContent
+	a.onReasoning = cb.OnReasoning
 	a.onNotice = cb.OnNotice
 	a.onRetract = cb.OnRetract
 	a.onToolStart = cb.OnToolStart
@@ -3151,7 +3197,7 @@ func (a *Agent) providerUsageTarget(ctx context.Context) (providerUsageTarget, b
 // AgentStreamEvent is an event emitted during a streaming agent turn.
 // Matches tui.AgentEvent shape for interface compatibility.
 type AgentStreamEvent struct {
-	Type       string // "chunk", "notice", "warning", "tool_start", "tool_end", "done", "error", "subagent_start", "subagent_action", "subagent_end"
+	Type       string // "chunk", "reasoning", "notice", "warning", "tool_start", "tool_end", "done", "error", "subagent_start", "subagent_action", "subagent_end"
 	Content    string
 	Name       string
 	Args       string
@@ -3378,6 +3424,9 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 		emit := turnEmitter{
 			onChunk: func(chunk string) {
 				send(AgentStreamEvent{Type: "chunk", Content: chunk})
+			},
+			onReasoning: func(chunk string) {
+				send(AgentStreamEvent{Type: "reasoning", Content: chunk})
 			},
 			onNotice: func(notice string) {
 				send(AgentStreamEvent{Type: "notice", Content: notice})
@@ -3896,6 +3945,9 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 			text, fromMain := splitMainMarker(text)
 			items = append(items, tui.HistoryItem{Kind: "user", Text: text, FromMain: fromMain})
 		case "assistant":
+			if msg.ReasoningContent != nil && strings.TrimSpace(*msg.ReasoningContent) != "" {
+				items = append(items, tui.HistoryItem{Kind: "thinking", Text: *msg.ReasoningContent})
+			}
 			if text := contentText(msg.Content); strings.TrimSpace(text) != "" {
 				items = append(items, tui.HistoryItem{Kind: "assistant", Text: text})
 			}

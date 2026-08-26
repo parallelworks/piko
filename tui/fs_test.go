@@ -7401,3 +7401,259 @@ func TestForeignMessageAppendsUserItem(t *testing.T) {
 		t.Fatalf("last item = %#v, want a userItem carrying the peer's message", items[len(items)-1])
 	}
 }
+
+func TestFSThinkingStreamsThenFoldsWhenAnswerStarts(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	for _, chunk := range []string{"weighing ", "the options"} {
+		next, _ := m.Update(agentReasoningMsg{Content: chunk, Session: rootSessionID})
+		m = next.(FSModel)
+	}
+	th := m.cur().thinking
+	if th == nil || !th.streaming || th.raw != "weighing the options" {
+		t.Fatalf("thinking block not streaming: %+v", th)
+	}
+	if m.state != stateStreaming {
+		t.Fatalf("state = %v, want streaming while the model thinks", m.state)
+	}
+	ticked, _ := m.Update(fsBatchTickMsg{})
+	m = ticked.(FSModel)
+	transcript := strings.Join(m.plainFull, "\n")
+	if !strings.Contains(transcript, "weighing the options") {
+		t.Fatalf("streaming thinking not shown:\n%s", transcript)
+	}
+	if strings.Contains(transcript, "Thinking") {
+		t.Fatalf("a streaming block must not add a header under the activity line:\n%s", transcript)
+	}
+
+	next, _ := m.Update(agentStreamChunkMsg{Content: "the answer", Session: rootSessionID})
+	m = next.(FSModel)
+	ticked, _ = m.Update(fsBatchTickMsg{})
+	m = ticked.(FSModel)
+	if th.streaming || th.duration <= 0 {
+		t.Fatalf("thinking block not folded after the answer started: %+v", th)
+	}
+	transcript = strings.Join(m.plainFull, "\n")
+	if !strings.Contains(transcript, "Thought for") || !strings.Contains(transcript, "the answer") {
+		t.Fatalf("folded thinking header or answer missing:\n%s", transcript)
+	}
+	if strings.Contains(transcript, "weighing the options") {
+		t.Fatalf("folded thinking still shows its body:\n%s", transcript)
+	}
+
+	m.setVerbose(true)
+	m.rebuild()
+	if transcript := strings.Join(m.plainFull, "\n"); !strings.Contains(transcript, "weighing the options") {
+		t.Fatalf("ctrl+o did not expand the thinking body:\n%s", transcript)
+	}
+}
+
+func TestFSThinkingBlockPerRequest(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	next, _ := m.Update(agentReasoningMsg{Content: "first request"})
+	m = next.(FSModel)
+	next, _ = m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"ls"}`})
+	m = next.(FSModel)
+	if m.cur().thinking != nil {
+		t.Fatal("tool start did not close the request's thinking block")
+	}
+	next, _ = m.Update(agentToolEndMsg{Name: "Bash", Result: "ok"})
+	m = next.(FSModel)
+	next, _ = m.Update(agentReasoningMsg{Content: "second request"})
+	m = next.(FSModel)
+
+	var blocks []*thinkingItem
+	for _, it := range m.cur().items {
+		if th, ok := it.(*thinkingItem); ok {
+			blocks = append(blocks, th)
+		}
+	}
+	if len(blocks) != 2 || blocks[0].streaming || !blocks[1].streaming {
+		t.Fatalf("want a folded block then a streaming one, got %+v", blocks)
+	}
+}
+
+func TestFSRetractDropsThinking(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	next, _ := m.Update(agentReasoningMsg{Content: "half a thought"})
+	m = next.(FSModel)
+	next, _ = m.Update(agentStreamChunkMsg{Content: "half an ans"})
+	m = next.(FSModel)
+	retracted, _ := m.Update(agentRetractMsg{})
+	m = retracted.(FSModel)
+
+	if m.cur().thinking != nil {
+		t.Fatalf("interrupted thinking left in flight: %+v", m.cur().thinking)
+	}
+	for _, it := range m.cur().items {
+		if th, ok := it.(*thinkingItem); ok {
+			t.Fatalf("interrupted thinking left a transcript item: %q", th.raw)
+		}
+	}
+}
+
+func TestFSSeedHistoryRendersThinkingFolded(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.seedHistory([]HistoryItem{
+		{Kind: "user", Text: "why?"},
+		{Kind: "thinking", Text: "because of the invariant"},
+		{Kind: "assistant", Text: "Because."},
+	})
+	m.rebuild()
+
+	transcript := strings.Join(m.plainFull, "\n")
+	if !strings.Contains(transcript, "Thinking") || !strings.Contains(transcript, "Because.") {
+		t.Fatalf("resumed thinking header or answer missing:\n%s", transcript)
+	}
+	if strings.Contains(transcript, "because of the invariant") {
+		t.Fatalf("resumed thinking should start folded:\n%s", transcript)
+	}
+
+	m.setVerbose(true)
+	m.rebuild()
+	if transcript := strings.Join(m.plainFull, "\n"); !strings.Contains(transcript, "because of the invariant") {
+		t.Fatalf("ctrl+o did not expand the resumed thinking:\n%s", transcript)
+	}
+}
+
+func TestReadNextAgentEventMapsReasoning(t *testing.T) {
+	ch := make(chan any, 1)
+	ch <- testStreamEvent{typ: "reasoning", content: "hmm"}
+	msg, ok := readNextAgentEvent(ch, rootSessionID)().(agentReasoningMsg)
+	if !ok || msg.Content != "hmm" || msg.Session != rootSessionID {
+		t.Fatalf("reasoning event mapped to %#v", msg)
+	}
+}
+
+type testStreamEvent struct {
+	typ     string
+	content string
+}
+
+func (e testStreamEvent) GetType() string      { return e.typ }
+func (e testStreamEvent) GetContent() string   { return e.content }
+func (e testStreamEvent) GetName() string      { return "" }
+func (e testStreamEvent) GetArgs() string      { return "" }
+func (e testStreamEvent) GetResult() string    { return "" }
+func (e testStreamEvent) GetIsError() bool     { return false }
+func (e testStreamEvent) GetIters() int        { return 0 }
+func (e testStreamEvent) GetID() string        { return "" }
+func (e testStreamEvent) GetBackground() bool  { return false }
+func (e testStreamEvent) GetColor() string     { return "" }
+func (e testStreamEvent) GetAgentType() string { return "" }
+func (e testStreamEvent) GetInterim() bool     { return false }
+func (e testStreamEvent) GetStartLine() int    { return 0 }
+
+func TestFSThinkingDurationCountsFromRequestStart(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+	m.cur().requestStart = time.Now().Add(-5 * time.Second)
+
+	next, _ := m.Update(agentReasoningMsg{Content: "summary arriving in a burst"})
+	m = next.(FSModel)
+	th := m.cur().thinking
+	_, _ = m.Update(agentStreamChunkMsg{Content: "the answer"})
+
+	if th.duration < 5*time.Second {
+		t.Fatalf("duration = %v, want at least the wait since the request started", th.duration)
+	}
+	if got := th.label(); !strings.HasPrefix(got, "Thought for 5s") {
+		t.Fatalf("label = %q", got)
+	}
+}
+
+func TestFSThinkingOpensBeforeAnySummaryText(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	next, _ := m.Update(agentReasoningMsg{Content: ""})
+	m = next.(FSModel)
+	th := m.cur().thinking
+	if th == nil || !th.streaming {
+		t.Fatalf("empty reasoning signal did not open a thinking block: %+v", th)
+	}
+	if lines := th.render(76); len(lines) != 0 {
+		t.Fatalf("an open block with no summary yet must render nothing, got %q", lines)
+	}
+	before := len(m.plainFull)
+	m.rebuild()
+	if len(m.plainFull) != before {
+		t.Fatalf("an empty block changed the transcript height from %d to %d", before, len(m.plainFull))
+	}
+
+	next, _ = m.Update(agentReasoningMsg{Content: "the summary"})
+	m = next.(FSModel)
+	if m.cur().thinking != th || th.raw != "the summary" {
+		t.Fatalf("summary text did not land in the open block: %+v", m.cur().thinking)
+	}
+	if lines := th.render(76); len(lines) != 1 || !strings.Contains(ansi.Strip(lines[0]), "the summary") {
+		t.Fatalf("streaming block should show only its body, got %q", lines)
+	}
+
+	_, _ = m.Update(agentStreamChunkMsg{Content: "the answer"})
+	if th.streaming || !strings.HasPrefix(th.label(), "Thought for") {
+		t.Fatalf("block did not fold when the answer started: %+v", th)
+	}
+}
+
+func TestFSThinkingRendersMarkdown(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	next, _ := m.Update(agentReasoningMsg{Content: "**Formulating** a plan"})
+	m = next.(FSModel)
+	ticked, _ := m.Update(fsBatchTickMsg{})
+	m = ticked.(FSModel)
+	transcript := strings.Join(m.plainFull, "\n")
+	if !strings.Contains(transcript, "Formulating a plan") || strings.Contains(transcript, "**") {
+		t.Fatalf("streaming reasoning should render its markdown:\n%s", transcript)
+	}
+
+	next, _ = m.Update(agentStreamChunkMsg{Content: "the answer"})
+	m = next.(FSModel)
+	m.setVerbose(true)
+	m.rebuild()
+	transcript = strings.Join(m.plainFull, "\n")
+	if !strings.Contains(transcript, "Formulating a plan") || strings.Contains(transcript, "**") {
+		t.Fatalf("folded reasoning should keep its rendered markdown:\n%s", transcript)
+	}
+
+	m = NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.seedHistory([]HistoryItem{{Kind: "thinking", Text: "**Mapping** the units"}})
+	m.setVerbose(true)
+	m.rebuild()
+	if transcript := strings.Join(m.plainFull, "\n"); !strings.Contains(transcript, "Mapping the units") || strings.Contains(transcript, "**") {
+		t.Fatalf("resumed reasoning should render its markdown:\n%s", transcript)
+	}
+}

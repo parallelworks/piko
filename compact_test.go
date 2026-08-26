@@ -1337,3 +1337,11 @@ func TestWindowDerivedCompactionBudgets(t *testing.T) {
 		t.Errorf("a short history should clamp the tail to half of itself: got %d, want %d", got, half)
 	}
 }
+
+func TestEstimateMessagesTokensIncludesReasoningContent(t *testing.T) {
+	reasoning := strings.Repeat("x", 8_000)
+	messages := []parallelworks.ChatMessage{{Role: "assistant", Content: "ok", ReasoningContent: &reasoning}}
+	if got := estimateMessagesTokens(messages); got < 2_000 {
+		t.Errorf("estimate = %d, want at least the reasoning size", got)
+	}
+}

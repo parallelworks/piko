@@ -13,7 +13,7 @@ import (
 // CompactMessages) for prompt hooks.
 func completeOnce(ctx context.Context, client *parallelworks.Client, model, allocation string, useResponses bool, prompt string) (string, error) {
 	messages := []parallelworks.ChatMessage{{Role: "user", Content: prompt}}
-	result := collectStream(startTurnStream(ctx, client, model, messages, nil, allocation, "", useResponses), nil, nil)
+	result := collectStream(startTurnStream(ctx, client, model, messages, nil, allocation, "", turnTransport{responses: useResponses}), nil, nil, nil)
 	if result.Err != nil {
 		return "", result.Err
 	}

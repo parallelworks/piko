@@ -1383,9 +1383,10 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		}
 		ls.emit(ev)
 		// Usage, iterations, mode, and tool state only move at request
-		// boundaries, and every boundary produces a non-chunk event; chunks are
-		// the one high-frequency type, so they alone skip the state diff.
-		if m.Type != "chunk" {
+		// boundaries, and every boundary produces a non-chunk event; chunks and
+		// reasoning deltas are the high-frequency types, so they alone skip the
+		// state diff.
+		if m.Type != "chunk" && m.Type != "reasoning" {
 			ls.maybeEmitState()
 		}
 	case tui.ConfirmRequestMsg:

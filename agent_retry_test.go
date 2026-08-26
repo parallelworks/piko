@@ -718,3 +718,84 @@ func TestRunTurnPreservesPartialAfterExhaustingUpstreamRetries(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, contentText(messages[len(messages)-1].Content), "as far as I got")
 }
+
+func TestCollectStreamWithRetryRetractsReasoningOnlyPartial(t *testing.T) {
+	withoutRetryDelay(t)
+
+	retryState := streamRetryState{}
+	attempts, retracted := 0, 0
+	var thoughts []string
+	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+		attempts++
+		ch := make(chan streamEvent, 3)
+		if attempts == 1 {
+			ch <- streamEvent{Reasoning: "half a thought"}
+			ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+		} else {
+			ch <- streamEvent{Reasoning: "a whole thought"}
+			ch <- streamEvent{Content: "answer"}
+			ch <- streamEvent{Done: true}
+		}
+		close(ch)
+		return ch
+	}, turnEmitter{
+		onReasoning: func(s string) { thoughts = append(thoughts, s) },
+		onRetract:   func(string) bool { retracted++; return true },
+	}, &retryState)
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, "answer", result.Content)
+	assert.Equal(t, "a whole thought", result.Reasoning)
+	assert.Equal(t, 2, attempts)
+	assert.Equal(t, 1, retracted)
+	assert.Equal(t, []string{"half a thought", "a whole thought"}, thoughts)
+}
+
+func TestCollectStreamWithRetryReplaysReasoningOnlyPartialWithoutRetract(t *testing.T) {
+	withoutRetryDelay(t)
+
+	retryState := streamRetryState{}
+	attempts := 0
+	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+		attempts++
+		ch := make(chan streamEvent, 3)
+		if attempts == 1 {
+			ch <- streamEvent{Reasoning: "half a thought"}
+			ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+		} else {
+			ch <- streamEvent{Content: "answer"}
+			ch <- streamEvent{Done: true}
+		}
+		close(ch)
+		return ch
+	}, turnEmitter{}, &retryState)
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, "answer", result.Content)
+	assert.Equal(t, 2, attempts)
+}
+
+func TestCollectStreamWithRetryRetractsThinkingStartOnlyPartial(t *testing.T) {
+	withoutRetryDelay(t)
+
+	retryState := streamRetryState{}
+	attempts, retracted := 0, 0
+	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+		attempts++
+		ch := make(chan streamEvent, 3)
+		if attempts == 1 {
+			ch <- streamEvent{ThinkingStarted: true}
+			ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+		} else {
+			ch <- streamEvent{Content: "answer"}
+			ch <- streamEvent{Done: true}
+		}
+		close(ch)
+		return ch
+	}, turnEmitter{onRetract: func(string) bool { retracted++; return true }}, &retryState)
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, "answer", result.Content)
+	assert.Equal(t, 2, attempts)
+	assert.Equal(t, 1, retracted)
+}

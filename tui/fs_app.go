@@ -536,6 +536,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.failed = false
 		s.assistantOpen = false
 		s.producedText = false
+		s.requestStart = time.Now()
 		s.turnWord = randomActivityWord()
 		// A permission dialog or question can take the footer during the async gap
 		// between startTurn and this late start (a background child prompting).
@@ -574,6 +575,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.failed = false
 		s.assistantOpen = false
 		s.producedText = false
+		s.requestStart = time.Now()
 		s.turnWord = randomActivityWord()
 		if m.isActive(msg.Session) && !stateHoldsFooter(m.state) {
 			m.state = stateStreaming
@@ -647,6 +649,21 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		s.activity = "responding"
 		m.appendStreamTo(s, msg.Content)
+		if m.isActive(msg.Session) {
+			if !stateHoldsFooter(m.state) {
+				m.state = stateStreaming
+			}
+			return m, tea.Batch(m.armTick(), readNextAgentEvent(s.events, msg.Session))
+		}
+		return m, readNextAgentEvent(s.events, msg.Session)
+
+	case agentReasoningMsg:
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
+			return m, nil
+		}
+		s.activity = "thinking"
+		m.appendReasoningTo(s, msg.Content)
 		if m.isActive(msg.Session) {
 			if !stateHoldsFooter(m.state) {
 				m.state = stateStreaming
@@ -741,6 +758,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.lastTool.isError = msg.IsError || resultFailed(s.lastTool.name, msg.Result)
 			s.lastTool.done = true
 		}
+		s.requestStart = time.Now()
 		if m.isActive(msg.Session) {
 			m.rebuild()
 			return m, tea.Batch(m.repaintStrayWrites(), readNextAgentEvent(s.events, msg.Session))
@@ -1584,6 +1602,7 @@ func (m *FSModel) clearSelection() {
 // viewed session marks the markdown dirty (background text renders on
 // finalize or switch-in).
 func (m *FSModel) appendStreamTo(s *agentSession, chunk string) {
+	m.finalizeThinkingFor(s)
 	if s.streaming == nil {
 		s.streaming = &assistantItem{model: s.agent.Model(), streaming: true}
 		s.items = append(s.items, s.streaming)
@@ -1593,6 +1612,50 @@ func (m *FSModel) appendStreamTo(s *agentSession, chunk string) {
 	if s == m.cur() {
 		m.mdDirty = true
 	}
+}
+
+func (m *FSModel) appendReasoningTo(s *agentSession, chunk string) {
+	if s.thinking == nil || !s.thinking.streaming {
+		started := s.requestStart
+		if started.IsZero() {
+			started = time.Now()
+		}
+		s.thinking = &thinkingItem{streaming: true, started: started}
+		s.items = append(s.items, s.thinking)
+	}
+	s.thinking.raw += chunk
+	if s == m.cur() {
+		m.mdDirty = true
+	}
+}
+
+func (m *FSModel) finalizeThinkingFor(s *agentSession) {
+	if s.thinking == nil || !s.thinking.streaming {
+		return
+	}
+	s.thinking.streaming = false
+	s.thinking.duration = time.Since(s.thinking.started)
+	renderThinking(s.thinking, m.contentWidth())
+	s.requestStart = time.Now()
+}
+
+func renderThinking(t *thinkingItem, w int) {
+	raw := strings.TrimSpace(t.raw)
+	if raw == "" {
+		t.rendered = ""
+		return
+	}
+	w = max(w-thinkingIndent, 1)
+	if t.streaming {
+		t.rendered = renderThinkingUncached(raw, w)
+		return
+	}
+	t.rendered = RenderThinking(raw, w)
+}
+
+func (m *FSModel) closeThinkingFor(s *agentSession) {
+	m.finalizeThinkingFor(s)
+	s.thinking = nil
 }
 
 // renderAssistant (re)renders an assistant message's markdown at width w.
@@ -1613,8 +1676,12 @@ func renderAssistant(a *assistantItem, w int) {
 
 // refreshStreaming re-renders only the in-flight assistant message.
 func (m *FSModel) refreshStreaming() {
-	if m.cur().streaming != nil {
-		renderAssistant(m.cur().streaming, m.contentWidth())
+	s := m.cur()
+	if s.streaming != nil {
+		renderAssistant(s.streaming, m.contentWidth())
+	}
+	if s.thinking != nil && s.thinking.streaming {
+		renderThinking(s.thinking, m.contentWidth())
 	}
 }
 
@@ -1622,6 +1689,13 @@ func (m *FSModel) refreshStreaming() {
 // it, so a response the connection cut short leaves nothing behind for the
 // replacement to duplicate.
 func (m *FSModel) discardStreamingFor(s *agentSession) {
+	if s.thinking != nil {
+		s.items = dropItemFrom(s.items, s.thinking)
+		s.thinking = nil
+		if s == m.cur() {
+			m.mdDirty = true
+		}
+	}
 	if s.streaming == nil {
 		return
 	}
@@ -1636,6 +1710,7 @@ func (m *FSModel) discardStreamingFor(s *agentSession) {
 func (m *FSModel) finalizeStreaming() { m.finalizeStreamingFor(m.cur()) }
 
 func (m *FSModel) finalizeStreamingFor(s *agentSession) {
+	m.closeThinkingFor(s)
 	if s.streaming == nil {
 		return
 	}
@@ -1657,8 +1732,11 @@ func (m *FSModel) finalizeStreamingFor(s *agentSession) {
 func (m *FSModel) reflowMarkdown() {
 	w := m.contentWidth()
 	for _, it := range m.cur().items {
-		if a, ok := it.(*assistantItem); ok {
-			renderAssistant(a, w)
+		switch v := it.(type) {
+		case *assistantItem:
+			renderAssistant(v, w)
+		case *thinkingItem:
+			renderThinking(v, w)
 		}
 	}
 }
@@ -1731,11 +1809,14 @@ func (m *FSModel) setVerbose(v bool) {
 // line to its item index (-1 for separators).
 func renderItemLines(items []transcriptItem, width int) (lines []string, owners []int) {
 	for i, it := range items {
-		if i > 0 && !attachesUp(it) {
+		rendered := it.render(width)
+		if len(rendered) == 0 {
+			continue
+		}
+		if len(lines) > 0 && !attachesUp(it) {
 			lines = append(lines, "")
 			owners = append(owners, -1)
 		}
-		rendered := it.render(width)
 		lines = append(lines, rendered...)
 		for range rendered {
 			owners = append(owners, i)
@@ -2527,6 +2608,10 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				continue
 			}
 			out = append(out, &noticeItem{text: "  " + strings.ReplaceAll(it.Text, "\n", "\n  "), style: dimStyle})
+		case "thinking":
+			th := &thinkingItem{raw: it.Text}
+			renderThinking(th, width)
+			out = append(out, th)
 		case "assistant":
 			open = true
 			a := &assistantItem{model: model, raw: it.Text}

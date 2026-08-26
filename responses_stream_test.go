@@ -24,7 +24,7 @@ func marshalRoundTrip(t *testing.T, v any) map[string]any {
 // returns the decoded body, so tests assert on the actual wire shape.
 func requestJSON(t *testing.T, messages []parallelworks.ChatMessage, tools []parallelworks.Tool) map[string]any {
 	t.Helper()
-	body, err := marshalResponsesRequest(buildResponsesRequest("owner:prov/gpt-5", messages, tools, ""))
+	body, err := marshalResponsesRequest(buildResponsesRequest("owner:prov/gpt-5", messages, tools, "", false))
 	require.NoError(t, err)
 	var raw map[string]any
 	require.NoError(t, json.Unmarshal(body, &raw))
@@ -41,7 +41,7 @@ func inputItems(t *testing.T, raw map[string]any) []any {
 func TestBuildResponsesRequest_ReasoningEffort(t *testing.T) {
 	messages := []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}
 
-	body, err := marshalResponsesRequest(buildResponsesRequest("owner:prov/gpt-5", messages, nil, "xhigh"))
+	body, err := marshalResponsesRequest(buildResponsesRequest("owner:prov/gpt-5", messages, nil, "xhigh", false))
 	require.NoError(t, err)
 	var raw map[string]any
 	require.NoError(t, json.Unmarshal(body, &raw))
@@ -49,6 +49,21 @@ func TestBuildResponsesRequest_ReasoningEffort(t *testing.T) {
 
 	unset := requestJSON(t, messages, nil)
 	assert.NotContains(t, unset, "reasoning", "no effort must leave the provider default")
+}
+
+func TestBuildResponsesRequest_ReasoningSummary(t *testing.T) {
+	messages := []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}
+
+	reasoning := func(effort string, summary bool) any {
+		body, err := marshalResponsesRequest(buildResponsesRequest("owner:prov/gpt-5", messages, nil, effort, summary))
+		require.NoError(t, err)
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(body, &raw))
+		return raw["reasoning"]
+	}
+	assert.Equal(t, map[string]any{"summary": "auto"}, reasoning("", true))
+	assert.Equal(t, map[string]any{"effort": "high", "summary": "auto"}, reasoning("high", true))
+	assert.Nil(t, reasoning("", false))
 }
 
 func TestBuildResponsesRequest_SystemToInstructions(t *testing.T) {
@@ -260,7 +275,7 @@ func collectSSE(t *testing.T, sse string) StreamResult {
 		defer close(ch)
 		readResponsesStream(strings.NewReader(sse), ch)
 	}()
-	return collectStream(ch, nil, nil)
+	return collectStream(ch, nil, nil, nil)
 }
 
 func TestReadResponsesStream_TextAndUsage(t *testing.T) {
@@ -345,7 +360,7 @@ func TestReadResponsesStream_ReadError(t *testing.T) {
 		defer close(ch)
 		readResponsesStream(errorReader{err: io.ErrUnexpectedEOF}, ch)
 	}()
-	result := collectStream(ch, nil, nil)
+	result := collectStream(ch, nil, nil, nil)
 
 	require.ErrorIs(t, result.Err, io.ErrUnexpectedEOF)
 }
@@ -405,4 +420,50 @@ func TestReadResponsesStream_HousekeepingEventsIgnored(t *testing.T) {
 	require.NoError(t, result.Err)
 	assert.Empty(t, result.Content, "done/housekeeping events must not double-count content")
 	assert.Nil(t, result.Usage)
+}
+
+func TestReadResponsesStream_ReasoningDeltas(t *testing.T) {
+	result := collectSSE(t, strings.Join([]string{
+		`data: {"type":"response.reasoning_summary_part.added","output_index":0,"summary_index":0,"part":{"type":"summary_text","text":""}}`,
+		``,
+		`data: {"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":0,"delta":"First"}`,
+		``,
+		`data: {"type":"response.reasoning_summary_part.added","output_index":0,"summary_index":1,"part":{"type":"summary_text","text":""}}`,
+		``,
+		`data: {"type":"response.reasoning_summary_text.delta","output_index":0,"summary_index":1,"delta":"Second"}`,
+		``,
+		`data: {"type":"response.reasoning_text.delta","output_index":0,"content_index":0,"delta":" raw"}`,
+		``,
+		`data: {"type":"response.output_text.delta","output_index":1,"delta":"Hello"}`,
+		``,
+		`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}`,
+		``,
+	}, "\n"))
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, "First\n\nSecond raw", result.Reasoning)
+	assert.Equal(t, "Hello", result.Content)
+}
+
+func TestReadResponsesStream_ReasoningItemStartsThinking(t *testing.T) {
+	ch := make(chan streamEvent, 64)
+	go func() {
+		defer close(ch)
+		readResponsesStream(strings.NewReader(strings.Join([]string{
+			`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[]}}`,
+			``,
+			`data: {"type":"response.output_text.delta","output_index":1,"delta":"Hello"}`,
+			``,
+			`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed"}}`,
+			``,
+		}, "\n")), ch)
+	}()
+	var thoughts []string
+	result := collectStream(ch, nil, func(s string) { thoughts = append(thoughts, s) }, nil)
+
+	require.NoError(t, result.Err)
+	assert.True(t, result.Thinking)
+	assert.Empty(t, result.Reasoning)
+	assert.Equal(t, []string{""}, thoughts, "the item start must open the thinking block before any summary text")
+	assert.Equal(t, "Hello", result.Content)
 }
