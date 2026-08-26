@@ -1580,6 +1580,28 @@ func TestRunTurnBadRequestWithoutImagesDoesNotRetry(t *testing.T) {
 	}
 }
 
+// A streaming request rejected before its first chunk answers with the failing
+// status and an SSE error frame; the turn must report the message, not the frame.
+func TestRunTurnReportsSseFramedRejection(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, "event: error\ndata: {\"error\":{\"message\":\"This AI integration is not active\",\"type\":\"error\",\"code\":\"integration_not_approved\"}}\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "glm-4.6",
+		DisableTools: true,
+	})
+	agent.modelMetadataLoaded = true
+
+	_, err := agent.RunTurn(t.Context(), "hello")
+	require.Error(t, err)
+	assert.Equal(t, "This AI integration is not active", err.Error())
+}
+
 func TestRunTurnEstimatesUsageWhenProviderOmitsIt(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -3218,8 +3240,19 @@ func TestApiErrorMessage(t *testing.T) {
 			want: "nope",
 		},
 		{
+			name: "sse-framed error event",
+			err: &parallelworks.APIError{StatusCode: 403, Body: []byte(
+				"event: error\ndata: {\"error\":{\"message\":\"This AI integration is not active\",\"type\":\"error\",\"code\":\"integration_not_approved\"}}\n")},
+			want: "This AI integration is not active",
+		},
+		{
 			name: "unstructured body",
 			err:  &parallelworks.APIError{StatusCode: 502, Body: []byte("Bad Gateway")},
+			want: "",
+		},
+		{
+			name: "sse frame with an unparseable payload",
+			err:  &parallelworks.APIError{StatusCode: 502, Body: []byte("event: error\ndata: Bad Gateway\n")},
 			want: "",
 		},
 		{

@@ -1,6 +1,7 @@
 package code
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -996,15 +997,37 @@ func ApiErrorMessage(err error) string {
 	if !ok || len(apiErr.Body) == 0 {
 		return ""
 	}
+	body := apiErr.Body
+	if payload, ok := sseEventPayload(body); ok {
+		body = payload
+	}
 	var envelope struct {
 		Error struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(apiErr.Body, &envelope) != nil {
+	if json.Unmarshal(body, &envelope) != nil {
 		return ""
 	}
 	return envelope.Error.Message
+}
+
+// sseEventPayload joins the data lines of an SSE-framed body: a streaming
+// request rejected before its first chunk answers with the failing status and
+// an `event: error` frame rather than a bare JSON document.
+func sseEventPayload(body []byte) ([]byte, bool) {
+	var payload []byte
+	for line := range bytes.Lines(body) {
+		data, ok := bytes.CutPrefix(bytes.TrimRight(line, "\r\n"), []byte("data:"))
+		if !ok {
+			continue
+		}
+		if len(payload) > 0 {
+			payload = append(payload, '\n')
+		}
+		payload = append(payload, bytes.TrimPrefix(data, []byte(" "))...)
+	}
+	return payload, len(payload) > 0
 }
 
 // currentClient returns the active SDK client under the client lock.
