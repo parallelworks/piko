@@ -456,7 +456,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMouse(msg)
 
 	case spinner.TickMsg:
-		if m.anyAgentRunning() || m.state == stateShellExec || m.state == stateLoadingAllocations || m.state == stateLoadingModels || m.state == stateLoadingPrompt || m.state == stateLoadingSkills || m.state == stateSwitchingSession {
+		if m.busy() {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			// Child actions coalesce to one reseed per tick: a busy child's
@@ -1893,6 +1893,17 @@ func (m *FSModel) applyOverlays() {
 	if m.follow {
 		m.vp.GotoBottom()
 	}
+}
+
+// busy reports whether anything is running: a turn, a `!` shell command, or a
+// blocking fetch. It drives the spinner tick and the terminal's progress bar.
+func (m FSModel) busy() bool {
+	switch m.state {
+	case stateShellExec, stateLoadingAllocations, stateLoadingModels,
+		stateLoadingPrompt, stateLoadingSkills, stateSwitchingSession:
+		return true
+	}
+	return m.anyAgentRunning()
 }
 
 // relayout keeps the viewport sized to whatever space the footer leaves.

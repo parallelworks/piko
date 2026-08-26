@@ -45,7 +45,19 @@ func (m FSModel) View() tea.View {
 	v.AltScreen = true
 	v.MouseMode = m.mouseMode()
 	v.WindowTitle = "pw code"
+	v.ProgressBar = m.progressBar()
 	return v
+}
+
+// progressBar drives the terminal's own progress bar (OSC 9;4) while anything
+// runs, so the terminal paints the working indicator across the top of its
+// window, over the padding and the scrollbar that the character grid a TUI
+// draws into can never reach. Terminals without the sequence ignore it.
+func (m FSModel) progressBar() *tea.ProgressBar {
+	if !m.busy() {
+		return tea.NewProgressBar(tea.ProgressBarNone, 0)
+	}
+	return tea.NewProgressBar(tea.ProgressBarIndeterminate, 0)
 }
 
 // footerView renders everything below the transcript viewport: pickers, the
