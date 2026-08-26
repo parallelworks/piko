@@ -151,32 +151,27 @@ func (u *userItem) render(width int) []string {
 	} else if header == "" {
 		header = "you"
 	}
-	return append([]string{userPrefixStyle.Render(header)}, messageBandLines(u.text, width, "", userBandStyle(), true)...)
+	return append([]string{userPrefixStyle.Render(header)}, messageBandLines(u.text, width, "")...)
 }
 
 // messageBandLines wraps a message behind a "> " prefix on a full-width band.
-// The indent sits outside the band; padded frames the text with a blank band row.
-func messageBandLines(text string, width int, indent string, bandStyle lipgloss.Style, padded bool) []string {
+// The indent sits outside the band.
+func messageBandLines(text string, width int, indent string) []string {
 	w := max(width-ansi.StringWidth(indent), 4)
+	style := userBandStyle()
 	band := func(s string) string {
 		if pad := w - ansi.StringWidth(s); pad > 0 {
 			s += strings.Repeat(" ", pad)
 		}
-		return indent + bandStyle.Render(s)
+		return indent + style.Render(s)
 	}
 	var out []string
-	if padded {
-		out = append(out, band(""))
-	}
 	prefix := "> "
 	for line := range strings.SplitSeq(text, "\n") {
 		for wrapped := range strings.SplitSeq(ansi.Wrap(line, w-2, ""), "\n") {
 			out = append(out, band(prefix+wrapped))
 			prefix = "  "
 		}
-	}
-	if padded {
-		out = append(out, band(""))
 	}
 	return out
 }

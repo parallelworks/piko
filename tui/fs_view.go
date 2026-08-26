@@ -482,7 +482,7 @@ func (m FSModel) tailLines(width, itemRows int) []string {
 		if len(out) > 0 && out[len(out)-1] != "" {
 			out = append(out, "")
 		}
-		block := messageBandLines(q, width, queuedIndent, userBandStyle(), false)
+		block := messageBandLines(q, width, queuedIndent)
 		if hidden := len(block) - queuedPreviewRows; hidden > 0 {
 			block = append(block[:queuedPreviewRows:queuedPreviewRows],
 				moreLinesNote(queuedIndent, hidden, ""))

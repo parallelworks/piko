@@ -5815,8 +5815,8 @@ func TestFSToolFirstTurnOpensAssistantHeader(t *testing.T) {
 func TestFSUserMessageBackgroundBand(t *testing.T) {
 	banded := func(t *testing.T, lines []string, header, text string) {
 		t.Helper()
-		if len(lines) != 4 {
-			t.Fatalf("lines = %d, want header+pad+text+pad", len(lines))
+		if len(lines) != 2 {
+			t.Fatalf("lines = %d, want header+text", len(lines))
 		}
 		if got := ansi.Strip(lines[0]); got != header {
 			t.Fatalf("header = %q, want %q", got, header)
@@ -5829,7 +5829,7 @@ func TestFSUserMessageBackgroundBand(t *testing.T) {
 				t.Fatalf("band line %d width = %d, want edge-to-edge 40", i+1, w)
 			}
 		}
-		if got := strings.TrimSpace(ansi.Strip(lines[2])); got != text {
+		if got := strings.TrimSpace(ansi.Strip(lines[1])); got != text {
 			t.Fatalf("band changed the text: %q", got)
 		}
 	}

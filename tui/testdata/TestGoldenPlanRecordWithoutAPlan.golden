@@ -1,4 +1,6 @@
                                                                                 
+you                                                                             
+> add error handling to the config loader                                       
                                                                                 
 me:test/model                                                                   
 I'll guard the parse and return the error.                                      
@@ -12,9 +14,7 @@ I'll guard the parse and return the error.
       + return cfg, nil                                                         
                                                                                 
 dev                                                                             
-                                                                                
 > /plan                                                                         
-                                                                                
     ⎿ Already in plan mode. No plan written yet.                                
 
 ────────────────────────────────────────────────────────────────────────────────

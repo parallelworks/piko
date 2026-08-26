@@ -1,4 +1,6 @@
-> add error handling to the config loader                                     
+> add error handling to the config loader                                       
+                                                                                
+me:test/model                                                                   
 I'll guard the parse and return the error.                                      
                                                                                 
   ● Update(config.go)                                                           
@@ -10,9 +12,7 @@ I'll guard the parse and return the error.
       + return cfg, nil                                                         
                                                                                 
 you                                                                             
-                                                                                
 > /compact                                                                      
-                                                                                
                                                                                 
   ✻ Compacting conversation…                                                    
     ▱▱▱▱▱▱▰▰▰▰▱▱▱▱▱▱▱▱▱▱▱▱▱▱ 12s · esc to interrupt                             
