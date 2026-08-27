@@ -143,6 +143,12 @@ func (m FSModel) statusLine() string {
 		left = "" // the key hint renders under the prompt, not in the status line
 	}
 
-	gap := max(m.lineW()-lipgloss.Width(left)-lipgloss.Width(right), 2)
+	// One row only: effortWashedStatusLine repaints this rune by rune, so a wrap would skew the curtain.
+	gap := m.lineW() - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 2 {
+		left = ""
+		right = truncateLine(right, m.lineW())
+		gap = m.lineW() - lipgloss.Width(right)
+	}
 	return statusBarStyle.Render(left + strings.Repeat(" ", gap) + right)
 }

@@ -68,6 +68,7 @@ func TestFSViewSetsWindowTitle(t *testing.T) {
 
 func TestFSStatusLineShowsEffectiveToolMode(t *testing.T) {
 	m := FSModel{
+		width:    100,
 		agent:    &stubAgent{toolCallingMode: "emulated"},
 		sessions: []*agentSession{{id: rootSessionID}},
 	}
@@ -85,6 +86,48 @@ func TestFSStatusLineShowsEffectiveToolMode(t *testing.T) {
 	line = ansi.Strip(m.statusLine())
 	if !strings.Contains(line, "tools unavailable") {
 		t.Fatalf("a none-mode model must show it cannot use tools before the first turn: %q", line)
+	}
+}
+
+// An overflowing status line is clipped by View() with no ellipsis, silently
+// losing its tail, so the line has to fit the terminal at every width.
+func TestFSStatusLineFitsEveryWidth(t *testing.T) {
+	for w := 0; w <= 120; w++ {
+		agent := &stubAgent{mode: "accept-edits", effort: "high", toolCallingMode: "emulated"}
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), w, 24)
+
+		line := ansi.Strip(m.statusLine())
+		if strings.Contains(line, "\n") {
+			t.Fatalf("width %d: the status line must stay one row, got %q", w, line)
+		}
+		if got := lipgloss.Width(line); got > m.lineW() {
+			t.Fatalf("width %d: status line is %d wide, over the %d budget: %q", w, got, m.lineW(), line)
+		}
+	}
+}
+
+// Narrowing sheds the hint before the readout, which carries live state, and only
+// a readout left alone shows a truncation mark.
+func TestFSStatusLineShedsHintThenTruncates(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+
+	m = sizedFS(t, m, 80, 24)
+	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, shortcutHint) {
+		t.Fatalf("a line with room to spare must keep the hint: %q", line)
+	}
+
+	m = sizedFS(t, m, 30, 24)
+	line := ansi.Strip(m.statusLine())
+	if strings.Contains(line, shortcutHint) {
+		t.Errorf("the hint must give way once it no longer fits: %q", line)
+	}
+	if !strings.Contains(line, "me:test/model") {
+		t.Errorf("the readout must survive the hint being dropped: %q", line)
+	}
+
+	m = sizedFS(t, m, 10, 24)
+	if line := ansi.Strip(m.statusLine()); !strings.HasSuffix(line, "…") {
+		t.Errorf("a readout too wide even alone must show it was cut: %q", line)
 	}
 }
 
