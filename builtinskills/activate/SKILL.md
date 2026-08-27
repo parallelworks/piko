@@ -95,7 +95,7 @@ a point of it unless a command fails to find something, which usually means the
 wrong context is selected.
 
 **Find the command.** The CLI is noun-verb over top-level groups: `workflows`,
-`cluster`, `workers`, `environments`, `kube`, `buckets`, `nfs`, `lustre`,
+`cluster`, `workers`, `workspace`, `environments`, `kube`, `buckets`, `nfs`, `lustre`,
 `sessions`, `endpoints`, `subdomains`, `marketplace`, `ai`, `ssh`, `forward`,
 `vscode`, `orgs`, `users`, `groups`, `billing`, `variables`, `context`, `auth`,
 `api`. Run `pw <group> --help` to see its verbs rather than guessing one. Verb
