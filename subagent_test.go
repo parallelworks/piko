@@ -772,6 +772,13 @@ func TestRunChildTurnCutsOffStalledChild(t *testing.T) {
 	}
 }
 
+// Each gap between progress events must leave the watchdog generous slack under
+// -race on a busy CI runner, while the stream as a whole still outlives the budget.
+const (
+	progressStallBudget = time.Second
+	progressEventPace   = 400 * time.Millisecond
+)
+
 // A request can stream for a long time while rendering nothing (reasoning, or a
 // large tool-call argument). Those events must re-arm the watchdog too, or a
 // thinking child looks identical to a wedged one.
@@ -783,7 +790,7 @@ func TestRunChildTurnCountsUnrenderedStreamEventsAsProgress(t *testing.T) {
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
-			time.Sleep(60 * time.Millisecond) //nolint:forbidigo // paces the stream so the watchdog sees progress events rather than one burst
+			time.Sleep(progressEventPace) //nolint:forbidigo // paces the stream so the watchdog sees progress events rather than one burst
 		}
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"report\"}}]}\n\ndata: [DONE]\n\n")
 	}))
@@ -795,7 +802,7 @@ func TestRunChildTurnCountsUnrenderedStreamEventsAsProgress(t *testing.T) {
 		Model:        "glm-4.6",
 		Workspace:    root.workspace,
 		Mode:         permissions.ModeBypass,
-		StallTimeout: 100 * time.Millisecond,
+		StallTimeout: progressStallBudget,
 	})
 	child.modelMetadataLoaded = true
 	content, err := runChildTurn(root, child, t.Context(), SubagentRequest{
@@ -822,7 +829,7 @@ func TestRunChildTurnKeepsWorkingChildPastTheStallBudget(t *testing.T) {
 			if f, ok := w.(http.Flusher); ok {
 				f.Flush()
 			}
-			time.Sleep(60 * time.Millisecond) //nolint:forbidigo // paces the stream so the watchdog sees progress events rather than one burst
+			time.Sleep(progressEventPace) //nolint:forbidigo // paces the stream so the watchdog sees progress events rather than one burst
 			fmt.Fprint(w, "data: [DONE]\n\n")
 			return
 		}
@@ -836,7 +843,7 @@ func TestRunChildTurnKeepsWorkingChildPastTheStallBudget(t *testing.T) {
 		Model:        "glm-4.6",
 		Workspace:    root.workspace,
 		Mode:         permissions.ModeBypass,
-		StallTimeout: 100 * time.Millisecond,
+		StallTimeout: progressStallBudget,
 	})
 	child.modelMetadataLoaded = true
 	// Each request streams within the budget but the run as a whole outlives it.
