@@ -32,13 +32,20 @@ type clientTestRig struct {
 
 func newClientTestRig(t *testing.T) *clientTestRig {
 	t.Helper()
-	setTestHome(t)
 	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
 	}))
 	t.Cleanup(modelSrv.Close)
-	s := newAppServer(t.Context(), parallelworks.NewClient(modelSrv.URL), "test")
+	return newClientTestRigWithModel(t, modelSrv.URL)
+}
+
+// newClientTestRigWithModel is newClientTestRig against a caller-supplied model
+// backend, for tests that need scripted replies rather than one fixed answer.
+func newClientTestRigWithModel(t *testing.T, modelURL string) *clientTestRig {
+	t.Helper()
+	setTestHome(t)
+	s := newAppServer(t.Context(), parallelworks.NewClient(modelURL), "test")
 	srv := httptest.NewServer(s.handler())
 	t.Cleanup(func() {
 		srv.Close()
@@ -50,7 +57,7 @@ func newClientTestRig(t *testing.T) *clientTestRig {
 		dial: func(ctx context.Context) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 		},
-		sdk: parallelworks.NewClient(modelSrv.URL),
+		sdk: parallelworks.NewClient(modelURL),
 		ws:  t.TempDir(),
 	}
 }
@@ -659,6 +666,45 @@ func TestClientRunnerStateChangeTriggersRefresh(t *testing.T) {
 		"the watcher's cached mode must follow the other client's change")
 }
 
+// Every launch of pw code creates a session before anything is typed in it, and
+// the daemon outlives the terminal, so the abandoned ones pile up. The store
+// hides them; the daemon listing used to hand them all back, which is what put
+// an "(empty session)" row above the session the user came back for.
+func TestPickerSkipsSessionsNothingWasSaidIn(t *testing.T) {
+	rig := newClientTestRig(t)
+	abandoned := rig.newSession(t)
+	used := rig.newSession(t)
+	if _, done := drainTurn(t, rig.runner(t, used).RunTurnStreaming(t.Context(), "hello")); done == nil {
+		t.Fatal("turn never finished")
+	}
+
+	// A later launch, on the same daemon: the abandoned session is still live.
+	rows := rig.runner(t, rig.newSession(t)).ResumableSessions()
+	var got []string
+	for _, r := range rows {
+		got = append(got, r.Id+" ("+r.Title()+")")
+		if r.Id == abandoned {
+			t.Errorf("/resume offers a session nothing was said in, titled %q", r.Title())
+		}
+	}
+	if len(rows) != 1 || rows[0].Id != used {
+		t.Fatalf("the picker lists %v, want only the session that was used", got)
+	}
+
+	// The rule is about having nothing to show, not about being live: a session
+	// mid-first-turn has written nothing yet and still has to be listed.
+	ls := rig.server.get(abandoned)
+	ls.mu.Lock()
+	ls.turnActive = true
+	ls.mu.Unlock()
+	for _, r := range rig.runner(t, rig.newSession(t)).ResumableSessions() {
+		if r.Id == abandoned {
+			return
+		}
+	}
+	t.Error("a session running its first turn is missing from the listing")
+}
+
 // The submitting client already rendered its own message; a second copy from
 // the feed would double it.
 func TestClientRunnerDoesNotEchoOwnMessage(t *testing.T) {
@@ -713,6 +759,50 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 
 	if _, err := runner.DirectSubagent(t.Context(), "task-9", "hello"); err == nil {
 		t.Fatal("direction to an unknown child must fail")
+	}
+}
+
+// The goal loop reports over the event feed, and the bug that killed it in live
+// use lived exactly here — between daemon tests that never attach a client and
+// TUI tests that never see the wire. Assert the crossing.
+func TestClientRunnerDeliversGoalProgressToTheUI(t *testing.T) {
+	rig, _ := newGoalRig(t,
+		`{"ok": false, "reason": "b.md is still missing"}`,
+		`{"ok": true, "reason": "both exist"}`,
+	)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	ls := rig.server.get(id)
+
+	if _, err := ls.goalCommand("a.md and b.md exist", false, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	var steps []tui.GoalProgressMsg
+	deadline := time.After(20 * time.Second)
+	for {
+		select {
+		case msg := <-runner.UIEvents():
+			step, ok := msg.(tui.GoalProgressMsg)
+			if !ok {
+				continue
+			}
+			steps = append(steps, step)
+			if !step.Achieved {
+				// The continuing step carries what a client needs to render the
+				// fold: what is being worked toward, and why it is not done.
+				if step.Condition != "a.md and b.md exist" || step.Reason != "b.md is still missing" {
+					t.Fatalf("continuing step = %+v", step)
+				}
+				continue
+			}
+			if step.Turns != 2 || step.Tokens <= 0 {
+				t.Fatalf("achieved step = %+v", step)
+			}
+			return
+		case <-deadline:
+			t.Fatalf("no achieved goal step reached the UI; got %+v", steps)
+		}
 	}
 }
 

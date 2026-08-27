@@ -930,10 +930,9 @@ func TestRecordCommandOutputAdvancesTheSessionsUpdatedAt(t *testing.T) {
 	}
 }
 
-// A read-only command runs mid-turn, where a.session belongs to the turn goroutine
-// and the turn's own tail saves a header once it finishes — later than this one
-// would have, so skipping loses nothing and keeps the write off a live turn.
-func TestRecordCommandOutputLeavesTheHeaderToARunningTurn(t *testing.T) {
+// A record taken mid-turn must not land between the turn's tool calls and their
+// results, and must not write the header the turn goroutine owns.
+func TestRecordCommandOutputWaitsOutARunningTurn(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Workspace: t.TempDir()})
 	a.sessionId = NewSessionId()
@@ -950,7 +949,9 @@ func TestRecordCommandOutputLeavesTheHeaderToARunningTurn(t *testing.T) {
 	}
 	defer release()
 
-	a.RecordCommandOutput("cost", "", "Total: 1,234 tokens ($0.05)")
+	if a.RecordCommandOutput("cost", "", "Total: 1,234 tokens ($0.05)") {
+		t.Error("RecordCommandOutput claimed a mid-turn record joined the conversation")
+	}
 
 	after, messages, _, err := LoadSession(a.sessionId)
 	if err != nil {
@@ -959,8 +960,16 @@ func TestRecordCommandOutputLeavesTheHeaderToARunningTurn(t *testing.T) {
 	if !after.UpdatedAt.Equal(before.UpdatedAt) {
 		t.Errorf("UpdatedAt moved during a turn: %v then %v", before.UpdatedAt, after.UpdatedAt)
 	}
+	if len(messages) != 0 {
+		t.Errorf("spliced %d messages into a running turn, want 0", len(messages))
+	}
+
+	a.deliverPendingCommandRecords()
+	if _, messages, _, err = LoadSession(a.sessionId); err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
 	if len(messages) != 1 {
-		t.Errorf("recorded %d messages in the session file, want 1", len(messages))
+		t.Errorf("the turn boundary delivered %d messages, want 1", len(messages))
 	}
 }
 

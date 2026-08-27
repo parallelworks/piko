@@ -37,6 +37,47 @@ type boundTurn struct {
 	// subId is the subagent the turn runs on; "" for root turns. The turn's
 	// terminal done/error event carries the same id.
 	subId string
+
+	// ch is reached from several goroutines, none holding the pump lock, so the
+	// turn owns it: a send racing the close would panic.
+	mu       sync.Mutex
+	closed   bool
+	quit     chan struct{}
+	quitOnce sync.Once
+}
+
+func newBoundTurn(ch chan any, subId string) *boundTurn {
+	return &boundTurn{ch: ch, subId: subId, quit: make(chan struct{})}
+}
+
+// send blocks by design: the reader is a UI consuming one event per frame, the
+// same backpressure an in-process turn has. A finished turn drops the value
+// rather than panicking on a closed channel.
+func (t *boundTurn) send(v any) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return false
+	}
+	select {
+	case t.ch <- v:
+		return true
+	case <-t.quit:
+		return false
+	}
+}
+
+// finish closes ch once. quit closes first, so a send blocked on a consumer
+// that stopped reading returns instead of holding mu for good.
+func (t *boundTurn) finish() {
+	t.quitOnce.Do(func() { close(t.quit) })
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return
+	}
+	t.closed = true
+	close(t.ch)
 }
 
 // clientApproval tracks one outstanding approval envelope so a resolution by
@@ -94,7 +135,7 @@ func (p *eventPump) stop() {
 	p.approvals = map[string]*clientApproval{}
 	p.mu.Unlock()
 	for _, t := range turns {
-		close(t.ch)
+		t.finish()
 	}
 	for _, a := range approvals {
 		if !a.resolved {
@@ -192,7 +233,12 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 		return
 	case serverapi.EventHistoryChanged:
 		r.invalidateHistory()
-		r.sendUI(tui.HistoryChangedMsg{Session: p.id})
+		// A change this window asked for is already in its transcript; reseeding
+		// over it would duplicate the block and drop the notices only this window
+		// holds (the interrupt line a ctrl+c pause writes).
+		if ev.Client != r.clientId {
+			r.sendUI(tui.HistoryChangedMsg{Session: p.id})
+		}
 		return
 	case serverapi.EventMCPStatus:
 		if ev.Mcp != nil {
@@ -206,6 +252,12 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 		return
 	case serverapi.EventHookStatus:
 		r.sendUI(tui.HookStatusMsg{Text: ev.Content})
+		return
+	case serverapi.EventGoal:
+		// A step of the loop the session drives; the TUI renders it from the facts.
+		if g := ev.Goal; g != nil {
+			r.sendUI(goalProgressMsg(*g))
+		}
 		return
 	case serverapi.EventApprovalRequest:
 		if ev.Approval != nil {
@@ -267,7 +319,7 @@ func (p *eventPump) routeTurnEvent(ev serverapi.StreamEvent) {
 			p.mu.Unlock()
 			return
 		}
-		turn = &boundTurn{ch: make(chan any, 256)}
+		turn = newBoundTurn(make(chan any, 256), "")
 		p.turns[ev.TurnId] = turn
 		p.mu.Unlock()
 		turnId := ev.TurnId
@@ -301,7 +353,7 @@ func (p *eventPump) echoForeignMessage(ev serverapi.StreamEvent) {
 		p.mu.Unlock()
 		return
 	}
-	turn := &boundTurn{ch: make(chan any, 256)}
+	turn := newBoundTurn(make(chan any, 256), "")
 	p.turns[ev.TurnId] = turn
 	p.mu.Unlock()
 	// Message before TurnStartedMsg, so the user block lands above the
@@ -314,17 +366,14 @@ func (p *eventPump) echoForeignMessage(ev serverapi.StreamEvent) {
 	})
 }
 
-// deliver pushes one event onto a turn's channel, closing it on the turn's
-// terminal event. Delivery blocks — the reader is a UI that consumes one event
-// per frame — which is the same backpressure an in-process turn has.
 func (p *eventPump) deliver(turnId string, turn *boundTurn, ev serverapi.StreamEvent) {
 	terminal := terminalTurnEvent(ev) && ev.Id == turn.subId
-	turn.ch <- wireEvent{ev}
+	turn.send(wireEvent{ev})
 	if terminal {
 		p.mu.Lock()
 		delete(p.turns, turnId)
 		p.mu.Unlock()
-		close(turn.ch)
+		turn.finish()
 	}
 }
 
@@ -350,7 +399,7 @@ func (p *eventPump) bindTurn(turnId, subId string, ch chan any) {
 		return
 	}
 	p.pendingSubmits--
-	turn := &boundTurn{ch: ch, subId: subId}
+	turn := newBoundTurn(ch, subId)
 	p.turns[turnId] = turn
 	parked := p.parked
 	p.parked = nil
@@ -471,8 +520,7 @@ func (p *eventPump) sendToActiveRootTurn(msg tui.ConfirmRequestMsg) bool {
 	if turn == nil {
 		return false
 	}
-	turn.ch <- msg
-	return true
+	return turn.send(msg)
 }
 
 func (p *eventPump) resolveApproval(id string) {

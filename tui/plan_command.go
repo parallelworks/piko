@@ -106,7 +106,7 @@ func (m *FSModel) echoPlan(args string) {
 
 // answerPlan files one gutter-marked line under the invocation above it.
 func (m *FSModel) answerPlan(text string, style lipgloss.Style) {
-	m.cur().items = append(m.cur().items, &planAnswerItem{text: text, style: style})
+	m.cur().items = append(m.cur().items, &commandAnswerItem{text: text, style: style})
 }
 
 // answerPlanFile files an answer naming the plan file and shares it with the
@@ -127,7 +127,7 @@ func planAnswerLine(invocation, path string, width int) string {
 	if invocation == planOpenInvocation {
 		prefix = "Opened plan in editor: "
 	}
-	return prefix + planPathHint(path, width-planAnswerIndent-len(prefix))
+	return prefix + planPathHint(path, width-commandAnswerIndent-len(prefix))
 }
 
 // planNothingYet says the session has not planned. The mode clause holds only

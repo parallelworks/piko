@@ -17,6 +17,9 @@ func (m FSModel) activityView() string {
 	if m.hookStatus != "" {
 		word = m.hookStatus
 	}
+	if s.id == rootSessionID && m.sessions[0].agent.GoalStatus().Checking {
+		word = "Checking the goal"
+	}
 	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, len(s.queued))
 }
 
@@ -85,6 +88,14 @@ func (m FSModel) statusLine() string {
 	}
 	if m.verbose {
 		rightParts = append(rightParts, "verbose")
+	}
+	// The row above the composer carries this wherever a composer is drawn; the
+	// status line keeps it for the states that draw none, so a standing goal is
+	// never invisible while a loop waits on the tool call you are approving.
+	if !m.composerActive() {
+		if goal, _ := m.goalIndicator(); goal != "" {
+			rightParts = append(rightParts, goal)
+		}
 	}
 	if effort, active := m.agent.EffectiveEffort(); effort != "" {
 		if active {

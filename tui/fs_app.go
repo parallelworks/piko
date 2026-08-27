@@ -642,6 +642,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		return m, nil
 
+	case GoalProgressMsg:
+		return m.applyGoalProgress(msg)
+
 	case agentStreamChunkMsg:
 		s := m.session(msg.Session)
 		if s == nil || s.events == nil {
@@ -1187,6 +1190,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m.startRootContinuation()
+
+	case goalCommandResultMsg:
+		return m.applyGoalCommandResult(msg)
 
 	case idleEvictMsg:
 		if msg.gen != m.idleEvictGen || !m.agentsIdle() {
@@ -2094,6 +2100,9 @@ func (m *FSModel) cancelOutgoingTurns() {
 }
 
 func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
+	// Only the root owns a goal: stopping a child leaves it running. Read before
+	// releaseTurn, which cancels the turn and settles the status this reports on.
+	goalPausing := m.activeID() == rootSessionID && m.sessions[0].agent.GoalStatus().Active
 	rearm := m.denyInterruptedConfirms()
 	m.releaseTurn()
 	m.finalizeStreaming()
@@ -2134,11 +2143,35 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	if len(m.cur().queued) == 0 {
 		m.restoreLastSent(m.cur().lastSent)
 	}
-	m.addNotice("  (interrupted)", dimStyle)
+	notice := "  (interrupted)"
+	if goalPausing {
+		notice += " — goal paused; /goal resume or send a prompt to continue"
+	}
+	m.addNotice(notice, dimStyle)
 	m.rebuild()
 	// A surviving background child's request may still be queued; show it.
 	model, cmd := m.nextConfirm()
-	return model, tea.Batch(rearm, cmd)
+	// Said out loud rather than inferred from the cancel above: a client cancels
+	// the turn context when a turn ends normally too, and a daemon reading that
+	// as intent stops the goal after every turn. Not the typed-command path —
+	// the notice is this pause's record, so it must not echo an invocation
+	// nobody typed.
+	return model, tea.Batch(rearm, cmd, m.pauseGoalCmd(goalPausing))
+}
+
+// pauseGoalCmd asks the session to pause its goal, reporting only a failure: the
+// interrupt notice has already said what happened.
+func (m FSModel) pauseGoalCmd(pausing bool) tea.Cmd {
+	if !pausing {
+		return nil
+	}
+	agent := m.sessions[0].agent
+	return func() tea.Msg {
+		if _, err := agent.GoalCommand("pause"); err != nil {
+			return AmbientNoticeMsg{Text: "Could not pause the goal: " + err.Error(), Warn: true}
+		}
+		return nil
+	}
 }
 
 // denyInterruptedConfirms fails the queued requests whose owners this
@@ -2398,6 +2431,8 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, m.armEffortWave()
 		case cmdName == "auth":
 			return m.handleAuthCommand(cmdArgs)
+		case cmdName == "goal":
+			return m.handleGoalCommand(cmdArgs)
 		case cmdName == "plan":
 			return m.runPlanCommand(cmdArgs)
 		}
@@ -2590,7 +2625,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			// leaves the invocation and its path, which is the truth of it.
 			open = false
 			out = append(out, &userItem{text: it.ToolName, who: who},
-				&planAnswerItem{text: planAnswerLine(it.ToolName, it.Text, width), style: dimStyle})
+				&commandAnswerItem{text: planAnswerLine(it.ToolName, it.Text, width), style: dimStyle})
 			if it.ToolName != planOpenInvocation {
 				if body, err := os.ReadFile(it.Text); err == nil {
 					if plan := strings.TrimSpace(string(body)); plan != "" {
@@ -2598,6 +2633,19 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 					}
 				}
 			}
+		case "goal_progress":
+			// The loop's own step, filed by the session; live it arrived on the
+			// event feed and rendered the same way.
+			if it.Goal != nil {
+				open = false
+				out = append(out, &goalProgressItem{msg: *it.Goal})
+			}
+		case "goal_view":
+			// The answer is the record: what /goal said when it was run, under the
+			// invocation that ran it.
+			open = false
+			out = append(out, &userItem{text: it.ToolName, who: who},
+				&commandAnswerItem{text: it.Text, style: lipgloss.NewStyle()})
 		case "notice":
 			// The recorded notice carries the whole report because the model reads
 			// it; the child's own Task block is the transcript's record of it.

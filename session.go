@@ -53,6 +53,16 @@ type Session struct {
 	// Children persist flat under the root, so a revived depth>1 child has no way
 	// to recover its intermediate parent's narrower scope and is failed safe.
 	Depth int `json:"depth,omitempty"`
+	// Goal is the session's standing /goal condition. Resume restores it only
+	// while it is active or paused; an achieved or cleared one is history.
+	Goal *SessionGoal `json:"goal,omitempty"`
+}
+
+// SessionGoal is the persisted half of a /goal: the counters are per-run and
+// restart on resume, so only the condition and its state are worth keeping.
+type SessionGoal struct {
+	Condition string `json:"condition"`
+	State     string `json:"state"`
 }
 
 // SessionMessage is a single message entry in the session JSONL file.

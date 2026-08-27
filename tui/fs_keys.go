@@ -342,6 +342,12 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// turn owns the history, so the message waits for the turn to end
 		// exactly like one typed during a streaming turn.
 		if m.state == stateStreaming || m.state == stateToolExec || (m.state == stateReady && m.cur().turnInFlight()) {
+			// /goal reaches the agent even mid-turn: it is how the user stops an
+			// autonomous loop, and queuing it behind the turn that loop just
+			// started is exactly what they are trying to avoid.
+			if cmdName, cmdArgs, ok := SplitSlashInvocation(text); ok && cmdName == "goal" {
+				return m.handleGoalCommand(cmdArgs)
+			}
 			// Read-only slash commands (e.g. /cost, /status) display information
 			// without touching session state, so they run immediately during the
 			// root's own turn. A viewed child's input still queues so it records

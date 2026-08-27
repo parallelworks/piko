@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -113,6 +114,37 @@ type stubAgent struct {
 	directed        []string
 	directDelivered bool
 	directErr       error
+
+	goalCondition string   // the condition GoalCommand last set
+	goalState     string   // "", "active", "paused", "achieved", "cleared"
+	goalChecking  bool     // an evaluation is in flight session-side
+	goalCommands  []string // captures GoalCommand args
+}
+
+func (s *stubAgent) GoalCommand(args string) (string, error) {
+	s.goalCommands = append(s.goalCommands, args)
+	switch arg := strings.TrimSpace(args); arg {
+	case "":
+		return "Goal " + s.goalState + ": " + s.goalCondition, nil
+	case "clear":
+		s.goalState = "cleared"
+		return "Goal cleared: " + s.goalCondition, nil
+	case "resume":
+		s.goalState = "active"
+		return "Goal resumed: " + s.goalCondition, nil
+	default:
+		s.goalCondition, s.goalState = arg, "active"
+		return "Goal set: " + arg, nil
+	}
+}
+
+func (s *stubAgent) GoalStatus() GoalStatus {
+	return GoalStatus{
+		Active:   s.goalState == "active",
+		Paused:   s.goalState == "paused",
+		Checking: s.goalChecking,
+		Elapsed:  90 * time.Second,
+	}
 }
 
 func (s *stubAgent) RunShellCommand(_ context.Context, command string) (string, error) {

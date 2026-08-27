@@ -652,33 +652,97 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 	}
 	defer ws.Close()
 
-	resp, err := conn.sendMessage(ctx, id, serverapi.MessageRequest{Text: flagPrompt})
-	if err != nil {
-		return err
+	// A resumed session may already carry a standing goal, whose loop the daemon
+	// keeps driving; this run follows its turns. Following a session that has no
+	// goal would wait forever for a turn that is never coming, so ask.
+	prompt, goalStanding := flagPrompt, false
+	if spec.resumeId != "" {
+		// Read off the session's own state rather than the /goal route, which files
+		// its answer into the conversation as an invocation nobody typed. A daemon
+		// that cannot answer leaves the run following nothing, exactly as a session
+		// with no goal does.
+		if state, stateErr := conn.sessionState(ctx, id); stateErr == nil {
+			// A paused loop is only this run's to follow because the prompt below
+			// resumes it; with nothing to send, no turn is ever coming.
+			goalStanding = state.Goal.Active || (state.Goal.Paused && strings.TrimSpace(prompt) != "")
+		}
 	}
+	if name, args, isSlash := tui.SplitSlashInvocation(prompt); isSlash && name == "goal" {
+		// The one built-in that belongs in automation: the daemon runs the goal to
+		// completion and this run follows every turn of it.
+		goal, err := conn.goalCommand(ctx, id, args, "")
+		if err != nil {
+			return err
+		}
+		if !goal.Status.Active {
+			// Reading or clearing a goal: the text is the whole result.
+			if flagOutputFormat == "json" {
+				printOneShotJSON(id, goal.Output, &serverapi.TurnResult{Model: detail.Model})
+			} else {
+				fmt.Println(goal.Output)
+			}
+			return nil
+		}
+		// Setting a goal is a diagnostic; the model's answer is the result. The
+		// route already started the goal's first turn, so nothing is sent below.
+		if flagOutputFormat == "text" {
+			fmt.Fprintln(os.Stderr, goal.Output)
+		}
+		prompt, goalStanding = "", true
+	}
+
 	// Ctrl+C cancels ctx; relay it as an interrupt and keep draining so the
-	// interruption marker and turn end still land.
+	// interruption marker and turn end still land. Interrupting stops the turn
+	// and nothing else, so a loop this run is following is paused out loud —
+	// otherwise the daemon keeps starting turns for it once this process is gone.
 	interruptOnce := context.AfterFunc(ctx, func() {
 		relayCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
+		if goalStanding {
+			_, _ = conn.goalCommand(relayCtx, id, "pause", "")
+		}
 		_ = conn.interrupt(relayCtx, id)
 	})
 	defer interruptOnce()
 
-	return drainOneShotTurn(ctx, conn, ws, id, resp.TurnId)
+	turnId := ""
+	if prompt != "" || !goalStanding {
+		resp, err := conn.sendMessage(ctx, id, serverapi.MessageRequest{Text: prompt})
+		if err != nil {
+			return err
+		}
+		turnId = resp.TurnId
+	}
+
+	done, err := drainOneShot(ctx, conn, ws, id, turnId, goalStanding)
+	if err != nil {
+		return err
+	}
+	return finishOneShot(ctx, conn, id, done)
 }
 
-// drainOneShotTurn maps one turn's events onto -p output: answer text to
-// stdout, diagnostics to stderr, approvals auto-denied (fail closed — nobody
-// is at this terminal to answer).
-func drainOneShotTurn(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id, turnId string) error {
+// drainOneShot maps the run's turns onto -p output: answer text to stdout,
+// diagnostics to stderr, approvals auto-denied (fail closed — nobody is at this
+// terminal to answer). followGoal keeps it going past the last turn while the
+// session's goal loop asks for another; the daemon starts those turns, so they
+// are adopted as they appear, and an EventGoal outcome rather than silence is
+// what ends the run.
+func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id, turnId string, followGoal bool) (serverapi.StreamEvent, error) {
+	var done serverapi.StreamEvent
+	awaitingGoalTurn := followGoal && turnId == ""
 	for {
 		var ev serverapi.StreamEvent
 		if err := ws.ReadJSON(&ev); err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return done, ctx.Err()
 			}
-			return fmt.Errorf("event stream ended before the turn did: %w", err)
+			return done, fmt.Errorf("event stream ended before the turn did: %w", err)
+		}
+		// Ctrl+C relayed an interrupt, which paused the goal session-side: no
+		// further goal event or turn is coming, so stop following and let this
+		// turn's end finish the run.
+		if followGoal && ctx.Err() != nil {
+			followGoal = false
 		}
 		if ev.Type == serverapi.EventApprovalRequest && ev.Approval != nil {
 			answer := serverapi.ApprovalAnswer{DenyMessage: "non-interactive run"}
@@ -691,7 +755,22 @@ func drainOneShotTurn(ctx context.Context, conn *daemonConn, ws *websocket.Conn,
 			_ = conn.answerApproval(ctx, id, ev.Approval.Id, answer)
 			continue
 		}
-		// Only the submitted turn's root events render; a subagent's own
+		if ev.Type == serverapi.EventGoal && followGoal {
+			// The loop's own progress is a diagnostic, not the result.
+			if line := goalProgressLine(ev.Goal); line != "" && flagOutputFormat == "text" {
+				fmt.Fprintf(os.Stderr, "\n%s\n", line)
+			}
+			if ev.Goal != nil && ev.Goal.Outcome != "" {
+				return done, nil
+			}
+			awaitingGoalTurn = true
+			continue
+		}
+		// A turn the goal started: adopt it, since nothing here submitted it.
+		if awaitingGoalTurn && ev.TurnId != "" && ev.Id == "" {
+			turnId, awaitingGoalTurn = ev.TurnId, false
+		}
+		// Only the followed turn's root events render; a subagent's own
 		// tool traffic never reached the in-process callbacks either.
 		if ev.TurnId != turnId || ev.Id != "" {
 			continue
@@ -718,9 +797,14 @@ func drainOneShotTurn(ctx context.Context, conn *daemonConn, ws *websocket.Conn,
 				fmt.Fprintln(os.Stderr, oneShotToolResult(ev.Name, ev.Args, ev.Result, ev.IsError))
 			}
 		case "error":
-			return errors.New(ev.Content)
+			return ev, errors.New(ev.Content)
 		case "done":
-			return finishOneShot(ctx, conn, id, ev)
+			done = ev
+			// A hook that rejected the prompt ends the run; the goal must not turn
+			// that refusal into a loop that keeps re-asking.
+			if !followGoal || (ev.Turn != nil && ev.Turn.BlockedByHook != "") {
+				return done, nil
+			}
 		}
 	}
 }
@@ -898,13 +982,10 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	// alive in the daemon. A session this launch created and never used is
 	// deleted so quitting an untouched TUI leaves nothing behind, matching the
 	// in-process lazy transcript.
-	if createdId != "" && !runner.Interacted() {
+	if createdId != "" {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		conn := newDaemonConn(dial)
-		if d, err := conn.sessionDetail(cleanupCtx, createdId); err == nil && d.Messages == 0 {
-			_ = conn.deleteSession(cleanupCtx, createdId)
-		}
+		discardUnusedSession(cleanupCtx, newDaemonConn(dial), createdId)
 	}
 
 	// On exit, tell the user how to pick this conversation back up — whenever a
@@ -920,6 +1001,17 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		fmt.Printf("\nResume this conversation:  %s code -r %s\n", lib.ProgramName(), id)
 	}
 	return nil
+}
+
+// discardUnusedSession deletes a session this launch created and nothing was
+// ever recorded in. Only the daemon can answer that: /goal drives its turns
+// session-side, so a client that submitted nothing may still be quitting a
+// finished run whose records are not user messages.
+func discardUnusedSession(ctx context.Context, conn *daemonConn, id string) {
+	if d, err := conn.sessionDetail(ctx, id); err != nil || len(d.History) > 0 {
+		return
+	}
+	_ = conn.deleteSession(ctx, id)
 }
 
 type JSONOutput struct {

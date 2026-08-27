@@ -224,6 +224,14 @@ func (c *daemonConn) compact(ctx context.Context, id, focus string) (*serverapi.
 	return &out, nil
 }
 
+func (c *daemonConn) goalCommand(ctx context.Context, id, args, client string) (*serverapi.GoalResponse, error) {
+	var out serverapi.GoalResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/goal", serverapi.GoalRequest{Args: args, Client: client}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *daemonConn) command(ctx context.Context, id, name, args string) (string, error) {
 	var out serverapi.CommandResponse
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out); err != nil {

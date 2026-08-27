@@ -66,10 +66,13 @@ func (a *Agent) rememberPlanPath(path string) {
 	if a.sessionId == "" || path == "" {
 		return
 	}
-	if h := a.sessionHeader(); h.PlanPath != path {
-		h.PlanPath = path
-		_ = a.saveHeader()
-	}
+	_ = a.mutateSessionHeader(func(header *Session) error {
+		if header.PlanPath == path {
+			return nil
+		}
+		header.PlanPath = path
+		return a.saveHeaderLocked()
+	})
 }
 
 // adoptPlanFile takes over a session's plan file as its header is adopted, or
@@ -139,7 +142,7 @@ func (a *Agent) assignPlanPath(request string) {
 		// before the rename; left there, a resume adopts a file that is gone. Only
 		// an existing header is touched, so a conversation with nothing in it still
 		// writes no session file.
-		if a.session != nil && a.session.PlanPath == previous {
+		if recorded, ok := a.headerPlanPath(); ok && recorded == previous {
 			a.rememberPlanPath(a.planPath)
 		}
 	}

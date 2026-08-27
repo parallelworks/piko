@@ -147,6 +147,12 @@ type AgentRunner interface {
 	// for display.
 	RunShellCommand(ctx context.Context, command string) (string, error)
 
+	// Goal support. GoalCommand applies /goal's argument and returns the text to
+	// display; the session owns the loop, so any turn the command starts arrives
+	// on the event feed. GoalStatus backs the marker above the composer.
+	GoalCommand(args string) (string, error)
+	GoalStatus() GoalStatus
+
 	// Slash command support
 	HandleSlashCommand(ctx context.Context, name, args string) (string, error)
 	// CompactConversation reports whether it compacted anything, so a refusal is
@@ -285,14 +291,17 @@ func SplitSlashInvocation(text string) (name, args string, ok bool) {
 // session is redrawn into the transcript.
 type HistoryItem struct {
 	// Kind is "user", "assistant", "thinking", "tool_call", "tool_result",
-	// "notice", or "plan_view" — a recorded /plan, whose ToolName is the
-	// invocation and whose Text is the plan file it named rather than anything
-	// to do with a tool.
+	// "notice", "plan_view", or "goal_view" — a recorded /plan or /goal, whose
+	// ToolName is the invocation and whose Text is the plan file it named or the
+	// answer it gave, rather than anything to do with a tool.
 	Kind     string
 	Text     string
 	ToolName string
 	ToolArgs string
 	FromMain bool // user-role message authored by the main session's model, not the human
+	// Goal carries a "goal_progress" record's fields, already decoded: the
+	// transport types are the daemon's, and tui does not import them.
+	Goal *GoalProgressMsg
 }
 
 // SessionInfo is the raw session metadata the picker filters and sorts client-side.

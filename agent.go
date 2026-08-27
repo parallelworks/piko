@@ -56,6 +56,9 @@ type Agent struct {
 	modeNotice atomic.Pointer[string]
 	usage      *UsageTracker
 	sessionId  string
+	// headerMu guards the session header: turns write it from the turn goroutine
+	// while /goal changes it from the UI and its checker.
+	headerMu sync.Mutex
 	// owner is the platform identity the session was created under; see Owner.
 	ownerMu sync.Mutex
 	owner   string
@@ -64,7 +67,7 @@ type Agent struct {
 	// it: a `pw code` run dying with its own turn is one user's crash, while
 	// the daemon dying takes every hosted session on the machine with it.
 	onTurnPanic   func(recovered any)
-	session       *Session // in-memory header state; see sessionHeader
+	session       *Session // in-memory header state; see sessionHeaderLocked
 	headerSaved   bool     // the session file is known to exist on disk
 	iterations    int      // tool call iterations in current turn
 	turnHitLimit  bool     // last turn ended by maxTurns/token budget, not the model
@@ -178,10 +181,18 @@ type Agent struct {
 	shellTasks        *shellTaskRegistry
 
 	sendToMain func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
-	notesMu    sync.Mutex                // guards pendingNotes
+	notesMu    sync.Mutex                // guards pendingNotes and pendingCommandRecords
 	// pendingNotes holds direction sent to this agent mid-turn, injected as user
 	// messages at the next clean model-call boundary so tool pairing stays valid.
 	pendingNotes []string
+	// pendingCommandRecords holds slash-command records taken mid-turn, delivered
+	// at the turn's own boundary.
+	pendingCommandRecords []parallelworks.ChatMessage
+
+	// goalMu guards goal: the TUI goroutine reads it to draw the marker while an
+	// evaluation goroutine advances it.
+	goalMu sync.Mutex
+	goal   *sessionGoal // the session's standing /goal condition; nil = none
 
 	clientMu sync.Mutex // guards a.client swaps during re-authentication
 
@@ -1989,6 +2000,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	// mid-task direction injects at the same clean boundary.
 	a.deliverPendingSubagentResults()
 	a.deliverPendingUserNotes()
+	a.deliverPendingCommandRecords()
 	var pendingTokens int64
 	for _, outcome := range outcomes {
 		pendingTokens += estimateTextTokens(outcome.text)
@@ -3352,6 +3364,24 @@ func (a *Agent) deliverPendingUserNotes() int {
 	return len(notes)
 }
 
+// queueCommandRecord holds a slash-command record until the turn's next clean
+// boundary; see RecordCommandOutput.
+func (a *Agent) queueCommandRecord(msg parallelworks.ChatMessage) {
+	a.notesMu.Lock()
+	a.pendingCommandRecords = append(a.pendingCommandRecords, msg)
+	a.notesMu.Unlock()
+}
+
+func (a *Agent) deliverPendingCommandRecords() {
+	a.notesMu.Lock()
+	records := a.pendingCommandRecords
+	a.pendingCommandRecords = nil
+	a.notesMu.Unlock()
+	for _, msg := range records {
+		a.appendMessage(msg)
+	}
+}
+
 func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...tui.ImageAttachment) <-chan any {
 	a.interacted.Store(true)
 	ch := make(chan any, 64)
@@ -3366,6 +3396,10 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			// release, inside the turn window.
 			defer a.hibernate()
 		}
+		// A turn ending on text reaches no tool batch, so this is the boundary
+		// that delivers a record taken while it ran. Deferred, so it lands after
+		// recordInterruption has closed the turn's dangling tool calls.
+		defer a.deliverPendingCommandRecords()
 		if a.onTurnPanic != nil {
 			// Registered after the defers above so the recover runs first and
 			// they unwind in a non-panicking state: the turn still releases,
@@ -3680,6 +3714,8 @@ func (a *Agent) ApprovePathsFromCommand(command, reason string) {
 // ensureSessionHeader creates the session file before its first entry; nothing
 // is persisted at startup so launches where nothing is sent leave no session behind.
 func (a *Agent) ensureSessionHeader() {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
 	if a.headerSaved {
 		return
 	}
@@ -3691,12 +3727,41 @@ func (a *Agent) ensureSessionHeader() {
 		a.headerSaved = true
 		return
 	}
-	_ = a.saveHeader()
+	_ = a.saveHeaderLocked()
 }
 
 // saveHeader persists the current header and records that the file now exists.
 func (a *Agent) saveHeader() error {
-	if err := SaveSession(a.sessionHeader()); err != nil {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
+	return a.saveHeaderLocked()
+}
+
+// updateSessionHeader changes the in-memory header and persists it, for the
+// fields a turn does not own (the /goal condition). A header that has never
+// been written stays in memory: the first write carries the change along, so a
+// session where nothing was sent still leaves no file behind.
+func (a *Agent) updateSessionHeader(mutate func(*Session)) {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
+	mutate(a.sessionHeaderLocked())
+	if a.headerSaved {
+		_ = a.saveHeaderLocked()
+	}
+}
+
+// mutateSessionHeader is updateSessionHeader for a caller that reports the save
+// error and saves whether or not the file exists yet. The mutation and the save
+// share one critical section: a header handed out and edited afterwards would
+// race the marshal of a concurrent write.
+func (a *Agent) mutateSessionHeader(mutate func(*Session) error) error {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
+	return mutate(a.sessionHeaderLocked())
+}
+
+func (a *Agent) saveHeaderLocked() error {
+	if err := SaveSession(a.sessionHeaderLocked()); err != nil {
 		return err
 	}
 	a.headerSaved = true
@@ -3708,11 +3773,17 @@ func (a *Agent) saveHeader() error {
 // timestamp `--resume latest` and the listing sort on still reflects real
 // activity rather than the daemon's housekeeping.
 func (a *Agent) saveHeaderPreservingUpdatedAt() error {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
+	return a.saveHeaderPreservingUpdatedAtLocked()
+}
+
+func (a *Agent) saveHeaderPreservingUpdatedAtLocked() error {
 	var prev time.Time
 	if a.session != nil {
 		prev = a.session.UpdatedAt
 	}
-	header := a.sessionHeader()
+	header := a.sessionHeaderLocked()
 	if !prev.IsZero() {
 		header.UpdatedAt = prev
 	}
@@ -3723,10 +3794,10 @@ func (a *Agent) saveHeaderPreservingUpdatedAt() error {
 	return nil
 }
 
-// sessionHeader is the single source for header writes: headers are append-only
-// and last-write-wins on load, so every save must carry all fields or it would
-// clobber Name/CreatedAt written by an earlier one.
-func (a *Agent) sessionHeader() *Session {
+// sessionHeaderLocked is the single source for header writes: headers are
+// append-only and last-write-wins on load, so every save must carry all fields
+// or it would clobber Name/CreatedAt written by an earlier one.
+func (a *Agent) sessionHeaderLocked() *Session {
 	if a.session == nil {
 		if s, _, _, err := LoadSession(a.sessionId); err == nil {
 			a.session = s
@@ -3769,12 +3840,38 @@ func (a *Agent) SetOwner(owner string) {
 // SeedSessionHeader adopts an already-loaded header so later saves don't re-read
 // it from disk; the file is known to exist, so the header is marked saved.
 func (a *Agent) SeedSessionHeader(session *Session) {
+	a.headerMu.Lock()
 	a.session = session
 	a.headerSaved = true
+	a.headerMu.Unlock()
 	// The plan file is part of the conversation's identity: adopting a header
 	// without it leaves the session planning into whatever path this process
 	// assigned before it knew which conversation it had.
 	a.adoptPlanFile(session.PlanPath)
+	// Every path that adopts a saved conversation lands here, so this is where a
+	// goal left running when the session ended comes back.
+	a.restoreGoal(session.Goal)
+}
+
+// headerPlanPath reads the plan file an in-memory header records, reporting
+// false when there is no header yet: a conversation with nothing in it must not
+// have one written just to correct a path.
+func (a *Agent) headerPlanPath() (string, bool) {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
+	if a.session == nil {
+		return "", false
+	}
+	return a.session.PlanPath, true
+}
+
+// resetSessionHeader forgets the header when /clear swaps in a new session id,
+// so the next write builds one for the conversation that replaced it.
+func (a *Agent) resetSessionHeader() {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
+	a.session = nil
+	a.headerSaved = false
 }
 
 // HasSavedSession reports whether the current session has a file on disk.
@@ -3876,6 +3973,9 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	// Restart the adopted session's retention clock: nothing else writes the
 	// file until the first new turn, and a sweep must not see a stale mtime.
 	TouchSession(session.Id)
+	// Before the header is adopted: seeding restores a standing goal, whose token
+	// baseline is a snapshot of these counters.
+	a.usage.Reset()
 	a.SeedSessionHeader(session)
 	if session.Model != "" {
 		a.SetModel(session.Model)
@@ -3885,7 +3985,6 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.messagesMu.Unlock()
-	a.usage.Reset()
 	a.refreshLiveContextEstimate()
 	a.interacted.Store(true)
 	a.rehydrateSubagents(ctx)
@@ -3938,7 +4037,22 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 				items = append(items, tui.HistoryItem{Kind: "notice", Text: text})
 				continue
 			}
+			if isSystemReminderOnly(text) {
+				// The harness talking to the model, not the user talking to the
+				// agent: a goal's continuation directive, a hook's added context. A
+				// live watcher is shown none of it, so a rebuilt transcript must not
+				// put it in the user's band either.
+				continue
+			}
 			if item, ok := planViewRecord(text); ok {
+				items = append(items, item)
+				continue
+			}
+			if item, ok := goalViewRecord(text); ok {
+				items = append(items, item)
+				continue
+			}
+			if item, ok := goalProgressViewRecord(text); ok {
 				items = append(items, item)
 				continue
 			}
@@ -4038,32 +4152,35 @@ func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, er
 }
 
 // RecordCommandOutput records an informational slash command and its output as a
-// user message so the model can reference it on the next turn. Commands not
-// marked Record, and empty output, are ignored. Runs synchronously from the TUI
-// event loop while no turn is active, so it appends directly.
-//
-// The conversation grew, so the session's recency grows with it: only runTurn's
-// tail saves a header, and without this a session the user added context to sorts
-// in the resume picker behind sessions nothing happened in. A command recorded
-// during a turn — the read-only ones run mid-turn — is left to that turn's own
-// save, which lands later anyway and keeps this off a.session while the turn owns
-// it.
-func (a *Agent) RecordCommandOutput(name, args, output string) {
+// user message, reporting whether it joined the conversation now. A turn appends
+// its assistant tool_calls message before running the tools, so a record taken
+// mid-turn would splice a user message between the calls and their results and
+// the next request would be rejected: those wait for the turn's own boundary, and
+// their header save is left to the turn, which lands later anyway. Recording
+// outside a turn saves the header itself, or a session the user added context to
+// would sort in the picker behind sessions nothing happened in.
+func (a *Agent) RecordCommandOutput(name, args, output string) bool {
 	if !SlashCommands()[name].Record || strings.TrimSpace(output) == "" {
-		return
+		return false
 	}
 	cmd := "/" + name
 	if args != "" {
 		cmd += " " + args
 	}
 	a.interacted.Store(true)
-	a.appendMessage(parallelworks.ChatMessage{
+	msg := parallelworks.ChatMessage{
 		Role:    "user",
 		Content: fmt.Sprintf("<command-input>%s</command-input>\n<command-stdout>%s</command-stdout>", cmd, output),
-	})
-	if a.sessionId != "" && !a.turnActive() {
+	}
+	if a.turnActive() {
+		a.queueCommandRecord(msg)
+		return false
+	}
+	a.appendMessage(msg)
+	if a.sessionId != "" {
 		_ = a.saveHeader()
 	}
+	return true
 }
 
 // planViewRecord translates a recorded /plan block into the display record a
@@ -4082,6 +4199,35 @@ func planViewRecord(text string) (tui.HistoryItem, bool) {
 		return tui.HistoryItem{}, false
 	}
 	return tui.HistoryItem{Kind: "plan_view", ToolName: invocation, Text: path}, true
+}
+
+// isSystemReminderOnly reports whether a user-role message is nothing but a
+// system reminder. A reminder appended to a prompt the user typed is not one:
+// their words lead, and dropping the message would lose them.
+func isSystemReminderOnly(text string) bool {
+	const open, closing = "<system-reminder>", "</system-reminder>"
+	t := strings.TrimSpace(text)
+	if !strings.HasPrefix(t, open) {
+		return false
+	}
+	_, after, ok := strings.Cut(t[len(open):], closing)
+	return ok && strings.TrimSpace(after) == ""
+}
+
+// goalViewRecord translates a recorded /goal block into the display record a
+// resumed transcript rebuilds from. Unlike a plan, the answer is the whole
+// record: there is no file to re-read.
+func goalViewRecord(text string) (tui.HistoryItem, bool) {
+	invocation, ok := innerTag(text, "command-input")
+	if !ok || (invocation != "/goal" && !strings.HasPrefix(invocation, "/goal ")) {
+		return tui.HistoryItem{}, false
+	}
+	_, rest, _ := strings.Cut(text, "</command-input>")
+	output, ok := innerTag(strings.TrimSpace(rest), "command-stdout")
+	if !ok {
+		return tui.HistoryItem{}, false
+	}
+	return tui.HistoryItem{Kind: "goal_view", ToolName: invocation, Text: output}, true
 }
 
 // recordedCommandLabel returns the command from a recorded slash-command
@@ -4192,8 +4338,10 @@ func (a *Agent) RenameSession(name string) error {
 		return errors.New("no active session to rename")
 	}
 	a.WaitForTurn()
-	a.sessionHeader().Name = name
-	return a.saveHeader()
+	return a.mutateSessionHeader(func(header *Session) error {
+		header.Name = name
+		return a.saveHeaderLocked()
+	})
 }
 
 // RenameSavedSession relabels a saved session by id. When the id is the active
@@ -4230,17 +4378,19 @@ func (a *Agent) RenameSavedSessionTimeout(id, name string, d time.Duration) erro
 	}
 	// As the on-disk branch above: a rename is labelling, not activity, so it
 	// must not reorder the listing or move what `--resume latest` picks. The
-	// timestamp is captured before sessionHeader stamps it and put back so the
-	// preserving save keeps the real one.
+	// timestamp is captured before sessionHeaderLocked stamps it and put back so
+	// the preserving save keeps the real one.
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
 	var prev time.Time
 	if a.session != nil {
 		prev = a.session.UpdatedAt
 	}
-	a.sessionHeader().Name = name
+	a.sessionHeaderLocked().Name = name
 	if !prev.IsZero() {
 		a.session.UpdatedAt = prev
 	}
-	return a.saveHeaderPreservingUpdatedAt()
+	return a.saveHeaderPreservingUpdatedAtLocked()
 }
 
 // contentText extracts the concatenated text parts of a message Content, which

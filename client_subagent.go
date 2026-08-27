@@ -114,6 +114,8 @@ func (c *childRunner) HasSlashPrompt(name string) bool { return c.root.HasSlashP
 func (c *childRunner) ValidateSlashPrompt(name, args string) error {
 	return c.root.ValidateSlashPrompt(name, args)
 }
+func (c *childRunner) GoalCommand(args string) (string, error) { return c.root.GoalCommand(args) }
+func (c *childRunner) GoalStatus() tui.GoalStatus              { return c.root.GoalStatus() }
 func (c *childRunner) PaletteCommands() []tui.SlashCommandInfo { return c.root.PaletteCommands() }
 func (c *childRunner) ResolveSkill(ctx context.Context, name, args string) (string, bool) {
 	return c.root.ResolveSkill(ctx, name, args)

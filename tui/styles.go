@@ -28,7 +28,8 @@ var (
 	slashCmdStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
 	shellPrefixStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("5")).Bold(true) // magenta ! shell prompt
 	successStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
-	plainStyle       = lipgloss.NewStyle() // identity: for pre-styled notice lines
+	goalStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("6")) // teal — a goal still working
+	plainStyle       = lipgloss.NewStyle()                                 // identity: for pre-styled notice lines
 
 	// Accent rule atop footer panels (settings, pickers) — matches the focused
 	// search-box border so the panel edge reads clearly against the transcript.

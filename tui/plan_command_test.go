@@ -45,7 +45,7 @@ func planRecordShape(m FSModel, from int) []string {
 			out = append(out, "user:"+v.text)
 		case *noticeItem:
 			out = append(out, "notice:"+ansi.Strip(v.text))
-		case *planAnswerItem:
+		case *commandAnswerItem:
 			out = append(out, "answer:"+ansi.Strip(v.text))
 		case *planItem:
 			out = append(out, "plan")
@@ -123,7 +123,7 @@ func TestPlanViewRehydratesFromThePlanFile(t *testing.T) {
 		switch v := it.(type) {
 		case *userItem:
 			got = append(got, "user:"+v.text)
-		case *planAnswerItem:
+		case *commandAnswerItem:
 			got = append(got, "answer:"+ansi.Strip(v.text))
 		case *planItem:
 			got = append(got, "plan:"+v.plan)
@@ -131,12 +131,12 @@ func TestPlanViewRehydratesFromThePlanFile(t *testing.T) {
 	}
 	want := []string{
 		"user:/plan",
-		"answer:" + planPathHint(path, 80-planAnswerIndent),
+		"answer:" + planPathHint(path, 80-commandAnswerIndent),
 		"plan:# Plan\n\nEdited on disk.",
 		// `open` handed the file over rather than showing it, so it rebuilds as the
 		// handoff it was; only the one that showed the plan brings the box back.
 		"user:/plan open",
-		"answer:Opened plan in editor: " + planPathHint(path, 80-planAnswerIndent-len("Opened plan in editor: ")),
+		"answer:Opened plan in editor: " + planPathHint(path, 80-commandAnswerIndent-len("Opened plan in editor: ")),
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("rehydrated record =\n%q\nwant\n%q", got, want)
@@ -340,7 +340,7 @@ func TestPlanEditIgnoredWithoutAnOpenCommand(t *testing.T) {
 func TestPlanAnswerAttachesToItsInvocation(t *testing.T) {
 	lines, owners := renderItemLines([]transcriptItem{
 		&userItem{text: "/plan", who: "dev"},
-		&planAnswerItem{text: planNothingYet(false), style: dimStyle},
+		&commandAnswerItem{text: planNothingYet(false), style: dimStyle},
 	}, 80)
 
 	for i, owner := range owners {
@@ -350,21 +350,24 @@ func TestPlanAnswerAttachesToItsInvocation(t *testing.T) {
 	}
 }
 
-// A GUI editor's failure carries its stderr, newlines and all. An item that draws
-// more lines than it returns drifts repaintItem's accounting, so the answer stays
-// one line whatever it is handed.
-func TestPlanAnswerItemAlwaysRendersOneLine(t *testing.T) {
-	item := &planAnswerItem{text: "Error: exec: \"code\": failed\nusage: code [options]\n  --wait", style: errorStyle}
+// A GUI editor's failure carries its stderr, newlines and all, and a /goal answer
+// is long enough to wrap. An item that draws more lines than it returns drifts
+// repaintItem's accounting, so every entry has to be exactly one display line.
+func TestCommandAnswerItemReturnsOneEntryPerLine(t *testing.T) {
+	item := &commandAnswerItem{text: "Error: exec: \"code\": failed\nusage: code [options]\n  --wait", style: errorStyle}
 
-	lines := item.render(80)
-	if len(lines) != 1 {
-		t.Fatalf("render returned %d entries, want 1", len(lines))
+	lines := item.render(40)
+	for i, line := range lines {
+		if strings.Contains(line, "\n") {
+			t.Errorf("entry %d holds a newline: %q", i, ansi.Strip(line))
+		}
 	}
-	if strings.Contains(lines[0], "\n") {
-		t.Errorf("rendered line still holds a newline: %q", ansi.Strip(lines[0]))
+	joined := ansi.Strip(strings.Join(lines, " "))
+	if !strings.Contains(joined, "usage: code [options]") {
+		t.Errorf("wrapping dropped the message: %q", joined)
 	}
-	if !strings.Contains(ansi.Strip(lines[0]), "usage: code [options]") {
-		t.Errorf("collapsing dropped the message: %q", ansi.Strip(lines[0]))
+	if !strings.HasPrefix(ansi.Strip(lines[0]), "    ⎿ ") {
+		t.Errorf("the answer is not gutter-marked: %q", ansi.Strip(lines[0]))
 	}
 }
 

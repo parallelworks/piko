@@ -7,7 +7,10 @@ import (
 	"strings"
 )
 
-const verdictInstruction = "\n\nRespond with only a JSON object: {\"ok\": boolean, \"reason\": string}."
+// VerdictInstruction is the reply contract ParseVerdict reads. Exported so
+// callers outside the engine that ask the same yes/no question — /goal's
+// evaluator — state it identically.
+const VerdictInstruction = "\n\nRespond with only a JSON object: {\"ok\": boolean, \"reason\": string}."
 
 // runPrompt asks the LLM a yes/no question about the event; {"ok": false}
 // behaves like a blocking (exit 2) result, unparseable replies fail open.
@@ -15,7 +18,7 @@ func runPrompt(ctx context.Context, deps Deps, def HookDef, payload []byte) exec
 	if deps.Completer == nil {
 		return execResult{err: errors.New("prompt hook skipped: no model completer available")}
 	}
-	prompt := expandArguments(def.Prompt, payload) + verdictInstruction
+	prompt := expandArguments(def.Prompt, payload) + VerdictInstruction
 	reply, err := deps.Completer.Complete(ctx, def.Model, prompt)
 	if err != nil {
 		return execResult{err: err}

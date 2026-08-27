@@ -10,6 +10,17 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
+// headerCopy reads the session header under the lock its writers take. A copy,
+// because the header they mutate is the live one.
+func headerCopy(a *Agent) *Session {
+	var header Session
+	_ = a.mutateSessionHeader(func(h *Session) error {
+		header = *h
+		return nil
+	})
+	return &header
+}
+
 func TestPlanSlug(t *testing.T) {
 	for _, tc := range []struct {
 		request string
@@ -305,7 +316,7 @@ func TestResumeAdoptsTheSessionsPlanFile(t *testing.T) {
 
 	resumed := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModePlan, SessionId: NewSessionId()})
 	resumed.PlanFilePath() // the startup prompt, built before a session is picked
-	resumed.ResumeLoadedSession(t.Context(), planned.sessionHeader(), nil, nil)
+	resumed.ResumeLoadedSession(t.Context(), headerCopy(planned), nil, nil)
 
 	if got := resumed.PlanFilePath(); got != original {
 		t.Errorf("the resumed session plans into %q, want the file it was planning into: %q", got, original)
@@ -368,7 +379,7 @@ func TestClearReleasesThePlanFile(t *testing.T) {
 	if second := a.PlanFilePath(); second == first {
 		t.Errorf("the cleared conversation kept the old plan file: %q", second)
 	}
-	if got := a.sessionHeader().PlanPath; got == first {
+	if got := headerCopy(a).PlanPath; got == first {
 		t.Errorf("the fresh header carries the old session's plan file: %q", got)
 	}
 	if system, _ := a.Messages()[0].Content.(string); strings.Contains(system, first) {
@@ -393,10 +404,10 @@ func TestRenamingAPlanFileMovesTheSessionHeader(t *testing.T) {
 
 	a.namePlanFile(t.Context(), "Add a Subtract function to demo.go")
 
-	if got, want := a.sessionHeader().PlanPath, a.PlanFilePath(); got != want {
+	if got, want := headerCopy(a).PlanPath, a.PlanFilePath(); got != want {
 		t.Errorf("the header names %q, want the renamed plan %q", got, want)
 	}
-	if _, err := os.Stat(a.sessionHeader().PlanPath); err != nil {
+	if _, err := os.Stat(headerCopy(a).PlanPath); err != nil {
 		t.Errorf("the header names a file that is not there: %v", err)
 	}
 }
@@ -419,7 +430,7 @@ func TestAssigningAPlanPathSavesNoSession(t *testing.T) {
 	if _, err := a.WritePlanFile("# Plan"); err != nil {
 		t.Fatalf("WritePlanFile: %v", err)
 	}
-	if got := a.sessionHeader().PlanPath; got != a.PlanFilePath() {
+	if got := headerCopy(a).PlanPath; got != a.PlanFilePath() {
 		t.Errorf("saving the plan recorded %q, want %q", got, a.PlanFilePath())
 	}
 }

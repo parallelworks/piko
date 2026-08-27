@@ -10,14 +10,15 @@ import (
 )
 
 // completeOnce runs a single non-streaming completion (same pattern as
-// CompactMessages) for prompt hooks.
-func completeOnce(ctx context.Context, client *parallelworks.Client, model, allocation string, useResponses bool, prompt string) (string, error) {
+// CompactMessages) for prompt hooks. Usage comes back for the caller to record:
+// it is a real model call, just not one that stands in for the conversation.
+func completeOnce(ctx context.Context, client *parallelworks.Client, model, allocation string, useResponses bool, prompt string) (string, *parallelworks.Usage, error) {
 	messages := []parallelworks.ChatMessage{{Role: "user", Content: prompt}}
 	result := collectStream(startTurnStream(ctx, client, model, messages, nil, allocation, "", turnTransport{responses: useResponses}), nil, nil, nil)
 	if result.Err != nil {
-		return "", result.Err
+		return "", result.Usage, result.Err
 	}
-	return result.Content, nil
+	return result.Content, result.Usage, nil
 }
 
 // promptCompleter backs prompt hooks with the session's client and model.
@@ -36,7 +37,11 @@ func (p promptCompleter) Complete(ctx context.Context, model, prompt string) (st
 	a.modelMetadataMu.RLock()
 	useResponses := a.responsesModels[model]
 	a.modelMetadataMu.RUnlock()
-	return completeOnce(ctx, a.currentClient(), model, allocation, useResponses, prompt)
+	content, usage, err := completeOnce(ctx, a.currentClient(), model, allocation, useResponses, prompt)
+	// Counted like compaction: a prompt hook and a /goal check both spend real
+	// tokens, and neither is the conversation's live size.
+	a.usage.AddAuxiliaryUsage(model, usage)
+	return content, err
 }
 
 const hookAgentTokenBudget = 30_000

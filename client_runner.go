@@ -33,9 +33,12 @@ type ClientRunner struct {
 	sdkMu sync.Mutex
 	sdk   *parallelworks.Client
 
-	mu         sync.Mutex
-	sessionId  string
-	state      serverapi.SessionState
+	mu        sync.Mutex
+	sessionId string
+	state     serverapi.SessionState
+	// goalAt is when state's goal elapsed was measured here, so the marker can
+	// tick a goal's clock between the state events that refresh it.
+	goalAt     time.Time
 	palette    *serverapi.Palette
 	history    []tui.HistoryItem
 	subagents  []serverapi.Subagent
@@ -258,6 +261,7 @@ func (r *ClientRunner) Interacted() bool {
 func (r *ClientRunner) setState(state serverapi.SessionState) {
 	r.mu.Lock()
 	r.state = state
+	r.goalAt = time.Now()
 	r.mu.Unlock()
 }
 
@@ -569,6 +573,37 @@ func (r *ClientRunner) RecordCommandOutput(name, args, output string) {
 	_ = r.conn.recordCommandOutput(r.ctx, r.currentSession(), name, args, output)
 }
 
+// --- Goal ---
+
+// GoalCommand runs /goal daemon-side; the daemon starts any turn the command
+// owes. The resulting status is cached here so a caller reading GoalStatus
+// straight after does not act on a snapshot older than its own command.
+func (r *ClientRunner) GoalCommand(args string) (string, error) {
+	resp, err := r.conn.goalCommand(r.ctx, r.currentSession(), args, r.clientId)
+	if err != nil {
+		return "", err
+	}
+	r.mu.Lock()
+	// A goal's turns are the daemon's to start, so nothing else here would mark
+	// this launch as one worth telling the user how to resume.
+	r.interacted = true
+	r.state.Goal = resp.Status
+	r.goalAt = time.Now()
+	r.mu.Unlock()
+	return resp.Output, nil
+}
+
+func (r *ClientRunner) GoalStatus() tui.GoalStatus {
+	r.mu.Lock()
+	goal, at := r.state.Goal, r.goalAt
+	r.mu.Unlock()
+	elapsed := time.Duration(goal.ElapsedMs) * time.Millisecond
+	if goal.Active && !at.IsZero() {
+		elapsed += time.Since(at)
+	}
+	return tui.GoalStatus{Active: goal.Active, Paused: goal.Paused, Checking: goal.Checking, Elapsed: elapsed}
+}
+
 func slashInvocationText(name, args string) string {
 	return strings.TrimSpace("/" + name + " " + args)
 }
@@ -632,8 +667,15 @@ func (r *ClientRunner) ResumableSessions() []tui.SessionInfo {
 	if err != nil {
 		return nil
 	}
+	// The session this window is already driving is not one to resume into, and
+	// it is listed with no preview until its first message lands — so offering it
+	// puts an "(empty session)" row above every real one the moment /resume opens.
+	current := r.currentSession()
 	out := make([]tui.SessionInfo, 0, len(sessions))
 	for _, s := range sessions {
+		if s.Id == current {
+			continue
+		}
 		status := s.Status
 		if s.Status == serverapi.SessionStatusIdle {
 			status = ""
@@ -916,6 +958,12 @@ func historyFromWire(items []serverapi.HistoryItem) []tui.HistoryItem {
 		out[i] = tui.HistoryItem{
 			Kind: item.Kind, Text: item.Text,
 			ToolName: item.ToolName, ToolArgs: item.ToolArgs, FromMain: item.FromMain,
+		}
+		if item.Kind == "goal_progress" {
+			if p, ok := decodeGoalProgress(item.Text); ok {
+				msg := goalProgressMsg(p)
+				out[i].Goal = &msg
+			}
 		}
 	}
 	return out

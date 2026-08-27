@@ -70,7 +70,7 @@ func TestFSStatusLineShowsEffectiveToolMode(t *testing.T) {
 	m := FSModel{
 		width:    100,
 		agent:    &stubAgent{toolCallingMode: "emulated"},
-		sessions: []*agentSession{{id: rootSessionID}},
+		sessions: []*agentSession{{id: rootSessionID, agent: &stubAgent{}}},
 	}
 	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "emulated tools") {
 		t.Fatalf("status line %q does not show emulated tools", line)

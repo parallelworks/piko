@@ -330,8 +330,18 @@ func isSyntheticUserMessage(text string) bool {
 	if isSubagentNotice(text) {
 		return true
 	}
+	// A goal's turn directives and the loop steps it files are the harness
+	// talking: counting them inflates the session's message count, and previewing
+	// one would show raw markup where the user's own words belong.
+	if isSystemReminderOnly(text) {
+		return true
+	}
 	t := strings.TrimSpace(text)
-	for _, p := range append([]string{"<shell-input>", "<command-input>", "[Your previous message was empty"}, mainAuthoredMarkers...) {
+	prefixes := append([]string{
+		"<shell-input>", "<command-input>", "<" + goalProgressTag + ">",
+		"[Your previous message was empty",
+	}, mainAuthoredMarkers...)
+	for _, p := range prefixes {
 		if strings.HasPrefix(t, p) {
 			return true
 		}

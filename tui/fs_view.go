@@ -127,6 +127,11 @@ func (m FSModel) footerView() (string, int) {
 		if m.clearArmed {
 			b.WriteString(escAgainHintView(m.width) + "\n")
 		}
+		// Below the jump pill, which the hit test pins to footer line 0, and above
+		// inputTop, which is what keeps the composer's row math right for free.
+		if row := m.goalIndicatorRow(m.width); row != "" {
+			b.WriteString(row + "\n")
+		}
 		// Only pad when nothing above ended in a blank of its own.
 		if b.Len() == 0 {
 			b.WriteString("\n")

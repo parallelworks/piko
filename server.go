@@ -289,6 +289,14 @@ type liveSession struct {
 	approvals  map[string]*pendingApproval
 	lastActive time.Time
 	closed     bool
+	// goalGen invalidates earlier pending goal checks so a cleared, replaced, or
+	// paused goal cannot have the check it armed start a turn for it.
+	goalGen int64
+	// goalRemote is the origin that set the standing goal, which every turn of
+	// its loop runs at. Unlike lastRemote it does not drift: another client
+	// sending a message must not hand a remotely-set goal local authority, and a
+	// locally-set goal keeps the grants its owner meant it to have.
+	goalRemote bool
 	// wakeGen invalidates earlier pending auto-wakes so a burst of background
 	// completions arms one continuation rather than one per result.
 	wakeGen int64
@@ -693,6 +701,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		approvals:     map[string]*pendingApproval{},
 		childTurns:    map[string]bool{},
 		lastActive:    time.Now(),
+		goalRemote:    remote,
 		untrustedDefs: untrustedDefs,
 	}
 	builtLS = ls
@@ -859,6 +868,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// parked ones just handed over included — starts with the control surface
 	// instead of waiting for something to change it.
 	ls.maybeEmitState()
+	// A goal the transcript left running restarts here: adoption is the only
+	// point a session with no turn behind it can owe one.
+	ls.armGoalCheck()
 	return ls, nil
 }
 
@@ -1312,6 +1324,10 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelFunc, 
 	// The turn moved usage, iterations, and possibly the model or mode; one
 	// state event at the boundary keeps every watcher's status line current.
 	ls.maybeEmitState()
+	// A standing goal decides whether this turn was the last one. Armed for every
+	// turn end, whatever else follows: the checker itself waits out a queued
+	// prompt or a fork.
+	ls.armGoalCheck()
 }
 
 // beginTurnStream starts the turn under the session lock behind a closed
@@ -1463,6 +1479,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		SubagentModel:          agent.SubagentModel(),
 		SessionRetentionDays:   agent.SessionRetentionDays(),
 		Attribution:            agent.AttributionEnabled(),
+		Goal:                   goalStatusWire(agent),
 	}
 }
 

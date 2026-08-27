@@ -131,14 +131,17 @@ func (s *appServer) registerRoutes(api huma.API) {
 			seen[sum.Id] = true
 			out = append(out, s.wireSession(sum, live[sum.Id], leases[sum.Id]))
 		}
-		// Live sessions write their transcript lazily; a just-created one has
-		// no file yet but must still be listed.
+		// summaries omits what the store hides: the sessions nothing was ever said
+		// in. Being live is not a reason to list one, or every launch a terminal
+		// walked away from outranks the session the user came back for. A session
+		// mid-first-turn has written nothing yet and is still working, so it stays.
 		appended := false
 		for id, ls := range live {
-			if !seen[id] {
-				out = append(out, s.wireSession(ls.summary(), ls, leases[id]))
-				appended = true
+			if seen[id] || ls.status() == serverapi.SessionStatusIdle {
+				continue
 			}
+			out = append(out, s.wireSession(ls.summary(), ls, leases[id]))
+			appended = true
 		}
 		// ListSessions already sorted; re-sort only when a row landed outside it,
 		// or the newest sessions would trail the list in map order.
@@ -228,6 +231,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 				return nil, mapSessionErr(err)
 			}
 			prompt.turnId = newTurnId()
+			ls.resumeGoalOnUserMessage(input.Body.Text)
 			queued, err := ls.submit(prompt)
 			if errors.Is(err, errSessionClosed) && attempt == 0 {
 				continue
@@ -248,6 +252,11 @@ func (s *appServer) registerRoutes(api huma.API) {
 		// Deliberately not subject to the remote ceiling: interrupting only ever
 		// stops work, and the worst session to be unable to stop from the web is
 		// exactly the one running above the ceiling.
+		//
+		// It stops work and nothing else. A client cancels the turn context when a
+		// turn ends normally and relays that here, so reading an interrupt as
+		// "the user wants the goal stopped" paused every goal after its first turn.
+		// Pausing is asked for through /goal.
 		ls.interrupt()
 		return &struct{}{}, nil
 	})

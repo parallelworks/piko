@@ -203,25 +203,32 @@ func (a *askAnswerItem) render(int) []string {
 	return []string{header, line}
 }
 
-// planAnswerIndent is what planAnswerItem's gutter costs, so a caller can fit a
-// path to the columns that remain.
-const planAnswerIndent = 6
+// commandAnswerIndent is what commandAnswerItem's gutter costs, so a caller can
+// fit its text to the columns that remain.
+const commandAnswerIndent = 6
 
-// planAnswerItem is a /plan answer, gutter-marked under the invocation that asked
-// for it the way a tool result attaches to its header — without it a plan lands in
-// the transcript with nothing tying it to the command that produced it.
-type planAnswerItem struct {
+// commandAnswerItem is a slash command's answer, gutter-marked under the
+// invocation that asked for it the way a tool result attaches to its header —
+// without it an answer lands in the transcript with nothing tying it to the
+// command that produced it. /plan and /goal both file one.
+type commandAnswerItem struct {
 	text  string
 	style lipgloss.Style
 }
 
-func (p *planAnswerItem) attachesUp() bool { return true }
+func (c *commandAnswerItem) attachesUp() bool { return true }
 
-func (p *planAnswerItem) render(int) []string {
-	// One line, whatever it was handed: an editor's stderr comes back with newlines
-	// in it, and an item that returns fewer entries than it draws drifts
-	// repaintItem's line accounting. The frame truncates what does not fit.
-	return []string{resultGutter() + p.style.Render(strings.ReplaceAll(p.text, "\n", " "))}
+func (c *commandAnswerItem) render(width int) []string {
+	body := ansi.Wrap(c.text, max(width-commandAnswerIndent, 4), "")
+	var out []string
+	for i, line := range strings.Split(body, "\n") {
+		prefix := strings.Repeat(" ", commandAnswerIndent)
+		if i == 0 {
+			prefix = resultGutter()
+		}
+		out = append(out, prefix+c.style.Render(line))
+	}
+	return out
 }
 
 // planItem renders a plan the user has decided on. The body is markdown the

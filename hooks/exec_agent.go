@@ -11,7 +11,7 @@ func runAgent(ctx context.Context, deps Deps, def HookDef, payload []byte) execR
 	if deps.Agent == nil {
 		return execResult{err: errors.New("agent hook skipped: no agent runner available")}
 	}
-	prompt := expandArguments(def.Prompt, payload) + verdictInstruction
+	prompt := expandArguments(def.Prompt, payload) + VerdictInstruction
 	ok, reason, err := deps.Agent.RunHookAgent(ctx, prompt)
 	if err != nil {
 		return execResult{err: err}

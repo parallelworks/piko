@@ -210,6 +210,25 @@ type AmbientNoticeMsg struct {
 	Warn bool
 }
 
+// GoalProgressMsg is one step of the session's /goal loop. It mirrors the wire's
+// goal payload so the TUI renders the step itself rather than printing a line
+// the daemon formatted for it.
+type GoalProgressMsg struct {
+	Turns int
+	// Condition and Reason are what the step judged and what it decided, shown
+	// when the line is opened.
+	Condition string
+	Reason    string
+	Achieved  bool
+	// Stopped means the loop is not continuing. Without an Err there is nothing
+	// to report: the goal was cleared or paused mid-check, or a turn took the
+	// slot the loop wanted.
+	Stopped bool
+	Err     string
+	Elapsed time.Duration
+	Tokens  int64
+}
+
 // MCPStatusMsg announces the outcome of connecting to one MCP server, sent as
 // servers resolve in the background.
 type MCPStatusMsg struct {

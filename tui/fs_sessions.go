@@ -86,6 +86,11 @@ func (m FSModel) viewedChildWorking() bool {
 // anyAgentRunning reports whether any session (active or background) has a live
 // turn or an in-flight subagent task, so the spinner keeps ticking.
 func (m FSModel) anyAgentRunning() bool {
+	// A goal check spends tokens session-side with no turn — and so no event
+	// stream — to show for it, so the spinner would stop re-ticking without this.
+	if m.sessions[0].agent.GoalStatus().Checking {
+		return true
+	}
 	for _, s := range m.sessions {
 		if s.events != nil || s.taskRunning || s.compaction != nil {
 			return true
