@@ -7452,6 +7452,8 @@ func TestFSThinkingStreamsThenFoldsWhenAnswerStarts(t *testing.T) {
 	m.cur().cancelTurn = func() {}
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
+	// The activity line's random verb can itself be "Thinking".
+	m.cur().turnWord = "Pondering"
 
 	for _, chunk := range []string{"weighing ", "the options"} {
 		next, _ := m.Update(agentReasoningMsg{Content: chunk, Session: rootSessionID})
