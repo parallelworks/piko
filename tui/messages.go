@@ -79,6 +79,10 @@ type agentToolEndMsg struct {
 // message queued for the root model, so an idle session can continue on it.
 type SubagentWorkQueuedMsg struct{}
 
+// SessionNameMsg reports the session's label changed, so viewers repaint and
+// the daemon pushes the new state to every other attached client.
+type SessionNameMsg struct{}
+
 // SubagentEventMsg is one subagent lifecycle event ("subagent_start",
 // "subagent_action", "subagent_end", "subagent_delivered"). Chain marks an
 // event read from a live turn's channel: its handler must keep pumping that

@@ -554,3 +554,22 @@ func TestSessionPickerPreviewStartsAtBottom(t *testing.T) {
 		t.Fatalf("preview opened at the top banner instead of the tail:\n%s", body)
 	}
 }
+
+// The ladder every session listing resolves.
+func TestSessionInfoTitlePrefersNamesOverPreview(t *testing.T) {
+	both := SessionInfo{Name: "Chosen by hand", AutoName: "Session lease takeover", Preview: "why does the lease go stale"}
+	if got := both.Title(); got != "Chosen by hand" {
+		t.Errorf("title = %q, want the rename", got)
+	}
+	generated := SessionInfo{AutoName: "Session lease takeover", Preview: "why does the lease go stale"}
+	if got := generated.Title(); got != "Session lease takeover" {
+		t.Errorf("title = %q, want the generated label", got)
+	}
+	preview := SessionInfo{Preview: "why does the lease go stale"}
+	if got := preview.Title(); got != "why does the lease go stale" {
+		t.Errorf("title = %q, want the preview", got)
+	}
+	if got := (SessionInfo{}).Title(); got != "(empty session)" {
+		t.Errorf("title = %q, want the placeholder", got)
+	}
+}

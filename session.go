@@ -23,8 +23,10 @@ import (
 
 // Session represents a persistent agent session stored as JSONL.
 type Session struct {
-	Id        string    `json:"id"`
-	Name      string    `json:"name,omitempty"` // user-assigned label via /rename
+	Id       string `json:"id"`
+	Name     string `json:"name,omitempty"`      // user-assigned label via /rename
+	AutoName string `json:"auto_name,omitempty"` // harness-generated; Name outranks it
+
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 	Model     string    `json:"model"`
@@ -117,6 +119,7 @@ type SessionSkillActivation struct {
 type SessionSummary struct {
 	Id             string    `json:"id"`
 	Name           string    `json:"name,omitempty"`
+	AutoName       string    `json:"auto_name,omitempty"`
 	Model          string    `json:"model"`
 	Workspace      string    `json:"workspace"`
 	CreatedAt      time.Time `json:"created_at"`
@@ -880,6 +883,7 @@ func summarizeEntries(session *Session, entries []SessionMessage, hasContent boo
 	return SessionSummary{
 		Id:             session.Id,
 		Name:           session.Name,
+		AutoName:       session.AutoName,
 		Model:          session.Model,
 		Workspace:      session.Workspace,
 		CreatedAt:      session.CreatedAt,
@@ -889,7 +893,7 @@ func summarizeEntries(session *Session, entries []SessionMessage, hasContent boo
 		PermissionMode: session.PermissionMode,
 		Effort:         session.Effort,
 		Allocation:     session.Allocation,
-	}, !hasContent && session.Name == ""
+	}, !hasContent && session.Name == "" && session.AutoName == ""
 }
 
 // ListSessionsAndLeases returns the listing and every lease in the store from a

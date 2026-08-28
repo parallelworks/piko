@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -196,6 +197,9 @@ type AgentRunner interface {
 	// session is live in another process) without changing any state, so the
 	// picker can refuse before the current conversation's view is torn down.
 	CanResumeSession(id string) error
+	// SessionLabel is the current session's display label, empty when it has
+	// neither a rename nor a generated name.
+	SessionLabel() string
 	// RenameSavedSession relabels a saved session by id, which may or may not be
 	// the active session.
 	RenameSavedSession(id, name string) error
@@ -308,6 +312,7 @@ type HistoryItem struct {
 type SessionInfo struct {
 	Id        string
 	Name      string // user /rename label; "" if none
+	AutoName  string // harness-generated label; "" if none
 	Preview   string // first user message
 	Workspace string
 	Model     string
@@ -321,16 +326,12 @@ type SessionInfo struct {
 	LiveHost string
 }
 
-// Title is the session's rename, else its first message, else a placeholder.
+// Title is the session's display label, or a placeholder when it has none.
 func (s SessionInfo) Title() string {
-	switch {
-	case s.Name != "":
-		return s.Name
-	case s.Preview != "":
-		return s.Preview
-	default:
-		return "(empty session)"
+	if label := serverapi.SessionLabel(s.Name, s.AutoName, s.Preview); label != "" {
+		return label
 	}
+	return "(empty session)"
 }
 
 // Config holds parameters for creating a new agent TUI.

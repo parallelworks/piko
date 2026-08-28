@@ -541,7 +541,7 @@ func mapSessionErr(err error) error {
 // registry snapshot and one lease pass rather than a lookup per row.
 func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *SessionLease) serverapi.Session {
 	out := serverapi.Session{
-		Id: sum.Id, Name: sum.Name, Model: sum.Model, Workspace: sum.Workspace,
+		Id: sum.Id, Name: sum.Name, AutoName: sum.AutoName, Model: sum.Model, Workspace: sum.Workspace,
 		CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
 		Messages: sum.Messages, Preview: sum.Preview,
 		PermissionMode: sum.PermissionMode, Effort: sum.Effort, Allocation: sum.Allocation,
@@ -554,6 +554,7 @@ func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *Sess
 		// and a model resolved at adoption are applied in memory, and the caller
 		// must see what actually runs.
 		if ls.agent != nil {
+			out.Name, out.AutoName = ls.agent.sessionLabels()
 			out.Model = ls.agent.Model()
 			out.Workspace = ls.agent.workspace
 			out.PermissionMode = ls.agent.PermissionModeString()

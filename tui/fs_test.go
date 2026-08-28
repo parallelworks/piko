@@ -66,6 +66,27 @@ func TestFSViewSetsWindowTitle(t *testing.T) {
 	}
 }
 
+// The label is what tells two pw code tabs apart.
+func TestFSViewWindowTitleNamesTheSession(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", sessionLabel: "Session lease takeover"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
+
+	if got := m.View().WindowTitle; got != "Session lease takeover" {
+		t.Fatalf("window title = %q, want the session label", got)
+	}
+}
+
+// The title goes into an OSC string the ansi helper does not escape, so a BEL
+// or ESC in the label would end the sequence and spill into the terminal.
+func TestFSViewWindowTitleStripsControlCharacters(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", sessionLabel: "Lease\x07\x1b[31m takeover"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
+
+	if got := m.View().WindowTitle; got != "Lease[31m takeover" {
+		t.Fatalf("window title = %q, want the control characters gone", got)
+	}
+}
+
 func TestFSStatusLineShowsEffectiveToolMode(t *testing.T) {
 	m := FSModel{
 		width:    100,

@@ -44,9 +44,20 @@ func (m FSModel) View() tea.View {
 	v := tea.NewView(strings.Join(lines, "\n"))
 	v.AltScreen = true
 	v.MouseMode = m.mouseMode()
-	v.WindowTitle = "pw code"
+	v.WindowTitle = m.windowTitle()
 	v.ProgressBar = m.progressBar()
 	return v
+}
+
+// windowTitle: a tab is too narrow to carry both, so a label replaces the name.
+// ansi.SetWindowTitle concatenates into an OSC string without escaping, so a
+// control character in the label would close the sequence early and let the
+// rest reach the terminal.
+func (m FSModel) windowTitle() string {
+	if label := sanitizeLabel(m.agent.SessionLabel()); label != "" {
+		return label
+	}
+	return "pw code"
 }
 
 // progressBar drives the terminal's own progress bar (OSC 9;4) while anything

@@ -34,16 +34,20 @@ func forkSavedSession(id string) (string, error) {
 
 	forkId := NewSessionId()
 	now := time.Now()
-	name := session.Name
-	if name != "" {
+	// Suffix whichever label the fork will be listed under.
+	name, autoName := session.Name, session.AutoName
+	switch {
+	case name != "":
 		name += " (fork)"
+	case autoName != "":
+		autoName += " (fork)"
 	}
 	// PermissionMode, Effort, and Allocation carry over: without them the fork
 	// of a read-only session adopts at the user's default (silently wider), an
 	// org-model fork loses its allocation and fails every turn, and a remote
 	// origin refused on the parent could drive the fork instead.
 	if err := SaveSession(&Session{
-		Id: forkId, Name: name, Model: session.Model, Workspace: session.Workspace,
+		Id: forkId, Name: name, AutoName: autoName, Model: session.Model, Workspace: session.Workspace,
 		PermissionMode: session.PermissionMode, Effort: session.Effort, Allocation: session.Allocation,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {

@@ -1789,3 +1789,89 @@ func TestWaitPumpsSettledBlocksOnLiveTurnPump(t *testing.T) {
 		t.Error("the settle wait must return once the pump is done")
 	}
 }
+
+// A generated label reaches the listing while it still lives in the hosted
+// agent, before any header write has put it on disk.
+func TestListingReportsHostedAgentLabels(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The store hides a session nothing was ever said in, so give it a message;
+	// the header this writes predates the label, which is the point.
+	ls.agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "rework the lease takeover"})
+	ls.agent.applyAutoName(id, "Session lease takeover")
+
+	status, body := do(t, http.MethodGet, srv.URL+"/v1/sessions", nil)
+	if status != http.StatusOK {
+		t.Fatalf("list: %d", status)
+	}
+	var sessions []serverapi.Session
+	if err := json.Unmarshal(body, &sessions); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range sessions {
+		if session.Id != id {
+			continue
+		}
+		if session.AutoName != "Session lease takeover" {
+			t.Fatalf("autoName = %q, want the generated label", session.AutoName)
+		}
+		return
+	}
+	t.Fatalf("session %s missing from the listing", id)
+}
+
+// Renaming from one window leaves every other attached window showing the old
+// label unless the daemon says so.
+func TestRenameAndAutoNameReachWatchers(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.agent.saveHeader(); err != nil {
+		t.Fatal(err)
+	}
+	// Prime the no-op suppressor, so what arrives below is the labels changing.
+	ls.maybeEmitState()
+
+	events, _, stop := s.watchSession(id, 0)
+	defer stop()
+
+	// Generated first: an explicit rename outranks the generator for good, so
+	// the other order would leave nothing for it to publish.
+	ls.agent.applyAutoName(id, "Session lease takeover")
+	if state := awaitState(t, events); state.AutoName != "Session lease takeover" {
+		t.Fatalf("state autoName = %q, want the generated label", state.AutoName)
+	}
+
+	if status, _ := postJSON(t, srv.URL+"/v1/sessions/"+id+"/rename", serverapi.RenameRequest{Name: "labeled"}); status >= 300 {
+		t.Fatal("rename failed")
+	}
+	if state := awaitState(t, events); state.Name != "labeled" {
+		t.Fatalf("state name = %q, want the rename", state.Name)
+	}
+}
+
+// awaitState drains to the next state snapshot a watcher receives.
+func awaitState(t *testing.T, events <-chan serverapi.StreamEvent) serverapi.SessionState {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case ev, ok := <-events:
+			if !ok {
+				t.Fatal("watcher closed before a state event arrived")
+			}
+			if ev.Type == serverapi.EventState && ev.State != nil {
+				return *ev.State
+			}
+		case <-deadline:
+			t.Fatal("no state event arrived")
+		}
+	}
+}

@@ -40,6 +40,7 @@ type stubAgent struct {
 	mode             string
 	resumeErr        error  // returned by ResumeSession, e.g. a refused claim
 	canResumeErr     error  // returned by CanResumeSession, the cheap pre-check
+	sessionLabel     string // drives the window title
 	planBody         string // returned by SavedPlan
 	planPath         string
 	sessions         []SessionInfo
@@ -288,6 +289,7 @@ func (s *stubAgent) ResumeSession(_ context.Context, id string) error {
 	return s.resumeErr
 }
 func (s *stubAgent) CanResumeSession(string) error { return s.canResumeErr }
+func (s *stubAgent) SessionLabel() string          { return s.sessionLabel }
 func (s *stubAgent) RenameSavedSession(id, name string) error {
 	s.renamedSession = [2]string{id, name}
 	for i := range s.sessions {

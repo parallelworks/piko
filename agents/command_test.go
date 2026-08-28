@@ -1,7 +1,9 @@
 package agents
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
@@ -36,5 +38,28 @@ func TestDefaultViewKeepsLiveAndRecentIdle(t *testing.T) {
 	// Nothing dropped when the store is small.
 	if _, omitted := defaultView(sessions[:5]); omitted != 0 {
 		t.Fatalf("small store omitted = %d, want 0", omitted)
+	}
+}
+
+// The ladder itself is covered in the tui package; this is the listing wiring
+// into it, and the placeholder it adds for a session with nothing to show.
+func TestTitleUsesTheSharedLabelLadder(t *testing.T) {
+	if got := title(serverapi.Session{AutoName: "Generated", Preview: "opener"}); got != "Generated" {
+		t.Errorf("title = %q, want the generated label", got)
+	}
+	if got := title(serverapi.Session{}); got != "(empty session)" {
+		t.Errorf("title = %q, want the placeholder", got)
+	}
+}
+
+// A generated label can be written in any language the user writes in.
+func TestTitleTruncatesWithoutSplittingRunes(t *testing.T) {
+	long := strings.Repeat("日", 80)
+	got := title(serverapi.Session{AutoName: long})
+	if !utf8.ValidString(got) {
+		t.Fatalf("title = %q, which is not valid UTF-8", got)
+	}
+	if want := strings.Repeat("日", 57) + "..."; got != want {
+		t.Errorf("title = %q, want the first 57 runes plus an ellipsis", got)
 	}
 }

@@ -130,17 +130,15 @@ func renderStatus(s serverapi.Session) string {
 	return s.Status
 }
 
-// title mirrors the TUI picker's labeling: the rename, else the first message.
+// title renders the session's label in the listing's column width.
 func title(s serverapi.Session) string {
-	label := s.Name
+	label := serverapi.SessionLabel(s.Name, s.AutoName, s.Preview)
 	if label == "" {
-		label = s.Preview
+		return "(empty session)"
 	}
-	if label == "" {
-		label = "(empty session)"
-	}
-	if len(label) > 60 {
-		label = label[:57] + "..."
+	// A byte cut would land inside a multi-byte rune and print a mojibake tail.
+	if runes := []rune(label); len(runes) > 60 {
+		label = string(runes[:57]) + "..."
 	}
 	return label
 }

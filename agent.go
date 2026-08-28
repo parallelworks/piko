@@ -150,6 +150,16 @@ type Agent struct {
 	// is re-derived (and the file renamed) once there is something to name it after.
 	planUnnamed bool
 
+	// labelMu guards the session's labels. They are live agent state stamped by
+	// sessionHeaderLocked, like Model and Owner, so a listing served off a request
+	// goroutine never reads a.session while a turn owns it.
+	labelMu     sync.Mutex
+	sessionName string // user-assigned, via /rename
+	autoName    string // harness-generated
+	// autoNameAttempted latches one generation per conversation; a failed
+	// attempt clears it so the next turn tries again.
+	autoNameAttempted bool
+
 	turnMu   sync.Mutex
 	turnDone chan struct{} // closed when the active turn goroutine exits; gates the next turn
 
@@ -1517,6 +1527,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		a.rebuildTools()
 	}
 	a.namePlanFile(ctx, userPrompt)
+	a.nameSession(ctx, userPrompt)
 	a.iterations = 0
 	a.stopHookActive = false
 	a.consecStopBlocks = 0
@@ -3808,11 +3819,13 @@ func (a *Agent) sessionHeaderLocked() *Session {
 	if a.session == nil {
 		if s, _, _, err := LoadSession(a.sessionId); err == nil {
 			a.session = s
+			a.adoptLabels(s)
 		} else {
 			a.session = &Session{Id: a.sessionId}
 		}
 	}
 	a.session.Id = a.sessionId
+	a.session.Name, a.session.AutoName = a.sessionLabels()
 	a.session.Model = a.Model()
 	a.session.Workspace = a.workspace
 	if a.engine != nil {
@@ -3848,6 +3861,9 @@ func (a *Agent) SetOwner(owner string) {
 // it from disk; the file is known to exist, so the header is marked saved.
 func (a *Agent) SeedSessionHeader(session *Session) {
 	a.headerMu.Lock()
+	// Under headerMu: a header save landing between the two would stamp the
+	// seeded header with this agent's stale labels and persist a blank name.
+	a.adoptLabels(session)
 	a.session = session
 	a.headerSaved = true
 	a.headerMu.Unlock()
@@ -3901,6 +3917,7 @@ func (a *Agent) ResumableSessions() []tui.SessionInfo {
 		out = append(out, tui.SessionInfo{
 			Id:        s.Id,
 			Name:      s.Name,
+			AutoName:  s.AutoName,
 			Preview:   s.Preview,
 			Workspace: s.Workspace,
 			Model:     s.Model,
@@ -4345,10 +4362,8 @@ func (a *Agent) RenameSession(name string) error {
 		return errors.New("no active session to rename")
 	}
 	a.WaitForTurn()
-	return a.mutateSessionHeader(func(header *Session) error {
-		header.Name = name
-		return a.saveHeaderLocked()
-	})
+	a.setSessionName(name)
+	return a.saveHeader()
 }
 
 // RenameSavedSession relabels a saved session by id. When the id is the active
@@ -4393,7 +4408,8 @@ func (a *Agent) RenameSavedSessionTimeout(id, name string, d time.Duration) erro
 	if a.session != nil {
 		prev = a.session.UpdatedAt
 	}
-	a.sessionHeaderLocked().Name = name
+	a.setSessionName(name)
+	a.sessionHeaderLocked()
 	if !prev.IsZero() {
 		a.session.UpdatedAt = prev
 	}

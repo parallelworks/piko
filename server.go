@@ -1279,7 +1279,12 @@ func (ls *liveSession) rename(name string) error {
 	ls.forking = true
 	ls.mu.Unlock()
 	defer ls.endFork()
-	return ls.agent.RenameSavedSessionTimeout(ls.currentId(), name, renameTurnWait)
+	if err := ls.agent.RenameSavedSessionTimeout(ls.currentId(), name, renameTurnWait); err != nil {
+		return err
+	}
+	// Every other attached client is showing the old label until it hears this.
+	ls.maybeEmitState()
+	return nil
 }
 
 func (ls *liveSession) startTurnLocked(p turnPrompt) {
@@ -1415,6 +1420,8 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		})
 	case tui.SubagentWorkQueuedMsg:
 		ls.scheduleAutoWake()
+	case tui.SessionNameMsg:
+		ls.maybeEmitState()
 	case tui.HookStatusMsg:
 		// The TUI renders this as a status line; without it a web client watches
 		// the turn stall through a slow hook with no indication why. Empty text
@@ -1458,7 +1465,10 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 	agent := ls.agent
 	input, output := agent.UsageTokens()
 	effective, active := agent.EffectiveEffort()
+	name, autoName := agent.sessionLabels()
 	return serverapi.SessionState{
+		Name:                   name,
+		AutoName:               autoName,
 		Model:                  agent.Model(),
 		Effort:                 agent.Effort(),
 		Allocation:             agent.Allocation(),

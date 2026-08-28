@@ -678,6 +678,7 @@ func (r *ClientRunner) ResumableSessions() []tui.SessionInfo {
 		out = append(out, tui.SessionInfo{
 			Id:        s.Id,
 			Name:      s.Name,
+			AutoName:  s.AutoName,
 			Preview:   s.Preview,
 			Workspace: s.Workspace,
 			Model:     s.Model,
@@ -705,6 +706,12 @@ func (r *ClientRunner) CanResumeSession(id string) error {
 		return fmt.Errorf("session is live on %s", detail.LiveHost)
 	}
 	return nil
+}
+
+// SessionLabel reads the cached state, so a rename from another window shows here.
+func (r *ClientRunner) SessionLabel() string {
+	state := r.snapshotState()
+	return serverapi.SessionLabel(state.Name, state.AutoName, "")
 }
 
 func (r *ClientRunner) RenameSavedSession(id, name string) error {

@@ -1676,6 +1676,7 @@ func TestRunTurnCompactsAndRetriesContextLengthErrorWithImage(t *testing.T) {
 		OnNotice:     func(s string) { notices.WriteString(s) },
 		SessionId:    sessionID,
 	})
+	suppressAutoName(agent)
 	supportsResponses := true
 	agent.SetModelCatalog([]parallelworks.ModelEntry{{
 		ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native",
@@ -1747,6 +1748,7 @@ func TestContextLengthRetryDoesNotCommitFailedSkillActivation(t *testing.T) {
 		MaxTurns: 1, OnNotice: func(s string) { notices.WriteString(s) }, SessionId: sessionID,
 		Skills: map[string]Skill{skill.Name: skill},
 	})
+	suppressAutoName(agent)
 	supportsResponses := true
 	agent.SetModelCatalog([]parallelworks.ModelEntry{{
 		ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native",
@@ -1818,6 +1820,7 @@ func TestRunTurnCompactsBeforeToolFollowUpWouldExceedThreshold(t *testing.T) {
 		OnNotice:  func(s string) { notices.WriteString(s) },
 		SessionId: NewSessionId(),
 	})
+	suppressAutoName(agent)
 	supportsResponses := true
 	agent.SetModelCatalog([]parallelworks.ModelEntry{{
 		ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native",
@@ -1872,6 +1875,7 @@ func TestRunTurnPrunesToolOutputInsteadOfCompacting(t *testing.T) {
 		OnNotice:  func(s string) { notices.WriteString(s) },
 		SessionId: NewSessionId(),
 	})
+	suppressAutoName(agent)
 	supportsResponses := true
 	agent.SetModelCatalog([]parallelworks.ModelEntry{{
 		ID: "me:test/model", SupportsResponses: &supportsResponses, ToolCallingMode: "native",

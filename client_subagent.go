@@ -138,6 +138,7 @@ func (c *childRunner) ResumeSession(ctx context.Context, id string) error {
 	return c.root.ResumeSession(ctx, id)
 }
 func (c *childRunner) CanResumeSession(id string) error { return c.root.CanResumeSession(id) }
+func (c *childRunner) SessionLabel() string             { return c.root.SessionLabel() }
 func (c *childRunner) RenameSavedSession(id, name string) error {
 	return c.root.RenameSavedSession(id, name)
 }
