@@ -678,7 +678,8 @@ func (m *FSModel) dismissSession(idx int) {
 // and rehydrated the resumed session's own, which must not be torn down here.
 func (m *FSModel) stopAllSessions(stopChildren bool) {
 	m.denyQueuedConfirms("")
-	m.pendingAsk = nil // the root turn owning any deferred question is being stopped
+	// The root turn owning any deferred question or plan is being stopped.
+	m.pendingAsk, m.pendingPlan = nil, nil
 	m.releaseTurn()
 	m.finalizeStreaming()
 	m.cur().events = nil
@@ -915,9 +916,12 @@ func (m FSModel) confirmSelection() (tea.Model, tea.Cmd) {
 		m.restoreTurnView()
 		m.addNotice(decision, plainStyle)
 	case 3:
-		confirmCh := m.confirm.ch
+		confirmCh, confirmDone := m.confirm.ch, m.confirm.done
 		m.confirm = activeConfirm{}
 		m.resetAsk()
+		// The request is still unanswered until the feedback lands, so the
+		// prompt keeps watching for a peer answering it first.
+		m.askDone = confirmDone
 		m.state = stateAskUser
 		m.askQuestion = "Provide feedback for the agent:"
 		m.askHeader = "Feedback"
@@ -1094,6 +1098,7 @@ func (m *FSModel) submitAsk(answer AskAnswer) {
 
 func (m *FSModel) resetAsk() {
 	m.askResponseCh = nil
+	m.askDone = nil
 	m.askSession = ""
 	m.askOptions = nil
 	m.askSelected = nil

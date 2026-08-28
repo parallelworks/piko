@@ -568,22 +568,6 @@ func TestPlanQueuesBehindAConfirm(t *testing.T) {
 	}
 }
 
-// A plan whose turn is already gone has nothing to approve into; answering it
-// immediately keeps the tool goroutine from parking forever.
-func TestPlanWithNoLiveTurnIsDismissed(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "plan"}})
-	m = sizedFS(t, m, 80, 24)
-
-	ch := make(chan PlanDecision, 1)
-	model, _ := m.Update(PlanRequestMsg{Plan: "# Plan", Path: "/plans/p.md", Response: ch})
-	if got := model.(FSModel).state; got == statePlanApprove {
-		t.Error("a plan with no live turn opened the prompt")
-	}
-	if decision := <-ch; decision.Approved {
-		t.Errorf("decision = %+v, want an unapproved dismissal", decision)
-	}
-}
-
 // A resumed session rebuilds the plan as its own block. Falling through to the
 // hidden-tool path would render it as an answered question with no question.
 func TestResumeRebuildsThePlanBlock(t *testing.T) {

@@ -53,6 +53,9 @@ type agentSession struct {
 	// turns, compaction); switch-in reseeds only then, so local-only items
 	// (decision notices) survive idle switches.
 	dirty bool
+	// historyStale is a peer's rewrite that landed mid-turn, which nothing may
+	// reseed over; the turn's end applies it, since nothing announces it twice.
+	historyStale bool
 }
 
 // turnInFlight reports whether this session's agent is mid-turn: a TUI turn, a
@@ -145,26 +148,61 @@ func (m *FSModel) reseedFromHistory(s *agentSession) {
 	if s.events != nil {
 		return
 	}
-	// Items the UI owns (decision notices, `!` shell blocks) have no history
-	// counterpart, so a rebuild from history would drop them for good.
-	var local []transcriptItem
-	for _, it := range s.items {
-		if localOnlyItem(it) {
-			local = append(local, it)
-		}
-	}
+	local := localItems(s.items)
 	s.dirty = false
+	s.historyStale = false
 	before := callsBefore(s.items, len(s.items))
 	s.items = nil
 	s.lastTool = nil
 	s.streaming = nil
-	m.seedHistory(s.agent.ConversationHistory())
+	// The run's banner belongs to no conversation, so a reseed has to put it
+	// back — and above the history, where it was drawn.
+	if s.id == rootSessionID {
+		m.appendBanner(s)
+	}
+	m.seedHistoryInto(s, s.agent.ConversationHistory())
 	s.items = append(s.items, local...)
 	// A history that lost calls was compacted, which renumbers every ordinal the
 	// choices are keyed by; keeping them would open blocks the user never touched.
 	if callsBefore(s.items, len(s.items)) < before {
 		s.collapse.clear()
 	}
+	if s.id == rootSessionID {
+		m.reclaimSubagentBlocks()
+	}
+}
+
+// reclaimSubagentBlocks re-points each child's task block at the item the reseed
+// rebuilt for it. The pointers it replaces are off the transcript, so a child
+// still running would patch a block nothing renders.
+func (m *FSModel) reclaimSubagentBlocks() {
+	rebuilt := m.unclaimedSubagentBlocks()
+	for id, b := range m.subBlocks {
+		if blk := claimSubagentBlock(rebuilt, b.description); blk != nil {
+			m.subBlocks[id] = blk
+		}
+	}
+}
+
+// appendBanner puts the run's banner on a transcript. It belongs to no
+// conversation, so every path that empties the root's items has to restore it.
+func (m *FSModel) appendBanner(s *agentSession) {
+	if m.banner == "" {
+		return
+	}
+	s.items = append(s.items, &bannerItem{text: m.banner})
+}
+
+// localItems picks out the transcript items the UI owns (decision notices, `!`
+// shell blocks), which a rebuild from history would otherwise drop for good.
+func localItems(items []transcriptItem) []transcriptItem {
+	var local []transcriptItem
+	for _, it := range items {
+		if localOnlyItem(it) {
+			local = append(local, it)
+		}
+	}
+	return local
 }
 
 // localOnlyItem reports whether a transcript item exists only in the UI and is
@@ -545,10 +583,8 @@ func (m *FSModel) populateSubagentRows() {
 	blocks := m.unclaimedSubagentBlocks()
 	for _, info := range rootAgent.Subagents() {
 		if m.subBlocks[info.ID] == nil {
-			desc := sanitizeLabel(info.Description)
-			if blk := blocks[desc]; blk != nil {
+			if blk := claimSubagentBlock(blocks, sanitizeLabel(info.Description)); blk != nil {
 				m.subBlocks[info.ID] = blk
-				delete(blocks, desc)
 			}
 		}
 		if _, ok := m.sessionByID[info.ID]; ok {
@@ -564,26 +600,35 @@ func (m *FSModel) populateSubagentRows() {
 	}
 }
 
-// unclaimedSubagentBlocks indexes by description the task blocks a resumed
-// transcript rebuilt from history. Those blocks carry no task id, so without
-// claiming them a child that runs again leaves its old block frozen on "Done"
-// and appends a duplicate.
-func (m *FSModel) unclaimedSubagentBlocks() map[string]*subagentItem {
+// unclaimedSubagentBlocks groups by description the task blocks a resumed
+// transcript rebuilt from history, in transcript order. They carry no task id,
+// so unclaimed a child that runs again appends a duplicate. Every occurrence is
+// kept: two children can share a description.
+func (m *FSModel) unclaimedSubagentBlocks() map[string][]*subagentItem {
 	claimed := make(map[*subagentItem]bool, len(m.subBlocks))
 	for _, b := range m.subBlocks {
 		claimed[b] = true
 	}
-	out := map[string]*subagentItem{}
+	out := map[string][]*subagentItem{}
 	for _, it := range m.sessions[0].items {
 		b, ok := it.(*subagentItem)
 		if !ok || claimed[b] {
 			continue
 		}
-		if _, dup := out[b.description]; !dup {
-			out[b.description] = b
-		}
+		out[b.description] = append(out[b.description], b)
 	}
 	return out
+}
+
+// claimSubagentBlock takes the next block left for a description, so siblings
+// sharing one do not all land on the same block.
+func claimSubagentBlock(blocks map[string][]*subagentItem, description string) *subagentItem {
+	queued := blocks[description]
+	if len(queued) == 0 {
+		return nil
+	}
+	blocks[description] = queued[1:]
+	return queued[0]
 }
 
 // appendToRoot adds a transcript item to the root conversation, whether or not
@@ -634,7 +679,7 @@ func (m *FSModel) loadActive() {
 	// Reseed only when history changed outside the TUI stream (or on first
 	// view): an unconditional reseed would erase local-only items like
 	// permission-decision notices from an idle child's transcript.
-	if s.fromHistory && (s.dirty || len(s.items) == 0) {
+	if (s.fromHistory && (s.dirty || len(s.items) == 0)) || s.historyStale {
 		m.reseedFromHistory(s)
 	} else {
 		// Catch up on any resize that happened while this session was in the

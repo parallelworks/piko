@@ -783,9 +783,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			// The mode is applied here, not left to the answering client, so the
 			// tool's "session is now in X mode" result is true for every attached
 			// UI; the answering TUI's own SetPermissionModeByName is idempotent.
-			// The clear stays client-driven: the client seeds the fresh turn with
-			// the approved plan, and a daemon-side clear would race it.
-			if decision.Approved && decision.Mode != "" {
+			// A Clear's mode belongs to the conversation it restarts, so applying
+			// it now would let the model build into a context being thrown away.
+			if decision.Approved && decision.Mode != "" && !decision.Clear {
 				agent.SetPermissionModeByName(ctx, decision.Mode)
 				ls.maybeEmitState()
 			}
@@ -1426,6 +1426,8 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			status.Err = m.Err.Error()
 		}
 		ls.emit(serverapi.StreamEvent{Type: serverapi.EventMCPStatus, Mcp: &status})
+	case commandRecordsDeliveredMsg:
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "command"})
 	}
 	return true
 }

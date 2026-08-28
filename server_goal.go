@@ -162,11 +162,8 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 	// Filed here rather than by the caller: the invocation is the only record of
 	// what started the run, and a client that dies between this reply and its own
 	// follow-up call would leave the session with turns and nothing explaining
-	// them. A record held back to the turn's boundary is not announced, since
-	// nothing can read it yet.
-	if ls.agent.RecordCommandOutput("goal", args, output) {
-		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "command", Client: client})
-	}
+	// them.
+	ls.recordCommandOutput("goal", args, output, client)
 	// A replaced, cleared, or paused goal must not have the previous one's check
 	// start a turn for it. A bare read decides nothing, so it must not strand the
 	// check the running loop is waiting on.

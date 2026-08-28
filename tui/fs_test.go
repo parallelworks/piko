@@ -3774,8 +3774,7 @@ func TestFSDraftFollowsSession(t *testing.T) {
 }
 
 // A subagent's out-of-band confirm (Agent set) must show its dialog — naming the
-// child — even when no turn channel is live, while a channel-carried confirm
-// with no live turn stays auto-denied.
+// child — even when no turn channel is live.
 func TestFSSubagentConfirmShowsOutOfBand(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
@@ -3803,24 +3802,6 @@ func TestFSSubagentConfirmShowsOutOfBand(t *testing.T) {
 	}
 	if !strings.Contains(ansi.Strip(m.View().Content), "audit") {
 		t.Error("confirm dialog does not name the subagent")
-	}
-
-	// Channel-carried confirm with a dead turn is still dropped.
-	m2 := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m2 = sizedFS(t, m2, 80, 24)
-	resp2 := make(chan ConfirmResult, 1)
-	next2, _ := m2.Update(ConfirmRequestMsg{Command: "x", Reason: "shell", Result: resp2})
-	m2 = next2.(FSModel)
-	select {
-	case r := <-resp2:
-		if r.Allowed {
-			t.Error("dead-turn confirm allowed, want denied")
-		}
-	default:
-		t.Error("dead-turn channel confirm was not auto-denied")
-	}
-	if m2.state == stateConfirm {
-		t.Error("dead-turn confirm should not open a dialog")
 	}
 }
 
@@ -7442,6 +7423,123 @@ func TestForeignMessageAppendsUserItem(t *testing.T) {
 	last, ok := items[len(items)-1].(*userItem)
 	if !ok || last.text != "ghijkl" {
 		t.Fatalf("last item = %#v, want a userItem carrying the peer's message", items[len(items)-1])
+	}
+}
+
+// The main conversation is not always the window on screen. Seeding through the
+// view wiped the main transcript whenever a subagent was open over it, and
+// appended the child's own history to itself a second time.
+func TestHistoryChangedReseedsMainWhileAChildIsViewed(t *testing.T) {
+	rootAgent := &stubAgent{mode: "accept-edits", convHistory: []HistoryItem{{Kind: "user", Text: "the main conversation"}}}
+	childAgent := &stubAgent{mode: "accept-edits", convHistory: []HistoryItem{{Kind: "user", Text: "the child's own work"}}}
+
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: rootAgent}), 80, 24)
+	m.seedHistory(rootAgent.ConversationHistory())
+	m.addNotice("  You approved rm -rf build", plainStyle)
+
+	child := &agentSession{id: "task-1", name: "child", agent: childAgent, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID[child.id] = child
+	m.switchSession(1)
+
+	model, _ := m.Update(HistoryChangedMsg{Session: RootSessionID})
+	got := model.(FSModel)
+
+	if main := itemTexts(got, got.sessions[0]); !strings.Contains(main, "the main conversation") || !strings.Contains(main, "You approved rm -rf build") {
+		t.Errorf("the main transcript lost content to a reseed aimed at the viewed window:\n%s", main)
+	}
+	if kid := itemTexts(got, child); strings.Count(kid, "the child's own work") != 1 {
+		t.Errorf("the child's transcript was reseeded by the main conversation's event:\n%s", kid)
+	}
+}
+
+// A record held to a turn's boundary announces itself from inside that turn, and
+// nothing may reseed over a live stream. Nothing announces it twice, so the
+// turn's end has to apply it.
+func TestHistoryChangedDuringATurnIsAppliedWhenItEnds(t *testing.T) {
+	rootAgent := &stubAgent{mode: "accept-edits"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: rootAgent}), 80, 24)
+
+	events := make(chan any, 1)
+	m.sessions[0].events = events
+	m.state = stateStreaming
+
+	rootAgent.convHistory = []HistoryItem{{Kind: "user", Text: "a peer recorded /goal"}}
+	model, _ := m.Update(HistoryChangedMsg{Session: RootSessionID})
+	m = model.(FSModel)
+	if got := itemTexts(m, m.sessions[0]); strings.Contains(got, "a peer recorded /goal") {
+		t.Fatalf("the reseed ran over the live turn's stream:\n%s", got)
+	}
+
+	model, _ = m.Update(agentTurnDoneMsg{Session: rootSessionID, Content: "done", Iterations: 1})
+	m = model.(FSModel)
+	if got := itemTexts(m, m.sessions[0]); !strings.Contains(got, "a peer recorded /goal") {
+		t.Errorf("the turn's end never applied the change announced during it:\n%s", got)
+	}
+}
+
+// The event that announces a peer's /compact is the one that must drop the
+// collapse choices: they are keyed by tool-call ordinal, which compaction
+// renumbers, so keeping them expands blocks the user never touched.
+func TestHistoryChangedAfterACompactDropsCollapseChoices(t *testing.T) {
+	rootAgent := &stubAgent{mode: "accept-edits", convHistory: []HistoryItem{
+		{Kind: "assistant", Text: "looking"},
+		{Kind: "tool_call", ToolName: "Read", ToolArgs: `{"file_path":"a.go"}`},
+		{Kind: "tool_result", Text: "contents"},
+		{Kind: "tool_call", ToolName: "Read", ToolArgs: `{"file_path":"b.go"}`},
+		{Kind: "tool_result", Text: "contents"},
+	}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: rootAgent}), 80, 24)
+	m.seedHistory(rootAgent.ConversationHistory())
+	m.sessions[0].collapse.set(blockRef{ordinal: 1}, false)
+
+	rootAgent.convHistory = []HistoryItem{{Kind: "assistant", Text: "summary of the work so far"}}
+	model, _ := m.Update(HistoryChangedMsg{Session: RootSessionID})
+	if got := model.(FSModel).sessions[0].collapse; len(got.calls) != 0 {
+		t.Errorf("a compacted history kept choices keyed by ordinals it renumbered: %v", got.calls)
+	}
+}
+
+// Two children can share a task description, so reclaiming the blocks a reseed
+// rebuilt has to consume each one: mapped by description alone, both children
+// end up on a single block and interleave their updates into it.
+func TestReclaimSubagentBlocksDoesNotShareOneBlockBetweenChildren(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+
+	// What a reseed rebuilt: two blocks, same description.
+	fresh := []*subagentItem{{description: "search the codebase"}, {description: "search the codebase"}}
+	m.sessions[0].items = []transcriptItem{fresh[0], fresh[1]}
+	// What the children still point at: the detached blocks from before the reseed.
+	m.subBlocks = map[string]*subagentItem{
+		"task-1": {description: "search the codebase"},
+		"task-2": {description: "search the codebase"},
+	}
+
+	m.reclaimSubagentBlocks()
+
+	if m.subBlocks["task-1"] == m.subBlocks["task-2"] {
+		t.Fatal("both children were pointed at the same block, so their updates interleave")
+	}
+	// Landing on a distinct block is not enough: a child left on its pre-reseed
+	// pointer patches a block the transcript no longer holds.
+	for id, blk := range m.subBlocks {
+		if blk != fresh[0] && blk != fresh[1] {
+			t.Errorf("%s kept a block that is off the transcript, so its updates render nowhere", id)
+		}
+	}
+}
+
+// An in-band confirm can outlive the switcher row it names (a child dismissed
+// while its request was in flight). Reaching for that row's event channel to
+// keep pumping it took the whole window down.
+func TestFSInbandConfirmForAGoneSessionDoesNotPanic(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+
+	resp := make(chan ConfirmResult, 1)
+	model, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Session: "task-gone", Result: resp, Done: make(chan struct{})})
+	if got := model.(FSModel).state; got != stateConfirm {
+		t.Errorf("state = %v, want the dialog to open for a request whose row is gone", got)
 	}
 }
 

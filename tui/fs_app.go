@@ -87,6 +87,7 @@ type FSModel struct {
 	askChat        bool
 	askFeedback    bool
 	askResponseCh  chan<- AskAnswer
+	askDone        <-chan struct{}
 	askSession     string // session that asked; the viewed window may be another agent's
 	confirm        activeConfirm
 	confirmPicker  picker
@@ -593,14 +594,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		root := m.sessions[0]
 		if root.events != nil || m.state == stateSwitchingSession {
+			// A record held to a turn's boundary announces itself from inside
+			// that turn, and nothing announces the change twice.
+			root.historyStale = true
 			return m, nil
 		}
-		hist := m.agent.ConversationHistory()
-		root.items, root.streaming, root.lastTool = nil, nil, nil
-		if m.banner != "" && m.activeID() == rootSessionID {
-			m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
-		}
-		m.seedHistory(hist)
+		m.reseedFromHistory(root)
 		m.rebuild()
 		return m, nil
 
@@ -800,6 +799,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.state = stateReady
 		s.activity = "idle"
 		s.turnStart = time.Time{}
+		if s.historyStale {
+			m.reseedFromHistory(s)
+		}
 		if s.id != rootSessionID {
 			// A turn the user prompted also makes this the freshest child, or the
 			// fold would rank it stalest and hide the one just interacted with.
@@ -1075,9 +1077,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resetImages()
 		m.clearSelection()
 		m.resetToRootSession(true)
-		if m.banner != "" {
-			m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
-		}
+		m.appendBanner(m.cur())
 		m.addNotice(msg.result, dimStyle)
 		m.follow = true
 		m.rebuild()
@@ -1111,9 +1111,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.seedImageCounter(hist)
 		m.clearSelection()
 		m.cur().items = nil
-		if m.banner != "" {
-			m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
-		}
+		m.appendBanner(m.cur())
 		m.addNotice("⏷ Resumed session — "+msg.sel.Title(), dimStyle)
 		// The resumed header restores the mode the session recorded, which can
 		// be wider than the one this run was at; the status line alone is too
@@ -1130,14 +1128,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.drainQueue(nil)
 
 	case AskUserRequestMsg:
-		// A question surfacing after the turn was interrupted has no turn to
-		// answer it — dismiss immediately so nothing is left waiting. Only the
-		// root agent asks, so its own turn channel is the liveness signal; the
-		// viewed session may be a child whose events are always nil.
-		if root := m.session(rootSessionID); root == nil || root.events == nil {
-			msg.Response <- AskAnswer{}
-			return m, nil
-		}
 		// Any modal that owns the footer — a permission dialog, a picker, settings,
 		// a `!` shell, an in-flight model/allocation/prompt load — must not be
 		// stolen: taking it over orphans a confirm's channel (wedging later
@@ -1146,9 +1136,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// shows it, exactly like a queued confirm.
 		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
 			m.pendingAsk = &msg
-			return m, nil
+			return m, watchApproval(msg.Done)
 		}
-		return m.showAsk(msg)
+		model, cmd := m.showAsk(msg)
+		return model, tea.Batch(cmd, watchApproval(msg.Done))
 
 	case initialPromptMsg:
 		prompt := m.initialPrompt
@@ -1213,17 +1204,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case PlanRequestMsg:
-		// Same liveness and takeover rules as a question: the plan belongs to the
-		// root turn, and a dialog already owning the footer must not be stolen.
-		if root := m.session(rootSessionID); root == nil || root.events == nil {
-			msg.Response <- PlanDecision{}
-			return m, nil
-		}
 		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
 			m.pendingPlan = &msg
-			return m, nil
+			return m, watchApproval(msg.Done)
 		}
-		return m.showPlan(msg)
+		model, cmd := m.showPlan(msg)
+		return model, tea.Batch(cmd, watchApproval(msg.Done))
 
 	case planEditedMsg:
 		if m.state != statePlanApprove {
@@ -1266,17 +1252,70 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// spinner tick — the blocked requester keeps ticks firing.
 			m.confirmQueue = append(m.confirmQueue, msg)
 			m.rebuild()
-			return m, nil
+			return m, watchApproval(msg.Done)
 		}
-		return m.showConfirm(msg)
+		model, cmd := m.showConfirm(msg)
+		return model, tea.Batch(cmd, watchApproval(msg.Done))
+
+	case approvalResolvedMsg:
+		return m.approvalResolvedElsewhere(msg.done)
 	}
 
 	return m, nil
 }
 
-// confirmDone reports whether a request's turn context has already been
-// cancelled (its callback has returned), so the dialog would be a dead phantom.
-func confirmDone(done <-chan struct{}) bool {
+// approvalResolvedMsg reports an approval resolved without this window answering
+// it: a peer answered first, or the turn that raised it was cancelled. The two
+// are indistinguishable here, so the notice must claim neither.
+type approvalResolvedMsg struct{ done <-chan struct{} }
+
+// watchApproval reports a resolution whenever it lands: a prompt stays up as long
+// as the user reads it, so an arrival-time check would miss one answered meanwhile.
+// Armed where the request arrives, so a queued prompt is watched once.
+func watchApproval(done <-chan struct{}) tea.Cmd {
+	if done == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		<-done
+		return approvalResolvedMsg{done: done}
+	}
+}
+
+// approvalResolvedElsewhere closes the prompt for a request that stopped being
+// this window's to answer. The daemon's answer channel needs no reply, but the
+// deny-feedback prompt parks a goroutine on one of this window's own.
+func (m FSModel) approvalResolvedElsewhere(done <-chan struct{}) (tea.Model, tea.Cmd) {
+	// A question or plan belongs to the root turn wherever it is shown; a confirm
+	// and the deny-feedback prompt keep the asker their own code files to.
+	owner := m.cur()
+	switch {
+	case m.state == stateConfirm && m.confirm.done == done:
+		m.confirm = activeConfirm{}
+	case m.state == stateAskUser && m.askDone == done:
+		if s := m.session(m.askSession); s != nil {
+			owner = s
+		}
+		if m.askResponseCh != nil {
+			m.askResponseCh <- AskAnswer{}
+		}
+		m.textarea.Reset()
+		m.resetAsk()
+	case m.state == statePlanApprove && m.plan.done == done:
+		m.plan = planReview{}
+		owner = m.session(rootSessionID)
+	default:
+		return m, nil
+	}
+	m.restoreTurnView()
+	m.addNoticeTo(owner, "  Resolved somewhere else.", dimStyle)
+	m.rebuild()
+	return m.nextConfirm()
+}
+
+// alreadyResolved reports whether a request was resolved before this window got
+// to show it, which makes the prompt a phantom on a channel nobody reads.
+func alreadyResolved(done <-chan struct{}) bool {
 	if done == nil {
 		return false
 	}
@@ -1291,22 +1330,19 @@ func confirmDone(done <-chan struct{}) bool {
 // showConfirm displays a permission request in its session's context.
 func (m FSModel) showConfirm(msg ConfirmRequestMsg) (tea.Model, tea.Cmd) {
 	s := m.session(msg.Session)
-	// A channel-carried confirm (no Agent) belongs to a running turn and is
-	// dropped once that turn is gone. A subagent's out-of-band confirm has no
-	// turn channel; show it even if its session row hasn't materialized yet — but
-	// drop it if its Done is already closed, meaning the same cancel that killed
-	// the child hadn't been drained when this arrived, so its callback has
-	// returned and the dialog would be a phantom on a dead channel.
-	inbandDead := msg.Agent == "" && (s == nil || s.events == nil)
-	if inbandDead || confirmDone(msg.Done) {
+	if alreadyResolved(msg.Done) {
 		msg.Result <- ConfirmResult{Allowed: false}
-		return m.nextConfirm()
+		model, cmd := m.nextConfirm()
+		// Dropping a request without showing it still has to continue its pump,
+		// or the rest of the turn never reaches this window.
+		return model, tea.Batch(cmd, m.rearmConfirmPump(msg))
 	}
 	m.closeSearch()
 	// Leave the agent list so ↑/↓/enter drive the dialog, not the switcher.
 	m.inAgentList = false
 	m.state = stateConfirm
 	m.confirm.ch = msg.Result
+	m.confirm.done = msg.Done
 	m.confirm.shownAt = time.Now()
 	m.confirmPicker = picker{}
 	m.confirmPicker.setRows(len(confirmOptions), func(int) string { return "" })
@@ -1321,10 +1357,21 @@ func (m FSModel) showConfirm(msg ConfirmRequestMsg) (tea.Model, tea.Cmd) {
 		m.confirm.agent = s.name
 	}
 	m.rebuild()
-	if msg.Agent != "" {
-		return m, nil // out-of-band: no event chain to keep pumping
+	return m, m.rearmConfirmPump(msg)
+}
+
+// rearmConfirmPump continues the session pump a confirm rode in on. Out-of-band
+// and replayed requests have no chain, and the replayed ones carry no session,
+// so they would arm a second reader on whichever window is viewed.
+func (m FSModel) rearmConfirmPump(msg ConfirmRequestMsg) tea.Cmd {
+	if msg.Agent != "" || msg.Session == "" {
+		return nil
 	}
-	return m, readNextAgentEvent(s.events, msg.Session)
+	s := m.session(msg.Session)
+	if s == nil {
+		return nil
+	}
+	return readNextAgentEvent(s.events, msg.Session)
 }
 
 // startQueuedTurn runs what the user queued on a session that finished its
@@ -1477,8 +1524,7 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 	root.draft = ""
 	// An abandoned conversation's plan must not stay pinned over the next one.
 	root.todos = nil
-	m.pendingAsk = nil  // a question deferred from the abandoned conversation must not replay
-	m.pendingPlan = nil // likewise a plan approval; the conversation it belongs to is gone
+	root.historyStale = false
 	m.planRestarting = false
 	m.sessions = []*agentSession{root}
 	m.sessionByID = map[string]*agentSession{rootSessionID: root}
@@ -1527,18 +1573,22 @@ func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
 
 // showAsk takes the footer for a question from the root turn.
 func (m FSModel) showAsk(msg AskUserRequestMsg) (tea.Model, tea.Cmd) {
+	// A prior channel still waiting (a deny-feedback prompt this question
+	// preempts) gets a default answer, whatever happens below: dropping it would
+	// strand its goroutine and the confirm it feeds. Buffered, never blocks.
+	if m.askResponseCh != nil {
+		m.askResponseCh <- AskAnswer{}
+	}
+	m.resetAsk()
+	if alreadyResolved(msg.Done) {
+		msg.Response <- AskAnswer{}
+		return m.nextConfirm()
+	}
 	// The prompt owns the keyboard now; a transcript search left open during the
 	// turn would silently swallow its keys.
 	m.closeSearch()
 	// Leave the agent list so ↑/↓/enter drive the question, not the switcher.
 	m.inAgentList = false
-	// A prior channel still waiting (a deny-feedback prompt this question
-	// preempts) gets a default answer: dropping it would strand its goroutine and
-	// the confirm it feeds forever. Buffered, never blocks.
-	if m.askResponseCh != nil {
-		m.askResponseCh <- AskAnswer{}
-	}
-	m.resetAsk()
 	m.state = stateAskUser
 	m.askSession = rootSessionID
 	m.askQuestion = msg.Question
@@ -1546,6 +1596,7 @@ func (m FSModel) showAsk(msg AskUserRequestMsg) (tea.Model, tea.Cmd) {
 	m.askOptions = msg.Options
 	m.askMultiSelect = msg.MultiSelect
 	m.askResponseCh = msg.Response
+	m.askDone = msg.Done
 	m.askSelected = map[int]bool{}
 	m.askPicker.setRows(len(msg.Options)+2, func(int) string { return "" })
 	m.askOther = len(msg.Options) == 0
@@ -2576,12 +2627,18 @@ func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 
 // seedHistory converts a resumed conversation into transcript items.
 func (m *FSModel) seedHistory(items []HistoryItem) {
-	seeded := buildTranscriptItems(items, m.agent.Model(), m.agent.Username(), m.contentWidth(), m.workspace, m.planDir)
-	m.cur().items = append(m.cur().items, seeded...)
-	m.cur().lastTool = nil
-	m.cur().assistantOpen = assistantOpenAfter(m.cur().items)
+	m.seedHistoryInto(m.cur(), items)
+}
+
+// seedHistoryInto seeds the session named rather than the one on screen: a peer
+// can rewrite the main conversation while a subagent window is open over it.
+func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
+	seeded := buildTranscriptItems(items, s.agent.Model(), s.agent.Username(), m.contentWidth(), m.workspace, m.planDir)
+	s.items = append(s.items, seeded...)
+	s.lastTool = nil
+	s.assistantOpen = assistantOpenAfter(s.items)
 	if todos, ok := todosFromHistory(items); ok {
-		m.cur().todos = todos
+		s.todos = todos
 	}
 }
 

@@ -108,7 +108,9 @@ type eventPump struct {
 	closed         bool
 }
 
-func newEventPump(r *ClientRunner, id string, after int64) *eventPump {
+// newEventPump starts a session's feed. Replayed approvals register before it
+// opens, or a resolution racing the attach lands on one it does not track yet.
+func newEventPump(r *ClientRunner, id string, after int64, replay []serverapi.ApprovalRequest) *eventPump {
 	ctx, cancel := context.WithCancel(r.ctx)
 	p := &eventPump{
 		runner:    r,
@@ -118,6 +120,9 @@ func newEventPump(r *ClientRunner, id string, after int64) *eventPump {
 		cursor:    after,
 		turns:     map[string]*boundTurn{},
 		approvals: map[string]*clientApproval{},
+	}
+	for _, req := range replay {
+		p.handleApproval(req)
 	}
 	go p.run(ctx)
 	return p
@@ -189,7 +194,7 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 	switch {
 	case ev.Type == serverapi.EventReplayTruncated:
 		r.invalidateHistory()
-		r.sendUI(tui.HistoryChangedMsg{Session: p.id})
+		r.sendUI(tui.HistoryChangedMsg{Session: tui.RootSessionID})
 		return
 	case ev.Seq == 0:
 		switch ev.Type {
@@ -237,7 +242,7 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 		// over it would duplicate the block and drop the notices only this window
 		// holds (the interrupt line a ctrl+c pause writes).
 		if ev.Client != r.clientId {
-			r.sendUI(tui.HistoryChangedMsg{Session: p.id})
+			r.sendUI(tui.HistoryChangedMsg{Session: tui.RootSessionID})
 		}
 		return
 	case serverapi.EventMCPStatus:
@@ -491,6 +496,7 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest) {
 			MultiSelect: req.MultiSelect,
 			Options:     options,
 			Response:    response,
+			Done:        ca.done,
 		})
 	case serverapi.ApprovalKindPlan:
 		response := make(chan tui.PlanDecision, 1)
@@ -501,7 +507,7 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest) {
 			case <-ca.done:
 			}
 		}()
-		r.sendUI(tui.PlanRequestMsg{Plan: req.Plan, Path: req.PlanPath, Response: response})
+		r.sendUI(tui.PlanRequestMsg{Plan: req.Plan, Path: req.PlanPath, Response: response, Done: ca.done})
 	}
 }
 

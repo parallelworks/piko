@@ -94,6 +94,7 @@ type planReview struct {
 	// editing is a GUI editor open on the plan file, which the pane stays on
 	// screen for rather than releasing the terminal it never wanted.
 	editing bool
+	done    <-chan struct{}
 }
 
 // newPlanFeedbackInput builds the last row's field. It carries no prompt of its
@@ -427,6 +428,10 @@ func (p *planReview) setFeedbackWidth(width int) {
 // showPlan takes the footer for a plan approval and puts the plan itself in the
 // root transcript, where it can be scrolled, searched, and copied.
 func (m FSModel) showPlan(msg PlanRequestMsg) (tea.Model, tea.Cmd) {
+	if alreadyResolved(msg.Done) {
+		msg.Response <- PlanDecision{}
+		return m.nextConfirm()
+	}
 	m.closeSearch()
 	// Leave the agent list so ↑/↓/enter drive the prompt, not the switcher.
 	m.inAgentList = false
@@ -435,6 +440,7 @@ func (m FSModel) showPlan(msg PlanRequestMsg) (tea.Model, tea.Cmd) {
 		body:     msg.Plan,
 		path:     msg.Path,
 		response: msg.Response,
+		done:     msg.Done,
 		shownAt:  time.Now(),
 		feedback: newPlanFeedbackInput(),
 	}
@@ -694,9 +700,7 @@ func (m FSModel) startPlanImplementation(msg planClearedMsg) (tea.Model, tea.Cmd
 	m.resetImages()
 	m.clearSelection()
 	m.resetToRootSession(true)
-	if m.banner != "" {
-		m.cur().items = append(m.cur().items, &bannerItem{text: m.banner})
-	}
+	m.appendBanner(m.cur())
 	m.agent.SetPermissionModeByName(m.ctx, msg.mode)
 	m.follow = true
 	prompt := "Implement this approved plan. It is saved at " + msg.path + ", so keep that file current as the work changes it.\n\n" + msg.plan

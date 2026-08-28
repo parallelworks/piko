@@ -151,11 +151,8 @@ func (a *Agent) assignPlanPath(request string) {
 // planToolHooks returns the ExitPlanMode wiring, which only the session root
 // gets. A subagent inherits plan mode and can research inside it, but must not
 // approve a plan, elevate the session's permissions, or overwrite its plan file.
-//
-// A session with no way to ask (-p / --output-format) gets no tool either: the
-// prompt advertises ExitPlanMode whenever it is registered, and a model told to
-// call it there spends a round trip on a call that can only answer that nobody
-// can approve it.
+// Nor does a root with no approval callback, which is the throwaway verifier an
+// agent hook runs; every session the daemon hosts has one, -p included.
 func (a *Agent) planToolHooks() (PlanApprovalFunc, func(string) (string, error)) {
 	if a.depth > 0 || a.approvePlan == nil {
 		return nil, nil

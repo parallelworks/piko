@@ -116,6 +116,7 @@ type activeConfirm struct {
 	// shownAt gates answer keys briefly after the dialog appears: it can swap
 	// in asynchronously mid-keystroke, and an in-flight Enter must not approve.
 	shownAt time.Time
+	done    <-chan struct{}
 }
 
 // agentToolUpdateMsg signals a PreToolUse hook rewrote the pending tool's args.
@@ -260,6 +261,7 @@ type AskUserRequestMsg struct {
 	MultiSelect bool
 	Options     []AskOption
 	Response    chan<- AskAnswer
+	Done        <-chan struct{} // resolution signal, as on ConfirmRequestMsg
 }
 
 // PlanDecision is the user's answer to a plan approval prompt. Mode names the
@@ -280,6 +282,7 @@ type PlanRequestMsg struct {
 	Plan     string
 	Path     string
 	Response chan<- PlanDecision
+	Done     <-chan struct{} // resolution signal, as on ConfirmRequestMsg
 }
 
 // ConfirmResult holds the user's decision from a permission prompt.
@@ -301,10 +304,8 @@ type ConfirmRequestMsg struct {
 	// Mode is the requesting agent's permission mode; carried with the request
 	// because its session row may not have materialized when the dialog shows.
 	Mode string
-	// Done closes when the requesting agent's turn context is cancelled. A child
-	// confirm whose Done is already closed reached the dialog only because the
-	// same cancel that killed the child hadn't been drained yet — its callback has
-	// returned, so showing it is a phantom dialog on a dead channel.
+	// Done closes once the request stops being this window's to answer. Already
+	// closed on arrival is a phantom; closing while the dialog is up dismisses it.
 	Done <-chan struct{}
 }
 

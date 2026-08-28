@@ -3372,6 +3372,10 @@ func (a *Agent) queueCommandRecord(msg parallelworks.ChatMessage) {
 	a.notesMu.Unlock()
 }
 
+// commandRecordsDeliveredMsg announces records that reach the conversation only
+// at the turn's boundary. It names no window, so every window reseeds.
+type commandRecordsDeliveredMsg struct{}
+
 func (a *Agent) deliverPendingCommandRecords() {
 	a.notesMu.Lock()
 	records := a.pendingCommandRecords
@@ -3379,6 +3383,9 @@ func (a *Agent) deliverPendingCommandRecords() {
 	a.notesMu.Unlock()
 	for _, msg := range records {
 		a.appendMessage(msg)
+	}
+	if len(records) > 0 && a.uiSend != nil {
+		a.uiSend(commandRecordsDeliveredMsg{})
 	}
 }
 

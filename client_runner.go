@@ -216,15 +216,10 @@ func (r *ClientRunner) attach(id string) (*serverapi.SessionDetail, error) {
 	if old != nil {
 		old.stop()
 	}
-	pump := newEventPump(r, detail.Id, detail.LastSeq)
+	pump := newEventPump(r, detail.Id, detail.LastSeq, detail.Approvals)
 	r.mu.Lock()
 	r.pump = pump
 	r.mu.Unlock()
-	// Approvals raised before this client attached never re-broadcast; replay
-	// them so a session parked on a prompt is answerable immediately.
-	for _, req := range detail.Approvals {
-		pump.handleApproval(req)
-	}
 	return detail, nil
 }
 
@@ -570,7 +565,7 @@ func (r *ClientRunner) ResolveCustomCommand(ctx context.Context, name, args stri
 }
 
 func (r *ClientRunner) RecordCommandOutput(name, args, output string) {
-	_ = r.conn.recordCommandOutput(r.ctx, r.currentSession(), name, args, output)
+	_ = r.conn.recordCommandOutput(r.ctx, r.currentSession(), name, args, output, r.clientId)
 }
 
 // --- Goal ---

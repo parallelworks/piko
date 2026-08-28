@@ -5,34 +5,45 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-// captureStdout runs fn with os.Stdout redirected to a pipe and returns what
-// it printed.
-func captureStdout(t *testing.T, fn func()) string {
+// capturePipe runs fn with one of the process's standard streams redirected to
+// a pipe and returns what it printed.
+func capturePipe(t *testing.T, stream **os.File, fn func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	orig := os.Stdout
-	os.Stdout = w
-	defer func() { os.Stdout = orig }()
+	orig := *stream
+	*stream = w
+	defer func() { *stream = orig }()
 	done := make(chan string, 1)
 	go func() {
 		data, _ := io.ReadAll(r)
+		r.Close()
 		done <- string(data)
 	}()
 	fn()
 	w.Close()
-	os.Stdout = orig
+	*stream = orig
 	return <-done
+}
+
+// captureStdout runs fn with os.Stdout redirected to a pipe and returns what
+// it printed.
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	return capturePipe(t, &os.Stdout, fn)
 }
 
 // One-shot mode drives a daemon-hosted turn end to end and reproduces the JSON
@@ -198,5 +209,75 @@ func TestEnsureDaemonRefusesStaleBusyDaemon(t *testing.T) {
 	err = ensureDaemon(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "live session") {
 		t.Fatalf("ensureDaemon against a busy stale daemon: err = %v, want a live-session refusal", err)
+	}
+}
+
+// A plan-mode -p run has nobody to approve the plan, so the denial has to be
+// terminal: feedback lands ExitPlanMode on revise-and-call-again and, with no
+// turn cap, the run replans until the context is spent. The file still lands.
+func TestOneShotPlanModeDeniesTerminallyAndKeepsThePlan(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []string
+	planned := false
+	srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		bodies = append(bodies, body)
+		if !planned && strings.Contains(body, "ExitPlanMode") {
+			planned = true
+			return http.StatusOK, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"ExitPlanMode","arguments":"{\"plan\":\"# Plan\\n\\nDo the thing.\"}"}}]}}]}` + "\n\ndata: [DONE]\n\n"
+		}
+		return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n"
+	}))
+	t.Cleanup(srv.Close)
+	rig := newClientTestRigWithModel(t, srv.URL)
+
+	prevPrompt, prevFormat := flagPrompt, flagOutputFormat
+	flagPrompt, flagOutputFormat = "plan the work", "text"
+	t.Cleanup(func() { flagPrompt, flagOutputFormat = prevPrompt, prevFormat })
+
+	spec := sessionSpec{
+		workspace: rig.ws,
+		create:    serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m", PermissionMode: "plan"},
+	}
+	var runErr error
+	diagnostics := capturePipe(t, &os.Stderr, func() {
+		_ = captureStdout(t, func() {
+			runErr = runOneShot(t.Context(), newDaemonConn(rig.dial), spec)
+		})
+	})
+	if runErr != nil {
+		t.Fatalf("runOneShot: %v", runErr)
+	}
+	mu.Lock()
+	sawPlanCall := planned
+	mu.Unlock()
+	if !sawPlanCall {
+		t.Fatal("the model never called ExitPlanMode, so the run proves nothing")
+	}
+
+	dir, err := PlanDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	if err != nil || len(saved) != 1 {
+		t.Fatalf("plan files under %s = %v (%v), want exactly the one this run wrote", dir, saved, err)
+	}
+	if body, err := os.ReadFile(saved[0]); err != nil || !strings.Contains(string(body), "Do the thing.") {
+		t.Fatalf("saved plan = %q (%v)", body, err)
+	}
+	if !strings.Contains(diagnostics, saved[0]) {
+		t.Errorf("stderr never names the plan file:\n%s", diagnostics)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	transcript := strings.Join(bodies, "\n")
+	if strings.Contains(transcript, "Revise the plan and call ExitPlanMode again") {
+		t.Error("the run was told to revise and call again, which it can never get approved")
+	}
+	if !strings.Contains(transcript, "Wait for their direction") {
+		t.Errorf("the plan denial was not the terminal one; requests were:\n%s", transcript)
 	}
 }

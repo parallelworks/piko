@@ -216,7 +216,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		ls.agent.RecordCommandOutput(input.Body.Name, input.Body.Args, input.Body.Output)
+		ls.recordCommandOutput(input.Body.Name, input.Body.Args, input.Body.Output, input.Body.Client)
 		return &struct{}{}, nil
 	})
 
@@ -511,6 +511,16 @@ func (ls *liveSession) compact(ctx context.Context, focus string) (string, bool,
 		ls.maybeEmitState()
 	}
 	return output, compacted, nil
+}
+
+// recordCommandOutput pairs the filing with the announcement, and only when the
+// record actually joined the conversation: a mid-turn one waits for the turn's
+// boundary, and refetching before then rebuilds without it.
+func (ls *liveSession) recordCommandOutput(name, args, output, client string) {
+	if !ls.agent.RecordCommandOutput(name, args, output) {
+		return
+	}
+	ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "command", Client: client})
 }
 
 // emitMCPStatus publishes one server's current state as a typed mcp_status

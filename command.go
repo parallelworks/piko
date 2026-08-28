@@ -746,11 +746,16 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 		}
 		if ev.Type == serverapi.EventApprovalRequest && ev.Approval != nil {
 			answer := serverapi.ApprovalAnswer{DenyMessage: "non-interactive run"}
-			if ev.Approval.Kind == serverapi.ApprovalKindPlan {
-				answer = serverapi.ApprovalAnswer{Feedback: "non-interactive run"}
-			}
-			if ev.Approval.Kind == serverapi.ApprovalKindAsk {
+			switch ev.Approval.Kind {
+			case serverapi.ApprovalKindAsk:
 				answer = serverapi.ApprovalAnswer{}
+			case serverapi.ApprovalKindPlan:
+				// No feedback branch: it lands ExitPlanMode on revise-and-call-
+				// again, which nothing out here can approve, so the run would
+				// replan until the context is spent. The file is what it leaves.
+				if ev.Approval.PlanPath != "" && flagOutputFormat == "text" {
+					fmt.Fprintf(os.Stderr, "\nPlan saved to %s\n", ev.Approval.PlanPath)
+				}
 			}
 			_ = conn.answerApproval(ctx, id, ev.Approval.Id, answer)
 			continue

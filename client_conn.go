@@ -240,8 +240,8 @@ func (c *daemonConn) command(ctx context.Context, id, name, args string) (string
 	return out.Output, nil
 }
 
-func (c *daemonConn) recordCommandOutput(ctx context.Context, id, name, args, output string) error {
-	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/command-output", serverapi.CommandOutputRequest{Name: name, Args: args, Output: output}, nil)
+func (c *daemonConn) recordCommandOutput(ctx context.Context, id, name, args, output, client string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/command-output", serverapi.CommandOutputRequest{Name: name, Args: args, Output: output, Client: client}, nil)
 }
 
 func (c *daemonConn) uploadImage(ctx context.Context, id string, seq int, data []byte, mime string) (string, error) {

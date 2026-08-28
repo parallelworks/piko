@@ -225,8 +225,9 @@ func TestClientRunnerConfirmRoundTrip(t *testing.T) {
 	}
 }
 
-// Plan approvals — the third kind — round-trip with the mode applied
-// daemon-side, so every attached client sees the session leave plan mode.
+// Plan approvals round-trip as the modal message the TUI renders, carrying the
+// channel its pane watches. TestPlanApprovalAppliesModeDaemonSide is the one
+// that goes through the daemon's callback instead.
 func TestClientRunnerPlanApprovalRoundTrip(t *testing.T) {
 	rig := newClientTestRig(t)
 	id := rig.newSession(t)
@@ -246,7 +247,7 @@ func TestClientRunnerPlanApprovalRoundTrip(t *testing.T) {
 	}()
 
 	plan := awaitUI[tui.PlanRequestMsg](t, runner)
-	if plan.Plan != "the plan" || plan.Path != "/tmp/plan.md" {
+	if plan.Plan != "the plan" || plan.Path != "/tmp/plan.md" || plan.Done == nil {
 		t.Fatalf("unexpected plan request: %+v", plan)
 	}
 	plan.Response <- tui.PlanDecision{Approved: true, Mode: "accept-edits", Feedback: "ship it"}
@@ -258,6 +259,124 @@ func TestClientRunnerPlanApprovalRoundTrip(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("plan approval never resolved")
+	}
+}
+
+// A question round-trips the same way, carrying the resolution channel its
+// prompt watches.
+func TestClientRunnerAskRoundTrip(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	ls := rig.server.get(id)
+
+	got := make(chan serverapi.ApprovalAnswer, 1)
+	go func() {
+		answer, _ := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+			Kind: serverapi.ApprovalKindAsk, Question: "which auth method?",
+		}, nil)
+		got <- answer
+	}()
+
+	ask := awaitUI[tui.AskUserRequestMsg](t, runner)
+	if ask.Question != "which auth method?" || ask.Done == nil {
+		t.Fatalf("unexpected question: %+v", ask)
+	}
+	ask.Response <- tui.AskAnswer{Text: "OAuth"}
+	select {
+	case answer := <-got:
+		if answer.Text != "OAuth" {
+			t.Fatalf("answer = %+v", answer)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the question never resolved")
+	}
+}
+
+// Attaching a second window to a session parked on a plan must not answer it,
+// and once one answers, the other's pane is told to close. The replay arrives
+// before any turn event, so the window's own turn state cannot gate it.
+func TestSecondAttachDoesNotAnswerAPendingPlan(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	first := rig.runner(t, id)
+	ls := rig.server.get(id)
+
+	decided := make(chan tui.PlanDecision, 1)
+	go func() {
+		decision, err := ls.agent.approvePlan(t.Context(), "the plan", "/tmp/plan.md")
+		if err != nil {
+			t.Errorf("plan approval: %v", err)
+		}
+		decided <- decision
+	}()
+
+	parked := awaitUI[tui.PlanRequestMsg](t, first)
+
+	second := rig.runner(t, id)
+	replayed := awaitUI[tui.PlanRequestMsg](t, second)
+	if replayed.Plan != "the plan" {
+		t.Fatalf("the fresh window was not handed the pending plan: %+v", replayed)
+	}
+	select {
+	case d := <-decided:
+		t.Fatalf("attaching answered the plan for the user: %+v", d)
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	replayed.Response <- tui.PlanDecision{Approved: true, Mode: "accept-edits"}
+	select {
+	case d := <-decided:
+		if !d.Approved || d.Mode != "accept-edits" {
+			t.Fatalf("decision = %+v", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the second window's answer never resolved the approval")
+	}
+	// The first window is still sitting on its pane; without this it collects a
+	// selection into a channel nobody reads.
+	select {
+	case <-parked.Done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the window that did not answer was never told to close its pane")
+	}
+}
+
+// Row 0 restarts the conversation from the plan, so the mode it names belongs to
+// the fresh turn, not the context about to be thrown away.
+func TestPlanApprovalWithClearKeepsPlanMode(t *testing.T) {
+	rig := newClientTestRig(t)
+	detail, err := newDaemonConn(rig.dial).createSession(t.Context(), serverapi.CreateSessionRequest{
+		Workspace: rig.ws, Model: "o:p/m", PermissionMode: "plan",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls := rig.server.get(detail.Id)
+
+	decided := make(chan tui.PlanDecision, 1)
+	go func() {
+		decision, err := ls.agent.approvePlan(t.Context(), "plan body", "/tmp/p.md")
+		if err != nil {
+			t.Errorf("plan approval: %v", err)
+		}
+		decided <- decision
+	}()
+
+	var pending []serverapi.ApprovalRequest
+	testwait.Within(t, 5*time.Second, "an approval to be pending", func() bool {
+		pending = ls.pendingApprovals()
+		return len(pending) > 0
+	})
+	answer := serverapi.ApprovalAnswer{Allowed: true, Mode: "bypass-permissions", Clear: true}
+	if err := ls.answerApproval(pending[0].Id, answer); err != nil {
+		t.Fatal(err)
+	}
+	if d := <-decided; !d.Approved || !d.Clear || d.Mode != "bypass-permissions" {
+		t.Fatalf("decision = %+v, want the restart carried through to the client", d)
+	}
+	if got := ls.agent.PermissionModeString(); got != "plan" {
+		t.Fatalf("permission mode = %q, want plan until the fresh conversation starts", got)
 	}
 }
 
@@ -804,6 +923,112 @@ func TestClientRunnerDeliversGoalProgressToTheUI(t *testing.T) {
 			t.Fatalf("no achieved goal step reached the UI; got %+v", steps)
 		}
 	}
+}
+
+// awaitPeerLearned waits for the history change a recorded command announces and
+// checks the peer rebuilt the answer from it.
+func awaitPeerLearned(t *testing.T, peer *ClientRunner, answer string) {
+	t.Helper()
+	// The main conversation's TUI id, not the daemon's: the model drops a history
+	// change tagged with anything else.
+	if changed := awaitUI[tui.HistoryChangedMsg](t, peer); changed.Session != tui.RootSessionID {
+		t.Fatalf("history change tagged %q, want %q", changed.Session, tui.RootSessionID)
+	}
+	hist := peer.ConversationHistory()
+	if last := hist[len(hist)-1]; !strings.Contains(last.Text, answer) {
+		t.Fatalf("the peer's rebuilt history does not carry the answer: %+v", last)
+	}
+}
+
+// historyChangedClient reports the window the session's first history-change
+// event named.
+func historyChangedClient(t *testing.T, ls *liveSession) string {
+	t.Helper()
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	for _, ev := range ls.replayFromLocked(0) {
+		if ev.Type == serverapi.EventHistoryChanged {
+			return ev.Client
+		}
+	}
+	t.Fatal("the session announced no history change")
+	return ""
+}
+
+// The pump owns the approvals replayed into it, registered before its feed
+// opens. Registered afterwards, a resolution arriving in that gap lands on one
+// nothing tracks yet and the prompt it raises can never be dismissed.
+func TestEventPumpTracksReplayedApprovalsBeforeItsFeedOpens(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+
+	pump := newEventPump(runner, id, 0, []serverapi.ApprovalRequest{
+		{Id: "appr-1", Kind: serverapi.ApprovalKindConfirm, Command: "rm -rf build"},
+	})
+	t.Cleanup(pump.stop)
+
+	pump.mu.Lock()
+	_, tracked := pump.approvals["appr-1"]
+	pump.mu.Unlock()
+	if !tracked {
+		t.Fatal("newEventPump returned without tracking the approval it replayed")
+	}
+}
+
+// A command that files an answer must tell the other windows their transcript
+// grew, or a peer only ever learns what ran by reopening the session.
+func TestRecordedCommandReachesPeerWindows(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	author := rig.runner(t, id)
+	watcher := rig.runner(t, id)
+
+	author.RecordCommandOutput("status", "", "Model: o:p/m")
+	awaitPeerLearned(t, watcher, "Model: o:p/m")
+
+	// Stamped with the window that recorded it, which is how that window skips
+	// reseeding over the block it has already drawn.
+	if got := historyChangedClient(t, rig.server.get(id)); got != author.clientId {
+		t.Errorf("history change named window %q, want the recording window %q", got, author.clientId)
+	}
+}
+
+// A command recorded while a turn runs is held back to the turn's boundary, so
+// that is where the other windows have to hear about it: the record itself
+// answered false and announced nothing.
+func TestDeferredCommandRecordReachesPeerWindowsAtTheTurnBoundary(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	author := rig.runner(t, id)
+	watcher := rig.runner(t, id)
+
+	ls := rig.server.get(id)
+	release, ok := ls.agent.tryBeginTurn()
+	if !ok {
+		t.Fatal("tryBeginTurn refused an idle session")
+	}
+
+	author.RecordCommandOutput("status", "", "Model: o:p/m")
+	// The POST has returned, so the record is queued and provably not in the
+	// conversation yet — announcing here would send every window to refetch a
+	// transcript the block is missing from.
+	if conversationCarries(ls.agent, "Model: o:p/m") {
+		t.Fatal("a mid-turn record joined the conversation before the turn's boundary")
+	}
+
+	ls.agent.deliverPendingCommandRecords()
+	release()
+	awaitPeerLearned(t, watcher, "Model: o:p/m")
+}
+
+func conversationCarries(a *Agent, want string) bool {
+	for _, m := range a.snapshotMessages() {
+		if strings.Contains(contentText(m.Content), want) {
+			return true
+		}
+	}
+	return false
 }
 
 func TestClientRunnerSubagentSeesChildrenSpawnedAfterListing(t *testing.T) {
