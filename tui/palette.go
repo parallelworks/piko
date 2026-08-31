@@ -8,11 +8,21 @@ import (
 // maxPaletteRows caps how many commands the slash palette shows at once.
 const maxPaletteRows = 8
 
-// isSlashTyping reports whether the input is a slash command still being typed
-// (starts with "/", no space yet), which is when the palette should show.
+// slashQuery returns the slash-command token being typed: the trailing
+// whitespace-delimited word when it starts with "/", or ok=false.
+func slashQuery(input string) (string, bool) {
+	word := input[strings.LastIndexAny(input, " \t\n")+1:]
+	if !strings.HasPrefix(word, "/") {
+		return "", false
+	}
+	return word[1:], true
+}
+
+// isSlashTyping reports whether a slash command is still being typed, which is
+// when the palette should show.
 func isSlashTyping(input string) bool {
-	return strings.HasPrefix(input, "/") &&
-		!strings.ContainsAny(input, " \n\t")
+	_, ok := slashQuery(input)
+	return ok
 }
 
 // mergeMCPPromptCommands replaces the palette's MCP prompt entries with the
@@ -39,9 +49,13 @@ func mergeMCPPromptCommands(cmds, prompts []SlashCommandInfo) []SlashCommandInfo
 }
 
 // filterCommands returns the commands whose name prefix-matches the partial
-// slash command in value (a leading "/" is stripped).
+// slash command being typed in value.
 func filterCommands(cmds []SlashCommandInfo, value string) []SlashCommandInfo {
-	q := strings.ToLower(strings.TrimPrefix(value, "/"))
+	query, ok := slashQuery(value)
+	if !ok {
+		return nil
+	}
+	q := strings.ToLower(query)
 	out := make([]SlashCommandInfo, 0, len(cmds))
 	for _, c := range cmds {
 		if q == "" || strings.HasPrefix(c.Name, q) {

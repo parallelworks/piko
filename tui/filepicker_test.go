@@ -19,6 +19,8 @@ func TestAtQuery(t *testing.T) {
 		{"a@b", "", false},      // "@" mid-word, not whitespace-preceded
 		{"@foo bar", "", false}, // trailing content after a space
 		{"hello", "", false},
+		{"hello /foo", "", false}, // a slash token belongs to the command palette
+		{"@/foo", "/foo", true},
 	}
 	for _, c := range cases {
 		got, ok := atQuery(c.in)

@@ -2,6 +2,68 @@ package tui
 
 import "testing"
 
+func TestSlashQuery(t *testing.T) {
+	cases := []struct {
+		in     string
+		want   string
+		wantOk bool
+	}{
+		{"/", "", true},
+		{"/he", "he", true},
+		{"hello /", "", true},
+		{"hello /he", "he", true},
+		{"hello /help ", "", false},
+		{"a/b", "", false},
+		{"/foo bar", "", false},
+		{"@/foo", "", false}, // the @ picker owns a token starting with "@"
+		{"", "", false},
+		{"hello", "", false},
+	}
+	for _, c := range cases {
+		got, ok := slashQuery(c.in)
+		if got != c.want || ok != c.wantOk {
+			t.Errorf("slashQuery(%q) = (%q, %v), want (%q, %v)", c.in, got, ok, c.want, c.wantOk)
+		}
+		if isSlashTyping(c.in) != c.wantOk {
+			t.Errorf("isSlashTyping(%q) = %v, want %v", c.in, isSlashTyping(c.in), c.wantOk)
+		}
+	}
+}
+
+func TestFilterCommandsUsesTrailingSlashToken(t *testing.T) {
+	cmds := []SlashCommandInfo{{Name: "compact"}, {Name: "cost"}, {Name: "help"}}
+	names := func(in string) []string {
+		out := []string{}
+		for _, c := range filterCommands(cmds, in) {
+			out = append(out, c.Name)
+		}
+		return out
+	}
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"/co", []string{"compact", "cost"}},
+		{"hello /co", []string{"compact", "cost"}},
+		{"hello /", []string{"compact", "cost", "help"}},
+		{"hello", nil},
+		{"/co bar", nil},
+	}
+	for _, c := range cases {
+		got := names(c.in)
+		if len(got) != len(c.want) {
+			t.Errorf("filterCommands(%q) = %v, want %v", c.in, got, c.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Errorf("filterCommands(%q) = %v, want %v", c.in, got, c.want)
+				break
+			}
+		}
+	}
+}
+
 // A user command carrying an mcp__ name wins dispatch, so the palette must
 // keep its entry and drop the colliding MCP prompt — never advertise a
 // description for a command that would not run.
