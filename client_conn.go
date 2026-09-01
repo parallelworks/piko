@@ -365,6 +365,20 @@ func (c *daemonConn) subagentMessage(ctx context.Context, id, subId, text string
 	return &out, nil
 }
 
+func (c *daemonConn) sessionDirection(ctx context.Context, id, text string) (bool, error) {
+	var out serverapi.DirectionResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/direction", serverapi.DirectionRequest{Text: text}, &out); err != nil {
+		// A daemon that predates this route keeps serving its live sessions
+		// after pw is updated, so this client meets one routinely; it took no
+		// direction, which is the same answer as a turn that ended.
+		if daemonErrStatus(err, http.StatusNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return out.Delivered, nil
+}
+
 func (c *daemonConn) subagentDirection(ctx context.Context, id, subId, text string) (bool, error) {
 	var out serverapi.DirectionResponse
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/direction", serverapi.DirectionRequest{Text: text}, &out); err != nil {

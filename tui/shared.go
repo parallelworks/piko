@@ -264,6 +264,10 @@ type AgentRunner interface {
 	// StopAllSubagents cancels every child subagent's in-flight turn.
 	StopAllSubagents()
 	DirectSubagent(ctx context.Context, id, text string) (bool, error)
+	// Steer delivers a message into this session's running turn, injected at
+	// the next model-call boundary. Reports false when no turn was live to take
+	// it, so the caller submits a normal turn instead.
+	Steer(ctx context.Context, text string) (bool, error)
 	// ClearSubagents stops every child subagent and forgets it, releasing the
 	// retained histories (used by /clear).
 	ClearSubagents(ctx context.Context)

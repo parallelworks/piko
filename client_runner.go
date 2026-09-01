@@ -948,6 +948,10 @@ func (r *ClientRunner) SetSessionRetentionDays(n int) {
 	r.patch(serverapi.SessionSettingsPatch{SessionRetentionDays: &n})
 }
 
+func (r *ClientRunner) Steer(ctx context.Context, text string) (bool, error) {
+	return r.conn.sessionDirection(ctx, r.currentSession(), text)
+}
+
 func (r *ClientRunner) DirectSubagent(ctx context.Context, id, text string) (bool, error) {
 	return r.conn.subagentDirection(ctx, r.currentSession(), id, text)
 }

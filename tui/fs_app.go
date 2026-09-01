@@ -2305,6 +2305,33 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images, s.id))
 }
 
+// steerCurrent delivers text into the viewed session's running turn. A turn
+// that ended between the keypress and the call reports no delivery, so the text
+// falls back to the queue rather than being dropped on the race.
+func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
+	m.idleGen++
+	s := m.cur()
+	delivered, err := m.agent.Steer(m.ctx, text)
+	if err != nil {
+		// The text still runs after the turn: a failed delivery must not be the
+		// one way typing during a turn loses what was typed.
+		m.addNotice("Error: "+err.Error(), errorStyle)
+		s.queued = append(s.queued, text)
+		m.rebuild()
+		return m, nil
+	}
+	if !delivered {
+		s.queued = append(s.queued, text)
+		return m, nil
+	}
+	s.lastSent = text
+	s.items = append(s.items, &userItem{text: text, who: m.agent.Username()})
+	s.assistantOpen = false
+	m.follow = true
+	m.rebuild()
+	return m, nil
+}
+
 // startShell echoes and runs a `!` shell command locally; RunShellCommand records
 // it and its output into the conversation for the agent's next turn.
 func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {

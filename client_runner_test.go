@@ -846,6 +846,50 @@ func TestClientRunnerDoesNotEchoOwnMessage(t *testing.T) {
 	}
 }
 
+func TestClientRunnerSteer(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	ls := rig.server.get(id)
+
+	delivered, err := runner.Steer(t.Context(), "look again")
+	if err != nil || delivered {
+		t.Fatalf("idle session: delivered=%v err=%v, want false and no error", delivered, err)
+	}
+	if ls.agent.hasPendingNotes() {
+		t.Fatal("direction was queued on an idle session")
+	}
+
+	ls.agent.turnMu.Lock()
+	ls.agent.turnDone = make(chan struct{})
+	ls.agent.turnMu.Unlock()
+	delivered, err = runner.Steer(t.Context(), "stop, wrong file")
+	if err != nil || !delivered {
+		t.Fatalf("mid-turn session: delivered=%v err=%v, want true and no error", delivered, err)
+	}
+	if !ls.agent.hasPendingNotes() {
+		t.Fatal("direction was not queued on the mid-turn session")
+	}
+	close(ls.agent.turnDone)
+}
+
+// pw updates while a daemon keeps hosting live sessions, so this client talks
+// to daemons without the direction route; that answer is "nothing took it",
+// not an error the user has to read mid-turn.
+func TestSessionDirectionTreatsAnUnknownRouteAsUndelivered(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().String()
+	conn := newDaemonConn(func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	})
+
+	delivered, err := conn.sessionDirection(t.Context(), "20260831-163013-585b9ce5", "stop, wrong file")
+	if err != nil || delivered {
+		t.Fatalf("delivered=%v err=%v, want false and no error", delivered, err)
+	}
+}
+
 func TestClientRunnerDirectSubagent(t *testing.T) {
 	rig := newClientTestRig(t)
 	id := rig.newSession(t)

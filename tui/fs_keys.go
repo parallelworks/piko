@@ -363,10 +363,14 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					return m.runReadOnlyCommand(cmdName, cmdArgs)
 				}
 			}
-			// Everything else submitted during a turn — plain messages and
-			// state-changing slash commands alike — queues and runs after the turn
-			// finishes, matching Claude Code: a mid-message /model switch applies
+			// Plain direction steers the turn in flight: it reaches the model at
+			// its next boundary instead of a turn later, which is the whole point
+			// of typing while the agent works. A state-changing slash command and
+			// a `!` shell command still queue — a mid-turn /model switch applies
 			// to the next turn, not the one in flight.
+			if !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
+				return m.steerCurrent(text)
+			}
 			m.cur().queued = append(m.cur().queued, text)
 			return m, nil
 		}

@@ -1420,14 +1420,7 @@ func (a *Agent) DirectSubagent(id, text string) bool {
 }
 
 func (a *Agent) directSubagent(child *Agent, id, text string) bool {
-	if !child.turnActive() {
-		return false
-	}
-	child.queueUserNote(text)
-	// The turn can end between the check and the queue; if the note is
-	// still unclaimed, pull it back so the caller runs a real follow-up turn
-	// rather than reporting a delivery that would never happen.
-	if !child.turnActive() && child.withdrawUserNote(text) {
+	if !child.Steer(text) {
 		return false
 	}
 	a.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: id, Content: "received direction"})

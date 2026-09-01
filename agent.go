@@ -3335,6 +3335,23 @@ func (a *Agent) WaitTurnsSettled(d time.Duration) bool {
 	return true
 }
 
+// Steer delivers direction into this agent's running turn, injected at the
+// next model-call boundary. Reports false when no turn was live to take it, so
+// the caller can run a follow-up turn instead.
+func (a *Agent) Steer(text string) bool {
+	if !a.turnActive() {
+		return false
+	}
+	a.queueUserNote(text)
+	// The turn can end between the check and the queue; if the note is still
+	// unclaimed, pull it back so the caller runs a real follow-up turn rather
+	// than reporting a delivery that would never happen.
+	if !a.turnActive() && a.withdrawUserNote(text) {
+		return false
+	}
+	return true
+}
+
 // queueUserNote holds direction sent to this agent mid-turn until the next
 // clean model-call boundary; undelivered notes lead off the agent's next turn.
 func (a *Agent) queueUserNote(text string) {

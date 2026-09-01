@@ -132,6 +132,11 @@ type childDirectionInput struct {
 	RemoteUser string `header:"X-PW-User"`
 	Body       serverapi.DirectionRequest
 }
+type sessionDirectionInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.DirectionRequest
+}
 type directionOutput struct {
 	Body serverapi.DirectionResponse
 }
@@ -405,6 +410,20 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		return &messageOutput{Body: serverapi.MessageResponse{TurnId: turnId}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/direction", func(ctx context.Context, input *sessionDirectionInput) (*directionOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := ls.refuseForeignOwner(); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: ls.agent.Steer(input.Body.Text)}}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction", func(ctx context.Context, input *childDirectionInput) (*directionOutput, error) {

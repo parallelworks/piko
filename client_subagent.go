@@ -188,6 +188,11 @@ func (c *childRunner) SetSessionRetentionDays(n int)      { c.root.SetSessionRet
 func (c *childRunner) DirectSubagent(ctx context.Context, id, text string) (bool, error) {
 	return c.root.DirectSubagent(ctx, id, text)
 }
+
+func (c *childRunner) Steer(ctx context.Context, text string) (bool, error) {
+	return c.root.DirectSubagent(ctx, c.subId, text)
+}
+
 func (c *childRunner) StopSubagent(id string)             { c.root.StopSubagent(id) }
 func (c *childRunner) StopAllSubagents()                  { c.root.StopAllSubagents() }
 func (c *childRunner) ClearSubagents(ctx context.Context) { c.root.ClearSubagents(ctx) }

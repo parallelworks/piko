@@ -117,6 +117,9 @@ type stubAgent struct {
 	directed        []string
 	directDelivered bool
 	directErr       error
+	steered         []string
+	steerDelivered  bool
+	steerErr        error
 
 	goalCondition string   // the condition GoalCommand last set
 	goalState     string   // "", "active", "paused", "achieved", "cleared"
@@ -376,4 +379,9 @@ func (s *stubAgent) ClearSubagents(context.Context) { s.clearedCount++ }
 func (s *stubAgent) DirectSubagent(_ context.Context, id, text string) (bool, error) {
 	s.directed = append(s.directed, id+"|"+text)
 	return s.directDelivered, s.directErr
+}
+
+func (s *stubAgent) Steer(_ context.Context, text string) (bool, error) {
+	s.steered = append(s.steered, text)
+	return s.steerDelivered, s.steerErr
 }
