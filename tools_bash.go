@@ -149,7 +149,15 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			}
 		default:
 			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm {
-				needConfirm, reason = true, d.Reason
+				// A read-only child still validates against its own mode above, so
+				// recognized mutations remain blocked. The local session's bypass
+				// mode only suppresses read-only's fallback prompt for commands it
+				// cannot classify, matching outside-workspace reads by Explore;
+				// accept-edits confirms every shell command by rule, not by
+				// classification, so its prompt stands.
+				if mode != permissions.ModeReadOnly || t.engine.RemoteTurn() || t.engine.PlanGated() || t.engine.SessionMode() != permissions.ModeBypass {
+					needConfirm, reason = true, d.Reason
+				}
 			}
 		}
 

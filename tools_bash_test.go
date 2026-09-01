@@ -138,6 +138,73 @@ func TestBashBypassNeverPrompts(t *testing.T) {
 	}
 }
 
+// A read-only subagent keeps its mutation ceiling under a bypass session, but
+// commands the read-only classifier cannot prove safe no longer ask for approval.
+func TestBashReadOnlyChildInheritsBypassPrompts(t *testing.T) {
+	root := permissions.NewEngine(permissions.ModeBypass, nil)
+	child := permissions.NewEngine(permissions.ModeReadOnly, nil)
+	child.Follow(root, permissions.ModeReadOnly)
+	prompted := false
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    child,
+		ConfirmDangerous: func(command, reason string) (bool, string) {
+			prompted = true
+			return false, ""
+		},
+	}
+
+	args, _ := json.Marshal(bashArgs{Command: "git branch --show-current"})
+	result, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompted || strings.Contains(result, "denied") {
+		t.Fatalf("bypass session prompted its read-only child: prompted=%v result=%q", prompted, result)
+	}
+
+	args, _ = json.Marshal(bashArgs{Command: "git commit -am wip"})
+	result, err = tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompted {
+		t.Error("read-only child offered a prompt for a mutation")
+	}
+	if !strings.Contains(result, "blocked") {
+		t.Fatalf("read-only child did not block a mutation under bypass: %q", result)
+	}
+}
+
+// Accept-edits confirms every shell command by rule, so a bypass session above
+// it does not turn that confirmation off.
+func TestBashAcceptEditsChildStillPromptsUnderBypass(t *testing.T) {
+	root := permissions.NewEngine(permissions.ModeBypass, nil)
+	child := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
+	child.Follow(root, permissions.ModeAcceptEdits)
+	prompted := false
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    child,
+		ConfirmDangerous: func(command, reason string) (bool, string) {
+			prompted = true
+			return false, ""
+		},
+	}
+
+	args, _ := json.Marshal(bashArgs{Command: "git push origin HEAD"})
+	result, err := tool.Execute(t.Context(), args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !prompted {
+		t.Fatalf("accept-edits child ran a shell command without confirmation: %q", result)
+	}
+	if !strings.Contains(result, "denied") {
+		t.Fatalf("expected the denial to stop the command, got: %q", result)
+	}
+}
+
 // An allowlisted command is pre-approved and must not prompt in accept-edits.
 func TestBashAcceptEditsAllowlistSkipsPrompt(t *testing.T) {
 	prompted := false
