@@ -236,10 +236,14 @@ func responsesToolResult(callID string, content any) responses.ResponseInputItem
 			})
 		},
 	)
+	var item responses.ResponseInputItemUnionParam
 	if len(parts) > 0 {
-		return responses.ResponseInputItemParamOfFunctionCallOutput(callID, parts)
+		item = responses.ResponseInputItemParamOfFunctionCallOutput(parts)
+	} else {
+		item = responses.ResponseInputItemParamOfFunctionCallOutput(contentText(content))
 	}
-	return responses.ResponseInputItemParamOfFunctionCallOutput(callID, contentText(content))
+	item.OfFunctionCallOutput.CallID = param.NewOpt(callID)
+	return item
 }
 
 // forEachChatContentPart walks chat-shaped multimodal content: a fresh
