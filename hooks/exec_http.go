@@ -7,7 +7,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/parallelworks/core/cmd/cli/internal/env"
+	"github.com/parallelworks/core/internal/env"
 )
 
 // runHTTP POSTs the payload to the hook URL; the response body follows the

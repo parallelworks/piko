@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/huh"
-	"github.com/parallelworks/core/cmd/cli/lib/templates"
+	"github.com/parallelworks/core/cmd/cli/internal/templates"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/spf13/cobra"
 )

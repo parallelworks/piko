@@ -8,10 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/internal/format"
+
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/parallelworks/core/cmd/cli/lib"
 )
 
 type sessionScope int
@@ -306,7 +307,7 @@ func (p *sessionPicker) age(s SessionInfo) string {
 	if p.sortBy == sortCreated {
 		ts = s.CreatedAt
 	}
-	return lib.CompactAgeSince(ts, p.now)
+	return format.CompactAgeSince(ts, p.now)
 }
 
 // sessionDetailIndent aligns the comfy/expanded detail lines under the row

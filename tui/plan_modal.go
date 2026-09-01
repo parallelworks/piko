@@ -17,7 +17,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/parallelworks/core/cmd/cli/internal/env"
+	"github.com/parallelworks/core/internal/env"
 )
 
 // Permission modes a plan approval can land in. They cross as strings because

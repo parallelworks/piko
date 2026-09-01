@@ -18,8 +18,8 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/cmd/cli/lib"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -922,10 +922,10 @@ var currentPlatformSubject = func() string {
 		return ""
 	}
 	var opts []parallelworks.ResolveOption
-	if c := lib.GetEffectiveContext(); c != "" {
+	if c := auth.GetEffectiveContext(); c != "" {
 		opts = append(opts, parallelworks.WithContext(c))
 	}
-	if host := lib.GetEffectivePlatformHost(); host != "" {
+	if host := auth.GetEffectivePlatformHost(); host != "" {
 		opts = append(opts, parallelworks.WithPlatformHost(host))
 	}
 	identity, err := cfg.ResolveIdentity(opts...)

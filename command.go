@@ -30,9 +30,9 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/cmd/cli/lib"
-	"github.com/parallelworks/core/cmd/cli/lib/templates"
+	"github.com/parallelworks/core/cmd/cli/internal/templates"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/banner"
 	parallelworks "github.com/parallelworks/sdk/go/v7" //nolint:revive // needed for ChatMessage type
 	"github.com/spf13/cobra"
@@ -302,7 +302,7 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 
 	// Get authenticated SDK client.
-	sdkClient, err := lib.GetSDKClient()
+	sdkClient, err := auth.GetSDKClient()
 	if err != nil {
 		return err
 	}
@@ -373,7 +373,7 @@ func run(cmd *cobra.Command, args []string) error {
 			effectiveModel = mainAgentDef.Model
 		}
 		if chats.IsOrgModel(effectiveModel) && flagAllocation == "" && settings.Allocation == "" {
-			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s code' without --prompt to browse available allocations interactively.", lib.ProgramName())
+			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s code' without --prompt to browse available allocations interactively.", auth.ProgramName())
 		}
 		return runOneShot(ctx, conn, spec)
 	}
@@ -399,7 +399,7 @@ func RunAgentsInteractive(ctx context.Context) error {
 	promptWorkspaceSettingsTrust(ws)
 	agentTypes = withBuiltInAgentDefs(LoadAgentDefs(definitionWorkspace(ws)))
 	mainAgentDef = nil
-	sdkClient, err := lib.GetSDKClient()
+	sdkClient, err := auth.GetSDKClient()
 	if err != nil {
 		return err
 	}
@@ -840,7 +840,7 @@ func finishOneShot(ctx context.Context, conn *daemonConn, id string, done server
 		fmt.Fprintf(os.Stderr, "\n%s\n", state.UsageStatusLine)
 	}
 	fmt.Fprintf(os.Stderr, "Session: %s\n", id)
-	fmt.Fprintf(os.Stderr, "Resume:  %s code -r %s -m %s\n", lib.ProgramName(), id, turn.Model)
+	fmt.Fprintf(os.Stderr, "Resume:  %s code -r %s -m %s\n", auth.ProgramName(), id, turn.Model)
 	return nil
 }
 
@@ -999,9 +999,9 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		hintCtx, cancelHint := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancelHint()
 		if detail, err := newDaemonConn(dial).sessionDetail(hintCtx, id); err == nil && detail.Status == serverapi.SessionStatusRunning {
-			fmt.Printf("\nThe session's turn is still running in the daemon and keeps spending until it finishes.\nInterrupt it by resuming, or stop everything with:  %s code daemon stop\n", lib.ProgramName())
+			fmt.Printf("\nThe session's turn is still running in the daemon and keeps spending until it finishes.\nInterrupt it by resuming, or stop everything with:  %s code daemon stop\n", auth.ProgramName())
 		}
-		fmt.Printf("\nResume this conversation:  %s code -r %s\n", lib.ProgramName(), id)
+		fmt.Printf("\nResume this conversation:  %s code -r %s\n", auth.ProgramName(), id)
 	}
 	return nil
 }

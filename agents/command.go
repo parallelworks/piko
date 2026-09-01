@@ -6,10 +6,12 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/internal/format"
+
 	"github.com/parallelworks/core/cmd/cli/cmd/code"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/lib"
-	"github.com/parallelworks/core/cmd/cli/lib/templates"
+	"github.com/parallelworks/core/cmd/cli/internal/templates"
+	"github.com/parallelworks/core/internal/auth"
 	"github.com/spf13/cobra"
 )
 
@@ -61,7 +63,7 @@ func init() {
 }
 
 func run(cmd *cobra.Command, _ []string) error {
-	outputFormat = lib.ResolveOutputFormat(cmd, outputFormat)
+	outputFormat = format.ResolveOutputFormat(cmd, outputFormat)
 	switch outputFormat {
 	case "interactive":
 		return code.RunAgentsInteractive(cmd.Context())
@@ -81,10 +83,10 @@ func run(cmd *cobra.Command, _ []string) error {
 		if sessions == nil {
 			sessions = []serverapi.Session{}
 		}
-		return lib.PrintJSON(sessions)
+		return format.PrintJSON(sessions)
 	}
 	if len(sessions) == 0 {
-		fmt.Println("No agent sessions on this machine. Start one with: " + lib.ProgramName() + " code")
+		fmt.Println("No agent sessions on this machine. Start one with: " + auth.ProgramName() + " code")
 		return nil
 	}
 	now := time.Now()
@@ -93,7 +95,7 @@ func run(cmd *cobra.Command, _ []string) error {
 	for _, s := range sessions {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\n",
 			s.Id, renderStatus(s), s.Model, s.Messages,
-			lib.CompactAgeSince(s.UpdatedAt, now), title(s))
+			format.CompactAgeSince(s.UpdatedAt, now), title(s))
 	}
 	if err := w.Flush(); err != nil {
 		return err

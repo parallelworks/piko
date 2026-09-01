@@ -19,8 +19,8 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/lib"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/spf13/cobra"
@@ -99,7 +99,7 @@ func newDaemonRunCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			client, err := lib.GetSDKClient()
+			client, err := auth.GetSDKClient()
 			if err != nil {
 				return err
 			}
@@ -132,8 +132,8 @@ func newDaemonRunCmd() *cobra.Command {
 			// `pw auth login` in another shell never reaches the daemon and every
 			// session built after the rotation runs on the dead token.
 			server.newClient = func() (*parallelworks.Client, error) {
-				lib.ResetSDKClient()
-				return lib.GetSDKClient()
+				auth.ResetSDKClient()
+				return auth.GetSDKClient()
 			}
 			return server.serve(ctx)
 		},
@@ -268,7 +268,7 @@ func ensureDaemon(ctx context.Context) error {
 	switch {
 	case status != nil:
 		if status.Sessions > 0 {
-			return fmt.Errorf("%w (it hosts %d live session(s); finish them or run `%s code daemon stop`)", err, status.Sessions, lib.ProgramName())
+			return fmt.Errorf("%w (it hosts %d live session(s); finish them or run `%s code daemon stop`)", err, status.Sessions, auth.ProgramName())
 		}
 		if _, err := shutdownDaemon(ctx); err != nil {
 			return err
@@ -471,11 +471,11 @@ func StartDaemon(ctx context.Context) (*serverapi.Status, error) {
 	// overrides, not the environment, so the re-exec must carry them or the
 	// daemon silently resolves credentials against the default context.
 	args := []string{"code", "daemon", "run"}
-	if lib.ContextOverride != "" {
-		args = append(args, "--context", lib.ContextOverride)
+	if auth.ContextOverride != "" {
+		args = append(args, "--context", auth.ContextOverride)
 	}
-	if lib.PlatformHostOverride != "" {
-		args = append(args, "--platform-host", lib.PlatformHostOverride)
+	if auth.PlatformHostOverride != "" {
+		args = append(args, "--platform-host", auth.PlatformHostOverride)
 	}
 	cmd := exec.CommandContext(context.WithoutCancel(ctx), exe, args...)
 	cmd.Stdout = logFile

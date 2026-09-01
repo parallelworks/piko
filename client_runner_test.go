@@ -16,7 +16,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -607,7 +607,7 @@ func TestClientRunnerReauthReportsMessage(t *testing.T) {
 	runner := rig.runner(t, id)
 	t.Setenv("PW_PLATFORM_HOST", "platform.test")
 	t.Setenv("PW_API_KEY", "test-api-key")
-	lib.ResetSDKClient()
+	auth.ResetSDKClient()
 
 	msg, err := runner.finishReauthentication(t.Context(), "bob", nil)
 	if err != nil {
@@ -623,7 +623,7 @@ func TestClientRunnerReauthCancelled(t *testing.T) {
 	id := rig.newSession(t)
 	runner := rig.runner(t, id)
 
-	msg, err := runner.finishReauthentication(t.Context(), "", lib.ErrNoCredentialProvided)
+	msg, err := runner.finishReauthentication(t.Context(), "", auth.ErrNoCredentialProvided)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -640,7 +640,7 @@ func TestReauthRotatesEveryLiveSession(t *testing.T) {
 	other := rig.newSession(t)
 	t.Setenv("PW_PLATFORM_HOST", "platform.test")
 	t.Setenv("PW_API_KEY", "test-api-key")
-	lib.ResetSDKClient()
+	auth.ResetSDKClient()
 
 	before := rig.server.get(other).agent.CurrentClient()
 	if _, err := newDaemonConn(rig.dial).reauthenticate(t.Context(), target, ""); err != nil {
@@ -689,7 +689,7 @@ func TestAccountSwitchPausesForeignSessions(t *testing.T) {
 	currentPlatformSubject = func() string { return "user:bob@platform-a.example.com" }
 	t.Setenv("PW_PLATFORM_HOST", "platform.test")
 	t.Setenv("PW_API_KEY", "test-api-key")
-	lib.ResetSDKClient()
+	auth.ResetSDKClient()
 
 	id := rig.newSession(t)
 	ls := rig.server.get(id)

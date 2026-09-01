@@ -21,14 +21,16 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
+
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/cmd/cli/internal/env"
-	"github.com/parallelworks/core/cmd/cli/lib"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/apierror"
+	"github.com/parallelworks/core/internal/auth"
+	"github.com/parallelworks/core/internal/env"
 	"github.com/parallelworks/core/internal/jwt"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -1071,7 +1073,7 @@ func (a *Agent) CurrentClient() *parallelworks.Client {
 // prompt, persists it, then swaps in a rebuilt SDK client so subsequent turns
 // use the new credential.
 func (a *Agent) Reauthenticate(ctx context.Context) (string, error) {
-	subject, err := lib.PromptAndAuthenticateCredential(ctx, "")
+	subject, err := auth.PromptAndAuthenticateCredential(ctx, "")
 	return a.finishReauthentication(subject, err)
 }
 
@@ -1079,7 +1081,7 @@ func (a *Agent) Reauthenticate(ctx context.Context) (string, error) {
 // prompt subprocess. It exists so the TUI can use Bubble Tea's ExecProcess
 // path, preserving normal Ctrl-C behavior during password entry.
 func (a *Agent) ReauthenticateWithCredential(ctx context.Context, credential string) (string, error) {
-	subject, err := lib.AuthenticateWithCredential(ctx, credential, "")
+	subject, err := auth.AuthenticateWithCredential(ctx, credential, "")
 	return a.finishReauthentication(subject, err)
 }
 
@@ -1087,19 +1089,19 @@ func (a *Agent) ReauthenticateWithCredential(ctx context.Context, credential str
 // swaps it across the session, for a daemon told the store just changed; the
 // daemon has no stdin to prompt on.
 func (a *Agent) ReauthenticateFromStore(context.Context) (string, error) {
-	lib.ResetSDKClient()
+	auth.ResetSDKClient()
 	return a.finishReauthentication("", nil)
 }
 
 func (a *Agent) finishReauthentication(subject string, err error) (string, error) {
-	if errors.Is(err, lib.ErrNoCredentialProvided) {
+	if errors.Is(err, auth.ErrNoCredentialProvided) {
 		return "Re-authentication cancelled.", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("authentication failed: %w", err)
 	}
 
-	newClient, err := lib.GetSDKClient()
+	newClient, err := auth.GetSDKClient()
 	if err != nil {
 		return "", fmt.Errorf("failed to rebuild client after re-authentication: %w", err)
 	}
@@ -4561,7 +4563,7 @@ func readFittedImageFile(f *os.File, path string) (tui.ImageAttachment, bool) {
 	if err != nil || !strings.HasPrefix(http.DetectContentType(data), "image/") {
 		return tui.ImageAttachment{}, false
 	}
-	fitted, err := lib.FitImage(data, maxRefImageBytes, maxRefImageDim)
+	fitted, err := clipimage.Fit(data, maxRefImageBytes, maxRefImageDim)
 	if err != nil {
 		return tui.ImageAttachment{}, false
 	}

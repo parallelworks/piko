@@ -6,11 +6,12 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/internal/browser"
+
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/parallelworks/core/cmd/cli/internal/env"
-	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/internal/env"
 )
 
 // setClipboard is a package var so tests can capture the copied text.
@@ -390,7 +391,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// arg); leaving the app wins, and stays behind the setting.
 			if m.mouseClicks {
 				if url := m.linkAt(cursor); url != "" {
-					_ = lib.OpenBrowser(m.ctx, url)
+					_ = browser.Open(m.ctx, url)
 					return m, nil
 				}
 			}

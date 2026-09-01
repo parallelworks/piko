@@ -10,10 +10,11 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
+
 	tea "charm.land/bubbletea/v2"
 	"github.com/atotto/clipboard"
-	"github.com/parallelworks/core/cmd/cli/internal/env"
-	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/internal/env"
 )
 
 const (
@@ -49,7 +50,7 @@ var clipboardReadText = clipboard.ReadAll
 // otherwise falling back to text so ctrl+v still pastes like the textarea did.
 func pasteImageCmd(ctx context.Context) tea.Cmd {
 	return func() tea.Msg {
-		data, mime, err := lib.ReadClipboardImage(ctx)
+		data, mime, err := clipimage.Read(ctx)
 		if err == nil {
 			return clipboardImageMsg{data: data, mime: mime}
 		}
@@ -62,7 +63,7 @@ func pasteImageCmd(ctx context.Context) tea.Cmd {
 
 // attachImage caches the pasted image and inserts its placeholder at the cursor.
 func (c *composer) attachImage(data []byte, mime string) error {
-	fitted, err := lib.FitImage(data, maxPasteImageBytes, maxPasteImageDim)
+	fitted, err := clipimage.Fit(data, maxPasteImageBytes, maxPasteImageDim)
 	if err != nil {
 		return err
 	}
@@ -204,7 +205,7 @@ func clipboardNotice(msg clipboardImageMsg) string {
 	if msg.err == nil {
 		return ""
 	}
-	if errors.Is(msg.err, lib.ErrNoClipboardImage) {
+	if errors.Is(msg.err, clipimage.ErrNoClipboardImage) {
 		if overSSH() {
 			return "No image in clipboard — you're over SSH. Copy it over (scp) and use @path."
 		}

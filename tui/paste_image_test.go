@@ -9,14 +9,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
+
 	tea "charm.land/bubbletea/v2"
-	"github.com/parallelworks/core/cmd/cli/lib"
 )
 
 func TestClipboardNoticeSSH(t *testing.T) {
 	t.Setenv("SSH_TTY", "")
 	t.Setenv("SSH_CONNECTION", "203.0.113.1 51000 198.51.100.2 22")
-	got := clipboardNotice(clipboardImageMsg{err: lib.ErrNoClipboardImage})
+	got := clipboardNotice(clipboardImageMsg{err: clipimage.ErrNoClipboardImage})
 	if !strings.Contains(got, "SSH") || !strings.Contains(got, "@path") {
 		t.Errorf("over-SSH notice = %q, want SSH + @path guidance", got)
 	}
@@ -25,7 +26,7 @@ func TestClipboardNoticeSSH(t *testing.T) {
 func TestClipboardNoticeLocal(t *testing.T) {
 	t.Setenv("SSH_CONNECTION", "")
 	t.Setenv("SSH_TTY", "")
-	got := clipboardNotice(clipboardImageMsg{err: lib.ErrNoClipboardImage})
+	got := clipboardNotice(clipboardImageMsg{err: clipimage.ErrNoClipboardImage})
 	if strings.Contains(got, "SSH") {
 		t.Errorf("local notice must not mention SSH: %q", got)
 	}

@@ -9,7 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
-	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/internal/auth"
 )
 
 func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1343,7 +1343,7 @@ func (m FSModel) confirmModelSelectionFS() (tea.Model, tea.Cmd) {
 	}
 	selected := m.modelList[m.modelPicker.cursor]
 	if selected.ToolCallingMode == "none" && !m.agent.ToolsEffectivelyDisabled() {
-		m.addNotice("This model does not support tools. Relaunch "+lib.ProgramName()+" with --no-tools to use it in chat-only mode, or use /model to pick a different model.", errorStyle)
+		m.addNotice("This model does not support tools. Relaunch "+auth.ProgramName()+" with --no-tools to use it in chat-only mode, or use /model to pick a different model.", errorStyle)
 		m.rebuild()
 		return m, nil
 	}

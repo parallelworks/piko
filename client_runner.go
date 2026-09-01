@@ -13,7 +13,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
-	"github.com/parallelworks/core/cmd/cli/lib"
+	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/jwt"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -632,12 +632,12 @@ func slashInvocationText(name, args string) string {
 // --- Auth ---
 
 func (r *ClientRunner) Reauthenticate(ctx context.Context) (string, error) {
-	subject, err := lib.PromptAndAuthenticateCredential(ctx, "")
+	subject, err := auth.PromptAndAuthenticateCredential(ctx, "")
 	return r.finishReauthentication(ctx, subject, err)
 }
 
 func (r *ClientRunner) ReauthenticateWithCredential(ctx context.Context, credential string) (string, error) {
-	subject, err := lib.AuthenticateWithCredential(ctx, credential, "")
+	subject, err := auth.AuthenticateWithCredential(ctx, credential, "")
 	if err == nil && r.remote {
 		// The credential was persisted to this machine's store; the daemon's
 		// host has its own, so hand the credential across the attach bridge.
@@ -650,7 +650,7 @@ func (r *ClientRunner) ReauthenticateWithCredential(ctx context.Context, credent
 }
 
 func (r *ClientRunner) finishReauthentication(ctx context.Context, subject string, err error) (string, error) {
-	if errors.Is(err, lib.ErrNoCredentialProvided) {
+	if errors.Is(err, auth.ErrNoCredentialProvided) {
 		return "Re-authentication cancelled.", nil
 	}
 	if err != nil {
@@ -665,7 +665,7 @@ func (r *ClientRunner) finishReauthentication(ctx context.Context, subject strin
 }
 
 func (r *ClientRunner) finishLocalClientSwap(subject string) (string, error) {
-	client, err := lib.GetSDKClient()
+	client, err := auth.GetSDKClient()
 	if err != nil {
 		return "", fmt.Errorf("failed to rebuild client after re-authentication: %w", err)
 	}
