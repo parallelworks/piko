@@ -78,8 +78,11 @@ const (
 
 // planReview is the plan-approval overlay's state.
 type planReview struct {
-	body   string
-	path   string
+	body string
+	path string
+	// remote is a session hosted elsewhere: its plan path resolves here too, so
+	// the row that would advertise an editor names the filesystem instead.
+	remote bool
 	lines  []string // body rendered to width; rebuilt when width is 0
 	width  int
 	scroll int
@@ -347,47 +350,54 @@ func (p *planReview) view(width, height int) string {
 		b.WriteString(askOptionRow(i, p.picker.cursor, len(planOptions), opt, "", false, false, width))
 	}
 	if hint := p.hintLine(width); hint != "" {
-		b.WriteString("\n" + dimStyle.Render(hint) + "\n")
+		b.WriteString("\n" + dimStyle.Render(ansi.Truncate(hint, max(width, 1), "…")) + "\n")
 	}
 	return b.String()
 }
 
-// hintLine is the row under the options: what the pane is waiting for while an
-// editor holds the plan, and where the plan file is otherwise. Both stay inside
-// one row, which is what planFixedRows budgets for them — a second row would
-// push the bottom of the pane off the terminal.
+// hintLine is the row under the options: what the pane awaits while an editor
+// holds the plan, and where the plan file is otherwise. view truncates it to the
+// one row planFixedRows budgets; a second would push the pane off the terminal.
 func (p *planReview) hintLine(width int) string {
 	if p.editing {
-		return ansi.Truncate(planEditingHint, max(width, 1), "…")
+		return planEditingHint
 	}
 	if p.path == "" {
 		return ""
 	}
-	hint := "  ctrl+g edit the plan · "
+	const indent = "  "
+	if p.remote {
+		return indent + planRemoteHint(p.path, width-len(indent))
+	}
+	hint := indent + "ctrl+g edit the plan · "
 	return hint + planPathHint(p.path, width-len(hint))
 }
 
-// planFileEdit reports whether a call writes a file in the plan directory. Those
-// are the harness's own plan saves, which the plan block reprints in full.
-func planFileEdit(name, argsJSON, planDir string) bool {
-	if planDir == "" || (name != "EditFile" && name != "WriteFile") {
+// planFileEdit reports whether a call writes a plan document. Those are the
+// harness's own plan saves, which the plan block reprints in full.
+func planFileEdit(name, argsJSON string, isPlanFile func(string) bool) bool {
+	if isPlanFile == nil || (name != "EditFile" && name != "WriteFile") {
 		return false
 	}
 	a, ok := parseEditArgs(argsJSON)
 	if !ok || a.Path == "" {
 		return false
 	}
-	return filepath.Dir(filepath.Clean(a.Path)) == filepath.Clean(planDir)
+	return isPlanFile(a.Path)
 }
 
-// planPathHint renders the plan path for the hint line it shares: the home
-// directory abbreviated, and the directory dropped entirely when the line would
-// not fit. The file name is the identifying half, and View truncates the tail —
-// which is exactly the half worth showing.
+// planPathHint renders a plan path on this machine: pathTail with the home
+// directory abbreviated, which is a claim only a local path can make.
 func planPathHint(path string, width int) string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(path, home) {
 		path = "~" + path[len(home):]
 	}
+	return pathTail(path, width)
+}
+
+// pathTail fits a path into width, dropping the directory when it will not fit:
+// the file name is the half that identifies the plan.
+func pathTail(path string, width int) string {
 	if lipgloss.Width(path) <= width {
 		return path
 	}
@@ -439,6 +449,7 @@ func (m FSModel) showPlan(msg PlanRequestMsg) (tea.Model, tea.Cmd) {
 	m.plan = planReview{
 		body:     msg.Plan,
 		path:     msg.Path,
+		remote:   m.session(rootSessionID).agent.Remote(),
 		response: msg.Response,
 		done:     msg.Done,
 		shownAt:  time.Now(),
@@ -542,6 +553,10 @@ func (m FSModel) handlePlanKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case planApprove:
 		return m.planSelection()
 	case planEdit:
+		// The path resolves here too, so this would edit a different file.
+		if m.plan.remote {
+			return m, nil
+		}
 		cmd, waiting := editPlanCmd(m.plan.path)
 		m.plan.editing = waiting
 		return m, cmd

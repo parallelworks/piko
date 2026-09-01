@@ -11,6 +11,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
 
 func TestApplyPlanKey(t *testing.T) {
@@ -70,7 +72,15 @@ func TestPlanApprovalMode(t *testing.T) {
 // turn, which is what the prompt always appears over.
 func planFS(t *testing.T) (FSModel, chan PlanDecision, string) {
 	t.Helper()
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "plan"}})
+	return planFSWith(t, &stubAgent{mode: "plan"})
+}
+
+// planFSWith raises the pane over a given agent, which showPlan reads: the pane
+// snapshots what it needs when it opens, so a stub flipped afterwards is too
+// late.
+func planFSWith(t *testing.T, agent *stubAgent) (FSModel, chan PlanDecision, string) {
+	t.Helper()
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 80, 24)
 	m.cur().events = make(chan any, 1)
 	path := filepath.Join(t.TempDir(), "plans", "p.md")
@@ -577,7 +587,7 @@ func TestResumeRebuildsThePlanBlock(t *testing.T) {
 		{Kind: "tool_result", Text: "The user approved the plan."},
 		{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"main.go"}`},
 		{Kind: "tool_result", Text: "ok"},
-	}, "me:test/model", "bob", 80, "", "")
+	}, "me:test/model", "bob", 80, "", nil)
 
 	var plan *planItem
 	var read *toolItem
@@ -684,6 +694,45 @@ func TestPlanEditRefreshesThePane(t *testing.T) {
 	}
 }
 
+// ctrl+g on the pane opens the plan the session wrote. Where the session is on
+// another machine that path is this machine's, so an editor would open a
+// different file and the approval would carry a plan nobody wrote. The pane's
+// own row carries that, because a transcript line sits behind the pane where
+// the user cannot read it.
+func TestPlanEditRefusedWhenTheSessionIsHostedElsewhere(t *testing.T) {
+	m, ch, path := planFSWith(t, &stubAgent{mode: "plan", remote: true})
+
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	if len(lines) != 24 {
+		t.Errorf("frame is %d lines, want the pane to still fit the terminal", len(lines))
+	}
+	// The status line is the frame's last row; the pane ends on the one above it.
+	row := lines[len(lines)-2]
+	if !strings.Contains(row, "machine hosting this session") || !strings.Contains(row, filepath.Base(path)) {
+		t.Errorf("the pane ends on %q, want where the plan file is", row)
+	}
+	if strings.Contains(row, "ctrl+g") {
+		t.Errorf("the pane advertises an editor it will refuse: %q", row)
+	}
+
+	model, cmd := m.Update(tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl})
+	next := model.(FSModel)
+	if cmd != nil || next.plan.editing {
+		t.Fatalf("an editor was launched on another machine's plan: cmd=%v editing=%v", cmd != nil, next.plan.editing)
+	}
+	if next.state != statePlanApprove {
+		t.Errorf("state = %v, want the pane still waiting for an answer", next.state)
+	}
+	if got := ansi.Strip(itemTexts(next, next.sessions[0])); strings.Contains(got, "machine hosting this session") {
+		t.Errorf("the refusal was filed behind the pane too:\n%s", got)
+	}
+	// The pane is still live, so the plan can still be answered as it stands.
+	next.plan.picker.cursor = 2
+	if _, _ = next.planSelection(); !strings.Contains((<-ch).Plan, "Do it.") {
+		t.Error("the refused edit cost the pane its plan")
+	}
+}
+
 // An edit made in $EDITOR has to reach the model too. Sending only the feedback
 // let it revise the copy it submitted, and the next save wrote that over the
 // user's edit.
@@ -706,14 +755,16 @@ func TestPlanFeedbackCarriesAHandEdit(t *testing.T) {
 }
 
 // The plan block prints the plan in full a few rows below, so the write that
-// saved it keeps its outcome line but folds its diff away until asked for.
+// saved it keeps its outcome line but folds its diff away until asked for. The
+// session's own predicate decides, so a plan written under another machine's home
+// folds here too.
 func TestPlanWriteKeepsItsOutcomeAndFoldsItsDiff(t *testing.T) {
-	const planDir = "/home/dev/.local/state/pw/plans"
-	args := `{"path":"` + planDir + `/keen-churning-pearl.md","content":"# Plan\n\n1. Guard the parse.\n"}`
+	const remoteHome = "/home/someone-else/.local/state/pw/plans"
+	args := `{"path":"` + remoteHome + `/keen-churning-pearl.md","content":"# Plan\n\n1. Guard the parse.\n"}`
 
-	plan := &toolItem{name: "WriteFile", args: args, done: true, collapsed: true, planFile: planFileEdit("WriteFile", args, planDir)}
+	plan := &toolItem{name: "WriteFile", args: args, done: true, collapsed: true, planFile: planFileEdit("WriteFile", args, permissions.IsPlanFile)}
 	if !plan.planFile {
-		t.Fatal("a write to the plan directory was not recognized as one")
+		t.Fatal("a plan write on the session's host was not recognized as one")
 	}
 	// Stripped: the diff highlights its tokens, so a raw match would pass on any
 	// syntax-colored line and the negative assertion would have no teeth.
@@ -741,9 +792,9 @@ func TestPlanWriteKeepsItsOutcomeAndFoldsItsDiff(t *testing.T) {
 
 	// A write anywhere else is untouched.
 	other := `{"path":"/work/main.go","content":"package main\n"}`
-	elsewhere := &toolItem{name: "WriteFile", args: other, done: true, collapsed: true, planFile: planFileEdit("WriteFile", other, planDir)}
+	elsewhere := &toolItem{name: "WriteFile", args: other, done: true, collapsed: true, planFile: planFileEdit("WriteFile", other, permissions.IsPlanFile)}
 	if elsewhere.planFile {
-		t.Fatal("a write outside the plan directory was treated as a plan save")
+		t.Fatal("a write to something that is not a plan was treated as a plan save")
 	}
 	if body := ansi.Strip(strings.Join(elsewhere.render(80), "\n")); !strings.Contains(body, "package main") {
 		t.Errorf("an ordinary write lost its diff:\n%s", body)

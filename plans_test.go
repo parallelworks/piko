@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -125,6 +126,54 @@ func TestWritePlanFile(t *testing.T) {
 	}
 }
 
+// Switching is the command's headline job, from every mode that is not already
+// plan, and on its own it answers nothing: the mode is the answer, and every
+// client's status line carries it.
+func TestPlanCommandEntersPlanModeFromEveryOtherMode(t *testing.T) {
+	setTestHome(t)
+	for _, mode := range []permissions.Mode{permissions.ModeReadOnly, permissions.ModeAcceptEdits, permissions.ModeBypass} {
+		t.Run(mode.String(), func(t *testing.T) {
+			a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: mode})
+
+			resp := a.planCommand(t.Context(), "")
+			if got := a.engine.Mode(); got != permissions.ModePlan {
+				t.Errorf("mode after /plan from %s = %s, want plan", mode, got)
+			}
+			if resp.Action != serverapi.PlanActionQuiet || resp.Output != "" {
+				t.Errorf("/plan from %s answered %+v, want nothing", mode, resp)
+			}
+			if resp.PermissionMode != permissions.ModePlan.String() {
+				t.Errorf("reported mode = %q, want plan", resp.PermissionMode)
+			}
+		})
+	}
+}
+
+// The mode clause holds only where /plan found the session already planning, and
+// is dropped where it just moved it. `open` always reports, having named a file.
+func TestPlanCommandWordsAnEmptyAnswerByWhetherItSwitched(t *testing.T) {
+	setTestHome(t)
+	for _, tc := range []struct {
+		mode permissions.Mode
+		want string
+	}{
+		{permissions.ModePlan, "Already in plan mode. No plan written yet."},
+		{permissions.ModeAcceptEdits, "No plan written yet."},
+	} {
+		t.Run(tc.mode.String(), func(t *testing.T) {
+			a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: tc.mode})
+
+			resp := a.planCommand(t.Context(), serverapi.PlanOpenArg)
+			if resp.Action != serverapi.PlanActionAnswer || resp.Output != tc.want {
+				t.Errorf("/plan open from %s = %+v, want %q", tc.mode, resp, tc.want)
+			}
+			if resp.Plan.Path != "" {
+				t.Errorf("named a plan file that was never written: %q", resp.Plan.Path)
+			}
+		})
+	}
+}
+
 // /plan asks whether there is a plan to show, so answering must not create one.
 func TestSavedPlanAssignsNothing(t *testing.T) {
 	setTestHome(t)
@@ -231,6 +280,27 @@ func TestPlanViewRecordRejectsNonPlanRecords(t *testing.T) {
 		if _, ok := planViewRecord(text); ok {
 			t.Errorf("planViewRecord(%q) accepted a record it should not", text)
 		}
+	}
+}
+
+// The file below is readable and plan-shaped, so confinement is the only thing
+// keeping it out of the transcript.
+func TestPlanBodyRefusesAPathOutsideThePlanDirectory(t *testing.T) {
+	setTestHome(t)
+
+	outside := filepath.Join(t.TempDir(), "plans", "elsewhere.md")
+	if err := os.MkdirAll(filepath.Dir(outside), 0o700); err != nil {
+		t.Fatalf("create the directory: %v", err)
+	}
+	if err := os.WriteFile(outside, []byte("# Not this session's"), 0o600); err != nil {
+		t.Fatalf("write the file: %v", err)
+	}
+	if !permissions.IsPlanFile(outside) {
+		t.Fatalf("%q is not plan-shaped, so this would pass for the wrong reason", outside)
+	}
+
+	if body := planBody(outside); body != "" {
+		t.Errorf("planBody outside the plan directory = %q, want empty", body)
 	}
 }
 

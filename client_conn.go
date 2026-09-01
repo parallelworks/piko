@@ -232,6 +232,14 @@ func (c *daemonConn) goalCommand(ctx context.Context, id, args, client string) (
 	return &out, nil
 }
 
+func (c *daemonConn) planCommand(ctx context.Context, id, args, client string) (*serverapi.PlanResponse, error) {
+	var out serverapi.PlanResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/plan", serverapi.PlanRequest{Args: args, Client: client}, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *daemonConn) command(ctx context.Context, id, name, args string) (string, error) {
 	var out serverapi.CommandResponse
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out); err != nil {
@@ -271,14 +279,6 @@ func (c *daemonConn) promptCheck(ctx context.Context, id, name, args string) (*s
 func (c *daemonConn) palette(ctx context.Context, id string) (*serverapi.Palette, error) {
 	var out serverapi.Palette
 	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/palette", nil, &out); err != nil {
-		return nil, err
-	}
-	return &out, nil
-}
-
-func (c *daemonConn) plan(ctx context.Context, id string) (*serverapi.PlanInfo, error) {
-	var out serverapi.PlanInfo
-	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/plan", nil, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

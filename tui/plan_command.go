@@ -7,29 +7,26 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// planModeName is the permission mode /plan switches into, crossing as a string
-// for the same reason the approval modes do: tui does not import permissions.
-const planModeName = "plan"
-
-// planOpenArg is the /plan argument that hands the plan file to an editor, and
+// PlanOpenArg is the /plan argument that hands the plan file to an editor, and
 // planOpenInvocation is that form as it is displayed and recorded. Derived from
 // the one literal so the argument the user types and the record it leaves cannot
 // drift apart.
-const planOpenArg = "open"
+const PlanOpenArg = "open"
 
-var planOpenInvocation = slashInvocationText("plan", planOpenArg)
+var planOpenInvocation = slashInvocationText("plan", PlanOpenArg)
 
 // planFromChildHint refuses a /plan raised from a child's window. Every form of
 // the command moves the session's mode, which is not a child's to move.
 const planFromChildHint = "/plan works from the main session: press ↓, select main, then /plan."
 
-// runPlanCommand handles /plan: it puts the session in plan mode, then answers
-// with the plan it has — shown for a bare invocation, handed to an editor for
-// `open`, or planned afresh from a request given as the argument.
-//
-// The switch files nothing of its own; the status line carries the mode, as it
-// does for the shift+tab that lands in the same place. Only what /plan answers is
-// filed, gutter-marked under the invocation that asked for it.
+type planCommandResultMsg struct {
+	args   string
+	result PlanResult
+	err    error
+}
+
+// runPlanCommand handles /plan: the session enters plan mode, files what the
+// command answered, and reports it back for this window to draw.
 func (m FSModel) runPlanCommand(args string) (tea.Model, tea.Cmd) {
 	args = strings.TrimSpace(args)
 	root := m.session(rootSessionID)
@@ -37,41 +34,65 @@ func (m FSModel) runPlanCommand(args string) (tea.Model, tea.Cmd) {
 	// sets that child's ceiling instead, narrowing the subagent and leaving the
 	// session where it was.
 	if m.cur() != root {
-		m.echoPlan(args)
-		m.answerPlan(planFromChildHint, dimStyle)
+		m.echoPlan(m.cur(), args)
+		answerPlan(m.cur(), planFromChildHint, dimStyle)
 		m.follow = true
 		m.rebuild()
 		return m, nil
 	}
-	switched := root.agent.PermissionModeString() != planModeName
-	root.agent.SetPermissionModeByName(m.ctx, planModeName)
-	if args != "" && args != planOpenArg {
-		// The request names the plan file as well as opening it: namePlanFile slugs
-		// the turn's prompt.
-		return m.startTurn(slashInvocationText("plan", args), promptSpec{text: args}, nil)
+	agent := root.agent
+	return m, func() tea.Msg {
+		res, err := agent.PlanCommand(args)
+		return planCommandResultMsg{args: args, result: res, err: err}
 	}
+}
 
-	body, path := root.agent.SavedPlan()
-	// A switch is its own answer, so a bare /plan with nothing to show stays quiet
-	// when it just made one. `open` named a file, so it always reports.
-	if path == "" && switched && args != planOpenArg {
+// applyPlanCommandResult draws what the session answered. It files to the root
+// whichever window is on screen by the time the answer lands: the plan is the
+// session's, and the command was raised there.
+func (m FSModel) applyPlanCommandResult(msg planCommandResultMsg) (tea.Model, tea.Cmd) {
+	root := m.session(rootSessionID)
+	if msg.err != nil {
+		m.echoPlan(root, msg.args)
+		answerPlan(root, "Error: "+msg.err.Error(), errorStyle)
+		m.follow = true
+		m.rebuild()
 		return m, nil
 	}
-	m.echoPlan(args)
+	res := msg.result
+	switch res.Action {
+	case PlanQuiet:
+		return m, nil
+	case PlanTurn:
+		// The request is a prompt the user typed, so it goes the way every other
+		// prompt does. The window may have moved while the session answered, and
+		// the turn belongs to the conversation that asked for it.
+		if root.turnInFlight() {
+			// Starting it here would open a second turn and orphan the first one's
+			// cancel. The request queues, not the invocation: a background queue
+			// sends its text as a prompt, and /plan as a message is refused.
+			root.queued = append(root.queued, msg.args)
+			return m, nil
+		}
+		m.switchSession(0)
+		return m.startTurn(slashInvocationText("plan", msg.args), promptSpec{text: msg.args}, nil)
+	}
+	m.echoPlan(root, msg.args)
 	var cmd tea.Cmd
 	switch {
-	case path == "":
-		// Nothing to record: a session with no plan has nothing for a resumed
-		// transcript to rebuild, and the line is stale the moment one is written.
-		m.answerPlan(planNothingYet(switched), dimStyle)
-	case args == planOpenArg:
+	case res.Action == PlanOpen && root.agent.Remote():
+		answerPlan(root, planRemoteHint(res.Path, m.contentWidth()-commandAnswerIndent), dimStyle)
+	case res.Action == PlanOpen:
 		// The answer waits for the editor to exit; the row above is what says the
 		// command was taken.
-		m.planOpening = path
-		cmd, _ = editPlanCmd(path)
+		m.planOpening = res.Path
+		cmd, _ = editPlanCmd(res.Path)
+	case res.Action == PlanShow:
+		m.answerPlanLine(root, msg.args, res.Path)
+		root.items = append(root.items, &planItem{plan: res.Body})
 	default:
-		m.answerPlanFile(args, path)
-		m.cur().items = append(m.cur().items, &planItem{plan: body})
+		// PlanAnswer, and whatever a session newer than this window answers with.
+		answerPlan(root, res.Output, dimStyle)
 	}
 	m.follow = true
 	m.rebuild()
@@ -86,10 +107,15 @@ func (m FSModel) planCommandEdited(msg planEditedMsg) (tea.Model, tea.Cmd) {
 		return m, nil // the approval pane's edit, or nobody's
 	}
 	m.planOpening = ""
+	root := m.session(rootSessionID)
 	if msg.err != nil {
-		m.answerPlan("Error: "+msg.err.Error(), errorStyle)
+		answerPlan(root, "Error: "+msg.err.Error(), errorStyle)
 	} else {
-		m.answerPlanFile(planOpenArg, path)
+		m.answerPlanLine(root, PlanOpenArg, path)
+		// Filed here rather than by the session, which cannot know the editor has
+		// exited. Sharing it with the conversation is what carries the record into
+		// the session file, so a resume comes back with this block intact.
+		root.agent.RecordCommandOutput("plan", PlanOpenArg, path)
 	}
 	m.follow = true
 	m.rebuild()
@@ -97,26 +123,23 @@ func (m FSModel) planCommandEdited(msg planEditedMsg) (tea.Model, tea.Cmd) {
 }
 
 // echoPlan files the invocation, so an answer never appears in the transcript
-// without the command that asked for it.
-func (m *FSModel) echoPlan(args string) {
-	s := m.cur()
-	s.items = append(s.items, &userItem{text: slashInvocationText("plan", args), who: m.agent.Username()})
+// without the command that asked for it. The answer travels back over the wire,
+// so a turn another window started can be streaming by the time it lands; an
+// echo appended behind an open block would draw above the response it landed in
+// the middle of.
+func (m *FSModel) echoPlan(s *agentSession, args string) {
+	m.finalizeStreamingFor(s)
+	s.items = append(s.items, &userItem{text: slashInvocationText("plan", args), who: s.agent.Username()})
 	s.assistantOpen = false
 }
 
 // answerPlan files one gutter-marked line under the invocation above it.
-func (m *FSModel) answerPlan(text string, style lipgloss.Style) {
-	m.cur().items = append(m.cur().items, &commandAnswerItem{text: text, style: style})
+func answerPlan(s *agentSession, text string, style lipgloss.Style) {
+	s.items = append(s.items, &commandAnswerItem{text: text, style: style})
 }
 
-// answerPlanFile files an answer naming the plan file and shares it with the
-// conversation, which is what carries the record into the session file: the
-// session sorts to the top of the resume picker and comes back with this block
-// intact. The two go together — a record filed without being shared would not
-// survive the session it was filed in.
-func (m *FSModel) answerPlanFile(args, path string) {
-	m.answerPlan(planAnswerLine(slashInvocationText("plan", args), path, m.contentWidth()), dimStyle)
-	m.session(rootSessionID).agent.RecordCommandOutput("plan", args, path)
+func (m *FSModel) answerPlanLine(s *agentSession, args, path string) {
+	answerPlan(s, planAnswerLine(slashInvocationText("plan", args), path, m.contentWidth()), dimStyle)
 }
 
 // planAnswerLine renders a plan record's answer: the plan file it named, prefixed
@@ -130,12 +153,10 @@ func planAnswerLine(invocation, path string, width int) string {
 	return prefix + planPathHint(path, width-commandAnswerIndent-len(prefix))
 }
 
-// planNothingYet says the session has not planned. The mode clause holds only
-// where /plan found the session already there, and is dropped where it just
-// moved it.
-func planNothingYet(switched bool) string {
-	if switched {
-		return "No plan written yet."
-	}
-	return "Already in plan mode. No plan written yet."
+// planRemoteHint says where a plan file this machine cannot reach actually
+// lives, fitted into width columns. pathTail, not planPathHint: a "~" would
+// claim the path is local.
+func planRemoteHint(path string, width int) string {
+	const prefix = "Plan file is on the machine hosting this session: "
+	return prefix + pathTail(path, width-len(prefix))
 }

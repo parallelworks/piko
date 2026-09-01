@@ -1484,7 +1484,6 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		InputTokens:            input,
 		OutputTokens:           output,
 		PendingSubagentWork:    agent.PendingSubagentWork(),
-		PlanPath:               agent.PlanPathIfAny(),
 		SubagentsDisabled:      agent.SubagentsDisabled(),
 		SubagentConcurrency:    agent.SubagentConcurrency(),
 		SubagentDepth:          agent.SubagentDepthLimit(),

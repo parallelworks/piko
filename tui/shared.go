@@ -126,9 +126,12 @@ type AgentRunner interface {
 	// SetPermissionModeByName moves to a named mode, as approving a plan does.
 	// An unknown name is ignored.
 	SetPermissionModeByName(ctx context.Context, mode string)
-	// SavedPlan returns the session's plan and the file holding it, both empty
-	// when it has not planned. It assigns no plan file.
-	SavedPlan() (body, path string)
+	// PlanCommand runs /plan: the session moves its own mode, files its own
+	// record, and answers with the plan it has, so this reports what to render.
+	PlanCommand(args string) (PlanResult, error)
+	// Remote reports that the session is hosted on another machine, so its plan
+	// file and workspace are not reachable from here.
+	Remote() bool
 	// NotifyIdle fires the idle_prompt notification hook after the UI has sat
 	// ready with no input for a while.
 	NotifyIdle()
@@ -291,6 +294,26 @@ func SplitSlashInvocation(text string) (name, args string, ok bool) {
 	return rest, "", true
 }
 
+// /plan's answer leaves one of five things for the window to do, crossing from
+// the session as strings for the same reason the permission modes do.
+const (
+	PlanAnswer = "answer"
+	PlanShow   = "show"
+	PlanTurn   = "turn"
+	PlanOpen   = "open"
+	PlanQuiet  = "quiet"
+)
+
+// PlanResult is what /plan answered. Output carries prose the session wrote; the
+// line naming the plan file is composed here instead, because it wraps to the
+// window's width.
+type PlanResult struct {
+	Action string
+	Output string
+	Body   string
+	Path   string
+}
+
 // HistoryItem is one renderable entry of the conversation, used when a resumed
 // session is redrawn into the transcript.
 type HistoryItem struct {
@@ -306,6 +329,9 @@ type HistoryItem struct {
 	// Goal carries a "goal_progress" record's fields, already decoded: the
 	// transport types are the daemon's, and tui does not import them.
 	Goal *GoalProgressMsg
+	// PlanBody is a "plan_view" record's plan as the file reads now, resolved by
+	// the session because the file is on its host rather than the viewer's.
+	PlanBody string
 }
 
 // SessionInfo is the raw session metadata the picker filters and sorts client-side.
@@ -344,11 +370,15 @@ type Config struct {
 	ResumeHistory bool               // render the agent's loaded conversation on start
 	Banner        string             // re-shown on /clear
 	Workspace     string             // workspace root, for resolving edited-file paths to line numbers
-	PlanDir       string             // where plans are saved, so a plan save isn't printed twice
 	InitialPrompt string             // auto-submitted as the first user turn (--agent initialPrompt)
 	// PickerAllWorkspaces opens the launch picker browsing every workspace's
 	// sessions (`pw agents`) instead of scoping to the launch directory.
 	PickerAllWorkspaces bool
+	// IsPlanFile reports whether a written path is a plan document, whose diff
+	// the plan block repeats. Injected because the file lives on the session's
+	// host: where this machine keeps its own plans says nothing about it. Nil
+	// (tests) folds nothing.
+	IsPlanFile func(path string) bool
 	// OnDraft, when set, receives the composer's text as it changes so other
 	// windows attached to the same session can mirror it live; the receiver
 	// owns debouncing. Nil (in-process, tests) disables mirroring.

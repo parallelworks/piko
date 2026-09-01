@@ -41,6 +41,14 @@ type goalInput struct {
 type goalOutput struct {
 	Body serverapi.GoalResponse
 }
+type planInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.PlanRequest
+}
+type planCommandOutput struct {
+	Body serverapi.PlanResponse
+}
 type commandOutputInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
@@ -177,7 +185,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		name := strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/")
 		switch name {
-		case "clear", "compact", "goal":
+		case "clear", "compact", "goal", "plan":
 			return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("/%s has its own route; POST /v1/sessions/{id}/%s", name, name))
 		}
 		// Standing grants persist past this session (always-allow rules, hook and
@@ -197,7 +205,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	// /goal has a route of its own rather than riding /commands because setting
 	// or resuming a goal starts a turn, which is the session's to drive.
 	huma.Post(api, "/v1/sessions/{id}/goal", func(ctx context.Context, input *goalInput) (*goalOutput, error) {
-		ls, err := s.goalSession(input.Id, input.RemoteUser != "")
+		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
 		if err != nil {
 			return nil, err
 		}
@@ -206,6 +214,17 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, huma.Error422UnprocessableEntity(err.Error())
 		}
 		return &goalOutput{Body: serverapi.GoalResponse{Output: output, Status: goalStatusWire(ls.agent)}}, nil
+	})
+
+	// /plan has a route of its own rather than riding /commands because it moves
+	// the session's permission mode and answers with the session's plan; neither
+	// is a window's to hold.
+	huma.Post(api, "/v1/sessions/{id}/plan", func(ctx context.Context, input *planInput) (*planCommandOutput, error) {
+		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
+		if err != nil {
+			return nil, err
+		}
+		return &planCommandOutput{Body: ls.planCommand(ctx, input.Body.Args, input.Body.Client)}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/command-output", func(ctx context.Context, input *commandOutputInput) (*struct{}, error) {
@@ -425,7 +444,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		name := strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/")
 		switch name {
-		case "clear", "compact", "goal":
+		case "clear", "compact", "goal", "plan":
 			return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("/%s is not available on a subagent", name))
 		}
 		if input.RemoteUser != "" && mutatesStandingGrants(name, input.Body.Args) {
@@ -523,6 +542,20 @@ func (ls *liveSession) recordCommandOutput(name, args, output, client string) {
 	ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "command", Client: client})
 }
 
+// planCommand runs /plan and files what it answered. Filed here for the reason
+// goalCommand's record is: a client that dies between this reply and its own
+// follow-up call would leave the session with a plan and nothing naming it.
+func (ls *liveSession) planCommand(ctx context.Context, args, client string) serverapi.PlanResponse {
+	resp := ls.agent.planCommand(ctx, args)
+	// An `open` answers once the editor exits, so its record is the client's to
+	// file; the plan this one showed is filed here and now.
+	if resp.Action == serverapi.PlanActionShow {
+		ls.recordCommandOutput("plan", args, resp.Plan.Path, client)
+	}
+	ls.maybeEmitState()
+	return resp
+}
+
 // emitMCPStatus publishes one server's current state as a typed mcp_status
 // event, for routes that change it synchronously.
 func (ls *liveSession) emitMCPStatus(name string) {
@@ -536,12 +569,12 @@ func (ls *liveSession) emitMCPStatus(name string) {
 	}
 }
 
-// goalSession resolves the live session a goal route acts on, refusing a remote
-// origin above the ceiling and a foreign owner exactly as /compact does. A
-// remote origin at or below the ceiling is accepted; the turns its goal starts
-// carry that origin (see goalRemote), so its authority is clamped per turn
+// steeredSession resolves the live session a steering route acts on, refusing a
+// remote origin above the ceiling and a foreign owner exactly as /compact does.
+// A remote origin at or below the ceiling is accepted; the turns those commands
+// lead to carry that origin (see goalRemote), so authority is clamped per turn
 // rather than at the route.
-func (s *appServer) goalSession(id string, remote bool) (*liveSession, error) {
+func (s *appServer) steeredSession(id string, remote bool) (*liveSession, error) {
 	ls, err := s.liveOnly(id)
 	if err != nil {
 		return nil, err

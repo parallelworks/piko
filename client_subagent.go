@@ -92,9 +92,13 @@ func (c *childRunner) CyclePermissionMode(ctx context.Context) string {
 func (c *childRunner) SetPermissionModeByName(ctx context.Context, mode string) {
 	c.root.SetPermissionModeByName(ctx, mode)
 }
-func (c *childRunner) SavedPlan() (string, string) { return c.root.SavedPlan() }
-func (c *childRunner) NotifyIdle()                 { c.root.NotifyIdle() }
-func (c *childRunner) AttributionEnabled() bool    { return c.root.AttributionEnabled() }
+func (c *childRunner) PlanCommand(args string) (tui.PlanResult, error) {
+	return c.root.PlanCommand(args)
+}
+
+func (c *childRunner) Remote() bool             { return c.root.Remote() }
+func (c *childRunner) NotifyIdle()              { c.root.NotifyIdle() }
+func (c *childRunner) AttributionEnabled() bool { return c.root.AttributionEnabled() }
 func (c *childRunner) SetAttribution(ctx context.Context, enabled bool) {
 	c.root.SetAttribution(ctx, enabled)
 }

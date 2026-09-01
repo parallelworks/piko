@@ -952,9 +952,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		ResumeHistory:       spec.resumeId != "",
 		Banner:              bannerStr,
 		Workspace:           spec.workspace,
-	}
-	if planDir, err := PlanDir(); err == nil {
-		cfg.PlanDir = planDir
+		IsPlanFile:          permissions.IsPlanFile,
 	}
 	if mainAgentDef != nil {
 		cfg.InitialPrompt = mainAgentDef.InitialPrompt

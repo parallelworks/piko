@@ -4069,6 +4069,7 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 				continue
 			}
 			if item, ok := planViewRecord(text); ok {
+				item.PlanBody = planBodyForRecord(item.ToolName, item.Text)
 				items = append(items, item)
 				continue
 			}
@@ -4211,7 +4212,8 @@ func (a *Agent) RecordCommandOutput(name, args, output string) bool {
 // resumed transcript rebuilds from: the invocation, and the plan file it named.
 // Only the path is recorded, never the plan — a resumed session then shows what
 // the plan says now instead of a copy that went stale, and a /plan costs the
-// conversation one line rather than the whole document.
+// conversation one line rather than the whole document. Reading it is this
+// process's job: the file is on this host, and a viewer may be on another.
 func planViewRecord(text string) (tui.HistoryItem, bool) {
 	invocation, ok := innerTag(text, "command-input")
 	if !ok || (invocation != "/plan" && !strings.HasPrefix(invocation, "/plan ")) {

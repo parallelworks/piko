@@ -16,7 +16,7 @@ func TestReplayedSubagentReportIsOneLine(t *testing.T) {
 	notice := "[Background subagent task-6 (Analyze pw code agent loop) completed]\n" +
 		report + "\n(pass task-6 as task_id for follow-up work in the same context)"
 
-	items := buildTranscriptItems([]HistoryItem{{Kind: "notice", Text: notice}}, "me:test/model", "bob", 160, "", "")
+	items := buildTranscriptItems([]HistoryItem{{Kind: "notice", Text: notice}}, "me:test/model", "bob", 160, "", nil)
 	if len(items) != 1 {
 		t.Fatalf("items = %d, want 1", len(items))
 	}
@@ -102,7 +102,7 @@ func TestReplayedInterruptedSubagentDrawsNothing(t *testing.T) {
 	items := buildTranscriptItems([]HistoryItem{{
 		Kind: "notice",
 		Text: "[Background subagent task-4 (deploy) was interrupted by the user and returned no result]\n(pass task-4 as task_id to resume it)",
-	}}, "me:test/model", "bob", 160, "", "")
+	}}, "me:test/model", "bob", 160, "", nil)
 	if len(items) != 0 {
 		body := ansi.Strip(strings.Join(items[0].render(160), "\n"))
 		t.Errorf("an interrupted child rendered %d items, want 0:\n%s", len(items), body)
@@ -113,7 +113,7 @@ func TestReplayedInterruptedSubagentDrawsNothing(t *testing.T) {
 func TestReplayedPlainNoticeIsUnchanged(t *testing.T) {
 	items := buildTranscriptItems([]HistoryItem{
 		{Kind: "notice", Text: "Connection interrupted.\nReconnecting in about 1s…"},
-	}, "me:test/model", "bob", 80, "", "")
+	}, "me:test/model", "bob", 80, "", nil)
 	body := ansi.Strip(strings.Join(items[0].render(80), "\n"))
 	if !strings.Contains(body, "Reconnecting in about 1s") {
 		t.Errorf("a plain notice lost its body:\n%s", body)

@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/slug"
 )
@@ -180,14 +181,6 @@ func (a *Agent) resetPlanFile() {
 	a.planUnnamed = false
 }
 
-// PlanPathIfAny returns the session's plan file without assigning or reading
-// one, for state snapshots taken on every event.
-func (a *Agent) PlanPathIfAny() string {
-	a.planMu.Lock()
-	defer a.planMu.Unlock()
-	return a.planPath
-}
-
 // SavedPlan returns this session's plan and the file holding it, both empty when
 // it has not planned. Unlike PlanFilePath it assigns nothing: /plan asks whether
 // there is a plan to show, and answering that must not mint a file.
@@ -198,15 +191,82 @@ func (a *Agent) SavedPlan() (body, path string) {
 	if path == "" {
 		return "", ""
 	}
-	saved, err := os.ReadFile(path)
-	if err != nil {
-		return "", ""
-	}
-	body = strings.TrimSpace(string(saved))
-	if body == "" {
+	if body = planBody(path); body == "" {
 		return "", ""
 	}
 	return body, path
+}
+
+// planCommand puts the session in plan mode and reports what /plan answers. It
+// records nothing and starts nothing: those are the session's, so liveSession
+// owns them.
+func (a *Agent) planCommand(ctx context.Context, args string) serverapi.PlanResponse {
+	args = strings.TrimSpace(args)
+	switched := a.engine.Mode() != permissions.ModePlan
+	a.SetPermissionMode(ctx, permissions.ModePlan)
+	resp := serverapi.PlanResponse{PermissionMode: a.engine.Mode().String()}
+	if args != "" && args != serverapi.PlanOpenArg {
+		resp.Action = serverapi.PlanActionTurn
+		return resp
+	}
+	body, path := a.SavedPlan()
+	if path == "" {
+		// The switch is its own answer, so a bare /plan with nothing to show stays
+		// quiet where it just made one. `open` named a file, so it always reports.
+		if switched && args != serverapi.PlanOpenArg {
+			resp.Action = serverapi.PlanActionQuiet
+			return resp
+		}
+		resp.Action = serverapi.PlanActionAnswer
+		resp.Output = planNothingYet(switched)
+		return resp
+	}
+	resp.Plan = serverapi.PlanInfo{Body: body, Path: path}
+	resp.Action = serverapi.PlanActionShow
+	if args == serverapi.PlanOpenArg {
+		resp.Action = serverapi.PlanActionOpen
+	}
+	return resp
+}
+
+// planNothingYet says the session has not planned. The mode clause holds only
+// where /plan found the session already there, and is dropped where it just
+// moved it.
+func planNothingYet(switched bool) string {
+	if switched {
+		return "No plan written yet."
+	}
+	return "Already in plan mode. No plan written yet."
+}
+
+// planBodyForRecord reads the plan a /plan record named. An `open` handed the
+// file to an editor rather than showing it, so no plan block rebuilds from it.
+func planBodyForRecord(invocation, path string) string {
+	if invocation == "/plan "+serverapi.PlanOpenArg {
+		return ""
+	}
+	return planBody(path)
+}
+
+// planBody reads a recorded plan file, empty when it is gone. Read here because
+// the file is on this host: a viewer resolving the same path against its own
+// filesystem finds nothing, or another plan.
+func planBody(path string) string {
+	dir, err := PlanDir()
+	if err != nil {
+		return ""
+	}
+	// The recorded path comes from a client, and IsPlanFile constrains only its
+	// name: confine it before dereferencing.
+	rel, err := filepath.Rel(dir, filepath.Clean(path))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(body))
 }
 
 // WritePlanFile saves plan to this session's plan file and returns the path.

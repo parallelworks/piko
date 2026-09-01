@@ -734,9 +734,9 @@ func TestHandleSkillsShowsDiagnostics(t *testing.T) {
 	}
 }
 
-// /plan is registered for the palette and for reservation; the TUI intercepts it
-// before the handler runs, so the handler only ever answers a non-interactive
-// caller.
+// /plan is registered for the palette, for reservation, and for Record; running
+// it belongs to the session's own route, so the handler only ever answers a
+// caller that got past both route guards.
 func TestPlanIsARegisteredCommand(t *testing.T) {
 	cmd, ok := SlashCommands()["plan"]
 	if !ok {
@@ -754,9 +754,8 @@ func TestPlanIsARegisteredCommand(t *testing.T) {
 	}) {
 		t.Error("/plan is missing from the command palette")
 	}
-	out, err := handlePlan(t.Context(), agent, "")
-	if err != nil || !strings.Contains(out, "interactive mode") {
-		t.Errorf("handlePlan = %q, %v", out, err)
+	if _, err := handlePlan(t.Context(), agent, ""); err == nil || !strings.Contains(err.Error(), "own route") {
+		t.Errorf("handlePlan error = %v, want it to name the route", err)
 	}
 }
 

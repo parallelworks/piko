@@ -639,6 +639,7 @@ func historyToWire(items []tui.HistoryItem) []serverapi.HistoryItem {
 		out[i] = serverapi.HistoryItem{
 			Kind: item.Kind, Text: item.Text,
 			ToolName: item.ToolName, ToolArgs: item.ToolArgs, FromMain: item.FromMain,
+			PlanBody: item.PlanBody,
 		}
 	}
 	return out

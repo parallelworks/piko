@@ -291,7 +291,7 @@ func TestFSGoalViewRehydratesTheBlock(t *testing.T) {
 		Kind:     "goal_view",
 		ToolName: "/goal the tests pass",
 		Text:     "Goal set: the tests pass",
-	}}, "me:test/model", "dev", 80, "", "")
+	}}, "me:test/model", "dev", 80, "", nil)
 
 	if len(items) != 2 {
 		t.Fatalf("rehydrated %d items, want the invocation and its answer", len(items))

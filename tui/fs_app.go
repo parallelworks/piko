@@ -24,10 +24,10 @@ type FSModel struct {
 	composer
 	client *parallelworks.Client
 
-	ctx       context.Context
-	banner    string
-	workspace string
-	planDir   string
+	ctx        context.Context
+	banner     string
+	workspace  string
+	isPlanFile func(string) bool
 
 	shellCancel  context.CancelFunc // cancels the in-flight `!` shell command, if any
 	shellCommand string             // the `!` command currently running, for the activity line
@@ -239,7 +239,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		ctx:           cfg.Ctx,
 		banner:        cfg.Banner,
 		workspace:     cfg.Workspace,
-		planDir:       cfg.PlanDir,
+		isPlanFile:    cfg.IsPlanFile,
 		state:         initialState,
 		sessionPicker: picker,
 		spinner:       sp,
@@ -716,7 +716,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if hiddenTranscriptTool(msg.Name) {
 			s.lastTool = nil
 		} else {
-			t := &toolItem{name: msg.Name, args: msg.Args, startLine: msg.StartLine, planFile: planFileEdit(msg.Name, msg.Args, m.planDir)}
+			t := &toolItem{name: msg.Name, args: msg.Args, startLine: msg.StartLine, planFile: planFileEdit(msg.Name, msg.Args, m.isPlanFile)}
 			s.items = appendToolBlock(s.items, t)
 			s.lastTool = t
 		}
@@ -1184,6 +1184,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case goalCommandResultMsg:
 		return m.applyGoalCommandResult(msg)
+
+	case planCommandResultMsg:
+		return m.applyPlanCommandResult(msg)
 
 	case idleEvictMsg:
 		if msg.gen != m.idleEvictGen || !m.agentsIdle() {
@@ -2633,7 +2636,7 @@ func (m *FSModel) seedHistory(items []HistoryItem) {
 // seedHistoryInto seeds the session named rather than the one on screen: a peer
 // can rewrite the main conversation while a subagent window is open over it.
 func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
-	seeded := buildTranscriptItems(items, s.agent.Model(), s.agent.Username(), m.contentWidth(), m.workspace, m.planDir)
+	seeded := buildTranscriptItems(items, s.agent.Model(), s.agent.Username(), m.contentWidth(), m.workspace, m.isPlanFile)
 	s.items = append(s.items, seeded...)
 	s.lastTool = nil
 	s.assistantOpen = assistantOpenAfter(s.items)
@@ -2658,7 +2661,7 @@ func assistantOpenAfter(items []transcriptItem) bool {
 
 // buildTranscriptItems converts a conversation into transcript items, shared by
 // live resume (seedHistory) and the read-only preview so the two can't diverge.
-func buildTranscriptItems(items []HistoryItem, model, who string, width int, workspace, planDir string) []transcriptItem {
+func buildTranscriptItems(items []HistoryItem, model, who string, width int, workspace string, isPlanFile func(string) bool) []transcriptItem {
 	var out []transcriptItem
 	open := false
 	// Tool blocks awaiting their results, in call order — including a hidden
@@ -2677,18 +2680,15 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			open = false
 			out = append(out, &userItem{text: it.Text, who: who, fromMain: it.FromMain})
 		case "plan_view":
-			// The record names the plan file rather than carrying the plan, so this
-			// rebuilds from what the file says now. A plan the user has since deleted
-			// leaves the invocation and its path, which is the truth of it.
+			// The record names the plan file rather than carrying the plan, so the
+			// session reads it and this renders what the file says now. A plan the
+			// user has since deleted leaves the invocation and its path, which is
+			// the truth of it.
 			open = false
 			out = append(out, &userItem{text: it.ToolName, who: who},
 				&commandAnswerItem{text: planAnswerLine(it.ToolName, it.Text, width), style: dimStyle})
-			if it.ToolName != planOpenInvocation {
-				if body, err := os.ReadFile(it.Text); err == nil {
-					if plan := strings.TrimSpace(string(body)); plan != "" {
-						out = append(out, &planItem{plan: plan})
-					}
-				}
+			if it.PlanBody != "" {
+				out = append(out, &planItem{plan: it.PlanBody})
 			}
 		case "goal_progress":
 			// The loop's own step, filed by the session; live it arrived on the
@@ -2756,7 +2756,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				pending = append(pending, blk)
 				continue
 			}
-			t := &toolItem{name: it.ToolName, args: it.ToolArgs, startLine: DiffStartLine(workspace, it.ToolName, it.ToolArgs), planFile: planFileEdit(it.ToolName, it.ToolArgs, planDir)}
+			t := &toolItem{name: it.ToolName, args: it.ToolArgs, startLine: DiffStartLine(workspace, it.ToolName, it.ToolArgs), planFile: planFileEdit(it.ToolName, it.ToolArgs, isPlanFile)}
 			out = appendToolBlock(out, t)
 			pending = append(pending, t)
 		case "tool_result":

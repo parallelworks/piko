@@ -25,8 +25,8 @@ import (
 type ClientRunner struct {
 	ctx  context.Context
 	conn *daemonConn
-	// remote marks a `pw code attach` connection: the workspace, shell, and
-	// plan files live on the daemon's host, not this machine.
+	// remote marks a `pw code attach` connection: the workspace, shell, and plan
+	// files live on the daemon's host, not this machine.
 	remote    bool
 	workspace string
 
@@ -242,7 +242,8 @@ func (r *ClientRunner) currentSession() string {
 // SessionId is the session this runner currently drives; /clear moves it.
 func (r *ClientRunner) SessionId() string { return r.currentSession() }
 
-// Remote reports whether the daemon runs on another machine (attach).
+// Remote reports whether the daemon runs on another machine (attach), so what
+// lives on its filesystem is not reachable from here.
 func (r *ClientRunner) Remote() bool { return r.remote }
 
 // Interacted reports whether this connection ran at least one turn, for the
@@ -456,12 +457,37 @@ func (r *ClientRunner) SetPermissionModeByName(ctx context.Context, mode string)
 	r.patch(serverapi.SessionSettingsPatch{PermissionMode: &mode})
 }
 
-func (r *ClientRunner) SavedPlan() (string, string) {
-	info, err := r.conn.plan(r.ctx, r.currentSession())
-	if err != nil {
-		return "", ""
+// PlanCommand runs /plan daemon-side: the session sets its own mode, files its
+// own record, and answers with the plan it has. The resulting mode is cached
+// here so a status line drawn straight after does not still show the one the
+// command moved off.
+func (r *ClientRunner) PlanCommand(args string) (tui.PlanResult, error) {
+	id := r.currentSession()
+	if id == "" {
+		// No model chosen yet, so no session to ask. The mode rides the pending
+		// create, and the turn path's ensureSession creates it already in plan mode.
+		mode := permissions.ModePlan.String()
+		r.deferredPatch(serverapi.SessionSettingsPatch{PermissionMode: &mode})
+		if args != "" && args != serverapi.PlanOpenArg {
+			return tui.PlanResult{Action: tui.PlanTurn}, nil
+		}
+		return tui.PlanResult{Action: tui.PlanQuiet}, nil
 	}
-	return info.Body, info.Path
+	resp, err := r.conn.planCommand(r.ctx, id, args, r.clientId)
+	if err != nil {
+		return tui.PlanResult{}, err
+	}
+	if resp.PermissionMode != "" {
+		r.mu.Lock()
+		r.state.PermissionMode = resp.PermissionMode
+		r.mu.Unlock()
+	}
+	return tui.PlanResult{
+		Action: resp.Action,
+		Output: resp.Output,
+		Body:   resp.Plan.Body,
+		Path:   resp.Plan.Path,
+	}, nil
 }
 
 func (r *ClientRunner) NotifyIdle() {
@@ -960,6 +986,7 @@ func historyFromWire(items []serverapi.HistoryItem) []tui.HistoryItem {
 		out[i] = tui.HistoryItem{
 			Kind: item.Kind, Text: item.Text,
 			ToolName: item.ToolName, ToolArgs: item.ToolArgs, FromMain: item.FromMain,
+			PlanBody: item.PlanBody,
 		}
 		if item.Kind == "goal_progress" {
 			if p, ok := decodeGoalProgress(item.Text); ok {
