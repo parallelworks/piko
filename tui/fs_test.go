@@ -2413,6 +2413,23 @@ func TestFSPaletteEscapeDismissesWithoutClearingDraft(t *testing.T) {
 	}
 }
 
+// Completing from the palette replaces only the slash token, so words typed
+// before the command survive.
+func TestFSPaletteCompletionKeepsPrecedingText(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Agent: agent, Commands: []SlashCommandInfo{{Name: "goal"}}})
+	m = sizedFS(t, m, 80, 20)
+
+	m.textarea.SetValue("explain /go")
+	if !m.paletteActive() {
+		t.Fatal("a slash token after ordinary text should open the palette")
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if got := m.textarea.Value(); got != "explain /goal " {
+		t.Errorf("tab completion dropped the preceding text: %q", got)
+	}
+}
+
 // The palette rows show each command's usage (argument hint), not just its name.
 func TestFSPaletteShowsArgumentHints(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits"}

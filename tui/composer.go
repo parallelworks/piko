@@ -339,6 +339,13 @@ func (c composer) filteredCommands() []SlashCommandInfo {
 	})
 }
 
+// insertPaletteSelection replaces the trailing slash token with the chosen
+// command, keeping whatever was typed before it.
+func (c *composer) insertPaletteSelection(name, suffix string) {
+	val := c.textarea.Value()
+	c.textarea.SetValue(val[:strings.LastIndexAny(val, " \t\n")+1] + "/" + name + suffix)
+}
+
 // paletteTyping reports whether the input is a slash command still being typed
 // with matches to show; callers add the ready-state gate.
 func (c composer) paletteTyping() bool {

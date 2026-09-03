@@ -168,13 +168,13 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "tab":
 			if m.palettePicker.cursor < len(cmds) {
-				m.textarea.SetValue("/" + cmds[m.palettePicker.cursor].Name + " ")
+				m.insertPaletteSelection(cmds[m.palettePicker.cursor].Name, " ")
 				m.palettePicker.cursor = 0
 			}
 			return m, nil
 		case "enter":
 			if m.palettePicker.cursor < len(cmds) {
-				m.textarea.SetValue("/" + cmds[m.palettePicker.cursor].Name)
+				m.insertPaletteSelection(cmds[m.palettePicker.cursor].Name, "")
 				m.palettePicker.cursor = 0
 			}
 		case "esc":
