@@ -773,7 +773,7 @@ func (m FSModel) inputView() string {
 	if m.selInput && m.selShown {
 		body = m.highlightInputSelection(body)
 	}
-	return inputBoxView(m.width, body, m.inputAgent())
+	return inputBoxView(m.width, body, m.inputAgent(), m.agent.SessionLabel())
 }
 
 func (m FSModel) inputAgent() *agentSession {

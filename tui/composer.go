@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -19,6 +20,8 @@ const (
 	queuedPlaceholder  = "Press up to edit queued messages"
 
 	inputChipNameMax = 40
+	// inputChipMinRoom: below this a clipped label is mostly ellipsis.
+	inputChipMinRoom = 8
 )
 
 func newInputTextarea() textarea.Model {
@@ -53,22 +56,30 @@ func ruleLine(width int) string {
 }
 
 // inputBoxView wraps the input body in edge-to-edge rules.
-func inputBoxView(width int, body string, agent *agentSession) string {
-	if agent == nil {
-		rule := ruleLine(width)
-		return rule + "\n" + body + "\n" + rule
-	}
+func inputBoxView(width int, body string, agent *agentSession, sessionLabel string) string {
 	width = max(width, 1)
 	ruleStyle, chipStyle := dimStyle, boldStyle
-	if st, ok := agentColorStyle(agent.color); ok {
-		ruleStyle, chipStyle = st, st.Bold(true)
+	left := ""
+	if agent != nil {
+		if st, ok := agentColorStyle(agent.color); ok {
+			ruleStyle, chipStyle = st, st.Bold(true)
+		}
+		chip := chipStyle.Render("@" + agent.id)
+		if name := sanitizeLabel(agent.name); name != "" && name != agent.id {
+			chip += ruleStyle.Render(" · " + ansi.Truncate(name, inputChipNameMax, "..."))
+		}
+		left = ruleStyle.Render("─ ") + chip + ruleStyle.Render(" ")
 	}
-	chip := chipStyle.Render("@" + agent.id)
-	if name := sanitizeLabel(agent.name); name != "" && name != agent.id {
-		chip += ruleStyle.Render(" · " + clip(name, inputChipNameMax))
+	right := ""
+	if label := sanitizeLabel(sessionLabel); label != "" {
+		// The label's dressing plus one rule cell before it; View clips at width,
+		// so a label that cannot fit is dropped rather than half drawn.
+		if room := width - lipgloss.Width(left) - 4; room >= min(inputChipMinRoom, lipgloss.Width(label)) {
+			right = ruleStyle.Render(" " + ansi.Truncate(label, min(inputChipNameMax, room), "...") + " ─")
+		}
 	}
-	fill := strings.Repeat("─", max(width-3-lipgloss.Width(chip), 0))
-	top := ruleStyle.Render("─ ") + chip + ruleStyle.Render(" "+fill)
+	fill := strings.Repeat("─", max(width-lipgloss.Width(left)-lipgloss.Width(right), 0))
+	top := left + ruleStyle.Render(fill) + right
 	return top + "\n" + body + "\n" + ruleStyle.Render(strings.Repeat("─", width))
 }
 
