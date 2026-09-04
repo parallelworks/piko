@@ -780,6 +780,32 @@ func TestUserItemWraps(t *testing.T) {
 	}
 }
 
+func TestMessageBandHighlightsSlashCommand(t *testing.T) {
+	command, args := "/reviewed", "high --fix https://github.com/parallelworks/core/pull/19630"
+	text := command + " " + args
+	body := strings.Join(messageBandLines(text, 120, ""), "\n")
+	if !strings.Contains(body, slashCmdStyle.Render(command)) {
+		t.Errorf("slash command name is not highlighted: %q", body)
+	}
+	if strings.Contains(body, slashCmdStyle.Render(text)) {
+		t.Errorf("slash command arguments were highlighted: %q", body)
+	}
+	if got := strings.Join(strings.Fields(ansi.Strip(body)), " "); got != "> "+text {
+		t.Errorf("highlighting altered command text: %q", got)
+	}
+
+	mid := "hi " + command + " " + args
+	if !strings.Contains(highlightSlashCommands(mid), slashCmdStyle.Render(command)) {
+		t.Errorf("command following ordinary text is not highlighted: %q", mid)
+	}
+
+	for _, plain := range []string{"cat /usr/local/bin/pw", "either/or", "https://github.com/parallelworks/core"} {
+		if got := highlightSlashCommands(plain); got != plain {
+			t.Errorf("text that is not a command was highlighted: %q", got)
+		}
+	}
+}
+
 func TestUserItemStickyLine(t *testing.T) {
 	if got := ansi.Strip((&userItem{text: "short prompt"}).stickyLine(40)); !strings.HasPrefix(got, "> short prompt") || strings.Contains(got, "…") {
 		t.Errorf("a message that fits should not be ellipsized: %q", got)

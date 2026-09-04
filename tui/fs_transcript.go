@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -154,9 +155,26 @@ func (u *userItem) render(width int) []string {
 	return append([]string{userPrefixStyle.Render(header)}, messageBandLines(u.text, width, "")...)
 }
 
+// A command name reads as one when it opens a word; the trailing slash keeps
+// paths like /usr/local out.
+var slashCommandPattern = regexp.MustCompile(`(^|[\s(\[])/[A-Za-z][A-Za-z0-9_:.-]*/?`)
+
+// highlightSlashCommands colors every /command in a message. A command can sit
+// mid-sentence, so only its own token is styled, not the words around it.
+func highlightSlashCommands(text string) string {
+	return slashCommandPattern.ReplaceAllStringFunc(text, func(match string) string {
+		if strings.HasSuffix(match, "/") {
+			return match
+		}
+		slash := strings.Index(match, "/")
+		return match[:slash] + slashCmdStyle.Render(match[slash:])
+	})
+}
+
 // messageBandLines wraps a message behind a "> " prefix on a full-width band.
 // The indent sits outside the band.
 func messageBandLines(text string, width int, indent string) []string {
+	text = highlightSlashCommands(text)
 	w := max(width-ansi.StringWidth(indent), 4)
 	style := userBandStyle()
 	band := func(s string) string {
@@ -183,7 +201,7 @@ func (u *userItem) stickyLine(width int) string {
 		head += "…"
 	}
 	w := max(width, 4)
-	s := ansi.Truncate("> "+head, w, "…")
+	s := ansi.Truncate("> "+highlightSlashCommands(head), w, "…")
 	if pad := w - ansi.StringWidth(s); pad > 0 {
 		s += strings.Repeat(" ", pad)
 	}
