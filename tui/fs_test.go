@@ -3333,21 +3333,51 @@ func TestFSHistoryNavSurvivesSwitching(t *testing.T) {
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
 	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
 
-	// recallDeep walks all the way back through history then forward again; the
-	// input must end empty with the history cursor reset, every time.
+	// walk presses k until done, failing if the recalled entry changes on the way.
+	walk := func(label string, k tea.KeyPressMsg, done func() bool) {
+		want := m.textarea.Value()
+		for i := 0; !done(); i++ {
+			if i > 10 {
+				t.Fatalf("%s: arrow never reached the edge of %q", label, want)
+			}
+			press(k)
+			if m.textarea.Value() != want {
+				t.Fatalf("%s: arrow inside a recalled entry changed it to %q", label, m.textarea.Value())
+			}
+		}
+	}
+	// recallDeep walks back to the oldest prompt then forward to the empty draft,
+	// row by row through multi-row entries (↑ lands at the end, ↓ at the start).
 	recallDeep := func(label string) {
 		n := len(stub.history)
-		for range n {
+		for i := n - 1; i >= 0; i-- {
 			press(up)
+			if m.textarea.Value() != stub.history[i] {
+				t.Fatalf("%s: ↑ did not recall %q, got %q (idx=%d)", label, stub.history[i], m.textarea.Value(), m.historyIdx)
+			}
+			multiRow := m.textarea.LineCount() > 1 || m.textarea.LineInfo().Height > 1
+			if multiRow && m.cursorOnFirstRow() {
+				t.Fatalf("%s: ↑ recalled %q with the cursor on its first row; it must land at the end", label, stub.history[i])
+			}
+			walk(label, up, func() bool { return m.cursorOnFirstRow() })
 		}
-		if strings.TrimSpace(m.textarea.Value()) != stub.history[0] {
-			t.Fatalf("%s: ↑×%d did not reach the oldest prompt, got %q (idx=%d)", label, n, m.textarea.Value(), m.historyIdx)
+		press(up)
+		if m.textarea.Value() != stub.history[0] {
+			t.Fatalf("%s: ↑ at the oldest prompt must be a no-op, got %q", label, m.textarea.Value())
 		}
-		for range n {
+		for i := 1; i <= n; i++ {
 			press(down)
+			want := ""
+			if i < n {
+				want = stub.history[i]
+			}
+			if m.textarea.Value() != want || m.textarea.Line() != 0 || m.textarea.Column() != 0 {
+				t.Fatalf("%s: ↓ should show %q with the cursor at the start, got %q line=%d col=%d (idx=%d)", label, want, m.textarea.Value(), m.textarea.Line(), m.textarea.Column(), m.historyIdx)
+			}
+			walk(label, down, func() bool { return m.cursorOnLastRow() })
 		}
-		if v := strings.TrimSpace(m.textarea.Value()); v != "" {
-			t.Fatalf("%s: ↓×%d did not return to the empty draft, got %q (idx=%d)", label, n, v, m.historyIdx)
+		if m.historyIdx != n {
+			t.Fatalf("%s: history cursor not reset after returning to the draft, idx=%d", label, m.historyIdx)
 		}
 	}
 	// switchViaList uses the real key path: ↓ from the empty input enters the
@@ -7836,5 +7866,79 @@ func TestFSThinkingRendersMarkdown(t *testing.T) {
 	m.rebuild()
 	if transcript := strings.Join(m.plainFull, "\n"); !strings.Contains(transcript, "Mapping the units") || strings.Contains(transcript, "**") {
 		t.Fatalf("resumed reasoning should render its markdown:\n%s", transcript)
+	}
+}
+
+// TestFSArrowsWalkWrappedRowsBeforeHistory: ↑/↓ move through every visual row of a
+// draft, soft-wrapped ones included, before reaching history or the agent list.
+func TestFSArrowsWalkWrappedRowsBeforeHistory(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", history: []string{"older"}}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 40, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	up := tea.KeyPressMsg{Code: tea.KeyUp}
+	down := tea.KeyPressMsg{Code: tea.KeyDown}
+	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
+
+	draft := strings.Repeat("x", 90) + "\nsecond"
+	m.textarea.SetValue(draft)
+	press(up)
+	li := m.textarea.LineInfo()
+	if m.textarea.Line() != 0 || li.Height < 2 || li.RowOffset != li.Height-1 {
+		t.Fatalf("↑ from the second line should land on the last row of the wrapped first line, got line=%d row=%d/%d", m.textarea.Line(), li.RowOffset, li.Height)
+	}
+	for range li.Height - 1 {
+		press(up)
+		if m.textarea.Value() != draft {
+			t.Fatalf("↑ inside the wrapped first line recalled history: %q", m.textarea.Value())
+		}
+	}
+	if !m.cursorOnFirstRow() {
+		t.Fatalf("↑×%d did not reach the first row, got line=%d row=%d", li.Height-1, m.textarea.Line(), m.textarea.LineInfo().RowOffset)
+	}
+	press(up)
+	if m.textarea.Value() != "older" || m.textarea.Column() != len("older") {
+		t.Fatalf("↑ from the first row should recall history with the cursor at the end, got %q col=%d", m.textarea.Value(), m.textarea.Column())
+	}
+
+	press(down)
+	if m.textarea.Value() != draft || m.textarea.Line() != 0 || m.textarea.Column() != 0 {
+		t.Fatalf("↓ should restore the draft with the cursor at the start, got %q line=%d col=%d", m.textarea.Value(), m.textarea.Line(), m.textarea.Column())
+	}
+	for i := 0; !m.cursorOnLastRow(); i++ {
+		if i > 10 {
+			t.Fatalf("↓ never reached the last row, stuck at line=%d row=%d", m.textarea.Line(), m.textarea.LineInfo().RowOffset)
+		}
+		press(down)
+		if m.inAgentList || m.textarea.Value() != draft {
+			t.Fatalf("↓ inside the draft left the input: inList=%v value=%q", m.inAgentList, m.textarea.Value())
+		}
+	}
+	press(down)
+	if !m.inAgentList || m.textarea.Value() != draft {
+		t.Fatalf("↓ from the last row should enter the agent list with the draft kept, got inList=%v value=%q", m.inAgentList, m.textarea.Value())
+	}
+}
+
+// TestFSRecallScrollsToCursor: recalling an entry taller than the input box scrolls
+// to the cursor, so ↑ shows where typing lands and not the entry's first rows.
+func TestFSRecallScrollsToCursor(t *testing.T) {
+	tall := strings.Repeat("line\n", maxInputHeight*2) + "end"
+	stub := &stubAgent{mode: "accept-edits", history: []string{tall}}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 40, 24)
+
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m = next.(FSModel)
+
+	if m.textarea.Value() != tall {
+		t.Fatalf("↑ did not recall the tall entry, got %q", m.textarea.Value())
+	}
+	top, h := m.textarea.ScrollYOffset(), m.textarea.Height()
+	if row := m.textarea.Line(); row < top || row > top+h-1 {
+		t.Fatalf("cursor row %d is outside the visible rows [%d,%d]", row, top, top+h-1)
 	}
 }

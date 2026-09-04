@@ -495,20 +495,12 @@ func (m FSModel) switcherFocusable() bool {
 	return false
 }
 
-// enterAgentList moves the cursor from the input into the agent list (caret on
-// the active window's row), reached by pressing ↓ past the newest history
-// entry. It works even with a draft typed (the draft is preserved) so ↓ is
-// never a dead key; a multi-line draft still lets ↓ move the cursor until the
-// last line.
+// enterAgentList moves the cursor from the input into the agent list, on the active
+// window's row. A typed draft is preserved so ↓ is never a dead key, and a multi-row
+// draft lets ↓ move the cursor until the last visual row.
 func (m *FSModel) enterAgentList() bool {
-	if !m.switcherVisible() {
+	if !m.switcherVisible() || !m.cursorOnLastRow() {
 		return false
-	}
-	if m.historyIdx < len(m.inputHistory) {
-		return false // still stepping forward through recalled history
-	}
-	if m.textarea.Line() != m.textarea.LineCount()-1 {
-		return false // multi-line draft: ↓ moves the cursor first
 	}
 	m.inAgentList = true
 	m.switcherCursor = rowIndexOf(m.switcherRows(), m.active)

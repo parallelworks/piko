@@ -270,13 +270,28 @@ func (c *composer) restoreLastSent(lastSent string) {
 	if strings.TrimSpace(c.textarea.Value()) != "" || lastSent == "" {
 		return
 	}
-	c.textarea.SetValue(lastSent)
+	c.setInputCursorAtEnd(lastSent)
+}
+
+func (c *composer) setInputCursorAtEnd(text string) {
+	c.textarea.SetValue(text)
+	_ = c.textarea.View() // primes the viewport content MoveToEnd's scroll clamps against
 	c.textarea.MoveToEnd()
 }
 
 // browsingHistory reports whether the input shows a recalled entry, not the live draft.
 func (c composer) browsingHistory() bool {
 	return c.historyIdx < len(c.inputHistory)
+}
+
+// cursorOnFirstRow and cursorOnLastRow count soft-wrapped rows, not logical lines.
+func (c composer) cursorOnFirstRow() bool {
+	return c.textarea.Line() == 0 && c.textarea.LineInfo().RowOffset == 0
+}
+
+func (c composer) cursorOnLastRow() bool {
+	li := c.textarea.LineInfo()
+	return c.textarea.Line() == c.textarea.LineCount()-1 && li.RowOffset == li.Height-1
 }
 
 // recordHistory stores and persists a new prompt, then resets the recall cursor to the draft.
@@ -290,15 +305,9 @@ func (c *composer) recordHistory(text string) {
 	c.historyDraft = ""
 }
 
-// historyPrev recalls the previous input. While browsing (already stepping
-// through recalled entries) it always steps back, so navigation can't jam on
-// where the cursor landed in a recalled entry. Only when editing the draft does
-// it defer to the first line, so a multi-line draft can move the cursor up.
+// historyPrev recalls the previous input, cursor at the end so ↑ walks a multi-row entry first.
 func (c *composer) historyPrev() bool {
-	if len(c.inputHistory) == 0 {
-		return false
-	}
-	if !c.browsingHistory() && c.textarea.Line() != 0 {
+	if len(c.inputHistory) == 0 || !c.cursorOnFirstRow() {
 		return false
 	}
 	if c.historyIdx == len(c.inputHistory) {
@@ -306,16 +315,14 @@ func (c *composer) historyPrev() bool {
 	}
 	if c.historyIdx > 0 {
 		c.historyIdx--
+		c.setInputCursorAtEnd(c.inputHistory[c.historyIdx])
 	}
-	c.textarea.SetValue(c.inputHistory[c.historyIdx])
 	return true
 }
 
-// historyNext walks forward through history, restoring the draft past the newest
-// entry. It only runs while browsing (historyIdx < len), so it always steps and
-// never jams on the cursor line; the draft case is handled by the len guard.
+// historyNext steps forward, restoring the draft past the newest entry, cursor at the start.
 func (c *composer) historyNext() bool {
-	if c.historyIdx >= len(c.inputHistory) {
+	if c.historyIdx >= len(c.inputHistory) || !c.cursorOnLastRow() {
 		return false
 	}
 	c.historyIdx++
@@ -324,6 +331,7 @@ func (c *composer) historyNext() bool {
 	} else {
 		c.textarea.SetValue(c.inputHistory[c.historyIdx])
 	}
+	c.textarea.MoveToBegin()
 	return true
 }
 
