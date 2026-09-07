@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/apierror"
 	"github.com/parallelworks/core/internal/testwait"
@@ -140,6 +141,16 @@ func TestCyclePermissionModeAnnouncesWithoutRewritingPrompt(t *testing.T) {
 		announcements += strings.Count(contentText(msg.Content), want)
 	}
 	assert.Equal(t, 1, announcements, "want the new mode announced once, on the first user message after the cycle")
+
+	// The model reads the announcement; the person who typed "hi" never wrote it,
+	// so a transcript rebuilt from the same messages must not show it as theirs.
+	var typed []string
+	for _, it := range messagesToHistory(agent.Messages()) {
+		if it.Kind == "user" {
+			typed = append(typed, it.Text)
+		}
+	}
+	assert.Equal(t, []string{"hi", "hi"}, typed, "the mode announcement was stamped into the user's own message")
 }
 
 func TestRunTurnPersistsSlashSkillActivationProvenance(t *testing.T) {
@@ -759,8 +770,11 @@ func TestConversationHistoryCollapsesInlinedFileContents(t *testing.T) {
 	}
 	a := &Agent{workspace: ws}
 	expanded, imgs := a.resolveFileRefs("compare @shot.png with @notes.txt please")
+	// A mode notice queued for the same turn: collapsing the file bodies used to
+	// take the notice with them, which is why the leak looked intermittent.
+	reminder := systemReminder(modeNoticeText(permissions.ModeAcceptEdits))
 	a.messages = []parallelworks.ChatMessage{
-		{Role: "user", Content: multimodalContent(expanded, imgs)},
+		{Role: "user", Content: multimodalContent(expanded, imgs, reminder)},
 	}
 
 	items := a.ConversationHistory()
@@ -770,6 +784,9 @@ func TestConversationHistoryCollapsesInlinedFileContents(t *testing.T) {
 	disp := items[0].Text
 	if strings.Contains(disp, "SECRET FILE BODY") {
 		t.Errorf("transcript must not dump inlined file contents: %q", disp)
+	}
+	if strings.Contains(disp, "<system-reminder>") {
+		t.Errorf("transcript must not carry the mode announcement: %q", disp)
 	}
 	for _, ref := range []string{"@shot.png", "@notes.txt"} {
 		if !strings.Contains(disp, ref) {
@@ -3684,4 +3701,94 @@ func TestNoteContextOverflowTightensAndSurvivesCatalogRefresh(t *testing.T) {
 	if got := a.platformContextWindow(); got != 90_000 {
 		t.Errorf("another model's overflow changed the active window to %d", got)
 	}
+}
+
+// The harness's own context reaches the model but nobody typed it, so the
+// projection a transcript rebuilds from has to leave it out — whether the turn
+// kept it in its own content part or, on a session recorded before that split,
+// concatenated onto the prompt.
+func TestUserVisibleText(t *testing.T) {
+	reminder := systemReminder(modeNoticeText(permissions.ModeAcceptEdits))
+	hook := "<hook-context>branch: canary</hook-context>"
+	image := contentPart{Type: "image_url", ImageURL: &imageURLPart{URL: "data:image/png;base64,AA=="}}
+	for _, tc := range []struct {
+		name    string
+		content any
+		want    string
+	}{
+		{"a plain prompt", "hi", "hi"},
+		{"a reminder in its own part", []contentPart{{Type: "text", Text: "hi"}, {Type: "text", Text: "\n\n" + reminder}}, "hi"},
+		{"hook context in its own part", []contentPart{{Type: "text", Text: "hi"}, {Type: "text", Text: hook}}, "hi"},
+		{"both, alongside an image", []contentPart{
+			{Type: "text", Text: "hi"}, {Type: "text", Text: hook}, {Type: "text", Text: reminder}, image,
+		}, "hi"},
+		{"reloaded from the session file", []any{
+			map[string]any{"type": "text", "text": "hi"},
+			map[string]any{"type": "text", "text": reminder},
+		}, "hi"},
+		{"an image-only prompt has no words to keep", []contentPart{{Type: "text", Text: ""}, image}, ""},
+		{"legacy: appended to the prompt of a turn that also sent an image", []contentPart{
+			{Type: "text", Text: "hi\n\n" + reminder}, image,
+		}, "hi"},
+		{"legacy: appended to the prompt", "hi\n\n" + reminder, "hi"},
+		{"legacy: hook context and a reminder", "hi\n\n" + hook + "\n\n" + reminder, "hi"},
+		{"legacy: nothing but a reminder", reminder, ""},
+		{"a prompt that merely names the tag", "what does <system-reminder> mean", "what does <system-reminder> mean"},
+		{"a prompt quoting a whole block back", "why does " + reminder + " show up", "why does " + reminder + " show up"},
+		{"a prompt ending in a block the user typed", "why does " + reminder, "why does " + reminder},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, userVisibleText(parallelworks.ChatMessage{Role: "user", Content: tc.content}))
+		})
+	}
+}
+
+// The loop synthesizes both of these as user-role messages so the model reads
+// them in turn order; neither is anyone's words.
+func TestCompactSummaryAndEmptyTurnNudgeRebuildOutsideTheUserBand(t *testing.T) {
+	items := messagesToHistory([]parallelworks.ChatMessage{
+		{Role: "user", Content: "hi"},
+		{Role: "user", Content: compactSummaryMarker + "\n\nthey asked for hi\n\n[End of summary. The conversation continues below with the most recent messages.]"},
+		{Role: "user", Content: emptyTurnNudge},
+	})
+	var users []string
+	for _, it := range items {
+		if it.Kind == "user" {
+			users = append(users, it.Text)
+		}
+	}
+	assert.Equal(t, []string{"hi"}, users)
+}
+
+// The invariant behind ABC-123: the daemon echoes the typed text when the turn
+// starts, and rebuilds the same turn from the conversation on every attach,
+// reseed, and resume. The two bands have to agree.
+func TestRebuiltUserMessageMatchesTheLiveEcho(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	ls.agent.queueHookContext("branch: canary")
+	ls.agent.CyclePermissionMode(t.Context())
+
+	if _, done := drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), "hi")); done == nil {
+		t.Fatal("the turn never finished")
+	}
+
+	ls.mu.Lock()
+	var echoed []string
+	for _, ev := range ls.events {
+		if ev.Type == serverapi.EventUserMessage {
+			echoed = append(echoed, ev.Content)
+		}
+	}
+	ls.mu.Unlock()
+
+	var rebuilt []string
+	for _, it := range messagesToHistory(ls.agent.Messages()) {
+		if it.Kind == "user" {
+			rebuilt = append(rebuilt, it.Text)
+		}
+	}
+	assert.Equal(t, []string{"hi"}, echoed)
+	assert.Equal(t, echoed, rebuilt, "the rebuilt transcript disagrees with what the live watcher was shown")
 }

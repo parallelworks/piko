@@ -1621,22 +1621,16 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		activation, isSkillInvocation = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
 		expanded, refImages := a.resolveTurnFileRefs(userPrompt, activation, isSkillInvocation)
 		images = append(images, refImages...)
-		if pending := a.drainHookContext(); len(pending) > 0 {
-			var b strings.Builder
-			b.WriteString(expanded)
-			for _, c := range pending {
-				b.WriteString("\n\n<hook-context>")
-				b.WriteString(c)
-				b.WriteString("</hook-context>")
-			}
-			expanded = b.String()
+		var injected []string
+		for _, c := range a.drainHookContext() {
+			injected = append(injected, "<hook-context>"+c+"</hook-context>")
 		}
 		if notice := a.drainModeNotice(); notice != "" {
-			expanded += "\n\n" + systemReminder(notice)
+			injected = append(injected, systemReminder(notice))
 		}
 		userMsg = parallelworks.ChatMessage{
 			Role:    "user",
-			Content: multimodalContent(expanded, images),
+			Content: multimodalContent(expanded, images, injected...),
 		}
 		if isSkillInvocation {
 			markSkillActivationMessage(&userMsg, activation.Marker)
@@ -4074,22 +4068,22 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 	for _, msg := range messages {
 		switch msg.Role {
 		case "user":
+			raw := contentText(msg.Content)
+			if isCompactSummaryMessage(msg) || strings.TrimSpace(raw) == emptyTurnNudge || isInjectedContext(raw) {
+				// The loop's own messages and the harness's added context. A live
+				// watcher is shown none of it, so a rebuilt transcript must not put
+				// it in the user's band either.
+				continue
+			}
 			text := skillInvocationMessageText(msg)
 			if text == "" {
-				text = stripFileRefContents(contentText(msg.Content))
+				text = stripFileRefContents(userVisibleText(msg))
 			}
 			if isSubagentNotice(text) {
 				// Delivered subagent results and interim messages are
 				// harness-authored; rendering them as the person's own words
 				// misattributes them. (Recorded ! blocks are skipped later.)
 				items = append(items, tui.HistoryItem{Kind: "notice", Text: text})
-				continue
-			}
-			if isSystemReminderOnly(text) {
-				// The harness talking to the model, not the user talking to the
-				// agent: a goal's continuation directive, a hook's added context. A
-				// live watcher is shown none of it, so a rebuilt transcript must not
-				// put it in the user's band either.
 				continue
 			}
 			if item, ok := planViewRecord(text); ok {
@@ -4130,6 +4124,54 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 func stripFileRefContents(text string) string {
 	before, _, _ := strings.Cut(text, fileRefContentsMarker)
 	return before
+}
+
+// injectedBlockTags wrap context the harness adds to a turn: the model reads it,
+// the person who typed the prompt never wrote it.
+var injectedBlockTags = []string{"system-reminder", "hook-context"}
+
+// The harness only ever writes a block as a whole part or behind a blank line,
+// so a block the user typed themselves survives.
+func cutTrailingInjectedBlocks(text string) string {
+	for {
+		trimmed := strings.TrimRight(text, " \t\r\n")
+		cut, found := "", false
+		for _, tag := range injectedBlockTags {
+			closing := "</" + tag + ">"
+			if !strings.HasSuffix(trimmed, closing) {
+				continue
+			}
+			start := strings.LastIndex(trimmed[:len(trimmed)-len(closing)], "<"+tag+">")
+			if start < 0 {
+				continue
+			}
+			if prefix := trimmed[:start]; strings.TrimSpace(prefix) == "" || strings.HasSuffix(prefix, "\n\n") {
+				cut, found = prefix, true
+				break
+			}
+		}
+		if !found {
+			return text
+		}
+		text = cut
+	}
+}
+
+// isInjectedContext reports whether text is nothing but injected blocks. Empty
+// text is not: an image-only prompt still belongs to the person who sent it.
+func isInjectedContext(text string) bool {
+	return strings.TrimSpace(text) != "" && strings.TrimSpace(cutTrailingInjectedBlocks(text)) == ""
+}
+
+// userVisibleText returns what the person actually typed. Injected blocks get
+// their own content part, but a message recorded before that split concatenated
+// them onto the prompt, so every part is cut rather than dropped whole.
+func userVisibleText(msg parallelworks.ChatMessage) string {
+	var b strings.Builder
+	for _, p := range textParts(msg.Content) {
+		b.WriteString(cutTrailingInjectedBlocks(p))
+	}
+	return strings.TrimSpace(b.String())
 }
 
 // splitMainMarker strips the main-session authorship marker from a user message
@@ -4249,19 +4291,6 @@ func planViewRecord(text string) (tui.HistoryItem, bool) {
 		return tui.HistoryItem{}, false
 	}
 	return tui.HistoryItem{Kind: "plan_view", ToolName: invocation, Text: path}, true
-}
-
-// isSystemReminderOnly reports whether a user-role message is nothing but a
-// system reminder. A reminder appended to a prompt the user typed is not one:
-// their words lead, and dropping the message would lose them.
-func isSystemReminderOnly(text string) bool {
-	const open, closing = "<system-reminder>", "</system-reminder>"
-	t := strings.TrimSpace(text)
-	if !strings.HasPrefix(t, open) {
-		return false
-	}
-	_, after, ok := strings.Cut(t[len(open):], closing)
-	return ok && strings.TrimSpace(after) == ""
 }
 
 // goalViewRecord translates a recorded /goal block into the display record a
@@ -4445,31 +4474,37 @@ func (a *Agent) RenameSavedSessionTimeout(id, name string, d time.Duration) erro
 // contentText extracts the concatenated text parts of a message Content, which
 // may be a plain string, []contentPart, or the []any shape after JSONL reload.
 func contentText(c any) string {
+	return strings.Join(textParts(c), "")
+}
+
+// textParts returns a message Content's text segments, one per part, in either
+// content shape.
+func textParts(c any) []string {
 	switch v := c.(type) {
 	case string:
-		return v
+		return []string{v}
 	case []contentPart:
-		var b strings.Builder
+		var out []string
 		for _, p := range v {
 			if p.Type == "text" {
-				b.WriteString(p.Text)
+				out = append(out, p.Text)
 			}
 		}
-		return b.String()
+		return out
 	case []any:
-		var b strings.Builder
+		var out []string
 		for _, part := range v {
 			pm, ok := part.(map[string]any)
 			if !ok || pm["type"] != "text" {
 				continue
 			}
 			if s, ok := pm["text"].(string); ok {
-				b.WriteString(s)
+				out = append(out, s)
 			}
 		}
-		return b.String()
+		return out
 	}
-	return ""
+	return nil
 }
 
 const (
@@ -4593,14 +4628,19 @@ func readFittedImageFile(f *os.File, path string) (tui.ImageAttachment, bool) {
 }
 
 // multimodalContent builds a ChatMessage Content value: a plain string when
-// there are no images, else an OpenAI-style parts array with the text followed
-// by image_url data URLs. Used for both user messages and image-bearing tool
-// results.
-func multimodalContent(text string, images []tui.ImageAttachment) any {
-	if len(images) == 0 {
+// there is nothing to separate, else an OpenAI-style parts array holding the
+// text, each injected block, and image_url data URLs. Injected context gets its
+// own part so a rebuilt transcript can tell it from the words the user typed.
+func multimodalContent(text string, images []tui.ImageAttachment, injected ...string) any {
+	if len(images) == 0 && len(injected) == 0 {
 		return text
 	}
 	parts := []contentPart{{Type: "text", Text: text}}
+	for _, s := range injected {
+		// Blank line ahead of each block, so a provider that flattens the parts
+		// back into one string sees exactly what a concatenated prompt sent.
+		parts = append(parts, contentPart{Type: "text", Text: "\n\n" + s})
+	}
 	for _, img := range images {
 		parts = append(parts, contentPart{
 			Type:     "image_url",

@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -776,5 +778,86 @@ func TestRenameSessionMissing(t *testing.T) {
 	setTestHome(t)
 	if err := RenameSession("does-not-exist", "x"); err == nil {
 		t.Fatal("renaming a missing session should return an error")
+	}
+}
+
+// The picker previews a session by its first real prompt. A mode notice queued
+// when that prompt was sent rides along in the same message, and previewing it
+// raw truncates the person's own words out of the line.
+func TestSessionPreviewSkipsInjectedContext(t *testing.T) {
+	setTestHome(t)
+
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	reminder := systemReminder(modeNoticeText(permissions.ModeAcceptEdits))
+	messages := []parallelworks.ChatMessage{
+		// Recorded before injections got their own content part.
+		{Role: "user", Content: reminder},
+		{Role: "user", Content: "hi\n\n" + reminder},
+		{Role: "user", Content: []contentPart{{Type: "text", Text: "and again"}, {Type: "text", Text: reminder}}},
+	}
+	for _, msg := range messages {
+		if err := AppendMessageAs(id, msg, ""); err != nil {
+			t.Fatalf("AppendMessage: %v", err)
+		}
+	}
+
+	summaries, err := ListSessions()
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(summaries) != 1 {
+		t.Fatalf("expected 1 session, got %d", len(summaries))
+	}
+	if summaries[0].Preview != "hi" {
+		t.Errorf("preview = %q, want %q", summaries[0].Preview, "hi")
+	}
+	if summaries[0].Messages != 2 {
+		t.Errorf("counted %d user messages, want the 2 the user typed", summaries[0].Messages)
+	}
+}
+
+// Resume reads the conversation back off disk, where a content-parts message
+// decodes as []any rather than the shape it was written from. The projection has
+// to survive that round trip, for both the current shape and the concatenated
+// one older sessions hold.
+func TestResumedTranscriptDropsInjectedContextAfterAJSONLRoundTrip(t *testing.T) {
+	setTestHome(t)
+
+	id := NewSessionId()
+	if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatalf("SaveSession: %v", err)
+	}
+	reminder := systemReminder(modeNoticeText(permissions.ModeAcceptEdits))
+	messages := []parallelworks.ChatMessage{
+		{Role: "user", Content: "older prompt\n\n" + reminder},
+		{Role: "user", Content: multimodalContent("hi", nil, "<hook-context>branch: canary</hook-context>", reminder)},
+	}
+	for _, msg := range messages {
+		if err := AppendMessageAs(id, msg, ""); err != nil {
+			t.Fatalf("AppendMessage: %v", err)
+		}
+	}
+
+	_, reloaded, _, err := LoadSession(id)
+	if err != nil {
+		t.Fatalf("LoadSession: %v", err)
+	}
+	// The model still reads every injected block; only the transcript loses them.
+	if got := contentText(reloaded[1].Content); !strings.Contains(got, reminder) {
+		t.Fatalf("the reloaded message lost the announcement the model needs: %q", got)
+	}
+
+	var users []string
+	for _, it := range messagesToHistory(reloaded) {
+		if it.Kind == "user" {
+			users = append(users, it.Text)
+		}
+	}
+	want := []string{"older prompt", "hi"}
+	if !slices.Equal(users, want) {
+		t.Errorf("rebuilt user band = %q, want %q", users, want)
 	}
 }

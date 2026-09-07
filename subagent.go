@@ -333,7 +333,7 @@ func isSyntheticUserMessage(text string) bool {
 	// A goal's turn directives and the loop steps it files are the harness
 	// talking: counting them inflates the session's message count, and previewing
 	// one would show raw markup where the user's own words belong.
-	if isSystemReminderOnly(text) {
+	if isInjectedContext(text) {
 		return true
 	}
 	t := strings.TrimSpace(text)

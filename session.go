@@ -853,7 +853,10 @@ func summarizeEntries(session *Session, entries []SessionMessage, hasContent boo
 		}
 		s := entry.SkillInvocation
 		if s == "" {
-			s = contentText(msg.Content)
+			if isInjectedContext(contentText(msg.Content)) {
+				continue
+			}
+			s = userVisibleText(msg)
 		}
 		if isSyntheticUserMessage(s) {
 			// A session with no typed prompt at all still previews as

@@ -76,7 +76,7 @@ func TestGoalCommandLifecycle(t *testing.T) {
 	// A directive, not the condition verbatim: the turn it starts is the
 	// harness's, and echoing the condition back would file it as the user's words
 	// a second line under the /goal they actually typed.
-	if !isSystemReminderOnly(prompt) || !strings.Contains(prompt, "the tests pass") {
+	if !isInjectedContext(prompt) || !strings.Contains(prompt, "the tests pass") {
 		t.Errorf("set returned prompt %q, want a system-reminder directive naming the condition", prompt)
 	}
 	if !strings.Contains(out, "Goal set: the tests pass") {
@@ -716,9 +716,9 @@ func TestGoalContinuationIsNotRebuiltAsAUserMessage(t *testing.T) {
 	}
 }
 
-// A reminder appended to a prompt the user actually typed is a different shape:
-// their words lead, so the message still belongs to them.
-func TestSystemReminderOnly(t *testing.T) {
+// Injected context appended to a prompt the user actually typed is a different
+// shape: their words lead, so the message still belongs to them.
+func TestIsInjectedContext(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		text string
@@ -726,13 +726,16 @@ func TestSystemReminderOnly(t *testing.T) {
 	}{
 		{"the whole message", systemReminder("keep going"), true},
 		{"padded", "\n  " + systemReminder("keep going") + "  \n", true},
+		{"a Stop hook's two joined reminders", systemReminder("keep going") + "\n\n" + systemReminder("branch: canary"), true},
+		{"hook context", "<hook-context>branch: canary</hook-context>", true},
 		{"appended to a prompt", "fix the tests\n\n" + systemReminder("mode changed"), false},
 		{"plain text", "fix the tests", false},
 		{"unterminated", "<system-reminder>keep going", false},
+		{"an image-only prompt", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isSystemReminderOnly(tc.text); got != tc.want {
-				t.Errorf("isSystemReminderOnly = %v, want %v", got, tc.want)
+			if got := isInjectedContext(tc.text); got != tc.want {
+				t.Errorf("isInjectedContext = %v, want %v", got, tc.want)
 			}
 		})
 	}
