@@ -1128,6 +1128,11 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 		ag.clientMu.Lock()
 		ag.client = newClient
 		ag.clientMu.Unlock()
+		if subject != "" {
+			ag.usernameMu.Lock()
+			ag.username = subject
+			ag.usernameMu.Unlock()
+		}
 
 		// Clear cached pricing/transport flags so they re-resolve for the new account.
 		ag.modelMetadataMu.Lock()

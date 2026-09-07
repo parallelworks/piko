@@ -605,6 +605,7 @@ func TestClientRunnerReauthReportsMessage(t *testing.T) {
 	rig := newClientTestRig(t)
 	id := rig.newSession(t)
 	runner := rig.runner(t, id)
+	runner.username = "impersonated"
 	t.Setenv("PW_PLATFORM_HOST", "platform.test")
 	t.Setenv("PW_API_KEY", "test-api-key")
 	auth.ResetSDKClient()
@@ -615,6 +616,9 @@ func TestClientRunnerReauthReportsMessage(t *testing.T) {
 	}
 	if msg != "Re-authenticated as bob. You can continue chatting." {
 		t.Fatalf("unexpected re-authentication message: %q", msg)
+	}
+	if got := runner.Username(); got != "bob" {
+		t.Fatalf("cached username after re-authentication = %q, want bob", got)
 	}
 }
 

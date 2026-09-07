@@ -672,6 +672,11 @@ func (r *ClientRunner) finishLocalClientSwap(subject string) (string, error) {
 	r.sdkMu.Lock()
 	r.sdk = client
 	r.sdkMu.Unlock()
+	if subject != "" {
+		r.mu.Lock()
+		r.username = subject
+		r.mu.Unlock()
+	}
 	return reauthenticatedMessage(subject), nil
 }
 
