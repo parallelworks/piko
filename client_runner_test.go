@@ -159,6 +159,21 @@ func TestClientRunnerStreamsOwnTurn(t *testing.T) {
 	}
 }
 
+// The daemon owns tool naming, so attaching installs the headers it serves;
+// without them the transcript falls back to wire names and key: "value" args.
+func TestAttachInstallsDaemonToolHeaders(t *testing.T) {
+	tui.SetToolHeaders(nil)
+	t.Cleanup(func() { tui.SetToolHeaders(nil) })
+
+	rig := newClientTestRig(t)
+	rig.runner(t, rig.newSession(t))
+
+	want := tui.ToolHeader{Label: "Update", Arg: "path"}
+	if got := tui.ToolHeaderFor("EditFile"); got != want {
+		t.Errorf("EditFile header = %+v, want %+v", got, want)
+	}
+}
+
 // A turn another client starts streams live into every attached runner: the
 // watcher gets a TurnStartedMsg whose channel carries the same event flow its
 // own turns would.

@@ -358,6 +358,9 @@ func TestIsSessionRef(t *testing.T) {
 // transcript's ●/⎿ glyphs (never a bare "Task" for a subagent).
 func TestOneShotToolRendering(t *testing.T) {
 	oneShotColor = false
+	// The header table is process-wide and any attached runner fills it.
+	tui.SetToolHeaders(nil)
+	t.Cleanup(func() { tui.SetToolHeaders(nil) })
 	if got := oneShotToolHeader("Task", `{"description":"count files","subagent_type":"scout"}`); got != "● scout(count files)" {
 		t.Errorf("Task header = %q", got)
 	}

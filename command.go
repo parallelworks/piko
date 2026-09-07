@@ -646,6 +646,12 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 	// wouldn't be ready in time.
 	waitForMCPSettled(ctx, conn, id, spec.workspace)
 
+	if flagOutputFormat == "text" {
+		if p, perr := conn.palette(ctx, id); perr == nil {
+			installToolHeaders(p.ToolHeaders)
+		}
+	}
+
 	ws, err := conn.dialEvents(ctx, id, detail.LastSeq)
 	if err != nil {
 		return err

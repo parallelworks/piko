@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // capturePipe runs fn with one of the process's standard streams redirected to
@@ -107,6 +109,45 @@ func TestOneShotOverDaemonTextStdout(t *testing.T) {
 	}
 	if strings.TrimSpace(out) != "answer" {
 		t.Fatalf("stdout = %q, want the bare answer", out)
+	}
+}
+
+// -p heads its tool blocks with the daemon-served label, so a run reads
+// ● Glob(*.go) rather than the wire name and a generic key: "value".
+func TestOneShotOverDaemonUsesDaemonToolHeaders(t *testing.T) {
+	var called atomic.Bool
+	srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
+		// Only turn requests carry the tool schema; the title and metadata
+		// probes race alongside them and must not claim the one tool call.
+		if strings.Contains(body, "GlobSearch") && !called.Swap(true) {
+			return http.StatusOK, `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"GlobSearch","arguments":"{\"pattern\":\"*.go\"}"}}]}}]}` + "\n\ndata: [DONE]\n\n"
+		}
+		return http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n"
+	}))
+	t.Cleanup(srv.Close)
+	rig := newClientTestRigWithModel(t, srv.URL)
+
+	tui.SetToolHeaders(nil)
+	t.Cleanup(func() { tui.SetToolHeaders(nil) })
+	prevPrompt, prevFormat := flagPrompt, flagOutputFormat
+	flagPrompt, flagOutputFormat = "find the go files", "text"
+	t.Cleanup(func() { flagPrompt, flagOutputFormat = prevPrompt, prevFormat })
+
+	spec := sessionSpec{
+		workspace: rig.ws,
+		create:    serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m"},
+	}
+	var runErr error
+	diagnostics := capturePipe(t, &os.Stderr, func() {
+		_ = captureStdout(t, func() {
+			runErr = runOneShot(t.Context(), newDaemonConn(rig.dial), spec)
+		})
+	})
+	if runErr != nil {
+		t.Fatalf("runOneShot: %v", runErr)
+	}
+	if !strings.Contains(diagnostics, "● Glob(*.go)") {
+		t.Errorf("stderr never heads the call with the daemon's label:\n%s", diagnostics)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -27,19 +28,22 @@ type ToolHeader struct {
 }
 
 // toolHeaders is process-wide so a live transcript, a resumed one and the
-// picker's preview cannot name the same tool differently.
-var toolHeaders map[string]ToolHeader
+// picker's preview cannot name the same tool differently. The daemon refreshes
+// it mid-session, so writes race the render loop's reads.
+var toolHeaders atomic.Pointer[map[string]ToolHeader]
 
-// SetToolHeaders installs the registry's headers; call once before the UI renders.
-func SetToolHeaders(h map[string]ToolHeader) { toolHeaders = h }
+// SetToolHeaders installs the headers the daemon serves for the live session.
+func SetToolHeaders(h map[string]ToolHeader) { toolHeaders.Store(&h) }
 
 // ToolHeaderFor exposes toolHeaderFor to the non-interactive (-p) output.
 func ToolHeaderFor(name string) ToolHeader { return toolHeaderFor(name) }
 
 // toolHeaderFor defaults an unmapped tool to its wire name.
 func toolHeaderFor(name string) ToolHeader {
-	if h, ok := toolHeaders[name]; ok {
-		return h
+	if m := toolHeaders.Load(); m != nil {
+		if h, ok := (*m)[name]; ok {
+			return h
+		}
 	}
 	return ToolHeader{Label: name}
 }

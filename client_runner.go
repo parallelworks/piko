@@ -216,6 +216,8 @@ func (r *ClientRunner) attach(id string) (*serverapi.SessionDetail, error) {
 	if old != nil {
 		old.stop()
 	}
+	// Installs the tool headers the pump below will render tool calls against.
+	r.cachedPalette()
 	pump := newEventPump(r, detail.Id, detail.LastSeq, detail.Approvals)
 	r.mu.Lock()
 	r.pump = pump
@@ -285,6 +287,19 @@ func (r *ClientRunner) invalidatePalette() {
 	r.mu.Unlock()
 }
 
+// installToolHeaders adopts the daemon's tool naming. An empty table means the
+// daemon sent none, which must not wipe a good one.
+func installToolHeaders(hs map[string]serverapi.ToolHeader) {
+	if len(hs) == 0 {
+		return
+	}
+	out := make(map[string]tui.ToolHeader, len(hs))
+	for name, h := range hs {
+		out[name] = tui.ToolHeader{Label: h.Label, Arg: h.Arg}
+	}
+	tui.SetToolHeaders(out)
+}
+
 // cachedPalette fetches the palette once and serves it until an mcp_status or
 // skills change invalidates it.
 func (r *ClientRunner) cachedPalette() *serverapi.Palette {
@@ -298,6 +313,7 @@ func (r *ClientRunner) cachedPalette() *serverapi.Palette {
 	if err != nil {
 		return &serverapi.Palette{}
 	}
+	installToolHeaders(fetched.ToolHeaders)
 	r.mu.Lock()
 	r.palette = fetched
 	r.mu.Unlock()
