@@ -276,6 +276,7 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	SaveCodeSubagentConcurrency(4)
 	SaveCodeSubagentDepth(3)
 	SaveCodeSessionRetentionDays(7)
+	SaveCodeAutoCompactWindow(200_000)
 	SaveCodeMouseClicks(true)
 	SaveCodeReduceMotion(true)
 	SaveCodeAllowedTools([]string{"ReadFile", "GrepSearch"})
@@ -287,6 +288,9 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	}
 	if got.SubagentModel != "me:openai/gpt-5.2" || got.SubagentConcurrency != 4 || got.SubagentDepth != 3 || got.SessionRetentionDays != 7 {
 		t.Errorf("subagent/retention settings not persisted: %+v", got)
+	}
+	if got.AutoCompactWindow != 200_000 {
+		t.Errorf("auto-compact window not persisted: %+v", got)
 	}
 	if len(got.AllowedTools) != 2 {
 		t.Errorf("allowed tools not persisted: %+v", got.AllowedTools)

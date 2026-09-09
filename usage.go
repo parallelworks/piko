@@ -31,6 +31,8 @@ type UsageTracker struct {
 	// contextLimit is the active model's context window, shown in the status line; 0 means not yet resolved.
 	contextLimit          int64
 	contextLimitEstimated bool
+	// contextCap is the user's autoCompactWindow; when below contextLimit it is the window shown.
+	contextCap int64
 	// rollup receives a copy of every AddUsage, so a subagent's spend counts
 	// toward the parent session's totals as it happens.
 	rollup *UsageTracker
@@ -57,6 +59,13 @@ func (u *UsageTracker) SetContextLimit(limit int64, estimated bool) {
 	defer u.mu.Unlock()
 	u.contextLimit = limit
 	u.contextLimitEstimated = estimated
+}
+
+// SetContextCap records the user's auto-compaction window cap; 0 clears it.
+func (u *UsageTracker) SetContextCap(tokens int64) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.contextCap = tokens
 }
 
 // ReduceLiveContext subtracts a locally measured saving from the
@@ -244,6 +253,9 @@ func (u *UsageTracker) StatusLine() string {
 	u.mu.Lock()
 	limit := u.contextLimit
 	limitEstimated := u.contextLimitEstimated
+	if u.contextCap > 0 && u.contextCap < limit {
+		limit, limitEstimated = u.contextCap, false // a typed cap is exact even when the window is a guess
+	}
 	liveEstimated := u.lastInputEstimated
 	totalsEstimated := u.totalsEstimated
 	u.mu.Unlock()

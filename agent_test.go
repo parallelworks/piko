@@ -1864,6 +1864,44 @@ func TestRunTurnCompactsBeforeToolFollowUpWouldExceedThreshold(t *testing.T) {
 	assert.Contains(t, notices.String(), "Compacted the conversation before continuing")
 }
 
+func TestAutoCompactWindowCapsTheCompactionThreshold(t *testing.T) {
+	setTestHome(t)
+	if line := NewAgent(AgentConfig{Model: "m", AutoCompactWindow: 10_000}).UsageStatusLine(); !strings.Contains(line, "/28.0K ctx") {
+		t.Errorf("a configured cap should be floored and shown from construction, got %q", line)
+	}
+
+	a := NewAgent(AgentConfig{Model: "big-model"})
+	a.modelMetadataLoaded = true
+	a.apiContextWindow = 1_000_000
+	a.usage.SetContextLimit(1_000_000, false)
+	a.usage.AddUsage("big-model", &parallelworks.Usage{PromptTokens: 161_000})
+
+	if a.needsCompaction(0) {
+		t.Fatal("161K of a 1M window must not compact")
+	}
+
+	a.SetAutoCompactWindow(200_000)
+	if !a.needsCompaction(0) {
+		t.Fatal("161K must exceed the 160K threshold of a 200K cap")
+	}
+	if got := a.compactionWindow(); got != 200_000 {
+		t.Errorf("compaction window = %d, want the 200K cap", got)
+	}
+	if line := a.UsageStatusLine(); !strings.Contains(line, "161.0K/200.0K ctx") {
+		t.Errorf("status line should show the capped window, got %q", line)
+	}
+
+	a.SetAutoCompactWindow(2_000_000)
+	if a.needsCompaction(0) {
+		t.Fatal("a cap above the model window must not lower the threshold")
+	}
+
+	a.SetAutoCompactWindow(0)
+	if got := a.compactionWindow(); got != 1_000_000 {
+		t.Errorf("clearing the cap should restore the model window, got %d", got)
+	}
+}
+
 func TestRunTurnPrunesToolOutputInsteadOfCompacting(t *testing.T) {
 	setTestHome(t)
 	var requests []string

@@ -532,6 +532,14 @@ func TestClientRunnerSettingsPatch(t *testing.T) {
 		t.Fatalf("daemon effort = %q", got)
 	}
 
+	runner.SetAutoCompactWindow(200_000)
+	if got := ls.agent.AutoCompactWindow(); got != 200_000 {
+		t.Fatalf("daemon auto-compact window = %d", got)
+	}
+	if got := runner.AutoCompactWindow(); got != 200_000 {
+		t.Fatalf("cached auto-compact window = %d", got)
+	}
+
 	// The remote ceiling holds on the settings route too.
 	status := patchSettingsRemote(t, rig, id, serverapi.SessionSettingsPatch{PermissionMode: new("bypass-permissions")})
 	if status != http.StatusForbidden {

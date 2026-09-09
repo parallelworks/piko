@@ -19,6 +19,6 @@ Settings
   Subagent nesting depth   1  (1 = no nesting)
   Subagent model           (inherit session)  →  (default for delegated tasks)
   Session retention        off  (days before old sessions sweep; 0 = keep forev…
-  ↓ 2 more
+  ↓ 3 more
   type to filter · ↑/↓ move · enter change · esc close
                                                                   me:test/model

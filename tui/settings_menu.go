@@ -24,6 +24,7 @@ const (
 	rowNumberSubagentConcurrency
 	rowNumberSubagentDepth
 	rowNumberSessionRetention
+	rowNumberAutoCompactWindow
 	rowLaunchModel
 	rowLaunchSubagentModel
 	rowLaunchAllocation
@@ -74,6 +75,7 @@ func (c composer) settingsItems() []settingRow {
 		settingRow{kind: rowNumberSubagentDepth, label: "Subagent nesting depth", value: strconv.Itoa(c.agent.SubagentDepthLimit()), note: "1 = no nesting"},
 		settingRow{kind: rowLaunchSubagentModel, label: "Subagent model", value: subagentModelValue(c.agent.SubagentModel()), arrow: true, note: "default for delegated tasks"},
 		settingRow{kind: rowNumberSessionRetention, label: "Session retention", value: retentionValue(c.agent.SessionRetentionDays()), note: "days before old sessions sweep; 0 = keep forever"},
+		settingRow{kind: rowNumberAutoCompactWindow, label: "Auto-compact window", value: autoCompactValue(c.agent.AutoCompactWindow()), note: "tokens; 0 = auto (model window)"},
 		settingRow{kind: rowLaunchModel, label: "Model", value: c.agent.Model(), arrow: true},
 		settingRow{kind: rowLaunchAllocation, label: "Allocation", value: c.agent.Allocation(), arrow: true},
 	)
@@ -124,10 +126,10 @@ func (c *composer) settingsActivate(ctx context.Context, row settingRow) setting
 		return settingsSyncMouse
 	case rowToggleSubagents:
 		c.agent.SetSubagentsDisabled(!c.agent.SubagentsDisabled())
-	case rowNumberSubagentConcurrency, rowNumberSubagentDepth, rowNumberSessionRetention:
+	case rowNumberSubagentConcurrency, rowNumberSubagentDepth, rowNumberSessionRetention, rowNumberAutoCompactWindow:
 		// Numeric rows open a type-in box instead of changing anything yet.
 		c.settingsEditRow = row.kind
-		c.settingsEdit = newNumberInput()
+		c.settingsEdit = newNumberInput(numberInputLimit(row.kind))
 		c.settingsPicker.focus = c.settingsPicker.listZone()
 	case rowLaunchModel:
 		c.pickerReturn = stateSettings
@@ -161,6 +163,22 @@ func retentionValue(days int) string {
 	return strconv.Itoa(days)
 }
 
+// autoCompactValue labels the auto-compaction window cap: unset means the
+// model's own window.
+func autoCompactValue(tokens int64) string {
+	if tokens <= 0 {
+		return "auto"
+	}
+	return strconv.FormatInt(tokens, 10)
+}
+
+func numberInputLimit(kind settingKind) int {
+	if kind == rowNumberAutoCompactWindow {
+		return 7
+	}
+	return 3
+}
+
 // settingsEditContext returns the label and current value of the numeric row
 // being edited.
 func (c composer) settingsEditContext() (label, current string) {
@@ -169,6 +187,8 @@ func (c composer) settingsEditContext() (label, current string) {
 		return "Subagent concurrency", strconv.Itoa(c.agent.SubagentConcurrency())
 	case rowNumberSessionRetention:
 		return "Session retention (days)", retentionValue(c.agent.SessionRetentionDays())
+	case rowNumberAutoCompactWindow:
+		return "Auto-compact window (tokens)", autoCompactValue(c.agent.AutoCompactWindow())
 	}
 	return "Subagent nesting depth", strconv.Itoa(c.agent.SubagentDepthLimit())
 }
@@ -196,6 +216,9 @@ func (c *composer) applySettingsEdit() {
 	case rowNumberSessionRetention:
 		// 0 turns the sweep off: sessions are kept forever.
 		c.agent.SetSessionRetentionDays(n)
+	case rowNumberAutoCompactWindow:
+		// 0 restores the model's own window.
+		c.agent.SetAutoCompactWindow(int64(n))
 	}
 }
 

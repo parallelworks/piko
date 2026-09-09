@@ -969,6 +969,12 @@ func (r *ClientRunner) SetSessionRetentionDays(n int) {
 	r.patch(serverapi.SessionSettingsPatch{SessionRetentionDays: &n})
 }
 
+func (r *ClientRunner) AutoCompactWindow() int64 { return r.snapshotState().AutoCompactWindow }
+
+func (r *ClientRunner) SetAutoCompactWindow(n int64) {
+	r.patch(serverapi.SessionSettingsPatch{AutoCompactWindow: &n})
+}
+
 func (r *ClientRunner) Steer(ctx context.Context, text string) (bool, error) {
 	return r.conn.sessionDirection(ctx, r.currentSession(), text)
 }

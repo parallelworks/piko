@@ -185,6 +185,8 @@ func (c *childRunner) SubagentModel() string              { return c.root.Subage
 func (c *childRunner) SetSubagentModel(model string)      { c.root.SetSubagentModel(model) }
 func (c *childRunner) SessionRetentionDays() int          { return c.root.SessionRetentionDays() }
 func (c *childRunner) SetSessionRetentionDays(n int)      { c.root.SetSessionRetentionDays(n) }
+func (c *childRunner) AutoCompactWindow() int64           { return c.root.AutoCompactWindow() }
+func (c *childRunner) SetAutoCompactWindow(n int64)       { c.root.SetAutoCompactWindow(n) }
 func (c *childRunner) DirectSubagent(ctx context.Context, id, text string) (bool, error) {
 	return c.root.DirectSubagent(ctx, id, text)
 }

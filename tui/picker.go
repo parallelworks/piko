@@ -76,10 +76,10 @@ func newSearchInput() textinput.Model {
 }
 
 // newNumberInput builds the numeric settings field; the key handler enforces digit-only entry.
-func newNumberInput() textinput.Model {
+func newNumberInput(charLimit int) textinput.Model {
 	ti := baseTextInput()
 	ti.Prompt = ""
-	ti.CharLimit = 3
+	ti.CharLimit = charLimit
 	return ti
 }
 

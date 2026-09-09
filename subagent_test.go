@@ -734,11 +734,12 @@ func TestSubagentUsesSessionDefaultsUnlessTypeOverrides(t *testing.T) {
 		},
 	})
 	parent.modelMetadataLoaded = true
+	parent.autoCompactWindow = 200_000
 	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "general", Prompt: "work"}); err != nil {
 		t.Fatal(err)
 	}
-	if child := parent.subagents["task-1"]; child.maxTurns != 8 || child.stallTimeout != 6*time.Minute {
-		t.Fatalf("general child limits = %d / %v", child.maxTurns, child.stallTimeout)
+	if child := parent.subagents["task-1"]; child.maxTurns != 8 || child.stallTimeout != 6*time.Minute || child.autoCompactWindow != 200_000 {
+		t.Fatalf("general child limits = %d / %v / cap %d", child.maxTurns, child.stallTimeout, child.autoCompactWindow)
 	}
 	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "short", Prompt: "work", Type: "short"}); err != nil {
 		t.Fatal(err)

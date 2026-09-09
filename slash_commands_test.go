@@ -96,6 +96,105 @@ func TestHandleEffort(t *testing.T) {
 	}
 }
 
+func TestHandleAutoCompact(t *testing.T) {
+	setTestHome(t)
+	if description := SlashCommands()["autocompact"].Description; !strings.Contains(description, "global") {
+		t.Errorf("autocompact description should identify the setting as global, got: %s", description)
+	}
+	agent := NewAgent(AgentConfig{Model: "m"})
+	agent.modelMetadataLoaded = true
+	agent.apiContextWindow = 1_000_000
+
+	out, err := handleAutoCompact(t.Context(), agent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "Auto-compact window: auto\n") {
+		t.Errorf("bare /autocompact should report auto, got: %s", out)
+	}
+	for _, want := range []string{"global setting", "across models and future sessions", "new subagents inherit changes"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("bare /autocompact should explain %q, got: %s", want, out)
+		}
+	}
+
+	out, err = handleAutoCompact(t.Context(), agent, "200k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "Auto-compact window set to 200.0K tokens" {
+		t.Errorf("got: %s", out)
+	}
+	if got := agent.AutoCompactWindow(); got != 200_000 {
+		t.Errorf("agent cap = %d, want 200000", got)
+	}
+	if got := settings.LoadCode().AutoCompactWindow; got != 200_000 {
+		t.Errorf("persisted cap = %d, want 200000", got)
+	}
+
+	out, err = handleAutoCompact(t.Context(), agent, "2m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "Auto-compact window set to 2.0M tokens (capped to model limit of 1.0M)" {
+		t.Errorf("got: %s", out)
+	}
+	out, err = handleAutoCompact(t.Context(), agent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "Auto-compact window: 2.0M tokens (from settings) · capped to 1.0M by model\n") {
+		t.Errorf("bare /autocompact should show the model cap, got: %s", out)
+	}
+
+	out, err = handleAutoCompact(t.Context(), agent, "10k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "Auto-compact window set to 28.0K tokens" {
+		t.Errorf("a cap below the compaction floor should clamp up, got: %s", out)
+	}
+
+	out, err = handleAutoCompact(t.Context(), agent, "auto")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "Auto-compact window set to auto" {
+		t.Errorf("got: %s", out)
+	}
+	if got := agent.AutoCompactWindow(); got != 0 {
+		t.Errorf("agent cap = %d, want 0", got)
+	}
+	if got := settings.LoadCode().AutoCompactWindow; got != 0 {
+		t.Errorf("persisted cap = %d, want 0", got)
+	}
+
+	out, err = handleAutoCompact(t.Context(), agent, "lots")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "Couldn't parse 'lots'.") {
+		t.Errorf("got: %s", out)
+	}
+
+	unknown := NewAgent(AgentConfig{Model: "m"})
+	unknown.modelMetadataLoaded = true
+	out, err = handleAutoCompact(t.Context(), unknown, "500k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "Auto-compact window set to 500.0K tokens" {
+		t.Errorf("an unknown window is a guess, not a model limit, got: %s", out)
+	}
+	out, err = handleAutoCompact(t.Context(), unknown, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "Auto-compact window: 500.0K tokens (from settings)\n") {
+		t.Errorf("got: %s", out)
+	}
+}
+
 func TestHandleEffortCatalogValidation(t *testing.T) {
 	setTestHome(t)
 	agent := NewAgent(AgentConfig{Model: "org:prov/model-a"})

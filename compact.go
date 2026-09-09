@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -123,17 +125,66 @@ func ContextWindowFor(apiContextWindow int64) int64 {
 	return defaultContextWindow
 }
 
-// CompactThreshold returns the token count at which auto-compaction fires. An
-// explicit compactAt override wins over the sized window but is clamped to it
-// when the platform knows the window: an over-window threshold can never fire
-// and would silently disable proactive compaction. With an unknown window the
-// override is trusted as-is, since the user may know the real window better
+// effectiveContextWindow is the window auto-compaction sizes against: the
+// user's autoCompactWindow cap when it is below the platform-reported window,
+// else the platform window itself (0 = unknown). A cap never raises the window.
+func effectiveContextWindow(autoCompactWindow, apiContextWindow int64) int64 {
+	if autoCompactWindow > 0 && autoCompactWindow < ContextWindowFor(apiContextWindow) {
+		return autoCompactWindow
+	}
+	return apiContextWindow
+}
+
+// clampAutoCompactWindow floors a cap at the smallest window a compaction can
+// still fit its preserved tail and summary into; zero or negative means auto.
+func clampAutoCompactWindow(n int64) int64 {
+	if n <= 0 {
+		return 0
+	}
+	return max(n, minLearnableWindow)
+}
+
+// parseAutoCompactWindow reads a /autocompact argument: auto, reset, unset, or
+// default clear the cap; otherwise a token count such as 500k, 1m, or 200000,
+// where a bare 100 to 1,000 is shorthand for thousands (200 = 200K).
+func parseAutoCompactWindow(arg string) (int64, bool) {
+	s := strings.ToLower(strings.TrimSpace(arg))
+	switch s {
+	case "auto", "reset", "unset", "default":
+		return 0, true
+	}
+	mult := int64(1)
+	switch {
+	case strings.HasSuffix(s, "k"):
+		mult, s = 1_000, strings.TrimSuffix(s, "k")
+	case strings.HasSuffix(s, "m"):
+		mult, s = 1_000_000, strings.TrimSuffix(s, "m")
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	if mult == 1 && n >= 100 && n <= 1_000 {
+		mult = 1_000
+	}
+	if n > math.MaxInt64/mult {
+		return 0, false
+	}
+	return n * mult, true
+}
+
+// CompactThreshold returns the token count at which auto-compaction fires for
+// the given context window (platform-reported, or the user's cap when lower; 0
+// = unknown). An explicit compactAt override wins over the sized window but is
+// clamped to it when the window is known: an over-window threshold can never
+// fire and would silently disable proactive compaction. With an unknown window
+// the override is trusted as-is, since the user may know the real window better
 // than the default guess.
-func CompactThreshold(compactAt, apiContextWindow int64) int64 {
-	window := ContextWindowFor(apiContextWindow)
+func CompactThreshold(compactAt, contextWindow int64) int64 {
+	window := ContextWindowFor(contextWindow)
 	sized := window - min(window/5, maxCompactReserve)
 	if compactAt > 0 {
-		if apiContextWindow > 0 {
+		if contextWindow > 0 {
 			return min(compactAt, sized)
 		}
 		return compactAt

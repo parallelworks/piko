@@ -708,6 +708,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		AddDirs:                a.addDirs,
 		approvedReadDirs:       root.approvedReadDirs,
 		CompactAt:              a.compactAt,
+		AutoCompactWindow:      a.AutoCompactWindow(),
 		MaxTurnTokens:          a.maxTurnTokens,
 		SubagentDepth:          a.depth + 1,
 		MaxSubagentDepth:       a.depthLimit(),

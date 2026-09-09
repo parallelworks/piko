@@ -215,6 +215,7 @@ type Agent struct {
 	contextWindows      map[string]int64    // context window in tokens the platform reports per model; absent = unknown
 	learnedWindows      map[string]int64    // per-model window bound observed from an overflow rejection
 	apiContextWindow    int64               // active model's context window from the platform (0 = unknown)
+	autoCompactWindow   int64               // user cap on the window auto-compaction sizes against (0 = model window)
 	contextRefreshAfter time.Time           // retry point when cold provider discovery returned an unknown active window
 	contextRefreshModel string
 	contextRefreshTried bool
@@ -251,6 +252,7 @@ type AgentConfig struct {
 	StallTimeout      time.Duration // delegated-turn no-progress limit; 0 = unlimited
 	Color             string        // agent-type display color (switcher/task dots)
 	CompactAt         int64         // auto-compaction token threshold (0 = size from the model's context window)
+	AutoCompactWindow int64         // user cap on the window auto-compaction sizes against (0 = model window)
 	MaxTurnTokens     int64         // per-turn token budget (0 = unlimited)
 	DisableSkillShell bool          // policy: skip dynamic-context shell placeholders
 
@@ -301,6 +303,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		usage:                  &UsageTracker{},
 		sessionId:              cfg.SessionId,
 		compactAt:              cfg.CompactAt,
+		autoCompactWindow:      clampAutoCompactWindow(cfg.AutoCompactWindow),
 		maxTurnTokens:          cfg.MaxTurnTokens,
 		disableTools:           cfg.DisableTools,
 		disableToolsCfg:        cfg.DisableTools,
@@ -358,6 +361,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		}
 	}
 	a.usage.SetContextLimit(defaultContextWindow, true)
+	a.usage.SetContextCap(a.autoCompactWindow)
 	if cfg.SubagentDepth == 0 {
 		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit)
 	}
@@ -2169,7 +2173,7 @@ func stopFailureType(err error) string {
 // provider-reported size can only overstate what remains — never enough to
 // suppress a compaction that is genuinely needed.
 func (a *Agent) pruneToolOutput(minProtect int64) int64 {
-	window := a.platformContextWindow()
+	window := a.compactionWindow()
 	a.messagesMu.Lock()
 	freed := pruneLiveToolOutput(a.messages, window, minProtect)
 	a.messagesMu.Unlock()
@@ -2183,7 +2187,7 @@ func (a *Agent) pruneToolOutput(minProtect int64) int64 {
 // stale tool output has been dropped. Pruning is free where a summarization
 // round trip is not, so it always gets the first attempt.
 func (a *Agent) needsCompaction(pendingTokens int64) bool {
-	threshold := CompactThreshold(a.compactAt, a.platformContextWindow())
+	threshold := CompactThreshold(a.compactAt, a.compactionWindow())
 	if !shouldCompactWithPending(a.usage, threshold, pendingTokens) {
 		return false
 	}
@@ -2266,7 +2270,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 			UseResponses:  a.modelUsesResponses(ctx),
 			ActiveSkills:  a.skillRuntime.ActiveRecords(),
 			Focus:         focus,
-			ContextWindow: a.platformContextWindow(),
+			ContextWindow: a.compactionWindow(),
 		},
 	)
 	a.usage.AddAuxiliaryUsage(model, compactionUsage)
@@ -2407,6 +2411,13 @@ func (a *Agent) platformContextWindow() int64 {
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
 	return a.apiContextWindow
+}
+
+// compactionWindow is effectiveContextWindow over the live cap and platform window.
+func (a *Agent) compactionWindow() int64 {
+	a.modelMetadataMu.RLock()
+	defer a.modelMetadataMu.RUnlock()
+	return effectiveContextWindow(a.autoCompactWindow, a.apiContextWindow)
 }
 
 // Effort returns the configured reasoning effort ("" = provider default).
@@ -2600,6 +2611,27 @@ func (a *Agent) SessionRetentionDays() int {
 // launch, so a change applies from the next start.
 func (a *Agent) SetSessionRetentionDays(n int) {
 	settings.SaveCodeSessionRetentionDays(n)
+}
+
+// AutoCompactWindow is the user's cap on the window auto-compaction sizes
+// against; 0 means the model's own window.
+func (a *Agent) AutoCompactWindow() int64 {
+	root := a.subagentRoot()
+	root.modelMetadataMu.RLock()
+	defer root.modelMetadataMu.RUnlock()
+	return root.autoCompactWindow
+}
+
+// SetAutoCompactWindow applies and persists the cap. Children spawned from now
+// on inherit it; running ones keep the cap they were spawned with.
+func (a *Agent) SetAutoCompactWindow(n int64) {
+	n = clampAutoCompactWindow(n)
+	root := a.subagentRoot()
+	root.modelMetadataMu.Lock()
+	root.autoCompactWindow = n
+	root.modelMetadataMu.Unlock()
+	root.usage.SetContextCap(n)
+	settings.SaveCodeAutoCompactWindow(n)
 }
 
 // SetSubagentConcurrency swaps the root's slot pool and persists the bound.

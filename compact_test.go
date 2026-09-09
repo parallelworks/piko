@@ -51,6 +51,71 @@ func TestCompactThreshold(t *testing.T) {
 	}
 }
 
+func TestEffectiveContextWindow(t *testing.T) {
+	cases := []struct {
+		name                         string
+		autoCompactWindow, api, want int64
+	}{
+		{"no cap keeps the platform window", 0, 1_000_000, 1_000_000},
+		{"no cap keeps an unknown window unknown", 0, 0, 0},
+		{"cap below the platform window wins", 200_000, 1_000_000, 200_000},
+		{"cap above the platform window is ignored", 2_000_000, 1_000_000, 1_000_000},
+		{"cap below the default wins over an unknown window", 100_000, 0, 100_000},
+		{"cap above the default leaves an unknown window unknown", 200_000, 0, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := effectiveContextWindow(tc.autoCompactWindow, tc.api); got != tc.want {
+				t.Errorf("effectiveContextWindow(%d, %d) = %d, want %d", tc.autoCompactWindow, tc.api, got, tc.want)
+			}
+		})
+	}
+
+	if got := CompactThreshold(500_000, effectiveContextWindow(100_000, 0)); got != 80_000 {
+		t.Errorf("a cap makes an unknown window known, so compactAt clamps to the capped threshold, got %d", got)
+	}
+}
+
+func TestClampAutoCompactWindow(t *testing.T) {
+	cases := map[int64]int64{0: 0, -1: 0, 10_000: minLearnableWindow, minLearnableWindow: minLearnableWindow, 200_000: 200_000}
+	for in, want := range cases {
+		if got := clampAutoCompactWindow(in); got != want {
+			t.Errorf("clampAutoCompactWindow(%d) = %d, want %d", in, got, want)
+		}
+	}
+}
+
+func TestParseAutoCompactWindow(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int64
+		ok   bool
+	}{
+		{"auto", 0, true},
+		{"RESET", 0, true},
+		{"unset", 0, true},
+		{"default", 0, true},
+		{"500k", 500_000, true},
+		{"1M", 1_000_000, true},
+		{"200000", 200_000, true},
+		{"200", 200_000, true},
+		{"1000", 1_000_000, true},
+		{"50", 50, true},
+		{"abc", 0, false},
+		{"", 0, false},
+		{"0", 0, false},
+		{"-5k", 0, false},
+		{"1.5m", 0, false},
+		{"9223372036900m", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := parseAutoCompactWindow(tc.in)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("parseAutoCompactWindow(%q) = %d, %v; want %d, %v", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
 // The unknown-model default threshold must preserve the historical ~100K behavior.
 func TestDefaultCompactThresholdPreservesLegacyBehavior(t *testing.T) {
 	if DefaultCompactThreshold != 102_400 {

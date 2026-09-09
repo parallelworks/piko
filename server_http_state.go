@@ -287,6 +287,9 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	if p.SessionRetentionDays != nil {
 		agent.SetSessionRetentionDays(*p.SessionRetentionDays)
 	}
+	if p.AutoCompactWindow != nil {
+		agent.SetAutoCompactWindow(*p.AutoCompactWindow)
+	}
 	if p.Attribution != nil {
 		agent.SetAttribution(ctx, *p.Attribution)
 	}

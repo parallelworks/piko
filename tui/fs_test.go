@@ -2269,7 +2269,7 @@ func TestFSSettingsMenu(t *testing.T) {
 		t.Fatalf("expected stateSettings, got %d", m.state)
 	}
 	out := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Settings", "Search", "Permission mode", "Co-authored-by trailer", "Auto-scroll", "Reduce motion", "Model", "Allocation"} {
+	for _, want := range []string{"Settings", "Search", "Permission mode", "Co-authored-by trailer", "Auto-scroll", "Reduce motion", "Auto-compact window", "(tokens; 0 = auto (model window))", "Model", "Allocation"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("settings view missing %q:\n%s", want, out)
 		}
@@ -2280,7 +2280,7 @@ func TestFSSettingsMenu(t *testing.T) {
 	if !m.follow {
 		t.Fatalf("follow should start enabled")
 	}
-	m = fsType(t, m, "auto")
+	m = fsType(t, m, "scroll")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if agent.AutoScrollEnabled() {
@@ -4483,6 +4483,54 @@ func TestSettingsMenuSubagentRows(t *testing.T) {
 	m = next.(FSModel)
 	if stub.retentionDays != 0 {
 		t.Errorf("typing 0 should turn retention off, got %d", stub.retentionDays)
+	}
+}
+
+func TestSettingsMenuAutoCompactWindowRow(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 30)
+	m.enterSettings()
+
+	autoCompactRow := func() settingRow {
+		for _, r := range m.filteredSettings() {
+			if r.label == "Auto-compact window" {
+				return r
+			}
+		}
+		t.Fatal("no Auto-compact window row")
+		return settingRow{}
+	}
+	if r := autoCompactRow(); r.value != "auto" {
+		t.Fatalf("auto-compact row = %+v, want auto by default", r)
+	}
+
+	// Token counts need more digits than the other numeric rows allow.
+	m.settingsActivate(t.Context(), autoCompactRow())
+	for _, r := range "1048576" {
+		next, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = next.(FSModel)
+	}
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	if stub.autoCompactWin != 1_048_576 {
+		t.Errorf("typed window = %d, want 1048576", stub.autoCompactWin)
+	}
+	if r := autoCompactRow(); r.value != "1048576" {
+		t.Errorf("auto-compact row after edit = %+v, want 1048576", r)
+	}
+
+	// Typing 0 restores the model's own window.
+	m.settingsActivate(t.Context(), autoCompactRow())
+	next, _ = m.Update(tea.KeyPressMsg{Code: '0', Text: "0"})
+	m = next.(FSModel)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	if stub.autoCompactWin != 0 {
+		t.Errorf("typing 0 should restore auto, got %d", stub.autoCompactWin)
+	}
+	if r := autoCompactRow(); r.value != "auto" {
+		t.Errorf("auto-compact row after reset = %+v, want auto", r)
 	}
 }
 

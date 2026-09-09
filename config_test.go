@@ -125,13 +125,13 @@ func TestLoadSettingsSixLayerPrecedence(t *testing.T) {
 	// User layer (~/.config/agents/settings.json, top-level shape; LoadCode
 	// migrates the legacy ~/.config/pw file into it when absent).
 	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"),
-		map[string]any{"model": "agents-user", "allocation": "alloc-user", "compactAt": 1})
+		map[string]any{"model": "agents-user", "allocation": "alloc-user", "compactAt": 1, "autoCompactWindow": 3})
 	// Legacy project.
 	writeJSON(t, filepath.Join(ws, ".pw", "code", "settings.json"),
 		map[string]any{"model": "legacy-project", "maxTurnTokens": 2})
 	// New project.
 	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"),
-		map[string]any{"model": "agents-project"})
+		map[string]any{"model": "agents-project", "autoCompactWindow": 4})
 	// New local (highest precedence).
 	writeJSON(t, filepath.Join(ws, ".agents", "settings.local.json"),
 		map[string]any{"model": "agents-local"})
@@ -145,6 +145,9 @@ func TestLoadSettingsSixLayerPrecedence(t *testing.T) {
 	}
 	if got.Allocation != "alloc-user" || got.CompactAt != 1 || got.MaxTurnTokens != 2 {
 		t.Errorf("lower-layer scalars must survive: %+v", got)
+	}
+	if got.AutoCompactWindow != 4 {
+		t.Errorf("a workspace autoCompactWindow must override the user layer: %d", got.AutoCompactWindow)
 	}
 }
 

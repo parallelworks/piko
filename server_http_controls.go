@@ -473,6 +473,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
+		ls.maybeEmitState()
 		return &commandOutput{Body: serverapi.CommandResponse{Output: output}}, nil
 	})
 

@@ -49,6 +49,9 @@ type CodeSettings struct {
 	// ending the turn with an error.
 	MaxTurns  int   `json:"maxTurns,omitempty"`
 	CompactAt int64 `json:"compactAt,omitempty"`
+	// AutoCompactWindow caps the context window auto-compaction sizes against;
+	// 0 = the model's own window.
+	AutoCompactWindow int64 `json:"autoCompactWindow,omitempty"`
 	// SubagentDepth is the maximum Task nesting depth; 0/1 = subagents cannot
 	// spawn their own subagents.
 	SubagentDepth int `json:"subagentDepth,omitempty"`
@@ -520,6 +523,11 @@ func SaveCodeSubagentDepth(n int) {
 // SaveCodeSessionRetentionDays persists the session retention window.
 func SaveCodeSessionRetentionDays(n int) {
 	updateCode(func(c *CodeSettings) { c.SessionRetentionDays = n })
+}
+
+// SaveCodeAutoCompactWindow persists the auto-compaction context window cap.
+func SaveCodeAutoCompactWindow(n int64) {
+	updateCode(func(c *CodeSettings) { c.AutoCompactWindow = n })
 }
 
 // SaveCodeAllowedTools persists the allowed tool rules for pw code.

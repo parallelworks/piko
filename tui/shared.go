@@ -259,6 +259,10 @@ type AgentRunner interface {
 	// startup sweep deletes them; zero or negative = keep forever (default).
 	SessionRetentionDays() int
 	SetSessionRetentionDays(n int)
+	// AutoCompactWindow caps the context window auto-compaction sizes against;
+	// 0 = the model's own window.
+	AutoCompactWindow() int64
+	SetAutoCompactWindow(n int64)
 	// StopSubagent cancels a child subagent's in-flight turn.
 	StopSubagent(id string)
 	// StopAllSubagents cancels every child subagent's in-flight turn.

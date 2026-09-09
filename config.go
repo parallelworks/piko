@@ -342,6 +342,9 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.CompactAt > 0 {
 		base.CompactAt = override.CompactAt
 	}
+	if override.AutoCompactWindow > 0 {
+		base.AutoCompactWindow = override.AutoCompactWindow
+	}
 	if override.SubagentDepth > 0 {
 		base.SubagentDepth = override.SubagentDepth
 	}

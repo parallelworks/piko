@@ -205,6 +205,33 @@ func TestStatusLineLabelsEstimatedContext(t *testing.T) {
 	}
 }
 
+func TestStatusLineShowsTheAutoCompactCap(t *testing.T) {
+	u := &UsageTracker{}
+	u.SetContextLimit(1_000_000, false)
+	u.AddUsage("model", &parallelworks.Usage{PromptTokens: 480_000})
+
+	u.SetContextCap(500_000)
+	if line := u.StatusLine(); !strings.Contains(line, "480.0K/500.0K ctx") {
+		t.Errorf("a cap below the model window is the window shown, got %q", line)
+	}
+
+	u.SetContextCap(2_000_000)
+	if line := u.StatusLine(); !strings.Contains(line, "480.0K/1.0M ctx") {
+		t.Errorf("a cap above the model window changes nothing, got %q", line)
+	}
+
+	u.SetContextLimit(defaultContextWindow, true)
+	u.SetContextCap(100_000)
+	if line := u.StatusLine(); !strings.Contains(line, "480.0K/100.0K ctx") {
+		t.Errorf("a cap below an estimated window is exact, got %q", line)
+	}
+
+	u.SetContextCap(0)
+	if line := u.StatusLine(); !strings.Contains(line, "480.0K/~128.0K ctx") {
+		t.Errorf("clearing the cap restores the model window, got %q", line)
+	}
+}
+
 func TestFormatTokens(t *testing.T) {
 	tests := []struct {
 		n    int64

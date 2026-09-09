@@ -111,6 +111,7 @@ type stubAgent struct {
 	subDepth        int
 	subModel        string
 	retentionDays   int
+	autoCompactWin  int64
 	stopped         []string // captures StopSubagent calls
 	stopAllCount    int      // captures StopAllSubagents calls
 	clearedCount    int      // captures ClearSubagents calls
@@ -373,6 +374,8 @@ func (s *stubAgent) SubagentModel() string          { return s.subModel }
 func (s *stubAgent) SetSubagentModel(m string)      { s.subModel = m }
 func (s *stubAgent) SessionRetentionDays() int      { return s.retentionDays }
 func (s *stubAgent) SetSessionRetentionDays(n int)  { s.retentionDays = n }
+func (s *stubAgent) AutoCompactWindow() int64       { return s.autoCompactWin }
+func (s *stubAgent) SetAutoCompactWindow(n int64)   { s.autoCompactWin = n }
 func (s *stubAgent) StopSubagent(id string)         { s.stopped = append(s.stopped, id) }
 func (s *stubAgent) StopAllSubagents()              { s.stopAllCount++ }
 func (s *stubAgent) ClearSubagents(context.Context) { s.clearedCount++ }
