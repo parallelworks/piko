@@ -1338,26 +1338,60 @@ func isTransientStreamError(err error) bool {
 	})
 }
 
-// isRetryableProviderError matches a failure the provider itself reports as
-// retryable: a 5xx or 429 response, and the same failure forwarded mid-stream as
-// an SSE error event, which arrives inside a 200 and so carries no status code.
-func isRetryableProviderError(err error) bool {
-	if apiErr, ok := errors.AsType[*parallelworks.APIError](err); ok {
-		return apiErr.StatusCode == http.StatusTooManyRequests || apiErr.StatusCode >= http.StatusInternalServerError
+var retryableProviderCodes = []string{"server_error", "internal_error", "rate_limit_exceeded", "overloaded_error"}
+
+// Fallback for a failure carrying neither status nor code, since providers word an outage many ways.
+var retryableProviderMessages = []string{
+	"an error occurred while processing your request",
+	"internal server error",
+	"service unavailable",
+	"temporarily unavailable",
+	"overloaded",
+	"try again later",
+}
+
+// A gateway that never reached the provider forwards the Go transport error verbatim,
+// sometimes under a status that is otherwise permanent.
+var upstreamTransportMessages = []string{
+	"tls handshake timeout",
+	"no such host",
+	"connection refused",
+	"connection reset by peer",
+	"i/o timeout",
+}
+
+func containsAnyPhrase(msg string, phrases []string) bool {
+	return slices.ContainsFunc(phrases, func(phrase string) bool { return strings.Contains(msg, phrase) })
+}
+
+// providerErrorCode returns the code attached to a failure forwarded mid-stream
+// as an SSE error event, which arrives inside a 200 and so carries no status.
+func providerErrorCode(err error) string {
+	if streamErr, ok := errors.AsType[*responsesStreamError](err); ok {
+		return streamErr.Code
 	}
-	var streamErr *responsesStreamError
-	if errors.As(err, &streamErr) && slices.Contains([]string{"server_error", "internal_error", "rate_limit_exceeded", "overloaded_error"}, streamErr.Code) {
+	if sseErr, ok := errors.AsType[*parallelworks.SSEStreamError](err); ok {
+		return sseErr.Code
+	}
+	return ""
+}
+
+// isRetryableProviderError matches a failure the provider reports as retryable:
+// a 5xx or 429 response, or the same failure forwarded as an SSE error event.
+func isRetryableProviderError(err error) bool {
+	msg := strings.ToLower(err.Error())
+	if apiErr, ok := errors.AsType[*parallelworks.APIError](err); ok {
+		if apiErr.StatusCode == http.StatusTooManyRequests || apiErr.StatusCode >= http.StatusInternalServerError {
+			return true
+		}
+		// Older gateways wrap a transport failure in a 400; the overload phrases stay
+		// out because a 4xx body can echo the request text.
+		return containsAnyPhrase(msg, upstreamTransportMessages)
+	}
+	if slices.Contains(retryableProviderCodes, providerErrorCode(err)) {
 		return true
 	}
-	msg := strings.ToLower(err.Error())
-	return slices.ContainsFunc([]string{
-		"an error occurred while processing your request",
-		"internal server error",
-		"service unavailable",
-		"temporarily unavailable",
-		"overloaded",
-		"try again later",
-	}, func(phrase string) bool { return strings.Contains(msg, phrase) })
+	return containsAnyPhrase(msg, retryableProviderMessages) || containsAnyPhrase(msg, upstreamTransportMessages)
 }
 
 // shouldRetryStreamError decides whether re-sending the same request can
