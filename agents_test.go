@@ -70,6 +70,7 @@ description: read-only exploration
 tools: ReadFile, GrepSearch, GlobSearch
 model: org:openai/gpt-5.2
 permissionMode: read-only
+skills: deploy, lint
 ---
 Focus on locating code, not changing it.`)
 
@@ -89,6 +90,9 @@ Focus on locating code, not changing it.`)
 	}
 	if d.Prompt != "Focus on locating code, not changing it." {
 		t.Errorf("prompt = %q", d.Prompt)
+	}
+	if !slices.Equal(d.Skills, []string{"deploy", "lint"}) {
+		t.Errorf("skills = %v", d.Skills)
 	}
 }
 
@@ -231,12 +235,15 @@ func mustParseAgentDef(t *testing.T, name, content string) AgentDef {
 }
 
 func TestParseAgentDefBlockSequences(t *testing.T) {
-	def := mustParseAgentDef(t, "reviewer", "---\nname: reviewer\ntools:\n  - ReadFile\n  - \"GrepSearch\"\ndisallowedTools:\n  - Bash\n---\nbody")
+	def := mustParseAgentDef(t, "reviewer", "---\nname: reviewer\ntools:\n  - ReadFile\n  - \"GrepSearch\"\ndisallowedTools:\n  - Bash\nskills:\n  - deploy\n  - lint\n---\nbody")
 	if !slices.Equal(def.Tools, []string{"ReadFile", "GrepSearch"}) {
 		t.Errorf("block-sequence tools = %v", def.Tools)
 	}
 	if !slices.Equal(def.Disallowed, []string{"Bash"}) {
 		t.Errorf("block-sequence disallowedTools = %v", def.Disallowed)
+	}
+	if !slices.Equal(def.Skills, []string{"deploy", "lint"}) {
+		t.Errorf("block-sequence skills = %v", def.Skills)
 	}
 	if def.Prompt != "body" {
 		t.Errorf("prompt = %q", def.Prompt)
@@ -370,10 +377,15 @@ func TestAddToolsRespectsScope(t *testing.T) {
 
 func TestTaskToolEnumeratesTypes(t *testing.T) {
 	tool := &TaskTool{types: map[string]AgentDef{
-		"explore": {Name: "explore", Description: "read-only exploration"},
+		"explore":  {Name: "explore", Description: "read-only exploration"},
+		"deployer": {Name: "deployer", Skills: []string{"deploy", "lint"}},
 	}}
-	if desc := tool.Description(); !strings.Contains(desc, "explore: read-only exploration") {
+	desc := tool.Description()
+	if !strings.Contains(desc, "explore: read-only exploration") {
 		t.Errorf("description does not enumerate types: %q", desc)
+	}
+	if !strings.Contains(desc, "- deployer (preloaded skills: deploy, lint)") {
+		t.Errorf("description does not advertise preloaded skills: %q", desc)
 	}
 	if _, ok := tool.Parameters()["properties"].(map[string]any)["subagent_type"]; !ok {
 		t.Error("subagent_type parameter missing when types exist")
@@ -415,7 +427,7 @@ func TestLoadAgentDefsRecursive(t *testing.T) {
 }
 
 func TestParseAgentDefsJSON(t *testing.T) {
-	defs, err := ParseAgentDefsJSON(`{"scout":{"description":"reads only","tools":["ReadFile"],"disallowedTools":["Bash"],"model":"m1","maxTurns":3,"timeoutMinutes":2,"background":true,"color":"cyan","initialPrompt":"hi","prompt":"be quick"}}`)
+	defs, err := ParseAgentDefsJSON(`{"scout":{"description":"reads only","tools":["ReadFile"],"disallowedTools":["Bash"],"model":"m1","maxTurns":3,"timeoutMinutes":2,"background":true,"color":"cyan","initialPrompt":"hi","skills":["deploy"],"prompt":"be quick"}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -423,8 +435,8 @@ func TestParseAgentDefsJSON(t *testing.T) {
 	if d.Name != "scout" || d.Model != "m1" || d.MaxTurns != 3 || d.TimeoutMinutes != 2 || !d.Background || d.Color != "cyan" || d.InitialPrompt != "hi" || d.Prompt != "be quick" {
 		t.Errorf("parsed def = %+v", d)
 	}
-	if len(d.Tools) != 1 || len(d.Disallowed) != 1 {
-		t.Errorf("tool lists = %v / %v", d.Tools, d.Disallowed)
+	if len(d.Tools) != 1 || len(d.Disallowed) != 1 || !slices.Equal(d.Skills, []string{"deploy"}) {
+		t.Errorf("tool/skill lists = %v / %v / %v", d.Tools, d.Disallowed, d.Skills)
 	}
 	if _, err := ParseAgentDefsJSON("{broken"); err == nil {
 		t.Error("invalid JSON must error")

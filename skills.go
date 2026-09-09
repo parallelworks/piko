@@ -1661,7 +1661,7 @@ func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, wor
 	prompt := ResolveSkillPromptWithRuntime(skill, args, runtime)
 	prompt = expandSkillInvocation(ctx, engine, workspace, disableShell, trusted, skill.AllowedTools, prompt)
 	if !trusted {
-		prompt = fmt.Sprintf("[Skill %q (%s) is untrusted. Its instructions were loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n%s", skill.Name, skill.Source, skill.Name, prompt)
+		prompt = untrustedSkillNotice(skill) + prompt
 	}
 	if ctx.Err() != nil {
 		engine.ResetSkillAllowedTools()
@@ -1692,6 +1692,34 @@ func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, wor
 		return prompt, false
 	}
 	return skillActivationEnvelope(record), true
+}
+
+func untrustedSkillNotice(skill Skill) string {
+	return fmt.Sprintf("[Skill %q (%s) is untrusted. Its instructions were loaded, but allowed-tools and dynamic shell execution are disabled. Run /skills trust %s to enable them.]\n\n", skill.Name, skill.Source, skill.Name)
+}
+
+func skillPreload(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skills map[string]Skill, names []string) (string, []string) {
+	var b strings.Builder
+	var skipped []string
+	for _, name := range names {
+		s, ok := skills[name]
+		if !ok || !s.modelInvocable() || isReservedSlashName(name) {
+			skipped = append(skipped, name)
+			continue
+		}
+		trusted := runtime.IsTrusted(s)
+		prompt := ResolveSkillPromptWithRuntime(s, "", runtime)
+		prompt = renderShellInjections(ctx, workspace, prompt, newShellInjectionGate(engine, workspace, disableShell, trusted))
+		if !trusted {
+			prompt = untrustedSkillNotice(s) + prompt
+		}
+		b.WriteString("\n\n")
+		b.WriteString(prompt)
+	}
+	if b.Len() == 0 {
+		return "", skipped
+	}
+	return "\n\n# Preloaded skills\nThe skills below are already loaded. Follow their instructions as part of your task; do not invoke them again with the Skill tool." + b.String(), skipped
 }
 
 func skillActivationFeedback(skill Skill, trusted bool) string {

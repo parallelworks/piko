@@ -672,8 +672,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		owner = resumeSession.Owner
 	}
 	agent.SetOwner(owner)
+	var skippedPreloads []string
 	if mainDef != nil {
-		agent.systemPromptSuffix = specializationSuffix(mainDef.Prompt)
+		preload, skipped := agent.preloadSkills(s.ctx, mainDef.Skills)
+		skippedPreloads = skipped
+		agent.systemPromptSuffix = specializationSuffix(mainDef.Prompt) + preload
 		// MCP servers connect in the background here, so a definition naming
 		// only their tools cannot be known wrong yet.
 		if err := agentToolMatchError(agent, mainDef, req.Agent, true); err != nil {
@@ -801,6 +804,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	agent.AttachHooks(hookEngine)
 	for _, w := range hookWarns {
 		ls.emit(serverapi.StreamEvent{Type: "warning", Content: fmt.Sprintf("hooks: %s", w)})
+	}
+	if note := skippedSkillsNote(skippedPreloads); note != "" {
+		ls.emit(serverapi.StreamEvent{Type: "warning", Content: note})
 	}
 
 	if resumeSession != nil {

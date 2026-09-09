@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -2044,5 +2045,63 @@ func TestDirectSubagentMidTurnQueuesDirection(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("mid-turn direction never reached the child's conversation")
+	}
+}
+
+func TestSpawnPreloadsDefinitionSkills(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	ws := t.TempDir()
+	skillsRoot := filepath.Join(ws, ".agents", "skills")
+	writeSkill(t, skillsRoot, "deploy", "Deploy steps body.")
+	writeSkill(t, skillsRoot, "hidden", "---\ndisable-model-invocation: true\n---\nHidden body.")
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "m",
+		Workspace: ws, Mode: permissions.ModeBypass,
+		Skills: LoadSkills(ws),
+		AgentTypes: map[string]AgentDef{
+			"deployer": {Name: "deployer", Skills: []string{"deploy", "hidden", "missing"}},
+		},
+	})
+	parent.modelMetadataLoaded = true
+	var mu sync.Mutex
+	var notes []string
+	parent.setSubagentEmit(func(ev AgentStreamEvent) bool {
+		if ev.Type == "subagent_action" {
+			mu.Lock()
+			notes = append(notes, ev.Content)
+			mu.Unlock()
+		}
+		return true
+	})
+
+	if _, err := parent.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p", Type: "deployer"}); err != nil {
+		t.Fatal(err)
+	}
+	child := parent.subagents["task-1"]
+	if child == nil {
+		t.Fatal("child was not registered")
+	}
+	child.rebuildSystemPrompt(t.Context())
+	child.messagesMu.Lock()
+	prompt := contentText(child.messages[0].Content)
+	child.messagesMu.Unlock()
+	if !strings.Contains(prompt, "# Preloaded skills") || !strings.Contains(prompt, `<skill_content name="deploy"`) || !strings.Contains(prompt, "Deploy steps body.") {
+		t.Errorf("preloaded skill missing from the child's system prompt: %q", prompt)
+	}
+	if strings.Contains(prompt, "Hidden body.") {
+		t.Error("a disable-model-invocation skill was preloaded")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.ContainsFunc(notes, func(n string) bool {
+		return strings.Contains(n, "not preloaded") && strings.Contains(n, "hidden") && strings.Contains(n, "missing")
+	}) {
+		t.Errorf("skipped skills were not reported: %v", notes)
 	}
 }

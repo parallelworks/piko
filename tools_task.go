@@ -121,6 +121,9 @@ func (t *TaskTool) Description() string {
 		if d.Isolation == "worktree" {
 			line += " (isolated: runs in its own git worktree)"
 		}
+		if len(d.Skills) > 0 {
+			line += " (preloaded skills: " + strings.Join(d.Skills, ", ") + ")"
+		}
 		line += " (" + agentScopeSummary(d) + ")"
 		lines = append(lines, line)
 	}

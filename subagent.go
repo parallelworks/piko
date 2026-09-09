@@ -416,11 +416,24 @@ func clampChildMode(sessionMode permissions.Mode, def AgentDef) (permissions.Mod
 // returns its full system prompt, so spawn and rehydrate cannot frame a child
 // differently. Capabilities come from the child's own registry: depth alone
 // would claim a Task tool that an allowlist/denylist scope dropped.
-func (child *Agent) applyChildFraming(ctx context.Context, workspace string, mode permissions.Mode, isolated, forked bool, def AgentDef) string {
+func (child *Agent) applyChildFraming(ctx context.Context, workspace string, mode permissions.Mode, isolated, forked bool, def AgentDef) (string, string) {
 	suffix := subagentPreamble(isolated, child.hasTool("Task"), child.hasTool("SendMessage"), forked)
 	suffix += specializationSuffix(def.Prompt)
+	preload, skipped := child.preloadSkills(ctx, def.Skills)
+	suffix += preload
 	child.systemPromptSuffix = suffix
-	return BuildSystemPrompt(ctx, workspace, mode, "", child.Tools(), child.skillsSnapshot(), child.ToolsEffectivelyDisabled()) + suffix
+	return BuildSystemPrompt(ctx, workspace, mode, "", child.Tools(), child.skillsSnapshot(), child.ToolsEffectivelyDisabled()) + suffix, skippedSkillsNote(skipped)
+}
+
+func (a *Agent) preloadSkills(ctx context.Context, names []string) (string, []string) {
+	return skillPreload(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, a.skillsSnapshot(), names)
+}
+
+func skippedSkillsNote(skipped []string) string {
+	if len(skipped) == 0 {
+		return ""
+	}
+	return "skills not preloaded (unknown or not model-invocable): " + strings.Join(skipped, ", ")
 }
 
 // backgroundStartedPrefix opens the detachment notice a background spawn
@@ -1047,7 +1060,8 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		}
 		return "", fmt.Errorf("agent type %q tools (%s) match no tools available in this session; fix the names in its definition", req.Type, strings.Join(childOnly, ", "))
 	}
-	child.SetSystemPrompt(child.applyChildFraming(ctx, workspace, mode, isolated != nil, isFork, def))
+	sys, preloadNote := child.applyChildFraming(ctx, workspace, mode, isolated != nil, isFork, def)
+	child.SetSystemPrompt(sys)
 	if isFork {
 		// Seed the fork with this conversation's history under its own system
 		// prompt; pairing repair drops the in-flight tool_calls (including the
@@ -1081,7 +1095,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: req.Type})
 	// SubagentStart is non-blocking: it cannot stop the spawn.
 	root.hooks.DispatchAsync(hooks.SubagentStart, hooks.SubagentStartInput(req.ID, req.Type, req.Description))
-	for _, note := range []string{clampNote, isolationNote} {
+	for _, note := range []string{clampNote, isolationNote, preloadNote} {
 		if note != "" {
 			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: note})
 		}
@@ -1243,7 +1257,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		req := SubagentRequest{ID: taskId, Description: hdr.Description, Type: hdr.AgentType}
 		child.SetInteractiveCallbacks(a.subagentConfirmFunc(ctx, req, child), nil, nil)
 
-		sys := child.applyChildFraming(ctx, workspace, mode, isolated, hdr.AgentType == "fork", def)
+		sys, _ := child.applyChildFraming(ctx, workspace, mode, isolated, hdr.AgentType == "fork", def)
 		// Revive as a hibernated shell: the transcript stays on disk until the
 		// child is viewed or prompted, so resuming a many-children session is
 		// cheap on memory.

@@ -28,6 +28,7 @@ type AgentDef struct {
 	Color          string   // switcher/task-list display color
 	InitialPrompt  string   // auto-submitted first turn when run as the main session
 	Prompt         string   // markdown body appended to the child's system prompt
+	Skills         []string
 	Source         string
 }
 
@@ -135,6 +136,7 @@ func ParseAgentDefsJSON(s string) (map[string]AgentDef, error) {
 		Background      bool     `json:"background"`
 		Color           string   `json:"color"`
 		InitialPrompt   string   `json:"initialPrompt"`
+		Skills          []string `json:"skills"`
 		Prompt          string   `json:"prompt"`
 	}
 	// Reject unknown keys rather than silently dropping them: a mistyped or
@@ -154,7 +156,7 @@ func ParseAgentDefsJSON(s string) (map[string]AgentDef, error) {
 			PermissionMode: d.PermissionMode, Isolation: d.Isolation,
 			MaxTurns: d.MaxTurns, TimeoutMinutes: d.TimeoutMinutes,
 			Background: d.Background, Color: d.Color,
-			InitialPrompt: d.InitialPrompt, Prompt: d.Prompt, Source: "--agents",
+			InitialPrompt: d.InitialPrompt, Skills: d.Skills, Prompt: d.Prompt, Source: "--agents",
 		}
 	}
 	return defs, nil
@@ -270,6 +272,11 @@ func parseAgentDefFile(fallbackName, content, source string) (AgentDef, bool) {
 				def.Color = val
 			case "initialPrompt":
 				def.InitialPrompt = val
+			case "skills":
+				appendNames(&def.Skills, val)
+				if val == "" {
+					pendingList = &def.Skills
+				}
 			}
 		}
 	}
