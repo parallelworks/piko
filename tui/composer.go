@@ -256,6 +256,9 @@ func (c composer) modelRenderItem(itemIdx int, selected bool) string {
 			capability = errorStyle.Render("  unavailable · use --no-tools")
 		}
 	}
+	if model.SupportsVision != nil && !*model.SupportsVision {
+		capability += dimStyle.Render("  text only")
+	}
 	if !selected {
 		return pickerNoPointer + name + id + capability
 	}

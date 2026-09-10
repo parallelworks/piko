@@ -573,6 +573,32 @@ func TestResolveFileRefsAttachesImages(t *testing.T) {
 	}
 }
 
+func TestResolveFileRefsAttachesDroppedImagePaths(t *testing.T) {
+	dir := t.TempDir()
+	spaced := filepath.Join(dir, "my shot.png")
+	writeTestPNG(t, spaced)
+	plain := filepath.Join(dir, "shot.png")
+	writeTestPNG(t, plain)
+	if err := os.WriteFile(filepath.Join(dir, "notes.png.txt"), []byte("not an image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a := &Agent{workspace: t.TempDir()}
+	text, imgs := a.resolveFileRefs("'" + spaced + "' and " + plain + ", also '" + filepath.Join(dir, "notes.png.txt") + "' and '" + filepath.Join(dir, "missing.png") + "' describe these")
+
+	if len(imgs) != 2 {
+		t.Fatalf("want the quoted and bare dropped paths attached, got %d", len(imgs))
+	}
+	if !strings.Contains(text, spaced) || !strings.Contains(text, plain) {
+		t.Errorf("dropped paths should stay in the prompt text, got %q", text)
+	}
+
+	_, imgs = a.resolveFileRefs("relative/shot.png is just text")
+	if len(imgs) != 0 {
+		t.Fatalf("a relative path is not a drop, got %d attachments", len(imgs))
+	}
+}
+
 func TestResolveFileRefsAttachesNonPNGFormats(t *testing.T) {
 	ws := t.TempDir()
 
@@ -3829,4 +3855,102 @@ func TestRebuiltUserMessageMatchesTheLiveEcho(t *testing.T) {
 	}
 	assert.Equal(t, []string{"hi"}, echoed)
 	assert.Equal(t, echoed, rebuilt, "the rebuilt transcript disagrees with what the live watcher was shown")
+}
+
+func TestRunTurnSkipsImageOnKnownNonVisionModel(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "chat/completions") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"object":"list","data":[]}`)
+			return
+		}
+		requests++
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"a red square\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "glm-5",
+		DisableTools: true,
+		OnContent:    func(s string) { streamed.WriteString(s) },
+	})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "glm-5", SupportsVision: new(false)}})
+
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", tui.ImageAttachment{
+		Placeholder: "[Image #1]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng"),
+	})
+	if err != nil {
+		t.Fatalf("RunTurn should end gracefully, got: %v", err)
+	}
+	if content != "" {
+		t.Errorf("a skipped image turn should produce no content, got %q", content)
+	}
+	if requests != 0 {
+		t.Fatalf("a model known to reject images must not be probed, got %d requests", requests)
+	}
+	if !strings.Contains(streamed.String(), "doesn't support image input") {
+		t.Errorf("user was not told the model rejects images: %q", streamed.String())
+	}
+	if messagesHaveImages(agent.messages) {
+		t.Error("the skipped image message should be rolled back out of history")
+	}
+
+	content, err = agent.RunTurn(t.Context(), "describe it in words then")
+	if err != nil {
+		t.Fatalf("resend without image: %v", err)
+	}
+	if content != "a red square" {
+		t.Errorf("resend content = %q", content)
+	}
+	if requests != 1 {
+		t.Errorf("text-only turn should reach the model once, got %d requests", requests)
+	}
+}
+
+func TestRunTurnBadRequestOnVisionModelIsNotAnImageRejection(t *testing.T) {
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "chat/completions") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"object":"list","data":[]}`)
+			return
+		}
+		requests++
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"message":"invalid request: unknown parameter"}`)
+	}))
+	defer srv.Close()
+
+	var streamed strings.Builder
+	agent := NewAgent(AgentConfig{
+		Client:       parallelworks.NewClient(srv.URL),
+		Model:        "gpt-5-mini",
+		DisableTools: true,
+		OnContent:    func(s string) { streamed.WriteString(s) },
+	})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "gpt-5-mini", SupportsVision: new(true)}})
+
+	_, err := agent.RunTurn(t.Context(), "whats this [Image #1]", tui.ImageAttachment{
+		Placeholder: "[Image #1]",
+		Mime:        "image/png",
+		Data:        []byte("fakepng"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "unknown parameter") {
+		t.Fatalf("the provider's own error should surface, got: %v", err)
+	}
+	if requests != 1 {
+		t.Errorf("expected a single request, got %d", requests)
+	}
+	if strings.Contains(streamed.String(), "doesn't support image input") {
+		t.Error("a 400 on a model known to accept images must not be reported as an image rejection")
+	}
+	if messagesHaveImages(agent.messages) {
+		t.Error("the rejected message should be rolled back out of history")
+	}
 }

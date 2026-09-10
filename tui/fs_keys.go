@@ -409,6 +409,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.historyIdx = len(m.inputHistory)
 			m.historyDraft = ""
 		}
+		m.absorbDroppedImages()
 		m.refreshCompletions()
 		if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
 			return nm, c
@@ -447,6 +448,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.historyIdx = len(m.inputHistory)
 			m.historyDraft = ""
 		}
+		m.absorbDroppedImages()
 		return m, cmd
 	}
 

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -211,6 +212,7 @@ type Agent struct {
 	modelMetadataLoaded bool
 	responsesModels     map[string]bool // model IDs the gateway serves via the native Responses API
 	toolCallingModes    map[string]string
+	visionSupport       map[string]bool
 	reasoningEfforts    map[string][]string // effort levels the platform reports per model; absent = unknown
 	contextWindows      map[string]int64    // context window in tokens the platform reports per model; absent = unknown
 	learnedWindows      map[string]int64    // per-model window bound observed from an overflow rejection
@@ -949,6 +951,8 @@ func isBadRequestError(err error) bool {
 	var apiErr *parallelworks.APIError
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest
 }
+
+const imageInputUnsupportedNotice = "\n⚠️ This model doesn't support image input. Remove the image and resend, or switch to a vision model with `/model`.\n"
 
 // imageTurnRejected reports whether a failed turn that carried image parts was
 // rejected because the model can't accept images. The rejection reaches us in
@@ -1755,6 +1759,11 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			outgoing = withLimitSummaryInstruction(outgoing)
 		}
 		sentImages := messagesHaveImages(outgoing[min(turnStart, len(outgoing)):])
+		visionSupported, visionKnown := a.modelVision()
+		if sentImages && visionKnown && !visionSupported {
+			emit.notice(imageInputUnsupportedNotice)
+			return "", nil
+		}
 		effort := a.requestEffort()
 		requestModel := a.Model()
 		retryState := streamRetryState{onDiscard: func(discarded StreamResult) {
@@ -1807,12 +1816,12 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			// though: let the downgrade retries drop the effort first and only
 			// call it an image rejection once those fail too.
 			// Preserve a real context overflow instead of misreporting an image capability error.
-			imageRejected := ctx.Err() == nil && sentImages && !isContextLengthError(result.Err) && imageTurnRejected(result.Err)
+			imageRejected := ctx.Err() == nil && sentImages && (!visionKnown || !visionSupported) && !isContextLengthError(result.Err) && imageTurnRejected(result.Err)
 			if ctx.Err() == nil && isBadRequestError(result.Err) && (!imageRejected || effort != "") {
 				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, emit, &retryState)
 			}
 			if result.Err != nil && imageRejected && ctx.Err() == nil {
-				emit.notice("\n⚠️ This model doesn't support image input. Remove the image and resend, or switch to a vision model with `/model`.\n")
+				emit.notice(imageInputUnsupportedNotice)
 				return "", nil
 			}
 			if result.Err != nil {
@@ -3164,12 +3173,16 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	toolCallingModes := make(map[string]string)
 	reasoningEfforts := make(map[string][]string)
 	contextWindows := make(map[string]int64)
+	visionSupport := make(map[string]bool)
 	providerUsageModels := make(map[string]providerUsageTarget)
 	for _, m := range models {
 		if m.ContextWindow != nil && *m.ContextWindow > 0 {
 			contextWindows[m.ID] = *m.ContextWindow
 		}
 		toolCallingModes[m.ID] = m.ToolCallingMode
+		if m.SupportsVision != nil {
+			visionSupport[m.ID] = *m.SupportsVision
+		}
 		if len(m.ReasoningEfforts) > 0 {
 			reasoningEfforts[m.ID] = m.ReasoningEfforts
 		}
@@ -3210,6 +3223,7 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	a.toolCallingModes = toolCallingModes
 	a.reasoningEfforts = reasoningEfforts
 	a.contextWindows = contextWindows
+	a.visionSupport = visionSupport
 	// Unconditional: a model absent from the refreshed catalog must not keep a stale window.
 	window := contextWindows[model]
 	if learned, ok := a.learnedWindows[model]; ok && (window == 0 || learned < window) {
@@ -3244,6 +3258,14 @@ func (a *Agent) modelToolCallingMode() string {
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
 	return a.toolCallingModes[model]
+}
+
+func (a *Agent) modelVision() (supported, known bool) {
+	model := a.Model()
+	a.modelMetadataMu.RLock()
+	defer a.modelMetadataMu.RUnlock()
+	supported, known = a.visionSupport[model]
+	return supported, known
 }
 
 func (a *Agent) ToolCallingMode() string {
@@ -4579,9 +4601,7 @@ const (
 	maxRefImageDim       = 8000
 )
 
-var imageRefExts = map[string]bool{
-	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
-}
+var quotedPathRe = regexp.MustCompile(`'[^']+'|"[^"]+"`)
 
 // fileRefContentsMarker prefixes each @file body that resolveFileRefs inlines
 // into a prompt. The transcript strips from this marker on so a resumed session
@@ -4611,7 +4631,7 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
 		}
 		seen[ref] = true
 
-		if imageRefExts[strings.ToLower(filepath.Ext(ref))] {
+		if tui.ImageFileExts[strings.ToLower(filepath.Ext(ref))] {
 			if img, ok := a.loadImageRef(ref); ok {
 				images = append(images, img)
 			}
@@ -4632,7 +4652,32 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
 		}
 		fmt.Fprintf(&b, fileRefContentsMarker+"%s ---\n%s", ref, string(data))
 	}
+	for _, ref := range droppedImagePaths(prompt) {
+		if seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		if img, ok := a.loadImageRef(ref); ok {
+			images = append(images, img)
+		}
+	}
 	return b.String(), images
+}
+
+func droppedImagePaths(prompt string) []string {
+	var paths []string
+	consider := func(p string) {
+		if (filepath.IsAbs(p) || strings.HasPrefix(p, "~/")) && tui.ImageFileExts[strings.ToLower(filepath.Ext(p))] {
+			paths = append(paths, p)
+		}
+	}
+	for _, quoted := range quotedPathRe.FindAllString(prompt, -1) {
+		consider(quoted[1 : len(quoted)-1])
+	}
+	for field := range strings.FieldsSeq(quotedPathRe.ReplaceAllString(prompt, " ")) {
+		consider(strings.TrimRight(field, ",.;:!?)]}"))
+	}
+	return paths
 }
 
 func (a *Agent) resolveTurnFileRefs(prompt string, activation SessionSkillActivation, isSkillInvocation bool) (string, []tui.ImageAttachment) {

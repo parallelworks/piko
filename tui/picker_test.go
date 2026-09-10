@@ -104,6 +104,8 @@ func TestModelRenderItemShowsToolCallingCapability(t *testing.T) {
 		modelList: []parallelworks.ModelEntry{
 			{ID: "me:test/emulated", ToolCallingMode: "emulated"},
 			{ID: "me:test/none", ToolCallingMode: "none"},
+			{ID: "me:test/text-only", ToolCallingMode: "native", SupportsVision: new(false)},
+			{ID: "me:test/vision", ToolCallingMode: "native", SupportsVision: new(true)},
 		},
 	}
 	assertContains := func(value, expected string) {
@@ -114,6 +116,10 @@ func TestModelRenderItemShowsToolCallingCapability(t *testing.T) {
 	}
 	assertContains(composer.modelRenderItem(0, false), "emulated tools")
 	assertContains(composer.modelRenderItem(1, false), "unavailable")
+	assertContains(composer.modelRenderItem(2, false), "text only")
+	if strings.Contains(composer.modelRenderItem(3, false), "text only") {
+		t.Fatal("a vision model must not be tagged text only")
+	}
 
 	composer.agent = &stubAgent{noTools: true}
 	assertContains(composer.modelRenderItem(1, false), "no tools")

@@ -240,3 +240,67 @@ func TestAttachImageExitsHistoryBrowsing(t *testing.T) {
 		t.Error("pasting into a recalled entry should convert it to the live draft")
 	}
 }
+
+func TestTypedImagePathBecomesPlaceholder(t *testing.T) {
+	dir := t.TempDir()
+	spaced := dir + "/my shot.png"
+	if err := os.WriteFile(spaced, tinyPNG(t), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	plain := dir + "/shot.png"
+	if err := os.WriteFile(plain, tinyPNG(t), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	m := FSModel{composer: *newTestComposer(), state: stateReady}
+	m.textarea.SetValue("'" + spaced)
+	u, _ := m.update(tea.KeyPressMsg{Code: '\'', Text: "'"})
+	got := u.(FSModel)
+	if got.textarea.Value() != "[Image #1]" {
+		t.Fatalf("closing quote: textarea = %q, want placeholder", got.textarea.Value())
+	}
+
+	got.textarea.SetValue("[Image #1] describe " + plain[:len(plain)-1])
+	u, _ = got.update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	got = u.(FSModel)
+	if got.textarea.Value() != "[Image #1] describe [Image #2]" {
+		t.Fatalf("bare path: textarea = %q, want second placeholder", got.textarea.Value())
+	}
+	if len(got.agent.(*stubAgent).savedImages) != 2 {
+		t.Fatalf("images not attached through agent: %+v", got.agent.(*stubAgent).savedImages)
+	}
+	for _, path := range []string{spaced, plain} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("the user's file was removed: %v", err)
+		}
+	}
+}
+
+func TestPastedImagePathBecomesPlaceholder(t *testing.T) {
+	path := t.TempDir() + "/shot.png"
+	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	m := FSModel{composer: *newTestComposer(), state: stateStreaming}
+	u, _ := m.update(tea.PasteMsg{Content: "'" + path + "' "})
+	got := u.(FSModel)
+	if got.textarea.Value() != "[Image #1] " {
+		t.Fatalf("textarea = %q, want placeholder", got.textarea.Value())
+	}
+}
+
+func TestPastedNonImagePathStaysText(t *testing.T) {
+	path := t.TempDir() + "/notes.png.txt"
+	if err := os.WriteFile(path, []byte("hi"), 0600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	m := FSModel{composer: *newTestComposer(), state: stateReady}
+	u, _ := m.update(tea.PasteMsg{Content: "'" + path + "' "})
+	got := u.(FSModel)
+	if !strings.Contains(got.textarea.Value(), path) {
+		t.Fatalf("textarea = %q, want the pasted path as text", got.textarea.Value())
+	}
+	if len(got.agent.(*stubAgent).savedImages) != 0 {
+		t.Fatal("a non-image path must not be attached")
+	}
+}

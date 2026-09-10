@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -35,6 +36,12 @@ type ImageAttachment struct {
 
 var imagePlaceholderRe = regexp.MustCompile(`\[Image #(\d+)\]`)
 
+var ImageFileExts = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+}
+
+var promptTokenRe = regexp.MustCompile(`'[^'\n]+'|"[^"\n]+"|[^\s'"]+`)
+
 // clipboardImageMsg delivers the result of a ctrl+v clipboard read.
 type clipboardImageMsg struct {
 	data []byte
@@ -63,14 +70,24 @@ func pasteImageCmd(ctx context.Context) tea.Cmd {
 
 // attachImage caches the pasted image and inserts its placeholder at the cursor.
 func (c *composer) attachImage(data []byte, mime string) error {
-	fitted, err := clipimage.Fit(data, maxPasteImageBytes, maxPasteImageDim)
+	placeholder, err := c.cacheImage(data, mime)
 	if err != nil {
 		return err
+	}
+	c.textarea.InsertString(placeholder + " ")
+	c.noteBufferEdited()
+	return nil
+}
+
+func (c *composer) cacheImage(data []byte, mime string) (string, error) {
+	fitted, err := clipimage.Fit(data, maxPasteImageBytes, maxPasteImageDim)
+	if err != nil {
+		return "", err
 	}
 	seq := c.imageSeq + 1
 	path, err := c.agent.SaveImageAttachment(seq, fitted, mime)
 	if err != nil {
-		return err
+		return "", err
 	}
 	c.imageSeq = seq
 	placeholder := fmt.Sprintf("[Image #%d]", seq)
@@ -78,28 +95,65 @@ func (c *composer) attachImage(data []byte, mime string) error {
 		c.images = map[string]ImageAttachment{}
 	}
 	c.images[placeholder] = ImageAttachment{Placeholder: placeholder, Path: path, Mime: mime, Data: fitted}
-	c.textarea.InsertString(placeholder + " ")
-	c.noteBufferEdited()
-	return nil
+	return placeholder, nil
 }
 
 func (c *composer) attachImageFile(path string) error {
-	info, err := os.Stat(path)
+	data, mime, err := readImageFile(path)
 	if err != nil {
 		return err
 	}
+	return c.attachImage(data, mime)
+}
+
+func readImageFile(path string) ([]byte, string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, "", err
+	}
 	if info.Size() > maxPasteImageReadBytes {
-		return fmt.Errorf("image is larger than %d bytes", maxPasteImageReadBytes)
+		return nil, "", fmt.Errorf("image is larger than %d bytes", maxPasteImageReadBytes)
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	mime := http.DetectContentType(data)
 	if !strings.HasPrefix(mime, "image/") {
-		return fmt.Errorf("file is %s, not an image", mime)
+		return nil, "", fmt.Errorf("file is %s, not an image", mime)
 	}
-	return c.attachImage(data, mime)
+	return data, mime, nil
+}
+
+func (c *composer) absorbDroppedImages() {
+	text := c.textarea.Value()
+	replaced := false
+	for _, token := range promptTokenRe.FindAllString(text, -1) {
+		var path string
+		if len(token) >= 2 && (token[0] == '\'' || token[0] == '"') {
+			path = token[1 : len(token)-1]
+		} else {
+			token = strings.TrimRight(token, ",.;:!?)]}")
+			path = token
+		}
+		if !filepath.IsAbs(path) || !ImageFileExts[strings.ToLower(filepath.Ext(path))] {
+			continue
+		}
+		data, mime, err := readImageFile(path)
+		if err != nil {
+			continue
+		}
+		placeholder, err := c.cacheImage(data, mime)
+		if err != nil {
+			continue
+		}
+		text = strings.Replace(text, token, placeholder, 1)
+		replaced = true
+	}
+	if replaced {
+		c.setInputCursorAtEnd(text)
+		c.noteBufferEdited()
+	}
 }
 
 func imagePasteMarkerPath(content string) (string, bool) {

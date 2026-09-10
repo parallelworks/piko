@@ -379,6 +379,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		m.textarea, cmd = m.textarea.Update(msg)
+		if m.composerActive() {
+			m.absorbDroppedImages()
+		}
 		if m.state == stateReady {
 			m.refreshCompletions()
 			if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
