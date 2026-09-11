@@ -56,3 +56,13 @@ func TestGitRepoBannerInRepo(t *testing.T) {
 		t.Errorf("banner line should mention the repo %q:\n%s", repo, line)
 	}
 }
+
+func TestPlatformBanner(t *testing.T) {
+	if got := platformBanner(""); got != "" {
+		t.Errorf("platformBanner(\"\") = %q, want empty", got)
+	}
+	line := platformBanner("dev.canary.example.com")
+	if !strings.Contains(line, "dev.canary.example.com") {
+		t.Errorf("banner line should name the host:\n%s", line)
+	}
+}

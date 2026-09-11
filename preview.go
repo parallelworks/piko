@@ -14,6 +14,15 @@ func previewServiceName() string {
 	return "Code \x1b[0m" + tag
 }
 
+// platformBanner returns a one-line descriptor of the platform the session
+// talks to, so a connection that never comes up names the host it was trying.
+func platformBanner(host string) string {
+	if host == "" {
+		return ""
+	}
+	return lipgloss.NewStyle().Foreground(lipgloss.Color("4")).Render("  ↳ " + host)
+}
+
 // gitRepoBanner returns a one-line "repo (branch)" descriptor for the workspace,
 // styled to sit under the logo banner the way Claude Code shows the current git
 // repo. It returns an empty string when the workspace is not a git repository.

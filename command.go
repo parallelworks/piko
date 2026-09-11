@@ -933,6 +933,9 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	// notices from the daemon's event feed now, not banner lines.
 	var bannerBuf bytes.Buffer
 	banner.Print(&bannerBuf, previewServiceName(), build.ReleaseVersion)
+	if hostLine := platformBanner(sdkClient.PlatformHost()); hostLine != "" {
+		fmt.Fprintln(&bannerBuf, hostLine)
+	}
 	if repoLine := gitRepoBanner(ctx, spec.workspace); repoLine != "" {
 		fmt.Fprintln(&bannerBuf, repoLine)
 	}
