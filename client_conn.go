@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -98,15 +99,29 @@ func (c *daemonConn) call(ctx context.Context, method, path string, in, out any)
 }
 
 // decodeDaemonError extracts the human message from a huma error body,
-// falling back to the raw body.
+// falling back to the raw body. huma masks an unmapped handler error behind a
+// generic detail and files the real one under errors[], so both are joined —
+// otherwise the reason never reaches the user.
 func decodeDaemonError(resp *http.Response) string {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var humaErr struct {
 		Title  string `json:"title"`
 		Detail string `json:"detail"`
+		Errors []struct {
+			Message string `json:"message"`
+		} `json:"errors"`
 	}
 	if json.Unmarshal(data, &humaErr) == nil && humaErr.Detail != "" {
-		return humaErr.Detail
+		reasons := make([]string, 0, len(humaErr.Errors))
+		for _, e := range humaErr.Errors {
+			if msg := strings.TrimSpace(e.Message); msg != "" && msg != humaErr.Detail {
+				reasons = append(reasons, msg)
+			}
+		}
+		if len(reasons) == 0 {
+			return humaErr.Detail
+		}
+		return humaErr.Detail + ": " + strings.Join(reasons, "; ")
 	}
 	if len(data) > 0 {
 		return string(bytes.TrimSpace(data))
