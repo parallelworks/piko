@@ -323,7 +323,7 @@ func TestBuildSystemPromptWithToolsKeepsToolGuidance(t *testing.T) {
 
 	ws := t.TempDir()
 	prompt := BuildSystemPrompt(t.Context(), ws, permissions.ModeReadOnly, "", newTestRegistry(ws), nil, false)
-	for _, section := range []string{"# Using Tools", "# Doing Tasks", "# Ending Your Turn", "# Git Commits"} {
+	for _, section := range []string{"# Using Tools", "# Doing Tasks", "# Ending Your Turn", "# Git Commits", "make it with EditFile or WriteFile"} {
 		if !strings.Contains(prompt, section) {
 			t.Errorf("expected %q when tools are enabled", section)
 		}
