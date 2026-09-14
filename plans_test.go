@@ -82,7 +82,7 @@ func TestPlanDirIsPreApprovedForWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanDir: %v", err)
 	}
-	if !dirSetContains(a.approvedWriteDirs, canonicalizePath(dir)) {
+	if !a.approvedWriteDirs.contains(canonicalizePath(dir)) {
 		t.Error("plan directory is not pre-approved for writes")
 	}
 	if !a.approvedReadDirs.contains(canonicalizePath(dir)) {
@@ -92,7 +92,7 @@ func TestPlanDirIsPreApprovedForWrites(t *testing.T) {
 	// A child cannot leave plan mode, so it has no business writing the plan the
 	// user is reviewing; pre-approving it would let one do that with no prompt.
 	child := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan, SubagentDepth: 1})
-	if dirSetContains(child.approvedWriteDirs, canonicalizePath(dir)) {
+	if child.approvedWriteDirs.contains(canonicalizePath(dir)) {
 		t.Error("a subagent may write the session's plan file without a prompt")
 	}
 	if !child.approvedReadDirs.contains(canonicalizePath(dir)) {

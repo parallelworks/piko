@@ -13,20 +13,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // ReadFileTool reads file contents with optional offset and limit.
 type ReadFileTool struct {
 	workspace string
-	engine    *permissions.Engine
-	// confirm is called for outside-workspace reads; nil means fail closed.
-	confirm func(command, reason string) (allowed bool, feedback string)
-
-	// approvedDirs tracks directories the user has approved for outside-workspace
-	// reads, seeded from --add-dir.
-	approvedDirs *approvedDirectories
+	access    *workspaceAccess
 
 	// skillRuntime grants reads inside active skill directories, so a skill's
 	// bundled resources work for active personal skills outside the workspace.
@@ -85,10 +78,10 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 	}
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
-	resourceRoot, _ := t.skillRuntime.ResourceRootForRead(resolved)
-	if err != nil {
-		if msg, ok := t.authorizeOutsideRead(ctx, resolved); !ok {
-			return TextResult(msg), nil
+	resourceRoot, isResource := t.skillRuntime.ResourceRootForRead(resolved)
+	if err != nil && !isResource {
+		if deny, ok := t.access.authorize(ctx, t.Name(), rawArgs, resolved, accessRead); !ok {
+			return TextResult(deny), nil
 		}
 	}
 
@@ -193,91 +186,6 @@ func openReadFile(workspace, resourceRoot, resolved string) (*os.File, error) {
 		return f, nil
 	}
 	return os.Open(resolved)
-}
-
-// authorizeOutsideRead decides whether a resolved path outside the workspace may be read.
-func (t *ReadFileTool) authorizeOutsideRead(ctx context.Context, path string) (string, bool) {
-	// A remote turn withholds the local user's standing authority (a directory
-	// approved earlier this session, the saved allowlist), as Engine.Decide does,
-	// so those grants never pre-approve a remote origin's read.
-	remote := t.engine != nil && t.engine.RemoteTurn()
-	if !remote && t.approvedDirs.contains(path) {
-		return "", true
-	}
-	if t.skillRuntime.AllowsResourceRead(path) {
-		return "", true
-	}
-	if t.engine != nil {
-		planGated := t.engine.PlanGated()
-		mode := t.engine.Mode()
-		if !planGated && !remote && t.engine.SessionMode() == permissions.ModeBypass {
-			return "", true
-		}
-		if !planGated {
-			switch mode {
-			case permissions.ModeBypass:
-				if !remote {
-					return "", true
-				}
-			case permissions.ModePlan:
-			default:
-				// Only a path-scoped entry (e.g. ReadFile(/data/**)) widens the read
-				// scope; a bare ReadFile entry must not become a filesystem-wide grant.
-				if !remote && t.engine.Allowlist().MatchesResolvedPath(t.Name(), path) {
-					return "", true
-				}
-			}
-		}
-	}
-	if t.confirm == nil {
-		// Fail closed when there's no way to ask (e.g. one-shot mode).
-		return fmt.Sprintf("Error: %s is outside the workspace and requires confirmation but cannot prompt in this mode. Pass --add-dir %s or re-run with --permission-mode bypass-permissions to allow.", path, filepath.Dir(path)), false
-	}
-	if t.approvedDirs == nil {
-		t.approvedDirs = newApprovedDirectories(nil)
-	}
-	for {
-		pending, owner := t.approvedDirs.begin(path)
-		if pending == nil {
-			return "", true
-		}
-		if !owner {
-			select {
-			case <-pending.done:
-				if t.approvedDirs.contains(path) {
-					return "", true
-				}
-				continue
-			case <-ctx.Done():
-				return "Error: read approval was interrupted by user", false
-			}
-		}
-		approved := false
-		allowed, feedback := t.confirm(readFileConfirmPrefix+path, outsideFileConfirmReason)
-		approved = allowed && t.approvedDirs.contains(path)
-		t.approvedDirs.finish(path, pending, approved)
-		if !allowed {
-			return denyMessage("Error: user denied read outside the workspace", feedback), false
-		}
-		return "", true
-	}
-}
-
-// readFileConfirmPrefix marks a confirm command as an outside-workspace read so
-// the AllowDir approval routes to read approvals instead of Bash write approvals.
-const readFileConfirmPrefix = "ReadFile "
-
-// outsideFileConfirmReason is the confirm reason the file tools use for an
-// out-of-workspace path. AllowDir routing keys on it so a Bash command whose
-// text merely begins with "WriteFile "/"ReadFile " cannot be mistaken for a
-// file-tool approval and silently granted a directory write.
-const outsideFileConfirmReason = "file is outside the workspace"
-
-func (t *ReadFileTool) approveDir(dir string) {
-	if t.approvedDirs == nil {
-		t.approvedDirs = newApprovedDirectories(nil)
-	}
-	t.approvedDirs.add(dir)
 }
 
 // maxLineBytes caps a single rendered line so an over-long line (e.g. minified

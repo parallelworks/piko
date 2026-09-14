@@ -1363,7 +1363,7 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 		case r := <-resp:
 			if r.Allowed && r.AllowDir {
 				approver := child
-				if reason == outsideFileConfirmReason && strings.HasPrefix(command, readFileConfirmPrefix) {
+				if _, kind, ok := parseFileConfirm(command, reason); ok && kind == accessRead {
 					approver = a.subagentRoot()
 				}
 				approver.ApprovePathsFromCommand(command, reason)

@@ -41,13 +41,13 @@ func TestReadApprovalCoalescesDirectoryAcrossTools(t *testing.T) {
 		prompts.Add(1)
 		started <- struct{}{}
 		<-release
-		approved.add(approvalRoot(strings.TrimPrefix(command, readFileConfirmPrefix)))
+		approved.add(approvalRoot(strings.TrimPrefix(command, "ReadFile ")))
 		return true, ""
 	}
 	newTool := func() *ReadFileTool {
 		return &ReadFileTool{
-			workspace: workspace, engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-			approvedDirs: approved, confirm: confirm,
+			workspace: workspace,
+			access:    &workspaceAccess{engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil), confirm: confirm, read: approved},
 		}
 	}
 	results := make(chan readApprovalResult, 2)
@@ -98,8 +98,8 @@ func TestReadApprovalDenialWakesWaiters(t *testing.T) {
 	}
 	newTool := func() *ReadFileTool {
 		return &ReadFileTool{
-			workspace: workspace, engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-			approvedDirs: approved, confirm: confirm,
+			workspace: workspace,
+			access:    &workspaceAccess{engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil), confirm: confirm, read: approved},
 		}
 	}
 	results := make(chan readApprovalResult, 2)
@@ -159,8 +159,8 @@ func TestReadApprovalCancellationWakesWaiters(t *testing.T) {
 	}
 	newTool := func() *ReadFileTool {
 		return &ReadFileTool{
-			workspace: workspace, engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-			approvedDirs: approved, confirm: confirm,
+			workspace: workspace,
+			access:    &workspaceAccess{engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil), confirm: confirm, read: approved},
 		}
 	}
 	results := make(chan readApprovalResult, 2)

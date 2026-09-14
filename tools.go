@@ -63,10 +63,10 @@ type ToolRegistry struct {
 	confirm   func(command, reason string) (allowed bool, feedback string)
 	// onToolUpdate reports a PreToolUse hook rewriting the args, so the UI can
 	// re-render the call.
-	onToolUpdate     func(name, args string)
-	toolOutputMu     sync.Mutex
-	toolOutputDir    string
-	approvedReadDirs *approvedDirectories
+	onToolUpdate  func(name, args string)
+	toolOutputMu  sync.Mutex
+	toolOutputDir string
+	access        *workspaceAccess
 }
 
 // ToolRegistryConfig holds options for creating a tool registry.
@@ -86,7 +86,7 @@ type ToolRegistryConfig struct {
 	// sets. When set they are used directly (shared by reference), so approvals
 	// survive a registry rebuild; AddDirs is only consulted when the former is nil.
 	ApprovedReadDirs  *approvedDirectories
-	ApprovedWriteDirs map[string]bool
+	ApprovedWriteDirs *approvedDirectories
 	SpawnSubagent     SpawnSubagentFunc
 	DisableTask       bool                      // omit the Task tool so a subagent can't spawn nested subagents
 	ChildrenNestable  bool                      // children spawned here get their own Task tool (deep subagentDepth)
@@ -131,21 +131,14 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	if readDirs == nil {
 		readDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
 	}
-	r.approvedReadDirs = readDirs
 	writeDirs := cfg.ApprovedWriteDirs
 	if writeDirs == nil {
-		writeDirs = map[string]bool{}
+		writeDirs = newApprovedDirectories(nil)
 	}
-	r.register(&ReadFileTool{
-		workspace:    cfg.Workspace,
-		engine:       cfg.Engine,
-		confirm:      cfg.ConfirmDangerous,
-		approvedDirs: readDirs,
-		skillRuntime: cfg.SkillRuntime,
-	})
-	writeAuth := outsideWriteAuth{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, approvedDirs: writeDirs}
-	r.register(&WriteFileTool{workspace: cfg.Workspace, outsideWriteAuth: writeAuth})
-	r.register(&EditFileTool{workspace: cfg.Workspace, outsideWriteAuth: writeAuth})
+	r.access = &workspaceAccess{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, read: readDirs, write: writeDirs}
+	r.register(&ReadFileTool{workspace: cfg.Workspace, access: r.access, skillRuntime: cfg.SkillRuntime})
+	r.register(&WriteFileTool{workspace: cfg.Workspace, access: r.access})
+	r.register(&EditFileTool{workspace: cfg.Workspace, access: r.access})
 	r.register(&GlobTool{workspace: cfg.Workspace})
 	r.register(&GrepTool{workspace: cfg.Workspace})
 	r.register(&AskUserTool{askUser: cfg.AskUser})

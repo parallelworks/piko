@@ -39,6 +39,11 @@ func writeSkill(t *testing.T, root, name, content string) string {
 	return dir
 }
 
+func (r *SkillRuntime) AllowsResourceRead(path string) bool {
+	_, ok := r.ResourceRootForRead(path)
+	return ok
+}
+
 func TestParseSkillFile(t *testing.T) {
 	tests := []struct {
 		name    string

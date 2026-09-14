@@ -1285,14 +1285,6 @@ func (r *SkillRuntime) CanActivate(name string) bool {
 	return alreadyActive || len(r.active) < maxActiveSkillPrompts
 }
 
-// AllowsResourceRead reports whether path (canonical) lies inside an active
-// skill's directory: an activated skill's bundled resources are readable
-// without extra confirmation, and only while the skill is active.
-func (r *SkillRuntime) AllowsResourceRead(path string) bool {
-	_, ok := r.ResourceRootForRead(path)
-	return ok
-}
-
 // ResourceRootForRead returns the most specific active canonical skill root
 // containing path. ReadFile uses the root itself for a traversal-resistant
 // open, not only as a pre-open string check.

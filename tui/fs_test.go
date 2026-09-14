@@ -18,6 +18,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -6118,7 +6119,7 @@ func TestFSTurnDoneKeepsOutOfBandConfirmOpen(t *testing.T) {
 	m.state = stateStreaming
 
 	resp := make(chan ConfirmResult, 1)
-	next, _ := m.Update(ConfirmRequestMsg{Command: "WriteFile /tmp/x.txt", Reason: "file is outside the workspace", Agent: "child", Session: "task-1", Result: resp})
+	next, _ := m.Update(ConfirmRequestMsg{Command: "WriteFile /tmp/x.txt", Reason: serverapi.OutsideFileConfirmReason, Agent: "child", Session: "task-1", Result: resp})
 	m = next.(FSModel)
 	if m.state != stateConfirm {
 		t.Fatalf("state = %v, want confirm while the root streams", m.state)
@@ -6162,7 +6163,7 @@ func TestFSTurnErrorKeepsOutOfBandConfirmOpen(t *testing.T) {
 	m.state = stateStreaming
 
 	resp := make(chan ConfirmResult, 1)
-	next, _ := m.Update(ConfirmRequestMsg{Command: "WriteFile /tmp/x.txt", Reason: "file is outside the workspace", Agent: "child", Session: "task-1", Result: resp})
+	next, _ := m.Update(ConfirmRequestMsg{Command: "WriteFile /tmp/x.txt", Reason: serverapi.OutsideFileConfirmReason, Agent: "child", Session: "task-1", Result: resp})
 	m = next.(FSModel)
 
 	next, _ = m.Update(agentErrorMsg{Err: errors.New("stream cut"), Session: rootSessionID})

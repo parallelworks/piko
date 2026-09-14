@@ -84,7 +84,7 @@ type Agent struct {
 
 	// Runtime dir approvals, shared into the tools so a registry rebuild keeps them.
 	approvedReadDirs  *approvedDirectories
-	approvedWriteDirs map[string]bool
+	approvedWriteDirs *approvedDirectories
 
 	depth                  int    // 0 = root; children get parent depth + 1
 	maxSubagentDepth       int    // configured Task nesting limit (subagentDepth setting; default 1)
@@ -338,10 +338,10 @@ func NewAgent(cfg AgentConfig) *Agent {
 		stallTimeout:           cfg.StallTimeout,
 		// Runtime directory approvals live on the agent, not the tools, so a
 		// registry rebuild (settings toggle, every subagent turn end) does not
-		// discard a "whitelist this directory for the session" grant. The maps
+		// discard a "whitelist this directory for the session" grant. The sets
 		// must be non-nil so every rebuilt registry shares the same instance.
 		approvedReadDirs:  cfg.approvedReadDirs,
-		approvedWriteDirs: map[string]bool{},
+		approvedWriteDirs: newApprovedDirectories(nil),
 	}
 	if a.approvedReadDirs == nil {
 		a.approvedReadDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
@@ -359,7 +359,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		// pre-approving it would let one overwrite the plan under review with no
 		// prompt at all.
 		if cfg.SubagentDepth == 0 {
-			a.approvedWriteDirs[canon] = true
+			a.approvedWriteDirs.add(canon)
 		}
 	}
 	a.usage.SetContextLimit(defaultContextWindow, true)
@@ -3799,35 +3799,15 @@ func approvalRoot(path string) string {
 }
 
 func (a *Agent) ApprovePathsFromCommand(command, reason string) {
-	tools := a.currentTools().snapshot()
-	// Only a genuine file-tool confirm carries this reason; a Bash command whose
-	// text merely starts with "WriteFile " must not be routed to a write grant.
+	tools := a.currentTools()
+	// A Bash command whose text starts with "WriteFile " must not become a write grant; only the file-tool reason routes here.
 	if reason == outsideFileConfirmReason {
-		if path, ok := strings.CutPrefix(command, readFileConfirmPrefix); ok {
-			for _, t := range tools {
-				if rf, ok := t.(*ReadFileTool); ok {
-					rf.approveDir(approvalRoot(path))
-					return
-				}
-			}
-			return
-		}
-		for _, prefix := range []string{"WriteFile ", "EditFile "} {
-			if path, ok := strings.CutPrefix(command, prefix); ok {
-				for _, t := range tools {
-					switch w := t.(type) {
-					case *WriteFileTool:
-						w.approveDir(approvalRoot(path))
-					case *EditFileTool:
-						w.approveDir(approvalRoot(path))
-					}
-				}
-				return
-			}
+		if target, kind, ok := parseFileConfirm(command, reason); ok {
+			tools.access.grant(kind, target)
 		}
 		return
 	}
-	for _, t := range tools {
+	for _, t := range tools.snapshot() {
 		if bash, ok := t.(*BashTool); ok {
 			bash.recordApprovedPaths(command)
 			return

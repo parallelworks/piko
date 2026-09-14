@@ -16,7 +16,7 @@ import (
 type EditFileTool struct {
 	workspace string
 	hooks     *hooks.Engine
-	outsideWriteAuth
+	access    *workspaceAccess
 }
 
 type editFileArgs struct {
@@ -79,8 +79,8 @@ func (t *EditFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 	if err != nil {
-		if msg, ok := t.authorizeOutsideWrite(ctx, t.hooks, t.Name(), resolved, rawArgs); !ok {
-			return msg, nil
+		if deny, ok := t.access.authorize(ctx, t.Name(), rawArgs, resolved, accessWrite); !ok {
+			return deny, nil
 		}
 	}
 

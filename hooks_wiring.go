@@ -98,6 +98,8 @@ func (a *Agent) attachRegistryHooks() {
 		return
 	}
 	a.tools.hooks = a.hooks
+	a.tools.access.hooks = a.hooks
+	a.tools.access.notify = a.queueHookNotices
 	for _, t := range a.tools.tools {
 		switch tt := t.(type) {
 		case *BashTool:
@@ -105,10 +107,8 @@ func (a *Agent) attachRegistryHooks() {
 			tt.queueNotices = a.queueHookNotices
 		case *WriteFileTool:
 			tt.hooks = a.hooks
-			tt.outsideWriteAuth.notify = a.queueHookNotices
 		case *EditFileTool:
 			tt.hooks = a.hooks
-			tt.outsideWriteAuth.notify = a.queueHookNotices
 		}
 	}
 }

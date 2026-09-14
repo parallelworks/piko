@@ -70,7 +70,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 	}
 
 	t.Run("fail closed without confirm", func(t *testing.T) {
-		tool := &ReadFileTool{workspace: ws, engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil)}
+		tool := &ReadFileTool{workspace: ws, access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), nil)}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
 		if err != nil {
 			t.Fatal(err)
@@ -82,9 +82,8 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 
 	t.Run("add-dir grant reads silently", func(t *testing.T) {
 		tool := &ReadFileTool{
-			workspace:    ws,
-			engine:       permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-			approvedDirs: newApprovedDirectories(approvedDirSet([]string{outside})),
+			workspace: ws,
+			access:    testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), nil, outside),
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
 		if err != nil {
@@ -96,7 +95,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 	})
 
 	t.Run("bypass mode reads silently", func(t *testing.T) {
-		tool := &ReadFileTool{workspace: ws, engine: permissions.NewEngine(permissions.ModeBypass, nil)}
+		tool := &ReadFileTool{workspace: ws, access: testAccess(permissions.NewEngine(permissions.ModeBypass, nil), nil)}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
 		if err != nil {
 			t.Fatal(err)
@@ -109,7 +108,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 	t.Run("bare ReadFile allowlist entry does not widen the read scope", func(t *testing.T) {
 		tool := &ReadFileTool{
 			workspace: ws,
-			engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"ReadFile"})),
+			access:    testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"ReadFile"})), nil),
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
 		if err != nil {
@@ -124,7 +123,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		scoped := "ReadFile(" + canonicalizePath(outside) + "/**)"
 		tool := &ReadFileTool{
 			workspace: ws,
-			engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{scoped})),
+			access:    testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{scoped})), nil),
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
 		if err != nil {
@@ -147,7 +146,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		runtime := NewSkillRuntime(ws, "", nil)
 		tool := &ReadFileTool{
 			workspace:    ws,
-			engine:       permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+			access:       testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), nil),
 			skillRuntime: runtime,
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(resource))
@@ -187,7 +186,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		runtime.Activate("skill", "prompt", skillDir, false)
 		tool := &ReadFileTool{
 			workspace:    ws,
-			engine:       permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+			access:       testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), nil),
 			skillRuntime: runtime,
 		}
 		// The requested path sits inside the active dir, but it resolves outside;
@@ -210,7 +209,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		}
 		tool := &ReadFileTool{
 			workspace: ws,
-			engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{scoped})),
+			access:    testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{scoped})), nil),
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(otherFile))
 		if err != nil {
@@ -225,14 +224,13 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		prompts := 0
 		tool := &ReadFileTool{
 			workspace: ws,
-			engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-			confirm: func(command, reason string) (bool, string) {
+			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(command, reason string) (bool, string) {
 				prompts++
 				if !strings.Contains(command, target) && !strings.Contains(command, sibling) {
 					t.Errorf("unexpected prompt: command=%q reason=%q", command, reason)
 				}
 				return true, ""
-			},
+			}),
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
 		if err != nil {
@@ -257,13 +255,12 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		prompts := 0
 		tool := &ReadFileTool{
 			workspace: ws,
-			engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-			confirm: func(command, reason string) (bool, string) {
+			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(command, reason string) (bool, string) {
 				prompts++
 				return true, ""
-			},
+			}),
 		}
-		tool.approveDir(outside)
+		tool.access.read.add(outside)
 		if _, err := tool.ExecuteResult(t.Context(), rawArgs(target)); err != nil {
 			t.Fatal(err)
 		}
@@ -279,7 +276,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		scoped := "ReadFile(" + canonicalizePath(outside) + "/**)"
 		tool := &ReadFileTool{
 			workspace: ws,
-			engine:    permissions.NewEngine(permissions.ModePlan, permissions.NewAllowlist([]string{scoped})),
+			access:    testAccess(permissions.NewEngine(permissions.ModePlan, permissions.NewAllowlist([]string{scoped})), nil),
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
 		if err != nil {
@@ -297,7 +294,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		plan.Follow(root, permissions.ModePlan)
 		child := permissions.NewEngine(permissions.ModeReadOnly, nil)
 		child.Follow(plan, permissions.ModeReadOnly)
-		tool := &ReadFileTool{workspace: ws, engine: child}
+		tool := &ReadFileTool{workspace: ws, access: testAccess(child, nil)}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
 		if err != nil {
 			t.Fatal(err)
@@ -311,7 +308,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		// The confirm command carries the canonical resolved path, so mirror that here.
 		canonicalTarget := canonicalizePath(target)
 		agent := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
-		agent.ApprovePathsFromCommand(readFileConfirmPrefix+canonicalTarget, outsideFileConfirmReason)
+		agent.ApprovePathsFromCommand("ReadFile "+canonicalTarget, outsideFileConfirmReason)
 
 		var rf *ReadFileTool
 		var bash *BashTool
@@ -323,8 +320,8 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 				bash = v
 			}
 		}
-		if rf == nil || !rf.approvedDirs.contains(canonicalTarget) {
-			t.Error("expected the file's directory to be approved for reads")
+		if rf == nil || !rf.access.allows(accessRead, canonicalTarget) || rf.access.allows(accessWrite, canonicalTarget) {
+			t.Error("expected the file's directory to be approved for reads only")
 		}
 		if bash != nil && len(bash.approvedDirs) != 0 {
 			t.Errorf("a read approval must not grant Bash write approvals, got %v", bash.approvedDirs)
@@ -334,10 +331,9 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 	t.Run("denial returns feedback", func(t *testing.T) {
 		tool := &ReadFileTool{
 			workspace: ws,
-			engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-			confirm: func(command, reason string) (bool, string) {
+			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(command, reason string) (bool, string) {
 				return false, "not that file"
-			},
+			}),
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
 		if err != nil {
@@ -366,7 +362,7 @@ func TestProjectSkillResourceSymlinkCannotBypassOutsideReadApproval(t *testing.T
 	runtime := NewSkillRuntime(ws, "", nil)
 	runtime.Activate("review", "prompt", skillDir, false)
 	tool := &ReadFileTool{
-		workspace: ws, engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		workspace: ws, access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), nil),
 		skillRuntime: runtime,
 	}
 	args, err := json.Marshal(readFileArgs{Path: filepath.Join(skillDir, "references", "secret.txt")})

@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 func (m FSModel) View() tea.View {
@@ -401,24 +402,23 @@ func (m FSModel) confirmView(width, height int) string {
 // mirrors the agent's approvalRoot narrowing: directly under home (or above
 // it) only the file itself is granted, and the label must promise no more.
 func (m FSModel) confirmOptionLabel(i int, opt string) string {
-	if i != 1 || m.confirm.reason != "file is outside the workspace" {
+	if i != 1 || m.confirm.reason != serverapi.OutsideFileConfirmReason {
 		return opt
 	}
-	for _, prefix := range []string{"ReadFile ", "WriteFile ", "EditFile "} {
-		if path, ok := strings.CutPrefix(m.confirm.command, prefix); ok {
-			dir := filepath.Dir(path)
-			if dir == filepath.Dir(dir) {
-				return "Yes, and allow " + path + " for the session"
-			}
-			if home, err := os.UserHomeDir(); err == nil && home != "" {
-				if dir == home || strings.HasPrefix(home+string(filepath.Separator), dir+string(filepath.Separator)) {
-					return "Yes, and allow " + path + " for the session"
-				}
-			}
-			return "Yes, and allow " + dir + " and everything under it for the session"
+	_, path, ok := serverapi.SplitFileConfirm(m.confirm.command)
+	if !ok {
+		return opt
+	}
+	dir := filepath.Dir(path)
+	if dir == filepath.Dir(dir) {
+		return "Yes, and allow " + path + " for the session"
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if dir == home || strings.HasPrefix(home+string(filepath.Separator), dir+string(filepath.Separator)) {
+			return "Yes, and allow " + path + " for the session"
 		}
 	}
-	return opt
+	return "Yes, and allow " + dir + " and everything under it for the session"
 }
 
 func (m FSModel) fsAskModalView() string {
