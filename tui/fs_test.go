@@ -8017,3 +8017,47 @@ func TestFSRecallScrollsToCursor(t *testing.T) {
 		t.Fatalf("cursor row %d is outside the visible rows [%d,%d]", row, top, top+h-1)
 	}
 }
+
+func TestFSInputClickMovesCaret(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.textarea.SetValue("fix the bug")
+	m.relayout()
+	y := m.inputBoxTop + 1
+
+	click, _ := m.Update(tea.MouseClickMsg{X: inputPromptWidth + 4, Y: y, Button: tea.MouseLeft})
+	m = click.(FSModel)
+	rel, _ := m.Update(tea.MouseReleaseMsg{X: inputPromptWidth + 4, Y: y, Button: tea.MouseLeft})
+	m = rel.(FSModel)
+
+	if got := m.textarea.Column(); got != 4 {
+		t.Errorf("caret column = %d, want 4", got)
+	}
+	m.textarea.InsertString("X")
+	if got := m.textarea.Value(); got != "fix Xthe bug" {
+		t.Errorf("value after typing = %q, want %q", got, "fix Xthe bug")
+	}
+}
+
+func TestFSInputClickMovesCaretOnWrappedRow(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.textarea.SetValue("first line\nsecond line")
+	m.relayout()
+	if m.inputBoxLines != 2 {
+		t.Fatalf("inputBoxLines = %d, want 2", m.inputBoxLines)
+	}
+	y := m.inputBoxTop + 2 // second textarea row
+
+	click, _ := m.Update(tea.MouseClickMsg{X: inputPromptWidth + 6, Y: y, Button: tea.MouseLeft})
+	m = click.(FSModel)
+	rel, _ := m.Update(tea.MouseReleaseMsg{X: inputPromptWidth + 6, Y: y, Button: tea.MouseLeft})
+	m = rel.(FSModel)
+
+	if got := m.textarea.Line(); got != 1 {
+		t.Errorf("caret line = %d, want 1", got)
+	}
+	if got := m.textarea.Column(); got != 6 {
+		t.Errorf("caret column = %d, want 6", got)
+	}
+}

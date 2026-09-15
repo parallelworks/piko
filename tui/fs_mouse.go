@@ -369,9 +369,10 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.selecting = false
 		anchor, cursor := m.selAnchor, m.selCursor
 		if m.selInput {
-			// The textarea owns its cursor, so a bare click does nothing — only a drag copies.
+			// A bare click places the caret; only a drag copies.
 			if anchor == cursor {
 				m.selShown = false
+				m.moveInputCaretTo(cursor)
 				return m, nil
 			}
 			m.selShown = true
@@ -469,6 +470,23 @@ func (m FSModel) screenToInputCell(x, y int, clamp bool) (cell, bool) {
 		row = min(max(row, 0), m.inputBoxLines-1)
 	}
 	return cell{row: row, col: max(x-inputPromptWidth, 0)}, true
+}
+
+// moveInputCaretTo puts the textarea caret on the clicked input cell. The
+// textarea exposes no absolute row seek, so the row is walked from the top;
+// the column is the rune offset that the clicked display column falls on.
+func (m *FSModel) moveInputCaretTo(c cell) {
+	lines := m.inputContentLines()
+	if c.row < 0 || c.row >= len(lines) {
+		return
+	}
+	target := m.textarea.ScrollYOffset() + c.row
+	m.textarea.MoveToBegin()
+	for range target {
+		m.textarea.CursorDown()
+	}
+	info := m.textarea.LineInfo()
+	m.textarea.SetCursorColumn(info.StartColumn + len([]rune(sliceCols(lines[c.row], 0, c.col))))
 }
 
 // inputContentLines returns the visible input rows as plain text, prompt prefix
