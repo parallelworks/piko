@@ -10,7 +10,6 @@ import (
 	"io"
 	"maps"
 	"math/rand/v2"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -1311,39 +1310,14 @@ func isContextError(err error) bool {
 	return strings.Contains(msg, "context canceled") || strings.Contains(msg, "context deadline exceeded")
 }
 
-// The HTTP/2 implementation bundled into net/http, which serves every request
-// the platform client makes, reports a dropped connection through unexported
-// error types, so their messages are the only handle on them. The same messages
-// cover golang.org/x/net/http2, whose exported types format identically.
-var transientHTTP2Messages = []string{
-	"server sent goaway",
-	"graceful shutdown goaway",
-	"client connection lost",
-	"client conn is closed",
-	"client conn not usable",
-	"stream error: stream id",
-}
-
 // isTransientStreamError recognizes failures where re-sending a request on a
 // fresh connection is safe before the response has emitted anything.
 func isTransientStreamError(err error) bool {
 	if err == nil || isContextError(err) {
 		return false
 	}
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-		return true
-	}
-	var netErr net.Error
-	if errors.As(err, &netErr) && netErr.Timeout() {
-		return true
-	}
-	if _, ok := errors.AsType[*net.OpError](err); ok {
-		return true
-	}
-	msg := strings.ToLower(err.Error())
-	return slices.ContainsFunc(transientHTTP2Messages, func(phrase string) bool {
-		return strings.Contains(msg, phrase)
-	})
+	_, ok := errors.AsType[*transportError](err)
+	return ok
 }
 
 var retryableProviderCodes = []string{"server_error", "internal_error", "rate_limit_exceeded", "overloaded_error"}

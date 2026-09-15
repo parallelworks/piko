@@ -36,6 +36,24 @@ type StreamResult struct {
 	Err           error
 }
 
+// transportError marks a failure from below the provider: the request never
+// got an answer, or the response broke off. Re-sending it is safe.
+type transportError struct{ err error }
+
+func (e *transportError) Error() string { return e.err.Error() }
+func (e *transportError) Unwrap() error { return e.err }
+
+// markTransportError wraps err unless the provider answered, which arrives typed.
+func markTransportError(err error) error {
+	if _, ok := errors.AsType[*parallelworks.APIError](err); ok {
+		return err
+	}
+	if _, ok := errors.AsType[*parallelworks.SSEStreamError](err); ok {
+		return err
+	}
+	return &transportError{err: err}
+}
+
 // streamEvent is a single event emitted from the SSE goroutine.
 type streamEvent struct {
 	// Text content delta
@@ -171,7 +189,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/chat/completions", bytes.NewReader(jsonBody), headers, opts...)
 		if err != nil {
 			log.Debug().Err(err).Msg("pw code: stream request failed")
-			ch <- streamEvent{Err: fmt.Errorf("%w", err)}
+			ch <- streamEvent{Err: markTransportError(err)}
 			return
 		}
 		defer resp.Body.Close()
@@ -202,7 +220,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			if errors.Is(err, io.EOF) {
 				log.Debug().Int("chunks", chunkCount).Msg("pw code: stream completed")
 				if !reader.Done() && !complete {
-					ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+					ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 				} else {
 					ch <- streamEvent{Done: true}
 				}
@@ -210,7 +228,7 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 			}
 			if err != nil {
 				log.Debug().Err(err).Int("chunks", chunkCount).Msg("pw code: stream error")
-				ch <- streamEvent{Err: err}
+				ch <- streamEvent{Err: markTransportError(err)}
 				return
 			}
 			chunkCount++

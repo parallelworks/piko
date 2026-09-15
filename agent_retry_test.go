@@ -24,7 +24,7 @@ import (
 )
 
 func goAwayError(lastStreamID uint32) error {
-	return http2.GoAwayError{LastStreamID: lastStreamID, ErrCode: http2.ErrCodeNo} //nolint:staticcheck // the transport still returns this on GOAWAY and x/net names no replacement
+	return markTransportError(fmt.Errorf("http2: server sent GOAWAY and closed the connection; LastStreamID=%d, ErrCode=NO_ERROR, debug=%q", lastStreamID, ""))
 }
 
 func TestIsTransientStreamError(t *testing.T) {
@@ -36,15 +36,16 @@ func TestIsTransientStreamError(t *testing.T) {
 		{"nil", nil, false},
 		{"context canceled", context.Canceled, false},
 		{"context deadline", context.DeadlineExceeded, false},
-		{"opaque context cancel", &net.OpError{Op: "read", Err: errors.New("context canceled")}, false},
-		{"opaque context deadline", &net.OpError{Op: "read", Err: errors.New("context deadline exceeded")}, false},
+		{"opaque context cancel", markTransportError(&net.OpError{Op: "read", Err: errors.New("context canceled")}), false},
+		{"opaque context deadline", markTransportError(&net.OpError{Op: "read", Err: errors.New("context deadline exceeded")}), false},
 		{"goaway", goAwayError(63), true},
 		{"wrapped goaway", fmt.Errorf("stream: %w", goAwayError(63)), true},
-		{"unexpected eof", io.ErrUnexpectedEOF, true},
-		{"wrapped unexpected eof", fmt.Errorf("read response body: %w", io.ErrUnexpectedEOF), true},
-		{"eof", io.EOF, true},
-		{"connection reset", &net.OpError{Op: "read", Err: errors.New("connection reset by peer")}, true},
-		{"timeout", timeoutError{}, true},
+		{"unexpected eof", markTransportError(io.ErrUnexpectedEOF), true},
+		{"wrapped unexpected eof", fmt.Errorf("read response body: %w", markTransportError(io.ErrUnexpectedEOF)), true},
+		{"connection reset", markTransportError(&net.OpError{Op: "read", Err: errors.New("connection reset by peer")}), true},
+		{"unmarked eof", io.ErrUnexpectedEOF, false},
+		{"api error is not marked", markTransportError(&parallelworks.APIError{StatusCode: http.StatusBadGateway}), false},
+		{"sse error event is not marked", markTransportError(&parallelworks.SSEStreamError{Code: "server_error", Message: "upstream is unreachable"}), false},
 		{"bad request", errors.New("400 invalid model"), false},
 	}
 	for _, tt := range tests {
@@ -53,12 +54,6 @@ func TestIsTransientStreamError(t *testing.T) {
 		})
 	}
 }
-
-type timeoutError struct{}
-
-func (timeoutError) Error() string   { return "timeout" }
-func (timeoutError) Timeout() bool   { return true }
-func (timeoutError) Temporary() bool { return true }
 
 func withoutRetryDelay(t *testing.T) {
 	t.Helper()
@@ -92,7 +87,7 @@ func TestCollectStreamWithRetry(t *testing.T) {
 		attempts++
 		ch := make(chan streamEvent, 2)
 		if attempts < 3 {
-			ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 		} else {
 			ch <- streamEvent{Content: "done"}
 			ch <- streamEvent{Done: true}
@@ -122,7 +117,7 @@ func TestCollectStreamWithRetryReplaysRetractedPartialText(t *testing.T) {
 		ch := make(chan streamEvent, 3)
 		if attempts == 1 {
 			ch <- streamEvent{Content: "partial"}
-			ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 		} else {
 			ch <- streamEvent{Content: "the whole answer"}
 			ch <- streamEvent{Done: true}
@@ -187,7 +182,7 @@ func TestCollectStreamWithRetryStopsAfterPartialText(t *testing.T) {
 		attempts++
 		ch := make(chan streamEvent, 2)
 		ch <- streamEvent{Content: "partial"}
-		ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+		ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 		close(ch)
 		return ch
 	}, turnEmitter{onChunk: func(s string) { chunks = append(chunks, s) }}, &retryState)
@@ -228,7 +223,7 @@ func TestCollectStreamWithRetryStopsWhenRetractRefused(t *testing.T) {
 		attempts++
 		ch := make(chan streamEvent, 2)
 		ch <- streamEvent{Content: "partial"}
-		ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+		ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 		close(ch)
 		return ch
 	}, turnEmitter{onRetract: func(string) bool { return false }}, &retryState)
@@ -263,7 +258,7 @@ func TestCollectStreamWithRetryCancellationDuringBackoff(t *testing.T) {
 		done <- collectStreamWithRetry(ctx, func() <-chan streamEvent {
 			attempts++
 			ch := make(chan streamEvent, 1)
-			ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 			close(ch)
 			return ch
 		}, turnEmitter{onNotice: func(string) { close(noticed) }}, &retryState)
@@ -299,7 +294,7 @@ func TestCollectStreamWithRetryExhaustsRetries(t *testing.T) {
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		attempts++
 		ch := make(chan streamEvent, 1)
-		ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+		ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 		close(ch)
 		return ch
 	}, turnEmitter{}, &retryState)
@@ -317,7 +312,7 @@ func TestCollectStreamWithRetrySharesBudget(t *testing.T) {
 		firstAttempts++
 		ch := make(chan streamEvent, 1)
 		if firstAttempts < 3 {
-			ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 		} else {
 			ch <- streamEvent{Done: true}
 		}
@@ -330,7 +325,7 @@ func TestCollectStreamWithRetrySharesBudget(t *testing.T) {
 	second := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		secondAttempts++
 		ch := make(chan streamEvent, 1)
-		ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+		ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 		close(ch)
 		return ch
 	}, turnEmitter{}, &retryState)
@@ -532,20 +527,21 @@ func (s *h2cGoAwayServer) serve(t *testing.T, conn net.Conn) {
 }
 
 // A graceful GOAWAY arrives as an unexported net/http error type, so the
-// predicate has to recognize the real value and not just x/net's exported one.
-func TestIsTransientStreamErrorBundledHTTP2GoAway(t *testing.T) {
+// stream has to mark it by origin rather than by inspecting it.
+func TestStartStreamMarksBundledHTTP2GoAway(t *testing.T) {
 	srv := startH2CGoAwayServer(t, 1, "")
+	client := parallelworks.NewClient("http://"+srv.addr, parallelworks.WithHTTPClient(srv.client()))
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+srv.addr+"/api/openai/v1/responses", nil)
-	require.NoError(t, err)
-	resp, err := srv.client().Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	_, readErr := io.ReadAll(resp.Body)
+	var streamErr error
+	for event := range startStream(t.Context(), client, "model", nil, nil, "", "") {
+		if event.Err != nil {
+			streamErr = event.Err
+		}
+	}
 
-	require.Error(t, readErr)
-	require.Contains(t, readErr.Error(), "server sent GOAWAY")
-	assert.True(t, isTransientStreamError(readErr), "not retried: %v (%T)", readErr, readErr)
+	require.Error(t, streamErr)
+	require.Contains(t, streamErr.Error(), "server sent GOAWAY")
+	assert.True(t, isTransientStreamError(streamErr), "not retried: %v (%T)", streamErr, streamErr)
 }
 
 func TestCollectStreamWithRetryRecoversFromBundledHTTP2GoAway(t *testing.T) {
@@ -631,7 +627,8 @@ func TestShouldRetryStreamError(t *testing.T) {
 	}{
 		{"nil", nil, false},
 		{"canceled", context.Canceled, false},
-		{"goaway", errors.New("http2: server sent GOAWAY and closed the connection"), true},
+		{"goaway", goAwayError(63), true},
+		{"unmarked transport text", errors.New("http2: server sent GOAWAY and closed the connection"), false},
 		{"sse server error", &responsesStreamError{Code: "server_error", Message: "An error occurred while processing your request. You can retry your request."}, true},
 		{"sse rate limit", &responsesStreamError{Code: "rate_limit_exceeded", Message: "Rate limit reached"}, true},
 		{"sse overloaded message", &responsesStreamError{Message: "The engine is currently overloaded, please try again later"}, true},
@@ -738,7 +735,7 @@ func TestCollectStreamWithRetryRetractsReasoningOnlyPartial(t *testing.T) {
 		ch := make(chan streamEvent, 3)
 		if attempts == 1 {
 			ch <- streamEvent{Reasoning: "half a thought"}
-			ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 		} else {
 			ch <- streamEvent{Reasoning: "a whole thought"}
 			ch <- streamEvent{Content: "answer"}
@@ -769,7 +766,7 @@ func TestCollectStreamWithRetryReplaysReasoningOnlyPartialWithoutRetract(t *test
 		ch := make(chan streamEvent, 3)
 		if attempts == 1 {
 			ch <- streamEvent{Reasoning: "half a thought"}
-			ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 		} else {
 			ch <- streamEvent{Content: "answer"}
 			ch <- streamEvent{Done: true}
@@ -793,7 +790,7 @@ func TestCollectStreamWithRetryRetractsThinkingStartOnlyPartial(t *testing.T) {
 		ch := make(chan streamEvent, 3)
 		if attempts == 1 {
 			ch <- streamEvent{ThinkingStarted: true}
-			ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+			ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 		} else {
 			ch <- streamEvent{Content: "answer"}
 			ch <- streamEvent{Done: true}

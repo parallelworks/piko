@@ -309,7 +309,7 @@ func startResponsesStream(ctx context.Context, client *parallelworks.Client, mod
 		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/responses", bytes.NewReader(jsonBody), headers, opts...)
 		if err != nil {
 			log.Debug().Err(err).Msg("pw code: responses stream request failed")
-			ch <- streamEvent{Err: fmt.Errorf("%w", err)}
+			ch <- streamEvent{Err: markTransportError(err)}
 			return
 		}
 		defer resp.Body.Close()
@@ -457,10 +457,10 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 	}
 
 	if err := scanner.Err(); err != nil {
-		ch <- streamEvent{Err: err}
+		ch <- streamEvent{Err: markTransportError(err)}
 		return
 	}
-	ch <- streamEvent{Err: io.ErrUnexpectedEOF}
+	ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
 }
 
 // rawOutputItems captures the byte-exact output items for verbatim replay on
