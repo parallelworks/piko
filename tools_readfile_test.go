@@ -260,7 +260,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 				return true, ""
 			}),
 		}
-		tool.access.read.add(outside)
+		tool.access.read.add(outside, true)
 		if _, err := tool.ExecuteResult(t.Context(), rawArgs(target)); err != nil {
 			t.Fatal(err)
 		}

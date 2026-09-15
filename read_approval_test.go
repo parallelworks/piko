@@ -41,7 +41,7 @@ func TestReadApprovalCoalescesDirectoryAcrossTools(t *testing.T) {
 		prompts.Add(1)
 		started <- struct{}{}
 		<-release
-		approved.add(approvalRoot(strings.TrimPrefix(command, "ReadFile ")))
+		approved.add(grantRoot(strings.TrimPrefix(command, "ReadFile ")))
 		return true, ""
 	}
 	newTool := func() *ReadFileTool {

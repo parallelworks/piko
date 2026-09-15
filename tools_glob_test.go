@@ -153,3 +153,43 @@ func TestGlobToolStopsOnCanceledContext(t *testing.T) {
 		t.Fatalf("Execute error = %v, want context.Canceled", err)
 	}
 }
+
+func TestGlobOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
+	ws := t.TempDir()
+	outside := canonicalizePath(t.TempDir())
+	if err := os.WriteFile(filepath.Join(outside, "found.go"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(globArgs{Pattern: "*.go", Path: outside})
+
+	t.Run("fails closed naming the directory", func(t *testing.T) {
+		out, err := (&GlobTool{workspace: ws, access: testAccess(nil, nil)}).Execute(t.Context(), raw)
+		if err != nil || !strings.Contains(out, "cannot prompt") || !strings.Contains(out, "--add-dir "+outside+" ") {
+			t.Fatalf("fail-closed glob = %q, %v", out, err)
+		}
+	})
+	t.Run("--add-dir searches silently", func(t *testing.T) {
+		noPrompt := func(command, _ string) (bool, string) {
+			t.Errorf("unexpected prompt: %s", command)
+			return false, ""
+		}
+		out, err := (&GlobTool{workspace: ws, access: testAccess(nil, noPrompt, outside)}).Execute(t.Context(), raw)
+		if err != nil || !strings.Contains(out, "found.go") {
+			t.Fatalf("glob in an --add-dir directory = %q, %v", out, err)
+		}
+	})
+	t.Run("prompts for the directory and returns denial feedback", func(t *testing.T) {
+		var got string
+		tool := &GlobTool{workspace: ws, access: testAccess(nil, func(command, _ string) (bool, string) {
+			got = command
+			return false, "stay home"
+		})}
+		out, err := tool.Execute(t.Context(), raw)
+		if err != nil || !strings.Contains(out, "user denied read outside the workspace: stay home") {
+			t.Fatalf("denied glob = %q, %v", out, err)
+		}
+		if want := "GlobSearch " + outside + string(filepath.Separator); got != want {
+			t.Errorf("confirm = %q, want %q", got, want)
+		}
+	})
+}

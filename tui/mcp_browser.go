@@ -8,6 +8,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // MCPServerInfo is one MCP server's state for the /mcp browser.
@@ -90,14 +92,14 @@ func fetchMCPPromptCmd(ctx context.Context, agent AgentRunner, name, args string
 }
 
 // confirmToolLabel derives the tool name for a permission prompt; the confirm
-// channel is shared by Bash and MCP tools (MCP previews start with mcp__).
-func confirmToolLabel(command string) string {
+// channel is shared by Bash, the file tools and MCP tools (MCP previews start with mcp__).
+func confirmToolLabel(command, reason string) string {
 	if strings.HasPrefix(command, "mcp__") {
 		tool, _, _ := strings.Cut(command, " ")
 		return tool
 	}
-	if strings.HasPrefix(command, "ReadFile ") {
-		return "ReadFile"
+	if tool, _, ok := serverapi.SplitFileConfirm(command, reason); ok {
+		return tool
 	}
 	return "Bash"
 }

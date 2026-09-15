@@ -2,6 +2,7 @@ package code
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -47,5 +48,69 @@ func TestGrepFallbackStopsOnCanceledContext(t *testing.T) {
 
 	if _, err := tool.executeFallback(ctx, grepArgs{Pattern: "needle"}, ws, "files_with_matches", 250, 0); !errors.Is(err, context.Canceled) {
 		t.Fatalf("executeFallback error = %v, want context.Canceled", err)
+	}
+}
+
+func TestGrepOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
+	ws := t.TempDir()
+	outside := canonicalizePath(t.TempDir())
+	file := filepath.Join(outside, "a.txt")
+	if err := os.WriteFile(file, []byte("needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dirArgs, _ := json.Marshal(grepArgs{Pattern: "needle", Path: outside})
+	fileArgs, _ := json.Marshal(grepArgs{Pattern: "needle", Path: file})
+
+	t.Run("fails closed naming the directory", func(t *testing.T) {
+		out, err := (&GrepTool{workspace: ws, access: testAccess(nil, nil)}).Execute(t.Context(), dirArgs)
+		if err != nil || !strings.Contains(out, "cannot prompt") || !strings.Contains(out, "--add-dir "+outside+" ") {
+			t.Fatalf("fail-closed grep = %q, %v", out, err)
+		}
+	})
+	t.Run("--add-dir searches silently", func(t *testing.T) {
+		noPrompt := func(command, _ string) (bool, string) {
+			t.Errorf("unexpected prompt: %s", command)
+			return false, ""
+		}
+		out, err := (&GrepTool{workspace: ws, access: testAccess(nil, noPrompt, outside)}).Execute(t.Context(), dirArgs)
+		if err != nil || !strings.Contains(out, "a.txt") {
+			t.Fatalf("grep in an --add-dir directory = %q, %v", out, err)
+		}
+	})
+	t.Run("a directory target prompts with a trailing separator and a file with its path", func(t *testing.T) {
+		var got []string
+		tool := &GrepTool{workspace: ws, access: testAccess(nil, func(command, _ string) (bool, string) {
+			got = append(got, command)
+			return false, "no"
+		})}
+		for _, raw := range []json.RawMessage{dirArgs, fileArgs} {
+			if out, err := tool.Execute(t.Context(), raw); err != nil || !strings.Contains(out, "user denied read outside the workspace: no") {
+				t.Fatalf("denied grep = %q, %v", out, err)
+			}
+		}
+		want := []string{"GrepSearch " + outside + string(filepath.Separator), "GrepSearch " + file}
+		if strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("confirms = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestGrepFallbackPathsRelativeToSearchPath(t *testing.T) {
+	tool := &GrepTool{workspace: t.TempDir()}
+	outside := t.TempDir()
+	file := filepath.Join(outside, "sub", "a.txt")
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("needle\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, outside, "files_with_matches", 250, 0)
+	if err != nil || strings.TrimSpace(out) != filepath.Join("sub", "a.txt") {
+		t.Fatalf("directory search output = %q, %v", out, err)
+	}
+	out, err = tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, file, "content", 250, 0)
+	if err != nil || !strings.HasPrefix(out, "a.txt:1:") {
+		t.Fatalf("file search output = %q, %v", out, err)
 	}
 }

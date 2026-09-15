@@ -153,25 +153,33 @@ func TestWriteFileOutsideAllowlistedPath(t *testing.T) {
 	}
 }
 
-// A subtree grant directly under the home directory (or above it) would cover
-// nearly everything the user owns; those approvals narrow to the file itself.
-func TestApprovalRootNarrowsHomeAndRoots(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+func TestAddDirSeedsWriteTools(t *testing.T) {
+	setTestHome(t)
+	dir := t.TempDir()
+	target := filepath.Join(dir, "out.txt")
+	r := NewToolRegistry(ToolRegistryConfig{Workspace: t.TempDir(), AddDirs: []string{dir}})
 
-	deep := filepath.Join(home, "proj", "sub", "f.txt")
-	if got := approvalRoot(deep); got != filepath.Join(home, "proj", "sub") {
-		t.Errorf("deep path root = %q, want its directory", got)
+	out, err := r.tool("WriteFile").Execute(t.Context(), outsideWriteArgs(t, target, "before"))
+	if err != nil || !strings.Contains(out, "Wrote") {
+		t.Fatalf("write into an --add-dir directory = %q, %v (must not prompt)", out, err)
 	}
-	dot := filepath.Join(home, ".gitconfig")
-	if got := approvalRoot(dot); got != dot {
-		t.Errorf("home dotfile root = %q, want the file itself", got)
+	editRaw, _ := json.Marshal(editFileArgs{Path: target, OldString: "before", NewString: "after"})
+	if out, err := r.tool("EditFile").Execute(t.Context(), editRaw); err != nil || strings.Contains(out, "cannot prompt") {
+		t.Fatalf("edit in an --add-dir directory = %q, %v", out, err)
 	}
-	above := filepath.Join(filepath.Dir(home), "sibling.txt")
-	if got := approvalRoot(above); got != above {
-		t.Errorf("path beside an ancestor of home root = %q, want the file itself", got)
+	elsewhere := filepath.Join(t.TempDir(), "x.txt")
+	if out, err := r.tool("WriteFile").Execute(t.Context(), outsideWriteArgs(t, elsewhere, "hi")); err != nil || !strings.Contains(out, "cannot prompt") {
+		t.Fatalf("write outside every --add-dir = %q, %v", out, err)
 	}
-	if got := approvalRoot("/etc"); got != "/etc" {
-		t.Errorf("path under the filesystem root = %q, want the file itself", got)
+
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, AddDirs: []string{dir}})
+	child := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, AddDirs: []string{dir}, SubagentDepth: 1, approvedReadDirs: root.approvedReadDirs})
+	for name, a := range map[string]*Agent{"root": root, "child": child} {
+		if !a.approvedWriteDirs.contains(target) {
+			t.Errorf("%s did not seed writes from --add-dir", name)
+		}
+	}
+	if root.approvedWriteDirs == child.approvedWriteDirs {
+		t.Error("child shares the root's write set")
 	}
 }

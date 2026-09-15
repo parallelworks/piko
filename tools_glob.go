@@ -18,6 +18,7 @@ import (
 // GlobTool searches for files matching a glob pattern.
 type GlobTool struct {
 	workspace string
+	access    *workspaceAccess
 }
 
 type globArgs struct {
@@ -95,7 +96,9 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if args.Path != "" {
 		resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 		if err != nil {
-			return "", err
+			if deny, ok := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(resolved), accessRead); !ok {
+				return deny, nil
+			}
 		}
 		baseDir = resolved
 	}

@@ -916,6 +916,37 @@ func TestFSConfirmSanitizesCommand(t *testing.T) {
 	}
 }
 
+func TestFSConfirmLabelsFileTools(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.state = stateConfirm
+	sep := string(filepath.Separator)
+	dir := filepath.Join(sep+"data", "proj")
+	file := filepath.Join(dir, "f.txt")
+	subtree := "Yes, and allow " + dir + " and everything under it for the session"
+	cases := []struct{ command, reason, tool, option, shown string }{
+		{"ReadFile " + file, serverapi.OutsideFileConfirmReason, "ReadFile", subtree, file},
+		{"WriteFile " + file, serverapi.OutsideFileConfirmReason, "WriteFile", subtree, file},
+		{"EditFile " + file, serverapi.OutsideFileConfirmReason, "EditFile", subtree, file},
+		{"GlobSearch " + dir + sep, serverapi.OutsideFileConfirmReason, "GlobSearch", subtree, dir + sep},
+		{"GrepSearch " + file, serverapi.OutsideFileConfirmReason, "GrepSearch", subtree, file},
+		{"WriteFile " + file, "shell command", "Bash", confirmOptions[1], "WriteFile " + file},
+	}
+	for _, c := range cases {
+		m.confirm.command, m.confirm.reason = c.command, c.reason
+		if got := confirmToolLabel(c.command, c.reason); got != c.tool {
+			t.Errorf("confirmToolLabel(%q, %q) = %q, want %q", c.command, c.reason, got, c.tool)
+		}
+		if got := m.confirmOptionLabel(1, confirmOptions[1]); got != c.option {
+			t.Errorf("confirmOptionLabel for %q = %q, want %q", c.command, got, c.option)
+		}
+		body := ansi.Strip(m.confirmView(80, 24))
+		if !strings.Contains(body, "Command       "+c.shown+"\n") {
+			t.Errorf("confirmView for %q does not show the command as %q:\n%s", c.command, c.shown, body)
+		}
+	}
+}
+
 func TestFSIncrementalMarkdown(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)

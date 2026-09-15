@@ -81,7 +81,7 @@ type ToolRegistryConfig struct {
 	SkillRuntime      *SkillRuntime
 	DisableSkillShell bool
 	ExtraTools        []ToolImpl // tools from external sources (e.g. MCP servers)
-	AddDirs           []string   // extra directories approved for outside-workspace reads
+	AddDirs           []string   // extra directories the file tools may read, search, and edit without prompting
 	// ApprovedReadDirs/ApprovedWriteDirs are the agent-owned runtime approval
 	// sets. When set they are used directly (shared by reference), so approvals
 	// survive a registry rebuild; AddDirs is only consulted when the former is nil.
@@ -133,14 +133,14 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	}
 	writeDirs := cfg.ApprovedWriteDirs
 	if writeDirs == nil {
-		writeDirs = newApprovedDirectories(nil)
+		writeDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
 	}
 	r.access = &workspaceAccess{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, read: readDirs, write: writeDirs}
 	r.register(&ReadFileTool{workspace: cfg.Workspace, access: r.access, skillRuntime: cfg.SkillRuntime})
 	r.register(&WriteFileTool{workspace: cfg.Workspace, access: r.access})
 	r.register(&EditFileTool{workspace: cfg.Workspace, access: r.access})
-	r.register(&GlobTool{workspace: cfg.Workspace})
-	r.register(&GrepTool{workspace: cfg.Workspace})
+	r.register(&GlobTool{workspace: cfg.Workspace, access: r.access})
+	r.register(&GrepTool{workspace: cfg.Workspace, access: r.access})
 	r.register(&AskUserTool{askUser: cfg.AskUser})
 	if cfg.SavePlan != nil {
 		r.register(&ExitPlanModeTool{engine: cfg.Engine, approve: cfg.ApprovePlan, savePlan: cfg.SavePlan})

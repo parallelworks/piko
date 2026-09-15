@@ -58,7 +58,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 			prompts++
 			return true, ""
 		}, outside)
-		w.write.add(outside)
+		w.write.add(outside, true)
 		if deny, ok := read(w); !ok || prompts != 1 {
 			t.Fatalf("remote read = %v %q after %d prompts, want a prompt", ok, deny, prompts)
 		}
@@ -123,51 +123,53 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 			t.Fatal("--add-dir read grant allowed a write")
 		}
 	})
-	t.Run("concurrent writes to one directory share a prompt", func(t *testing.T) {
-		started := make(chan struct{}, 1)
-		release := make(chan struct{})
-		var prompts atomic.Int32
+	t.Run("a write grant covers reads", func(t *testing.T) {
+		w := testAccess(nil, nil)
+		w.grant(accessWrite, path)
+		if deny, ok := read(w); !ok {
+			t.Fatalf("read under a write grant refused: %s", deny)
+		}
+		if deny, ok := write(w); !ok {
+			t.Fatalf("write under a write grant refused: %s", deny)
+		}
+	})
+	t.Run("a directory target prompts with a trailing separator and grants itself", func(t *testing.T) {
+		var got string
 		var w *workspaceAccess
-		w = testAccess(acceptEdits(), func(command, _ string) (bool, string) {
-			prompts.Add(1)
-			started <- struct{}{}
-			<-release
-			w.grant(accessWrite, strings.TrimPrefix(command, "WriteFile "))
+		w = testAccess(acceptEdits(), func(command, reason string) (bool, string) {
+			got = command
+			if target, kind, ok := parseFileConfirm(command, reason); ok {
+				w.grant(kind, target)
+			}
 			return true, ""
 		})
-		results := make(chan bool, 2)
-		go func() { _, ok := write(w); results <- ok }()
-		<-started
-		go func() {
-			_, ok := w.authorize(t.Context(), "EditFile", nil, filepath.Join(outside, "other.txt"), accessWrite)
-			results <- ok
-		}()
-		select {
-		case <-started:
-			t.Fatal("concurrent sibling write opened a duplicate prompt")
-		case <-time.After(20 * time.Millisecond):
+		dirTarget := outside + string(filepath.Separator)
+		if deny, ok := w.authorize(t.Context(), "GlobSearch", nil, dirTarget, accessRead); !ok {
+			t.Fatalf("directory confirm refused: %s", deny)
 		}
-		close(release)
-		for range 2 {
-			select {
-			case ok := <-results:
-				if !ok {
-					t.Fatal("coalesced write was refused")
-				}
-			case <-time.After(time.Second):
-				t.Fatal("coalesced write did not finish")
-			}
+		if want := "GlobSearch " + dirTarget; got != want {
+			t.Errorf("confirm = %q, want %q", got, want)
 		}
-		if prompts.Load() != 1 {
-			t.Fatalf("coalesced writes opened %d prompts, want 1", prompts.Load())
+		if !w.allows(accessRead, path) || w.allows(accessRead, filepath.Dir(outside)) {
+			t.Error("directory grant must cover the directory and not its parent")
 		}
+	})
+	t.Run("a directory search and a file read in it share a prompt", func(t *testing.T) {
+		sharePrompt(t, func(w *workspaceAccess) (string, bool) {
+			return w.authorize(t.Context(), "GlobSearch", nil, outside+string(filepath.Separator), accessRead)
+		}, read)
+	})
+	t.Run("concurrent writes to one directory share a prompt", func(t *testing.T) {
+		sharePrompt(t, write, func(w *workspaceAccess) (string, bool) {
+			return w.authorize(t.Context(), "EditFile", nil, filepath.Join(outside, "other.txt"), accessWrite)
+		})
 	})
 	t.Run("fail-closed hints", func(t *testing.T) {
 		w := testAccess(acceptEdits(), nil)
 		if deny, _ := read(w); !strings.Contains(deny, "--add-dir "+outside) {
 			t.Errorf("read hint = %q", deny)
 		}
-		if deny, _ := write(w); !strings.Contains(deny, "Write within the workspace") {
+		if deny, _ := write(w); !strings.Contains(deny, "--add-dir "+outside) {
 			t.Errorf("write hint = %q", deny)
 		}
 		var none *workspaceAccess
@@ -175,6 +177,46 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 			t.Errorf("nil access = %v %q", ok, deny)
 		}
 	})
+}
+
+func sharePrompt(t *testing.T, first, second func(w *workspaceAccess) (string, bool)) {
+	t.Helper()
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var prompts atomic.Int32
+	var w *workspaceAccess
+	w = testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(command, reason string) (bool, string) {
+		prompts.Add(1)
+		started <- struct{}{}
+		<-release
+		if target, kind, ok := parseFileConfirm(command, reason); ok {
+			w.grant(kind, target)
+		}
+		return true, ""
+	})
+	results := make(chan bool, 2)
+	go func() { _, ok := first(w); results <- ok }()
+	<-started
+	go func() { _, ok := second(w); results <- ok }()
+	select {
+	case <-started:
+		t.Fatal("the second request opened its own prompt")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(release)
+	for range 2 {
+		select {
+		case ok := <-results:
+			if !ok {
+				t.Fatal("a coalesced request was refused")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("a coalesced request did not finish")
+		}
+	}
+	if prompts.Load() != 1 {
+		t.Fatalf("opened %d prompts, want 1", prompts.Load())
+	}
 }
 
 func TestParseFileConfirm(t *testing.T) {
@@ -186,6 +228,8 @@ func TestParseFileConfirm(t *testing.T) {
 		{"ReadFile /d/f", outsideFileConfirmReason, accessRead, true},
 		{"WriteFile /d/f", outsideFileConfirmReason, accessWrite, true},
 		{"EditFile /d/f", outsideFileConfirmReason, accessWrite, true},
+		{"GlobSearch /d/f", outsideFileConfirmReason, accessRead, true},
+		{"GrepSearch /d/f", outsideFileConfirmReason, accessRead, true},
 		{"WriteFile /d/f", "shell command", 0, false},
 		{"Bash WriteFile /d/f", outsideFileConfirmReason, 0, false},
 		{"ReadFile", outsideFileConfirmReason, 0, false},
@@ -195,5 +239,42 @@ func TestParseFileConfirm(t *testing.T) {
 		if ok != c.ok || (ok && (kind != c.kind || target != "/d/f")) {
 			t.Errorf("parseFileConfirm(%q, %q) = %q, %v, %v; want kind %v ok %v", c.command, c.reason, target, kind, ok, c.kind, c.ok)
 		}
+	}
+}
+
+func TestApprovePathsFromCommandRoutesFileTools(t *testing.T) {
+	home := canonicalizePath(setTestHome(t))
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	dir := canonicalizePath(t.TempDir())
+	sep := string(filepath.Separator)
+	file := filepath.Join(dir, "f.txt")
+
+	a.ApprovePathsFromCommand("GlobSearch "+dir+sep, outsideFileConfirmReason)
+	if !a.approvedReadDirs.contains(file) || a.approvedReadDirs.contains(filepath.Dir(dir)) {
+		t.Fatal("GlobSearch directory approval must grant the directory itself")
+	}
+	if a.approvedWriteDirs.contains(file) {
+		t.Fatal("a search approval granted writes")
+	}
+
+	other := canonicalizePath(t.TempDir())
+	a.ApprovePathsFromCommand("GrepSearch "+filepath.Join(other, "g.txt"), outsideFileConfirmReason)
+	if !a.approvedReadDirs.contains(other) {
+		t.Fatal("GrepSearch file approval must grant its directory")
+	}
+
+	written := canonicalizePath(t.TempDir())
+	a.ApprovePathsFromCommand("WriteFile "+filepath.Join(written, "w.txt"), outsideFileConfirmReason)
+	access := a.currentTools().access
+	if !access.allows(accessWrite, filepath.Join(written, "w.txt")) || !access.allows(accessRead, filepath.Join(written, "w.txt")) {
+		t.Fatal("a write approval must allow both writes and reads in its directory")
+	}
+	if a.approvedReadDirs.contains(written) {
+		t.Fatal("a write approval leaked into the read set")
+	}
+
+	a.ApprovePathsFromCommand("GrepSearch "+home+sep, outsideFileConfirmReason)
+	if !a.approvedReadDirs.contains(home) || a.approvedReadDirs.contains(filepath.Join(home, ".gitconfig")) {
+		t.Fatal("a home directory approval must grant home itself, not everything under it")
 	}
 }

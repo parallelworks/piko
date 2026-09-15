@@ -19,6 +19,7 @@ import (
 // GrepTool searches file contents using regex patterns.
 type GrepTool struct {
 	workspace string
+	access    *workspaceAccess
 }
 
 type grepArgs struct {
@@ -127,7 +128,9 @@ func (t *GrepTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if args.Path != "" {
 		resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 		if err != nil {
-			return "", err
+			if deny, ok := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(resolved), accessRead); !ok {
+				return deny, nil
+			}
 		}
 		searchPath = resolved
 	}
@@ -338,7 +341,10 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 		}
 		defer f.Close()
 
-		relPath, _ := filepath.Rel(t.workspace, path)
+		relPath, _ := filepath.Rel(searchPath, path)
+		if relPath == "." {
+			relPath = info.Name()
+		}
 		scanner := bufio.NewScanner(f)
 		lineNum := 0
 		fileMatched := false

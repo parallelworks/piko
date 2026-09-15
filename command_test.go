@@ -330,6 +330,35 @@ func TestResolveWorkspace(t *testing.T) {
 	})
 }
 
+func TestResolveAddDirs(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	if err := os.Mkdir(filepath.Join(dir, "sibling"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("relative becomes absolute", func(t *testing.T) {
+		got, err := resolveAddDirs([]string{"sibling"})
+		if err != nil || len(got) != 1 || !filepath.IsAbs(got[0]) || filepath.Base(got[0]) != "sibling" {
+			t.Fatalf("resolveAddDirs = %q, %v", got, err)
+		}
+	})
+	t.Run("missing dir errors", func(t *testing.T) {
+		if _, err := resolveAddDirs([]string{filepath.Join(dir, "nope")}); err == nil || !strings.Contains(err.Error(), "--add-dir") {
+			t.Fatalf("expected an --add-dir error for a missing directory, got %v", err)
+		}
+	})
+	t.Run("file is not a directory", func(t *testing.T) {
+		f := filepath.Join(dir, "file.txt")
+		if err := os.WriteFile(f, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := resolveAddDirs([]string{f}); err == nil {
+			t.Error("expected error when --add-dir names a file")
+		}
+	})
+}
+
 func TestIsSessionRef(t *testing.T) {
 	// --resume runs this ref through the check before it becomes a path in the
 	// session store, so traversal must not survive it.

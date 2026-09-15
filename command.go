@@ -117,7 +117,7 @@ func init() {
 	Cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
 	Cmd.Flags().StringVar(&flagPermissionMode, "permission-mode", "", "Permission mode: read-only, accept-edits, bypass-permissions, plan")
 	Cmd.Flags().StringSliceVar(&flagAllowedTools, "allowedTools", nil, "Tools pre-approved without prompting, e.g. ReadFile, 'Bash(git status:*)', or 'ReadFile(/data/**)' to allow reads outside the workspace")
-	Cmd.Flags().StringSliceVar(&flagAddDirs, "add-dir", nil, "Directories outside the workspace the agent may read without prompting (repeatable)")
+	Cmd.Flags().StringSliceVar(&flagAddDirs, "add-dir", nil, "Directories outside the workspace the agent may read, search, and edit without prompting (repeatable)")
 	Cmd.Flags().StringVarP(&flagOutputFormat, "output", "o", "text", "Output format: text, json")
 	Cmd.Flags().StringVarP(&flagResume, "resume", "r", "", "Resume a session on this machine: pass a session ID or 'latest', or use --resume alone to pick from a list")
 	// Allow `--resume` with no value to open the interactive session picker.
@@ -149,22 +149,39 @@ func resolveWorkspace(flag string) (string, error) {
 		}
 		ws = cwd
 	}
-	if abs, err := filepath.Abs(ws); err == nil {
-		ws = abs
+	return resolveDir("workspace", ws)
+}
+
+// The daemon resolves relative --add-dir paths against its own cwd, not the caller's.
+func resolveAddDirs(dirs []string) ([]string, error) {
+	resolved := make([]string, 0, len(dirs))
+	for _, dir := range dirs {
+		abs, err := resolveDir("--add-dir", dir)
+		if err != nil {
+			return nil, err
+		}
+		resolved = append(resolved, abs)
 	}
-	info, err := os.Stat(ws)
+	return resolved, nil
+}
+
+func resolveDir(label, dir string) (string, error) {
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	info, err := os.Stat(dir)
 	if err != nil {
-		return "", fmt.Errorf("workspace %q is not accessible: %w", ws, err)
+		return "", fmt.Errorf("%s %q is not accessible: %w", label, dir, err)
 	}
 	if !info.IsDir() {
-		return "", fmt.Errorf("workspace %q is not a directory", ws)
+		return "", fmt.Errorf("%s %q is not a directory", label, dir)
 	}
 	// Canonicalize symlinks so the sandbox boundary check (which canonicalizes
-	// requested paths) compares against a fully-resolved workspace root.
-	if real, err := filepath.EvalSymlinks(ws); err == nil {
-		ws = real
+	// requested paths) compares against a fully-resolved root.
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
 	}
-	return ws, nil
+	return dir, nil
 }
 
 // promptWorkspaceSettingsTrust asks once per content whether the workspace's
@@ -232,6 +249,10 @@ func run(cmd *cobra.Command, args []string) error {
 
 	// Resolve and validate the workspace (defaults to the current directory).
 	ws, err := resolveWorkspace(flagWorkspace)
+	if err != nil {
+		return err
+	}
+	addDirs, err := resolveAddDirs(flagAddDirs)
 	if err != nil {
 		return err
 	}
@@ -350,7 +371,7 @@ func run(cmd *cobra.Command, args []string) error {
 			Allocation:     flagAllocation,
 			PermissionMode: flagPermissionMode,
 			AllowedTools:   flagAllowedTools,
-			AddDirs:        flagAddDirs,
+			AddDirs:        addDirs,
 			NoTools:        flagNoTools,
 			Agent:          flagAgent,
 			AgentsJSON:     flagAgents,

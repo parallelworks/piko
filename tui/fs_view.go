@@ -2,8 +2,6 @@ package tui
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -350,11 +348,11 @@ const confirmReasonLines = 4
 // can't wedge between its details and its options.
 func (m FSModel) confirmView(width, height int) string {
 	command := m.confirm.command
-	if path, ok := strings.CutPrefix(command, "ReadFile "); ok {
-		command = path
+	if _, target, ok := serverapi.SplitFileConfirm(command, m.confirm.reason); ok {
+		command = target
 	}
 	var head strings.Builder
-	head.WriteString(dimStyle.Render("  Tool          ") + confirmToolLabel(m.confirm.command) + "\n")
+	head.WriteString(dimStyle.Render("  Tool          ") + confirmToolLabel(m.confirm.command, m.confirm.reason) + "\n")
 	if m.confirm.agent != "" {
 		head.WriteString(dimStyle.Render("  Agent         ") + sanitizeLabel(m.confirm.agent) + "\n")
 	}
@@ -396,29 +394,16 @@ func (m FSModel) confirmView(width, height int) string {
 	return panelView(confirmTitle, body, confirmHint, width)
 }
 
-// confirmOptionLabel specializes the allow-directory option for an outside-
-// workspace file confirm: the grant is the whole subtree for the session, so
-// the dialog names the directory instead of a vague "this directory". It
-// mirrors the agent's approvalRoot narrowing: directly under home (or above
-// it) only the file itself is granted, and the label must promise no more.
 func (m FSModel) confirmOptionLabel(i int, opt string) string {
-	if i != 1 || m.confirm.reason != serverapi.OutsideFileConfirmReason {
+	_, path, ok := serverapi.SplitFileConfirm(m.confirm.command, m.confirm.reason)
+	if i != 1 || !ok {
 		return opt
 	}
-	_, path, ok := serverapi.SplitFileConfirm(m.confirm.command)
-	if !ok {
-		return opt
+	root, subtree := serverapi.GrantRoot(sanitizeLabel(path))
+	if !subtree {
+		return "Yes, and allow " + root + " for the session"
 	}
-	dir := filepath.Dir(path)
-	if dir == filepath.Dir(dir) {
-		return "Yes, and allow " + path + " for the session"
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if dir == home || strings.HasPrefix(home+string(filepath.Separator), dir+string(filepath.Separator)) {
-			return "Yes, and allow " + path + " for the session"
-		}
-	}
-	return "Yes, and allow " + dir + " and everything under it for the session"
+	return "Yes, and allow " + root + " and everything under it for the session"
 }
 
 func (m FSModel) fsAskModalView() string {

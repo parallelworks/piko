@@ -72,7 +72,7 @@ func (r *ToolRegistry) writeToolOutput(content string) (string, error) {
 		}
 		cleanupToolOutputs(outputDir, time.Now().Add(-toolOutputRetention))
 		if r.access != nil {
-			r.access.read.add(outputDir)
+			r.access.read.add(outputDir, true)
 		}
 		r.toolOutputDir = outputDir
 	}

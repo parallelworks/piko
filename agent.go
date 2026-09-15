@@ -240,7 +240,7 @@ type AgentConfig struct {
 	Workspace         string
 	Mode              permissions.Mode
 	AllowedTools      []string
-	AddDirs           []string // extra directories approved for outside-workspace reads
+	AddDirs           []string // extra directories the file tools may read, search, and edit without prompting
 	SessionId         string
 	DisableTools      bool // chat-only mode, no function calling
 	DisableTask       bool // omit the Task tool regardless of depth
@@ -340,25 +340,25 @@ func NewAgent(cfg AgentConfig) *Agent {
 		// discard a "whitelist this directory for the session" grant. The sets
 		// must be non-nil so every rebuilt registry shares the same instance.
 		approvedReadDirs:  cfg.approvedReadDirs,
-		approvedWriteDirs: newApprovedDirectories(nil),
+		approvedWriteDirs: newApprovedDirectories(approvedDirSet(cfg.AddDirs)),
 	}
 	if a.approvedReadDirs == nil {
 		a.approvedReadDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
 	} else {
 		for dir := range approvedDirSet(cfg.AddDirs) {
-			a.approvedReadDirs.add(dir)
+			a.approvedReadDirs.add(dir, true)
 		}
 	}
 	// The plan directory sits outside the workspace, so without this every plan
 	// write would raise an out-of-workspace confirmation the user never asked for.
 	if dir, err := PlanDir(); err == nil {
 		canon := canonicalizePath(dir)
-		a.approvedReadDirs.add(canon)
+		a.approvedReadDirs.add(canon, true)
 		// Writing there is the session root's: a child cannot leave plan mode, and
 		// pre-approving it would let one overwrite the plan under review with no
 		// prompt at all.
 		if cfg.SubagentDepth == 0 {
-			a.approvedWriteDirs.add(canon)
+			a.approvedWriteDirs.add(canon, true)
 		}
 	}
 	a.usage.SetContextLimit(defaultContextWindow, true)
@@ -3754,23 +3754,6 @@ func (e AgentStreamEvent) GetColor() string     { return e.Color }
 func (e AgentStreamEvent) GetAgentType() string { return e.AgentType }
 func (e AgentStreamEvent) GetInterim() bool     { return e.Interim }
 func (e AgentStreamEvent) GetStartLine() int    { return e.StartLine }
-
-// approvalRoot is what a file approval covers: the file's directory, so
-// sibling accesses don't re-prompt. Directly under the home directory (or a
-// path above it, or a filesystem root) the subtree would be nearly everything
-// the user owns, so the grant narrows to the file itself.
-func approvalRoot(path string) string {
-	dir := filepath.Dir(path)
-	if dir == filepath.Dir(dir) {
-		return path
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		if dir == home || strings.HasPrefix(home+string(filepath.Separator), dir+string(filepath.Separator)) {
-			return path
-		}
-	}
-	return dir
-}
 
 func (a *Agent) ApprovePathsFromCommand(command, reason string) {
 	tools := a.currentTools()
