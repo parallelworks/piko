@@ -23,6 +23,10 @@ import (
 	"golang.org/x/net/http2/hpack"
 )
 
+func goAwayError(lastStreamID uint32) error {
+	return http2.GoAwayError{LastStreamID: lastStreamID, ErrCode: http2.ErrCodeNo} //nolint:staticcheck // the transport still returns this on GOAWAY and x/net names no replacement
+}
+
 func TestIsTransientStreamError(t *testing.T) {
 	tests := []struct {
 		name string
@@ -34,8 +38,8 @@ func TestIsTransientStreamError(t *testing.T) {
 		{"context deadline", context.DeadlineExceeded, false},
 		{"opaque context cancel", &net.OpError{Op: "read", Err: errors.New("context canceled")}, false},
 		{"opaque context deadline", &net.OpError{Op: "read", Err: errors.New("context deadline exceeded")}, false},
-		{"goaway", http2.GoAwayError{LastStreamID: 63, ErrCode: http2.ErrCodeNo}, true},
-		{"wrapped goaway", fmt.Errorf("stream: %w", http2.GoAwayError{LastStreamID: 63}), true},
+		{"goaway", goAwayError(63), true},
+		{"wrapped goaway", fmt.Errorf("stream: %w", goAwayError(63)), true},
 		{"unexpected eof", io.ErrUnexpectedEOF, true},
 		{"wrapped unexpected eof", fmt.Errorf("read response body: %w", io.ErrUnexpectedEOF), true},
 		{"eof", io.EOF, true},
@@ -157,7 +161,7 @@ func TestCollectStreamWithRetryReplaysRetractedPartialToolCall(t *testing.T) {
 				Index:    &idx,
 				Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{"path":`},
 			}}}
-			ch <- streamEvent{Err: http2.GoAwayError{LastStreamID: 271, ErrCode: http2.ErrCodeNo}}
+			ch <- streamEvent{Err: goAwayError(271)}
 		} else {
 			ch <- streamEvent{Content: "recovered"}
 			ch <- streamEvent{Done: true}
@@ -205,7 +209,7 @@ func TestCollectStreamWithRetryStopsAfterPartialToolCall(t *testing.T) {
 			Index:    &idx,
 			Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{"path":`},
 		}}}
-		ch <- streamEvent{Err: http2.GoAwayError{LastStreamID: 271, ErrCode: http2.ErrCodeNo}}
+		ch <- streamEvent{Err: goAwayError(271)}
 		close(ch)
 		return ch
 	}, turnEmitter{}, &retryState)
