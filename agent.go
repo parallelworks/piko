@@ -123,8 +123,9 @@ type Agent struct {
 	mcpInitDone  chan struct{}                 // closed when the initial MCP connect round finishes; nil when no servers
 	mcpReadyOnce sync.Once                     // guards closing mcpInitDone exactly once
 
-	fileList     []string  // cached workspace file list for the @ picker
-	fileListOnce sync.Once // guards the one-time workspace walk
+	fileListMu sync.Mutex
+	fileList   []string  // cached workspace file list for the @ picker
+	fileListAt time.Time // when the last walk started; zero = never walked
 
 	onContent        func(string)      // callback for streaming text display
 	onStreamProgress func()            // every stream event, rendered or not; feeds a child's stall watchdog
@@ -4368,10 +4369,29 @@ func (a *Agent) SearchFiles(query string) []string {
 	if isPathLikeQuery(query) {
 		return listPathCompletions(query, a.workspace)
 	}
-	a.fileListOnce.Do(func() {
+	return RankFiles(a.workspaceFiles(), query, 12)
+}
+
+const fileListTTL = 5 * time.Second
+
+// A stale list is served as-is and rewalked in the background, so a keystroke
+// never blocks on a large tree; the query after the walk finishes sees new files.
+func (a *Agent) workspaceFiles() []string {
+	a.fileListMu.Lock()
+	defer a.fileListMu.Unlock()
+	if a.fileListAt.IsZero() {
+		a.fileListAt = time.Now()
 		a.fileList = ListWorkspaceFiles(a.workspace)
-	})
-	return RankFiles(a.fileList, query, 12)
+	} else if time.Since(a.fileListAt) > fileListTTL {
+		a.fileListAt = time.Now()
+		go func() {
+			files := ListWorkspaceFiles(a.workspace)
+			a.fileListMu.Lock()
+			a.fileList = files
+			a.fileListMu.Unlock()
+		}()
+	}
+	return a.fileList
 }
 
 func isPathLikeQuery(q string) bool {

@@ -680,6 +680,31 @@ func TestSearchFilesBrowsesParent(t *testing.T) {
 	}
 }
 
+func TestSearchFilesRefreshesStaleList(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "a.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{workspace: ws}
+	if got := a.SearchFiles(""); !slices.Contains(got, "a.txt") {
+		t.Fatalf("first query should walk the workspace, got %v", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(ws, "b.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.SearchFiles("b"); slices.Contains(got, "b.txt") {
+		t.Errorf("a query within the TTL is served from the cached list, got %v", got)
+	}
+
+	a.fileListMu.Lock()
+	a.fileListAt = a.fileListAt.Add(-fileListTTL)
+	a.fileListMu.Unlock()
+	waitFor(t, 2*time.Second, func() bool {
+		return slices.Contains(a.SearchFiles("b"), "b.txt")
+	}, "stale list was never refreshed with b.txt")
+}
+
 func TestMultimodalContent(t *testing.T) {
 	if got := multimodalContent("hi", nil); got != "hi" {
 		t.Errorf("no images should return the plain string, got %#v", got)
