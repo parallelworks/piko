@@ -2013,7 +2013,7 @@ func (m *FSModel) applyOverlays() {
 				if i == curLine {
 					on = reverseOn
 				}
-				out[i] = highlightRanges(out[i], m.searchRanges[i], on)
+				out[i] = highlightRanges(out[i], m.searchRanges[i], on, false)
 			}
 		}
 	}

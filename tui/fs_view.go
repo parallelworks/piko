@@ -755,10 +755,45 @@ func (m FSModel) inputView() string {
 		m.textarea.Placeholder = queuedPlaceholder
 	}
 	body := m.textarea.View()
+	// Empty skips the placeholder, which mentions /help.
+	composing := m.state != stateAskUser && m.textarea.Value() != "" && !isShellPrefix(m.textarea.Value())
+	if composing {
+		body = m.highlightInputCommands(body)
+	}
 	if m.selInput && m.selShown {
 		body = m.highlightInputSelection(body)
 	}
+	// After the selection, so a drag never paints the hint as selected.
+	if hint, ok := m.argumentHint(); ok && composing {
+		body = m.appendArgumentHint(body, hint)
+	}
 	return inputBoxView(m.width, body, m.inputAgent(), m.agent.SessionLabel())
+}
+
+func (m FSModel) highlightInputCommands(body string) string {
+	known := func(name string) bool {
+		_, ok := m.knownCommand(name)
+		return ok
+	}
+	rows := strings.Split(body, "\n")
+	for i, row := range rows {
+		if ranges := slashTokenRanges(ansi.Strip(row), known); len(ranges) > 0 {
+			rows[i] = highlightRanges(row, ranges, slashCmdOn, true)
+		}
+	}
+	return strings.Join(rows, "\n")
+}
+
+func (m FSModel) appendArgumentHint(body, hint string) string {
+	value := m.textarea.Value()
+	col := inputPromptWidth + ansi.StringWidth(value) + 1 // past the caret cell
+	sep := " "
+	if strings.HasSuffix(value, " ") {
+		sep = ""
+	}
+	rows := strings.Split(body, "\n")
+	rows[0] = ansi.Truncate(ansi.Truncate(rows[0], col, "")+sgrReset+sep+dimStyle.Render(hint), m.width, "")
+	return strings.Join(rows, "\n")
 }
 
 func (m FSModel) inputAgent() *agentSession {

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 
@@ -118,5 +119,142 @@ func TestInputBoxViewSessionNameChipFits(t *testing.T) {
 	top, _, _ = strings.Cut(inputBoxView(40, "> hi", nil, "Lease\x07\x1b[31m takeover"), "\n")
 	if stripped := ansi.Strip(top); !strings.HasSuffix(stripped, "─ Lease[31m takeover ─") {
 		t.Errorf("control characters should be stripped from the label: %q", stripped)
+	}
+}
+
+func slashHighlightFS(t *testing.T, providerUsage bool) FSModel {
+	t.Helper()
+	agent := &stubAgent{mode: "accept-edits", providerUsage: providerUsage}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: []SlashCommandInfo{
+		{Name: "model", Usage: "/model [model-name]"},
+		{Name: "clear", Usage: "/clear"},
+		{Name: "usage", Usage: "/usage"},
+	}})
+	return sizedFS(t, m, 60, 20)
+}
+
+func inputRows(m FSModel) []string {
+	rows := strings.Split(m.inputView(), "\n")
+	return rows[1 : len(rows)-1]
+}
+
+func TestInputHighlightsKnownSlashCommand(t *testing.T) {
+	cases := []struct {
+		value   string
+		painted string // expected right after slashCmdOn, "" for no highlight
+	}{
+		{"/mod", ""},
+		{"/model", "/model"},
+		{"/model sonnet", "/model" + sgrReset + " sonnet"},
+		{"use /clear now", "/clear" + sgrReset + " now"},
+	}
+	for _, tc := range cases {
+		m := slashHighlightFS(t, false)
+		m.textarea.SetValue(tc.value)
+		row := inputRows(m)[0]
+		switch {
+		case tc.painted == "" && strings.Contains(row, slashCmdOn):
+			t.Errorf("%q: unknown command was painted:\n%q", tc.value, row)
+		case tc.painted != "" && !strings.Contains(row, slashCmdOn+tc.painted):
+			t.Errorf("%q: want %q painted:\n%q", tc.value, tc.painted, row)
+		}
+	}
+}
+
+func TestInputSlashHighlightHonorsUsageGate(t *testing.T) {
+	for _, available := range []bool{false, true} {
+		m := slashHighlightFS(t, available)
+		m.textarea.SetValue("/usage")
+		if got := strings.Contains(inputRows(m)[0], slashCmdOn+"/usage"); got != available {
+			t.Errorf("providerUsage=%v: /usage painted = %v", available, got)
+		}
+	}
+}
+
+func TestInputSlashHighlightKeepsCaretVisible(t *testing.T) {
+	cases := []struct {
+		col  int
+		want string // the caret cell
+	}{
+		{0, "/"},
+		{3, "d"},
+	}
+	for _, tc := range cases {
+		m := slashHighlightFS(t, false)
+		m.textarea.SetValue("/model")
+		m.textarea.SetCursorColumn(tc.col)
+		row := inputRows(m)[0]
+		caret := regexp.MustCompile("\x1b\\[7[;0-9]*m").FindString(row)
+		if caret == "" {
+			t.Fatalf("column %d: caret's reverse SGR was dropped:\n%q", tc.col, row)
+		}
+		if !strings.Contains(row, caret+slashCmdOn+tc.want) {
+			t.Errorf("column %d: token color does not wrap the caret:\n%q", tc.col, row)
+		}
+	}
+}
+
+func TestInputArgumentHint(t *testing.T) {
+	cases := []struct {
+		value string
+		want  string // stripped first row, trailing padding trimmed
+	}{
+		{"/model", "> /model  [model-name]"},
+		{"/model ", "> /model  [model-name]"},
+		{"/model x", "> /model x"},
+		{"/model x ", "> /model x  [model-name]"},
+		{"/clear", "> /clear"},
+		{"/mod", "> /mod"},
+		{"/model\nx", "> /model"},
+	}
+	for _, tc := range cases {
+		m := slashHighlightFS(t, false)
+		m.textarea.SetValue(tc.value)
+		if got := strings.TrimRight(ansi.Strip(inputRows(m)[0]), " "); got != tc.want {
+			t.Errorf("%q: row = %q, want %q", tc.value, got, tc.want)
+		}
+	}
+}
+
+func TestInputArgumentHintTruncatesToWidth(t *testing.T) {
+	m := slashHighlightFS(t, false)
+	m.commands = []SlashCommandInfo{{Name: "model", Usage: "/model " + strings.Repeat("x", 200)}}
+	m.textarea.SetValue("/model")
+	row := inputRows(m)[0]
+	if w := ansi.StringWidth(row); w != m.width {
+		t.Errorf("row width = %d, want %d:\n%q", w, m.width, ansi.Strip(row))
+	}
+	if !strings.HasSuffix(ansi.Strip(row), "xxx") {
+		t.Errorf("hint missing from row: %q", ansi.Strip(row))
+	}
+}
+
+func TestInputSlashHighlightSkipsNonCommands(t *testing.T) {
+	cases := []struct {
+		value string
+		state agentState
+	}{
+		{"/model", stateAskUser},
+		{"!ls /model", stateReady},
+	}
+	for _, tc := range cases {
+		m := slashHighlightFS(t, false)
+		m.state = tc.state
+		m.textarea.SetValue(tc.value)
+		if row := inputRows(m)[0]; strings.Contains(row, slashCmdOn) || strings.Contains(row, "[model-name]") {
+			t.Errorf("%q in state %v was treated as a command:\n%q", tc.value, tc.state, row)
+		}
+	}
+}
+
+func TestInputArgumentHintStaysOutOfSelection(t *testing.T) {
+	m := slashHighlightFS(t, false)
+	m.textarea.SetValue("/model")
+	m.selInput, m.selShown = true, true
+	m.selAnchor, m.selCursor = cell{}, cell{col: 40}
+	m.selText = selectionTextLines(m.inputContentLines(), m.selAnchor, m.selCursor)
+	row := inputRows(m)[0]
+	if !strings.Contains(row, dimStyle.Render("[model-name]")) {
+		t.Errorf("hint was painted as selected text:\n%q", row)
 	}
 }

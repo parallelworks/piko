@@ -1445,7 +1445,7 @@ func TestFSHighlightUniformOverStyledSpan(t *testing.T) {
 	// A line with an inline-code span (its own fg color) fully highlighted.
 	code := "\x1b[38;5;117m"
 	line := "call " + code + "TodoWrite" + sgrReset + " now"
-	out := highlightRanges(line, [][2]int{{0, ansi.StringWidth(ansi.Strip(line))}}, reverseOn)
+	out := highlightRanges(line, [][2]int{{0, ansi.StringWidth(ansi.Strip(line))}}, reverseOn, false)
 
 	if !strings.Contains(out, reverseOn) {
 		t.Error("expected reverse-video highlight")
@@ -1465,12 +1465,34 @@ func TestFSHighlightRestoresStyleAfterRange(t *testing.T) {
 	// Highlight only the first word; the colored span after must keep its color.
 	code := "\x1b[38;5;117m"
 	line := "hi " + code + "code" + sgrReset
-	out := highlightRanges(line, [][2]int{{0, 2}}, reverseOn)
+	out := highlightRanges(line, [][2]int{{0, 2}}, reverseOn, false)
 	if !strings.Contains(out, code) {
 		t.Errorf("color outside the highlight was dropped:\n%q", out)
 	}
 	if got := ansi.Strip(out); got != "hi code" {
 		t.Errorf("text altered: %q", got)
+	}
+}
+
+func TestSlashTokenRanges(t *testing.T) {
+	known := func(name string) bool { return name == "model" || name == "clear" }
+	cases := []struct {
+		plain string
+		want  [][2]int
+	}{
+		{"> /model", [][2]int{{2, 8}}},
+		{"> /mod", nil},
+		{"> use /clear now", [][2]int{{6, 12}}},
+		{"> /model.", [][2]int{{2, 8}}},
+		{"> /model /clear", [][2]int{{2, 8}, {9, 15}}},
+		{"> 日本 /model", [][2]int{{7, 13}}},
+		{"> /usr/local", nil},
+		{"> x/model", nil},
+	}
+	for _, tc := range cases {
+		if got := slashTokenRanges(tc.plain, known); !slices.Equal(got, tc.want) {
+			t.Errorf("slashTokenRanges(%q) = %v, want %v", tc.plain, got, tc.want)
+		}
 	}
 }
 

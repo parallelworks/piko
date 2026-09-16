@@ -9,8 +9,9 @@ import (
 
 const (
 	sgrReset    = "\x1b[0m"
-	reverseOn   = "\x1b[7m" // current search match / active selection
-	underlineOn = "\x1b[4m" // other (non-current) search matches
+	reverseOn   = "\x1b[7m"  // current search match / active selection
+	underlineOn = "\x1b[4m"  // other (non-current) search matches
+	slashCmdOn  = "\x1b[94m" // slash command name, the palette's color 12
 )
 
 // highlightRanges paints the given display-column ranges of a styled line with
@@ -19,8 +20,9 @@ const (
 // diff line) is marked the same as surrounding text instead of showing a
 // mismatched block. The pre-range styling is tracked and restored when the range
 // ends, and escape sequences outside ranges (plus OSC 8 links everywhere) are
-// preserved.
-func highlightRanges(styled string, ranges [][2]int, on string) string {
+// preserved. keepInner instead writes the range's own sequences through and
+// re-applies `on` after each, so a caret anywhere in it keeps its reverse video.
+func highlightRanges(styled string, ranges [][2]int, on string, keepInner bool) string {
 	if len(ranges) == 0 {
 		return styled
 	}
@@ -33,7 +35,11 @@ func highlightRanges(styled string, ranges [][2]int, on string) string {
 	emit := func(seg string, w int) {
 		want := colInRanges(col, ranges)
 		if want && !inHi {
-			b.WriteString(sgrReset + on)
+			enter := ""
+			if keepInner {
+				enter = curSGR // a caret opened on the range's first cell
+			}
+			b.WriteString(sgrReset + enter + on)
 			inHi = true
 		} else if !want && inHi {
 			b.WriteString(sgrReset + curSGR)
@@ -56,6 +62,8 @@ func highlightRanges(styled string, ranges [][2]int, on string) string {
 				}
 				if !inHi {
 					b.WriteString(seq)
+				} else if keepInner {
+					b.WriteString(seq + on)
 				}
 			default:
 				b.WriteString(seq) // OSC 8 hyperlinks and other non-SGR escapes
@@ -121,7 +129,7 @@ func paintSelection(lines []string, a, b cell, colOff int, widthAt func(row int)
 			end = min(b.col+colOff, widthAt(row))
 		}
 		if end > start {
-			lines[row] = highlightRanges(lines[row], [][2]int{{start, end}}, reverseOn)
+			lines[row] = highlightRanges(lines[row], [][2]int{{start, end}}, reverseOn, false)
 		}
 	}
 }
@@ -200,6 +208,25 @@ func matchRanges(plain, lowerQuery string) [][2]int {
 		ce := cs + ansi.StringWidth(lower[bs:be])
 		out = append(out, [2]int{cs, ce})
 		from = be
+	}
+	return out
+}
+
+// plain must be ANSI-free; trailing dots are punctuation, not part of the name.
+func slashTokenRanges(plain string, known func(string) bool) [][2]int {
+	var out [][2]int
+	for _, loc := range slashCommandPattern.FindAllStringIndex(plain, -1) {
+		match := plain[loc[0]:loc[1]]
+		if strings.HasSuffix(match, "/") {
+			continue
+		}
+		bs := loc[0] + strings.Index(match, "/")
+		be := len(strings.TrimRight(plain[:loc[1]], "."))
+		if !known(plain[bs+1 : be]) {
+			continue
+		}
+		cs := ansi.StringWidth(plain[:bs])
+		out = append(out, [2]int{cs, cs + ansi.StringWidth(plain[bs:be])})
 	}
 	return out
 }

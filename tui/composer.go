@@ -341,13 +341,38 @@ func (c *composer) historyNext() bool {
 // filteredCommands returns the commands whose name prefix-matches the partial
 // slash command currently typed.
 func (c composer) filteredCommands() []SlashCommandInfo {
-	commands := filterCommands(c.commands, c.textarea.Value())
-	if c.agent.ProviderUsageAvailable() {
-		return commands
+	return slices.DeleteFunc(filterCommands(c.commands, c.textarea.Value()), c.commandHidden)
+}
+
+func (c composer) commandHidden(cmd SlashCommandInfo) bool {
+	return cmd.Name == "usage" && !c.agent.ProviderUsageAvailable()
+}
+
+func (c composer) knownCommand(name string) (SlashCommandInfo, bool) {
+	for _, cmd := range c.commands {
+		if cmd.Name == name && !c.commandHidden(cmd) {
+			return cmd, true
+		}
 	}
-	return slices.DeleteFunc(commands, func(command SlashCommandInfo) bool {
-		return command.Name == "usage"
-	})
+	return SlashCommandInfo{}, false
+}
+
+// Shown until an argument is typed, and again after a trailing space, as in Claude Code.
+func (c composer) argumentHint() (string, bool) {
+	value := c.textarea.Value()
+	if !strings.HasPrefix(value, "/") || strings.Contains(value, "\n") || c.textarea.LineInfo().Height != 1 {
+		return "", false
+	}
+	if strings.ContainsAny(strings.TrimSpace(value), " \t") && !strings.HasSuffix(value, " ") {
+		return "", false
+	}
+	name, _, _ := SplitSlashInvocation(value)
+	cmd, ok := c.knownCommand(name)
+	if !ok {
+		return "", false
+	}
+	hint := strings.TrimSpace(strings.TrimPrefix(cmd.Usage, "/"+name))
+	return hint, hint != ""
 }
 
 // insertPaletteSelection replaces the trailing slash token with the chosen
