@@ -15,6 +15,9 @@ type UsageTracker struct {
 	mu                sync.Mutex
 	TotalInputTokens  int64
 	TotalOutputTokens int64
+	// TotalCachedTokens is the share of TotalInputTokens the provider served
+	// from its prompt cache, priced at the model's cached rate.
+	TotalCachedTokens int64
 	// LastInputTokens is the live context-window size (drops after compaction, unlike the cumulative total).
 	LastInputTokens    int64
 	lastInputEstimated bool
@@ -38,12 +41,21 @@ type UsageTracker struct {
 	rollup *UsageTracker
 }
 
-type modelTokens struct{ in, out int64 }
+type modelTokens struct{ in, out, cached int64 }
 
 // ModelPricing holds a model's USD-per-token rates as configured on the platform.
 type ModelPricing struct {
 	InputPerToken  float64
 	OutputPerToken float64
+	// CachedInputPerToken prices cached prompt tokens; 0 means the input rate.
+	CachedInputPerToken float64
+}
+
+func cachedTokens(usage *parallelworks.Usage) int64 {
+	if usage == nil || usage.PromptTokensDetails == nil {
+		return 0
+	}
+	return min(max(usage.PromptTokensDetails.CachedTokens, 0), usage.PromptTokens)
 }
 
 // SetPricing installs the per-model rates resolved from the platform.
@@ -101,6 +113,7 @@ func (u *UsageTracker) Reset() {
 	defer u.mu.Unlock()
 	u.TotalInputTokens = 0
 	u.TotalOutputTokens = 0
+	u.TotalCachedTokens = 0
 	u.LastInputTokens = 0
 	u.lastInputEstimated = false
 	u.totalsEstimated = false
@@ -160,8 +173,10 @@ func (u *UsageTracker) addUsage(model string, usage *parallelworks.Usage, update
 // and the turn count are deliberately not touched here: a rolled-up child turn
 // must not overwrite the parent's most-recent window nor count as a session turn.
 func (u *UsageTracker) add(model string, usage *parallelworks.Usage) {
+	cached := cachedTokens(usage)
 	u.TotalInputTokens += usage.PromptTokens
 	u.TotalOutputTokens += usage.CompletionTokens
+	u.TotalCachedTokens += cached
 	if u.byModel == nil {
 		u.byModel = map[string]*modelTokens{}
 	}
@@ -172,6 +187,7 @@ func (u *UsageTracker) add(model string, usage *parallelworks.Usage) {
 	}
 	mt.in += usage.PromptTokens
 	mt.out += usage.CompletionTokens
+	mt.cached += cached
 }
 
 // SetRollup mirrors every future AddUsage into parent, so a subagent's spend —
@@ -214,7 +230,12 @@ func (u *UsageTracker) EstimateCost() float64 {
 		if !ok {
 			continue
 		}
-		cost += float64(mt.in) * pricing.InputPerToken
+		cachedRate := pricing.InputPerToken
+		if pricing.CachedInputPerToken > 0 {
+			cachedRate = pricing.CachedInputPerToken
+		}
+		cost += float64(mt.in-mt.cached) * pricing.InputPerToken
+		cost += float64(mt.cached) * cachedRate
 		cost += float64(mt.out) * pricing.OutputPerToken
 	}
 	return cost
@@ -230,9 +251,16 @@ func (u *UsageTracker) Summary() string {
 	if estimated {
 		prefix = "~"
 	}
+	u.mu.Lock()
+	cached := u.TotalCachedTokens
+	u.mu.Unlock()
 	var b strings.Builder
 	fmt.Fprintf(&b, "Token Usage:\n")
-	fmt.Fprintf(&b, "  Input:  %s%s tokens\n", prefix, formatTokens(in))
+	if cached > 0 {
+		fmt.Fprintf(&b, "  Input:  %s%s tokens (%s served from the prompt cache)\n", prefix, formatTokens(in), formatTokens(cached))
+	} else {
+		fmt.Fprintf(&b, "  Input:  %s%s tokens\n", prefix, formatTokens(in))
+	}
 	fmt.Fprintf(&b, "  Output: %s%s tokens\n", prefix, formatTokens(out))
 	fmt.Fprintf(&b, "  Turns: %d\n", turns)
 
@@ -243,10 +271,28 @@ func (u *UsageTracker) Summary() string {
 	return b.String()
 }
 
-// StatusLine returns a compact one-line summary: live context size (what compaction shrinks), total, and estimated cost.
-func (u *UsageTracker) StatusLine() string {
+// TokensLine is the cumulative count for /status: input, its cached share,
+// and output. It is kept off the status bar, where a session-long sum reads as
+// a size and alarms for nothing.
+func (u *UsageTracker) TokensLine() string {
 	in, out, _ := u.snapshot()
-	total := in + out
+	u.mu.Lock()
+	cached := u.TotalCachedTokens
+	estimated := u.totalsEstimated
+	u.mu.Unlock()
+	prefix := ""
+	if estimated {
+		prefix = "~"
+	}
+	line := fmt.Sprintf("%s%s in", prefix, formatTokens(in))
+	if cached > 0 {
+		line += fmt.Sprintf(" (%s cached)", formatTokens(cached))
+	}
+	return line + fmt.Sprintf(" · %s%s out", prefix, formatTokens(out))
+}
+
+// StatusLine returns a compact one-line summary: live context size (what compaction shrinks) and estimated cost.
+func (u *UsageTracker) StatusLine() string {
 	live := u.LiveContextTokens()
 	cost := u.EstimateCost()
 
@@ -257,7 +303,6 @@ func (u *UsageTracker) StatusLine() string {
 		limit, limitEstimated = u.contextCap, false // a typed cap is exact even when the window is a guess
 	}
 	liveEstimated := u.lastInputEstimated
-	totalsEstimated := u.totalsEstimated
 	u.mu.Unlock()
 	liveText := formatTokens(live)
 	if liveEstimated {
@@ -272,14 +317,10 @@ func (u *UsageTracker) StatusLine() string {
 		ctx = fmt.Sprintf("%s/%s ctx", liveText, limitText)
 	}
 
-	totalText := formatTokens(total)
-	if totalsEstimated {
-		totalText = "~" + totalText
-	}
 	if cost > 0.001 {
-		return fmt.Sprintf("%s · %s total (~$%.4f)", ctx, totalText, cost)
+		return fmt.Sprintf("%s · ~$%.4f", ctx, cost)
 	}
-	return fmt.Sprintf("%s · %s total", ctx, totalText)
+	return ctx
 }
 
 func formatTokens(n int64) string {

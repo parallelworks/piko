@@ -3177,15 +3177,18 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 		if m.UsageNotSupported != nil && *m.UsageNotSupported {
 			continue
 		}
-		var in, out float64
+		var in, out, cached float64
 		if m.InputRate != nil {
 			in = *m.InputRate
 		}
 		if m.OutputRate != nil {
 			out = *m.OutputRate
 		}
+		if m.CachedInputRate != nil {
+			cached = *m.CachedInputRate
+		}
 		if in > 0 || out > 0 {
-			pricing[m.ID] = ModelPricing{InputPerToken: in, OutputPerToken: out}
+			pricing[m.ID] = ModelPricing{InputPerToken: in, OutputPerToken: out, CachedInputPerToken: cached}
 		}
 	}
 	a.usage.SetPricing(pricing)

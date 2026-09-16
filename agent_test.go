@@ -1707,8 +1707,11 @@ func TestRunTurnEstimatesUsageWhenProviderOmitsIt(t *testing.T) {
 		t.Errorf("missing provider usage should be estimated, got input/output/live %d/%d/%d",
 			in, out, agent.usage.LiveContextTokens())
 	}
-	if line := agent.usage.StatusLine(); !strings.HasPrefix(line, "~") || !strings.Contains(line, "· ~") {
-		t.Errorf("locally estimated live and total usage should be labeled, got %q", line)
+	if line := agent.usage.StatusLine(); !strings.HasPrefix(line, "~") {
+		t.Errorf("locally estimated live context should be labeled, got %q", line)
+	}
+	if line := agent.usage.TokensLine(); !strings.HasPrefix(line, "~") || !strings.Contains(line, "· ~") {
+		t.Errorf("locally estimated totals should be labeled, got %q", line)
 	}
 }
 

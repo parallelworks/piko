@@ -56,6 +56,34 @@ func TestUsageTracker(t *testing.T) {
 	}
 }
 
+// Cached prompt tokens are counted apart and priced at the model's cached rate,
+// falling back to the input rate when the platform has none.
+func TestUsageTrackerPricesCachedTokens(t *testing.T) {
+	tracker := &UsageTracker{}
+	tracker.AddUsage("sonnet", &parallelworks.Usage{
+		PromptTokens:        1000,
+		CompletionTokens:    100,
+		PromptTokensDetails: &parallelworks.PromptTokensDetails{CachedTokens: 800},
+	})
+	if tracker.TotalCachedTokens != 800 {
+		t.Fatalf("TotalCachedTokens = %d, want 800", tracker.TotalCachedTokens)
+	}
+	tracker.SetPricing(map[string]ModelPricing{"sonnet": {InputPerToken: 1, OutputPerToken: 10}})
+	if got := tracker.EstimateCost(); got != 2000 {
+		t.Errorf("cost without a cached rate = %v, want 2000 (all input at the input rate)", got)
+	}
+	tracker.SetPricing(map[string]ModelPricing{"sonnet": {InputPerToken: 1, OutputPerToken: 10, CachedInputPerToken: 0.1}})
+	if got := tracker.EstimateCost(); got != 200+80+1000 {
+		t.Errorf("cost with a cached rate = %v, want 1280", got)
+	}
+	if line := tracker.TokensLine(); line != "1.0K in (800 cached) · 100 out" {
+		t.Errorf("tokens line = %q", line)
+	}
+	if summary := tracker.Summary(); !strings.Contains(summary, "(800 served from the prompt cache)") {
+		t.Errorf("summary does not show the cached share: %q", summary)
+	}
+}
+
 // Cost is priced per-model from platform rates: a model with no rate (custom or
 // session provider) contributes no fabricated cost.
 func TestUsageTrackerUnknownModelNoCost(t *testing.T) {
@@ -132,16 +160,22 @@ func TestAuxiliaryUsageDoesNotReplaceLiveContext(t *testing.T) {
 func TestEstimatedUsageIsLabeledAndExactUsageRestoresLivePrecision(t *testing.T) {
 	tracker := &UsageTracker{}
 	tracker.AddEstimatedUsage("model", &parallelworks.Usage{PromptTokens: 5_000, CompletionTokens: 500})
-	if line := tracker.StatusLine(); !strings.HasPrefix(line, "~5.5K ctx · ~5.5K total") {
+	if line := tracker.StatusLine(); !strings.HasPrefix(line, "~5.5K ctx") {
 		t.Errorf("estimated usage is not labeled in the status line: %q", line)
+	}
+	if line := tracker.TokensLine(); !strings.HasPrefix(line, "~5.0K in · ~500 out") {
+		t.Errorf("estimated usage is not labeled in the tokens line: %q", line)
 	}
 	if summary := tracker.Summary(); !strings.Contains(summary, "Input:  ~5.0K") {
 		t.Errorf("estimated usage is not labeled in the summary: %q", summary)
 	}
 
 	tracker.AddUsage("model", &parallelworks.Usage{PromptTokens: 6_000, CompletionTokens: 600})
-	if line := tracker.StatusLine(); !strings.HasPrefix(line, "6.6K ctx · ~12.1K total") {
-		t.Errorf("exact follow-up should restore live precision but retain mixed-total estimate: %q", line)
+	if line := tracker.StatusLine(); !strings.HasPrefix(line, "6.6K ctx") || strings.Contains(line, "total") {
+		t.Errorf("exact follow-up should restore live precision and show no session total: %q", line)
+	}
+	if line := tracker.TokensLine(); !strings.HasPrefix(line, "~11.0K in") {
+		t.Errorf("mixed totals should stay labeled as estimated in the tokens line: %q", line)
 	}
 }
 
@@ -157,7 +191,10 @@ func TestStatusLineShowsLiveContext(t *testing.T) {
 	if !strings.Contains(line, "5.5K ctx") {
 		t.Errorf("status line should lead with live context 5.5K ctx, got %q", line)
 	}
-	if !strings.Contains(line, "126.5K total") {
+	if tokens := u.TokensLine(); !strings.Contains(tokens, "125.0K in · 1.5K out") {
+		t.Errorf("tokens line should carry the cumulative count, got %q", tokens)
+	}
+	if strings.Contains(line, "total") {
 		t.Errorf("status line should show cumulative 126.5K total, got %q", line)
 	}
 }
