@@ -99,6 +99,12 @@ type sessionIdPath struct {
 	Id string `path:"id"`
 }
 
+// The path param is spelled out: huma drops params on an unexported embed.
+type interruptInput struct {
+	Id   string                     `path:"id"`
+	Body serverapi.InterruptRequest `required:"false"`
+}
+
 func (s *appServer) registerRoutes(api huma.API) {
 	huma.Get(api, "/v1/status", func(ctx context.Context, _ *struct{}) (*statusOutput, error) {
 		s.mu.Lock()
@@ -244,7 +250,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return nil, mapSessionErr(errSessionClosed)
 	})
 
-	huma.Post(api, "/v1/sessions/{id}/interrupt", func(ctx context.Context, input *sessionIdPath) (*struct{}, error) {
+	huma.Post(api, "/v1/sessions/{id}/interrupt", func(ctx context.Context, input *interruptInput) (*struct{}, error) {
 		ls := s.get(input.Id)
 		if ls == nil {
 			return nil, huma.Error404NotFound("session is not live")
@@ -257,7 +263,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		// turn ends normally and relays that here, so reading an interrupt as
 		// "the user wants the goal stopped" paused every goal after its first turn.
 		// Pausing is asked for through /goal.
-		ls.interrupt()
+		ls.interruptTurn(input.Body.TurnId)
 		return &struct{}{}, nil
 	})
 

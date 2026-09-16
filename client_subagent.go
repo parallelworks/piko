@@ -33,7 +33,7 @@ func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, _ ...
 		return ch
 	}
 	pump.bindTurn(resp.TurnId, c.subId, ch)
-	go r.relayInterrupt(ctx, c.subId)
+	go r.relayInterrupt(ctx, c.subId, "")
 	return ch
 }
 

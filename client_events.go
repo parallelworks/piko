@@ -331,7 +331,7 @@ func (p *eventPump) routeTurnEvent(ev serverapi.StreamEvent) {
 		r.sendUI(tui.TurnStartedMsg{
 			Session: tui.RootSessionID,
 			Events:  turn.ch,
-			Cancel:  func() { _ = r.conn.interrupt(r.ctx, r.currentSession()) },
+			Cancel:  func() { _ = r.conn.interrupt(r.ctx, r.currentSession(), ev.TurnId) },
 		})
 		p.deliver(turnId, turn, ev)
 		return
@@ -367,7 +367,7 @@ func (p *eventPump) echoForeignMessage(ev serverapi.StreamEvent) {
 	r.sendUI(tui.TurnStartedMsg{
 		Session: tui.RootSessionID,
 		Events:  turn.ch,
-		Cancel:  func() { _ = r.conn.interrupt(r.ctx, r.currentSession()) },
+		Cancel:  func() { _ = r.conn.interrupt(r.ctx, r.currentSession(), ev.TurnId) },
 	})
 }
 

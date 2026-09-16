@@ -728,7 +728,7 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 		if goalStanding {
 			_, _ = conn.goalCommand(relayCtx, id, "pause", "")
 		}
-		_ = conn.interrupt(relayCtx, id)
+		_ = conn.interrupt(relayCtx, id, "")
 	})
 	defer interruptOnce()
 

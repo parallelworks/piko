@@ -1121,3 +1121,42 @@ func TestClientRunnerSubagentSeesChildrenSpawnedAfterListing(t *testing.T) {
 		t.Fatal("an unknown child must have no runner")
 	}
 }
+
+// A turn cancelled before the agent runs must still end for its watchers,
+// and a turn cancelled while it runs must still deliver its terminal event.
+func TestCancelledTurnStillEndsForWatchers(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ls.mu.Lock()
+	ls.turnActive = true
+	ls.turnId = "tn-early"
+	ls.mu.Unlock()
+	ls.pumpTurn(ctx, cancel, turnPrompt{turnId: "tn-early"})
+	ls.mu.Lock()
+	last := ls.events[len(ls.events)-1]
+	ls.mu.Unlock()
+	if last.Type != "done" || last.TurnId != "tn-early" {
+		t.Fatalf("last event = %+v, want a done for tn-early", last)
+	}
+	if got := ls.status(); got != serverapi.SessionStatusIdle {
+		t.Fatalf("status = %q, want idle", got)
+	}
+
+	for range 20 {
+		cancelledCtx, cancelRun := context.WithCancel(t.Context())
+		cancelRun()
+		terminal := false
+		for msg := range ls.agent.RunTurnStreaming(cancelledCtx, "hi") {
+			if ev, ok := msg.(AgentStreamEvent); ok && (ev.Type == "done" || ev.Type == "error") {
+				terminal = true
+			}
+		}
+		if !terminal {
+			t.Fatal("a cancelled turn delivered no terminal event")
+		}
+	}
+}

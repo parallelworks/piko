@@ -348,13 +348,15 @@ func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, imag
 	pump.bindTurn(resp.TurnId, "", ch)
 	// The TUI cancels the turn context to interrupt; no local turn goroutine
 	// watches it, so relay the cancellation to the daemon.
-	go r.relayInterrupt(ctx, "")
+	go r.relayInterrupt(ctx, "", resp.TurnId)
 	return ch
 }
 
 // relayInterrupt turns a cancelled turn context into the daemon interrupt (or
-// subagent stop) the TUI expects it to mean.
-func (r *ClientRunner) relayInterrupt(ctx context.Context, subId string) {
+// subagent stop) the TUI expects it to mean. The TUI also cancels the context
+// once a turn ends, so the relay names the turn: by then the daemon can be on
+// the next queued one.
+func (r *ClientRunner) relayInterrupt(ctx context.Context, subId, turnId string) {
 	select {
 	case <-ctx.Done():
 		if r.ctx.Err() != nil {
@@ -364,7 +366,7 @@ func (r *ClientRunner) relayInterrupt(ctx context.Context, subId string) {
 			_ = r.conn.subagentStop(r.ctx, r.currentSession(), subId)
 			return
 		}
-		_ = r.conn.interrupt(r.ctx, r.currentSession())
+		_ = r.conn.interrupt(r.ctx, r.currentSession(), turnId)
 	case <-r.ctx.Done():
 	}
 }

@@ -267,6 +267,9 @@ type liveSession struct {
 	mu         sync.Mutex
 	turnCancel context.CancelFunc
 	turnActive bool
+	// turnId names the running turn, so an interrupt aimed at an earlier turn
+	// can be told apart from one aimed at this one.
+	turnId string
 	// pumps counts live turn pumps. The agent releases its turn slot when the
 	// event channel closes, but the pump keeps running past that to release the
 	// slot and emit the boundary state event, which reads settings off disk.
@@ -1299,6 +1302,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	turnCtx, cancel := context.WithCancel(ls.ctx)
 	ls.turnCancel = cancel
 	ls.turnActive = true
+	ls.turnId = p.turnId
 	// Counted under the session lock, which claimClose also takes, so a teardown
 	// either wins and no pump starts or loses and waits for this one. A pump that
 	// chains the next queued turn registers it before returning, so the count
@@ -1327,6 +1331,9 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelFunc, 
 	text := p.value(ctx)
 	ch := ls.beginTurnStream(ctx, text, p.images)
 	if ch == nil {
+		// Cancelled before the agent ran: watchers saw the turn start and need
+		// to see it end, or they show it running for good.
+		ls.emit(serverapi.StreamEvent{Type: "done", TurnId: p.turnId})
 		return
 	}
 	for msg := range ch {
@@ -1356,6 +1363,7 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, images 
 	defer ls.mu.Unlock()
 	if ls.closed || ctx.Err() != nil {
 		ls.turnCancel = nil
+		ls.turnId = ""
 		if !ls.closed && len(ls.queued) > 0 {
 			next := ls.queued[0]
 			ls.queued = ls.queued[1:]
@@ -1376,6 +1384,7 @@ func (ls *liveSession) finishTurn() {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	ls.turnCancel = nil
+	ls.turnId = ""
 	if len(ls.queued) > 0 && !ls.closed {
 		next := ls.queued[0]
 		ls.queued = ls.queued[1:]
@@ -2008,6 +2017,21 @@ func (ls *liveSession) status() string {
 
 func (ls *liveSession) interrupt() {
 	ls.stopWork(false, false)
+}
+
+// interruptTurn is interrupt aimed at one turn. A client relays the end of a
+// turn it watched as an interrupt, and by then a queued turn can be running;
+// naming the turn keeps that relay from stopping the wrong one.
+func (ls *liveSession) interruptTurn(turnId string) {
+	if turnId != "" {
+		ls.mu.Lock()
+		stale := ls.turnId != turnId
+		ls.mu.Unlock()
+		if stale {
+			return
+		}
+	}
+	ls.interrupt()
 }
 
 // stopWork cancels the turn, drops the queue, and resolves approvals. all

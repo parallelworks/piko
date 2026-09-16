@@ -3530,6 +3530,15 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 		}
 		defer func() { a.tools.onToolUpdate = nil }()
 		send := func(ev AgentStreamEvent) bool {
+			// Room in the buffer means delivery, cancelled or not: a select
+			// with both cases ready picks at random, which dropped the terminal
+			// event of an interrupted turn half the time and left every watcher
+			// showing it running.
+			select {
+			case ch <- ev:
+				return true
+			default:
+			}
 			select {
 			case ch <- ev:
 				return true

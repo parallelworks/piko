@@ -211,8 +211,8 @@ func (c *daemonConn) sendMessage(ctx context.Context, id string, req serverapi.M
 	return &out, nil
 }
 
-func (c *daemonConn) interrupt(ctx context.Context, id string) error {
-	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/interrupt", nil, nil)
+func (c *daemonConn) interrupt(ctx context.Context, id, turnId string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/interrupt", serverapi.InterruptRequest{TurnId: turnId}, nil)
 }
 
 func (c *daemonConn) rename(ctx context.Context, id, name string) error {

@@ -1875,3 +1875,28 @@ func awaitState(t *testing.T, events <-chan serverapi.StreamEvent) serverapi.Ses
 		}
 	}
 }
+
+// A client relays the end of the turn it watched as an interrupt, and by then
+// the daemon can be running the next queued turn; naming the turn keeps the
+// relay from stopping the wrong one.
+func TestInterruptScopedToTurn(t *testing.T) {
+	s, _ := newTestServer(t)
+	cancelled := false
+	ls := &liveSession{
+		id:         "20240101-000000-8888",
+		server:     s,
+		watchers:   map[chan serverapi.StreamEvent]struct{}{},
+		approvals:  map[string]*pendingApproval{},
+		turnActive: true,
+		turnId:     "tn-now",
+		turnCancel: func() { cancelled = true },
+	}
+	ls.interruptTurn("tn-earlier")
+	if cancelled {
+		t.Fatal("an interrupt naming an earlier turn must not stop the running one")
+	}
+	ls.interruptTurn("tn-now")
+	if !cancelled {
+		t.Fatal("an interrupt naming the running turn must stop it")
+	}
+}
