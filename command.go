@@ -992,6 +992,8 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	// cfg.Banner) rather than printing to stdout, which the alt-screen would wipe.
 	m := tui.NewFullscreenModel(cfg)
 	prog := tea.NewProgram(m, tea.WithContext(ctx))
+	restoreTabIcon := tui.SetTabIcon(os.Stdout)
+	defer restoreTabIcon()
 
 	// Forward the runner's out-of-band traffic (approvals, subagent events,
 	// foreign turns, notices) in order onto the program. Exits when ctx is done
