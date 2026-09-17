@@ -2764,6 +2764,12 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 		case "thinking":
 			out = appendThinking(out, &thinkingItem{raw: it.Text}, width)
 		case "assistant":
+			if strings.TrimSpace(it.Text) == interruptedMarker {
+				// Filed as the assistant's, but a status the harness wrote when the
+				// turn was cut short, so it reads as one rather than as an answer.
+				out = append(out, &noticeItem{text: "  " + strings.Trim(it.Text, "[]"), style: dimStyle})
+				continue
+			}
 			open = true
 			a := &assistantItem{model: model, raw: it.Text}
 			a.rendered = RenderMarkdown(it.Text, width)
@@ -2838,6 +2844,10 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 // backgroundStartedPrefix opens the tool result a backgrounded Task call
 // returns; it must match the detachment notice subagent.go writes.
 const backgroundStartedPrefix = "Started background subagent"
+
+// interruptedMarker is the assistant message the agent files when the user
+// stops a turn; it must match the text agent.go writes.
+const interruptedMarker = "[Request interrupted by the user.]"
 
 // replaceWithBackgroundLaunch swaps a replayed Task block for a launch row,
 // folding it into the preceding group so a batch of detached spawns rebuilds as
