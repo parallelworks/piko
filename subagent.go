@@ -14,6 +14,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -527,6 +528,60 @@ func childToolScope(parentOnly, parentDeny, defOnly, defDeny []string) (only, de
 	return only, deny, nil
 }
 
+func resolveAgentMCPServers(configured func(name string) bool, entries []AgentMCPServer) (map[string]settings.MCPServerConfig, string) {
+	var inline map[string]settings.MCPServerConfig
+	var skipped []string
+	for _, e := range entries {
+		switch {
+		case e.Err != "":
+			if e.Name != "" {
+				skipped = append(skipped, e.Name+" ("+e.Err+")")
+			} else {
+				skipped = append(skipped, e.Err)
+			}
+		case e.Config == nil:
+			if !configured(e.Name) {
+				skipped = append(skipped, e.Name+" (not configured in this session)")
+			}
+		case configured(e.Name):
+			skipped = append(skipped, e.Name+" (already configured in this session; sharing that connection)")
+		default:
+			if inline == nil {
+				inline = map[string]settings.MCPServerConfig{}
+			}
+			inline[e.Name] = *e.Config
+		}
+	}
+	note := ""
+	if len(skipped) > 0 {
+		note = "mcp servers skipped: " + strings.Join(skipped, "; ")
+	}
+	return inline, note
+}
+
+func withInlineMCPServers(base, inline map[string]settings.MCPServerConfig) map[string]settings.MCPServerConfig {
+	if len(inline) == 0 {
+		return base
+	}
+	merged := make(map[string]settings.MCPServerConfig, len(base)+len(inline))
+	maps.Copy(merged, base)
+	maps.Copy(merged, inline)
+	return merged
+}
+
+func (a *Agent) hasMCPServer(name string) bool {
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
+	_, ok := a.mcpStatus[name]
+	return ok
+}
+
+func (a *Agent) liveSubagents() []*Agent {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	return slices.Collect(maps.Values(a.subagents))
+}
+
 // preservePartialOutput converts a provider failure that cut the child off
 // after it already produced text into a partial result with a note, so the
 // work isn't discarded. Cancellation (interrupt/stop) keeps its error.
@@ -690,6 +745,8 @@ type childSpec struct {
 	color        string
 	sessionId    string
 	epoch        int // the subagent epoch this child belongs to; a stale one's results are dropped
+	mcpServers   map[string]settings.MCPServerConfig
+	mcpSource    string
 }
 
 // newChildAgent builds a subagent wired to report to the session root. Shared
@@ -726,6 +783,8 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		DefsWorkspace:          a.defsWorkspaceSnapshot(),
 		DisableSkillShell:      a.disableSkillShell,
 		SessionId:              spec.sessionId,
+		MCPServers:             spec.mcpServers,
+		MCPConfigPath:          spec.mcpSource,
 		SendToMain: func(msg string) bool {
 			return root.queueSubagentMessage(spec.taskId, spec.description, msg, spec.epoch)
 		},
@@ -755,9 +814,6 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	child.uiSend = root.uiSend
 	child.usage.SetRollup(a.usage)
 	a.shareModelMetadata(child)
-	a.mcpMu.Lock()
-	child.mcpTools = append([]ToolImpl(nil), a.mcpTools...)
-	a.mcpMu.Unlock()
 	return child
 }
 
@@ -978,6 +1034,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	if err != nil {
 		return "", fmt.Errorf("subagent_type %q is unusable from this agent: %w", req.Type, err)
 	}
+	inlineMCP, mcpSkipNote := resolveAgentMCPServers(root.hasMCPServer, def.MCPServers)
 
 	// Nested (inline) spawns ride the parent's slot: the parent blocks for the
 	// child's whole run, so taking a second slot from the shared root pool
@@ -1042,6 +1099,8 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		color:        def.Color,
 		sessionId:    childSessionId,
 		epoch:        epoch,
+		mcpServers:   inlineMCP,
+		mcpSource:    def.Source,
 	})
 	if childSessionId != "" {
 		child.session = &Session{Id: childSessionId, Description: req.Description, AgentType: req.Type, Depth: a.depth + 1}
@@ -1051,10 +1110,12 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	defer cancel()
 	// Rebuilds the child's registry, picking up the inherited MCP tools too.
 	child.SetInteractiveCallbacks(a.subagentConfirmFunc(childCtx, req, child), nil, nil)
+	mcpNote, _ := child.connectOwnMCP(childCtx)
 	// Tool names are never validated against the registry, so a definition
 	// whose allowlist is all typos (or another vendor's names) would otherwise
 	// launch a toolless child that fabricates a report having read nothing.
 	if len(childOnly) > 0 && len(child.Tools().Definitions()) == 0 {
+		_ = child.closeOwnMCP()
 		if isolated != nil {
 			removeSubagentWorktreeIfClean(ctx, a.workspace, *isolated)
 			root.untrackSubagentWorktree(req.ID)
@@ -1086,6 +1147,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	}
 
 	if !root.registerSubagent(ctx, req.ID, child, cancel, epoch) {
+		_ = child.closeOwnMCP()
 		if isolated != nil {
 			removeSubagentWorktreeIfClean(ctx, a.workspace, *isolated)
 			root.untrackSubagentWorktree(req.ID)
@@ -1096,7 +1158,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Args: req.Prompt, Background: req.Background, Color: child.agentColor, AgentType: req.Type})
 	// SubagentStart is non-blocking: it cannot stop the spawn.
 	root.hooks.DispatchAsync(hooks.SubagentStart, hooks.SubagentStartInput(req.ID, req.Type, req.Description))
-	for _, note := range []string{clampNote, isolationNote, preloadNote} {
+	for _, note := range []string{clampNote, isolationNote, preloadNote, mcpSkipNote, mcpNote} {
 		if note != "" {
 			root.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: req.ID, Content: note})
 		}
@@ -1238,6 +1300,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 				}
 			}
 		}
+		inlineMCP, _ := resolveAgentMCPServers(a.hasMCPServer, def.MCPServers)
 		child := a.newChildAgent(a, childSpec{
 			taskId:       taskId,
 			description:  hdr.Description,
@@ -1253,6 +1316,8 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 			color:        def.Color,
 			sessionId:    childId,
 			epoch:        epoch,
+			mcpServers:   inlineMCP,
+			mcpSource:    def.Source,
 		})
 		child.isFork = hdr.AgentType == "fork"
 		req := SubagentRequest{ID: taskId, Description: hdr.Description, Type: hdr.AgentType}
@@ -1538,6 +1603,7 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 	go func() {
 		for _, child := range children {
 			child.WaitForTurnTimeout(subagentReapWait)
+			_ = child.closeOwnMCP()
 		}
 		for _, wt := range worktrees {
 			removeSubagentWorktreeIfClean(cleanupCtx, workspace, wt)

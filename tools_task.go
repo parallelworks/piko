@@ -124,6 +124,9 @@ func (t *TaskTool) Description() string {
 		if len(d.Skills) > 0 {
 			line += " (preloaded skills: " + strings.Join(d.Skills, ", ") + ")"
 		}
+		if names := agentMCPServerNames(d); len(names) > 0 {
+			line += " (mcp servers: " + strings.Join(names, ", ") + ")"
+		}
 		line += " (" + agentScopeSummary(d) + ")"
 		lines = append(lines, line)
 	}

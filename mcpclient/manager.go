@@ -45,6 +45,7 @@ type Manager struct {
 
 	mu       sync.Mutex // guards sessions
 	sessions map[string]*mcp.ClientSession
+	closed   bool
 }
 
 // ServerResult reports the outcome of connecting to one MCP server.
@@ -86,6 +87,11 @@ func (m *Manager) ConnectServer(ctx context.Context, name string) ServerResult {
 		return ServerResult{Server: name, Err: err}
 	}
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = session.Close()
+		return ServerResult{Server: name, Err: errors.New("mcp manager closed")}
+	}
 	if old := m.sessions[name]; old != nil {
 		_ = old.Close() // replace any prior session (e.g. on reconnect)
 	}
@@ -149,6 +155,7 @@ func (m *Manager) Close() error {
 	m.mu.Lock()
 	sessions := m.sessions
 	m.sessions = map[string]*mcp.ClientSession{}
+	m.closed = true
 	m.mu.Unlock()
 
 	var errs []error

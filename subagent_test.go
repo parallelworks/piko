@@ -18,8 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -2104,5 +2106,185 @@ func TestSpawnPreloadsDefinitionSkills(t *testing.T) {
 		return strings.Contains(n, "not preloaded") && strings.Contains(n, "hidden") && strings.Contains(n, "missing")
 	}) {
 		t.Errorf("skipped skills were not reported: %v", notes)
+	}
+}
+
+func TestResolveAgentMCPServers(t *testing.T) {
+	configured := func(name string) bool { return name == "github" }
+	inline, note := resolveAgentMCPServers(configured, []AgentMCPServer{
+		{Name: "github"},
+		{Name: "missing"},
+		{Name: "github", Config: &settings.MCPServerConfig{Command: "x"}},
+		{Name: "sqlite", Config: &settings.MCPServerConfig{Command: "uvx"}},
+		{Name: "bad", Err: "invalid config"},
+		{Err: "invalid mcpServers YAML: boom"},
+	})
+	if len(inline) != 1 || inline["sqlite"].Command != "uvx" {
+		t.Errorf("inline = %+v", inline)
+	}
+	for _, want := range []string{"missing (not configured", "github (already configured", "bad (invalid config)", "invalid mcpServers YAML: boom"} {
+		if !strings.Contains(note, want) {
+			t.Errorf("note %q lacks %q", note, want)
+		}
+	}
+	if strings.Contains(note, "sqlite") {
+		t.Errorf("note names the server that was honored: %q", note)
+	}
+	if inline, note := resolveAgentMCPServers(configured, []AgentMCPServer{{Name: "github"}}); inline != nil || note != "" {
+		t.Errorf("a valid reference produced %+v / %q", inline, note)
+	}
+
+	base := map[string]settings.MCPServerConfig{"github": {URL: "https://g"}}
+	merged := withInlineMCPServers(base, map[string]settings.MCPServerConfig{"sqlite": {Command: "uvx"}})
+	if len(merged) != 2 || len(base) != 1 {
+		t.Errorf("merge = %v (base %v)", merged, base)
+	}
+	if got := withInlineMCPServers(nil, nil); got != nil {
+		t.Errorf("empty merge = %v", got)
+	}
+}
+
+func startInlineMCPServer(t *testing.T) string {
+	t.Helper()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "greeter", Version: "0.0.1"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "greet", Description: "Greet"},
+		func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, struct{}, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "hi"}}}, struct{}{}, nil
+		})
+	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
+
+func TestSpawnConnectsInlineMCPServers(t *testing.T) {
+	url := startInlineMCPServer(t)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer model.Close()
+	inline := []AgentMCPServer{{Name: "greeter", Config: &settings.MCPServerConfig{URL: url}}}
+	root := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(model.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeBypass,
+		AgentTypes: map[string]AgentDef{
+			"greeter": {Name: "greeter", MCPServers: inline},
+			"narrow":  {Name: "narrow", Tools: []string{"mcp__greeter__greet"}, MCPServers: inline},
+			"dead":    {Name: "dead", MCPServers: []AgentMCPServer{{Name: "nowhere", Config: &settings.MCPServerConfig{URL: "http://127.0.0.1:1/mcp", Timeout: settings.MCPDuration(time.Second)}}, {Name: "unknown"}}},
+		},
+	})
+	root.modelMetadataLoaded = true
+
+	if _, err := root.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-1", Description: "d", Prompt: "p", Type: "greeter"}); err != nil {
+		t.Fatal(err)
+	}
+	child := root.subagents["task-1"]
+	if !child.hasTool("mcp__greeter__greet") {
+		t.Error("child did not get its inline server's tool")
+	}
+	if !child.hasTool("ReadFile") {
+		t.Error("inline servers must add to the child's tools, not replace them")
+	}
+	if root.hasTool("mcp__greeter__greet") {
+		t.Error("inline server leaked into the root")
+	}
+	if got := child.ownMCPSummary(); got != "mcp greeter: 1 tools" {
+		t.Errorf("summary = %q", got)
+	}
+
+	if _, err := root.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-2", Description: "d", Prompt: "p", Type: "narrow"}); err != nil {
+		t.Fatalf("an allowlist naming only the inline server's tool must spawn: %v", err)
+	}
+	narrow := root.subagents["task-2"]
+	if !narrow.hasTool("mcp__greeter__greet") || narrow.hasTool("ReadFile") {
+		t.Error("allowlist did not scope the child to the inline server's tool")
+	}
+
+	if _, err := root.runSubagentBlocking(t.Context(), SubagentRequest{ID: "task-3", Description: "d", Prompt: "p", Type: "dead"}); err != nil {
+		t.Fatalf("an unreachable inline server must not fail the spawn: %v", err)
+	}
+	if got := root.subagents["task-3"].ownMCPSummary(); !strings.HasPrefix(got, "mcp nowhere: ") || strings.Contains(got, "tools") {
+		t.Errorf("summary for an unreachable server = %q", got)
+	}
+
+	if err := root.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestChildOwnMCPConnectsOnce(t *testing.T) {
+	url := startInlineMCPServer(t)
+	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
+	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: "m", workspace: root.workspace, mode: permissions.ModeBypass,
+		mcpServers: map[string]settings.MCPServerConfig{"greeter": {URL: url}}})
+	if child.hasTool("mcp__greeter__greet") {
+		t.Fatal("tool present before connect")
+	}
+	note, started := child.connectOwnMCP(t.Context())
+	if !started || note != "mcp greeter: 1 tools" {
+		t.Errorf("first connect = %q, %v", note, started)
+	}
+	if !child.hasTool("mcp__greeter__greet") {
+		t.Error("connect did not register the tool")
+	}
+	if note, started := child.connectOwnMCP(t.Context()); started || note != "" {
+		t.Errorf("second connect = %q, %v", note, started)
+	}
+	plain := root.newChildAgent(root, childSpec{taskId: "task-2", model: "m", workspace: root.workspace, mode: permissions.ModeBypass})
+	if note, started := plain.connectOwnMCP(t.Context()); started || note != "" {
+		t.Errorf("child without servers = %q, %v", note, started)
+	}
+	if err := child.closeOwnMCP(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRevivedChildConnectsInlineMCPOnFirstTurn(t *testing.T) {
+	setTestHome(t)
+	url := startInlineMCPServer(t)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer model.Close()
+	parentId := NewSessionId()
+	if err := SaveSession(&Session{Id: parentId}); err != nil {
+		t.Fatal(err)
+	}
+	childId := SubagentSessionId(parentId, "task-1")
+	if err := SaveSession(&Session{Id: childId, Description: "task-1", AgentType: "greeter"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendMessageAs(childId, parallelworks.ChatMessage{Role: "user", Content: "x"}, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	root := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(model.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeBypass, SessionId: parentId,
+		AgentTypes: map[string]AgentDef{"greeter": {Name: "greeter", MCPServers: []AgentMCPServer{{Name: "greeter", Config: &settings.MCPServerConfig{URL: url}}}}},
+	})
+	root.modelMetadataLoaded = true
+	root.rehydrateSubagents(t.Context())
+	child := root.subagents["task-1"]
+	if child == nil {
+		t.Fatal("child was not revived")
+	}
+	if child.hasTool("mcp__greeter__greet") {
+		t.Fatal("revive connected the inline server before the child was used")
+	}
+	var notices []string
+	child.SetCallbacks(AgentCallbacks{OnNotice: func(s string) { notices = append(notices, s) }})
+	if _, err := child.RunTurn(t.Context(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if !child.hasTool("mcp__greeter__greet") {
+		t.Error("first turn did not connect the inline server")
+	}
+	if !slices.Contains(notices, "mcp greeter: 1 tools") {
+		t.Errorf("notices = %q", notices)
+	}
+	if err := root.Close(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }

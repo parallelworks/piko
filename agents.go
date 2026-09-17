@@ -9,7 +9,9 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/paths"
+	"gopkg.in/yaml.v3"
 )
 
 // AgentDef is a user-defined subagent type loaded from a markdown file: the
@@ -29,7 +31,14 @@ type AgentDef struct {
 	InitialPrompt  string   // auto-submitted first turn when run as the main session
 	Prompt         string   // markdown body appended to the child's system prompt
 	Skills         []string
+	MCPServers     []AgentMCPServer
 	Source         string
+}
+
+type AgentMCPServer struct {
+	Name   string
+	Config *settings.MCPServerConfig
+	Err    string
 }
 
 func builtInAgentDefs() map[string]AgentDef {
@@ -124,20 +133,21 @@ func ParseAgentDefsJSON(s string) (map[string]AgentDef, error) {
 		// Name is accepted (the frontmatter has it) but ignored — the map key is
 		// the identity. Present so DisallowUnknownFields rejects only keys that
 		// actually carry a restriction, not this harmless one.
-		Name            string   `json:"name"`
-		Description     string   `json:"description"`
-		Tools           []string `json:"tools"`
-		DisallowedTools []string `json:"disallowedTools"`
-		Model           string   `json:"model"`
-		PermissionMode  string   `json:"permissionMode"`
-		Isolation       string   `json:"isolation"`
-		MaxTurns        int      `json:"maxTurns"`
-		TimeoutMinutes  int      `json:"timeoutMinutes"`
-		Background      bool     `json:"background"`
-		Color           string   `json:"color"`
-		InitialPrompt   string   `json:"initialPrompt"`
-		Skills          []string `json:"skills"`
-		Prompt          string   `json:"prompt"`
+		Name            string            `json:"name"`
+		Description     string            `json:"description"`
+		Tools           []string          `json:"tools"`
+		DisallowedTools []string          `json:"disallowedTools"`
+		Model           string            `json:"model"`
+		PermissionMode  string            `json:"permissionMode"`
+		Isolation       string            `json:"isolation"`
+		MaxTurns        int               `json:"maxTurns"`
+		TimeoutMinutes  int               `json:"timeoutMinutes"`
+		Background      bool              `json:"background"`
+		Color           string            `json:"color"`
+		InitialPrompt   string            `json:"initialPrompt"`
+		Skills          []string          `json:"skills"`
+		MCPServers      []json.RawMessage `json:"mcpServers"`
+		Prompt          string            `json:"prompt"`
 	}
 	// Reject unknown keys rather than silently dropping them: a mistyped or
 	// hyphenated alias like "permission-mode" (which the markdown parser accepts)
@@ -150,16 +160,101 @@ func ParseAgentDefsJSON(s string) (map[string]AgentDef, error) {
 	}
 	defs := make(map[string]AgentDef, len(raw))
 	for name, d := range raw {
+		servers, err := parseAgentMCPServersJSON(d.MCPServers)
+		if err != nil {
+			return nil, fmt.Errorf("parse --agents JSON: agent %q mcpServers: %w", name, err)
+		}
 		defs[name] = AgentDef{
 			Name: name, Description: d.Description, Tools: d.Tools,
 			Disallowed: d.DisallowedTools, Model: d.Model,
 			PermissionMode: d.PermissionMode, Isolation: d.Isolation,
 			MaxTurns: d.MaxTurns, TimeoutMinutes: d.TimeoutMinutes,
 			Background: d.Background, Color: d.Color,
-			InitialPrompt: d.InitialPrompt, Skills: d.Skills, Prompt: d.Prompt, Source: "--agents",
+			InitialPrompt: d.InitialPrompt, Skills: d.Skills, MCPServers: servers,
+			Prompt: d.Prompt, Source: "--agents",
 		}
 	}
 	return defs, nil
+}
+
+func parseAgentMCPServersJSON(entries []json.RawMessage) ([]AgentMCPServer, error) {
+	out := make([]AgentMCPServer, 0, len(entries))
+	for _, raw := range entries {
+		var name string
+		if err := json.Unmarshal(raw, &name); err == nil {
+			out = append(out, AgentMCPServer{Name: name})
+			continue
+		}
+		var inline map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &inline); err != nil || len(inline) != 1 {
+			return nil, fmt.Errorf("entry %s must be a server name or a single-key object", string(raw))
+		}
+		for name, cfgRaw := range inline {
+			cfg, err := decodeMCPServerConfig(cfgRaw)
+			if err != nil {
+				return nil, fmt.Errorf("server %q: %w", name, err)
+			}
+			out = append(out, AgentMCPServer{Name: name, Config: cfg})
+		}
+	}
+	return out, nil
+}
+
+func decodeMCPServerConfig(raw []byte) (*settings.MCPServerConfig, error) {
+	var cfg settings.MCPServerConfig
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func agentMCPServerNames(def AgentDef) []string {
+	var names []string
+	for _, srv := range def.MCPServers {
+		if srv.Name != "" && srv.Err == "" {
+			names = append(names, srv.Name)
+		}
+	}
+	return names
+}
+
+func parseAgentMCPServersYAML(block string) []AgentMCPServer {
+	var items []any
+	if err := yaml.Unmarshal([]byte(block), &items); err != nil {
+		return []AgentMCPServer{{Err: "invalid mcpServers YAML: " + err.Error()}}
+	}
+	out := make([]AgentMCPServer, 0, len(items))
+	for _, item := range items {
+		switch v := item.(type) {
+		case string:
+			if v = strings.TrimSpace(v); v != "" {
+				out = append(out, AgentMCPServer{Name: v})
+			}
+		case map[string]any:
+			if len(v) != 1 {
+				out = append(out, AgentMCPServer{Err: "an inline mcpServers entry must have exactly one key, its server name"})
+				continue
+			}
+			for name, cfgAny := range v {
+				raw, err := json.Marshal(cfgAny)
+				if err != nil {
+					out = append(out, AgentMCPServer{Name: name, Err: err.Error()})
+					continue
+				}
+				cfg, err := decodeMCPServerConfig(raw)
+				if err != nil {
+					out = append(out, AgentMCPServer{Name: name, Err: "invalid config: " + err.Error()})
+					continue
+				}
+				out = append(out, AgentMCPServer{Name: name, Config: cfg})
+			}
+		default:
+			out = append(out, AgentMCPServer{Err: fmt.Sprintf("mcpServers entry %v must be a server name or an inline definition", item)})
+		}
+	}
+	return out
 }
 
 // cutFrontmatterFence splits an opening `---` fence from the rest, tolerating
@@ -206,7 +301,23 @@ func parseAgentDefFile(fallbackName, content, source string) (AgentDef, bool) {
 		// A key with no inline value may introduce a YAML block sequence;
 		// its `- item` lines feed the pending list until a non-item line.
 		var pendingList *[]string
+		var mcpBlock *strings.Builder
+		flushMCPBlock := func() {
+			if mcpBlock != nil {
+				def.MCPServers = append(def.MCPServers, parseAgentMCPServersYAML(mcpBlock.String())...)
+				mcpBlock = nil
+			}
+		}
 		for line := range strings.SplitSeq(before, "\n") {
+			if mcpBlock != nil {
+				trimmed := strings.TrimSpace(line)
+				if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "- ") || line[0] == ' ' || line[0] == '\t' {
+					mcpBlock.WriteString(line)
+					mcpBlock.WriteByte('\n')
+					continue
+				}
+				flushMCPBlock()
+			}
 			if pendingList != nil {
 				trimmed := strings.TrimSpace(line)
 				if item, ok := strings.CutPrefix(trimmed, "- "); ok {
@@ -277,8 +388,19 @@ func parseAgentDefFile(fallbackName, content, source string) (AgentDef, bool) {
 				if val == "" {
 					pendingList = &def.Skills
 				}
+			case "mcpServers":
+				if val == "" {
+					mcpBlock = &strings.Builder{}
+					continue
+				}
+				var names []string
+				appendNames(&names, val)
+				for _, n := range names {
+					def.MCPServers = append(def.MCPServers, AgentMCPServer{Name: n})
+				}
 			}
 		}
+		flushMCPBlock()
 	}
 	def.Prompt = strings.TrimSpace(body)
 	return def, true

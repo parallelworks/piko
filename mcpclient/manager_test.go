@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,4 +219,24 @@ func names(tools []Tool) []string {
 		out[i] = t.Name()
 	}
 	return out
+}
+
+func TestConnectAfterCloseDropsSession(t *testing.T) {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0.0.1"}, nil)
+	ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+	defer ts.Close()
+
+	m := NewManager(map[string]settings.MCPServerConfig{"late": {URL: ts.URL}}, nil)
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r := m.ConnectServer(t.Context(), "late")
+	if r.Err == nil || !strings.Contains(r.Err.Error(), "closed") {
+		t.Fatalf("connect after close = %+v", r)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.sessions) != 0 {
+		t.Errorf("a session was recorded after Close: %v", m.sessions)
+	}
 }

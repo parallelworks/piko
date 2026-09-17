@@ -662,10 +662,17 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		SubagentMaxTurns:       cfgSettings.SubagentMaxTurns,
 		SubagentTimeoutMinutes: cfgSettings.SubagentTimeoutMinutes,
 	}
+	var mainMCPNote string
 	if mainDef != nil {
 		agentCfg.OnlyTools = mainDef.Tools
 		agentCfg.DenyTools = mainDef.Disallowed
 		agentCfg.MaxTurns = mainDef.MaxTurns
+		var inlineMCP map[string]settings.MCPServerConfig
+		inlineMCP, mainMCPNote = resolveAgentMCPServers(func(name string) bool {
+			_, ok := cfgSettings.MCPServers[name]
+			return ok
+		}, mainDef.MCPServers)
+		agentCfg.MCPServers = withInlineMCPServers(cfgSettings.MCPServers, inlineMCP)
 	}
 	agent := NewAgent(agentCfg)
 	builtAgent = agent
@@ -811,6 +818,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 	if note := skippedSkillsNote(skippedPreloads); note != "" {
 		ls.emit(serverapi.StreamEvent{Type: "warning", Content: note})
+	}
+	if mainMCPNote != "" {
+		ls.emit(serverapi.StreamEvent{Type: "warning", Content: mainMCPNote})
 	}
 
 	if resumeSession != nil {

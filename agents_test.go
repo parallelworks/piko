@@ -7,8 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
 func writeAgentDef(t *testing.T, dir, name, content string) {
@@ -461,5 +463,113 @@ func TestParseAgentDefBlockSequenceSurvivesBlankAndCommentLines(t *testing.T) {
 	def = mustParseAgentDef(t, "scout", "---\nname: scout\ntools:\n  - ReadFile\n\nmodel: m1\n---\nbody")
 	if !slices.Equal(def.Tools, []string{"ReadFile"}) || def.Model != "m1" {
 		t.Errorf("sequence did not end at the next key: tools=%v model=%q", def.Tools, def.Model)
+	}
+}
+
+func TestParseAgentDefMCPServers(t *testing.T) {
+	def := mustParseAgentDef(t, "db", "---\nname: db\nmcpServers:\n  - github\n  - playwright:\n      type: stdio\n      command: npx\n      args: [\"-y\", \"@playwright/mcp@latest\"]\n      env:\n        HEADLESS: \"1\"\n      timeout: 60000\n\n  # remote\n  - api:\n      url: https://example.com/mcp\n      headers:\n        Authorization: Bearer ${TOKEN}\nmodel: m1\n---\nbody")
+	if def.Model != "m1" || def.Prompt != "body" {
+		t.Errorf("keys after the block were lost: model=%q prompt=%q", def.Model, def.Prompt)
+	}
+	if len(def.MCPServers) != 3 {
+		t.Fatalf("mcpServers = %+v", def.MCPServers)
+	}
+	if ref := def.MCPServers[0]; ref.Name != "github" || ref.Config != nil || ref.Err != "" {
+		t.Errorf("reference entry = %+v", ref)
+	}
+	pw := def.MCPServers[1]
+	if pw.Name != "playwright" || pw.Config == nil || pw.Err != "" {
+		t.Fatalf("inline entry = %+v", pw)
+	}
+	if pw.Config.Type != "stdio" || pw.Config.Command != "npx" || !slices.Equal(pw.Config.Args, []string{"-y", "@playwright/mcp@latest"}) || pw.Config.Env["HEADLESS"] != "1" || time.Duration(pw.Config.Timeout) != time.Minute {
+		t.Errorf("inline config = %+v", *pw.Config)
+	}
+	api := def.MCPServers[2]
+	if api.Name != "api" || api.Config == nil || api.Config.URL != "https://example.com/mcp" || api.Config.Headers["Authorization"] != "Bearer ${TOKEN}" {
+		t.Errorf("http inline config = %+v", api)
+	}
+	if !slices.Equal(agentMCPServerNames(def), []string{"github", "playwright", "api"}) {
+		t.Errorf("names = %v", agentMCPServerNames(def))
+	}
+}
+
+func TestParseAgentDefMCPServersReferenceForms(t *testing.T) {
+	for _, tc := range []struct{ name, fm string }{
+		{"flow", "mcpServers: [github, slack]"},
+		{"scalar", "mcpServers: github, slack"},
+		{"column-zero", "mcpServers:\n- github\n- slack"},
+	} {
+		def := mustParseAgentDef(t, "x", "---\nname: x\n"+tc.fm+"\ntools: ReadFile\n---\nbody")
+		if !slices.Equal(agentMCPServerNames(def), []string{"github", "slack"}) {
+			t.Errorf("%s: mcpServers = %+v", tc.name, def.MCPServers)
+		}
+		if !slices.Equal(def.Tools, []string{"ReadFile"}) {
+			t.Errorf("%s: tools after mcpServers = %v", tc.name, def.Tools)
+		}
+	}
+}
+
+func TestParseAgentDefMCPServersMalformedEntriesKeepDefinition(t *testing.T) {
+	def := mustParseAgentDef(t, "x", "---\nname: x\ntools: ReadFile\nmcpServers:\n  - bad:\n      cmd: npx\n  - two: {}\n    keys: {}\n  - 7\n  - ok:\n      command: uvx\npermissionMode: read-only\n---\nbody")
+	if !slices.Equal(def.Tools, []string{"ReadFile"}) || def.PermissionMode != "read-only" {
+		t.Errorf("restrictions lost around a malformed block: tools=%v mode=%q", def.Tools, def.PermissionMode)
+	}
+	if len(def.MCPServers) != 4 {
+		t.Fatalf("mcpServers = %+v", def.MCPServers)
+	}
+	if e := def.MCPServers[0]; e.Name != "bad" || !strings.Contains(e.Err, `unknown field "cmd"`) {
+		t.Errorf("unknown-field entry = %+v", e)
+	}
+	if e := def.MCPServers[1]; e.Err == "" || !strings.Contains(e.Err, "exactly one key") {
+		t.Errorf("two-key entry = %+v", e)
+	}
+	if e := def.MCPServers[2]; e.Err == "" {
+		t.Errorf("non-string entry = %+v", e)
+	}
+	if e := def.MCPServers[3]; e.Name != "ok" || e.Config == nil || e.Config.Command != "uvx" {
+		t.Errorf("valid entry after malformed ones = %+v", e)
+	}
+	if !slices.Equal(agentMCPServerNames(def), []string{"ok"}) {
+		t.Errorf("names = %v", agentMCPServerNames(def))
+	}
+
+	broken := mustParseAgentDef(t, "x", "---\nname: x\nmcpServers:\n  - a: [unclosed\nmodel: m1\n---\nbody")
+	if broken.Model != "m1" {
+		t.Errorf("model after an unparseable block = %q", broken.Model)
+	}
+	if len(broken.MCPServers) != 1 || !strings.Contains(broken.MCPServers[0].Err, "invalid mcpServers YAML") {
+		t.Errorf("unparseable block = %+v", broken.MCPServers)
+	}
+}
+
+func TestParseAgentDefsJSONMCPServers(t *testing.T) {
+	defs, err := ParseAgentDefsJSON(`{"db":{"mcpServers":["github",{"sqlite":{"command":"uvx","args":["mcp-server-sqlite"],"timeout":"5s"}}]}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := defs["db"].MCPServers
+	if len(servers) != 2 || servers[0].Name != "github" || servers[0].Config != nil {
+		t.Fatalf("mcpServers = %+v", servers)
+	}
+	if s := servers[1]; s.Name != "sqlite" || s.Config == nil || s.Config.Command != "uvx" || !slices.Equal(s.Config.Args, []string{"mcp-server-sqlite"}) || time.Duration(s.Config.Timeout) != 5*time.Second {
+		t.Errorf("inline entry = %+v", s)
+	}
+	for _, bad := range []string{
+		`{"db":{"mcpServers":[{"a":{},"b":{}}]}}`,
+		`{"db":{"mcpServers":[{"a":{"cmd":"x"}}]}}`,
+		`{"db":{"mcpServers":[7]}}`,
+	} {
+		if _, err := ParseAgentDefsJSON(bad); err == nil {
+			t.Errorf("%s must error", bad)
+		}
+	}
+}
+
+func TestTaskToolAdvertisesMCPServers(t *testing.T) {
+	tool := &TaskTool{types: map[string]AgentDef{
+		"db": {Name: "db", MCPServers: []AgentMCPServer{{Name: "github"}, {Name: "sqlite", Config: &settings.MCPServerConfig{Command: "uvx"}}, {Err: "broken"}}},
+	}}
+	if desc := tool.Description(); !strings.Contains(desc, "- db (mcp servers: github, sqlite)") {
+		t.Errorf("description does not advertise MCP servers: %q", desc)
 	}
 }

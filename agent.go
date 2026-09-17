@@ -113,15 +113,16 @@ type Agent struct {
 	// kept so /skills reload re-scans commands and skills under the same approval.
 	defsWorkspace string
 
-	mcpManager   *mcpclient.Manager            // nil when no MCP servers are configured
-	mcpMu        sync.Mutex                    // guards mcpTools, mcpPrompts, mcpStatus, and the tools-registry swap
-	mcpTools     []ToolImpl                    // tools discovered from MCP servers, reused across registry rebuilds
-	mcpPrompts   map[string][]mcpclient.Prompt // prompts discovered from MCP servers, invocable as slash commands
-	mcpStatus    map[string]*tui.MCPServerInfo // per-server connection state for /mcp
-	mcpGen       map[string]int                // per-server action counter; a stale reconnect won't override a newer action
-	mcpConnMu    map[string]*sync.Mutex        // per-server dial+apply lock (guarded by mcpMu); a stale path can only close its own session
-	mcpInitDone  chan struct{}                 // closed when the initial MCP connect round finishes; nil when no servers
-	mcpReadyOnce sync.Once                     // guards closing mcpInitDone exactly once
+	mcpManager     *mcpclient.Manager            // nil when no MCP servers are configured
+	mcpMu          sync.Mutex                    // guards mcpTools, mcpPrompts, mcpStatus, and the tools-registry swap
+	mcpTools       []ToolImpl                    // tools discovered from MCP servers, reused across registry rebuilds
+	mcpPrompts     map[string][]mcpclient.Prompt // prompts discovered from MCP servers, invocable as slash commands
+	mcpStatus      map[string]*tui.MCPServerInfo // per-server connection state for /mcp
+	mcpGen         map[string]int                // per-server action counter; a stale reconnect won't override a newer action
+	mcpConnMu      map[string]*sync.Mutex        // per-server dial+apply lock (guarded by mcpMu); a stale path can only close its own session
+	mcpInitDone    chan struct{}                 // closed when the initial MCP connect round finishes; nil when no servers
+	mcpReadyOnce   sync.Once                     // guards closing mcpInitDone exactly once
+	mcpConnectOnce sync.Once
 
 	fileListMu sync.Mutex
 	fileList   []string  // cached workspace file list for the @ picker
@@ -718,14 +719,60 @@ func (a *Agent) waitMCPReady(ctx context.Context) {
 	}
 }
 
+func (a *Agent) connectOwnMCP(ctx context.Context) (string, bool) {
+	if a.mcpManager == nil {
+		return "", false
+	}
+	started := false
+	a.mcpConnectOnce.Do(func() {
+		started = true
+		go a.connectMCPOnce(context.WithoutCancel(ctx), nil)
+	})
+	if !started {
+		return "", false
+	}
+	select {
+	case <-a.mcpInitDone:
+	case <-ctx.Done():
+	}
+	return a.ownMCPSummary(), true
+}
+
+func (a *Agent) ownMCPSummary() string {
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
+	parts := make([]string, 0, len(a.mcpStatus))
+	for _, name := range slices.Sorted(maps.Keys(a.mcpStatus)) {
+		info := a.mcpStatus[name]
+		switch {
+		case info.Connected:
+			parts = append(parts, fmt.Sprintf("%s: %d tools", name, len(info.Tools)))
+		case info.Err != "":
+			parts = append(parts, name+": "+info.Err)
+		default:
+			parts = append(parts, name+": still connecting")
+		}
+	}
+	return "mcp " + strings.Join(parts, "; ")
+}
+
+func (a *Agent) closeOwnMCP() error {
+	if a.mcpManager == nil {
+		return nil
+	}
+	return a.mcpManager.Close()
+}
+
 // Close releases resources held by the agent, including any MCP server sessions.
 func (a *Agent) Close(ctx context.Context) error {
 	a.shellTasks.KillAll()
 	a.reapCleanSubagentWorktrees(ctx)
-	if a.mcpManager != nil {
-		return a.mcpManager.Close()
+	var errs []error
+	for _, child := range a.liveSubagents() {
+		errs = append(errs, child.closeOwnMCP())
 	}
-	return nil
+	errs = append(errs, a.closeOwnMCP())
+	return errors.Join(errs...)
 }
 
 // SetSystemPrompt prepends a system message to the conversation.
@@ -1542,7 +1589,12 @@ func withLimitSummaryInstruction(messages []parallelworks.ChatMessage) []paralle
 
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter, images []tui.ImageAttachment) (string, error) {
 	defer a.engine.ResetSkillAllowedTools()
-	a.wake()            // a resumed hibernated child needs its conversation back first
+	a.wake() // a resumed hibernated child needs its conversation back first
+	if a.parentRoot != nil {
+		if note, started := a.connectOwnMCP(ctx); started && note != "" {
+			emit.notice(note)
+		}
+	}
 	a.waitMCPReady(ctx) // let fast MCP servers register before the first turn builds its tool list
 	if a.parentRoot != nil {
 		// A child revived by rehydrateSubagents built its registry before the
@@ -3030,13 +3082,15 @@ func (a *Agent) currentTools() *ToolRegistry {
 // a child revived before the root's servers connect (rehydrate runs ahead of
 // ConnectMCP) still gains those tools once they register.
 func (a *Agent) mcpToolsSnapshot() []ToolImpl {
-	src := a
-	if a.parentRoot != nil {
-		src = a.parentRoot
+	var out []ToolImpl
+	if root := a.parentRoot; root != nil {
+		root.mcpMu.Lock()
+		out = append(out, root.mcpTools...)
+		root.mcpMu.Unlock()
 	}
-	src.mcpMu.Lock()
-	defer src.mcpMu.Unlock()
-	return append([]ToolImpl(nil), src.mcpTools...)
+	a.mcpMu.Lock()
+	defer a.mcpMu.Unlock()
+	return append(out, a.mcpTools...)
 }
 
 // rebuildTools recreates the registry from current fields, reusing the engine
