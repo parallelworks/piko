@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -43,6 +44,7 @@ func (t *BashTool) notifyHookNotices(notices []string) {
 
 type bashArgs struct {
 	Command                   string  `json:"command"`
+	Workdir                   string  `json:"workdir,omitempty"`
 	Timeout                   *int    `json:"timeout,omitempty"`
 	Description               *string `json:"description,omitempty"`
 	RunInBackground           *bool   `json:"run_in_background,omitempty"`
@@ -75,7 +77,7 @@ func (t *BashTool) Header() tui.ToolHeader {
 }
 
 func (t *BashTool) Description() string {
-	return "Execute a bash command in the workspace directory. Returns stdout, stderr, and exit code. Use this for running build commands, tests, git operations, and other shell tasks."
+	return "Execute a bash command. Returns stdout, stderr, and exit code. Use this for running build commands, tests, git operations, and other shell tasks. Set workdir to choose the directory for this command instead of using cd. Each call defaults to the workspace root; directory changes and environment variables do not carry over between calls."
 }
 
 func (t *BashTool) Parameters() map[string]any {
@@ -83,6 +85,10 @@ func (t *BashTool) Parameters() map[string]any {
 		"command": map[string]any{
 			"type":        "string",
 			"description": "The bash command to execute",
+		},
+		"workdir": map[string]any{
+			"type":        "string",
+			"description": "Working directory for this command only, absolute or relative to the workspace root. Defaults to the workspace root. Paths are literal, without shell expansion. Running outside the workspace requires confirmation unless permissions are bypassed.",
 		},
 		"timeout": map[string]any{
 			"type":        "integer",
@@ -118,13 +124,26 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if args.Command == "" {
 		return "", errors.New("command is required")
 	}
+	workdir, workspace := t.workspace, t.workspace
+	var outsideWorkspace error
+	if args.Workdir != "" {
+		workdir, outsideWorkspace = ResolveSandboxedPath(t.workspace, args.Workdir)
+		workspace = canonicalizePath(t.workspace)
+		info, err := os.Stat(workdir)
+		if err != nil {
+			return fmt.Sprintf("Error: invalid workdir %q: %v", args.Workdir, err), nil
+		}
+		if !info.IsDir() {
+			return fmt.Sprintf("Error: workdir %q is not a directory", args.Workdir), nil
+		}
+	}
 
 	mode := t.engine.Mode()
 
 	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass
 
 	if !skipValidation {
-		validation := permissions.ValidateBashCommand(args.Command, mode, t.workspace)
+		validation := permissions.ValidateBashCommandInDir(args.Command, mode, workspace, workdir)
 		if validation.Blocked {
 			return fmt.Sprintf("Error: command blocked — %s. Current permission mode: %s",
 				validation.Reason, mode), nil
@@ -139,12 +158,16 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		case validation.Risk == permissions.BashRiskDestructive && mode != permissions.ModeBypass:
 			needConfirm, reason = true, validation.Reason
 			denyLabel = "Error: user denied execution of destructive command"
+		case outsideWorkspace != nil && mode != permissions.ModeBypass:
+			needConfirm, reason = true, "command runs outside the workspace"
+			denyLabel = "Error: user denied out-of-workspace operation"
 		case validation.NeedsConfirm:
 			// Out-of-workspace write; honor a target dir approved earlier this
 			// session, but not on a remote turn — that approval is the local
 			// owner's standing authority, which the remote ceiling withholds.
-			if t.engine.RemoteTurn() || !t.isPathApproved(args.Command) {
-				needConfirm, reason, recordPaths = true, validation.ConfirmReason, true
+			if args.Workdir != "" || t.engine.RemoteTurn() || !t.isPathApproved(args.Command) {
+				// Directory grants inferred from command text assume the workspace root.
+				needConfirm, reason, recordPaths = true, validation.ConfirmReason, args.Workdir == ""
 				denyLabel = "Error: user denied out-of-workspace operation"
 			}
 		default:
@@ -159,6 +182,9 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 					needConfirm, reason = true, d.Reason
 				}
 			}
+		}
+		if needConfirm && args.Workdir != "" {
+			reason += fmt.Sprintf(" (workdir: %s)", workdir)
 		}
 
 		// A PreToolUse hook "allow" (or an already-answered hook "ask") skips
@@ -204,7 +230,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	}
 
 	if args.RunInBackground != nil && *args.RunInBackground {
-		return t.runBackground(ctx, args)
+		return t.runBackground(ctx, args, workdir)
 	}
 
 	timeout := 120 * time.Second
@@ -212,10 +238,10 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		timeout = min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
 	}
 
-	return t.runForeground(ctx, args.Command, timeout)
+	return runShellCommand(ctx, workdir, "bash", args.Command, timeout)
 }
 
-func (t *BashTool) runBackground(ctx context.Context, args bashArgs) (string, error) {
+func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir string) (string, error) {
 	if t.shells == nil {
 		return "Error: background execution is only available in the main session; run the command in the foreground instead.", nil
 	}
@@ -223,7 +249,7 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs) (string, er
 	if args.Description != nil {
 		description = *args.Description
 	}
-	task, err := t.shells.Start(ctx, t.workspace, args.Command, description)
+	task, err := t.shells.Start(ctx, workdir, args.Command, description)
 	if err != nil {
 		//nolint:nilerr // A failed start is serialized into the tool result for the model.
 		return "Error: failed to start background command: " + err.Error(), nil
@@ -238,10 +264,6 @@ func denyMessage(base, feedback string) string {
 		return base
 	}
 	return base + ": " + feedback
-}
-
-func (t *BashTool) runForeground(ctx context.Context, command string, timeout time.Duration) (string, error) {
-	return runShellCommand(ctx, t.workspace, "bash", command, timeout)
 }
 
 // runShellCommand runs command with the given shell binary (e.g. "bash", or the
