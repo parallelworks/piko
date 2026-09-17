@@ -110,7 +110,7 @@ func newShellTaskRegistry(epoch func() int, onExit func(*shellTask)) *shellTaskR
 	return &shellTaskRegistry{tasks: map[string]*shellTask{}, epoch: epoch, onExit: onExit}
 }
 
-func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, description string) (*shellTask, error) {
+func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, description string, env map[string]string) (*shellTask, error) {
 	t := &shellTask{
 		command:     command,
 		description: description,
@@ -125,7 +125,7 @@ func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, descr
 	cmdCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	cmd := exec.CommandContext(cmdCtx, "bash", "-c", command)
 	cmd.Dir = workspace
-	cmd.Env = childEnv()
+	cmd.Env = commandEnv(env)
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the command.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }

@@ -30,7 +30,7 @@ func TestRunShellCommandScrubsMallocEnv(t *testing.T) {
 	t.Setenv("MallocStackLogging", "1")
 
 	out, err := runShellCommand(t.Context(), t.TempDir(), "bash",
-		`printf '%s' "${MallocStackLogging-unset}"`, 10*time.Second)
+		`printf '%s' "${MallocStackLogging-unset}"`, 10*time.Second, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

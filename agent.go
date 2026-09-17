@@ -4265,7 +4265,7 @@ func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, er
 		<-prevDone
 	}
 
-	output, err := runShellCommand(ctx, a.workspace, userShell(), command, shellShortcutTimeout)
+	output, err := runShellCommand(ctx, a.workspace, userShell(), command, shellShortcutTimeout, nil)
 
 	// An interrupted command is dropped from the display; keep the transcript
 	// consistent by not recording it either.

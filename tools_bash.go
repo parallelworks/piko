@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -43,12 +45,13 @@ func (t *BashTool) notifyHookNotices(notices []string) {
 }
 
 type bashArgs struct {
-	Command                   string  `json:"command"`
-	Workdir                   string  `json:"workdir,omitempty"`
-	Timeout                   *int    `json:"timeout,omitempty"`
-	Description               *string `json:"description,omitempty"`
-	RunInBackground           *bool   `json:"run_in_background,omitempty"`
-	DangerouslyDisableSandbox *bool   `json:"dangerouslyDisableSandbox,omitempty"`
+	Command                   string            `json:"command"`
+	Workdir                   string            `json:"workdir,omitempty"`
+	Env                       map[string]string `json:"env,omitempty"`
+	Timeout                   *int              `json:"timeout,omitempty"`
+	Description               *string           `json:"description,omitempty"`
+	RunInBackground           *bool             `json:"run_in_background,omitempty"`
+	DangerouslyDisableSandbox *bool             `json:"dangerouslyDisableSandbox,omitempty"`
 }
 
 type boundedCommandOutput struct {
@@ -90,6 +93,11 @@ func (t *BashTool) Parameters() map[string]any {
 			"type":        "string",
 			"description": "Working directory for this command only, absolute or relative to the workspace root. Defaults to the workspace root. Paths are literal, without shell expansion. Running outside the workspace requires confirmation unless permissions are bypassed.",
 		},
+		"env": map[string]any{
+			"type":                 "object",
+			"additionalProperties": map[string]any{"type": "string"},
+			"description":          "Environment variable overrides for this command and its child processes only. Merged with the inherited environment. Values are literal strings without shell expansion; an empty string sets an empty value. Names must contain only letters, digits, and underscores and cannot start with a digit. Overrides do not persist and require confirmation unless permissions are bypassed.",
+		},
 		"timeout": map[string]any{
 			"type":        "integer",
 			"description": "Timeout in milliseconds (default 120000). Max 600000 (10 minutes).",
@@ -123,6 +131,9 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	}
 	if args.Command == "" {
 		return "", errors.New("command is required")
+	}
+	if err := validateCommandEnv(args.Env); err != nil {
+		return "", err
 	}
 	workdir, workspace := t.workspace, t.workspace
 	var outsideWorkspace error
@@ -161,6 +172,9 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		case outsideWorkspace != nil && mode != permissions.ModeBypass:
 			needConfirm, reason = true, "command runs outside the workspace"
 			denyLabel = "Error: user denied out-of-workspace operation"
+		case len(args.Env) > 0 && mode != permissions.ModeBypass:
+			// Overrides can change executables through PATH or load startup code through BASH_ENV.
+			needConfirm, reason = true, "shell command with environment overrides"
 		case validation.NeedsConfirm:
 			// Out-of-workspace write; honor a target dir approved earlier this
 			// session, but not on a remote turn — that approval is the local
@@ -185,6 +199,9 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		}
 		if needConfirm && args.Workdir != "" {
 			reason += fmt.Sprintf(" (workdir: %s)", workdir)
+		}
+		if needConfirm && len(args.Env) > 0 {
+			reason += " (env: " + strings.Join(slices.Sorted(maps.Keys(args.Env)), ", ") + ")"
 		}
 
 		// A PreToolUse hook "allow" (or an already-answered hook "ask") skips
@@ -238,7 +255,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		timeout = min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
 	}
 
-	return runShellCommand(ctx, workdir, "bash", args.Command, timeout)
+	return runShellCommand(ctx, workdir, "bash", args.Command, timeout, args.Env)
 }
 
 func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir string) (string, error) {
@@ -249,7 +266,7 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir str
 	if args.Description != nil {
 		description = *args.Description
 	}
-	task, err := t.shells.Start(ctx, workdir, args.Command, description)
+	task, err := t.shells.Start(ctx, workdir, args.Command, description, args.Env)
 	if err != nil {
 		//nolint:nilerr // A failed start is serialized into the tool result for the model.
 		return "Error: failed to start background command: " + err.Error(), nil
@@ -270,13 +287,13 @@ func denyMessage(base, feedback string) string {
 // user's $SHELL) in workspace, folding stdout, stderr, and the exit code into
 // one formatted string; the returned error is always nil (failures are in the
 // string).
-func runShellCommand(ctx context.Context, workspace, shell, command string, timeout time.Duration) (string, error) {
+func runShellCommand(ctx context.Context, workspace, shell, command string, timeout time.Duration, env map[string]string) (string, error) {
 	cmdCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, shell, "-c", command)
 	cmd.Dir = workspace
-	cmd.Env = childEnv()
+	cmd.Env = commandEnv(env)
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the timeout.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }

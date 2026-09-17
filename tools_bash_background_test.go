@@ -44,7 +44,7 @@ func TestShellBufferKeepsTail(t *testing.T) {
 func TestBackgroundShellRoundtrip(t *testing.T) {
 	exited := make(chan *shellTask, 1)
 	reg := newShellTaskRegistry(func() int { return 0 }, func(task *shellTask) { exited <- task })
-	task, err := reg.Start(t.Context(), t.TempDir(), "printf out; printf err 1>&2; exit 3", "probe")
+	task, err := reg.Start(t.Context(), t.TempDir(), "printf out; printf err 1>&2; exit 3", "probe", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestBackgroundShellKillStaysSilent(t *testing.T) {
 		agent.queueShellExit(task)
 		exited <- task
 	})
-	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "")
+	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestBashRunInBackgroundUnavailableToSubagents(t *testing.T) {
 func TestBashOutputFilterAndUnknownID(t *testing.T) {
 	exited := make(chan *shellTask, 1)
 	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task })
-	if _, err := reg.Start(t.Context(), t.TempDir(), "printf 'keep 1\\nskip 2\\nkeep 3\\n'", "emit lines"); err != nil {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "printf 'keep 1\\nskip 2\\nkeep 3\\n'", "emit lines", nil); err != nil {
 		t.Fatal(err)
 	}
 	waitShellExit(t, exited)
@@ -184,10 +184,10 @@ func TestBashOutputFilterAndUnknownID(t *testing.T) {
 func TestKillShellTool(t *testing.T) {
 	exited := make(chan *shellTask, 2)
 	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task })
-	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "server"); err != nil {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "server", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reg.Start(t.Context(), t.TempDir(), "true", ""); err != nil {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "true", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	waitShellExit(t, exited)
@@ -220,10 +220,10 @@ func TestKillShellTool(t *testing.T) {
 func TestShellRegistryListAndKillAll(t *testing.T) {
 	exited := make(chan *shellTask, 2)
 	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task })
-	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", ""); err != nil {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", ""); err != nil {
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil); err != nil {
 		t.Fatal(err)
 	}
 	if got := reg.Running(); got != 2 {
@@ -252,7 +252,7 @@ func TestClearSubagentsKillsShells(t *testing.T) {
 		exited <- task
 	})
 	agent.shellTasks = reg
-	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "")
+	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
