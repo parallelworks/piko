@@ -350,10 +350,46 @@ func (t *thinkingItem) body(width int) []string {
 }
 
 func (t *thinkingItem) label() string {
+	if h := thinkingHeading(t.raw); h != "" {
+		return h
+	}
 	if t.duration > 0 {
 		return "Thought for " + formatThinkingDuration(t.duration)
 	}
 	return "Thinking"
+}
+
+// thinkingHeading is the first line when the model wrote it as a heading
+// ("# Title" or "**Title**"), the way reasoning summaries open, so the folded
+// line says what the thought was about. Prose gets no label of its own.
+func thinkingHeading(raw string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(raw), "\n")
+	line = strings.TrimSpace(line)
+	switch {
+	case strings.HasPrefix(line, "#"):
+		line = strings.TrimSpace(strings.TrimLeft(line, "#"))
+	case len(line) > 4 && strings.HasPrefix(line, "**") && strings.HasSuffix(line, "**"):
+		line = strings.TrimSpace(line[2 : len(line)-2])
+	default:
+		return ""
+	}
+	return clip(sanitizeLabel(line), 60)
+}
+
+// appendThinking adds a finished thought, merging it into one directly above
+// it: two thoughts with nothing visible between them (a hidden TodoWrite, say)
+// read as one, not as a stack of identical lines.
+func appendThinking(items []transcriptItem, th *thinkingItem, width int) []transcriptItem {
+	if n := len(items); n > 0 {
+		if prev, ok := items[n-1].(*thinkingItem); ok && !prev.streaming {
+			prev.raw += "\n\n" + th.raw
+			prev.duration += th.duration
+			renderThinking(prev, width)
+			return items
+		}
+	}
+	renderThinking(th, width)
+	return append(items, th)
 }
 
 func formatThinkingDuration(d time.Duration) string {
@@ -720,6 +756,11 @@ func (c collapseChoices) applyTo(items []transcriptItem, collapsed bool) {
 				t.collapsed = choiceOr(c.calls, n, collapsed)
 				n++
 			}
+			for _, mem := range v.members {
+				if th, ok := mem.(*thinkingItem); ok {
+					th.collapsed = collapsed
+				}
+			}
 		case collapsibleBlock:
 			v.setCollapsed(choiceOr(c.calls, n, collapsed))
 			n++
@@ -763,22 +804,37 @@ func groupableTool(name string) bool {
 
 // appendToolBlock extends the run of consecutive calls above it. A lone call
 // keeps its own block, so the second groupable call promotes the pair; anything
-// else appended in between ends the run. Live and replayed transcripts both
-// route through here so the two cannot drift.
+// else appended in between ends the run, except thinking: a thought between
+// two calls folds into the run with the work it preceded, and shows again when
+// the run is opened. Live and replayed transcripts both route through here so
+// the two cannot drift.
 func appendToolBlock(items []transcriptItem, t *toolItem) []transcriptItem {
 	if !groupableTool(t.name) {
 		return append(items, t)
 	}
-	if n := len(items); n > 0 {
-		switch prev := items[n-1].(type) {
-		case *toolGroupItem:
-			prev.tools = append(prev.tools, t)
-			return items
-		case *toolItem:
-			if groupableTool(prev.name) {
-				items[n-1] = &toolGroupItem{tools: []*toolItem{prev, t}}
-				return items
-			}
+	k := len(items)
+	for k > 0 {
+		if _, ok := items[k-1].(*thinkingItem); !ok {
+			break
+		}
+		k--
+	}
+	if k == 0 {
+		return append(items, t)
+	}
+	between := items[k:]
+	switch prev := items[k-1].(type) {
+	case *toolGroupItem:
+		prev.members = append(prev.members, between...)
+		prev.add(t)
+		return items[:k]
+	case *toolItem:
+		if groupableTool(prev.name) {
+			g := &toolGroupItem{}
+			g.add(prev)
+			g.members = append(g.members, between...)
+			g.add(t)
+			return append(items[:k-1], g)
 		}
 	}
 	return append(items, t)
@@ -789,14 +845,35 @@ func appendToolBlock(items []transcriptItem, t *toolItem) []transcriptItem {
 // its members' layout rather than being a span of items because lineOwner maps
 // each content row to a single transcript index.
 type toolGroupItem struct {
-	tools        []*toolItem
+	tools []*toolItem
+	// members is the run in order, the calls plus the thoughts folded between
+	// them; tools is the calls alone, which is what ordinals and the rollup
+	// sentence count.
+	members      []transcriptItem
 	collapsed    bool
 	spinnerFrame string
 	// shown and owners map each rendered row back to the member that drew it,
 	// refreshed by render, so a click resolves to one call rather than the run.
-	// An owner of -1 is the rollup line or a separator.
-	shown  []*toolItem
+	// An owner of -1 is the rollup line, a separator, or a folded thought.
+	shown  []transcriptItem
 	owners []int
+}
+
+func (g *toolGroupItem) add(t *toolItem) {
+	g.tools = append(g.tools, t)
+	g.members = append(g.members, t)
+}
+
+// allMembers tolerates a run built from its calls alone.
+func (g *toolGroupItem) allMembers() []transcriptItem {
+	if len(g.members) > 0 {
+		return g.members
+	}
+	out := make([]transcriptItem, len(g.tools))
+	for i, t := range g.tools {
+		out[i] = t
+	}
+	return out
 }
 
 func (g *toolGroupItem) setCollapsed(v bool)  { g.collapsed = v }
@@ -809,11 +886,11 @@ func (g *toolGroupItem) canCollapse(int) bool { return len(g.tools) > 0 }
 // past having never shown what it ran. A finished member the user opened is no
 // exception, or closing a run leaves the call you opened stranded under it. The
 // choice is kept, so reopening the run brings the call back expanded.
-func (g *toolGroupItem) visibleMembers() []*toolItem {
+func (g *toolGroupItem) visibleMembers() []transcriptItem {
 	if !g.collapsed {
-		return g.tools
+		return g.allMembers()
 	}
-	var live []*toolItem
+	var live []transcriptItem
 	for _, t := range g.tools {
 		if !t.done {
 			live = append(live, t)
@@ -878,11 +955,7 @@ func (g *toolGroupItem) render(width int) []string {
 	// renderItemLines gives the members the same blank-separator layout they had
 	// as top-level items, so an expanded run is indistinguishable from the
 	// ungrouped blocks it replaced.
-	items := make([]transcriptItem, len(g.shown))
-	for i, t := range g.shown {
-		items[i] = t
-	}
-	body, owners := renderItemLines(items, width)
+	body, owners := renderItemLines(g.shown, width)
 	out = append(out, body...)
 	g.owners = append(g.owners, owners...)
 
@@ -912,7 +985,9 @@ func (g *toolGroupItem) memberAt(offset int) int {
 		return -1
 	}
 	if o := g.owners[offset]; o >= 0 && o < len(g.shown) {
-		return slices.Index(g.tools, g.shown[o])
+		if t, ok := g.shown[o].(*toolItem); ok {
+			return slices.Index(g.tools, t)
+		}
 	}
 	return -1
 }

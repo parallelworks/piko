@@ -1683,8 +1683,20 @@ func (m *FSModel) appendReasoningTo(s *agentSession, chunk string) {
 		if started.IsZero() {
 			started = time.Now()
 		}
-		s.thinking = &thinkingItem{streaming: true, started: started}
-		s.items = append(s.items, s.thinking)
+		// A thought directly under a finished one continues it (a hidden
+		// TodoWrite is all that sat between them), the way a replay merges them.
+		if n := len(s.items); n > 0 {
+			if prev, ok := s.items[n-1].(*thinkingItem); ok && !prev.streaming {
+				prev.streaming = true
+				prev.started = started
+				prev.raw += "\n\n"
+				s.thinking = prev
+			}
+		}
+		if s.thinking == nil || !s.thinking.streaming {
+			s.thinking = &thinkingItem{streaming: true, started: started}
+			s.items = append(s.items, s.thinking)
+		}
 	}
 	s.thinking.raw += chunk
 	if s == m.cur() {
@@ -1697,7 +1709,7 @@ func (m *FSModel) finalizeThinkingFor(s *agentSession) {
 		return
 	}
 	s.thinking.streaming = false
-	s.thinking.duration = time.Since(s.thinking.started)
+	s.thinking.duration += time.Since(s.thinking.started)
 	renderThinking(s.thinking, m.contentWidth())
 	s.requestStart = time.Now()
 }
@@ -1800,6 +1812,12 @@ func (m *FSModel) reflowMarkdown() {
 			renderAssistant(v, w)
 		case *thinkingItem:
 			renderThinking(v, w)
+		case *toolGroupItem:
+			for _, mem := range v.members {
+				if th, ok := mem.(*thinkingItem); ok {
+					renderThinking(th, w)
+				}
+			}
 		}
 	}
 }
@@ -2744,9 +2762,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			}
 			out = append(out, &noticeItem{text: "  " + strings.ReplaceAll(it.Text, "\n", "\n  "), style: dimStyle})
 		case "thinking":
-			th := &thinkingItem{raw: it.Text}
-			renderThinking(th, width)
-			out = append(out, th)
+			out = appendThinking(out, &thinkingItem{raw: it.Text}, width)
 		case "assistant":
 			open = true
 			a := &assistantItem{model: model, raw: it.Text}

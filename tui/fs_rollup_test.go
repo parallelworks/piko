@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
@@ -103,6 +104,46 @@ func TestAppendToolBlockGrouping(t *testing.T) {
 		want := []string{"tool:ReadFile", "assistant", "tool:GrepSearch"}
 		if !equalStrings(itemTypes(items), want) {
 			t.Errorf("items = %v, want %v", itemTypes(items), want)
+		}
+	})
+
+	t.Run("a thought between two calls folds into the run", func(t *testing.T) {
+		items := appendToolBlock(nil, read())
+		items = append(items, &thinkingItem{raw: "**Checking**"})
+		items = appendToolBlock(items, grep())
+		if want := []string{"group+"}; !equalStrings(itemTypes(items), want) {
+			t.Fatalf("items = %v, want %v", itemTypes(items), want)
+		}
+		g := items[0].(*toolGroupItem)
+		if len(g.members) != 3 || len(g.tools) != 2 {
+			t.Errorf("run holds %d members and %d calls, want 3 and 2", len(g.members), len(g.tools))
+		}
+		if _, ok := g.members[1].(*thinkingItem); !ok {
+			t.Errorf("the thought is not between the calls: %T", g.members[1])
+		}
+	})
+
+	t.Run("a thought before the first call keeps its own line", func(t *testing.T) {
+		items := []transcriptItem{&thinkingItem{raw: "**Planning**"}}
+		items = appendToolBlock(items, read())
+		items = appendToolBlock(items, grep())
+		if want := []string{"other", "group+"}; !equalStrings(itemTypes(items), want) {
+			t.Errorf("items = %v, want %v", itemTypes(items), want)
+		}
+	})
+
+	t.Run("an opened run shows the folded thought, a closed one does not", func(t *testing.T) {
+		items := appendToolBlock(nil, &toolItem{name: "ReadFile", done: true, result: "x"})
+		items = append(items, &thinkingItem{raw: "**Checking the count**"})
+		items = appendToolBlock(items, &toolItem{name: "GrepSearch", done: true, result: "y"})
+		g := items[0].(*toolGroupItem)
+		g.collapsed = true
+		if body := ansi.Strip(strings.Join(g.render(80), "\n")); strings.Contains(body, "Checking the count") {
+			t.Errorf("closed run shows the thought:\n%s", body)
+		}
+		g.collapsed = false
+		if body := ansi.Strip(strings.Join(g.render(80), "\n")); !strings.Contains(body, "Checking the count") {
+			t.Errorf("open run hides the thought:\n%s", body)
 		}
 	})
 
@@ -1150,5 +1191,59 @@ func TestClickRollupClosesAnOpenedMember(t *testing.T) {
 	}
 	if g.tools[0].collapsed {
 		t.Error("the call's own choice should survive the run closing over it")
+	}
+}
+
+func TestThinkingLabel(t *testing.T) {
+	cases := map[string]string{
+		"**Verifying route counts**\n\nmore": "Verifying route counts",
+		"## Planning the inventory":          "Planning the inventory",
+		"The user wants a list of routes":    "Thinking",
+		"":                                   "Thinking",
+	}
+	for raw, want := range cases {
+		if got := (&thinkingItem{raw: raw}).label(); got != want {
+			t.Errorf("label(%q) = %q, want %q", raw, got, want)
+		}
+	}
+	if got := (&thinkingItem{raw: "prose", duration: 5 * time.Second}).label(); got != "Thought for 5s" {
+		t.Errorf("timed prose label = %q", got)
+	}
+}
+
+// Two thoughts with nothing drawn between them read as one line, on replay and live.
+func TestAdjacentThinkingMerges(t *testing.T) {
+	items := appendThinking(nil, &thinkingItem{raw: "**First**"}, 80)
+	items = appendThinking(items, &thinkingItem{raw: "**Second**"}, 80)
+	if len(items) != 1 {
+		t.Fatalf("replay kept %d thoughts, want 1", len(items))
+	}
+	if th := items[0].(*thinkingItem); th.label() != "First" || !strings.Contains(th.raw, "Second") {
+		t.Errorf("merged thought = %+v", th)
+	}
+
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: make(chan any)})
+	m = started.(FSModel)
+	for _, step := range []any{
+		agentReasoningMsg{Content: "**First**"},
+		agentToolStartMsg{Name: "TodoWrite", Args: `{"todos":[]}`},
+		agentToolEndMsg{Name: "TodoWrite", Result: "ok"},
+		agentReasoningMsg{Content: "**Second**"},
+		agentToolStartMsg{Name: "Bash", Args: `{"command":"ls"}`},
+	} {
+		next, _ := m.Update(step)
+		m = next.(FSModel)
+	}
+	var thoughts int
+	for _, it := range m.cur().items {
+		if _, ok := it.(*thinkingItem); ok {
+			thoughts++
+		}
+	}
+	if thoughts != 1 {
+		t.Errorf("live kept %d thoughts across a hidden TodoWrite, want 1: %v", thoughts, itemTypes(m.cur().items))
 	}
 }
