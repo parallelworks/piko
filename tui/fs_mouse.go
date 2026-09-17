@@ -583,7 +583,9 @@ func (m FSModel) collapsibleAt(row int) (collapsibleBlock, blockRef, bool) {
 		}
 		return g, blockRef{ordinal: base, run: true}, true
 	}
-	if b, ok := items[idx].(collapsibleBlock); ok {
+	// A block with nothing behind it (a notice without a report) is not a
+	// target, so a click on it falls through to what the row is for.
+	if b, ok := items[idx].(collapsibleBlock); ok && b.canCollapse(m.contentWidth()) {
 		return b, blockRef{ordinal: base}, true
 	}
 	return nil, blockRef{}, false

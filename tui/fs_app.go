@@ -2756,7 +2756,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			// it; the child's own Task block is the transcript's record of it.
 			if n := parseSubagentNotice(it.Text); n != nil {
 				if !n.silent {
-					out = append(out, &noticeItem{text: subagentDeliveryLine(n.description, n.id, "", n.preview, n.interim), style: plainStyle})
+					out = append(out, &noticeItem{text: subagentDeliveryLine(n.description, n.id, "", n.preview, n.interim), detail: n.body, style: plainStyle})
 				}
 				continue
 			}

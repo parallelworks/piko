@@ -276,7 +276,7 @@ func (a *Agent) deliverPendingSubagentResults() int {
 			content = fmt.Sprintf("[Message from subagent %s (%s) — it is still working]\n%s\n(pass %s as task_id to send it direction)", r.id, desc, body, r.id)
 		}
 		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: content})
-		a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Name: r.description, Result: previewLine(body), Interim: r.interim})
+		a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Name: r.description, Result: previewLine(body), Content: body, Interim: r.interim})
 	}
 	return len(pending)
 }

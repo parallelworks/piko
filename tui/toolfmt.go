@@ -90,7 +90,9 @@ var subagentNoticeHeads = map[string]bool{"Background subagent": true, "Message 
 // already reads interrupted — so a replay must not draw a line for it either.
 type subagentNotice struct {
 	id, description, preview string
-	interim, silent          bool
+	// body is the report itself, without the closing line addressed to the model.
+	body            string
+	interim, silent bool
 }
 
 // parseSubagentNotice reads a "[Background subagent <id> (<desc>) completed]"
@@ -136,6 +138,7 @@ func parseSubagentNotice(text string) *subagentNotice {
 	if k := len(lines); k > 0 && strings.HasPrefix(strings.TrimSpace(lines[k-1]), "(pass ") {
 		body = strings.Join(lines[:k-1], "\n")
 	}
+	n.body = strings.TrimSpace(body)
 	n.preview = firstNonEmptyLine(body, 70)
 	return n
 }

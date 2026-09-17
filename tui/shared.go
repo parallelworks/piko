@@ -535,7 +535,7 @@ func readNextAgentEvent(ch <-chan any, session string) tea.Cmd {
 			case "subagent_end":
 				return SubagentEventMsg{Type: "subagent_end", ID: e.GetID(), Summary: e.GetResult(), IsError: e.GetIsError(), Session: session, Chain: true}
 			case "subagent_delivered":
-				return SubagentEventMsg{Type: "subagent_delivered", ID: e.GetID(), Description: e.GetName(), Summary: e.GetResult(), Interim: e.GetInterim(), Session: session, Chain: true}
+				return SubagentEventMsg{Type: "subagent_delivered", ID: e.GetID(), Description: e.GetName(), Summary: e.GetResult(), Action: e.GetContent(), Interim: e.GetInterim(), Session: session, Chain: true}
 			}
 		}
 

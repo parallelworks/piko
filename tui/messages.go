@@ -93,7 +93,7 @@ type SubagentEventMsg struct {
 	Type        string
 	ID          string
 	Description string
-	Action      string
+	Action      string // an action line, or on subagent_delivered the whole report
 	Summary     string
 	IsError     bool
 	Background  bool

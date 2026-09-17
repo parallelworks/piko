@@ -49,19 +49,19 @@ func TestParseSubagentNotice(t *testing.T) {
 	}{
 		{
 			name: "completed", in: "[Background subagent task-6 (Analyze the loop) completed]\n439 files scanned\n(pass task-6 as task_id for follow-up work in the same context)",
-			want: &subagentNotice{id: "task-6", description: "Analyze the loop", preview: "439 files scanned"},
+			want: &subagentNotice{id: "task-6", description: "Analyze the loop", preview: "439 files scanned", body: "439 files scanned"},
 		},
 		{
 			name: "failed keeps the error as the preview", in: "[Background subagent task-2 (probe) failed]\nError: provider overloaded\n(pass task-2 as task_id for follow-up work in the same context)",
-			want: &subagentNotice{id: "task-2", description: "probe", preview: "Error: provider overloaded"},
+			want: &subagentNotice{id: "task-2", description: "probe", preview: "Error: provider overloaded", body: "Error: provider overloaded"},
 		},
 		{
 			name: "interim", in: "[Message from subagent task-3 (scan) — it is still working]\nhalfway through\n(pass task-3 as task_id to send it direction)",
-			want: &subagentNotice{id: "task-3", description: "scan", preview: "halfway through", interim: true},
+			want: &subagentNotice{id: "task-3", description: "scan", preview: "halfway through", body: "halfway through", interim: true},
 		},
 		{
 			name: "a description keeps its own parentheses", in: "[Background subagent task-8 (Analyze (nested) loop) completed]\ndone\n(pass task-8 as task_id for follow-up work in the same context)",
-			want: &subagentNotice{id: "task-8", description: "Analyze (nested) loop", preview: "done"},
+			want: &subagentNotice{id: "task-8", description: "Analyze (nested) loop", preview: "done", body: "done"},
 		},
 		{
 			name: "interrupted is silent and has no body", in: "[Background subagent task-4 (deploy) was interrupted by the user and returned no result]\n(pass task-4 as task_id to resume it)",

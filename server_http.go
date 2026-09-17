@@ -556,6 +556,7 @@ func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *Sess
 	if ls != nil {
 		out.Status = ls.status()
 		out.LiveHost = s.hostname
+		out.Approvals = ls.pendingApprovals()
 		// Live values, not the header's: the ceiling clamp, the unload record,
 		// and a model resolved at adoption are applied in memory, and the caller
 		// must see what actually runs.

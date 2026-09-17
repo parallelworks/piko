@@ -242,7 +242,7 @@ func (m *FSModel) applySubagentEvent(msg SubagentEventMsg) {
 	case "subagent_end":
 		m.applySubagentEnd(msg.ID, msg.Summary, msg.IsError)
 	case "subagent_delivered":
-		m.applySubagentDelivered(msg.ID, msg.Description, msg.Summary, msg.Interim)
+		m.applySubagentDelivered(msg.ID, msg.Description, msg.Summary, msg.Action, msg.Interim)
 	}
 }
 
@@ -513,12 +513,12 @@ func styledAgentName(name, id, color string) string {
 
 // applySubagentDelivered records on the root transcript the moment a child's
 // report or interim message entered the main conversation.
-func (m *FSModel) applySubagentDelivered(id, description, preview string, interim bool) {
+func (m *FSModel) applySubagentDelivered(id, description, preview, report string, interim bool) {
 	color := ""
 	if s := m.sessionByID[id]; s != nil {
 		color = s.color
 	}
-	m.appendToRoot(&noticeItem{text: subagentDeliveryLine(description, id, color, preview, interim), style: plainStyle})
+	m.appendToRoot(&noticeItem{text: subagentDeliveryLine(description, id, color, preview, interim), detail: strings.TrimSpace(report), style: plainStyle})
 }
 
 // subagentDeliveryLine marks a child's report entering the main conversation.

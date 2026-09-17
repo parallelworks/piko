@@ -40,10 +40,27 @@ type noticeItem struct {
 	text  string
 	style lipgloss.Style
 	local bool // written by the UI, not derived from the conversation history
+	// detail is a longer body behind the line, such as the report a child
+	// delivered, shown only when the notice is opened. A notice starts closed
+	// whatever the transcript-wide default: the report is the child's, and the
+	// line is what the main conversation has to say about it.
+	detail string
+	opened bool
 }
 
+const noticeDetailIndent = 4
+
+func (n *noticeItem) setCollapsed(v bool)  { n.opened = !v }
+func (n *noticeItem) isCollapsed() bool    { return !n.opened }
+func (n *noticeItem) canCollapse(int) bool { return n.detail != "" }
+
 func (n *noticeItem) render(width int) []string {
-	return styledLines(n.style, "", ansi.Wrap(n.text, max(width, 1), ""))
+	out := styledLines(n.style, "", ansi.Wrap(n.text, max(width, 1), ""))
+	if n.detail == "" || !n.opened {
+		return out
+	}
+	indent := strings.Repeat(" ", noticeDetailIndent)
+	return append(out, styledLines(dimStyle, indent, ansi.Wrap(n.detail, max(width-noticeDetailIndent, 1), ""))...)
 }
 
 // styledLines renders each line of text separately: a transcript item must

@@ -1247,3 +1247,30 @@ func TestAdjacentThinkingMerges(t *testing.T) {
 		t.Errorf("live kept %d thoughts across a hidden TodoWrite, want 1: %v", thoughts, itemTypes(m.cur().items))
 	}
 }
+
+// A delivered report folds to its one line and opens to the report itself,
+// on replay and live alike.
+func TestSubagentReportOpens(t *testing.T) {
+	items := buildTranscriptItems([]HistoryItem{
+		{Kind: "notice", Text: "[Background subagent task-2 (Audit) completed]\nAll clear.\nNothing else to do.\n(pass task-2 as task_id for follow-up work in the same context)"},
+	}, "me:test/model", "bob", 80, "", nil)
+	n, ok := items[0].(*noticeItem)
+	if !ok || n.detail != "All clear.\nNothing else to do." {
+		t.Fatalf("replayed notice = %#v", items[0])
+	}
+	if body := ansi.Strip(strings.Join(n.render(80), "\n")); strings.Contains(body, "Nothing else") {
+		t.Errorf("closed notice shows the report:\n%s", body)
+	}
+	n.setCollapsed(false)
+	if body := ansi.Strip(strings.Join(n.render(80), "\n")); !strings.Contains(body, "Nothing else to do.") {
+		t.Errorf("open notice hides the report:\n%s", body)
+	}
+
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.applySubagentEvent(SubagentEventMsg{Type: "subagent_delivered", ID: "task-2", Description: "Audit", Summary: "All clear.", Action: "All clear.\nNothing else to do."})
+	last := m.cur().items[len(m.cur().items)-1].(*noticeItem)
+	if !last.canCollapse(80) || last.detail == "" {
+		t.Errorf("live delivery is not openable: %#v", last)
+	}
+}
