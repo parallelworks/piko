@@ -1351,9 +1351,9 @@ func (m FSModel) showConfirm(msg ConfirmRequestMsg) (tea.Model, tea.Cmd) {
 	m.confirm.done = msg.Done
 	m.confirm.shownAt = time.Now()
 	m.confirmPicker = picker{}
-	m.confirmPicker.setRows(len(confirmOptions), func(int) string { return "" })
 	m.confirm.command = sanitizePanelText(msg.Command)
 	m.confirm.reason = sanitizePanelText(msg.Reason)
+	m.confirmPicker.setRows(len(m.confirmRows()), func(int) string { return "" })
 	// The dialog shows where the user is, naming the requesting agent, instead
 	// of yanking the view into that agent's session.
 	m.confirm.agent = msg.Agent

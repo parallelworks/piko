@@ -897,23 +897,23 @@ func (m *FSModel) confirmDecisionLabel(verdict, suffix, mark string, markStyle l
 // confirmSelection applies the permission option at the picker cursor, shared by
 // the Enter key and a picker click.
 func (m FSModel) confirmSelection() (tea.Model, tea.Cmd) {
-	switch m.confirmPicker.cursor {
-	case 0:
+	switch m.confirmRows()[m.confirmPicker.cursor] {
+	case confirmAllow:
 		decision := m.confirmDecisionLabel("approved", "", "✓", successStyle)
 		m.replyConfirm(ConfirmResult{Allowed: true})
 		m.restoreTurnView()
 		m.addNotice(decision, plainStyle)
-	case 1:
+	case confirmAllowDir:
 		decision := m.confirmDecisionLabel("approved", "(directory whitelisted for session)", "✓", successStyle)
 		m.replyConfirm(ConfirmResult{Allowed: true, AllowDir: true})
 		m.restoreTurnView()
 		m.addNotice(decision, plainStyle)
-	case 2:
+	case confirmDeny:
 		decision := m.confirmDecisionLabel("denied", "", "✗", dimStyle)
 		m.replyConfirm(ConfirmResult{Allowed: false})
 		m.restoreTurnView()
 		m.addNotice(decision, plainStyle)
-	case 3:
+	case confirmFeedback:
 		confirmCh, confirmDone := m.confirm.ch, m.confirm.done
 		m.confirm = activeConfirm{}
 		m.resetAsk()

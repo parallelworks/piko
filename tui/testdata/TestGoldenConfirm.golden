@@ -1,4 +1,5 @@
 > add error handling to the config loader                                     
+me:test/model                                                                   
 I'll guard the parse and return the error.                                      
                                                                                 
   ● Update(config.go)                                                           
@@ -13,11 +14,10 @@ I'll guard the parse and return the error.
 Permission approval required
   Tool          Bash
   Mode          accept-edits
-  Reason        shell command
+  Reason        recursive/force delete
   Command       rm -rf build
 
 > Yes, allow this command
-  Yes, and allow this directory for the session
   No, deny this command
   No, and provide feedback to the agent
   ↑/↓ navigate · enter select · esc deny

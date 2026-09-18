@@ -26,6 +26,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/apierror"
@@ -3869,8 +3870,7 @@ func (a *Agent) ApprovePathsFromCommand(command, reason string) {
 		}
 		return
 	}
-	// Only the out-of-workspace write confirm raised against the workspace root names roots the user agreed to open; a destructive, generic, env, or workdir-suffixed confirm does not, and a workdir would have resolved the command's relative paths elsewhere.
-	if reason != permissions.ValidateBashCommand(command, permissions.ModeAcceptEdits, a.workspace).ConfirmReason {
+	if !serverapi.ConfirmGrantsDir(reason) {
 		return
 	}
 	targets, _ := outsideWriteGrants(command, a.workspace)

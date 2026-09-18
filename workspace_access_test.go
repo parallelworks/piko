@@ -2,6 +2,7 @@ package code
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -294,8 +295,18 @@ func TestApprovePathsFromCommandGrantsBashWriteDirs(t *testing.T) {
 		t.Fatal("a Bash outside-write approval must grant the target's directory")
 	}
 
+	// Through the tool, so the reason carries the workdir exactly as a confirm shows it.
+	sub := filepath.Join(a.workspace, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	moved := filepath.Join(canonicalizePath(t.TempDir()), "m.txt")
-	a.ApprovePathsFromCommand("cp a.txt "+moved, outsideWriteReason(a, "cp a.txt "+moved)+" (workdir: "+dir+")")
+	bash, _ := a.currentTools().tool("Bash").(*BashTool)
+	bash.ConfirmDangerous = func(command, reason string) (bool, string) {
+		a.ApprovePathsFromCommand(command, reason)
+		return false, ""
+	}
+	executeBash(t, bash, bashArgs{Command: "cp a.txt " + moved, Workdir: sub})
 	if a.approvedWriteDirs.contains(moved) {
 		t.Fatal("a workdir command's approval granted a directory resolved against the workspace root")
 	}

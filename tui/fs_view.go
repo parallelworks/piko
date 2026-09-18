@@ -376,8 +376,8 @@ func (m FSModel) confirmView(width, height int) string {
 		tail.WriteString(dimStyle.Render(fmt.Sprintf("  (%d more request(s) waiting)", n)) + "\n")
 	}
 	tail.WriteString("\n")
-	for i, opt := range confirmOptions {
-		opt = m.confirmOptionLabel(i, opt)
+	for i, row := range m.confirmRows() {
+		opt := m.confirmRowLabel(row)
 		if i == m.confirmPicker.cursor {
 			tail.WriteString(boldStyle.Render("> ") + boldStyle.Underline(true).Render(opt) + "\n")
 		} else {
@@ -394,16 +394,33 @@ func (m FSModel) confirmView(width, height int) string {
 	return panelView(confirmTitle, body, confirmHint, width)
 }
 
-func (m FSModel) confirmOptionLabel(i int, opt string) string {
-	_, path, ok := serverapi.SplitFileConfirm(m.confirm.command, m.confirm.reason)
-	if i != 1 || !ok {
-		return opt
+func (m FSModel) confirmRows() []confirmRow {
+	rows := []confirmRow{confirmAllow}
+	if serverapi.ConfirmGrantsDir(m.confirm.reason) {
+		rows = append(rows, confirmAllowDir)
 	}
-	root, subtree := serverapi.GrantRoot(sanitizeLabel(path))
-	if !subtree {
-		return "Yes, and allow " + root + " for the session"
+	return append(rows, confirmDeny, confirmFeedback)
+}
+
+func (m FSModel) confirmRowLabel(row confirmRow) string {
+	switch row {
+	case confirmAllow:
+		return "Yes, allow this command"
+	case confirmAllowDir:
+		if _, path, ok := serverapi.SplitFileConfirm(m.confirm.command, m.confirm.reason); ok {
+			root, subtree := serverapi.GrantRoot(sanitizeLabel(path))
+			if !subtree {
+				return "Yes, and allow " + root + " for the session"
+			}
+			return "Yes, and allow " + root + " and everything under it for the session"
+		}
+		return "Yes, and allow this directory for the session"
+	case confirmDeny:
+		return "No, deny this command"
+	case confirmFeedback:
+		return "No, and provide feedback to the agent"
 	}
-	return "Yes, and allow " + root + " and everything under it for the session"
+	return ""
 }
 
 func (m FSModel) fsAskModalView() string {

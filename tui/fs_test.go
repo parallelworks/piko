@@ -916,6 +916,71 @@ func TestFSConfirmSanitizesCommand(t *testing.T) {
 	}
 }
 
+func TestFSConfirmRowsFollowTheReason(t *testing.T) {
+	cases := []struct {
+		reason string
+		dirRow bool
+	}{
+		{"shell command", false},
+		{"recursive/force delete", false},
+		{"MCP tool", false},
+		{serverapi.OutsideFileConfirmReason, true},
+		{serverapi.OutsideWriteConfirmReason + `: "/tmp/x" is outside "/ws"`, true},
+		{serverapi.OutsideWriteConfirmReason + `: "x" is outside "/ws"` + serverapi.WorkdirConfirmContext("/tmp/sub"), false},
+	}
+	for _, c := range cases {
+		want := []confirmRow{confirmAllow, confirmDeny, confirmFeedback}
+		if c.dirRow {
+			want = []confirmRow{confirmAllow, confirmAllowDir, confirmDeny, confirmFeedback}
+		}
+		// Through Update, so the picker is sized after the reason lands.
+		updated, _ := approvalFS(t).Update(ConfirmRequestMsg{Command: "ReadFile /tmp/x", Reason: c.reason, Result: make(chan ConfirmResult, 1)})
+		m := updated.(FSModel)
+		if rows := m.confirmRows(); !slices.Equal(rows, want) {
+			t.Errorf("confirmRows() for reason %q = %v, want %v", c.reason, rows, want)
+		}
+		if m.confirmPicker.count != len(want) {
+			t.Errorf("picker for reason %q holds %d rows, want %d", c.reason, m.confirmPicker.count, len(want))
+		}
+	}
+}
+
+func TestFSConfirmSecondRowAnswersItsKind(t *testing.T) {
+	cases := []struct {
+		name    string
+		command string
+		reason  string
+		want    ConfirmResult
+	}{
+		{"destructive", "rm -rf build", "recursive/force delete", ConfirmResult{}},
+		{
+			"outside write",
+			"cp build/report.txt /data/shared/report.txt",
+			serverapi.OutsideWriteConfirmReason + `: "/data/shared/report.txt" is outside "/ws"`,
+			ConfirmResult{Allowed: true, AllowDir: true},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			res := make(chan ConfirmResult, 1)
+			m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+			model, _ := m.Update(ConfirmRequestMsg{Command: c.command, Reason: c.reason, Result: res, Done: make(chan struct{})})
+			model, _ = model.(FSModel).Update(tea.KeyPressMsg{Code: tea.KeyDown})
+			m = model.(FSModel)
+			m.confirm.shownAt = time.Now().Add(-time.Second)
+			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			select {
+			case got := <-res:
+				if got != c.want {
+					t.Errorf("the second row answered %+v, want %+v", got, c.want)
+				}
+			default:
+				t.Fatal("the second row left the request unanswered")
+			}
+		})
+	}
+}
+
 func TestFSConfirmLabelsFileTools(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
@@ -930,15 +995,15 @@ func TestFSConfirmLabelsFileTools(t *testing.T) {
 		{"EditFile " + file, serverapi.OutsideFileConfirmReason, "EditFile", subtree, file},
 		{"GlobSearch " + dir + sep, serverapi.OutsideFileConfirmReason, "GlobSearch", subtree, dir + sep},
 		{"GrepSearch " + file, serverapi.OutsideFileConfirmReason, "GrepSearch", subtree, file},
-		{"WriteFile " + file, "shell command", "Bash", confirmOptions[1], "WriteFile " + file},
+		{"WriteFile " + file, serverapi.OutsideWriteConfirmReason + `: "` + file + `" is outside "/ws"`, "Bash", "Yes, and allow this directory for the session", "WriteFile " + file},
 	}
 	for _, c := range cases {
 		m.confirm.command, m.confirm.reason = c.command, c.reason
 		if got := confirmToolLabel(c.command, c.reason); got != c.tool {
 			t.Errorf("confirmToolLabel(%q, %q) = %q, want %q", c.command, c.reason, got, c.tool)
 		}
-		if got := m.confirmOptionLabel(1, confirmOptions[1]); got != c.option {
-			t.Errorf("confirmOptionLabel for %q = %q, want %q", c.command, got, c.option)
+		if got := m.confirmRowLabel(confirmAllowDir); got != c.option {
+			t.Errorf("confirmRowLabel(confirmAllowDir) for %q = %q, want %q", c.command, got, c.option)
 		}
 		body := ansi.Strip(m.confirmView(80, 24))
 		if !strings.Contains(body, "Command       "+c.shown+"\n") {
@@ -1681,7 +1746,8 @@ func TestFSConfirmClampsLongReason(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateConfirm
-	m.confirm.reason = "command targets path " + strings.Repeat("deep/", 200) + "x outside the workspace"
+	// The out-of-workspace reason carries the fourth row, so this is the tallest the panel gets.
+	m.confirm.reason = serverapi.OutsideWriteConfirmReason + `: "` + strings.Repeat("deep/", 200) + `x" is outside "/ws"`
 	m.confirm.command = "rm -rf /tmp/scratch"
 	m.relayout()
 

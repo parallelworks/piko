@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -178,7 +179,7 @@ func TestDenyFeedbackPromptClosesWhenAnotherWindowAnswers(t *testing.T) {
 	done := make(chan struct{})
 	model, cmd := approvalFS(t).Update(ConfirmRequestMsg{Command: "rm -rf build", Result: make(chan ConfirmResult, 1), Done: done})
 	m := model.(FSModel)
-	m.confirmPicker.cursor = 3
+	m.confirmPicker.cursor = slices.Index(m.confirmRows(), confirmFeedback)
 	model, _ = m.confirmSelection()
 	if m = model.(FSModel); m.state != stateAskUser || !m.askFeedback {
 		t.Fatalf("state = %v (feedback %v), want the feedback prompt", m.state, m.askFeedback)

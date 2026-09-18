@@ -17,6 +17,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
@@ -190,7 +191,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			}
 		}
 		if needConfirm && args.Workdir != "" {
-			reason += fmt.Sprintf(" (workdir: %s)", workdir)
+			reason += serverapi.WorkdirConfirmContext(workdir)
 		}
 		if needConfirm && len(args.Env) > 0 {
 			reason += " (env: " + strings.Join(slices.Sorted(maps.Keys(args.Env)), ", ") + ")"

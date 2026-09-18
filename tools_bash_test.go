@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // A nil ConfirmDangerous (e.g. one-shot mode, where there is no way to prompt)
@@ -407,7 +408,7 @@ func TestBashOutsideWriteWithoutGrantPrompts(t *testing.T) {
 	})
 	target := filepath.Join(t.TempDir(), "out.txt")
 	out := runBash(t, tool, "cp src.txt "+target)
-	if len(prompts) != 1 || !strings.Contains(prompts[0], "outside workspace") {
+	if len(prompts) != 1 || !strings.Contains(prompts[0], serverapi.OutsideWriteConfirmReason) {
 		t.Fatalf("prompts = %q, want one out-of-workspace confirm", prompts)
 	}
 	if !strings.Contains(out, "user denied out-of-workspace operation") || !strings.Contains(out, "stay put") {

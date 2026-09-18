@@ -313,9 +313,11 @@ type ConfirmRequestMsg struct {
 	Done <-chan struct{}
 }
 
-var confirmOptions = []string{
-	"Yes, allow this command",
-	"Yes, and allow this directory for the session",
-	"No, deny this command",
-	"No, and provide feedback to the agent",
-}
+type confirmRow uint8
+
+const (
+	confirmAllow confirmRow = iota
+	confirmAllowDir
+	confirmDeny
+	confirmFeedback
+)
