@@ -57,7 +57,7 @@ type Agent struct {
 	// user message; the TUI writes it, the turn goroutine takes it.
 	modeNotice atomic.Pointer[string]
 	// remoteControl opens the session to remote drive; /rc flips it from the
-	// UI while the daemon's remote listener reads it per request.
+	// UI while the daemon reads it per remote request.
 	remoteControl atomic.Bool
 	usage         *UsageTracker
 	sessionId     string

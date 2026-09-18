@@ -543,6 +543,7 @@ func TestClientRunnerSettingsPatch(t *testing.T) {
 	}
 
 	// The remote ceiling holds on the settings route too.
+	ls.agent.SetRemoteControl(true)
 	status := patchSettingsRemote(t, rig, id, serverapi.SessionSettingsPatch{PermissionMode: new("bypass-permissions")})
 	if status != http.StatusForbidden {
 		t.Fatalf("remote bypass patch = %d, want 403", status)
@@ -1226,9 +1227,8 @@ func TestClientRunnerRemotePolicyUsesDaemon(t *testing.T) {
 }
 
 func TestRemotePolicyPatchesRequireLocalOrigin(t *testing.T) {
-	s, _ := newTestServer(t)
-	remote := httptest.NewServer(s.remoteHandler(s.handler(), "owner"))
-	t.Cleanup(remote.Close)
+	_, local := newTestServer(t)
+	remote := newTestRemoteBridge(t, local)
 	for _, patch := range []serverapi.RemotePolicyPatch{
 		{NewSessions: new(true)},
 		{Start: new(true)},

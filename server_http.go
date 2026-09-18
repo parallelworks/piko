@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -26,12 +25,6 @@ import (
 	"github.com/parallelworks/core/internal/httpheaders"
 	"github.com/parallelworks/core/internal/paths"
 )
-
-// A request is remote when it carries the X-PW-User header: its presence, not
-// its value, is what holds it to the remote ceiling (see the RemoteUser input
-// fields). The main socket never sees the header, so every caller there is the
-// owning user; the remote listener stamps it on every connection, so nothing
-// arriving through the tunnel can read as local by omitting it.
 
 // maxUnixSocketPath is the longest bindable socket path: sun_path holds 104
 // bytes on macOS (108 on Linux) and must include the terminating NUL.
@@ -61,30 +54,14 @@ func DaemonSocketPath() (string, error) {
 	return path, nil
 }
 
-// A separate listener, not a header convention: every connection here is remote by construction.
-func DaemonRemoteSocketPath() (string, error) {
-	base, err := paths.StateDir()
-	if err != nil {
-		return "", err
-	}
-	path := filepath.Join(base, "code-"+stateHostname()+".remote.sock")
-	if len(path) > maxUnixSocketPath {
-		return "", fmt.Errorf("socket path %q exceeds the unix socket path limit; set XDG_STATE_HOME to a shorter path", path)
-	}
-	return path, nil
-}
-
-// The upstream transport authenticates the owner; this listener marks requests as remote.
-func (s *appServer) remoteHandler(next http.Handler, username string) http.Handler {
+// Trusted bridges must overwrite X-PW-User on every request to this owner-only socket.
+func (s *appServer) remoteMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.Header.Del(httpheaders.UserHeader)
-		r.Header.Del(httpheaders.UserTokenHeader)
-		r.Header.Del(httpheaders.SubjectHeader)
-		r.Header.Del(httpheaders.ImpersonatedByHeader)
-		r.Header.Set(httpheaders.UserHeader, username)
-		if err := s.remoteGate(r); err != nil {
-			writeStatusError(w, err)
-			return
+		if r.Header.Get(httpheaders.UserHeader) != "" {
+			if err := s.remoteGate(r); err != nil {
+				writeStatusError(w, err)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -129,13 +106,6 @@ func (s *appServer) remoteControlEnabled(id string) (enabled, known bool) {
 	return summary.RemoteControl, recorded
 }
 
-func daemonUsername() string {
-	if u, err := user.Current(); err == nil && u.Username != "" {
-		return u.Username
-	}
-	return "daemon"
-}
-
 // stateHostname names per-host state files (socket, daemon log); a hostless
 // machine gets one stable fallback so the two always agree.
 func stateHostname() string {
@@ -148,6 +118,7 @@ func stateHostname() string {
 
 func (s *appServer) handler() http.Handler {
 	router := chi.NewRouter()
+	router.Use(s.remoteMiddleware)
 	config := huma.DefaultConfig("pw code app-server", s.version)
 	config.DocsPath = ""
 	api := humachi.New(router, config)
@@ -956,49 +927,26 @@ func (s *appServer) serve(ctx context.Context) error {
 	if err := removeStaleSocket(ctx, socketPath); err != nil {
 		return err
 	}
-	remoteSocketPath, err := DaemonRemoteSocketPath()
-	if err != nil {
-		return err
-	}
-	// The remote socket shares the main socket's lock; a leftover is stale exactly when the main one is.
-	if _, err := os.Stat(remoteSocketPath); err == nil {
-		if err := os.Remove(remoteSocketPath); err != nil {
-			return fmt.Errorf("remove stale remote socket %s: %w", remoteSocketPath, err)
-		}
-	}
 	restore := restrictiveUmask()
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", socketPath)
-	if err != nil {
-		restore()
-		return fmt.Errorf("listen on %s: %w", socketPath, err)
-	}
-	remoteLn, err := (&net.ListenConfig{}).Listen(ctx, "unix", remoteSocketPath)
 	restore()
 	if err != nil {
-		ln.Close()
-		return fmt.Errorf("listen on %s: %w", remoteSocketPath, err)
+		return fmt.Errorf("listen on %s: %w", socketPath, err)
 	}
 
 	shutdownCtx, requestShutdown := context.WithCancel(ctx)
 	defer requestShutdown()
 	s.requestShutdown = requestShutdown
-	handler := s.handler()
 	server := &http.Server{
-		Handler: handler,
+		Handler: s.handler(),
 		// A connection that opens and never finishes its headers otherwise holds
 		// a goroutine for the daemon's life; the platform tunnel makes that
 		// reachable by something other than the owning user's own socket.
 		ReadHeaderTimeout: 30 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-	remoteServer := &http.Server{
-		Handler:           s.remoteHandler(handler, daemonUsername()),
-		ReadHeaderTimeout: 30 * time.Second,
-		BaseContext:       func(net.Listener) context.Context { return ctx },
-	}
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 1)
 	go func() { errCh <- server.Serve(ln) }()
-	go func() { errCh <- remoteServer.Serve(remoteLn) }()
 	// Joined before shutdownAll below: an in-flight sweep has already
 	// deregistered the session it is evicting, so shutdownAll cannot see it —
 	// waiting the loop out lets that eviction's teardown and lease release finish
@@ -1020,7 +968,6 @@ func (s *appServer) serve(ctx context.Context) error {
 		failCtx, cancelFail := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancelFail()
 		_ = server.Shutdown(failCtx)
-		_ = remoteServer.Shutdown(failCtx)
 		requestShutdown()
 		<-sweepDone
 		s.shutdownAll(reasonOther)
@@ -1034,7 +981,6 @@ func (s *appServer) serve(ctx context.Context) error {
 	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelDrain()
 	_ = server.Shutdown(drainCtx)
-	_ = remoteServer.Shutdown(drainCtx)
 	<-sweepDone
 	s.shutdownAll(reasonOther)
 	return nil

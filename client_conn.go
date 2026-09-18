@@ -156,10 +156,14 @@ func (c *daemonConn) status(ctx context.Context) (*serverapi.Status, error) {
 	if err := c.call(ctx, http.MethodGet, "/v1/status", nil, &out); err != nil {
 		return nil, err
 	}
-	if out.ProtocolVersion != serverapi.ProtocolVersion {
-		return &out, fmt.Errorf("daemon speaks protocol v%d, this client v%d; restart the daemon", out.ProtocolVersion, serverapi.ProtocolVersion)
+	return &out, checkDaemonProtocol(out.ProtocolVersion)
+}
+
+func checkDaemonProtocol(version int) error {
+	if version != serverapi.ProtocolVersion {
+		return fmt.Errorf("daemon speaks protocol v%d, this client v%d; restart the daemon", version, serverapi.ProtocolVersion)
 	}
-	return &out, nil
+	return nil
 }
 
 func (c *daemonConn) listSessions(ctx context.Context) ([]serverapi.Session, error) {

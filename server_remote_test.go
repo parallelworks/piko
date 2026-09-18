@@ -11,8 +11,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,44 +28,19 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-// Every identity header is dropped and the daemon's own user stamped, forged or absent alike.
-func TestRemoteHandlerReplacesIdentityHeaders(t *testing.T) {
-	var seen http.Header
-	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen = r.Header.Clone()
-	})
-	setTestHome(t)
-	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
-	srv := httptest.NewServer(s.remoteHandler(inner, "daemon-owner"))
-	defer srv.Close()
-
-	for name, headers := range map[string]map[string]string{
-		"forged":  {httpheaders.UserHeader: "root", httpheaders.SubjectHeader: "user:root", httpheaders.UserTokenHeader: "tok", httpheaders.ImpersonatedByHeader: "x"},
-		"omitted": {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/v1/status", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for k, v := range headers {
-				req.Header.Set(k, v)
-			}
-			resp, err := http.DefaultClient.Do(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			resp.Body.Close()
-			if got := seen.Get(httpheaders.UserHeader); got != "daemon-owner" {
-				t.Fatalf("%s = %q, want the daemon's own user", httpheaders.UserHeader, got)
-			}
-			for _, h := range []string{httpheaders.SubjectHeader, httpheaders.UserTokenHeader, httpheaders.ImpersonatedByHeader} {
-				if seen.Get(h) != "" {
-					t.Fatalf("%s must be stripped, got %q", h, seen.Get(h))
-				}
-			}
-		})
+func newTestRemoteBridge(t *testing.T, daemon *httptest.Server) *httptest.Server {
+	t.Helper()
+	target, err := url.Parse(daemon.URL)
+	if err != nil {
+		t.Fatal(err)
 	}
+	proxy := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		r.SetURL(target)
+		r.Out.Header.Set(httpheaders.UserHeader, "owner")
+	}}
+	bridge := httptest.NewServer(proxy)
+	t.Cleanup(bridge.Close)
+	return bridge
 }
 
 func unixClient(path string) *http.Client {
@@ -72,7 +51,7 @@ func unixClient(path string) *http.Client {
 	}}
 }
 
-func postSessions(t *testing.T, client *http.Client, body serverapi.CreateSessionRequest) (int, string) {
+func postSessions(t *testing.T, client *http.Client, body serverapi.CreateSessionRequest, remote bool) (int, string) {
 	t.Helper()
 	payload, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://daemon/v1/sessions", bytes.NewReader(payload))
@@ -80,6 +59,9 @@ func postSessions(t *testing.T, client *http.Client, body serverapi.CreateSessio
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if remote {
+		req.Header.Set(httpheaders.UserHeader, "owner")
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -89,13 +71,11 @@ func postSessions(t *testing.T, client *http.Client, body serverapi.CreateSessio
 	return resp.StatusCode, string(data)
 }
 
-// The remote socket is remote by construction, with no header from the client
-// involved, and it answers to the owner's settings alone: no remote start until
-// remoteStart is on, no bypass until remoteMaxPermissionMode allows it.
-func TestRemoteSocketAnswersToTheOwnersSettings(t *testing.T) {
+func TestSharedSocketAnswersToTheOwnersSettings(t *testing.T) {
 	setTestHome(t)
 	setShortStateDir(t)
-	if _, err := DaemonRemoteSocketPath(); err != nil {
+	mainPath, err := DaemonSocketPath()
+	if err != nil {
 		t.Skipf("socket path unusable in this environment: %v", err)
 	}
 	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
@@ -112,44 +92,46 @@ func TestRemoteSocketAnswersToTheOwnersSettings(t *testing.T) {
 	})
 	testwait.Within(t, 5*time.Second, "socketAccepting(t.Context())", func() bool { return socketAccepting(t.Context()) })
 
-	mainPath, _ := DaemonSocketPath()
-	remotePath, _ := DaemonRemoteSocketPath()
-	if info, err := os.Stat(remotePath); err != nil {
-		t.Fatalf("remote socket not bound: %v", err)
+	if info, err := os.Stat(mainPath); err != nil {
+		t.Fatalf("daemon socket not bound: %v", err)
 	} else if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		t.Fatalf("remote socket mode %v is not owner-only", perm)
+		t.Fatalf("daemon socket mode %v is not owner-only", perm)
 	}
+	if sockets, err := filepath.Glob(filepath.Join(filepath.Dir(mainPath), "*.sock")); err != nil || len(sockets) != 1 || sockets[0] != mainPath {
+		t.Fatalf("expected one shared socket, got %v (%v)", sockets, err)
+	}
+	client := unixClient(mainPath)
+	t.Cleanup(client.CloseIdleConnections)
 
 	req := serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: "bypass-permissions"}
-	if status, body := postSessions(t, unixClient(remotePath), req); status != http.StatusForbidden || !strings.Contains(body, "starting sessions from a remote origin is off") {
+	if status, body := postSessions(t, client, req, true); status != http.StatusForbidden || !strings.Contains(body, "starting sessions from a remote origin is off") {
 		t.Fatalf("remote create with remoteStart off: status %d, body %s; want 403", status, body)
 	}
-	if status, body := postSessions(t, unixClient(mainPath), req); status != http.StatusOK || !strings.Contains(body, `"permissionMode":"bypass-permissions"`) {
+	if status, body := postSessions(t, client, req, false); status != http.StatusOK || !strings.Contains(body, `"permissionMode":"bypass-permissions"`) {
 		t.Fatalf("local bypass create: status %d, body %s; want 200 in bypass mode", status, body)
 	}
 
 	settings.SaveCodeRemoteStart(true)
 	settings.SaveCodeRemoteNewSessions(true)
-	if status, body := postSessions(t, unixClient(remotePath), req); status != http.StatusForbidden || !strings.Contains(body, "above the remote permission ceiling") {
+	if status, body := postSessions(t, client, req, true); status != http.StatusForbidden || !strings.Contains(body, "above the remote permission ceiling") {
 		t.Fatalf("remote bypass create under the default ceiling: status %d, body %s; want 403", status, body)
 	}
 	plain := serverapi.CreateSessionRequest{Workspace: req.Workspace, Model: "o:p/m"}
-	if status, body := postSessions(t, unixClient(remotePath), plain); status != http.StatusOK || !strings.Contains(body, `"remoteControl":true`) {
+	if status, body := postSessions(t, client, plain, true); status != http.StatusOK || !strings.Contains(body, `"remoteControl":true`) {
 		t.Fatalf("remote create with remoteStart on: status %d, body %s; want 200 with remote control on", status, body)
 	}
 
 	settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions")
-	if status, body := postSessions(t, unixClient(remotePath), req); status != http.StatusOK || !strings.Contains(body, `"permissionMode":"bypass-permissions"`) {
+	if status, body := postSessions(t, client, req, true); status != http.StatusOK || !strings.Contains(body, `"permissionMode":"bypass-permissions"`) {
 		t.Fatalf("remote bypass create under a bypass ceiling: status %d, body %s; want 200 in bypass mode", status, body)
 	}
 }
 
 // Only a session its owner opened with /rc is listed to, or reachable by, a
 // remote origin; the choice survives eviction and is written to the header.
-func TestRemoteListenerHidesAndRefusesClosedSessions(t *testing.T) {
+func TestRemoteBridgeHidesAndRefusesClosedSessions(t *testing.T) {
 	s, local := newTestServer(t)
-	remote := httptest.NewServer(s.remoteHandler(s.handler(), "owner"))
-	t.Cleanup(remote.Close)
+	remote := newTestRemoteBridge(t, local)
 	ws := t.TempDir()
 	closedId, openId := NewSessionId(), NewSessionId()
 	for id, open := range map[string]bool{closedId: false, openId: true} {
@@ -222,24 +204,23 @@ func TestRemoteListenerHidesAndRefusesClosedSessions(t *testing.T) {
 		t.Fatal("the sessions should have been evicted")
 	}
 	if status, _ := do(t, http.MethodGet, remote.URL+"/v1/sessions/"+closedId, nil); status != http.StatusOK {
-		t.Fatalf("evicted opened session over the remote listener: status %d, want 200", status)
+		t.Fatalf("evicted opened session through the bridge: status %d, want 200", status)
 	}
 	if status, _ := do(t, http.MethodGet, remote.URL+"/v1/sessions/"+openId, nil); status != http.StatusForbidden {
-		t.Fatalf("evicted closed session over the remote listener: status %d, want 403", status)
+		t.Fatalf("evicted closed session through the bridge: status %d, want 403", status)
 	}
 	if got := listIds(remote.URL); len(got) != 1 || got[0] != closedId {
 		t.Fatalf("remote listing after eviction = %v, want only %s", got, closedId)
 	}
 }
 
-func TestRunRemoteProxyStatusLines(t *testing.T) {
+func TestRunTrustedBridgeStatusLines(t *testing.T) {
 	setTestHome(t)
 	setShortStateDir(t)
 	mainPath, err := DaemonSocketPath()
 	if err != nil {
 		t.Skipf("socket path unusable in this environment: %v", err)
 	}
-	remotePath, _ := DaemonRemoteSocketPath()
 
 	firstLine := func(out string) string {
 		line, _, _ := strings.Cut(out, "\n")
@@ -248,73 +229,104 @@ func TestRunRemoteProxyStatusLines(t *testing.T) {
 
 	t.Run("no daemon", func(t *testing.T) {
 		var out bytes.Buffer
-		err := runRemoteProxy(t.Context(), strings.NewReader(""), &out)
+		err := runTrustedBridge(t.Context(), strings.NewReader(""), &out)
 		if err == nil || !strings.HasPrefix(firstLine(out.String()), "ERR "+remoteProxyErrNoDaemon+" ") {
 			t.Fatalf("out=%q err=%v", out.String(), err)
 		}
 	})
 
-	t.Run("daemon without remote listener", func(t *testing.T) {
-		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", mainPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ln.Close()
-		go func() {
-			for {
-				c, err := ln.Accept()
-				if err != nil {
-					return
-				}
-				c.Close()
-			}
-		}()
-		var out bytes.Buffer
-		err = runRemoteProxy(t.Context(), strings.NewReader(""), &out)
-		if err == nil || !strings.HasPrefix(firstLine(out.String()), "ERR "+remoteProxyErrDaemonOutdate+" ") {
-			t.Fatalf("out=%q err=%v", out.String(), err)
-		}
-	})
-
-	t.Run("remote listener answers", func(t *testing.T) {
-		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", remotePath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ln.Close()
-		go func() {
-			c, err := ln.Accept()
+	for _, tc := range []struct {
+		name    string
+		version int
+		close   bool
+		invalid bool
+	}{
+		{name: "current protocol", version: serverapi.ProtocolVersion},
+		{name: "older protocol", version: serverapi.ProtocolVersion - 1},
+		{name: "newer protocol", version: serverapi.ProtocolVersion + 1},
+		{name: "closed connection", version: serverapi.ProtocolVersion, close: true},
+		{name: "invalid status", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ln, err := (&net.ListenConfig{}).Listen(t.Context(), "unix", mainPath)
 			if err != nil {
+				t.Fatal(err)
+			}
+			var connections, forwarded atomic.Int32
+			server := &http.Server{
+				ReadHeaderTimeout: time.Second,
+				ConnState: func(_ net.Conn, state http.ConnState) {
+					if state == http.StateNew {
+						connections.Add(1)
+					}
+				},
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/v1/status" {
+						if tc.close {
+							w.Header().Set("Connection", "close")
+						}
+						if tc.invalid {
+							fmt.Fprint(w, "unavailable")
+							return
+						}
+						_ = json.NewEncoder(w).Encode(serverapi.Status{ProtocolVersion: tc.version})
+						return
+					}
+					forwarded.Add(1)
+					fmt.Fprint(w, r.Header.Get(httpheaders.UserHeader))
+				}),
+			}
+			served := make(chan error, 1)
+			go func() { served <- server.Serve(ln) }()
+			t.Cleanup(func() {
+				server.Close()
+				if err := <-served; !errors.Is(err, http.ErrServerClosed) {
+					t.Errorf("serve: %v", err)
+				}
+			})
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://daemon/echo", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set(httpheaders.UserHeader, "owner")
+			req.Close = true
+			var in, out bytes.Buffer
+			if err := req.Write(&in); err != nil {
+				t.Fatal(err)
+			}
+			err = runTrustedBridge(t.Context(), &in, &out)
+			if tc.version != serverapi.ProtocolVersion || tc.close || tc.invalid {
+				if err == nil || !strings.HasPrefix(firstLine(out.String()), "ERR "+remoteProxyErrDaemonOutdate+" ") || forwarded.Load() != 0 || in.Len() == 0 {
+					t.Fatalf("incompatible daemon: out=%q err=%v forwarded=%d unread=%d", out.String(), err, forwarded.Load(), in.Len())
+				}
 				return
 			}
-			defer c.Close()
-			_, _ = io.Copy(c, c)
-		}()
-		pr, pw := io.Pipe()
-		var out bytes.Buffer
-		done := make(chan error, 1)
-		go func() { done <- runRemoteProxy(t.Context(), pr, &out) }()
-		_, _ = io.WriteString(pw, "ping\n")
-		pw.Close()
-		if err := <-done; err != nil {
-			t.Fatal(err)
-		}
-		r := bufio.NewReader(&out)
-		status, _ := r.ReadString('\n')
-		if status != remoteProxyOK+"\n" {
-			t.Fatalf("status line %q", status)
-		}
-		echoed, _ := r.ReadString('\n')
-		if echoed != "ping\n" {
-			t.Fatalf("echo %q", echoed)
-		}
-	})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := bufio.NewReader(&out)
+			if status, _ := r.ReadString('\n'); status != remoteProxyOK+"\n" {
+				t.Fatalf("status line %q", status)
+			}
+			resp, err := http.ReadResponse(r, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if err != nil || resp.StatusCode != http.StatusOK || string(body) != "owner" {
+				t.Fatalf("forwarded response: status=%d body=%q err=%v", resp.StatusCode, body, err)
+			}
+			if connections.Load() != 1 || forwarded.Load() != 1 {
+				t.Fatalf("connections=%d forwarded=%d; want one connection for probe and forwarding", connections.Load(), forwarded.Load())
+			}
+		})
+	}
 }
 
 func TestRemoteStartDoesNotRequireNewSessionsDefault(t *testing.T) {
-	s, _ := newTestServer(t)
-	remote := httptest.NewServer(s.remoteHandler(s.handler(), "owner"))
-	t.Cleanup(remote.Close)
+	s, srv := newTestServer(t)
+	remote := newTestRemoteBridge(t, srv)
 	settings.SaveCodeRemoteStart(true)
 	status, body := postJSON(t, remote.URL+"/v1/sessions", serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"})
 	if status != http.StatusOK {
@@ -340,8 +352,7 @@ func TestRemoteWatchStopsAfterRevocation(t *testing.T) {
 	for _, clear := range []bool{false, true} {
 		t.Run(fmt.Sprintf("clear=%v", clear), func(t *testing.T) {
 			s, local := newTestServer(t)
-			remote := httptest.NewServer(s.remoteHandler(s.handler(), "owner"))
-			t.Cleanup(remote.Close)
+			remote := newTestRemoteBridge(t, local)
 			ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m", RemoteControl: new(true)}, false, false)
 			if err != nil {
 				t.Fatal(err)

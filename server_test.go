@@ -1333,7 +1333,7 @@ func TestRemoteDeleteOfEvictedAboveCeilingSessionIsRefused(t *testing.T) {
 	s, srv := newTestServer(t)
 	id := NewSessionId()
 	if _, err := s.createSession(id, serverapi.CreateSessionRequest{
-		Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: "bypass-permissions",
+		Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: "bypass-permissions", RemoteControl: new(true),
 	}, false, false); err != nil {
 		t.Fatal(err)
 	}

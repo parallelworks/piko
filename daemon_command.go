@@ -1,6 +1,7 @@
 package code
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,7 +44,7 @@ func newDaemonCmd() *cobra.Command {
 // resolves the socket path with the remote host's own hostname and state dir,
 // so the local side needs no discovery.
 func newDaemonProxyCmd() *cobra.Command {
-	var ensure, remote bool
+	var ensure, trustedBridge bool
 	cmd := &cobra.Command{
 		Use:    "proxy",
 		Short:  "Bridge stdio to the daemon socket (the pw code attach transport)",
@@ -57,8 +58,8 @@ func newDaemonProxyCmd() *cobra.Command {
 					return err
 				}
 			}
-			if remote {
-				return runRemoteProxy(ctx, os.Stdin, os.Stdout)
+			if trustedBridge {
+				return runTrustedBridge(ctx, cmd.InOrStdin(), cmd.OutOrStdout())
 			}
 			socketPath, err := DaemonSocketPath()
 			if err != nil {
@@ -74,7 +75,7 @@ func newDaemonProxyCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&ensure, "ensure", false, "Start the daemon first if it is not running")
-	cmd.Flags().BoolVar(&remote, "remote", false, "Bridge to the remote listener and lead with a status line (the platform tunnel transport)")
+	cmd.Flags().BoolVar(&trustedBridge, "trusted-bridge", false, "Bridge with a status line; the authenticated caller must overwrite X-PW-User on every HTTP and WebSocket request")
 	return cmd
 }
 
@@ -86,30 +87,55 @@ const (
 )
 
 // One status line before bridging, so the far end learns why a bridge failed.
-func runRemoteProxy(ctx context.Context, in io.Reader, out io.Writer) error {
-	remotePath, err := DaemonRemoteSocketPath()
+func runTrustedBridge(ctx context.Context, in io.Reader, out io.Writer) error {
+	socketPath, err := DaemonSocketPath()
 	if err != nil {
 		return writeRemoteProxyErr(out, remoteProxyErrNoDaemon, err.Error())
 	}
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "unix", remotePath)
+	dialer := net.Dialer{Timeout: 2 * time.Second}
+	conn, err := dialer.DialContext(ctx, "unix", socketPath)
 	if err != nil {
-		code, msg := remoteProxyFailure(ctx, err)
-		return writeRemoteProxyErr(out, code, msg)
+		return writeRemoteProxyErr(out, remoteProxyErrNoDaemon, fmt.Sprintf("no pw code daemon is reachable on this machine (%v); run `%s code` on it to start one", err, auth.ProgramName()))
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	if err := checkRemoteProxyProtocol(ctx, conn); err != nil {
+		return writeRemoteProxyErr(out, remoteProxyErrDaemonOutdate, fmt.Sprintf("cannot verify the daemon protocol (%v); run `%s code daemon stop` then `%s code` to restart it", err, auth.ProgramName(), auth.ProgramName()))
+	}
 	if _, err := io.WriteString(out, remoteProxyOK+"\n"); err != nil {
 		return err
 	}
 	return proxyStdio(conn, in, out)
 }
 
-// A main socket that still answers means a daemon from an older pw: restart it, do not start one.
-func remoteProxyFailure(ctx context.Context, dialErr error) (code, msg string) {
-	if socketAccepting(ctx) {
-		return remoteProxyErrDaemonOutdate, fmt.Sprintf("the pw code daemon on this machine was started by an older pw and has no remote listener; run `%s code daemon stop` then `%s code` to restart it", auth.ProgramName(), auth.ProgramName())
+// Probe the connection we will bridge so a daemon restart cannot invalidate the protocol check.
+func checkRemoteProxyProtocol(ctx context.Context, conn net.Conn) error {
+	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		return err
 	}
-	return remoteProxyErrNoDaemon, fmt.Sprintf("no pw code daemon is running on this machine (%v); run `%s code` on it to start one", dialErr, auth.ProgramName())
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://daemon/v1/status", nil)
+	if err != nil {
+		return err
+	}
+	if err := req.Write(conn); err != nil {
+		return err
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if _, err := readDaemonStatus(resp); err != nil {
+		return err
+	}
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return err
+	}
+	if resp.Close {
+		return errors.New("daemon closed the status connection")
+	}
+	return conn.SetDeadline(time.Time{})
 }
 
 func writeRemoteProxyErr(out io.Writer, code, msg string) error {
@@ -368,17 +394,10 @@ func newDaemonStatusCmd() *cobra.Command {
 			} else if status.Health != "" {
 				fmt.Printf("Health: %s (replaced automatically once idle)\n", status.Health)
 			}
-			if remotePath, err := DaemonRemoteSocketPath(); err == nil {
-				if _, statErr := os.Stat(remotePath); statErr == nil {
-					fmt.Printf("Remote socket: %s\n", remotePath)
-					if status.RemoteStart {
-						fmt.Printf("Remote session start: on; remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
-					} else {
-						fmt.Printf("Remote session start: off (turn on \"Allow remote session start\" under /settings in pw code); remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
-					}
-				} else {
-					fmt.Printf("Remote socket: missing (%s); the daemon predates the remote listener, so remote control cannot reach its sessions until it is restarted\n", remoteProxyErrDaemonOutdate)
-				}
+			if status.RemoteStart {
+				fmt.Printf("Remote session start: on; remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
+			} else {
+				fmt.Printf("Remote session start: off (turn on \"Allow remote session start\" under /settings in pw code); remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
 			}
 			return nil
 		},
@@ -405,6 +424,10 @@ func DaemonStatus(ctx context.Context) (*serverapi.Status, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	return readDaemonStatus(resp)
+}
+
+func readDaemonStatus(resp *http.Response) (*serverapi.Status, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("daemon status: %s", resp.Status)
 	}
@@ -412,10 +435,7 @@ func DaemonStatus(ctx context.Context) (*serverapi.Status, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
 		return nil, err
 	}
-	if status.ProtocolVersion != serverapi.ProtocolVersion {
-		return &status, fmt.Errorf("daemon speaks protocol v%d, this client v%d; restart the daemon", status.ProtocolVersion, serverapi.ProtocolVersion)
-	}
-	return &status, nil
+	return &status, checkDaemonProtocol(status.ProtocolVersion)
 }
 
 // socketAccepting reports whether anything is bound to the daemon socket,

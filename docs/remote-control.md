@@ -15,8 +15,8 @@ services. Approvals belong to a particular pending request in that session; the 
 wins and other attached clients receive the resolution.
 
 Permission modes govern which tools can run and when they need confirmation. They do not
-provide an OS sandbox or isolate approved code from the daemon's Unix user. The separate
-remote socket, local settings controls, and permission ceiling are application safeguards.
+provide an OS sandbox or isolate approved code from the daemon's Unix user. The session opt-in,
+local settings controls, and permission ceiling are application safeguards.
 OS isolation requires a separate execution boundary, such as a dedicated user or container.
 
 ## Opt-in and disconnection
@@ -41,8 +41,9 @@ The host owner's `/settings` controls three independent defaults:
 
 These settings come only from the host user's settings file, never workspace settings. They
 are changed through the host's local client, including an owner-authenticated SSH attachment.
-In this contract, “local” means the owner's main daemon socket, not physical presence at the
-machine. An attached client's settings apply to the host running the daemon.
+In this contract, “local” means a direct owner client without the platform bridge's origin
+marker, not physical presence at the machine. An attached client's settings apply to the host
+running the daemon.
 
 The remote API cannot change these settings, toggle a session's opt-in, or add standing grants.
 In `accept-edits` mode, remote shell and MCP actions require individual approval. Remote turns
@@ -57,21 +58,39 @@ not cancel work already accepted or retroactively change a running turn's ceilin
 
 ## Transport and ownership
 
-The daemon binds two owner-only Unix sockets: the main socket for local clients and a remote
-socket for the platform bridge. The remote listener classifies every request as remote,
-discards supplied identity headers, and applies the host's policy. Its injected `X-PW-User`
-header is an internal origin marker, not evidence of an authenticated platform identity.
+The daemon binds one owner-only Unix socket shared by local clients and the authenticated
+platform bridge. A nonempty `X-PW-User` header marks a request as remote for policy enforcement.
+The daemon trusts the bridge to supply that marker; it does not authenticate a browser using
+the header. Direct owner clients, including the SSH TUI attachment, omit it.
 
 Before forwarding HTTP or WebSocket traffic, the platform integration must:
 
 - Authenticate the platform account and authorize the requested machine and session for that
   account. Machine access alone does not grant access to another owner's sessions.
 - Bind the authenticated owner to the correct host Unix user and forward only to that user's
-  remote socket. Session listings and registry summaries must obey the same ownership rules.
+  daemon socket. Session listings and registry summaries must obey the same ownership rules.
+- Strip incoming `X-PW-User`, `X-PW-User-Token`, `X-PW-Subject`, and `X-PW-ImpersonatedBy`
+  headers, then set a nonempty `X-PW-User` from the authenticated owner on every forwarded
+  HTTP request and WebSocket handshake. Stamp it after removing hop-by-hop headers. Never
+  expose a raw tunnel that lets browser clients omit or replace this marker.
 - Bind a tunnel to its platform subject and disconnect it when that identity changes. Session
   opt-in must not transfer a prior owner's sessions to the newly signed-in account.
 - Preserve the daemon's policy errors and use authenticated, encrypted transport.
 
-The daemon's filesystem permissions protect its sockets from other Unix users. Socket access
+The daemon's filesystem permissions protect its socket from other Unix users. Socket access
 does not establish the remote browser's identity; that check belongs to the authenticated
-platform transport. The remote listener is not a general-purpose network authentication service.
+platform transport. Omitting the origin marker grants local-client authority, so bridge
+authentication, owner binding, and header rewriting are part of the trusted boundary.
+
+## Bridge compatibility
+
+Protocol version 2 uses the shared socket. A bridge connecting directly must verify
+`GET /v1/status` before forwarding requests. The stdio transport is
+`pw code daemon proxy --trusted-bridge`: it checks the protocol on the connection it will relay,
+then emits `OK` followed by a newline and relays bytes unchanged. The bridge must already have
+authenticated the owner and must stamp the headers described above; this command does not
+rewrite HTTP. A missing daemon returns `ERR no_daemon ...`; a failed protocol check returns
+`ERR daemon_outdated ...`. Both failures close the connection without forwarding client bytes.
+
+Older daemons must be restarted with the updated CLI. Local TUI and SSH clients continue to use
+the shared socket, subject to the existing protocol-version check.
