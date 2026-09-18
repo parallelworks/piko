@@ -135,8 +135,19 @@ func NewDeferredClientRunner(ctx context.Context, dial DaemonDialer, sdk *parall
 		pendingCreate: &create,
 		clientId:      "win-" + randomHex(6),
 	}
+	policy, err := r.conn.remotePolicy(ctx)
+	if err != nil {
+		policy = &serverapi.RemotePolicy{MaxPermissionMode: permissions.DefaultRemoteCeiling.String()}
+		r.sendUI(tui.AmbientNoticeMsg{Text: err.Error(), Warn: true})
+	}
+	remoteControl := policy.NewSessions
+	if create.RemoteControl != nil {
+		remoteControl = *create.RemoteControl
+	}
 	// The status line renders from this before the session exists.
 	r.state = serverapi.SessionState{
+		RemoteControl:  remoteControl,
+		RemotePolicy:   *policy,
 		Model:          create.Model,
 		Effort:         create.Effort,
 		Allocation:     create.Allocation,
@@ -190,6 +201,10 @@ func (r *ClientRunner) deferredPatch(p serverapi.SessionSettingsPatch) bool {
 	if p.PermissionMode != nil {
 		r.pendingCreate.PermissionMode = *p.PermissionMode
 		r.state.PermissionMode = *p.PermissionMode
+	}
+	if p.RemoteControl != nil {
+		r.pendingCreate.RemoteControl = p.RemoteControl
+		r.state.RemoteControl = *p.RemoteControl
 	}
 	return true
 }
@@ -460,6 +475,53 @@ func (r *ClientRunner) patch(p serverapi.SessionSettingsPatch) {
 // --- Permissions / plan / idle ---
 
 func (r *ClientRunner) PermissionModeString() string { return r.snapshotState().PermissionMode }
+
+func (r *ClientRunner) RemoteControl() bool { return r.snapshotState().RemoteControl }
+
+func (r *ClientRunner) SetRemoteControl(enabled bool) {
+	r.patch(serverapi.SessionSettingsPatch{RemoteControl: &enabled})
+}
+
+func (r *ClientRunner) RemoteControlStatus() tui.RemoteControlStatus {
+	state := r.snapshotState()
+	return tui.RemoteControlStatus{
+		Enabled:     state.RemoteControl,
+		URL:         state.RemoteURL,
+		NewSessions: state.RemotePolicy.NewSessions,
+		RemoteStart: state.RemotePolicy.Start,
+		Ceiling:     state.RemotePolicy.MaxPermissionMode,
+	}
+}
+
+func (r *ClientRunner) patchRemotePolicy(p serverapi.RemotePolicyPatch) {
+	policy, err := r.conn.patchRemotePolicy(r.ctx, p)
+	if err != nil {
+		r.sendUI(tui.AmbientNoticeMsg{Text: err.Error(), Warn: true})
+		return
+	}
+	r.mu.Lock()
+	r.state.RemotePolicy = *policy
+	if r.pendingCreate != nil && r.pendingCreate.RemoteControl == nil {
+		r.state.RemoteControl = policy.NewSessions
+	}
+	r.mu.Unlock()
+}
+
+func (r *ClientRunner) SetRemoteControlNewSessions(enabled bool) {
+	r.patchRemotePolicy(serverapi.RemotePolicyPatch{NewSessions: &enabled})
+}
+func (r *ClientRunner) SetRemoteStart(enabled bool) {
+	r.patchRemotePolicy(serverapi.RemotePolicyPatch{Start: &enabled})
+}
+func (r *ClientRunner) CycleRemoteCeiling() string {
+	mode, ok := permissions.ParseMode(r.RemoteControlStatus().Ceiling)
+	if !ok {
+		mode = permissions.DefaultRemoteCeiling
+	}
+	next := mode.Cycle().String()
+	r.patchRemotePolicy(serverapi.RemotePolicyPatch{MaxPermissionMode: &next})
+	return r.RemoteControlStatus().Ceiling
+}
 
 func (r *ClientRunner) CyclePermissionMode(ctx context.Context) string {
 	mode, ok := permissions.ParseMode(r.snapshotState().PermissionMode)

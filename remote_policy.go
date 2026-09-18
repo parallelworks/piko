@@ -1,0 +1,135 @@
+package code
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/settings"
+)
+
+// remotePolicy is the owner's word on what a remote origin may do on this
+// machine. It is read from the user-level settings file alone: a workspace file
+// is repository-controlled and must never open a machine to remote drive.
+type remotePolicy struct {
+	// newSessionsOn starts new sessions with remote control on; a resumed
+	// session keeps the reach its owner gave it.
+	newSessionsOn bool
+	// remoteStart lets a remote origin start sessions here.
+	remoteStart bool
+	// ceiling is the widest mode a remote origin may drive.
+	ceiling permissions.Mode
+}
+
+// loadRemotePolicy reads the settings file each time, so a change applies to
+// the next request without restarting the daemon.
+func loadRemotePolicy() remotePolicy {
+	policy := remotePolicy{ceiling: permissions.DefaultRemoteCeiling}
+	cfg := settings.LoadCode().RemoteControl
+	if cfg == nil {
+		return policy
+	}
+	if cfg.NewSessions != nil {
+		policy.newSessionsOn = *cfg.NewSessions
+	}
+	if cfg.Start != nil {
+		policy.remoteStart = *cfg.Start
+	}
+	if mode, ok := permissions.ParseMode(cfg.MaxPermissionMode); ok {
+		policy.ceiling = mode
+	}
+	return policy
+}
+
+func remoteCeiling() permissions.Mode { return loadRemotePolicy().ceiling }
+
+// remoteSessionURL is where the web app shows the session, empty while remote
+// control is off or no platform is configured.
+func remoteSessionURL(agent *Agent) string {
+	if !agent.RemoteControl() {
+		return ""
+	}
+	client := agent.currentClient()
+	if client == nil {
+		return ""
+	}
+	host := strings.TrimPrefix(strings.TrimPrefix(client.PlatformHost(), "https://"), "http://")
+	if host == "" {
+		return ""
+	}
+	return "https://" + strings.TrimSuffix(host, "/") + "/agents?session=" + agent.sessionId
+}
+
+// aboveRemoteCeiling is the one spelling of the ceiling predicate; every route
+// that refuses or clamps remote drive answers to it.
+func aboveRemoteCeiling(mode permissions.Mode) bool {
+	return permissions.Clamp(mode, remoteCeiling()) != mode
+}
+
+func (p remotePolicy) wire() serverapi.RemotePolicy {
+	return serverapi.RemotePolicy{NewSessions: p.newSessionsOn, Start: p.remoteStart, MaxPermissionMode: p.ceiling.String()}
+}
+
+func (s *appServer) refreshRemotePolicy() serverapi.RemotePolicy {
+	policy := loadRemotePolicy().wire()
+	s.remotePolicyState.Store(&policy)
+	return policy
+}
+
+func (s *appServer) remotePolicySnapshot() serverapi.RemotePolicy {
+	if s != nil {
+		if policy := s.remotePolicyState.Load(); policy != nil {
+			return *policy
+		}
+	}
+	return serverapi.RemotePolicy{MaxPermissionMode: permissions.DefaultRemoteCeiling.String()}
+}
+
+type remotePolicyOutput struct {
+	Body serverapi.RemotePolicy
+}
+
+type remotePolicyInput struct {
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.RemotePolicyPatch
+}
+
+func (s *appServer) registerRemotePolicyRoutes(api huma.API) {
+	huma.Get(api, "/v1/remote-policy", func(ctx context.Context, _ *struct{}) (*remotePolicyOutput, error) {
+		return &remotePolicyOutput{Body: s.refreshRemotePolicy()}, nil
+	})
+	huma.Patch(api, "/v1/remote-policy", func(ctx context.Context, input *remotePolicyInput) (*remotePolicyOutput, error) {
+		if input.RemoteUser != "" {
+			return nil, mapSessionErr(errRemoteControlLocal)
+		}
+		p := input.Body
+		if p.MaxPermissionMode != nil {
+			if _, ok := permissions.ParseMode(*p.MaxPermissionMode); !ok {
+				return nil, mapSessionErr(fmt.Errorf("%w: invalid remote permission ceiling %q", errInvalidRequest, *p.MaxPermissionMode))
+			}
+		}
+		if p.NewSessions != nil {
+			settings.SaveCodeRemoteNewSessions(*p.NewSessions)
+		}
+		if p.Start != nil {
+			settings.SaveCodeRemoteStart(*p.Start)
+		}
+		if p.MaxPermissionMode != nil {
+			settings.SaveCodeRemoteMaxPermissionMode(*p.MaxPermissionMode)
+		}
+		policy := s.refreshRemotePolicy()
+		s.mu.Lock()
+		sessions := make([]*liveSession, 0, len(s.sessions))
+		for _, ls := range s.sessions {
+			sessions = append(sessions, ls)
+		}
+		s.mu.Unlock()
+		for _, ls := range sessions {
+			ls.maybeEmitState()
+		}
+		return &remotePolicyOutput{Body: policy}, nil
+	})
+}

@@ -39,6 +39,9 @@ type Session struct {
 	PermissionMode string `json:"permission_mode,omitempty"`
 	Effort         string `json:"effort,omitempty"`
 	Allocation     string `json:"allocation,omitempty"`
+	// RemoteControl records that /rc opened the session to remote drive, so
+	// a daemon restart does not silently close it again.
+	RemoteControl bool `json:"remote_control,omitempty"`
 	// PlanPath is this session's plan file. It rides the header so a resumed
 	// session reuses the file it was planning into instead of minting a second.
 	PlanPath string `json:"plan_path,omitempty"`
@@ -129,6 +132,7 @@ type SessionSummary struct {
 	PermissionMode string    `json:"permission_mode,omitempty"`
 	Effort         string    `json:"effort,omitempty"`
 	Allocation     string    `json:"allocation,omitempty"`
+	RemoteControl  bool      `json:"remote_control,omitempty"`
 }
 
 // SessionDir returns the sessions directory.
@@ -896,6 +900,7 @@ func summarizeEntries(session *Session, entries []SessionMessage, hasContent boo
 		PermissionMode: session.PermissionMode,
 		Effort:         session.Effort,
 		Allocation:     session.Allocation,
+		RemoteControl:  session.RemoteControl,
 	}, !hasContent && session.Name == "" && session.AutoName == ""
 }
 

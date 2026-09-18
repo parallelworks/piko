@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -46,6 +45,7 @@ var (
 	flagPrompt         string
 	flagWorkspace      string
 	flagPermissionMode string
+	flagRemote         bool
 	flagAllowedTools   []string
 	flagAddDirs        []string
 	flagOutputFormat   string
@@ -116,6 +116,7 @@ func init() {
 	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "One-shot prompt (non-interactive)")
 	Cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
 	Cmd.Flags().StringVar(&flagPermissionMode, "permission-mode", "", "Permission mode: read-only, accept-edits, bypass-permissions, plan")
+	Cmd.Flags().BoolVar(&flagRemote, "remote", false, "Start with remote control on (the same as /rc)")
 	Cmd.Flags().StringSliceVar(&flagAllowedTools, "allowedTools", nil, "Tools pre-approved without prompting, e.g. ReadFile, 'Bash(git status:*)', or 'ReadFile(/data/**)' to allow reads outside the workspace")
 	Cmd.Flags().StringSliceVar(&flagAddDirs, "add-dir", nil, "Directories outside the workspace the agent may read, search, and edit without prompting, and write to from shell commands without the out-of-workspace confirm (repeatable)")
 	Cmd.Flags().StringVarP(&flagOutputFormat, "output", "o", "text", "Output format: text, json")
@@ -131,8 +132,7 @@ func init() {
 // It must be printable: pflag renders NoOptDefVal in the help flag listing.
 const resumePickSentinel = "pick"
 
-// sessionIdPattern matches the NewSessionId format; suffix width is a range so older IDs still parse.
-var sessionIdPattern = regexp.MustCompile(`^\d{8}-\d{6}-[0-9a-fA-F]{4,8}$`)
+var sessionIdPattern = serverapi.SessionIdPattern
 
 // isSessionRef reports whether s looks like a session reference (a session id or
 // "latest") rather than a model id.
@@ -376,6 +376,10 @@ func run(cmd *cobra.Command, args []string) error {
 			Agent:          flagAgent,
 			AgentsJSON:     flagAgents,
 		},
+	}
+
+	if cmd.Flags().Changed("remote") {
+		spec.create.RemoteControl = new(flagRemote)
 	}
 
 	// One-shot mode with prompt flag.
@@ -638,19 +642,31 @@ func oneShotToolResult(name, args, result string, isError bool) string {
 // wins, otherwise the session's recorded model outranks the configured default
 // (resolved), matching the daemon so a resume never silently migrates the
 // conversation onto another model.
+func (spec sessionSpec) open(ctx context.Context, conn *daemonConn) (*serverapi.SessionDetail, error) {
+	if spec.resumeId == "" {
+		return conn.createSession(ctx, spec.create)
+	}
+	detail, err := conn.attach(ctx, spec.resumeId, spec.workspace)
+	if err != nil {
+		return nil, err
+	}
+	if spec.create.RemoteControl != nil {
+		state, err := conn.patchSettings(ctx, detail.Id, serverapi.SessionSettingsPatch{RemoteControl: spec.create.RemoteControl})
+		if err != nil {
+			return nil, err
+		}
+		detail.RemoteControl = state.RemoteControl
+	}
+	return detail, nil
+}
+
 // runOneShot drives a single -p turn through the daemon: establish the
 // session, open the event feed, post the message, and drain events to
 // stdout/stderr with the same fidelity the in-process callbacks had.
 func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 	oneShotColor = term.IsTerminal(int(os.Stderr.Fd()))
 
-	var detail *serverapi.SessionDetail
-	var err error
-	if spec.resumeId != "" {
-		detail, err = conn.attach(ctx, spec.resumeId, spec.workspace)
-	} else {
-		detail, err = conn.createSession(ctx, spec.create)
-	}
+	detail, err := spec.open(ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -929,19 +945,19 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	createdId := ""
 	cfgSettings := LoadSettings(spec.workspace)
 	switch {
-	case spec.resumeId != "":
-		runner, detail, err = NewClientRunner(ctx, dial, sdkClient, spec.resumeId, spec.workspace, spec.remote)
-	case spec.create.Model == "" && cfgSettings.Model == "" && (mainAgentDef == nil || mainAgentDef.Model == ""):
+	case spec.resumeId == "" && spec.create.Model == "" && cfgSettings.Model == "" && (mainAgentDef == nil || mainAgentDef.Model == ""):
 		// No model anywhere yet: the TUI opens its model picker first, and the
 		// session is created the moment one is chosen (or the first prompt
 		// lands). Creating now would just be refused for the missing model.
 		runner = NewDeferredClientRunner(ctx, dial, sdkClient, spec.create, spec.workspace, spec.remote)
 	default:
-		created, createErr := newDaemonConn(dial).createSession(ctx, spec.create)
+		created, createErr := spec.open(ctx, newDaemonConn(dial))
 		if createErr != nil {
 			return createErr
 		}
-		createdId = created.Id
+		if spec.resumeId == "" {
+			createdId = created.Id
+		}
 		runner, detail, err = NewClientRunner(ctx, dial, sdkClient, created.Id, spec.workspace, spec.remote)
 	}
 	if err != nil {

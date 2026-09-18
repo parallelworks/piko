@@ -38,6 +38,10 @@ var testToolHeaders = map[string]ToolHeader{
 // stubAgent is a no-op AgentRunner for exercising the TUI's view/update layer.
 type stubAgent struct {
 	mode             string
+	remoteControl    bool
+	remoteURL        string
+	remoteAll        bool
+	remoteStart      bool
 	resumeErr        error      // returned by ResumeSession, e.g. a refused claim
 	canResumeErr     error      // returned by CanResumeSession, the cheap pre-check
 	sessionLabel     string     // drives the window title
@@ -218,6 +222,14 @@ func (s *stubAgent) SaveModelPreference(string)      {}
 func (s *stubAgent) SaveEffortPreference(e string)   { s.savedEffort = e }
 func (s *stubAgent) SaveAllocationPreference(string) {}
 func (s *stubAgent) PermissionModeString() string    { return s.mode }
+func (s *stubAgent) RemoteControl() bool             { return s.remoteControl }
+func (s *stubAgent) SetRemoteControl(v bool)         { s.remoteControl = v }
+func (s *stubAgent) RemoteControlStatus() RemoteControlStatus {
+	return RemoteControlStatus{Enabled: s.remoteControl, URL: s.remoteURL, NewSessions: s.remoteAll, RemoteStart: s.remoteStart, Ceiling: "accept-edits"}
+}
+func (s *stubAgent) SetRemoteControlNewSessions(v bool) { s.remoteAll = v }
+func (s *stubAgent) SetRemoteStart(v bool)              { s.remoteStart = v }
+func (s *stubAgent) CycleRemoteCeiling() string         { return "accept-edits" }
 func (s *stubAgent) CyclePermissionMode(context.Context) string {
 	m, _ := permissions.ParseMode(s.mode)
 	s.mode = m.Cycle().String()

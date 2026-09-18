@@ -519,7 +519,10 @@ const maxImageUploadBytes = 6 << 20
 // mint permissions that outlive the answer: always-allow rules, hook trust, or
 // skill execution trust.
 func mutatesStandingGrants(name, args string) bool {
-	verb := strings.ToLower(strings.Fields(args + " ")[0])
+	verb := ""
+	if fields := strings.Fields(args); len(fields) > 0 {
+		verb = strings.ToLower(fields[0])
+	}
 	switch name {
 	case "permissions":
 		return verb == "add" || verb == "remove"
@@ -527,6 +530,8 @@ func mutatesStandingGrants(name, args string) bool {
 		return verb == "trust"
 	case "skills":
 		return verb == "trust" || verb == "untrust"
+	case "remote-control", "rc":
+		return verb != "status"
 	}
 	return false
 }

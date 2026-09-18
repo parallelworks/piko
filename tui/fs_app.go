@@ -2533,6 +2533,8 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, m.armEffortWave()
 		case cmdName == "auth":
 			return m.handleAuthCommand(cmdArgs)
+		case cmdName == "remote-control" || cmdName == "rc":
+			return m.handleRemoteCommand(cmdArgs)
 		case cmdName == "goal":
 			return m.handleGoalCommand(cmdArgs)
 		case cmdName == "plan":

@@ -56,8 +56,11 @@ type Agent struct {
 	// modeNotice is a permission-mode change waiting to be announced on the next
 	// user message; the TUI writes it, the turn goroutine takes it.
 	modeNotice atomic.Pointer[string]
-	usage      *UsageTracker
-	sessionId  string
+	// remoteControl opens the session to remote drive; /rc flips it from the
+	// UI while the daemon's remote listener reads it per request.
+	remoteControl atomic.Bool
+	usage         *UsageTracker
+	sessionId     string
 	// headerMu guards the session header: turns write it from the turn goroutine
 	// while /goal changes it from the UI and its checker.
 	headerMu sync.Mutex
@@ -243,6 +246,7 @@ type AgentConfig struct {
 	Mode              permissions.Mode
 	AllowedTools      []string
 	AddDirs           []string // extra directories the file tools may read, search, and edit without prompting
+	RemoteControl     bool     // the session may be driven from a remote origin
 	SessionId         string
 	DisableTools      bool // chat-only mode, no function calling
 	DisableTask       bool // omit the Task tool regardless of depth
@@ -344,6 +348,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		approvedReadDirs:  cfg.approvedReadDirs,
 		approvedWriteDirs: newApprovedDirectories(approvedDirSet(cfg.AddDirs)),
 	}
+	a.remoteControl.Store(cfg.RemoteControl)
 	if a.approvedReadDirs == nil {
 		a.approvedReadDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
 	} else {
@@ -2739,6 +2744,41 @@ func (a *Agent) PermissionModeString() string {
 	return a.engine.Mode().String()
 }
 
+// RemoteControl reports whether the session may be driven from a remote origin.
+func (a *Agent) RemoteControl() bool { return a.remoteControl.Load() }
+
+// SetRemoteControl opens or closes the session to remote drive and records the
+// choice in the header, so it survives eviction and a daemon restart.
+func (a *Agent) SetRemoteControl(enabled bool) {
+	a.remoteControl.Store(enabled)
+	a.updateSessionHeader(func(*Session) {})
+}
+
+func (a *Agent) RemoteControlStatus() tui.RemoteControlStatus {
+	policy := loadRemotePolicy()
+	return tui.RemoteControlStatus{
+		Enabled:     a.RemoteControl(),
+		URL:         remoteSessionURL(a),
+		NewSessions: policy.newSessionsOn,
+		RemoteStart: policy.remoteStart,
+		Ceiling:     policy.ceiling.String(),
+	}
+}
+
+func (a *Agent) SetRemoteControlNewSessions(enabled bool) {
+	a.persistGlobal(func() { settings.SaveCodeRemoteNewSessions(enabled) })
+}
+
+func (a *Agent) SetRemoteStart(enabled bool) {
+	a.persistGlobal(func() { settings.SaveCodeRemoteStart(enabled) })
+}
+
+func (a *Agent) CycleRemoteCeiling() string {
+	next := remoteCeiling().Cycle().String()
+	a.persistGlobal(func() { settings.SaveCodeRemoteMaxPermissionMode(next) })
+	return next
+}
+
 // CyclePermissionMode advances to the next permission mode, persists it as the
 // last-chosen mode, and returns its name. The registry shares the same engine
 // pointer, so tool decisions need no rebuild, and the change reaches the model as
@@ -3943,6 +3983,7 @@ func (a *Agent) sessionHeaderLocked() *Session {
 	}
 	a.session.Effort = a.Effort()
 	a.session.Allocation = a.Allocation()
+	a.session.RemoteControl = a.RemoteControl()
 	if owner := a.Owner(); owner != "" {
 		a.session.Owner = owner
 	}

@@ -98,6 +98,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err := checkSessionId(input.Id); err != nil {
 			return nil, mapSessionErr(err)
 		}
+		s.refreshRemotePolicy()
 		if ls := s.get(input.Id); ls != nil {
 			return &stateOutput{Body: ls.stateSnapshot()}, nil
 		}
@@ -112,6 +113,8 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			Effort:         detail.Effort,
 			Allocation:     detail.Allocation,
 			PermissionMode: detail.PermissionMode,
+			RemoteControl:  detail.RemoteControl,
+			RemotePolicy:   s.remotePolicySnapshot(),
 		}}, nil
 	})
 
@@ -225,20 +228,21 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 // applySettings maps each present patch field onto exactly one agent setter.
 func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSettingsPatch, remote bool) error {
 	agent := ls.agent
+	if remote && p.RemoteControl != nil {
+		return errRemoteControlLocal
+	}
 	if p.PermissionMode != nil {
 		mode, ok := permissions.ParseMode(*p.PermissionMode)
 		if !ok {
 			return fmt.Errorf("%w: invalid permission mode %q", errInvalidRequest, *p.PermissionMode)
 		}
-		if remote {
-			if mode == permissions.ModeBypass {
-				return errRemoteBypass
-			}
-			if aboveRemoteCeiling(mode) {
-				return fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode)
-			}
+		if remote && aboveRemoteCeiling(mode) {
+			return fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode)
 		}
 		agent.SetPermissionModeByName(ctx, *p.PermissionMode)
+	}
+	if p.RemoteControl != nil {
+		agent.SetRemoteControl(*p.RemoteControl)
 	}
 	if p.Model != nil {
 		if !strings.Contains(*p.Model, "/") {

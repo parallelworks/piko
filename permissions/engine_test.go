@@ -188,6 +188,37 @@ func TestRemoteTurnCeiling(t *testing.T) {
 	}
 }
 
+// The ceiling is the owner's to set: raised to bypass, a remote bypass turn runs
+// shell outright, and a child engine answers to its session's ceiling rather
+// than the default it was built with.
+func TestRemoteCeilingIsConfigurable(t *testing.T) {
+	whoami := json.RawMessage(`{"command":"whoami"}`)
+	e := NewEngine(ModeBypass, nil)
+	e.SetRemoteTurn(true)
+	if d := e.Decide("Bash", whoami); !d.Allow || !d.NeedsConfirm {
+		t.Fatalf("default ceiling clamps remote bypass to accept-edits, got %+v", d)
+	}
+	e.SetRemoteCeiling(ModeBypass)
+	if d := e.Decide("Bash", whoami); !d.Allow || d.NeedsConfirm {
+		t.Errorf("bypass ceiling lets a remote bypass turn run shell outright, got %+v", d)
+	}
+	e.SetRemoteCeiling(ModeReadOnly)
+	if d := e.Decide("EditFile", json.RawMessage(`{"file_path":"x"}`)); d.Allow {
+		t.Errorf("read-only ceiling denies edits on a remote turn, got %+v", d)
+	}
+
+	child := NewEngine(ModeBypass, nil)
+	child.Follow(e, ModeBypass)
+	child.SetRemoteTurn(true)
+	if got := child.RemoteCeiling(); got != ModeReadOnly {
+		t.Errorf("child remote ceiling = %s, want the session's read-only", got)
+	}
+	e.SetRemoteCeiling(ModeBypass)
+	if d := child.Decide("Bash", whoami); !d.Allow || d.NeedsConfirm {
+		t.Errorf("raising the session ceiling reaches the child, got %+v", d)
+	}
+}
+
 func TestDecideAllowlistMCP(t *testing.T) {
 	e := NewEngine(ModeAcceptEdits, NewAllowlist([]string{"mcp__example__sample_tool"}))
 	if d := e.Decide("mcp__example__sample_tool", json.RawMessage(`{}`)); !d.Allow || d.NeedsConfirm {

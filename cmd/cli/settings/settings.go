@@ -43,7 +43,10 @@ type CodeSettings struct {
 	Effort         string   `json:"effort,omitempty"`
 	PermissionMode string   `json:"permissionMode,omitempty"`
 	AllowedTools   []string `json:"allowedTools,omitempty"`
-	MaxTurnTokens  int64    `json:"maxTurnTokens,omitempty"`
+	// RemoteControl is what the web app may do on this machine. User-level
+	// only, and set from /settings in pw code rather than by hand.
+	RemoteControl *RemoteControlSettings `json:"remoteControl,omitempty"`
+	MaxTurnTokens int64                  `json:"maxTurnTokens,omitempty"`
 	// MaxTurns caps agentic steps in one of the main session's turns; 0 =
 	// unlimited. Reaching it asks the model for a final summary rather than
 	// ending the turn with an error.
@@ -498,6 +501,40 @@ func SaveCodeEffort(effort string) {
 // SaveCodePermissionMode persists the last-chosen permission mode for pw code.
 func SaveCodePermissionMode(mode string) {
 	updateCode(func(c *CodeSettings) { c.PermissionMode = mode })
+}
+
+// RemoteControlSettings is the owner's word on remote drive. nil fields keep
+// the defaults: sessions are reachable only after /rc opens them, nothing
+// starts from the web app, and the ceiling is accept-edits.
+type RemoteControlSettings struct {
+	// NewSessions starts new sessions with remote control on.
+	NewSessions *bool `json:"newSessions,omitempty"`
+	// Start lets the web app start sessions on this machine.
+	Start *bool `json:"start,omitempty"`
+	// MaxPermissionMode caps the permission mode a remote client may select.
+	MaxPermissionMode string `json:"maxPermissionMode,omitempty"`
+}
+
+func (c *CodeSettings) remoteControl() *RemoteControlSettings {
+	if c.RemoteControl == nil {
+		c.RemoteControl = &RemoteControlSettings{}
+	}
+	return c.RemoteControl
+}
+
+// SaveCodeRemoteNewSessions persists whether new sessions start with remote control on.
+func SaveCodeRemoteNewSessions(enabled bool) {
+	updateCode(func(c *CodeSettings) { c.remoteControl().NewSessions = &enabled })
+}
+
+// SaveCodeRemoteStart persists whether the web app may start sessions here.
+func SaveCodeRemoteStart(enabled bool) {
+	updateCode(func(c *CodeSettings) { c.remoteControl().Start = &enabled })
+}
+
+// SaveCodeRemoteMaxPermissionMode persists the remote permission ceiling.
+func SaveCodeRemoteMaxPermissionMode(mode string) {
+	updateCode(func(c *CodeSettings) { c.remoteControl().MaxPermissionMode = mode })
 }
 
 // SaveCodeDisableSubagents persists whether the Task tool is withheld.

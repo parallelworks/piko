@@ -50,6 +50,9 @@ func (m FSModel) permissionLine() string {
 		style = dimStyle
 	}
 	line := "  " + style.Render(indicator) + dimStyle.Render(" (shift+tab to cycle)")
+	if m.agent.RemoteControl() {
+		line += dimStyle.Render("  ·  remote control on")
+	}
 	if m.copyNote != "" {
 		line += dimStyle.Render("  ·  " + m.copyNote)
 	}

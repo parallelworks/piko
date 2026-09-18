@@ -85,7 +85,17 @@ func (c *childRunner) SaveEffortPreference(effort string) { c.root.SaveEffortPre
 func (c *childRunner) SaveAllocationPreference(allocation string) {
 	c.root.SaveAllocationPreference(allocation)
 }
-func (c *childRunner) PermissionModeString() string { return c.root.PermissionModeString() }
+func (c *childRunner) PermissionModeString() string  { return c.root.PermissionModeString() }
+func (c *childRunner) RemoteControl() bool           { return c.root.RemoteControl() }
+func (c *childRunner) SetRemoteControl(enabled bool) { c.root.SetRemoteControl(enabled) }
+func (c *childRunner) RemoteControlStatus() tui.RemoteControlStatus {
+	return c.root.RemoteControlStatus()
+}
+func (c *childRunner) SetRemoteControlNewSessions(enabled bool) {
+	c.root.SetRemoteControlNewSessions(enabled)
+}
+func (c *childRunner) SetRemoteStart(enabled bool) { c.root.SetRemoteStart(enabled) }
+func (c *childRunner) CycleRemoteCeiling() string  { return c.root.CycleRemoteCeiling() }
 func (c *childRunner) CyclePermissionMode(ctx context.Context) string {
 	return c.root.CyclePermissionMode(ctx)
 }

@@ -346,8 +346,8 @@ func TestCreateSessionRemoteCeiling(t *testing.T) {
 
 	remoteBypass := req
 	remoteBypass.PermissionMode = "bypass-permissions"
-	if _, err := s.createSession(NewSessionId(), remoteBypass, false, true); !errors.Is(err, errRemoteBypass) {
-		t.Fatalf("explicit remote bypass: err = %v, want errRemoteBypass", err)
+	if _, err := s.createSession(NewSessionId(), remoteBypass, false, true); !errors.Is(err, errRemoteAboveCeiling) {
+		t.Fatalf("explicit remote bypass: err = %v, want errRemoteAboveCeiling", err)
 	}
 
 	settings.SaveCodePermissionMode("bypass-permissions")
@@ -1733,6 +1733,50 @@ func TestPumpTurnAppliesRemoteOriginToEngine(t *testing.T) {
 	}
 	assertOrigin(true)
 	assertOrigin(false)
+}
+
+// The owner's remoteMaxPermissionMode setting is the ceiling every remote check
+// answers to: raised to bypass, a remote create may ask for bypass and the turn
+// it drives runs shell without prompting.
+func TestRemoteCeilingSettingRaisesTheCeiling(t *testing.T) {
+	s, _ := newTestServer(t)
+	settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions")
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
+		Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: "bypass-permissions",
+	}, false, true)
+	if err != nil {
+		t.Fatalf("remote bypass under a bypass ceiling: %v", err)
+	}
+	if got := ls.agent.PermissionModeString(); got != "bypass-permissions" {
+		t.Fatalf("mode = %q, want bypass-permissions", got)
+	}
+	if err := ls.refuseRemoteDrive(true); err != nil {
+		t.Fatalf("a bypass session under a bypass ceiling refuses remote drive: %v", err)
+	}
+
+	reached := make(chan struct{})
+	if _, err := ls.submit(turnPrompt{remote: true, resolve: func(ctx context.Context) string {
+		close(reached)
+		<-ctx.Done()
+		return ""
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	<-reached
+	if got := ls.agent.engine.RemoteCeiling(); got != permissions.ModeBypass {
+		t.Errorf("engine remote ceiling during the turn = %s, want bypass-permissions", got)
+	}
+	if d := ls.agent.engine.Decide("Bash", json.RawMessage(`{"command":"whoami"}`)); !d.Allow || d.NeedsConfirm {
+		t.Errorf("remote bypass turn under a bypass ceiling should run shell outright, got %+v", d)
+	}
+	ls.interrupt()
+	waitTurnFlagCleared(t, ls)
+
+	// Lowered again, the next remote check sees the new value without a restart.
+	settings.SaveCodeRemoteMaxPermissionMode("read-only")
+	if err := ls.refuseRemoteDrive(true); !errors.Is(err, errRemoteAboveCeiling) {
+		t.Fatalf("after lowering the ceiling: err = %v, want errRemoteAboveCeiling", err)
+	}
 }
 
 // A skill or command whose body runs shell during expansion cannot be invoked

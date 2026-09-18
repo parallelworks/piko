@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -22,28 +23,15 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/internal/httpheaders"
 	"github.com/parallelworks/core/internal/paths"
 )
 
-// remoteCeiling is the highest permission mode a remote origin may drive until
-// the sandbox epic lifts it. A request is remote when it carries the X-PW-User
-// header, which ingress injects from verified platform identity: its presence,
-// not its value, is what demotes the request (see the RemoteUser input fields).
-//
-// That signal is sound only while the sole way to reach this server is the
-// 0600 Unix socket, where every caller is already the owning user. Exposing the
-// daemon through the platform tunnel MUST NOT simply forward to that socket:
-// omitting the header would then read as local and escape the ceiling. Remote
-// traffic needs its own listener whose connections are remote by construction,
-// with ingress stripping any client-supplied X-PW-User before injecting its
-// own. Treat this as a gate on the tunnel work, not a detail of it.
-const remoteCeiling = permissions.RemoteCeiling
-
-// aboveRemoteCeiling is the one spelling of the ceiling predicate; every route
-// that refuses or clamps remote drive answers to it.
-func aboveRemoteCeiling(mode permissions.Mode) bool {
-	return permissions.Clamp(mode, remoteCeiling) != mode
-}
+// A request is remote when it carries the X-PW-User header: its presence, not
+// its value, is what holds it to the remote ceiling (see the RemoteUser input
+// fields). The main socket never sees the header, so every caller there is the
+// owning user; the remote listener stamps it on every connection, so nothing
+// arriving through the tunnel can read as local by omitting it.
 
 // maxUnixSocketPath is the longest bindable socket path: sun_path holds 104
 // bytes on macOS (108 on Linux) and must include the terminating NUL.
@@ -73,6 +61,81 @@ func DaemonSocketPath() (string, error) {
 	return path, nil
 }
 
+// A separate listener, not a header convention: every connection here is remote by construction.
+func DaemonRemoteSocketPath() (string, error) {
+	base, err := paths.StateDir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(base, "code-"+stateHostname()+".remote.sock")
+	if len(path) > maxUnixSocketPath {
+		return "", fmt.Errorf("socket path %q exceeds the unix socket path limit; set XDG_STATE_HOME to a shorter path", path)
+	}
+	return path, nil
+}
+
+// The upstream transport authenticates the owner; this listener marks requests as remote.
+func (s *appServer) remoteHandler(next http.Handler, username string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del(httpheaders.UserHeader)
+		r.Header.Del(httpheaders.UserTokenHeader)
+		r.Header.Del(httpheaders.SubjectHeader)
+		r.Header.Del(httpheaders.ImpersonatedByHeader)
+		r.Header.Set(httpheaders.UserHeader, username)
+		if err := s.remoteGate(r); err != nil {
+			writeStatusError(w, err)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// remoteGate refuses what the owner has not opened to remote drive: starting a
+// session needs the remoteStart setting, and touching one needs remote control
+// on in it. The listing is not gated; it hides closed sessions.
+func (s *appServer) remoteGate(r *http.Request) error {
+	rest, ok := strings.CutPrefix(r.URL.Path, "/v1/sessions")
+	if !ok {
+		return nil
+	}
+	id, _, _ := strings.Cut(strings.TrimPrefix(rest, "/"), "/")
+	if id == "" {
+		if r.Method == http.MethodPost && !loadRemotePolicy().remoteStart {
+			return errRemoteStartOff
+		}
+		return nil
+	}
+	if enabled, known := s.remoteControlEnabled(id); known && !enabled {
+		return errRemoteControlOff
+	}
+	return nil
+}
+
+// remoteControlEnabled reads a session's reach: live from its agent, otherwise
+// from the unload record or the header, ranked as createSession ranks the mode.
+// known is false for an id nothing records, so its route still answers 404.
+func (s *appServer) remoteControlEnabled(id string) (enabled, known bool) {
+	if ls := s.get(id); ls != nil {
+		return ls.agent.RemoteControl(), true
+	}
+	if checkSessionId(id) != nil {
+		return false, false
+	}
+	summary, err := cachedSummary(id)
+	recorded := err == nil
+	if prev, ok := s.peekUnload(id); ok && (!recorded || !summary.UpdatedAt.After(prev.at)) {
+		return prev.remoteControl, true
+	}
+	return summary.RemoteControl, recorded
+}
+
+func daemonUsername() string {
+	if u, err := user.Current(); err == nil && u.Username != "" {
+		return u.Username
+	}
+	return "daemon"
+}
+
 // stateHostname names per-host state files (socket, daemon log); a hostless
 // machine gets one stable fallback so the two always agree.
 func stateHostname() string {
@@ -88,6 +151,7 @@ func (s *appServer) handler() http.Handler {
 	config := huma.DefaultConfig("pw code app-server", s.version)
 	config.DocsPath = ""
 	api := humachi.New(router, config)
+	s.registerRemotePolicyRoutes(api)
 	s.registerRoutes(api)
 	s.registerStateRoutes(api)
 	s.registerControlRoutes(api)
@@ -110,21 +174,25 @@ func (s *appServer) registerRoutes(api huma.API) {
 		s.mu.Lock()
 		count := len(s.sessions)
 		s.mu.Unlock()
+		policy := loadRemotePolicy()
 		return &statusOutput{Body: serverapi.Status{
-			ProtocolVersion: serverapi.ProtocolVersion,
-			Version:         s.version,
-			Pid:             os.Getpid(),
-			Hostname:        s.hostname,
-			Sessions:        count,
-			Health:          s.daemonHealth(),
+			ProtocolVersion:         serverapi.ProtocolVersion,
+			Version:                 s.version,
+			Pid:                     os.Getpid(),
+			Hostname:                s.hostname,
+			Sessions:                count,
+			Health:                  s.daemonHealth(),
+			RemoteStart:             policy.remoteStart,
+			RemoteMaxPermissionMode: policy.ceiling.String(),
 		}}, nil
 	})
 
-	huma.Get(api, "/v1/sessions", func(ctx context.Context, _ *struct{}) (*sessionsOutput, error) {
+	huma.Get(api, "/v1/sessions", func(ctx context.Context, input *listSessionsInput) (*sessionsOutput, error) {
 		summaries, leases, err := ListSessionsAndLeases()
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
+		remote := input.RemoteUser != ""
 		// One snapshot of the registry serves every row; looking each id up again
 		// would relock the server for each session in the store.
 		s.mu.Lock()
@@ -135,7 +203,11 @@ func (s *appServer) registerRoutes(api huma.API) {
 		seen := make(map[string]bool, len(summaries))
 		for _, sum := range summaries {
 			seen[sum.Id] = true
-			out = append(out, s.wireSession(sum, live[sum.Id], leases[sum.Id]))
+			row := s.wireSession(sum, live[sum.Id], leases[sum.Id])
+			if remote && !row.RemoteControl {
+				continue
+			}
+			out = append(out, row)
 		}
 		// summaries omits what the store hides: the sessions nothing was ever said
 		// in. Being live is not a reason to list one, or every launch a terminal
@@ -143,7 +215,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		// mid-first-turn has written nothing yet and is still working, so it stays.
 		appended := false
 		for id, ls := range live {
-			if seen[id] || ls.status() == serverapi.SessionStatusIdle {
+			if seen[id] || ls.status() == serverapi.SessionStatusIdle || (remote && !ls.agent.RemoteControl()) {
 				continue
 			}
 			out = append(out, s.wireSession(ls.summary(), ls, leases[id]))
@@ -440,9 +512,6 @@ func (s *appServer) registerRoutes(api huma.API) {
 				if !ok {
 					return nil, mapSessionErr(fmt.Errorf("%w: invalid permission mode %q", errInvalidRequest, input.Body.Mode))
 				}
-				if mode == permissions.ModeBypass {
-					return nil, mapSessionErr(errRemoteBypass)
-				}
 				if aboveRemoteCeiling(mode) {
 					return nil, mapSessionErr(fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode))
 				}
@@ -473,6 +542,9 @@ func (s *appServer) registerRoutes(api huma.API) {
 
 type statusOutput struct {
 	Body serverapi.Status
+}
+type listSessionsInput struct {
+	RemoteUser string `header:"X-PW-User"`
 }
 type sessionsOutput struct {
 	Body []serverapi.Session
@@ -526,7 +598,7 @@ func mapSessionErr(err error) error {
 		return huma.Error409Conflict(err.Error())
 	case errors.Is(err, errQueueFull):
 		return huma.Error429TooManyRequests(err.Error())
-	case errors.Is(err, errRemoteBypass), errors.Is(err, errRemoteAboveCeiling), errors.Is(err, errOwnerMismatch):
+	case errors.Is(err, errRemoteAboveCeiling), errors.Is(err, errRemoteControlOff), errors.Is(err, errRemoteStartOff), errors.Is(err, errRemoteControlLocal), errors.Is(err, errOwnerMismatch):
 		return huma.Error403Forbidden(err.Error())
 	// A torn first write leaves a transcript with no header: a caller problem
 	// with one remedy, not a store failure to answer 500 with forever.
@@ -551,11 +623,13 @@ func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *Sess
 		CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
 		Messages: sum.Messages, Preview: sum.Preview,
 		PermissionMode: sum.PermissionMode, Effort: sum.Effort, Allocation: sum.Allocation,
-		Status: serverapi.SessionStatusIdle,
+		RemoteControl: sum.RemoteControl,
+		Status:        serverapi.SessionStatusIdle,
 	}
 	if ls != nil {
 		out.Status = ls.status()
 		out.LiveHost = s.hostname
+		out.RemoteControl = ls.agent.RemoteControl()
 		out.Approvals = ls.pendingApprovals()
 		// Live values, not the header's: the ceiling clamp, the unload record,
 		// and a model resolved at adoption are applied in memory, and the caller
@@ -734,10 +808,32 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	remote := r.Header.Get(httpheaders.UserHeader) != ""
+	watchedSession := s.get(id)
+	canWatch := func() bool {
+		if !remote {
+			return true
+		}
+		if watchedSession == nil {
+			watchedSession = s.get(id)
+		}
+		// Keep the agent across /clear, which moves the feed onto a new session ID.
+		if watchedSession != nil {
+			return watchedSession.agent.RemoteControl()
+		}
+		enabled, known := s.remoteControlEnabled(id)
+		return known && enabled
+	}
 	// A reader that stops draining its socket would otherwise park this goroutine
 	// in WriteJSON forever, holding the watcher registration that keeps the
 	// session from being evicted.
 	writeEvent := func(ev serverapi.StreamEvent) bool {
+		if ev.Type == serverapi.EventCleared {
+			id = ev.NewId
+		}
+		if !canWatch() {
+			return false
+		}
 		if conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout)) != nil {
 			return false
 		}
@@ -794,6 +890,9 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case <-ping.C:
+			if !canWatch() {
+				return
+			}
 			if conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteTimeout)) != nil {
 				return
 			}
@@ -857,26 +956,49 @@ func (s *appServer) serve(ctx context.Context) error {
 	if err := removeStaleSocket(ctx, socketPath); err != nil {
 		return err
 	}
+	remoteSocketPath, err := DaemonRemoteSocketPath()
+	if err != nil {
+		return err
+	}
+	// The remote socket shares the main socket's lock; a leftover is stale exactly when the main one is.
+	if _, err := os.Stat(remoteSocketPath); err == nil {
+		if err := os.Remove(remoteSocketPath); err != nil {
+			return fmt.Errorf("remove stale remote socket %s: %w", remoteSocketPath, err)
+		}
+	}
 	restore := restrictiveUmask()
 	ln, err := (&net.ListenConfig{}).Listen(ctx, "unix", socketPath)
+	if err != nil {
+		restore()
+		return fmt.Errorf("listen on %s: %w", socketPath, err)
+	}
+	remoteLn, err := (&net.ListenConfig{}).Listen(ctx, "unix", remoteSocketPath)
 	restore()
 	if err != nil {
-		return fmt.Errorf("listen on %s: %w", socketPath, err)
+		ln.Close()
+		return fmt.Errorf("listen on %s: %w", remoteSocketPath, err)
 	}
 
 	shutdownCtx, requestShutdown := context.WithCancel(ctx)
 	defer requestShutdown()
 	s.requestShutdown = requestShutdown
+	handler := s.handler()
 	server := &http.Server{
-		Handler: s.handler(),
+		Handler: handler,
 		// A connection that opens and never finishes its headers otherwise holds
 		// a goroutine for the daemon's life; the platform tunnel makes that
 		// reachable by something other than the owning user's own socket.
 		ReadHeaderTimeout: 30 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-	errCh := make(chan error, 1)
+	remoteServer := &http.Server{
+		Handler:           s.remoteHandler(handler, daemonUsername()),
+		ReadHeaderTimeout: 30 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	errCh := make(chan error, 2)
 	go func() { errCh <- server.Serve(ln) }()
+	go func() { errCh <- remoteServer.Serve(remoteLn) }()
 	// Joined before shutdownAll below: an in-flight sweep has already
 	// deregistered the session it is evicting, so shutdownAll cannot see it —
 	// waiting the loop out lets that eviction's teardown and lease release finish
@@ -898,6 +1020,7 @@ func (s *appServer) serve(ctx context.Context) error {
 		failCtx, cancelFail := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancelFail()
 		_ = server.Shutdown(failCtx)
+		_ = remoteServer.Shutdown(failCtx)
 		requestShutdown()
 		<-sweepDone
 		s.shutdownAll(reasonOther)
@@ -911,6 +1034,7 @@ func (s *appServer) serve(ctx context.Context) error {
 	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelDrain()
 	_ = server.Shutdown(drainCtx)
+	_ = remoteServer.Shutdown(drainCtx)
 	<-sweepDone
 	s.shutdownAll(reasonOther)
 	return nil

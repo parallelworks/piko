@@ -28,6 +28,9 @@ const (
 	rowLaunchModel
 	rowLaunchSubagentModel
 	rowLaunchAllocation
+	rowToggleRemoteNewSessions
+	rowToggleRemoteStart
+	rowCycleRemoteCeiling
 )
 
 // settingsAction tells the renderer what follow-up only it can do after a row is
@@ -62,6 +65,7 @@ func boolOnOff(b bool) string {
 // settingsItems returns the settings menu rows built from the agent's live
 // preference values, so the displayed values reflect changes made in the menu.
 func (c composer) settingsItems() []settingRow {
+	remote := c.agent.RemoteControlStatus()
 	rows := []settingRow{
 		{kind: rowCycle, label: "Permission mode", value: c.agent.PermissionModeString()},
 		{kind: rowToggleAttribution, label: "Co-authored-by trailer", value: boolOnOff(c.agent.AttributionEnabled())},
@@ -78,6 +82,9 @@ func (c composer) settingsItems() []settingRow {
 		settingRow{kind: rowNumberAutoCompactWindow, label: "Auto-compact window", value: autoCompactValue(c.agent.AutoCompactWindow()), note: "tokens; 0 = auto (model window)"},
 		settingRow{kind: rowLaunchModel, label: "Model", value: c.agent.Model(), arrow: true},
 		settingRow{kind: rowLaunchAllocation, label: "Allocation", value: c.agent.Allocation(), arrow: true},
+		settingRow{kind: rowToggleRemoteNewSessions, label: "Remote control for new sessions", value: boolOnOff(remote.NewSessions), note: "new sessions here start with it on"},
+		settingRow{kind: rowToggleRemoteStart, label: "Allow remote session start", value: boolOnOff(remote.RemoteStart), note: "sessions may be started here remotely"},
+		settingRow{kind: rowCycleRemoteCeiling, label: "Remote permission ceiling", value: remote.Ceiling, note: "widest mode remote control may use"},
 	)
 	return rows
 }
@@ -126,6 +133,12 @@ func (c *composer) settingsActivate(ctx context.Context, row settingRow) setting
 		return settingsSyncMouse
 	case rowToggleSubagents:
 		c.agent.SetSubagentsDisabled(!c.agent.SubagentsDisabled())
+	case rowToggleRemoteNewSessions:
+		c.agent.SetRemoteControlNewSessions(!c.agent.RemoteControlStatus().NewSessions)
+	case rowToggleRemoteStart:
+		c.agent.SetRemoteStart(!c.agent.RemoteControlStatus().RemoteStart)
+	case rowCycleRemoteCeiling:
+		c.agent.CycleRemoteCeiling()
 	case rowNumberSubagentConcurrency, rowNumberSubagentDepth, rowNumberSessionRetention, rowNumberAutoCompactWindow:
 		// Numeric rows open a type-in box instead of changing anything yet.
 		c.settingsEditRow = row.kind

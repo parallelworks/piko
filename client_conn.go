@@ -457,3 +457,19 @@ func ListAgentSessions(ctx context.Context) ([]serverapi.Session, error) {
 	}
 	return out, nil
 }
+
+func (c *daemonConn) remotePolicy(ctx context.Context) (*serverapi.RemotePolicy, error) {
+	var out serverapi.RemotePolicy
+	if err := c.call(ctx, http.MethodGet, "/v1/remote-policy", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *daemonConn) patchRemotePolicy(ctx context.Context, patch serverapi.RemotePolicyPatch) (*serverapi.RemotePolicy, error) {
+	var out serverapi.RemotePolicy
+	if err := c.call(ctx, http.MethodPatch, "/v1/remote-policy", patch, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}

@@ -43,17 +43,22 @@ func newDaemonCmd() *cobra.Command {
 // resolves the socket path with the remote host's own hostname and state dir,
 // so the local side needs no discovery.
 func newDaemonProxyCmd() *cobra.Command {
-	var ensure bool
+	var ensure, remote bool
 	cmd := &cobra.Command{
 		Use:    "proxy",
 		Short:  "Bridge stdio to the daemon socket (the pw code attach transport)",
 		Hidden: true,
+		// Machine-to-machine transport: an update check would be a round trip per bridge.
+		Annotations: map[string]string{"skipUpdateCheck": "true"},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			if ensure {
 				if err := ensureDaemon(ctx); err != nil {
 					return err
 				}
+			}
+			if remote {
+				return runRemoteProxy(ctx, os.Stdin, os.Stdout)
 			}
 			socketPath, err := DaemonSocketPath()
 			if err != nil {
@@ -69,7 +74,50 @@ func newDaemonProxyCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&ensure, "ensure", false, "Start the daemon first if it is not running")
+	cmd.Flags().BoolVar(&remote, "remote", false, "Bridge to the remote listener and lead with a status line (the platform tunnel transport)")
 	return cmd
+}
+
+// Remote proxy status codes, relayed verbatim by the agent. Stable wire.
+const (
+	remoteProxyOK               = "OK"
+	remoteProxyErrNoDaemon      = "no_daemon"
+	remoteProxyErrDaemonOutdate = "daemon_outdated"
+)
+
+// One status line before bridging, so the far end learns why a bridge failed.
+func runRemoteProxy(ctx context.Context, in io.Reader, out io.Writer) error {
+	remotePath, err := DaemonRemoteSocketPath()
+	if err != nil {
+		return writeRemoteProxyErr(out, remoteProxyErrNoDaemon, err.Error())
+	}
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "unix", remotePath)
+	if err != nil {
+		code, msg := remoteProxyFailure(ctx, err)
+		return writeRemoteProxyErr(out, code, msg)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(out, remoteProxyOK+"\n"); err != nil {
+		return err
+	}
+	return proxyStdio(conn, in, out)
+}
+
+// A main socket that still answers means a daemon from an older pw: restart it, do not start one.
+func remoteProxyFailure(ctx context.Context, dialErr error) (code, msg string) {
+	if socketAccepting(ctx) {
+		return remoteProxyErrDaemonOutdate, fmt.Sprintf("the pw code daemon on this machine was started by an older pw and has no remote listener; run `%s code daemon stop` then `%s code` to restart it", auth.ProgramName(), auth.ProgramName())
+	}
+	return remoteProxyErrNoDaemon, fmt.Sprintf("no pw code daemon is running on this machine (%v); run `%s code` on it to start one", dialErr, auth.ProgramName())
+}
+
+func writeRemoteProxyErr(out io.Writer, code, msg string) error {
+	msg = strings.NewReplacer("\r", " ", "\n", " ").Replace(msg)
+	if _, err := fmt.Fprintf(out, "ERR %s %s\n", code, msg); err != nil {
+		return err
+	}
+	return fmt.Errorf("%s: %s", code, msg)
 }
 
 // proxyStdio bridges a stream pair onto a socket connection, half-close aware:
@@ -319,6 +367,18 @@ func newDaemonStatusCmd() *cobra.Command {
 				fmt.Println(notice)
 			} else if status.Health != "" {
 				fmt.Printf("Health: %s (replaced automatically once idle)\n", status.Health)
+			}
+			if remotePath, err := DaemonRemoteSocketPath(); err == nil {
+				if _, statErr := os.Stat(remotePath); statErr == nil {
+					fmt.Printf("Remote socket: %s\n", remotePath)
+					if status.RemoteStart {
+						fmt.Printf("Remote session start: on; remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
+					} else {
+						fmt.Printf("Remote session start: off (turn on \"Allow remote session start\" under /settings in pw code); remote permission ceiling %s\n", status.RemoteMaxPermissionMode)
+					}
+				} else {
+					fmt.Printf("Remote socket: missing (%s); the daemon predates the remote listener, so remote control cannot reach its sessions until it is restarted\n", remoteProxyErrDaemonOutdate)
+				}
 			}
 			return nil
 		},

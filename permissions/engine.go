@@ -43,9 +43,8 @@ func CapabilityFor(tool string) Capability {
 	}
 }
 
-// RemoteCeiling is the widest authority a remotely-driven turn may exercise;
-// the daemon's route-level ceiling answers to the same value.
-const RemoteCeiling = ModeAcceptEdits
+// DefaultRemoteCeiling caps remote permission modes, not the OS privileges of approved tools.
+const DefaultRemoteCeiling = ModeAcceptEdits
 
 // Engine decides whether a tool call is permitted under the current mode.
 // mode and allow are atomic: written from the TUI goroutine, read during tool
@@ -60,13 +59,22 @@ type Engine struct {
 	ceiling atomic.Int32
 	// skill allowed-tools; only suppress the accept-edits shell confirm, never lift a mode ceiling
 	skillAllow *Allowlist
-	// remoteTurn applies RemoteCeiling to every decision: standing grants (the
-	// session allowlist, skill allowed-tools) stop pre-approving and fall
-	// through to the mode's own confirm path, and the mode is clamped. The
-	// daemon flips it per turn on a session's engine and pins it at spawn on a
-	// child of a remote turn, so the grants a local user saved never execute on
-	// a remote origin's behalf without an approval round-trip.
+	// Remote turns skip standing grants and use the clamped mode's approval rules.
 	remoteTurn atomic.Bool
+	// remoteCeiling is the owner's cap on remote turns; a followed engine
+	// resolves its session's, so one setting reaches every child.
+	remoteCeiling atomic.Int32
+}
+
+// SetRemoteCeiling caps what a remote turn on this engine may drive.
+func (e *Engine) SetRemoteCeiling(m Mode) { e.remoteCeiling.Store(int32(m)) }
+
+// RemoteCeiling is the cap a remote turn is clamped to.
+func (e *Engine) RemoteCeiling() Mode {
+	if p := e.parent.Load(); p != nil {
+		return p.RemoteCeiling()
+	}
+	return Mode(e.remoteCeiling.Load())
 }
 
 // SetRemoteTurn records whether the turn now driving this engine originated
@@ -90,6 +98,7 @@ func (e *Engine) Follow(parent *Engine, ceiling Mode) {
 func NewEngine(mode Mode, allow *Allowlist) *Engine {
 	e := &Engine{skillAllow: &Allowlist{}}
 	e.mode.Store(int32(mode))
+	e.remoteCeiling.Store(int32(DefaultRemoteCeiling))
 	e.SetAllowlist(allow)
 	return e
 }
@@ -200,7 +209,7 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 	mode := e.Mode()
 	remote := e.remoteTurn.Load()
 	if remote {
-		mode = Clamp(mode, RemoteCeiling)
+		mode = Clamp(mode, e.RemoteCeiling())
 	}
 
 	// Plan mode's hard constraints (mutating Bash denied even if allowlisted) take precedence over the allowlist.

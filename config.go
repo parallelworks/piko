@@ -333,6 +333,8 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	// AllowedTools is intentionally not merged: workspace files are
 	// repository-controlled, so like TrustedSkills they can never pre-approve
 	// tools. Allow rules come from user settings or the --allowedTools flag.
+	// RemoteControl is not merged for the same reason; loadRemotePolicy reads
+	// it from the user file alone.
 	if override.MaxTurnTokens > 0 {
 		base.MaxTurnTokens = override.MaxTurnTokens
 	}

@@ -13,6 +13,17 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
+// RemoteControlStatus is what /rc reports and /settings toggles.
+type RemoteControlStatus struct {
+	Enabled bool
+	URL     string
+	// NewSessions is the machine's remoteControl setting; RemoteStart its
+	// remoteStart setting.
+	NewSessions bool
+	RemoteStart bool
+	Ceiling     string
+}
+
 // rootSessionID names the main conversation's session in the switcher
 // registry; every other id is a subagent task id.
 const rootSessionID = "root"
@@ -121,6 +132,20 @@ type AgentRunner interface {
 
 	// PermissionModeString returns the current permission mode as a string.
 	PermissionModeString() string
+	// RemoteControl reports whether the web app may drive this session.
+	RemoteControl() bool
+	// SetRemoteControl opens or closes this session to the web app.
+	SetRemoteControl(enabled bool)
+	// RemoteControlStatus is what /rc reports and /settings toggles.
+	RemoteControlStatus() RemoteControlStatus
+	// SetRemoteControlNewSessions persists whether new sessions on this machine
+	// start with remote control on; SetRemoteStart whether the web app may
+	// start sessions here.
+	SetRemoteControlNewSessions(enabled bool)
+	SetRemoteStart(enabled bool)
+	// CycleRemoteCeiling advances the widest mode the web app may drive and
+	// returns its name.
+	CycleRemoteCeiling() string
 	// CyclePermissionMode advances to the next permission mode.
 	CyclePermissionMode(ctx context.Context) string
 	// SetPermissionModeByName moves to a named mode, as approving a plan does.

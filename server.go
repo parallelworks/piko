@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
@@ -70,10 +71,11 @@ const (
 // appServer hosts live agent sessions and serves them to any number of
 // clients; it is the single writer for every session it runs.
 type appServer struct {
-	ctx      context.Context
-	client   *parallelworks.Client
-	version  string
-	hostname string
+	ctx               context.Context
+	client            *parallelworks.Client
+	version           string
+	hostname          string
+	remotePolicyState atomic.Pointer[serverapi.RemotePolicy]
 	// newClient re-resolves credentials so a key rotated after daemon start
 	// reaches every session built after it; nil (tests, in-process servers)
 	// pins the startup client.
@@ -145,9 +147,10 @@ func (s *appServer) noteSeqFloorLocked(ls *liveSession) {
 // model with an explicit allocation comes back billing a different budget — or
 // none, which fails every turn.
 type unloadedSession struct {
-	mode       permissions.Mode
-	effort     string
-	allocation string
+	mode          permissions.Mode
+	effort        string
+	allocation    string
+	remoteControl bool
 	// sessionEnded records that SessionEnd fired at unload (a panic drop, not an
 	// idle eviction), so re-adoption runs SessionStart again instead of
 	// suppressing it as an idle gap.
@@ -194,6 +197,7 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 		creating: map[string]chan struct{}{},
 		unloaded: map[string]unloadedSession{},
 	}
+	s.refreshRemotePolicy()
 	if path, err := os.Executable(); err == nil {
 		s.execPath = path
 		if info, err := os.Stat(path); err == nil {
@@ -557,14 +561,28 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		}
 		mode = permissions.Clamp(defMode, mode)
 	}
+	// A resumed session keeps the reach its owner gave it; only a new one takes
+	// the settings default. The --remote flag opens either.
+	remoteControl := loadRemotePolicy().newSessionsOn
+	switch {
+	case req.RemoteControl != nil:
+		remoteControl = *req.RemoteControl
+	case unloaded:
+		remoteControl = prev.remoteControl
+	case resumeSession != nil:
+		remoteControl = resumeSession.RemoteControl
+	case remote:
+		remoteControl = true
+	}
 	allowedTools := cfgSettings.AllowedTools
 	if remote {
-		// Asking for bypass remotely is refused so the caller learns its request
-		// was rejected; inheriting it from the owner's saved default is silently
-		// clamped, since that caller never asked for it and erroring would make
-		// the daemon unusable remotely for anyone who runs bypass locally.
-		if requested && mode == permissions.ModeBypass {
-			return nil, errRemoteBypass
+		// Asking for a mode above the ceiling remotely is refused so the caller
+		// learns its request was rejected; inheriting one from the owner's saved
+		// default is silently clamped, since that caller never asked for it and
+		// erroring would make the daemon unusable remotely for anyone who runs
+		// bypass locally.
+		if requested && aboveRemoteCeiling(mode) {
+			return nil, fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode)
 		}
 		// A session the owner runs above the ceiling refuses remote drive while it
 		// is live, so neither eviction nor a daemon restart may turn that refusal
@@ -573,7 +591,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		if (unloaded || recorded) && aboveRemoteCeiling(mode) {
 			return nil, fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode)
 		}
-		mode = permissions.Clamp(mode, remoteCeiling)
+		mode = permissions.Clamp(mode, remoteCeiling())
 		// Both are standing grants — pre-approved commands and readable
 		// directories — the same class an approval's allowDir mints, which
 		// remote answers are already stripped of.
@@ -642,6 +660,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		Mode:                   mode,
 		AllowedTools:           allowedTools,
 		AddDirs:                req.AddDirs,
+		RemoteControl:          remoteControl,
 		DisableTools:           req.NoTools,
 		SessionId:              id,
 		CompactAt:              cfgSettings.CompactAt,
@@ -924,8 +943,10 @@ func (s *appServer) ensureLive(id, workspace string, remote bool) (*liveSession,
 var (
 	errSessionNotFound    = errors.New("session not found")
 	errSessionClosed      = errors.New("session is no longer live")
-	errRemoteBypass       = errors.New("bypass-permissions cannot be set from a remote origin")
 	errRemoteAboveCeiling = errors.New("session runs above the remote permission ceiling; drive it from the machine hosting it")
+	errRemoteControlOff   = errors.New("remote control is off for this session; run /rc on the machine hosting it")
+	errRemoteStartOff     = errors.New("starting sessions from a remote origin is off on this machine; turn on \"Allow remote session start\" under /settings in pw code there")
+	errRemoteControlLocal = errors.New("remote control can only be changed from the machine hosting the session")
 	errInvalidSessionId   = errors.New("invalid session id")
 	errInvalidRequest     = errors.New("invalid request")
 	errQueueFull          = errors.New("too many messages queued on this session")
@@ -1332,6 +1353,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelFunc, 
 	// can be reading the flag here. A child spawned by this turn pins its own
 	// copy at spawn and keeps it after the flag moves with the next turn.
 	ls.agent.engine.SetRemoteTurn(p.remote)
+	ls.agent.engine.SetRemoteCeiling(remoteCeiling())
 	// Emitted before expansion (which can run skill shell) so watchers show the
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no text and echo nothing.
@@ -1499,6 +1521,9 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		Effort:                 agent.Effort(),
 		Allocation:             agent.Allocation(),
 		PermissionMode:         agent.PermissionModeString(),
+		RemoteControl:          agent.RemoteControl(),
+		RemotePolicy:           ls.server.remotePolicySnapshot(),
+		RemoteURL:              remoteSessionURL(agent),
 		SupportedEfforts:       agent.SupportedEfforts(),
 		EffectiveEffort:        effective,
 		EffortActive:           active,
@@ -2330,10 +2355,11 @@ func (ls *liveSession) teardown(reason string) {
 			// Read live, not from what the session was built with: shift+tab, /clear,
 			// /effort, and /allocation can all move these after it starts.
 			ls.server.rememberUnload(ls.currentId(), unloadedSession{
-				mode:         ls.agent.engine.Mode(),
-				effort:       ls.agent.Effort(),
-				allocation:   ls.agent.Allocation(),
-				sessionEnded: !internalUnload(reason),
+				mode:          ls.agent.engine.Mode(),
+				effort:        ls.agent.Effort(),
+				allocation:    ls.agent.Allocation(),
+				remoteControl: ls.agent.RemoteControl(),
+				sessionEnded:  !internalUnload(reason),
 			})
 			// The header carries the same state across a daemon restart, which the
 			// in-memory record does not survive. Idle only: the session is settled

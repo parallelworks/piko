@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -1158,5 +1160,113 @@ func TestCancelledTurnStillEndsForWatchers(t *testing.T) {
 		if !terminal {
 			t.Fatal("a cancelled turn delivered no terminal event")
 		}
+	}
+}
+
+func TestDeferredRemoteControlChoice(t *testing.T) {
+	for _, defaultOn := range []bool{false, true} {
+		t.Run(fmt.Sprintf("default=%v", defaultOn), func(t *testing.T) {
+			rig := newClientTestRig(t)
+			settings.SaveCodeRemoteNewSessions(defaultOn)
+			runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
+			t.Cleanup(runner.Close)
+			if runner.RemoteControl() != defaultOn {
+				t.Fatal("deferred state does not reflect the owner's default")
+			}
+			runner.SetRemoteControl(!defaultOn)
+			runner.deferredPatch(serverapi.SessionSettingsPatch{Model: new("o:p/m")})
+			if err := runner.ensureSession(); err != nil {
+				t.Fatal(err)
+			}
+			if runner.RemoteControl() != !defaultOn {
+				t.Fatal("creation discarded the explicit /rc choice")
+			}
+		})
+	}
+}
+
+func TestResumeAppliesExplicitRemoteControl(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	for _, enabled := range []bool{true, false} {
+		spec := sessionSpec{workspace: rig.ws, resumeId: id, create: serverapi.CreateSessionRequest{RemoteControl: new(enabled)}}
+		detail, err := spec.open(t.Context(), newDaemonConn(rig.dial))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if detail.RemoteControl != enabled || rig.server.get(id).agent.RemoteControl() != enabled {
+			t.Fatalf("resume did not apply --remote=%v", enabled)
+		}
+	}
+}
+
+func TestClientRunnerRemotePolicyUsesDaemon(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	runner.remote = true
+	runner.SetRemoteControlNewSessions(true)
+	runner.SetRemoteStart(true)
+	runner.CycleRemoteCeiling()
+	state, err := runner.conn.sessionState(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := state.RemotePolicy
+	if !policy.NewSessions || !policy.Start || policy.MaxPermissionMode != "bypass-permissions" {
+		t.Fatalf("daemon policy was not updated: %+v", policy)
+	}
+	// A different client machine's file must not replace the daemon's cached policy.
+	settings.SaveCodeRemoteStart(false)
+	settings.SaveCodeRemoteNewSessions(false)
+	settings.SaveCodeRemoteMaxPermissionMode("read-only")
+	if got := runner.RemoteControlStatus(); !got.NewSessions || !got.RemoteStart || got.Ceiling != policy.MaxPermissionMode {
+		t.Fatalf("remote policy read the client's file: %+v", got)
+	}
+}
+
+func TestRemotePolicyPatchesRequireLocalOrigin(t *testing.T) {
+	s, _ := newTestServer(t)
+	remote := httptest.NewServer(s.remoteHandler(s.handler(), "owner"))
+	t.Cleanup(remote.Close)
+	for _, patch := range []serverapi.RemotePolicyPatch{
+		{NewSessions: new(true)},
+		{Start: new(true)},
+		{MaxPermissionMode: new("bypass-permissions")},
+	} {
+		body, err := json.Marshal(patch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status, body := do(t, http.MethodPatch, remote.URL+"/v1/remote-policy", bytes.NewReader(body)); status != http.StatusForbidden {
+			t.Fatalf("remote patch: %d %s", status, body)
+		}
+	}
+	if policy := loadRemotePolicy(); policy.newSessionsOn || policy.remoteStart || policy.ceiling != permissions.DefaultRemoteCeiling {
+		t.Fatalf("rejected request changed policy: %+v", policy)
+	}
+}
+
+func TestDeferredRemotePolicyUsesDaemon(t *testing.T) {
+	rig := newClientTestRig(t)
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, true)
+	t.Cleanup(runner.Close)
+	runner.SetRemoteControlNewSessions(true)
+	runner.SetRemoteStart(true)
+	policy, err := runner.conn.remotePolicy(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !policy.NewSessions || !policy.Start || !runner.RemoteControl() {
+		t.Fatalf("deferred policy not applied: %+v", policy)
+	}
+	runner.SetRemoteControl(false)
+	runner.SetRemoteControlNewSessions(false)
+	runner.SetRemoteControlNewSessions(true)
+	if runner.RemoteControl() {
+		t.Fatal("changing defaults overwrote the explicit /rc off choice")
+	}
+	if runner.currentSession() != "" {
+		t.Fatal("changing machine policy must not create a session")
 	}
 }
