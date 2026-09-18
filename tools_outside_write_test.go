@@ -128,6 +128,9 @@ func TestBashCommandCannotForgeWriteApproval(t *testing.T) {
 
 	// A Bash approval carries the shell reason, not the outside-file reason.
 	a.ApprovePathsFromCommand("WriteFile "+target, "shell command")
+	if a.approvedWriteDirs.contains(dir) {
+		t.Fatal("a Bash confirm whose text names WriteFile granted the directory")
+	}
 
 	var wt *WriteFileTool
 	for _, tl := range a.currentTools().snapshot() {
@@ -181,5 +184,43 @@ func TestAddDirSeedsWriteTools(t *testing.T) {
 	}
 	if root.approvedWriteDirs == child.approvedWriteDirs {
 		t.Error("child shares the root's write set")
+	}
+}
+
+func TestBashDirApprovalCoversWriteFile(t *testing.T) {
+	setTestHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	dir := t.TempDir()
+	target := filepath.Join(dir, "out.txt")
+
+	a.ApprovePathsFromCommand("cp src.txt "+target, outsideWriteReason(a, "cp src.txt "+target))
+
+	wt, _ := a.currentTools().tool("WriteFile").(*WriteFileTool)
+	out, err := wt.Execute(t.Context(), outsideWriteArgs(t, target, "x"))
+	if err != nil || !strings.Contains(out, "Wrote") {
+		t.Fatalf("write after a Bash dir approval = %q, %v (must not prompt)", out, err)
+	}
+}
+
+func TestWriteFileDirApprovalCoversBash(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
+	dir := t.TempDir()
+	target := filepath.Join(dir, "out.txt")
+	if err := os.WriteFile(filepath.Join(ws, "src.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	a.ApprovePathsFromCommand("WriteFile "+target, outsideFileConfirmReason)
+
+	bash, _ := a.currentTools().tool("Bash").(*BashTool)
+	prompts := 0
+	bash.ConfirmDangerous = shellConfirmOnly(t, &prompts)
+	if out := runBash(t, bash, "cp src.txt "+target); strings.Contains(out, "denied") {
+		t.Fatalf("cp after a WriteFile dir approval = %q", out)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("cp did not write the file: %v", err)
 	}
 }

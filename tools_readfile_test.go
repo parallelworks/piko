@@ -323,8 +323,8 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		if rf == nil || !rf.access.allows(accessRead, canonicalTarget) || rf.access.allows(accessWrite, canonicalTarget) {
 			t.Error("expected the file's directory to be approved for reads only")
 		}
-		if bash != nil && len(bash.approvedDirs) != 0 {
-			t.Errorf("a read approval must not grant Bash write approvals, got %v", bash.approvedDirs)
+		if bash != nil && bash.access.allows(accessWrite, canonicalTarget) {
+			t.Error("a read approval must not grant Bash a write")
 		}
 	})
 

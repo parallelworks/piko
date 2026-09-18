@@ -118,11 +118,10 @@ func TestBashWorkdirKeepsWorkspaceBoundary(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(workspace, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	tool := &BashTool{
-		workspace:    workspace,
-		engine:       permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(touch:*)"})),
-		approvedDirs: map[string]bool{"/unrelated": true},
-	}
+	engine := permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(touch:*)"}))
+	tool := &BashTool{workspace: workspace, engine: engine, access: testAccess(engine, nil)}
+	// Grants are inferred from command text against the workspace root, so even one covering the target never lifts a workdir command's confirm.
+	tool.access.grant(accessWrite, filepath.Dir(workspace)+string(filepath.Separator))
 	if out := executeBash(t, tool, bashArgs{Command: "touch ../inside", Workdir: "sub"}); out != "(no output)" {
 		t.Fatalf("workspace-relative write rejected: %q", out)
 	}

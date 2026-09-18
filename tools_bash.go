@@ -32,9 +32,7 @@ type BashTool struct {
 	// attachRegistryHooks; nil in tests).
 	queueNotices func(notices ...string)
 
-	// approvedDirs tracks directories the user has approved for out-of-workspace writes.
-	approvedDirs map[string]bool
-
+	access *workspaceAccess
 	shells *shellTaskRegistry
 }
 
@@ -164,7 +162,6 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		needConfirm := false
 		reason := ""
 		denyLabel := "Error: user denied command execution"
-		recordPaths := false
 		switch {
 		case validation.Risk == permissions.BashRiskDestructive && mode != permissions.ModeBypass:
 			needConfirm, reason = true, validation.Reason
@@ -175,15 +172,10 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		case len(args.Env) > 0 && mode != permissions.ModeBypass:
 			// Overrides can change executables through PATH or load startup code through BASH_ENV.
 			needConfirm, reason = true, "shell command with environment overrides"
-		case validation.NeedsConfirm:
-			// Out-of-workspace write; honor a target dir approved earlier this
-			// session, but not on a remote turn — that approval is the local
-			// owner's standing authority, which the remote ceiling withholds.
-			if args.Workdir != "" || t.engine.RemoteTurn() || !t.isPathApproved(args.Command) {
-				// Directory grants inferred from command text assume the workspace root.
-				needConfirm, reason, recordPaths = true, validation.ConfirmReason, args.Workdir == ""
-				denyLabel = "Error: user denied out-of-workspace operation"
-			}
+		// A standing write grant is the local owner's authority, which the remote ceiling withholds; it lifts only this confirm, so the engine's per-command rule below still applies. Grants are inferred from command text against the workspace root, so a workdir never consults them.
+		case validation.NeedsConfirm && (args.Workdir != "" || t.engine.RemoteTurn() || !t.allowsOutsideWrite(args.Command)):
+			needConfirm, reason = true, validation.ConfirmReason
+			denyLabel = "Error: user denied out-of-workspace operation"
 		default:
 			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm {
 				// A read-only child still validates against its own mode above, so
@@ -208,9 +200,6 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		// confirmation prompts, but never the hard Blocked check above.
 		if needConfirm && hooks.PreApproved(ctx) {
 			needConfirm = false
-			if recordPaths {
-				t.recordApprovedPaths(args.Command)
-			}
 		}
 
 		if needConfirm {
@@ -223,9 +212,6 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 					return denyMessage(denyLabel, feedback), nil
 				}
 				needConfirm = false
-				if recordPaths {
-					t.recordApprovedPaths(args.Command)
-				}
 			}
 		}
 
@@ -239,9 +225,6 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			if !allowed {
 				t.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput("Bash", "", rawArgs, feedback, "user"))
 				return denyMessage(denyLabel, feedback), nil
-			}
-			if recordPaths {
-				t.recordApprovedPaths(args.Command)
 			}
 		}
 	}
@@ -346,59 +329,50 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 	return result.String(), nil
 }
 
-// isPathApproved checks if all absolute paths in the command fall under
-// a directory the user already approved this session.
-func (t *BashTool) isPathApproved(command string) bool {
-	if len(t.approvedDirs) == 0 {
-		return false
+// ~/ and $HOME/ expand to concrete paths so one approval never opens all of $HOME; ok is false when a home reference resolves to no path, so the command can be neither granted nor allowed.
+func outsideWriteGrants(command, workspace string) (targets []string, ok bool) {
+	sep := string(filepath.Separator)
+	expanded := command
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		expanded = strings.NewReplacer("~/", home+sep, "$HOME/", home+sep).Replace(command)
+		home = canonicalizePath(home)
 	}
-	paths := permissions.CommandPaths(command)
-	for _, p := range paths {
-		if !filepath.IsAbs(p) {
+	homeNamed := false
+	for _, p := range permissions.CommandPaths(expanded) {
+		abs, err := ResolveSandboxedPath(workspace, p)
+		if home != "" && (abs == home || strings.HasPrefix(abs, home+sep)) {
+			homeNamed = true
+		}
+		if err == nil {
 			continue
 		}
-		cleaned := filepath.Clean(p)
-		approved := dirSetContains(t.approvedDirs, cleaned)
-		if !approved {
-			// Check if ~/ was approved.
-			if permissions.ReferencesHomeDir(command) {
-				if t.approvedDirs["~"] {
-					approved = true
-				}
-			}
+		if strings.HasSuffix(p, sep) {
+			abs += sep
 		}
-		if !approved {
+		targets = append(targets, abs)
+	}
+	if permissions.ReferencesHomeDir(command) && !homeNamed {
+		return nil, false
+	}
+	return targets, true
+}
+
+// An empty resolved list means every path the validator flagged canonicalizes into the workspace, so only the engine's per-command confirm remains.
+func (t *BashTool) allowsOutsideWrite(command string) bool {
+	if t.access == nil {
+		return false
+	}
+	targets, ok := outsideWriteGrants(command, t.workspace)
+	if !ok {
+		return false
+	}
+	for _, target := range targets {
+		if !t.access.allows(accessWrite, target) {
 			return false
 		}
 	}
-	// If command has ~/ but no absolute paths extracted, check ~ approval.
-	if len(paths) == 0 && permissions.ReferencesHomeDir(command) {
-		return t.approvedDirs["~"]
-	}
-	return len(paths) > 0
-}
-
-// recordApprovedPaths extracts target directories from the command and adds them
-// to the approved set so future commands to the same locations don't re-prompt.
-func (t *BashTool) recordApprovedPaths(command string) {
-	if t.approvedDirs == nil {
-		t.approvedDirs = make(map[string]bool)
-	}
-	paths := permissions.CommandPaths(command)
-	for _, p := range paths {
-		if !filepath.IsAbs(p) {
-			continue
-		}
-		// Approve the directory containing the path (or the path itself if it looks like a dir).
-		dir := filepath.Dir(filepath.Clean(p))
-		if strings.HasSuffix(p, "/") {
-			dir = filepath.Clean(p)
-		}
-		t.approvedDirs[dir] = true
-	}
-	if permissions.ReferencesHomeDir(command) {
-		t.approvedDirs["~"] = true
-	}
+	return true
 }
 
 const maxOutputBytes = 100 * 1024 // 100KB

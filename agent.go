@@ -3101,7 +3101,6 @@ func (a *Agent) rebuildTools() {
 	skills := a.skillsSnapshot()
 	a.mcpMu.Lock()
 	defer a.mcpMu.Unlock()
-	prev := a.tools
 	approvePlan, savePlan := a.planToolHooks()
 	a.tools = NewToolRegistry(ToolRegistryConfig{
 		Workspace:         a.workspace,
@@ -3128,7 +3127,6 @@ func (a *Agent) rebuildTools() {
 			return a.runSubagent(ctx, req)
 		},
 	})
-	a.tools.inheritRuntimeState(prev)
 	a.attachRegistryHooks()
 }
 
@@ -3831,11 +3829,13 @@ func (a *Agent) ApprovePathsFromCommand(command, reason string) {
 		}
 		return
 	}
-	for _, t := range tools.snapshot() {
-		if bash, ok := t.(*BashTool); ok {
-			bash.recordApprovedPaths(command)
-			return
-		}
+	// Only the out-of-workspace write confirm raised against the workspace root names roots the user agreed to open; a destructive, generic, env, or workdir-suffixed confirm does not, and a workdir would have resolved the command's relative paths elsewhere.
+	if reason != permissions.ValidateBashCommand(command, permissions.ModeAcceptEdits, a.workspace).ConfirmReason {
+		return
+	}
+	targets, _ := outsideWriteGrants(command, a.workspace)
+	for _, target := range targets {
+		tools.access.grant(accessWrite, target)
 	}
 }
 

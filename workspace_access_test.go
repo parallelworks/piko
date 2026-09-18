@@ -278,3 +278,45 @@ func TestApprovePathsFromCommandRoutesFileTools(t *testing.T) {
 		t.Fatal("a home directory approval must grant home itself, not everything under it")
 	}
 }
+
+func outsideWriteReason(a *Agent, command string) string {
+	return permissions.ValidateBashCommand(command, permissions.ModeAcceptEdits, a.workspace).ConfirmReason
+}
+
+func TestApprovePathsFromCommandGrantsBashWriteDirs(t *testing.T) {
+	home := canonicalizePath(setTestHome(t))
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	dir := canonicalizePath(t.TempDir())
+	file := filepath.Join(dir, "b.txt")
+
+	a.ApprovePathsFromCommand("cp a.txt "+file, outsideWriteReason(a, "cp a.txt "+file))
+	if !a.approvedWriteDirs.contains(file) || a.approvedWriteDirs.contains(filepath.Dir(dir)) {
+		t.Fatal("a Bash outside-write approval must grant the target's directory")
+	}
+
+	moved := filepath.Join(canonicalizePath(t.TempDir()), "m.txt")
+	a.ApprovePathsFromCommand("cp a.txt "+moved, outsideWriteReason(a, "cp a.txt "+moved)+" (workdir: "+dir+")")
+	if a.approvedWriteDirs.contains(moved) {
+		t.Fatal("a workdir command's approval granted a directory resolved against the workspace root")
+	}
+	if a.approvedReadDirs.contains(file) {
+		t.Fatal("a Bash write approval leaked into the read set")
+	}
+
+	destroyed := canonicalizePath(t.TempDir())
+	a.ApprovePathsFromCommand("rm -rf "+filepath.Join(destroyed, "x"), "destructive command")
+	if a.approvedWriteDirs.contains(destroyed) {
+		t.Fatal("a destructive-command approval granted a directory")
+	}
+
+	listed := canonicalizePath(t.TempDir())
+	a.ApprovePathsFromCommand("ls "+listed, "shell command")
+	if a.approvedWriteDirs.contains(listed) || a.approvedReadDirs.contains(listed) {
+		t.Fatal("a generic shell approval granted a directory")
+	}
+
+	a.ApprovePathsFromCommand("cp a.txt ~/", outsideWriteReason(a, "cp a.txt ~/"))
+	if !a.approvedWriteDirs.contains(home) || a.approvedWriteDirs.contains(filepath.Join(home, "notes")) {
+		t.Fatal("a Bash approval of the home directory must grant home itself, not everything under it")
+	}
+}

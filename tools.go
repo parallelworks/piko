@@ -117,16 +117,6 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 			r.deny[name] = true
 		}
 	}
-	r.register(&BashTool{
-		workspace:        cfg.Workspace,
-		engine:           cfg.Engine,
-		ConfirmDangerous: cfg.ConfirmDangerous,
-		shells:           cfg.ShellTasks,
-	})
-	if cfg.ShellTasks != nil {
-		r.register(&BashOutputTool{shells: cfg.ShellTasks})
-		r.register(&KillShellTool{shells: cfg.ShellTasks})
-	}
 	readDirs := cfg.ApprovedReadDirs
 	if readDirs == nil {
 		readDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
@@ -136,6 +126,17 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		writeDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
 	}
 	r.access = &workspaceAccess{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, read: readDirs, write: writeDirs}
+	r.register(&BashTool{
+		workspace:        cfg.Workspace,
+		engine:           cfg.Engine,
+		ConfirmDangerous: cfg.ConfirmDangerous,
+		access:           r.access,
+		shells:           cfg.ShellTasks,
+	})
+	if cfg.ShellTasks != nil {
+		r.register(&BashOutputTool{shells: cfg.ShellTasks})
+		r.register(&KillShellTool{shells: cfg.ShellTasks})
+	}
 	r.register(&ReadFileTool{workspace: cfg.Workspace, access: r.access, skillRuntime: cfg.SkillRuntime})
 	r.register(&WriteFileTool{workspace: cfg.Workspace, access: r.access})
 	r.register(&EditFileTool{workspace: cfg.Workspace, access: r.access})
@@ -166,21 +167,6 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		r.register(t)
 	}
 	return r
-}
-
-// inheritRuntimeState carries tool-owned runtime state that must outlive a
-// rebuild — Bash's out-of-workspace approvals — from the previous registry,
-// mirroring how ApprovedRead/WriteDirs are threaded in. The map is read under
-// its own lock: a mid-session rebuild (a subagent settings toggle) can race a
-// background MCP-server disable mutating prev.
-func (r *ToolRegistry) inheritRuntimeState(prev *ToolRegistry) {
-	if prev == nil {
-		return
-	}
-	oldBash, _ := prev.tool("Bash").(*BashTool)
-	if cur, ok := r.tool("Bash").(*BashTool); ok && oldBash != nil && oldBash.approvedDirs != nil {
-		cur.approvedDirs = oldBash.approvedDirs
-	}
 }
 
 // tool returns the registered tool by name under the registry lock, or nil.
