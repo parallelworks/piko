@@ -67,6 +67,8 @@ Before forwarding HTTP or WebSocket traffic, the platform integration must:
 
 - Authenticate the platform account and authorize the requested machine and session for that
   account. Machine access alone does not grant access to another owner's sessions.
+- Refuse a platform session that is impersonating the account. Impersonation grants the
+  platform account, not the owner's authority to run code on the host.
 - Bind the authenticated owner to the correct host Unix user and forward only to that user's
   daemon socket. Session listings and registry summaries must obey the same ownership rules.
 - Strip incoming `X-PW-User`, `X-PW-User-Token`, `X-PW-Subject`, and `X-PW-ImpersonatedBy`
