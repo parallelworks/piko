@@ -268,9 +268,10 @@ type liveSession struct {
 	// stance; clients print the notice from it.
 	untrustedDefs bool
 
-	mu         sync.Mutex
-	turnCancel context.CancelFunc
-	turnActive bool
+	mu            sync.Mutex
+	turnCancel    context.CancelFunc
+	turnActive    bool
+	turnStartedAt time.Time
 	// turnId names the running turn, so an interrupt aimed at an earlier turn
 	// can be told apart from one aimed at this one.
 	turnId string
@@ -1333,6 +1334,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	turnCtx, cancel := context.WithCancel(ls.ctx)
 	ls.turnCancel = cancel
 	ls.turnActive = true
+	ls.turnStartedAt = time.Now()
 	ls.turnId = p.turnId
 	// Counted under the session lock, which claimClose also takes, so a teardown
 	// either wins and no pump starts or loses and waits for this one. A pump that
@@ -1403,6 +1405,7 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, images 
 			return nil
 		}
 		ls.turnActive = false
+		ls.turnStartedAt = time.Time{}
 		return nil
 	}
 	return ls.agent.RunTurnStreaming(ctx, text, images...)
@@ -1424,6 +1427,14 @@ func (ls *liveSession) finishTurn() {
 		return
 	}
 	ls.turnActive = false
+	ls.turnStartedAt = time.Time{}
+}
+
+// turnStarted reports when the running turn began, if one is running.
+func (ls *liveSession) turnStarted() (time.Time, bool) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.turnStartedAt, ls.turnActive && !ls.turnStartedAt.IsZero()
 }
 
 // handleAgentMessage converts one agent-side value (turn event, out-of-band

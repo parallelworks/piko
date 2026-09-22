@@ -1944,3 +1944,35 @@ func TestInterruptScopedToTurn(t *testing.T) {
 		t.Fatal("an interrupt naming the running turn must stop it")
 	}
 }
+
+// A client that opens a session mid-turn has no event to date the turn from,
+// so the listing row carries when it began, and only while it runs.
+func TestListingReportsWhenTheRunningTurnBegan(t *testing.T) {
+	s, _ := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row := s.wireSession(ls.summary(), ls, nil); row.TurnStartedAt != nil {
+		t.Fatalf("an idle session must not date a turn: %v", row.TurnStartedAt)
+	}
+
+	began := time.Now().Add(-time.Minute)
+	ls.mu.Lock()
+	ls.turnActive = true
+	ls.turnStartedAt = began
+	ls.mu.Unlock()
+
+	row := s.wireSession(ls.summary(), ls, nil)
+	if row.Status != serverapi.SessionStatusRunning {
+		t.Fatalf("status = %q, want running", row.Status)
+	}
+	if row.TurnStartedAt == nil || !row.TurnStartedAt.Equal(began) {
+		t.Fatalf("turnStartedAt = %v, want %v", row.TurnStartedAt, began)
+	}
+
+	ls.finishTurn()
+	if row := s.wireSession(ls.summary(), ls, nil); row.TurnStartedAt != nil {
+		t.Fatalf("a finished turn must not stay dated: %v", row.TurnStartedAt)
+	}
+}

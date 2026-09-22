@@ -600,6 +600,9 @@ func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *Sess
 	if ls != nil {
 		out.Status = ls.status()
 		out.LiveHost = s.hostname
+		if startedAt, ok := ls.turnStarted(); ok {
+			out.TurnStartedAt = &startedAt
+		}
 		out.RemoteControl = ls.agent.RemoteControl()
 		out.Approvals = ls.pendingApprovals()
 		// Live values, not the header's: the ceiling clamp, the unload record,
