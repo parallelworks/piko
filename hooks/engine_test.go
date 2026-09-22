@@ -101,14 +101,19 @@ func TestDispatchMatcherSkipsNonMatching(t *testing.T) {
 	}
 }
 
+// The first hook only finishes once the second has started, so it can only pass while the two run
+// concurrently. A wall-clock budget would instead measure how loaded the machine is.
 func TestDispatchParallelAndAllFinish(t *testing.T) {
 	skipNoShell(t)
 	ws := t.TempDir()
-	slow := writeScript(t, ws, "slow.sh", `sleep 0.3; echo '{"hookSpecificOutput":{"additionalContext":"slow ctx"}}'`)
-	deny := writeScript(t, ws, "deny.sh", `echo "denied fast" >&2; exit 2`)
+	started := filepath.Join(ws, "deny-started")
+	slow := writeScript(t, ws, "slow.sh",
+		`for _ in $(seq 1 500); do [ -f `+started+` ] && break; sleep 0.01; done
+[ -f `+started+` ] || exit 3
+echo '{"hookSpecificOutput":{"additionalContext":"slow ctx"}}'`)
+	deny := writeScript(t, ws, "deny.sh", `touch `+started+`; echo "denied fast" >&2; exit 2`)
 	e := engineFor(t, ws, PreToolUse, "", HookDef{Command: slow}, HookDef{Command: deny})
 
-	start := time.Now()
 	res, err := e.Dispatch(t.Context(), PreToolUse, PreToolUseInput("Bash", "toolu_test", nil))
 	if err != nil {
 		t.Fatal(err)
@@ -117,10 +122,7 @@ func TestDispatchParallelAndAllFinish(t *testing.T) {
 		t.Errorf("fast deny must win: %+v", res)
 	}
 	if len(res.AdditionalContext) != 1 || res.AdditionalContext[0] != "slow ctx" {
-		t.Errorf("slow hook's context must still be collected: %+v", res.AdditionalContext)
-	}
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Errorf("hooks should run in parallel, took %v", elapsed)
+		t.Errorf("hooks must run in parallel and both finish; context collected: %+v", res.AdditionalContext)
 	}
 }
 
