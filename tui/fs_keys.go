@@ -1158,7 +1158,7 @@ func (m *FSModel) pickerBinding() (pickerBinding, bool) {
 		return pickerBinding{
 			p:        &m.settingsPicker,
 			budget:   settingsMaxRows(m.height),
-			refilter: func() { m.refreshSettingsRows() },
+			refilter: func() { m.refreshSettingsRows(m.width) },
 			activate: func() (tea.Model, tea.Cmd) { return m.activateSettingsRow(m.filteredSettings()) },
 			dismiss:  func() (tea.Model, tea.Cmd) { return m.dismissSettings() },
 			takeover: func(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
@@ -1386,7 +1386,7 @@ func (m FSModel) handleSettingsEditKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd)
 	switch msg.String() {
 	case "enter":
 		m.applySettingsEdit()
-		m.refreshSettingsRows()
+		m.refreshSettingsRows(m.width)
 		return m, nil
 	case "esc":
 		m.settingsEditRow = 0
@@ -1434,7 +1434,7 @@ func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
 func (m *FSModel) enterSettings() {
 	m.pickerReturn = stateReady
 	m.settingsPicker = newPickerWithSearch(0)
-	m.refreshSettingsRows()
+	m.refreshSettingsRows(m.width)
 	m.state = stateSettings
 	m.textarea.Blur()
 }

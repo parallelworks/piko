@@ -2,13 +2,13 @@ package tui
 
 import (
 	"context"
-	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type settingKind int
@@ -106,11 +106,15 @@ func (c composer) filteredSettings() []settingRow {
 	return filtered
 }
 
-// refreshSettingsRows rebuilds the settings picker's rows from the current
-// values, keeping the cursor where it was (setRows clamps it into range) so a
-// row's own change cannot slide the selection onto another setting.
-func (c *composer) refreshSettingsRows() {
-	c.settingsPicker.setRows(len(c.filteredSettings()), func(int) string { return "" })
+// The cursor stays put so a row's own change cannot slide the selection onto
+// another setting.
+func (c *composer) refreshSettingsRows(width int) {
+	rows := c.filteredSettings()
+	labelWidth := settingsLabelWidth(c.settingsItems())
+	c.settingsPicker.setRows(len(rows), func(int) string { return "" })
+	c.settingsPicker.rowHeight = func(i int) int {
+		return len(settingRowLines(rows[i], labelWidth, width, false))
+	}
 }
 
 // settingsActivate applies the change for the given row, persisting to disk, and
@@ -247,9 +251,7 @@ func (c composer) settingsEditView(width int) string {
 	return panelView("Settings", body.String(), "enter apply · esc cancel", width)
 }
 
-// settingsMaxRows is the row budget for the settings window, sized so the panel
-// (rule, title, bordered search box, hints, key hint, status line) fits the
-// terminal height.
+// The reserve is the panel chrome: rule, title, search box, hints, status line.
 func settingsMaxRows(height int) int {
 	if height <= 0 {
 		return 3
@@ -257,8 +259,6 @@ func settingsMaxRows(height int) int {
 	return max(height-14, 3)
 }
 
-// settingsView renders the settings menu as a full-width footer panel — rule,
-// title, bordered search box, windowed rows, and the key hint.
 func (c composer) settingsView(width, height int) string {
 	if c.settingsEditRow != 0 {
 		return c.settingsEditView(width)
@@ -269,30 +269,50 @@ func (c composer) settingsView(width, height int) string {
 		placeholder: "Search settings…",
 		hint:        settingsHint(),
 	}
+	labelWidth := settingsLabelWidth(c.settingsItems())
 	return searchPickerView(width, &c.settingsPicker, chrome, settingsMaxRows(height), dimStyle.Render("  no matches"), func(itemIdx int, selected bool) string {
-		return settingRowLine(rows[itemIdx], selected && !c.settingsPicker.onSearch())
+		return strings.Join(settingRowLines(rows[itemIdx], labelWidth, width, selected && !c.settingsPicker.onSearch()), "\n")
 	}, nil)
 }
 
-// settingRowLine renders one settings row, highlighted when selected.
-func settingRowLine(it settingRow, selected bool) string {
-	main := fmt.Sprintf("%-24s %s", it.label, it.value)
+// All rows, not just the filtered ones, so the column holds still while filtering.
+func settingsLabelWidth(rows []settingRow) int {
+	width := 0
+	for _, r := range rows {
+		width = max(width, utf8.RuneCountInString(r.label))
+	}
+	return width
+}
+
+func settingRowLines(it settingRow, labelWidth, width int, selected bool) []string {
+	value := it.value
 	if it.arrow {
-		main += "  →"
+		value += "  →"
 	}
-	line := "  " + main
+	gap := strings.Repeat(" ", labelWidth-utf8.RuneCountInString(it.label)) + " "
+	head := "  " + it.label + gap + value
 	if selected {
-		pad := max(24-utf8.RuneCountInString(it.label), 0)
-		rest := strings.Repeat(" ", pad) + " " + it.value
-		if it.arrow {
-			rest += "  →"
-		}
-		line = boldStyle.Render("> ") + boldStyle.Underline(true).Render(it.label) + boldStyle.Render(rest)
+		head = boldStyle.Render("> ") + boldStyle.Underline(true).Render(it.label) + boldStyle.Render(gap+value)
 	}
-	if it.note != "" {
-		line += dimStyle.Render("  (" + it.note + ")")
+	if it.note == "" {
+		return []string{head}
 	}
-	return line
+	indent := 2 + labelWidth + 1
+	note := "  (" + it.note + ")"
+	if ansi.StringWidth(value) > width-indent {
+		return []string{head + dimStyle.Render(note)}
+	}
+	// The value fits, so segs[0] starts with it verbatim.
+	segs := strings.Split(ansi.Wrap(value+note, width-indent, ""), "\n")
+	lines := []string{head}
+	if tail := strings.TrimPrefix(segs[0], value); tail != "" {
+		lines[0] += dimStyle.Render(tail)
+	}
+	pad := strings.Repeat(" ", indent)
+	for _, seg := range segs[1:] {
+		lines = append(lines, pad+dimStyle.Render(seg))
+	}
+	return lines
 }
 
 // settingsHint is the key hint shown under the settings menu.

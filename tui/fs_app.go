@@ -2084,6 +2084,10 @@ func (m *FSModel) relayout() {
 		m.plan.clampScroll(m.plan.budget(m.width, m.height))
 		m.plan.setFeedbackWidth(m.width)
 	}
+	// A resize changes how settings rows wrap; re-measure before windowing.
+	if m.state == stateSettings {
+		m.refreshSettingsRows(m.width)
+	}
 	// Render the footer once here and let View reuse it, rather than building it
 	// twice per frame (measure + draw).
 	footer, inputTop := m.footerView()
