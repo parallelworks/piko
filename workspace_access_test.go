@@ -284,15 +284,15 @@ func outsideWriteReason(a *Agent, command string) string {
 	return permissions.ValidateBashCommand(command, permissions.ModeAcceptEdits, a.workspace).ConfirmReason
 }
 
-func TestApprovePathsFromCommandGrantsBashWriteDirs(t *testing.T) {
+func TestApprovePathsFromCommandNeverGrantsBash(t *testing.T) {
 	home := canonicalizePath(setTestHome(t))
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 	dir := canonicalizePath(t.TempDir())
 	file := filepath.Join(dir, "b.txt")
 
 	a.ApprovePathsFromCommand("cp a.txt "+file, outsideWriteReason(a, "cp a.txt "+file))
-	if !a.approvedWriteDirs.contains(file) || a.approvedWriteDirs.contains(filepath.Dir(dir)) {
-		t.Fatal("a Bash outside-write approval must grant the target's directory")
+	if a.approvedWriteDirs.contains(file) || a.approvedReadDirs.contains(file) {
+		t.Fatal("a Bash outside-write approval granted a directory")
 	}
 
 	// Through the tool, so the reason carries the workdir exactly as a confirm shows it.
@@ -308,10 +308,7 @@ func TestApprovePathsFromCommandGrantsBashWriteDirs(t *testing.T) {
 	}
 	executeBash(t, bash, bashArgs{Command: "cp a.txt " + moved, Workdir: sub})
 	if a.approvedWriteDirs.contains(moved) {
-		t.Fatal("a workdir command's approval granted a directory resolved against the workspace root")
-	}
-	if a.approvedReadDirs.contains(file) {
-		t.Fatal("a Bash write approval leaked into the read set")
+		t.Fatal("a workdir command's approval granted a directory")
 	}
 
 	destroyed := canonicalizePath(t.TempDir())
@@ -327,7 +324,7 @@ func TestApprovePathsFromCommandGrantsBashWriteDirs(t *testing.T) {
 	}
 
 	a.ApprovePathsFromCommand("cp a.txt ~/", outsideWriteReason(a, "cp a.txt ~/"))
-	if !a.approvedWriteDirs.contains(home) || a.approvedWriteDirs.contains(filepath.Join(home, "notes")) {
-		t.Fatal("a Bash approval of the home directory must grant home itself, not everything under it")
+	if a.approvedWriteDirs.contains(home) {
+		t.Fatal("a Bash approval granted the home directory")
 	}
 }

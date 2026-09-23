@@ -304,27 +304,20 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		}
 	})
 
-	t.Run("AllowDir approval routes to read approvals, not Bash", func(t *testing.T) {
+	t.Run("AllowDir approval routes to read approvals", func(t *testing.T) {
 		// The confirm command carries the canonical resolved path, so mirror that here.
 		canonicalTarget := canonicalizePath(target)
 		agent := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
 		agent.ApprovePathsFromCommand("ReadFile "+canonicalTarget, outsideFileConfirmReason)
 
 		var rf *ReadFileTool
-		var bash *BashTool
 		for _, tl := range agent.tools.tools {
-			switch v := tl.(type) {
-			case *ReadFileTool:
+			if v, ok := tl.(*ReadFileTool); ok {
 				rf = v
-			case *BashTool:
-				bash = v
 			}
 		}
 		if rf == nil || !rf.access.allows(accessRead, canonicalTarget) || rf.access.allows(accessWrite, canonicalTarget) {
 			t.Error("expected the file's directory to be approved for reads only")
-		}
-		if bash != nil && bash.access.allows(accessWrite, canonicalTarget) {
-			t.Error("a read approval must not grant Bash a write")
 		}
 	})
 

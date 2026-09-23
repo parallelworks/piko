@@ -9,7 +9,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
@@ -33,7 +31,6 @@ type BashTool struct {
 	// attachRegistryHooks; nil in tests).
 	queueNotices func(notices ...string)
 
-	access *workspaceAccess
 	shells *shellTaskRegistry
 }
 
@@ -173,8 +170,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		case len(args.Env) > 0 && mode != permissions.ModeBypass:
 			// Overrides can change executables through PATH or load startup code through BASH_ENV.
 			needConfirm, reason = true, "shell command with environment overrides"
-		// A standing write grant is the local owner's authority, which the remote ceiling withholds; it lifts only this confirm, so the engine's per-command rule below still applies. Grants are inferred from command text against the workspace root, so a workdir never consults them.
-		case validation.NeedsConfirm && (args.Workdir != "" || t.engine.RemoteTurn() || !t.allowsOutsideWrite(args.Command)):
+		case validation.NeedsConfirm:
 			needConfirm, reason = true, validation.ConfirmReason
 			denyLabel = "Error: user denied out-of-workspace operation"
 		default:
@@ -191,7 +187,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			}
 		}
 		if needConfirm && args.Workdir != "" {
-			reason += serverapi.WorkdirConfirmContext(workdir)
+			reason += fmt.Sprintf(" (workdir: %s)", workdir)
 		}
 		if needConfirm && len(args.Env) > 0 {
 			reason += " (env: " + strings.Join(slices.Sorted(maps.Keys(args.Env)), ", ") + ")"
@@ -328,52 +324,6 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 		return "(no output)", nil
 	}
 	return result.String(), nil
-}
-
-// ~/ and $HOME/ expand to concrete paths so one approval never opens all of $HOME; ok is false when a home reference resolves to no path, so the command can be neither granted nor allowed.
-func outsideWriteGrants(command, workspace string) (targets []string, ok bool) {
-	sep := string(filepath.Separator)
-	expanded := command
-	home, _ := os.UserHomeDir()
-	if home != "" {
-		expanded = strings.NewReplacer("~/", home+sep, "$HOME/", home+sep).Replace(command)
-		home = canonicalizePath(home)
-	}
-	homeNamed := false
-	for _, p := range permissions.CommandPaths(expanded) {
-		abs, err := ResolveSandboxedPath(workspace, p)
-		if home != "" && (abs == home || strings.HasPrefix(abs, home+sep)) {
-			homeNamed = true
-		}
-		if err == nil {
-			continue
-		}
-		if strings.HasSuffix(p, sep) {
-			abs += sep
-		}
-		targets = append(targets, abs)
-	}
-	if permissions.ReferencesHomeDir(command) && !homeNamed {
-		return nil, false
-	}
-	return targets, true
-}
-
-// An empty resolved list means every path the validator flagged canonicalizes into the workspace, so only the engine's per-command confirm remains.
-func (t *BashTool) allowsOutsideWrite(command string) bool {
-	if t.access == nil {
-		return false
-	}
-	targets, ok := outsideWriteGrants(command, t.workspace)
-	if !ok {
-		return false
-	}
-	for _, target := range targets {
-		if !t.access.allows(accessWrite, target) {
-			return false
-		}
-	}
-	return true
 }
 
 const maxOutputBytes = 100 * 1024 // 100KB

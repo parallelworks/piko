@@ -26,7 +26,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/apierror"
@@ -3862,20 +3861,12 @@ func (e AgentStreamEvent) GetInterim() bool     { return e.Interim }
 func (e AgentStreamEvent) GetStartLine() int    { return e.StartLine }
 
 func (a *Agent) ApprovePathsFromCommand(command, reason string) {
+	if reason != outsideFileConfirmReason {
+		return
+	}
 	tools := a.currentTools()
-	// A Bash command whose text starts with "WriteFile " must not become a write grant; only the file-tool reason routes here.
-	if reason == outsideFileConfirmReason {
-		if target, kind, ok := parseFileConfirm(command, reason); ok {
-			tools.access.grant(kind, target)
-		}
-		return
-	}
-	if !serverapi.ConfirmGrantsDir(reason) {
-		return
-	}
-	targets, _ := outsideWriteGrants(command, a.workspace)
-	for _, target := range targets {
-		tools.access.grant(accessWrite, target)
+	if target, kind, ok := parseFileConfirm(command, reason); ok {
+		tools.access.grant(kind, target)
 	}
 }
 

@@ -1,4 +1,5 @@
 > add error handling to the config loader                                     
+I'll guard the parse and return the error.                                      
                                                                                 
   ● Update(config.go)                                                           
     ⎿ Added 4 lines, removed 1 line                                             
@@ -17,7 +18,6 @@ Permission approval required
   Command       cp build/report.txt /data/shared/report.txt
 
 > Yes, allow this command
-  Yes, and allow this directory for the session
   No, deny this command
   No, and provide feedback to the agent
   ↑/↓ navigate · enter select · esc deny

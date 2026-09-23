@@ -407,14 +407,12 @@ func (m FSModel) confirmRowLabel(row confirmRow) string {
 	case confirmAllow:
 		return "Yes, allow this command"
 	case confirmAllowDir:
-		if _, path, ok := serverapi.SplitFileConfirm(m.confirm.command, m.confirm.reason); ok {
-			root, subtree := serverapi.GrantRoot(sanitizeLabel(path))
-			if !subtree {
-				return "Yes, and allow " + root + " for the session"
-			}
-			return "Yes, and allow " + root + " and everything under it for the session"
+		_, path, _ := serverapi.SplitFileConfirm(m.confirm.command, m.confirm.reason)
+		root, subtree := serverapi.GrantRoot(sanitizeLabel(path))
+		if !subtree {
+			return "Yes, and allow " + root + " for the session"
 		}
-		return "Yes, and allow this directory for the session"
+		return "Yes, and allow " + root + " and everything under it for the session"
 	case confirmDeny:
 		return "No, deny this command"
 	case confirmFeedback:

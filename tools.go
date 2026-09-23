@@ -130,7 +130,6 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		workspace:        cfg.Workspace,
 		engine:           cfg.Engine,
 		ConfirmDangerous: cfg.ConfirmDangerous,
-		access:           r.access,
 		shells:           cfg.ShellTasks,
 	})
 	if cfg.ShellTasks != nil {

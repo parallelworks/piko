@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -313,63 +312,12 @@ func TestRunShellCommandBoundsCapturedOutput(t *testing.T) {
 	}
 }
 
-func TestOutsideWriteGrants(t *testing.T) {
-	home := canonicalizePath(setTestHome(t))
-	ws := canonicalizePath(t.TempDir())
-	outside := canonicalizePath(t.TempDir())
-	sep := string(filepath.Separator)
-	underHome := filepath.Join(home, "proj")
-	if err := os.Mkdir(underHome, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	link := filepath.Join(filepath.Dir(ws), filepath.Base(ws)+"-link")
-	if err := os.Symlink(ws, link); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-	cases := []struct {
-		name, command, workspace string
-		want                     []string
-		ok                       bool
-	}{
-		{"absolute file", "cp a " + filepath.Join(outside, "f"), ws, []string{filepath.Join(outside, "f")}, true},
-		{"trailing separator keeps the directory shape", "cp a " + outside + sep, ws, []string{outside + sep}, true},
-		{"in-workspace paths need no grant", "cp " + filepath.Join(ws, "a") + " " + filepath.Join(outside, "f"), ws, []string{filepath.Join(outside, "f")}, true},
-		{"relative traversal joins onto the workspace", "cp a ../sibling/f", ws, []string{filepath.Join(filepath.Dir(ws), "sibling", "f")}, true},
-		{"~/ expands to the home directory", "cp a ~/notes/f", ws, []string{filepath.Join(home, "notes", "f")}, true},
-		{"$HOME/ expands to the home directory", "cp a $HOME/notes/f", ws, []string{filepath.Join(home, "notes", "f")}, true},
-		{"~/ inside a workspace under home resolves without a grant", "cp a ~/proj/f", underHome, nil, true},
-		{"a symlink into the workspace resolves without a grant", "cp a " + filepath.Join(link, "f"), ws, nil, true},
-		{"a bare $HOME resolves to no path", "cp a $HOME", ws, nil, false},
-		{"a quoted home path resolves to no path", `cp a "$HOME/notes/f"`, ws, nil, false},
-		{"no outside path", "cp a b", ws, nil, true},
-	}
-	for _, c := range cases {
-		got, ok := outsideWriteGrants(c.command, c.workspace)
-		if !slices.Equal(got, c.want) || ok != c.ok {
-			t.Errorf("%s: outsideWriteGrants(%q) = %q, %v, want %q, %v", c.name, c.command, got, ok, c.want, c.ok)
-		}
-	}
-}
-
 func outsideWriteBash(t *testing.T, ws string, confirm func(command, reason string) (bool, string)) *BashTool {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(ws, "src.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	eng := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
-	return &BashTool{workspace: ws, engine: eng, ConfirmDangerous: confirm, access: testAccess(eng, nil)}
-}
-
-// A grant lifts only the out-of-workspace confirm; accept-edits still confirms every shell command.
-func shellConfirmOnly(t *testing.T, prompts *int) func(command, reason string) (bool, string) {
-	return func(command, reason string) (bool, string) {
-		if reason != "shell command" {
-			t.Errorf("unexpected prompt: %s | %s", command, reason)
-			return false, ""
-		}
-		*prompts++
-		return true, ""
-	}
+	return &BashTool{workspace: ws, engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil), ConfirmDangerous: confirm}
 }
 
 func runBash(t *testing.T, tool *BashTool, command string) string {
@@ -382,21 +330,26 @@ func runBash(t *testing.T, tool *BashTool, command string) string {
 	return out
 }
 
-func TestBashHonorsAddDirForOutsideWrite(t *testing.T) {
-	prompts := 0
-	tool := outsideWriteBash(t, t.TempDir(), shellConfirmOnly(t, &prompts))
+func TestBashIgnoresAddDirForOutsideWrite(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, "src.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	outside := t.TempDir()
-	tool.access.grant(accessWrite, outside+string(filepath.Separator))
+	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, AddDirs: []string{outside}})
+	bash, _ := a.currentTools().tool("Bash").(*BashTool)
+	var prompts []string
+	bash.ConfirmDangerous = func(command, reason string) (bool, string) {
+		prompts = append(prompts, reason)
+		return false, ""
+	}
 
-	target := filepath.Join(outside, "out.txt")
-	if out := runBash(t, tool, "cp src.txt "+target); strings.Contains(out, "denied") {
-		t.Fatalf("granted outside write was refused: %q", out)
+	if out := runBash(t, bash, "cp src.txt "+filepath.Join(outside, "out.txt")); !strings.Contains(out, "denied") {
+		t.Fatalf("cp under --add-dir ran without the out-of-workspace confirm: %q", out)
 	}
-	if prompts != 1 {
-		t.Fatalf("shell-command prompts = %d, want 1: a grant must not silence the whole command", prompts)
-	}
-	if _, err := os.Stat(target); err != nil {
-		t.Fatalf("cp did not write the file: %v", err)
+	if len(prompts) != 1 || !strings.Contains(prompts[0], serverapi.OutsideWriteConfirmReason) {
+		t.Fatalf("prompts = %q, want one out-of-workspace confirm", prompts)
 	}
 }
 
@@ -419,7 +372,8 @@ func TestBashOutsideWriteWithoutGrantPrompts(t *testing.T) {
 	}
 }
 
-func TestBashPlainAllowDoesNotGrant(t *testing.T) {
+// A plain allow approves one command only: the next outside write confirms again.
+func TestBashOutsideWritePromptsEveryTime(t *testing.T) {
 	prompts := 0
 	tool := outsideWriteBash(t, t.TempDir(), func(command, reason string) (bool, string) {
 		prompts++
@@ -432,93 +386,6 @@ func TestBashPlainAllowDoesNotGrant(t *testing.T) {
 		}
 	}
 	if prompts != 2 {
-		t.Fatalf("prompts = %d, want 2: a plain allow must not mint a grant", prompts)
-	}
-	if tool.access.allows(accessWrite, target) {
-		t.Fatal("a plain allow recorded a write grant")
-	}
-}
-
-func TestBashRemoteTurnIgnoresGrant(t *testing.T) {
-	prompts := 0
-	tool := outsideWriteBash(t, t.TempDir(), func(command, reason string) (bool, string) {
-		prompts++
-		return false, ""
-	})
-	outside := t.TempDir()
-	tool.access.grant(accessWrite, outside+string(filepath.Separator))
-	tool.engine.SetRemoteTurn(true)
-	out := runBash(t, tool, "cp src.txt "+filepath.Join(outside, "out.txt"))
-	if prompts != 1 || !strings.Contains(out, "denied") {
-		t.Fatalf("remote turn reused a local grant: prompts=%d out=%q", prompts, out)
-	}
-}
-
-func TestBashHomeReferenceNeedsHomePathGrant(t *testing.T) {
-	home := setTestHome(t)
-	outside := 0
-	tool := outsideWriteBash(t, t.TempDir(), func(command, reason string) (bool, string) {
-		if reason == "shell command" {
-			return true, ""
-		}
-		outside++
-		return false, ""
-	})
-	notes := filepath.Join(home, "notes")
-	if err := os.Mkdir(notes, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	tool.access.grant(accessWrite, notes+string(filepath.Separator))
-
-	if out := runBash(t, tool, "cp src.txt ~/notes/out.txt"); outside != 0 || strings.Contains(out, "denied") {
-		t.Fatalf("~/ under a granted directory prompted: outside=%d out=%q", outside, out)
-	}
-	if _, err := os.Stat(filepath.Join(notes, "out.txt")); err != nil {
-		t.Fatalf("cp did not write under home: %v", err)
-	}
-	if out := runBash(t, tool, "cp src.txt $HOME"); outside != 1 || !strings.Contains(out, "out-of-workspace") {
-		t.Fatalf("a bare $HOME reference must prompt even under a home grant: outside=%d out=%q", outside, out)
-	}
-}
-
-func TestBashHomePathInsideWorkspaceNeedsNoGrant(t *testing.T) {
-	home := setTestHome(t)
-	ws := filepath.Join(home, "proj")
-	if err := os.Mkdir(ws, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	prompts := 0
-	tool := outsideWriteBash(t, ws, shellConfirmOnly(t, &prompts))
-
-	if out := runBash(t, tool, "cp src.txt ~/proj/out.txt"); strings.Contains(out, "denied") {
-		t.Fatalf("an in-workspace ~/ path was refused: %q", out)
-	}
-	if prompts != 1 {
-		t.Fatalf("shell-command prompts = %d, want 1", prompts)
-	}
-	if _, err := os.Stat(filepath.Join(ws, "out.txt")); err != nil {
-		t.Fatalf("cp did not write the file: %v", err)
-	}
-}
-
-func TestBashGrantMatchesSymlinkedPath(t *testing.T) {
-	prompts := 0
-	tool := outsideWriteBash(t, t.TempDir(), shellConfirmOnly(t, &prompts))
-	base := t.TempDir()
-	real := filepath.Join(base, "real")
-	link := filepath.Join(base, "link")
-	if err := os.Mkdir(real, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(real, link); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-	tool.access.grant(accessWrite, real+string(filepath.Separator))
-
-	if out := runBash(t, tool, "cp src.txt "+filepath.Join(link, "out.txt")); strings.Contains(out, "denied") {
-		t.Fatalf("write through a symlink to a granted directory was refused: %q", out)
-	}
-	if _, err := os.Stat(filepath.Join(real, "out.txt")); err != nil {
-		t.Fatalf("cp did not write the file: %v", err)
+		t.Fatalf("prompts = %d, want 2: an allow must not persist", prompts)
 	}
 }

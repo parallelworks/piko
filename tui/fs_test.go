@@ -925,8 +925,8 @@ func TestFSConfirmRowsFollowTheReason(t *testing.T) {
 		{"recursive/force delete", false},
 		{"MCP tool", false},
 		{serverapi.OutsideFileConfirmReason, true},
-		{serverapi.OutsideWriteConfirmReason + `: "/tmp/x" is outside "/ws"`, true},
-		{serverapi.OutsideWriteConfirmReason + `: "x" is outside "/ws"` + serverapi.WorkdirConfirmContext("/tmp/sub"), false},
+		{serverapi.OutsideWriteConfirmReason + `: "/tmp/x" is outside "/ws"`, false},
+		{serverapi.OutsideWriteConfirmReason + `: "x" is outside "/ws"` + " (workdir: /tmp/sub)", false},
 	}
 	for _, c := range cases {
 		want := []confirmRow{confirmAllow, confirmDeny, confirmFeedback}
@@ -957,6 +957,12 @@ func TestFSConfirmSecondRowAnswersItsKind(t *testing.T) {
 			"outside write",
 			"cp build/report.txt /data/shared/report.txt",
 			serverapi.OutsideWriteConfirmReason + `: "/data/shared/report.txt" is outside "/ws"`,
+			ConfirmResult{},
+		},
+		{
+			"outside file",
+			"ReadFile /data/shared/report.txt",
+			serverapi.OutsideFileConfirmReason,
 			ConfirmResult{Allowed: true, AllowDir: true},
 		},
 	}
@@ -995,7 +1001,6 @@ func TestFSConfirmLabelsFileTools(t *testing.T) {
 		{"EditFile " + file, serverapi.OutsideFileConfirmReason, "EditFile", subtree, file},
 		{"GlobSearch " + dir + sep, serverapi.OutsideFileConfirmReason, "GlobSearch", subtree, dir + sep},
 		{"GrepSearch " + file, serverapi.OutsideFileConfirmReason, "GrepSearch", subtree, file},
-		{"WriteFile " + file, serverapi.OutsideWriteConfirmReason + `: "` + file + `" is outside "/ws"`, "Bash", "Yes, and allow this directory for the session", "WriteFile " + file},
 	}
 	for _, c := range cases {
 		m.confirm.command, m.confirm.reason = c.command, c.reason
@@ -1746,7 +1751,7 @@ func TestFSConfirmClampsLongReason(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateConfirm
-	// The out-of-workspace reason carries the fourth row, so this is the tallest the panel gets.
+	// A long out-of-workspace reason is the tallest a three-row Bash confirm gets.
 	m.confirm.reason = serverapi.OutsideWriteConfirmReason + `: "` + strings.Repeat("deep/", 200) + `x" is outside "/ws"`
 	m.confirm.command = "rm -rf /tmp/scratch"
 	m.relayout()

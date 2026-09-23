@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 func outsideWriteArgs(t *testing.T, path, content string) json.RawMessage {
@@ -187,7 +188,7 @@ func TestAddDirSeedsWriteTools(t *testing.T) {
 	}
 }
 
-func TestBashDirApprovalCoversWriteFile(t *testing.T) {
+func TestBashDirApprovalGrantsNothing(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 	dir := t.TempDir()
@@ -195,14 +196,17 @@ func TestBashDirApprovalCoversWriteFile(t *testing.T) {
 
 	a.ApprovePathsFromCommand("cp src.txt "+target, outsideWriteReason(a, "cp src.txt "+target))
 
+	if a.approvedWriteDirs.contains(target) {
+		t.Fatal("a Bash outside-write approval granted the directory")
+	}
 	wt, _ := a.currentTools().tool("WriteFile").(*WriteFileTool)
 	out, err := wt.Execute(t.Context(), outsideWriteArgs(t, target, "x"))
-	if err != nil || !strings.Contains(out, "Wrote") {
-		t.Fatalf("write after a Bash dir approval = %q, %v (must not prompt)", out, err)
+	if err != nil || !strings.Contains(out, "cannot prompt") {
+		t.Fatalf("write after a Bash approval = %q, %v (the directory must still prompt)", out, err)
 	}
 }
 
-func TestWriteFileDirApprovalCoversBash(t *testing.T) {
+func TestWriteFileDirApprovalDoesNotCoverBash(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits})
@@ -215,12 +219,18 @@ func TestWriteFileDirApprovalCoversBash(t *testing.T) {
 	a.ApprovePathsFromCommand("WriteFile "+target, outsideFileConfirmReason)
 
 	bash, _ := a.currentTools().tool("Bash").(*BashTool)
-	prompts := 0
-	bash.ConfirmDangerous = shellConfirmOnly(t, &prompts)
-	if out := runBash(t, bash, "cp src.txt "+target); strings.Contains(out, "denied") {
+	var prompts []string
+	bash.ConfirmDangerous = func(command, reason string) (bool, string) {
+		prompts = append(prompts, reason)
+		return false, ""
+	}
+	if out := runBash(t, bash, "cp src.txt "+target); !strings.Contains(out, "denied") {
 		t.Fatalf("cp after a WriteFile dir approval = %q", out)
 	}
-	if _, err := os.Stat(target); err != nil {
-		t.Fatalf("cp did not write the file: %v", err)
+	if len(prompts) != 1 || !strings.Contains(prompts[0], serverapi.OutsideWriteConfirmReason) {
+		t.Fatalf("prompts = %q, want one out-of-workspace confirm", prompts)
+	}
+	if _, err := os.Stat(target); err == nil {
+		t.Fatal("a denied cp wrote the file")
 	}
 }
