@@ -71,6 +71,18 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 			t.Fatalf("remote read without confirm = %v %q", ok, deny)
 		}
 	})
+	t.Run("remote turn under a bypass ceiling skips the prompt", func(t *testing.T) {
+		e := permissions.NewEngine(permissions.ModeBypass, nil)
+		e.SetRemoteCeiling(permissions.ModeBypass)
+		e.SetRemoteTurn(true)
+		w := testAccess(e, noPrompt)
+		if deny, ok := read(w); !ok {
+			t.Fatalf("remote read = %v %q, want allowed", ok, deny)
+		}
+		if deny, ok := write(w); !ok {
+			t.Fatalf("remote write = %v %q, want allowed", ok, deny)
+		}
+	})
 	t.Run("hook allow and deny settle the prompt", func(t *testing.T) {
 		w := testAccess(acceptEdits(), noPrompt)
 		w.hooks = permissionRequestHooks(t, "allow")

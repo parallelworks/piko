@@ -60,19 +60,23 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 	if w == nil {
 		return failClosed(target), false
 	}
-	// Standing grants, the allowlist and bypass are the local owner's authority and never pre-approve a remote origin, as in Engine.Decide.
+	// Standing grants and the allowlist are the local owner's authority and never pre-approve a remote origin; bypass does only up to the remote ceiling, as in Engine.Decide.
 	remote := w.engine != nil && w.engine.RemoteTurn()
 	if !remote && w.allows(kind, path) {
 		return "", true
 	}
-	if w.engine != nil && !remote && !w.engine.PlanGated() {
-		mode := w.engine.Mode()
+	if w.engine != nil && !w.engine.PlanGated() {
+		mode, session := w.engine.Mode(), w.engine.SessionMode()
+		if remote {
+			ceiling := w.engine.RemoteCeiling()
+			mode, session = permissions.Clamp(mode, ceiling), permissions.Clamp(session, ceiling)
+		}
 		// A read-only child of a bypass session reads anywhere its root can, but a write would widen a deliberately narrowed child.
-		if mode == permissions.ModeBypass || (kind == accessRead && w.engine.SessionMode() == permissions.ModeBypass) {
+		if mode == permissions.ModeBypass || (kind == accessRead && session == permissions.ModeBypass) {
 			return "", true
 		}
 		// Only a path-scoped entry such as ReadFile(/data/**) widens the scope; a bare tool entry must not.
-		if mode != permissions.ModePlan && w.engine.Allowlist().MatchesResolvedPath(tool, path) {
+		if !remote && mode != permissions.ModePlan && w.engine.Allowlist().MatchesResolvedPath(tool, path) {
 			return "", true
 		}
 	}
