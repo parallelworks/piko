@@ -136,8 +136,9 @@ type sessionIdPath struct {
 
 // The path param is spelled out: huma drops params on an unexported embed.
 type interruptInput struct {
-	Id   string                     `path:"id"`
-	Body serverapi.InterruptRequest `required:"false"`
+	Id string `path:"id"`
+	// A pointer: huma requires a value-typed body whatever its required tag says.
+	Body *serverapi.InterruptRequest
 }
 
 func (s *appServer) registerRoutes(api huma.API) {
@@ -306,7 +307,11 @@ func (s *appServer) registerRoutes(api huma.API) {
 		// turn ends normally and relays that here, so reading an interrupt as
 		// "the user wants the goal stopped" paused every goal after its first turn.
 		// Pausing is asked for through /goal.
-		ls.interruptTurn(input.Body.TurnId)
+		var turnId string
+		if input.Body != nil {
+			turnId = input.Body.TurnId
+		}
+		ls.interruptTurn(turnId)
 		return &struct{}{}, nil
 	})
 

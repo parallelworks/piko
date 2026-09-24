@@ -1455,6 +1455,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Result: m.Result, IsError: m.IsError, Iters: m.Iters, Id: m.ID,
 			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
 			Interim: m.Interim, StartLine: m.StartLine, TurnId: turnId,
+			Interrupted: m.Interrupted,
 		}
 		// The done event carries the turn's outcome summary so one-shot clients
 		// and status lines need no follow-up request to price the turn.

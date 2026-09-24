@@ -3393,6 +3393,8 @@ type AgentStreamEvent struct {
 	Interim    bool   // a subagent_delivered event carries a mid-task message, not a completion
 	StartLine  int    // 1-based file line an EditFile hunk begins at; 0 = unknown
 	Blocked    string // on "done": the reason a UserPromptSubmit/Expansion hook rejected the prompt
+	// Interrupted marks the "error" ending a turn whose context was cancelled.
+	Interrupted bool
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -3716,10 +3718,11 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 		a.setSubagentEmit(nil)
 		if err != nil {
 			// Record an interruption marker so the next prompt starts fresh.
-			if ctx.Err() != nil {
+			interrupted := ctx.Err() != nil
+			if interrupted {
 				a.recordInterruption()
 			}
-			send(AgentStreamEvent{Type: "error", Content: err.Error()})
+			send(AgentStreamEvent{Type: "error", Content: err.Error(), Interrupted: interrupted})
 			return
 		}
 		send(AgentStreamEvent{Type: "done", Content: content, Iters: a.iterations, Blocked: blockedReason})
