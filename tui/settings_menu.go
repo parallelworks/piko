@@ -51,8 +51,7 @@ type settingRow struct {
 	kind  settingKind
 	label string
 	value string
-	note  string // shown dim after the value, e.g. "next launch"
-	arrow bool   // launcher rows render a trailing arrow
+	arrow bool // launcher rows render a trailing arrow
 }
 
 func boolOnOff(b bool) string {
@@ -73,18 +72,18 @@ func (c composer) settingsItems() []settingRow {
 	}
 	rows = append(rows,
 		settingRow{kind: rowToggleReduceMotion, label: "Reduce motion", value: boolOnOff(c.agent.ReduceMotionEnabled())},
-		settingRow{kind: rowToggleMouseClicks, label: "Mouse clicks", value: boolOnOff(c.agent.MouseClicksEnabled()), note: "scroll & select always work"},
-		settingRow{kind: rowToggleSubagents, label: "Subagents", value: boolOnOff(!c.agent.SubagentsDisabled()), note: "model delegation; /fork still works"},
+		settingRow{kind: rowToggleMouseClicks, label: "Mouse clicks", value: boolOnOff(c.agent.MouseClicksEnabled())},
+		settingRow{kind: rowToggleSubagents, label: "Subagents", value: boolOnOff(!c.agent.SubagentsDisabled())},
 		settingRow{kind: rowNumberSubagentConcurrency, label: "Subagent concurrency", value: strconv.Itoa(c.agent.SubagentConcurrency())},
-		settingRow{kind: rowNumberSubagentDepth, label: "Subagent nesting depth", value: strconv.Itoa(c.agent.SubagentDepthLimit()), note: "1 = no nesting"},
-		settingRow{kind: rowLaunchSubagentModel, label: "Subagent model", value: subagentModelValue(c.agent.SubagentModel()), arrow: true, note: "default for delegated tasks"},
-		settingRow{kind: rowNumberSessionRetention, label: "Session retention", value: retentionValue(c.agent.SessionRetentionDays()), note: "days before old sessions sweep; 0 = keep forever"},
-		settingRow{kind: rowNumberAutoCompactWindow, label: "Auto-compact window", value: autoCompactValue(c.agent.AutoCompactWindow()), note: "tokens; 0 = auto (model window)"},
+		settingRow{kind: rowNumberSubagentDepth, label: "Subagent nesting depth", value: strconv.Itoa(c.agent.SubagentDepthLimit())},
+		settingRow{kind: rowLaunchSubagentModel, label: "Subagent model", value: subagentModelValue(c.agent.SubagentModel()), arrow: true},
+		settingRow{kind: rowNumberSessionRetention, label: "Session retention", value: retentionValue(c.agent.SessionRetentionDays())},
+		settingRow{kind: rowNumberAutoCompactWindow, label: "Auto-compact window", value: autoCompactValue(c.agent.AutoCompactWindow())},
 		settingRow{kind: rowLaunchModel, label: "Model", value: c.agent.Model(), arrow: true},
 		settingRow{kind: rowLaunchAllocation, label: "Allocation", value: c.agent.Allocation(), arrow: true},
-		settingRow{kind: rowToggleRemoteNewSessions, label: "Remote control for new sessions", value: boolOnOff(remote.NewSessions), note: "new sessions here start with it on"},
-		settingRow{kind: rowToggleRemoteStart, label: "Allow remote session start", value: boolOnOff(remote.RemoteStart), note: "sessions may be started here remotely"},
-		settingRow{kind: rowCycleRemoteCeiling, label: "Remote permission ceiling", value: remote.Ceiling, note: "widest mode remote control may use"},
+		settingRow{kind: rowToggleRemoteNewSessions, label: "Remote control for new sessions", value: boolOnOff(remote.NewSessions)},
+		settingRow{kind: rowToggleRemoteStart, label: "Allow remote session start", value: boolOnOff(remote.RemoteStart)},
+		settingRow{kind: rowCycleRemoteCeiling, label: "Remote permission ceiling", value: remote.Ceiling},
 	)
 	return rows
 }
@@ -106,15 +105,13 @@ func (c composer) filteredSettings() []settingRow {
 	return filtered
 }
 
-// The cursor stays put so a row's own change cannot slide the selection onto
-// another setting.
+// refreshSettingsRows rebuilds the settings picker's rows from the current
+// values, keeping the cursor where it was (setRows clamps it into range) so a
+// row's own change cannot slide the selection onto another setting.
 func (c *composer) refreshSettingsRows(width int) {
 	rows := c.filteredSettings()
-	labelWidth := settingsLabelWidth(c.settingsItems())
 	c.settingsPicker.setRows(len(rows), func(int) string { return "" })
-	c.settingsPicker.rowHeight = func(i int) int {
-		return len(settingRowLines(rows[i], labelWidth, width, false))
-	}
+	c.layoutSettingsRows(rows, width)
 }
 
 // settingsActivate applies the change for the given row, persisting to disk, and
@@ -166,7 +163,7 @@ func (c *composer) settingsActivate(ctx context.Context, row settingRow) setting
 // subagentModelValue labels an unset subagent default as inheriting.
 func subagentModelValue(model string) string {
 	if model == "" {
-		return "(inherit session)"
+		return "inherit session"
 	}
 	return model
 }
@@ -251,7 +248,9 @@ func (c composer) settingsEditView(width int) string {
 	return panelView("Settings", body.String(), "enter apply · esc cancel", width)
 }
 
-// The reserve is the panel chrome: rule, title, search box, hints, status line.
+// settingsMaxRows is the row budget for the settings window, sized so the panel
+// (rule, title, bordered search box, hints, key hint, status line) fits the
+// terminal height.
 func settingsMaxRows(height int) int {
 	if height <= 0 {
 		return 3
@@ -259,60 +258,75 @@ func settingsMaxRows(height int) int {
 	return max(height-14, 3)
 }
 
+// settingsView renders the settings menu as a full-width footer panel — rule,
+// title, bordered search box, windowed rows, and the key hint.
 func (c composer) settingsView(width, height int) string {
 	if c.settingsEditRow != 0 {
 		return c.settingsEditView(width)
 	}
 	rows := c.filteredSettings()
+	c.layoutSettingsRows(rows, width)
 	chrome := searchPickerChrome{
 		title:       "Settings",
 		placeholder: "Search settings…",
 		hint:        settingsHint(),
 	}
-	labelWidth := settingsLabelWidth(c.settingsItems())
 	return searchPickerView(width, &c.settingsPicker, chrome, settingsMaxRows(height), dimStyle.Render("  no matches"), func(itemIdx int, selected bool) string {
-		return strings.Join(settingRowLines(rows[itemIdx], labelWidth, width, selected && !c.settingsPicker.onSearch()), "\n")
+		return settingRowView(rows[itemIdx], selected && !c.settingsPicker.onSearch(), width)
 	}, nil)
 }
 
-// All rows, not just the filtered ones, so the column holds still while filtering.
-func settingsLabelWidth(rows []settingRow) int {
-	width := 0
-	for _, r := range rows {
-		width = max(width, utf8.RuneCountInString(r.label))
+const (
+	settingsLabelWidth  = 24
+	settingsStackIndent = 4
+)
+
+func (c *composer) layoutSettingsRows(rows []settingRow, width int) {
+	c.settingsPicker.rowHeight = func(itemIdx int) int {
+		if itemIdx < 0 || itemIdx >= len(rows) {
+			return 1
+		}
+		return lipgloss.Height(settingRowView(rows[itemIdx], false, width))
 	}
-	return width
 }
 
-func settingRowLines(it settingRow, labelWidth, width int, selected bool) []string {
+func settingRowView(it settingRow, selected bool, width int) string {
+	marker := "  "
+	label := it.label
 	value := it.value
 	if it.arrow {
 		value += "  →"
 	}
-	gap := strings.Repeat(" ", labelWidth-utf8.RuneCountInString(it.label)) + " "
-	head := "  " + it.label + gap + value
 	if selected {
-		head = boldStyle.Render("> ") + boldStyle.Underline(true).Render(it.label) + boldStyle.Render(gap+value)
+		marker = boldStyle.Render("> ")
+		label = boldStyle.Underline(true).Render(label)
+		value = boldStyle.Render(value)
 	}
-	if it.note == "" {
-		return []string{head}
+
+	inlineWidth := 2 + max(settingsLabelWidth, lipgloss.Width(it.label)) + 1 + lipgloss.Width(it.value)
+	if it.arrow {
+		inlineWidth += 3
 	}
-	indent := 2 + labelWidth + 1
-	note := "  (" + it.note + ")"
-	if ansi.StringWidth(value) > width-indent {
-		return []string{head + dimStyle.Render(note)}
+	var main string
+	if width > 0 && inlineWidth > width {
+		main = stackedSettingRow(marker, label, value, width)
+	} else {
+		labelPad := strings.Repeat(" ", max(settingsLabelWidth-lipgloss.Width(it.label), 0))
+		main = marker + label + labelPad + " " + value
 	}
-	// The value fits, so segs[0] starts with it verbatim.
-	segs := strings.Split(ansi.Wrap(value+note, width-indent, ""), "\n")
-	lines := []string{head}
-	if tail := strings.TrimPrefix(segs[0], value); tail != "" {
-		lines[0] += dimStyle.Render(tail)
+	return main
+}
+
+func stackedSettingRow(marker, label, value string, width int) string {
+	labelLines := strings.Split(ansi.Wrap(label, max(width-2, 1), ""), "\n")
+	labelLines[0] = marker + labelLines[0]
+	for i := 1; i < len(labelLines); i++ {
+		labelLines[i] = "  " + labelLines[i]
 	}
-	pad := strings.Repeat(" ", indent)
-	for _, seg := range segs[1:] {
-		lines = append(lines, pad+dimStyle.Render(seg))
-	}
-	return lines
+	indentWidth := min(settingsStackIndent, max(width-1, 1))
+	indent := strings.Repeat(" ", indentWidth)
+	value = indentLines(ansi.Wrap(value, max(width-indentWidth, 1), ""), indent)
+	return strings.Join(labelLines, "\n") + "\n" + value
 }
 
 // settingsHint is the key hint shown under the settings menu.

@@ -137,6 +137,7 @@ func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(
 			return nil, 0, nil, nil, false
 		}
 		mv := settingsMaxRows(m.height)
+		m.layoutSettingsRows(m.filteredSettings(), m.width)
 		fy := m.pickerFirstRowY()
 		return &m.settingsPicker, mv, func(y int) (int, bool) { return m.settingsPicker.rowAtY(y, fy, mv) },
 			func() (tea.Model, tea.Cmd) { return m.activateSettingsFromClick() }, true
@@ -253,7 +254,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					return m, nil
 				}
-				maxTop := max(0, len(p.rows)-mv)
+				maxTop := p.maxScrollRow(mv)
 				switch e.Mouse().Button {
 				case tea.MouseWheelUp:
 					p.scroll = max(p.scroll-1, 0)

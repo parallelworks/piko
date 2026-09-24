@@ -9,16 +9,16 @@ Settings
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ⌕ Search settings…                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-> Permission mode                 accept-edits
-  Co-authored-by trailer          off
-  Auto-scroll                     on
-  Reduce motion                   off
-  Mouse clicks                    off  (scroll & select always work)
-  Subagents                       on  (model delegation; /fork still works)
-  Subagent concurrency            10
-  Subagent nesting depth          1  (1 = no nesting)
-  Subagent model                  (inherit session)  →  (default for delegated
-                                  tasks)
-  ↓ 7 more
+> Permission mode          accept-edits
+  Co-authored-by trailer   off
+  Auto-scroll              on
+  Reduce motion            off
+  Mouse clicks             off
+  Subagents                on
+  Subagent concurrency     10
+  Subagent nesting depth   1
+  Subagent model           inherit session  →
+  Session retention        off
+  ↓ 6 more
   type to filter · ↑/↓ move · enter change · esc close
                                                                   me:test/model

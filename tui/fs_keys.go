@@ -1155,6 +1155,7 @@ func (m *FSModel) pickerBinding() (pickerBinding, bool) {
 			dismiss:  func() (tea.Model, tea.Cmd) { return m.dismissAllocationPicker() },
 		}, true
 	case stateSettings:
+		m.layoutSettingsRows(m.filteredSettings(), m.width)
 		return pickerBinding{
 			p:        &m.settingsPicker,
 			budget:   settingsMaxRows(m.height),

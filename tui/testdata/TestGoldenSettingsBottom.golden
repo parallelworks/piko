@@ -3,22 +3,22 @@ pw code
 you                                                                             
 > add error handling to the config loader                                       
                                                                                 
-me:test/model                                                                   
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 Settings
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ⌕ Search settings…                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  ↑ 9 more
-  Session retention               off  (days before old sessions sweep; 0 = keep
-                                  forever)
-  Auto-compact window             auto  (tokens; 0 = auto (model window))
-  Model                           me:test/model  →
-  Allocation                        →
-  Remote control for new sessions off  (new sessions here start with it on)
-  Allow remote session start      off  (sessions may be started here remotely)
-> Remote permission ceiling       accept-edits  (widest mode remote control may
-                                  use)
+  ↑ 6 more
+  Subagent concurrency     10
+  Subagent nesting depth   1
+  Subagent model           inherit session  →
+  Session retention        off
+  Auto-compact window      auto
+  Model                    me:test/model  →
+  Allocation                 →
+  Remote control for new sessions off
+  Allow remote session start off
+> Remote permission ceiling accept-edits
   type to filter · ↑/↓ move · enter change · esc close
                                                                   me:test/model

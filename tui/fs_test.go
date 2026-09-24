@@ -2380,6 +2380,115 @@ func TestFSShiftTabCyclesPermissionMidTurn(t *testing.T) {
 	}
 }
 
+func TestSettingRowViewAdaptsLongContent(t *testing.T) {
+	row := settingRow{
+		label: "Remote control for new sessions",
+		value: "bypass-permissions",
+	}
+	for _, tc := range []struct {
+		name      string
+		width     int
+		selected  bool
+		wantLines int
+	}{
+		{name: "wide", width: 100, wantLines: 1},
+		{name: "narrow", width: 48, wantLines: 2},
+		{name: "narrow selected", width: 48, selected: true, wantLines: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := settingRowView(row, tc.selected, tc.width)
+			lines := strings.Split(view, "\n")
+			if len(lines) != tc.wantLines {
+				t.Fatalf("setting rendered %d lines, want %d:\n%s", len(lines), tc.wantLines, ansi.Strip(view))
+			}
+			for i, line := range lines {
+				if got := ansi.StringWidth(line); got > tc.width {
+					t.Errorf("line %d width = %d, want <= %d: %q", i, got, tc.width, ansi.Strip(line))
+				}
+			}
+			plain := ansi.Strip(view)
+			for _, want := range []string{row.label, row.value} {
+				if !strings.Contains(plain, want) {
+					t.Errorf("setting row missing %q:\n%s", want, plain)
+				}
+			}
+		})
+	}
+}
+
+func TestFSSettingsLongRowsWrapAndMapClicks(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 32, 30)
+	m.enterSettings()
+	rows := m.filteredSettings()
+
+	target := -1
+	for i, row := range rows {
+		if row.kind == rowToggleRemoteNewSessions {
+			target = i
+			break
+		}
+	}
+	if target < 0 {
+		t.Fatal("remote-control setting is missing")
+	}
+	m.settingsPicker.cursor = target
+	m.settingsPicker.scroll = target
+	m.relayout()
+
+	for i, line := range strings.Split(m.View().Content, "\n") {
+		if got := ansi.StringWidth(line); got > m.width {
+			t.Errorf("line %d width = %d, want <= %d: %q", i, got, m.width, ansi.Strip(line))
+		}
+	}
+
+	budget := settingsMaxRows(m.height)
+	m.layoutSettingsRows(rows, m.width)
+	m.settingsPicker.followCursor(budget)
+	start, end, moreAbove := m.settingsPicker.layout(budget)
+	y := m.pickerFirstRowY()
+	if moreAbove > 0 {
+		y++
+	}
+	for _, row := range m.settingsPicker.drawnRows(start, end) {
+		if row.itemIdx == target {
+			break
+		}
+		y += m.settingsPicker.lineSpan(row)
+	}
+	height := m.settingsPicker.lineSpan(pickerRow{itemIdx: target})
+	if height < 2 {
+		t.Fatalf("long row height = %d, want at least 2", height)
+	}
+	for line := range height {
+		if got, ok := m.settingsPicker.rowAtY(y+line, m.pickerFirstRowY(), budget); !ok || got != target {
+			t.Errorf("rowAtY on long-row line %d = (%d, %v), want (%d, true)", line, got, ok, target)
+		}
+	}
+}
+
+func TestFSSettingsWheelScrollUsesLineHeights(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 32, 20)
+	m.enterSettings()
+	m.layoutSettingsRows(m.filteredSettings(), m.width)
+	m.mouseOn = true
+
+	budget := settingsMaxRows(m.height)
+	listY := m.pickerFirstRowY()
+	for range len(m.settingsPicker.rows) * 2 {
+		next, _ := m.Update(tea.MouseWheelMsg{Y: listY, Button: tea.MouseWheelDown})
+		m = next.(FSModel)
+	}
+	if got, want := m.settingsPicker.scroll, m.settingsPicker.maxScrollRow(budget); got != want {
+		t.Errorf("settings scroll = %d, want max tall-row scroll %d", got, want)
+	}
+	start, end, _ := m.settingsPicker.layout(budget)
+	if end != len(m.settingsPicker.rows) {
+		t.Errorf("last settings window = [%d,%d), want it to reach %d rows", start, end, len(m.settingsPicker.rows))
+	}
+}
+
 func TestFSSettingsMenu(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", attribution: true}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
@@ -2394,7 +2503,7 @@ func TestFSSettingsMenu(t *testing.T) {
 		t.Fatalf("expected stateSettings, got %d", m.state)
 	}
 	out := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Settings", "Search", "Permission mode", "Co-authored-by trailer", "Auto-scroll", "Reduce motion", "Auto-compact window", "(tokens; 0 = auto (model window))", "Model", "Allocation"} {
+	for _, want := range []string{"Settings", "Search", "Permission mode", "Co-authored-by trailer", "Auto-scroll", "Reduce motion", "Auto-compact window", "Model", "Allocation"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("settings view missing %q:\n%s", want, out)
 		}
@@ -6954,7 +7063,7 @@ func TestFSSubagentModelRowSetsDefaultOnly(t *testing.T) {
 
 // An unset default reads as inheriting the session model.
 func TestSubagentModelValueLabel(t *testing.T) {
-	if got := subagentModelValue(""); got != "(inherit session)" {
+	if got := subagentModelValue(""); got != "inherit session" {
 		t.Errorf("empty = %q", got)
 	}
 	if got := subagentModelValue("me:x/y"); got != "me:x/y" {
