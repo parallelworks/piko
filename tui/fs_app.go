@@ -34,6 +34,7 @@ type FSModel struct {
 	shellGen     int                // increments per `!` command so a late result from an interrupted one is ignored
 
 	state agentState
+	host  surfaceHost
 
 	// Per-session transcript and turn state (items, streaming, events, queued
 	// prompts, ...) lives on agentSession — one source of truth for active and
@@ -290,7 +291,9 @@ func (m FSModel) startingInPicker() bool {
 // Update dispatches to update and then relayouts so the viewport height tracks
 // the current footer (input box, pickers, status line).
 func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	hostCmd := m.broadcastToSurfaces(msg)
 	next, cmd := m.update(msg)
+	cmd = tea.Batch(hostCmd, cmd)
 	fm, ok := next.(FSModel)
 	if !ok {
 		return next, cmd
@@ -339,6 +342,24 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return fm, cmd
 }
 
+// broadcastToSurfaces is routing step 7: async results and ticks reach every surface first.
+func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg, clipboardImageMsg, tea.WindowSizeMsg,
+		tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		return nil
+	case agentStartedMsg, TurnStartedMsg, HistoryChangedMsg, ForeignMessageMsg, PeerDraftMsg,
+		StateRefreshMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
+		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg,
+		agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
+		SubagentEventMsg, SubagentWorkQueuedMsg:
+		return nil
+	case ConfirmRequestMsg, AskUserRequestMsg, PlanRequestMsg, approvalResolvedMsg:
+		return nil
+	}
+	return m.host.broadcast(msg)
+}
+
 func (m FSModel) composerActive() bool {
 	return m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec
 }
@@ -349,6 +370,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleKey(msg)
 
 	case tea.PasteMsg:
+		// The composer isn't focused under a surface, so a paste has nowhere to go.
+		if m.host.owner() != nil {
+			return m, nil
+		}
 		if path, ok := imagePasteMarkerPath(msg.Content); ok {
 			switch m.state {
 			case stateReady, stateStreaming, stateToolExec:
@@ -391,7 +416,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case clipboardImageMsg:
-		if m.state != stateReady && m.state != stateStreaming && m.state != stateToolExec {
+		if m.host.owner() != nil || !m.composerActive() {
 			return m, nil
 		}
 		if notice := clipboardNotice(msg); notice != "" {
@@ -547,7 +572,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Resetting the state would orphan its channel and wedge every later
 		// prompt, so leave a live modal in place — the session state above still
 		// updates either way.
-		if m.isActive(msg.session) && !stateHoldsFooter(m.state) {
+		if m.isActive(msg.session) && !stateHoldsFooter(m.footerState()) {
 			m.state = stateStreaming
 			s.turnStart = time.Now()
 			m.repaintedThisTurn = false
@@ -581,7 +606,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.producedText = false
 		s.requestStart = time.Now()
 		s.turnWord = randomActivityWord()
-		if m.isActive(msg.Session) && !stateHoldsFooter(m.state) {
+		if m.isActive(msg.Session) && !stateHoldsFooter(m.footerState()) {
 			m.state = stateStreaming
 			s.turnStart = time.Now()
 			m.repaintedThisTurn = false
@@ -655,7 +680,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.activity = "responding"
 		m.appendStreamTo(s, msg.Content)
 		if m.isActive(msg.Session) {
-			if !stateHoldsFooter(m.state) {
+			if !stateHoldsFooter(m.footerState()) {
 				m.state = stateStreaming
 			}
 			return m, tea.Batch(m.armTick(), readNextAgentEvent(s.events, msg.Session))
@@ -670,7 +695,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.activity = "thinking"
 		m.appendReasoningTo(s, msg.Content)
 		if m.isActive(msg.Session) {
-			if !stateHoldsFooter(m.state) {
+			if !stateHoldsFooter(m.footerState()) {
 				m.state = stateStreaming
 			}
 			return m, tea.Batch(m.armTick(), readNextAgentEvent(s.events, msg.Session))
@@ -724,7 +749,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.lastTool = t
 		}
 		if m.isActive(msg.Session) {
-			if !hiddenTranscriptTool(msg.Name) && !stateHoldsFooter(m.state) {
+			if !hiddenTranscriptTool(msg.Name) && !stateHoldsFooter(m.footerState()) {
 				m.state = stateToolExec
 			}
 			m.rebuild()
@@ -827,8 +852,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// when this turn ends — its requester is still blocked on the answer.
 		// Resetting the view would orphan the dialog: the channel stays armed,
 		// every later confirm queues behind it, and no prompt ever shows again.
-		modalUp := agentModalOpen(m.state)
-		if !modalUp && !modalOpen(m.state) {
+		modalUp := agentModalOpen(m.footerState())
+		if !modalUp && !modalOpen(m.footerState()) {
 			m.state = stateReady
 			m.textarea.Focus()
 		}
@@ -888,7 +913,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// A subagent's permission dialog (or a question) can have taken the footer
 		// while /auth's subprocess ran; resetting to ready would orphan it and
 		// wedge every later prompt, so leave a live modal in place.
-		if !agentModalOpen(m.state) {
+		if !agentModalOpen(m.footerState()) {
 			m.state = stateReady
 			m.textarea.Focus()
 		}
@@ -924,7 +949,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.isActive(msg.Session) {
 			return m, nil
 		}
-		if !stateHoldsFooter(m.state) {
+		if !stateHoldsFooter(m.footerState()) {
 			m.state = stateReady
 			m.textarea.Focus()
 		}
@@ -1546,7 +1571,7 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 // confirmTakeoverSafe reports whether a permission prompt may take the footer
 // right now without destroying an open modal's state.
 func (m FSModel) confirmTakeoverSafe() bool {
-	switch m.state {
+	switch m.footerState() {
 	case stateReady, stateStreaming, stateToolExec:
 		return true
 	}
@@ -2060,7 +2085,7 @@ func (m *FSModel) applyOverlays() {
 // busy reports whether anything is running: a turn, a `!` shell command, or a
 // blocking fetch. It drives the spinner tick and the terminal's progress bar.
 func (m FSModel) busy() bool {
-	switch m.state {
+	switch m.footerState() {
 	case stateShellExec, stateLoadingAllocations, stateLoadingModels,
 		stateLoadingPrompt, stateLoadingSkills, stateSwitchingSession:
 		return true
@@ -2133,7 +2158,7 @@ func (m FSModel) transcriptFrozen() bool {
 	if m.paletteActive() || m.atPickerActive() || m.emojiPickerActive() {
 		return true
 	}
-	switch m.state {
+	switch m.footerState() {
 	case stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser, stateConfirm:
 		return false
 	default:

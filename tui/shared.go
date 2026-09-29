@@ -89,8 +89,7 @@ func modalOpen(s agentState) bool {
 	return false
 }
 
-// AgentRunner is the interface the TUI uses to drive the agent.
-// Implemented by *code.Agent — avoids import cycle.
+// AgentRunner drives a session; package code's ClientRunner and childRunner implement it.
 type AgentRunner interface {
 	// RunTurnStreaming runs a turn and sends real-time events.
 	// Events are AgentStreamEvent structs with Type, Content, Name, Args, Result, IsError, Iters fields.

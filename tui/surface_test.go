@@ -1,0 +1,286 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
+)
+
+// requireSurface fails the test unless a T owns the footer, and returns it.
+func requireSurface[T surface](t *testing.T, m FSModel) T {
+	t.Helper()
+	s, ok := m.host.owner().(T)
+	if !ok {
+		t.Fatalf("footer owner = %T, want %T", m.host.owner(), s)
+	}
+	return s
+}
+
+// requirePhase fails the test unless the viewed turn is in phase want.
+func requirePhase(t *testing.T, m FSModel, want agentState) {
+	t.Helper()
+	if m.state != want {
+		t.Fatalf("turn phase = %d, want %d", m.state, want)
+	}
+}
+
+// fakeSurface records every message it gets and answers each with result.
+type fakeSurface struct {
+	name   string
+	result surfaceResult
+	got    []tea.Msg
+}
+
+func (f *fakeSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	f.got = append(f.got, msg)
+	return f.result, nil
+}
+
+func (f *fakeSurface) view(width, maxHeight int) string {
+	return fmt.Sprintf("%s %dx%d", f.name, width, maxHeight)
+}
+
+func (f *fakeSurface) bindings() []key.Binding { return nil }
+
+type namedSurface struct{ fakeSurface }
+
+func (n *namedSurface) id() string { return n.name }
+
+type asyncTickMsg struct{}
+
+func TestSurfaceHostEmptyHasNoOwner(t *testing.T) {
+	var h surfaceHost
+	if h.owner() != nil {
+		t.Fatalf("owner = %T, want none", h.owner())
+	}
+	if cmd := h.broadcast(asyncTickMsg{}); cmd != nil {
+		t.Error("broadcast over an empty host returned a command")
+	}
+}
+
+func TestSurfaceHostOwnerIsTheLastOpened(t *testing.T) {
+	var h surfaceHost
+	below, top := &fakeSurface{name: "below"}, &fakeSurface{name: "top"}
+	h.open(below)
+	h.open(top)
+	if h.owner() != top {
+		t.Fatalf("owner = %v, want top", h.owner())
+	}
+}
+
+func TestSurfaceHostReopenBringsTheOpenInstanceToFront(t *testing.T) {
+	var h surfaceHost
+	first := &namedSurface{fakeSurface{name: "mcp"}}
+	h.open(first)
+	h.open(&fakeSurface{name: "other"})
+	h.open(&namedSurface{fakeSurface{name: "mcp"}})
+	if len(h.stack) != 2 {
+		t.Fatalf("stack holds %d surfaces, want 2", len(h.stack))
+	}
+	if h.owner() != first {
+		t.Fatalf("owner = %v, want the instance already open", h.owner())
+	}
+}
+
+func TestSurfaceHostCloseReturnsToTheSurfaceBelow(t *testing.T) {
+	var h surfaceHost
+	below := &fakeSurface{name: "below"}
+	h.open(below)
+	h.open(&fakeSurface{name: "top", result: surfaceResult{close: true}})
+	h.update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if h.owner() != below {
+		t.Fatalf("owner = %v, want below", h.owner())
+	}
+}
+
+func TestSurfaceHostPushOpensOnTop(t *testing.T) {
+	var h surfaceHost
+	picker := &fakeSurface{name: "picker"}
+	h.open(&fakeSurface{name: "settings", result: surfaceResult{push: picker}})
+	h.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if h.owner() != picker || len(h.stack) != 2 {
+		t.Fatalf("stack = %v, want settings under picker", h.stack)
+	}
+}
+
+func TestSurfaceHostBroadcastReachesEverySurface(t *testing.T) {
+	var h surfaceHost
+	below, top := &fakeSurface{name: "below"}, &fakeSurface{name: "top"}
+	h.open(below)
+	h.open(top)
+	h.broadcast(asyncTickMsg{})
+	for _, s := range []*fakeSurface{below, top} {
+		if len(s.got) != 1 {
+			t.Errorf("%s got %d messages, want 1", s.name, len(s.got))
+		}
+	}
+}
+
+// FSModel is copied by value, so a copy's stack changes must not reach the original.
+func TestSurfaceHostCopyKeepsItsOwnStack(t *testing.T) {
+	var h surfaceHost
+	top := &fakeSurface{name: "top", result: surfaceResult{close: true}}
+	h.open(&fakeSurface{name: "below"})
+	h.open(top)
+	c := h
+	c.update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	c.open(&fakeSurface{name: "other"})
+	if len(h.stack) != 2 || h.owner() != top {
+		t.Fatalf("original stack = %v, want below under top", h.stack)
+	}
+}
+
+func TestSurfaceHostBudgetKeepsThreeRows(t *testing.T) {
+	var h surfaceHost
+	for _, tc := range []struct{ height, want int }{{24, 17}, {10, 3}, {0, 3}} {
+		if got := h.budget(tc.height); got != tc.want {
+			t.Errorf("budget(%d) = %d, want %d", tc.height, got, tc.want)
+		}
+	}
+}
+
+func surfaceFS(t *testing.T, s surface) FSModel {
+	t.Helper()
+	m := goldenFS(t)
+	m.host.open(s)
+	return m
+}
+
+func TestFSSurfaceTakesKeysBeforeTheComposer(t *testing.T) {
+	m := surfaceFS(t, &fakeSurface{name: "fake"})
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m = next.(FSModel)
+	if got := requireSurface[*fakeSurface](t, m).got; len(got) != 1 {
+		t.Fatalf("surface got %d messages, want the key", len(got))
+	}
+	if v := m.textarea.Value(); v != "" {
+		t.Errorf("composer took %q under a surface", v)
+	}
+}
+
+// A surface's own binding for a key the root also binds wins while it owns the footer.
+func TestFSSurfaceKeepsKeysTheRootBinds(t *testing.T) {
+	s := &fakeSurface{name: "fake"}
+	m := surfaceFS(t, s)
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if len(s.got) != 1 {
+		t.Fatalf("surface got %d messages, want ctrl+o", len(s.got))
+	}
+	if next.(FSModel).verbose {
+		t.Error("the root toggled verbose under a surface")
+	}
+}
+
+func TestFSSurfaceEscLeavesTheTurnRunning(t *testing.T) {
+	m := surfaceFS(t, &fakeSurface{name: "fake"})
+	m.state = stateStreaming
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	requirePhase(t, next.(FSModel), stateStreaming)
+}
+
+// ctrl+c passes over a surface to the root, which arms exit at an empty prompt.
+func TestFSCtrlCPassesOverASurface(t *testing.T) {
+	s := &fakeSurface{name: "fake"}
+	m := surfaceFS(t, s)
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if len(s.got) != 0 {
+		t.Errorf("surface got %v", s.got)
+	}
+	if !next.(FSModel).exitArmed {
+		t.Error("ctrl+c over a surface should arm exit")
+	}
+}
+
+func TestFSCtrlCOverASurfaceKeepsTheDraft(t *testing.T) {
+	m := surfaceFS(t, &fakeSurface{name: "fake"})
+	m.textarea.SetValue("half a thought")
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = next.(FSModel)
+	if v := m.textarea.Value(); v != "half a thought" {
+		t.Errorf("draft = %q, want it kept under the surface", v)
+	}
+	if !m.exitArmed {
+		t.Error("ctrl+c over a surface should arm exit")
+	}
+}
+
+func TestFSSurfaceViewReplacesTheInputBox(t *testing.T) {
+	m := surfaceFS(t, &fakeSurface{name: "fake"})
+	m.relayout()
+	if want := "fake 80x17\n"; !strings.HasPrefix(m.footerCache, want) {
+		t.Errorf("footer starts %q, want the surface at the host's budget", m.footerCache)
+	}
+	if m.inputBoxTop != -1 {
+		t.Error("the input box is drawn under a surface")
+	}
+}
+
+func TestFSPasteSkipsTheComposerUnderASurface(t *testing.T) {
+	m := surfaceFS(t, &fakeSurface{name: "fake"})
+	next, _ := m.Update(tea.PasteMsg{Content: "hello"})
+	if v := next.(FSModel).textarea.Value(); v != "" {
+		t.Errorf("composer took paste %q under a surface", v)
+	}
+}
+
+func TestFSWheelScrollsTheTranscriptUnderASurface(t *testing.T) {
+	s := &fakeSurface{name: "fake"}
+	m := surfaceFS(t, s)
+	for i := range 30 {
+		m.cur().items = append(m.cur().items, &noticeItem{text: fmt.Sprintf("log line %d", i+1), style: dimStyle})
+	}
+	m.follow = true
+	m.rebuild()
+	next, _ := m.Update(tea.MouseWheelMsg{Y: m.vp.Height() + 1, Button: tea.MouseWheelUp})
+	if next.(FSModel).follow {
+		t.Error("the wheel under a surface did not scroll the transcript")
+	}
+	if len(s.got) != 0 {
+		t.Errorf("surface got %v", s.got)
+	}
+}
+
+// Under a surface the transcript takes no hover or drag-select, as under the
+// overlays before it.
+func TestFSSurfaceLeavesClicksInert(t *testing.T) {
+	m := surfaceFS(t, &fakeSurface{name: "fake"})
+	m.mouseClicks = true
+	if mode := m.View().MouseMode; mode != tea.MouseModeCellMotion {
+		t.Errorf("mouse mode = %v, want cell motion under a surface", mode)
+	}
+	next, _ := m.Update(tea.MouseClickMsg{X: 2, Y: 1, Button: tea.MouseLeft})
+	if next.(FSModel).selecting {
+		t.Error("a click under a surface started a transcript selection")
+	}
+}
+
+func TestFSAsyncResultsReachEverySurface(t *testing.T) {
+	below, top := &fakeSurface{name: "below"}, &fakeSurface{name: "top"}
+	m := surfaceFS(t, below)
+	m.host.open(top)
+	m.Update(asyncTickMsg{})
+	for _, s := range []*fakeSurface{below, top} {
+		if len(s.got) != 1 {
+			t.Errorf("%s got %d messages, want the async result", s.name, len(s.got))
+		}
+	}
+}
+
+func TestFSAgentEventsNeverReachASurface(t *testing.T) {
+	s := &fakeSurface{name: "fake"}
+	m := surfaceFS(t, s)
+	for _, msg := range []tea.Msg{
+		agentStreamChunkMsg{Content: "hi", Session: rootSessionID},
+		HookStatusMsg{Text: "Running Stop hook…"},
+		StateRefreshMsg{},
+	} {
+		next, _ := m.Update(msg)
+		m = next.(FSModel)
+	}
+	if len(s.got) != 0 {
+		t.Errorf("surface got agent events %v", s.got)
+	}
+}

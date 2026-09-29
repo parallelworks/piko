@@ -6,6 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
@@ -13,13 +14,17 @@ import (
 )
 
 func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if msg.String() != "ctrl+c" {
+	if !key.Matches(msg, globalKeys.interrupt) {
 		m.exitArmed = false
 	}
-	if msg.String() != "esc" {
+	if !key.Matches(msg, globalKeys.escape) {
 		m.clearArmed = false
 	}
 	m.copyNote = "" // a transient copy confirmation clears on the next keystroke
+
+	if m.host.owner() != nil && !key.Matches(msg, globalKeys.interrupt) {
+		return m, m.host.update(msg)
+	}
 
 	if m.searching {
 		return m.handleSearchKey(msg)
@@ -39,7 +44,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	// Esc or ctrl+c cancels an in-flight MCP prompt fetch; the generation bump
 	// makes the late result a no-op.
-	if m.state == stateLoadingPrompt && (msg.String() == "esc" || msg.String() == "ctrl+c") {
+	if m.state == stateLoadingPrompt && key.Matches(msg, globalKeys.escape, globalKeys.interrupt) {
 		m.mcpPromptGen++
 		m.state = stateReady
 		m.textarea.Focus()
@@ -48,8 +53,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.drainQueue(nil)
 	}
 
-	switch msg.String() {
-	case "ctrl+c":
+	if key.Matches(msg, globalKeys.interrupt) {
 		if m.state == stateStreaming || m.state == stateToolExec {
 			return m.interruptTurn()
 		}
@@ -113,7 +117,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m.drainQueue(nil)
 		}
 		if m.state == stateReady {
-			if strings.TrimSpace(m.textarea.Value()) != "" {
+			// The composer is hidden under a surface, so keep its draft and arm exit.
+			if m.host.owner() == nil && strings.TrimSpace(m.textarea.Value()) != "" {
 				m.textarea.Reset()
 				m.historyIdx = len(m.inputHistory)
 				m.historyDraft = ""
@@ -203,27 +208,27 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.pageTranscript(msg.String()) {
 			return m, nil
 		}
-		switch msg.String() {
-		case "ctrl+r":
+		switch {
+		case key.Matches(msg, globalKeys.follow):
 			m.follow = !m.follow
 			if m.follow {
 				m.vp.GotoBottom()
 			}
 			return m, nil
-		case "ctrl+o":
+		case key.Matches(msg, globalKeys.verbose):
 			m.setVerbose(!m.verbose)
 			m.rebuildAnchored()
 			return m, nil
-		case "ctrl+t":
+		case key.Matches(msg, globalKeys.todos):
 			m.todosHidden = !m.todosHidden
 			return m, nil
-		case "ctrl+f":
+		case key.Matches(msg, globalKeys.search):
 			m.searching = true
 			m.searchQuery = ""
 			m.searchMatches = nil
 			m.searchIdx = 0
 			return m, nil
-		case "ctrl+end":
+		case key.Matches(msg, globalKeys.jumpBottom):
 			// Only while scrolled up; at the tail the textarea keeps its
 			// input-end binding.
 			if m.scrolledUp() {
@@ -231,7 +236,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.vp.GotoBottom()
 				return m, nil
 			}
-		case "ctrl+home":
+		case key.Matches(msg, globalKeys.jumpTop):
 			// Mirror of ctrl+end: at the top the textarea keeps its
 			// input-begin binding.
 			if !m.vp.AtTop() {
@@ -242,8 +247,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	switch msg.String() {
-	case "esc":
+	switch {
+	case key.Matches(msg, globalKeys.escape):
 		if m.showShortcuts {
 			m.showShortcuts = false
 			return m, nil
@@ -280,7 +285,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case "ctrl+d":
+	case key.Matches(msg, globalKeys.quit):
 		if m.state != stateReady {
 			return m, nil
 		}
@@ -293,10 +298,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.refreshCompletions()
 		return m, cmd
 
-	case "ctrl+l":
+	case key.Matches(msg, globalKeys.clearScreen):
 		return m, tea.ClearScreen
 
-	case "ctrl+v":
+	case key.Matches(msg, globalKeys.paste):
 		// Intercepts the textarea's text-paste binding to also handle images;
 		// pasteImageCmd falls back to the text clipboard itself.
 		switch m.state {
@@ -305,7 +310,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case "shift+tab":
+	case key.Matches(msg, globalKeys.cycleMode):
 		// New mode applies to the next tool decision, not the in-flight tool.
 		switch m.state {
 		case stateReady, stateStreaming, stateToolExec:
@@ -313,7 +318,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case "?":
+	case key.Matches(msg, globalKeys.shortcuts):
 		// At an empty prompt ? opens the shortcuts grid; with text it's a literal
 		// character, so fall through to the textarea.
 		if m.state == stateReady && strings.TrimSpace(m.textarea.Value()) == "" {
@@ -321,7 +326,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-	case "enter":
+	case msg.String() == "enter":
 		text := strings.TrimSpace(m.textarea.Value())
 		if text == "" {
 			return m, nil

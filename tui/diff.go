@@ -360,8 +360,8 @@ func runeStyle(fg []string, mask []bool, i int) (hex string, changed bool) {
 	return hex, changed
 }
 
-// moreLinesNote is the dim "… +N more lines" footer shared by the diff cap and the
-// full-screen renderer's collapse (which passes hint " (ctrl+o)").
+// moreLinesNote is the dim "… +N more lines" footer shared by the diff cap, the
+// queued messages and the transcript's collapsed blocks, which add " (ctrl+o)".
 func moreLinesNote(indent string, more int, hint string) string {
 	return indent + dimStyle.Render(fmt.Sprintf("… +%d more lines%s", more, hint))
 }

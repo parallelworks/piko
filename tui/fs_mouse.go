@@ -61,6 +61,10 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	if !m.mouseOn {
 		return tea.MouseModeNone
 	}
+	// The wheel scrolls the transcript behind a surface; motion has nothing to drive.
+	if m.host.owner() != nil {
+		return tea.MouseModeCellMotion
+	}
 	mode := tea.MouseModeNone
 	switch m.state {
 	case stateReady, stateStreaming, stateToolExec, stateShellExec:
@@ -160,6 +164,17 @@ func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(
 	return nil, 0, nil, nil, false
 }
 
+func (m *FSModel) wheelTranscript(button tea.MouseButton) {
+	switch button {
+	case tea.MouseWheelUp:
+		m.vp.ScrollUp(wheelStep)
+		m.follow = false
+	case tea.MouseWheelDown:
+		m.vp.ScrollDown(wheelStep)
+		m.follow = m.vp.AtBottom()
+	}
+}
+
 // activateSettingsFromClick is the confirm closure for a settings row click: it
 // applies the row under the cursor.
 func (m FSModel) activateSettingsFromClick() (tea.Model, tea.Cmd) {
@@ -211,6 +226,12 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !m.mouseOn {
 		return m, nil
 	}
+	if m.host.owner() != nil {
+		if e, ok := msg.(tea.MouseWheelMsg); ok {
+			m.wheelTranscript(e.Mouse().Button)
+		}
+		return m, nil
+	}
 	// The preview peek owns the wheel while open: it scrolls the panel, not the
 	// list binding or the transcript behind it. Other mouse events are inert.
 	if p := m.sessionPicker; m.state == stateSessionSelect && p != nil && p.previewing {
@@ -244,14 +265,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 			switch e := msg.(type) {
 			case tea.MouseWheelMsg:
 				if e.Mouse().Y < m.vp.Height() {
-					switch e.Mouse().Button {
-					case tea.MouseWheelUp:
-						m.vp.ScrollUp(wheelStep)
-						m.follow = false
-					case tea.MouseWheelDown:
-						m.vp.ScrollDown(wheelStep)
-						m.follow = m.vp.AtBottom()
-					}
+					m.wheelTranscript(e.Mouse().Button)
 					return m, nil
 				}
 				maxTop := p.maxScrollRow(mv)
@@ -295,14 +309,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// The wheel scrolls the transcript even under an overlay, so handle it before
 	// the selection gate below (which is live-states-only).
 	if e, ok := msg.(tea.MouseWheelMsg); ok {
-		switch e.Mouse().Button {
-		case tea.MouseWheelUp:
-			m.vp.ScrollUp(wheelStep)
-			m.follow = false
-		case tea.MouseWheelDown:
-			m.vp.ScrollDown(wheelStep)
-			m.follow = m.vp.AtBottom()
-		}
+		m.wheelTranscript(e.Mouse().Button)
 		return m, nil
 	}
 	// Selection runs only over the live transcript states; under modal

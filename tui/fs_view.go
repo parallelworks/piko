@@ -74,6 +74,9 @@ func (m FSModel) progressBar() *tea.ProgressBar {
 // input box, the permission indicator, and the status line. The returned int is
 // the input box's footer-relative line offset (-1 when not drawn), for relayout.
 func (m FSModel) footerView() (string, int) {
+	if s := m.host.owner(); s != nil {
+		return s.view(m.width, m.host.budget(m.height)) + "\n" + m.statusLineView(), -1
+	}
 	var b strings.Builder
 	inputTop := -1
 
@@ -171,12 +174,15 @@ func (m FSModel) footerView() (string, int) {
 	case m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec:
 		b.WriteString(m.permissionLine() + "\n")
 	}
-	if m.effortCurtainActive() {
-		b.WriteString(m.effortWashedStatusLine())
-	} else {
-		b.WriteString(m.statusLine())
-	}
+	b.WriteString(m.statusLineView())
 	return b.String(), inputTop
+}
+
+func (m FSModel) statusLineView() string {
+	if m.effortCurtainActive() {
+		return m.effortWashedStatusLine()
+	}
+	return m.statusLine()
 }
 
 const jumpPillLabel = " Jump to bottom (ctrl+end) ↓ "
