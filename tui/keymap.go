@@ -34,3 +34,26 @@ var globalKeys = globalKeyMap{
 	jumpTop:     key.NewBinding(key.WithKeys("ctrl+home")),
 	shortcuts:   key.NewBinding(key.WithKeys("?")),
 }
+
+// browserKeyMap holds the drill-down keys the /mcp and /hooks browsers share.
+type browserKeyMap struct {
+	up    key.Binding
+	down  key.Binding
+	open  key.Binding
+	back  key.Binding
+	close key.Binding
+	page  key.Binding
+}
+
+var browserKeys = browserKeyMap{
+	up:    key.NewBinding(key.WithKeys("up", "k")),
+	down:  key.NewBinding(key.WithKeys("down", "j")),
+	open:  key.NewBinding(key.WithKeys("enter", "right", "l")),
+	back:  key.NewBinding(key.WithKeys("esc", "left", "h")),
+	close: key.NewBinding(key.WithKeys("q")),
+	page:  key.NewBinding(key.WithKeys("pgup", "pgdown")),
+}
+
+func (k browserKeyMap) all() []key.Binding {
+	return []key.Binding{k.up, k.down, k.open, k.back, k.close, k.page}
+}

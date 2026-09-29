@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 )
 
@@ -62,28 +63,34 @@ func (e HookEventInfo) flatHooks() []HookInfo {
 	return out
 }
 
-// hooksBrowser is the interactive /hooks menu: events → matchers → hooks →
-// detail. Matcher-less events skip the matcher level (hook list at depth 1).
-type hooksBrowser struct {
+// hooksSurface is /hooks: events → matchers → hooks → detail; matcher-less events skip matchers.
+type hooksSurface struct {
 	status        HooksStatus
 	events        picker // windowed cursor over status.Events
 	matcherCursor int
 	hookCursor    int
 	depth         int
+	rows          int // body height from the last render, which keys page the event list against
 }
 
-func (b *hooksBrowser) open(status HooksStatus) {
-	b.status = status
-	b.matcherCursor, b.hookCursor, b.depth = 0, 0, 0
-	b.events = picker{}
-	b.events.setRows(len(status.Events), func(int) string { return "" })
+func newHooksSurface(svc HooksService) *hooksSurface {
+	b := &hooksSurface{status: svc.HookStatus()}
+	b.events.setRows(len(b.status.Events), func(int) string { return "" })
+	return b
 }
 
-func (b *hooksBrowser) reset() {
-	b.open(HooksStatus{})
+func (*hooksSurface) id() string { return "hooks" }
+
+func (*hooksSurface) bindings() []key.Binding { return browserKeys.all() }
+
+func (b *hooksSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	if msg, ok := msg.(tea.KeyPressMsg); ok {
+		return b.handleKey(msg), nil
+	}
+	return surfaceResult{}, nil
 }
 
-func (b *hooksBrowser) currentEvent() *HookEventInfo {
+func (b *hooksSurface) currentEvent() *HookEventInfo {
 	if b.events.cursor < 0 || b.events.cursor >= len(b.status.Events) {
 		return nil
 	}
@@ -91,13 +98,13 @@ func (b *hooksBrowser) currentEvent() *HookEventInfo {
 }
 
 // skipsMatchers reports whether the selected event has no matcher level.
-func (b *hooksBrowser) skipsMatchers() bool {
+func (b *hooksSurface) skipsMatchers() bool {
 	e := b.currentEvent()
 	return e == nil || e.MatcherField == ""
 }
 
 // currentHooks is the hook list the cursor moves over at the current depth.
-func (b *hooksBrowser) currentHooks() []HookInfo {
+func (b *hooksSurface) currentHooks() []HookInfo {
 	e := b.currentEvent()
 	if e == nil {
 		return nil
@@ -112,33 +119,31 @@ func (b *hooksBrowser) currentHooks() []HookInfo {
 }
 
 // hookListDepth is the depth where the hook list lives for the selected event.
-func (b *hooksBrowser) hookListDepth() int {
+func (b *hooksSurface) hookListDepth() int {
 	if b.skipsMatchers() {
 		return 1
 	}
 	return 2
 }
 
-// handleKey drives the browser; closed reports it should be dismissed.
-// listRows is the event list's visible row budget, for scroll-following.
-func (b *hooksBrowser) handleKey(msg tea.KeyPressMsg, listRows int) (closed bool) {
-	switch msg.String() {
-	case "esc", "left", "h":
+func (b *hooksSurface) handleKey(msg tea.KeyPressMsg) surfaceResult {
+	listRows := b.listRows(b.rows, len(b.activityLines()))
+	switch {
+	case key.Matches(msg, browserKeys.page):
+		// Past the event list the details don't scroll, so paging reaches the transcript.
+		if b.depth > 0 {
+			return surfaceResult{page: msg.String()}
+		}
+		b.events.page(msg.String(), listRows)
+	case key.Matches(msg, browserKeys.back):
 		if b.depth > 0 {
 			b.depth--
-			return false
+			return surfaceResult{}
 		}
-		b.reset()
-		return true
-	case "q":
-		b.reset()
-		return true
-	case "pgup", "pgdown":
-		if b.depth == 0 {
-			b.events.page(msg.String(), listRows)
-		}
-		return false
-	case "up", "k":
+		return surfaceResult{close: true}
+	case key.Matches(msg, browserKeys.close):
+		return surfaceResult{close: true}
+	case key.Matches(msg, browserKeys.up):
 		switch b.depth {
 		case 0:
 			b.events.moveUp()
@@ -152,8 +157,7 @@ func (b *hooksBrowser) handleKey(msg tea.KeyPressMsg, listRows int) (closed bool
 				b.matcherCursor--
 			}
 		}
-		return false
-	case "down", "j":
+	case key.Matches(msg, browserKeys.down):
 		switch b.depth {
 		case 0:
 			b.events.moveDown()
@@ -167,8 +171,7 @@ func (b *hooksBrowser) handleKey(msg tea.KeyPressMsg, listRows int) (closed bool
 				b.matcherCursor++
 			}
 		}
-		return false
-	case "enter", "right", "l":
+	case key.Matches(msg, browserKeys.open):
 		switch b.depth {
 		case 0:
 			b.matcherCursor, b.hookCursor = 0, 0
@@ -184,12 +187,11 @@ func (b *hooksBrowser) handleKey(msg tea.KeyPressMsg, listRows int) (closed bool
 				b.depth = 2
 			}
 		}
-		return false
 	}
-	return false
+	return surfaceResult{}
 }
 
-func (b *hooksBrowser) hint() string {
+func (b *hooksSurface) hint() string {
 	detailDepth := b.hookListDepth() + 1
 	switch {
 	case b.depth == 0:
@@ -205,8 +207,14 @@ func (b *hooksBrowser) hint() string {
 	}
 }
 
-// view renders the browser at line width w within maxLines screen lines.
-func (b *hooksBrowser) view(w, maxLines int) string {
+// view leads with the menus' accent rule; the clamp only guards the taller detail views.
+func (b *hooksSurface) view(width, maxHeight int) string {
+	b.rows = maxHeight
+	return panelRule(width) + "\n\n" + clampLines(b.body(lineWidth(width), maxHeight), maxHeight) + "\n" + dimStyle.Render("  "+b.hint())
+}
+
+// body renders the browser at line width w within maxLines screen lines.
+func (b *hooksSurface) body(w, maxLines int) string {
 	if !b.status.Available {
 		return boldStyle.Render("Hooks") + "\n\n" +
 			dimStyle.Render("  Hooks are not initialized for this session. Press esc to close.") + "\n"
@@ -231,7 +239,7 @@ func (b *hooksBrowser) view(w, maxLines int) string {
 }
 
 // eventListView is the top-level menu: every event with its description and hook count.
-func (b *hooksBrowser) eventListView(w, maxLines int) string {
+func (b *hooksSurface) eventListView(w, maxLines int) string {
 	var out strings.Builder
 	out.WriteString(boldStyle.Render("Hooks"))
 	out.WriteString("\n")
@@ -257,7 +265,7 @@ func (b *hooksBrowser) eventListView(w, maxLines int) string {
 
 // listRows is the event list's row budget (maxLines minus header, activity, and
 // the two "more" markers), shared by renderer and key handler so scroll agrees.
-func (b *hooksBrowser) listRows(maxLines, activityLines int) int {
+func (b *hooksSurface) listRows(maxLines, activityLines int) int {
 	header := 5 // title + explainer + blank + "↑ more" + "↓ more"
 	if b.status.Disabled {
 		header++
@@ -271,7 +279,7 @@ func (b *hooksBrowser) listRows(maxLines, activityLines int) int {
 const maxHookActivityLines = 3
 
 // activityLines is the recent-dispatch footer under the event list.
-func (b *hooksBrowser) activityLines() []string {
+func (b *hooksSurface) activityLines() []string {
 	if len(b.status.Activity) == 0 {
 		return nil
 	}
@@ -286,7 +294,7 @@ func (b *hooksBrowser) activityLines() []string {
 	return lines
 }
 
-func (b *hooksBrowser) eventRow(i int, selected bool) string {
+func (b *hooksSurface) eventRow(i int, selected bool) string {
 	e := b.status.Events[i]
 	marker := "  "
 	if selected {
@@ -311,7 +319,7 @@ func (b *hooksBrowser) eventRow(i int, selected bool) string {
 }
 
 // eventHeader is the "PreToolUse - Before tool execution" heading on detail levels.
-func (b *hooksBrowser) eventHeader() string {
+func (b *hooksSurface) eventHeader() string {
 	e := b.currentEvent()
 	if e == nil {
 		return ""
@@ -324,7 +332,7 @@ func (b *hooksBrowser) eventHeader() string {
 }
 
 // emptyEventView explains how to configure a hook for an unconfigured event.
-func (b *hooksBrowser) emptyEventView(w int) string {
+func (b *hooksSurface) emptyEventView(w int) string {
 	e := b.currentEvent()
 	if e == nil {
 		return ""
@@ -355,7 +363,7 @@ func visibleWindow(n, cursor, budget int) (start, end int) {
 	return start, end
 }
 
-func (b *hooksBrowser) matcherListView(w, maxLines int) string {
+func (b *hooksSurface) matcherListView(w, maxLines int) string {
 	e := b.currentEvent()
 	if e == nil {
 		return ""
@@ -390,7 +398,7 @@ func (b *hooksBrowser) matcherListView(w, maxLines int) string {
 	return out.String()
 }
 
-func (b *hooksBrowser) hookListView(w, maxLines int) string {
+func (b *hooksSurface) hookListView(w, maxLines int) string {
 	e := b.currentEvent()
 	if e == nil {
 		return ""
@@ -428,7 +436,7 @@ func (b *hooksBrowser) hookListView(w, maxLines int) string {
 	return out.String()
 }
 
-func (b *hooksBrowser) hookDetailView(w int) string {
+func (b *hooksSurface) hookDetailView(w int) string {
 	e := b.currentEvent()
 	hooks := b.currentHooks()
 	if e == nil || b.hookCursor < 0 || b.hookCursor >= len(hooks) {
@@ -479,23 +487,4 @@ func untrustedCount(hooks []HookInfo) int {
 		}
 	}
 	return n
-}
-
-// hooksListBudget is the browser's line budget, matching the /mcp footer clamp.
-func hooksListBudget(height int) int {
-	return max(3, height-7)
-}
-
-// handleHooksSelectKey routes browser keys for the full-screen TUI.
-func (m FSModel) handleHooksSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	listRows := m.hooksMenu.listRows(hooksListBudget(m.height), len(m.hooksMenu.activityLines()))
-	if m.hooksMenu.depth > 0 && m.pageTranscript(msg.String()) {
-		return m, nil
-	}
-	if closed := m.hooksMenu.handleKey(msg, listRows); closed {
-		m.state = stateReady
-		m.textarea.Focus()
-		return m.drainQueue(nil)
-	}
-	return m, nil
 }

@@ -181,16 +181,23 @@ func TestFSSurfaceEscLeavesTheTurnRunning(t *testing.T) {
 	requirePhase(t, next.(FSModel), stateStreaming)
 }
 
-// ctrl+c passes over a surface to the root, which arms exit at an empty prompt.
+// ctrl+c passes over a surface to the root, which arms exit and says so in the status line.
 func TestFSCtrlCPassesOverASurface(t *testing.T) {
 	s := &fakeSurface{name: "fake"}
 	m := surfaceFS(t, s)
+	if h := m.statusHint(); h != "" {
+		t.Errorf("status hint = %q under a surface, want none: it renders its own", h)
+	}
 	next, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = next.(FSModel)
 	if len(s.got) != 0 {
 		t.Errorf("surface got %v", s.got)
 	}
-	if !next.(FSModel).exitArmed {
+	if !m.exitArmed {
 		t.Error("ctrl+c over a surface should arm exit")
+	}
+	if h := m.statusHint(); h != exitArmedHint {
+		t.Errorf("status hint = %q, want %q", h, exitArmedHint)
 	}
 }
 
@@ -226,14 +233,19 @@ func TestFSPasteSkipsTheComposerUnderASurface(t *testing.T) {
 	}
 }
 
-func TestFSWheelScrollsTheTranscriptUnderASurface(t *testing.T) {
-	s := &fakeSurface{name: "fake"}
-	m := surfaceFS(t, s)
+// withLongTranscript fills the transcript past the viewport and pins it to the tail.
+func withLongTranscript(m FSModel) FSModel {
 	for i := range 30 {
 		m.cur().items = append(m.cur().items, &noticeItem{text: fmt.Sprintf("log line %d", i+1), style: dimStyle})
 	}
 	m.follow = true
 	m.rebuild()
+	return m
+}
+
+func TestFSWheelScrollsTheTranscriptUnderASurface(t *testing.T) {
+	s := &fakeSurface{name: "fake"}
+	m := withLongTranscript(surfaceFS(t, s))
 	next, _ := m.Update(tea.MouseWheelMsg{Y: m.vp.Height() + 1, Button: tea.MouseWheelUp})
 	if next.(FSModel).follow {
 		t.Error("the wheel under a surface did not scroll the transcript")
@@ -282,5 +294,114 @@ func TestFSAgentEventsNeverReachASurface(t *testing.T) {
 	}
 	if len(s.got) != 0 {
 		t.Errorf("surface got agent events %v", s.got)
+	}
+}
+
+func TestFSSurfacePageIntentScrollsTheTranscript(t *testing.T) {
+	m := withLongTranscript(surfaceFS(t, &fakeSurface{name: "fake", result: surfaceResult{page: "pgup"}}))
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	m = next.(FSModel)
+	if m.follow {
+		t.Error("the page intent did not scroll the transcript")
+	}
+	requireSurface[*fakeSurface](t, m)
+}
+
+// Closing the last surface hands input back to the composer and runs what queued behind it.
+func TestFSClosingTheLastSurfaceHandsBackTheComposer(t *testing.T) {
+	m := surfaceFS(t, &fakeSurface{name: "fake", result: surfaceResult{close: true}})
+	m.textarea.Blur()
+	m.cur().queued = []string{"run the tests"}
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(FSModel)
+	if m.host.owner() != nil {
+		t.Fatalf("%T still owns the footer", m.host.owner())
+	}
+	if !m.textarea.Focused() {
+		t.Error("the composer is not focused after the surface closed")
+	}
+	if len(m.cur().queued) != 0 {
+		t.Errorf("queued input %v did not run once the surface closed", m.cur().queued)
+	}
+}
+
+// A queued command that opens a surface holds the rest of the queue until it closes.
+func TestFSQueueWaitsBehindASurfaceItOpens(t *testing.T) {
+	m := goldenFS(t)
+	m.cur().queued = []string{"/mcp", "!echo hi"}
+	next, _ := m.drainQueue(nil)
+	m = next.(FSModel)
+	requireSurface[*mcpSurface](t, m)
+	requirePhase(t, m, stateReady)
+	if q := m.cur().queued; len(q) != 1 || q[0] != "!echo hi" {
+		t.Fatalf("queued = %q, want the shell command waiting behind /mcp", q)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	requirePhase(t, m, stateShellExec)
+}
+
+// A permission prompt waits behind a surface, as behind the old overlays, then shows.
+func TestFSConfirmQueuesBehindAnOpenSurface(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
+	m = sizedFS(t, m, 80, 24)
+	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "bg", Background: true})
+	m = next.(FSModel)
+	m.host.open(&fakeSurface{name: "fake", result: surfaceResult{close: true}})
+
+	next, _ = m.Update(ConfirmRequestMsg{Command: "rm -rf build", Agent: "bg", Session: "task-1", Result: make(chan ConfirmResult, 1)})
+	m = next.(FSModel)
+	requireSurface[*fakeSurface](t, m)
+	if len(m.confirmQueue) != 1 || m.state == stateConfirm {
+		t.Fatalf("confirm took the footer from a surface: queue %d, state %d", len(m.confirmQueue), m.state)
+	}
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	next, _ = m.Update(m.spinner.Tick())
+	if m = next.(FSModel); m.state != stateConfirm {
+		t.Fatalf("queued confirm not shown after the surface closed: state %d", m.state)
+	}
+}
+
+func TestFSAutoWakeWaitsForAnOpenSurface(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", pendingWork: true}}), 80, 24)
+	m.host.open(&fakeSurface{name: "fake"})
+	next, _ := m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	if next.(FSModel).sessions[0].cancelTurn != nil {
+		t.Fatal("the wake started a turn behind a surface")
+	}
+}
+
+func TestFSIdleNotifyWaitsForAnOpenSurface(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	m.host.open(&fakeSurface{name: "fake"})
+	m.Update(idleNotifyMsg{Gen: m.idleGen})
+	if stub.idleNotified != 0 {
+		t.Fatal("idle notification fired while a surface was open")
+	}
+}
+
+// A peer's draft waits until the composer is back rather than landing under a surface.
+func TestFSPeerDraftWaitsForTheComposer(t *testing.T) {
+	m := surfaceFS(t, &fakeSurface{name: "fake"})
+	next, _ := m.Update(PeerDraftMsg{Text: "from the other window"})
+	if v := next.(FSModel).textarea.Value(); v != "" {
+		t.Errorf("peer draft %q landed in the composer under a surface", v)
+	}
+}
+
+func TestFSSurfaceFreezesTheTranscript(t *testing.T) {
+	if !surfaceFS(t, &fakeSurface{name: "fake"}).transcriptFrozen() {
+		t.Error("the transcript follows new output under a surface")
+	}
+}
+
+// A surface never delivers the release that ends a drag, so a drag in progress is dropped.
+func TestFSSurfaceDropsADragInProgress(t *testing.T) {
+	m := surfaceFS(t, &fakeSurface{name: "fake"})
+	m.selecting, m.selShown = true, true
+	next, _ := m.Update(asyncTickMsg{})
+	if m = next.(FSModel); m.selecting || m.selShown {
+		t.Error("a transcript drag survived a surface taking the footer")
 	}
 }

@@ -23,7 +23,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	m.copyNote = "" // a transient copy confirmation clears on the next keystroke
 
 	if m.host.owner() != nil && !key.Matches(msg, globalKeys.interrupt) {
-		return m, m.host.update(msg)
+		return m.updateOwner(msg)
 	}
 
 	if m.searching {
@@ -155,10 +155,6 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handlePlanKey(msg)
 	case stateModelSelect, stateAllocationSelect, stateSettings, stateSessionSelect:
 		return m.handlePickerKey(msg)
-	case stateMCPSelect:
-		return m.handleMCPSelectKey(msg)
-	case stateHooksSelect:
-		return m.handleHooksSelectKey(msg)
 	case stateEffortSelect:
 		return m.handleEffortKey(msg)
 	case stateAskUser:
@@ -458,6 +454,17 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	return m, nil
+}
+
+// updateOwner keys the footer's surface; closing the last one hands input back and runs the queue.
+func (m FSModel) updateOwner(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	res, cmd := m.host.update(msg)
+	m.pageTranscript(res.page)
+	if m.host.owner() != nil {
+		return m, cmd
+	}
+	m.textarea.Focus()
+	return m.drainQueue([]tea.Cmd{cmd})
 }
 
 // recallQueuedToInput pops the viewed session's most recent queued message back

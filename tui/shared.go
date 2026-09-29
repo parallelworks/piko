@@ -50,8 +50,6 @@ const (
 	stateSettings
 	stateLoadingPrompt // an MCP prompt command is being rendered server-side
 	stateLoadingSkills // /skills may scan or hash bundles; run it off the update loop
-	stateMCPSelect
-	stateHooksSelect
 	stateEffortSelect
 	// stateSwitchingSession covers /clear and a picker resume: both wait out
 	// the old conversation's writers and move the lease claim, so they run off
@@ -82,7 +80,7 @@ func stateHoldsFooter(s agentState) bool {
 func modalOpen(s agentState) bool {
 	switch s {
 	case stateModelSelect, stateAllocationSelect, stateLoadingModels, stateLoadingAllocations,
-		stateSettings, stateSessionSelect, stateMCPSelect, stateLoadingPrompt, stateLoadingSkills,
+		stateSettings, stateSessionSelect, stateLoadingPrompt, stateLoadingSkills,
 		stateEffortSelect, stateSwitchingSession:
 		return true
 	}
@@ -242,13 +240,8 @@ type AgentRunner interface {
 	// AppendInputHistory persists a submitted prompt for recall in later runs.
 	AppendInputHistory(text string)
 
-	// HookStatus returns the configured-hooks snapshot for the /hooks browser.
-	HookStatus() HooksStatus
-
-	// MCP server management for the /mcp browser.
-	MCPServers() []MCPServerInfo
-	ReconnectMCPServer(ctx context.Context, name string)
-	SetMCPServerEnabled(ctx context.Context, name string, enabled bool)
+	HooksService
+	MCPService
 	// MCPPromptCommands returns palette entries for connected servers' prompts.
 	MCPPromptCommands() []SlashCommandInfo
 	// ResolveMCPPrompt renders the MCP prompt behind /mcp__<server>__<prompt>
@@ -299,6 +292,18 @@ type AgentRunner interface {
 	// ClearSubagents stops every child subagent and forgets it, releasing the
 	// retained histories (used by /clear).
 	ClearSubagents(ctx context.Context)
+}
+
+// MCPService is the part of AgentRunner the /mcp browser drives.
+type MCPService interface {
+	MCPServers() []MCPServerInfo
+	ReconnectMCPServer(ctx context.Context, name string)
+	SetMCPServerEnabled(ctx context.Context, name string, enabled bool)
+}
+
+// HooksService is the part of AgentRunner the /hooks browser reads.
+type HooksService interface {
+	HookStatus() HooksStatus
 }
 
 // SubagentInfo describes one live child of the session root for the switcher.

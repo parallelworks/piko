@@ -14,10 +14,11 @@ type surface interface {
 	bindings() []key.Binding
 }
 
-// surfaceResult is what a surface asks of the host after an update.
+// surfaceResult is what a surface asks for: the host applies close and push, the root page.
 type surfaceResult struct {
 	close bool
 	push  surface
+	page  string // a pgup or pgdown the surface leaves to the transcript behind it
 }
 
 // identified surfaces come to the front when opened again instead of stacking twice.
@@ -49,11 +50,11 @@ func (h surfaceHost) budget(height int) int {
 	return max(3, height-7)
 }
 
-func (h *surfaceHost) update(msg tea.Msg) tea.Cmd {
+func (h *surfaceHost) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	s := h.owner()
 	res, cmd := s.update(msg)
 	h.apply(s, res)
-	return cmd
+	return res, cmd
 }
 
 func (h *surfaceHost) broadcast(msg tea.Msg) tea.Cmd {

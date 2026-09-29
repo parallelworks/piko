@@ -69,11 +69,8 @@ type FSModel struct {
 
 	sessionPicker *sessionPicker
 
-	mcp mcpBrowser
 	// mcpPromptGen invalidates a cancelled prompt fetch's late result
 	mcpPromptGen int
-
-	hooksMenu hooksBrowser
 
 	pendingPrompt promptSpec
 	pendingImages []ImageAttachment
@@ -298,12 +295,11 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return next, cmd
 	}
-	// A picker or modal state never delivers the button-release that ends a
-	// transcript drag, so drop an in-progress one on entry — otherwise the next
+	// A surface, picker or modal state never delivers the button-release that ends
+	// a transcript drag, so drop an in-progress one on entry — otherwise the next
 	// hover after returning to ready extends a phantom selection.
-	switch fm.state {
-	case stateReady, stateStreaming, stateToolExec, stateShellExec:
-	default:
+	live := fm.state == stateReady || fm.state == stateStreaming || fm.state == stateToolExec || fm.state == stateShellExec
+	if fm.host.owner() != nil || !live {
 		fm.selecting = false
 		fm.selShown = false
 	}
@@ -361,7 +357,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 }
 
 func (m FSModel) composerActive() bool {
-	return m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec
+	return m.host.owner() == nil && (m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec)
 }
 
 func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -416,7 +412,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case clipboardImageMsg:
-		if m.host.owner() != nil || !m.composerActive() {
+		if !m.composerActive() {
 			return m, nil
 		}
 		if notice := clipboardNotice(msg); notice != "" {
@@ -757,7 +753,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, readNextAgentEvent(s.events, msg.Session)
 
 	case idleNotifyMsg:
-		if msg.Gen == m.idleGen && m.state == stateReady {
+		if msg.Gen == m.idleGen && m.state == stateReady && m.host.owner() == nil {
 			m.agent.NotifyIdle()
 		}
 		return m, nil
@@ -1026,9 +1022,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case mcpRefreshMsg:
 		m.commands = mergeMCPPromptCommands(m.commands, m.agent.MCPPromptCommands())
-		if m.state == stateMCPSelect {
-			m.mcp.refresh(m.agent)
-		}
 		return m, nil
 
 	case mcpPromptResultMsg:
@@ -1509,7 +1502,7 @@ func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 	// continuation turn started here would race it onto an abandoned transcript.
 	blocked := root.events != nil || root.cancelTurn != nil ||
 		strings.TrimSpace(draft) != "" || m.state == stateSwitchingSession ||
-		(rootActive && m.state != stateReady)
+		m.host.owner() != nil || (rootActive && m.state != stateReady)
 	if blocked {
 		return m, m.scheduleAutoWake()
 	}
@@ -1571,6 +1564,9 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 // confirmTakeoverSafe reports whether a permission prompt may take the footer
 // right now without destroying an open modal's state.
 func (m FSModel) confirmTakeoverSafe() bool {
+	if m.host.owner() != nil {
+		return false
+	}
 	switch m.footerState() {
 	case stateReady, stateStreaming, stateToolExec:
 		return true
@@ -2155,7 +2151,7 @@ func (m *FSModel) relayout() {
 // freeze since they grow the footer as you type in stateReady, and the plan pane
 // freezes because it covers the transcript entirely.
 func (m FSModel) transcriptFrozen() bool {
-	if m.paletteActive() || m.atPickerActive() || m.emojiPickerActive() {
+	if m.host.owner() != nil || m.paletteActive() || m.atPickerActive() || m.emojiPickerActive() {
 		return true
 	}
 	switch m.footerState() {
@@ -2173,11 +2169,13 @@ func (m FSModel) contentWidth() int {
 	return max(m.width-2, 20)
 }
 
-func (m FSModel) lineW() int {
-	if m.width < 2 {
+func (m FSModel) lineW() int { return lineWidth(m.width) }
+
+func lineWidth(width int) int {
+	if width < 2 {
 		return 1
 	}
-	return m.width - 1
+	return width - 1
 }
 
 func (m *FSModel) releaseTurn() {
@@ -2543,16 +2541,14 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.state = stateSessionSelect
 			return m, nil
 		case cmdName == "mcp" && cmdArgs == "":
-			m.mcp.open(m.agent.MCPServers())
+			m.host.open(newMCPSurface(m.ctx, m.agent))
 			m.textarea.Blur()
-			m.state = stateMCPSelect
 			return m, nil
 		case cmdName == "hooks" && cmdArgs == "":
 			// Bare /hooks opens the read-only browser; trust|reload mutate config
 			// and stay on the slash-handler path below.
-			m.hooksMenu.open(m.agent.HookStatus())
+			m.host.open(newHooksSurface(m.agent))
 			m.textarea.Blur()
-			m.state = stateHooksSelect
 			return m, nil
 		case cmdName == "settings":
 			m.enterSettings()
@@ -2690,7 +2686,7 @@ func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 	var model tea.Model = m
 	for {
 		step, ok := model.(FSModel)
-		if !ok || step.state != stateReady || step.cur().turnInFlight() || len(step.cur().queued) == 0 {
+		if !ok || step.state != stateReady || step.host.owner() != nil || step.cur().turnInFlight() || len(step.cur().queued) == 0 {
 			break
 		}
 		next := step.cur().queued[0]

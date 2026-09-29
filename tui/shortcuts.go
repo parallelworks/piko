@@ -10,6 +10,8 @@ import (
 // pressing ? expands the full grid.
 const shortcutHint = "? for shortcuts"
 
+const exitArmedHint = "press ctrl+c again to exit"
+
 // shortcut is one key → action row in the ? shortcuts grid.
 type shortcut struct {
 	keys string

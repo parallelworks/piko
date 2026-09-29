@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
@@ -48,16 +49,16 @@ type MCPToolInfo struct {
 // mcpRefreshMsg re-reads MCP server state after an action (reconnect/disable).
 type mcpRefreshMsg struct{}
 
-func mcpReconnectCmd(ctx context.Context, agent AgentRunner, name string) tea.Cmd {
+func mcpReconnectCmd(ctx context.Context, svc MCPService, name string) tea.Cmd {
 	return func() tea.Msg {
-		agent.ReconnectMCPServer(ctx, name)
+		svc.ReconnectMCPServer(ctx, name)
 		return mcpRefreshMsg{}
 	}
 }
 
-func mcpSetEnabledCmd(ctx context.Context, agent AgentRunner, name string, enabled bool) tea.Cmd {
+func mcpSetEnabledCmd(ctx context.Context, svc MCPService, name string, enabled bool) tea.Cmd {
 	return func() tea.Msg {
-		agent.SetMCPServerEnabled(ctx, name, enabled)
+		svc.SetMCPServerEnabled(ctx, name, enabled)
 		return mcpRefreshMsg{}
 	}
 }
@@ -104,9 +105,10 @@ func confirmToolLabel(command, reason string) string {
 	return "Bash"
 }
 
-// mcpBrowser is the /mcp browser shared by the inline and full-screen TUIs.
-// Depths: 0 server list, 1 server detail + actions, 2 tool list, 3 tool detail.
-type mcpBrowser struct {
+// mcpSurface is the /mcp browser; depths 0-3 are the servers, a server, its tools and a tool.
+type mcpSurface struct {
+	ctx          context.Context
+	svc          MCPService
 	servers      []MCPServerInfo
 	serverCursor int
 	actionCursor int
@@ -114,18 +116,27 @@ type mcpBrowser struct {
 	depth        int
 }
 
-func (b *mcpBrowser) open(servers []MCPServerInfo) {
-	b.servers = servers
-	b.serverCursor, b.actionCursor, b.toolCursor, b.depth = 0, 0, 0, 0
+func newMCPSurface(ctx context.Context, svc MCPService) *mcpSurface {
+	return &mcpSurface{ctx: ctx, svc: svc, servers: svc.MCPServers()}
 }
 
-func (b *mcpBrowser) reset() {
-	b.open(nil)
+func (*mcpSurface) id() string { return "mcp" }
+
+func (*mcpSurface) bindings() []key.Binding { return browserKeys.all() }
+
+func (b *mcpSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		return b.handleKey(msg)
+	case mcpRefreshMsg, MCPStatusMsg:
+		b.refresh()
+	}
+	return surfaceResult{}, nil
 }
 
 // refresh re-reads server state after an action and clamps the cursors.
-func (b *mcpBrowser) refresh(agent AgentRunner) {
-	b.servers = agent.MCPServers()
+func (b *mcpSurface) refresh() {
+	b.servers = b.svc.MCPServers()
 	if b.serverCursor >= len(b.servers) {
 		b.serverCursor = max(0, len(b.servers)-1)
 	}
@@ -139,35 +150,19 @@ func (b *mcpBrowser) refresh(agent AgentRunner) {
 	}
 }
 
-// handleMCPSelectKey routes browser keys for the full-screen TUI.
-func (m FSModel) handleMCPSelectKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	// pgup/pgdn scroll the transcript behind the browser, matching the other pickers.
-	if m.pageTranscript(msg.String()) {
-		return m, nil
-	}
-	closed, cmd := m.mcp.handleKey(m.ctx, msg, m.agent)
-	if closed {
-		m.state = stateReady
-		m.textarea.Focus()
-		return m.drainQueue(nil)
-	}
-	return m, cmd
-}
-
-// handleKey drives the browser; closed reports it should be dismissed.
-func (b *mcpBrowser) handleKey(ctx context.Context, msg tea.KeyPressMsg, agent AgentRunner) (closed bool, cmd tea.Cmd) {
-	switch msg.String() {
-	case "esc", "left", "h":
+func (b *mcpSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
+	switch {
+	case key.Matches(msg, browserKeys.page):
+		return surfaceResult{page: msg.String()}, nil
+	case key.Matches(msg, browserKeys.back):
 		if b.depth > 0 {
 			b.depth--
-			return false, nil
+			return surfaceResult{}, nil
 		}
-		b.reset()
-		return true, nil
-	case "q":
-		b.reset()
-		return true, nil
-	case "up", "k":
+		return surfaceResult{close: true}, nil
+	case key.Matches(msg, browserKeys.close):
+		return surfaceResult{close: true}, nil
+	case key.Matches(msg, browserKeys.up):
 		switch b.depth {
 		case 0:
 			if b.serverCursor > 0 {
@@ -182,8 +177,7 @@ func (b *mcpBrowser) handleKey(ctx context.Context, msg tea.KeyPressMsg, agent A
 				b.toolCursor--
 			}
 		}
-		return false, nil
-	case "down", "j":
+	case key.Matches(msg, browserKeys.down):
 		switch b.depth {
 		case 0:
 			if b.serverCursor < len(b.servers)-1 {
@@ -198,27 +192,23 @@ func (b *mcpBrowser) handleKey(ctx context.Context, msg tea.KeyPressMsg, agent A
 				b.toolCursor++
 			}
 		}
-		return false, nil
-	case "enter", "right", "l":
+	case key.Matches(msg, browserKeys.open):
 		switch b.depth {
 		case 0:
 			b.actionCursor = 0
 			b.depth = 1
-			return false, nil
 		case 1:
-			return false, b.activateAction(ctx, agent)
+			return surfaceResult{}, b.activateAction()
 		case 2:
 			if len(b.currentTools()) > 0 {
 				b.depth = 3
 			}
-			return false, nil
 		}
-		return false, nil
 	}
-	return false, nil
+	return surfaceResult{}, nil
 }
 
-func (b *mcpBrowser) activateAction(ctx context.Context, agent AgentRunner) tea.Cmd {
+func (b *mcpSurface) activateAction() tea.Cmd {
 	s := b.current()
 	if s == nil {
 		return nil
@@ -237,27 +227,27 @@ func (b *mcpBrowser) activateAction(ctx context.Context, agent AgentRunner) tea.
 	case "Reconnect":
 		s.Connecting, s.Connected, s.Disabled, s.Err, s.Tools = true, false, false, "", nil
 		b.actionCursor = 0
-		return mcpReconnectCmd(ctx, agent, s.Name)
+		return mcpReconnectCmd(b.ctx, b.svc, s.Name)
 	case "Enable":
 		s.Connecting, s.Connected, s.Disabled, s.Err, s.Tools = true, false, false, "", nil
 		b.actionCursor = 0
-		return mcpSetEnabledCmd(ctx, agent, s.Name, true)
+		return mcpSetEnabledCmd(b.ctx, b.svc, s.Name, true)
 	case "Disable":
 		s.Connecting, s.Connected, s.Disabled, s.Err, s.Tools = false, false, true, "", nil
 		b.actionCursor = 0
-		return mcpSetEnabledCmd(ctx, agent, s.Name, false)
+		return mcpSetEnabledCmd(b.ctx, b.svc, s.Name, false)
 	}
 	return nil
 }
 
-func (b *mcpBrowser) current() *MCPServerInfo {
+func (b *mcpSurface) current() *MCPServerInfo {
 	if b.serverCursor < 0 || b.serverCursor >= len(b.servers) {
 		return nil
 	}
 	return &b.servers[b.serverCursor]
 }
 
-func (b *mcpBrowser) currentTools() []MCPToolInfo {
+func (b *mcpSurface) currentTools() []MCPToolInfo {
 	if s := b.current(); s != nil {
 		return s.Tools
 	}
@@ -265,7 +255,7 @@ func (b *mcpBrowser) currentTools() []MCPToolInfo {
 }
 
 // actions returns the action menu for a server.
-func (b *mcpBrowser) actions(s *MCPServerInfo) []string {
+func (b *mcpSurface) actions(s *MCPServerInfo) []string {
 	var a []string
 	if s.Connected && len(s.Tools) > 0 {
 		a = append(a, "View tools")
@@ -279,7 +269,7 @@ func (b *mcpBrowser) actions(s *MCPServerInfo) []string {
 	return a
 }
 
-func (b *mcpBrowser) hint() string {
+func (b *mcpSurface) hint() string {
 	switch b.depth {
 	case 0:
 		return "↑/↓ to navigate · Enter to open · Esc to close"
@@ -292,8 +282,13 @@ func (b *mcpBrowser) hint() string {
 	}
 }
 
-// view renders the browser at line width w.
-func (b *mcpBrowser) view(w int) string {
+// view leads with the menus' accent rule and clamps the body to leave the transcript room.
+func (b *mcpSurface) view(width, maxHeight int) string {
+	return panelRule(width) + "\n\n" + clampLines(b.body(lineWidth(width)), maxHeight) + "\n" + dimStyle.Render("  "+b.hint())
+}
+
+// body renders the browser at line width w.
+func (b *mcpSurface) body(w int) string {
 	if len(b.servers) == 0 {
 		return boldStyle.Render("MCP servers") + "\n\n" +
 			dimStyle.Render("  No MCP servers configured. Press esc to close.") + "\n"
@@ -310,7 +305,7 @@ func (b *mcpBrowser) view(w int) string {
 	}
 }
 
-func (b *mcpBrowser) serverListView(w int) string {
+func (b *mcpSurface) serverListView(w int) string {
 	var out strings.Builder
 	out.WriteString(boldStyle.Render("MCP servers"))
 	out.WriteString("\n\n")
@@ -335,7 +330,7 @@ func (b *mcpBrowser) serverListView(w int) string {
 }
 
 // serverDetailView shows a server's status and config, then its action menu.
-func (b *mcpBrowser) serverDetailView(w int) string {
+func (b *mcpSurface) serverDetailView(w int) string {
 	s := b.current()
 	if s == nil {
 		return ""
@@ -393,7 +388,7 @@ func mcpField(label, value string) string {
 	return "  " + boldStyle.Render(fmt.Sprintf("%-17s", label+":")) + value + "\n"
 }
 
-func (b *mcpBrowser) toolListView(w int) string {
+func (b *mcpSurface) toolListView(w int) string {
 	s := b.current()
 	if s == nil {
 		return ""
@@ -423,7 +418,7 @@ func (b *mcpBrowser) toolListView(w int) string {
 	return out.String()
 }
 
-func (b *mcpBrowser) toolDetailView(w int) string {
+func (b *mcpSurface) toolDetailView(w int) string {
 	s := b.current()
 	if s == nil || b.toolCursor >= len(s.Tools) {
 		return ""

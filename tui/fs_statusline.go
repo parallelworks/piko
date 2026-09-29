@@ -112,50 +112,7 @@ func (m FSModel) statusLine() string {
 	}
 	right := strings.Join(rightParts, "  ")
 
-	var left string
-	switch m.state {
-	case stateReady:
-		empty := strings.TrimSpace(m.textarea.Value()) == ""
-		switch {
-		case m.exitArmed:
-			left = "press ctrl+c again to exit"
-		// ctrl+c arms the exit in this state, and a draft gives esc to the
-		// two-press clear, so only an empty composer's esc reaches the child.
-		case m.viewedChildWorking() && empty:
-			left = m.workingHint("esc")
-		case empty:
-			left = shortcutHint
-		}
-	case stateStreaming, stateToolExec:
-		left = m.workingHint("ctrl+c")
-	case stateShellExec:
-		left = "esc: interrupt"
-	case stateModelSelect, stateAllocationSelect, stateSessionSelect, stateSettings, stateEffortSelect:
-		left = "" // these menus render their key hint under the panel, not here
-	case stateLoadingAllocations:
-		left = "fetching allocations..."
-	case stateLoadingModels:
-		left = "fetching models..."
-	case stateLoadingSkills:
-		left = "updating skills..."
-	case stateSwitchingSession:
-		left = "switching session..."
-	case stateAskUser:
-		switch {
-		case m.askFeedback:
-			left = "enter: submit · esc: deny without feedback"
-		case m.askOther && len(m.askOptions) > 0:
-			left = "enter: submit · esc: back"
-		case m.askOther:
-			left = "enter: submit · esc: interrupt"
-		case m.askMultiSelect:
-			left = "↑/↓ move · space toggle · enter confirm · esc interrupt"
-		default:
-			left = "↑/↓ move · enter select · esc interrupt"
-		}
-	case stateConfirm:
-		left = "" // the key hint renders under the prompt, not in the status line
-	}
+	left := m.statusHint()
 
 	// One row only: effortWashedStatusLine repaints this rune by rune, so a wrap would skew the curtain.
 	gap := m.lineW() - lipgloss.Width(left) - lipgloss.Width(right)
@@ -165,4 +122,59 @@ func (m FSModel) statusLine() string {
 		gap = m.lineW() - lipgloss.Width(right)
 	}
 	return statusBarStyle.Render(left + strings.Repeat(" ", gap) + right)
+}
+
+// statusHint is the status line's left side: the key hint for what the footer shows.
+func (m FSModel) statusHint() string {
+	// A surface renders its own key hint; only an armed exit needs saying here.
+	if m.host.owner() != nil {
+		if m.exitArmed {
+			return exitArmedHint
+		}
+		return ""
+	}
+	switch m.state {
+	case stateReady:
+		empty := strings.TrimSpace(m.textarea.Value()) == ""
+		switch {
+		case m.exitArmed:
+			return exitArmedHint
+		// ctrl+c arms the exit in this state, and a draft gives esc to the
+		// two-press clear, so only an empty composer's esc reaches the child.
+		case m.viewedChildWorking() && empty:
+			return m.workingHint("esc")
+		case empty:
+			return shortcutHint
+		}
+	case stateStreaming, stateToolExec:
+		return m.workingHint("ctrl+c")
+	case stateShellExec:
+		return "esc: interrupt"
+	case stateModelSelect, stateAllocationSelect, stateSessionSelect, stateSettings, stateEffortSelect:
+		return "" // these menus render their key hint under the panel, not here
+	case stateLoadingAllocations:
+		return "fetching allocations..."
+	case stateLoadingModels:
+		return "fetching models..."
+	case stateLoadingSkills:
+		return "updating skills..."
+	case stateSwitchingSession:
+		return "switching session..."
+	case stateAskUser:
+		switch {
+		case m.askFeedback:
+			return "enter: submit · esc: deny without feedback"
+		case m.askOther && len(m.askOptions) > 0:
+			return "enter: submit · esc: back"
+		case m.askOther:
+			return "enter: submit · esc: interrupt"
+		case m.askMultiSelect:
+			return "↑/↓ move · space toggle · enter confirm · esc interrupt"
+		default:
+			return "↑/↓ move · enter select · esc interrupt"
+		}
+	case stateConfirm:
+		return "" // the key hint renders under the prompt, not in the status line
+	}
+	return ""
 }

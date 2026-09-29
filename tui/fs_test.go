@@ -44,8 +44,7 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 	for _, st := range []agentState{
 		stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser,
 		stateConfirm, stateLoadingAllocations, stateModelSelect, stateSessionSelect,
-		stateMCPSelect, stateLoadingSkills,
-		stateHooksSelect,
+		stateLoadingSkills,
 		stateSettings, stateEffortSelect,
 	} {
 		m.state = st

@@ -108,6 +108,7 @@ type stubAgent struct {
 	subagentsByID   map[string]AgentRunner // returned by Subagent
 	subagentInfos   []SubagentInfo         // returned by Subagents
 	pendingWork     bool                   // returned by PendingSubagentWork
+	idleNotified    int                    // NotifyIdle calls
 	username        string                 // returned by Username/FetchUsername
 	turnPrompts     []string               // captures RunTurnStreaming prompts
 	subDisabled     bool                   // subagent /settings state
@@ -247,7 +248,7 @@ func (s *stubAgent) PlanCommand(args string) (PlanResult, error) {
 	s.planArgs = append(s.planArgs, args)
 	return s.planResult, s.planErr
 }
-func (s *stubAgent) NotifyIdle()                              {}
+func (s *stubAgent) NotifyIdle()                              { s.idleNotified++ }
 func (s *stubAgent) AttributionEnabled() bool                 { return s.attribution }
 func (s *stubAgent) SetAttribution(_ context.Context, v bool) { s.attribution = v }
 func (s *stubAgent) AutoScrollEnabled() bool                  { return !s.autoScrollDisabled }

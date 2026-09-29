@@ -99,17 +99,6 @@ func (m FSModel) footerView() (string, int) {
 		if m.sessionPicker != nil {
 			b.WriteString(m.sessionPicker.view(m.width, m.height))
 		}
-	case stateMCPSelect:
-		// Lead with the accent rule so the panel reads like the other footer menus.
-		// Clamp the body so a tall view (long tool list/detail) leaves the transcript some room.
-		b.WriteString(panelRule(m.width) + "\n\n")
-		b.WriteString(clampLines(m.mcp.view(m.lineW()), max(3, m.height-7)) + "\n")
-		b.WriteString(dimStyle.Render("  "+m.mcp.hint()) + "\n")
-	case stateHooksSelect:
-		b.WriteString(panelRule(m.width) + "\n\n")
-		// The event list self-windows; the clamp only guards the taller detail views.
-		b.WriteString(clampLines(m.hooksMenu.view(m.lineW(), hooksListBudget(m.height)), hooksListBudget(m.height)) + "\n")
-		b.WriteString(dimStyle.Render("  "+m.hooksMenu.hint()) + "\n")
 	case stateSettings:
 		b.WriteString(m.settingsView(m.width, m.height))
 	case stateEffortSelect:

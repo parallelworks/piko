@@ -74,7 +74,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 		// Pickers report motion so hover highlights the row under the cursor and a
 		// wheel over the list scrolls its window.
 		mode = tea.MouseModeAllMotion
-	case stateMCPSelect, stateHooksSelect, stateConfirm, stateEffortSelect, statePlanApprove:
+	case stateConfirm, stateEffortSelect, statePlanApprove:
 		// Overlays report the wheel so it scrolls the transcript behind them, but no
 		// drag motion, so their own keys and native select aren't fought over.
 		// The permission dialog is deliberately in this group: approving is a
