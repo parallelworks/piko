@@ -2697,6 +2697,70 @@ func TestRehydratedForkKeepsForkGuard(t *testing.T) {
 	}
 }
 
+func TestOnlyTheRootIsOfferedAskUserQuestion(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	ws := t.TempDir()
+	parentId := NewSessionId()
+	deny := func(string, string) (bool, string) { return false, "" }
+	ask := func(context.Context, string, string, bool, []tui.AskOption) (tui.AskAnswer, error) {
+		return tui.AskAnswer{}, nil
+	}
+
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: ws, Mode: permissions.ModeAcceptEdits, SessionId: parentId,
+	})
+	parent.modelMetadataLoaded = true
+	if parent.hasTool("AskUserQuestion") {
+		t.Error("an agent with nothing to answer its questions is offered AskUserQuestion")
+	}
+	parent.SetInteractiveCallbacks(deny, ask, nil)
+	if !parent.hasTool("AskUserQuestion") {
+		t.Fatal("the root lacks AskUserQuestion once it can ask the user")
+	}
+	if _, err := parent.RunTurn(t.Context(), "hello"); err != nil {
+		t.Fatal(err)
+	}
+	children := []SubagentRequest{
+		{ID: "task-1", Description: "probe", Prompt: "look around"},
+		{ID: "task-2", Description: "fork", Type: "fork", Prompt: "continue"},
+	}
+	for _, req := range children {
+		if _, _, err := parent.runSubagent(t.Context(), req); err != nil {
+			t.Fatal(err)
+		}
+		if parent.subagents[req.ID].hasTool("AskUserQuestion") {
+			t.Errorf("spawned %s is offered AskUserQuestion", req.Description)
+		}
+	}
+
+	fresh := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: ws, Mode: permissions.ModeAcceptEdits,
+	})
+	fresh.modelMetadataLoaded = true
+	fresh.SetInteractiveCallbacks(deny, ask, nil)
+	session, msgs, acts, err := LoadSession(parentId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh.ResumeLoadedSession(t.Context(), session, msgs, acts)
+	for _, req := range children {
+		child := fresh.subagents[req.ID]
+		if child == nil {
+			t.Fatalf("%s not revived on session resume", req.Description)
+		}
+		if child.hasTool("AskUserQuestion") {
+			t.Errorf("revived %s is offered AskUserQuestion", req.Description)
+		}
+	}
+}
+
 func TestBumpSubagentSeqNeverLowersOrReissues(t *testing.T) {
 	bumpSubagentSeq("task-900000")
 	if got := subagentSeq.Load(); got < 900000 {

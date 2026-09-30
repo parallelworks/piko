@@ -141,7 +141,9 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	r.register(&EditFileTool{workspace: cfg.Workspace, access: r.access})
 	r.register(&GlobTool{workspace: cfg.Workspace, access: r.access})
 	r.register(&GrepTool{workspace: cfg.Workspace, access: r.access})
-	r.register(&AskUserTool{askUser: cfg.AskUser})
+	if cfg.AskUser != nil {
+		r.register(&AskUserTool{askUser: cfg.AskUser})
+	}
 	if cfg.SavePlan != nil {
 		r.register(&ExitPlanModeTool{engine: cfg.Engine, approve: cfg.ApprovePlan, savePlan: cfg.SavePlan})
 	}
