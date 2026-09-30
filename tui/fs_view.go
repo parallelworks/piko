@@ -23,8 +23,7 @@ func (m FSModel) View() tea.View {
 			content = sticky
 		}
 	}
-	// relayout renders the footer each frame; fall back only on the first paint
-	// before any relayout has run.
+	// relayout caches the footer each frame; render it here only for the first paint.
 	footer := m.footerCache
 	if footer == "" {
 		footer, _ = m.footerView()
@@ -32,9 +31,7 @@ func (m FSModel) View() tea.View {
 	if footer != "" {
 		content += "\n" + footer
 	}
-	// Guard against any single line exceeding the width, which corrupts the grid.
-	// A line exactly equal to the width fits the alt-screen grid, so cap at the
-	// full width to let the input rules span edge to edge.
+	// A line wider than the grid corrupts it; one exactly as wide fits, for edge-to-edge rules.
 	w := max(m.width, 1)
 	lines := strings.Split(content, "\n")
 	for i, ln := range lines {
@@ -48,21 +45,16 @@ func (m FSModel) View() tea.View {
 	return v
 }
 
-// windowTitle: a tab is too narrow to carry both, so a label replaces the name.
-// ansi.SetWindowTitle concatenates into an OSC string without escaping, so a
-// control character in the label would close the sequence early and let the
-// rest reach the terminal.
+// windowTitle: a tab is too narrow for both, so a session label replaces the name.
 func (m FSModel) windowTitle() string {
+	// SetWindowTitle does not escape, so a control byte would end the OSC early and leak the rest.
 	if label := sanitizeLabel(m.agent.SessionLabel()); label != "" {
 		return label
 	}
 	return "pw code"
 }
 
-// progressBar drives the terminal's own progress bar (OSC 9;4) while anything
-// runs, so the terminal paints the working indicator across the top of its
-// window, over the padding and the scrollbar that the character grid a TUI
-// draws into can never reach. Terminals without the sequence ignore it.
+// progressBar drives the terminal's OSC 9;4 bar while busy; terminals without it ignore it.
 func (m FSModel) progressBar() *tea.ProgressBar {
 	if !m.busy() {
 		return tea.NewProgressBar(tea.ProgressBarNone, 0)
@@ -70,9 +62,7 @@ func (m FSModel) progressBar() *tea.ProgressBar {
 	return tea.NewProgressBar(tea.ProgressBarIndeterminate, 0)
 }
 
-// footerView renders everything below the transcript viewport: pickers, the
-// input box, the permission indicator, and the status line. The returned int is
-// the input box's footer-relative line offset (-1 when not drawn), for relayout.
+// footerView also returns the input box's footer-relative row, or -1 when it is not drawn.
 func (m FSModel) footerView() (string, int) {
 	if s := m.host.owner(); s != nil {
 		return s.view(m.width, m.host.budget(m.height)) + "\n" + m.statusLineView(), -1
@@ -95,10 +85,6 @@ func (m FSModel) footerView() (string, int) {
 		b.WriteString(m.modelSelectView())
 	case stateAllocationSelect:
 		b.WriteString(m.allocationSelectView())
-	case stateSessionSelect:
-		if m.sessionPicker != nil {
-			b.WriteString(m.sessionPicker.view(m.width, m.height))
-		}
 	case stateSettings:
 		b.WriteString(m.settingsView(m.width, m.height))
 	case stateEffortSelect:
@@ -129,8 +115,7 @@ func (m FSModel) footerView() (string, int) {
 		if m.clearArmed {
 			b.WriteString(escAgainHintView(m.width) + "\n")
 		}
-		// Below the jump pill, which the hit test pins to footer line 0, and above
-		// inputTop, which is what keeps the composer's row math right for free.
+		// After the jump pill, which hit tests pin to footer line 0; before inputTop, for row math.
 		if row := m.goalIndicatorRow(m.width); row != "" {
 			b.WriteString(row + "\n")
 		}
@@ -176,8 +161,7 @@ func (m FSModel) statusLineView() string {
 
 const jumpPillLabel = " Jump to bottom (ctrl+end) ↓ "
 
-// scrolledUp reports whether the transcript has left the tail, which shows the
-// jump-to-bottom pill.
+// scrolledUp reports whether the view left the tail, which shows the jump-to-bottom pill.
 func (m FSModel) scrolledUp() bool {
 	return !m.follow && !m.vp.AtBottom()
 }
@@ -186,10 +170,7 @@ func (m FSModel) activityVisible() bool {
 	return m.state == stateStreaming || m.state == stateToolExec || m.viewedChildWorking()
 }
 
-// stickyHeader returns the line to pin at the top of the transcript and the
-// content-line index where its message begins (for click-to-scroll). The pin is
-// the user message anchoring the top of the view; it returns ("", -1) at the top
-// of the transcript or while that message is still on screen.
+// stickyHeader returns the user message to pin over the view and the content line it starts on.
 func (m FSModel) stickyHeader() (line string, anchor int) {
 	off := m.vp.YOffset()
 	owners := m.lineOwner
@@ -197,8 +178,7 @@ func (m FSModel) stickyHeader() (line string, anchor int) {
 		return "", -1
 	}
 	items := m.cur().items
-	// Pin the anchoring message only once its whole block is above the fold;
-	// while any of its rows shows, its identity is on screen and no pin is due.
+	// No pin while any row of the anchoring message is still on screen.
 	for i := min(off, len(owners)-1); i >= 0; i-- {
 		owner := owners[i]
 		if owner < 0 || owner >= len(items) {
@@ -233,8 +213,7 @@ func (m FSModel) jumpPillPad() int {
 	return max((m.lineW()-lipgloss.Width(jumpPillLabel))/2, 0)
 }
 
-// fsPickerRows caps how many rows a footer picker shows so the transcript above
-// keeps some space.
+// fsPickerRows caps a footer picker's rows so the transcript above keeps some space.
 func (m FSModel) fsPickerRows() int {
 	return pickerRowBudget(m.height, 10)
 }
@@ -247,10 +226,7 @@ type searchPickerChrome struct {
 	hint        string
 }
 
-// searchPickerView renders the shared chrome for a search-box list picker: the
-// accent rule, the title line, the full-width search box, the windowed rows (or
-// the pre-rendered empty-state line when the list is empty), and an optional
-// hint. renderHeader may be nil for a flat list.
+// searchPickerView renders a search-box list picker; renderHeader may be nil for a flat list.
 func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, empty string, renderItem func(itemIdx int, selected bool) string, renderHeader func(h string) string) string {
 	var b strings.Builder
 	b.WriteString(panelRule(width) + "\n\n")
@@ -271,8 +247,7 @@ func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, e
 	return b.String()
 }
 
-// modelHint advertises mouse interactions only when capture is actually on
-// (PW_CODE_MOUSE=0 disables it).
+// modelHint advertises mouse interactions only while clicks are actually captured.
 func modelHint(mouse bool) string {
 	if mouse {
 		return "type to filter · ↑/↓ or scroll move · click or enter select · ctrl+r refresh · esc close"
@@ -327,20 +302,16 @@ const confirmHint = "↑/↓ navigate · enter select · esc deny"
 
 const confirmTitle = "Permission approval required"
 
-// confirmLabelWidth is the column Reason/Command values start at, so wrapped
-// lines hang under the value.
+// confirmLabelWidth is where Reason and Command values start, so wrapped lines hang under them.
 const confirmLabelWidth = 16
 
-// confirmChromeLines is what the panel costs beyond its rows: a line of
-// transcript, the rule, a blank, the title, the hint, and the status line.
+// confirmChromeLines: one transcript line, the rule, a blank, title, hint and status line.
 const confirmChromeLines = 6
 
-// confirmReasonLines caps the reason, which a model-authored path can grow as
-// freely as the command, so that the command keeps a height budget to spend.
+// confirmReasonLines caps a reason a model-authored path can grow, so the command keeps height.
 const confirmReasonLines = 4
 
-// confirmView keeps the whole prompt in one footer panel so transcript content
-// can't wedge between its details and its options.
+// confirmView is one footer panel so transcript content cannot wedge between details and options.
 func (m FSModel) confirmView(width, height int) string {
 	command := m.confirm.command
 	if _, target, ok := serverapi.SplitFileConfirm(command, m.confirm.reason); ok {
@@ -351,10 +322,8 @@ func (m FSModel) confirmView(width, height int) string {
 	if m.confirm.agent != "" {
 		head.WriteString(dimStyle.Render("  Agent         ") + sanitizeLabel(m.confirm.agent) + "\n")
 	}
-	// The mode shown must be the REQUESTING agent's (a child may be clamped
-	// tighter than the viewed window), not the window the dialog happens to
-	// cover. The request carries it, since the child's session row may not
-	// have materialized yet.
+	// Show the requesting agent's mode, which a child may clamp tighter than the viewed window's.
+	// The request carries it because the child's session row may not exist yet.
 	mode := m.confirm.mode
 	if mode == "" {
 		mode = m.agent.PermissionModeString()
@@ -380,8 +349,7 @@ func (m FSModel) confirmView(width, height int) string {
 		}
 	}
 
-	// The command is the last unbounded part, so it is what gives way when the
-	// panel would outgrow the terminal and corrupt the frame.
+	// The command is the only unbounded part, so it gives way before the panel overflows.
 	rows := confirmChromeLines + strings.Count(head.String(), "\n") + strings.Count(tail.String(), "\n")
 	shown := clampLines(wrapPanelText(sanitizePanelText(command), width, confirmLabelWidth), max(height-rows, 2))
 
@@ -420,10 +388,7 @@ func (m FSModel) fsAskModalView() string {
 	return renderAskPrompt(m.askHeader, m.askQuestion, m.askOptions, m.askMultiSelect, m.askPicker.cursor, m.askSelected, m.askOther, m.inputView(), m.width)
 }
 
-// askFirstRowY is the screen row of the first ask option. renderAskPrompt writes
-// a full-width rule, a blank, the wrapped header, a blank, the wrapped bold
-// question, and a blank before the options — so both the header and the question
-// can span several lines and the offset must track their wrapped heights.
+// askFirstRowY tracks renderAskPrompt: a rule, three blanks, and the wrapped header and question.
 func (m FSModel) askFirstRowY() int {
 	header := m.askHeader
 	if header == "" {
@@ -444,16 +409,13 @@ func (m FSModel) searchBarView() string {
 	return slashCmdStyle.Render("search: ") + m.searchQuery + dimStyle.Render(pos+"  ↑/↓ next · esc close") + "\n"
 }
 
-// A queued message is styled like the sent one it becomes, so the indent is
-// the only thing marking it as still waiting.
+// queuedIndent is all that marks a queued message as waiting; it is styled like the sent one.
 const queuedIndent = "  "
 
-// The queue renders above the composer while the turn streams above it, so a
-// pasted wall of text would push the running turn off screen; ↑ recalls it whole.
+// queuedPreviewRows stops a pasted wall of text pushing the turn off screen; ↑ recalls it whole.
 const queuedPreviewRows = 6
 
-// activityLineVisible reports whether an activity line heads the tail, whether
-// it names the turn or a `!` shell command.
+// activityLineVisible covers both the turn's activity line and a running `!` command's.
 func (m FSModel) activityLineVisible() bool {
 	return m.activityVisible() || m.state == stateShellExec
 }
@@ -462,11 +424,7 @@ func (m FSModel) tailVisible() bool {
 	return m.activityLineVisible() || len(m.cur().queued) > 0 || m.todosVisible()
 }
 
-// tailLines renders the activity line, the plan, and the queue at the end of
-// the transcript. They are content lines owned by no transcriptItem, so none of
-// them can enter the conversation, take a tool ordinal, or pin as a header.
-// While the itemRows above leave room the tail hangs from the bottom of the
-// viewport; once they don't it follows the last item and scrolls away with it.
+// tailLines' rows have no owning item, so none can enter history, take an ordinal or pin.
 func (m FSModel) tailLines(width, itemRows int) []string {
 	if !m.tailVisible() {
 		return nil
@@ -500,21 +458,20 @@ func (m FSModel) tailLines(width, itemRows int) []string {
 		}
 		out = append(out, block...)
 	}
+	// Hang from the viewport's bottom while the items leave room; otherwise follow the last item.
 	if gap := m.vp.Height() - itemRows - len(out); gap > 0 {
 		out = append(make([]string, gap), out...)
 	}
 	return out
 }
 
-// switcherRow is one rendered line of the agent switcher: a session, or the
-// summary standing in for the idle rows folded behind it.
+// switcherRow is a session's line, or the summary standing in for the idle rows folded behind it.
 type switcherRow struct {
 	session int // index into m.sessions; -1 for the summary row
 	folded  int // sessions the summary row stands for
 }
 
-// switcherRows: switcherCursor indexes THIS slice, not m.sessions, so no key
-// can address an off-screen row.
+// switcherCursor indexes switcherRows, not m.sessions, so no key can address an off-screen row.
 func (m FSModel) switcherRows() []switcherRow {
 	keep := m.idleRowsKept()
 	rows := make([]switcherRow, 0, len(m.sessions)+1)
@@ -532,9 +489,8 @@ func (m FSModel) switcherRows() []switcherRow {
 	if len(folded) == 0 {
 		return rows
 	}
-	// Folded rows are the oldest finishers, so in spawn order they would sit
-	// above everything they summarize; both the line and its contents go last
-	// instead, which also makes expanding an in-place swap that moves no row.
+	// Folded rows and their summary go last, not in spawn order where they would sit above it,
+	// so expanding swaps in place and moves no other row.
 	if !m.idleRowsExpanded {
 		return append(rows, switcherRow{session: -1, folded: len(folded)})
 	}
@@ -544,8 +500,7 @@ func (m FSModel) switcherRows() []switcherRow {
 	return rows
 }
 
-// idleRowsKept keeps the newest finishers, whose Done summary is the one still
-// worth reading.
+// idleRowsKept keeps the newest finishers, whose Done summary is still worth reading.
 func (m FSModel) idleRowsKept() map[int]bool {
 	idle := m.idleRowIndexes()
 	keep := make(map[int]bool, len(idle))
@@ -574,14 +529,12 @@ func (m FSModel) idleRowIndexes() []int {
 	return idle
 }
 
-// foldSavesALine is the single fold threshold: collapsing one row behind a
-// summary row trades a line for a line, so the surplus has to be at least two.
+// foldSavesALine: folding one row behind a summary trades a line for a line, so it takes two.
 func foldSavesALine(idle int) bool { return idle > idleRowsShown+1 }
 
 func (m FSModel) foldable() bool { return foldSavesALine(len(m.idleRowIndexes())) }
 
-// switcherVisible goes false once every child is evicted, and the switcher then
-// stops drawing rather than leaving a lone root row behind.
+// switcherVisible hides a switcher that would show only the root row.
 func (m FSModel) switcherVisible() bool { return len(m.switcherRows()) > 1 }
 
 // summaryAnchor stands for the summary row; no session id can collide with it.
@@ -599,8 +552,7 @@ func (m *FSModel) setSwitcherAnchor(rows []switcherRow) {
 	}
 }
 
-// reanchorSwitcherCursor points the caret back at its agent after rows change,
-// handing it to the summary row when that agent folded away.
+// reanchorSwitcherCursor keeps the caret on its agent, or on the summary once it folds.
 func (m *FSModel) reanchorSwitcherCursor() {
 	rows := m.switcherRows()
 	if len(rows) == 0 {
@@ -621,23 +573,20 @@ func (m *FSModel) reanchorSwitcherCursor() {
 			return
 		}
 	}
-	// Only a folded agent is behind the summary; an evicted one is still in
-	// sessionByID but is not represented by any row.
+	// An evicted agent stays in sessionByID with no row; only a folded one maps to the summary.
 	if s := m.sessionByID[m.switcherAnchor]; summary >= 0 && s != nil && !s.hidden {
 		m.switcherCursor = summary
 		return
 	}
-	// The anchored agent is gone for good. Re-take the anchor from wherever the
-	// caret lands, so a later rerun of that id cannot teleport the caret back —
-	// but only while browsing, since outside the list the anchor names nothing.
+	// The agent is gone: re-anchor where the caret lands so a rerun of that id cannot teleport it
+	// back. Only while browsing; outside the list the anchor names nothing.
 	m.switcherCursor = min(m.switcherCursor, len(rows)-1)
 	if m.inAgentList {
 		m.setSwitcherAnchor(rows)
 	}
 }
 
-// rowIndexOf falls back to the root row; the viewed session is never evictable,
-// so that is unreachable for m.active.
+// rowIndexOf falls back to the root row, never for m.active: the viewed session is never evictable.
 func rowIndexOf(entries []switcherRow, session int) int {
 	for i, r := range entries {
 		if r.session == session {
@@ -647,11 +596,7 @@ func rowIndexOf(entries []switcherRow, session int) int {
 	return 0
 }
 
-// switcherView renders the agent switcher below the input: the root/main agent
-// plus every subagent. `●` marks the agent you are currently inside (the active
-// window), only ever emphasizing that row. While the list is focused (via ↓), a
-// `›` caret marks the browse cursor — moving it does NOT switch windows until
-// Enter, so the caret and the ● are distinct.
+// switcherView: ● marks the viewed agent, and the › browse caret switches only on enter.
 func (m FSModel) switcherView() string {
 	entries := m.switcherRows()
 	rows := make([]string, 0, len(entries))
@@ -661,16 +606,13 @@ func (m FSModel) switcherView() string {
 			caret = boldStyle.Render("›")
 		}
 		if r.session < 0 {
-			// "…" rather than the agents' ○, and counted as "more" against the idle
-			// rows still listed above, so it cannot read as another agent row.
+			// "…" and a "more" count, not ○, so the summary cannot read as an agent row.
 			rows = append(rows, " "+caret+" "+dimStyle.Render("… "+plural(r.folded, "more idle agent")))
 			continue
 		}
 		rows = append(rows, m.switcherSessionRow(r.session, caret))
 	}
-	// Windowed like the pickers: rows accumulate for every child until they fold
-	// or are dismissed, and an unbounded footer would push the status line (and
-	// the frame bottom) off-screen.
+	// Windowed like the pickers: an unbounded footer would push the status line off screen.
 	var b strings.Builder
 	maxRows := pickerRowBudget(m.height, 12)
 	start := 0
@@ -695,8 +637,7 @@ func (m FSModel) switcherView() string {
 	return b.String()
 }
 
-// switcherHint variants must fit 80 columns including the indent: View
-// truncates at m.width, and the longest is already exactly that wide.
+// switcherHint variants must fit 80 columns with the indent (View truncates); the longest is 80.
 func (m FSModel) switcherHint(entries []switcherRow) string {
 	if !m.inAgentList {
 		return "↓ for agents"
@@ -705,8 +646,7 @@ func (m FSModel) switcherHint(entries []switcherRow) string {
 		return "↑/↓ select · enter expand · esc input · ctrl+x stop & clear all"
 	}
 	if m.idleRowsExpanded && m.foldable() {
-		// Drops "↑/↓ select" rather than shortening a shared label: the same key
-		// must not read differently between variants.
+		// Drops "↑/↓ select" to fit: a shared label must read the same in every variant.
 		return "enter view · esc collapse · x stop/dismiss · ctrl+x stop & clear all"
 	}
 	return "↑/↓ select · enter view · esc input · x stop/dismiss · ctrl+x stop & clear all"
@@ -729,7 +669,7 @@ func (m FSModel) switcherSessionRow(i int, caret string) string {
 	}
 	name := s.name
 	if i == m.active {
-		name = boldStyle.Render(name) // only the window we're inside is emphasized
+		name = boldStyle.Render(name)
 	} else {
 		name = toolNameStyle.Render(name)
 	}
@@ -747,8 +687,7 @@ func (m FSModel) switcherSessionRow(i int, caret string) string {
 	return row
 }
 
-// runningDot marks a working agent in the switcher; reduce motion swaps the
-// animated spinner for the static glyph the activity line uses.
+// runningDot uses the activity line's static glyph under reduce motion.
 func (m FSModel) runningDot() string {
 	if m.reduceMotion {
 		return staticActivityGlyph
@@ -822,11 +761,10 @@ func (m FSModel) inputAgent() *agentSession {
 	return nil
 }
 
-// highlightInputSelection paints the active selection onto the rendered textarea
-// rows. The selText re-match drops a stale highlight once the input is edited
-// (skipped mid-drag, before selText is set) — the transcript's stale-guard.
+// highlightInputSelection paints the selection onto the rendered textarea rows.
 func (m FSModel) highlightInputSelection(body string) string {
 	a, b := orderCells(m.selAnchor, m.selCursor)
+	// An edit since selecting makes the highlight stale; mid-drag selText is not set yet.
 	if !m.selecting && selectionTextLines(m.inputContentLines(), a, b) != m.selText {
 		return body
 	}

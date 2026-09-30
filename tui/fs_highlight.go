@@ -14,14 +14,7 @@ const (
 	slashCmdOn  = "\x1b[94m" // slash command name, the palette's color 12
 )
 
-// highlightRanges paints the given display-column ranges of a styled line with
-// the `on` SGR (reverse video or underline). Inside a range the line's own
-// styling is reset and suppressed so a span with its own colors (inline code, a
-// diff line) is marked the same as surrounding text instead of showing a
-// mismatched block. The pre-range styling is tracked and restored when the range
-// ends, and escape sequences outside ranges (plus OSC 8 links everywhere) are
-// preserved. keepInner instead writes the range's own sequences through and
-// re-applies `on` after each, so a caret anywhere in it keeps its reverse video.
+// highlightRanges flattens a range's own styling to mark it evenly; keepInner keeps it for a caret.
 func highlightRanges(styled string, ranges [][2]int, on string, keepInner bool) string {
 	if len(ranges) == 0 {
 		return styled
@@ -86,8 +79,7 @@ func highlightRanges(styled string, ranges [][2]int, on string, keepInner bool) 
 	return b.String()
 }
 
-// paintBackground fills behind a styled line, keeping its own colors — unlike
-// highlightRanges, which flattens them to mark a span.
+// paintBackground keeps the line's own colors, unlike highlightRanges, which flattens them.
 func paintBackground(styled, bg string, width int) string {
 	if pad := width - ansi.StringWidth(styled); pad > 0 {
 		styled += strings.Repeat(" ", pad)
@@ -100,8 +92,7 @@ func paintBackground(styled, bg string, width int) string {
 			n := escLen(styled[i:])
 			seq := styled[i : i+n]
 			b.WriteString(seq)
-			// lipgloss writes the short "\x1b[m" reset, which a search for
-			// "\x1b[0m" misses.
+			// lipgloss writes the short "\x1b[m" reset, which a "\x1b[0m" search misses.
 			if isSGR(seq) && isResetSGR(seq) {
 				b.WriteString(bg)
 			}
@@ -115,9 +106,7 @@ func paintBackground(styled, bg string, width int) string {
 	return b.String()
 }
 
-// paintSelection reverse-videos the selection between a and b onto styled lines in
-// place. colOff shifts columns past a prompt prefix (0 for the transcript,
-// inputPromptWidth for the input box); widthAt gives each row's width to bound it.
+// paintSelection's colOff skips a prompt prefix: 0 for the transcript, inputPromptWidth for input.
 func paintSelection(lines []string, a, b cell, colOff int, widthAt func(row int) int) {
 	a, b = orderCells(a, b)
 	for row := max(a.row, 0); row <= b.row && row < len(lines); row++ {
@@ -151,9 +140,7 @@ func colInRanges(col int, ranges [][2]int) bool {
 	return false
 }
 
-// escLen returns the byte length of the ANSI escape sequence at the start of s
-// (which must begin with ESC): a CSI (ends in @-~), an OSC (ends in BEL or ST),
-// or a bare two-byte escape.
+// escLen is the byte length of the escape sequence at the start of s, which must begin with ESC.
 func escLen(s string) int {
 	if len(s) < 2 {
 		return len(s)
@@ -186,8 +173,7 @@ func escLen(s string) int {
 	}
 }
 
-// matchRanges returns the display-column ranges of every case-insensitive
-// occurrence of query in plain (which must be ANSI-free).
+// matchRanges needs ANSI-free plain text and an already-lowercased query.
 func matchRanges(plain, lowerQuery string) [][2]int {
 	if lowerQuery == "" {
 		return nil
@@ -202,8 +188,7 @@ func matchRanges(plain, lowerQuery string) [][2]int {
 		}
 		bs := from + idx
 		be := bs + len(lowerQuery)
-		// Measure display columns from the lowercased string: ToLower can change
-		// a rune's byte length, so bs/be are only valid offsets into `lower`.
+		// ToLower can change a rune's byte length, so bs/be index only into lower.
 		cs := ansi.StringWidth(lower[:bs])
 		ce := cs + ansi.StringWidth(lower[bs:be])
 		out = append(out, [2]int{cs, ce})

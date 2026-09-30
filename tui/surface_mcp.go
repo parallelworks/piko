@@ -29,8 +29,7 @@ type MCPServerInfo struct {
 	Prompts    []MCPPromptInfo
 }
 
-// MCPPromptInfo describes one prompt exposed by an MCP server, runnable as a
-// slash command.
+// MCPPromptInfo is a prompt an MCP server exposes, runnable as a slash command.
 type MCPPromptInfo struct {
 	Name        string // short name, e.g. "pr_review"
 	FullName    string // command name, e.g. "mcp__github__pr_review"
@@ -63,15 +62,12 @@ func mcpSetEnabledCmd(ctx context.Context, svc MCPService, name string, enabled 
 	}
 }
 
-// mcpStatusNotice formats the failure announcement for a server; successful
-// connections are silent (visible via /mcp).
+// mcpStatusNotice announces only failures; healthy servers show in /mcp.
 func mcpStatusNotice(msg MCPStatusMsg) string {
 	return "  " + warnStyle.Render("✗ MCP "+msg.Server+" failed") + dimStyle.Render(" — run /mcp for details")
 }
 
-// mcpPromptResultMsg delivers a rendered MCP prompt command, ready to run as a
-// turn (or the error rendering it). gen guards against a cancelled fetch's late
-// result starting a turn the user no longer expects.
+// mcpPromptResultMsg carries a rendered MCP prompt; gen drops a cancelled fetch's late result.
 type mcpPromptResultMsg struct {
 	echo   string // the /command invocation to echo as the user message
 	prompt string
@@ -79,8 +75,7 @@ type mcpPromptResultMsg struct {
 	gen    int
 }
 
-// fetchMCPPromptCmd renders /name args via the server's prompts/get off the UI
-// goroutine.
+// fetchMCPPromptCmd renders /name args through the server's prompts/get, off the UI goroutine.
 func fetchMCPPromptCmd(ctx context.Context, agent AgentRunner, name, args string, gen int) tea.Cmd {
 	return func() tea.Msg {
 		echo := "/" + name
@@ -92,8 +87,7 @@ func fetchMCPPromptCmd(ctx context.Context, agent AgentRunner, name, args string
 	}
 }
 
-// confirmToolLabel derives the tool name for a permission prompt; the confirm
-// channel is shared by Bash, the file tools and MCP tools (MCP previews start with mcp__).
+// confirmToolLabel names the tool behind a confirm, which Bash, file and MCP tools all share.
 func confirmToolLabel(command, reason string) string {
 	if strings.HasPrefix(command, "mcp__") {
 		tool, _, _ := strings.Cut(command, " ")
@@ -217,8 +211,7 @@ func (b *mcpSurface) activateAction() tea.Cmd {
 	if b.actionCursor < 0 || b.actionCursor >= len(actions) {
 		return nil
 	}
-	// Optimistically reflect the action so the UI transitions instantly; the
-	// command's mcpRefreshMsg later replaces it with the real result.
+	// Reflect the action at once; the command's mcpRefreshMsg then brings the real result.
 	switch actions[b.actionCursor] {
 	case "View tools":
 		b.toolCursor = 0
@@ -254,7 +247,6 @@ func (b *mcpSurface) currentTools() []MCPToolInfo {
 	return nil
 }
 
-// actions returns the action menu for a server.
 func (b *mcpSurface) actions(s *MCPServerInfo) []string {
 	var a []string
 	if s.Connected && len(s.Tools) > 0 {
@@ -318,8 +310,7 @@ func (b *mcpSurface) serverListView(w int) string {
 		if i == b.serverCursor {
 			name = boldStyle.Render(name)
 		}
-		// Clamp so a narrow terminal can't go negative and select the verbose
-		// detail-view variant (maxErr < 0 is that sentinel).
+		// Floor at 8: a negative maxErr would select the verbose detail variant.
 		status := mcpStatusText(s, max(w-lipgloss.Width(marker+s.Name)-1, 8))
 		out.WriteString(name)
 		out.WriteByte(' ')
@@ -329,7 +320,6 @@ func (b *mcpSurface) serverListView(w int) string {
 	return out.String()
 }
 
-// serverDetailView shows a server's status and config, then its action menu.
 func (b *mcpSurface) serverDetailView(w int) string {
 	s := b.current()
 	if s == nil {
@@ -443,7 +433,7 @@ func (b *mcpSurface) toolDetailView(w int) string {
 	return out.String()
 }
 
-// mcpParamsView lists a tool's JSON-Schema parameters as "● name: type", truncating descriptions to width.
+// mcpParamsView lists JSON-Schema parameters as "● name: type", truncating descriptions to width.
 func mcpParamsView(schema map[string]any, w int) string {
 	props, _ := schema["properties"].(map[string]any)
 	if len(props) == 0 {
@@ -484,8 +474,7 @@ func mcpParamsView(schema map[string]any, w int) string {
 	return out.String()
 }
 
-// mcpStatusText renders a server's status; maxErr < 0 selects the verbose
-// (detail-view) connected/error variants.
+// mcpStatusText's negative maxErr selects the verbose detail-view variants.
 func mcpStatusText(s MCPServerInfo, maxErr int) string {
 	switch {
 	case s.Connecting:
@@ -510,8 +499,7 @@ func mcpStatusText(s MCPServerInfo, maxErr int) string {
 	}
 }
 
-// mcpShortError reduces a wrapped Go error to its root cause (the last
-// ": "-delimited segment), e.g. "connection refused".
+// mcpShortError keeps a wrapped Go error's root cause, its last ": " segment.
 func mcpShortError(msg string) string {
 	if i := strings.LastIndex(msg, ": "); i >= 0 {
 		return msg[i+2:]
@@ -519,7 +507,6 @@ func mcpShortError(msg string) string {
 	return msg
 }
 
-// mcpWrap word-wraps text to width w with a left indent.
 func mcpWrap(text string, w, indent int) string {
 	w -= indent
 	if w < 20 {

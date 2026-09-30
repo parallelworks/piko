@@ -7,10 +7,7 @@ import (
 	"time"
 )
 
-// agentSession is one switchable agent in the footer switcher: the root/main
-// agent or a subagent. It is the single owner of its transcript and turn
-// state, viewed or not; event routing mutates the owning session and the view
-// renders cur().
+// agentSession is the root agent or a subagent, the sole owner of its transcript and turn state.
 type agentSession struct {
 	id    string // rootSessionID or a subagent id
 	name  string // "main" or a short slug of the subagent description
@@ -46,31 +43,22 @@ type agentSession struct {
 	background   bool      // task detached from the spawning turn; a root interrupt does not stop it
 	producedText bool      // the running turn committed assistant text (else the empty-response notice)
 	fromHistory  bool      // child transcript is rebuilt from ConversationHistory on switch-in
-	// hidden keeps the row off the switcher; the session stays live and
-	// registered, so this is not a dismissal and a rerun brings the row back.
+	// hidden only hides the row; the session stays registered, and a rerun shows it again.
 	hidden bool
-	// dirty marks history changes made outside the TUI event stream (Task
-	// turns, compaction); switch-in reseeds only then, so local-only items
-	// (decision notices) survive idle switches.
+	// dirty: history changed outside the event stream; reseeding only then keeps local items.
 	dirty bool
-	// historyStale is a peer's rewrite that landed mid-turn, which nothing may
-	// reseed over; the turn's end applies it, since nothing announces it twice.
+	// historyStale is a peer's rewrite deferred to the turn's end; nothing announces it twice.
 	historyStale bool
 }
 
-// turnInFlight reports whether this session's agent is mid-turn: a TUI turn, a
-// turn whose events have not arrived yet, or the delegated task that runs
-// outside the TUI event loop. Input must never be submitted into such a
-// session — a user message landing between an assistant's tool calls and their
-// results corrupts the live history the provider sees.
+// turnInFlight reports whether input must queue rather than submit into this session.
 func (s *agentSession) turnInFlight() bool {
-	// A running compaction counts: it holds the agent's turn slot, so anything
-	// typed meanwhile must queue behind it rather than race it.
+	// A user message between tool calls and their results corrupts the provider's history.
+	// A compaction holds the turn slot too, so typing queues behind it.
 	return s.events != nil || s.cancelTurn != nil || s.taskRunning || s.compaction != nil
 }
 
-// activityStart is when the work the activity line describes began: the TUI
-// turn's start, or the delegated task's, which sets only started.
+// activityStart falls back to started, the only clock a delegated task sets.
 func (s *agentSession) activityStart() time.Time {
 	if !s.turnStart.IsZero() {
 		return s.turnStart
@@ -78,19 +66,15 @@ func (s *agentSession) activityStart() time.Time {
 	return s.started
 }
 
-// viewedChildWorking reports whether the viewed subagent is mid-work. Its
-// delegated task runs outside the TUI turn loop, so the session sits in
-// stateReady and the state-based gates miss it.
+// viewedChildWorking catches a delegated task, which state gates miss: it stays in stateReady.
 func (m FSModel) viewedChildWorking() bool {
 	cur := m.cur()
 	return cur.id != rootSessionID && (cur.taskRunning || cur.events != nil)
 }
 
-// anyAgentRunning reports whether any session (active or background) has a live
-// turn or an in-flight subagent task, so the spinner keeps ticking.
+// anyAgentRunning keeps the spinner ticking while any session, viewed or not, is working.
 func (m FSModel) anyAgentRunning() bool {
-	// A goal check spends tokens session-side with no turn — and so no event
-	// stream — to show for it, so the spinner would stop re-ticking without this.
+	// A goal check has no turn or event stream, so nothing else keeps the spinner ticking.
 	if m.sessions[0].agent.GoalStatus().Checking {
 		return true
 	}
@@ -104,31 +88,25 @@ func (m FSModel) anyAgentRunning() bool {
 
 const idleRowsShown = 3
 
-// evictable exempts the rows whose only route in is the row itself: the root is
-// the way back to the main conversation, the viewed child owns the window, a
-// failed child's row leads to its "Task failed" notice, and a child holding an
-// unsent draft would lose that text with no way to reach it again.
+// evictable exempts every row that is the only route back to what it leads to.
 func (m FSModel) evictable(i int) bool {
 	s := m.sessions[i]
+	// The root leads to main, a failed row to its notice, and a draft would be stranded.
 	return s.id != rootSessionID && i != m.active && !s.failed &&
 		strings.TrimSpace(s.draft) == "" && !s.turnInFlight()
 }
 
-// agentsIdle starts the evict countdown. Undelivered subagent work counts as
-// busy: it becomes a root continuation turn moments later, so evicting on it
-// would only evict and undo.
 func (m FSModel) agentsIdle() bool {
 	for _, s := range m.sessions {
 		if s.turnInFlight() {
 			return false
 		}
 	}
-	// The root owns the delivery queue; m.agent is whichever session is viewed.
+	// Undelivered work becomes a root turn moments later, so evicting on it would only undo.
+	// The root owns that queue; m.agent is whichever session is viewed.
 	return !m.sessions[0].agent.PendingSubagentWork()
 }
 
-// runningBackgroundCount is the number of detached children still on their
-// initial task, for the waiting notice's count.
 func (m FSModel) runningBackgroundCount() int {
 	n := 0
 	for _, s := range m.sessions {
@@ -139,12 +117,9 @@ func (m FSModel) runningBackgroundCount() int {
 	return n
 }
 
-// reseedFromHistory resets a session's transcript state and reseeds it from
-// the agent's conversation history; seeding renders at the current width, so
-// no reflow is needed after. A session with a live TUI turn is skipped: its
-// in-flight streamed text is not in history yet, so a reseed would wipe it
-// from the display until the turn's message lands.
+// reseedFromHistory renders at the current width, so no reflow is needed after.
 func (m *FSModel) reseedFromHistory(s *agentSession) {
+	// A live turn's streamed text is not in history yet, so a reseed would wipe it until it lands.
 	if s.events != nil {
 		return
 	}
@@ -155,15 +130,13 @@ func (m *FSModel) reseedFromHistory(s *agentSession) {
 	s.items = nil
 	s.lastTool = nil
 	s.streaming = nil
-	// The run's banner belongs to no conversation, so a reseed has to put it
-	// back — and above the history, where it was drawn.
+	// The banner is in no history, so put it back above the history, where it was drawn.
 	if s.id == rootSessionID {
 		m.appendBanner(s)
 	}
 	m.seedHistoryInto(s, s.agent.ConversationHistory())
 	s.items = append(s.items, local...)
-	// A history that lost calls was compacted, which renumbers every ordinal the
-	// choices are keyed by; keeping them would open blocks the user never touched.
+	// Fewer calls means compaction renumbered ordinals; old choices would open untouched blocks.
 	if callsBefore(s.items, len(s.items)) < before {
 		s.collapse.clear()
 	}
@@ -172,9 +145,7 @@ func (m *FSModel) reseedFromHistory(s *agentSession) {
 	}
 }
 
-// reclaimSubagentBlocks re-points each child's task block at the item the reseed
-// rebuilt for it. The pointers it replaces are off the transcript, so a child
-// still running would patch a block nothing renders.
+// reclaimSubagentBlocks re-points subBlocks at rebuilt items; the old ones render nowhere.
 func (m *FSModel) reclaimSubagentBlocks() {
 	rebuilt := m.unclaimedSubagentBlocks()
 	for id, b := range m.subBlocks {
@@ -184,8 +155,7 @@ func (m *FSModel) reclaimSubagentBlocks() {
 	}
 }
 
-// appendBanner puts the run's banner on a transcript. It belongs to no
-// conversation, so every path that empties the root's items has to restore it.
+// appendBanner restores the banner, which no history holds, wherever the root's items are emptied.
 func (m *FSModel) appendBanner(s *agentSession) {
 	if m.banner == "" {
 		return
@@ -193,8 +163,7 @@ func (m *FSModel) appendBanner(s *agentSession) {
 	s.items = append(s.items, &bannerItem{text: m.banner})
 }
 
-// localItems picks out the transcript items the UI owns (decision notices, `!`
-// shell blocks), which a rebuild from history would otherwise drop for good.
+// localItems keeps the UI-owned items, which a rebuild from history would drop for good.
 func localItems(items []transcriptItem) []transcriptItem {
 	var local []transcriptItem
 	for _, it := range items {
@@ -205,8 +174,6 @@ func localItems(items []transcriptItem) []transcriptItem {
 	return local
 }
 
-// localOnlyItem reports whether a transcript item exists only in the UI and is
-// not re-derivable from the agent's conversation history.
 func localOnlyItem(it transcriptItem) bool {
 	switch v := it.(type) {
 	case *noticeItem:
@@ -217,22 +184,18 @@ func localOnlyItem(it transcriptItem) bool {
 	return false
 }
 
-// reseedActiveFromHistory rebuilds the active (child) session's transcript from
-// its agent's conversation history — used to keep a viewed subagent live during
-// its initial task, whose activity arrives only as progress labels.
+// reseedActiveFromHistory keeps a viewed child live mid-task, when only labels arrive.
 func (m *FSModel) reseedActiveFromHistory() {
 	m.reseedPending = false
 	m.reseedFromHistory(m.cur())
 	m.rebuild()
 }
 
-// cur is the viewed session — the single owner of transcript and turn state.
+// cur is the viewed session.
 func (m FSModel) cur() *agentSession            { return m.sessions[m.active] }
 func (m *FSModel) activeSession() *agentSession { return m.sessions[m.active] }
 func (m *FSModel) activeID() string             { return m.sessions[m.active].id }
 
-// applySubagentEvent routes one child lifecycle event to its transcript and
-// switcher effects; pump re-arming stays with the caller.
 func (m *FSModel) applySubagentEvent(msg SubagentEventMsg) {
 	switch msg.Type {
 	case "subagent_start":
@@ -246,13 +209,10 @@ func (m *FSModel) applySubagentEvent(msg SubagentEventMsg) {
 	}
 }
 
-// applySubagentStart opens a switcher session and a live transcript block for a
-// delegated task (the root agent owns every child).
+// applySubagentStart opens a switcher session and a transcript block for a delegated task.
 func (m *FSModel) applySubagentStart(id, description string, background bool, color, agentType string) {
 	desc := sanitizeLabel(description)
-	// Sanitized at the storage point: subagentItem.render titles the block
-	// with it, and a repo-supplied type name must not smuggle control bytes
-	// into the terminal.
+	// Sanitized where stored: a repo-supplied type name must not smuggle control bytes.
 	agentType = agentTypeLabel(agentType)
 	if s, exists := m.sessionByID[id]; exists {
 		// A resumed child runs again: reopen its session and block.
@@ -279,8 +239,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 		return
 	}
 	if block, exists := m.subBlocks[id]; exists {
-		// A dismissed child restarting reuses its block; it must spin again
-		// rather than keep showing the previous run's Done summary.
+		// A dismissed child's rerun reuses its block; it must spin, not keep its old summary.
 		block.done = false
 		block.background = background
 	} else if background {
@@ -296,9 +255,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 	}
 	agent := m.sessions[0].agent.Subagent(id)
 	if agent == nil {
-		// A start queued before /clear emptied the registry: the block above
-		// still records it, but a switcher row without an agent would panic on
-		// selection.
+		// A start queued before /clear has no agent, and an agentless row panics on selection.
 		return
 	}
 	child := &agentSession{
@@ -320,8 +277,7 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 }
 
 func (m *FSModel) applySubagentAction(id, action string) {
-	// The block renders each action as one line; an embedded newline would
-	// desynchronize the transcript's line-to-item mapping below it.
+	// Each action is one line; an embedded newline would desync the line-to-item mapping below.
 	action = sanitizeLabel(action)
 	if child := m.session(id); child != nil {
 		child.activity = action
@@ -341,8 +297,7 @@ func (m *FSModel) applySubagentAction(id, action string) {
 }
 
 func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
-	// The summary can carry a provider error's text; strip control bytes before
-	// it lands in the block, the switcher row, and the child's transcript.
+	// A summary can carry a provider error's text, so strip its control bytes.
 	summary = sanitizeLabel(summary)
 	desc := id
 	color := ""
@@ -365,9 +320,7 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 		child.activity = status + " (" + summary + ")"
 		child.dirty = true
 		if isError {
-			// The child's conversation history has no record of the turn error,
-			// so without this a failed child's view just stops mid-task. Local:
-			// reseeds from history keep it.
+			// History lacks the error; without this local notice a failed view just stops.
 			m.addNoticeTo(child, "Task failed: "+summary, errorStyle)
 		}
 		if child.id == m.activeID() {
@@ -376,8 +329,7 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 	}
 	block := m.subBlocks[id]
 	if block == nil && background {
-		// A background child has no block; its launch notice already stands in
-		// the transcript, so its completion is announced as its own line.
+		// A background child has no block, just a launch notice, so its end gets its own line.
 		verb := "finished"
 		if isError {
 			verb = "failed"
@@ -393,16 +345,13 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 	block.summary = summary
 	block.done = true
 	block.isError = isError
-	// Collapse state is left alone: the block starts collapsed, so forcing it
-	// here could only undo a deliberate expansion.
+	// Collapse is left alone: forcing it could only undo a deliberate expansion.
 	if m.activeID() == rootSessionID {
 		m.rebuild()
 	}
 }
 
-// appendBackgroundLaunch announces a detached child on the root transcript.
-// Children spawned back-to-back join the same launch group, so one batch of
-// Task calls reads as a single tree rather than a stack of blocks.
+// appendBackgroundLaunch groups back-to-back launches, so a batch of Task calls reads as one tree.
 func (m *FSModel) appendBackgroundLaunch(description, color string) {
 	root := m.session(rootSessionID)
 	if root == nil {
@@ -425,8 +374,7 @@ func (m *FSModel) appendBackgroundLaunch(description, color string) {
 	m.appendToRoot(&subagentLaunchItem{rows: []subagentLaunchRow{row}})
 }
 
-// subagentFinishedLine announces a background child's completion on the root
-// transcript: ● Agent "scan the repo" finished · 2m 59s
+// subagentFinishedLine renders ● Agent "scan the repo" finished · 2m 59s.
 func subagentFinishedLine(description, id, color, verb string, elapsed time.Duration) string {
 	dot := toolDotStyle.Render("●")
 	if verb != "finished" {
@@ -439,8 +387,7 @@ func subagentFinishedLine(description, id, color, verb string, elapsed time.Dura
 	return line
 }
 
-// formatAgentDuration renders an elapsed run time the way the finished line
-// shows it: 42s, 2m 59s, 1h 4m.
+// formatAgentDuration renders 42s, 2m 59s or 1h 4m.
 func formatAgentDuration(d time.Duration) string {
 	d = d.Round(time.Second)
 	switch {
@@ -453,9 +400,7 @@ func formatAgentDuration(d time.Duration) string {
 	}
 }
 
-// animateRunningBlocks stamps the current spinner frame onto every still-running
-// task block, returning the updated blocks, while the root transcript — where
-// the blocks render — is the viewed session.
+// animateRunningBlocks stamps the spinner onto running task blocks, which render only on the root.
 func (m *FSModel) animateRunningBlocks() []*subagentItem {
 	if m.reduceMotion || m.activeID() != rootSessionID {
 		return nil
@@ -470,9 +415,7 @@ func (m *FSModel) animateRunningBlocks() []*subagentItem {
 	return updated
 }
 
-// animateRunningRollup stamps the frame onto the run holding the call in flight.
-// Only the tail run can hold one, and the tool blocks the run replaced carry
-// their own spinner while they are still their own items.
+// animateRunningRollup animates the tail run, the only one that can hold a call in flight.
 func (m *FSModel) animateRunningRollup() *toolGroupItem {
 	if m.reduceMotion {
 		return nil
@@ -489,8 +432,7 @@ func (m *FSModel) animateRunningRollup() *toolGroupItem {
 	return g
 }
 
-// blockSpinnerFrame is the frame stamped onto a running task block; reduce
-// motion leaves it empty so the block falls back to its static dot.
+// blockSpinnerFrame is empty under reduce motion, so the block falls back to its static dot.
 func (m *FSModel) blockSpinnerFrame() string {
 	if m.reduceMotion {
 		return ""
@@ -498,8 +440,7 @@ func (m *FSModel) blockSpinnerFrame() string {
 	return m.spinner.View()
 }
 
-// styledAgentName renders a child's display name in its agent color; the id
-// stands in when the child was spawned without a description.
+// styledAgentName falls back to the id for a child spawned without a description.
 func styledAgentName(name, id, color string) string {
 	n := sanitizeLabel(name)
 	if n == "" {
@@ -511,8 +452,7 @@ func styledAgentName(name, id, color string) string {
 	return n
 }
 
-// applySubagentDelivered records on the root transcript the moment a child's
-// report or interim message entered the main conversation.
+// applySubagentDelivered marks where a child's report or message entered the main conversation.
 func (m *FSModel) applySubagentDelivered(id, description, preview, report string, interim bool) {
 	color := ""
 	if s := m.sessionByID[id]; s != nil {
@@ -521,8 +461,7 @@ func (m *FSModel) applySubagentDelivered(id, description, preview, report string
 	m.appendToRoot(&noticeItem{text: subagentDeliveryLine(description, id, color, preview, interim), detail: strings.TrimSpace(report), style: plainStyle})
 }
 
-// subagentDeliveryLine marks a child's report entering the main conversation.
-// A resume rebuilds it from the recorded notice, so both paths share it.
+// subagentDeliveryLine is shared with a resume's rebuild of the notice, so both read the same.
 func subagentDeliveryLine(description, id, color, preview string, interim bool) string {
 	name := styledAgentName(description, id, color)
 	label := dimStyle.Render("  ↳ ") + name + dimStyle.Render(" reported back")
@@ -535,14 +474,10 @@ func subagentDeliveryLine(description, id, color, preview string, interim bool) 
 	return label
 }
 
-// markSubagentsInterrupted reflects a cancellation onto running children so
-// their rows stop spinning immediately: their subagent_end may lag (or never
-// arrive) once contexts are cancelled. A root-turn interrupt passes
-// includeBackground=false — background children run on detached contexts and
-// keep going — while an explicit stop-all cancels those too, so their rows
-// must read stopped as well.
+// markSubagentsInterrupted stops rows spinning now: subagent_end may lag or never come.
 func (m *FSModel) markSubagentsInterrupted(includeBackground bool) {
 	for _, s := range m.sessions {
+		// Detached background children survive a root interrupt but not a stop-all.
 		if s.id != rootSessionID && s.taskRunning && (includeBackground || !s.background) {
 			s.taskRunning = false
 			s.activity = "interrupted"
@@ -551,13 +486,11 @@ func (m *FSModel) markSubagentsInterrupted(includeBackground bool) {
 	}
 }
 
-// markSubagentBlockInterrupted stops one child's task block from spinning; the
-// spinner animation only runs for blocks that are not done, so a stopped child
-// whose block stays open would freeze mid-frame. A background child has no
-// block, so the stop is recorded as its own transcript line instead.
+// markSubagentBlockInterrupted marks the block done; left open it would freeze on a spinner frame.
 func (m *FSModel) markSubagentBlockInterrupted(s *agentSession) {
 	block := m.subBlocks[s.id]
 	if block == nil {
+		// A background child has no block, so its stop gets its own line.
 		if s.background {
 			var elapsed time.Duration
 			if !s.started.IsZero() {
@@ -575,9 +508,7 @@ func (m *FSModel) markSubagentBlockInterrupted(s *agentSession) {
 	block.summary = "interrupted"
 }
 
-// populateSubagentRows registers root children revived by a session resume,
-// which arrive without any start event. They start hidden because a resume
-// restores no activity, failure or summary for their rows to show.
+// populateSubagentRows registers resumed children hidden: a resume restores nothing to show.
 func (m *FSModel) populateSubagentRows() {
 	rootAgent := m.sessions[0].agent
 	blocks := m.unclaimedSubagentBlocks()
@@ -600,10 +531,7 @@ func (m *FSModel) populateSubagentRows() {
 	}
 }
 
-// unclaimedSubagentBlocks groups by description the task blocks a resumed
-// transcript rebuilt from history, in transcript order. They carry no task id,
-// so unclaimed a child that runs again appends a duplicate. Every occurrence is
-// kept: two children can share a description.
+// unclaimedSubagentBlocks lists id-less rebuilt blocks by description, so a rerun reuses one.
 func (m *FSModel) unclaimedSubagentBlocks() map[string][]*subagentItem {
 	claimed := make(map[*subagentItem]bool, len(m.subBlocks))
 	for _, b := range m.subBlocks {
@@ -620,8 +548,7 @@ func (m *FSModel) unclaimedSubagentBlocks() map[string][]*subagentItem {
 	return out
 }
 
-// claimSubagentBlock takes the next block left for a description, so siblings
-// sharing one do not all land on the same block.
+// claimSubagentBlock takes the next block per description, so siblings each get their own.
 func claimSubagentBlock(blocks map[string][]*subagentItem, description string) *subagentItem {
 	queued := blocks[description]
 	if len(queued) == 0 {
@@ -631,8 +558,6 @@ func claimSubagentBlock(blocks map[string][]*subagentItem, description string) *
 	return queued[0]
 }
 
-// appendToRoot adds a transcript item to the root conversation, whether or not
-// the root is the viewed session.
 func (m *FSModel) appendToRoot(item transcriptItem) {
 	root := m.session(rootSessionID)
 	if root == nil {
@@ -646,8 +571,7 @@ func (m *FSModel) appendToRoot(item transcriptItem) {
 	root.items = append(root.items, item)
 }
 
-// session resolves a session id. An empty id means the active session (events
-// constructed in tests or edge paths carry no tag and belong to the current view).
+// session treats an empty id as the viewed session: untagged events belong to the current view.
 func (m *FSModel) session(id string) *agentSession {
 	if id == "" {
 		return m.sessions[m.active]
@@ -655,35 +579,26 @@ func (m *FSModel) session(id string) *agentSession {
 	return m.sessionByID[id]
 }
 
-// isActive reports whether an event's session id targets the viewed session.
 func (m *FSModel) isActive(id string) bool {
 	return id == "" || id == m.activeID()
 }
 
-// saveActive stows the window-level state (modal state, composer draft) with
-// the session being left; transcript and turn state already live on the
-// session itself.
+// saveActive stows the window's modal state and draft; the session already holds the rest.
 func (m *FSModel) saveActive() {
 	s := m.sessions[m.active]
 	s.state = m.state
 	s.draft = m.textarea.Value()
 }
 
-// loadActive makes the entered session the viewed one. Children are rebuilt
-// from their own ConversationHistory (their initial task runs outside the TUI
-// event stream); the root's items are its own record (it has local-only items
-// like notices).
+// loadActive rebuilds a child from its history, since its task runs outside the TUI event stream.
 func (m *FSModel) loadActive() {
 	s := m.sessions[m.active]
 	m.agent = s.agent
-	// Reseed only when history changed outside the TUI stream (or on first
-	// view): an unconditional reseed would erase local-only items like
-	// permission-decision notices from an idle child's transcript.
+	// Reseed only on first view or outside changes; always reseeding erases local notices.
 	if (s.fromHistory && (s.dirty || len(s.items) == 0)) || s.historyStale {
 		m.reseedFromHistory(s)
 	} else {
-		// Catch up on any resize that happened while this session was in the
-		// background: resize reflows only the viewed transcript.
+		// A resize reflows only the viewed transcript, so catch up on one missed in the background.
 		m.reflowMarkdown()
 	}
 	m.state = s.state
@@ -695,7 +610,6 @@ func (m *FSModel) loadActive() {
 	m.rebuild()
 }
 
-// switchSession makes the session at index target active.
 func (m *FSModel) switchSession(target int) {
 	if target < 0 || target >= len(m.sessions) || target == m.active {
 		return
@@ -705,8 +619,7 @@ func (m *FSModel) switchSession(target int) {
 	m.follow = true
 	m.reseedPending = false // the switch-in reseed below supersedes any queued one
 	m.loadActive()
-	// The input is shown (and typeable, to queue) in every session state a
-	// switch can land on; keep it focused so typing works after switching back.
+	// Refocus the input where it shows, so typing (or queueing) works after switching back.
 	switch m.state {
 	case stateReady, stateStreaming, stateToolExec:
 		m.textarea.Focus()

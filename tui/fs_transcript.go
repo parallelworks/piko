@@ -12,21 +12,16 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// transcriptItem is one renderable entry in the full-screen transcript. render
-// returns display lines at the given content width. Items are stored as
-// pointers so the model can mutate them in place (streaming text, tool results,
-// collapse state) and re-render.
+// transcriptItem is held by pointer, so streaming text, results and collapse mutate it in place.
 type transcriptItem interface {
 	render(width int) []string
 }
 
 const (
-	// What a collapsed tool block shows of its body and of its header, before
-	// the "+N more" note.
+	// A collapsed tool block's body and header caps, before the "+N more" note.
 	fsToolBodyLines = 12
 	fsToolArgLines  = 10
-	// toolArgIndent hangs wrapped argument rows under the tool name, which also
-	// keeps model-authored text out of column 0 where it could forge a "●" row.
+	// toolArgIndent keeps model args out of column 0, where they could forge a "●" row.
 	toolArgIndent = 4
 )
 
@@ -40,10 +35,7 @@ type noticeItem struct {
 	text  string
 	style lipgloss.Style
 	local bool // written by the UI, not derived from the conversation history
-	// detail is a longer body behind the line, such as the report a child
-	// delivered, shown only when the notice is opened. A notice starts closed
-	// whatever the transcript-wide default: the report is the child's, and the
-	// line is what the main conversation has to say about it.
+	// detail, such as a child's delivered report, shows only while the notice is opened.
 	detail string
 	opened bool
 }
@@ -63,8 +55,7 @@ func (n *noticeItem) render(width int) []string {
 	return append(out, styledLines(dimStyle, indent, ansi.Wrap(n.detail, max(width-noticeDetailIndent, 1), ""))...)
 }
 
-// styledLines renders each line of text separately: a transcript item must
-// return one entry per display line or repaintItem's line accounting drifts.
+// styledLines returns one entry per display line, or repaintItem's line accounting drifts.
 func styledLines(style lipgloss.Style, indent, text string) []string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
@@ -75,9 +66,7 @@ func styledLines(style lipgloss.Style, indent, text string) []string {
 
 const compactProgressCells = 24
 
-// compactItem is the in-transcript progress block for a running /compact. Its
-// bar is indeterminate: compaction is one model round trip with no completion
-// fraction to report, so a sweeping window stands in for a percentage.
+// compactItem's bar is indeterminate: one model round trip has no fraction to report.
 type compactItem struct {
 	start        time.Time
 	elapsed      time.Duration // frozen once the run ends
@@ -113,8 +102,7 @@ func (c *compactItem) glyph() string {
 	return toolDotStyle.Render("●") + " "
 }
 
-// progressTrack renders the sweeping window. An empty spinner frame means
-// reduce-motion is on, so the window parks at the start instead of moving.
+// progressTrack parks the window under reduce motion, signalled by an empty spinner frame.
 func (c *compactItem) progressTrack() string {
 	const window = 4
 	cells := make([]rune, compactProgressCells)
@@ -123,9 +111,7 @@ func (c *compactItem) progressTrack() string {
 	}
 	head := 0
 	if c.spinnerFrame != "" {
-		// The window leads by its own width so it sweeps off the end, but the
-		// cycle stops one short of that: a full window past the last cell would
-		// render a frame with nothing lit, reading as a dead bar.
+		// One short of sweeping fully off the end: a frame with nothing lit reads as a dead bar.
 		head = c.phase % (compactProgressCells + window - 1)
 	}
 	for i := range window {
@@ -150,8 +136,7 @@ func (c *compactItem) render(int) []string {
 	return []string{header, "    " + toolGutterStyle.Render(c.progressTrack()) + " " + dimStyle.Render(meta)}
 }
 
-// stickyHeaderer is a transcript item that can pin a one-line summary of itself
-// to the top of the viewport once it scrolls out of view.
+// stickyHeaderer pins a one-line summary of an item to the viewport top once it scrolls away.
 type stickyHeaderer interface {
 	stickyLine(width int) string
 }
@@ -172,12 +157,10 @@ func (u *userItem) render(width int) []string {
 	return append([]string{userPrefixStyle.Render(header)}, messageBandLines(u.text, width, "")...)
 }
 
-// A command name reads as one when it opens a word; the trailing slash keeps
-// paths like /usr/local out.
+// A command opens a word; matching a trailing slash lets paths like /usr/local be skipped.
 var slashCommandPattern = regexp.MustCompile(`(^|[\s(\[])/[A-Za-z][A-Za-z0-9_:.-]*/?`)
 
-// highlightSlashCommands colors every /command in a message. A command can sit
-// mid-sentence, so only its own token is styled, not the words around it.
+// highlightSlashCommands styles only each /command's own token, since one can sit mid-sentence.
 func highlightSlashCommands(text string) string {
 	return slashCommandPattern.ReplaceAllStringFunc(text, func(match string) string {
 		if strings.HasSuffix(match, "/") {
@@ -188,8 +171,7 @@ func highlightSlashCommands(text string) string {
 	})
 }
 
-// messageBandLines wraps a message behind a "> " prefix on a full-width band.
-// The indent sits outside the band.
+// messageBandLines wraps a message on a full-width "> " band, with the indent outside it.
 func messageBandLines(text string, width int, indent string) []string {
 	text = highlightSlashCommands(text)
 	w := max(width-ansi.StringWidth(indent), 4)
@@ -238,14 +220,10 @@ func (a *askAnswerItem) render(int) []string {
 	return []string{header, line}
 }
 
-// commandAnswerIndent is what commandAnswerItem's gutter costs, so a caller can
-// fit its text to the columns that remain.
+// commandAnswerIndent is commandAnswerItem's gutter width, for fitting text to the columns left.
 const commandAnswerIndent = 6
 
-// commandAnswerItem is a slash command's answer, gutter-marked under the
-// invocation that asked for it the way a tool result attaches to its header —
-// without it an answer lands in the transcript with nothing tying it to the
-// command that produced it. /plan and /goal both file one.
+// commandAnswerItem hangs a command's answer off its invocation, as a result off its tool.
 type commandAnswerItem struct {
 	text  string
 	style lipgloss.Style
@@ -266,15 +244,11 @@ func (c *commandAnswerItem) render(width int) []string {
 	return out
 }
 
-// planItem renders a plan the user has decided on. The body is markdown the
-// model wrote, boxed rather than gutter-marked like a tool result: a plan is a
-// document, and the border is what makes it read as one.
+// planItem boxes a decided plan rather than gutter-marking it, so it reads as a document.
 type planItem struct {
 	plan string
-	// lines is the last render, kept because RenderMarkdown's memo is keyed by
-	// one width: a plan asking for its inner width flushes what the assistant
-	// items rendered at the outer one, and re-rendering both on every rebuild is
-	// the cost. Invalidated by width, and by replacePlanItem on a ctrl+g edit.
+	// lines caches the last render: RenderMarkdown memoizes one width, which the plan's inner width
+	// would flush for every assistant item. Invalidated by width and by replacePlanItem.
 	lines []string
 	width int
 }
@@ -283,8 +257,7 @@ func (p *planItem) render(width int) []string {
 	if p.lines != nil && p.width == width {
 		return p.lines
 	}
-	// Two border columns plus a padding column each side; the box must stay
-	// inside lineW, which truncates every transcript line.
+	// A border and a padding column each side; the box must fit lineW, which truncates every line.
 	body := RenderMarkdown(p.plan, max(width-4, 20))
 	boxed := planBoxStyle.Width(max(width, 20)).Render(strings.TrimRight(body, "\n"))
 	p.lines, p.width = strings.Split(boxed, "\n"), width
@@ -298,16 +271,13 @@ func (b *shellEchoItem) render(int) []string {
 	return []string{shellPrefixStyle.Render("!") + " " + b.command}
 }
 
-// shellOutputItem holds a shell shortcut's output. Lines render raw so ANSI the
-// command emitted (e.g. colored git output) survives reflow.
+// shellOutputItem renders raw so the command's own ANSI, like colored git output, survives reflow.
 type shellOutputItem struct{ output string }
 
 func (b *shellOutputItem) render(int) []string {
 	return strings.Split(b.output, "\n")
 }
 
-// assistantItem accumulates streamed markdown source in raw and caches the
-// glamour render in rendered; the model refreshes rendered as text streams in.
 type assistantItem struct {
 	model     string
 	raw       string
@@ -376,9 +346,7 @@ func (t *thinkingItem) label() string {
 	return "Thinking"
 }
 
-// thinkingHeading is the first line when the model wrote it as a heading
-// ("# Title" or "**Title**"), the way reasoning summaries open, so the folded
-// line says what the thought was about. Prose gets no label of its own.
+// thinkingHeading labels a folded thought by its opening heading, as reasoning summaries write one.
 func thinkingHeading(raw string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(raw), "\n")
 	line = strings.TrimSpace(line)
@@ -393,9 +361,7 @@ func thinkingHeading(raw string) string {
 	return clip(sanitizeLabel(line), 60)
 }
 
-// appendThinking adds a finished thought, merging it into one directly above
-// it: two thoughts with nothing visible between them (a hidden TodoWrite, say)
-// read as one, not as a stack of identical lines.
+// appendThinking merges back-to-back thoughts, which would otherwise stack as identical lines.
 func appendThinking(items []transcriptItem, th *thinkingItem, width int) []transcriptItem {
 	if n := len(items); n > 0 {
 		if prev, ok := items[n-1].(*thinkingItem); ok && !prev.streaming {
@@ -420,37 +386,27 @@ func formatThinkingDuration(d time.Duration) string {
 	return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
 }
 
-// turnHeaderItem opens the assistant's section of a turn whose first visible
-// action is a tool call, so tool blocks never read as part of the user's
-// message above them.
+// turnHeaderItem heads a turn that opens with a tool call, so its blocks never read as the user's.
 type turnHeaderItem struct{ model string }
 
 func (h *turnHeaderItem) render(int) []string { return []string{aiPrefixStyle.Render(h.model)} }
 
-// collapsibleBlock is a transcript item whose body can be expanded or collapsed
-// (tool output, subagent activity, a rollup of consecutive tool calls). The
-// collapsed flag is derived state: collapseChoices.applyTo is its only writer.
+// collapsibleBlock's collapsed flag is derived state; collapseChoices.applyTo is its only writer.
 type collapsibleBlock interface {
 	setCollapsed(bool)
 	isCollapsed() bool
 	canCollapse(width int) bool
 }
 
-// attachedBlock is a transcript item that reads as a continuation of the one
-// above it, so renderItemLines drops the blank line it puts between blocks —
-// between a command and its own answer that gap reads as a missing reply.
+// attachedBlock drops the separator above it, which after a command reads as no reply.
 type attachedBlock interface{ attachesUp() bool }
 
-// attachesUp reports whether an item wants no separator above it.
 func attachesUp(it transcriptItem) bool {
 	a, ok := it.(attachedBlock)
 	return ok && a.attachesUp()
 }
 
-// subagentLaunchItem announces the background children spawned back-to-back in
-// one turn as a single grouped notice: a count line with the switcher hint and
-// one bold description row per child. Completions arrive later as their own
-// lines, so the group only ever grows.
+// subagentLaunchItem only grows: completions of the children it groups arrive as their own lines.
 type subagentLaunchItem struct {
 	rows []subagentLaunchRow
 }
@@ -482,10 +438,7 @@ func (s *subagentLaunchItem) render(width int) []string {
 	return out
 }
 
-// subagentItem renders a delegated Task as a nested block. Collapsed (default)
-// it shows a spinner + latest action while running, or a completion summary once
-// finished. Expanded (ctrl+o / click) it shows the full live activity feed so
-// the user can watch what the subagent is doing step by step.
+// subagentItem shows a Task's latest action or summary collapsed, and its whole activity feed open.
 type subagentItem struct {
 	description  string
 	agentType    string // custom agent type; the block title when set
@@ -534,8 +487,7 @@ func (s *subagentItem) render(width int) []string {
 	if s.agentType != "" {
 		title = s.agentType
 	}
-	// The description is model-controlled; clip it so a long one ends in an
-	// ellipsis instead of being cut off at the terminal edge.
+	// Clip the model-controlled description to end in an ellipsis, not at the terminal edge.
 	desc := clip(s.description, max(width-lipgloss.Width(title)-6, 20))
 	header := "  " + dot + " " + toolNameStyle.Render(title) + toolArgsStyle.Render("("+desc+")")
 	gutter := "    " + toolGutterStyle.Render("⎿") + " "
@@ -577,23 +529,19 @@ func (s *subagentItem) render(width int) []string {
 	return []string{header, gutter + s.spinner() + " " + toolResultStyle.Render(action) + hint}
 }
 
-// toolItem renders a Claude Code-style tool block: `● Name(args)` header, an
-// optional +/- diff, and a `⎿ result` gutter line once the tool finishes.
+// toolItem is a `● Name(args)` block with an optional diff and a `⎿ result` line once done.
 type toolItem struct {
 	name   string
 	args   string
 	result string
-	// isError is set once the call finishes, from the harness flag and from the
-	// result text — Bash, WebFetch and GrepSearch report failure in-band with a
-	// nil error, and replayed history has no flag at all.
+	// isError also reads the result text: Bash, WebFetch and GrepSearch fail in-band with a nil
+	// error, and replayed history has no flag at all.
 	isError   bool
 	done      bool
 	collapsed bool
-	// hookModified marks args rewritten by a PreToolUse hook, so the displayed
-	// call is visibly not what the model originally sent.
+	// hookModified flags args a PreToolUse hook rewrote, visibly not what the model sent.
 	hookModified bool
-	// planFile marks a write to the harness's own plan file, whose diff the plan
-	// block below it repeats in full.
+	// planFile marks a write to the harness's plan file, whose diff the plan block below repeats.
 	planFile bool
 	// startLine is the 1-based file line the diff begins at (0 = unknown → no gutter).
 	startLine int
@@ -608,11 +556,8 @@ func (t *toolItem) isCollapsed() bool          { return t.collapsed }
 func (t *toolItem) canCollapse(width int) bool { return t.collapsible(width) }
 
 func (t *toolItem) render(width int) []string {
-	// An edit renders its whole diff, collapsed or not: ctrl+o is a transcript-wide
-	// mode, so hiding the change behind it expands everything else too. The plan
-	// file is the exception, and stays folded until asked for: during review the
-	// plan block below prints the same content, and during implementation the
-	// user is reading code changes, not the agent's plan bookkeeping.
+	// An edit shows its whole diff even collapsed, since ctrl+o would expand everything else too.
+	// The plan file folds: the plan block below prints the same content.
 	var diff []string
 	edited := false
 	if d := renderEditDiff(t.name, t.args, width, t.startLine); d != "" {
@@ -631,9 +576,7 @@ func (t *toolItem) render(width int) []string {
 	}
 	out = append(out, diff...)
 	if t.done && !edited {
-		// A tool kept out of rollups is kept out because its body is the point,
-		// and a failure's body is the point too. Everything else collapses to its
-		// summary and shows full output only under ctrl+o.
+		// Only a groupable success folds to its summary; otherwise the body is the point.
 		switch {
 		case t.collapsed && groupableTool(t.name) && !t.isError:
 			out = append(out, resultGutter()+t.resultStyle().Render(t.summary()))
@@ -648,8 +591,7 @@ func toolTitle(name string) string {
 	return "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(toolHeaderFor(name).Label)
 }
 
-// headerLines renders "● Name(args)" over as many rows as the arguments need,
-// capped at fsToolArgLines while the block is collapsed.
+// headerLines wraps "● Name(args)" over rows, capped at fsToolArgLines while collapsed.
 func (t *toolItem) headerLines(width int) []string {
 	title := toolTitle(t.name)
 	rows := t.argRows(width)
@@ -684,16 +626,14 @@ func (t *toolItem) headerLines(width int) []string {
 	return out
 }
 
-// argRows wraps the arguments to the transcript width. The first row starts
-// after "● Name(", so it gets a narrower budget than the rows hanging below it.
-// The rows are kept: every frame renders them and every click asks whether they
-// are capped, and wrapping an argument the size of a heredoc is not free.
+// argRows is cached: every frame and click needs it, and wrapping a heredoc is not free.
 func (t *toolItem) argRows(width int) []string {
 	if t.rows != nil && t.rowsWidth == width && t.rowsArgs == t.args {
 		return t.rows
 	}
 	out := []string{}
 	if args := fullToolArgs(toolHeaderFor(t.name).Arg, t.args); args != "" {
+		// The first row starts after "● Name(", so it gets a narrower budget.
 		first := max(width-lipgloss.Width(toolTitle(t.name))-1, 1)
 		rest := max(width-toolArgIndent, 1)
 		for hard := range strings.SplitSeq(args, "\n") {
@@ -715,9 +655,7 @@ func (t *toolItem) headerCapped(width int) bool {
 
 func (t *toolItem) summary() string { return toolSummary(t.name, t.args, t.result, t.isError) }
 
-// editOutcome is the row above an edit's diff, returned already rendered rather
-// than wrapped in the dim result style, which would bleed through the gaps
-// between its bold runs. A failure keeps the dim (or red) styling.
+// editOutcome comes pre-rendered, since the dim result style would bleed between its bold runs.
 func (t *toolItem) editOutcome() string {
 	if !t.isError && !resultFailed(t.name, t.result) {
 		if s := editSummary(t.name, t.args, boldText); s != "" {
@@ -727,21 +665,13 @@ func (t *toolItem) editOutcome() string {
 	return t.resultStyle().Render(summarizeToolResult(t.result))
 }
 
-// blockRef identifies a collapsible block by tool-call ordinal — a call's index
-// in conversation order, counting a rollup's members individually. run marks the
-// rollup starting at that ordinal rather than the call itself. Grouping changes
-// the block layout but not the call order, so a ref outlives a rebuild that
-// folds a call into a run.
+// blockRef keys a block by call ordinal, stable across regrouping; run means the rollup there.
 type blockRef struct {
 	ordinal int
 	run     bool
 }
 
-// collapseChoices records the blocks a session's user has explicitly opened or
-// closed. It is the session's state, not the items': a block's collapsed field
-// is derived from it by applyTo and written nowhere else, so rebuilding the
-// transcript from history cannot lose a choice. An absent ref means the block
-// still follows the transcript-wide default.
+// collapseChoices lives on the session, not the items, so a rebuild keeps every choice.
 type collapseChoices struct {
 	calls map[int]bool
 	runs  map[int]bool
@@ -758,11 +688,9 @@ func (c *collapseChoices) set(ref blockRef, collapsed bool) {
 	(*m)[ref.ordinal] = collapsed
 }
 
-// clear drops every choice, so the transcript-wide default governs again.
 func (c *collapseChoices) clear() { c.calls, c.runs = nil, nil }
 
-// applyTo derives each block's collapsed flag from the choices, falling back to
-// the default. It is the only writer of that flag.
+// applyTo is the only writer of a block's collapsed flag.
 func (c collapseChoices) applyTo(items []transcriptItem, collapsed bool) {
 	n := 0
 	for _, it := range items {
@@ -806,29 +734,22 @@ func callsBefore(items []transcriptItem, idx int) int {
 	return n
 }
 
-// groupableTool reports whether a call may be folded into a rollup. Edits are
-// excluded because their body is the point; Task because a viewed child emits
-// its starts and ends in batches a run would swallow. TodoWrite never gets here
-// (it is hidden from the transcript) but stays listed so that reversing the
-// hiding cannot silently fold plans into a run.
 func groupableTool(name string) bool {
 	switch name {
+	// An edit's body is the point; a viewed child's Task starts and ends batch up and a run would
+	// swallow them. TodoWrite is hidden, but listed so un-hiding it cannot fold plans into a run.
 	case "EditFile", "WriteFile", "TodoWrite", "Task":
 		return false
 	}
 	return true
 }
 
-// appendToolBlock extends the run of consecutive calls above it. A lone call
-// keeps its own block, so the second groupable call promotes the pair; anything
-// else appended in between ends the run, except thinking: a thought between
-// two calls folds into the run with the work it preceded, and shows again when
-// the run is opened. Live and replayed transcripts both route through here so
-// the two cannot drift.
+// appendToolBlock is shared by live and replayed transcripts, so their runs cannot drift.
 func appendToolBlock(items []transcriptItem, t *toolItem) []transcriptItem {
 	if !groupableTool(t.name) {
 		return append(items, t)
 	}
+	// Thoughts between two calls fold into the run and show again when it opens.
 	k := len(items)
 	for k > 0 {
 		if _, ok := items[k-1].(*thinkingItem); !ok {
@@ -857,21 +778,14 @@ func appendToolBlock(items []transcriptItem, t *toolItem) []transcriptItem {
 	return append(items, t)
 }
 
-// toolGroupItem rolls a run of consecutive tool calls into one line —
-// "Read 6 files, searched for 7 patterns" — the way Claude Code does. It owns
-// its members' layout rather than being a span of items because lineOwner maps
-// each content row to a single transcript index.
+// toolGroupItem owns its members' layout because lineOwner maps a row to one item index.
 type toolGroupItem struct {
 	tools []*toolItem
-	// members is the run in order, the calls plus the thoughts folded between
-	// them; tools is the calls alone, which is what ordinals and the rollup
-	// sentence count.
+	// members is the run in order, thoughts included; ordinals and the rollup count tools alone.
 	members      []transcriptItem
 	collapsed    bool
 	spinnerFrame string
-	// shown and owners map each rendered row back to the member that drew it,
-	// refreshed by render, so a click resolves to one call rather than the run.
-	// An owner of -1 is the rollup line, a separator, or a folded thought.
+	// shown and owners, set by render, map a row to its member so a click finds one call.
 	shown  []transcriptItem
 	owners []int
 }
@@ -897,16 +811,12 @@ func (g *toolGroupItem) setCollapsed(v bool)  { g.collapsed = v }
 func (g *toolGroupItem) isCollapsed() bool    { return g.collapsed }
 func (g *toolGroupItem) canCollapse(int) bool { return len(g.tools) > 0 }
 
-// visibleMembers are the calls that render as their own block. Collapsed, that
-// is the calls still in flight — a run summarizes what it already did, but what
-// it is doing right now has to be readable in full, or a shell command scrolls
-// past having never shown what it ran. A finished member the user opened is no
-// exception, or closing a run leaves the call you opened stranded under it. The
-// choice is kept, so reopening the run brings the call back expanded.
+// visibleMembers of a collapsed run are its calls in flight, or a command scrolls past unseen.
 func (g *toolGroupItem) visibleMembers() []transcriptItem {
 	if !g.collapsed {
 		return g.allMembers()
 	}
+	// Even an opened finished call hides, or closing the run strands it; the choice is kept.
 	var live []transcriptItem
 	for _, t := range g.tools {
 		if !t.done {
@@ -952,14 +862,11 @@ func (g *toolGroupItem) render(width int) []string {
 
 	var out []string
 	g.owners = nil
-	// The rollup line is drawn in both states: collapsed it stands in for the
-	// run, expanded it heads it — and either way it is the row a click toggles,
-	// so an expanded run can always be closed again.
+	// The rollup line shows in both states: it is the click target, so an open run can close.
 	if s := rollupSentence(names, active); s != "" {
 		lead, style := "  ", toolResultStyle
 		if active {
-			// A failure has no block of its own to be red, so while the run is
-			// working its line carries the color instead.
+			// While the run works a failure has no red block, so the line carries the color.
 			lead = g.marker() + " "
 			if g.failed() {
 				style = errorStyle
@@ -969,23 +876,18 @@ func (g *toolGroupItem) render(width int) []string {
 		g.owners = append(g.owners, -1)
 	}
 
-	// renderItemLines gives the members the same blank-separator layout they had
-	// as top-level items, so an expanded run is indistinguishable from the
-	// ungrouped blocks it replaced.
+	// Top-level separators, so an open run matches the ungrouped blocks it replaced.
 	body, owners := renderItemLines(g.shown, width)
 	out = append(out, body...)
 	g.owners = append(g.owners, owners...)
 
 	if len(out) == 0 {
-		// Nothing to say yet: hold a row so the separators around the item keep
-		// bracketing something and the line accounting stays honest.
+		// Hold a row so the separators bracket something and the line accounting holds.
 		out = append(out, "  "+dimStyle.Render("(no tool calls)"))
 		g.owners = append(g.owners, -1)
 	}
 
-	// An opened run sits on a band so its extent is obvious: everything shaded
-	// belongs to the run, and clicking the shading (rather than a call inside
-	// it) closes the run back to its one line.
+	// The band shows an open run's extent; clicking the shading, not a call, closes it.
 	if !g.collapsed {
 		bg := bandSGR()
 		for i, l := range out {
@@ -995,8 +897,7 @@ func (g *toolGroupItem) render(width int) []string {
 	return out
 }
 
-// memberAt resolves a row inside the run to the member that drew it; the rollup
-// line and the separators belong to the run itself and report -1.
+// memberAt resolves a row to its call's index in tools, or -1 for any row that is not a call's.
 func (g *toolGroupItem) memberAt(offset int) int {
 	if offset < 0 || offset >= len(g.owners) {
 		return -1
@@ -1016,16 +917,12 @@ func (t *toolItem) resultStyle() lipgloss.Style {
 	return toolResultStyle
 }
 
-// resultGutter is the ⎿ lead-in every answer that hangs off the block above it
-// shares — a tool's result, and a /plan answer under its invocation.
+// resultGutter is the ⎿ lead-in shared by tool results and slash-command answers.
 func resultGutter() string {
 	return "    " + toolGutterStyle.Render("⎿") + " "
 }
 
-// resultBody renders a tool's recorded output under the ⎿ gutter, aligning
-// continuation lines and capping a collapsed body at fsToolBodyLines. It is the
-// form for the blocks summary() cannot speak for: a failure, and a tool kept out
-// of rollups because its body is the point.
+// resultBody is the output summary() cannot speak for: a failure's, or an ungroupable tool's.
 func (t *toolItem) resultBody() []string {
 	style := t.resultStyle()
 	result := strings.TrimRight(t.result, "\n")
@@ -1056,14 +953,12 @@ func (t *toolItem) resultBody() []string {
 
 // collapsible reports whether the block has a body worth a toggle, gating no-op clicks.
 func (t *toolItem) collapsible(width int) bool {
-	// Reading the command is reason enough to expand a call that has not
-	// finished, so a capped header answers before the result gates below.
+	// A capped header is worth expanding even before the call finishes.
 	if t.headerCapped(width) {
 		return true
 	}
-	// An edit already shows its whole diff, so a toggle would reveal nothing —
-	// except a plan save, which is the one edit that renders folded. Answered by
-	// name because this is on the click path, where rendering one to check costs ~600ms.
+	// An edit shows its whole diff, so only a plan save can fold. Decided by name: this is
+	// the click path, where rendering to check costs ~600ms.
 	if editDiffTool(t.name) {
 		return t.planFile
 	}
@@ -1071,8 +966,7 @@ func (t *toolItem) collapsible(width int) bool {
 		return false
 	}
 	if groupableTool(t.name) && !t.isError {
-		// Collapsing folds the whole body to one summary line, so any body at all
-		// renders differently.
+		// Collapsed, any body folds to a summary line, so a toggle always changes it.
 		return true
 	}
 	return len(strings.Split(strings.TrimRight(t.result, "\n"), "\n")) > fsToolBodyLines

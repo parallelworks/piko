@@ -57,3 +57,78 @@ var browserKeys = browserKeyMap{
 func (k browserKeyMap) all() []key.Binding {
 	return []key.Binding{k.up, k.down, k.open, k.back, k.close, k.page}
 }
+
+// pickerKeyMap holds the list-picker keys picker.navigate matches.
+type pickerKeyMap struct {
+	up       key.Binding
+	down     key.Binding
+	prev     key.Binding
+	next     key.Binding
+	nextZone key.Binding
+	prevZone key.Binding
+	toggle   key.Binding
+	confirm  key.Binding
+	dismiss  key.Binding
+	page     key.Binding
+}
+
+var pickerKeys = pickerKeyMap{
+	up:       key.NewBinding(key.WithKeys("up")),
+	down:     key.NewBinding(key.WithKeys("down")),
+	prev:     key.NewBinding(key.WithKeys("ctrl+p")),
+	next:     key.NewBinding(key.WithKeys("ctrl+n")),
+	nextZone: key.NewBinding(key.WithKeys("tab")),
+	prevZone: key.NewBinding(key.WithKeys("shift+tab")),
+	toggle:   key.NewBinding(key.WithKeys("left", "right")),
+	confirm:  key.NewBinding(key.WithKeys("enter")),
+	dismiss:  key.NewBinding(key.WithKeys("esc")),
+	page:     key.NewBinding(key.WithKeys("pgup", "pgdown")),
+}
+
+func (k pickerKeyMap) all() []key.Binding {
+	return []key.Binding{k.up, k.down, k.prev, k.next, k.nextZone, k.prevZone, k.toggle, k.confirm, k.dismiss, k.page}
+}
+
+// sessionPickerKeyMap holds the resume picker's keys on top of the shared picker's.
+type sessionPickerKeyMap struct {
+	density key.Binding
+	expand  key.Binding
+	preview key.Binding
+	rename  key.Binding
+}
+
+var sessionPickerKeys = sessionPickerKeyMap{
+	density: key.NewBinding(key.WithKeys("ctrl+o")),
+	expand:  key.NewBinding(key.WithKeys("ctrl+g")),
+	preview: key.NewBinding(key.WithKeys("ctrl+t")),
+	rename:  key.NewBinding(key.WithKeys("f2")),
+}
+
+func (k sessionPickerKeyMap) all() []key.Binding {
+	return []key.Binding{k.density, k.expand, k.preview, k.rename}
+}
+
+// previewKeyMap holds the keys of the resume picker's session preview.
+type previewKeyMap struct {
+	back     key.Binding
+	up       key.Binding
+	down     key.Binding
+	pageUp   key.Binding
+	pageDown key.Binding
+	top      key.Binding
+	bottom   key.Binding
+	tools    key.Binding
+	resume   key.Binding
+}
+
+var previewKeys = previewKeyMap{
+	back:     key.NewBinding(key.WithKeys("ctrl+t", "esc")),
+	up:       key.NewBinding(key.WithKeys("up", "ctrl+p")),
+	down:     key.NewBinding(key.WithKeys("down", "ctrl+n")),
+	pageUp:   key.NewBinding(key.WithKeys("pgup")),
+	pageDown: key.NewBinding(key.WithKeys("pgdown")),
+	top:      key.NewBinding(key.WithKeys("home", "ctrl+home")),
+	bottom:   key.NewBinding(key.WithKeys("end", "ctrl+end")),
+	tools:    key.NewBinding(key.WithKeys("ctrl+o")),
+	resume:   key.NewBinding(key.WithKeys("enter")),
+}

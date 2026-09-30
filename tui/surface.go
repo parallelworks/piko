@@ -5,6 +5,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 )
 
 // surface owns the footer and takes keys; implementations are pointers, found by identity.
@@ -14,15 +15,27 @@ type surface interface {
 	bindings() []key.Binding
 }
 
-// surfaceResult is what a surface asks for: the host applies close and push, the root page.
+// surfaceResult is what a surface asks for: the host applies close and push, the root the rest.
 type surfaceResult struct {
-	close bool
-	push  surface
-	page  string // a pgup or pgdown the surface leaves to the transcript behind it
+	close  bool
+	push   surface
+	page   string  // a pgup or pgdown the surface leaves to the transcript behind it
+	intent tea.Msg // applied by the root in place of handing input back
+}
+
+// noticeMsg is an intent for a transcript notice, which the root adds behind the surface.
+type noticeMsg struct {
+	text  string
+	style lipgloss.Style
 }
 
 // identified surfaces come to the front when opened again instead of stacking twice.
 type identified interface{ id() string }
+
+// clickable surfaces take the mouse at a row counted from the footer's top.
+type clickable interface {
+	mouse(msg tea.MouseMsg, row int) (res surfaceResult, cmd tea.Cmd, took bool)
+}
 
 // surfaceHost holds the open surfaces and decides which one owns the footer.
 type surfaceHost struct {
@@ -55,6 +68,17 @@ func (h *surfaceHost) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	res, cmd := s.update(msg)
 	h.apply(s, res)
 	return res, cmd
+}
+
+func (h *surfaceHost) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
+	s := h.owner()
+	c, ok := s.(clickable)
+	if !ok {
+		return surfaceResult{}, nil, false
+	}
+	res, cmd, took := c.mouse(msg, row)
+	h.apply(s, res)
+	return res, cmd, took
 }
 
 func (h *surfaceHost) broadcast(msg tea.Msg) tea.Cmd {

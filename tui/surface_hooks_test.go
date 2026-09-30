@@ -49,8 +49,7 @@ func pressHooks(s *hooksSurface, code rune) surfaceResult {
 	return res
 }
 
-// Enter walks event → matchers → hooks → detail; esc unwinds one level at a
-// time and closes from the top.
+// Enter walks event → matchers → hooks → detail; esc unwinds a level at a time, then closes.
 func TestHooksSurfaceDrilldown(t *testing.T) {
 	s, view := hooksAt(hooksTestStatus())
 
@@ -91,8 +90,7 @@ func TestHooksSurfaceDrilldown(t *testing.T) {
 	}
 }
 
-// A matcher-less event (Stop) skips the matcher level: enter goes straight to
-// its hooks, and a second enter opens the detail.
+// A matcher-less event (Stop) goes straight to its hooks, then the detail.
 func TestHooksSurfaceMatcherlessEvent(t *testing.T) {
 	s, view := hooksAt(hooksTestStatus())
 
@@ -107,8 +105,7 @@ func TestHooksSurfaceMatcherlessEvent(t *testing.T) {
 	}
 }
 
-// An unconfigured event explains how to add a hook; a dormant one shows why it
-// never fires.
+// An unconfigured event explains how to add a hook; a dormant one says why it never fires.
 func TestHooksSurfaceEmptyAndDormantEvents(t *testing.T) {
 	s, view := hooksAt(hooksTestStatus())
 
@@ -169,8 +166,7 @@ func TestHooksSurfacePagesTheTranscriptPastTheEventList(t *testing.T) {
 	}
 }
 
-// /hooks trust and /hooks reload keep going through the slash handler rather
-// than opening the browser.
+// /hooks trust and /hooks reload go through the slash handler, not the browser.
 func TestFSHooksSubcommandsBypassBrowser(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", hookStatus: hooksTestStatus()}})
 	m = sizedFS(t, m, 80, 24)

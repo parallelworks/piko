@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/internal/format"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -29,9 +31,7 @@ const (
 	sortCreated
 )
 
-// The resume picker's zone indices into the shared picker's focus, in Tab order:
-// the search box, the Scope and Sort controls, then the list. ←/→ act on the
-// focused control, and ↑ at the list's top edge steps into the search box.
+// The resume picker's focus zones, in Tab order.
 const (
 	focusSearch = iota
 	focusFilter
@@ -46,10 +46,10 @@ const (
 	densityComfy
 )
 
-// sessionPicker extends the shared picker with a search box, focus zones,
-// scope/sort controls, density, and an expandable selected row.
-type sessionPicker struct {
+// sessionPickerSurface is the /resume picker, which `pw code -r` and `pw agents` open at startup.
+type sessionPickerSurface struct {
 	picker
+	svc       SessionService
 	all       []SessionInfo
 	filtered  []SessionInfo
 	scope     sessionScope
@@ -57,23 +57,24 @@ type sessionPicker struct {
 	density   sessionDensity
 	expanded  bool
 	workspace string    // current cwd, for the Cwd scope
+	banner    string    // heads a preview, as it heads a resumed transcript
+	model     string    // the current model, which a resume keeps when the session stored none
 	now       time.Time // reference for relative ages, frozen at open
 
-	// Inline rename of the highlighted row: renameID pins the target against a
-	// re-sort so the edit follows the session, not the cursor position.
+	width, maxHeight int // from the last render, which keys and the mouse measure against
+
+	// renameID pins the edit to its session, not the cursor, across a re-sort.
 	renaming    bool
 	renameInput textinput.Model
 	renameID    string
-	// notice surfaces a refused rename inside the picker itself; notices added
-	// to the transcript render behind it and would read as a silent no-op.
+	// notice shows a refused rename in the picker, whose panel hides the transcript.
 	notice string
 
 	// ctrl+t preview: a read-only peek that renders like a resume, minus the prompt box.
 	previewing      bool
 	previewTitle    string
 	previewItems    []HistoryItem // raw history; rebuilt into previewLines when invalidated
-	previewErr      bool          // the session failed to load
-	previewBanner   string
+	previewErr      bool
 	previewModel    string
 	previewLines    []string
 	previewWidth    int // 0 until previewLines has been rendered; reset to invalidate
@@ -82,17 +83,15 @@ type sessionPicker struct {
 	previewExpanded bool // tool blocks expanded via ctrl+o
 }
 
-func newSessionPicker(all []SessionInfo, workspace string) *sessionPicker {
-	return newSessionPickerScoped(all, workspace, scopeCwd)
-}
-
-// newSessionPickerScoped opens the picker in a chosen scope: `pw code -r`
-// scopes to the launch workspace, `pw agents` browses the whole machine.
-func newSessionPickerScoped(all []SessionInfo, workspace string, scope sessionScope) *sessionPicker {
-	p := &sessionPicker{
+// newSessionPickerSurface's scope is the workspace for `pw code -r`, the machine for `pw agents`.
+func newSessionPickerSurface(svc SessionService, workspace, banner, model string, scope sessionScope) *sessionPickerSurface {
+	p := &sessionPickerSurface{
 		picker:    newPickerWithSearch(2),
-		all:       all,
+		svc:       svc,
+		all:       svc.ResumableSessions(),
 		workspace: workspace,
+		banner:    banner,
+		model:     model,
 		scope:     scope,
 		sortBy:    sortUpdated,
 		density:   densityCompact,
@@ -103,8 +102,125 @@ func newSessionPickerScoped(all []SessionInfo, workspace string, scope sessionSc
 	return p
 }
 
-// recompute re-derives the filtered+sorted view and rebuilds the picker rows.
-func (p *sessionPicker) recompute() {
+// sessionPickedMsg is the picker's answer; ok is false when it closed without a session.
+type sessionPickedMsg struct {
+	sel SessionInfo
+	ok  bool
+}
+
+func (*sessionPickerSurface) id() string { return "resume" }
+
+func (*sessionPickerSurface) bindings() []key.Binding {
+	return slices.Concat(pickerKeys.all(), sessionPickerKeys.all())
+}
+
+func (p *sessionPickerSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		return p.handleKey(msg)
+	case fsReflowMsg:
+		p.previewWidth = 0
+	}
+	return surfaceResult{}, nil
+}
+
+func (p *sessionPickerSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
+	if p.previewing {
+		return p.previewKey(msg)
+	}
+	// The inline rename editor owns typing while it is open.
+	if p.renaming {
+		return p.renameKey(msg)
+	}
+	switch {
+	case key.Matches(msg, sessionPickerKeys.density):
+		p.toggleDensity()
+		p.followCursor(p.rowBudget())
+		return surfaceResult{}, nil
+	case key.Matches(msg, sessionPickerKeys.expand):
+		p.expanded = !p.expanded
+		p.followCursor(p.rowBudget())
+		return surfaceResult{}, nil
+	case key.Matches(msg, sessionPickerKeys.preview):
+		p.openPreview()
+		return surfaceResult{}, nil
+	case key.Matches(msg, sessionPickerKeys.rename):
+		p.beginRename()
+		return surfaceResult{}, nil
+	}
+	nav := pickerNav{budget: p.rowBudget(), pageStep: p.pageStep(), cyclesZones: true, enterConfirms: true}
+	switch p.navigate(msg, nav) {
+	case pickerRefilter:
+		p.recompute()
+	case pickerToggle:
+		p.changeOption()
+	case pickerActivate:
+		return p.pick()
+	case pickerDismiss:
+		return surfaceResult{close: true, intent: sessionPickedMsg{}}, nil
+	}
+	return surfaceResult{}, nil
+}
+
+// pick closes the picker on the highlighted session, or on none when the list is empty.
+func (p *sessionPickerSurface) pick() (surfaceResult, tea.Cmd) {
+	sel, ok := p.selected()
+	return surfaceResult{close: true, intent: sessionPickedMsg{sel: sel, ok: ok}}, nil
+}
+
+// mouse hovers and clicks rows and wheels the list; the open preview takes every wheel.
+func (p *sessionPickerSurface) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
+	if p.previewing {
+		if e, ok := msg.(tea.MouseWheelMsg); ok {
+			switch e.Mouse().Button {
+			case tea.MouseWheelUp:
+				p.previewScroll -= wheelStep
+			case tea.MouseWheelDown:
+				p.previewScroll += wheelStep
+			}
+			p.clampPreviewScroll(p.previewRowBudget())
+		}
+		return surfaceResult{}, nil, true
+	}
+	// A click mid-rename would resume or reselect and discard the edit.
+	if p.renaming {
+		return surfaceResult{}, nil, false
+	}
+	budget := p.rowBudget()
+	switch e := msg.(type) {
+	case tea.MouseWheelMsg:
+		if row < 0 {
+			return surfaceResult{}, nil, false
+		}
+		switch e.Mouse().Button {
+		case tea.MouseWheelUp:
+			p.scroll = max(p.scroll-1, 0)
+		case tea.MouseWheelDown:
+			p.scroll = min(p.scroll+1, p.maxScrollRow(budget))
+		}
+		p.clampCursorToWindow(budget)
+	case tea.MouseMotionMsg:
+		if idx, hit := p.rowAtY(row, p.firstRow(), budget); hit {
+			p.cursor = idx
+			p.focus = p.listZone()
+		}
+	case tea.MouseClickMsg:
+		if idx, hit := p.rowAtY(row, p.firstRow(), budget); hit && e.Mouse().Button == tea.MouseLeft {
+			p.cursor = idx
+			p.focus = p.listZone()
+			res, cmd := p.pick()
+			return res, cmd, true
+		}
+	}
+	return surfaceResult{}, nil, true
+}
+
+// firstRow is the list's first footer row, counted from the same head panel draws.
+func (p *sessionPickerSurface) firstRow() int {
+	return 3 + strings.Count(p.listHead(min(p.width, sessionPickerWidth)), "\n")
+}
+
+func (p *sessionPickerSurface) recompute() {
 	q := strings.ToLower(strings.TrimSpace(p.query()))
 	filtered := make([]SessionInfo, 0, len(p.all))
 	for _, s := range p.all {
@@ -134,16 +250,15 @@ func sessionMatches(s SessionInfo, lowerQuery string) bool {
 		strings.Contains(strings.ToLower(s.Workspace), lowerQuery)
 }
 
-func (p *sessionPicker) selected() (SessionInfo, bool) {
+func (p *sessionPickerSurface) selected() (SessionInfo, bool) {
 	if p.cursor < 0 || p.cursor >= len(p.filtered) {
 		return SessionInfo{}, false
 	}
 	return p.filtered[p.cursor], true
 }
 
-// changeOption cycles the focused control's value; ←/→ dispatch here. The two
-// controls are indexed in Tab order: 0 is Scope, 1 is Sort.
-func (p *sessionPicker) changeOption() {
+// changeOption cycles the focused control: 0 is Scope and 1 is Sort, in Tab order.
+func (p *sessionPickerSurface) changeOption() {
 	switch p.controlIndex() {
 	case 0:
 		p.scope = sessionScope((int(p.scope) + 1) % 2)
@@ -154,7 +269,7 @@ func (p *sessionPicker) changeOption() {
 	}
 }
 
-func (p *sessionPicker) toggleDensity() {
+func (p *sessionPickerSurface) toggleDensity() {
 	if p.density == densityCompact {
 		p.density = densityComfy
 	} else {
@@ -162,17 +277,11 @@ func (p *sessionPicker) toggleDensity() {
 	}
 }
 
-func (p *sessionPicker) editQuery(text string) {
-	p.setQuery(p.query() + text)
-	p.recompute()
-}
-
-// beginRename opens the inline editor on the highlighted row, seeded with the
-// session's current label. It reports false when there is no row to rename.
-func (p *sessionPicker) beginRename() bool {
+// beginRename seeds the editor with the highlighted session's name; with no row it does nothing.
+func (p *sessionPickerSurface) beginRename() {
 	sel, ok := p.selected()
 	if !ok {
-		return false
+		return
 	}
 	p.renaming = true
 	p.notice = ""
@@ -180,22 +289,48 @@ func (p *sessionPicker) beginRename() bool {
 	p.renameInput = newRenameInput()
 	p.renameInput.SetValue(sel.Name)
 	p.renameInput.CursorEnd()
-	return true
 }
 
-func (p *sessionPicker) editRename(msg tea.KeyPressMsg) {
+func (p *sessionPickerSurface) renameKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
+	switch {
+	case key.Matches(msg, pickerKeys.confirm):
+		return p.commitRename(), nil
+	case key.Matches(msg, pickerKeys.dismiss):
+		p.cancelRename()
+		return surfaceResult{}, nil
+	}
+	p.editRename(msg)
+	return surfaceResult{}, nil
+}
+
+// commitRename treats an empty name as cancel: clearing a label drops a header-only named session.
+func (p *sessionPickerSurface) commitRename() surfaceResult {
+	id := p.renameID
+	name := strings.TrimSpace(p.renameInput.Value())
+	p.cancelRename()
+	if id == "" || name == "" {
+		return surfaceResult{}
+	}
+	if err := p.svc.RenameSavedSession(id, name); err != nil {
+		p.notice = "Rename failed: " + err.Error()
+		return surfaceResult{intent: noticeMsg{text: "Failed to rename session: " + err.Error(), style: errorStyle}}
+	}
+	p.applyRename(id, name)
+	return surfaceResult{}
+}
+
+func (p *sessionPickerSurface) editRename(msg tea.KeyPressMsg) {
 	p.renameInput, _ = p.renameInput.Update(normalizeRuneKey(msg))
 }
 
-func (p *sessionPicker) cancelRename() {
+func (p *sessionPickerSurface) cancelRename() {
 	p.renaming = false
 	p.renameInput = textinput.Model{}
 	p.renameID = ""
 }
 
-// applyRename reflects a committed name onto the in-memory rows in place, so the
-// cursor and scroll position survive the edit (recompute would reset them).
-func (p *sessionPicker) applyRename(id, name string) {
+// applyRename edits rows in place, keeping the cursor and scroll that recompute would reset.
+func (p *sessionPickerSurface) applyRename(id, name string) {
 	for i := range p.all {
 		if p.all[i].Id == id {
 			p.all[i].Name = name
@@ -209,7 +344,7 @@ func (p *sessionPicker) applyRename(id, name string) {
 }
 
 // itemHeight is the picker's rowHeight hook; its count must match rowLines.
-func (p *sessionPicker) itemHeight(i int) int {
+func (p *sessionPickerSurface) itemHeight(i int) int {
 	h := 1
 	if p.density == densityComfy {
 		h++
@@ -223,32 +358,32 @@ func (p *sessionPicker) itemHeight(i int) int {
 	return h
 }
 
-// rowBudget sizes the list to the terminal: the picker owns the screen, so the
-// list takes everything the chrome leaves. The reserve is larger than the
-// plain pickers' since the header row carries the scope/sort controls and a
-// trailing blank alongside the search box, plus the two-line hint legend below
-// the list.
-func (p *sessionPicker) rowBudget(height int) int {
-	if height <= 0 {
-		return 12
-	}
-	return max(height-13, 3)
+// rowBudget gives the list everything the chrome leaves, since the picker owns the screen.
+func (p *sessionPickerSurface) rowBudget() int {
+	return max(p.maxHeight-6, 3)
+}
+
+// pageStep is how far pgup/pgdn move the cursor: a screenful of a plain picker's list.
+func (p *sessionPickerSurface) pageStep() int {
+	return pickerRowBudget(p.maxHeight, 3)
 }
 
 // sessionPickerWidth caps the content column so it stays readable on wide terminals.
 const sessionPickerWidth = 100
 
-func (p *sessionPicker) view(width, height int) string {
+func (p *sessionPickerSurface) view(width, maxHeight int) string {
+	p.width, p.maxHeight = width, maxHeight
+	return strings.TrimSuffix(p.panel(width), "\n")
+}
+
+func (p *sessionPickerSurface) panel(width int) string {
 	if p.previewing {
-		return p.previewView(width, height)
+		return p.previewView(width)
 	}
 	const title = "Resume a previous session"
 	contentW := min(width, sessionPickerWidth)
 	var body strings.Builder
-	body.WriteString(p.headerRow(contentW) + "\n\n")
-	if p.notice != "" {
-		body.WriteString(errorStyle.Render("  "+p.notice) + "\n\n")
-	}
+	body.WriteString(p.listHead(contentW))
 
 	if len(p.all) == 0 {
 		body.WriteString(dimStyle.Render("  No saved sessions. Press esc to start a new session.") + "\n")
@@ -259,16 +394,24 @@ func (p *sessionPicker) view(width, height int) string {
 		return panelView(title, body.String(), p.hint(), width)
 	}
 
-	p.writeRows(&body, p.rowBudget(height), contentW, func(itemIdx int, selected bool) string {
+	p.writeRows(&body, p.rowBudget(), contentW, func(itemIdx int, selected bool) string {
 		return strings.Join(p.rowLines(p.filtered[itemIdx], selected, contentW), "\n")
 	}, nil)
 	body.WriteString(p.positionLine(contentW) + "\n")
 	return panelView(title, body.String(), p.hint(), width)
 }
 
-// headerRow puts the search box and scope/sort controls on one row, stacking
-// them only when the column is too narrow to fit both.
-func (p *sessionPicker) headerRow(width int) string {
+// listHead is everything above the list: the header and a refused rename's notice.
+func (p *sessionPickerSurface) listHead(width int) string {
+	head := p.headerRow(width) + "\n\n"
+	if p.notice != "" {
+		head += errorStyle.Render("  "+p.notice) + "\n\n"
+	}
+	return head
+}
+
+// headerRow stacks the search box over the controls only when one row can't fit both.
+func (p *sessionPickerSurface) headerRow(width int) string {
 	controls := p.controlsLine()
 	boxW := width - lipgloss.Width(controls) - 4
 	if boxW < 24 {
@@ -278,14 +421,13 @@ func (p *sessionPicker) headerRow(width int) string {
 	return lipgloss.JoinHorizontal(lipgloss.Center, search, "  ", controls)
 }
 
-func (p *sessionPicker) controlsLine() string {
+func (p *sessionPickerSurface) controlsLine() string {
 	scope := optionControl("Scope", []string{"Cwd", "All"}, int(p.scope), p.focus == focusFilter)
 	order := optionControl("Sort", []string{"Updated", "Created"}, int(p.sortBy), p.focus == focusSort)
 	return scope + "    " + order
 }
 
-// optionControl renders a labeled toggle like "Scope: Cwd All", underlining the
-// active value and bolding the whole control when focused.
+// optionControl renders a toggle like "Scope: Cwd All", underlining the active value.
 func optionControl(label string, values []string, active int, focused bool) string {
 	base := dimStyle
 	if focused {
@@ -302,7 +444,7 @@ func optionControl(label string, values []string, active int, focused bool) stri
 	return base.Render(label+":") + " " + strings.Join(rendered, " ")
 }
 
-func (p *sessionPicker) age(s SessionInfo) string {
+func (p *sessionPickerSurface) age(s SessionInfo) string {
 	ts := s.UpdatedAt
 	if p.sortBy == sortCreated {
 		ts = s.CreatedAt
@@ -310,12 +452,11 @@ func (p *sessionPicker) age(s SessionInfo) string {
 	return format.CompactAgeSince(ts, p.now)
 }
 
-// sessionDetailIndent aligns the comfy/expanded detail lines under the row
-// title, which sits past the pointer (2) + age column (8) + gap (2).
+// sessionDetailIndent lines details up under the title: pointer (2) + age (8) + gap (2).
 const sessionDetailIndent = "            "
 
 // rowLines builds a session's screen lines; the count must match itemHeight.
-func (p *sessionPicker) rowLines(s SessionInfo, selected bool, width int) []string {
+func (p *sessionPickerSurface) rowLines(s SessionInfo, selected bool, width int) []string {
 	age := dimStyle.Render(fmt.Sprintf("%-8s", p.age(s)))
 	dot := statusDot(s) + " "
 	var head string
@@ -334,16 +475,14 @@ func (p *sessionPicker) rowLines(s SessionInfo, selected bool, width int) []stri
 	if selected && p.expanded {
 		lines = append(lines, p.expandedLines(s)...)
 	}
-	// A multi-line row (comfy or expanded) gets a trailing blank so rows have
-	// room to read between them.
+	// A multi-line row gets a trailing blank so rows read apart.
 	if len(lines) > 1 {
 		lines = append(lines, "")
 	}
 	return lines
 }
 
-// newRenameInput builds the inline rename field: no prompt and bold text so the
-// edited name reads like the row title it replaces.
+// newRenameInput has no prompt and bold text, so the edited name reads like the row title.
 func newRenameInput() textinput.Model {
 	ti := baseTextInput()
 	ti.Prompt = ""
@@ -354,16 +493,12 @@ func newRenameInput() textinput.Model {
 	return ti
 }
 
-// renameField renders the inline rename editor shown in place of the row title,
-// sized to the space left after the pointer and age columns.
-func (p *sessionPicker) renameField(width int) string {
+func (p *sessionPickerSurface) renameField(width int) string {
 	p.renameInput.SetWidth(max(width-lipgloss.Width(sessionDetailIndent), 1))
 	return p.renameInput.View()
 }
 
-// statusDot marks live sessions: green running, yellow awaiting approval,
-// blue live on another host; idle rows keep the column blank so the dots read
-// as signal, not decoration.
+// statusDot leaves idle rows blank so the dots read as signal, not decoration.
 func statusDot(s SessionInfo) string {
 	switch s.Status {
 	case "running":
@@ -393,7 +528,7 @@ func statusLabel(s SessionInfo) string {
 	return ""
 }
 
-func (p *sessionPicker) metaLine(s SessionInfo) string {
+func (p *sessionPickerSurface) metaLine(s SessionInfo) string {
 	parts := make([]string, 0, 4)
 	if label := statusLabel(s); label != "" {
 		parts = append(parts, label)
@@ -408,7 +543,7 @@ func (p *sessionPicker) metaLine(s SessionInfo) string {
 	return strings.Join(parts, " · ")
 }
 
-func (p *sessionPicker) expandedLines(s SessionInfo) []string {
+func (p *sessionPickerSurface) expandedLines(s SessionInfo) []string {
 	var lines []string
 	add := func(label, val string) {
 		if val != "" {
@@ -424,16 +559,14 @@ func (p *sessionPicker) expandedLines(s SessionInfo) []string {
 	return lines
 }
 
-func (p *sessionPicker) positionLine(width int) string {
+func (p *sessionPickerSurface) positionLine(width int) string {
 	label := p.positionLabel()
 	pad := max(width-len(label), 0)
 	return strings.Repeat(" ", pad) + dimStyle.Render(label)
 }
 
-// hint is a two-line key legend: line one is navigation for the focused zone
-// plus the primary resume/back actions, line two the ctrl-key tools. Splitting
-// keeps the legend from overflowing 80 columns on one line.
-func (p *sessionPicker) hint() string {
+// hint takes two lines so the legend fits 80 columns.
+func (p *sessionPickerSurface) hint() string {
 	if p.renaming {
 		return "type a name · enter save · esc cancel"
 	}
@@ -460,19 +593,71 @@ func (p *sessionPicker) hint() string {
 	return nav + " · enter resume · esc back\n" + tools
 }
 
-func (p *sessionPicker) previewHint() string {
+// openPreview enters the read-only preview of the highlighted session.
+func (p *sessionPickerSurface) openPreview() {
+	sel, ok := p.selected()
+	if !ok {
+		return
+	}
+	items, err := p.svc.SessionHistory(sel.Id)
+	p.previewItems = items
+	p.previewErr = err != nil
+	p.previewModel = sel.Model
+	if p.previewModel == "" {
+		// A resume keeps the current model when the session stored none; match it.
+		p.previewModel = p.model
+	}
+	p.previewLines = nil
+	p.previewWidth = 0
+	p.previewTitle = sel.Title()
+	p.previewScroll = 0
+	p.previewAtBottom = true
+	p.previewExpanded = false
+	p.previewing = true
+}
+
+// previewKey scrolls the preview, leaves it, or resumes its session.
+func (p *sessionPickerSurface) previewKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
+	budget := p.previewRowBudget()
+	switch {
+	case key.Matches(msg, previewKeys.back):
+		p.previewing = false
+	case key.Matches(msg, previewKeys.up):
+		p.previewScroll--
+	case key.Matches(msg, previewKeys.down):
+		p.previewScroll++
+	case key.Matches(msg, previewKeys.pageUp):
+		p.previewScroll -= max(budget/2, 1)
+	case key.Matches(msg, previewKeys.pageDown):
+		p.previewScroll += max(budget/2, 1)
+	case key.Matches(msg, previewKeys.top):
+		p.previewScroll = 0
+	case key.Matches(msg, previewKeys.bottom):
+		p.previewScroll = len(p.previewLines)
+	case key.Matches(msg, previewKeys.tools):
+		p.previewExpanded = !p.previewExpanded
+		p.previewWidth = 0
+	case key.Matches(msg, previewKeys.resume):
+		if _, ok := p.selected(); ok {
+			return p.pick()
+		}
+		p.previewing = false
+		return surfaceResult{}, nil
+	}
+	p.clampPreviewScroll(budget)
+	return surfaceResult{}, nil
+}
+
+func (p *sessionPickerSurface) previewHint() string {
 	return "↑/↓ scroll · ctrl+home/end top/bottom · ctrl+t/esc back · enter resume"
 }
 
 // previewRowBudget caps visible preview lines so the transcript keeps some room.
-func (p *sessionPicker) previewRowBudget(height int) int {
-	if height <= 0 {
-		return 15
-	}
-	return max(height-9, 3)
+func (p *sessionPickerSurface) previewRowBudget() int {
+	return max(p.maxHeight-2, 3)
 }
 
-func (p *sessionPicker) clampPreviewScroll(visible int) {
+func (p *sessionPickerSurface) clampPreviewScroll(visible int) {
 	maxScroll := max(len(p.previewLines)-visible, 0)
 	if p.previewScroll > maxScroll {
 		p.previewScroll = maxScroll
@@ -482,24 +667,22 @@ func (p *sessionPicker) clampPreviewScroll(visible int) {
 	}
 }
 
-func (p *sessionPicker) previewView(width, height int) string {
+func (p *sessionPickerSurface) previewView(width int) string {
 	if p.previewErr {
 		return panelView(p.previewTitle, dimStyle.Render("  (failed to load session)")+"\n", p.previewHint(), width)
 	}
 	if len(p.previewItems) == 0 {
 		return panelView(p.previewTitle, dimStyle.Render("  (no message content)")+"\n", p.previewHint(), width)
 	}
-	// Rebuild only when invalidated; resizes re-render via the reflow debounce
-	// so a drag doesn't re-run glamour on every intermediate width.
+	// Resizes invalidate through the reflow debounce, so a drag doesn't re-run glamour per width.
 	if p.previewWidth == 0 {
 		w := max(width-2, 20)
-		p.previewLines = renderPreviewLines(p.previewItems, p.previewBanner, p.previewModel, w, p.previewExpanded)
+		p.previewLines = renderPreviewLines(p.previewItems, p.banner, p.previewModel, w, p.previewExpanded)
 		p.previewWidth = w
 	}
-	budget := p.previewRowBudget(height)
+	budget := p.previewRowBudget()
 	if p.previewAtBottom {
-		// Land at the tail — where the conversation left off — once the lines
-		// exist, so opening a preview doesn't dump the user at the banner.
+		// Land at the tail, where the conversation left off, not at the banner.
 		p.previewScroll = len(p.previewLines)
 		p.previewAtBottom = false
 	}

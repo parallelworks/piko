@@ -9,8 +9,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// GoalStatus is the session's /goal state as the marker above the composer
-// reads it.
+// GoalStatus is the session's /goal state as the marker above the composer reads it.
 type GoalStatus struct {
 	Active   bool
 	Paused   bool
@@ -24,9 +23,7 @@ type goalCommandResultMsg struct {
 	err    error
 }
 
-// handleGoalCommand reports what the command said and nothing more: the session
-// owns the loop, so the turn a set or resumed goal starts arrives on the event
-// feed like any other turn, including one another client started.
+// handleGoalCommand starts no turn: the session owns the loop, whose turns arrive as events.
 func (m FSModel) handleGoalCommand(args string) (tea.Model, tea.Cmd) {
 	agent := m.sessions[0].agent
 	m.follow = true
@@ -36,13 +33,10 @@ func (m FSModel) handleGoalCommand(args string) (tea.Model, tea.Cmd) {
 	}
 }
 
-// applyGoalCommandResult files the invocation and its answer under it, so a goal
-// never appears in the transcript without the command that asked for it. Both go
-// to the root whichever window typed it: the goal is the session's.
+// applyGoalCommandResult files the invocation and answer on the root, whichever window typed it.
 func (m FSModel) applyGoalCommandResult(msg goalCommandResultMsg) (tea.Model, tea.Cmd) {
 	root := m.sessions[0]
-	// /goal is the one command that runs mid-turn, and an echo appended behind an
-	// open streaming block would draw above the rest of the response it interrupted.
+	// /goal runs mid-turn, and an echo behind open streaming draws above the rest of the reply.
 	m.finalizeStreamingFor(root)
 	root.items = append(root.items, &userItem{text: slashInvocationText("goal", msg.args), who: m.agent.Username()})
 	root.assistantOpen = false
@@ -56,8 +50,7 @@ func (m FSModel) applyGoalCommandResult(msg goalCommandResultMsg) (tea.Model, te
 	return m, nil
 }
 
-// goalProgressItem is one step of the session's loop. The line stays quiet and
-// carries what it judged behind the same fold a tool call uses.
+// goalProgressItem keeps what the check judged behind the same fold a tool call uses.
 type goalProgressItem struct {
 	msg       GoalProgressMsg
 	collapsed bool
@@ -66,9 +59,7 @@ type goalProgressItem struct {
 func (g *goalProgressItem) setCollapsed(v bool) { g.collapsed = v }
 func (g *goalProgressItem) isCollapsed() bool   { return g.collapsed }
 
-// Only a continuing step has anything folded away; a finish and a failure say
-// everything on the line, and offering a fold that reveals nothing reads as a
-// block that failed to open.
+// A fold that reveals nothing reads as a failed block, so only a continuing step offers one.
 func (g *goalProgressItem) canCollapse(int) bool {
 	return !g.msg.Achieved && g.msg.Err == "" && strings.TrimSpace(g.msg.Reason) != ""
 }
@@ -106,10 +97,9 @@ func (g *goalProgressItem) render(width int) []string {
 // goalDetailIndent aligns the expanded rows under the line's glyph.
 const goalDetailIndent = 2
 
-// applyGoalProgress files a step of the loop, which belongs to the root session
-// whichever window is being viewed. A stopped loop with nothing to report says
-// so by filing nothing: it is the signal that unblocks a run following the loop.
+// applyGoalProgress files each step on the root, whichever window is viewed.
 func (m FSModel) applyGoalProgress(msg GoalProgressMsg) (tea.Model, tea.Cmd) {
+	// A clean stop shows nothing: it only signals the end, unblocking a run following the loop.
 	if msg.Stopped && msg.Err == "" {
 		return m, nil
 	}
@@ -121,8 +111,7 @@ func (m FSModel) applyGoalProgress(msg GoalProgressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// goalIndicatorRow is the marker on its own right-aligned line above the
-// composer. A second indicator turns this into a parts slice; one does not.
+// goalIndicatorRow is the marker, right-aligned on its own line above the composer.
 func (m FSModel) goalIndicatorRow(width int) string {
 	goal, style := m.goalIndicator()
 	if goal == "" {
@@ -131,10 +120,7 @@ func (m FSModel) goalIndicatorRow(width int) string {
 	return strings.Repeat(" ", max(width-lipgloss.Width(goal), 0)) + style.Render(goal)
 }
 
-// goalIndicator is the marker's text and its colour: lit while the loop is
-// working, dim once it is paused. The status line takes the text alone, since
-// it styles its whole line at once and a nested reset there would strip the
-// colour from every badge after this one.
+// goalIndicator returns the style apart: a nested reset would strip later status-line badges.
 func (m FSModel) goalIndicator() (string, lipgloss.Style) {
 	status := m.sessions[0].agent.GoalStatus()
 	switch {

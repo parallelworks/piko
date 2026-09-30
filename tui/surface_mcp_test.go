@@ -261,8 +261,7 @@ func TestFSMCPSurfaceRefreshesThroughTheHost(t *testing.T) {
 	}
 }
 
-// A healthy MCP connection is silent (status lives in /mcp, ecosystem parity);
-// only a failed server announces itself.
+// A healthy MCP connection is silent, its status in /mcp; only a failed server announces itself.
 func TestFSMCPStatusNotice(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
@@ -353,8 +352,7 @@ func findMsg[T any](t *testing.T, msg tea.Msg) T {
 	return zero
 }
 
-// stripSpaces removes ANSI styling and all whitespace so wrapped, styled text can
-// be compared to the original (lipgloss re-emits SGR codes per wrapped line).
+// stripSpaces drops styling and whitespace, since lipgloss re-emits SGR codes per wrapped line.
 func stripSpaces(s string) string {
 	return strings.Join(strings.Fields(ansi.Strip(s)), "")
 }

@@ -11,17 +11,7 @@ import (
 
 // The base owns picker navigation, key handling, and layout, so those are
 // exercised once through the model picker; each picker's own semantics are tested
-// alongside that picker, and the session picker's multi-zone keys are tested here.
-
-func fsPickerWithSessions(t *testing.T, agent *stubAgent, sessions []SessionInfo) FSModel {
-	t.Helper()
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 80, 24)
-	m.state = stateSessionSelect
-	m.sessionPicker = newSessionPicker(sessions, "")
-	m.relayout()
-	return m
-}
+// alongside that picker.
 
 func TestModelPickerUpAtTopFocusesSearchDownReturns(t *testing.T) {
 	openai := "OpenAI"
@@ -97,62 +87,5 @@ func TestSettingsPickerSearchBoxShowsTypedFilter(t *testing.T) {
 	}
 	if out := ansi.Strip(m.View().Content); !strings.Contains(out, "auto") {
 		t.Errorf("typed filter should render in the search box:\n%s", out)
-	}
-}
-
-func TestSessionPickerTabCyclesZones(t *testing.T) {
-	m := fsPickerWithSessions(t, &stubAgent{mode: "accept-edits"}, []SessionInfo{
-		{Id: "a", Preview: "one"}, {Id: "b", Preview: "two"},
-	})
-	if m.sessionPicker.focus != focusList {
-		t.Fatalf("picker opens on focus %v, want focusList", m.sessionPicker.focus)
-	}
-	for _, want := range []int{focusSearch, focusFilter, focusSort, focusList} {
-		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
-		if m.sessionPicker.focus != want {
-			t.Errorf("after tab, focus = %v, want %v", m.sessionPicker.focus, want)
-		}
-	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
-	if m.sessionPicker.focus != focusSort {
-		t.Errorf("after shift+tab from focusList, focus = %v, want focusSort", m.sessionPicker.focus)
-	}
-}
-
-func TestSessionPickerLeftRightTogglesFocusedControl(t *testing.T) {
-	m := fsPickerWithSessions(t, &stubAgent{mode: "accept-edits"}, []SessionInfo{{Id: "a", Preview: "one"}})
-	m.sessionPicker.focus = focusFilter
-	if m.sessionPicker.scope != scopeCwd {
-		t.Fatalf("scope = %v, want the default scopeCwd", m.sessionPicker.scope)
-	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
-	if m.sessionPicker.scope != scopeAll {
-		t.Errorf("right on the scope control should toggle to scopeAll, got %v", m.sessionPicker.scope)
-	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyLeft})
-	if m.sessionPicker.scope != scopeCwd {
-		t.Errorf("left on the scope control should toggle back to scopeCwd, got %v", m.sessionPicker.scope)
-	}
-
-	m.sessionPicker.focus = focusSort
-	if m.sessionPicker.sortBy != sortUpdated {
-		t.Fatalf("sort = %v, want the default sortUpdated", m.sessionPicker.sortBy)
-	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
-	if m.sessionPicker.sortBy != sortCreated {
-		t.Errorf("right on the sort control should toggle to sortCreated, got %v", m.sessionPicker.sortBy)
-	}
-}
-
-func TestSessionPickerEnterResumesFromSearchZone(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits"}
-	m := fsPickerWithSessions(t, agent, []SessionInfo{
-		{Id: "sess-a", Preview: "one"}, {Id: "sess-b", Preview: "two"},
-	})
-	m.sessionPicker.focus = focusSearch
-	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = completeSessionSwitch(t, next.(FSModel), cmd)
-	if agent.resumedSession != "sess-a" {
-		t.Errorf("enter from the search zone should resume the selected session, resumed %q", agent.resumedSession)
 	}
 }

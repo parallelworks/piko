@@ -22,8 +22,7 @@ type todoRow struct {
 	status string
 }
 
-// Labels are model-controlled, so they are sanitized here. Reports false when the
-// args don't parse, which the tool rejects too.
+// parseTodos sanitizes the model-controlled labels; false means args the tool rejects too.
 func parseTodos(argsJSON string) ([]todoRow, bool) {
 	var a struct {
 		Todos []struct {
@@ -49,8 +48,7 @@ func parseTodos(argsJSON string) ([]todoRow, bool) {
 	return rows, true
 }
 
-// No rows plus true clears the panel (everything completed); false leaves it
-// alone, so a call the tool goes on to reject cannot blank a live plan.
+// todosFromArgs' false leaves the panel alone, so a call the tool rejects cannot blank a live plan.
 func todosFromArgs(argsJSON string) ([]todoRow, bool) {
 	rows, ok := parseTodos(argsJSON)
 	if !ok {

@@ -2,12 +2,10 @@ package tui
 
 import "time"
 
-// fsBatchTickMsg fires shortly after a stream chunk to coalesce markdown
-// re-renders into at most one repaint per tick.
+// fsBatchTickMsg coalesces a stream's markdown re-renders into at most one repaint per tick.
 type fsBatchTickMsg struct{}
 
-// reflowDebounce coalesces the burst of WindowSizeMsg events a terminal emits
-// during a drag-resize so glamour re-renders the transcript once, not per pixel.
+// reflowDebounce coalesces a drag-resize's WindowSizeMsg burst into one glamour re-render.
 const reflowDebounce = 80 * time.Millisecond
 
 // fsReflowMsg triggers a debounced markdown reflow; gen drops stale timers.

@@ -7,9 +7,7 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// activityView is the animated "it's working" line, shown for a turn or for a
-// viewed child's delegated task. A running hook dispatch names itself here, so
-// a slow hook is distinguishable from a slow model.
+// activityView names a running hook, so a slow hook is distinguishable from a slow model.
 func (m FSModel) activityView() string {
 	s := m.cur()
 	in, out := m.agent.UsageTokens()
@@ -23,7 +21,6 @@ func (m FSModel) activityView() string {
 	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, len(s.queued))
 }
 
-// shellActivityView is the "running a ! shell command" line.
 func (m FSModel) shellActivityView() string {
 	return renderShellActivity(m.spinner.View(), m.cur().turnStart, m.shellCommand)
 }
@@ -59,9 +56,7 @@ func (m FSModel) permissionLine() string {
 	return line
 }
 
-// workingHint is the status-line hint while the viewed session works. The
-// interrupt key differs by state: a turn takes ctrl+c, a child's delegated
-// task takes esc.
+// workingHint takes stopKey because a turn stops on ctrl+c and a child's delegated task on esc.
 func (m FSModel) workingHint(stopKey string) string {
 	if n := len(m.cur().queued); n > 0 {
 		return fmt.Sprintf("%s: stop · %d queued · ↑: edit", stopKey, n)
@@ -92,9 +87,7 @@ func (m FSModel) statusLine() string {
 	if m.verbose {
 		rightParts = append(rightParts, "verbose")
 	}
-	// The row above the composer carries this wherever a composer is drawn; the
-	// status line keeps it for the states that draw none, so a standing goal is
-	// never invisible while a loop waits on the tool call you are approving.
+	// Only where no composer draws the goal row, keeping it visible while you approve a tool call.
 	if !m.composerActive() {
 		if goal, _ := m.goalIndicator(); goal != "" {
 			rightParts = append(rightParts, goal)
@@ -114,7 +107,7 @@ func (m FSModel) statusLine() string {
 
 	left := m.statusHint()
 
-	// One row only: effortWashedStatusLine repaints this rune by rune, so a wrap would skew the curtain.
+	// One row: effortWashedStatusLine repaints this rune by rune, so a wrap would skew the curtain.
 	gap := m.lineW() - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 2 {
 		left = ""
@@ -124,7 +117,6 @@ func (m FSModel) statusLine() string {
 	return statusBarStyle.Render(left + strings.Repeat(" ", gap) + right)
 }
 
-// statusHint is the status line's left side: the key hint for what the footer shows.
 func (m FSModel) statusHint() string {
 	// A surface renders its own key hint; only an armed exit needs saying here.
 	if m.host.owner() != nil {
@@ -139,8 +131,7 @@ func (m FSModel) statusHint() string {
 		switch {
 		case m.exitArmed:
 			return exitArmedHint
-		// ctrl+c arms the exit in this state, and a draft gives esc to the
-		// two-press clear, so only an empty composer's esc reaches the child.
+		// ctrl+c arms the exit and a draft owns esc, so only an empty box's esc stops the child.
 		case m.viewedChildWorking() && empty:
 			return m.workingHint("esc")
 		case empty:
@@ -150,7 +141,7 @@ func (m FSModel) statusHint() string {
 		return m.workingHint("ctrl+c")
 	case stateShellExec:
 		return "esc: interrupt"
-	case stateModelSelect, stateAllocationSelect, stateSessionSelect, stateSettings, stateEffortSelect:
+	case stateModelSelect, stateAllocationSelect, stateSettings, stateEffortSelect:
 		return "" // these menus render their key hint under the panel, not here
 	case stateLoadingAllocations:
 		return "fetching allocations..."

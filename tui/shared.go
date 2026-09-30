@@ -46,7 +46,6 @@ const (
 	stateAskUser
 	stateConfirm
 	statePlanApprove
-	stateSessionSelect
 	stateSettings
 	stateLoadingPrompt // an MCP prompt command is being rendered server-side
 	stateLoadingSkills // /skills may scan or hash bundles; run it off the update loop
@@ -80,7 +79,7 @@ func stateHoldsFooter(s agentState) bool {
 func modalOpen(s agentState) bool {
 	switch s {
 	case stateModelSelect, stateAllocationSelect, stateLoadingModels, stateLoadingAllocations,
-		stateSettings, stateSessionSelect, stateLoadingPrompt, stateLoadingSkills,
+		stateSettings, stateLoadingPrompt, stateLoadingSkills,
 		stateEffortSelect, stateSwitchingSession:
 		return true
 	}
@@ -213,8 +212,7 @@ type AgentRunner interface {
 	// on re-authentication so the TUI can follow the freshly-authenticated one.
 	CurrentClient() *parallelworks.Client
 
-	// ResumableSessions lists saved sessions for the resume picker.
-	ResumableSessions() []SessionInfo
+	SessionService
 	// ResumeSession loads the given session into the agent (messages, model,
 	// conversation id) so the conversation continues where it left off.
 	ResumeSession(ctx context.Context, id string) error
@@ -225,13 +223,7 @@ type AgentRunner interface {
 	// SessionLabel is the current session's display label, empty when it has
 	// neither a rename nor a generated name.
 	SessionLabel() string
-	// RenameSavedSession relabels a saved session by id, which may or may not be
-	// the active session.
-	RenameSavedSession(id, name string) error
 	ConversationHistory() []HistoryItem
-	// SessionHistory returns a saved session's conversation as display items,
-	// read-only — for previewing a session without resuming it.
-	SessionHistory(id string) ([]HistoryItem, error)
 	// SearchFiles returns workspace files matching query for the @ file picker.
 	SearchFiles(query string) []string
 
@@ -299,6 +291,15 @@ type MCPService interface {
 	MCPServers() []MCPServerInfo
 	ReconnectMCPServer(ctx context.Context, name string)
 	SetMCPServerEnabled(ctx context.Context, name string, enabled bool)
+}
+
+// SessionService is the part of AgentRunner the resume picker drives.
+type SessionService interface {
+	ResumableSessions() []SessionInfo
+	// RenameSavedSession relabels a saved session by id, active or not.
+	RenameSavedSession(id, name string) error
+	// SessionHistory reads a saved session for a preview, without adopting it.
+	SessionHistory(id string) ([]HistoryItem, error)
 }
 
 // HooksService is the part of AgentRunner the /hooks browser reads.

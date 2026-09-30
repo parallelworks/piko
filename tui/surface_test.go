@@ -255,8 +255,7 @@ func TestFSWheelScrollsTheTranscriptUnderASurface(t *testing.T) {
 	}
 }
 
-// Under a surface the transcript takes no hover or drag-select, as under the
-// overlays before it.
+// Under a surface the transcript takes no hover or drag-select, as under the old overlays.
 func TestFSSurfaceLeavesClicksInert(t *testing.T) {
 	m := surfaceFS(t, &fakeSurface{name: "fake"})
 	m.mouseClicks = true

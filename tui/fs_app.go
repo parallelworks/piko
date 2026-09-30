@@ -18,8 +18,7 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-// FSModel is the full-screen (alt-screen) renderer for pw code. It owns a
-// scrollable transcript rather than committing to native terminal scrollback.
+// FSModel is pw code's alt-screen UI, owning a scrollable transcript instead of scrollback.
 type FSModel struct {
 	composer
 	client *parallelworks.Client
@@ -29,18 +28,16 @@ type FSModel struct {
 	workspace  string
 	isPlanFile func(string) bool
 
-	shellCancel  context.CancelFunc // cancels the in-flight `!` shell command, if any
-	shellCommand string             // the `!` command currently running, for the activity line
-	shellGen     int                // increments per `!` command so a late result from an interrupted one is ignored
+	shellCancel  context.CancelFunc
+	shellCommand string // the `!` command currently running, for the activity line
+	shellGen     int    // increments per `!` command so a late result from an interrupted one is ignored
 
 	state agentState
 	host  surfaceHost
 
-	// Per-session transcript and turn state (items, streaming, events, queued
-	// prompts, ...) lives on agentSession — one source of truth for active and
-	// background sessions alike; cur() is the viewed session.
-	sessions       []*agentSession          // root + subagents, switchable
-	sessionByID    map[string]*agentSession // id → session
+	// Transcript and turn state live on agentSession, viewed or not; cur() is the viewed one.
+	sessions       []*agentSession // the root first, then subagents
+	sessionByID    map[string]*agentSession
 	active         int                      // index into sessions of the viewed session
 	switcherCursor int                      // caret row in the agent list
 	inAgentList    bool                     // cursor is in the agent list (↑/↓ move the caret, not the input)
@@ -67,8 +64,6 @@ type FSModel struct {
 	allocationList    []parallelworks.Allocation
 	allocationPicker  picker
 
-	sessionPicker *sessionPicker
-
 	// mcpPromptGen invalidates a cancelled prompt fetch's late result
 	mcpPromptGen int
 
@@ -89,23 +84,17 @@ type FSModel struct {
 	askSession     string // session that asked; the viewed window may be another agent's
 	confirm        activeConfirm
 	confirmPicker  picker
-	// confirmQueue holds permission requests that arrived while another was on
-	// screen (concurrent subagents), shown FIFO so an answer can never resolve a
-	// request the user wasn't looking at.
+	// confirmQueue shows requests FIFO, so an answer never resolves one the user didn't see.
 	confirmQueue []ConfirmRequestMsg
-	// pendingAsk holds a question that arrived while a permission dialog was up;
-	// it is shown once the dialog resolves rather than stealing (and orphaning)
-	// the dialog's footer.
+	// pendingAsk waits for the dialog on screen; taking its footer would orphan it.
 	pendingAsk *AskUserRequestMsg
 
 	plan planReview
 	// pendingPlan holds an approval that arrived while a dialog owned the footer.
 	pendingPlan *PlanRequestMsg
-	// planRestarting marks an approved plan whose /clear is still draining, so an
-	// interrupt in that window cancels the restart instead of being swallowed by it.
+	// planRestarting marks a plan's /clear still draining, so an interrupt cancels the restart.
 	planRestarting bool
-	// planOpening is the file /plan open handed to an editor, which tells the edit
-	// coming back from one the approval pane asked for.
+	// planOpening is the file /plan open sent to an editor, telling its edit from the pane's.
 	planOpening string
 
 	searching     bool
@@ -114,7 +103,6 @@ type FSModel struct {
 	searchRanges  [][][2]int // per-line display-column match ranges (for highlighting)
 	searchIdx     int
 
-	// mouse text selection
 	mouseOn     bool
 	mouseClicks bool // clicks/hover/drag act on the UI; off = wheel-only
 	selecting   bool
@@ -124,9 +112,7 @@ type FSModel struct {
 	selCursor   cell
 	selText     string // text captured at selection time; a mismatch means the rows shifted
 	copyNote    string
-	// input box screen bounds (refreshed by relayout) that map a footer drag onto the
-	// typed text: inputBoxTop is its top rule's screen row (-1 when not drawn),
-	// inputBoxLines the visible textarea row count.
+	// Set by relayout for footer drags: inputBoxTop is the input's top-rule screen row, or -1.
 	inputBoxTop   int
 	inputBoxLines int
 	baseLines     []string     // rendered transcript lines before search/selection overlays
@@ -146,53 +132,42 @@ type FSModel struct {
 	clearArmed  bool
 	clearArmGen int
 
-	// autoWakeGen coalesces background-completion wake-ups: each queued result
-	// re-arms the debounce timer, and only the newest generation fires.
+	// autoWakeGen coalesces wake-ups: each result re-arms the debounce and only the newest fires.
 	autoWakeGen int
 
-	// idleEvictGen invalidates a pending row eviction once an agent works again;
-	// idleEvictArmed keeps the condition from arming a second timer each message.
+	// idleEvictGen voids an eviction once work resumes; idleEvictArmed stops a re-arm per message.
 	idleEvictGen     int
 	idleEvictArmed   bool
 	idleEvictRows    int  // evictable rows when the countdown armed; growth restarts it
 	idleRowsExpanded bool // the summary row is open, unfolding the idle rows behind it
-	// switcherAnchor is the session id under the browse caret (summaryAnchor for
-	// the summary row); a fold reorders rows, so position alone would silently
-	// repoint the caret at a different agent.
+	// switcherAnchor is the session id under the caret, since a fold reorders rows under an index.
 	switcherAnchor string
 
-	// The composer is one shared text state across every window on the session:
-	// onDraft mirrors local keystrokes out (see Config.OnDraft), lastDraft is
-	// the last value handed to it, and peerDraft/peerDraftPending hold a peer's
-	// keystrokes until the composer can take them as its real value.
+	// Every window shares the composer's text: onDraft sends local edits, lastDraft is the last
+	// sent, and peerDraft holds a peer's text until the composer can take it (peerDraftPending).
 	onDraft          func(string)
 	lastDraft        string
 	peerDraft        string
 	peerDraftPending bool
 
-	// initialPrompt is auto-submitted as the first user turn (--agent
-	// initialPrompt); queued instead when startup lands in a picker.
+	// initialPrompt (--agent initialPrompt) is the first turn, queued if startup lands in a picker.
 	initialPrompt string
 }
 
-// initialPromptMsg triggers the auto-submitted first turn after Init.
 type initialPromptMsg struct{}
 
 // autoWakeMsg fires after the debounce window following queued subagent work.
 type autoWakeMsg struct{ gen int }
 
-// autoWakeDebounce batches completions that land close together into one
-// continuation turn instead of one turn each.
+// autoWakeDebounce folds completions landing close together into one continuation turn.
 const autoWakeDebounce = 600 * time.Millisecond
 
 // idleEvictMsg fires after the whole panel has sat idle for idleEvictDelay.
 type idleEvictMsg struct{ gen int }
 
-// idleEvictDelay leaves a finished row up long enough to read its Done summary,
-// which the transcript's completion line does not carry.
+// idleEvictDelay leaves a finished row up to read its Done summary, which the transcript lacks.
 const idleEvictDelay = 20 * time.Second
 
-// NewFullscreenModel creates the full-screen agent TUI model.
 func NewFullscreenModel(cfg Config) FSModel {
 	DetectColorScheme()
 
@@ -205,15 +180,8 @@ func NewFullscreenModel(cfg Config) FSModel {
 	vp := viewport.New()
 
 	initialState := stateReady
-	var picker *sessionPicker
 	if cfg.ResumePicker {
 		ta.Blur()
-		initialState = stateSessionSelect
-		scope := scopeCwd
-		if cfg.PickerAllWorkspaces {
-			scope = scopeAll
-		}
-		picker = newSessionPickerScoped(cfg.Agent.ResumableSessions(), cfg.Workspace, scope)
 	} else if cfg.Agent.Model() == "" {
 		ta.Blur()
 		initialState = stateLoadingModels
@@ -239,7 +207,6 @@ func NewFullscreenModel(cfg Config) FSModel {
 		workspace:     cfg.Workspace,
 		isPlanFile:    cfg.IsPlanFile,
 		state:         initialState,
-		sessionPicker: picker,
 		spinner:       sp,
 		vp:            vp,
 		follow:        cfg.Agent.AutoScrollEnabled(),
@@ -252,6 +219,13 @@ func NewFullscreenModel(cfg Config) FSModel {
 	root := &agentSession{id: rootSessionID, name: "main", agent: cfg.Agent, state: initialState}
 	m.sessions = []*agentSession{root}
 	m.sessionByID = map[string]*agentSession{rootSessionID: root}
+	if cfg.ResumePicker {
+		scope := scopeCwd
+		if cfg.PickerAllWorkspaces {
+			scope = scopeAll
+		}
+		m.host.open(newSessionPickerSurface(cfg.Agent, cfg.Workspace, cfg.Banner, cfg.Agent.Model(), scope))
+	}
 	if cfg.Banner != "" {
 		m.cur().items = append(m.cur().items, &bannerItem{text: cfg.Banner})
 	}
@@ -276,17 +250,15 @@ func (m FSModel) Init() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// fetchUsernameCmd resolves the authenticated username off the UI goroutine.
 func fetchUsernameCmd(ctx context.Context, agent AgentRunner) tea.Cmd {
 	return func() tea.Msg { return usernameLoadedMsg{name: agent.FetchUsername(ctx)} }
 }
 
 func (m FSModel) startingInPicker() bool {
-	return m.state == stateSessionSelect
+	return m.host.owner() != nil
 }
 
-// Update dispatches to update and then relayouts so the viewport height tracks
-// the current footer (input box, pickers, status line).
+// Update relayouts after every message so the viewport height tracks the footer.
 func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	hostCmd := m.broadcastToSurfaces(msg)
 	next, cmd := m.update(msg)
@@ -295,24 +267,18 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return next, cmd
 	}
-	// A surface, picker or modal state never delivers the button-release that ends
-	// a transcript drag, so drop an in-progress one on entry — otherwise the next
-	// hover after returning to ready extends a phantom selection.
+	// A surface or modal eats a drag's release; left set, the next hover grows a phantom selection.
 	live := fm.state == stateReady || fm.state == stateStreaming || fm.state == stateToolExec || fm.state == stateShellExec
 	if fm.host.owner() != nil || !live {
 		fm.selecting = false
 		fm.selShown = false
 	}
-	// Pure hover motion (no drag in progress) can't change the transcript layout
-	// and fires continuously under MouseModeAllMotion, so skip the relayout for
-	// it — except in a picker, where hover moves the highlighted row and the
-	// footer must re-render to show it.
-	if _, isMotion := msg.(tea.MouseMotionMsg); isMotion && !fm.selecting && !isPickerState(fm.state) {
+	// Hover fires constantly and can't change the layout, bar a picker's or surface's highlight.
+	if _, isMotion := msg.(tea.MouseMotionMsg); isMotion && !fm.selecting && fm.host.owner() == nil && !isPickerState(fm.state) {
 		return fm, cmd
 	}
-	// Several turn-ending paths are void mutators that cannot return a command,
-	// so the countdown refreshes here instead — below the motion return, to keep
-	// the agent's subagent lock off the hover path.
+	// Turn-ending paths that can't return a command rely on this refresh; it sits below the
+	// motion return to keep the agent's subagent lock off the hover path.
 	if evict := fm.refreshIdleEvict(); evict != nil {
 		cmd = tea.Batch(cmd, evict)
 	}
@@ -326,8 +292,7 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			fm.lastDraft = fm.peerDraft
 		}
 	}
-	// Mirror local keystrokes to the other windows; the sender debounces, so
-	// this is one comparison per Update.
+	// Mirrors keystrokes to other windows; the sender debounces, so this is one compare per Update.
 	if draft := fm.textarea.Value(); draft != fm.lastDraft {
 		fm.lastDraft = draft
 		if fm.onDraft != nil {
@@ -340,7 +305,7 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // broadcastToSurfaces is routing step 7: async results and ticks reach every surface first.
 func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
-	switch msg.(type) {
+	switch msg := msg.(type) {
 	case tea.KeyPressMsg, tea.PasteMsg, clipboardImageMsg, tea.WindowSizeMsg,
 		tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return nil
@@ -352,6 +317,11 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 		return nil
 	case ConfirmRequestMsg, AskUserRequestMsg, PlanRequestMsg, approvalResolvedMsg:
 		return nil
+	case fsReflowMsg:
+		// Only the tick settling a resize reflows; a drag's stale ones would re-render every width.
+		if msg.gen != m.reflowGen {
+			return nil
+		}
 	}
 	return m.host.broadcast(msg)
 }
@@ -385,8 +355,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		// The plan pane's last row is a live field like any other, so a pasted
-		// note belongs to it rather than to the composer behind the pane.
+		// A paste on the plan pane belongs to its feedback row, not the composer behind the pane.
 		if m.state == statePlanApprove {
 			if !m.plan.onFeedbackRow() {
 				return m, nil
@@ -443,12 +412,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width = msg.Width
 		m.height = msg.Height
 		m.textarea.SetWidth(max(m.width, 12))
-		// Rewrapping at a new width shifts every line, invalidating a selection's
-		// stored rows.
+		// Rewrapping at a new width shifts every line, invalidating a selection's stored rows.
 		m.clearSelection()
-		// Reflow immediately on the first size (so resumed content wraps right
-		// away), but debounce subsequent resizes so a drag doesn't re-run glamour
-		// on every intermediate width.
+		// First size reflows now so resumed content wraps; later ones debounce glamour in a drag.
 		if first {
 			m.reflowMarkdown()
 		}
@@ -461,11 +427,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen == m.reflowGen {
 			m.reflowMarkdown()
 			m.rebuild()
-			if p := m.sessionPicker; p != nil {
-				p.previewWidth = 0
-			}
-			// Same debounce for the plan pane: re-running glamour on every
-			// intermediate width during a drag is what the reflow tick avoids.
+			// The plan pane's cache drops on the settled tick too, not on every drag width.
 			m.plan.width = 0
 		}
 		return m, nil
@@ -484,17 +446,14 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.busy() {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
-			// Child actions coalesce to one reseed per tick: a busy child's
-			// tool calls would otherwise each rebuild its whole transcript.
+			// One reseed per tick, or each of a busy child's tool calls rebuilds its transcript.
 			if m.reseedPending {
 				m.reseedPending = false
 				if m.cur().fromHistory {
 					m.reseedActiveFromHistory()
 				}
 			}
-			// relayout (after update) repaints the switcher with the new frame.
-			// Running task blocks live inside the (prerendered) root transcript;
-			// their glyph swap patches lines in place — no full rebuild per tick.
+			// Task glyphs patch the prerendered lines in place rather than rebuilding per tick.
 			if blocks := m.animateRunningBlocks(); len(blocks) > 0 {
 				for _, b := range blocks {
 					if !m.repaintItem(b) {
@@ -514,8 +473,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			if m.confirm.ch == nil && (len(m.confirmQueue) > 0 || m.pendingAsk != nil || m.pendingPlan != nil) && m.confirmTakeoverSafe() {
-				// A confirm or question that queued behind a modal replays once the
-				// modal closes; its requester is still blocked on the answer.
+				// A request queued behind a modal replays now; its requester is still blocked.
 				model, show := m.nextConfirm()
 				return model, tea.Batch(cmd, show)
 			}
@@ -551,8 +509,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil {
 			return m, nil
 		}
-		// If the turn was interrupted before this late start arrived, its cancel
-		// is already cleared; ignore it so the UI doesn't re-enter streaming.
+		// A start after an interrupt finds cancelTurn cleared and must not re-enter streaming.
 		if s.cancelTurn == nil {
 			return m, nil
 		}
@@ -563,11 +520,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.producedText = false
 		s.requestStart = time.Now()
 		s.turnWord = randomActivityWord()
-		// A permission dialog or question can take the footer during the async gap
-		// between startTurn and this late start (a background child prompting).
-		// Resetting the state would orphan its channel and wedge every later
-		// prompt, so leave a live modal in place — the session state above still
-		// updates either way.
+		// A child's dialog can take the footer before this late start lands; resetting the state
+		// would orphan its channel and wedge every later prompt.
 		if m.isActive(msg.session) && !stateHoldsFooter(m.footerState()) {
 			m.state = stateStreaming
 			s.turnStart = time.Now()
@@ -576,16 +530,14 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(msg.events, msg.session))
 
 	case TurnStartedMsg:
-		// A turn another client started on this session; adopt its channel and
-		// stream it exactly like a turn of our own.
+		// Another client's turn on this session streams exactly like one of ours.
 		s := m.session(msg.Session)
 		if s == nil {
 			return m, nil
 		}
 		if s.events != nil || s.cancelTurn != nil {
-			// A turn of ours is already consuming (ours may be queued behind this
-			// very turn daemon-side). The pump blocks on an unconsumed channel,
-			// so drain it; the transcript catches up at the next reseed.
+			// Ours is already consuming, and the pump blocks on an unread channel, so drain it;
+			// the transcript catches up at the next reseed.
 			go func() {
 				for range msg.Events {
 				}
@@ -610,16 +562,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(msg.Events, msg.Session))
 
 	case HistoryChangedMsg:
-		// The recorded conversation was rewritten out of band (another client
-		// compacted, or the event feed truncated); reseed from the store unless
-		// a live turn's stream is mid-flight and already authoritative.
+		// History changed out of band; reseed unless a live stream is already authoritative.
 		if msg.Session != rootSessionID {
 			return m, nil
 		}
 		root := m.sessions[0]
 		if root.events != nil || m.state == stateSwitchingSession {
-			// A record held to a turn's boundary announces itself from inside
-			// that turn, and nothing announces the change twice.
+			// Nothing announces the change twice, so the flag makes the turn's end reseed.
 			root.historyStale = true
 			return m, nil
 		}
@@ -633,8 +582,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		root := m.sessions[0]
 		root.items = append(root.items, &userItem{text: msg.Text, who: m.agent.Username()})
-		// The shared draft was sent from another window; empty the local box
-		// too, or the same message would be sitting here ready to send twice.
+		// A peer sent the shared draft; empty ours too, or it sits here ready to send twice.
 		m.peerDraft, m.peerDraftPending = "", false
 		if strings.TrimSpace(m.textarea.Value()) == msg.Text {
 			m.textarea.Reset()
@@ -644,16 +592,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case PeerDraftMsg:
-		// Update's tail applies it once the composer can take it, so a modal
-		// never has its input overwritten mid-answer.
+		// Update's tail applies it when the composer can take it, never over a modal mid-answer.
 		m.peerDraft = msg.Text
 		m.peerDraftPending = true
 		return m, nil
 
 	case StateRefreshMsg:
-		// Another client moved the control surface (mode, model, effort); the
-		// runner's cache is already fresh, and Update's relayout repaints the
-		// status line from it.
+		// A peer changed mode, model or effort; the cache is fresh and relayout repaints it.
 		return m, nil
 
 	case AmbientNoticeMsg:
@@ -827,8 +772,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.reseedFromHistory(s)
 		}
 		if s.id != rootSessionID {
-			// A turn the user prompted also makes this the freshest child, or the
-			// fold would rank it stalest and hide the one just interacted with.
+			// A prompted turn makes this the freshest child, or the fold hides the one just used.
 			s.doneAt = time.Now()
 		}
 		if !active {
@@ -844,10 +788,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		// Another agent's permission dialog (or a question) can be on screen
-		// when this turn ends — its requester is still blocked on the answer.
-		// Resetting the view would orphan the dialog: the channel stays armed,
-		// every later confirm queues behind it, and no prompt ever shows again.
+		// Another agent's dialog can be up as this turn ends; resetting the view would orphan it,
+		// and every later confirm would queue behind its armed channel forever.
 		modalUp := agentModalOpen(m.footerState())
 		if !modalUp && !modalOpen(m.footerState()) {
 			m.state = stateReady
@@ -863,10 +805,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.rebuild()
-		// Work that queued after the turn's last delivery boundary would
-		// otherwise wait for the user; re-arm the idle continuation. Arm
-		// BEFORE drainQueue copies m, or the returned model keeps the old
-		// generation and drops the wake as stale.
+		// Work queued after the last delivery would wait for the user; re-arm the wake before
+		// drainQueue copies m, or the returned model keeps the old gen and drops the wake as stale.
 		if msg.Session == rootSessionID && s.agent.PendingSubagentWork() {
 			wake := m.scheduleAutoWake()
 			if modalUp {
@@ -878,7 +818,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if modalUp {
 			return m, nil
 		}
-		// Truly idle: arm the idle-prompt notification for the root session.
 		if msg.Session == rootSessionID {
 			m.idleGen++
 			gen := m.idleGen
@@ -889,8 +828,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.drainQueue(nil)
 
 	case shellResultMsg:
-		// Drop a result from an interrupted command: state has left stateShellExec,
-		// or a newer command (higher gen) has since started.
+		// A result from an interrupted command finds the state moved on, or a newer gen started.
 		if m.state != stateShellExec || msg.gen != m.shellGen {
 			return m, nil
 		}
@@ -906,9 +844,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return model, tea.Batch(clearStrayWrites(), cmd)
 
 	case authResultMsg:
-		// A subagent's permission dialog (or a question) can have taken the footer
-		// while /auth's subprocess ran; resetting to ready would orphan it and
-		// wedge every later prompt, so leave a live modal in place.
+		// Keep a dialog raised during /auth; resetting would orphan it and wedge later prompts.
 		if !agentModalOpen(m.footerState()) {
 			m.state = stateReady
 			m.textarea.Focus()
@@ -1012,8 +948,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case MCPStatusMsg:
 		m.commands = mergeMCPPromptCommands(m.commands, m.agent.MCPPromptCommands())
-		// A healthy connection is the expected state and stays silent (/mcp
-		// lists servers); only failures are announced.
+		// Only failures are announced; a healthy connection is the norm, and /mcp lists servers.
 		if msg.Err != nil {
 			m.addNotice(mcpStatusNotice(msg), plainStyle)
 			m.rebuild()
@@ -1038,8 +973,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.startTurn(msg.echo, promptSpec{text: msg.prompt}, nil)
 
 	case compactCommandResultMsg:
-		// The session tracks the run it is waiting on, so a cancelled or
-		// superseded compaction's late result finds no match and is dropped.
+		// A cancelled or superseded compaction's late result no longer matches the session's run.
 		compacted := m.session(msg.session)
 		if compacted == nil || compacted.compaction != msg.item {
 			return m, nil
@@ -1052,13 +986,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			item.finish(msg.err)
 		case msg.compacted:
 			item.finish(nil)
-			// Compaction rewrote that session's history behind the transcript;
-			// the next switch-in must reseed.
+			// Compaction rewrote history behind the transcript, so the next switch-in must reseed.
 			compacted.dirty = true
 			m.addNoticeTo(compacted, msg.result, lipgloss.NewStyle())
 		default:
-			// Nothing was compacted (too short a history, or the agent was busy);
-			// drop the progress block so only the reason remains.
+			// Nothing was compacted; drop the progress block so only the reason remains.
 			compacted.items = slices.DeleteFunc(compacted.items, func(it transcriptItem) bool { return it == transcriptItem(item) })
 			m.addNoticeTo(compacted, msg.result, dimStyle)
 		}
@@ -1104,6 +1036,17 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		return m, clearStrayWrites()
 
+	case sessionPickedMsg:
+		if msg.ok {
+			return m.resumeSelected(msg.sel)
+		}
+		return m.leaveSessionPicker()
+
+	case noticeMsg:
+		m.addNotice(msg.text, msg.style)
+		m.rebuild()
+		return m, nil
+
 	case resumeSessionResultMsg:
 		if m.state != stateSwitchingSession {
 			return m, nil
@@ -1111,50 +1054,39 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state = stateReady
 		m.textarea.Focus()
 		if msg.err != nil {
-			// The outgoing turn was interrupted before the claim, but the
-			// conversation's history and view are left in place for the refused
-			// resume — only the notice is added.
+			// A refused resume loses only the interrupted turn; history and view stay as they were.
 			m.addNotice("Failed to resume session: "+msg.err.Error(), errorStyle)
 			m.rebuild()
 			model, cmd := m.drainQueue(nil)
 			return model, tea.Batch(clearStrayWrites(), cmd)
 		}
-		// The claim held, so the outgoing conversation is now abandoned: reset
-		// the view without clearing the agent's children, which ResumeSession
-		// already settled (outgoing) and rehydrated (resumed).
+		// Keep the agent's children: ResumeSession settled the outgoing and rehydrated the resumed.
 		m.resetToRootSession(false)
 		hist := m.agent.ConversationHistory()
 		m.inputHistory = seedFromConversation(m.inputHistory, hist)
 		m.historyIdx = len(m.inputHistory)
-		// Pending pastes belong to the previous session; drop them so recalled
-		// prompts can't attach them into this one.
+		// Pending pastes are the previous session's; recalled prompts must not attach them here.
 		m.resetImages()
 		m.seedImageCounter(hist)
 		m.clearSelection()
 		m.cur().items = nil
 		m.appendBanner(m.cur())
 		m.addNotice("⏷ Resumed session — "+msg.sel.Title(), dimStyle)
-		// The resumed header restores the mode the session recorded, which can
-		// be wider than the one this run was at; the status line alone is too
-		// quiet a signal for authority the user did not just choose.
+		// Resume restores the recorded mode, which can grant more than this run had; the status
+		// line alone is too quiet for authority the user did not just choose.
 		if cur := m.agent.PermissionModeString(); cur != msg.prevMode {
 			m.addNotice("Permission mode: "+cur+" (was "+msg.prevMode+"), restored from the resumed session", errorStyle)
 		}
 		m.seedHistory(hist)
-		// After the transcript exists, so the revived children can claim the
-		// task blocks it rebuilt from history.
+		// After seedHistory, so the revived children can claim the task blocks it rebuilt.
 		m.populateSubagentRows()
 		m.follow = true
 		m.rebuild()
 		return m.drainQueue(nil)
 
 	case AskUserRequestMsg:
-		// Any modal that owns the footer — a permission dialog, a picker, settings,
-		// a `!` shell, an in-flight model/allocation/prompt load — must not be
-		// stolen: taking it over orphans a confirm's channel (wedging later
-		// prompts) or lets the modal's own async result clobber the question (or be
-		// dropped itself). Defer until the footer is free; the spinner-tick replay
-		// shows it, exactly like a queued confirm.
+		// Taking a modal's footer would orphan a confirm's channel (wedging prompts) or let its
+		// async result clobber the question, so defer; the spinner tick replays it like a confirm.
 		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
 			m.pendingAsk = &msg
 			return m, watchApproval(msg.Done)
@@ -1168,7 +1100,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if prompt == "" {
 			return m, nil
 		}
-		if m.state == stateReady {
+		if m.state == stateReady && m.host.owner() == nil {
 			return m.submitMessage(prompt)
 		}
 		// Startup landed in a picker; the queued prompt submits when it closes.
@@ -1221,8 +1153,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.idleRowsExpanded = false
 		if m.inAgentList && !m.switcherVisible() {
-			// The list emptied under the caret. Without this the composer stays
-			// blurred with no switcher on screen, and every key is swallowed.
+			// The list emptied under the caret; staying blurs the composer and eats every key.
 			m.leaveAgentList()
 		}
 		return m, nil
@@ -1241,23 +1172,18 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.planCommandEdited(msg)
 		}
 		m.plan.editing = false
-		// A GUI editor leaves the frame live, so a /plan open can still be waiting on
-		// this same edit; left armed, the field misfiles a later pane edit as an open.
+		// A GUI editor can leave /plan open awaiting this edit; left set, later pane edits misfile.
 		m.planOpening = ""
-		// The root's transcript, like every other notice this prompt writes: the
-		// pane can be open over a child's window, and the plan block is not there.
+		// Notices go to the root: the pane can cover a child's window, which lacks the plan block.
 		root := m.session(rootSessionID)
 		if msg.err != nil {
 			m.addNoticeTo(root, "Error: "+msg.err.Error(), errorStyle)
 		} else if body := strings.TrimSpace(msg.plan); body == "" {
-			// Emptying the file is not a plan. Say so, or the pane silently keeps
-			// showing a plan the file no longer holds.
+			// An emptied file is not a plan; say so, or the pane silently shows one the file lacks.
 			m.addNoticeTo(root, "  The plan file is empty; keeping the plan as it was", dimStyle)
 		} else if body != strings.TrimSpace(m.plan.body) {
 			m.plan.body = body
-			// Invalidate the pane's line cache and start it at the top: the
-			// document was rewritten outside pw code, so both the rendered lines
-			// and the offset into them describe a plan that no longer exists.
+			// The rewrite invalidates the pane's rendered lines and its scroll offset into them.
 			m.plan.width, m.plan.scroll = 0, 0
 			m.replacePlanItem(body)
 			m.addNoticeTo(root, "  Plan updated from "+m.plan.path, dimStyle)
@@ -1270,10 +1196,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case ConfirmRequestMsg:
 		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
-			// Another request is on screen, or a modal (picker, settings,
-			// question, shell exec) is open whose state a takeover would
-			// destroy; later arrivals wait in FIFO order and replay from the
-			// spinner tick — the blocked requester keeps ticks firing.
+			// A takeover would destroy the request or modal on screen, so wait FIFO and replay from
+			// the spinner tick, which the blocked requester keeps firing.
 			m.confirmQueue = append(m.confirmQueue, msg)
 			m.rebuild()
 			return m, watchApproval(msg.Done)
@@ -1288,14 +1212,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// approvalResolvedMsg reports an approval resolved without this window answering
-// it: a peer answered first, or the turn that raised it was cancelled. The two
-// are indistinguishable here, so the notice must claim neither.
+// approvalResolvedMsg reports an approval a peer answered, or whose turn was cancelled.
 type approvalResolvedMsg struct{ done <-chan struct{} }
 
-// watchApproval reports a resolution whenever it lands: a prompt stays up as long
-// as the user reads it, so an arrival-time check would miss one answered meanwhile.
-// Armed where the request arrives, so a queued prompt is watched once.
+// watchApproval reports a resolution whenever it lands; arm it on arrival, not show, to watch once.
 func watchApproval(done <-chan struct{}) tea.Cmd {
 	if done == nil {
 		return nil
@@ -1306,12 +1226,9 @@ func watchApproval(done <-chan struct{}) tea.Cmd {
 	}
 }
 
-// approvalResolvedElsewhere closes the prompt for a request that stopped being
-// this window's to answer. The daemon's answer channel needs no reply, but the
-// deny-feedback prompt parks a goroutine on one of this window's own.
+// approvalResolvedElsewhere closes a prompt that stopped being this window's to answer.
 func (m FSModel) approvalResolvedElsewhere(done <-chan struct{}) (tea.Model, tea.Cmd) {
-	// A question or plan belongs to the root turn wherever it is shown; a confirm
-	// and the deny-feedback prompt keep the asker their own code files to.
+	// Questions and plans note in the root's transcript; confirms and deny-feedback, where shown.
 	owner := m.cur()
 	switch {
 	case m.state == stateConfirm && m.confirm.done == done:
@@ -1320,6 +1237,7 @@ func (m FSModel) approvalResolvedElsewhere(done <-chan struct{}) (tea.Model, tea
 		if s := m.session(m.askSession); s != nil {
 			owner = s
 		}
+		// The daemon's channel needs no reply, but deny-feedback parks a goroutine on this one.
 		if m.askResponseCh != nil {
 			m.askResponseCh <- AskAnswer{}
 		}
@@ -1332,13 +1250,13 @@ func (m FSModel) approvalResolvedElsewhere(done <-chan struct{}) (tea.Model, tea
 		return m, nil
 	}
 	m.restoreTurnView()
+	// A peer's answer and a cancelled turn look the same here, so the notice claims neither.
 	m.addNoticeTo(owner, "  Resolved somewhere else.", dimStyle)
 	m.rebuild()
 	return m.nextConfirm()
 }
 
-// alreadyResolved reports whether a request was resolved before this window got
-// to show it, which makes the prompt a phantom on a channel nobody reads.
+// alreadyResolved reports a request resolved before it was shown, whose prompt would be a phantom.
 func alreadyResolved(done <-chan struct{}) bool {
 	if done == nil {
 		return false
@@ -1351,14 +1269,12 @@ func alreadyResolved(done <-chan struct{}) bool {
 	}
 }
 
-// showConfirm displays a permission request in its session's context.
 func (m FSModel) showConfirm(msg ConfirmRequestMsg) (tea.Model, tea.Cmd) {
 	s := m.session(msg.Session)
 	if alreadyResolved(msg.Done) {
 		msg.Result <- ConfirmResult{Allowed: false}
 		model, cmd := m.nextConfirm()
-		// Dropping a request without showing it still has to continue its pump,
-		// or the rest of the turn never reaches this window.
+		// A request dropped unshown still continues its pump, or the turn's rest never arrives.
 		return model, tea.Batch(cmd, m.rearmConfirmPump(msg))
 	}
 	m.closeSearch()
@@ -1372,8 +1288,7 @@ func (m FSModel) showConfirm(msg ConfirmRequestMsg) (tea.Model, tea.Cmd) {
 	m.confirm.command = sanitizePanelText(msg.Command)
 	m.confirm.reason = sanitizePanelText(msg.Reason)
 	m.confirmPicker.setRows(len(m.confirmRows()), func(int) string { return "" })
-	// The dialog shows where the user is, naming the requesting agent, instead
-	// of yanking the view into that agent's session.
+	// The dialog names the requesting agent where the user is instead of yanking the view there.
 	m.confirm.agent = msg.Agent
 	m.confirm.session = msg.Session
 	m.confirm.mode = msg.Mode
@@ -1384,10 +1299,9 @@ func (m FSModel) showConfirm(msg ConfirmRequestMsg) (tea.Model, tea.Cmd) {
 	return m, m.rearmConfirmPump(msg)
 }
 
-// rearmConfirmPump continues the session pump a confirm rode in on. Out-of-band
-// and replayed requests have no chain, and the replayed ones carry no session,
-// so they would arm a second reader on whichever window is viewed.
+// rearmConfirmPump continues the session pump a confirm rode in on.
 func (m FSModel) rearmConfirmPump(msg ConfirmRequestMsg) tea.Cmd {
+	// Out-of-band and replayed requests ride no chain; re-arming would add a second reader here.
 	if msg.Agent != "" || msg.Session == "" {
 		return nil
 	}
@@ -1398,10 +1312,7 @@ func (m FSModel) rearmConfirmPump(msg ConfirmRequestMsg) tea.Cmd {
 	return readNextAgentEvent(s.events, msg.Session)
 }
 
-// startQueuedTurn runs what the user queued on a session that finished its
-// work while another window was viewed; nothing else drains a background
-// session's queue. It reports nil when the session is viewed (the composer
-// drains that one) or is still working.
+// startQueuedTurn alone drains a background session's queue; the composer drains the viewed one.
 func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 	if s == m.cur() || s.turnInFlight() || len(s.queued) == 0 {
 		return nil
@@ -1429,8 +1340,7 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 	return nil
 }
 
-// drainChildQueue delivers a background child's queued input once its task
-// ends, as a command list ready to batch.
+// drainChildQueue starts a background child's queued input once its task ends.
 func (m *FSModel) drainChildQueue(id string) []tea.Cmd {
 	if id == "" {
 		return nil
@@ -1445,9 +1355,7 @@ func (m *FSModel) drainChildQueue(id string) []tea.Cmd {
 	return nil
 }
 
-// refreshIdleEvict arms on the panel's condition rather than a busy→idle edge,
-// since a resume can populate evictable rows without the panel ever having been
-// busy. The spinner tick stops while idle, so this needs a timer of its own.
+// refreshIdleEvict arms on idleness, not a busy→idle edge: a resume adds rows without going busy.
 func (m *FSModel) refreshIdleEvict() tea.Cmd {
 	if !m.agentsIdle() {
 		if m.idleEvictArmed {
@@ -1460,9 +1368,7 @@ func (m *FSModel) refreshIdleEvict() tea.Cmd {
 	if n == 0 {
 		return nil
 	}
-	// A row that becomes evictable mid-countdown (the user leaves the child they
-	// were viewing, say) restarts the clock rather than inheriting the remainder
-	// and vanishing before it can be read.
+	// A row turning evictable mid-countdown restarts the clock, or it vanishes before it's read.
 	if m.idleEvictArmed && n <= m.idleEvictRows {
 		return nil
 	}
@@ -1470,23 +1376,18 @@ func (m *FSModel) refreshIdleEvict() tea.Cmd {
 	m.idleEvictRows = n
 	m.idleEvictGen++
 	gen := m.idleEvictGen
+	// The spinner tick stops while idle, so the countdown needs a timer of its own.
 	return tea.Tick(idleEvictDelay, func(time.Time) tea.Msg { return idleEvictMsg{gen: gen} })
 }
 
-// scheduleAutoWake (re)arms the debounced continuation timer; each call
-// invalidates earlier pending fires so bursts of completions coalesce.
+// scheduleAutoWake re-arms the debounced continuation, voiding pending fires so bursts coalesce.
 func (m *FSModel) scheduleAutoWake() tea.Cmd {
 	m.autoWakeGen++
 	gen := m.autoWakeGen
 	return tea.Tick(autoWakeDebounce, func(time.Time) tea.Msg { return autoWakeMsg{gen: gen} })
 }
 
-// startRootContinuation runs a promptless root turn that delivers queued
-// subagent completions to the model. It needs the root idle with no draft
-// pending; while something blocks it — the root mid-turn, a half-typed root
-// draft, a modal or menu open over the root's window, a session switch draining
-// the old conversation off the update loop — the wake re-arms and keeps
-// checking, so a completion can never strand behind a transient blocker.
+// startRootContinuation runs a promptless root turn delivering queued subagent completions.
 func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 	root := m.sessions[0]
 	if !root.agent.PendingSubagentWork() {
@@ -1497,12 +1398,12 @@ func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 	if rootActive {
 		draft = m.textarea.Value()
 	}
-	// stateSwitchingSession blocks regardless of which window is active: a switch
-	// runs on a background goroutine mutating the root agent's session id, and a
-	// continuation turn started here would race it onto an abandoned transcript.
+	// A session switch blocks from any window: it mutates the root's session id off the loop,
+	// and a continuation here would race it onto the abandoned transcript.
 	blocked := root.events != nil || root.cancelTurn != nil ||
 		strings.TrimSpace(draft) != "" || m.state == stateSwitchingSession ||
 		m.host.owner() != nil || (rootActive && m.state != stateReady)
+	// Re-arm rather than drop, so a completion never strands behind a transient blocker.
 	if blocked {
 		return m, m.scheduleAutoWake()
 	}
@@ -1510,8 +1411,7 @@ func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 	turnCtx, cancel := context.WithCancel(m.ctx)
 	root.cancelTurn = cancel
 	if rootActive {
-		// No notice here: the "↳ … reported back" delivery line lands moments
-		// later and is the single marker for arriving results.
+		// No notice: the soon-arriving "↳ … reported back" line is the one marker for results.
 		m.state = stateStreaming
 		m.cur().cancelTurn = cancel
 		m.cur().turnStart = time.Now()
@@ -1524,14 +1424,9 @@ func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 	return m, tea.Batch(m.spinner.Tick, runAgentTurn(root.agent, turnCtx, promptSpec{}, nil, rootSessionID))
 }
 
-// resetToRootSession stops every session's turn (a child prompted via the
-// switcher runs on its own context, not the root turn's), collapses the
-// switcher back to the root session, and — when clearAgentChildren — drops the
-// agent-side child registry so retained histories are released. /clear passes
-// true; the resume path passes false, because ResumeSession has already settled
-// the outgoing children and rehydrated the resumed session's own, which a clear
-// here would tear back down.
+// resetToRootSession stops all turns and collapses to the root; clearAgentChildren drops children.
 func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
+	// Every session, not just the root: a child prompted from the switcher runs on its own context.
 	m.stopAllSessions(clearAgentChildren)
 	if clearAgentChildren {
 		m.sessions[0].agent.ClearSubagents(m.ctx)
@@ -1541,8 +1436,7 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 	m.cur().lastTool = nil
 	root := m.sessions[0]
 	root.items, root.streaming, root.lastTool = nil, nil, nil
-	// Choices are keyed by tool-call ordinal, so keeping them would re-apply this
-	// conversation's expansions to unrelated calls in the next one.
+	// Choices key on tool-call ordinal, so kept ones would hit the next conversation's calls.
 	root.collapse.clear()
 	root.events, root.cancelTurn, root.activity = nil, nil, ""
 	root.draft = ""
@@ -1561,8 +1455,7 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 	m.cur().events = nil
 }
 
-// confirmTakeoverSafe reports whether a permission prompt may take the footer
-// right now without destroying an open modal's state.
+// confirmTakeoverSafe reports whether a prompt can take the footer without wrecking an open modal.
 func (m FSModel) confirmTakeoverSafe() bool {
 	if m.host.owner() != nil {
 		return false
@@ -1574,8 +1467,7 @@ func (m FSModel) confirmTakeoverSafe() bool {
 	return false
 }
 
-// nextConfirm shows the oldest queued permission request, or a question deferred
-// behind the dialogs once none remain.
+// nextConfirm shows the oldest queued request, then a deferred question or plan once none remain.
 func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
 	if len(m.confirmQueue) == 0 {
 		if m.pendingAsk != nil {
@@ -1588,9 +1480,7 @@ func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
 			m.pendingPlan = nil
 			return m.showPlan(plan)
 		}
-		// No modal left: the footer is free, so drain a viewed session's queue
-		// that a just-closed dialog had blocked (drainQueue no-ops unless the
-		// viewed session is idle and ready).
+		// No modal left, so drain the viewed session's queue a just-closed dialog had blocked.
 		return m.drainQueue(nil)
 	}
 	next := m.confirmQueue[0]
@@ -1600,9 +1490,7 @@ func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
 
 // showAsk takes the footer for a question from the root turn.
 func (m FSModel) showAsk(msg AskUserRequestMsg) (tea.Model, tea.Cmd) {
-	// A prior channel still waiting (a deny-feedback prompt this question
-	// preempts) gets a default answer, whatever happens below: dropping it would
-	// strand its goroutine and the confirm it feeds. Buffered, never blocks.
+	// Answer preempted deny-feedback (buffered), or its goroutine and the confirm it feeds strand.
 	if m.askResponseCh != nil {
 		m.askResponseCh <- AskAnswer{}
 	}
@@ -1611,8 +1499,7 @@ func (m FSModel) showAsk(msg AskUserRequestMsg) (tea.Model, tea.Cmd) {
 		msg.Response <- AskAnswer{}
 		return m.nextConfirm()
 	}
-	// The prompt owns the keyboard now; a transcript search left open during the
-	// turn would silently swallow its keys.
+	// A transcript search left open would silently swallow the prompt's keys.
 	m.closeSearch()
 	// Leave the agent list so ↑/↓/enter drive the question, not the switcher.
 	m.inAgentList = false
@@ -1637,14 +1524,12 @@ func (m FSModel) showAsk(msg AskUserRequestMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// denyQueuedConfirms fails queued requests closed — all of them, or only one
-// session's — when their turns are being interrupted. Result channels are
-// buffered, so replying to a requester that already gave up on its context
-// never blocks.
+// denyQueuedConfirms fails closed one session's queued requests, or all when session is empty.
 func (m *FSModel) denyQueuedConfirms(session string) {
 	kept := m.confirmQueue[:0]
 	for _, q := range m.confirmQueue {
 		if session == "" || q.Session == session {
+			// Buffered, so a requester that already gave up never blocks this.
 			q.Result <- ConfirmResult{Allowed: false}
 			continue
 		}
@@ -1656,8 +1541,6 @@ func (m *FSModel) denyQueuedConfirms(session string) {
 	}
 }
 
-// filterAllocations narrows allocationListAll by a case-insensitive substring on
-// the allocation name and rebuilds the picker rows.
 func (m *FSModel) filterAllocations() {
 	if m.allocationPicker.query() == "" {
 		m.allocationList = m.allocationListAll
@@ -1674,17 +1557,14 @@ func (m *FSModel) filterAllocations() {
 	m.allocationPicker.setRows(len(m.allocationList), func(int) string { return "" })
 }
 
-// clearSelection drops any active mouse selection; the transcript changed, so a
-// selection anchored to old line indices would highlight the wrong text.
+// clearSelection drops the mouse selection, whose stored rows go wrong once the transcript changes.
 func (m *FSModel) clearSelection() {
 	m.selecting = false
 	m.selShown = false
 	m.selInput = false
 }
 
-// appendStreamTo grows a session's in-flight assistant message; only the
-// viewed session marks the markdown dirty (background text renders on
-// finalize or switch-in).
+// appendStreamTo grows the in-flight message; background text renders on finalize or switch-in.
 func (m *FSModel) appendStreamTo(s *agentSession, chunk string) {
 	m.finalizeThinkingFor(s)
 	if s.streaming == nil {
@@ -1704,8 +1584,7 @@ func (m *FSModel) appendReasoningTo(s *agentSession, chunk string) {
 		if started.IsZero() {
 			started = time.Now()
 		}
-		// A thought directly under a finished one continues it (a hidden
-		// TodoWrite is all that sat between them), the way a replay merges them.
+		// A thought under a finished one continues it across a hidden TodoWrite, as replay merges.
 		if n := len(s.items); n > 0 {
 			if prev, ok := s.items[n-1].(*thinkingItem); ok && !prev.streaming {
 				prev.streaming = true
@@ -1754,23 +1633,19 @@ func (m *FSModel) closeThinkingFor(s *agentSession) {
 	s.thinking = nil
 }
 
-// renderAssistant (re)renders an assistant message's markdown at width w.
 func renderAssistant(a *assistantItem, w int) {
 	if a.raw == "" {
 		a.rendered = ""
 		return
 	}
 	if a.streaming {
-		// Uncached: every 30ms tick renders a strictly-longer prefix that is
-		// never asked for again, and caching them would evict the finalized
-		// messages the cache exists for.
+		// Each tick's longer prefix is never reused, and caching it would evict finalized messages.
 		a.rendered = renderMarkdownUncached(a.raw, w)
 		return
 	}
 	a.rendered = RenderMarkdown(a.raw, w)
 }
 
-// refreshStreaming re-renders only the in-flight assistant message.
 func (m *FSModel) refreshStreaming() {
 	s := m.cur()
 	if s.streaming != nil {
@@ -1781,9 +1656,7 @@ func (m *FSModel) refreshStreaming() {
 	}
 }
 
-// discardStreamingFor drops the in-flight assistant message without finalizing
-// it, so a response the connection cut short leaves nothing behind for the
-// replacement to duplicate.
+// discardStreamingFor drops a cut-short reply unfinalized, so its retry has nothing to duplicate.
 func (m *FSModel) discardStreamingFor(s *agentSession) {
 	if s.thinking != nil {
 		s.items = dropItemFrom(s.items, s.thinking)
@@ -1822,9 +1695,7 @@ func (m *FSModel) finalizeStreamingFor(s *agentSession) {
 	s.streaming = nil
 }
 
-// reflowMarkdown re-renders every assistant message at the current width, so a
-// resize — or the first size after a resumed session was seeded at the fallback
-// width — rewraps the transcript to fill the window.
+// reflowMarkdown re-renders at the current width, fixing resumed items seeded at the fallback.
 func (m *FSModel) reflowMarkdown() {
 	w := m.contentWidth()
 	for _, it := range m.cur().items {
@@ -1853,13 +1724,10 @@ func dropItemFrom(items []transcriptItem, target transcriptItem) []transcriptIte
 	return out
 }
 
-// clearStrayWrites forces a full-screen repaint. A subprocess may write straight
-// to the terminal (e.g. macOS malloc diagnostics under MallocStackLogging), and
-// Bubble Tea's diff renderer leaves such writes until a repaint (like a resize).
+// clearStrayWrites wipes subprocess terminal writes (e.g. malloc logs) the diff renderer keeps.
 func clearStrayWrites() tea.Cmd { return tea.ClearScreen }
 
-// repaintStrayWrites gates clearStrayWrites to once per turn, so a turn with
-// several tool results repaints only once.
+// repaintStrayWrites limits clearStrayWrites to once per turn.
 func (m *FSModel) repaintStrayWrites() tea.Cmd {
 	if m.repaintedThisTurn {
 		return nil
@@ -1876,7 +1744,6 @@ func (m *FSModel) addNoticeTo(s *agentSession, text string, style lipgloss.Style
 	s.items = append(s.items, &noticeItem{text: text, style: style, local: true})
 }
 
-// armTick schedules a markdown batch tick if one isn't already pending.
 func (m *FSModel) armTick() tea.Cmd {
 	if m.tickArmed {
 		return nil
@@ -1890,15 +1757,12 @@ const (
 	mdTickCeiling = 250 * time.Millisecond
 )
 
-// mdTickInterval slows the repaint cadence for a message glamour cannot
-// re-render within one tick. Every repaint re-renders the whole in-flight
-// message, so a fixed floor would queue renders faster than they complete.
+// mdTickInterval backs off when glamour can't re-render within a tick, or renders would pile up.
 func (m *FSModel) mdTickInterval() time.Duration {
 	return min(max(mdTickFloor, 3*m.mdCost), mdTickCeiling)
 }
 
-// setVerbose applies one detail level to every session. ctrl+o is a mode, not a
-// per-block toggle, so it drops whatever blocks were clicked open.
+// setVerbose drops every session's per-block expansions: ctrl+o is a mode, not a per-block toggle.
 func (m *FSModel) setVerbose(v bool) {
 	m.verbose = v
 	for _, s := range m.sessions {
@@ -1906,9 +1770,7 @@ func (m *FSModel) setVerbose(v bool) {
 	}
 }
 
-// renderItemLines renders items to content lines with a blank separator between
-// items, except before one that attaches to the item above it; owners maps each
-// line to its item index (-1 for separators).
+// renderItemLines separates items with a blank unless one attaches up; owners holds -1 for blanks.
 func renderItemLines(items []transcriptItem, width int) (lines []string, owners []int) {
 	for i, it := range items {
 		rendered := it.render(width)
@@ -1927,10 +1789,7 @@ func renderItemLines(items []transcriptItem, width int) (lines []string, owners 
 	return lines, owners
 }
 
-// repaintItem re-renders one item's lines in place — for the spinner-frame and
-// action updates that arrive many times a second — instead of rebuilding the
-// whole transcript. Reports false (caller rebuilds) when the item's line count
-// changed or search highlighting needs a full pass.
+// repaintItem re-renders an item in place; false (rebuild) if its height changed or search is up.
 func (m *FSModel) repaintItem(target transcriptItem) bool {
 	if m.searching {
 		return false
@@ -1973,14 +1832,13 @@ func (m *FSModel) writeContentLines(start int, rendered []string) {
 	}
 }
 
-// repaintTail re-renders the live tail in place, sparing the transcript a
-// rebuild per spinner tick. Reports false (caller rebuilds) when its line count
-// changed; a stale tail is cheaper than rebuilding under an open search bar.
+// repaintTail re-renders the live tail in place; false (caller rebuilds) when its height changed.
 func (m *FSModel) repaintTail() bool {
 	tail := m.tailLines(m.contentWidth(), m.tailStart)
 	if len(tail) != len(m.tailRendered) || m.tailStart+len(tail) > len(m.baseLines) {
 		return false
 	}
+	// Under an open search a stale tail is cheaper than a rebuild.
 	if len(tail) == 0 || m.searching || slices.Equal(tail, m.tailRendered) {
 		return true
 	}
@@ -1990,8 +1848,6 @@ func (m *FSModel) repaintTail() bool {
 	return true
 }
 
-// rebuild re-renders every transcript item into the viewport content, keeping
-// the view pinned to the bottom when following the tail.
 func (m *FSModel) rebuild() {
 	s := m.cur()
 	s.collapse.applyTo(s.items, !m.verbose)
@@ -2013,9 +1869,7 @@ func (m *FSModel) rebuild() {
 	m.applyOverlays()
 }
 
-// rebuildAnchored rebuilds while holding the item at the top of the viewport in
-// place. Every block changing height at once moves an absolute line offset onto
-// unrelated content, so a scrolled-up reader keeps their place instead.
+// rebuildAnchored keeps a scrolled-up reader's top item in place when every block changes height.
 func (m *FSModel) rebuildAnchored() {
 	anchor := -1
 	for r := m.vp.YOffset(); !m.follow && r < len(m.lineOwner); r++ {
@@ -2033,9 +1887,7 @@ func (m *FSModel) rebuildAnchored() {
 	}
 }
 
-// applyOverlays paints search matches and the active mouse selection onto the
-// base transcript lines and pushes the result to the viewport. It is cheap
-// enough to call on every drag motion without re-rendering the items.
+// applyOverlays paints search and selection over baseLines, cheap enough for every drag motion.
 func (m *FSModel) applyOverlays() {
 	out := make([]string, len(m.baseLines))
 	copy(out, m.baseLines)
@@ -2047,7 +1899,6 @@ func (m *FSModel) applyOverlays() {
 		}
 		for i := range out {
 			if i < len(m.searchRanges) && len(m.searchRanges[i]) > 0 {
-				// The current match stands out (reverse); the rest are underlined.
 				on := underlineOn
 				if i == curLine {
 					on = reverseOn
@@ -2057,11 +1908,8 @@ func (m *FSModel) applyOverlays() {
 		}
 	}
 
-	// A completed selection whose captured text no longer matches the content at
-	// its rows means the transcript re-wrapped (streaming, reflow, item changes);
-	// drop it rather than paint the highlight onto the wrong text. Skipped during
-	// an active drag, when selText isn't set yet. Input-box selections anchor to
-	// footer rows, not transcript rows, so they're painted by inputView instead.
+	// A finished selection whose text no longer matches its rows was rewrapped, so drop it.
+	// selText is unset mid-drag, and inputView paints input-box selections.
 	if m.selShown && !m.selInput && !m.selecting && m.selectionText(m.selAnchor, m.selCursor) != m.selText {
 		m.selShown = false
 	}
@@ -2078,8 +1926,7 @@ func (m *FSModel) applyOverlays() {
 	}
 }
 
-// busy reports whether anything is running: a turn, a `!` shell command, or a
-// blocking fetch. It drives the spinner tick and the terminal's progress bar.
+// busy reports a turn, `!` command or blocking fetch running, driving the spinner and progress bar.
 func (m FSModel) busy() bool {
 	switch m.footerState() {
 	case stateShellExec, stateLoadingAllocations, stateLoadingModels,
@@ -2094,12 +1941,9 @@ func (m *FSModel) relayout() {
 	if m.width <= 0 || m.height <= 0 {
 		return
 	}
-	// A finishing child folds the list between keystrokes, so re-anchor where the
-	// footer is drawn rather than at every mutation site.
+	// A finishing child folds the list between keys, so re-anchor here, not at every mutation site.
 	m.reanchorSwitcherCursor()
-	// The pane's line cache and scroll clamp have to settle on the model, not on
-	// the copy footerView renders from, or the plan is re-rendered every frame
-	// and the scroll never sticks.
+	// Settle the pane here, not on footerView's copy, or it re-renders and the scroll never sticks.
 	if m.state == statePlanApprove {
 		m.plan.render(m.width)
 		m.plan.clampScroll(m.plan.budget(m.width, m.height))
@@ -2109,14 +1953,12 @@ func (m *FSModel) relayout() {
 	if m.state == stateSettings {
 		m.refreshSettingsRows(m.width)
 	}
-	// Render the footer once here and let View reuse it, rather than building it
-	// twice per frame (measure + draw).
+	// View reuses this render, so the footer builds once per frame, not for measure and draw.
 	footer, inputTop := m.footerView()
 	m.footerCache = footer
 	m.vp.SetWidth(m.width)
 	m.vp.SetHeight(max(m.height-lipgloss.Height(m.footerCache), 1))
-	// The footer paints directly below the viewport, so its line 0 sits at screen
-	// row vp.Height(); the input box's screen row follows from its footer offset.
+	// The footer's line 0 sits at screen row vp.Height(), directly below the viewport.
 	if inputTop < 0 {
 		m.inputBoxTop = -1
 		m.inputBoxLines = 0
@@ -2124,37 +1966,29 @@ func (m *FSModel) relayout() {
 		m.inputBoxTop = m.vp.Height() + inputTop
 		m.inputBoxLines = lipgloss.Height(m.textarea.View())
 	}
-	// After the height, which the tail hangs from. Refreshed here so the dozens of
-	// sites mutating the queue or the spinner need not each remember to.
+	// After the height the tail hangs from; here so queue and spinner mutators needn't refresh it.
 	frozen := m.transcriptFrozen()
 	off := m.vp.YOffset()
 	if !m.repaintTail() {
 		m.rebuild()
 	}
-	// While the settings menu (or the slash palette / @ picker) is up the transcript
-	// is frozen: skip the bottom-pin so the growing footer covers the bottom rows
-	// without scrolling the chat the user was reading. Pinning resumes on close.
+	// Frozen, it skips the bottom-pin: a growing footer covers rows instead of scrolling the chat.
 	switch {
 	case frozen:
-		// The refresh above pushes content through applyOverlays, which pins the
-		// bottom itself; put the offset back so a spinner tick can't unfreeze it.
+		// applyOverlays pins the bottom itself; restore the offset so a tick can't unfreeze it.
 		m.vp.SetYOffset(off)
 	case m.follow:
 		m.vp.GotoBottom()
 	}
 }
 
-// transcriptFrozen reports whether an overlay owns the screen, so the transcript
-// must not auto-scroll while you work in it. The live conversation (including
-// `!` shell exec) and the agent-driven prompts (ask, confirm) keep the default
-// bottom-pin so recent output stays in view; the slash palette / @ file picker
-// freeze since they grow the footer as you type in stateReady, and the plan pane
-// freezes because it covers the transcript entirely.
+// transcriptFrozen reports whether an overlay owns the screen and the transcript must hold still.
 func (m FSModel) transcriptFrozen() bool {
 	if m.host.owner() != nil || m.paletteActive() || m.atPickerActive() || m.emojiPickerActive() {
 		return true
 	}
 	switch m.footerState() {
+	// The live turn and the agent's prompts keep the pin so recent output stays in view.
 	case stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser, stateConfirm:
 		return false
 	default:
@@ -2185,12 +2019,7 @@ func (m *FSModel) releaseTurn() {
 	}
 }
 
-// cancelOutgoingTurns interrupts every session's in-flight turn so a pending
-// session switch's WaitForTurn returns promptly instead of waiting out the whole
-// turn. The view is left intact until the switch commits (its result handler
-// runs the destructive reset), so a refused switch loses only the turn — the
-// same trade the synchronous resume path made before the switch moved off the
-// update loop.
+// cancelOutgoingTurns cuts turns short for a switch's WaitForTurn; the view stays until the commit.
 func (m *FSModel) cancelOutgoingTurns() {
 	for _, s := range m.sessions {
 		if s.cancelTurn != nil {
@@ -2202,24 +2031,20 @@ func (m *FSModel) cancelOutgoingTurns() {
 }
 
 func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
-	// Only the root owns a goal: stopping a child leaves it running. Read before
-	// releaseTurn, which cancels the turn and settles the status this reports on.
+	// Only the root owns a goal; read before releaseTurn settles the status this reports on.
 	goalPausing := m.activeID() == rootSessionID && m.sessions[0].agent.GoalStatus().Active
 	rearm := m.denyInterruptedConfirms()
 	m.releaseTurn()
 	m.finalizeStreaming()
 	m.cur().events = nil
 	m.cur().turnStart = time.Time{}
-	// Clear the session snapshot too: the event handlers guard on s.events, so a
-	// stale value would let the cancelled turn's late events back in and keep
-	// anyAgentRunning (the spinner) armed forever.
+	// Handlers guard on s.events, so a stale one lets late events in and keeps the spinner going.
 	s := m.activeSession()
 	s.events = nil
 	s.cancelTurn = nil
 	s.state = stateReady
 	s.activity = ""
-	// The end event will never arrive, and an unfinished block renders as
-	// permanently running inside its rollup.
+	// The end event never arrives, so an unfinished block would run forever inside its rollup.
 	if s.lastTool != nil && !s.lastTool.done {
 		s.lastTool.result = "(interrupted)"
 		s.lastTool.isError = true
@@ -2228,20 +2053,15 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	s.lastTool = nil
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
-		// A question deferred behind a dialog belongs to the root turn just
-		// stopped; drop it so nextConfirm below doesn't resurrect it (its callback
-		// already unblocked via the cancelled turn's context).
+		// Deferred prompts died with the root turn's context; nextConfirm must not revive them.
 		m.pendingAsk = nil
 		m.pendingPlan = nil
 		m.planRestarting = false
 	}
 	m.state = stateReady
 	m.textarea.Focus()
-	// With nothing queued, restore the interrupted message for editing;
-	// restoring it over queued text would revive a stale prompt in place of
-	// the user's newest intent. Queued messages survive the interrupt and
-	// submit as the next turn via nextConfirm's drain — Esc stops the turn in
-	// flight, not the messages waiting behind it (↑ recalls those instead).
+	// Only with nothing queued: restoring over queued text would revive a stale prompt. The queue
+	// survives, since Esc stops the turn in flight, not what waits behind it.
 	if len(m.cur().queued) == 0 {
 		m.restoreLastSent(m.cur().lastSent)
 	}
@@ -2253,16 +2073,12 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	m.rebuild()
 	// A surviving background child's request may still be queued; show it.
 	model, cmd := m.nextConfirm()
-	// Said out loud rather than inferred from the cancel above: a client cancels
-	// the turn context when a turn ends normally too, and a daemon reading that
-	// as intent stops the goal after every turn. Not the typed-command path —
-	// the notice is this pause's record, so it must not echo an invocation
-	// nobody typed.
+	// Explicit, not inferred from the cancel, as clients cancel on normal turn ends too. Not the
+	// typed-command path, whose echo would record an invocation nobody typed.
 	return model, tea.Batch(rearm, cmd, m.pauseGoalCmd(goalPausing))
 }
 
-// pauseGoalCmd asks the session to pause its goal, reporting only a failure: the
-// interrupt notice has already said what happened.
+// pauseGoalCmd reports only a failure; the interrupt notice already said what happened.
 func (m FSModel) pauseGoalCmd(pausing bool) tea.Cmd {
 	if !pausing {
 		return nil
@@ -2276,12 +2092,7 @@ func (m FSModel) pauseGoalCmd(pausing bool) tea.Cmd {
 	}
 }
 
-// denyInterruptedConfirms fails the queued requests whose owners this
-// interrupt actually stops: the active session's turn and the inline children
-// riding it. Every other session keeps its request for replay — denying those
-// would reject commands the user never saw from agents that were not
-// interrupted. A parked request is only ever re-armed by showConfirm, so
-// dropping one without showing it must re-arm its session's event pump.
+// denyInterruptedConfirms fails only requests this interrupt stops, never others' unseen ones.
 func (m *FSModel) denyInterruptedConfirms() tea.Cmd {
 	kept := m.confirmQueue[:0]
 	var cmds []tea.Cmd
@@ -2291,6 +2102,7 @@ func (m *FSModel) denyInterruptedConfirms() tea.Cmd {
 			continue
 		}
 		q.Result <- ConfirmResult{Allowed: false}
+		// Only showConfirm re-arms a parked request's pump, so one dropped unshown re-arms it here.
 		if s := m.sessionByID[q.Session]; q.Agent == "" && q.Session != m.activeID() && s != nil && s.events != nil {
 			cmds = append(cmds, readNextAgentEvent(s.events, q.Session))
 		}
@@ -2302,10 +2114,7 @@ func (m *FSModel) denyInterruptedConfirms() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// stoppedByInterrupt reports whether interrupting the active session's turn
-// also stops the session owning a queued request. Interrupting the root stops
-// the inline children riding its turn, but not the detached background ones,
-// nor a child running a turn of its own.
+// stoppedByInterrupt reports if session stops too; a root interrupt stops only inline children.
 func (m *FSModel) stoppedByInterrupt(session string) bool {
 	if session == m.activeID() {
 		return true
@@ -2320,7 +2129,6 @@ func (m *FSModel) stoppedByInterrupt(session string) bool {
 	return !s.background && s.events == nil
 }
 
-// interruptShell cancels the in-flight `!` shell command and returns to the prompt.
 func (m FSModel) interruptShell() (tea.Model, tea.Cmd) {
 	m.releaseShell()
 	m.state = stateReady
@@ -2353,16 +2161,13 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images, s.id))
 }
 
-// steerCurrent delivers text into the viewed session's running turn. A turn
-// that ended between the keypress and the call reports no delivery, so the text
-// falls back to the queue rather than being dropped on the race.
+// steerCurrent delivers text into the running turn, or queues it if the turn just ended.
 func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 	m.idleGen++
 	s := m.cur()
 	delivered, err := m.agent.Steer(m.ctx, text)
 	if err != nil {
-		// The text still runs after the turn: a failed delivery must not be the
-		// one way typing during a turn loses what was typed.
+		// Queue it anyway: a failed delivery must not lose what was typed during a turn.
 		m.addNotice("Error: "+err.Error(), errorStyle)
 		s.queued = append(s.queued, text)
 		m.rebuild()
@@ -2380,8 +2185,7 @@ func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// startShell echoes and runs a `!` shell command locally; RunShellCommand records
-// it and its output into the conversation for the agent's next turn.
+// startShell runs a `!` command; RunShellCommand records it and its output for the next turn.
 func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {
 	m.cur().items = append(m.cur().items, &shellEchoItem{command: command})
 	m.follow = true
@@ -2395,7 +2199,6 @@ func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(m.spinner.Tick, runShellCmd(m.agent, shellCtx, m.shellGen, command))
 }
 
-// releaseShell cancels and clears the in-flight shell command's context.
 func (m *FSModel) releaseShell() {
 	if m.shellCancel != nil {
 		m.shellCancel()
@@ -2405,10 +2208,7 @@ func (m *FSModel) releaseShell() {
 	m.cur().turnStart = time.Time{}
 }
 
-// readOnlySlashCommands lists slash commands that only display information and
-// never mutate session state, so they can run immediately during a turn instead
-// of being queued. Commands not in this set (e.g. /model, /clear, /compact)
-// affect the in-flight turn and must wait for it to finish.
+// readOnlySlashCommands never mutate session state, so they run mid-turn instead of queueing.
 var readOnlySlashCommands = map[string]bool{
 	"cost":    true,
 	"status":  true,
@@ -2435,9 +2235,7 @@ type clearCommandResultMsg struct {
 	err    error
 }
 
-// runClearCommandCmd runs /clear off the update loop: it claims a fresh
-// session lease (fsync'd file I/O) and waits out detached children, either of
-// which would freeze the UI on the last painted frame.
+// runClearCommandCmd runs off the loop: /clear's lease fsync and child wait would freeze the UI.
 func runClearCommandCmd(ctx context.Context, agent AgentRunner, args string) tea.Cmd {
 	return func() tea.Msg {
 		result, err := agent.HandleSlashCommand(ctx, "clear", args)
@@ -2451,10 +2249,7 @@ type resumeSessionResultMsg struct {
 	err      error
 }
 
-// runResumeSessionCmd loads the picked session off the update loop: the switch
-// waits out the outgoing conversation's turn and children and moves the lease
-// claim. resumeSelected has already cancelled the outgoing turn, so the wait is
-// bounded by its unwind rather than the whole in-flight turn.
+// runResumeSessionCmd runs off the update loop: the switch waits out the old turn and children.
 func runResumeSessionCmd(ctx context.Context, agent AgentRunner, sel SessionInfo, prevMode string) tea.Cmd {
 	return func() tea.Msg {
 		return resumeSessionResultMsg{sel: sel, prevMode: prevMode, err: agent.ResumeSession(ctx, sel.Id)}
@@ -2468,9 +2263,7 @@ func (s *agentSession) releaseCompact() {
 	}
 }
 
-// abortCompaction stops a session's compaction wherever the session is being
-// torn down or interrupted, so the request cannot outlive the UI that started
-// it and land on history the user believes is settled.
+// abortCompaction stops compaction on teardown or interrupt, before it lands on settled history.
 func (s *agentSession) abortCompaction() {
 	s.releaseCompact()
 	if s.compaction != nil {
@@ -2499,8 +2292,7 @@ func runCompactCommandCmd(ctx context.Context, agent AgentRunner, args, session 
 	}
 }
 
-// runReadOnlyCommand executes a read-only slash command immediately, displaying
-// its result as a notice. It must not be called for commands that mutate state.
+// runReadOnlyCommand runs inline during a turn, so it must never get a command that mutates state.
 func (m FSModel) runReadOnlyCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd) {
 	result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 	if err != nil {
@@ -2515,8 +2307,7 @@ func (m FSModel) runReadOnlyCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd
 
 func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 	m.idleGen++
-	// A leading `!` is always shell mode, never a message to the model; a bare `!`
-	// (empty command) is a no-op, matching the shell-mode hint shown while typing.
+	// A leading `!` is always shell mode, never a message to the model; a bare `!` is a no-op.
 	if strings.HasPrefix(text, "!") {
 		command, ok := parseShellCmd(text)
 		if !ok {
@@ -2533,20 +2324,17 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		case cmdName == "allocation" && cmdArgs == "":
 			return m.openAllocationPicker()
 		case cmdName == "resume":
-			// Saved sessions belong to the root agent; a child viewed in the
-			// switcher must never adopt one (it would append its transcript to
-			// the saved session's file).
-			m.sessionPicker = newSessionPicker(m.sessions[0].agent.ResumableSessions(), m.workspace)
+			// Sessions are the root's; a child adopting one would append its transcript to it.
+			root := m.sessions[0].agent
+			m.host.open(newSessionPickerSurface(root, m.workspace, m.banner, root.Model(), scopeCwd))
 			m.textarea.Blur()
-			m.state = stateSessionSelect
 			return m, nil
 		case cmdName == "mcp" && cmdArgs == "":
 			m.host.open(newMCPSurface(m.ctx, m.agent))
 			m.textarea.Blur()
 			return m, nil
 		case cmdName == "hooks" && cmdArgs == "":
-			// Bare /hooks opens the read-only browser; trust|reload mutate config
-			// and stay on the slash-handler path below.
+			// Only bare /hooks browses; trust|reload mutate config and take the slash path below.
 			m.host.open(newHooksSurface(m.agent))
 			m.textarea.Blur()
 			return m, nil
@@ -2576,7 +2364,6 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m.startTurn(slashInvocationText(cmdName, cmdArgs), prompt, nil)
 		}
 
-		// MCP prompt command: render it server-side, then run it as a turn.
 		if strings.HasPrefix(cmdName, "mcp__") {
 			m.textarea.Blur()
 			m.state = stateLoadingPrompt
@@ -2586,13 +2373,11 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 
 		target := m.cur()
 		if cmdName == "clear" {
-			// /clear wipes the whole conversation and the UI resets to the root
-			// window, so it must act on the root agent even from a child window.
+			// /clear resets to the root window, so it acts on the root agent even from a child's.
 			target = m.session(rootSessionID)
 		}
 		if target.turnInFlight() {
-			// Commands that mutate session state block on the agent's turn, and
-			// waiting for it here would freeze the whole UI — including the
+			// Mutating commands block on the agent's turn; waiting would freeze the UI, even the
 			// permission prompt that turn may be about to raise.
 			m.addNotice(target.name+" is still working; wait for its turn to finish.", dimStyle)
 			m.rebuild()
@@ -2604,14 +2389,11 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.spinner.Tick, runSkillsCommandCmd(m.ctx, target.agent, cmdArgs))
 		}
 		if cmdName == "compact" {
-			// Summarization is a full model round trip; running it here would
-			// freeze the UI on the last painted frame until it returns. The
-			// composer stays live so the next prompt can queue behind it.
+			// A model round trip, so off the loop; the composer stays live to queue behind it.
 			ctx, cancel := context.WithCancel(m.ctx)
 			target.compactCancel = cancel
 			target.compaction = &compactItem{start: time.Now(), spinnerFrame: m.blockSpinnerFrame()}
-			// Echoed like a turn's prompt: the progress block alone leaves no
-			// record of what was asked for once it closes out.
+			// Echoed like a prompt: once closed, the progress block leaves no record of the ask.
 			target.items = append(target.items,
 				&userItem{text: slashInvocationText(cmdName, cmdArgs), who: m.agent.Username()},
 				target.compaction)
@@ -2621,9 +2403,6 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.spinner.Tick, runCompactCommandCmd(ctx, target.agent, cmdArgs, target.id, target.compaction))
 		}
 		if cmdName == "clear" {
-			// Clearing claims a fresh session lease and waits out detached
-			// children; run it off the update loop like /compact, or the UI
-			// freezes on the last painted frame until they unwind.
 			m.textarea.Blur()
 			m.state = stateSwitchingSession
 			return m, tea.Batch(m.spinner.Tick, runClearCommandCmd(m.ctx, target.agent, cmdArgs))
@@ -2641,9 +2420,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 	}
 
 	images := m.takeImages(text)
-	// Keep any placeholder still referenced by ANY session's live input, stowed
-	// draft, or queue — pruning against only this window's would silently drop a
-	// pending image paste sitting in another window's draft.
+	// Prune against every session's draft and queue, or a paste in another window's draft is lost.
 	keep := []string{m.textarea.Value()}
 	for _, s := range m.sessions {
 		keep = append(keep, s.draft)
@@ -2703,13 +2480,11 @@ func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 	return model, tea.Batch(cmds...)
 }
 
-// seedHistory converts a resumed conversation into transcript items.
 func (m *FSModel) seedHistory(items []HistoryItem) {
 	m.seedHistoryInto(m.cur(), items)
 }
 
-// seedHistoryInto seeds the session named rather than the one on screen: a peer
-// can rewrite the main conversation while a subagent window is open over it.
+// seedHistoryInto seeds s, not the viewed session: a peer can rewrite main under a child's window.
 func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
 	seeded := buildTranscriptItems(items, s.agent.Model(), s.agent.Username(), m.contentWidth(), m.workspace, m.isPlanFile)
 	s.items = append(s.items, seeded...)
@@ -2720,8 +2495,7 @@ func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
 	}
 }
 
-// assistantOpenAfter reports whether the transcript's tail is inside an
-// assistant section (a header has rendered since the last user message).
+// assistantOpenAfter reports whether a header has rendered since the last user message.
 func assistantOpenAfter(items []transcriptItem) bool {
 	for _, it := range slices.Backward(items) {
 		switch it.(type) {
@@ -2734,17 +2508,12 @@ func assistantOpenAfter(items []transcriptItem) bool {
 	return false
 }
 
-// buildTranscriptItems converts a conversation into transcript items, shared by
-// live resume (seedHistory) and the read-only preview so the two can't diverge.
+// buildTranscriptItems is shared by live resume and the read-only preview so the two can't diverge.
 func buildTranscriptItems(items []HistoryItem, model, who string, width int, workspace string, isPlanFile func(string) bool) []transcriptItem {
 	var out []transcriptItem
 	open := false
-	// Tool blocks awaiting their results, in call order — including a hidden
-	// AskUserQuestion's answer block. A batch emits N tool_calls then N
-	// tool_results in the same order, so results pair positionally (FIFO); a
-	// single cursor (or skipping the hidden call) would bind a result to the wrong
-	// block and mis-attribute one subagent's report — or the user's answer — to
-	// another.
+	// A batch emits N tool_calls then N tool_results in order, so results pair FIFO. Every call,
+	// hidden ones too, takes a slot, or a result lands on the wrong block.
 	var pending []transcriptItem
 	for _, it := range items {
 		switch it.Kind {
@@ -2755,10 +2524,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			open = false
 			out = append(out, &userItem{text: it.Text, who: who, fromMain: it.FromMain})
 		case "plan_view":
-			// The record names the plan file rather than carrying the plan, so the
-			// session reads it and this renders what the file says now. A plan the
-			// user has since deleted leaves the invocation and its path, which is
-			// the truth of it.
+			// The record names the file, so this shows the plan as it is now, or its path if gone.
 			open = false
 			out = append(out, &userItem{text: it.ToolName, who: who},
 				&commandAnswerItem{text: planAnswerLine(it.ToolName, it.Text, width), style: dimStyle})
@@ -2766,21 +2532,17 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				out = append(out, &planItem{plan: it.PlanBody})
 			}
 		case "goal_progress":
-			// The loop's own step, filed by the session; live it arrived on the
-			// event feed and rendered the same way.
 			if it.Goal != nil {
 				open = false
 				out = append(out, &goalProgressItem{msg: *it.Goal})
 			}
 		case "goal_view":
-			// The answer is the record: what /goal said when it was run, under the
-			// invocation that ran it.
+			// The answer is the record: what /goal said when it ran, not a re-read like plan_view.
 			open = false
 			out = append(out, &userItem{text: it.ToolName, who: who},
 				&commandAnswerItem{text: it.Text, style: lipgloss.NewStyle()})
 		case "notice":
-			// The recorded notice carries the whole report because the model reads
-			// it; the child's own Task block is the transcript's record of it.
+			// The notice's full report is for the model; the child's Task block is our record.
 			if n := parseSubagentNotice(it.Text); n != nil {
 				if !n.silent {
 					out = append(out, &noticeItem{text: subagentDeliveryLine(n.description, n.id, "", n.preview, n.interim), detail: n.body, style: plainStyle})
@@ -2792,8 +2554,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			out = appendThinking(out, &thinkingItem{raw: it.Text}, width)
 		case "assistant":
 			if strings.TrimSpace(it.Text) == interruptedMarker {
-				// Filed as the assistant's, but a status the harness wrote when the
-				// turn was cut short, so it reads as one rather than as an answer.
+				// Filed as the assistant's, but a status written on interrupt, not an answer.
 				out = append(out, &noticeItem{text: "  " + strings.Trim(it.Text, "[]"), style: dimStyle})
 				continue
 			}
@@ -2808,15 +2569,13 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				continue
 			}
 			if it.ToolName == "ExitPlanMode" {
-				// The plan is the whole argument, so it rebuilds as the block the
-				// live prompt showed rather than as a question-and-answer pair.
+				// The plan is the whole argument, so it rebuilds as the live block, not a Q&A pair.
 				pending = append(pending, &toolItem{})
 				out = append(out, &planItem{plan: planFromArgs(it.ToolArgs)})
 				continue
 			}
 			if hiddenTranscriptTool(it.ToolName) {
-				// The answer arrives in the following tool_result; reserve a queue
-				// slot so a mixed batch's later results still pair correctly.
+				// The answer is in a later tool_result; its slot keeps a mixed batch paired.
 				blk := &askAnswerItem{question: askQuestionFromArgs(it.ToolArgs)}
 				out = append(out, blk)
 				pending = append(pending, blk)
@@ -2827,8 +2586,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				open = true
 			}
 			if it.ToolName == "Task" {
-				// Rebuild the live Task widget rather than dumping the raw
-				// call (whose args carry the whole prompt).
+				// Rebuild the live Task widget, not the raw call whose args carry the whole prompt.
 				desc, agentType := taskCallFromArgs(it.ToolArgs)
 				blk := &subagentItem{description: sanitizeLabel(desc), agentType: agentTypeLabel(agentType), done: true}
 				out = append(out, blk)
@@ -2847,9 +2605,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				b.answer = it.Text
 			case *subagentItem:
 				if strings.HasPrefix(it.Text, backgroundStartedPrefix) {
-					// The call detached: the child's record is its launch notice
-					// (plus the completion notice further down the history), not
-					// a Task block frozen on the detachment text.
+					// A detached call's record is its launch and completion notices.
 					out = replaceWithBackgroundLaunch(out, b)
 					break
 				}
@@ -2857,9 +2613,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			case *toolItem:
 				b.result = it.Text
 				b.done = true
-				// History records no error flag, so the same text the live path
-				// reads is the only record a rebuild has. The name comes off the
-				// block: a tool_result item carries none.
+				// History has no error flag, so check the text as live does, by the block's name.
 				b.isError = resultFailed(b.name, it.Text)
 			}
 			pending = pending[1:]
@@ -2868,17 +2622,13 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 	return out
 }
 
-// backgroundStartedPrefix opens the tool result a backgrounded Task call
-// returns; it must match the detachment notice subagent.go writes.
+// backgroundStartedPrefix must match the detachment notice subagent.go writes.
 const backgroundStartedPrefix = "Started background subagent"
 
-// interruptedMarker is the assistant message the agent files when the user
-// stops a turn; it must match the text agent.go writes.
+// interruptedMarker must match the message agent.go files when the user stops a turn.
 const interruptedMarker = "[Request interrupted by the user.]"
 
-// replaceWithBackgroundLaunch swaps a replayed Task block for a launch row,
-// folding it into the preceding group so a batch of detached spawns rebuilds as
-// the one tree the live path drew.
+// replaceWithBackgroundLaunch turns a replayed Task block into a row of the live launch tree.
 func replaceWithBackgroundLaunch(out []transcriptItem, blk *subagentItem) []transcriptItem {
 	for i, item := range slices.Backward(out) {
 		if item != transcriptItem(blk) {

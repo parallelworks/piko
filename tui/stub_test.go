@@ -50,12 +50,8 @@ type stubAgent struct {
 	planArgs         []string   // captures PlanCommand args
 	remote           bool       // Remote(): the session is hosted elsewhere
 	sessions         []SessionInfo
-	convHistory      []HistoryItem            // returned by ConversationHistory when set
-	resumedSession   string                   // captures the last ResumeSession call
-	renamedSession   [2]string                // captures the last RenameSavedSession(id, name) call
-	previewedSession string                   // captures SessionHistory calls
-	sessionHistories map[string][]HistoryItem // per-id history for SessionHistory
-	sessionErr       error                    // returned by SessionHistory when set
+	convHistory      []HistoryItem // returned by ConversationHistory when set
+	resumedSession   string        // captures the last ResumeSession call
 	files            []string
 	history          []string          // returned by LoadInputHistory
 	appended         []string          // captures AppendInputHistory calls
@@ -312,27 +308,10 @@ func (s *stubAgent) ResumeSession(_ context.Context, id string) error {
 	s.resumedSession = id
 	return s.resumeErr
 }
-func (s *stubAgent) CanResumeSession(string) error { return s.canResumeErr }
-func (s *stubAgent) SessionLabel() string          { return s.sessionLabel }
-func (s *stubAgent) RenameSavedSession(id, name string) error {
-	s.renamedSession = [2]string{id, name}
-	for i := range s.sessions {
-		if s.sessions[i].Id == id {
-			s.sessions[i].Name = name
-		}
-	}
-	return nil
-}
-func (s *stubAgent) SessionHistory(id string) ([]HistoryItem, error) {
-	s.previewedSession = id
-	if s.sessionErr != nil {
-		return nil, s.sessionErr
-	}
-	if items, ok := s.sessionHistories[id]; ok {
-		return items, nil
-	}
-	return s.convHistory, nil
-}
+func (s *stubAgent) CanResumeSession(string) error                { return s.canResumeErr }
+func (s *stubAgent) SessionLabel() string                         { return s.sessionLabel }
+func (s *stubAgent) RenameSavedSession(string, string) error      { return nil }
+func (s *stubAgent) SessionHistory(string) ([]HistoryItem, error) { return nil, nil }
 func (s *stubAgent) ConversationHistory() []HistoryItem {
 	if s.convHistory != nil {
 		return s.convHistory

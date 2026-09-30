@@ -43,7 +43,7 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 	for _, st := range []agentState{
 		stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser,
-		stateConfirm, stateLoadingAllocations, stateModelSelect, stateSessionSelect,
+		stateConfirm, stateLoadingAllocations, stateModelSelect,
 		stateLoadingSkills,
 		stateSettings, stateEffortSelect,
 	} {
@@ -165,7 +165,7 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 	// motion is reported without a button held).
 	for _, st := range []agentState{
 		stateModelSelect, stateAskUser,
-		stateSettings, stateAllocationSelect, stateSessionSelect,
+		stateSettings, stateAllocationSelect,
 	} {
 		m.state = st
 		if got := m.View().MouseMode; got != tea.MouseModeAllMotion {
@@ -329,77 +329,6 @@ func TestFSAllocationPickerFilter(t *testing.T) {
 	}
 	if len(m.allocationList) != 1 || m.allocationList[0].Name != "staging" {
 		t.Fatalf("filter narrowed to %d, want just staging", len(m.allocationList))
-	}
-}
-
-func TestFSSessionPickerHoverAndClick(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits", mouseClicks: true}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 80, 24)
-	m.state = stateSessionSelect
-	m.sessionPicker = newSessionPicker([]SessionInfo{
-		{Id: "sess-a", Preview: "one"}, {Id: "sess-b", Preview: "two"},
-	}, "")
-	m.cur().events = nil
-	m.relayout()
-	y := m.sessionPickerFirstRowY() + 1 // second session (compact = one line each)
-	mv, _ := m.Update(tea.MouseMotionMsg{Y: y})
-	m = mv.(FSModel)
-	if m.sessionPicker.cursor != 1 {
-		t.Errorf("hover set cursor = %d, want 1", m.sessionPicker.cursor)
-	}
-	clicked, cmd := m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
-	completeSessionSwitch(t, clicked.(FSModel), cmd)
-	if agent.resumedSession != "sess-b" {
-		t.Errorf("click resumed session = %q, want sess-b", agent.resumedSession)
-	}
-}
-
-// A session preview built from a multi-line message must still render as one
-// screen row, or every row below it shifts and hover/click land on the wrong
-// item. This measures the second session's real rendered row rather than
-// deriving it from the first-row offset, so a wrapped first row is caught.
-func TestFSSessionPickerMultilineTitleRowMapping(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
-	m = sizedFS(t, m, 80, 24)
-	m.state = stateSessionSelect
-	m.sessionPicker = newSessionPicker([]SessionInfo{
-		{Id: "sess-a", Preview: "spawning here means opening a fresh session\nArgument: ``"},
-		{Id: "sess-b", Preview: "TARGET"},
-	}, "")
-	m.cur().events = nil
-	m.relayout()
-
-	row := -1
-	for i, ln := range strings.Split(m.vp.View()+"\n"+m.footerCache, "\n") {
-		if strings.Contains(ansi.Strip(ln), "TARGET") {
-			row = i
-			break
-		}
-	}
-	if row < 0 {
-		t.Fatal("TARGET row not rendered")
-	}
-	mv, _ := m.Update(tea.MouseMotionMsg{Y: row})
-	if got := mv.(FSModel).sessionPicker.cursor; got != 1 {
-		t.Errorf("hover at rendered row %d set cursor = %d, want 1 (a wrapped first row shifts it)", row, got)
-	}
-}
-
-func TestFSSessionPickerFilter(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	m.state = stateSessionSelect
-	m.sessionPicker = newSessionPicker([]SessionInfo{
-		{Id: "a", Preview: "fix login"},
-		{Id: "b", Preview: "add tests"},
-	}, "")
-	for _, r := range "login" {
-		k, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
-		m = k.(FSModel)
-	}
-	if got := m.sessionPicker.filtered; len(got) != 1 || got[0].Id != "a" {
-		t.Fatalf("filter narrowed to %d, want just session a", len(got))
 	}
 }
 
@@ -2227,19 +2156,6 @@ func TestFSSearchBackspaceMultibyte(t *testing.T) {
 	}
 }
 
-func TestFSResumePickerNoModelFetchesModels(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", emptyModel: true}, ResumePicker: true})
-	m = sizedFS(t, m, 80, 24)
-	if m.state != stateSessionSelect {
-		t.Fatalf("expected the session picker, got state %d", m.state)
-	}
-	esc, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = esc.(FSModel)
-	if m.state != stateLoadingModels {
-		t.Errorf("escaping the resume picker with no model should fetch models, got state %d", m.state)
-	}
-}
-
 // Esc during a running turn interrupts it without touching the queue: the
 // queued messages submit as the next turn instead of being retracted into the
 // composer. Only ↑ unqueues.
@@ -3221,34 +3137,6 @@ func TestFSModelPickerPageKeysPageCursor(t *testing.T) {
 	down := fsKey(t, up, tea.KeyPressMsg{Code: tea.KeyDown})
 	if down.modelPicker.cursor != up.modelPicker.cursor+1 {
 		t.Errorf("down arrow did not move the model cursor: got %d, want %d", down.modelPicker.cursor, up.modelPicker.cursor+1)
-	}
-}
-
-// TestFSSessionPickerPageKeysPageCursor verifies pgup/pgdn page the
-// resume-session picker cursor without scrolling the transcript behind it.
-func TestFSSessionPickerPageKeysPageCursor(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 20)
-	for i := range 40 {
-		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
-	}
-	m.state = stateSessionSelect
-	m.sessionPicker = newSessionPicker([]SessionInfo{{Id: "a", Preview: "one"}, {Id: "b", Preview: "two"}}, "")
-	m.sessionPicker.cursor = 1
-	m.follow = true
-	m.rebuild()
-	m.relayout()
-	bottom := m.vp.YOffset()
-	if bottom == 0 {
-		t.Fatal("need a scrolled transcript; YOffset is 0")
-	}
-
-	up := fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
-	if up.sessionPicker.cursor != 0 {
-		t.Errorf("pgup did not page the session cursor to the top: got %d, want 0", up.sessionPicker.cursor)
-	}
-	if up.vp.YOffset() != bottom {
-		t.Errorf("pgup scrolled the transcript (%d → %d), want it left in place", bottom, up.vp.YOffset())
 	}
 }
 

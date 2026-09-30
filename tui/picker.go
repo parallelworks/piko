@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -269,6 +270,77 @@ func (p *picker) page(key string, maxVisible int) bool {
 	}
 	p.followCursor(maxVisible)
 	return true
+}
+
+// pickerNav tunes the shared list keys to one picker.
+type pickerNav struct {
+	budget        int  // visible rows, for focus movement and followCursor
+	pageStep      int  // cursor step for pgup/pgdn; the budget when zero
+	cyclesZones   bool // tab/shift+tab traverse zones, and ctrl+p/ctrl+n alias ↑/↓
+	enterConfirms bool // enter confirms from the search box instead of stepping into the list
+}
+
+// pickerAction is what navigate leaves to the picker's owner.
+type pickerAction int
+
+const (
+	pickerNone pickerAction = iota
+	pickerRefilter
+	pickerToggle // ←/→ on a focused control
+	pickerActivate
+	pickerDismiss
+)
+
+// navigate runs a key through the shared zone navigation and search box.
+func (p *picker) navigate(msg tea.KeyPressMsg, nav pickerNav) pickerAction {
+	step := nav.pageStep
+	if step == 0 {
+		step = nav.budget
+	}
+	switch {
+	case key.Matches(msg, pickerKeys.page):
+		p.page(msg.String(), step)
+		p.focus = p.listZone()
+		return pickerNone
+	case key.Matches(msg, pickerKeys.dismiss):
+		if p.query() == "" {
+			return pickerDismiss
+		}
+		p.setQuery("")
+		return pickerRefilter
+	case key.Matches(msg, pickerKeys.up), nav.cyclesZones && key.Matches(msg, pickerKeys.prev):
+		p.focusUp(nav.budget)
+		return pickerNone
+	case key.Matches(msg, pickerKeys.down), nav.cyclesZones && key.Matches(msg, pickerKeys.next):
+		p.focusDown(nav.budget)
+		return pickerNone
+	case nav.cyclesZones && key.Matches(msg, pickerKeys.nextZone):
+		p.cycleFocus(false)
+		return pickerNone
+	case nav.cyclesZones && key.Matches(msg, pickerKeys.prevZone):
+		p.cycleFocus(true)
+		return pickerNone
+	case p.controlIndex() >= 0 && key.Matches(msg, pickerKeys.toggle):
+		return pickerToggle
+	case key.Matches(msg, pickerKeys.confirm):
+		if p.onSearch() && !nav.enterConfirms {
+			p.focusDown(nav.budget)
+			return pickerNone
+		}
+		return pickerActivate
+	}
+	// The search box owns text editing: full readline motion when it is focused,
+	// and type/backspace anywhere else so typing filters without leaving the list.
+	if (p.onSearch() || isSearchEditKey(msg)) && p.editSearch(msg) {
+		return pickerRefilter
+	}
+	return pickerNone
+}
+
+// isSearchEditKey reports whether a key edits the search box while another zone
+// is focused — a printable rune or backspace, keeping type-anywhere-to-filter.
+func isSearchEditKey(msg tea.KeyPressMsg) bool {
+	return typedRune(msg) != "" || msg.String() == "backspace"
 }
 
 // setQuery replaces the search text (cursor to end) and resets to the top; the

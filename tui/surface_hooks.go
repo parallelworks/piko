@@ -97,13 +97,11 @@ func (b *hooksSurface) currentEvent() *HookEventInfo {
 	return &b.status.Events[b.events.cursor]
 }
 
-// skipsMatchers reports whether the selected event has no matcher level.
 func (b *hooksSurface) skipsMatchers() bool {
 	e := b.currentEvent()
 	return e == nil || e.MatcherField == ""
 }
 
-// currentHooks is the hook list the cursor moves over at the current depth.
 func (b *hooksSurface) currentHooks() []HookInfo {
 	e := b.currentEvent()
 	if e == nil {
@@ -238,7 +236,6 @@ func (b *hooksSurface) body(w, maxLines int) string {
 	}
 }
 
-// eventListView is the top-level menu: every event with its description and hook count.
 func (b *hooksSurface) eventListView(w, maxLines int) string {
 	var out strings.Builder
 	out.WriteString(boldStyle.Render("Hooks"))
@@ -263,8 +260,7 @@ func (b *hooksSurface) eventListView(w, maxLines int) string {
 	return out.String()
 }
 
-// listRows is the event list's row budget (maxLines minus header, activity, and
-// the two "more" markers), shared by renderer and key handler so scroll agrees.
+// listRows is shared by the renderer and the key handler so their scroll agrees.
 func (b *hooksSurface) listRows(maxLines, activityLines int) int {
 	header := 5 // title + explainer + blank + "↑ more" + "↓ more"
 	if b.status.Disabled {
@@ -331,7 +327,6 @@ func (b *hooksSurface) eventHeader() string {
 	return out + "\n"
 }
 
-// emptyEventView explains how to configure a hook for an unconfigured event.
 func (b *hooksSurface) emptyEventView(w int) string {
 	e := b.currentEvent()
 	if e == nil {
@@ -345,8 +340,7 @@ func (b *hooksSurface) emptyEventView(w int) string {
 	return out.String()
 }
 
-// visibleWindow returns the [start,end) slice of n cursor-driven rows that fits
-// in budget lines while keeping the cursor visible, mirroring picker.followCursor.
+// visibleWindow keeps the cursor inside budget rows, mirroring picker.followCursor.
 func visibleWindow(n, cursor, budget int) (start, end int) {
 	if budget < 1 {
 		budget = 1
