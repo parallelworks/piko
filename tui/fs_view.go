@@ -87,8 +87,6 @@ func (m FSModel) footerView() (string, int) {
 		b.WriteString(m.allocationSelectView())
 	case stateSettings:
 		b.WriteString(m.settingsView(m.width, m.height))
-	case stateEffortSelect:
-		b.WriteString(m.effortView(m.width))
 	case stateAskUser:
 		b.WriteString(m.fsAskModalView())
 	case stateConfirm:
@@ -153,8 +151,8 @@ func (m FSModel) footerView() (string, int) {
 }
 
 func (m FSModel) statusLineView() string {
-	if m.effortCurtainActive() {
-		return m.effortWashedStatusLine()
+	if p, ok := m.host.owner().(statusPainter); ok {
+		return p.paintStatus(m.statusLine(), m.width)
 	}
 	return m.statusLine()
 }

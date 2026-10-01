@@ -132,3 +132,21 @@ var previewKeys = previewKeyMap{
 	tools:    key.NewBinding(key.WithKeys("ctrl+o")),
 	resume:   key.NewBinding(key.WithKeys("enter")),
 }
+
+type effortKeyMap struct {
+	lower   key.Binding
+	raise   key.Binding
+	confirm key.Binding
+	cancel  key.Binding
+}
+
+var effortKeys = effortKeyMap{
+	lower:   key.NewBinding(key.WithKeys("left")),
+	raise:   key.NewBinding(key.WithKeys("right")),
+	confirm: key.NewBinding(key.WithKeys("enter")),
+	cancel:  key.NewBinding(key.WithKeys("esc")),
+}
+
+func (k effortKeyMap) all() []key.Binding {
+	return []key.Binding{k.lower, k.raise, k.confirm, k.cancel}
+}

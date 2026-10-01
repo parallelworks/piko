@@ -107,7 +107,7 @@ func (m FSModel) statusLine() string {
 
 	left := m.statusHint()
 
-	// One row: effortWashedStatusLine repaints this rune by rune, so a wrap would skew the curtain.
+	// One row: the effort slider's curtain repaints this rune by rune, so a wrap would skew it.
 	gap := m.lineW() - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 2 {
 		left = ""
@@ -141,7 +141,7 @@ func (m FSModel) statusHint() string {
 		return m.workingHint("ctrl+c")
 	case stateShellExec:
 		return "esc: interrupt"
-	case stateModelSelect, stateAllocationSelect, stateSettings, stateEffortSelect:
+	case stateModelSelect, stateAllocationSelect, stateSettings:
 		return "" // these menus render their key hint under the panel, not here
 	case stateLoadingAllocations:
 		return "fetching allocations..."

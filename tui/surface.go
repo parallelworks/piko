@@ -37,6 +37,11 @@ type clickable interface {
 	mouse(msg tea.MouseMsg, row int) (res surfaceResult, cmd tea.Cmd, took bool)
 }
 
+// statusPainter surfaces restyle the status line drawn under them.
+type statusPainter interface {
+	paintStatus(line string, width int) string
+}
+
 // surfaceHost holds the open surfaces and decides which one owns the footer.
 type surfaceHost struct {
 	stack []surface // replaced, never edited in place: FSModel copies share the array

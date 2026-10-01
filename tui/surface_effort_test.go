@@ -98,8 +98,7 @@ func TestEffortIndex(t *testing.T) {
 	if got := effortIndex("", full); got != 0 {
 		t.Errorf("effortIndex(default) = %d, want 0", got)
 	}
-	// A stored level the current model's slider doesn't offer lands on the
-	// default stop rather than out of range.
+	// A level the model's slider doesn't offer lands on the default stop, not out of range.
 	narrow := EffortSliderLevels([]string{"low", "medium"})
 	if got := effortIndex("xhigh", narrow); got != 0 {
 		t.Errorf("effortIndex(xhigh, narrow) = %d, want 0", got)
@@ -109,40 +108,36 @@ func TestEffortIndex(t *testing.T) {
 func TestEffortSliderRowsMarkerTracksSelection(t *testing.T) {
 	levels := EffortSliderLevels(nil)
 	for cursor := range levels {
-		rows, _ := effortSliderRows(cursor, levels)
-		if len(rows) != 3 {
-			t.Fatalf("expected 3 slider rows, got %d", len(rows))
-		}
-		header, rule, labels := ansi.Strip(rows[0]), ansi.Strip(rows[1]), ansi.Strip(rows[2])
-
+		rows := effortSliderRows(cursor, levels)
+		header, rule, labels := ansi.Strip(rows[0]), []rune(ansi.Strip(rows[1])), ansi.Strip(rows[2])
 		if !strings.HasPrefix(header, "Faster") || !strings.HasSuffix(header, "Smarter") {
 			t.Errorf("header = %q, want Faster…Smarter", header)
 		}
-		marker := strings.IndexRune(rule, '▲')
-		if marker < 0 {
-			t.Fatalf("cursor %d: rule has no marker: %q", cursor, rule)
+		start, end := wordSpan(labels, cursor)
+		if got := labels[start:end]; got != levels[cursor].Label {
+			t.Fatalf("cursor %d: label %d of %q is %q, want %q", cursor, cursor, labels, got, levels[cursor].Label)
 		}
-		// Layout-derived, not strings.Index: "high" is a substring of "xhigh".
-		label := levels[cursor].Label
-		start := effortSliderLayout(cursor, levels).starts[cursor]
-		if !strings.HasPrefix(labels[start:], label) {
-			t.Fatalf("cursor %d: label %q not at col %d of %q", cursor, label, start, labels)
-		}
-		// The marker column must sit within the selected label's span. Rune
-		// offsets, not byte offsets: the rule row is multi-byte "─"s.
-		markerCol := len([]rune(rule[:marker]))
-		if markerCol < start || markerCol >= start+len(label) {
-			t.Errorf("cursor %d: marker at col %d, label %q spans [%d,%d)", cursor, markerCol, label, start, start+len(label))
+		if marker := slices.Index(rule, '▲'); marker < start || marker >= end {
+			t.Errorf("cursor %d: marker at col %d, label %q spans [%d,%d)", cursor, marker, levels[cursor].Label, start, end)
 		}
 	}
+}
+
+// wordSpan is where the n-th space-separated word of an ASCII row starts and ends.
+func wordSpan(row string, n int) (start, end int) {
+	for range n + 1 {
+		start = end + strings.IndexFunc(row[end:], func(r rune) bool { return r != ' ' })
+		end = start + strings.IndexByte(row[start:]+" ", ' ')
+	}
+	return start, end
 }
 
 func TestEffortMaxChip(t *testing.T) {
 	levels := EffortSliderLevels(nil)
 	maxStop := len(levels) - 1
 
-	chipRows, _ := effortSliderRows(maxStop, levels)
-	plainRows, _ := effortSliderRows(0, levels)
+	chipRows := effortSliderRows(maxStop, levels)
+	plainRows := effortSliderRows(0, levels)
 	if ansi.Strip(chipRows[2]) != ansi.Strip(plainRows[2]) {
 		t.Fatal("the chip must restyle the max label without changing the row text")
 	}
@@ -155,16 +150,52 @@ func TestEffortMaxChip(t *testing.T) {
 	}
 }
 
+// stubEffort records what the slider asks of the model's effort.
+type stubEffort struct {
+	effort    string
+	supported []string
+	saved     string
+}
+
+func (s *stubEffort) Effort() string                     { return s.effort }
+func (s *stubEffort) SetEffort(effort string)            { s.effort = effort }
+func (s *stubEffort) SupportedEfforts() []string         { return s.supported }
+func (s *stubEffort) SaveEffortPreference(effort string) { s.saved = effort }
+
+// peerEffort changes level after every read, as a peer's update can between two.
+type peerEffort struct {
+	stubEffort
+	reads []string
+}
+
+func (p *peerEffort) Effort() string {
+	level := p.reads[0]
+	p.reads = p.reads[1:]
+	return level
+}
+
+func pressEffort(e *effortSurface, keys ...rune) surfaceResult {
+	var res surfaceResult
+	for _, k := range keys {
+		res, _ = e.update(tea.KeyPressMsg{Code: k})
+	}
+	return res
+}
+
+func effortView(e *effortSurface) string {
+	return e.view(120, surfaceHost{}.budget(30))
+}
+
 func TestEffortCloudFillsPanel(t *testing.T) {
 	cloudBlocks := func(view string) int {
 		return strings.Count(ansi.Strip(view), "▀")
 	}
-
 	levels := EffortSliderLevels(nil)
-	sc := composer{effortCursor: len(levels) - 1, effortLevels: levels}
-	sc.effortWavePhase = effortBurstTicks + 2
+	onMax := func(phase int) string {
+		return effortView(&effortSurface{levels: levels, cursor: len(levels) - 1, wavePhase: phase})
+	}
 
-	view := sc.effortView(120)
+	view := onMax(effortBurstTicks + 2)
 	if cloudBlocks(view) == 0 {
 		t.Fatal("max view must fill the panel body with cloud blocks")
 	}
@@ -173,62 +204,51 @@ func TestEffortCloudFillsPanel(t *testing.T) {
 			t.Fatalf("slider label %q lost under the cloud", l.Label)
 		}
 	}
-
-	// The cloud drifts: a later phase renders a different field.
-	later := sc
-	later.effortWavePhase = effortBurstTicks + 5
-	if later.effortView(120) == view {
+	if onMax(effortBurstTicks+5) == view {
 		t.Error("settled phases rendered identically; the cloud does not drift")
 	}
-
-	// The landing bloom starts small: the opening frame reveals less than the
-	// settled wash.
-	opening := sc
-	opening.effortWavePhase = 2
-	if cloudBlocks(opening.effortView(120)) >= cloudBlocks(view) {
+	// The landing bloom starts small.
+	if cloudBlocks(onMax(2)) >= cloudBlocks(view) {
 		t.Error("the bloom must reveal the wash progressively")
 	}
-
-	// No cloud off the max stop.
-	plainView := composer{effortCursor: 0, effortLevels: levels}
-	if cloudBlocks(plainView.effortView(120)) != 0 {
+	if cloudBlocks(effortView(&effortSurface{levels: levels, wavePhase: effortBurstTicks + 2})) != 0 {
 		t.Error("cloud must only render while max is highlighted")
 	}
 }
 
 func TestEffortWaveLoop(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits", effort: "max"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 100, 30)
-
-	updated, cmd := m.submitMessage("/effort")
-	m = updated.(FSModel)
-	if !effortMaxSelected(m.effortCursor, m.effortLevels) {
+	e := newEffortSurface(&stubEffort{effort: "max"}, false)
+	if !effortMaxSelected(e.cursor, e.levels) {
 		t.Fatal("cursor should open on the max stop")
 	}
-	if cmd == nil {
+	if e.armWave() == nil {
 		t.Fatal("opening the slider on max must arm the wave tick")
 	}
 
-	next, cmd := m.Update(effortWaveMsg{gen: m.effortWaveGen})
-	m = next.(FSModel)
-	if m.effortWavePhase != 1 || cmd == nil {
-		t.Fatalf("a live tick must advance the phase and re-arm, got phase %d", m.effortWavePhase)
+	if _, cmd := e.update(effortWaveMsg{from: e, gen: e.waveGen}); e.wavePhase != 1 || cmd == nil {
+		t.Fatalf("a live tick must advance the phase and re-arm, got phase %d", e.wavePhase)
 	}
-
-	next, cmd = m.Update(effortWaveMsg{gen: m.effortWaveGen - 1})
-	m = next.(FSModel)
-	if m.effortWavePhase != 1 || cmd != nil {
-		t.Fatalf("a stale-generation tick must die, got phase %d", m.effortWavePhase)
+	if _, cmd := e.update(effortWaveMsg{from: e, gen: e.waveGen - 1}); e.wavePhase != 1 || cmd != nil {
+		t.Fatalf("a stale-generation tick must die, got phase %d", e.wavePhase)
 	}
 
 	// Moving off max lets the loop die at its next tick.
-	next, _ = m.handleEffortKey(tea.KeyPressMsg{Code: tea.KeyLeft})
-	m = next.(FSModel)
-	next, cmd = m.Update(effortWaveMsg{gen: m.effortWaveGen})
-	m = next.(FSModel)
-	if cmd != nil {
+	pressEffort(e, tea.KeyLeft)
+	if _, cmd := e.update(effortWaveMsg{from: e, gen: e.waveGen}); cmd != nil {
 		t.Fatal("the wave must stop once max is no longer highlighted")
+	}
+}
+
+// A reopened slider counts generations from zero again, so the last one's tick must not drive it.
+func TestEffortWaveIgnoresAnEarlierSlidersTick(t *testing.T) {
+	svc := &stubEffort{effort: "max"}
+	closed := newEffortSurface(svc, false)
+	closed.armWave()
+	reopened := newEffortSurface(svc, false)
+	reopened.armWave()
+
+	if _, cmd := reopened.update(effortWaveMsg{from: closed, gen: closed.waveGen}); reopened.wavePhase != 0 || cmd != nil {
+		t.Fatalf("the closed slider's tick moved the open one to phase %d", reopened.wavePhase)
 	}
 }
 
@@ -244,111 +264,93 @@ func TestEffortWaveReduceMotion(t *testing.T) {
 }
 
 func TestEffortSliderOpenAdjustConfirm(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits", effort: "medium", supportedEfforts: []string{"low", "medium", "high"}}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 100, 30)
-
-	updated, _ := m.submitMessage("/effort")
-	m = updated.(FSModel)
-	if m.state != stateEffortSelect {
-		t.Fatalf("state = %d, want stateEffortSelect", m.state)
-	}
+	svc := &stubEffort{effort: "medium", supported: []string{"low", "medium", "high"}}
+	e := newEffortSurface(svc, false)
 	// Stops are the model's set: default, low, medium, high.
-	if len(m.effortLevels) != 4 {
-		t.Fatalf("levels = %d, want 4 (default + the model's set)", len(m.effortLevels))
+	if len(e.levels) != 4 {
+		t.Fatalf("levels = %d, want 4 (default + the model's set)", len(e.levels))
 	}
-	if m.effortCursor != 2 {
-		t.Fatalf("cursor = %d, want 2 (the current level, medium)", m.effortCursor)
+	if e.cursor != 2 {
+		t.Fatalf("cursor = %d, want 2 (the current level, medium)", e.cursor)
 	}
 
-	// Update() relayouts after every message in production; the direct
-	// submitMessage call above bypassed it, so refresh the footer cache.
-	m.relayout()
-	view := m.View().Content
+	view := ansi.Strip(effortView(e))
 	if !strings.Contains(view, "Effort") || !strings.Contains(view, "←/→ to adjust") {
 		t.Error("effort panel missing title or hint")
 	}
-	if strings.Contains(ansi.Strip(view), "xhigh") {
+	if strings.Contains(view, "xhigh") {
 		t.Error("slider must not offer levels the model does not support")
 	}
 
-	updated, _ = m.handleEffortKey(tea.KeyPressMsg{Code: tea.KeyRight})
-	m = updated.(FSModel)
-	updated, _ = m.handleEffortKey(tea.KeyPressMsg{Code: tea.KeyRight})
-	m = updated.(FSModel)
-	if m.effortCursor != 3 {
-		t.Fatalf("cursor = %d, want 3 (clamped at the last stop)", m.effortCursor)
+	pressEffort(e, tea.KeyRight, tea.KeyRight)
+	if e.cursor != 3 {
+		t.Fatalf("cursor = %d, want 3 (clamped at the last stop)", e.cursor)
 	}
 
-	updated, _ = m.handleEffortKey(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = updated.(FSModel)
-	if m.state != stateReady {
-		t.Fatalf("state = %d, want stateReady after confirm", m.state)
+	res := pressEffort(e, tea.KeyEnter)
+	if n, _ := res.intent.(noticeMsg); !res.close || n.text != "Effort set to high" {
+		t.Fatalf("enter left %+v, want the slider closed on a notice of the new level", res)
 	}
-	if agent.effort != "high" {
-		t.Errorf("agent effort = %q, want high", agent.effort)
-	}
-	if agent.savedEffort != "high" {
-		t.Errorf("saved effort = %q, want high", agent.savedEffort)
+	if svc.effort != "high" || svc.saved != "high" {
+		t.Errorf("effort %q, saved %q; want both high", svc.effort, svc.saved)
 	}
 }
 
 func TestEffortSliderRepresentsUnsupportedActiveLevel(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits", effort: "xhigh", supportedEfforts: []string{"low", "medium", "high"}}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 100, 30)
-
-	updated, _ := m.submitMessage("/effort")
-	m = updated.(FSModel)
-	if len(m.effortLevels) != 5 {
-		t.Fatalf("levels = %d, want 5 (the model's set plus the active level)", len(m.effortLevels))
+	svc := &stubEffort{effort: "xhigh", supported: []string{"low", "medium", "high"}}
+	e := newEffortSurface(svc, false)
+	if len(e.levels) != 5 {
+		t.Fatalf("levels = %d, want 5 (the model's set plus the active level)", len(e.levels))
 	}
-	if m.effortCursor != 4 || m.effortLevels[4].Value != "xhigh" {
-		t.Fatalf("cursor = %d on %q, want the active level highlighted", m.effortCursor, m.effortLevels[m.effortCursor].Value)
+	if e.cursor != 4 || e.levels[4].Value != "xhigh" {
+		t.Fatalf("cursor = %d on %q, want the active level highlighted", e.cursor, e.levels[e.cursor].Value)
 	}
 
 	// A reflexive enter keeps the configured level instead of resetting it.
-	m.handleEffortKey(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if agent.effort != "xhigh" {
-		t.Errorf("enter on the active stop must keep the level, got %q", agent.effort)
+	pressEffort(e, tea.KeyEnter)
+	if svc.effort != "xhigh" {
+		t.Errorf("enter on the active stop must keep the level, got %q", svc.effort)
 	}
 }
 
-func TestEffortSliderUnknownModelOffersFullVocabulary(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits", effort: "high"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 100, 30)
-
-	updated, _ := m.submitMessage("/effort")
-	m = updated.(FSModel)
-	if len(m.effortLevels) != 8 {
-		t.Fatalf("levels = %d, want 8 (default + full vocabulary)", len(m.effortLevels))
-	}
-	if m.effortCursor != 5 {
-		t.Fatalf("cursor = %d, want 5 (the current level, high)", m.effortCursor)
+// The stops and the cursor come from one read, so a change mid-open can't strand the cursor on default.
+func TestEffortSliderReadsTheLevelOnce(t *testing.T) {
+	svc := &peerEffort{supported: []string{"low", "medium", "high"}, reads: []string{"xhigh", "max"}}
+	e := newEffortSurface(svc, false)
+	if got := e.levels[e.cursor].Value; got != "xhigh" {
+		t.Fatalf("slider opened on %q, want the xhigh stop it inserted", got)
 	}
 }
 
 func TestEffortSliderEscCancels(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits", effort: "low"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 100, 30)
-
-	updated, _ := m.submitMessage("/effort")
-	m = updated.(FSModel)
-	updated, _ = m.handleEffortKey(tea.KeyPressMsg{Code: tea.KeyLeft})
-	m = updated.(FSModel)
-	updated, _ = m.handleEffortKey(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = updated.(FSModel)
-
-	if m.state != stateReady {
-		t.Fatalf("state = %d, want stateReady after esc", m.state)
+	svc := &stubEffort{effort: "low"}
+	res := pressEffort(newEffortSurface(svc, false), tea.KeyLeft, tea.KeyEscape)
+	if !res.close || res.intent != nil {
+		t.Fatalf("esc left %+v, want the slider closed with nothing to apply", res)
 	}
-	if agent.effort != "low" {
-		t.Errorf("esc must not change the effort, got %q", agent.effort)
+	if svc.effort != "low" || svc.saved != "" {
+		t.Errorf("effort %q, saved %q; esc must change and persist nothing", svc.effort, svc.saved)
 	}
-	if agent.savedEffort != "" {
-		t.Errorf("esc must not persist anything, got %q", agent.savedEffort)
+}
+
+// Confirming notes the level, brings the transcript down to it, and runs what queued behind.
+func TestFSEffortConfirmHandsInputBack(t *testing.T) {
+	m := submitFS(t, goldenFS(t), "/effort")
+	requireSurface[*effortSurface](t, m)
+	m.cur().queued = []string{"!echo hi"}
+	m.follow = false
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.host.owner() != nil || !m.follow {
+		t.Fatalf("owner %T, follow %v; want the slider gone and the transcript following", m.host.owner(), m.follow)
+	}
+	requirePhase(t, m, stateShellExec)
+	noted := slices.ContainsFunc(m.cur().items, func(it transcriptItem) bool {
+		n, ok := it.(*noticeItem)
+		return ok && n.text == "Effort set to default"
+	})
+	if !noted {
+		t.Error("confirming must note the new level in the transcript")
 	}
 }
 
@@ -383,11 +385,8 @@ func TestStatusLineShowsEffort(t *testing.T) {
 func TestEffortWashCoversStatusLine(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", effort: "max"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 100, 30)
-
-	updated, _ := m.submitMessage("/effort")
-	m = updated.(FSModel)
-	m.effortWavePhase = effortBurstTicks + 5
+	m = submitFS(t, sizedFS(t, m, 100, 30), "/effort")
+	requireSurface[*effortSurface](t, m).wavePhase = effortBurstTicks + 5
 
 	footer, _ := m.footerView()
 	lines := strings.Split(strings.TrimRight(footer, "\n"), "\n")
@@ -401,13 +400,9 @@ func TestEffortWashCoversStatusLine(t *testing.T) {
 }
 
 func TestEffortInlineArgBypassesSlider(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 100, 30)
-
-	updated, _ := m.submitMessage("/effort high")
-	m = updated.(FSModel)
-	if m.state == stateEffortSelect {
-		t.Fatal("/effort with an argument must not open the slider")
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = submitFS(t, sizedFS(t, m, 100, 30), "/effort high")
+	if m.host.owner() != nil {
+		t.Fatalf("/effort with an argument must not open the slider, got %T", m.host.owner())
 	}
 }

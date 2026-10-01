@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -19,15 +20,10 @@ type EffortLevel struct {
 	Label string
 }
 
-// effortVocabulary is the platform's normalized effort vocabulary, ordered
-// faster → smarter. Must stay in sync with the gateway's catalog vocabulary
-// in cmd/ingress/internal/aiclient/effort.go.
+// effortVocabulary runs faster to smarter and must match the gateway's in cmd/ingress/internal/aiclient/effort.go.
 var effortVocabulary = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
-// EffortSliderLevels builds the slider stops for a model: the provider-default
-// stop plus the levels the platform reports the model supports. A model
-// without capability data gets the full vocabulary; the gateway passes unknown
-// models through and the provider answers.
+// EffortSliderLevels offers every level for a model the platform doesn't know, which the gateway passes through.
 func EffortSliderLevels(supported []string) []EffortLevel {
 	levels := []EffortLevel{{Value: "", Label: "default"}}
 	for _, v := range effortVocabulary {
@@ -38,8 +34,7 @@ func EffortSliderLevels(supported []string) []EffortLevel {
 	return levels
 }
 
-// EffortChoices lists the valid choice labels for a model, for usage and
-// error text.
+// EffortChoices is the labels /effort accepts for a model, for usage and error text.
 func EffortChoices(supported []string) []string {
 	levels := EffortSliderLevels(supported)
 	choices := make([]string, len(levels))
@@ -49,8 +44,7 @@ func EffortChoices(supported []string) []string {
 	return choices
 }
 
-// ParseEffort canonicalizes a user-typed effort level against the full
-// vocabulary; per-model support is checked separately.
+// ParseEffort checks against the full vocabulary; callers check what the model supports.
 func ParseEffort(s string) (string, bool) {
 	v := strings.ToLower(strings.TrimSpace(s))
 	if v == "default" {
@@ -70,10 +64,7 @@ func EffortDisplay(value string) string {
 	return value
 }
 
-// effortLevelsFor builds the slider stops for opening the picker: the model's
-// stops, with the active value inserted in vocabulary order when the model's
-// set doesn't offer it, so the slider always represents the configured level
-// and a reflexive enter can't silently reset it to default.
+// effortLevelsFor keeps an active level the model doesn't offer, so a reflexive enter can't reset it.
 func effortLevelsFor(current string, supported []string) []EffortLevel {
 	levels := EffortSliderLevels(supported)
 	if current == "" || effortIndex(current, levels) != 0 {
@@ -93,8 +84,7 @@ func effortLevelsFor(current string, supported []string) []EffortLevel {
 	return slices.Insert(levels, at, EffortLevel{Value: current, Label: current})
 }
 
-// effortIndex maps a stored effort value to its slider stop; values the
-// current model's slider doesn't offer land on the default stop.
+// effortIndex puts a level the slider doesn't offer on the default stop.
 func effortIndex(value string, levels []EffortLevel) int {
 	for i, l := range levels {
 		if l.Value == value {
@@ -104,27 +94,75 @@ func effortIndex(value string, levels []EffortLevel) int {
 	return 0
 }
 
+// effortSurface is the /effort slider; at max its curtain also paints the status line.
+type effortSurface struct {
+	svc          ModelService
+	levels       []EffortLevel
+	cursor       int
+	reduceMotion bool
+	wavePhase    int // drives the max stop's curtain
+	waveGen      int
+}
+
+func newEffortSurface(svc ModelService, reduceMotion bool) *effortSurface {
+	current := svc.Effort()
+	levels := effortLevelsFor(current, svc.SupportedEfforts())
+	return &effortSurface{svc: svc, levels: levels, cursor: effortIndex(current, levels), reduceMotion: reduceMotion}
+}
+
+func (*effortSurface) id() string { return "effort" }
+
+func (*effortSurface) bindings() []key.Binding { return effortKeys.all() }
+
+func (e *effortSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		return e.handleKey(msg)
+	case effortWaveMsg:
+		if msg.from != e || msg.gen != e.waveGen || !effortMaxSelected(e.cursor, e.levels) {
+			return surfaceResult{}, nil
+		}
+		e.wavePhase++
+		return surfaceResult{}, e.waveTick()
+	}
+	return surfaceResult{}, nil
+}
+
+func (e *effortSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
+	switch {
+	case key.Matches(msg, effortKeys.cancel):
+		return surfaceResult{close: true}, nil
+	case key.Matches(msg, effortKeys.lower):
+		e.cursor = max(e.cursor-1, 0)
+		return surfaceResult{}, e.armWave()
+	case key.Matches(msg, effortKeys.raise):
+		e.cursor = min(e.cursor+1, len(e.levels)-1)
+		return surfaceResult{}, e.armWave()
+	case key.Matches(msg, effortKeys.confirm):
+		level := e.levels[e.cursor]
+		e.svc.SetEffort(level.Value)
+		e.svc.SaveEffortPreference(level.Value)
+		return surfaceResult{close: true, intent: noticeMsg{text: "Effort set to " + level.Label, style: dimStyle}}, nil
+	}
+	return surfaceResult{}, nil
+}
+
 var (
 	effortSelectedStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
 	effortMarkerStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
 )
 
-// The max stop channels ultracode while highlighted: an indigo curtain
-// washes over the whole panel — title, hint, and slider text composited
-// straight onto it — with luminance ripples radiating out from the marker,
-// and the max label becomes an inverse blue chip. With reduce-motion on,
-// one frame renders and holds still.
 const effortWaveInterval = 80 * time.Millisecond
 
-type effortWaveMsg struct{ gen int }
+// effortWaveMsg names its slider: a reopened one starts its generations over.
+type effortWaveMsg struct {
+	from *effortSurface
+	gen  int
+}
 
 var effortMaxChipStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("#ffffff")).Background(lipgloss.Color("#6366f1")).Bold(true)
 
-// effortCurtainColors run the logo's banner gradient (indigo #6366f1 down
-// to cyan #22d3ee) as a luminance ramp: deep indigo troughs rising to cyan
-// ring crests. The ramp is interpolated to 28 steps so ring transitions
-// shade smoothly instead of posterizing; the floor stays clearly visible so
-// the wash never drops to black.
+// effortCurtainColors ramp the banner's indigo to cyan in 28 steps, so rings shade smoothly and never reach black.
 var effortCurtainColors = func() []string {
 	anchors := [][3]int{
 		{0x17, 0x1a, 0x40},
@@ -148,8 +186,7 @@ var effortCurtainColors = func() []string {
 	return colors
 }()
 
-// effortCurtainHalfStyles renders one column of two vertical half-cell
-// pixels: ▀ with the top shade as foreground and the bottom as background.
+// effortCurtainHalfStyles paint two half-cell pixels per cell: ▀ in the top shade over the bottom one.
 var effortCurtainHalfStyles = func() [][]lipgloss.Style {
 	styles := make([][]lipgloss.Style, len(effortCurtainColors))
 	for t, tc := range effortCurtainColors {
@@ -184,8 +221,7 @@ func curtainStyles(apply func(lipgloss.Style, string) lipgloss.Style) []lipgloss
 	return styles
 }
 
-// auraHash is a deterministic integer mix so every frame of the curtain is a
-// pure function of position and phase.
+// auraHash is deterministic, so every curtain frame is a pure function of position and phase.
 func auraHash(a, b int) int {
 	h := a*374761393 + b*668265263
 	h = (h ^ (h >> 13)) * 1274126177
@@ -193,16 +229,13 @@ func auraHash(a, b int) int {
 	return h & 0x7fffffff
 }
 
-// effortBurstTicks is how long the landing sweep lasts: the curtain blooms
-// radially out from the marker, then settles into its drift.
+// effortBurstTicks is how long the curtain blooms out from the marker before it settles.
 const effortBurstTicks = 44
 
 // effortBurstSpeed is the sweep radius's growth in pixels per tick.
 const effortBurstSpeed = 3
 
-// effortBurstFeather is the width of the bloom's soft leading edge: cells
-// fade up from the floor over this many pixels behind the front, so the
-// bloom swells like a light source instead of wiping.
+// effortBurstFeather softens the bloom's edge, so it swells like a light instead of wiping.
 const effortBurstFeather = 24.0
 
 const (
@@ -210,20 +243,12 @@ const (
 	effortRippleSpeed      = 1.5
 )
 
-// curtainShade picks one half-cell pixel's ripple shade: luminance rings
-// radiating out from the marker, fading with distance, with a touch of
-// static grain so the rings read organic rather than geometric. Coordinates
-// are columns by half-rows — roughly square pixels on ~2:1 terminal cells —
-// with the marker at (originX, sub-row 8.5, the middle of panel row 4).
-// Returns -1 outside the landing sweep radius.
+// curtainShade is a half-row pixel's shade, about square on a terminal cell, or -1 before the bloom reaches it.
 func curtainShade(x, sub, originX, phase int) int {
 	dx := float64(x - originX)
-	dy := float64(sub) - 8.5
+	dy := float64(sub) - 8.5 // the marker, mid panel row 4
 	d := math.Sqrt(dx*dx + dy*dy)
-	// The reveal weights vertical distance double: the panel is far wider
-	// than tall, so a true circle outgrows the height almost immediately and
-	// the remaining sweep reads as columns. The gentle ellipse plus the
-	// feathered edge keeps the bloom reading round.
+	// Height counts double: the panel is far wider than tall, so a true circle would sweep as columns.
 	reveal := 1.0
 	if phase < effortBurstTicks {
 		gd := math.Sqrt(dx*dx + dy*dy*4)
@@ -240,8 +265,7 @@ func curtainShade(x, sub, originX, phase int) int {
 	return int(v * float64(len(effortCurtainColors)))
 }
 
-// curtainBlocks renders columns [x0,x1) of one panel row as half-block
-// pixel pairs.
+// curtainBlocks paints columns [x0,x1) of one panel row.
 func curtainBlocks(x0, x1, row, originX, phase int) string {
 	var b strings.Builder
 	for x := x0; x < x1; x++ {
@@ -256,10 +280,7 @@ func curtainBlocks(x0, x1, row, originX, phase int) string {
 	return b.String()
 }
 
-// curtainOver renders text starting at column x0 of one panel row with the
-// curtain (its top half-cell shade) as the background. Cells the bloom has
-// not reached keep the text's normal style via fallback, so text only
-// changes color once the wash actually arrives behind it.
+// curtainOver writes text onto the curtain; cells the bloom hasn't reached keep the fallback style.
 func curtainOver(text string, x0, row, originX, phase int, ink []lipgloss.Style, fallback lipgloss.Style) string {
 	var b strings.Builder
 	x := x0
@@ -274,56 +295,50 @@ func curtainOver(text string, x0, row, originX, phase int, ink []lipgloss.Style,
 	return b.String()
 }
 
-// effortMaxSelected reports whether the highlighted stop is the max level.
 func effortMaxSelected(cursor int, levels []EffortLevel) bool {
-	return cursor >= 0 && cursor < len(levels) && levels[cursor].Value == "max"
+	return levels[cursor].Value == "max"
 }
 
-// armEffortWave starts the wave tick loop when the slider sits on max,
-// rewinding the phase so every landing replays the transformation burst.
-// Re-arming bumps the generation so a superseded loop's next tick dies.
-func (m *FSModel) armEffortWave() tea.Cmd {
-	if m.reduceMotion || !effortMaxSelected(m.effortCursor, m.effortLevels) {
+// armWave replays the burst on every landing on max; the new generation kills the old loop's tick.
+func (e *effortSurface) armWave() tea.Cmd {
+	if e.reduceMotion || !effortMaxSelected(e.cursor, e.levels) {
 		return nil
 	}
-	m.effortWavePhase = 0
-	m.effortWaveGen++
-	return m.effortWaveTick()
+	e.wavePhase = 0
+	e.waveGen++
+	return e.waveTick()
 }
 
-func (m *FSModel) effortWaveTick() tea.Cmd {
-	gen := m.effortWaveGen
-	return tea.Tick(effortWaveInterval, func(time.Time) tea.Msg { return effortWaveMsg{gen: gen} })
+func (e *effortSurface) waveTick() tea.Cmd {
+	gen := e.waveGen
+	return tea.Tick(effortWaveInterval, func(time.Time) tea.Msg { return effortWaveMsg{from: e, gen: gen} })
 }
 
 const effortLabelGap = 3
 
-// effortLayout is the slider's column geometry: each stop's start column,
-// the total width, and the selection marker's column.
+// effortLayout is the slider's width and its marker's column.
 type effortLayout struct {
-	starts []int
 	col    int
 	center int
 }
 
 func effortSliderLayout(cursor int, levels []EffortLevel) effortLayout {
-	starts := make([]int, len(levels))
-	col := 0
+	var lay effortLayout
 	for i, l := range levels {
-		starts[i] = col
-		col += utf8.RuneCountInString(l.Label)
+		n := utf8.RuneCountInString(l.Label)
+		if i == cursor {
+			lay.center = lay.col + n/2
+		}
+		lay.col += n
 		if i < len(levels)-1 {
-			col += effortLabelGap
+			lay.col += effortLabelGap
 		}
 	}
-	return effortLayout{starts, col, starts[cursor] + utf8.RuneCountInString(levels[cursor].Label)/2}
+	return lay
 }
 
-// effortSliderRows renders the slider's three rows — the Faster/Smarter
-// header, the rule with the selection marker, and the stop labels — without
-// the panel margin, plus the marker's column. A highlighted max stop renders
-// as an inverse violet chip.
-func effortSliderRows(cursor int, levels []EffortLevel) ([]string, int) {
+// effortSliderRows are Faster/Smarter, the marker's rule and the labels, without the panel margin.
+func effortSliderRows(cursor int, levels []EffortLevel) []string {
 	lay := effortSliderLayout(cursor, levels)
 
 	var labels strings.Builder
@@ -347,57 +362,43 @@ func effortSliderRows(cursor int, levels []EffortLevel) ([]string, int) {
 		effortMarkerStyle.Render("▲") +
 		dimStyle.Render(strings.Repeat("─", max(lay.col-lay.center-1, 0)))
 
-	return []string{header, rule, labels.String()}, lay.center
+	return []string{header, rule, labels.String()}
 }
 
 const effortHint = "←/→ to adjust · enter to confirm · esc to cancel"
 
-// effortCurtainGeometry resolves the wash's ripple origin and animation
-// phase for the current slider state.
-func (c composer) effortCurtainGeometry(width int) (originX, phase int) {
-	levels := c.effortLevels
-	if len(levels) == 0 {
-		levels = EffortSliderLevels(nil)
-	}
-	lay := effortSliderLayout(c.effortCursor, levels)
+func (e *effortSurface) curtainGeometry(width int) (originX, phase int) {
+	lay := effortSliderLayout(e.cursor, e.levels)
 	originX = max((width-lay.col)/2, 2) + lay.center
-	phase = c.effortWavePhase
-	if c.reduceMotion {
+	if e.reduceMotion {
 		// A motionless frame should show the settled curtain, never mid-bloom.
-		phase = effortBurstTicks + 3
+		return originX, effortBurstTicks + 3
 	}
-	return originX, phase
+	return originX, e.wavePhase
 }
 
-// effortCurtainActive reports whether the max wash is on screen, so the
-// footer can extend it over the status line.
-func (m *FSModel) effortCurtainActive() bool {
-	return m.state == stateEffortSelect && effortMaxSelected(m.effortCursor, m.effortLevels)
-}
-
-// effortWashedStatusLine repaints the status line onto the curtain's bottom
-// row (panel row 8) so the wash reaches the footer's last line.
-func (m *FSModel) effortWashedStatusLine() string {
-	originX, phase := m.effortCurtainGeometry(m.width)
-	plain := ansi.Strip(m.statusLine())
+// paintStatus carries the max stop's curtain onto the status line, the panel's row 8.
+func (e *effortSurface) paintStatus(line string, width int) string {
+	if !effortMaxSelected(e.cursor, e.levels) {
+		return line
+	}
+	originX, phase := e.curtainGeometry(width)
+	plain := ansi.Strip(line)
 	return curtainOver(plain, 0, 8, originX, phase, effortCurtainHintInk, statusBarStyle) +
-		curtainBlocks(utf8.RuneCountInString(plain), m.width, 8, originX, phase)
+		curtainBlocks(utf8.RuneCountInString(plain), width, 8, originX, phase)
 }
 
-// effortView renders the /effort slider as a footer panel. With max
-// highlighted, the whole panel below the rule — title, hint, and slider
-// rows included — is washed by the ultracode curtain, opened by the landing
-// sweep.
-func (c composer) effortView(width int) string {
-	levels := c.effortLevels
-	if len(levels) == 0 {
-		levels = EffortSliderLevels(nil)
-	}
-	rows, _ := effortSliderRows(c.effortCursor, levels)
+func (e *effortSurface) view(width, _ int) string {
+	return strings.TrimSuffix(e.panel(width), "\n")
+}
+
+// panel is the slider; with max highlighted the curtain washes all of it below the rule.
+func (e *effortSurface) panel(width int) string {
+	rows := effortSliderRows(e.cursor, e.levels)
 	sliderW := lipgloss.Width(rows[len(rows)-1])
 	pad := max((width-sliderW)/2, 2)
 
-	if !effortMaxSelected(c.effortCursor, levels) {
+	if !effortMaxSelected(e.cursor, e.levels) {
 		var body strings.Builder
 		body.WriteString("\n")
 		for _, r := range rows {
@@ -407,10 +408,9 @@ func (c composer) effortView(width int) string {
 		return panelView("Effort", body.String(), effortHint, width)
 	}
 
-	originX, phase := c.effortCurtainGeometry(width)
-	lay := effortSliderLayout(c.effortCursor, levels)
-	// Derived from the shared geometry so the label layout and the wash origin
-	// can never drift apart.
+	originX, phase := e.curtainGeometry(width)
+	lay := effortSliderLayout(e.cursor, e.levels)
+	// From the wash's geometry, so the labels and the ripple origin can't drift apart.
 	pad = originX - lay.center
 
 	var b strings.Builder
@@ -418,8 +418,7 @@ func (c composer) effortView(width int) string {
 	b.WriteString(curtainBlocks(0, width, 0, originX, phase) + "\n")
 	b.WriteString(curtainOver("Effort", 0, 1, originX, phase, effortCurtainTitleInk, boldStyle))
 	b.WriteString(curtainBlocks(len("Effort"), width, 1, originX, phase) + "\n")
-	// Body rows at panel rows 2..6 with the slider composited straight onto
-	// the curtain on rows 3..5, the marker on row 4.
+	// Rows 2..6 are body, with the slider on rows 3..5 and the marker on row 4.
 	for row := 2; row <= 6; row++ {
 		switch row {
 		case 3:
@@ -437,14 +436,14 @@ func (c composer) effortView(width int) string {
 		case 5:
 			b.WriteString(curtainBlocks(0, pad, row, originX, phase))
 			x := pad
-			for i, l := range levels {
-				if i == c.effortCursor {
+			for i, l := range e.levels {
+				if i == e.cursor {
 					b.WriteString(effortMaxChipStyle.Render(l.Label))
 				} else {
 					b.WriteString(curtainOver(l.Label, x, row, originX, phase, effortCurtainLabelInk, dimStyle))
 				}
 				x += utf8.RuneCountInString(l.Label)
-				if i < len(levels)-1 {
+				if i < len(e.levels)-1 {
 					b.WriteString(curtainBlocks(x, x+effortLabelGap, row, originX, phase))
 					x += effortLabelGap
 				}

@@ -45,7 +45,7 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 		stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser,
 		stateConfirm, stateLoadingAllocations, stateModelSelect,
 		stateLoadingSkills,
-		stateSettings, stateEffortSelect,
+		stateSettings,
 	} {
 		m.state = st
 		v := m.View()

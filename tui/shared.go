@@ -49,7 +49,6 @@ const (
 	stateSettings
 	stateLoadingPrompt // an MCP prompt command is being rendered server-side
 	stateLoadingSkills // /skills may scan or hash bundles; run it off the update loop
-	stateEffortSelect
 	// stateSwitchingSession covers /clear and a picker resume: both wait out
 	// the old conversation's writers and move the lease claim, so they run off
 	// the update loop like /compact.
@@ -79,8 +78,7 @@ func stateHoldsFooter(s agentState) bool {
 func modalOpen(s agentState) bool {
 	switch s {
 	case stateModelSelect, stateAllocationSelect, stateLoadingModels, stateLoadingAllocations,
-		stateSettings, stateLoadingPrompt, stateLoadingSkills,
-		stateEffortSelect, stateSwitchingSession:
+		stateSettings, stateLoadingPrompt, stateLoadingSkills, stateSwitchingSession:
 		return true
 	}
 	return false
@@ -103,11 +101,7 @@ type AgentRunner interface {
 	// from the launch flag or a runtime downgrade after the model rejected tools.
 	ToolsEffectivelyDisabled() bool
 	ProviderUsageAvailable() bool
-	Effort() string
-	SetEffort(effort string)
-	// SupportedEfforts returns the effort levels the platform reports for the
-	// current model; empty means unknown (offer the full vocabulary).
-	SupportedEfforts() []string
+	ModelService
 	// EffectiveEffort returns the effort actually in force: the gateway-applied
 	// level when reported, and active=false when the configured level was
 	// dropped rather than applied.
@@ -121,8 +115,6 @@ type AgentRunner interface {
 
 	// SaveModelPreference persists the model choice for next time.
 	SaveModelPreference(model string)
-	// SaveEffortPreference persists the effort choice for next time.
-	SaveEffortPreference(effort string)
 	// SaveAllocationPreference persists the allocation choice for next time.
 	SaveAllocationPreference(allocation string)
 
@@ -284,6 +276,15 @@ type AgentRunner interface {
 	// ClearSubagents stops every child subagent and forgets it, releasing the
 	// retained histories (used by /clear).
 	ClearSubagents(ctx context.Context)
+}
+
+// ModelService is the part of AgentRunner the /effort slider drives.
+type ModelService interface {
+	Effort() string
+	SetEffort(effort string)
+	// SupportedEfforts is empty when the platform doesn't know the model: offer the full vocabulary.
+	SupportedEfforts() []string
+	SaveEffortPreference(effort string)
 }
 
 // MCPService is the part of AgentRunner the /mcp browser drives.

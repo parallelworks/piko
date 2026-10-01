@@ -142,8 +142,6 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handlePlanKey(msg)
 	case stateModelSelect, stateAllocationSelect, stateSettings:
 		return m.handlePickerKey(msg)
-	case stateEffortSelect:
-		return m.handleEffortKey(msg)
 	case stateAskUser:
 		return m.handleAskKey(msg)
 	}
@@ -1223,43 +1221,6 @@ func (m *FSModel) enterSettings() {
 	m.refreshSettingsRows(m.width)
 	m.state = stateSettings
 	m.textarea.Blur()
-}
-
-func (m *FSModel) enterEffort() {
-	m.effortLevels = effortLevelsFor(m.agent.Effort(), m.agent.SupportedEfforts())
-	m.effortCursor = effortIndex(m.agent.Effort(), m.effortLevels)
-	m.state = stateEffortSelect
-	m.textarea.Blur()
-}
-
-func (m FSModel) handleEffortKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "esc":
-		m.state = stateReady
-		m.textarea.Focus()
-		return m.drainQueue(nil)
-	case "left":
-		if m.effortCursor > 0 {
-			m.effortCursor--
-		}
-		return m, m.armEffortWave()
-	case "right":
-		if m.effortCursor < len(m.effortLevels)-1 {
-			m.effortCursor++
-		}
-		return m, m.armEffortWave()
-	case "enter":
-		level := m.effortLevels[m.effortCursor]
-		m.agent.SetEffort(level.Value)
-		m.agent.SaveEffortPreference(level.Value)
-		m.state = stateReady
-		m.textarea.Focus()
-		m.addNotice("Effort set to "+level.Label, dimStyle)
-		m.follow = true
-		m.rebuild()
-		return m.drainQueue(nil)
-	}
-	return m, nil
 }
 
 // openModelPicker reuses this session's cached model list unless force is set.

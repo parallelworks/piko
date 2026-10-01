@@ -68,7 +68,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 		mode = tea.MouseModeAllMotion
 	case stateModelSelect, stateAllocationSelect, stateSettings, stateAskUser:
 		mode = tea.MouseModeAllMotion
-	case stateConfirm, stateEffortSelect, statePlanApprove:
+	case stateConfirm, statePlanApprove:
 		// Wheel only: a permission is approved by keystroke, never hover or click, and with no
 		// mouse mode the terminal turns the plan pane's wheel into arrow keys that move its cursor.
 		mode = tea.MouseModeCellMotion

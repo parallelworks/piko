@@ -432,13 +432,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case effortWaveMsg:
-		if msg.gen != m.effortWaveGen || m.state != stateEffortSelect || !effortMaxSelected(m.effortCursor, m.effortLevels) {
-			return m, nil
-		}
-		m.effortWavePhase++
-		return m, m.effortWaveTick()
-
 	case tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return m.handleMouse(msg)
 
@@ -1044,8 +1037,14 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case noticeMsg:
 		m.addNotice(msg.text, msg.style)
+		if m.host.owner() != nil {
+			m.rebuild()
+			return m, nil
+		}
+		// The surface closed on it, so show it and give input back.
+		m.follow = true
 		m.rebuild()
-		return m, nil
+		return m.handBack(nil)
 
 	case resumeSessionResultMsg:
 		if m.state != stateSwitchingSession {
@@ -2342,8 +2341,10 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.enterSettings()
 			return m, nil
 		case cmdName == "effort" && cmdArgs == "":
-			m.enterEffort()
-			return m, m.armEffortWave()
+			e := newEffortSurface(m.agent, m.reduceMotion)
+			m.host.open(e)
+			m.textarea.Blur()
+			return m, e.armWave()
 		case cmdName == "auth":
 			return m.handleAuthCommand(cmdArgs)
 		case cmdName == "remote-control" || cmdName == "rc":

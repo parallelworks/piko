@@ -64,7 +64,6 @@ type stubAgent struct {
 	emptyModel       bool     // Model() returns "" (unselected)
 	setModel         string   // captures the last SetModel call
 	effort           string   // current effort; also captures SetEffort calls
-	savedEffort      string   // captures the last SaveEffortPreference call
 	supportedEfforts []string // returned by SupportedEfforts
 	appliedEffort    string   // EffectiveEffort returns this when set
 	effortInactive   bool     // EffectiveEffort reports the configured level as dropped
@@ -216,7 +215,7 @@ func (s *stubAgent) SetAllocation(a string)          { s.setAllocation = a }
 func (s *stubAgent) UsageStatusLine() string         { return "0 tokens" }
 func (s *stubAgent) UsageTokens() (int64, int64)     { return s.inTok, s.outTok }
 func (s *stubAgent) SaveModelPreference(string)      {}
-func (s *stubAgent) SaveEffortPreference(e string)   { s.savedEffort = e }
+func (s *stubAgent) SaveEffortPreference(string)     {}
 func (s *stubAgent) SaveAllocationPreference(string) {}
 func (s *stubAgent) PermissionModeString() string    { return s.mode }
 func (s *stubAgent) RemoteControl() bool             { return s.remoteControl }
