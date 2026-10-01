@@ -1735,6 +1735,44 @@ func TestPumpTurnAppliesRemoteOriginToEngine(t *testing.T) {
 	assertOrigin(false)
 }
 
+// Web direction lands in whatever turn is running, so a turn the terminal
+// started answers to the remote rules once a remote origin steers it.
+func TestRemoteDirectionRestrictsTheRunningTurn(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{
+		Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: "read-only", RemoteControl: new(true),
+	}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, release := ls.agent.beginTurn()
+	defer release()
+	ls.agent.engine.SetRemoteTurn(false)
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/sessions/"+id+"/direction", strings.NewReader(`{"text":"also run the tests"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-PW-User", "someone")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out serverapi.DirectionResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.Delivered {
+		t.Fatalf("a running turn should take direction, got status %d", resp.StatusCode)
+	}
+	if !ls.agent.engine.RemoteTurn() {
+		t.Error("remote direction left the running turn on local authority")
+	}
+}
+
 // The owner's remoteMaxPermissionMode setting is the ceiling every remote check
 // answers to: raised to bypass, a remote create may ask for bypass and the turn
 // it drives runs shell without prompting.

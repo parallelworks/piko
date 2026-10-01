@@ -65,6 +65,7 @@
   },
   "detail": {
     "queuedNote": "{count, plural, one {已排队，等待当前轮次结束} other {# 条消息已排队，等待当前轮次结束}}",
+    "steeredNote": "{count, plural, one {已发送，代理将在下一步读取} other {已发送 # 条消息，代理将在下一步读取}}",
     "commandsLabel": "命令",
     "planOnMachine": "计划保存在该机器的 {path}。请在该机器的终端中通过 pw code 打开。",
     "liveOn": "在 {host} 上运行",

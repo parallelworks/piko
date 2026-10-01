@@ -413,17 +413,24 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/direction", func(ctx context.Context, input *sessionDirectionInput) (*directionOutput, error) {
+		remote := input.RemoteUser != ""
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
 			return nil, err
 		}
-		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+		if err := ls.refuseRemoteDrive(remote); err != nil {
 			return nil, mapSessionErr(err)
 		}
 		if err := ls.refuseForeignOwner(); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: ls.agent.Steer(input.Body.Text)}}, nil
+		delivered := ls.agent.Steer(input.Body.Text)
+		// The turn steered may be one the terminal started; remote-authored
+		// direction must not ride its standing grants. Restrict, never widen.
+		if delivered && remote {
+			ls.agent.engine.SetRemoteTurn(true)
+		}
+		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered}}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction", func(ctx context.Context, input *childDirectionInput) (*directionOutput, error) {

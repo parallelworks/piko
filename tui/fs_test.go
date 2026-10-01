@@ -7949,6 +7949,18 @@ func TestReadNextAgentEventMapsReasoning(t *testing.T) {
 	}
 }
 
+// Steering emits user_note, which the TUI draws itself; returning nil for it
+// would stop the pump and leave the turn showing as running for good.
+func TestReadNextAgentEventSkipsEventsItDoesNotRender(t *testing.T) {
+	ch := make(chan any, 2)
+	ch <- testStreamEvent{typ: "user_note", content: "also the tests"}
+	ch <- testStreamEvent{typ: "chunk", content: "ok"}
+	msg, ok := readNextAgentEvent(ch, rootSessionID)().(agentStreamChunkMsg)
+	if !ok || msg.Content != "ok" {
+		t.Fatalf("the event after user_note mapped to %#v", msg)
+	}
+}
+
 type testStreamEvent struct {
 	typ     string
 	content string

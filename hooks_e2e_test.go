@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -173,6 +174,48 @@ func TestHooksUserPromptSubmitBlockSkipsModel(t *testing.T) {
 	}
 	if len(env.agent.messages) != 0 {
 		t.Errorf("blocked prompt must not be appended to history: %+v", env.agent.messages)
+	}
+}
+
+// Steering the main session runs a promptless continuation, which its
+// UserPromptSubmit hook sees too; a hook refusing that must not turn the turn
+// the user asked for, already answered, into a failure.
+func TestHooksUserPromptSubmitBlockingAContinuationEndsTheTurnCleanly(t *testing.T) {
+	env := scriptedEnv(t, permissions.ModeAcceptEdits,
+		`if grep -q '"prompt":""'; then echo "no empty prompts" >&2; exit 2; fi`,
+		`{"UserPromptSubmit":[{"hooks":[{"command":"SCRIPT"}]}]}`,
+		sseText("unused"))
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			<-release
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, sseText("first"))
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
+	env.agent.clientMu.Lock()
+	env.agent.client = parallelworks.NewClient(srv.URL)
+	env.agent.clientMu.Unlock()
+
+	events := env.agent.RunTurnStreaming(t.Context(), "hello")
+	testwait.Within(t, 5*time.Second, "the first model call to start", func() bool { return calls.Load() == 1 })
+	if !env.agent.Steer("also the docs") {
+		t.Fatal("a running turn should take direction")
+	}
+	releaseOnce.Do(func() { close(release) })
+
+	var last AgentStreamEvent
+	for msg := range events {
+		if ev, ok := msg.(AgentStreamEvent); ok && (ev.Type == "done" || ev.Type == "error") {
+			last = ev
+		}
+	}
+	if last.Type != "done" {
+		t.Fatalf("the turn ended with %s %q, want done", last.Type, last.Content)
 	}
 }
 

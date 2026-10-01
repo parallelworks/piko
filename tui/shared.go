@@ -522,56 +522,62 @@ func readNextAgentEvent(ch <-chan any, session string) tea.Cmd {
 		if ch == nil {
 			return nil
 		}
-		evt, ok := <-ch
-		if !ok {
-			return nil
-		}
-
-		// Confirm requests arrive on the same channel as tool events so they
-		// are processed strictly in order with the tool_start that caused them.
-		// A pre-stamped session (a subagent's forwarded confirm) is preserved.
-		if cm, ok := evt.(ConfirmRequestMsg); ok {
-			if cm.Session == "" {
-				cm.Session = session
-			}
-			return cm
-		}
-
-		if e, ok := evt.(StreamEvent); ok {
-			switch e.GetType() {
-			case "chunk":
-				return agentStreamChunkMsg{Content: e.GetContent(), Session: session}
-			case "reasoning":
-				return agentReasoningMsg{Content: e.GetContent(), Session: session}
-			case "notice":
-				return agentNoticeMsg{Content: e.GetContent(), Session: session}
-			case "warning":
-				return agentNoticeMsg{Content: e.GetContent(), Session: session, Warn: true}
-			case "retract":
-				return agentRetractMsg{Session: session}
-			case "tool_start":
-				return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), StartLine: e.GetStartLine(), Session: session}
-			case "tool_update":
-				return agentToolUpdateMsg{Name: e.GetName(), Args: e.GetArgs(), Session: session}
-			case "tool_end":
-				return agentToolEndMsg{Name: e.GetName(), Result: e.GetResult(), IsError: e.GetIsError(), Session: session}
-			case "done":
-				return agentTurnDoneMsg{Content: e.GetContent(), Iterations: e.GetIters(), Session: session}
-			case "error":
-				return agentErrorMsg{Err: fmt.Errorf("%s", e.GetContent()), Session: session}
-			case "subagent_start":
-				return SubagentEventMsg{Type: "subagent_start", ID: e.GetID(), Description: e.GetName(), Background: e.GetBackground(), Color: e.GetColor(), AgentType: e.GetAgentType(), Session: session, Chain: true}
-			case "subagent_action":
-				return SubagentEventMsg{Type: "subagent_action", ID: e.GetID(), Action: e.GetContent(), Session: session, Chain: true}
-			case "subagent_end":
-				return SubagentEventMsg{Type: "subagent_end", ID: e.GetID(), Summary: e.GetResult(), IsError: e.GetIsError(), Session: session, Chain: true}
-			case "subagent_delivered":
-				return SubagentEventMsg{Type: "subagent_delivered", ID: e.GetID(), Description: e.GetName(), Summary: e.GetResult(), Action: e.GetContent(), Interim: e.GetInterim(), Session: session, Chain: true}
+		// A nil message re-arms nothing and would end the pump mid-turn, so an
+		// event this TUI does not render (user_note) is skipped, not returned.
+		for evt := range ch {
+			if msg := agentEventMsg(evt, session); msg != nil {
+				return msg
 			}
 		}
-
 		return nil
 	}
+}
+
+func agentEventMsg(evt any, session string) tea.Msg {
+	// Confirm requests arrive on the same channel as tool events so they
+	// are processed strictly in order with the tool_start that caused them.
+	// A pre-stamped session (a subagent's forwarded confirm) is preserved.
+	if cm, ok := evt.(ConfirmRequestMsg); ok {
+		if cm.Session == "" {
+			cm.Session = session
+		}
+		return cm
+	}
+
+	if e, ok := evt.(StreamEvent); ok {
+		switch e.GetType() {
+		case "chunk":
+			return agentStreamChunkMsg{Content: e.GetContent(), Session: session}
+		case "reasoning":
+			return agentReasoningMsg{Content: e.GetContent(), Session: session}
+		case "notice":
+			return agentNoticeMsg{Content: e.GetContent(), Session: session}
+		case "warning":
+			return agentNoticeMsg{Content: e.GetContent(), Session: session, Warn: true}
+		case "retract":
+			return agentRetractMsg{Session: session}
+		case "tool_start":
+			return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), StartLine: e.GetStartLine(), Session: session}
+		case "tool_update":
+			return agentToolUpdateMsg{Name: e.GetName(), Args: e.GetArgs(), Session: session}
+		case "tool_end":
+			return agentToolEndMsg{Name: e.GetName(), Result: e.GetResult(), IsError: e.GetIsError(), Session: session}
+		case "done":
+			return agentTurnDoneMsg{Content: e.GetContent(), Iterations: e.GetIters(), Session: session}
+		case "error":
+			return agentErrorMsg{Err: fmt.Errorf("%s", e.GetContent()), Session: session}
+		case "subagent_start":
+			return SubagentEventMsg{Type: "subagent_start", ID: e.GetID(), Description: e.GetName(), Background: e.GetBackground(), Color: e.GetColor(), AgentType: e.GetAgentType(), Session: session, Chain: true}
+		case "subagent_action":
+			return SubagentEventMsg{Type: "subagent_action", ID: e.GetID(), Action: e.GetContent(), Session: session, Chain: true}
+		case "subagent_end":
+			return SubagentEventMsg{Type: "subagent_end", ID: e.GetID(), Summary: e.GetResult(), IsError: e.GetIsError(), Session: session, Chain: true}
+		case "subagent_delivered":
+			return SubagentEventMsg{Type: "subagent_delivered", ID: e.GetID(), Description: e.GetName(), Summary: e.GetResult(), Action: e.GetContent(), Interim: e.GetInterim(), Session: session, Chain: true}
+		}
+	}
+
+	return nil
 }
 
 func fetchModelsCmd(ctx context.Context, client *parallelworks.Client) tea.Cmd {

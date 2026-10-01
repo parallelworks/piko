@@ -65,6 +65,7 @@
   },
   "detail": {
     "queuedNote": "{count, plural, one {현재 턴이 끝날 때까지 대기 중} other {메시지 #개가 현재 턴이 끝날 때까지 대기 중}}",
+    "steeredNote": "{count, plural, one {전송됨. 에이전트가 다음 단계에서 읽습니다} other {메시지 #개 전송됨. 에이전트가 다음 단계에서 읽습니다}}",
     "commandsLabel": "명령",
     "planOnMachine": "계획은 머신의 {path}에 저장되어 있습니다. 해당 머신의 터미널에서 pw code로 여세요.",
     "liveOn": "{host}에서 실행 중",

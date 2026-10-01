@@ -2835,7 +2835,7 @@ func TestResumeMidTaskDeliversDirection(t *testing.T) {
 	}
 	release()
 
-	child.deliverPendingUserNotes()
+	child.deliverPendingUserNotes(turnEmitter{})
 	msgs := child.Messages()
 	last := contentText(msgs[len(msgs)-1].Content)
 	if !strings.Contains(last, "[Direction from the main session]") || !strings.Contains(last, "focus on the api package") {
@@ -4045,4 +4045,73 @@ func TestRunTurnBadRequestOnVisionModelIsNotAnImageRejection(t *testing.T) {
 	if messagesHaveImages(agent.messages) {
 		t.Error("the rejected message should be rolled back out of history")
 	}
+}
+
+// Direction typed while the model writes its final text has no later model
+// call to ride; the turn must run one for it rather than hold it for the next
+// prompt, and tell watchers where it landed.
+func TestSteerDuringFinalAnswerIsDeliveredAndReported(t *testing.T) {
+	setTestHome(t)
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(body))
+		n := len(bodies)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		if n == 1 {
+			<-release
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"got it\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
+		Workspace: t.TempDir(),
+	})
+	agent.modelMetadataLoaded = true
+
+	events := agent.RunTurnStreaming(t.Context(), "hello")
+	testwait.Within(t, 5*time.Second, "the first model call to start", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(bodies) == 1
+	})
+	require.True(t, agent.Steer("also check the tests"), "a running turn takes direction")
+	close(release)
+
+	var seen []string
+	for msg := range events {
+		ev, ok := msg.(AgentStreamEvent)
+		if !ok {
+			continue
+		}
+		switch ev.Type {
+		case "chunk", "user_note":
+			seen = append(seen, ev.Type+":"+ev.Content)
+		case "error":
+			t.Fatalf("turn failed: %s", ev.Content)
+		}
+	}
+	assert.Equal(t, []string{"chunk:first", "user_note:also check the tests", "chunk:got it"}, seen)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, bodies, 2, "the note needs a model call of its own")
+	assert.Contains(t, bodies[1], "also check the tests")
+	assert.NotContains(t, bodies[1], directionFromMainMarker, "the main session's direction is the person's own message")
+	history := agent.ConversationHistory()
+	var users []tui.HistoryItem
+	for _, item := range history {
+		if item.Kind == "user" {
+			users = append(users, item)
+		}
+	}
+	require.Len(t, users, 2)
+	assert.Equal(t, tui.HistoryItem{Kind: "user", Text: "also check the tests"}, users[1])
 }

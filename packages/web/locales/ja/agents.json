@@ -65,6 +65,7 @@
   },
   "detail": {
     "queuedNote": "{count, plural, one {現在のターンが終わるまで待機中} other {# 件のメッセージが現在のターンが終わるまで待機中}}",
+    "steeredNote": "{count, plural, one {送信済み。エージェントは次のステップで読み取ります} other {# 件のメッセージを送信済み。エージェントは次のステップで読み取ります}}",
     "commandsLabel": "コマンド",
     "planOnMachine": "プランはマシン上の {path} に保存されています。そのマシンのターミナルで pw code から開いてください。",
     "liveOn": "{host} で稼働中",

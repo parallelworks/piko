@@ -1554,6 +1554,9 @@ type turnEmitter struct {
 	// whether it is gone. Unset means the text cannot be taken back — piped
 	// stdout — so an interrupted response is preserved rather than replayed.
 	onRetract func(streamed string) bool
+	// onUserNote reports direction the moment it joins the conversation, so a
+	// watcher that did not send it can place it where the model read it.
+	onUserNote func(string)
 }
 
 func (e turnEmitter) notice(s string) {
@@ -1628,7 +1631,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	// persisted order matches memory (the prompt itself is held out until the
 	// model accepts it).
 	delivered := a.deliverPendingSubagentResults()
-	delivered += a.deliverPendingUserNotes()
+	delivered += a.deliverPendingUserNotes(emit)
 
 	// A custom slash command expanded on the TUI thread; its hook fires here,
 	// before UserPromptSubmit sees the expanded prompt.
@@ -2090,7 +2093,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	// request, right after the batch's tool results keep their pairing intact;
 	// mid-task direction injects at the same clean boundary.
 	a.deliverPendingSubagentResults()
-	a.deliverPendingUserNotes()
+	a.deliverPendingUserNotes(emit)
 	a.deliverPendingCommandRecords()
 	var pendingTokens int64
 	for _, outcome := range outcomes {
@@ -3539,16 +3542,22 @@ func (a *Agent) hasPendingNotes() bool {
 	return len(a.pendingNotes) > 0
 }
 
-func (a *Agent) deliverPendingUserNotes() int {
+func (a *Agent) deliverPendingUserNotes(emit turnEmitter) int {
 	a.notesMu.Lock()
 	notes := a.pendingNotes
 	a.pendingNotes = nil
 	a.notesMu.Unlock()
 	for _, n := range notes {
-		a.appendMessage(parallelworks.ChatMessage{
-			Role:    "user",
-			Content: directionFromMainMarker + "\n" + n,
-		})
+		// A child's direction comes from the main session; the main session's
+		// comes from the person, and reads (and replays) as their message.
+		if a.parentRoot != nil {
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: directionFromMainMarker + "\n" + n})
+			continue
+		}
+		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: n})
+		if emit.onUserNote != nil {
+			emit.onUserNote(n)
+		}
 	}
 	return len(notes)
 }
@@ -3664,6 +3673,9 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			onChunk: func(chunk string) {
 				send(AgentStreamEvent{Type: "chunk", Content: chunk})
 			},
+			onUserNote: func(note string) {
+				send(AgentStreamEvent{Type: "user_note", Content: note})
+			},
 			onReasoning: func(chunk string) {
 				send(AgentStreamEvent{Type: "reasoning", Content: chunk})
 			},
@@ -3698,13 +3710,19 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			content = ""
 			blockedReason = blocked.reason
 		}
-		// Direction queued mid-turn (a task_id follow-up delivered while the user
-		// prompts this child from the switcher) is drained only at a turn
-		// boundary; a text-only turn would otherwise strand it, since a finished
-		// child runs no further turn. Mirrors runChildTurn's continuation loop.
-		for err == nil && a.parentRoot != nil && !a.turnHitLimit && a.hasPendingNotes() {
+		// Direction queued mid-turn (the user steering this session, or a task_id
+		// follow-up to a child) is drained only at a model-call boundary; a turn
+		// whose last response was text would otherwise strand it until the next
+		// prompt. Mirrors runChildTurn's continuation loop.
+		for err == nil && !a.turnHitLimit && a.hasPendingNotes() {
 			var more string
 			more, err = a.runTurn(ctx, "", emit, nil)
+			// The main session's UserPromptSubmit hook sees this promptless
+			// continuation too; a block there does not fail the answered turn.
+			if _, blocked := errors.AsType[promptBlockedError](err); blocked {
+				err = nil
+				break
+			}
 			if s := strings.TrimSpace(more); s != "" {
 				if strings.TrimSpace(content) == "" {
 					content = more

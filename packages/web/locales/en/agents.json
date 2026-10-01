@@ -65,6 +65,7 @@
   },
   "detail": {
     "queuedNote": "{count, plural, one {Queued until the current turn ends} other {# messages queued until the current turn ends}}",
+    "steeredNote": "{count, plural, one {Sent; the agent reads it at its next step} other {# messages sent; the agent reads them at its next step}}",
     "commandsLabel": "Commands",
     "planOnMachine": "The plan is saved at {path} on the machine. Open it from pw code in a terminal there.",
     "liveOn": "Live on {host}",

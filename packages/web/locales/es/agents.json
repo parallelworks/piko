@@ -65,6 +65,7 @@
   },
   "detail": {
     "queuedNote": "{count, plural, one {En cola hasta que termine el turno actual} other {# mensajes en cola hasta que termine el turno actual}}",
+    "steeredNote": "{count, plural, one {Enviado; el agente lo lee en su próximo paso} other {# mensajes enviados; el agente los lee en su próximo paso}}",
     "commandsLabel": "Comandos",
     "planOnMachine": "El plan está guardado en {path} en la máquina. Ábrelo desde pw code en una terminal de esa máquina.",
     "liveOn": "Activa en {host}",
