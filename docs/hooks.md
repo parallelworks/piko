@@ -41,17 +41,14 @@ Hooks are read from these files, from **lowest to highest priority**:
 | 1 (lowest) | `~/.config/agents/settings.json` | user (vendor-neutral) |
 | 2 | `~/.config/pw/code.json` | user |
 | 3 | `<workspace>/.mcp.json` | project (cross-tool MCP file) |
-| 4 | `<workspace>/.pw/code/settings.json` | project (legacy) |
-| 5 | `<workspace>/.agents/settings.json` | project |
-| 6 | `<workspace>/.pw/code/settings.local.json` | local (legacy) |
-| 7 (highest) | `<workspace>/.agents/settings.local.json` | local, git-ignored |
+| 4 | `<workspace>/.agents/settings.json` | project |
+| 5 (highest) | `<workspace>/.agents/settings.local.json` | local, git-ignored |
 
 The pw-specific user file is `~/.config/pw/code.json`. On first access it is seeded from the
 vendor-neutral `~/.config/agents/settings.json` (or, older still, the `code` key of
 `~/.config/pw/settings.json`). For most settings only `code.json` is read after that seed, but
 hooks (plus `disableAllHooks` and `allowedEnvVars`) are always read live from the vendor-neutral
-file too, so a hooks block kept there keeps working. The legacy `<workspace>/.pw/code/` files are
-read only when the `<workspace>/.agents/` equivalents are absent.
+file too, so a hooks block kept there keeps working.
 
 **Hooks are additive across all layers** — every layer's hooks for an event run; higher-priority
 layers do not replace lower ones. Priority only decides the order hooks are listed in and which

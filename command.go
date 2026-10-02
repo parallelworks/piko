@@ -184,6 +184,17 @@ func resolveDir(label, dir string) (string, error) {
 	return dir, nil
 }
 
+// Thousands of rules, or one rule the length of the file, would scroll the question off the screen.
+const (
+	maxPromptedRules     = 20
+	maxPromptedLineBytes = 200
+)
+
+// A repo-controlled rule could otherwise forge another list entry or display as a different rule.
+func promptLine(s string) string {
+	return truncateRunes(strings.Join(strings.Fields(sanitizeMetadataText(s)), " "), maxPromptedLineBytes)
+}
+
 // promptWorkspaceSettingsTrust asks once per content whether the workspace's
 // settings files may apply, and saves the answer; editing the files asks
 // again. Non-interactive runs leave undecided content ignored rather than
@@ -196,13 +207,32 @@ func promptWorkspaceSettingsTrust(ws string) {
 	if flagPrompt != "" || !term.IsTerminal(int(os.Stdin.Fd())) {
 		fmt.Fprintln(os.Stderr, "Ignoring workspace configuration files (not yet approved; launch interactively to decide):")
 		for _, f := range files {
-			fmt.Fprintln(os.Stderr, "  "+f)
+			fmt.Fprintln(os.Stderr, "  "+promptLine(f))
 		}
 		return
 	}
 	fmt.Println("This workspace has configuration files pw code has not applied before:")
+	grants := map[string]*settings.CodeSettings{}
+	for _, layer := range settingsLayers(ws) {
+		if layer.rules != "" && slices.Contains(files, layer.source) {
+			grants[layer.source], _ = layer.load()
+		}
+	}
 	for _, f := range files {
-		fmt.Println("  " + f)
+		fmt.Println("  " + promptLine(f))
+		if s := grants[f]; s != nil {
+			if s.PermissionMode != "" {
+				fmt.Println("    permissionMode: " + promptLine(s.PermissionMode))
+			}
+			rules := s.AllowRules()
+			for i, rule := range rules {
+				if i == maxPromptedRules {
+					fmt.Printf("    ... and %d more\n", len(rules)-i)
+					break
+				}
+				fmt.Println("    permissions.allow: " + promptLine(rule))
+			}
+		}
 	}
 	fmt.Println("They can set the permission mode, pre-approve tools, add MCP servers, and define agents, slash commands, and skills.")
 	fmt.Print("Apply them? [y/N] ")

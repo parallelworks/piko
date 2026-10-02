@@ -87,6 +87,10 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err := ls.refuseRemoteDrive(remote); err != nil {
 			return nil, mapSessionErr(err)
 		}
+		// A session resumed inside the idle window is still hosted, so its rules predate any settings edit made since.
+		if !remote {
+			ls.agent.ReloadAllowRules()
+		}
 		detail, err := s.sessionDetail(ls.currentId())
 		if err != nil {
 			return nil, err

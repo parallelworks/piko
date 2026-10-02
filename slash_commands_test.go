@@ -19,13 +19,21 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
+func rawAllowRules(a *Agent) []string {
+	var raw []string
+	for _, r := range a.AllowRules() {
+		raw = append(raw, r.Raw)
+	}
+	return raw
+}
+
 func newPermissionsTestAgent(t *testing.T) *Agent {
 	t.Helper()
 	setTestHome(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	return NewAgent(AgentConfig{
-		Mode:         permissions.ModeAcceptEdits,
-		AllowedTools: []string{"Bash(git status:*)"},
+		Mode:       permissions.ModeAcceptEdits,
+		AllowRules: []permissions.Rule{{Raw: "Bash(git status:*)", Source: permissions.SourceCLI}},
 	})
 }
 
@@ -366,6 +374,161 @@ func TestGoldenProviderUsage(t *testing.T) {
 	golden.RequireEqual(t, out)
 }
 
+func newScopedPermissionsAgent(t *testing.T, project, local []string) *Agent {
+	t.Helper()
+	setTestHome(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	ws := t.TempDir()
+	for name, rules := range map[string][]string{"settings.json": project, "settings.local.json": local} {
+		if len(rules) == 0 {
+			continue
+		}
+		body, err := json.Marshal(map[string]any{"permissions": map[string]any{"allow": rules}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(ws, ".agents", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings.SaveWorkspaceSettingsTrust(ws, true)
+	return NewAgent(AgentConfig{
+		Mode:       permissions.ModeAcceptEdits,
+		Workspace:  ws,
+		AllowRules: append(LoadAllowRules(ws), permissions.Rule{Raw: "Bash(git status:*)", Source: permissions.SourceCLI}),
+	})
+}
+
+// Two numbered lines for one rule would let remove-by-number silently take the other.
+func TestHandlePermissionsListsEachRuleOnce(t *testing.T) {
+	agent := newScopedPermissionsAgent(t,
+		[]string{"Bash(curl:*)", "Bash(shared:*)"},
+		[]string{"Bash(shared:*)", "Bash(make:*)"})
+	// An add lands at the end of the engine's list, so grouping must not trust read order.
+	if err := agent.AddAllowedRule("Bash(ls:*)"); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := handlePermissions(t.Context(), agent, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var headers []string
+	for line := range strings.SplitSeq(out, "\n") {
+		if rest, ok := strings.CutPrefix(line, "Allow rules from "); ok {
+			scope, _, _ := strings.Cut(rest, " (")
+			headers = append(headers, scope)
+		}
+	}
+	if want := []string{"user", "project", "local", "this session"}; !slices.Equal(headers, want) {
+		t.Errorf("one header per scope in order: got %v, want %v\n%s", headers, want, out)
+	}
+	if !strings.Contains(out, " 1. Bash(ls:*)") {
+		t.Errorf("the rule added last is the user scope's first, so it is numbered 1:\n%s", out)
+	}
+	if n := strings.Count(out, "Bash(shared:*)"); n != 1 {
+		t.Errorf("a rule in two scopes is listed once, got %d lines:\n%s", n, out)
+	}
+	if !strings.Contains(out, " 3. Bash(shared:*)  (also in local)") {
+		t.Errorf("the listing must name the other scope holding the rule:\n%s", out)
+	}
+
+	if out, err = handlePermissions(t.Context(), agent, "remove 3"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Bash(shared:*)") || !strings.Contains(out, "settings.json") || !strings.Contains(out, "settings.local.json") {
+		t.Errorf("removing it must report both files that bring it back: %q", out)
+	}
+	if got := rawAllowRules(agent); slices.Contains(got, "Bash(shared:*)") {
+		t.Errorf("every copy must leave the session: %v", got)
+	}
+}
+
+// A subagent window would label rules against the child's workspace and answer as though it persisted.
+func TestHandlePermissionsFromASubagentUsesTheSession(t *testing.T) {
+	root := newScopedPermissionsAgent(t, []string{"Bash(curl:*)"}, nil)
+	child := root.newChildAgent(root, childSpec{
+		taskId:    "task-1",
+		model:     "o:p/m",
+		workspace: filepath.Join(t.TempDir(), "worktree"),
+		mode:      root.engine.Mode(),
+	})
+
+	out, err := handlePermissions(t.Context(), child, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, filepath.Join(root.workspace, ".agents", "settings.json")) {
+		t.Errorf("the listing must name the session's settings file:\n%s", out)
+	}
+	if strings.Contains(out, child.workspace) {
+		t.Errorf("a child's workspace holds no settings of its own:\n%s", out)
+	}
+
+	if out, err = handlePermissions(t.Context(), child, "add Bash(ls:*)"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Added") {
+		t.Fatalf("unexpected add output: %q", out)
+	}
+	if saved := settings.LoadCode().AllowRules(); !slices.Contains(saved, "Bash(ls:*)") {
+		t.Errorf("an add that reports success must have persisted: %v", saved)
+	}
+	if got := rawAllowRules(root); !slices.Contains(got, "Bash(ls:*)") {
+		t.Errorf("the session should hold the rule: %v", got)
+	}
+
+	// Skill grants have no parent; listing the root's would hide the ones suppressing this child's confirms.
+	child.engine.AddSkillAllowedTools([]string{"Bash(pytest:*)"})
+	out, err = handlePermissions(t.Context(), child, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Bash(pytest:*)") {
+		t.Errorf("a child's own skill grants must still be listed:\n%s", out)
+	}
+}
+
+// Reporting a permanent user deletion as session-only says a rule is safe when it is gone.
+func TestHandlePermissionsRemovalReportsWhatBringsItBack(t *testing.T) {
+	agent := newScopedPermissionsAgent(t, []string{"Bash(both:*)", "Bash(curl:*)"}, nil)
+	if err := agent.AddAllowedRule("Bash(both:*)"); err == nil {
+		t.Fatal("a rule already at project scope cannot be added again")
+	}
+	settings.SaveCodeAllowRules([]string{"Bash(both:*)"})
+	agent.engine.SetAllowlist(permissions.NewAllowlistRules(
+		append([]permissions.Rule{{Raw: "Bash(both:*)", Source: permissions.SourceUser}}, agent.AllowRules()...)))
+
+	out, err := handlePermissions(t.Context(), agent, "remove Bash(both:*)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "Removed allow rule: Bash(both:*)") || !strings.Contains(out, "Still defined in project") {
+		t.Errorf("a user rule is deleted for good and the project copy returns: %q", out)
+	}
+	if saved := settings.LoadCode().AllowRules(); slices.Contains(saved, "Bash(both:*)") {
+		t.Errorf("the user copy should be gone from disk: %v", saved)
+	}
+
+	if out, err = handlePermissions(t.Context(), agent, "remove Bash(curl:*)"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "Removed allow rule for this session:") || !strings.Contains(out, "Still defined in project") {
+		t.Errorf("a project-only rule leaves for the session only: %q", out)
+	}
+
+	if out, err = handlePermissions(t.Context(), agent, "remove Bash(git status:*)"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "Removed allow rule for this session:") || !strings.Contains(out, "--allowedTools") {
+		t.Errorf("a flag rule needs the flag again, not an edit: %q", out)
+	}
+}
+
 func TestHandlePermissionsListAddRemove(t *testing.T) {
 	agent := newPermissionsTestAgent(t)
 
@@ -373,8 +536,8 @@ func TestHandlePermissionsListAddRemove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Bash(git status:*)") {
-		t.Fatalf("list missing startup rule:\n%s", out)
+	if !strings.Contains(out, "Bash(git status:*)") || !strings.Contains(out, "--allowedTools") {
+		t.Fatalf("list missing the startup rule or its source:\n%s", out)
 	}
 
 	if out, err = handlePermissions(t.Context(), agent, "add Bash(go test:*)"); err != nil {
@@ -383,10 +546,10 @@ func TestHandlePermissionsListAddRemove(t *testing.T) {
 	if !strings.Contains(out, "Added") {
 		t.Fatalf("unexpected add output: %q", out)
 	}
-	if got := agent.AllowedRules(); !slices.Contains(got, "Bash(go test:*)") {
+	if got := rawAllowRules(agent); !slices.Contains(got, "Bash(go test:*)") {
 		t.Fatalf("rule not applied to session: %v", got)
 	}
-	if saved := settings.LoadCode().AllowedTools; !slices.Contains(saved, "Bash(go test:*)") {
+	if saved := settings.LoadCode().AllowRules(); !slices.Contains(saved, "Bash(go test:*)") {
 		t.Fatalf("rule not persisted to user settings: %v", saved)
 	}
 	if d := agent.engine.Decide("Bash", json.RawMessage(`{"command":"go test ./..."}`)); !d.Allow || d.NeedsConfirm {
@@ -400,16 +563,16 @@ func TestHandlePermissionsListAddRemove(t *testing.T) {
 		t.Fatalf("malformed rule not rejected: %q", out)
 	}
 
-	if out, err = handlePermissions(t.Context(), agent, "remove 2"); err != nil {
+	if out, err = handlePermissions(t.Context(), agent, "remove 1"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, "Removed allow rule: Bash(go test:*)") {
 		t.Fatalf("unexpected remove-by-number output: %q", out)
 	}
-	if got := agent.AllowedRules(); slices.Contains(got, "Bash(go test:*)") {
+	if got := rawAllowRules(agent); slices.Contains(got, "Bash(go test:*)") {
 		t.Fatalf("rule still in session after remove: %v", got)
 	}
-	if saved := settings.LoadCode().AllowedTools; slices.Contains(saved, "Bash(go test:*)") {
+	if saved := settings.LoadCode().AllowRules(); slices.Contains(saved, "Bash(go test:*)") {
 		t.Fatalf("rule still persisted after remove: %v", saved)
 	}
 
@@ -420,8 +583,8 @@ func TestHandlePermissionsListAddRemove(t *testing.T) {
 	if out, err = handlePermissions(t.Context(), agent, "remove Bash(git status:*)"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Removed") || len(agent.AllowedRules()) != 0 {
-		t.Fatalf("flag-sourced rule not removed for session: %q %v", out, agent.AllowedRules())
+	if !strings.Contains(out, "Removed allow rule for this session") || !strings.Contains(out, "pass the flag again") || len(rawAllowRules(agent)) != 0 {
+		t.Fatalf("flag-sourced rule not removed for session, or removal reported as permanent: %q %v", out, rawAllowRules(agent))
 	}
 
 	if out, _ = handlePermissions(t.Context(), agent, "remove Bash(nope)"); !strings.Contains(out, "not found") {

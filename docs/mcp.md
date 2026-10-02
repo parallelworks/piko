@@ -25,10 +25,9 @@ So any `mcpServers` in `.mcp.json` shadows the global servers entirely — to ke
 together in the higher-priority file. A file with no `mcpServers` key (or an empty one) is skipped,
 so the next file down applies.
 
-Project files resolve under `<workspace>/.agents/`; if only the legacy `<workspace>/.pw/code/` tree
-exists it is used instead (mixing the two logs a warning). `.mcp.json` carries only the
-`mcpServers` map; the `settings.json` files may also hold other `pw code` settings. All use the
-same top-level shape:
+Project files resolve under `<workspace>/.agents/`. `.mcp.json` carries only the `mcpServers`
+map; the `settings.json` files may also hold other `pw code` settings. All use the same
+top-level shape:
 
 ```json
 {
@@ -72,8 +71,8 @@ place for auth tokens:
 
 Each discovered tool is exposed to the model as `mcp__<server>__<tool>` — e.g. a server keyed
 `example` with a `sample_tool` becomes `mcp__example__sample_tool`. MCP tools **require
-confirmation** before each call (like shell commands). To pre-approve one and skip the prompt, add
-it to `allowedTools`:
+confirmation** before each call (like shell commands). To pre-approve one and skip the prompt, pass
+it with `--allowedTools`:
 
 ```
 pw code --allowedTools mcp__example__sample_tool -m <model>

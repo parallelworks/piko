@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1639,26 +1640,40 @@ func TestMessageAdoptsWorkspacelessSessionWithSuppliedWorkspace(t *testing.T) {
 // remote ceiling, not of the build.
 func TestRemoteDriveWithholdsSavedAllowlist(t *testing.T) {
 	s, _ := newTestServer(t)
-	settings.SaveCodeAllowedTools([]string{"Bash(git push:*)"})
+	settings.SaveCodeAllowRules([]string{"Bash(git push:*)"})
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.local.json"), []byte(`{"permissions":{"allow":["Bash(git fetch:*)"]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	settings.SaveWorkspaceSettingsTrust(ws, true)
 
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
-		Workspace: t.TempDir(), Model: "o:p/m",
+		Workspace: ws, Model: "o:p/m",
 	}, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gitPush := json.RawMessage(`{"command":"git push origin main"}`)
+	saved := []json.RawMessage{json.RawMessage(`{"command":"git push origin main"}`), json.RawMessage(`{"command":"git fetch --all"}`)}
 
-	if d := ls.agent.engine.Decide("Bash", gitPush); !d.Allow || d.NeedsConfirm {
-		t.Fatalf("a locally-built session must keep the saved allowlist, got %+v", d)
+	for _, args := range saved {
+		if d := ls.agent.engine.Decide("Bash", args); !d.Allow || d.NeedsConfirm {
+			t.Fatalf("a locally-built session must keep the saved allowlist for %s, got %+v", args, d)
+		}
 	}
 	ls.agent.engine.SetRemoteTurn(true)
-	if d := ls.agent.engine.Decide("Bash", gitPush); !d.Allow || !d.NeedsConfirm {
-		t.Errorf("a remote turn must withhold the saved allowlist and prompt, got %+v", d)
+	for _, args := range saved {
+		if d := ls.agent.engine.Decide("Bash", args); !d.Allow || !d.NeedsConfirm {
+			t.Errorf("a remote turn must withhold the saved allowlist for %s and prompt, got %+v", args, d)
+		}
 	}
 	ls.agent.engine.SetRemoteTurn(false)
-	if d := ls.agent.engine.Decide("Bash", gitPush); !d.Allow || d.NeedsConfirm {
-		t.Errorf("a local turn on the same session still uses the allowlist, got %+v", d)
+	for _, args := range saved {
+		if d := ls.agent.engine.Decide("Bash", args); !d.Allow || d.NeedsConfirm {
+			t.Errorf("a local turn on the same session still uses the allowlist for %s, got %+v", args, d)
+		}
 	}
 }
 
@@ -2012,5 +2027,88 @@ func TestListingReportsWhenTheRunningTurnBegan(t *testing.T) {
 	ls.finishTurn()
 	if row := s.wireSession(ls.summary(), ls, nil); row.TurnStartedAt != nil {
 		t.Fatalf("a finished turn must not stay dated: %v", row.TurnStartedAt)
+	}
+}
+
+// A resume inside the idle window reattaches to the hosted agent, whose rules
+// would otherwise predate any settings edit made since the session was built.
+func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {
+	s, srv := newTestServer(t)
+	ws := t.TempDir()
+	settings.SaveWorkspaceSettingsTrust(ws, true)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
+		Workspace: ws, Model: "o:p/m", AllowedTools: []string{"Bash(git status:*)"}, RemoteControl: new(true),
+	}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	makeTest := json.RawMessage(`{"command":"make test"}`)
+	if d := ls.agent.engine.Decide("Bash", makeTest); d.Allow && !d.NeedsConfirm {
+		t.Fatalf("make was allowed before any rule named it: %+v", d)
+	}
+
+	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.local.json"), []byte(`{"permissions":{"allow":["Bash(make:*)"]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	settings.SaveWorkspaceSettingsTrust(ws, true)
+
+	attach := func(remoteUser string) int {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/sessions/"+ls.id+"/attach", strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if remoteUser != "" {
+			req.Header.Set("X-PW-User", remoteUser)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if status := attach("someone"); status != http.StatusOK {
+		t.Fatalf("remote attach: %d", status)
+	}
+	if d := ls.agent.engine.Decide("Bash", makeTest); d.Allow && !d.NeedsConfirm {
+		t.Fatalf("a remote attach re-read the settings files: %+v", d)
+	}
+
+	if status := attach(""); status != http.StatusOK {
+		t.Fatalf("attach: %d", status)
+	}
+	want := []permissions.Rule{
+		{Raw: "Bash(make:*)", Source: permissions.SourceLocal},
+		{Raw: "Bash(git status:*)", Source: permissions.SourceCLI},
+	}
+	if got := ls.agent.AllowRules(); !slices.Equal(got, want) {
+		t.Fatalf("rules after attach = %v, want %v", got, want)
+	}
+	for _, args := range []json.RawMessage{makeTest, json.RawMessage(`{"command":"git status"}`)} {
+		if d := ls.agent.engine.Decide("Bash", args); !d.Allow || d.NeedsConfirm {
+			t.Fatalf("after attach %s should be allowed, got %+v", args, d)
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.local.json"), []byte(`{"permissions":{"allow":["Bash(make:*)","Bash(go test:*)"]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status := attach(""); status != http.StatusOK {
+		t.Fatalf("attach: %d", status)
+	}
+	if got := ls.agent.AllowRules(); !slices.Equal(got, want) {
+		t.Fatalf("an attach before the launch prompt answered for the edit changed the rules: %v, want %v", got, want)
+	}
+	settings.SaveWorkspaceSettingsTrust(ws, true)
+	if status := attach(""); status != http.StatusOK {
+		t.Fatalf("attach: %d", status)
+	}
+	if got := ls.agent.AllowRules(); len(got) != 3 || got[1].Raw != "Bash(go test:*)" {
+		t.Fatalf("rules after the edit was approved = %v", got)
 	}
 }

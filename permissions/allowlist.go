@@ -10,11 +10,26 @@ import (
 	"sync"
 )
 
+type RuleSource string
+
+const (
+	SourceCLI     RuleSource = "cli"
+	SourceUser    RuleSource = "user"
+	SourceProject RuleSource = "project"
+	SourceLocal   RuleSource = "local"
+)
+
+type Rule struct {
+	Raw    string
+	Source RuleSource
+}
+
 type allowEntry struct {
 	raw     string // the rule as written, e.g. "Bash(git status:*)"
 	tool    string // "Bash", "ReadFile", ...
 	pattern string // inner glob, e.g. "git status:*"; empty for whole-tool entries
 	whole   bool   // true for plain "ReadFile" entries (whitelist every call)
+	source  RuleSource
 }
 
 // Allowlist pre-approves specific tool invocations from --allowedTools or
@@ -25,11 +40,20 @@ type Allowlist struct {
 	entries []allowEntry
 }
 
-// NewAllowlist parses raw entries, skipping any that fail to parse.
 func NewAllowlist(raw []string) *Allowlist {
+	rules := make([]Rule, len(raw))
+	for i, s := range raw {
+		rules[i] = Rule{Raw: s}
+	}
+	return NewAllowlistRules(rules)
+}
+
+// NewAllowlistRules parses the rules, skipping any that fail to parse.
+func NewAllowlistRules(rules []Rule) *Allowlist {
 	a := &Allowlist{}
-	for _, s := range raw {
-		if e, err := ParseEntry(s); err == nil {
+	for _, r := range rules {
+		if e, err := ParseEntry(r.Raw); err == nil {
+			e.source = r.Source
 			a.entries = append(a.entries, e)
 		}
 	}
@@ -62,6 +86,16 @@ func (a *Allowlist) Entries() []string {
 	out := make([]string, len(a.entries))
 	for i, e := range a.entries {
 		out[i] = e.raw
+	}
+	return out
+}
+
+func (a *Allowlist) Rules() []Rule {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	out := make([]Rule, len(a.entries))
+	for i, e := range a.entries {
+		out[i] = Rule{Raw: e.raw, Source: e.source}
 	}
 	return out
 }

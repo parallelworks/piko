@@ -5,7 +5,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
@@ -31,7 +30,7 @@ func TestLoadRemotePolicyDefaultsClosed(t *testing.T) {
 func TestWorkspaceSettingsCannotSetRemotePolicy(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	path := configdirs.ProjectSettings(ws)
+	path := settings.ProjectSettingsPath(ws, "settings.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}

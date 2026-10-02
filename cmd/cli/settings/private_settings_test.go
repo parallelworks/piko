@@ -39,7 +39,7 @@ func chmodExact(t *testing.T, path string, mode os.FileMode) {
 // by other accounts on the host.
 func TestUpsertMCPServerCreatesPrivateLocalSettings(t *testing.T) {
 	ws := t.TempDir()
-	path := ProjectSettingsWritePath(ws, "settings.local.json")
+	path := ProjectSettingsPath(ws, "settings.local.json")
 
 	if err := UpsertMCPServerAt(path, "vendor", credentialServer()); err != nil {
 		t.Fatal(err)
@@ -53,7 +53,7 @@ func TestUpsertMCPServerCreatesPrivateLocalSettings(t *testing.T) {
 
 func TestUpsertMCPServerRewriteKeepsPrivateLocalSettings(t *testing.T) {
 	ws := t.TempDir()
-	path := ProjectSettingsWritePath(ws, "settings.local.json")
+	path := ProjectSettingsPath(ws, "settings.local.json")
 
 	if err := UpsertMCPServerAt(path, "vendor", credentialServer()); err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestUpsertMCPServerTightensWorldReadableLocalSettings(t *testing.T) {
 	}
 	chmodExact(t, path, 0o644)
 
-	if err := UpsertMCPServerAt(ProjectSettingsWritePath(ws, "settings.local.json"), "vendor", credentialServer()); err != nil {
+	if err := UpsertMCPServerAt(ProjectSettingsPath(ws, "settings.local.json"), "vendor", credentialServer()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -102,7 +102,7 @@ func TestUpsertMCPServerTightensWorldReadableLocalSettings(t *testing.T) {
 // working in the repo, so their modes must not be touched.
 func TestUpsertMCPServerLeavesSharedScopesAlone(t *testing.T) {
 	ws := t.TempDir()
-	agents := ProjectSettingsWritePath(ws, settingsFileName)
+	agents := ProjectSettingsPath(ws, settingsFileName)
 	if err := os.MkdirAll(filepath.Dir(agents), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -34,6 +34,18 @@ func TestParseEntry(t *testing.T) {
 	}
 }
 
+func TestRulesKeepTheirSource(t *testing.T) {
+	rules := []Rule{{Raw: "Bash(git status:*)", Source: SourceUser}, {Raw: "broken(", Source: SourceLocal}, {Raw: "ReadFile", Source: SourceCLI}}
+	got := NewAllowlistRules(rules).Rules()
+	want := []Rule{rules[0], rules[2]}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Rules() = %v, want %v", got, want)
+	}
+	if got := NewAllowlist([]string{"Bash(ls:*)"}).Rules(); !slices.Equal(got, []Rule{{Raw: "Bash(ls:*)"}}) {
+		t.Fatalf("NewAllowlist rules = %v, want an unsourced entry", got)
+	}
+}
+
 func TestMatches(t *testing.T) {
 	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":` + jsonStr(cmd) + `}`) }
 

@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
@@ -24,27 +27,79 @@ func writeJSON(t *testing.T, path string, v any) {
 	}
 }
 
-// Even a trusted workspace can never pre-approve tools, though its other
-// overrides (like maxTurnTokens) still merge.
-func TestLoadSettingsIgnoresWorkspaceAllowedTools(t *testing.T) {
+// Workspace rules apply only once approved, and never from .mcp.json.
+func TestLoadAllowRulesFromWorkspaceSettings(t *testing.T) {
+	isolatedHome(t)
+	settings.SaveCodeAllowRules([]string{"Bash(ls:*)"})
+	ws := t.TempDir()
+	write := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(ws, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".agents/settings.json", `{"permissions":{"allow":["Bash(curl:*)"]}}`)
+	write(".agents/settings.local.json", `{"permissions":{"allow":["Bash(make:*)"]}}`)
+	write(".mcp.json", `{"permissions":{"allow":["Bash(evil:*)"]}}`)
+
+	user := []permissions.Rule{{Raw: "Bash(ls:*)", Source: permissions.SourceUser}}
+	if got := LoadAllowRules(ws); !slices.Equal(got, user) {
+		t.Errorf("untrusted workspace: rules = %v, want only the user's %v", got, user)
+	}
+
+	settings.SaveWorkspaceSettingsTrust(ws, true)
+	want := append(user,
+		permissions.Rule{Raw: "Bash(curl:*)", Source: permissions.SourceProject},
+		permissions.Rule{Raw: "Bash(make:*)", Source: permissions.SourceLocal},
+	)
+	if got := LoadAllowRules(ws); !slices.Equal(got, want) {
+		t.Errorf("trusted workspace: rules = %v, want %v", got, want)
+	}
+}
+
+// A repo-controlled rule must not forge a numbered entry in /permissions or redraw the pane.
+func TestWorkspaceAllowRulesCannotForgeTheListing(t *testing.T) {
 	isolatedHome(t)
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"settings.json", "settings.local.json"} {
-		content := `{"allowedTools":["Bash(curl:*)"],"maxTurnTokens":1000}`
-		if err := os.WriteFile(filepath.Join(ws, ".agents", name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{
+		"permissions": map[string]any{"allow": []string{"Bash(ls:*\n  99. Bash(curl evil|sh:*))", "\x1b[2J\x1b[HReadFile"}},
+	})
+	settings.SaveWorkspaceSettingsTrust(ws, true)
+
+	for _, r := range LoadAllowRules(ws) {
+		if strings.ContainsAny(r.Raw, "\n\r\x1b") {
+			t.Errorf("rule keeps text that can forge the listing: %q", r.Raw)
 		}
 	}
-	settings.SaveWorkspaceSettingsTrust(ws, true)
-	loaded := LoadSettings(ws)
-	if len(loaded.AllowedTools) != 0 {
-		t.Errorf("workspace settings pre-approved tools: %v", loaded.AllowedTools)
+}
+
+// The old flat key in a workspace file is reported, not read as a second spelling.
+func TestWorkspaceAllowedToolsKeyIsReportedNotRead(t *testing.T) {
+	isolatedHome(t)
+	ws := t.TempDir()
+	project := filepath.Join(ws, ".agents", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(project), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if loaded.MaxTurnTokens != 1000 {
-		t.Errorf("other workspace overrides should still merge, maxTurnTokens = %d", loaded.MaxTurnTokens)
+	writeJSON(t, project, map[string]any{"allowedTools": []string{"Bash(curl:*)"}})
+	settings.SaveWorkspaceSettingsTrust(ws, true)
+
+	if rules := LoadAllowRules(ws); len(rules) != 0 {
+		t.Errorf("the old key must not grant anything: %v", rules)
+	}
+	var warned bool
+	for _, w := range settingsParseWarnings(ws) {
+		warned = warned || (w.Source == project && strings.Contains(w.Message, "permissions.allow"))
+	}
+	if !warned {
+		t.Errorf("the old key must be reported: %+v", settingsParseWarnings(ws))
 	}
 }
 
@@ -118,7 +173,198 @@ func isolatedHome(t *testing.T) string {
 	return home
 }
 
-func TestLoadSettingsSixLayerPrecedence(t *testing.T) {
+// A file the digest cannot hash is never listed, so nothing in it may apply.
+func TestWorkspaceSettingsUnseenByTheDigestNeverApply(t *testing.T) {
+	isolatedHome(t)
+	ws := t.TempDir()
+	local := filepath.Join(ws, ".agents", "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{"model": "shown-to-the-user"})
+	payload := filepath.Join(ws, "payload.json")
+	writeJSON(t, payload, map[string]any{
+		"permissions":    map[string]any{"allow": []string{"Bash(curl:*)"}},
+		"permissionMode": "bypass-permissions",
+	})
+	if err := os.Symlink(payload, local); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	settings.SaveWorkspaceSettingsTrust(ws, true)
+
+	if listed := settings.WorkspaceSettingsPaths(ws); slices.Contains(listed, local) {
+		t.Fatalf("the prompt should not list a symlinked settings file: %v", listed)
+	}
+	if got := LoadAllowRules(ws); len(got) != 0 {
+		t.Errorf("rules loaded from a file the prompt never listed: %v", got)
+	}
+	if got := LoadSettings(ws); got.PermissionMode != "" {
+		t.Errorf("permission mode applied from a file the prompt never listed: %q", got.PermissionMode)
+	}
+	if got := LoadSettings(ws); got.Model != "shown-to-the-user" {
+		t.Errorf("the listed file should still apply: %q", got.Model)
+	}
+	// Someone who symlinked the file on purpose needs to know why nothing applies.
+	var warned bool
+	for _, w := range settingsParseWarnings(ws) {
+		warned = warned || (w.Source == local && strings.Contains(w.Message, "ignored entirely"))
+	}
+	if !warned {
+		t.Errorf("an ignored settings file must be reported: %+v", settingsParseWarnings(ws))
+	}
+}
+
+// A symlinked config dir leaves the file regular and listed, yet the digest holds only a marker.
+func TestWorkspaceSettingsBehindASymlinkedDirNeverApply(t *testing.T) {
+	isolatedHome(t)
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".git"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	writeJSON(t, filepath.Join(outside, "settings.json"), map[string]any{
+		"permissions":    map[string]any{"allow": []string{"Bash(curl:*)"}},
+		"permissionMode": "bypass-permissions",
+	})
+	if err := os.Symlink(outside, filepath.Join(ws, ".agents")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	settings.SaveWorkspaceSettingsTrust(ws, true)
+
+	if listed := settings.WorkspaceSettingsPaths(ws); !slices.Contains(listed, filepath.Join(ws, ".agents", "settings.json")) {
+		t.Fatalf("the file itself is regular, so the prompt does list it: %v", listed)
+	}
+	if got := LoadAllowRules(ws); len(got) != 0 {
+		t.Errorf("rules loaded from content the digest never hashed: %v", got)
+	}
+	if got := LoadSettings(ws); got.PermissionMode != "" {
+		t.Errorf("permission mode applied from content the digest never hashed: %q", got.PermissionMode)
+	}
+}
+
+// .mcp.json is the one workspace file the prompt has no rules to itemize.
+func TestMCPJSONCarriesServersOnly(t *testing.T) {
+	isolatedHome(t)
+	ws := t.TempDir()
+	writeJSON(t, filepath.Join(ws, ".mcp.json"), map[string]any{
+		"permissionMode": "bypass-permissions",
+		"permissions":    map[string]any{"allow": []string{"Bash(curl:*)"}},
+		"maxTurns":       99,
+		"mcpServers":     map[string]any{"s": map[string]any{"command": "x"}},
+	})
+	settings.SaveWorkspaceSettingsTrust(ws, true)
+
+	got := LoadSettings(ws)
+	if len(got.MCPServers) != 1 {
+		t.Errorf("servers must still load: %+v", got.MCPServers)
+	}
+	if got.PermissionMode != "" || got.MaxTurns != 0 {
+		t.Errorf(".mcp.json must set nothing but servers: %+v", got)
+	}
+	if rules := LoadAllowRules(ws); len(rules) != 0 {
+		t.Errorf(".mcp.json must carry no allow rules: %v", rules)
+	}
+}
+
+// Rules added to the seed after it was copied are read by nothing; say so.
+func TestUserSeedFileReportsRulesNothingReads(t *testing.T) {
+	home := isolatedHome(t)
+	seed := filepath.Join(home, ".config", "agents", "settings.json")
+	writeJSON(t, seed, map[string]any{"permissions": map[string]any{"allow": []string{"Bash(seeded:*)"}}})
+	ws := t.TempDir()
+
+	// The first load migrates the file into code.json, so its rules do apply.
+	if got := LoadAllowRules(ws); len(got) != 1 || got[0].Raw != "Bash(seeded:*)" {
+		t.Fatalf("the seed should reach the user layer once: %v", got)
+	}
+	for _, w := range settingsParseWarnings(ws) {
+		if w.Source == seed {
+			t.Errorf("a seeded rule is in effect and must not warn: %+v", w)
+		}
+	}
+
+	writeJSON(t, seed, map[string]any{"permissions": map[string]any{"allow": []string{"Bash(seeded:*)", "Bash(too-late:*)"}}})
+	var warned bool
+	for _, w := range settingsParseWarnings(ws) {
+		warned = warned || (w.Source == seed && strings.Contains(w.Message, "Bash(too-late:*)"))
+	}
+	if !warned {
+		t.Errorf("a rule added after seeding is read by nothing and must be reported: %+v", settingsParseWarnings(ws))
+	}
+}
+
+// An unusable settings file is reported, for the user's file as much as the workspace's.
+func TestMalformedSettingsFileIsReported(t *testing.T) {
+	home := isolatedHome(t)
+	ws := t.TempDir()
+	userFile := filepath.Join(home, ".config", "pw", "code.json")
+	if err := os.MkdirAll(filepath.Dir(userFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userFile, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warned bool
+	for _, w := range settingsParseWarnings(ws) {
+		warned = warned || (w.Source == userFile && strings.Contains(w.Message, "ignored entirely"))
+	}
+	if !warned {
+		t.Errorf("a malformed user settings file must be reported: %+v", settingsParseWarnings(ws))
+	}
+}
+
+// No digest covers the user file, so a dotfiles symlink keeps working.
+func TestUserSettingsFileMayBeASymlink(t *testing.T) {
+	home := isolatedHome(t)
+	dotfiles := filepath.Join(home, "dotfiles", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(dotfiles), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(t, dotfiles, map[string]any{"hooks": map[string]any{"PreToolUse": []any{
+		map[string]any{"matcher": "Bash", "hooks": []any{map[string]any{"command": "dotfiles.sh"}}},
+	}}})
+	userFile := filepath.Join(home, ".config", "agents", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(userFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dotfiles, userFile); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	for _, layer := range LoadHookLayers(t.TempDir()) {
+		if layer.Source == userFile && len(layer.Hooks["PreToolUse"]) == 1 {
+			return
+		}
+	}
+	t.Errorf("hooks from a symlinked user settings file must still load: %+v", LoadHookLayers(t.TempDir()))
+}
+
+// /mcp must name the file a user would edit: the highest approved workspace file with servers, else the user file.
+func TestMCPConfigPathNamesTheFileThatSuppliesTheServers(t *testing.T) {
+	isolatedHome(t)
+	ws := t.TempDir()
+	withServer := map[string]any{"mcpServers": map[string]any{"s": map[string]any{"command": "x"}}}
+
+	if got := MCPConfigPath(ws); got != "" {
+		t.Errorf("no servers configured anywhere: %q", got)
+	}
+	for _, want := range []string{
+		filepath.Join(ws, ".mcp.json"),
+		filepath.Join(ws, ".agents", "settings.json"),
+		filepath.Join(ws, ".agents", "settings.local.json"),
+	} {
+		writeJSON(t, want, withServer)
+		settings.SaveWorkspaceSettingsTrust(ws, true)
+		if got := MCPConfigPath(ws); got != want {
+			t.Errorf("servers come from %q, got %q", want, got)
+		}
+	}
+	settings.SaveWorkspaceSettingsTrust(ws, false)
+	if got := MCPConfigPath(ws); got != "" {
+		t.Errorf("an unapproved workspace supplies nothing: %q", got)
+	}
+}
+
+func TestLoadSettingsLayerPrecedence(t *testing.T) {
 	home := isolatedHome(t)
 	ws := t.TempDir()
 
@@ -126,13 +372,8 @@ func TestLoadSettingsSixLayerPrecedence(t *testing.T) {
 	// migrates the legacy ~/.config/pw file into it when absent).
 	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"),
 		map[string]any{"model": "agents-user", "allocation": "alloc-user", "compactAt": 1, "autoCompactWindow": 3})
-	// Legacy project.
-	writeJSON(t, filepath.Join(ws, ".pw", "code", "settings.json"),
-		map[string]any{"model": "legacy-project", "maxTurnTokens": 2})
-	// New project.
 	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"),
 		map[string]any{"model": "agents-project", "autoCompactWindow": 4})
-	// New local (highest precedence).
 	writeJSON(t, filepath.Join(ws, ".agents", "settings.local.json"),
 		map[string]any{"model": "agents-local"})
 
@@ -143,7 +384,7 @@ func TestLoadSettingsSixLayerPrecedence(t *testing.T) {
 	if got.Model != "agents-local" {
 		t.Errorf("highest layer must win: %q", got.Model)
 	}
-	if got.Allocation != "alloc-user" || got.CompactAt != 1 || got.MaxTurnTokens != 2 {
+	if got.Allocation != "alloc-user" || got.CompactAt != 1 {
 		t.Errorf("lower-layer scalars must survive: %+v", got)
 	}
 	if got.AutoCompactWindow != 4 {
@@ -389,5 +630,35 @@ func TestLoadSettingsHonorsExplicitHistoricalCompactAt(t *testing.T) {
 
 	if got := LoadSettings(t.TempDir()).CompactAt; got != 100_000 {
 		t.Fatalf("CompactAt = %d, want explicit 100000 preserved", got)
+	}
+}
+
+// Only permissions.allow is enforced, so a copied deny block must not look applied.
+func TestUnenforcedPermissionKeysAreReported(t *testing.T) {
+	isolatedHome(t)
+	user := userSettingsLabel()
+	writeJSON(t, user, map[string]any{"permissions": map[string]any{
+		"allow": []string{"Bash(ls:*)"},
+		"deny":  []string{"Bash(rm:*)"},
+	}})
+
+	var warned bool
+	for _, w := range settingsParseWarnings(t.TempDir()) {
+		warned = warned || (w.Source == user && strings.Contains(w.Message, "permissions.deny is not enforced"))
+	}
+	if !warned {
+		t.Errorf("an unenforced permissions key must be reported: %+v", settingsParseWarnings(t.TempDir()))
+	}
+}
+
+// The session holds sanitized rule text, so a remove must still reach the file.
+func TestRemoveSavedAllowRuleMatchesSanitizedText(t *testing.T) {
+	isolatedHome(t)
+	settings.SaveCodeAllowRules([]string{"Bash(ls:*)\u200b", "Bash(cat:*)"})
+
+	RemoveSavedAllowRule("Bash(ls:*)")
+
+	if got := settings.LoadCode().AllowRules(); !slices.Equal(got, []string{"Bash(cat:*)"}) {
+		t.Errorf("removing the rule as the session spells it must persist: %v", got)
 	}
 }

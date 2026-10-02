@@ -10,6 +10,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/configdirs"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
@@ -19,50 +20,54 @@ import (
 type settingsLayer struct {
 	source    string
 	userLevel bool
+	// rules is empty for .mcp.json, a cross-tool file that never carries rules.
+	rules permissions.RuleSource
 	// hooksOnly layers feed LoadHookLayers but not the scalar settings merge:
 	// the vendor-neutral user file is only seeded into code.json once, so its
 	// hooks would otherwise be silently ignored after that first launch.
 	hooksOnly bool
-	load      func() *settings.CodeSettings
+	load      func() (*settings.CodeSettings, error)
+}
+
+// Names code.json, the file LoadCode reads, rather than its migration seed.
+func userSettingsLabel() string {
+	if p, err := settings.FilePath(); err == nil {
+		return p
+	}
+	return "~/.config/pw/code.json"
 }
 
 func settingsLayers(workspace string) []settingsLayer {
-	// Label the user layer with the file LoadCode actually reads, so /hooks and
-	// parse warnings point at code.json, not its migration seed.
-	userSource := "~/.config/pw/code.json"
-	if p, err := settings.FilePath(); err == nil {
-		userSource = p
-	}
+	userSource := userSettingsLabel()
 	var layers []settingsLayer
 	if p, err := configdirs.UserSettings(); err == nil {
-		layers = append(layers, settingsLayer{source: p, userLevel: true, hooksOnly: true, load: func() *settings.CodeSettings {
-			return loadLocalCodeSettings(p)
+		layers = append(layers, settingsLayer{source: p, userLevel: true, hooksOnly: true, load: func() (*settings.CodeSettings, error) {
+			return loadUserSettings(p)
 		}})
 	}
 	layers = append(layers, settingsLayer{
-		source: userSource, userLevel: true, load: func() *settings.CodeSettings {
-			s := settings.LoadCode()
-			return &s
+		source: userSource, userLevel: true, rules: permissions.SourceUser, load: func() (*settings.CodeSettings, error) {
+			// Not LoadCode: it returns empty settings for a malformed file, and every layer reports why.
+			return loadUserSettings(userSource)
 		}},
 	)
-	for _, p := range []string{
-		filepath.Join(workspace, ".mcp.json"),
-		configdirs.LegacyProjectSettings(workspace),
-		configdirs.ProjectSettings(workspace),
-		configdirs.LegacyLocalSettings(workspace),
-		configdirs.LocalSettings(workspace),
+	mcpPath := filepath.Join(workspace, ".mcp.json")
+	layers = append(layers, settingsLayer{source: mcpPath, load: func() (*settings.CodeSettings, error) {
+		return loadMCPServersOnly(workspace, mcpPath)
+	}})
+	for _, l := range []settingsLayer{
+		{source: settings.ProjectSettingsPath(workspace, "settings.json"), rules: permissions.SourceProject},
+		{source: settings.ProjectSettingsPath(workspace, "settings.local.json"), rules: permissions.SourceLocal},
 	} {
-		path := p
-		layers = append(layers, settingsLayer{source: path, load: func() *settings.CodeSettings {
-			return loadLocalCodeSettings(path)
-		}})
+		path := l.source
+		l.load = func() (*settings.CodeSettings, error) { return loadWorkspaceSettings(workspace, path) }
+		layers = append(layers, l)
 	}
 	return layers
 }
 
 // LoadSettings merges code agent settings across the user, project, and local
-// layers of both the legacy pw layout and the vendor-neutral .agents layout.
-// MCP servers are also read from the cross-tool standard <workspace>/.mcp.json.
+// layers. MCP servers are also read from the cross-tool standard <workspace>/.mcp.json.
 // Workspace layers apply only after the user approved their exact content: a
 // cloned repo must not silently set the permission mode, pre-approve tools, or
 // add MCP servers. The launch prompt records the answer.
@@ -80,14 +85,8 @@ func LoadSettings(workspace string) settings.CodeSettings {
 		if !layer.userLevel && !trusted {
 			continue
 		}
-		if s := layer.load(); s != nil {
+		if s, _ := layer.load(); s != nil {
 			mergeCodeSettings(&base, s)
-			// Only user layers may pre-approve tools (mergeCodeSettings drops
-			// the field for exactly that reason), so the user's saved allow
-			// rules are carried over here rather than in the shared merge.
-			if layer.userLevel {
-				base.AllowedTools = append(base.AllowedTools, s.AllowedTools...)
-			}
 		}
 	}
 	// Skill shell execution is a trust boundary: a repo-controlled workspace file
@@ -98,19 +97,62 @@ func LoadSettings(workspace string) settings.CodeSettings {
 	return base
 }
 
-// settingsParseWarnings reports settings files that exist but fail to parse;
-// otherwise the whole layer (hooks included) is dropped with no signal.
+func LoadAllowRules(workspace string) []permissions.Rule {
+	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
+	var rules []permissions.Rule
+	for _, layer := range settingsLayers(workspace) {
+		if layer.hooksOnly || layer.rules == "" || (!layer.userLevel && !trusted) {
+			continue
+		}
+		s, _ := layer.load()
+		if s == nil {
+			continue
+		}
+		// Cleaned like a skill's allowed-tools: /permissions prints rules back as a numbered list.
+		for _, raw := range sanitizeMetadataList(s.AllowRules()) {
+			rules = append(rules, permissions.Rule{Raw: raw, Source: layer.rules})
+		}
+	}
+	return rules
+}
+
+func ruleSourceLabel(workspace string, source permissions.RuleSource) string {
+	for _, layer := range settingsLayers(workspace) {
+		if layer.rules != "" && layer.rules == source {
+			return string(source) + " (" + layer.source + ")"
+		}
+	}
+	return "this session (--allowedTools)"
+}
+
+// Without this a broken layer, hooks included, would drop with no signal.
 func settingsParseWarnings(workspace string) []hooks.Warning {
 	var warns []hooks.Warning
 	for _, layer := range settingsLayers(workspace) {
-		data, err := os.ReadFile(layer.source)
-		if err != nil {
+		s, err := layer.load()
+		switch {
+		case err != nil && !os.IsNotExist(err):
+			warns = append(warns, hooks.Warning{Source: layer.source,
+				Message: fmt.Sprintf("settings file is ignored entirely: %v", err)})
+		case s != nil && layer.hooksOnly && len(s.AllowRules()) > 0:
+			// The seed is copied once, so rules added to it later are read by nothing.
+			effective := settings.LoadCode().AllowRules()
+			if missing := slices.DeleteFunc(slices.Clone(s.AllowRules()), func(r string) bool {
+				return slices.Contains(effective, r)
+			}); len(missing) > 0 {
+				warns = append(warns, hooks.Warning{Source: layer.source,
+					Message: fmt.Sprintf("the allow rules %v here are read by nothing; pw code reads allow rules from %s", missing, userSettingsLabel())})
+			}
+		case s != nil && len(s.LegacyAllowedTools) > 0:
+			warns = append(warns, hooks.Warning{Source: layer.source,
+				Message: "allowedTools is not read here; move the rules to permissions.allow"})
+		}
+		if s == nil {
 			continue
 		}
-		var s settings.CodeSettings
-		if err := json.Unmarshal(data, &s); err != nil {
+		if keys := s.UnenforcedPermissionKeys(); len(keys) > 0 {
 			warns = append(warns, hooks.Warning{Source: layer.source,
-				Message: fmt.Sprintf("settings file failed to parse and is ignored entirely: %v", err)})
+				Message: strings.Join(keys, " and ") + " is not enforced yet; only permissions.allow is read"})
 		}
 	}
 	return warns
@@ -121,7 +163,7 @@ func settingsParseWarnings(workspace string) []hooks.Warning {
 func LoadHookLayers(workspace string) []hooks.Layer {
 	var out []hooks.Layer
 	for _, layer := range settingsLayers(workspace) {
-		s := layer.load()
+		s, _ := layer.load()
 		if s == nil {
 			continue
 		}
@@ -142,20 +184,17 @@ func LoadHookLayers(workspace string) []hooks.Layer {
 func MCPConfigPath(workspace string) string {
 	base := settings.LoadCode()
 	if base.WorkspaceTrusted(workspace) {
-		for _, p := range []string{
-			configdirs.LocalSettings(workspace),
-			configdirs.LegacyLocalSettings(workspace),
-			configdirs.ProjectSettings(workspace),
-			configdirs.LegacyProjectSettings(workspace),
-			filepath.Join(workspace, ".mcp.json"),
-		} {
-			if s := loadLocalCodeSettings(p); s != nil && len(s.MCPServers) > 0 {
-				return p
+		for _, layer := range slices.Backward(settingsLayers(workspace)) {
+			if layer.userLevel {
+				continue
+			}
+			if s, _ := layer.load(); s != nil && len(s.MCPServers) > 0 {
+				return layer.source
 			}
 		}
 	}
 	if userPath, err := configdirs.UserSettings(); err == nil {
-		if s := loadLocalCodeSettings(userPath); s != nil && len(s.MCPServers) > 0 {
+		if s, _ := loadUserSettings(userPath); s != nil && len(s.MCPServers) > 0 {
 			return userPath
 		}
 	}
@@ -215,21 +254,24 @@ func SaveLastReduceMotion(enabled bool) {
 
 // AddSavedAllowRule appends an allow rule to the user-level settings file.
 func AddSavedAllowRule(rule string) {
-	saved := settings.LoadCode().AllowedTools
+	saved := settings.LoadCode().AllowRules()
 	if slices.Contains(saved, rule) {
 		return
 	}
-	settings.SaveCodeAllowedTools(append(saved, rule))
+	settings.SaveCodeAllowRules(append(saved, rule))
 }
 
 // RemoveSavedAllowRule drops an allow rule from the user-level settings file.
 // Rules that came from the --allowedTools flag are not stored there, so
 // removing them only lasts for the session.
 func RemoveSavedAllowRule(rule string) {
-	saved := settings.LoadCode().AllowedTools
-	filtered := slices.DeleteFunc(slices.Clone(saved), func(s string) bool { return s == rule })
+	saved := settings.LoadCode().AllowRules()
+	// The session holds the sanitized text, so a file rule with a stripped character must match too.
+	filtered := slices.DeleteFunc(slices.Clone(saved), func(s string) bool {
+		return s == rule || sanitizeMetadataText(s) == rule
+	})
 	if len(filtered) != len(saved) {
-		settings.SaveCodeAllowedTools(filtered)
+		settings.SaveCodeAllowRules(filtered)
 	}
 }
 
@@ -305,16 +347,43 @@ func setSavedSkillDisabled(skill Skill, disabled bool) {
 	settings.SaveCodeDisabledSkills(saved)
 }
 
-func loadLocalCodeSettings(path string) *settings.CodeSettings {
+// The user's own file: symlinked dotfiles are fine and no digest covers it.
+func loadUserSettings(path string) (*settings.CodeSettings, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
+	s, err := parseCodeSettings(data)
+	if s != nil {
+		s.FoldLegacyAllowedTools()
+	}
+	return s, err
+}
+
+// Repository-controlled, so it applies only as the trust digest hashed it.
+func loadWorkspaceSettings(workspace, path string) (*settings.CodeSettings, error) {
+	data, err := settings.ReadWorkspaceSettingsFile(workspace, path)
+	if err != nil {
+		return nil, err
+	}
+	return parseCodeSettings(data)
+}
+
+// Other keys would let a repo set the mode or add hooks through the one file the prompt has no rules to itemize.
+func loadMCPServersOnly(workspace, path string) (*settings.CodeSettings, error) {
+	s, err := loadWorkspaceSettings(workspace, path)
+	if s == nil {
+		return nil, err
+	}
+	return &settings.CodeSettings{MCPServers: s.MCPServers}, nil
+}
+
+func parseCodeSettings(data []byte) (*settings.CodeSettings, error) {
 	var s settings.CodeSettings
 	if err := json.Unmarshal(data, &s); err != nil {
-		return nil
+		return nil, err
 	}
-	return &s
+	return &s, nil
 }
 
 func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSettings) {
@@ -330,11 +399,7 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.PermissionMode != "" {
 		base.PermissionMode = override.PermissionMode
 	}
-	// AllowedTools is intentionally not merged: workspace files are
-	// repository-controlled, so like TrustedSkills they can never pre-approve
-	// tools. Allow rules come from user settings or the --allowedTools flag.
-	// RemoteControl is not merged for the same reason; loadRemotePolicy reads
-	// it from the user file alone.
+	// Permissions and RemoteControl are never merged: LoadAllowRules and loadRemotePolicy read them by layer.
 	if override.MaxTurnTokens > 0 {
 		base.MaxTurnTokens = override.MaxTurnTokens
 	}

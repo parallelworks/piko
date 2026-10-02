@@ -48,9 +48,9 @@ func scopePath(scope, workspace string) (string, error) {
 	case scopeProject:
 		return filepath.Join(workspace, ".mcp.json"), nil
 	case scopeAgents:
-		return settings.ProjectSettingsWritePath(workspace, "settings.json"), nil
+		return settings.ProjectSettingsPath(workspace, "settings.json"), nil
 	case scopeLocal:
-		return settings.ProjectSettingsWritePath(workspace, "settings.local.json"), nil
+		return settings.ProjectSettingsPath(workspace, "settings.local.json"), nil
 	default:
 		return "", fmt.Errorf("invalid scope %q: expected user, project, agents, or local", scope)
 	}

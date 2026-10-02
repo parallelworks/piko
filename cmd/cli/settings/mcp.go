@@ -12,9 +12,55 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"sync"
 	"syscall"
 )
+
+// ReadWorkspaceSettingsFile accepts exactly what workspaceSettingsDigest hashes as
+// content; for anything else the digest recorded a marker, not the bytes. Keep them aligned.
+func ReadWorkspaceSettingsFile(workspace, path string) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	if resolved, err = filepath.Abs(resolved); err != nil {
+		return nil, err
+	}
+	// A symlinked config directory leaves the file itself regular; check the digest's boundary.
+	if !settingsPathWithin(workspaceTrustBoundary(workspace), resolved) {
+		return nil, fmt.Errorf("%s resolves outside %s", path, workspace)
+	}
+	resolvedInfo, err := os.Stat(resolved)
+	if err != nil {
+		return nil, err
+	}
+	if !resolvedInfo.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", resolved)
+	}
+	if resolvedInfo.Size() > maxDigestReadBytes {
+		return nil, fmt.Errorf("%s exceeds the %d bytes the trust digest covers", path, maxDigestReadBytes)
+	}
+	// O_NONBLOCK so a FIFO swapped in after the stat cannot hang the read; SameFile rejects the swap.
+	f, err := os.OpenFile(resolved, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(resolvedInfo, opened) {
+		return nil, fmt.Errorf("%s changed while being read", path)
+	}
+	return io.ReadAll(io.LimitReader(f, maxDigestReadBytes))
+}
 
 // LoadMCPServersFrom reads just the mcpServers map from the settings file at
 // path. A missing file yields (nil, nil).
@@ -123,61 +169,8 @@ func privateSettingsFile(path string) bool {
 	return false
 }
 
-// projectDirCache memoizes the tree choice per workspace: callers stat once per
-// process instead of per file, and the choice can't flip between calls.
-var projectDirCache sync.Map // workspace -> config dir
-
-// projectConfigDir picks one workspace config tree so reads and writes never
-// split: .agents when it holds a settings file (or neither tree does), else legacy.
-func projectConfigDir(workspace string) string {
-	if dir, ok := projectDirCache.Load(workspace); ok {
-		return dir.(string)
-	}
-	dir := resolveProjectConfigDir(workspace)
-	projectDirCache.Store(workspace, dir)
-	return dir
-}
-
-func resolveProjectConfigDir(workspace string) string {
-	agents := filepath.Join(workspace, ".agents")
-	legacy := filepath.Join(workspace, ".pw", "code")
-	agentsFiles := treeSettingsFiles(agents)
-	legacyFiles := treeSettingsFiles(legacy)
-	if len(agentsFiles) == 0 && len(legacyFiles) > 0 {
-		return legacy
-	}
-	if len(agentsFiles) > 0 && len(legacyFiles) > 0 {
-		fmt.Fprintf(os.Stderr, "warning: ignoring legacy config %s; move it into %s to keep it\n",
-			strings.Join(legacyFiles, ", "), agents)
-	}
-	return agents
-}
-
-func treeSettingsFiles(dir string) []string {
-	var found []string
-	for _, name := range []string{"settings.json", "settings.local.json"} {
-		if p := filepath.Join(dir, name); fileExists(p) {
-			found = append(found, p)
-		}
-	}
-	return found
-}
-
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
-// ProjectSettingsPath returns the workspace config file for name, in the tree
-// chosen by projectConfigDir.
 func ProjectSettingsPath(workspace, name string) string {
-	return filepath.Join(projectConfigDir(workspace), name)
-}
-
-// ProjectSettingsWritePath returns where a workspace config file should be
-// written — the same tree reads come from.
-func ProjectSettingsWritePath(workspace, name string) string {
-	return filepath.Join(projectConfigDir(workspace), name)
+	return filepath.Join(workspace, ".agents", name)
 }
 
 // WorkspaceSettingsPaths returns the workspace-authored files that configure

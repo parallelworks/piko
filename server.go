@@ -575,7 +575,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	case remote:
 		remoteControl = true
 	}
-	allowedTools := cfgSettings.AllowedTools
+	allowRules := LoadAllowRules(ws)
 	if remote {
 		// Asking for a mode above the ceiling remotely is refused so the caller
 		// learns its request was rejected; inheriting one from the owner's saved
@@ -600,7 +600,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			return nil, fmt.Errorf("%w: allowedTools and addDirs pre-approve access and cannot be set from a remote origin", errRemoteAboveCeiling)
 		}
 	}
-	allowedTools = append(append([]string{}, allowedTools...), req.AllowedTools...)
+	for _, raw := range req.AllowedTools {
+		allowRules = append(allowRules, permissions.Rule{Raw: raw, Source: permissions.SourceCLI})
+	}
 	// The saved always-allow rules stay on the engine whichever origin builds
 	// the session: origin is a property of each turn, not of the build, so the
 	// engine's remote-turn ceiling (set per prompt in pumpTurn) is what keeps
@@ -659,7 +661,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		Allocation:             allocation,
 		Workspace:              ws,
 		Mode:                   mode,
-		AllowedTools:           allowedTools,
+		AllowRules:             allowRules,
 		AddDirs:                req.AddDirs,
 		RemoteControl:          remoteControl,
 		DisableTools:           req.NoTools,

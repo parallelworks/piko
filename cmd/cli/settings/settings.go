@@ -40,9 +40,12 @@ type CodeSettings struct {
 	Allocation string `json:"allocation,omitempty"`
 	// Effort is the reasoning effort sent with requests (e.g. low/medium/high);
 	// empty leaves the provider default.
-	Effort         string   `json:"effort,omitempty"`
-	PermissionMode string   `json:"permissionMode,omitempty"`
-	AllowedTools   []string `json:"allowedTools,omitempty"`
+	Effort         string `json:"effort,omitempty"`
+	PermissionMode string `json:"permissionMode,omitempty"`
+	// Permissions mirrors Claude Code's settings block; deny and ask are later fields here.
+	Permissions *PermissionSettings `json:"permissions,omitempty"`
+	// LegacyAllowedTools is the pre-permissions key; user-file loads fold it into Permissions.Allow.
+	LegacyAllowedTools []string `json:"allowedTools,omitempty"`
 	// RemoteControl is what the web app may do on this machine. User-level
 	// only, and set from /settings in pw code rather than by hand.
 	RemoteControl *RemoteControlSettings `json:"remoteControl,omitempty"`
@@ -347,12 +350,11 @@ func LoadCode() CodeSettings {
 	if err := json.Unmarshal(data, &c); err != nil {
 		return CodeSettings{}
 	}
+	c.FoldLegacyAllowedTools()
 	return c
 }
 
-// modeledCodeKeys returns the JSON key names of CodeSettings fields.
-func modeledCodeKeys() []string {
-	t := reflect.TypeFor[CodeSettings]()
+func modeledKeys(t reflect.Type) []string {
 	keys := make([]string, 0, t.NumField())
 	for f := range t.Fields() {
 		if name, _, _ := strings.Cut(f.Tag.Get("json"), ","); name != "" && name != "-" {
@@ -402,9 +404,11 @@ func saveCode(c CodeSettings) error {
 	// mcpServers is edited per-file with byte-level preservation; round-tripping
 	// it through the struct here would drop unknown keys and reformat timeouts.
 	delete(modeledMap, "mcpServers")
+	// A deny or defaultMode block copied from another tool must survive a save that only touched allow.
+	mergePermissions(raw, modeledMap)
 	// Drop modeled keys that are now empty (omitempty dropped them from the
 	// overlay) so a cleared field — e.g. the last allow rule — doesn't linger.
-	for _, key := range modeledCodeKeys() {
+	for _, key := range modeledKeys(reflect.TypeFor[CodeSettings]()) {
 		if key == "mcpServers" {
 			continue
 		}
@@ -423,6 +427,26 @@ func saveCode(c CodeSettings) error {
 	// truncating in-place write would hand them a partial file that parses to
 	// zero settings. FilePath created the parent dir.
 	return writeFileAtomic(path, data, privateFileMode(path))
+}
+
+func mergePermissions(raw, modeled map[string]json.RawMessage) {
+	var have, want map[string]json.RawMessage
+	_ = json.Unmarshal(raw["permissions"], &have)
+	_ = json.Unmarshal(modeled["permissions"], &want)
+	if have == nil {
+		have = map[string]json.RawMessage{}
+	}
+	for _, f := range modeledKeys(reflect.TypeFor[PermissionSettings]()) {
+		delete(have, f)
+	}
+	maps.Copy(have, want)
+	if len(have) == 0 {
+		delete(modeled, "permissions")
+		return
+	}
+	if merged, err := json.Marshal(have); err == nil {
+		modeled["permissions"] = merged
+	}
 }
 
 // privateFileMode is the mode to write a private settings file with: an
@@ -567,9 +591,58 @@ func SaveCodeAutoCompactWindow(n int64) {
 	updateCode(func(c *CodeSettings) { c.AutoCompactWindow = n })
 }
 
-// SaveCodeAllowedTools persists the allowed tool rules for pw code.
-func SaveCodeAllowedTools(tools []string) {
-	updateCode(func(c *CodeSettings) { c.AllowedTools = tools })
+type PermissionSettings struct {
+	Allow []string `json:"allow,omitempty"`
+	// Deny and Ask are not enforced yet; raw so a copied block round-trips a save untouched.
+	Deny json.RawMessage `json:"deny,omitempty"`
+	Ask  json.RawMessage `json:"ask,omitempty"`
+}
+
+// UnenforcedPermissionKeys names permissions keys that are set but not read for decisions.
+func (c CodeSettings) UnenforcedPermissionKeys() []string {
+	if c.Permissions == nil {
+		return nil
+	}
+	var keys []string
+	if rawListSet(c.Permissions.Deny) {
+		keys = append(keys, "permissions.deny")
+	}
+	if rawListSet(c.Permissions.Ask) {
+		keys = append(keys, "permissions.ask")
+	}
+	return keys
+}
+
+func rawListSet(raw json.RawMessage) bool {
+	var items []json.RawMessage
+	return len(raw) > 0 && (json.Unmarshal(raw, &items) != nil || len(items) > 0)
+}
+
+func (c CodeSettings) AllowRules() []string {
+	if c.Permissions == nil {
+		return nil
+	}
+	return c.Permissions.Allow
+}
+
+// FoldLegacyAllowedTools moves the old allowedTools key into permissions.allow; the next save drops it.
+func (c *CodeSettings) FoldLegacyAllowedTools() {
+	if len(c.LegacyAllowedTools) == 0 {
+		return
+	}
+	c.setAllowRules(append(c.LegacyAllowedTools, c.AllowRules()...))
+	c.LegacyAllowedTools = nil
+}
+
+func (c *CodeSettings) setAllowRules(rules []string) {
+	if c.Permissions == nil {
+		c.Permissions = &PermissionSettings{}
+	}
+	c.Permissions.Allow = rules
+}
+
+func SaveCodeAllowRules(rules []string) {
+	updateCode(func(c *CodeSettings) { c.setAllowRules(rules) })
 }
 
 // SaveCodeIncludeCoAuthoredBy persists whether pw code appends its co-authored-by

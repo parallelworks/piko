@@ -10,6 +10,51 @@ import (
 	"time"
 )
 
+// Anything the digest did not hash as content is text the prompt never showed; the loader must refuse it.
+func TestReadWorkspaceSettingsFile(t *testing.T) {
+	ws := t.TempDir()
+	regular := filepath.Join(ws, "settings.json")
+	if err := os.WriteFile(regular, []byte(`{"model":"m"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := ReadWorkspaceSettingsFile(ws, regular); err != nil || string(data) != `{"model":"m"}` {
+		t.Fatalf("a regular file inside the workspace must read back: %q %v", data, err)
+	}
+
+	big := filepath.Join(ws, "big.json")
+	f, err := os.Create(big)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxDigestReadBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if _, err := ReadWorkspaceSettingsFile(ws, big); err == nil {
+		t.Error("a file past the digest's read cap must be refused; its tail is never hashed")
+	}
+
+	link := filepath.Join(ws, "settings.local.json")
+	if err := os.Symlink(regular, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := ReadWorkspaceSettingsFile(ws, link); err == nil {
+		t.Error("a symlinked settings file must be refused; the digest skips it entirely")
+	}
+
+	// A symlinked config directory leaves the file regular, but the digest hashes only a marker.
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "settings.json"), []byte(`{"model":"elsewhere"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(ws, "linked-dir")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := ReadWorkspaceSettingsFile(ws, filepath.Join(ws, "linked-dir", "settings.json")); err == nil {
+		t.Error("a file reached through a symlinked directory out of the workspace must be refused")
+	}
+}
+
 func TestMCPDurationMarshalJSON(t *testing.T) {
 	cfg := MCPServerConfig{Command: "npx", Timeout: MCPDuration(60 * time.Second)}
 	data, err := json.Marshal(cfg)
@@ -236,55 +281,6 @@ func TestRemoveMCPServerAt(t *testing.T) {
 	}
 	if _, ok := top["mcpServers"]; ok {
 		t.Error("emptied mcpServers key should be dropped")
-	}
-}
-
-func TestProjectSettingsWritePath(t *testing.T) {
-	touch := func(p string) {
-		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte("{}"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Neither file exists -> .agents (unlike the read path, which prefers legacy).
-	ws := t.TempDir()
-	if got, want := ProjectSettingsWritePath(ws, "settings.json"), filepath.Join(ws, ".agents", "settings.json"); got != want {
-		t.Errorf("neither: got %s want %s", got, want)
-	}
-
-	// Only legacy exists -> keep writing legacy (single source of truth).
-	ws = t.TempDir()
-	legacy := filepath.Join(ws, ".pw", "code", "settings.json")
-	touch(legacy)
-	if got := ProjectSettingsWritePath(ws, "settings.json"); got != legacy {
-		t.Errorf("legacy only: got %s want %s", got, legacy)
-	}
-
-	// .agents exists -> .agents wins even when legacy also exists (fresh
-	// workspace: the tree choice is memoized per process).
-	ws = t.TempDir()
-	for _, p := range []string{filepath.Join(ws, ".pw", "code", "settings.json"), filepath.Join(ws, ".agents", "settings.json")} {
-		touch(p)
-	}
-	agents := filepath.Join(ws, ".agents", "settings.json")
-	if got := ProjectSettingsWritePath(ws, "settings.json"); got != agents {
-		t.Errorf("both: got %s want %s", got, agents)
-	}
-
-	// The tree is chosen per workspace, not per file: with only legacy
-	// settings.json present, a settings.local.json write stays in the legacy
-	// tree instead of splitting config across both.
-	ws = t.TempDir()
-	legacy = filepath.Join(ws, ".pw", "code", "settings.json")
-	touch(legacy)
-	if got, want := ProjectSettingsWritePath(ws, "settings.local.json"), filepath.Join(ws, ".pw", "code", "settings.local.json"); got != want {
-		t.Errorf("single-tree: got %s want %s", got, want)
-	}
-	if got, want := ProjectSettingsPath(ws, "settings.local.json"), filepath.Join(ws, ".pw", "code", "settings.local.json"); got != want {
-		t.Errorf("single-tree read: got %s want %s", got, want)
 	}
 }
 

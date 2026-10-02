@@ -365,9 +365,9 @@ the complete skill bundle, including scripts, references, and assets; project se
 cannot populate or override them, and editing any bundled file revokes trust until
 re-approved. Bundles containing internal symlinks cannot receive this grant because their
 target could change outside the reviewed directory. A symlink of the complete skill
-directory remains supported and is hashed at its resolved target. For the same reason,
-`allowedTools` in workspace settings files is ignored — allow rules come only from user
-settings or the `--allowedTools` flag. Only user skills (files you placed in your own
+directory remains supported and is hashed at its resolved target. Allow rules
+(`permissions.allow`) in workspace settings files apply only once you approve the files'
+exact content at launch, and never from a symlinked file. Only user skills (files you placed in your own
 skill directories) are implicitly trusted; project skills require an explicit
 `/skills trust`. The global `disableSkillShellExecution` setting remains the hard opt-out
 for every source.

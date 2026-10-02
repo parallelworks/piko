@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -279,7 +280,7 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	SaveCodeAutoCompactWindow(200_000)
 	SaveCodeMouseClicks(true)
 	SaveCodeReduceMotion(true)
-	SaveCodeAllowedTools([]string{"ReadFile", "GrepSearch"})
+	SaveCodeAllowRules([]string{"ReadFile", "GrepSearch"})
 	SaveCodeDisabledSkills([]DisabledSkill{{Name: "deploy", Source: "project", Directory: "/repo/.agents/skills/deploy"}})
 
 	got := LoadCode()
@@ -292,17 +293,17 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	if got.AutoCompactWindow != 200_000 {
 		t.Errorf("auto-compact window not persisted: %+v", got)
 	}
-	if len(got.AllowedTools) != 2 {
-		t.Errorf("allowed tools not persisted: %+v", got.AllowedTools)
+	if len(got.AllowRules()) != 2 {
+		t.Errorf("allow rules not persisted: %+v", got.AllowRules())
 	}
 	if len(got.DisabledSkills) != 1 || got.DisabledSkills[0].Name != "deploy" {
 		t.Errorf("disabled skills not persisted: %+v", got.DisabledSkills)
 	}
 
 	// Clearing the last rule must drop the key, not leave the old list behind.
-	SaveCodeAllowedTools(nil)
-	if tools := LoadCode().AllowedTools; len(tools) != 0 {
-		t.Errorf("cleared allow list lingered: %v", tools)
+	SaveCodeAllowRules(nil)
+	if rules := LoadCode().AllowRules(); len(rules) != 0 {
+		t.Errorf("cleared allow list lingered: %v", rules)
 	}
 
 	SaveCodeDisableSubagents(false)
@@ -311,10 +312,64 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	}
 }
 
+// Legacy allowedTools still apply and move on the next save; unmodeled permissions fields survive it.
+func TestLoadCodeFoldsLegacyAllowedTools(t *testing.T) {
+	xdgHome(t)
+	path, err := FilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	permissionsBlock := func() map[string][]string {
+		t.Helper()
+		var top map[string]json.RawMessage
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &top); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := top["allowedTools"]; ok {
+			t.Error("the legacy key must be dropped on save")
+		}
+		var perms map[string][]string
+		_ = json.Unmarshal(top["permissions"], &perms)
+		return perms
+	}
+
+	write(`{"allowedTools":["Bash(ls:*)"],"permissions":{"allow":["ReadFile"],"deny":["Bash(rm:*)"]}}`)
+	if got := LoadCode().AllowRules(); !slices.Equal(got, []string{"Bash(ls:*)", "ReadFile"}) {
+		t.Errorf("legacy rules must apply ahead of permissions.allow: %v", got)
+	}
+
+	deny := []string{"Bash(rm:*)"}
+	SaveCodeAllowRules([]string{"ReadFile"})
+	if perms := permissionsBlock(); !slices.Equal(perms["allow"], []string{"ReadFile"}) || !slices.Equal(perms["deny"], deny) {
+		t.Errorf("save must write allow and keep deny: %v", perms)
+	}
+
+	SaveCodeAllowRules(nil)
+	if perms := permissionsBlock(); perms["allow"] != nil || !slices.Equal(perms["deny"], deny) {
+		t.Errorf("clearing allow must leave deny alone: %v", perms)
+	}
+
+	write(`{"permissions":{"allow":["ReadFile"]}}`)
+	SaveCodeAllowRules(nil)
+	if perms := permissionsBlock(); perms != nil {
+		t.Errorf("an emptied permissions block must be dropped: %v", perms)
+	}
+}
+
 func TestLoadNeither(t *testing.T) {
 	xdgHome(t)
 	got := LoadCode()
-	if got.Model != "" || got.Allocation != "" || got.PermissionMode != "" || len(got.AllowedTools) != 0 {
+	if got.Model != "" || got.Allocation != "" || got.PermissionMode != "" || len(got.AllowRules()) != 0 {
 		t.Fatalf("expected empty settings, got %+v", got)
 	}
 }

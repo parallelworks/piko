@@ -12,6 +12,28 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
+// Repo-controlled text must not redraw the prompt, forge a list entry, or show a different rule.
+func TestPromptLineCannotForgePromptContent(t *testing.T) {
+	for _, tc := range []struct {
+		name, in, want string
+	}{
+		{"escape", "Bash(ls:*)\x1b[2J\x1b[H", "Bash(ls:*)[2J[H"},
+		{"newline", "Bash(ls:*)\n  /repo/.agents/settings.json", "Bash(ls:*) /repo/.agents/settings.json"},
+		{"carriage return", "Bash(ls:*)\rBash(rm:*)", "Bash(ls:*) Bash(rm:*)"},
+		{"bidi override", "Bash(\u202ednuora-nrut\u202c:*)", "Bash(dnuora-nrut:*)"},
+		{"zero-width joiner cannot hide a different rule", "Bash(git\u200Dstatus:*)", "Bash(gitstatus:*)"},
+		{"one long rule cannot scroll the question away",
+			strings.Repeat("a", maxPromptedLineBytes+50),
+			strings.Repeat("a", maxPromptedLineBytes) + "\u2026"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := promptLine(tc.in); got != tc.want {
+				t.Errorf("promptLine(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestParseCommandFile(t *testing.T) {
 	content := "---\ndescription: Review the diff\nargument-hint: <focus area>\n---\nReview $ARGUMENTS focusing on $1.\n"
 	cmd := parseCommandFile("review", content, "review.md")

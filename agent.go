@@ -244,7 +244,7 @@ type AgentConfig struct {
 	Allocation        string
 	Workspace         string
 	Mode              permissions.Mode
-	AllowedTools      []string
+	AllowRules        []permissions.Rule
 	AddDirs           []string // extra directories the file tools may read, search, and edit without prompting
 	RemoteControl     bool     // the session may be driven from a remote origin
 	SessionId         string
@@ -306,7 +306,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		allocation:             cfg.Allocation,
 		workspace:              cfg.Workspace,
 		addDirs:                cfg.AddDirs,
-		engine:                 permissions.NewEngine(cfg.Mode, permissions.NewAllowlist(cfg.AllowedTools)),
+		engine:                 permissions.NewEngine(cfg.Mode, permissions.NewAllowlistRules(cfg.AllowRules)),
 		usage:                  &UsageTracker{},
 		sessionId:              cfg.SessionId,
 		compactAt:              cfg.CompactAt,
@@ -2844,9 +2844,23 @@ func (a *Agent) drainModeNotice() string {
 	return ""
 }
 
-// AllowedRules returns the allow rules in effect for this session.
-func (a *Agent) AllowedRules() []string {
-	return a.engine.Allowlist().Entries()
+func (a *Agent) AllowRules() []permissions.Rule {
+	return a.engine.Allowlist().Rules()
+}
+
+// ReloadAllowRules re-reads the settings files' rules; the session's --allowedTools rules stay.
+func (a *Agent) ReloadAllowRules() {
+	// An edit nobody has answered for is the launch prompt's to settle; until then the rules the session was trusted with stay.
+	if !settings.LoadCode().WorkspaceTrustDecided(a.workspace) {
+		return
+	}
+	rules := LoadAllowRules(a.workspace)
+	for _, r := range a.AllowRules() {
+		if r.Source == permissions.SourceCLI {
+			rules = append(rules, r)
+		}
+	}
+	a.engine.SetAllowlist(permissions.NewAllowlistRules(rules))
 }
 
 func (a *Agent) SkillAllowedRules() []string {
@@ -2985,28 +2999,36 @@ func (a *Agent) AddAllowedRule(rule string) error {
 	if _, err := permissions.ParseEntry(rule); err != nil {
 		return err
 	}
-	rules := a.AllowedRules()
-	if slices.Contains(rules, rule) {
+	rules := a.AllowRules()
+	if slices.ContainsFunc(rules, func(r permissions.Rule) bool { return r.Raw == rule }) {
 		return fmt.Errorf("rule already in the allowlist: %s", rule)
 	}
-	a.engine.SetAllowlist(permissions.NewAllowlist(append(rules, rule)))
+	a.engine.SetAllowlist(permissions.NewAllowlistRules(append(rules, permissions.Rule{Raw: rule, Source: permissions.SourceUser})))
 	a.persistGlobal(func() { AddSavedAllowRule(rule) })
-	a.notifyConfigChange("allowlist", "allowedTools", "", rule)
+	a.notifyConfigChange("allowlist", "permissions.allow", "", rule)
 	return nil
 }
 
-// RemoveAllowedRule drops an allow rule from the session and user settings,
-// reporting whether it was present.
-func (a *Agent) RemoveAllowedRule(rule string) bool {
-	rules := a.AllowedRules()
-	i := slices.Index(rules, rule)
-	if i < 0 {
-		return false
+// RemoveAllowedRule returns the sources the rule was removed from; none when it was absent.
+func (a *Agent) RemoveAllowedRule(rule string) []permissions.RuleSource {
+	var removed []permissions.RuleSource
+	var kept []permissions.Rule
+	for _, r := range a.AllowRules() {
+		if r.Raw != rule {
+			kept = append(kept, r)
+			continue
+		}
+		if !slices.Contains(removed, r.Source) {
+			removed = append(removed, r.Source)
+		}
 	}
-	a.engine.SetAllowlist(permissions.NewAllowlist(slices.Delete(rules, i, i+1)))
+	if len(removed) == 0 {
+		return nil
+	}
+	a.engine.SetAllowlist(permissions.NewAllowlistRules(kept))
 	a.persistGlobal(func() { RemoveSavedAllowRule(rule) })
-	a.notifyConfigChange("allowlist", "allowedTools", rule, "")
-	return true
+	a.notifyConfigChange("allowlist", "permissions.allow", rule, "")
+	return removed
 }
 
 // AttributionEnabled reports whether pw code appends its co-authored-by trailer.
