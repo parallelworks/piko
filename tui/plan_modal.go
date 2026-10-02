@@ -2,7 +2,6 @@ package tui
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -590,30 +589,17 @@ func (m FSModel) planSelection() (tea.Model, tea.Cmd) {
 		return m.keepPlanning(feedback)
 	}
 	mode, clear := planApprovalMode(cursor)
-	plan, path := m.plan.body, m.plan.path
+	plan := m.plan.body
 	if clear {
-		// The mode stays plan until the fresh conversation starts. Elevating now
-		// would let the model start implementing into a context about to be
-		// thrown away.
+		// The mode rides the restart: it belongs to the conversation the plan builds.
 		m.replyPlan(PlanDecision{Approved: true, Mode: mode, Clear: true, Plan: plan})
-		// The clear runs off the update loop, so the restart is pending for as long
-		// as it takes the cancelled turn to drain. An interrupt in that window is
-		// the user calling the whole thing off.
-		m.planRestarting = true
-		// Stop the turn rather than asking it to stop. Waiting for the model to
-		// end its turn left the session in plan mode whenever it kept calling
-		// tools instead — half the time in practice, on more than one model. The
-		// conversation is about to be discarded, so it has nothing left to add.
-		m.stopTurn(rootSessionID)
 		m.restoreTurnView()
 		// Every notice this prompt writes goes to the root, where the plan block
 		// is: restoreTurnView does not change which window is viewed, so answering
 		// over a child would otherwise file the outcome in the child's transcript.
 		m.addNoticeTo(m.session(rootSessionID), "  ✓ Plan approved; clearing the conversation to build it", plainStyle)
 		m.rebuild()
-		// handleClear opens with WaitForTurn, so the cancelled turn drains inside
-		// the command rather than on the update loop.
-		return m, clearForPlanCmd(m.ctx, m.session(rootSessionID).agent, planClearedMsg{plan: plan, path: path, mode: mode})
+		return m, nil
 	}
 	// The root's mode, not the viewed window's: the prompt can be answered over
 	// a child's window, where m.agent is that child and setting its mode would
@@ -670,59 +656,6 @@ func (m FSModel) keepPlanning(feedback string) (tea.Model, tea.Cmd) {
 	m.addNoticeTo(root, "  ✗ Plan not approved; still planning", dimStyle)
 	m.rebuild()
 	return m.nextConfirm()
-}
-
-// stopTurn cancels a session's in-flight turn without the interrupt path's UI
-// teardown, for a decision that is about to replace the conversation anyway.
-func (m *FSModel) stopTurn(id string) {
-	s := m.session(id)
-	if s == nil || s.cancelTurn == nil {
-		return
-	}
-	s.cancelTurn()
-	s.cancelTurn = nil
-}
-
-// planClearedMsg is an approved plan on its way to the cleared conversation it
-// will be built in, carrying the /clear's outcome.
-type planClearedMsg struct {
-	plan string
-	path string
-	mode string
-	err  error
-}
-
-// clearForPlanCmd runs the clear off the update loop: it waits on the turn
-// goroutine, which would freeze the UI if it ran inline.
-func clearForPlanCmd(ctx context.Context, agent AgentRunner, msg planClearedMsg) tea.Cmd {
-	return func() tea.Msg {
-		_, msg.err = agent.HandleSlashCommand(ctx, "clear", "")
-		return msg
-	}
-}
-
-// startPlanImplementation restarts the conversation from the approved plan.
-func (m FSModel) startPlanImplementation(msg planClearedMsg) (tea.Model, tea.Cmd) {
-	if !m.planRestarting {
-		return m, nil // interrupted while the clear was draining
-	}
-	m.planRestarting = false
-	if msg.err != nil {
-		m.addNotice("Error: "+msg.err.Error(), errorStyle)
-		m.rebuild()
-		return m, nil
-	}
-	m.resetImages()
-	m.clearSelection()
-	m.resetToRootSession(true)
-	m.appendBanner(m.cur())
-	m.agent.SetPermissionModeByName(m.ctx, msg.mode)
-	m.follow = true
-	prompt := "Implement this approved plan. It is saved at " + msg.path + ", so keep that file current as the work changes it.\n\n" + msg.plan
-	model, cmd := m.startTurn("Implement the approved plan ("+msg.path+")", promptSpec{text: prompt}, nil)
-	// Repaint like /clear does: the transcript it was drawn over is gone, and the
-	// editor ctrl+g may have run leaves its own writes on the screen.
-	return model, tea.Batch(clearStrayWrites(), cmd)
 }
 
 // planRowAtY maps a screen row to a plan option index. The offset comes from

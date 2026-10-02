@@ -284,10 +284,12 @@ func (r *ClientRunner) snapshotState() serverapi.SessionState {
 	return r.state
 }
 
-func (r *ClientRunner) repointSession(newId string) {
+// adoptCleared re-targets a clear's fresh id and drops every cache the clear made stale.
+func (r *ClientRunner) adoptCleared(newId string) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.sessionId = newId
-	r.mu.Unlock()
+	r.history, r.palette, r.subagents = nil, nil, nil
 }
 
 func (r *ClientRunner) invalidateHistory() {
@@ -611,14 +613,12 @@ func (r *ClientRunner) RunShellCommand(ctx context.Context, command string) (str
 func (r *ClientRunner) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
 	switch name {
 	case "clear":
-		newId, err := r.conn.clear(ctx, r.currentSession())
+		newId, err := r.conn.clear(ctx, r.currentSession(), r.clientId)
 		if err != nil {
 			return "", err
 		}
-		r.repointSession(newId)
-		r.invalidateHistory()
-		r.invalidatePalette()
-		return "Conversation cleared. Starting fresh.", nil
+		r.adoptCleared(newId)
+		return clearedNotice, nil
 	case "compact":
 		output, _, err := r.CompactConversation(ctx, args)
 		return output, err

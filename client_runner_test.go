@@ -386,7 +386,7 @@ func TestPlanApprovalWithClearKeepsPlanMode(t *testing.T) {
 		return len(pending) > 0
 	})
 	answer := serverapi.ApprovalAnswer{Allowed: true, Mode: "bypass-permissions", Clear: true}
-	if err := ls.answerApproval(pending[0].Id, answer); err != nil {
+	if _, err := ls.answerApproval(pending[0].Id, answer); err != nil {
 		t.Fatal(err)
 	}
 	if d := <-decided; !d.Approved || !d.Clear || d.Mode != "bypass-permissions" {
@@ -427,7 +427,7 @@ func TestPlanApprovalAppliesModeDaemonSide(t *testing.T) {
 	if len(pending) != 1 || pending[0].Kind != serverapi.ApprovalKindPlan || pending[0].Plan != "plan body" {
 		t.Fatalf("pending approvals = %+v", pending)
 	}
-	if err := ls.answerApproval(pending[0].Id, serverapi.ApprovalAnswer{Allowed: true, Mode: "accept-edits"}); err != nil {
+	if _, err := ls.answerApproval(pending[0].Id, serverapi.ApprovalAnswer{Allowed: true, Mode: "accept-edits"}); err != nil {
 		t.Fatal(err)
 	}
 	decision := <-decisionCh
@@ -497,7 +497,7 @@ func TestClearVerbRefusedWhileChildNeverSettles(t *testing.T) {
 	child.turnDone = make(chan struct{}) // never closed: the child never settles
 	ls.agent.subagents = map[string]*Agent{"task-1": child}
 
-	if _, _, err := rig.server.clearSession(t.Context(), id, false); !errors.Is(err, errSwitchWritersBusy) {
+	if _, _, err := rig.server.clearSession(t.Context(), id, false, ""); !errors.Is(err, errSwitchWritersBusy) {
 		t.Fatalf("clear with an unsettled child: err = %v, want errSwitchWritersBusy", err)
 	}
 	if rig.server.get(id) == nil {
@@ -1014,19 +1014,38 @@ func awaitPeerLearned(t *testing.T, peer *ClientRunner, answer string) {
 	}
 }
 
-// historyChangedClient reports the window the session's first history-change
-// event named.
-func historyChangedClient(t *testing.T, ls *liveSession) string {
+// eventClient reports the window the session's first event of this type named.
+func eventClient(t *testing.T, ls *liveSession, evType string) string {
 	t.Helper()
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	for _, ev := range ls.replayFromLocked(0) {
-		if ev.Type == serverapi.EventHistoryChanged {
+		if ev.Type == evType {
 			return ev.Client
 		}
 	}
-	t.Fatal("the session announced no history change")
+	t.Fatalf("the session announced no %s", evType)
 	return ""
+}
+
+// A window that did not ask for the clear keeps drawing a transcript the daemon
+// has discarded unless the event reaches it.
+func TestClearReachesPeerWindows(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	author := rig.runner(t, id)
+	watcher := rig.runner(t, id)
+	ls := rig.server.get(id)
+
+	if _, err := author.HandleSlashCommand(t.Context(), "clear", ""); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	awaitUI[tui.SessionClearedMsg](t, watcher)
+
+	// Stamped with the asking window, which is how it skips a reset it already did.
+	if got := eventClient(t, ls, serverapi.EventCleared); got != author.clientId {
+		t.Errorf("clear named window %q, want the asking window %q", got, author.clientId)
+	}
 }
 
 // The pump owns the approvals replayed into it, registered before its feed
@@ -1063,7 +1082,7 @@ func TestRecordedCommandReachesPeerWindows(t *testing.T) {
 
 	// Stamped with the window that recorded it, which is how that window skips
 	// reseeding over the block it has already drawn.
-	if got := historyChangedClient(t, rig.server.get(id)); got != author.clientId {
+	if got := eventClient(t, rig.server.get(id), serverapi.EventHistoryChanged); got != author.clientId {
 		t.Errorf("history change named window %q, want the recording window %q", got, author.clientId)
 	}
 }

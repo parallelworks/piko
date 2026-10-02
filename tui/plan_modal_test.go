@@ -133,41 +133,32 @@ func TestPlanApproveSwitchesMode(t *testing.T) {
 	}
 }
 
-// Row 1 must not wait for the model to end its turn. It used to park the restart
-// until agentTurnDoneMsg, and a model that kept calling tools instead — half the
-// time in practice — left the session in plan mode with the plan unbuilt.
-func TestPlanApproveWithClearStopsTheTurnItself(t *testing.T) {
+// Row 1's decision is the window's whole part in the restart: the session builds
+// from the body and mode it carries, so the mode stays plan here.
+func TestPlanApproveWithClearHandsTheRestartToTheSession(t *testing.T) {
 	m, ch, _ := planFS(t)
-	stopped := false
-	m.session(rootSessionID).cancelTurn = func() { stopped = true }
 	m.plan.picker.cursor = 0 // "Yes, clear context and auto-accept edits"
 
-	model, cmd := m.planSelection()
+	model, _ := m.planSelection()
 	next := model.(FSModel)
 
 	decision := <-ch
 	if !decision.Approved || !decision.Clear {
 		t.Fatalf("decision = %+v, want an approval that clears", decision)
 	}
-	if !stopped {
-		t.Error("the turn that presented the plan was left running")
+	if decision.Mode != planModeBypass {
+		t.Errorf("decision mode = %q, want %q", decision.Mode, planModeBypass)
 	}
-	// The mode holds until the fresh conversation starts: elevating here would let
-	// the model build into a context about to be discarded.
+	if !strings.Contains(decision.Plan, "Do it.") {
+		t.Errorf("decision carried plan %q, which is not the one on screen", decision.Plan)
+	}
 	if got := next.agent.PermissionModeString(); got != "plan" {
 		t.Errorf("permission mode = %q, want it to stay plan until the restart", got)
 	}
-	if cmd == nil {
-		t.Fatal("no clear was issued; the restart depends on it")
-	}
-	if _, ok := cmd().(planClearedMsg); !ok {
-		t.Error("the returned command does not clear the conversation")
-	}
 }
 
-// Answering over a subagent's window still clears and elevates the root. The old
-// hook lived in agentTurnDoneMsg, which returns early when the ending turn is not
-// the one being viewed, so a plan approved from a child window stranded too.
+// Answered over a child's window, the outcome still goes to the root, where the
+// plan block is: the child's transcript is about to be discarded.
 func TestPlanApproveWithClearFromAChildWindow(t *testing.T) {
 	m, ch, _ := planFS(t)
 	child := &agentSession{id: "task-1", name: "audit", agent: &stubAgent{mode: "plan"}, activity: "idle"}
@@ -176,69 +167,16 @@ func TestPlanApproveWithClearFromAChildWindow(t *testing.T) {
 	m.switchSession(1)
 	m.plan.picker.cursor = 0
 
-	_, cmd := m.planSelection()
+	model, _ := m.planSelection()
+	next := model.(FSModel)
 	if !(<-ch).Clear {
 		t.Fatal("the decision did not clear")
 	}
-	if cmd == nil {
-		t.Fatal("no clear was issued from a child window")
+	if !hasNotice(next.session(rootSessionID).items, "Plan approved") {
+		t.Error("the root was not told the plan was approved")
 	}
-	if _, ok := cmd().(planClearedMsg); !ok {
-		t.Error("the returned command does not clear the conversation")
-	}
-}
-
-// The clear lands and seeds a fresh conversation with the plan and its path.
-func TestPlanClearedStartsTheImplementationTurn(t *testing.T) {
-	m, _, path := planFS(t)
-	m.planRestarting = true // as choosing row 1 leaves it while the clear drains
-
-	model, _ := m.Update(planClearedMsg{plan: "# Plan\n\nDo it.", path: path, mode: planModeBypass})
-	next := model.(FSModel)
-
-	if got := next.agent.PermissionModeString(); got != planModeBypass {
-		t.Errorf("permission mode = %q, want %q", got, planModeBypass)
-	}
-	var seeded string
-	for _, item := range next.session(rootSessionID).items {
-		if u, ok := item.(*userItem); ok {
-			seeded = u.text
-		}
-	}
-	if !strings.Contains(seeded, path) {
-		t.Errorf("the fresh turn was seeded with %q, which does not name the plan file", seeded)
-	}
-}
-
-// The clear runs off the update loop, so the restart is pending for as long as
-// the cancelled turn takes to drain. An interrupt in that window called the whole
-// thing off; starting the turn anyway swallowed it and cleared the conversation.
-func TestPlanRestartIsCancelledByAnInterrupt(t *testing.T) {
-	m, ch, path := planFS(t)
-	m.session(rootSessionID).cancelTurn = func() {}
-	m.plan.picker.cursor = 0
-	model, _ := m.planSelection()
-	next := model.(FSModel)
-	<-ch
-	if !next.planRestarting {
-		t.Fatal("the restart was not marked pending")
-	}
-
-	model, _ = next.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-	next = model.(FSModel)
-	if next.planRestarting {
-		t.Error("the interrupt left the restart pending")
-	}
-
-	model, _ = next.Update(planClearedMsg{plan: "# Plan\n\nDo it.", path: path, mode: planModeBypass})
-	after := model.(FSModel)
-	if got := after.agent.PermissionModeString(); got != "plan" {
-		t.Errorf("permission mode = %q, want the interrupted restart to leave it alone", got)
-	}
-	for _, item := range after.session(rootSessionID).items {
-		if u, ok := item.(*userItem); ok && strings.Contains(u.text, "Implement the approved plan") {
-			t.Error("the interrupted restart still started the implementation turn")
-		}
+	if hasNotice(child.items, "Plan approved") {
+		t.Error("the outcome was filed in the child's transcript")
 	}
 }
 

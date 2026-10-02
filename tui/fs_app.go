@@ -92,8 +92,6 @@ type FSModel struct {
 	plan planReview
 	// pendingPlan holds an approval that arrived while a dialog owned the footer.
 	pendingPlan *PlanRequestMsg
-	// planRestarting marks a plan's /clear still draining, so an interrupt cancels the restart.
-	planRestarting bool
 	// planOpening is the file /plan open sent to an editor, telling its edit from the pane's.
 	planOpening string
 
@@ -309,7 +307,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 	case tea.KeyPressMsg, tea.PasteMsg, clipboardImageMsg, tea.WindowSizeMsg,
 		tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return nil
-	case agentStartedMsg, TurnStartedMsg, HistoryChangedMsg, ForeignMessageMsg, PeerDraftMsg,
+	case agentStartedMsg, TurnStartedMsg, HistoryChangedMsg, SessionClearedMsg, ForeignMessageMsg, PeerDraftMsg,
 		StateRefreshMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
 		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg,
 		agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
@@ -553,6 +551,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.repaintedThisTurn = false
 		}
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(msg.Events, msg.Session))
+
+	case SessionClearedMsg:
+		// The daemon's clear already wound the children down; stopping them from a
+		// window that catches up late would stop the fresh turn's instead.
+		m.resetToRootSession(false)
+		cmd := m.redrawCleared(msg.Text)
+		return m, cmd
 
 	case HistoryChangedMsg:
 		// History changed out of band; reseed unless a live stream is already authoritative.
@@ -867,10 +872,17 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		s.events = nil
 		s.state = stateReady
-		s.activity = "error"
-		s.failed = true
 		s.turnStart = time.Time{}
-		s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: true})
+		if msg.Interrupted {
+			// Stopped elsewhere: a window that stops a turn ends it itself.
+			s.activity = "idle"
+			s.interruptTool()
+			m.addNoticeTo(s, "  (interrupted)", dimStyle)
+		} else {
+			s.activity = "error"
+			s.failed = true
+			s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: true})
+		}
 		if !m.isActive(msg.Session) {
 			return m, nil
 		}
@@ -1020,14 +1032,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			model, cmd := m.drainQueue(nil)
 			return model, tea.Batch(clearStrayWrites(), cmd)
 		}
-		m.resetImages()
-		m.clearSelection()
 		m.resetToRootSession(true)
-		m.appendBanner(m.cur())
-		m.addNotice(msg.result, dimStyle)
-		m.follow = true
-		m.rebuild()
-		return m, clearStrayWrites()
+		cmd := m.redrawCleared(msg.result)
+		return m, cmd
 
 	case sessionPickedMsg:
 		if msg.ok {
@@ -1189,9 +1196,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.rebuild()
 		return m, nil
-
-	case planClearedMsg:
-		return m.startPlanImplementation(msg)
 
 	case ConfirmRequestMsg:
 		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
@@ -1442,7 +1446,6 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 	// An abandoned conversation's plan must not stay pinned over the next one.
 	root.todos = nil
 	root.historyStale = false
-	m.planRestarting = false
 	m.sessions = []*agentSession{root}
 	m.sessionByID = map[string]*agentSession{rootSessionID: root}
 	m.active = 0
@@ -1452,6 +1455,17 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 	m.idleRowsExpanded = false
 	m.subBlocks = map[string]*subagentItem{}
 	m.cur().events = nil
+}
+
+// redrawCleared repaints the window onto the fresh conversation a clear left.
+func (m *FSModel) redrawCleared(notice string) tea.Cmd {
+	m.resetImages()
+	m.clearSelection()
+	m.appendBanner(m.cur())
+	m.addNotice(notice, dimStyle)
+	m.follow = true
+	m.rebuild()
+	return clearStrayWrites()
 }
 
 // confirmTakeoverSafe reports whether a prompt can take the footer without wrecking an open modal.
@@ -2043,19 +2057,12 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	s.cancelTurn = nil
 	s.state = stateReady
 	s.activity = ""
-	// The end event never arrives, so an unfinished block would run forever inside its rollup.
-	if s.lastTool != nil && !s.lastTool.done {
-		s.lastTool.result = "(interrupted)"
-		s.lastTool.isError = true
-		s.lastTool.done = true
-	}
-	s.lastTool = nil
+	s.interruptTool()
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
 		// Deferred prompts died with the root turn's context; nextConfirm must not revive them.
 		m.pendingAsk = nil
 		m.pendingPlan = nil
-		m.planRestarting = false
 	}
 	m.state = stateReady
 	m.textarea.Focus()

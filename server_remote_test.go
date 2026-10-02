@@ -389,7 +389,7 @@ func TestRemoteWatchStopsAfterRevocation(t *testing.T) {
 			readUntil(remoteConn, "ready")
 			readUntil(localConn, "ready")
 			if clear {
-				if _, _, err := s.clearSession(t.Context(), ls.currentId(), false); err != nil {
+				if _, _, err := s.clearSession(t.Context(), ls.currentId(), false, ""); err != nil {
 					t.Fatal(err)
 				}
 				ls.emit(serverapi.StreamEvent{Type: "notice", Content: "cleared"})

@@ -14,6 +14,12 @@ type clearInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
 }
+
+type clearSessionInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.ClearRequest
+}
 type clearOutput struct {
 	Body serverapi.ClearResponse
 }
@@ -147,8 +153,8 @@ type childStopInput struct {
 }
 
 func (s *appServer) registerControlRoutes(api huma.API) {
-	huma.Post(api, "/v1/sessions/{id}/clear", func(ctx context.Context, input *clearInput) (*clearOutput, error) {
-		newId, _, err := s.clearSession(ctx, input.Id, input.RemoteUser != "")
+	huma.Post(api, "/v1/sessions/{id}/clear", func(ctx context.Context, input *clearSessionInput) (*clearOutput, error) {
+		newId, _, err := s.clearSession(ctx, input.Id, input.RemoteUser != "", input.Body.Client)
 		if err != nil {
 			if errors.Is(err, ErrTurnBusy) {
 				return nil, huma.Error409Conflict("session is mid-turn; retry once it settles")
@@ -572,20 +578,6 @@ func (ls *liveSession) recordCommandOutput(name, args, output, client string) {
 		return
 	}
 	ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "command", Client: client})
-}
-
-// planCommand runs /plan and files what it answered. Filed here for the reason
-// goalCommand's record is: a client that dies between this reply and its own
-// follow-up call would leave the session with a plan and nothing naming it.
-func (ls *liveSession) planCommand(ctx context.Context, args, client string) serverapi.PlanResponse {
-	resp := ls.agent.planCommand(ctx, args)
-	// An `open` answers once the editor exits, so its record is the client's to
-	// file; the plan this one showed is filed here and now.
-	if resp.Action == serverapi.PlanActionShow {
-		ls.recordCommandOutput("plan", args, resp.Plan.Path, client)
-	}
-	ls.maybeEmitState()
-	return resp
 }
 
 // emitMCPStatus publishes one server's current state as a typed mcp_status

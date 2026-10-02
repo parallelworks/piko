@@ -3880,6 +3880,7 @@ func (e AgentStreamEvent) GetColor() string     { return e.Color }
 func (e AgentStreamEvent) GetAgentType() string { return e.AgentType }
 func (e AgentStreamEvent) GetInterim() bool     { return e.Interim }
 func (e AgentStreamEvent) GetStartLine() int    { return e.StartLine }
+func (e AgentStreamEvent) GetInterrupted() bool { return e.Interrupted }
 
 func (a *Agent) ApprovePathsFromCommand(command, reason string) {
 	if reason != outsideFileConfirmReason {

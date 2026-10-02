@@ -914,7 +914,7 @@ func TestGoalSessionIsPickableAfterRelaunch(t *testing.T) {
 
 	// /clear leaves the finished run behind under its own id with no live session
 	// holding it, so from here the picker can only find it in the store.
-	if _, _, err := rig.server.get(goalId).clear(t.Context()); err != nil {
+	if _, _, err := rig.server.get(goalId).clear(t.Context(), "", nil); err != nil {
 		t.Fatal(err)
 	}
 

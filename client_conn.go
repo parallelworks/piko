@@ -227,9 +227,9 @@ func (c *daemonConn) answerApproval(ctx context.Context, id, approvalId string, 
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/approvals/"+url.PathEscape(approvalId), answer, nil)
 }
 
-func (c *daemonConn) clear(ctx context.Context, id string) (string, error) {
+func (c *daemonConn) clear(ctx context.Context, id, client string) (string, error) {
 	var out serverapi.ClearResponse
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/clear", nil, &out); err != nil {
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/clear", serverapi.ClearRequest{Client: client}, &out); err != nil {
 		return "", err
 	}
 	return out.Id, nil

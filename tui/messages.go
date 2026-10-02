@@ -171,6 +171,8 @@ type agentTurnDoneMsg struct {
 type agentErrorMsg struct {
 	Err     error
 	Session string
+	// Interrupted marks the error ending a turn someone stopped: not a failure.
+	Interrupted bool
 }
 
 // HookStatusMsg names the hook dispatch currently running (empty = done) so
@@ -191,6 +193,9 @@ type TurnStartedMsg struct {
 // out of band — another client compacted or cleared it, or the event feed
 // truncated — so the transcript must reseed from ConversationHistory.
 type HistoryChangedMsg struct{ Session string }
+
+// SessionClearedMsg is a clear made elsewhere; unlike HistoryChangedMsg, nothing is left to reseed.
+type SessionClearedMsg struct{ Text string }
 
 // ForeignMessageMsg carries a message another client submitted to the same
 // session, so every attached window shows the same conversation.

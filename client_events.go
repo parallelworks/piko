@@ -29,6 +29,7 @@ func (e wireEvent) GetColor() string     { return e.ev.Color }
 func (e wireEvent) GetAgentType() string { return e.ev.AgentType }
 func (e wireEvent) GetInterim() bool     { return e.ev.Interim }
 func (e wireEvent) GetStartLine() int    { return e.ev.StartLine }
+func (e wireEvent) GetInterrupted() bool { return e.ev.Interrupted }
 
 // boundTurn is one turn whose events this client routes to a consumer: a turn
 // it submitted (root or subagent) or a foreign turn it adopted for live view.
@@ -231,10 +232,12 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 	case serverapi.EventCleared:
 		// The live session moved to a fresh id; this feed continues unbroken,
 		// but REST calls must re-target and the transcript restarts.
-		if ev.NewId != "" {
-			r.repointSession(ev.NewId)
+		r.adoptCleared(ev.NewId)
+		// The asker reset its own panes; a peer would keep drawing a
+		// conversation the daemon has thrown away.
+		if ev.Client != r.clientId {
+			r.sendUI(tui.SessionClearedMsg{Text: ev.Content})
 		}
-		r.invalidateHistory()
 		return
 	case serverapi.EventHistoryChanged:
 		r.invalidateHistory()

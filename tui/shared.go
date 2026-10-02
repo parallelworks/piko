@@ -512,6 +512,7 @@ type StreamEvent interface {
 	GetAgentType() string
 	GetInterim() bool
 	GetStartLine() int
+	GetInterrupted() bool
 }
 
 // readNextAgentEvent pumps one event off a session's channel and tags the
@@ -565,7 +566,7 @@ func agentEventMsg(evt any, session string) tea.Msg {
 		case "done":
 			return agentTurnDoneMsg{Content: e.GetContent(), Iterations: e.GetIters(), Session: session}
 		case "error":
-			return agentErrorMsg{Err: fmt.Errorf("%s", e.GetContent()), Session: session}
+			return agentErrorMsg{Err: fmt.Errorf("%s", e.GetContent()), Session: session, Interrupted: e.GetInterrupted()}
 		case "subagent_start":
 			return SubagentEventMsg{Type: "subagent_start", ID: e.GetID(), Description: e.GetName(), Background: e.GetBackground(), Color: e.GetColor(), AgentType: e.GetAgentType(), Session: session, Chain: true}
 		case "subagent_action":

@@ -493,8 +493,20 @@ func (s *appServer) registerRoutes(api huma.API) {
 				}
 			}
 		}
-		if err := ls.answerApproval(input.ApprovalId, input.Body); err != nil {
+		// The fresh conversation is built in this mode, and without one it would stay in plan mode.
+		if input.Body.Allowed && input.Body.Clear {
+			if mode, ok := permissions.ParseMode(input.Body.Mode); !ok || mode == permissions.ModePlan {
+				return nil, mapSessionErr(fmt.Errorf("%w: a plan restart needs a permission mode other than plan, got %q", errInvalidRequest, input.Body.Mode))
+			}
+		}
+		restart, err := ls.answerApproval(input.ApprovalId, input.Body)
+		if err != nil {
 			return nil, huma.Error409Conflict(err.Error())
+		}
+		// The session carries the restart out itself, so no client has to live
+		// through it or know to ask for it.
+		if restart != nil {
+			ls.goRestartFromPlan(*restart, input.RemoteUser != "")
 		}
 		return &struct{}{}, nil
 	})

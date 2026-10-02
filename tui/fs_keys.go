@@ -577,7 +577,6 @@ func (m *FSModel) stopSession(idx int) {
 		m.markSubagentsInterrupted(false)
 		m.pendingAsk = nil // a question deferred behind a dialog belongs to this root turn
 		m.pendingPlan = nil
-		m.planRestarting = false
 	} else {
 		// A child's initial task cancels apart from a user-prompted turn, so stop it regardless.
 		m.sessions[0].agent.StopSubagent(s.id)
@@ -637,8 +636,13 @@ func (m *FSModel) stopAllSessions(stopChildren bool) {
 	m.finalizeStreaming()
 	m.cur().events = nil
 	m.cur().turnStart = time.Time{}
-	m.state = stateReady
-	m.textarea.Focus()
+	// Only the turn resets: an aborted prompt leaves on its resolved event, or later prompts wedge.
+	if m.state == stateStreaming || m.state == stateToolExec {
+		m.state = stateReady
+	}
+	if m.state == stateReady && m.host.owner() == nil {
+		m.textarea.Focus()
+	}
 	for _, s := range m.sessions {
 		s.abortCompaction()
 		if s.cancelTurn != nil {

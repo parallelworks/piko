@@ -1850,6 +1850,91 @@ func TestFSEmptyResponseNotice(t *testing.T) {
 	}
 }
 
+// A window that did not ask for the stop learns of it through the turn's closing
+// error, which must read as the stop it was rather than as an agent failure.
+func TestFSInterruptedTurnErrorIsNotAFailure(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+	m.cur().queued = append(m.cur().queued, "the next thing")
+
+	stopped, _ := m.Update(agentErrorMsg{Err: context.Canceled, Interrupted: true})
+	m = stopped.(FSModel)
+
+	view := ansi.Strip(m.View().Content)
+	if strings.Contains(view, "Agent error") {
+		t.Errorf("a cancelled turn was reported as an agent error:\n%s", view)
+	}
+	if !strings.Contains(view, "(interrupted)") {
+		t.Errorf("the cancelled turn was not reported as interrupted:\n%s", view)
+	}
+	if len(m.cur().queued) != 0 {
+		t.Errorf("the stop left %d queued message(s) to submit", len(m.cur().queued))
+	}
+}
+
+// A clear someone else asked for already wound the children down on the daemon;
+// this window catching up later must not stop the ones the fresh turn started.
+func TestFSSessionClearedLeavesChildrenToTheDaemon(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
+	m = sizedFS(t, m, 80, 24)
+	m.cur().items = append(m.cur().items, &noticeItem{text: "the old conversation"})
+
+	cleared, _ := m.Update(SessionClearedMsg{Text: "Conversation cleared. Starting fresh."})
+	m = cleared.(FSModel)
+
+	if agent.stopAllCount != 0 || agent.clearedCount != 0 {
+		t.Errorf("a peer reset stopped %d and cleared %d times, want neither", agent.stopAllCount, agent.clearedCount)
+	}
+	view := ansi.Strip(m.View().Content)
+	if strings.Contains(view, "the old conversation") {
+		t.Errorf("the cleared conversation is still drawn:\n%s", view)
+	}
+	if !strings.Contains(view, "Conversation cleared. Starting fresh.") {
+		t.Errorf("the clear notice is missing:\n%s", view)
+	}
+}
+
+// A prompt the clear aborted leaves on its own resolved event, however the two land.
+// Hidden by the reset instead, its reply channel stayed set and every later prompt
+// waited behind it for good.
+func TestFSSessionClearedLeavesAShownPromptToItsResolution(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "audit", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	footer := func(m FSModel) string {
+		f, _ := m.footerView()
+		return ansi.Strip(f)
+	}
+
+	done := make(chan struct{})
+	next, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Agent: "audit", Session: "task-1", Result: make(chan ConfirmResult, 1), Done: done})
+	m = next.(FSModel)
+	next, _ = m.Update(SessionClearedMsg{Text: "Conversation cleared. Starting fresh."})
+	m = next.(FSModel)
+	if !strings.Contains(footer(m), "rm -rf build") {
+		t.Fatalf("the clear hid the prompt before its request was resolved:\n%s", footer(m))
+	}
+
+	close(done)
+	next, _ = m.Update(approvalResolvedMsg{done: done})
+	m = next.(FSModel)
+	if strings.Contains(footer(m), "rm -rf build") {
+		t.Fatalf("the resolved prompt stayed up:\n%s", footer(m))
+	}
+	next, _ = m.Update(ConfirmRequestMsg{Command: "go vet ./...", Reason: "shell", Result: make(chan ConfirmResult, 1)})
+	m = next.(FSModel)
+	if !strings.Contains(footer(m), "go vet ./...") {
+		t.Errorf("a prompt after the clear never showed:\n%s", footer(m))
+	}
+}
+
 func TestFSSearchCurrentMatchDistinct(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
@@ -7979,6 +8064,7 @@ func (e testStreamEvent) GetColor() string     { return "" }
 func (e testStreamEvent) GetAgentType() string { return "" }
 func (e testStreamEvent) GetInterim() bool     { return false }
 func (e testStreamEvent) GetStartLine() int    { return 0 }
+func (e testStreamEvent) GetInterrupted() bool { return false }
 
 func TestFSThinkingDurationCountsFromRequestStart(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})

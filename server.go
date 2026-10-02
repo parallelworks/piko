@@ -819,6 +819,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			// UI; the answering TUI's own SetPermissionModeByName is idempotent.
 			// A Clear's mode belongs to the conversation it restarts, so applying
 			// it now would let the model build into a context being thrown away.
+			// restartFromPlan applies it on the far side of the clear instead.
 			if decision.Approved && decision.Mode != "" && !decision.Clear {
 				agent.SetPermissionModeByName(ctx, decision.Mode)
 				ls.maybeEmitState()
@@ -1164,7 +1165,7 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 // hosted agent — and its MCP connections — alive. Watchers stay attached
 // across the switch with unbroken seq numbering; REST callers re-target the
 // returned id.
-func (s *appServer) clearSession(ctx context.Context, id string, remote bool) (newId, output string, err error) {
+func (s *appServer) clearSession(ctx context.Context, id string, remote bool, client string) (newId, output string, err error) {
 	ls, err := s.ensureLive(id, "", remote)
 	if err != nil {
 		return "", "", err
@@ -1172,6 +1173,12 @@ func (s *appServer) clearSession(ctx context.Context, id string, remote bool) (n
 	if err := ls.refuseRemoteDrive(remote); err != nil {
 		return "", "", err
 	}
+	return s.clearLive(ctx, ls, client, nil)
+}
+
+// clearLive clears ls; fresh runs before any turn may start in the fresh conversation.
+func (s *appServer) clearLive(ctx context.Context, ls *liveSession, client string, fresh func() error) (newId, output string, err error) {
+	id := ls.currentId()
 	// Hold the outgoing id's create claim across the switch, as delete does: an
 	// adoption already in flight would otherwise finish against the transcript
 	// this session is leaving and become a second live session over it.
@@ -1180,10 +1187,10 @@ func (s *appServer) clearSession(ctx context.Context, id string, remote bool) (n
 	if s.get(id) != ls {
 		return "", "", errSessionClosed
 	}
-	return ls.clear(ctx)
+	return ls.clear(ctx, client, fresh)
 }
 
-func (ls *liveSession) clear(ctx context.Context) (newId, output string, err error) {
+func (ls *liveSession) clear(ctx context.Context, client string, fresh func() error) (newId, output string, err error) {
 	// The same quiet window rename and fork use: new turns queue behind it and
 	// drain into the fresh conversation when it lifts.
 	if err := ls.claimQuietWindow(); err != nil {
@@ -1227,8 +1234,13 @@ func (ls *liveSession) clear(ctx context.Context) (newId, output string, err err
 	// wind-down, so nothing writes the outgoing transcript past this point.
 	oldLease.Release()
 
-	ls.emit(serverapi.StreamEvent{Type: serverapi.EventCleared, NewId: newId, Content: output})
+	ls.emit(serverapi.StreamEvent{Type: serverapi.EventCleared, NewId: newId, Content: output, Client: client})
 	ls.maybeEmitState()
+	if fresh != nil {
+		if err := fresh(); err != nil {
+			return newId, output, err
+		}
+	}
 	return newId, output, nil
 }
 
@@ -1780,19 +1792,28 @@ func (ls *liveSession) cancelApprovalsLocked(all bool) {
 	}
 }
 
-// answerApproval resolves a pending approval; the first answer wins.
-func (ls *liveSession) answerApproval(id string, answer serverapi.ApprovalAnswer) error {
+// answerApproval resolves a pending approval (the first answer wins) and returns the restart a Clear asks for.
+func (ls *liveSession) answerApproval(id string, answer serverapi.ApprovalAnswer) (*approvedRestart, error) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	pending, ok := ls.approvals[id]
 	if !ok || pending.answered {
-		return errors.New("approval not found or already answered")
+		return nil, errors.New("approval not found or already answered")
 	}
 	pending.answered = true
+	var restart *approvedRestart
+	if pending.req.Kind == serverapi.ApprovalKindPlan && answer.Allowed && answer.Clear {
+		// A client that never edited the plan need not echo it back.
+		plan := answer.Plan
+		if plan == "" {
+			plan = pending.req.Plan
+		}
+		restart = &approvedRestart{plan: plan, mode: answer.Mode, planPath: pending.req.PlanPath}
+	}
 	// Published under the lock (the channel is buffered, so this never blocks)
 	// so a requester resolving on cancellation sees it in its final check.
 	pending.answer <- answer
-	return nil
+	return restart, nil
 }
 
 func (ls *liveSession) pendingApprovals() []serverapi.ApprovalRequest {

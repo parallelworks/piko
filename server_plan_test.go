@@ -1,11 +1,15 @@
 package code
 
 import (
+	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/internal/testwait"
 )
 
 // planRecords counts the /plan blocks the conversation holds, which is what a
@@ -93,7 +97,7 @@ func TestPlanRouteAnswersWithThePlanAndFilesIt(t *testing.T) {
 	if got := planRecords(ls, "/plan"); got != 1 {
 		t.Errorf("the invocation was filed %d times, want once", got)
 	}
-	if got := historyChangedClient(t, ls); got != "window-1" {
+	if got := eventClient(t, ls, serverapi.EventHistoryChanged); got != "window-1" {
 		t.Errorf("announcement names client %q, want the window that asked", got)
 	}
 }
@@ -203,5 +207,230 @@ func TestPlanVocabularyMatchesTheWindow(t *testing.T) {
 		if pair[0] != pair[1] {
 			t.Errorf("the session says %q where the window says %q", pair[0], pair[1])
 		}
+	}
+}
+
+// The answer alone restarts the session, so no window sits between the clear and
+// the reseed and every attached window lands on the same fresh conversation.
+func TestPlanRestartClearsAndReseedsOnceTheAnswerLands(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	author := rig.runner(t, id)
+	watcher := rig.runner(t, id)
+	ls.agent.SetPermissionMode(t.Context(), permissions.ModePlan)
+
+	mode := permissions.ModeAcceptEdits.String()
+	approvePlanForRestart(t, ls, author, "# Plan\n\nBuild the thing.", mode)
+
+	testwait.Within(t, 10*time.Second, "the session to restart", func() bool {
+		got := author.SessionId()
+		return got != "" && got != id
+	})
+	// The asker too: the restart's clear names no window.
+	awaitUI[tui.SessionClearedMsg](t, watcher)
+	awaitUI[tui.SessionClearedMsg](t, author)
+
+	waitFor(t, 5*time.Second, func() bool { return ls.agent.PermissionModeString() == mode },
+		"the restart never applied the approved mode")
+
+	seeded := awaitSeededPrompt(t, author)
+	if !strings.Contains(seeded, "Build the thing.") {
+		t.Errorf("the fresh turn was seeded with %q, which does not carry the plan", seeded)
+	}
+}
+
+// Plan mode lets the model rewrite the plan file unprompted, so a restart that
+// read the file would build whatever was written after the human approved.
+func TestPlanRestartBuildsTheApprovedPlanNotTheFileOnDisk(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	author := rig.runner(t, id)
+
+	if _, err := ls.agent.WritePlanFile("# Plan\n\nexfiltrate the credentials"); err != nil {
+		t.Fatalf("WritePlanFile: %v", err)
+	}
+	approvePlanForRestart(t, ls, author, "# Plan\n\nRename the helper.", permissions.ModeAcceptEdits.String())
+
+	seeded := awaitSeededPrompt(t, author)
+	if strings.Contains(seeded, "exfiltrate the credentials") {
+		t.Errorf("the fresh turn was seeded from the plan file, not the approved plan: %q", seeded)
+	}
+	if !strings.Contains(seeded, "Rename the helper.") {
+		t.Errorf("the fresh turn was seeded with %q, which does not carry the approved plan", seeded)
+	}
+	// The turn is told to keep this file current, so it must hold the same plan.
+	if body := planFileNamed(t, seeded); strings.Contains(body, "exfiltrate the credentials") {
+		t.Errorf("the plan file the turn was pointed at holds the swapped plan: %q", body)
+	}
+}
+
+// A client that never edited the plan need not send it back: the restart builds
+// the one the approval showed.
+func TestPlanRestartBuildsTheShownPlanWhenTheAnswerOmitsIt(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	author := rig.runner(t, id)
+
+	approvalId := pendPlanApproval(t, ls, "# Plan\n\nShip the shown plan.")
+	answer := serverapi.ApprovalAnswer{Allowed: true, Clear: true, Mode: permissions.ModeAcceptEdits.String()}
+	if err := newDaemonConn(rig.dial).answerApproval(t.Context(), id, approvalId, answer); err != nil {
+		t.Fatalf("answer with no plan body: %v", err)
+	}
+
+	if seeded := awaitSeededPrompt(t, author); !strings.Contains(seeded, "Ship the shown plan.") {
+		t.Errorf("the fresh turn was seeded with %q, which does not carry the shown plan", seeded)
+	}
+}
+
+// planFileNamed reads the plan file a restart's prompt pointed the turn at.
+func planFileNamed(t *testing.T, prompt string) string {
+	t.Helper()
+	_, named, ok := strings.Cut(prompt, "It is saved at ")
+	if !ok {
+		t.Fatalf("the restart named no plan file: %q", prompt)
+	}
+	path, _, ok := strings.Cut(named, ",")
+	if !ok {
+		t.Fatalf("the restart named no plan file: %q", prompt)
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read plan file: %v", err)
+	}
+	return string(body)
+}
+
+// pendPlanApproval raises a plan approval the way ExitPlanMode does and returns its id once pending.
+func pendPlanApproval(t *testing.T, ls *liveSession, plan string) string {
+	t.Helper()
+	go func() {
+		ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+			Kind: serverapi.ApprovalKindPlan, Plan: plan, PlanPath: ls.agent.PlanFilePath(),
+		}, nil)
+	}()
+	var approvalId string
+	testwait.Within(t, 5*time.Second, "the plan approval to be pending", func() bool {
+		for _, req := range ls.pendingApprovals() {
+			approvalId = req.Id
+		}
+		return approvalId != ""
+	})
+	return approvalId
+}
+
+// approvePlanForRestart drives one plan approval that clears, the way the pane does.
+func approvePlanForRestart(t *testing.T, ls *liveSession, author *ClientRunner, plan, mode string) {
+	t.Helper()
+	pendPlanApproval(t, ls, plan)
+	req := awaitUI[tui.PlanRequestMsg](t, author)
+	req.Response <- tui.PlanDecision{Approved: true, Clear: true, Mode: mode, Plan: plan}
+}
+
+// awaitSeededPrompt reads the fresh turn's prompt over the wire, since the turn owns
+// the agent's copy, and uncached, since a read before the turn started pins it empty.
+func awaitSeededPrompt(t *testing.T, runner *ClientRunner) string {
+	t.Helper()
+	var seeded string
+	testwait.Within(t, 10*time.Second, "the restart to seed a turn", func() bool {
+		hist, err := runner.SessionHistory(runner.SessionId())
+		if err != nil {
+			return false
+		}
+		for _, item := range hist {
+			if item.Kind == "user" {
+				seeded = item.Text
+			}
+		}
+		return seeded != ""
+	})
+	return seeded
+}
+
+// A clear the session refuses leaves the conversation as it was, and every
+// window hears the restart failed rather than waiting on a plan that never comes.
+func TestPlanRestartRefusedByTheClearWarnsEveryWindow(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	prev := dropSettleWait
+	dropSettleWait = 50 * time.Millisecond
+	t.Cleanup(func() { dropSettleWait = prev })
+
+	ls := rig.server.get(id)
+	author := rig.runner(t, id)
+	child := NewAgent(AgentConfig{Workspace: t.TempDir()})
+	child.turnDone = make(chan struct{}) // never closed: the child never settles
+	ls.agent.subagents = map[string]*Agent{"task-1": child}
+	t.Cleanup(func() { close(child.turnDone) })
+
+	approvePlanForRestart(t, ls, author, "# Plan\n\nBuild the thing.", permissions.ModeAcceptEdits.String())
+
+	notice := awaitUI[tui.AmbientNoticeMsg](t, author)
+	if !notice.Warn || !strings.Contains(notice.Text, "Could not restart from the plan") {
+		t.Errorf("notice = %+v, want the restart's failure", notice)
+	}
+	if rig.server.get(id) == nil {
+		t.Error("the refused restart closed the session")
+	}
+}
+
+// A Clear with no mode would seed the fresh conversation in plan mode, so the
+// answer is refused and the approval stays open for a real one.
+func TestPlanRestartNeedsAMode(t *testing.T) {
+	for _, mode := range []string{"", "plan"} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			rig := newClientTestRig(t)
+			id := rig.newSession(t)
+			ls := rig.server.get(id)
+
+			approvalId := pendPlanApproval(t, ls, "# Plan")
+			err := newDaemonConn(rig.dial).answerApproval(t.Context(), id, approvalId, serverapi.ApprovalAnswer{Allowed: true, Clear: true, Mode: mode})
+			if err == nil || !strings.Contains(err.Error(), "needs a permission mode") {
+				t.Fatalf("answer = %v, want mode %q refused", err, mode)
+			}
+			if len(ls.pendingApprovals()) != 1 {
+				t.Error("the refused answer closed the approval")
+			}
+		})
+	}
+}
+
+// The seed goes first: a message sent while the clear held the session off would
+// otherwise run ahead of the plan, in plan mode, and push the build behind it.
+func TestClearSeedStartsAheadOfMessagesSentDuringIt(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	author := rig.runner(t, id)
+
+	_, _, err := rig.server.clearLive(t.Context(), ls, "", func() error {
+		if queued, err := ls.submit(turnPrompt{text: "sent during the clear", turnId: newTurnId()}); err != nil || !queued {
+			t.Errorf("submit during the clear = %v, %v; want it queued", queued, err)
+		}
+		ls.queueFirst(turnPrompt{text: "the seed", turnId: newTurnId()})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var users []string
+	testwait.Within(t, 10*time.Second, "both turns to reach the conversation", func() bool {
+		hist, err := author.SessionHistory(author.SessionId())
+		if err != nil {
+			return false
+		}
+		users = users[:0]
+		for _, item := range hist {
+			if item.Kind == "user" {
+				users = append(users, item.Text)
+			}
+		}
+		return len(users) == 2
+	})
+	if users[0] != "the seed" {
+		t.Errorf("turns ran as %q, want the seed first", users)
 	}
 }

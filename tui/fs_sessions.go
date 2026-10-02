@@ -51,6 +51,16 @@ type agentSession struct {
 	historyStale bool
 }
 
+// interruptTool closes a tool block whose end event never arrives, or it runs forever inside its rollup.
+func (s *agentSession) interruptTool() {
+	if s.lastTool != nil && !s.lastTool.done {
+		s.lastTool.result = "(interrupted)"
+		s.lastTool.isError = true
+		s.lastTool.done = true
+	}
+	s.lastTool = nil
+}
+
 // turnInFlight reports whether input must queue rather than submit into this session.
 func (s *agentSession) turnInFlight() bool {
 	// A user message between tool calls and their results corrupts the provider's history.
