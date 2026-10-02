@@ -1,0 +1,112 @@
+// The wire a pw code daemon serves, as far as the transcript reads it. A host
+// that types its API from a spec asserts its types extend these.
+
+export type PwCodeSessionStatus =
+  | 'idle'
+  | 'running'
+  | 'awaiting_approval'
+  | 'live_elsewhere'
+
+export type PwCodeHistoryKind =
+  | 'user'
+  | 'assistant'
+  | 'thinking'
+  | 'tool_call'
+  | 'tool_result'
+  | 'notice'
+  | 'plan_view'
+  | 'goal_view'
+  | 'goal_progress'
+
+export interface PwCodeHistoryItem {
+  kind: PwCodeHistoryKind
+  text?: string
+  toolName?: string
+  toolArgs?: string
+  planBody?: string
+  fromMain?: boolean
+}
+
+export interface PwCodeAskOption {
+  label: string
+  description?: string
+}
+
+export interface PwCodeApprovalRequest {
+  id: string
+  kind: 'confirm' | 'ask' | 'plan'
+  createdAt: string
+  agent?: string
+  command?: string
+  header?: string
+  mode?: string
+  multiSelect?: boolean
+  options?: PwCodeAskOption[] | null
+  plan?: string
+  planPath?: string
+  question?: string
+  reason?: string
+  subagentId?: string
+}
+
+/** The settings a session reports on its state frames, as far as a
+ *  transcript's host reads them back. */
+export interface PwCodeSessionState {
+  model: string
+  allocation?: string
+  permissionMode?: string
+  inputTokens?: number
+  outputTokens?: number
+}
+
+/** One step of a /goal loop, as the daemon files and announces it. */
+export interface PwCodeGoalProgress {
+  turns?: number
+  condition?: string
+  reason?: string
+  outcome?: string
+  err?: string
+  elapsedMs?: number
+  tokens?: number
+}
+
+export interface PwCodeStreamEvent {
+  seq: number
+  type: string
+  agentType?: string
+  goalProgress?: PwCodeGoalProgress
+  approval?: PwCodeApprovalRequest
+  approvalId?: string
+  args?: string
+  background?: boolean
+  color?: string
+  content?: string
+  id?: string
+  /** On the error that ends a turn someone stopped. */
+  interrupted?: boolean
+  isError?: boolean
+  name?: string
+  newId?: string
+  result?: string
+  startLine?: number
+  state?: PwCodeSessionState
+  turnId?: string
+}
+
+export interface PwCodeSessionDetail {
+  status: PwCodeSessionStatus
+  history?: PwCodeHistoryItem[] | null
+  approvals?: PwCodeApprovalRequest[] | null
+  lastSeq?: number
+  /** When the running turn began; only the daemon knows for a turn that was
+   *  already running when the session was opened. */
+  turnStartedAt?: string
+}
+
+/** The body the daemon accepts as the answer to an approval. */
+export interface PwCodeApprovalAnswer {
+  allowed?: boolean
+  denyMessage?: string
+  text?: string
+  chat?: boolean
+}

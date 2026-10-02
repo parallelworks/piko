@@ -1,0 +1,1044 @@
+import { describe, expect, it } from 'vitest'
+import type { PwCodeHistoryItem, PwCodeStreamEvent } from './types'
+import {
+  appendOwnMessage,
+  appendSteeredMessage,
+  dropMessage,
+  pendingMessages,
+  turnRunning,
+  applyStreamEvent,
+  approvalAnswerBody,
+  approvalToPart,
+  historyToMessages,
+  initialTranscript,
+  liveSessionStatus,
+  resolveApprovalEverywhere,
+  resumeCursor,
+  type TranscriptState,
+} from './transcript'
+
+const item = (
+  kind: PwCodeHistoryItem['kind'],
+  rest: Partial<PwCodeHistoryItem> = {}
+): PwCodeHistoryItem => ({ kind, ...rest })
+
+const ev = (
+  seq: number,
+  type: string,
+  rest: Partial<PwCodeStreamEvent> = {}
+): PwCodeStreamEvent => ({ seq, type, ...rest })
+
+function toolCalls(state: TranscriptState) {
+  return (state.streaming?.parts ?? []).filter(p => p.kind === 'tool_call')
+}
+
+describe('historyToMessages', () => {
+  it('groups non-user records into one assistant message and pairs results positionally', () => {
+    const messages = historyToMessages([
+      item('user', { text: 'list files' }),
+      item('thinking', { text: 'plan' }),
+      item('tool_call', { toolName: 'Bash', toolArgs: '{"command":"ls"}' }),
+      item('tool_call', { toolName: 'Read', toolArgs: '{"path":"a"}' }),
+      item('tool_result', { text: 'a b c' }),
+      item('tool_result', { text: 'Error: not found' }),
+      item('assistant', { text: 'done' }),
+      item('user', { text: 'thanks' }),
+    ])
+    expect(messages.map(m => m.role)).toEqual(['user', 'assistant', 'user'])
+    const parts = messages[1]?.parts ?? []
+    expect(parts.map(p => p.kind)).toEqual([
+      'reasoning',
+      'tool_call',
+      'tool_call',
+      'text',
+    ])
+    const [, bash, read] = parts
+    expect(bash).toMatchObject({ name: 'Bash', status: 'ok', result: 'a b c' })
+    expect(read).toMatchObject({ name: 'Read', status: 'error' })
+  })
+
+  it('classifies recorded slash commands as pseudo user messages and tags main-session text', () => {
+    const [cmd, fromMain] = historyToMessages([
+      item('user', { text: '<command-input>/help</command-input>' }),
+      item('user', { text: 'hello', fromMain: true }),
+    ])
+    expect(cmd?.pseudo).toBe('command-input')
+    expect(fromMain?.author?.username).toBe('main session')
+  })
+
+  it('draws a Task as a subagent block and keeps hidden tools from stealing results', () => {
+    const [msg] = historyToMessages([
+      item('tool_call', { toolName: 'TodoWrite', toolArgs: '{"todos":[]}' }),
+      item('tool_call', {
+        toolName: 'Task',
+        toolArgs:
+          '{"description":"Inventory routes","prompt":"p","subagent_type":"default"}',
+      }),
+      item('tool_call', { toolName: 'ReadFile', toolArgs: '{"path":"a"}' }),
+      item('tool_result', { text: 'Todos have been modified successfully.' }),
+      item('tool_result', { text: 'Bottom line: 21 routes remain.\nmore' }),
+      item('tool_result', { text: 'contents' }),
+    ])
+    const parts = msg?.parts ?? []
+    expect(parts.map(p => p.kind)).toEqual(['subagent', 'tool_call'])
+    expect(parts[0]).toMatchObject({
+      status: 'done',
+      description: 'Inventory routes',
+      summary: 'Bottom line: 21 routes remain.',
+    })
+    expect(parts[1]).toMatchObject({ status: 'ok', result: 'contents' })
+  })
+
+  it('records an asked question with its answer and a plan as its body', () => {
+    const [msg] = historyToMessages([
+      item('tool_call', {
+        toolName: 'AskUserQuestion',
+        toolArgs: '{"question":"Ship it?"}',
+      }),
+      item('tool_result', { text: 'Yes' }),
+      item('tool_call', {
+        toolName: 'ExitPlanMode',
+        toolArgs: '{"plan":"# Plan"}',
+      }),
+      item('tool_result', { text: 'approved' }),
+    ])
+    expect(msg?.parts).toEqual([
+      expect.objectContaining({
+        kind: 'approval',
+        approvalKind: 'ask',
+        question: 'Ship it?',
+        resolved: true,
+        answer: 'Yes',
+      }),
+      { kind: 'text', text: '# Plan' },
+    ])
+  })
+
+  it('reduces a delivered subagent report to its delivery line and drops a silent one', () => {
+    const [msg] = historyToMessages([
+      item('notice', {
+        text: '[Message from subagent task-4 (Routes) — it is still working]\nHalf way there.\n(pass task-4 as task_id to send it direction)',
+      }),
+      item('notice', {
+        text: '[Background subagent task-1 (x) was interrupted by the user and returned no result]',
+      }),
+      item('notice', { text: 'plain notice' }),
+    ])
+    expect(msg?.parts).toEqual([
+      {
+        kind: 'notice',
+        text: '↳ message from task-4 (Routes): Half way there.',
+        detail: 'Half way there.',
+      },
+      { kind: 'notice', text: 'plain notice' },
+    ])
+  })
+
+  it('closes open tool calls unless the turn is still live', () => {
+    const history = [item('tool_call', { toolName: 'Bash', toolArgs: '{}' })]
+    expect(historyToMessages(history)[0]?.parts?.[0]).toMatchObject({
+      status: 'error',
+      result: 'interrupted',
+    })
+    expect(
+      historyToMessages(history, { finalizeOpen: false })[0]?.parts?.[0]
+    ).toMatchObject({ status: 'running' })
+  })
+
+  it('renders plan views from the plan body and goal records as notices', () => {
+    const [msg] = historyToMessages([
+      item('plan_view', { text: 'saw plan', planBody: '# Plan' }),
+      // What the daemon files: the loop step as JSON.
+      item('goal_progress', {
+        text: '{"turns":1,"condition":"DONE","outcome":"achieved","elapsedMs":6557,"tokens":28190}',
+      }),
+      item('goal_progress', { text: '{"turns":1,"reason":"not yet"}' }),
+      item('goal_progress', { text: '{"err":"model unavailable"}' }),
+      item('goal_progress', { text: '{"outcome":"stopped"}' }),
+    ])
+    expect(msg?.parts).toEqual([
+      { kind: 'text', text: '# Plan' },
+      { kind: 'notice', text: '✓ Goal achieved (6s · 1 turn · 28.2k tokens)' },
+      { kind: 'notice', text: 'Goal not yet met… continuing' },
+      {
+        kind: 'notice',
+        text: 'Goal check failed: model unavailable. The goal is still set and is checked again after the next turn.',
+      },
+    ])
+  })
+})
+
+describe('initialTranscript', () => {
+  it('seeds the cursor from lastSeq and surfaces pending approvals', () => {
+    const state = initialTranscript({
+      status: 'awaiting_approval',
+      history: [item('user', { text: 'rm it' })],
+      approvals: [
+        {
+          id: 'ap1',
+          kind: 'confirm',
+          createdAt: '2026-09-09T00:00:00Z',
+          command: 'rm -rf build',
+        },
+      ],
+      lastSeq: 41,
+    })
+    expect(state.cursor).toBe(41)
+    expect(state.streaming?.parts?.[0]).toMatchObject({
+      kind: 'approval',
+      id: 'ap1',
+      approvalKind: 'confirm',
+      command: 'rm -rf build',
+    })
+  })
+})
+
+describe('applyStreamEvent', () => {
+  const empty: TranscriptState = {
+    messages: [],
+    streaming: null,
+    cursor: 10,
+    turnEnded: false,
+    queued: [],
+    steered: [],
+    notes: [],
+    turnStartedAt: null,
+  }
+
+  it('drops replayed frames at or below the cursor and advances on new ones', () => {
+    const stale = applyStreamEvent(empty, ev(10, 'chunk', { content: 'old' }))
+    expect(stale.state).toBe(empty)
+    const fresh = applyStreamEvent(empty, ev(11, 'chunk', { content: 'new' }))
+    expect(fresh.state.cursor).toBe(11)
+    expect(fresh.state.streaming?.parts).toEqual([
+      { kind: 'text', text: 'new' },
+    ])
+  })
+
+  it('handles replay_truncated by type before any seq dedupe', () => {
+    const { effects, state } = applyStreamEvent(
+      empty,
+      ev(10, 'replay_truncated')
+    )
+    expect(effects).toEqual([{ type: 'refetch' }])
+    expect(state.cursor).toBe(10)
+  })
+
+  it('turns seq-0 notices into transient effects without touching the cursor', () => {
+    const { effects, state } = applyStreamEvent(
+      empty,
+      ev(0, 'notice', { content: 'live elsewhere' })
+    )
+    expect(effects).toEqual([
+      { type: 'notice', text: 'live elsewhere', warn: false },
+    ])
+    expect(state.cursor).toBe(10)
+  })
+
+  it('pairs tool_update and tool_end with the newest running call of that name', () => {
+    let state = empty
+    for (const e of [
+      ev(11, 'tool_start', { name: 'Bash', args: '{"c":' }),
+      ev(12, 'tool_start', { name: 'Read', args: '{}' }),
+      ev(13, 'tool_update', { name: 'Bash', args: '"ls"}' }),
+      ev(14, 'tool_end', { name: 'Read', result: 'text' }),
+      ev(15, 'tool_end', { name: 'Bash', result: 'boom', isError: true }),
+    ]) {
+      state = applyStreamEvent(state, e).state
+    }
+    const [bash, read] = toolCalls(state)
+    expect(bash).toMatchObject({
+      id: '11',
+      args: '{"c":"ls"}',
+      status: 'error',
+      result: 'boom',
+    })
+    expect(read).toMatchObject({ id: '12', status: 'ok', result: 'text' })
+  })
+
+  it('moves the streaming message into history on done', () => {
+    let state = applyStreamEvent(
+      empty,
+      ev(11, 'tool_start', { name: 'Bash', args: '{}' })
+    ).state
+    const { state: done, effects } = applyStreamEvent(state, ev(12, 'done'))
+    expect(done.streaming).toBeNull()
+    expect(done.messages).toHaveLength(1)
+    expect(done.messages[0]?.parts?.[0]).toMatchObject({
+      status: 'error',
+      result: 'interrupted',
+    })
+    expect(effects).toEqual([])
+  })
+
+  it('ends a stopped turn with the interrupted notice rather than an error', () => {
+    for (const closing of [
+      ev(12, 'error', {
+        content: 'stream error: context canceled',
+        interrupted: true,
+      }),
+      // Daemons before the flag send only the cancelled context's text.
+      ev(12, 'error', {
+        content: 'stream error after partial output: context canceled',
+      }),
+    ]) {
+      const running = applyStreamEvent(
+        empty,
+        ev(11, 'chunk', { content: 'un' })
+      ).state
+      const { state } = applyStreamEvent(running, closing)
+      expect(state.streaming).toBeNull()
+      expect(state.messages[0]?.parts?.at(-1)).toEqual({
+        kind: 'notice',
+        text: 'Request interrupted by the user.',
+      })
+    }
+    const failed = applyStreamEvent(
+      applyStreamEvent(empty, ev(11, 'chunk', { content: 'un' })).state,
+      ev(12, 'error', { content: 'model unavailable' })
+    ).state
+    expect(failed.messages[0]?.parts?.at(-1)).toEqual({
+      kind: 'error',
+      text: 'model unavailable',
+    })
+  })
+
+  it("echoes another window's message before its turn and re-targets on cleared", () => {
+    const { state } = applyStreamEvent(
+      empty,
+      ev(11, 'user_message', { content: 'from the tui' })
+    )
+    expect(state.messages).toEqual([
+      expect.objectContaining({ role: 'user', content: 'from the tui' }),
+    ])
+    const { effects } = applyStreamEvent(
+      state,
+      ev(12, 'cleared', { newId: '20260909-130000-bbbb' })
+    )
+    expect(effects).toEqual([
+      { type: 'cleared', newId: '20260909-130000-bbbb' },
+    ])
+  })
+
+  it('resolves approvals wherever they live', () => {
+    let state = applyStreamEvent(
+      empty,
+      ev(11, 'approval_request', {
+        approval: {
+          id: 'ap1',
+          kind: 'ask',
+          createdAt: '2026-09-09T00:00:00Z',
+          question: 'which?',
+          options: [{ label: 'a' }],
+        },
+      })
+    ).state
+    state = applyStreamEvent(
+      state,
+      ev(12, 'approval_resolved', { approvalId: 'ap1' })
+    ).state
+    expect(state.streaming?.parts?.[0]).toMatchObject({
+      kind: 'approval',
+      approvalKind: 'ask',
+      resolved: true,
+    })
+  })
+
+  it('appends streamed reasoning and text into single parts', () => {
+    let state = empty
+    for (const e of [
+      ev(11, 'reasoning', { content: 'thi' }),
+      ev(12, 'reasoning', { content: 'nk' }),
+      ev(13, 'chunk', { content: 'he' }),
+      ev(14, 'chunk', { content: 'llo' }),
+    ]) {
+      state = applyStreamEvent(state, e).state
+    }
+    expect(state.streaming?.parts).toEqual([
+      { kind: 'reasoning', text: 'think' },
+      { kind: 'text', text: 'hello' },
+    ])
+  })
+
+  // The response restreams from the start, so its text and thinking go; the
+  // tool the turn already ran is not part of what is being replayed.
+  it('retracts the in-flight text and thinking but keeps earlier tool calls', () => {
+    let state = empty
+    for (const e of [
+      ev(11, 'tool_start', { name: 'Bash', args: '{}' }),
+      ev(12, 'tool_end', { name: 'Bash', result: 'ok' }),
+      ev(13, 'reasoning', { content: 'think' }),
+      ev(14, 'chunk', { content: 'hello' }),
+      ev(15, 'retract'),
+    ]) {
+      state = applyStreamEvent(state, e).state
+    }
+    expect(state.streaming?.parts).toHaveLength(1)
+    expect(state.streaming?.parts?.[0]).toMatchObject({ kind: 'tool_call' })
+  })
+
+  // Retracting whatever is last would delete the tool card instead.
+  it('leaves a tool call alone when nothing was streamed after it', () => {
+    let state = empty
+    for (const e of [
+      ev(11, 'tool_start', { name: 'Bash', args: '{}' }),
+      ev(12, 'retract'),
+    ]) {
+      state = applyStreamEvent(state, e).state
+    }
+    expect(state.streaming?.parts).toHaveLength(1)
+  })
+
+  // The echo can arrive before the response that names the turn.
+  it('drops our own message echo matched by text when the turn id is not known yet', () => {
+    const sent = appendOwnMessage(empty, 'run the tests')
+    const after = applyStreamEvent(
+      sent,
+      ev(11, 'user_message', { content: 'run the tests', turnId: 't-9' }),
+      { ownTexts: new Set(['run the tests']) }
+    ).state
+    expect(after.messages).toHaveLength(1)
+  })
+})
+
+describe('live turn seeding', () => {
+  type Detail = Parameters<typeof initialTranscript>[0]
+  const runningDetail = (
+    history: PwCodeHistoryItem[],
+    status: Detail['status'] = 'running'
+  ): Detail => ({
+    status,
+    history,
+    lastSeq: 10,
+  })
+
+  it('continues an in-flight turn so its tool_end completes the open call', () => {
+    const state = initialTranscript(
+      runningDetail([
+        item('user', { text: 'build it' }),
+        item('tool_call', { toolName: 'Bash', toolArgs: '{"command":"make"}' }),
+      ])
+    )
+    // The open call must be on the streaming message, not stranded in history.
+    expect(state.messages).toHaveLength(1)
+    expect(state.streaming?.parts?.[0]).toMatchObject({
+      kind: 'tool_call',
+      status: 'running',
+    })
+
+    const after = applyStreamEvent(
+      state,
+      ev(11, 'tool_end', { name: 'Bash', result: 'ok' })
+    ).state
+    expect(after.streaming?.parts?.[0]).toMatchObject({
+      status: 'ok',
+      result: 'ok',
+    })
+  })
+
+  it('reports the fetched status until a turn is seen to end', () => {
+    // A turn that has produced no output yet seeds no streaming message.
+    const midTurn = initialTranscript(
+      runningDetail([item('user', { text: 'go' })])
+    )
+    expect(midTurn.streaming).toBeNull()
+    expect(liveSessionStatus('running', midTurn)).toBe('running')
+
+    const streaming = applyStreamEvent(
+      midTurn,
+      ev(11, 'chunk', { content: 'hi' })
+    ).state
+    expect(liveSessionStatus('running', streaming)).toBe('running')
+
+    const done = applyStreamEvent(streaming, ev(12, 'done')).state
+    expect(liveSessionStatus('running', done)).toBe('idle')
+
+    // Another window starting a turn is not the session going idle.
+    const reopened = applyStreamEvent(
+      done,
+      ev(13, 'user_message', { content: 'again' })
+    ).state
+    expect(liveSessionStatus('running', reopened)).toBe('running')
+  })
+
+  it('reads a pending approval as awaiting_approval and leaves live_elsewhere alone', () => {
+    const withApproval = applyStreamEvent(
+      initialTranscript(runningDetail([item('user', { text: 'rm' })])),
+      ev(11, 'approval_request', {
+        approval: {
+          id: 'ap1',
+          kind: 'confirm',
+          createdAt: '2026-09-09T00:00:00Z',
+          command: 'rm -rf build',
+        },
+      })
+    ).state
+    expect(liveSessionStatus('running', withApproval)).toBe('awaiting_approval')
+    expect(liveSessionStatus('live_elsewhere', withApproval)).toBe(
+      'live_elsewhere'
+    )
+  })
+})
+
+describe('turn timing', () => {
+  const at = (n: number) =>
+    `2026-09-22T10:00:${String(n).padStart(2, '0')}.000Z`
+  const clock = (n: number) => ({ now: () => at(n) })
+
+  it("takes the fetch's word for when a turn already running began", () => {
+    const running = initialTranscript({
+      status: 'running',
+      history: [item('user', { text: 'go' })],
+      turnStartedAt: at(5),
+    })
+    expect(running.turnStartedAt).toBe(at(5))
+
+    // A stale timestamp on an idle session dates nothing.
+    const idle = initialTranscript({
+      status: 'idle',
+      history: [item('user', { text: 'go' })],
+      turnStartedAt: at(5),
+    })
+    expect(idle.turnStartedAt).toBeNull()
+  })
+
+  it('dates a turn from the message that started it and clears it when the turn ends', () => {
+    let state = initialTranscript({ status: 'idle', history: [] })
+    state = applyStreamEvent(
+      state,
+      ev(1, 'user_message', { content: 'again' }),
+      clock(10)
+    ).state
+    expect(state.turnStartedAt).toBe(at(10))
+
+    // The first token keeps the message's time; it does not restart the clock.
+    state = applyStreamEvent(
+      state,
+      ev(2, 'chunk', { content: 'hi' }),
+      clock(12)
+    ).state
+    expect(state.turnStartedAt).toBe(at(10))
+
+    state = applyStreamEvent(state, ev(3, 'done'), clock(20)).state
+    expect(state.turnStartedAt).toBeNull()
+  })
+
+  it('dates a turn adopted from its first frame when no message announced it', () => {
+    const state = applyStreamEvent(
+      initialTranscript({ status: 'idle', history: [] }),
+      ev(1, 'tool_start', { name: 'Bash', args: '{}' }),
+      clock(30)
+    ).state
+    expect(state.turnStartedAt).toBe(at(30))
+  })
+
+  it('leaves a turn undated when the fetch did not know either', () => {
+    const state = initialTranscript({
+      status: 'running',
+      history: [item('user', { text: 'go' })],
+    })
+    expect(state.turnStartedAt).toBeNull()
+    // A frame mid-turn is not when the turn began.
+    const after = applyStreamEvent(
+      state,
+      ev(11, 'chunk', { content: 'hi' }),
+      clock(40)
+    ).state
+    expect(after.turnStartedAt).toBeNull()
+
+    // The next turn is dated from its own start.
+    const done = applyStreamEvent(after, ev(12, 'done'), clock(41)).state
+    const next = applyStreamEvent(
+      done,
+      ev(13, 'tool_start', { name: 'Bash', args: '{}' }),
+      clock(50)
+    ).state
+    expect(next.turnStartedAt).toBe(at(50))
+  })
+})
+
+describe('approval mapping', () => {
+  it('never offers the directory grant, because the daemon strips it remotely', () => {
+    const part = approvalToPart({
+      id: 'ap1',
+      kind: 'confirm',
+      createdAt: '2026-09-10T00:00:00Z',
+      command: 'rm -rf build',
+    })
+    expect(part.canAllowDirectory).toBe(false)
+    expect(part.approvalKind).toBe('confirm')
+  })
+
+  it('sends a confirm as allowed plus the deny message, without the directory grant', () => {
+    expect(
+      approvalAnswerBody({ kind: 'confirm', allowed: true, allowDir: true })
+    ).toEqual({ allowed: true })
+    expect(
+      approvalAnswerBody({
+        kind: 'confirm',
+        allowed: false,
+        denyMessage: 'not that one',
+      })
+    ).toEqual({ allowed: false, denyMessage: 'not that one' })
+  })
+
+  it('sends an ask answer as text, carrying chat only when set', () => {
+    expect(approvalAnswerBody({ kind: 'ask', text: 'B' })).toEqual({
+      text: 'B',
+    })
+    expect(approvalAnswerBody({ kind: 'ask', text: 'hm', chat: true })).toEqual(
+      { text: 'hm', chat: true }
+    )
+  })
+
+  it('resolves an approval that has already moved into history', () => {
+    const withApproval = applyStreamEvent(
+      {
+        messages: [],
+        streaming: null,
+        cursor: 0,
+        turnEnded: false,
+        queued: [],
+        steered: [],
+        notes: [],
+        turnStartedAt: null,
+      },
+      ev(1, 'approval_request', {
+        approval: {
+          id: 'ap1',
+          kind: 'confirm',
+          createdAt: '2026-09-10T00:00:00Z',
+          command: 'ls',
+        },
+      })
+    ).state
+    const finished = applyStreamEvent(withApproval, ev(2, 'done')).state
+    expect(finished.streaming).toBeNull()
+
+    const resolved = resolveApprovalEverywhere(finished, 'ap1')
+    expect(resolved.messages[0]?.parts?.[0]).toMatchObject({
+      kind: 'approval',
+      resolved: true,
+    })
+  })
+})
+
+describe('sending a message', () => {
+  const empty: TranscriptState = {
+    messages: [],
+    streaming: null,
+    cursor: 10,
+    turnEnded: false,
+    queued: [],
+    steered: [],
+    notes: [],
+    turnStartedAt: null,
+  }
+
+  it('shows the sent message once, dropping the daemon echo of our own turn', () => {
+    // The daemon broadcasts user_message to every watcher, including the sender.
+    const sent = appendOwnMessage(empty, 'run the tests')
+    expect(sent.messages).toHaveLength(1)
+    expect(sent.messages[0]).toMatchObject({
+      role: 'user',
+      content: 'run the tests',
+    })
+
+    const afterEcho = applyStreamEvent(
+      sent,
+      ev(11, 'user_message', { content: 'run the tests', turnId: 't-1' }),
+      { ownTurnIds: new Set(['t-1']) }
+    ).state
+    expect(afterEcho.messages).toHaveLength(1)
+  })
+
+  it('still shows a message another window sent', () => {
+    const state = applyStreamEvent(
+      empty,
+      ev(11, 'user_message', { content: 'from the terminal', turnId: 't-2' }),
+      { ownTurnIds: new Set(['t-1']) }
+    ).state
+    expect(state.messages).toHaveLength(1)
+    expect(state.messages[0]).toMatchObject({ content: 'from the terminal' })
+  })
+
+  it('shows an echo carrying no turn id, since it cannot be attributed', () => {
+    const state = applyStreamEvent(
+      empty,
+      ev(11, 'user_message', { content: 'untagged' }),
+      { ownTurnIds: new Set(['t-1']) }
+    ).state
+    expect(state.messages).toHaveLength(1)
+  })
+})
+
+describe('resumeCursor', () => {
+  // The daemon stamps an event before the agent records it, so a prompt sent
+  // with `create` is in neither the seeded history nor a replay past lastSeq.
+  it('resumes from the start when the seeded history is empty', () => {
+    expect(
+      resumeCursor({ history: [], lastSeq: 1789420264286084 } as never)
+    ).toBe(0)
+    expect(resumeCursor({ lastSeq: 42 } as never)).toBe(0)
+  })
+
+  it('resumes past what it seeded when there is history', () => {
+    expect(
+      resumeCursor({
+        history: [{ kind: 'user', text: 'hi' }],
+        lastSeq: 99,
+      } as never)
+    ).toBe(99)
+  })
+})
+
+describe('sending while a turn runs', () => {
+  it('queues the message behind the live turn instead of closing it', () => {
+    let state: TranscriptState = {
+      messages: [],
+      streaming: null,
+      cursor: 0,
+      turnEnded: false,
+      queued: [],
+      steered: [],
+      notes: [],
+      turnStartedAt: null,
+    }
+    state = applyStreamEvent(
+      state,
+      ev(1, 'tool_start', { name: 'Task', args: '{}' })
+    ).state
+    const sent = appendOwnMessage(state, 'continue', 'own-1')
+    expect(toolCalls(sent).map(p => p.status)).toEqual(['running'])
+    expect(sent.streaming).toBe(state.streaming)
+    expect(sent.queued.map(m => m.content)).toEqual(['continue'])
+    expect(sent.messages).toHaveLength(0)
+
+    const refused = dropMessage(sent, 'own-1')
+    expect(refused.queued).toHaveLength(0)
+
+    // Still waiting when the live turn ends: it joins when its own turn starts.
+    const ended = applyStreamEvent(sent, ev(2, 'done', {})).state
+    expect(ended.streaming).toBeNull()
+    expect(ended.queued.map(m => m.content)).toEqual(['continue'])
+    expect(ended.messages.map(m => m.role)).toEqual(['assistant'])
+
+    const started = applyStreamEvent(
+      ended,
+      ev(3, 'user_message', { content: 'continue', turnId: 't2' }),
+      { ownTurnIds: new Set(['t2']) }
+    ).state
+    expect(started.queued).toHaveLength(0)
+    expect(started.messages.map(m => m.id)).toEqual([
+      ended.messages[0]?.id,
+      'own-1',
+    ])
+  })
+})
+
+describe('messages sent while a turn runs', () => {
+  const idle: TranscriptState = {
+    messages: [],
+    streaming: null,
+    cursor: 0,
+    turnEnded: false,
+    queued: [],
+    steered: [],
+    notes: [],
+    turnStartedAt: null,
+  }
+  const run = (state: TranscriptState, events: PwCodeStreamEvent[]) =>
+    events.reduce(
+      (s, e) =>
+        applyStreamEvent(s, e, { ownTurnIds: new Set(['t2', 't3']) }).state,
+      state
+    )
+  const transcriptText = (state: TranscriptState) =>
+    state.messages.map(m =>
+      m.role === 'user'
+        ? `user:${m.content}`
+        : `assistant:${(m.parts ?? []).map(p => ('text' in p ? p.text : p.kind)).join('')}`
+    )
+
+  it('keeps queued turns waiting, in order, until each one starts', () => {
+    let state = run(idle, [ev(1, 'chunk', { content: 'one' })])
+    state = appendOwnMessage(state, 'second', 'own-2')
+    state = appendOwnMessage(state, 'third', 'own-3')
+    state = run(state, [
+      ev(2, 'done'),
+      ev(3, 'user_message', { content: 'second', turnId: 't2' }),
+      ev(4, 'chunk', { content: 'two' }),
+      ev(5, 'done'),
+    ])
+    expect(transcriptText(state)).toEqual([
+      'assistant:one',
+      'user:second',
+      'assistant:two',
+    ])
+    expect(state.queued.map(m => m.content)).toEqual(['third'])
+
+    state = run(state, [
+      ev(6, 'user_message', { content: 'third', turnId: 't3' }),
+    ])
+    expect(transcriptText(state).at(-1)).toBe('user:third')
+    expect(state.queued).toHaveLength(0)
+  })
+
+  it('forgets queued turns the daemon discarded on an interrupt', () => {
+    let state = run(idle, [ev(1, 'chunk', { content: 'one' })])
+    state = appendOwnMessage(state, 'second', 'own-2')
+    state = run(state, [
+      ev(2, 'notice', {
+        content: 'interrupted: discarded 1 queued message(s)',
+      }),
+      ev(3, 'error', { content: 'stream error: context canceled' }),
+    ])
+    expect(state.queued).toHaveLength(0)
+    expect(state.messages.some(m => m.content === 'second')).toBe(false)
+  })
+
+  it('places a steered message where the model next speaks after reading it', () => {
+    let state = run(idle, [ev(1, 'tool_start', { name: 'Bash', args: '{}' })])
+    state = appendSteeredMessage(state, 'also run the tests', 'own-1')
+    expect(pendingMessages(state).map(m => m.id)).toEqual(['own-1'])
+
+    state = run(state, [
+      ev(2, 'tool_end', { name: 'Bash', result: 'ok' }),
+      ev(3, 'user_note', { content: 'also run the tests' }),
+    ])
+    expect(state.steered).toHaveLength(0)
+    expect(state.notes.map(m => m.id)).toEqual(['own-1'])
+    expect(state.messages).toHaveLength(0)
+    expect(turnRunning(state)).toBe(true)
+
+    state = run(state, [ev(4, 'chunk', { content: 'running them' })])
+    expect(state.messages.map(m => m.role)).toEqual(['assistant', 'user'])
+    expect(state.messages[1]?.id).toBe('own-1')
+    expect(state.streaming?.parts).toEqual([
+      { kind: 'text', text: 'running them' },
+    ])
+    expect(pendingMessages(state)).toHaveLength(0)
+  })
+
+  it('keeps a note pending, and the turn running, past a tool the transcript hides', () => {
+    let state = run(idle, [ev(1, 'chunk', { content: 'working' })])
+    state = appendSteeredMessage(state, 'and the docs', 'own-1')
+    state = run(state, [
+      ev(2, 'user_note', { content: 'and the docs' }),
+      ev(3, 'tool_start', { name: 'TodoWrite', args: '{}' }),
+    ])
+    expect(turnRunning(state)).toBe(true)
+    expect(state.notes.map(m => m.id)).toEqual(['own-1'])
+
+    state = run(state, [ev(4, 'chunk', { content: 'on it' })])
+    expect(transcriptText(state)).toEqual([
+      'assistant:working',
+      'user:and the docs',
+    ])
+  })
+
+  it('places a queued message by the send it echoes, not the text echoed', () => {
+    let state = run(idle, [ev(1, 'chunk', { content: 'one' })])
+    state = appendOwnMessage(state, '/mcp__docs__search go', 'own-2')
+    state = run(state, [ev(2, 'done')])
+    state = applyStreamEvent(
+      state,
+      ev(3, 'user_message', {
+        content: 'Search the docs for go',
+        turnId: 't2',
+      }),
+      { ownTurnIds: new Set(['t2']), echoOf: 'own-2' }
+    ).state
+    expect(state.queued).toHaveLength(0)
+    expect(state.messages.map(m => m.id).at(-1)).toBe('own-2')
+  })
+
+  it('places a note taken during the final answer after that answer', () => {
+    const state = run(idle, [
+      ev(1, 'chunk', { content: 'first' }),
+      // Typed in the terminal, so there is no steered copy here.
+      ev(2, 'user_note', { content: 'and the docs' }),
+      ev(3, 'chunk', { content: 'got it' }),
+      ev(4, 'done'),
+    ])
+    expect(transcriptText(state)).toEqual([
+      'assistant:first',
+      'user:and the docs',
+      'assistant:got it',
+    ])
+  })
+
+  it('places steered text a daemon never reported once the turn ends cleanly', () => {
+    let state = run(idle, [ev(1, 'chunk', { content: 'working' })])
+    state = appendSteeredMessage(state, 'also the docs', 'own-1')
+    const stopped = run(state, [
+      ev(2, 'error', { content: 'stream error: context canceled' }),
+    ])
+    expect(stopped.steered.map(m => m.id)).toEqual(['own-1'])
+    const done = run(state, [ev(2, 'done')])
+    expect(transcriptText(done)).toEqual([
+      'assistant:working',
+      'user:also the docs',
+    ])
+    expect(done.steered).toHaveLength(0)
+  })
+
+  it('counts a turn that has been handed a note as running before it replies', () => {
+    const handed = run(idle, [
+      ev(1, 'user_message', { content: 'go' }),
+      ev(2, 'user_note', { content: 'left over from last turn' }),
+    ])
+    expect(handed.streaming).toBeNull()
+    expect(turnRunning(handed)).toBe(true)
+    expect(liveSessionStatus('idle', handed)).toBe('running')
+    const done = run(handed, [ev(3, 'done')])
+    expect(transcriptText(done)).toEqual([
+      'user:go',
+      'user:left over from last turn',
+    ])
+    expect(turnRunning(done)).toBe(false)
+  })
+})
+
+describe('goal events', () => {
+  const idle: TranscriptState = {
+    messages: [],
+    streaming: null,
+    cursor: 0,
+    turnEnded: true,
+    queued: [],
+    steered: [],
+    notes: [],
+    turnStartedAt: null,
+  }
+
+  it('files a step between turns on its own, without opening a turn', () => {
+    const { state } = applyStreamEvent(
+      idle,
+      ev(1, 'goal', {
+        goalProgress: {
+          outcome: 'achieved',
+          turns: 2,
+          elapsedMs: 90_000,
+          tokens: 512,
+        },
+      })
+    )
+    expect(state.streaming).toBeNull()
+    expect(state.messages.at(-1)?.parts).toEqual([
+      {
+        kind: 'notice',
+        text: '✓ Goal achieved (1m30s · 2 turns · 512 tokens)',
+      },
+    ])
+    expect(liveSessionStatus('idle', state)).toBe('idle')
+  })
+
+  it('adds a step to the turn it arrives in, and ignores a quiet stop', () => {
+    let state = applyStreamEvent(
+      idle,
+      ev(1, 'chunk', { content: 'working' })
+    ).state
+    state = applyStreamEvent(
+      state,
+      ev(2, 'goal', { goalProgress: { turns: 1 } })
+    ).state
+    expect(state.streaming?.parts?.at(-1)).toEqual({
+      kind: 'notice',
+      text: 'Goal not yet met… continuing',
+    })
+    const quiet = applyStreamEvent(
+      state,
+      ev(3, 'goal', { goalProgress: { outcome: 'stopped' } })
+    ).state
+    expect(quiet.streaming?.parts).toEqual(state.streaming?.parts)
+  })
+})
+
+describe('a cleared session', () => {
+  const fresh: TranscriptState = {
+    messages: [],
+    streaming: null,
+    cursor: 0,
+    turnEnded: true,
+    queued: [],
+    steered: [],
+    notes: [],
+    turnStartedAt: null,
+  }
+
+  it('drops the conversation it replaced, replayed ahead of the frame naming it', () => {
+    const opts = { sessionId: 'new' }
+    let state = fresh
+    for (const e of [
+      ev(1, 'user_message', { content: 'old prompt' }),
+      ev(2, 'chunk', { content: 'old reply' }),
+      ev(3, 'done'),
+    ]) {
+      state = applyStreamEvent(state, e, opts).state
+    }
+    const cleared = applyStreamEvent(
+      state,
+      ev(4, 'cleared', { newId: 'new' }),
+      opts
+    )
+    expect(cleared.state.messages).toEqual([])
+    expect(cleared.state.cursor).toBe(4)
+    expect(cleared.effects).toEqual([])
+
+    const next = applyStreamEvent(
+      cleared.state,
+      ev(5, 'user_message', { content: 'hi' }),
+      opts
+    )
+    expect(next.state.messages.map(m => m.content)).toEqual(['hi'])
+  })
+
+  it('still follows a clear that moves the page to another session', () => {
+    const { effects } = applyStreamEvent(
+      fresh,
+      ev(1, 'cleared', { newId: 'other' }),
+      {
+        sessionId: 'old',
+      }
+    )
+    expect(effects).toEqual([{ type: 'cleared', newId: 'other' }])
+  })
+})
+
+describe('replayed clears', () => {
+  it('does not follow a clear that predates the session on screen', () => {
+    const seeded: TranscriptState = {
+      messages: [],
+      streaming: null,
+      cursor: 0,
+      turnEnded: true,
+      queued: [],
+      steered: [],
+      notes: [],
+      turnStartedAt: null,
+      seededSeq: 40,
+    }
+    const opts = { sessionId: 'third' }
+    // Replayed: the clear into the second session, then the clear into this one.
+    const older = applyStreamEvent(
+      seeded,
+      ev(10, 'cleared', { newId: 'second' }),
+      opts
+    )
+    expect(older.effects).toEqual([])
+    const own = applyStreamEvent(
+      older.state,
+      ev(30, 'cleared', { newId: 'third' }),
+      opts
+    )
+    expect(own.effects).toEqual([])
+    // A clear after the page loaded still moves it along.
+    const later = applyStreamEvent(
+      own.state,
+      ev(41, 'cleared', { newId: 'fourth' }),
+      opts
+    )
+    expect(later.effects).toEqual([{ type: 'cleared', newId: 'fourth' }])
+  })
+})

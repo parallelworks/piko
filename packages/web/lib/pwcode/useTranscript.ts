@@ -1,0 +1,281 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  appendOwnMessage,
+  appendSteeredMessage,
+  applyStreamEvent,
+  dropMessage,
+  initialTranscript,
+  markQueued,
+  pendingMessages,
+  resolveApprovalEverywhere,
+  type StreamEffect,
+  type TranscriptState,
+  turnRunning,
+} from './transcript'
+import type { PwCodeSessionDetail, PwCodeStreamEvent } from './types'
+
+export type PwCodeSendResult =
+  | { turnId?: string | undefined; queued?: boolean | undefined }
+  | { error: string }
+
+export type PwCodeSteerResult = { delivered: boolean } | { error: string }
+
+interface Unechoed {
+  text: string
+  turnId?: string
+  /** Steered into the running turn; its echo is the user_note, not a turn. */
+  steered?: boolean
+}
+
+// Bounds the frames kept for re-applying over a refetch; a turn's frames
+// between two snapshots stay far below it.
+const MAX_REPLAY_FRAMES = 5000
+
+/** Matches the way the echo is recognised: by turn once the send has named it,
+ *  by text before then. */
+function echoedSend(
+  unechoed: Map<string, Unechoed>,
+  ev: PwCodeStreamEvent
+): string | undefined {
+  if (ev.type !== 'user_message' && ev.type !== 'user_note') {
+    return undefined
+  }
+  const steered = ev.type === 'user_note'
+  for (const [localId, sent] of unechoed) {
+    if (!!sent.steered !== steered) {
+      continue
+    }
+    const echoed = sent.turnId
+      ? sent.turnId === ev.turnId
+      : sent.text === ev.content
+    if (echoed) {
+      return localId
+    }
+  }
+  return undefined
+}
+
+/** Discarded, or placed by an older daemon's turn end: no echo is coming. */
+function forgetSettled(
+  unechoed: Map<string, Unechoed>,
+  before: TranscriptState,
+  after: TranscriptState
+) {
+  const count = (s: TranscriptState) =>
+    s.notes.length + s.steered.length + s.queued.length
+  if (count(after) >= count(before)) {
+    return
+  }
+  const still = new Set(pendingMessages(after).map(m => m.id))
+  for (const m of pendingMessages(before)) {
+    if (!still.has(m.id)) {
+      unechoed.delete(m.id)
+    }
+  }
+}
+
+/** Holds the live transcript for one session. The host still owns the socket
+ *  and the fetch: it feeds events to `onEvent` and posts through `send`. */
+export function usePwCodeTranscript({
+  sessionId,
+  detail,
+  send,
+  steer,
+  onEffect,
+}: {
+  /** The session shown, so frames from the conversation it cleared are dropped. */
+  sessionId?: string | undefined
+  detail: PwCodeSessionDetail | undefined
+  send: (text: string) => Promise<PwCodeSendResult>
+  /** Hands text to the running turn, as typing into a busy terminal does. */
+  steer?: (text: string) => Promise<PwCodeSteerResult>
+  onEffect: (effect: StreamEffect) => void
+}): {
+  transcript: TranscriptState | null
+  sending: boolean
+  onEvent: (ev: PwCodeStreamEvent) => void
+  /** Resolves to the refusal, or null once accepted; `steer: false` queues it. */
+  sendMessage: (
+    text: string,
+    options?: { steer?: boolean }
+  ) => Promise<string | null>
+  resolveApproval: (approvalId: string) => void
+  /** Where a reconnect resumes from: the last seq applied, read outside render. */
+  cursor: () => number
+} {
+  const [transcript, setTranscript] = useState<TranscriptState | null>(null)
+  // The socket handler reads the ref outside React's render.
+  const transcriptRef = useRef<TranscriptState | null>(null)
+  const [sending, setSending] = useState(false)
+  // The daemon echoes our own send back, and the echo can beat the response
+  // that names the turn, so the text is remembered as well as the id.
+  const ownTurnIds = useRef<Set<string>>(new Set())
+  const ownTexts = useRef<Set<string>>(new Set())
+  const ownSeq = useRef(0)
+  // Sends the daemon has not echoed yet, and frames applied since the last
+  // snapshot: a refetch answered mid-turn predates both, so seeding from it
+  // alone would erase the message just sent and whatever streamed after it.
+  const unechoed = useRef<Map<string, Unechoed>>(new Map())
+  const appliedSinceSeed = useRef<PwCodeStreamEvent[]>([])
+  const sendRef = useRef(send)
+  const steerRef = useRef(steer)
+  const onEffectRef = useRef(onEffect)
+  sendRef.current = send
+  steerRef.current = steer
+  onEffectRef.current = onEffect
+
+  useEffect(() => {
+    if (!detail) {
+      return
+    }
+    let next = initialTranscript(detail)
+    // A snapshot without a lastSeq is the transcript on disk, which the socket
+    // cannot be ahead of.
+    const { lastSeq } = detail
+    const replay =
+      lastSeq === undefined
+        ? []
+        : appliedSinceSeed.current.filter(ev => ev.seq > lastSeq)
+    appliedSinceSeed.current = replay
+    for (const ev of replay) {
+      // Replayed without the own-message sets: the seed has no optimistic copy
+      // for an echo to stand in for.
+      next = applyStreamEvent(next, ev).state
+    }
+    for (const [localId, { text, steered }] of unechoed.current) {
+      next = steered
+        ? appendSteeredMessage(next, text, localId)
+        : appendOwnMessage(next, text, localId)
+    }
+    // A refetch can report a lastSeq behind frames already applied; resuming
+    // from it would replay them.
+    const cursor = Math.max(next.cursor, transcriptRef.current?.cursor ?? 0)
+    next = cursor === next.cursor ? next : { ...next, cursor }
+    transcriptRef.current = next
+    setTranscript(next)
+  }, [detail])
+
+  const apply = useCallback(
+    (change: (state: TranscriptState) => TranscriptState) => {
+      const current = transcriptRef.current
+      if (!current) {
+        return
+      }
+      const next = change(current)
+      transcriptRef.current = next
+      setTranscript(next)
+    },
+    []
+  )
+
+  const onEvent = useCallback(
+    (ev: PwCodeStreamEvent) => {
+      const current = transcriptRef.current
+      if (!current) {
+        return
+      }
+      const echoOf = echoedSend(unechoed.current, ev)
+      const { state, effects } = applyStreamEvent(current, ev, {
+        ownTurnIds: ownTurnIds.current,
+        ownTexts: ownTexts.current,
+        sessionId,
+        echoOf,
+      })
+      if (ev.type === 'replay_truncated') {
+        appliedSinceSeed.current = []
+      } else if (state.cursor > current.cursor) {
+        appliedSinceSeed.current.push(ev)
+        if (appliedSinceSeed.current.length > MAX_REPLAY_FRAMES) {
+          appliedSinceSeed.current.shift()
+        }
+        if (echoOf) {
+          unechoed.current.delete(echoOf)
+        }
+        forgetSettled(unechoed.current, current, state)
+      }
+      apply(() => state)
+      for (const effect of effects) {
+        onEffectRef.current(effect)
+      }
+    },
+    [apply, sessionId]
+  )
+
+  /** True once the running turn took the text. Commands and shell escapes
+   *  change what the next turn runs, so like the TUI they wait for it. */
+  const trySteer = useCallback(
+    async (text: string) => {
+      const steerTo = steerRef.current
+      if (
+        !steerTo ||
+        !turnRunning(transcriptRef.current) ||
+        /^[/!]/.test(text.trimStart())
+      ) {
+        return false
+      }
+      ownSeq.current += 1
+      const localId = `own-${ownSeq.current}`
+      unechoed.current.set(localId, { text, steered: true })
+      apply(state => appendSteeredMessage(state, text, localId))
+      const result = await steerTo(text)
+      if ('delivered' in result && result.delivered) {
+        return true
+      }
+      // No turn took it (it ended, or the daemon predates steering): it runs
+      // as a turn of its own instead.
+      unechoed.current.delete(localId)
+      apply(state => dropMessage(state, localId))
+      return false
+    },
+    [apply]
+  )
+
+  const sendMessage = useCallback(
+    async (text: string, options: { steer?: boolean } = {}) => {
+      setSending(true)
+      if (options.steer !== false && (await trySteer(text))) {
+        setSending(false)
+        return null
+      }
+      ownTexts.current.add(text)
+      ownSeq.current += 1
+      const localId = `own-${ownSeq.current}`
+      unechoed.current.set(localId, { text })
+      apply(state => appendOwnMessage(state, text, localId))
+      const result = await sendRef.current(text)
+      setSending(false)
+      if ('error' in result) {
+        // No echo is coming, and the text left in the set would swallow the
+        // echo of the same words typed later in the terminal.
+        ownTexts.current.delete(text)
+        unechoed.current.delete(localId)
+        apply(state => dropMessage(state, localId))
+        return result.error
+      }
+      // An echo that beat this response already placed the message.
+      if (result.queued && unechoed.current.has(localId)) {
+        apply(state => markQueued(state, localId))
+      }
+      if (result.turnId) {
+        ownTurnIds.current.add(result.turnId)
+        ownTexts.current.delete(text)
+        const pending = unechoed.current.get(localId)
+        if (pending) {
+          pending.turnId = result.turnId
+        }
+      }
+      return null
+    },
+    [apply, trySteer]
+  )
+
+  const resolveApproval = useCallback(
+    (approvalId: string) =>
+      apply(state => resolveApprovalEverywhere(state, approvalId)),
+    [apply]
+  )
+
+  const cursor = useCallback(() => transcriptRef.current?.cursor ?? 0, [])
+
+  return { transcript, sending, onEvent, sendMessage, resolveApproval, cursor }
+}

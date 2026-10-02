@@ -1,0 +1,945 @@
+// Maps what a pw code daemon serves, its replayed history and its live event
+// stream, onto chat messages and parts. Pure: the host owns the socket and the
+// fetch, and usePwCodeTranscript holds the React state these reduce into.
+import {
+  applyPartDelta,
+  type ApprovalAnswerValue,
+  type ApprovalPart,
+  askQuestionFromArgs,
+  type ChatMessage,
+  classifyPseudoUserMessage,
+  compactCount,
+  finalizeParts,
+  firstNonEmptyLine,
+  formatElapsed,
+  hiddenTranscriptTool,
+  INTERRUPTED_NOTICE,
+  interruptionNotice,
+  type MessagePart,
+  parseSubagentNotice,
+  planFromArgs,
+  resultFailed,
+  subagentDeliveryLine,
+  taskCallFromArgs,
+} from '@parallelworks/ui/ai'
+import { DateTime } from 'luxon'
+import type {
+  PwCodeApprovalAnswer,
+  PwCodeApprovalRequest,
+  PwCodeHistoryItem,
+  PwCodeSessionDetail,
+  PwCodeSessionState,
+  PwCodeSessionStatus,
+  PwCodeGoalProgress,
+  PwCodeStreamEvent,
+} from './types'
+
+export interface TranscriptState {
+  messages: ChatMessage[]
+  streaming: ChatMessage | null
+  cursor: number
+  // Until a turn is seen to end, the fetched status is the only word on liveness.
+  turnEnded: boolean
+  // Own messages the daemon holds as turns of their own; each joins the
+  // transcript when the turn it runs as starts.
+  queued: ChatMessage[]
+  // Own messages steered into the running turn that the model has not been
+  // handed yet.
+  steered: ChatMessage[]
+  // Steered messages the model has been handed; they join the transcript where
+  // it next speaks, so the reply in flight is not split mid-sentence.
+  notes: ChatMessage[]
+  // When the running turn began: the fetch's word for a turn already in flight,
+  // otherwise the frame that opened it. Null while nothing runs or nobody knows.
+  turnStartedAt: string | null
+  // The feed position the fetch reported; frames at or before it happened
+  // before this transcript was loaded.
+  seededSeq?: number
+}
+
+export type StreamEffect =
+  | { type: 'refetch' }
+  | { type: 'cleared'; newId: string }
+  | { type: 'state'; state: PwCodeSessionState }
+  | { type: 'notice'; text: string; warn: boolean }
+
+const MAIN_SESSION_AUTHOR = { id: 'main', username: 'main session' }
+
+let synthCounter = 0
+function synthId(prefix: string): string {
+  synthCounter += 1
+  return `${prefix}-${synthCounter}`
+}
+
+function userMessage(
+  text: string,
+  fromMain: boolean,
+  id?: string
+): ChatMessage {
+  const pseudo = classifyPseudoUserMessage('user', text)
+  return {
+    id: id ?? synthId('u'),
+    role: 'user',
+    content: text,
+    ...(pseudo ? { pseudo } : {}),
+    ...(fromMain ? { author: MAIN_SESSION_AUTHOR } : {}),
+  }
+}
+
+function assistantMessage(parts: MessagePart[] = [], id?: string): ChatMessage {
+  return { id: id ?? synthId('a'), role: 'assistant', parts }
+}
+
+/** The daemon pairs results to calls positionally; the wire carries no ids. */
+function completeOldestRunning(
+  parts: MessagePart[],
+  result: string
+): MessagePart[] {
+  const idx = parts.findIndex(
+    p => p.kind === 'tool_call' && p.status === 'running'
+  )
+  if (idx === -1) {
+    return parts
+  }
+  return parts.map((p, i) =>
+    i === idx && p.kind === 'tool_call'
+      ? {
+          ...p,
+          status: resultFailed(p.name, result)
+            ? ('error' as const)
+            : ('ok' as const),
+          result,
+        }
+      : p
+  )
+}
+
+export function approvalToPart(req: PwCodeApprovalRequest): ApprovalPart {
+  return {
+    kind: 'approval',
+    id: req.id,
+    approvalKind: req.kind,
+    ...(req.command !== undefined ? { command: req.command } : {}),
+    ...(req.reason !== undefined ? { reason: req.reason } : {}),
+    ...(req.agent !== undefined ? { agent: req.agent } : {}),
+    ...(req.mode !== undefined ? { mode: req.mode } : {}),
+    ...(req.question !== undefined ? { question: req.question } : {}),
+    ...(req.header !== undefined ? { header: req.header } : {}),
+    ...(req.multiSelect !== undefined ? { multiSelect: req.multiSelect } : {}),
+    ...(req.options !== undefined && req.options !== null
+      ? {
+          options: req.options.map(o => ({
+            label: o.label,
+            ...(o.description !== undefined
+              ? { description: o.description }
+              : {}),
+          })),
+        }
+      : {}),
+    ...(req.plan !== undefined ? { plan: req.plan } : {}),
+    // The daemon clears AllowDir for answers arriving over the tunnel.
+    canAllowDirectory: false,
+  }
+}
+
+export function approvalAnswerBody(
+  answer: ApprovalAnswerValue
+): PwCodeApprovalAnswer {
+  if (answer.kind === 'confirm') {
+    return {
+      allowed: answer.allowed,
+      ...(answer.denyMessage !== undefined
+        ? { denyMessage: answer.denyMessage }
+        : {}),
+    }
+  }
+  return {
+    text: answer.text,
+    ...(answer.chat !== undefined ? { chat: answer.chat } : {}),
+  }
+}
+
+/** Ids come from the item's position, so a refetch keeps message identity and
+ *  React does not remount (and collapse) the whole transcript. */
+export function historyToMessages(
+  history: PwCodeHistoryItem[],
+  options: { finalizeOpen?: boolean } = {}
+): ChatMessage[] {
+  const finalizeOpen = options.finalizeOpen ?? true
+  const messages: ChatMessage[] = []
+  let current: ChatMessage | null = null
+  const flush = (finalize: boolean) => {
+    if (current) {
+      if (finalize) {
+        current = { ...current, parts: finalizeParts(current.parts ?? []) }
+      }
+      messages.push(current)
+      current = null
+    }
+  }
+  const open = (index: number) => {
+    if (!current) {
+      current = assistantMessage([], `h-a-${index}`)
+    }
+    return current
+  }
+  const append = (part: MessagePart, index: number) => {
+    const message = open(index)
+    current = { ...message, parts: [...(message.parts ?? []), part] }
+  }
+
+  // Results pair to calls in order, and a call the transcript does not draw
+  // still takes a slot, or the next result would land on the wrong block.
+  const pending: PendingCall[] = []
+  const settle = (call: PendingCall, result: string) => {
+    const message = open(-1)
+    current = {
+      ...message,
+      parts: settleCall(message.parts ?? [], call, result),
+    }
+  }
+
+  history.forEach((item, index) => {
+    switch (item.kind) {
+      case 'user':
+        flush(true)
+        messages.push(
+          userMessage(item.text ?? '', item.fromMain ?? false, `h-u-${index}`)
+        )
+        return
+      case 'assistant': {
+        const interrupted = interruptionNotice(item.text ?? '')
+        append(
+          interrupted
+            ? { kind: 'notice', text: interrupted }
+            : { kind: 'text', text: item.text ?? '' },
+          index
+        )
+        return
+      }
+      case 'thinking':
+        append({ kind: 'reasoning', text: item.text ?? '' }, index)
+        return
+      case 'tool_call': {
+        const name = item.toolName ?? ''
+        const args = item.toolArgs ?? ''
+        const id = `h-${index}`
+        if (name === 'Task') {
+          const { description, agentType } = taskCallFromArgs(args)
+          append(
+            {
+              kind: 'subagent',
+              id,
+              status: 'running',
+              description,
+              ...(agentType ? { agentType } : {}),
+            },
+            index
+          )
+          pending.push({ kind: 'subagent', id })
+          return
+        }
+        if (name === 'AskUserQuestion') {
+          append(
+            {
+              kind: 'approval',
+              id,
+              approvalKind: 'ask',
+              question: askQuestionFromArgs(args),
+              canAllowDirectory: false,
+            },
+            index
+          )
+          pending.push({ kind: 'ask', id })
+          return
+        }
+        if (name === 'ExitPlanMode') {
+          append({ kind: 'text', text: planFromArgs(args) }, index)
+          pending.push({ kind: 'hidden' })
+          return
+        }
+        if (hiddenTranscriptTool(name)) {
+          pending.push({ kind: 'hidden' })
+          return
+        }
+        append({ kind: 'tool_call', id, name, args, status: 'running' }, index)
+        pending.push({ kind: 'tool' })
+        return
+      }
+      case 'tool_result': {
+        const call = pending.shift()
+        if (call) {
+          settle(call, item.text ?? '')
+        }
+        return
+      }
+      case 'plan_view':
+        append(
+          { kind: 'text', text: item.planBody || (item.text ?? '') },
+          index
+        )
+        return
+      case 'notice': {
+        const text = item.text ?? ''
+        const delivery = parseSubagentNotice(text)
+        if (delivery?.silent) {
+          return
+        }
+        append(
+          delivery
+            ? {
+                kind: 'notice',
+                text: subagentDeliveryLine(delivery),
+                ...(delivery.body ? { detail: delivery.body } : {}),
+              }
+            : { kind: 'notice', text },
+          index
+        )
+        return
+      }
+      case 'goal_view':
+        append({ kind: 'notice', text: item.text ?? '' }, index)
+        return
+      case 'goal_progress': {
+        const text = goalProgressNotice(parseGoalProgress(item.text))
+        if (text) {
+          append({ kind: 'notice', text }, index)
+        }
+        return
+      }
+      default:
+        return
+    }
+  })
+  flush(finalizeOpen)
+  return messages
+}
+
+type PendingCall =
+  | { kind: 'tool' }
+  | { kind: 'hidden' }
+  | { kind: 'subagent'; id: string }
+  | { kind: 'ask'; id: string }
+
+const BACKGROUND_STARTED_PREFIX = 'Started background subagent'
+
+function settleCall(
+  parts: MessagePart[],
+  call: PendingCall,
+  result: string
+): MessagePart[] {
+  switch (call.kind) {
+    case 'tool':
+      return completeOldestRunning(parts, result)
+    case 'subagent':
+      return parts.map(p =>
+        p.kind === 'subagent' && p.id === call.id
+          ? {
+              ...p,
+              status: resultFailed('Task', result)
+                ? ('failed' as const)
+                : ('done' as const),
+              ...(result.startsWith(BACKGROUND_STARTED_PREFIX)
+                ? { background: true }
+                : {}),
+              summary: firstNonEmptyLine(result, 60),
+            }
+          : p
+      )
+    case 'ask':
+      return parts.map(p =>
+        p.kind === 'approval' && p.id === call.id
+          ? { ...p, resolved: true, answer: result.trim() }
+          : p
+      )
+    default:
+      return parts
+  }
+}
+
+/** A session with no history resumes from the start: the daemon stamps a seq
+ *  before the agent records it, so a prompt sent with `create` falls in that
+ *  window, and replaying a session that seeded nothing can duplicate nothing. */
+export function resumeCursor(detail: PwCodeSessionDetail): number {
+  return detail.history?.length ? (detail.lastSeq ?? 0) : 0
+}
+
+export function initialTranscript(
+  detail: PwCodeSessionDetail
+): TranscriptState {
+  const running =
+    detail.status === 'running' || detail.status === 'awaiting_approval'
+  const messages = historyToMessages(detail.history ?? [], {
+    finalizeOpen: !running,
+  })
+  let streaming: ChatMessage | null = null
+  // A turn in flight keeps its history-seeded parts so open calls can complete.
+  const last = messages[messages.length - 1]
+  if (running && last && last.role === 'assistant') {
+    streaming = last
+    messages.pop()
+  }
+  if (detail.approvals && detail.approvals.length > 0) {
+    const approvals = detail.approvals.map(approvalToPart)
+    streaming = streaming
+      ? { ...streaming, parts: [...(streaming.parts ?? []), ...approvals] }
+      : assistantMessage(approvals)
+  }
+  return {
+    messages,
+    streaming,
+    cursor: resumeCursor(detail),
+    turnEnded: !running,
+    queued: [],
+    steered: [],
+    notes: [],
+    turnStartedAt: running ? (detail.turnStartedAt ?? null) : null,
+    seededSeq: detail.lastSeq ?? 0,
+  }
+}
+
+/** Status as the live feed shows it; `detail.status` is only the fetch moment. */
+export function liveSessionStatus(
+  status: PwCodeSessionStatus,
+  transcript: TranscriptState | null
+): PwCodeSessionStatus {
+  if (status === 'live_elsewhere' || !transcript) {
+    return status
+  }
+  const parts = transcript.streaming?.parts ?? []
+  if (parts.some(p => p.kind === 'approval' && !p.resolved)) {
+    return 'awaiting_approval'
+  }
+  if (turnRunning(transcript)) {
+    return 'running'
+  }
+  return transcript.turnEnded ? 'idle' : status
+}
+
+function newestRunningToolId(
+  parts: MessagePart[],
+  name: string | undefined
+): string | null {
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const p = parts[i]
+    if (
+      p !== undefined &&
+      p.kind === 'tool_call' &&
+      p.status === 'running' &&
+      (name === undefined || p.name === name)
+    ) {
+      return p.id
+    }
+  }
+  return null
+}
+
+function appendText(
+  parts: MessagePart[],
+  kind: 'text' | 'reasoning',
+  text: string
+): MessagePart[] {
+  const last = parts[parts.length - 1]
+  if (last && last.kind === kind) {
+    return [...parts.slice(0, -1), { ...last, text: last.text + text }]
+  }
+  return [...parts, { kind, text }]
+}
+
+export function resolveApprovalEverywhere(
+  state: TranscriptState,
+  id: string
+): TranscriptState {
+  const resolve = (m: ChatMessage): ChatMessage =>
+    m.parts?.some(p => p.kind === 'approval' && p.id === id)
+      ? {
+          ...m,
+          parts: applyPartDelta(m.parts ?? [], {
+            type: 'approval_resolved',
+            id,
+          }),
+        }
+      : m
+  return {
+    ...state,
+    messages: state.messages.map(resolve),
+    streaming: state.streaming ? resolve(state.streaming) : null,
+  }
+}
+
+/** The daemon queues a message sent mid-turn rather than cutting the turn
+ *  short, so the page must not close the turn either: its open tool calls
+ *  would read as interrupted while they are still running. */
+export function appendOwnMessage(
+  state: TranscriptState,
+  text: string,
+  id?: string
+): TranscriptState {
+  const message = userMessage(text, false, id)
+  if (turnRunning(state)) {
+    return { ...state, queued: [...state.queued, message] }
+  }
+  return {
+    ...state,
+    messages: [...state.messages, message],
+    turnEnded: false,
+  }
+}
+
+/** Held apart until the daemon reports the model was handed it. */
+export function appendSteeredMessage(
+  state: TranscriptState,
+  text: string,
+  id?: string
+): TranscriptState {
+  return { ...state, steered: [...state.steered, userMessage(text, false, id)] }
+}
+
+/** The daemon queued a message this page had shown as sent, because the turn
+ *  ahead of it had not reached the page yet. */
+export function markQueued(
+  state: TranscriptState,
+  id: string
+): TranscriptState {
+  const message = state.messages.find(m => m.id === id)
+  if (!message) {
+    return state
+  }
+  return {
+    ...state,
+    messages: state.messages.filter(m => m.id !== id),
+    queued: [...state.queued, message],
+  }
+}
+
+/** Left in place, a message the machine refused reads as one the session received. */
+export function dropMessage(
+  state: TranscriptState,
+  id: string
+): TranscriptState {
+  return {
+    ...state,
+    messages: state.messages.filter(m => m.id !== id),
+    queued: state.queued.filter(m => m.id !== id),
+    steered: state.steered.filter(m => m.id !== id),
+  }
+}
+
+/** Everything sent that the transcript has not placed yet, in the order it
+ *  will be read: handed to the model, then steered, then turns of their own. */
+export function pendingMessages(state: TranscriptState): ChatMessage[] {
+  return [...state.notes, ...state.steered, ...state.queued]
+}
+
+/** A running turn with nothing streamed since a note was handed over has no
+ *  streaming message, and is still running. */
+export function turnRunning(state: TranscriptState | null): boolean {
+  return (
+    !!state &&
+    (!!state.streaming || (!state.turnEnded && state.notes.length > 0))
+  )
+}
+
+/** Mirrors the TUI: the in-flight text and thinking go, not whatever part
+ *  happens to be last, which can be a tool card. */
+function retractStreamingText(parts: MessagePart[]): MessagePart[] {
+  let end = parts.length
+  while (end > 0) {
+    const part = parts[end - 1]
+    if (!part || (part.kind !== 'text' && part.kind !== 'reasoning')) {
+      break
+    }
+    end -= 1
+  }
+  return parts.slice(0, end)
+}
+
+/** Daemons before the interrupted flag close a stopped turn with the
+ *  cancelled context's error. */
+function stoppedTurn(ev: PwCodeStreamEvent): boolean {
+  return !!ev.interrupted || /context canceled$/.test(ev.content ?? '')
+}
+
+function applyPartEvent(
+  parts: MessagePart[],
+  ev: PwCodeStreamEvent
+): MessagePart[] | null {
+  switch (ev.type) {
+    case 'chunk':
+      return appendText(parts, 'text', ev.content ?? '')
+    case 'reasoning':
+      return appendText(parts, 'reasoning', ev.content ?? '')
+    case 'retract':
+      return retractStreamingText(parts)
+    case 'tool_start':
+      if (hiddenTranscriptTool(ev.name ?? '')) {
+        return parts
+      }
+      return applyPartDelta(parts, {
+        type: 'tool_start',
+        id: String(ev.seq),
+        name: ev.name ?? '',
+        args: ev.args ?? '',
+        ...(ev.startLine !== undefined ? { startLine: ev.startLine } : {}),
+      })
+    case 'tool_update': {
+      const id = newestRunningToolId(parts, ev.name)
+      return id === null
+        ? parts
+        : applyPartDelta(parts, {
+            type: 'tool_update',
+            id,
+            args: ev.args ?? '',
+          })
+    }
+    case 'tool_end': {
+      const id = newestRunningToolId(parts, ev.name)
+      return id === null
+        ? parts
+        : applyPartDelta(parts, {
+            type: 'tool_end',
+            id,
+            result: ev.result ?? '',
+            ...(ev.isError !== undefined ? { isError: ev.isError } : {}),
+          })
+    }
+    case 'subagent_start':
+      return applyPartDelta(parts, {
+        type: 'subagent_start',
+        id: ev.id ?? String(ev.seq),
+        ...(ev.agentType !== undefined ? { agentType: ev.agentType } : {}),
+        ...(ev.color !== undefined ? { color: ev.color } : {}),
+        ...(ev.background !== undefined ? { background: ev.background } : {}),
+        ...(ev.name !== undefined ? { description: ev.name } : {}),
+      })
+    case 'subagent_action':
+      return applyPartDelta(parts, {
+        type: 'subagent_action',
+        id: ev.id ?? '',
+        action: ev.content ?? '',
+      })
+    case 'subagent_end':
+    case 'subagent_delivered':
+      return applyPartDelta(parts, {
+        type: 'subagent_end',
+        id: ev.id ?? '',
+        ok: !ev.isError,
+        ...(ev.result !== undefined ? { summary: ev.result } : {}),
+        ...(ev.type === 'subagent_delivered' && ev.content
+          ? { report: ev.content }
+          : {}),
+      })
+    case 'notice':
+    case 'warning':
+      return applyPartDelta(parts, { type: ev.type, text: ev.content ?? '' })
+    case 'error':
+      return [
+        ...parts,
+        stoppedTurn(ev)
+          ? { kind: 'notice', text: INTERRUPTED_NOTICE }
+          : { kind: 'error', text: ev.content ?? '' },
+      ]
+    case 'approval_request':
+      return ev.approval
+        ? applyPartDelta(parts, {
+            type: 'approval_request',
+            approval: approvalToPart(ev.approval),
+          })
+        : parts
+    default:
+      return null
+  }
+}
+
+function controlEffects(ev: PwCodeStreamEvent): StreamEffect[] {
+  switch (ev.type) {
+    case 'state':
+      return ev.state ? [{ type: 'state', state: ev.state }] : []
+    case 'cleared':
+      return ev.newId ? [{ type: 'cleared', newId: ev.newId }] : []
+    case 'history_changed':
+      return [{ type: 'refetch' }]
+    default:
+      return []
+  }
+}
+
+function parseGoalProgress(
+  text: string | undefined
+): PwCodeGoalProgress | null {
+  try {
+    return JSON.parse(text ?? '') as PwCodeGoalProgress
+  } catch {
+    return null
+  }
+}
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? '' : 's'}`
+}
+
+/** A /goal loop step in the terminal's words. A loop stopped with nothing to
+ *  report files nothing there, and nothing here. */
+export function goalProgressNotice(
+  p: PwCodeGoalProgress | null | undefined
+): string | null {
+  if (!p) {
+    return null
+  }
+  if (p.err) {
+    return `Goal check failed: ${p.err}. The goal is still set and is checked again after the next turn.`
+  }
+  if (p.outcome === 'achieved') {
+    return `✓ Goal achieved (${formatElapsed((p.elapsedMs ?? 0) / 1000)} · ${plural(p.turns ?? 0, 'turn')} · ${compactCount(p.tokens ?? 0)} tokens)`
+  }
+  if (p.outcome === 'stopped') {
+    return null
+  }
+  return 'Goal not yet met… continuing'
+}
+
+function finishTurn(state: TranscriptState): TranscriptState {
+  if (!state.streaming && state.notes.length === 0) {
+    return state
+  }
+  const done = state.streaming
+    ? {
+        ...state,
+        streaming: {
+          ...state.streaming,
+          parts: finalizeParts(state.streaming.parts ?? []),
+        },
+      }
+    : state
+  return { ...placeNotes(done), turnEnded: true, turnStartedAt: null }
+}
+
+/** Where the model speaks after being handed a note, the note joins the
+ *  transcript ahead of what it says. */
+function placeNotes(state: TranscriptState): TranscriptState {
+  return {
+    ...state,
+    messages: [
+      ...state.messages,
+      ...(state.streaming ? [state.streaming] : []),
+      ...state.notes,
+    ],
+    notes: [],
+    streaming: null,
+  }
+}
+
+const OUTPUT_EVENTS = new Set(['chunk', 'reasoning', 'approval_request'])
+
+/** A hidden tool draws nothing, so a note placed there leaves the turn idle. */
+function speaks(ev: PwCodeStreamEvent): boolean {
+  if (ev.type === 'tool_start') {
+    return !hiddenTranscriptTool(ev.name ?? '')
+  }
+  return OUTPUT_EVENTS.has(ev.type)
+}
+
+// The daemon's word, when an interrupt drops the turns waiting behind it.
+const DISCARDED_QUEUE = /^interrupted: discarded \d+ queued message/
+
+/** By id when the send is known: the daemon echoes an MCP prompt expanded. */
+function takeOwn(
+  list: ChatMessage[],
+  id: string | undefined,
+  text: string
+): [ChatMessage | undefined, ChatMessage[]] {
+  const idx = list.findIndex(m => (id ? m.id === id : m.content === text))
+  return idx === -1
+    ? [undefined, list]
+    : [list[idx], list.filter((_, i) => i !== idx)]
+}
+
+/** An own message's echo stands in for the copy held until its turn began. */
+function takeQueued(
+  state: TranscriptState,
+  id: string | undefined,
+  text: string
+): TranscriptState {
+  const [message, queued] = takeOwn(state.queued, id, text)
+  return message
+    ? { ...state, messages: [...state.messages, message], queued }
+    : state
+}
+
+/** A handed-over note leaves the steered list, or arrives from another window. */
+function noteHandedOver(
+  state: TranscriptState,
+  id: string | undefined,
+  text: string
+): TranscriptState {
+  const [note, steered] = takeOwn(state.steered, id, text)
+  return {
+    ...state,
+    steered,
+    notes: [...state.notes, note ?? userMessage(text, false)],
+  }
+}
+
+function nowIso(): string {
+  return DateTime.now().toISO()
+}
+
+/** Out-of-band frames are classified before seq dedupe, as the TUI does. */
+export function applyStreamEvent(
+  state: TranscriptState,
+  ev: PwCodeStreamEvent,
+  options: {
+    ownTurnIds?: ReadonlySet<string>
+    ownTexts?: ReadonlySet<string>
+    /** The clock a turn opened by a frame is dated with. */
+    now?: () => string
+    /** The session this transcript shows, to tell its own start in the feed. */
+    sessionId?: string | undefined
+    /** The own message this user_message or user_note echoes, when known. */
+    echoOf?: string | undefined
+  } = {}
+): { state: TranscriptState; effects: StreamEffect[] } {
+  const now = options.now ?? nowIso
+  // A cleared session's feed carries the conversation it replaced, up to the
+  // frame that names this session; the transcript starts there.
+  if (
+    ev.type === 'cleared' &&
+    options.sessionId &&
+    ev.newId === options.sessionId &&
+    ev.seq > state.cursor
+  ) {
+    return {
+      state: {
+        ...state,
+        messages: [],
+        streaming: null,
+        turnEnded: true,
+        turnStartedAt: null,
+        cursor: ev.seq,
+      },
+      effects: [],
+    }
+  }
+  if (ev.type === 'replay_truncated') {
+    return {
+      state: { ...state, cursor: Math.max(state.cursor, ev.seq) },
+      effects: [{ type: 'refetch' }],
+    }
+  }
+  // An older clear replayed ahead of this session's start points at a
+  // conversation already left behind; following it would bounce the page back.
+  if (
+    ev.type === 'cleared' &&
+    ev.seq <= (state.seededSeq ?? 0) &&
+    ev.newId !== options.sessionId
+  ) {
+    return {
+      state: { ...state, cursor: Math.max(state.cursor, ev.seq) },
+      effects: [],
+    }
+  }
+  if (ev.seq === 0) {
+    const transient =
+      ev.type === 'notice' || ev.type === 'warning'
+        ? [
+            {
+              type: 'notice' as const,
+              text: ev.content ?? '',
+              warn: ev.type === 'warning',
+            },
+          ]
+        : []
+    return { state, effects: transient }
+  }
+  if (ev.seq <= state.cursor) {
+    return { state, effects: [] }
+  }
+  let next: TranscriptState = { ...state, cursor: ev.seq }
+  if (next.notes.length > 0 && speaks(ev)) {
+    next = placeNotes(next)
+  }
+  if (ev.type === 'notice' && DISCARDED_QUEUE.test(ev.content ?? '')) {
+    next = { ...next, queued: [] }
+  }
+
+  const parts = applyPartEvent(next.streaming?.parts ?? [], ev)
+  // A frame with nothing to pair to (a tool_end whose call is already closed, a
+  // retract with nothing in flight) leaves the parts untouched; opening a turn
+  // for it would draw an empty bubble and report an idle session as running.
+  if (parts !== null && (next.streaming !== null || parts.length > 0)) {
+    const streaming = next.streaming ?? assistantMessage()
+    // A frame that opens a turn after the last one ended dates it; a frame
+    // joining a turn the fetch already reported is not when it began.
+    const opened = next.streaming === null && next.turnEnded
+    next = {
+      ...next,
+      streaming: { ...streaming, parts },
+      turnStartedAt: next.turnStartedAt ?? (opened ? now() : null),
+    }
+    if (ev.type === 'error') {
+      next = finishTurn(next)
+    }
+    return { state: next, effects: [] }
+  }
+
+  switch (ev.type) {
+    case 'user_message': {
+      // The daemon echoes messages to every watcher, and the echo can beat the
+      // response that names the turn, so our own text stands in for the id.
+      const ownEcho =
+        !!options.echoOf ||
+        (!!ev.turnId && !!options.ownTurnIds?.has(ev.turnId)) ||
+        (!!ev.content && !!options.ownTexts?.has(ev.content))
+      next = finishTurn(next)
+      next = ownEcho
+        ? takeQueued(next, options.echoOf, ev.content ?? '')
+        : {
+            ...next,
+            messages: [...next.messages, userMessage(ev.content ?? '', false)],
+          }
+      next = { ...next, turnEnded: false, turnStartedAt: now() }
+      break
+    }
+    case 'user_note':
+      next = noteHandedOver(next, options.echoOf, ev.content ?? '')
+      break
+    case 'approval_resolved':
+      if (ev.approvalId) {
+        next = resolveApprovalEverywhere(next, ev.approvalId)
+      }
+      break
+    case 'done':
+      next = finishTurn(next)
+      // Daemons before user_note took the text without saying where it
+      // landed; by the turn's clean end it has been read.
+      if (next.steered.length > 0) {
+        next = {
+          ...next,
+          messages: [...next.messages, ...next.steered],
+          steered: [],
+        }
+      }
+      break
+    case 'goal': {
+      const text = goalProgressNotice(ev.goalProgress)
+      if (!text) {
+        break
+      }
+      const notice: MessagePart = { kind: 'notice', text }
+      // Between turns the step stands alone rather than opening a turn.
+      next = next.streaming
+        ? {
+            ...next,
+            streaming: {
+              ...next.streaming,
+              parts: [...(next.streaming.parts ?? []), notice],
+            },
+          }
+        : { ...next, messages: [...next.messages, assistantMessage([notice])] }
+      break
+    }
+    default:
+      break
+  }
+  return { state: next, effects: controlEffects(ev) }
+}

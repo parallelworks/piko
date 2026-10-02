@@ -1,0 +1,351 @@
+// @vitest-environment jsdom
+import { act, renderHook } from '@testing-library/react'
+import type { StreamEffect, TranscriptState } from './transcript'
+import type { PwCodeHistoryItem, PwCodeSessionDetail } from './types'
+import {
+  type PwCodeSendResult,
+  type PwCodeSteerResult,
+  usePwCodeTranscript,
+} from './useTranscript'
+
+const idle: PwCodeSessionDetail = { status: 'idle', history: [], lastSeq: 0 }
+
+function setup(send: (text: string) => Promise<PwCodeSendResult>) {
+  const effects: StreamEffect[] = []
+  const hook = renderHook(() =>
+    usePwCodeTranscript({
+      detail: idle,
+      send,
+      onEffect: e => effects.push(e),
+    })
+  )
+  return { hook, effects }
+}
+
+describe('usePwCodeTranscript', () => {
+  it('shows a sent message at once and keeps it when the daemon accepts', async () => {
+    const { hook } = setup(async () => ({ turnId: 't1' }))
+    let refusal: string | null = 'unset'
+    await act(async () => {
+      refusal = await hook.result.current.sendMessage('hello')
+    })
+    expect(refusal).toBeNull()
+    expect(
+      hook.result.current.transcript?.messages.map(m => m.content)
+    ).toEqual(['hello'])
+    expect(hook.result.current.sending).toBe(false)
+  })
+
+  it('does not repeat its own message when the daemon echoes the turn', async () => {
+    const { hook } = setup(async () => ({ turnId: 't1' }))
+    await act(async () => {
+      await hook.result.current.sendMessage('hello')
+    })
+    act(() => {
+      hook.result.current.onEvent({
+        seq: 1,
+        type: 'user_message',
+        content: 'hello',
+        turnId: 't1',
+      })
+    })
+    const users = [...(hook.result.current.transcript?.messages ?? [])].filter(
+      m => m.role === 'user'
+    )
+    expect(users).toHaveLength(1)
+  })
+
+  it('drops a refused message and returns the refusal', async () => {
+    const { hook } = setup(async () => ({ error: 'machine said no' }))
+    let refusal: string | null = null
+    await act(async () => {
+      refusal = await hook.result.current.sendMessage('hello')
+    })
+    expect(refusal).toBe('machine said no')
+    expect(hook.result.current.transcript?.messages).toEqual([])
+  })
+
+  it('reports the last applied seq as the resume cursor', () => {
+    const { hook } = setup(async () => ({}))
+    expect(hook.result.current.cursor()).toBe(0)
+    act(() => {
+      hook.result.current.onEvent({ seq: 7, type: 'chunk', content: 'a' })
+    })
+    expect(hook.result.current.cursor()).toBe(7)
+  })
+
+  it('never moves the cursor back when a refetch lags the stream', () => {
+    const hook = renderHook(
+      ({ detail }) =>
+        usePwCodeTranscript({
+          detail,
+          send: async () => ({}),
+          onEffect: () => {},
+        }),
+      { initialProps: { detail: idle } }
+    )
+    act(() => {
+      hook.result.current.onEvent({ seq: 7, type: 'chunk', content: 'a' })
+    })
+    hook.rerender({ detail: { ...idle, history: [], lastSeq: 3 } })
+    expect(hook.result.current.cursor()).toBe(7)
+    expect(hook.result.current.transcript?.cursor).toBe(7)
+  })
+
+  describe('a refetch answered mid-turn', () => {
+    const earlier: PwCodeHistoryItem[] = [
+      { kind: 'assistant', text: 'earlier reply' },
+    ]
+    const shown = (transcript: TranscriptState | null) =>
+      [
+        ...(transcript?.messages ?? []),
+        ...(transcript?.streaming ? [transcript.streaming] : []),
+      ].map(m =>
+        m.role === 'user'
+          ? m.content
+          : (m.parts ?? []).map(p => ('text' in p ? p.text : '')).join('')
+      )
+
+    function resumeInactive() {
+      return renderHook(
+        ({ detail }) =>
+          usePwCodeTranscript({
+            detail,
+            send: async () => ({ turnId: 't1' }),
+            onEffect: () => {},
+          }),
+        {
+          initialProps: {
+            detail: { status: 'idle', history: earlier } as PwCodeSessionDetail,
+          },
+        }
+      )
+    }
+
+    it('keeps a sent message the snapshot predates', async () => {
+      const hook = resumeInactive()
+      await act(async () => {
+        await hook.result.current.sendMessage('did you make a pr')
+      })
+      hook.rerender({
+        detail: { status: 'running', history: earlier, lastSeq: 100 },
+      })
+      act(() => {
+        const { onEvent } = hook.result.current
+        onEvent({
+          seq: 101,
+          type: 'user_message',
+          turnId: 't1',
+          content: 'did you make a pr',
+        })
+        onEvent({ seq: 102, type: 'chunk', content: 'No.' })
+        onEvent({ seq: 103, type: 'done' })
+      })
+      expect(shown(hook.result.current.transcript)).toEqual([
+        'earlier reply',
+        'did you make a pr',
+        'No.',
+      ])
+    })
+
+    it('keeps frames that streamed before the snapshot arrived', async () => {
+      const hook = resumeInactive()
+      await act(async () => {
+        await hook.result.current.sendMessage('did you make a pr')
+      })
+      act(() => {
+        const { onEvent } = hook.result.current
+        onEvent({
+          seq: 101,
+          type: 'user_message',
+          turnId: 't1',
+          content: 'did you make a pr',
+        })
+        onEvent({ seq: 102, type: 'chunk', content: 'No.' })
+        onEvent({ seq: 103, type: 'done' })
+      })
+      hook.rerender({
+        detail: { status: 'running', history: earlier, lastSeq: 100 },
+      })
+      expect(shown(hook.result.current.transcript)).toEqual([
+        'earlier reply',
+        'did you make a pr',
+        'No.',
+      ])
+      expect(hook.result.current.cursor()).toBe(103)
+    })
+  })
+
+  it('hands stream effects to the host', () => {
+    const { hook, effects } = setup(async () => ({}))
+    act(() => {
+      hook.result.current.onEvent({ seq: 5, type: 'replay_truncated' })
+    })
+    expect(effects).toEqual([{ type: 'refetch' }])
+  })
+})
+
+describe('usePwCodeTranscript while a turn runs', () => {
+  function running(steer: (text: string) => Promise<PwCodeSteerResult>) {
+    const send = vi.fn(
+      async (_text: string): Promise<PwCodeSendResult> => ({ turnId: 't2' })
+    )
+    const hook = renderHook(() =>
+      usePwCodeTranscript({ detail: idle, send, steer, onEffect: () => {} })
+    )
+    act(() => {
+      hook.result.current.onEvent({ seq: 1, type: 'chunk', content: 'working' })
+    })
+    return { hook, send }
+  }
+
+  it('steers plain text into the turn instead of queueing a turn', async () => {
+    const steer = vi.fn(async () => ({ delivered: true }))
+    const { hook, send } = running(steer)
+    await act(async () => {
+      await hook.result.current.sendMessage('also the docs')
+    })
+    expect(steer).toHaveBeenCalledWith('also the docs')
+    expect(send).not.toHaveBeenCalled()
+    expect(hook.result.current.transcript?.steered.map(m => m.content)).toEqual(
+      ['also the docs']
+    )
+    expect(hook.result.current.transcript?.queued).toEqual([])
+  })
+
+  it('queues a turn when no turn took the text, or steering failed', async () => {
+    for (const answer of [{ delivered: false }, { error: 'not found' }]) {
+      const { hook, send } = running(async () => answer)
+      await act(async () => {
+        await hook.result.current.sendMessage('also the docs')
+      })
+      expect(send).toHaveBeenCalledWith('also the docs')
+      expect(hook.result.current.transcript?.steered).toEqual([])
+      expect(
+        hook.result.current.transcript?.queued.map(m => m.content)
+      ).toEqual(['also the docs'])
+    }
+  })
+
+  it('sends commands and shell escapes as turns of their own, as the terminal does', async () => {
+    const steer = vi.fn(async () => ({ delivered: true }))
+    const { hook, send } = running(steer)
+    await act(async () => {
+      await hook.result.current.sendMessage('/compact')
+      await hook.result.current.sendMessage('!ls')
+      await hook.result.current.sendMessage('  /review')
+    })
+    expect(steer).not.toHaveBeenCalled()
+    expect(send).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps a prompt a command resolved to out of the running turn', async () => {
+    const steer = vi.fn(async () => ({ delivered: true }))
+    const { hook, send } = running(steer)
+    await act(async () => {
+      await hook.result.current.sendMessage('draft the plan', { steer: false })
+    })
+    expect(steer).not.toHaveBeenCalled()
+    expect(send).toHaveBeenCalledWith('draft the plan')
+  })
+
+  it('does not bring back queued messages an interrupt discarded when the page refetches', async () => {
+    const hook = renderHook(
+      ({ detail }) =>
+        usePwCodeTranscript({
+          detail,
+          send: async () => ({ turnId: 't2', queued: true }),
+          onEffect: () => {},
+        }),
+      { initialProps: { detail: idle } }
+    )
+    act(() => {
+      hook.result.current.onEvent({ seq: 1, type: 'chunk', content: 'working' })
+    })
+    await act(async () => {
+      await hook.result.current.sendMessage('second')
+    })
+    act(() => {
+      hook.result.current.onEvent({
+        seq: 2,
+        type: 'notice',
+        content: 'interrupted: discarded 1 queued message(s)',
+      })
+      hook.result.current.onEvent({
+        seq: 3,
+        type: 'error',
+        content: 'stream error: context canceled',
+      })
+    })
+    hook.rerender({
+      detail: {
+        status: 'idle',
+        history: [{ kind: 'assistant', text: 'working' }],
+        lastSeq: 3,
+      },
+    })
+    const transcript = hook.result.current.transcript
+    expect(transcript?.queued).toEqual([])
+    expect(transcript?.messages.some(m => m.content === 'second')).toBe(false)
+  })
+})
+
+describe('usePwCodeTranscript before the page sees a turn start', () => {
+  it('queues a message the daemon queued, though the page showed no turn', async () => {
+    const replies: PwCodeSendResult[] = [
+      { turnId: 't1', queued: false },
+      { turnId: 't2', queued: true },
+    ]
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: async () => replies.shift() ?? {},
+        onEffect: () => {},
+      })
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage('first')
+      await hook.result.current.sendMessage('second')
+    })
+    expect(
+      hook.result.current.transcript?.messages.map(m => m.content)
+    ).toEqual(['first'])
+    expect(hook.result.current.transcript?.queued.map(m => m.content)).toEqual([
+      'second',
+    ])
+  })
+
+  it('leaves a message in place when its turn started before the reply said it was queued', async () => {
+    let reply: (result: PwCodeSendResult) => void = () => {}
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: () =>
+          new Promise<PwCodeSendResult>(resolve => {
+            reply = resolve
+          }),
+        onEffect: () => {},
+      })
+    )
+    let sent: Promise<string | null> = Promise.resolve(null)
+    await act(async () => {
+      sent = hook.result.current.sendMessage('second')
+    })
+    act(() => {
+      hook.result.current.onEvent({
+        seq: 1,
+        type: 'user_message',
+        content: 'second',
+        turnId: 't2',
+      })
+    })
+    await act(async () => {
+      reply({ turnId: 't2', queued: true })
+      await sent
+    })
+    expect(hook.result.current.transcript?.queued).toEqual([])
+    expect(
+      hook.result.current.transcript?.messages.map(m => m.content)
+    ).toEqual(['second'])
+  })
+})
