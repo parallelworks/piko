@@ -1102,7 +1102,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		mcpSource:    def.Source,
 	})
 	if childSessionId != "" {
-		child.session = &Session{Id: childSessionId, Description: req.Description, AgentType: req.Type, Depth: a.depth + 1}
+		child.session = &Session{UsageVersion: 1, Id: childSessionId, Description: req.Description, AgentType: req.Type, Depth: a.depth + 1}
 	}
 
 	childCtx, cancel := context.WithCancel(ctx)
@@ -1205,6 +1205,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		return
 	}
 	epoch := a.currentSubagentEpoch()
+	var usageSessions []*Session
 	for _, taskId := range ListSubagentSessionIds(a.sessionId) {
 		// Claim the id from the filename even for a transcript we skip below (an
 		// empty/header-only fork whose first call failed): otherwise a later spawn
@@ -1213,7 +1214,12 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		bumpSubagentSeq(taskId)
 		childId := SubagentSessionId(a.sessionId, taskId)
 		hdr, msgs, _, err := LoadSession(childId)
-		if err != nil || len(msgs) == 0 {
+		if err != nil {
+			continue
+		}
+		usageSessions = append(usageSessions, hdr)
+		a.usage.restoreUsage(hdr, false)
+		if len(msgs) == 0 {
 			continue
 		}
 
@@ -1330,9 +1336,26 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		child.messages = []parallelworks.ChatMessage{{Role: "system", Content: sys}}
 		child.hibernated = true
 		child.messagesMu.Unlock()
+		child.usage.restoreUsage(hdr, true)
 		child.SeedSessionHeader(hdr)
 		child.interacted.Store(true)
 		a.registerSubagent(ctx, taskId, child, func() {}, epoch)
+	}
+	// Restored agents are flattened for permissions; historical usage keeps its original ancestry.
+	trackers := map[string]*UsageTracker{}
+	for _, child := range a.liveSubagents() {
+		trackers[child.sessionId] = child.usage
+	}
+	for _, session := range usageSessions {
+		for _, record := range session.usageRecords {
+			for _, ancestor := range record.Ancestors {
+				if tracker := trackers[ancestor]; tracker != nil && ancestor != session.Id {
+					tracker.mu.Lock()
+					tracker.addRecord(record, false, false)
+					tracker.mu.Unlock()
+				}
+			}
+		}
 	}
 }
 

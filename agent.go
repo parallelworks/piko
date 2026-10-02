@@ -60,6 +60,7 @@ type Agent struct {
 	// UI while the daemon reads it per remote request.
 	remoteControl atomic.Bool
 	usage         *UsageTracker
+	usageParent   *usageRecorder
 	sessionId     string
 	// headerMu guards the session header: turns write it from the turn goroutine
 	// while /goal changes it from the UI and its checker.
@@ -307,7 +308,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		workspace:              cfg.Workspace,
 		addDirs:                cfg.AddDirs,
 		engine:                 permissions.NewEngine(cfg.Mode, permissions.NewAllowlistRules(cfg.AllowRules)),
-		usage:                  &UsageTracker{},
+		usage:                  &UsageTracker{sessionID: cfg.SessionId},
 		sessionId:              cfg.SessionId,
 		compactAt:              cfg.CompactAt,
 		autoCompactWindow:      clampAutoCompactWindow(cfg.AutoCompactWindow),
@@ -1282,8 +1283,11 @@ func (a *Agent) retryDowngrades(ctx context.Context, failed StreamResult, outgoi
 			break
 		}
 		emit.notice(at.notice)
+		model := a.Model()
+		recorder := a.usageRecorder(ctx, "conversation")
+		retryState.onResult = func(result StreamResult) { recorder.record(model, result, at.msgs, at.tools) }
 		retry := collectStreamWithRetry(ctx, func() <-chan streamEvent {
-			return startTurnStream(ctx, a.currentClient(), a.Model(), at.msgs, at.tools, a.Allocation(), at.effort, turnTransport{responses: transport.responses, summary: at.summary})
+			return startTurnStream(ctx, a.currentClient(), model, at.msgs, at.tools, a.Allocation(), at.effort, turnTransport{responses: transport.responses, summary: at.summary})
 		}, emit, retryState)
 		if retry.Err == nil {
 			at.latch()
@@ -1332,10 +1336,8 @@ const (
 )
 
 type streamRetryState struct {
-	retries int
-	// onDiscard reports an abandoned attempt so its spent tokens still land in
-	// the session's usage, which the replacement response never reports.
-	onDiscard func(StreamResult)
+	retries  int
+	onResult func(StreamResult)
 }
 
 func streamRetryDelay(attempt int, sample float64) time.Duration {
@@ -1458,6 +1460,9 @@ func streamResultHasOutput(result StreamResult) bool {
 func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent, emit turnEmitter, retryState *streamRetryState) StreamResult {
 	for {
 		result := collectStream(start(), emit.onChunk, emit.onReasoning, emit.onProgress)
+		if retryState.onResult != nil {
+			retryState.onResult(result)
+		}
 		if ctx.Err() != nil {
 			result.Err = ctx.Err()
 			return result
@@ -1471,10 +1476,6 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 				return result
 			}
 		}
-		if retryState.onDiscard != nil {
-			retryState.onDiscard(result)
-		}
-
 		delay := streamRetryDelay(retryState.retries, rand.Float64())
 		retryState.retries++
 		countdown := max(time.Second, delay.Round(time.Second))
@@ -1498,23 +1499,6 @@ func retryAction(partial bool) string {
 		return "Discarding the partial response and retrying"
 	}
 	return "Retrying"
-}
-
-// accountStreamUsage bills an attempt that never completed, estimating from the
-// text it did stream when the response died before reporting usage.
-func (a *Agent) accountStreamUsage(model string, result StreamResult) {
-	if result.Usage != nil {
-		a.usage.AddUsage(model, result.Usage)
-		return
-	}
-	if result.Content == "" {
-		return
-	}
-	completionTokens := estimateTextTokens(result.Content)
-	a.usage.AddEstimatedUsage(model, &parallelworks.Usage{
-		CompletionTokens: completionTokens,
-		TotalTokens:      completionTokens,
-	})
 }
 
 func setReasoningContent(msg *parallelworks.ChatMessage, reasoning string) {
@@ -1801,8 +1785,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		}
 		effort := a.requestEffort()
 		requestModel := a.Model()
-		retryState := streamRetryState{onDiscard: func(discarded StreamResult) {
-			a.accountStreamUsage(requestModel, discarded)
+		recorder := a.usageRecorder(ctx, "conversation")
+		retryState := streamRetryState{onResult: func(result StreamResult) {
+			recorder.record(requestModel, result, outgoing, toolDefs)
 		}}
 		result := collectStreamWithRetry(ctx, func() <-chan streamEvent {
 			return startTurnStream(ctx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.turnTransport(ctx))
@@ -1815,7 +1800,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				assistantMsg := parallelworks.ChatMessage{Role: "assistant", Content: partial}
 				setReasoningContent(&assistantMsg, result.Reasoning)
 				a.appendMessage(assistantMsg)
-				a.accountStreamUsage(requestModel, result)
 				emit.notice(fmt.Sprintf("\n*Response interrupted (%v). Partial output was preserved and marked incomplete; ask me to continue when the connection is stable.*\n", result.Err))
 				a.compactAndSave(ctx, emit)
 				return contentText(assistantMsg.Content), fmt.Errorf("stream error after partial output: %w", result.Err)
@@ -1910,23 +1894,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		// not a displayed message.
 		if a.parentRoot == nil && result.Content != "" && a.hooks.HasHooks(hooks.MessageDisplay) {
 			a.hooks.DispatchAsync(hooks.MessageDisplay, hooks.MessageDisplayInput(result.Content))
-		}
-
-		if result.Usage != nil {
-			a.usage.AddUsage(requestModel, result.Usage)
-		} else {
-			promptTokens := estimateMessagesTokens(outgoing)
-			if len(toolDefs) > 0 {
-				if encodedTools, err := json.Marshal(toolDefs); err == nil {
-					promptTokens += estimateTextTokens(string(encodedTools))
-				}
-			}
-			completionTokens := estimateMessagesTokens([]parallelworks.ChatMessage{assistantMsg})
-			a.usage.AddEstimatedUsage(requestModel, &parallelworks.Usage{
-				PromptTokens:     promptTokens,
-				CompletionTokens: completionTokens,
-				TotalTokens:      promptTokens + completionTokens,
-			})
 		}
 
 		if len(result.ToolCalls) == 0 || finalizing {
@@ -2304,7 +2271,8 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	}
 	originalCount := len(snapshot)
 	model := a.Model()
-	compacted, summary, omittedSkills, compactionUsage, err := CompactMessages(
+	recorder := a.usageRecorder(ctx, "compaction")
+	compacted, summary, omittedSkills, _, err := CompactMessages(
 		ctx,
 		a.currentClient(),
 		model,
@@ -2315,9 +2283,11 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 			ActiveSkills:  a.skillRuntime.ActiveRecords(),
 			Focus:         focus,
 			ContextWindow: a.compactionWindow(),
+			OnResult: func(result StreamResult, messages []parallelworks.ChatMessage) {
+				recorder.record(model, result, messages, nil)
+			},
 		},
 	)
-	a.usage.AddAuxiliaryUsage(model, compactionUsage)
 	if err != nil {
 		return "", false, err
 	}
@@ -4006,7 +3976,7 @@ func (a *Agent) sessionHeaderLocked() *Session {
 			a.session = s
 			a.adoptLabels(s)
 		} else {
-			a.session = &Session{Id: a.sessionId}
+			a.session = &Session{Id: a.sessionId, UsageVersion: 1}
 		}
 	}
 	a.session.Id = a.sessionId
@@ -4185,7 +4155,8 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	TouchSession(session.Id)
 	// Before the header is adopted: seeding restores a standing goal, whose token
 	// baseline is a snapshot of these counters.
-	a.usage.Reset()
+	a.usage.resetForSession(session.Id)
+	a.usage.restoreUsage(session, true)
 	a.SeedSessionHeader(session)
 	if session.Model != "" {
 		a.SetModel(session.Model)
@@ -4198,6 +4169,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	a.refreshLiveContextEstimate()
 	a.interacted.Store(true)
 	a.rehydrateSubagents(ctx)
+	a.restoreGoal(session.Goal)
 }
 
 func (a *Agent) Interacted() bool {

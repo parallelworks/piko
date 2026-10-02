@@ -23,11 +23,12 @@ const effortDroppedPrefix = "dropped:"
 
 // StreamResult holds the accumulated result of a single streaming turn.
 type StreamResult struct {
-	Content   string
-	Reasoning string
-	Thinking  bool
-	ToolCalls []parallelworks.ToolCall
-	Usage     *parallelworks.Usage
+	Content         string
+	Reasoning       string
+	Thinking        bool
+	ToolCalls       []parallelworks.ToolCall
+	Usage           *parallelworks.Usage
+	ReasoningTokens int64
 	// Raw Responses API output items for cross-turn reasoning replay
 	// (Responses transport only).
 	ResponsesOutput []any
@@ -63,7 +64,8 @@ type streamEvent struct {
 	// Tool call deltas (index-keyed)
 	ToolCallDeltas []parallelworks.ToolCall
 	// Usage stats (final chunk only)
-	Usage *parallelworks.Usage
+	Usage           *parallelworks.Usage
+	ReasoningTokens int64
 	// Raw Responses output items (terminal event only)
 	ResponsesOutput []any
 	// Applied-effort report from the response headers (first event only)
@@ -390,6 +392,7 @@ func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), o
 
 		if evt.Usage != nil {
 			result.Usage = evt.Usage
+			result.ReasoningTokens = evt.ReasoningTokens
 		}
 		if len(evt.ResponsesOutput) > 0 {
 			result.ResponsesOutput = evt.ResponsesOutput

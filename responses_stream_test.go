@@ -287,7 +287,7 @@ func TestReadResponsesStream_TextAndUsage(t *testing.T) {
 		``,
 		`data: {"type":"response.output_text.delta","output_index":0,"delta":" world"}`,
 		``,
-		`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":10,"output_tokens":4,"total_tokens":14}}}`,
+		`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":7},"output_tokens":4,"output_tokens_details":{"reasoning_tokens":2},"total_tokens":14}}}`,
 		``,
 	}, "\n"))
 
@@ -296,6 +296,9 @@ func TestReadResponsesStream_TextAndUsage(t *testing.T) {
 	require.NotNil(t, result.Usage)
 	assert.Equal(t, int64(10), result.Usage.PromptTokens)
 	assert.Equal(t, int64(4), result.Usage.CompletionTokens)
+	require.NotNil(t, result.Usage.PromptTokensDetails)
+	assert.Equal(t, int64(7), result.Usage.PromptTokensDetails.CachedTokens)
+	assert.Equal(t, int64(2), result.ReasoningTokens)
 }
 
 func TestReadResponsesStream_ToolCallAccumulation(t *testing.T) {

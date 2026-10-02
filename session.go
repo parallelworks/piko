@@ -23,6 +23,9 @@ import (
 
 // Session represents a persistent agent session stored as JSONL.
 type Session struct {
+	UsageVersion int            `json:"usage_version,omitempty"`
+	usageRecords []SessionUsage `json:"-"`
+
 	Id       string `json:"id"`
 	Name     string `json:"name,omitempty"`      // user-assigned label via /rename
 	AutoName string `json:"auto_name,omitempty"` // harness-generated; Name outranks it
@@ -72,7 +75,8 @@ type SessionGoal struct {
 
 // SessionMessage is a single message entry in the session JSONL file.
 type SessionMessage struct {
-	Type            string                     `json:"type"` // "session", "message", "compaction", "skill_activation"
+	Usage           *SessionUsage              `json:"usage,omitempty"`
+	Type            string                     `json:"type"` // "session", "message", "compaction", "skill_activation", "usage"
 	Session         *Session                   `json:"session,omitempty"`
 	Message         *parallelworks.ChatMessage `json:"message,omitempty"`
 	Compaction      *SessionCompaction         `json:"compaction,omitempty"`
@@ -686,6 +690,8 @@ func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []Session
 	}
 
 	var session *Session
+	var usageRecords []SessionUsage
+	seenUsage := map[string]bool{}
 	var messages []SessionMessage
 	var activations []SessionSkillActivation
 	hasContent := false
@@ -700,6 +706,12 @@ func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []Session
 		}
 
 		switch entry.Type {
+		case "usage":
+			if entry.Usage != nil && entry.Usage.SessionID == sessionId && entry.Usage.RequestID != "" && !seenUsage[entry.Usage.RequestID] {
+				seenUsage[entry.Usage.RequestID] = true
+				usageRecords = append(usageRecords, *entry.Usage)
+				hasContent = true
+			}
 		case "session":
 			session = entry.Session
 		case "message":
@@ -738,6 +750,7 @@ func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []Session
 		}
 	}
 
+	session.usageRecords = usageRecords
 	return session, messages, activations, hasContent, nil
 }
 

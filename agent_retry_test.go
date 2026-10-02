@@ -108,8 +108,8 @@ func TestCollectStreamWithRetryReplaysRetractedPartialText(t *testing.T) {
 	withoutRetryDelay(t)
 
 	retryState := streamRetryState{}
-	var discarded []StreamResult
-	retryState.onDiscard = func(r StreamResult) { discarded = append(discarded, r) }
+	var completed []StreamResult
+	retryState.onResult = func(r StreamResult) { completed = append(completed, r) }
 	attempts := 0
 	var chunks, retracted, notices []string
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
@@ -137,8 +137,9 @@ func TestCollectStreamWithRetryReplaysRetractedPartialText(t *testing.T) {
 	assert.Equal(t, []string{"partial"}, retracted)
 	require.Len(t, notices, 1)
 	assert.Contains(t, notices[0], "Discarding the partial response and retrying")
-	require.Len(t, discarded, 1)
-	assert.Equal(t, "partial", discarded[0].Content)
+	require.Len(t, completed, 2)
+	assert.Equal(t, "partial", completed[0].Content)
+	assert.Equal(t, "the whole answer", completed[1].Content)
 }
 
 func TestCollectStreamWithRetryReplaysRetractedPartialToolCall(t *testing.T) {

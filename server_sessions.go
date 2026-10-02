@@ -47,7 +47,8 @@ func forkSavedSession(id string) (string, error) {
 	// org-model fork loses its allocation and fails every turn, and a remote
 	// origin refused on the parent could drive the fork instead.
 	if err := SaveSession(&Session{
-		Id: forkId, Name: name, AutoName: autoName, Model: session.Model, Workspace: session.Workspace,
+		UsageVersion: 1,
+		Id:           forkId, Name: name, AutoName: autoName, Model: session.Model, Workspace: session.Workspace,
 		PermissionMode: session.PermissionMode, Effort: session.Effort, Allocation: session.Allocation,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
@@ -88,6 +89,18 @@ func copySubagentTranscripts(from, to string) error {
 	dst := filepath.Join(dir, to)
 	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
 		return err
+	}
+	for _, taskID := range ListSubagentSessionIds(to) {
+		id := SubagentSessionId(to, taskID)
+		header, _, _, err := LoadSession(id)
+		if err != nil {
+			return err
+		}
+		header.Id = id
+		header.UsageVersion = 1
+		if err := SaveSession(header); err != nil {
+			return err
+		}
 	}
 	// CopyFS creates 0666/0777 before umask, so the copies land group- and
 	// world-readable while every other writer in the store keeps transcripts

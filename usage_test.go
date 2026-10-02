@@ -9,6 +9,9 @@ import (
 
 func TestUsageTracker(t *testing.T) {
 	tracker := &UsageTracker{}
+	tracker.SetPricing(map[string]ModelPricing{
+		"sonnet": {InputPerToken: 0.000003, OutputPerToken: 0.000015},
+	})
 
 	tracker.AddUsage("sonnet", &parallelworks.Usage{
 		PromptTokens:     1000,
@@ -40,10 +43,6 @@ func TestUsageTracker(t *testing.T) {
 		t.Errorf("Turns = %d, want 2", tracker.Turns)
 	}
 
-	// Cost is priced from platform rates installed via SetPricing.
-	tracker.SetPricing(map[string]ModelPricing{
-		"sonnet": {InputPerToken: 0.000003, OutputPerToken: 0.000015},
-	})
 	cost := tracker.EstimateCost()
 	if cost <= 0 {
 		t.Errorf("EstimateCost = %f, want > 0", cost)
@@ -60,6 +59,7 @@ func TestUsageTracker(t *testing.T) {
 // falling back to the input rate when the platform has none.
 func TestUsageTrackerPricesCachedTokens(t *testing.T) {
 	tracker := &UsageTracker{}
+	tracker.SetPricing(map[string]ModelPricing{"sonnet": {InputPerToken: 1, OutputPerToken: 10}})
 	tracker.AddUsage("sonnet", &parallelworks.Usage{
 		PromptTokens:        1000,
 		CompletionTokens:    100,
@@ -73,14 +73,21 @@ func TestUsageTrackerPricesCachedTokens(t *testing.T) {
 		t.Errorf("cost without a cached rate = %v, want 2000 (all input at the input rate)", got)
 	}
 	tracker.SetPricing(map[string]ModelPricing{"sonnet": {InputPerToken: 1, OutputPerToken: 10, CachedInputPerToken: 0.1}})
-	if got := tracker.EstimateCost(); got != 200+80+1000 {
-		t.Errorf("cost with a cached rate = %v, want 1280", got)
+	if got := tracker.EstimateCost(); got != 2000 {
+		t.Errorf("historical cost after a rate change = %v, want 2000", got)
 	}
 	if line := tracker.TokensLine(); line != "1.0K in (800 cached) · 100 out" {
 		t.Errorf("tokens line = %q", line)
 	}
 	if summary := tracker.Summary(); !strings.Contains(summary, "(800 served from the prompt cache)") {
 		t.Errorf("summary does not show the cached share: %q", summary)
+	}
+	tracker.AddUsage("sonnet", &parallelworks.Usage{
+		PromptTokens: 1000, CompletionTokens: 100,
+		PromptTokensDetails: &parallelworks.PromptTokensDetails{CachedTokens: 800},
+	})
+	if got := tracker.EstimateCost(); got != 3280 {
+		t.Errorf("cost after a request at the new cached rate = %v, want 3280", got)
 	}
 }
 
@@ -291,9 +298,11 @@ func TestFormatTokens(t *testing.T) {
 
 func TestUsageRollup(t *testing.T) {
 	parent := &UsageTracker{}
+	parent.SetPricing(map[string]ModelPricing{"gpt": {InputPerToken: 0.001, OutputPerToken: 0.002}})
 	parent.AddUsage("gpt", &parallelworks.Usage{PromptTokens: 100, CompletionTokens: 10})
 
 	child := &UsageTracker{}
+	child.SetPricing(parent.PricingSnapshot())
 	child.SetRollup(parent)
 	child.AddUsage("gpt", &parallelworks.Usage{PromptTokens: 5000, CompletionTokens: 700})
 

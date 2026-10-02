@@ -13,6 +13,10 @@ import (
 // UsageTracker accumulates token usage and cost; written from the agent goroutine and read from the TUI, all access under a mutex.
 type UsageTracker struct {
 	mu                sync.Mutex
+	generation        uint64
+	sessionID         string
+	recordedCost      float64
+	historyIncomplete bool
 	TotalInputTokens  int64
 	TotalOutputTokens int64
 	// TotalCachedTokens is the share of TotalInputTokens the provider served
@@ -27,8 +31,6 @@ type UsageTracker struct {
 	// spend rather than aborting on tokens its background children burned.
 	ownInput, ownOutput int64
 	Turns               int
-	// byModel tallies tokens per model so cost is priced against the model that produced each turn.
-	byModel map[string]*modelTokens
 	// pricing maps model id to platform-configured rate; absent models (custom/session providers) contribute no cost.
 	pricing map[string]ModelPricing
 	// contextLimit is the active model's context window, shown in the status line; 0 means not yet resolved.
@@ -41,14 +43,12 @@ type UsageTracker struct {
 	rollup *UsageTracker
 }
 
-type modelTokens struct{ in, out, cached int64 }
-
 // ModelPricing holds a model's USD-per-token rates as configured on the platform.
 type ModelPricing struct {
-	InputPerToken  float64
-	OutputPerToken float64
+	InputPerToken  float64 `json:"input_per_token"`
+	OutputPerToken float64 `json:"output_per_token"`
 	// CachedInputPerToken prices cached prompt tokens; 0 means the input rate.
-	CachedInputPerToken float64
+	CachedInputPerToken float64 `json:"cached_input_per_token"`
 }
 
 func cachedTokens(usage *parallelworks.Usage) int64 {
@@ -111,6 +111,20 @@ func (u *UsageTracker) PricingSnapshot() map[string]ModelPricing {
 func (u *UsageTracker) Reset() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	u.resetLocked()
+}
+
+func (u *UsageTracker) resetForSession(id string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.resetLocked()
+	u.sessionID = id
+}
+
+func (u *UsageTracker) resetLocked() {
+	u.generation++
+	u.recordedCost = 0
+	u.historyIncomplete = false
 	u.TotalInputTokens = 0
 	u.TotalOutputTokens = 0
 	u.TotalCachedTokens = 0
@@ -119,7 +133,6 @@ func (u *UsageTracker) Reset() {
 	u.totalsEstimated = false
 	u.ownInput, u.ownOutput = 0, 0
 	u.Turns = 0
-	u.byModel = nil
 }
 
 // AddUsage records a single turn's usage against the model that produced it.
@@ -142,52 +155,36 @@ func (u *UsageTracker) addUsage(model string, usage *parallelworks.Usage, update
 		return
 	}
 	u.mu.Lock()
-	u.add(model, usage)
-	u.Turns++
-	u.ownInput += usage.PromptTokens
-	u.ownOutput += usage.CompletionTokens
-	if updateLive && usage.PromptTokens > 0 {
-		u.LastInputTokens = usage.PromptTokens + usage.CompletionTokens
-		u.lastInputEstimated = estimated
+	record := SessionUsage{Model: model, Usage: *usage, Estimated: estimated}
+	if pricing, ok := u.pricing[model]; ok {
+		record.Pricing = &pricing
 	}
-	if estimated {
-		u.totalsEstimated = true
-	}
+	u.addRecord(record, true, updateLive)
 	rollup := u.rollup
 	u.mu.Unlock()
-	// Walk the whole ancestor chain so a grandchild's spend reaches the root
-	// totals too; locks are taken one level at a time, child toward root.
-	for rollup != nil {
-		rollup.mu.Lock()
-		rollup.add(model, usage)
-		if estimated {
-			rollup.totalsEstimated = true
-		}
-		next := rollup.rollup
-		rollup.mu.Unlock()
-		rollup = next
+	rollup.rollupRecord(record)
+}
+
+func (u *UsageTracker) rollupRecord(record SessionUsage) {
+	for u != nil {
+		u.mu.Lock()
+		u.addRecord(record, false, false)
+		next := u.rollup
+		u.mu.Unlock()
+		u = next
 	}
 }
 
-// add tallies one turn's tokens; the caller holds u.mu. The live context size
-// and the turn count are deliberately not touched here: a rolled-up child turn
-// must not overwrite the parent's most-recent window nor count as a session turn.
-func (u *UsageTracker) add(model string, usage *parallelworks.Usage) {
-	cached := cachedTokens(usage)
+func (u *UsageTracker) addTokens(usage *parallelworks.Usage) {
 	u.TotalInputTokens += usage.PromptTokens
 	u.TotalOutputTokens += usage.CompletionTokens
-	u.TotalCachedTokens += cached
-	if u.byModel == nil {
-		u.byModel = map[string]*modelTokens{}
-	}
-	mt := u.byModel[model]
-	if mt == nil {
-		mt = &modelTokens{}
-		u.byModel[model] = mt
-	}
-	mt.in += usage.PromptTokens
-	mt.out += usage.CompletionTokens
-	mt.cached += cached
+	u.TotalCachedTokens += cachedTokens(usage)
+}
+
+func (u *UsageTracker) incompleteHistory() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.historyIncomplete
 }
 
 // SetRollup mirrors every future AddUsage into parent, so a subagent's spend —
@@ -224,21 +221,7 @@ func (u *UsageTracker) LiveContextTokens() int64 {
 func (u *UsageTracker) EstimateCost() float64 {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	var cost float64
-	for model, mt := range u.byModel {
-		pricing, ok := u.pricing[model]
-		if !ok {
-			continue
-		}
-		cachedRate := pricing.InputPerToken
-		if pricing.CachedInputPerToken > 0 {
-			cachedRate = pricing.CachedInputPerToken
-		}
-		cost += float64(mt.in-mt.cached) * pricing.InputPerToken
-		cost += float64(mt.cached) * cachedRate
-		cost += float64(mt.out) * pricing.OutputPerToken
-	}
-	return cost
+	return u.recordedCost
 }
 
 // Summary returns a human-readable usage summary.
@@ -246,6 +229,7 @@ func (u *UsageTracker) Summary() string {
 	in, out, turns := u.snapshot()
 	u.mu.Lock()
 	estimated := u.totalsEstimated
+	incomplete := u.historyIncomplete
 	u.mu.Unlock()
 	prefix := ""
 	if estimated {
@@ -256,6 +240,9 @@ func (u *UsageTracker) Summary() string {
 	u.mu.Unlock()
 	var b strings.Builder
 	fmt.Fprintf(&b, "Token Usage:\n")
+	if incomplete {
+		b.WriteString("  Historical usage is unavailable for part of this session; totals cover recorded requests only.\n")
+	}
 	if cached > 0 {
 		fmt.Fprintf(&b, "  Input:  %s%s tokens (%s served from the prompt cache)\n", prefix, formatTokens(in), formatTokens(cached))
 	} else {
@@ -288,7 +275,11 @@ func (u *UsageTracker) TokensLine() string {
 	if cached > 0 {
 		line += fmt.Sprintf(" (%s cached)", formatTokens(cached))
 	}
-	return line + fmt.Sprintf(" · %s%s out", prefix, formatTokens(out))
+	line += fmt.Sprintf(" · %s%s out", prefix, formatTokens(out))
+	if u.incompleteHistory() {
+		line += " (recorded usage only)"
+	}
+	return line
 }
 
 // StatusLine returns a compact one-line summary: live context size (what compaction shrinks) and estimated cost.

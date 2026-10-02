@@ -9,18 +9,6 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-// completeOnce runs a single non-streaming completion (same pattern as
-// CompactMessages) for prompt hooks. Usage comes back for the caller to record:
-// it is a real model call, just not one that stands in for the conversation.
-func completeOnce(ctx context.Context, client *parallelworks.Client, model, allocation string, useResponses bool, prompt string) (string, *parallelworks.Usage, error) {
-	messages := []parallelworks.ChatMessage{{Role: "user", Content: prompt}}
-	result := collectStream(startTurnStream(ctx, client, model, messages, nil, allocation, "", turnTransport{responses: useResponses}), nil, nil, nil)
-	if result.Err != nil {
-		return "", result.Usage, result.Err
-	}
-	return result.Content, result.Usage, nil
-}
-
 // promptCompleter backs prompt hooks with the session's client and model.
 type promptCompleter struct{ agent *Agent }
 
@@ -37,11 +25,11 @@ func (p promptCompleter) Complete(ctx context.Context, model, prompt string) (st
 	a.modelMetadataMu.RLock()
 	useResponses := a.responsesModels[model]
 	a.modelMetadataMu.RUnlock()
-	content, usage, err := completeOnce(ctx, a.currentClient(), model, allocation, useResponses, prompt)
-	// Counted like compaction: a prompt hook and a /goal check both spend real
-	// tokens, and neither is the conversation's live size.
-	a.usage.AddAuxiliaryUsage(model, usage)
-	return content, err
+	recorder := a.usageRecorder(ctx, "hook")
+	messages := []parallelworks.ChatMessage{{Role: "user", Content: prompt}}
+	result := collectStream(startTurnStream(ctx, a.currentClient(), model, messages, nil, allocation, "", turnTransport{responses: useResponses}), nil, nil, nil)
+	recorder.record(model, result, messages, nil)
+	return result.Content, result.Err
 }
 
 const hookAgentTokenBudget = 30_000
@@ -62,6 +50,8 @@ func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool,
 		Mode:          permissions.ModeReadOnly,
 		MaxTurnTokens: hookAgentTokenBudget,
 	})
+	recorder := a.usageRecorder(ctx, "hook_agent")
+	verifier.usageParent = &recorder
 	verifier.SetSystemPrompt("You are a verification agent. Inspect the workspace with the available read-only tools as needed, then answer the question you are given.")
 	reply, err := verifier.RunTurn(ctx, prompt)
 	if err != nil {

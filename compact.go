@@ -107,6 +107,7 @@ func compactTailBudget(contextWindow int64, messages []parallelworks.ChatMessage
 
 // CompactOptions carries the per-session inputs of a compaction pass.
 type CompactOptions struct {
+	OnResult      func(StreamResult, []parallelworks.ChatMessage)
 	Allocation    string
 	UseResponses  bool
 	ActiveSkills  []SessionSkillActivation
@@ -282,6 +283,9 @@ func CompactMessages(ctx context.Context, client *parallelworks.Client, model st
 		// session setting; a compaction pass never needs deep reasoning.
 		ch := startTurnStream(ctx, client, model, summaryMessages, nil, opts.Allocation, "", turnTransport{responses: opts.UseResponses}, parallelworks.WithStreamRetry())
 		result = collectStream(ch, nil, nil, nil)
+		if opts.OnResult != nil {
+			opts.OnResult(result, summaryMessages)
+		}
 		if result.Err == nil {
 			dropped += overBudget
 			break

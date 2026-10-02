@@ -418,10 +418,12 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 			evt := streamEvent{ResponsesOutput: rawOutputItems(event.Response.Output)}
 			if u := event.Response.Usage; u.TotalTokens > 0 {
 				evt.Usage = &parallelworks.Usage{
-					PromptTokens:     u.InputTokens,
-					CompletionTokens: u.OutputTokens,
-					TotalTokens:      u.TotalTokens,
+					PromptTokens:        u.InputTokens,
+					CompletionTokens:    u.OutputTokens,
+					TotalTokens:         u.TotalTokens,
+					PromptTokensDetails: &parallelworks.PromptTokensDetails{CachedTokens: u.InputTokensDetails.CachedTokens},
 				}
+				evt.ReasoningTokens = u.OutputTokensDetails.ReasoningTokens
 			}
 			ch <- evt
 			ch <- streamEvent{Done: true}
