@@ -30,7 +30,6 @@ type agentSession struct {
 	draft         string // composer text typed while this session was viewed
 	lastSent      string // this session's most recent submission, restored on interrupt
 	state         agentState
-	assistantOpen bool // an assistant header has rendered since the last user message
 
 	color        string    // agent-type display color for the switcher dot
 	agentType    string    // custom agent type the child runs as; empty for plain Task children
@@ -255,9 +254,8 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 	} else if background {
 		m.appendBackgroundLaunch(desc, color)
 	} else {
-		if root := m.session(rootSessionID); root != nil && !root.assistantOpen {
-			m.appendToRoot(&turnHeaderItem{model: root.agent.Model()})
-			root.assistantOpen = true
+		if root := m.session(rootSessionID); root != nil {
+			root.openTurnHeader()
 		}
 		block := &subagentItem{description: desc, background: background, color: color, agentType: agentType}
 		m.subBlocks[id] = block
@@ -367,10 +365,7 @@ func (m *FSModel) appendBackgroundLaunch(description, color string) {
 	if root == nil {
 		return
 	}
-	if !root.assistantOpen {
-		m.appendToRoot(&turnHeaderItem{model: root.agent.Model()})
-		root.assistantOpen = true
-	}
+	root.openTurnHeader()
 	row := subagentLaunchRow{description: description, color: color}
 	if len(root.items) > 0 {
 		if group, ok := root.items[len(root.items)-1].(*subagentLaunchItem); ok {
@@ -581,6 +576,13 @@ func (m *FSModel) appendToRoot(item transcriptItem) {
 	root.items = append(root.items, item)
 }
 
+func (s *agentSession) openTurnHeader() {
+	if assistantOpenAfter(s.items) {
+		return
+	}
+	s.items = append(s.items, &turnHeaderItem{model: s.agent.Model()})
+}
+
 // session treats an empty id as the viewed session: untagged events belong to the current view.
 func (m *FSModel) session(id string) *agentSession {
 	if id == "" {
@@ -636,14 +638,4 @@ func (m *FSModel) switchSession(target int) {
 	default:
 		m.textarea.Blur()
 	}
-}
-
-func (s *agentSession) addToolSnapshot(name, args string) {
-	if !s.assistantOpen {
-		s.items = append(s.items, &turnHeaderItem{model: s.agent.Model()})
-		s.assistantOpen = true
-	}
-	t := &toolItem{name: name, args: args}
-	s.items = appendToolBlock(s.items, t)
-	s.lastTool = t
 }

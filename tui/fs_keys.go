@@ -1011,7 +1011,6 @@ func (m *FSModel) submitAsk(answer AskAnswer) {
 			echo = "(dismissed)"
 		}
 		owner.items = append(owner.items, &userItem{text: echo, who: m.agent.Username()})
-		owner.assistantOpen = false
 		return
 	}
 	owner.items = append(owner.items, &askAnswerItem{question: question, answer: answer.Text})

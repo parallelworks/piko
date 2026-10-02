@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -6137,48 +6138,127 @@ func TestFSConfirmQueuesBehindOpenModal(t *testing.T) {
 	}
 }
 
-// A turn whose first visible action is a tool call opens the assistant's
-// header first, so tool and Task blocks never read as part of the user's
-// message — live, via history rebuild, and for Task blocks on the root.
-func TestFSToolFirstTurnOpensAssistantHeader(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
-	m = sizedFS(t, m, 80, 24)
+func TestFSToolFirstTurnRendersLikeItsResume(t *testing.T) {
+	const vet = `{"command":"go vet"}`
+	ranVet := []tea.Msg{agentToolStartMsg{Name: "Bash", Args: vet}, agentToolEndMsg{Name: "Bash", Result: "ok"}}
+	vetRecord := []HistoryItem{{Kind: "tool_call", ToolName: "Bash", ToolArgs: vet}, {Kind: "tool_result", Text: "ok"}}
+	cases := []struct {
+		name    string
+		live    []tea.Msg
+		history []HistoryItem
+	}{
+		{name: "a tool call", live: ranVet, history: vetRecord},
+		{
+			// History keeps no whitespace-only reply, so a resume opens the turn at the tool.
+			name:    "whitespace streamed before the tool call",
+			live:    append([]tea.Msg{agentStreamChunkMsg{Content: "\n\n"}}, ranVet...),
+			history: vetRecord,
+		},
+		{
+			name: "a reply retried after the tool call",
+			live: append(slices.Clone(ranVet),
+				agentStreamChunkMsg{Content: "Vet is"}, agentRetractMsg{},
+				agentToolStartMsg{Name: "ReadFile", Args: `{"path":"a.go"}`}, agentToolEndMsg{Name: "ReadFile", Result: "     1\tpackage a\n"}),
+			history: append(slices.Clone(vetRecord),
+				HistoryItem{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"a.go"}`},
+				HistoryItem{Kind: "tool_result", Text: "     1\tpackage a\n"}),
+		},
+		{
+			// A daemon-started turn, such as one answering a subagent notice, has no prompt of its own.
+			name: "a later turn with no prompt",
+			live: append(slices.Clone(ranVet),
+				agentStreamChunkMsg{Content: "Vet is clean."}, agentTurnDoneMsg{},
+				TurnStartedMsg{Session: rootSessionID, Events: make(chan any)},
+				agentToolStartMsg{Name: "ReadFile", Args: `{"path":"a.go"}`}, agentToolEndMsg{Name: "ReadFile", Result: "     1\tpackage a\n"}),
+			history: append(slices.Clone(vetRecord),
+				HistoryItem{Kind: "assistant", Text: "Vet is clean."},
+				HistoryItem{Kind: "tool_call", ToolName: "ReadFile", ToolArgs: `{"path":"a.go"}`},
+				HistoryItem{Kind: "tool_result", Text: "     1\tpackage a\n"}),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &stubAgent{mode: "accept-edits", username: "bob"}
+			live := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+			live.cur().items = append(live.cur().items, &userItem{text: "check it", who: "bob"})
+			live = runTools(t, live)
+			for _, msg := range tc.live {
+				next, _ := live.Update(msg)
+				live = next.(FSModel)
+			}
+			resumed := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+			resumed.seedHistory(append([]HistoryItem{{Kind: "user", Text: "check it"}}, tc.history...))
+			resumed.rebuild()
 
-	s := m.cur()
-	s.items = append(s.items, &userItem{text: "run the checks", who: "bob"})
-	s.assistantOpen = false
-	s.addToolSnapshot("Bash", `{"command":"go vet"}`)
-	if len(s.items) != 3 {
-		t.Fatalf("items = %d, want user+header+tool", len(s.items))
+			got := itemTexts(live, live.cur())
+			if want := itemTexts(resumed, resumed.cur()); got != want {
+				t.Errorf("live transcript:\n%s\nresumed transcript:\n%s", got, want)
+			}
+			lines := strings.Split(got, "\n")
+			prompt := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "check it") })
+			if prompt < 0 || prompt+1 >= len(lines) || strings.TrimSpace(lines[prompt+1]) != "me:test/model" {
+				t.Errorf("no model line right under the prompt:\n%s", got)
+			}
+		})
 	}
-	if _, ok := s.items[1].(*turnHeaderItem); !ok {
-		t.Fatalf("no assistant header before a tool-first turn's tool block: %T", s.items[1])
-	}
-	s.addToolSnapshot("ReadFile", `{}`)
-	if len(s.items) != 3 {
-		t.Fatal("second tool in the same turn must join the rollup, not add a header")
-	}
-	if g, ok := s.items[2].(*toolGroupItem); !ok || len(g.tools) != 2 {
-		t.Fatalf("expected a 2-call rollup at the tail, got %T", s.items[2])
-	}
+}
 
-	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "vet", Background: true})
+func TestFSTaskAfterToolCallAddsNoModelLine(t *testing.T) {
+	for _, background := range []bool{false, true} {
+		t.Run(fmt.Sprintf("background=%t", background), func(t *testing.T) {
+			m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
+			m = sizedFS(t, m, 80, 24)
+			m.cur().items = append(m.cur().items, &userItem{text: "vet and scan"})
+			m = runTools(t, m, [3]string{"Bash", `{"command":"go vet"}`, "ok"})
+			next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan the repo", Background: background})
+			m = next.(FSModel)
+
+			text := itemTexts(m, m.cur())
+			if !strings.Contains(text, "scan the repo") {
+				t.Fatalf("no Task block in the transcript:\n%s", text)
+			}
+			if n := strings.Count(text, "me:test/model"); n != 1 {
+				t.Errorf("model lines = %d, want 1:\n%s", n, text)
+			}
+		})
+	}
+}
+
+func TestFSHiddenToolOpensNoModelLine(t *testing.T) {
+	for _, name := range slices.Sorted(maps.Keys(hiddenTranscriptTools)) {
+		t.Run(name, func(t *testing.T) {
+			m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+			m.cur().items = append(m.cur().items, &userItem{text: "plan it"})
+			m = runTools(t, m)
+			next, _ := m.Update(agentToolStartMsg{Name: name, Args: `{}`})
+			m = next.(FSModel)
+
+			if text := itemTexts(m, m.cur()); strings.Contains(text, "me:test/model") {
+				t.Errorf("a hidden %s drew a model line:\n%s", name, text)
+			}
+		})
+	}
+}
+
+func TestFSUnviewedSessionToolFirstTurnOpensModelLine(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}, cancelTurn: func() {}}
+	child.items = append(child.items, &userItem{text: "vet it"})
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+
+	next, _ := m.Update(agentStartedMsg{events: make(chan any), session: "task-1"})
 	m = next.(FSModel)
-	items := m.cur().items
-	if _, ok := items[len(items)-1].(*subagentLaunchItem); !ok {
-		t.Fatalf("expected the launch notice last, got %T", items[len(items)-1])
-	}
+	next, _ = m.Update(agentToolStartMsg{Name: "Bash", Args: `{"command":"go vet"}`, Session: "task-1"})
+	m = next.(FSModel)
 
-	built := buildTranscriptItems([]HistoryItem{
-		{Kind: "user", Text: "check it"},
-		{Kind: "tool_call", ToolName: "Bash", ToolArgs: "{}"},
-		{Kind: "assistant", Text: "done"},
-	}, "me:test/model", "bob", 80, "", nil)
-	if len(built) != 4 {
-		t.Fatalf("history items = %d, want user+header+tool+assistant", len(built))
+	lines := strings.Split(itemTexts(m, child), "\n")
+	prompt := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "vet it") })
+	if prompt < 0 || prompt+1 >= len(lines) || strings.TrimSpace(lines[prompt+1]) != "me:test/model" {
+		t.Errorf("the unviewed child's tool-first turn has no model line:\n%s", strings.Join(lines, "\n"))
 	}
-	if _, ok := built[1].(*turnHeaderItem); !ok {
-		t.Fatalf("history rebuild missing the header before a tool-first turn: %T", built[1])
+	if root := itemTexts(m, m.sessions[0]); strings.Contains(root, "me:test/model") {
+		t.Errorf("the child's model line landed in the viewed window:\n%s", root)
 	}
 }
 

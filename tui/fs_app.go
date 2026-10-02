@@ -507,7 +507,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.events = msg.events
 		s.taskRunning = false
 		s.failed = false
-		s.assistantOpen = false
 		s.producedText = false
 		s.requestStart = time.Now()
 		s.turnWord = randomActivityWord()
@@ -541,7 +540,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.events = msg.Events
 		s.taskRunning = false
 		s.failed = false
-		s.assistantOpen = false
 		s.producedText = false
 		s.requestStart = time.Now()
 		s.turnWord = randomActivityWord()
@@ -683,6 +681,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if hiddenTranscriptTool(msg.Name) {
 			s.lastTool = nil
 		} else {
+			s.openTurnHeader()
 			t := &toolItem{name: msg.Name, args: msg.Args, startLine: msg.StartLine, planFile: planFileEdit(msg.Name, msg.Args, m.isPlanFile)}
 			s.items = appendToolBlock(s.items, t)
 			s.lastTool = t
@@ -1332,7 +1331,6 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 			prompt = resolved
 		}
 		s.items = append(s.items, &userItem{text: text, who: s.agent.Username()})
-		s.assistantOpen = false
 		s.lastSent = text
 		turnCtx, cancel := context.WithCancel(m.ctx)
 		s.cancelTurn = cancel
@@ -1583,7 +1581,6 @@ func (m *FSModel) appendStreamTo(s *agentSession, chunk string) {
 	if s.streaming == nil {
 		s.streaming = &assistantItem{model: s.agent.Model(), streaming: true}
 		s.items = append(s.items, s.streaming)
-		s.assistantOpen = true
 	}
 	s.streaming.raw += chunk
 	if s == m.cur() {
@@ -1683,7 +1680,6 @@ func (m *FSModel) discardStreamingFor(s *agentSession) {
 	}
 	s.items = dropItemFrom(s.items, s.streaming)
 	s.streaming = nil
-	s.assistantOpen = false
 	if s == m.cur() {
 		m.mdDirty = true
 	}
@@ -2147,7 +2143,6 @@ func (m FSModel) interruptShell() (tea.Model, tea.Cmd) {
 func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAttachment) (tea.Model, tea.Cmd) {
 	if echoUser != "" {
 		m.cur().items = append(m.cur().items, &userItem{text: echoUser, who: m.agent.Username()})
-		m.cur().assistantOpen = false
 	}
 	m.follow = true
 	if chats.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
@@ -2185,7 +2180,6 @@ func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 	}
 	s.lastSent = text
 	s.items = append(s.items, &userItem{text: text, who: m.agent.Username()})
-	s.assistantOpen = false
 	m.follow = true
 	m.rebuild()
 	return m, nil
@@ -2405,7 +2399,6 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			target.items = append(target.items,
 				&userItem{text: slashInvocationText(cmdName, cmdArgs), who: m.agent.Username()},
 				target.compaction)
-			target.assistantOpen = false
 			m.follow = true
 			m.rebuild()
 			return m, tea.Batch(m.spinner.Tick, runCompactCommandCmd(ctx, target.agent, cmdArgs, target.id, target.compaction))
@@ -2497,17 +2490,16 @@ func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
 	seeded := buildTranscriptItems(items, s.agent.Model(), s.agent.Username(), m.contentWidth(), m.workspace, m.isPlanFile)
 	s.items = append(s.items, seeded...)
 	s.lastTool = nil
-	s.assistantOpen = assistantOpenAfter(s.items)
 	if todos, ok := todosFromHistory(items); ok {
 		s.todos = todos
 	}
 }
 
-// assistantOpenAfter reports whether a header has rendered since the last user message.
+// assistantOpenAfter reports whether a header has rendered since the last user message or goal step.
 func assistantOpenAfter(items []transcriptItem) bool {
 	for _, it := range slices.Backward(items) {
 		switch it.(type) {
-		case *userItem:
+		case *userItem, *goalProgressItem:
 			return false
 		case *assistantItem, *turnHeaderItem:
 			return true

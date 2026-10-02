@@ -130,7 +130,6 @@ func (m FSModel) planCommandEdited(msg planEditedMsg) (tea.Model, tea.Cmd) {
 func (m *FSModel) echoPlan(s *agentSession, args string) {
 	m.finalizeStreamingFor(s)
 	s.items = append(s.items, &userItem{text: slashInvocationText("plan", args), who: s.agent.Username()})
-	s.assistantOpen = false
 }
 
 // answerPlan files one gutter-marked line under the invocation above it.

@@ -458,7 +458,6 @@ func (m FSModel) showPlan(msg PlanRequestMsg) (tea.Model, tea.Cmd) {
 	m.textarea.Blur()
 	owner := m.session(rootSessionID)
 	owner.items = append(owner.items, &planItem{plan: msg.Plan})
-	owner.assistantOpen = false
 	m.follow = true
 	m.rebuild()
 	return m, nil
@@ -634,7 +633,6 @@ func (m FSModel) approveWithFeedback() (tea.Model, tea.Cmd) {
 	m.replyPlan(PlanDecision{Approved: true, Mode: mode, Plan: plan, Feedback: note})
 	m.restoreTurnView()
 	root.items = append(root.items, &userItem{text: note, who: m.agent.Username()})
-	root.assistantOpen = false
 	m.addNoticeTo(root, "  ✓ Plan approved with a note; "+mode+" mode", plainStyle)
 	m.rebuild()
 	return m.nextConfirm()
@@ -651,7 +649,6 @@ func (m FSModel) keepPlanning(feedback string) (tea.Model, tea.Cmd) {
 	root := m.session(rootSessionID)
 	if feedback != "" {
 		root.items = append(root.items, &userItem{text: feedback, who: m.agent.Username()})
-		root.assistantOpen = false
 	}
 	m.addNoticeTo(root, "  ✗ Plan not approved; still planning", dimStyle)
 	m.rebuild()

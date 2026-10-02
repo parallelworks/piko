@@ -39,7 +39,6 @@ func (m FSModel) applyGoalCommandResult(msg goalCommandResultMsg) (tea.Model, te
 	// /goal runs mid-turn, and an echo behind open streaming draws above the rest of the reply.
 	m.finalizeStreamingFor(root)
 	root.items = append(root.items, &userItem{text: slashInvocationText("goal", msg.args), who: m.agent.Username()})
-	root.assistantOpen = false
 	if msg.err != nil {
 		root.items = append(root.items, &commandAnswerItem{text: "Error: " + msg.err.Error(), style: errorStyle})
 	} else {
@@ -106,7 +105,6 @@ func (m FSModel) applyGoalProgress(msg GoalProgressMsg) (tea.Model, tea.Cmd) {
 	root := m.sessions[0]
 	m.finalizeStreamingFor(root)
 	root.items = append(root.items, &goalProgressItem{msg: msg, collapsed: !m.verbose})
-	root.assistantOpen = false
 	m.rebuild()
 	return m, nil
 }

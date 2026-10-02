@@ -181,13 +181,11 @@ func TestRollupLiveAndReplayAgree(t *testing.T) {
 	}
 	replayed := buildTranscriptItems(history, "me:test/model", "bob", 80, "", nil)
 
-	// Only the replay emits a turn header (the live path tracks the open
-	// assistant section separately), so compare the tool blocks themselves.
-	live := withoutHeaders(itemTypes(m.cur().items))
-	if got := withoutHeaders(itemTypes(replayed)); !equalStrings(got, live) {
+	live := itemTypes(m.cur().items)
+	if got := itemTypes(replayed); !equalStrings(got, live) {
 		t.Errorf("replay = %v\nlive   = %v", got, live)
 	}
-	if want := []string{"group++", "tool:EditFile", "group+"}; !equalStrings(live, want) {
+	if want := []string{"header", "group++", "tool:EditFile", "group+"}; !equalStrings(live, want) {
 		t.Errorf("grouping = %v, want %v", live, want)
 	}
 }
@@ -692,16 +690,6 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
-}
-
-func withoutHeaders(list []string) []string {
-	out := make([]string, 0, len(list))
-	for _, s := range list {
-		if s != "header" {
-			out = append(out, s)
-		}
-	}
-	return out
 }
 
 // paintBackground must survive lipgloss's short "\x1b[m" reset; a plain search
