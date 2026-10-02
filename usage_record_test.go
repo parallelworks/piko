@@ -51,7 +51,7 @@ func TestUsagePersistenceAcrossResumeAndCompaction(t *testing.T) {
 	a := usageTestAgent(t, id, http.HandlerFunc(usageTestResponse))
 	_, err := a.RunTurn(t.Context(), "hello")
 	require.NoError(t, err)
-	assert.Equal(t, float64(48), a.usage.EstimateCost())
+	assert.InDelta(t, 48, a.usage.EstimateCost(), 1e-9)
 
 	session, _, _, err := LoadSession(id)
 	require.NoError(t, err)
@@ -63,7 +63,7 @@ func TestUsagePersistenceAcrossResumeAndCompaction(t *testing.T) {
 	assert.Equal(t, "conversation", record.Purpose)
 	assert.False(t, record.Estimated)
 	require.NotNil(t, record.Pricing)
-	assert.Equal(t, 0.1, record.Pricing.CachedInputPerToken)
+	assert.InDelta(t, 0.1, record.Pricing.CachedInputPerToken, 1e-9)
 
 	PersistCompaction(id, []parallelworks.ChatMessage{{Role: "user", Content: "summary"}}, "summary", 2, nil)
 	path, err := sessionFilePath(id)
@@ -78,7 +78,7 @@ func TestUsagePersistenceAcrossResumeAndCompaction(t *testing.T) {
 	assert.Equal(t, int64(100), resumed.usage.TotalInputTokens)
 	assert.Equal(t, int64(10), resumed.usage.TotalOutputTokens)
 	assert.Equal(t, int64(80), resumed.usage.TotalCachedTokens)
-	assert.Equal(t, float64(48), resumed.usage.EstimateCost(), "historical rates survive price changes")
+	assert.InDelta(t, 48, resumed.usage.EstimateCost(), 1e-9, "historical rates survive price changes")
 	assert.Equal(t, 1, resumed.usage.Turns)
 	assert.NotContains(t, resumed.usage.Summary(), "unavailable")
 	assert.Equal(t, estimateMessagesTokens(resumed.Messages()), resumed.usage.LiveContextTokens())
@@ -86,10 +86,10 @@ func TestUsagePersistenceAcrossResumeAndCompaction(t *testing.T) {
 	_, err = resumed.RunTurn(t.Context(), "continue")
 	require.NoError(t, err)
 	assert.Equal(t, int64(200), resumed.usage.TotalInputTokens)
-	assert.Equal(t, float64(11048), resumed.usage.EstimateCost())
+	assert.InDelta(t, 11048, resumed.usage.EstimateCost(), 1e-9)
 	resumeUsageTestAgent(t, resumed, id)
 	assert.Equal(t, int64(200), resumed.usage.TotalInputTokens, "resuming twice must not double totals")
-	assert.Equal(t, float64(11048), resumed.usage.EstimateCost())
+	assert.InDelta(t, 11048, resumed.usage.EstimateCost(), 1e-9)
 }
 
 func TestUsagePersistenceIncludesRetriedAndInterruptedRequests(t *testing.T) {
@@ -186,7 +186,7 @@ func TestUsagePersistenceRestoresSubagentsWithoutDoubleCounting(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(300), a.usage.TotalInputTokens)
 	assert.Equal(t, 1, a.usage.Turns)
-	assert.Equal(t, float64(144), a.usage.EstimateCost())
+	assert.InDelta(t, 144, a.usage.EstimateCost(), 1e-9)
 	before := a.usage.Summary()
 	a.updateSessionHeader(func(s *Session) { s.Goal = &SessionGoal{Condition: "finish", State: "active"} })
 	resumeUsageTestAgent(t, a, a.sessionId)
@@ -242,7 +242,9 @@ func TestUsagePersistenceRecordsAreNotSentToModel(t *testing.T) {
 	setTestHome(t)
 	a := usageTestAgent(t, NewSessionId(), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
-		require.NoError(t, err)
+		if !assert.NoError(t, err) {
+			return
+		}
 		assert.NotContains(t, string(body), "request_id")
 		assert.NotContains(t, string(body), "input_per_token")
 		usageTestResponse(w, r)
@@ -256,7 +258,7 @@ func TestUsagePersistenceRecordsAreNotSentToModel(t *testing.T) {
 	require.NoError(t, err)
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
 		var entry SessionMessage
 		require.NoError(t, json.Unmarshal([]byte(line), &entry))
 		if entry.Type == "usage" {
