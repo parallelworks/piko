@@ -1071,21 +1071,24 @@ func isContextLengthError(err error) bool {
 	return false
 }
 
-// ApiErrorMessage extracts the user-facing message from a failed request:
-// platform-shaped errors arrive pre-parsed as the SDK's ErrorResponse, the AI
-// endpoints' OpenAI-style {"error":{"message"}} envelope is parsed here.
+// ApiErrorMessage extracts the user-facing message from a failed request: the
+// platform's problem details (or older envelope) through the SDK, and the AI
+// endpoints' OpenAI-style {"error":{"message"}} envelope here.
 func ApiErrorMessage(err error) string {
-	if resp, ok := errors.AsType[*parallelworks.ErrorResponse](err); ok {
-		if resp.Detail.Message != apierror.UnknownErrorMessage {
-			return resp.Detail.Message
+	problem, ok := parallelworks.AsProblem(err)
+	if !ok {
+		return ""
+	}
+	if d := problem.Problem.Detail; d != nil && *d != "" {
+		if *d == apierror.UnknownErrorMessage {
+			return ""
 		}
+		return *d
+	}
+	body := problem.Body
+	if len(body) == 0 {
 		return ""
 	}
-	apiErr, ok := errors.AsType[*parallelworks.APIError](err)
-	if !ok || len(apiErr.Body) == 0 {
-		return ""
-	}
-	body := apiErr.Body
 	if payload, ok := sseEventPayload(body); ok {
 		body = payload
 	}
