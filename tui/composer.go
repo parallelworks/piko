@@ -297,13 +297,13 @@ func (c composer) atPickerTyping() bool {
 // or path, reporting whether the picker should reopen on the inserted text.
 func (c *composer) insertAtSelection() bool {
 	val := c.textarea.Value()
-	i := strings.LastIndex(val, "@")
-	if i < 0 {
+	before, _, ok := strings.CutLast(val, "@")
+	if !ok {
 		return false
 	}
 	idx := c.atPicker.cursor
 	if idx < len(c.mentionMatches) {
-		c.textarea.SetValue(val[:i] + "@" + c.mentionMatches[idx].id + " ")
+		c.textarea.SetValue(before + "@" + c.mentionMatches[idx].id + " ")
 		c.closeAtPicker()
 		return false
 	}
@@ -315,10 +315,10 @@ func (c *composer) insertAtSelection() bool {
 	if strings.HasSuffix(sel, "/") {
 		// A directory: insert without a trailing space and re-open the picker on
 		// its contents so the user keeps browsing inward.
-		c.textarea.SetValue(val[:i] + "@" + sel)
+		c.textarea.SetValue(before + "@" + sel)
 		return true
 	}
-	c.textarea.SetValue(val[:i] + "@" + sel + " ")
+	c.textarea.SetValue(before + "@" + sel + " ")
 	c.closeAtPicker()
 	return false
 }
@@ -360,11 +360,11 @@ func (c *composer) insertEmojiSelection() {
 		return
 	}
 	val := c.textarea.Value()
-	i := strings.LastIndex(val, ":")
-	if i < 0 {
+	before, _, ok := strings.CutLast(val, ":")
+	if !ok {
 		return
 	}
-	c.textarea.SetValue(val[:i] + c.emojiMatches[c.emojiPicker.cursor].glyph + " ")
+	c.textarea.SetValue(before + c.emojiMatches[c.emojiPicker.cursor].glyph + " ")
 	c.emojiMatches = nil
 	c.emojiQuery = ""
 	c.emojiPicker.resetTop()

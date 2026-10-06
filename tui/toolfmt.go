@@ -480,8 +480,8 @@ func toolSummary(name, args, result string, isError bool) string {
 }
 
 func trimToolOutputNotice(body string) (string, bool) {
-	if i := strings.LastIndex(body, toolOutputTruncationMarker); i >= 0 {
-		return strings.TrimRight(body[:i], "\n"), true
+	if before, _, ok := strings.CutLast(body, toolOutputTruncationMarker); ok {
+		return strings.TrimRight(before, "\n"), true
 	}
 	return body, false
 }

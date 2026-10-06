@@ -525,8 +525,8 @@ func mcpStatusText(s MCPServerInfo, maxErr int) string {
 
 // mcpShortError keeps a wrapped Go error's root cause, its last ": " segment.
 func mcpShortError(msg string) string {
-	if i := strings.LastIndex(msg, ": "); i >= 0 {
-		return msg[i+2:]
+	if _, after, ok := strings.CutLast(msg, ": "); ok {
+		return after
 	}
 	return msg
 }

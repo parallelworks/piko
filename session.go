@@ -379,11 +379,10 @@ const writeTempMarker = ".pw-tmp-"
 // isWriteTempName matches writeFileAtomic's scratch shape — os.CreateTemp
 // appends a random decimal run to ".<basename>.pw-tmp-".
 func isWriteTempName(name string) bool {
-	idx := strings.LastIndex(name, writeTempMarker)
-	if !strings.HasPrefix(name, ".") || idx < 0 {
+	_, random, ok := strings.CutLast(name, writeTempMarker)
+	if !strings.HasPrefix(name, ".") || !ok {
 		return false
 	}
-	random := name[idx+len(writeTempMarker):]
 	return random != "" && strings.IndexFunc(random, func(r rune) bool { return r < '0' || r > '9' }) < 0
 }
 
