@@ -15,8 +15,10 @@ import (
 var (
 	mdRenderer            *glamour.TermRenderer
 	mdRendererWidth       int
+	mdRendererDark        bool
 	thinkingRenderer      *glamour.TermRenderer
 	thinkingRendererWidth int
+	thinkingRendererDark  bool
 	mdDark                bool
 )
 
@@ -114,20 +116,22 @@ func thinkingMarkdownStyle(dark bool) ansi.StyleConfig {
 const codeBlockGutter = 2
 
 func getMarkdownRenderer(width int) *glamour.TermRenderer {
-	if mdRenderer != nil && mdRendererWidth == width {
+	if mdRenderer != nil && mdRendererWidth == width && mdRendererDark == mdDark {
 		return mdRenderer
 	}
 	mdRenderer = newRenderer(markdownStyle(mdDark), width)
 	mdRendererWidth = width
+	mdRendererDark = mdDark
 	return mdRenderer
 }
 
 func getThinkingRenderer(width int) *glamour.TermRenderer {
-	if thinkingRenderer != nil && thinkingRendererWidth == width {
+	if thinkingRenderer != nil && thinkingRendererWidth == width && thinkingRendererDark == mdDark {
 		return thinkingRenderer
 	}
 	thinkingRenderer = newRenderer(thinkingMarkdownStyle(mdDark), width)
 	thinkingRendererWidth = width
+	thinkingRendererDark = mdDark
 	return thinkingRenderer
 }
 
@@ -145,39 +149,40 @@ func newRenderer(style ansi.StyleConfig, width int) *glamour.TermRenderer {
 	return r
 }
 
-// mdCache memoizes rendered markdown: glamour is by far the most expensive
-// step of a transcript rebuild, and re-seeding a viewed conversation re-renders
-// every assistant message. Keyed by content, valid for one width; bounded so a
-// long session cannot grow it unchecked.
+type markdownCacheKey struct {
+	content  string
+	width    int
+	dark     bool
+	thinking bool
+}
+
+// Keep widths together so plan and transcript renders do not evict each other.
 var (
-	mdCache      = map[string]string{}
-	mdCacheWidth int
-	mdCacheCap   = 512
+	mdCache    = map[markdownCacheKey]string{}
+	mdCacheCap = 512
 )
 
 // RenderMarkdown renders markdown content to styled terminal text, memoized
 // per width.
 func RenderMarkdown(content string, width int) string {
-	return renderCached(content, width, func() string { return renderMarkdownUncached(content, width) })
+	key := markdownCacheKey{content: content, width: width, dark: mdDark}
+	return renderCached(key, func() string { return renderMarkdownUncached(content, width) })
 }
 
 // RenderThinking renders the model's reasoning as muted markdown, memoized
 // per width.
 func RenderThinking(content string, width int) string {
-	return renderCached("\x00thinking\x00"+content, width, func() string { return renderThinkingUncached(content, width) })
+	key := markdownCacheKey{content: content, width: width, dark: mdDark, thinking: true}
+	return renderCached(key, func() string { return renderThinkingUncached(content, width) })
 }
 
-func renderCached(key string, width int, render func() string) string {
-	if width != mdCacheWidth {
-		mdCache = map[string]string{}
-		mdCacheWidth = width
-	}
+func renderCached(key markdownCacheKey, render func() string) string {
 	if out, ok := mdCache[key]; ok {
 		return out
 	}
 	out := render()
 	if len(mdCache) >= mdCacheCap {
-		mdCache = map[string]string{}
+		clear(mdCache)
 	}
 	mdCache[key] = out
 	return out
