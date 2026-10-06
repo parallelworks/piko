@@ -283,14 +283,14 @@ func TestRunTurnRollsBackSlashSkillWhenRequestIsCanceledBeforeAcceptance(t *test
 
 func TestRunTurnRollsBackSlashSkillWhenInterruptedDuringStream(t *testing.T) {
 	setTestHome(t)
-	flushed := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/openai/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
 		w.(http.Flusher).Flush()
-		close(flushed)
 		<-r.Context().Done()
-	}))
+	})
+	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
 	skill := Skill{
@@ -301,23 +301,30 @@ func TestRunTurnRollsBackSlashSkillWhenInterruptedDuringStream(t *testing.T) {
 		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
 		Skills: map[string]Skill{"deploy": skill},
 	})
+	suppressAutoName(agent)
 	prompt, ok := agent.ResolveSkill(t.Context(), skill.Name, "")
 	if !ok {
 		t.Fatal("ResolveSkill returned false")
 	}
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	events := agent.RunTurnStreaming(ctx, prompt)
-	<-flushed
-	cancel()
-	var sawNotice bool
+	var sawPartial, sawNotice bool
 	for event := range events {
 		stream, ok := event.(AgentStreamEvent)
 		if !ok {
 			continue
 		}
+		if stream.Type == "chunk" && stream.Content == "partial" {
+			sawPartial = true
+			cancel()
+		}
 		if stream.Type == "notice" && strings.Contains(stream.Content, "activated skill") {
 			sawNotice = true
 		}
+	}
+	if !sawPartial {
+		t.Fatal("turn ended before the partial response arrived")
 	}
 	if sawNotice {
 		t.Error("interrupted stream emitted activation success")
