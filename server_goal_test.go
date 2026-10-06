@@ -1,20 +1,27 @@
 package code
 
 import (
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/testwait"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-// newGoalRig hosts a daemon whose model backend answers goal checks from a
-// script and every other request with a plain assistant reply.
+// newGoalRig hosts the daemon and scripted model inside the caller's synctest bubble.
 func newGoalRig(t *testing.T, verdicts ...string) (*clientTestRig, *[]string) {
 	t.Helper()
-	srv, bodies := verdictServer(t, verdicts...)
-	return newClientTestRigWithModel(t, srv.URL), bodies
+	handler, bodies := verdictHandler(verdicts...)
+	srv := httptest.NewTestServer(t, handler)
+	client := srv.Client()
+	rig := newClientTestRigWithModel(t, srv.URL, parallelworks.WithHTTPClient(client))
+	// Drain final event handlers before removing their session files.
+	t.Cleanup(synctest.Wait)
+	return rig, bodies
 }
 
 // awaitGoalSettled waits for the loop to stop running, so a test asserts on a
@@ -30,24 +37,26 @@ func awaitGoalSettled(t *testing.T, ls *liveSession) {
 // Two attached clients must not each run their own copy of the loop: the check
 // is armed once per turn end, by the session.
 func TestDaemonGoalLoopIsNotDoubledByTwoWatchers(t *testing.T) {
-	rig, bodies := newGoalRig(t,
-		`{"ok": false, "reason": "not yet"}`,
-		`{"ok": true, "reason": "done"}`,
-	)
-	id := rig.newSession(t)
-	rig.runner(t, id)
-	rig.runner(t, id)
-	ls := rig.server.get(id)
+	synctest.Test(t, func(t *testing.T) {
+		rig, bodies := newGoalRig(t,
+			`{"ok": false, "reason": "not yet"}`,
+			`{"ok": true, "reason": "done"}`,
+		)
+		id := rig.newSession(t)
+		rig.runner(t, id)
+		rig.runner(t, id)
+		ls := rig.server.get(id)
 
-	if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
-		t.Fatal(err)
-	}
-	awaitGoalSettled(t, ls)
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalSettled(t, ls)
 
-	checks, continuations := countGoalRequests(*bodies)
-	if checks != 2 || continuations != 1 {
-		t.Fatalf("two watchers made %d checks and %d continuation turns, want 2 and 1", checks, continuations)
-	}
+		checks, continuations := countGoalRequests(*bodies)
+		if checks != 2 || continuations != 1 {
+			t.Fatalf("two watchers made %d checks and %d continuation turns, want 2 and 1", checks, continuations)
+		}
+	})
 }
 
 // /goal files its own invocation rather than leaving it to the caller, so the
@@ -56,20 +65,22 @@ func TestDaemonGoalLoopIsNotDoubledByTwoWatchers(t *testing.T) {
 // The announcement names the window that asked, which already echoed the block
 // itself and would otherwise reseed a duplicate over its own notices.
 func TestGoalCommandAnnouncesItsRecord(t *testing.T) {
-	rig, _ := newGoalRig(t, `{"ok": true, "reason": "done"}`)
-	ls := rig.server.get(rig.newSession(t))
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t, `{"ok": true, "reason": "done"}`)
+		ls := rig.server.get(rig.newSession(t))
 
-	if _, err := ls.goalCommand("the tests pass", false, "window-1"); err != nil {
-		t.Fatal(err)
-	}
-	awaitGoalSettled(t, ls)
-	ev, ok := emittedEvent(ls, serverapi.EventHistoryChanged)
-	if !ok {
-		t.Fatal("/goal recorded its invocation without announcing it")
-	}
-	if ev.Client != "window-1" {
-		t.Errorf("announcement names client %q, want the window that asked", ev.Client)
-	}
+		if _, err := ls.goalCommand("the tests pass", false, "window-1"); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalSettled(t, ls)
+		ev, ok := emittedEvent(ls, serverapi.EventHistoryChanged)
+		if !ok {
+			t.Fatal("/goal recorded its invocation without announcing it")
+		}
+		if ev.Client != "window-1" {
+			t.Errorf("announcement names client %q, want the window that asked", ev.Client)
+		}
+	})
 }
 
 // emittedEvent reads the replay buffer a reconnecting watcher would catch up
@@ -88,27 +99,29 @@ func emittedEvent(ls *liveSession, kind string) (serverapi.StreamEvent, bool) {
 // Interrupting stops the work without forgetting the condition, and any
 // ordinary message picks it back up — /goal resume is not the only way.
 func TestDaemonGoalPauseStopsTheLoopAndSubmitResumes(t *testing.T) {
-	rig, _ := newGoalRig(t)
-	id := rig.newSession(t)
-	ls := rig.server.get(id)
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
 
-	// Set on the agent rather than through the route, so no first turn races the
-	// pause this asserts on.
-	if _, _, err := ls.agent.setGoal("the tests pass"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := ls.goalCommand("pause", false, ""); err != nil {
-		t.Fatal(err)
-	}
-	ls.interrupt()
-	if status := ls.agent.GoalStatus(); !status.Paused || status.Active {
-		t.Fatalf("status after a pause = %+v, want paused", status)
-	}
+		// Set on the agent rather than through the route, so no first turn races the
+		// pause this asserts on.
+		if _, _, err := ls.agent.setGoal("the tests pass"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ls.goalCommand("pause", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		ls.interrupt()
+		if status := ls.agent.GoalStatus(); !status.Paused || status.Active {
+			t.Fatalf("status after a pause = %+v, want paused", status)
+		}
 
-	ls.resumeGoalOnUserMessage("continue")
-	if status := ls.agent.GoalStatus(); !status.Active {
-		t.Fatalf("status after an ordinary message = %+v, want active", status)
-	}
+		ls.resumeGoalOnUserMessage("continue")
+		if status := ls.agent.GoalStatus(); !status.Active {
+			t.Fatalf("status after an ordinary message = %+v, want active", status)
+		}
+	})
 }
 
 // A client cancels the turn context when a turn ends normally, and ClientRunner
@@ -117,31 +130,33 @@ func TestDaemonGoalPauseStopsTheLoopAndSubmitResumes(t *testing.T) {
 // killed the loop after its first turn, since armGoalCheck then found no active
 // goal and armed nothing.
 func TestDaemonGoalSurvivesTheInterruptATurnTeardownRelays(t *testing.T) {
-	rig, bodies := newGoalRig(t,
-		`{"ok": false, "reason": "b.md is still missing"}`,
-		`{"ok": true, "reason": "both exist"}`,
-	)
-	id := rig.newSession(t)
-	ls := rig.server.get(id)
-	if _, err := ls.goalCommand("a.md and b.md exist", false, ""); err != nil {
-		t.Fatal(err)
-	}
-	awaitTurnsSettled(t, ls)
+	synctest.Test(t, func(t *testing.T) {
+		rig, bodies := newGoalRig(t,
+			`{"ok": false, "reason": "b.md is still missing"}`,
+			`{"ok": true, "reason": "both exist"}`,
+		)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, err := ls.goalCommand("a.md and b.md exist", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitTurnsSettled(t, ls)
 
-	// What a finished turn's teardown does: the client's turn context is done, so
-	// relayInterrupt posts to the interrupt route. Through the route, not
-	// ls.interrupt() — the goal semantics that broke this lived in the handler.
-	if err := newDaemonConn(rig.dial).interrupt(t.Context(), id, ""); err != nil {
-		t.Fatal(err)
-	}
+		// What a finished turn's teardown does: the client's turn context is done, so
+		// relayInterrupt posts to the interrupt route. Through the route, not
+		// ls.interrupt() — the goal semantics that broke this lived in the handler.
+		if err := newDaemonConn(rig.dial).interrupt(t.Context(), id, ""); err != nil {
+			t.Fatal(err)
+		}
 
-	if status := ls.agent.GoalStatus(); !status.Active {
-		t.Fatalf("a finished turn's interrupt stopped the goal: %+v", status)
-	}
-	awaitGoalReported(t, ls)
-	if checks, continuations := countGoalRequests(*bodies); checks < 2 || continuations < 1 {
-		t.Fatalf("loop made %d checks and %d continuation turns; it stopped at the teardown", checks, continuations)
-	}
+		if status := ls.agent.GoalStatus(); !status.Active {
+			t.Fatalf("a finished turn's interrupt stopped the goal: %+v", status)
+		}
+		awaitGoalReported(t, ls)
+		if checks, continuations := countGoalRequests(*bodies); checks < 2 || continuations < 1 {
+			t.Fatalf("loop made %d checks and %d continuation turns; it stopped at the teardown", checks, continuations)
+		}
+	})
 }
 
 // Two turns proves only that the loop can continue once. A goal bounded by turns
@@ -150,58 +165,62 @@ func TestDaemonGoalSurvivesTheInterruptATurnTeardownRelays(t *testing.T) {
 // attached at any point — the case a TUI exiting mid-goal used to strand — and
 // it keeps going for as many turns as the condition needs.
 func TestDaemonGoalLoopRunsUntilTheConditionSaysStop(t *testing.T) {
-	rig, bodies := newGoalRig(t,
-		`{"ok": false, "reason": "1 of 4"}`,
-		`{"ok": false, "reason": "2 of 4"}`,
-		`{"ok": false, "reason": "3 of 4"}`,
-		`{"ok": true, "reason": "all four exist"}`,
-	)
-	id := rig.newSession(t)
-	ls := rig.server.get(id)
-	if _, err := ls.goalCommand("four files exist", false, ""); err != nil {
-		t.Fatal(err)
-	}
-	awaitGoalReported(t, ls)
+	synctest.Test(t, func(t *testing.T) {
+		rig, bodies := newGoalRig(t,
+			`{"ok": false, "reason": "1 of 4"}`,
+			`{"ok": false, "reason": "2 of 4"}`,
+			`{"ok": false, "reason": "3 of 4"}`,
+			`{"ok": true, "reason": "all four exist"}`,
+		)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, err := ls.goalCommand("four files exist", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalReported(t, ls)
 
-	checks, continuations := countGoalRequests(*bodies)
-	if checks != 4 || continuations != 3 {
-		t.Fatalf("loop made %d checks and %d continuation turns, want 4 and 3", checks, continuations)
-	}
-	if status := ls.agent.GoalStatus(); status.Active {
-		t.Errorf("goal still active after the condition was met: %+v", status)
-	}
+		checks, continuations := countGoalRequests(*bodies)
+		if checks != 4 || continuations != 3 {
+			t.Fatalf("loop made %d checks and %d continuation turns, want 4 and 3", checks, continuations)
+		}
+		if status := ls.agent.GoalStatus(); status.Active {
+			t.Errorf("goal still active after the condition was met: %+v", status)
+		}
+	})
 }
 
 // A goal outlives the session being unloaded: adopting the transcript again
 // restarts the loop instead of waiting for someone to send a prompt.
 func TestDaemonGoalRestartsWhenTheSessionIsAdoptedAgain(t *testing.T) {
-	rig, bodies := newGoalRig(t, `{"ok": true, "reason": "already satisfied"}`)
-	id := rig.newSession(t)
-	ls := rig.server.get(id)
-	if _, _, err := ls.agent.setGoal("the tests pass"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ls.agent.saveHeader(); err != nil {
-		t.Fatal(err)
-	}
-	before, _ := countGoalRequests(*bodies)
+	synctest.Test(t, func(t *testing.T) {
+		rig, bodies := newGoalRig(t, `{"ok": true, "reason": "already satisfied"}`)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, _, err := ls.agent.setGoal("the tests pass"); err != nil {
+			t.Fatal(err)
+		}
+		if err := ls.agent.saveHeader(); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := countGoalRequests(*bodies)
 
-	rig.server.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
-	if rig.server.get(id) != nil {
-		t.Fatal("an idle unwatched session should have been evicted")
-	}
+		rig.server.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+		if rig.server.get(id) != nil {
+			t.Fatal("an idle unwatched session should have been evicted")
+		}
 
-	revived, err := rig.server.ensureLive(id, rig.ws, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !revived.agent.GoalStatus().Active {
-		t.Fatal("adoption did not restore the active goal")
-	}
-	awaitGoalSettled(t, revived)
-	if checks, _ := countGoalRequests(*bodies); checks <= before {
-		t.Errorf("adoption armed no check: %d checks, was %d", checks, before)
-	}
+		revived, err := rig.server.ensureLive(id, rig.ws, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !revived.agent.GoalStatus().Active {
+			t.Fatal("adoption did not restore the active goal")
+		}
+		awaitGoalSettled(t, revived)
+		if checks, _ := countGoalRequests(*bodies); checks <= before {
+			t.Errorf("adoption armed no check: %d checks, was %d", checks, before)
+		}
+	})
 }
 
 // Permission origin is a property of the turn, and a goal turn was asked for by
@@ -212,24 +231,26 @@ func TestDaemonGoalRestartsWhenTheSessionIsAdoptedAgain(t *testing.T) {
 func TestDaemonGoalTurnsCarryTheOriginThatSetTheGoal(t *testing.T) {
 	for _, remote := range []bool{false, true} {
 		t.Run(map[bool]string{false: "local", true: "remote"}[remote], func(t *testing.T) {
-			rig, _ := newGoalRig(t)
-			id := rig.newSession(t)
-			ls := rig.server.get(id)
+			synctest.Test(t, func(t *testing.T) {
+				rig, _ := newGoalRig(t)
+				id := rig.newSession(t)
+				ls := rig.server.get(id)
 
-			// Drive one turn from the opposite origin, so an inherited lastRemote
-			// would be provably wrong rather than accidentally right.
-			if _, err := ls.submit(turnPrompt{text: "hello", remote: !remote, turnId: newTurnId()}); err != nil {
-				t.Fatal(err)
-			}
-			awaitTurnsSettled(t, ls)
+				// Drive one turn from the opposite origin, so an inherited lastRemote
+				// would be provably wrong rather than accidentally right.
+				if _, err := ls.submit(turnPrompt{text: "hello", remote: !remote, turnId: newTurnId()}); err != nil {
+					t.Fatal(err)
+				}
+				awaitTurnsSettled(t, ls)
 
-			if _, err := ls.goalCommand("the tests pass", remote, ""); err != nil {
-				t.Fatal(err)
-			}
-			awaitGoalSettled(t, ls)
-			if ls.lastRemote != remote {
-				t.Errorf("goal turn ran with remote=%v, want %v", ls.lastRemote, remote)
-			}
+				if _, err := ls.goalCommand("the tests pass", remote, ""); err != nil {
+					t.Fatal(err)
+				}
+				awaitGoalSettled(t, ls)
+				if ls.lastRemote != remote {
+					t.Errorf("goal turn ran with remote=%v, want %v", ls.lastRemote, remote)
+				}
+			})
 		})
 	}
 }
@@ -237,52 +258,56 @@ func TestDaemonGoalTurnsCarryTheOriginThatSetTheGoal(t *testing.T) {
 // Reading the status changes nothing, so it must not invalidate the check the
 // running loop is waiting on — /goal is how a user watches progress.
 func TestDaemonGoalStatusReadKeepsTheArmedCheck(t *testing.T) {
-	rig, _ := newGoalRig(t)
-	id := rig.newSession(t)
-	ls := rig.server.get(id)
-	if _, _, err := ls.agent.setGoal("the tests pass"); err != nil {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, _, err := ls.agent.setGoal("the tests pass"); err != nil {
+			t.Fatal(err)
+		}
 
-	ls.mu.Lock()
-	before := ls.goalGen
-	ls.mu.Unlock()
-	if _, err := ls.goalCommand("", false, ""); err != nil {
-		t.Fatal(err)
-	}
-	ls.mu.Lock()
-	after := ls.goalGen
-	ls.mu.Unlock()
-	if after != before {
-		t.Errorf("reading the status stranded the armed check: goalGen %d -> %d", before, after)
-	}
+		ls.mu.Lock()
+		before := ls.goalGen
+		ls.mu.Unlock()
+		if _, err := ls.goalCommand("", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		ls.mu.Lock()
+		after := ls.goalGen
+		ls.mu.Unlock()
+		if after != before {
+			t.Errorf("reading the status stranded the armed check: goalGen %d -> %d", before, after)
+		}
+	})
 }
 
 // The continuation directive is the harness talking to the model, not the user
 // talking to the agent: echoing it puts raw system-reminder markup in every
 // watcher's transcript as something the user appears to have typed.
 func TestDaemonGoalContinuationIsNotEchoedAsAUserMessage(t *testing.T) {
-	rig, bodies := newGoalRig(t,
-		`{"ok": false, "reason": "not yet"}`,
-		`{"ok": true, "reason": "done"}`,
-	)
-	id := rig.newSession(t)
-	ls := rig.server.get(id)
-	if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
-		t.Fatal(err)
-	}
-	awaitGoalSettled(t, ls)
-	if _, continuations := countGoalRequests(*bodies); continuations != 1 {
-		t.Fatalf("the loop ran %d continuation turns, so there was no directive to echo", continuations)
-	}
-
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	for _, ev := range ls.events {
-		if ev.Type == serverapi.EventUserMessage && strings.Contains(ev.Content, "Keep working toward this goal") {
-			t.Fatalf("the goal's own directive was echoed as a user message: %q", ev.Content)
+	synctest.Test(t, func(t *testing.T) {
+		rig, bodies := newGoalRig(t,
+			`{"ok": false, "reason": "not yet"}`,
+			`{"ok": true, "reason": "done"}`,
+		)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
 		}
-	}
+		awaitGoalSettled(t, ls)
+		if _, continuations := countGoalRequests(*bodies); continuations != 1 {
+			t.Fatalf("the loop ran %d continuation turns, so there was no directive to echo", continuations)
+		}
+
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		for _, ev := range ls.events {
+			if ev.Type == serverapi.EventUserMessage && strings.Contains(ev.Content, "Keep working toward this goal") {
+				t.Fatalf("the goal's own directive was echoed as a user message: %q", ev.Content)
+			}
+		}
+	})
 }
 
 // awaitGoalReported waits for the loop's closing event, which lands after the
@@ -313,57 +338,61 @@ func goalEvents(ls *liveSession) []serverapi.GoalProgress {
 // A goal event carries the run, not a line formatted for one terminal: every
 // client renders the finish in its own idiom from the same numbers.
 func TestDaemonGoalEventsCarryTheRunRatherThanARenderedLine(t *testing.T) {
-	rig, _ := newGoalRig(t,
-		`{"ok": false, "reason": "DONE.md is still missing"}`,
-		`{"ok": true, "reason": "DONE.md exists"}`,
-	)
-	id := rig.newSession(t)
-	ls := rig.server.get(id)
-	if _, err := ls.goalCommand("DONE.md exists", false, ""); err != nil {
-		t.Fatal(err)
-	}
-	events := awaitGoalReported(t, ls)
-	if len(events) != 2 {
-		t.Fatalf("loop emitted %d goal events, want 2: %+v", len(events), events)
-	}
-	if got := events[0]; got.Outcome != "" || got.Turns != 1 || got.Reason != "DONE.md is still missing" {
-		t.Errorf("continuing event = %+v", got)
-	}
-	done := events[1]
-	if done.Outcome != serverapi.GoalOutcomeAchieved || done.Turns != 2 {
-		t.Errorf("achieved event = %+v", done)
-	}
-	if done.ElapsedMs <= 0 {
-		t.Errorf("achieved event reports no working time: %+v", done)
-	}
-	if done.Tokens <= 0 {
-		t.Errorf("achieved event reports no token spend: %+v", done)
-	}
-	for _, ev := range events {
-		if ev.Err != "" {
-			t.Errorf("a healthy loop reported a check failure: %q", ev.Err)
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t,
+			`{"ok": false, "reason": "DONE.md is still missing"}`,
+			`{"ok": true, "reason": "DONE.md exists"}`,
+		)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, err := ls.goalCommand("DONE.md exists", false, ""); err != nil {
+			t.Fatal(err)
 		}
-	}
+		events := awaitGoalReported(t, ls)
+		if len(events) != 2 {
+			t.Fatalf("loop emitted %d goal events, want 2: %+v", len(events), events)
+		}
+		if got := events[0]; got.Outcome != "" || got.Turns != 1 || got.Reason != "DONE.md is still missing" {
+			t.Errorf("continuing event = %+v", got)
+		}
+		done := events[1]
+		if done.Outcome != serverapi.GoalOutcomeAchieved || done.Turns != 2 {
+			t.Errorf("achieved event = %+v", done)
+		}
+		if done.ElapsedMs <= 0 {
+			t.Errorf("achieved event reports no working time: %+v", done)
+		}
+		if done.Tokens <= 0 {
+			t.Errorf("achieved event reports no token spend: %+v", done)
+		}
+		for _, ev := range events {
+			if ev.Err != "" {
+				t.Errorf("a healthy loop reported a check failure: %q", ev.Err)
+			}
+		}
+	})
 }
 
 // A check that fails names the failure on the event, so a client can warn about
 // it and say the goal still stands rather than reading it as a quiet stop.
 func TestDaemonGoalCheckFailureIsNamedOnTheEvent(t *testing.T) {
-	rig, _ := newGoalRig(t, `not a verdict at all`)
-	id := rig.newSession(t)
-	ls := rig.server.get(id)
-	if _, err := ls.goalCommand("DONE.md exists", false, ""); err != nil {
-		t.Fatal(err)
-	}
-	events := awaitGoalReported(t, ls)
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t, `not a verdict at all`)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, err := ls.goalCommand("DONE.md exists", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		events := awaitGoalReported(t, ls)
 
-	got := events[len(events)-1]
-	if got.Outcome != serverapi.GoalOutcomeStopped || got.Err == "" {
-		t.Fatalf("failed check emitted %+v, want a stopped outcome naming the error", got)
-	}
-	if status := ls.agent.GoalStatus(); !status.Active {
-		t.Error("a failed check cleared the goal; it must stay set for the next turn")
-	}
+		got := events[len(events)-1]
+		if got.Outcome != serverapi.GoalOutcomeStopped || got.Err == "" {
+			t.Fatalf("failed check emitted %+v, want a stopped outcome naming the error", got)
+		}
+		if status := ls.agent.GoalStatus(); !status.Active {
+			t.Error("a failed check cleared the goal; it must stay set for the next turn")
+		}
+	})
 }
 
 // awaitTurnsSettled waits for the session to go idle between turns.

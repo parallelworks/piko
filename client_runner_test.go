@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -44,22 +45,19 @@ func newClientTestRig(t *testing.T) *clientTestRig {
 
 // newClientTestRigWithModel is newClientTestRig against a caller-supplied model
 // backend, for tests that need scripted replies rather than one fixed answer.
-func newClientTestRigWithModel(t *testing.T, modelURL string) *clientTestRig {
+func newClientTestRigWithModel(t *testing.T, modelURL string, opts ...parallelworks.ClientOption) *clientTestRig {
 	t.Helper()
 	setTestHome(t)
-	s := newAppServer(t.Context(), parallelworks.NewClient(modelURL), "test")
-	srv := httptest.NewServer(s.handler())
-	t.Cleanup(func() {
-		srv.Close()
-		s.shutdownAll("other")
-	})
-	addr := srv.Listener.Addr().String()
+	s := newAppServer(t.Context(), parallelworks.NewClient(modelURL, opts...), "test")
+	srv := httptest.NewTestServer(t, s.handler())
+	t.Cleanup(func() { s.shutdownAll("other") })
+	dial := srv.Client().Transport.(*http.Transport).DialContext
 	return &clientTestRig{
 		server: s,
 		dial: func(ctx context.Context) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+			return dial(ctx, "tcp", "daemon")
 		},
-		sdk: parallelworks.NewClient(modelURL),
+		sdk: parallelworks.NewClient(modelURL, opts...),
 		ws:  t.TempDir(),
 	}
 }
@@ -959,44 +957,46 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 // use lived exactly here — between daemon tests that never attach a client and
 // TUI tests that never see the wire. Assert the crossing.
 func TestClientRunnerDeliversGoalProgressToTheUI(t *testing.T) {
-	rig, _ := newGoalRig(t,
-		`{"ok": false, "reason": "b.md is still missing"}`,
-		`{"ok": true, "reason": "both exist"}`,
-	)
-	id := rig.newSession(t)
-	runner := rig.runner(t, id)
-	ls := rig.server.get(id)
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t,
+			`{"ok": false, "reason": "b.md is still missing"}`,
+			`{"ok": true, "reason": "both exist"}`,
+		)
+		id := rig.newSession(t)
+		runner := rig.runner(t, id)
+		ls := rig.server.get(id)
 
-	if _, err := ls.goalCommand("a.md and b.md exist", false, ""); err != nil {
-		t.Fatal(err)
-	}
-
-	var steps []tui.GoalProgressMsg
-	deadline := time.After(20 * time.Second)
-	for {
-		select {
-		case msg := <-runner.UIEvents():
-			step, ok := msg.(tui.GoalProgressMsg)
-			if !ok {
-				continue
-			}
-			steps = append(steps, step)
-			if !step.Achieved {
-				// The continuing step carries what a client needs to render the
-				// fold: what is being worked toward, and why it is not done.
-				if step.Condition != "a.md and b.md exist" || step.Reason != "b.md is still missing" {
-					t.Fatalf("continuing step = %+v", step)
-				}
-				continue
-			}
-			if step.Turns != 2 || step.Tokens <= 0 {
-				t.Fatalf("achieved step = %+v", step)
-			}
-			return
-		case <-deadline:
-			t.Fatalf("no achieved goal step reached the UI; got %+v", steps)
+		if _, err := ls.goalCommand("a.md and b.md exist", false, ""); err != nil {
+			t.Fatal(err)
 		}
-	}
+
+		var steps []tui.GoalProgressMsg
+		deadline := time.After(20 * time.Second)
+		for {
+			select {
+			case msg := <-runner.UIEvents():
+				step, ok := msg.(tui.GoalProgressMsg)
+				if !ok {
+					continue
+				}
+				steps = append(steps, step)
+				if !step.Achieved {
+					// The continuing step carries what a client needs to render the
+					// fold: what is being worked toward, and why it is not done.
+					if step.Condition != "a.md and b.md exist" || step.Reason != "b.md is still missing" {
+						t.Fatalf("continuing step = %+v", step)
+					}
+					continue
+				}
+				if step.Turns != 2 || step.Tokens <= 0 {
+					t.Fatalf("achieved step = %+v", step)
+				}
+				return
+			case <-deadline:
+				t.Fatalf("no achieved goal step reached the UI; got %+v", steps)
+			}
+		}
+	})
 }
 
 // awaitPeerLearned waits for the history change a recorded command announces and

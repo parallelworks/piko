@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -33,10 +34,17 @@ func goalAgent(t *testing.T, url string) *Agent {
 // whole goal loop. It records every request body.
 func verdictServer(t *testing.T, verdicts ...string) (*httptest.Server, *[]string) {
 	t.Helper()
+	handler, bodies := verdictHandler(verdicts...)
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	return srv, bodies
+}
+
+func verdictHandler(verdicts ...string) (http.Handler, *[]string) {
 	var mu sync.Mutex
 	var bodies []string
 	next := 0
-	srv := httptest.NewServer(sseHandler(func(body string) (int, string) {
+	handler := sseHandler(func(body string) (int, string) {
 		mu.Lock()
 		defer mu.Unlock()
 		bodies = append(bodies, body)
@@ -55,9 +63,8 @@ func verdictServer(t *testing.T, verdicts ...string) (*httptest.Server, *[]strin
 			"choices": []map[string]any{{"delta": map[string]any{"content": content}}},
 		})
 		return http.StatusOK, "data: " + string(payload) + "\n\n" + usage + "data: [DONE]\n\n"
-	}))
-	t.Cleanup(srv.Close)
-	return srv, &bodies
+	})
+	return handler, &bodies
 }
 
 func TestGoalCommandLifecycle(t *testing.T) {
@@ -293,9 +300,8 @@ func TestGoalEvaluatorPromptCarriesConditionAndTranscript(t *testing.T) {
 
 // oneShotGoal runs `pw code -p "/goal <condition>"` end to end against a
 // daemon-hosted session, the way automation invokes the loop.
-func oneShotGoal(t *testing.T, modelURL, condition string) {
+func oneShotGoal(t *testing.T, rig *clientTestRig, condition string) {
 	t.Helper()
-	rig := newClientTestRigWithModel(t, modelURL)
 	prevPrompt, prevFormat := flagPrompt, flagOutputFormat
 	flagPrompt, flagOutputFormat = "/goal "+condition, "json"
 	t.Cleanup(func() { flagPrompt, flagOutputFormat = prevPrompt, prevFormat })
@@ -304,11 +310,10 @@ func oneShotGoal(t *testing.T, modelURL, condition string) {
 		workspace: rig.ws,
 		create:    serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m"},
 	}
-	var err error
-	captureStdout(t, func() { err = runOneShot(t.Context(), newDaemonConn(rig.dial), spec) })
-	if err != nil {
+	if err := runOneShot(t.Context(), newDaemonConn(rig.dial), spec); err != nil {
 		t.Fatalf("runOneShot: %v", err)
 	}
+	synctest.Wait()
 }
 
 // countGoalRequests splits recorded model traffic into evaluator checks and the
@@ -370,30 +375,34 @@ func countGoalRequests(bodies []string) (checks, continuations int) {
 }
 
 func TestOneShotGoalLoopRunsUntilConditionMet(t *testing.T) {
-	srv, bodies := verdictServer(t,
-		`{"ok": false, "reason": "DONE.md is still missing"}`,
-		`{"ok": true, "reason": "DONE.md exists"}`,
-	)
-	oneShotGoal(t, srv.URL, "DONE.md exists")
+	synctest.Test(t, func(t *testing.T) {
+		rig, bodies := newGoalRig(t,
+			`{"ok": false, "reason": "DONE.md is still missing"}`,
+			`{"ok": true, "reason": "DONE.md exists"}`,
+		)
+		oneShotGoal(t, rig, "DONE.md exists")
 
-	// Two checks and one continuation: the loop ran a second turn on the unmet
-	// verdict, then stopped on the met one instead of starting a third.
-	checks, continuations := countGoalRequests(*bodies)
-	if checks != 2 || continuations != 1 {
-		t.Fatalf("loop made %d checks and %d continuation turns, want 2 and 1", checks, continuations)
-	}
+		// Two checks and one continuation: the loop ran a second turn on the unmet
+		// verdict, then stopped on the met one instead of starting a third.
+		checks, continuations := countGoalRequests(*bodies)
+		if checks != 2 || continuations != 1 {
+			t.Fatalf("loop made %d checks and %d continuation turns, want 2 and 1", checks, continuations)
+		}
+	})
 }
 
 func TestOneShotGoalStopsWhenTheEvaluatorFails(t *testing.T) {
-	// The loop must not spin on a broken evaluator: it stops after the failure
-	// rather than checking again.
-	srv, bodies := verdictServer(t, "no json here at all", "still not json")
-	oneShotGoal(t, srv.URL, "the tests pass")
+	synctest.Test(t, func(t *testing.T) {
+		// The loop must not spin on a broken evaluator: it stops after the failure
+		// rather than checking again.
+		rig, bodies := newGoalRig(t, "no json here at all", "still not json")
+		oneShotGoal(t, rig, "the tests pass")
 
-	checks, continuations := countGoalRequests(*bodies)
-	if checks != 1 || continuations != 0 {
-		t.Fatalf("loop made %d checks and %d continuation turns after a failing check, want 1 and 0", checks, continuations)
-	}
+		checks, continuations := countGoalRequests(*bodies)
+		if checks != 1 || continuations != 0 {
+			t.Fatalf("loop made %d checks and %d continuation turns after a failing check, want 1 and 0", checks, continuations)
+		}
+	})
 }
 
 func TestGoalEvaluatorFailureLeavesGoalIntact(t *testing.T) {
@@ -846,24 +855,26 @@ func TestGoalProgressSurvivesTheHistoryWire(t *testing.T) {
 // copies of every /goal land in the conversation the model reads and in the
 // transcript a resumed window rebuilds.
 func TestGoalInvocationIsRecordedOnce(t *testing.T) {
-	rig, _ := newGoalRig(t, `{"ok": true, "reason": "already satisfied"}`)
-	id := rig.newSession(t)
-	ls := rig.server.get(id)
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t, `{"ok": true, "reason": "already satisfied"}`)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
 
-	if _, err := ls.goalCommand("a.md exists", false, ""); err != nil {
-		t.Fatal(err)
-	}
-	awaitGoalSettled(t, ls)
-
-	var records int
-	for _, m := range ls.agent.Messages() {
-		if m.Role == "user" && strings.Contains(contentText(m.Content), "<command-input>/goal a.md exists") {
-			records++
+		if _, err := ls.goalCommand("a.md exists", false, ""); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if records != 1 {
-		t.Fatalf("the invocation was recorded %d times, want 1", records)
-	}
+		awaitGoalSettled(t, ls)
+
+		var records int
+		for _, m := range ls.agent.Messages() {
+			if m.Role == "user" && strings.Contains(contentText(m.Content), "<command-input>/goal a.md exists") {
+				records++
+			}
+		}
+		if records != 1 {
+			t.Fatalf("the invocation was recorded %d times, want 1", records)
+		}
+	})
 }
 
 // Quitting deletes a session the launch created and never used, and a finished
@@ -871,112 +882,118 @@ func TestGoalInvocationIsRecordedOnce(t *testing.T) {
 // of its own, and the run's records are not user messages, so the count the
 // guard trusted is zero. Judged by either, quitting deleted the whole run.
 func TestQuittingKeepsAFinishedGoalRun(t *testing.T) {
-	rig, _ := newGoalRig(t, `{"ok": true, "reason": "a.md exists"}`)
-	conn := newDaemonConn(rig.dial)
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t, `{"ok": true, "reason": "a.md exists"}`)
+		conn := newDaemonConn(rig.dial)
 
-	// The case the cleanup exists for still has to work.
-	untouched := rig.newSession(t)
-	discardUnusedSession(t.Context(), conn, untouched)
-	if _, err := conn.sessionDetail(t.Context(), untouched); err == nil {
-		t.Error("a launch where nothing was said left a session behind")
-	}
+		// The case the cleanup exists for still has to work.
+		untouched := rig.newSession(t)
+		discardUnusedSession(t.Context(), conn, untouched)
+		if _, err := conn.sessionDetail(t.Context(), untouched); err == nil {
+			t.Error("a launch where nothing was said left a session behind")
+		}
 
-	goalId := rig.newSession(t)
-	if _, err := conn.goalCommand(t.Context(), goalId, "a.md exists", ""); err != nil {
-		t.Fatal(err)
-	}
-	awaitGoalSettled(t, rig.server.get(goalId))
+		goalId := rig.newSession(t)
+		if _, err := conn.goalCommand(t.Context(), goalId, "a.md exists", ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalSettled(t, rig.server.get(goalId))
 
-	before, err := conn.sessionDetail(t.Context(), goalId)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if before.Messages != 0 {
-		t.Fatalf("the goal run counts %d user messages, so this no longer pins the trap", before.Messages)
-	}
+		before, err := conn.sessionDetail(t.Context(), goalId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if before.Messages != 0 {
+			t.Fatalf("the goal run counts %d user messages, so this no longer pins the trap", before.Messages)
+		}
 
-	discardUnusedSession(t.Context(), conn, goalId)
-	if _, err := conn.sessionDetail(t.Context(), goalId); err != nil {
-		t.Fatalf("quitting deleted a finished goal run: %v", err)
-	}
+		discardUnusedSession(t.Context(), conn, goalId)
+		if _, err := conn.sessionDetail(t.Context(), goalId); err != nil {
+			t.Fatalf("quitting deleted a finished goal run: %v", err)
+		}
+	})
 }
 
 // The /resume picker after a goal run: set a goal in one session, let it finish,
 // quit, and open pw code again — which creates a fresh live session of its own.
 // The finished run has to be in the list, and has to be identifiable.
 func TestGoalSessionIsPickableAfterRelaunch(t *testing.T) {
-	rig, _ := newGoalRig(t, `{"ok": true, "reason": "a.md exists"}`)
-	goalId := rig.newSession(t)
-	if _, err := newDaemonConn(rig.dial).goalCommand(t.Context(), goalId, "a.md exists", ""); err != nil {
-		t.Fatal(err)
-	}
-	awaitGoalSettled(t, rig.server.get(goalId))
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t, `{"ok": true, "reason": "a.md exists"}`)
+		goalId := rig.newSession(t)
+		if _, err := newDaemonConn(rig.dial).goalCommand(t.Context(), goalId, "a.md exists", ""); err != nil {
+			t.Fatal(err)
+		}
+		awaitGoalSettled(t, rig.server.get(goalId))
 
-	// /clear leaves the finished run behind under its own id with no live session
-	// holding it, so from here the picker can only find it in the store.
-	if _, _, err := rig.server.get(goalId).clear(t.Context(), "", nil); err != nil {
-		t.Fatal(err)
-	}
+		// /clear leaves the finished run behind under its own id with no live session
+		// holding it, so from here the picker can only find it in the store.
+		if _, _, err := rig.server.get(goalId).clear(t.Context(), "", nil); err != nil {
+			t.Fatal(err)
+		}
 
-	// Step 4: reopening pw code creates a session before anything is typed in it.
-	freshId := rig.newSession(t)
+		// Step 4: reopening pw code creates a session before anything is typed in it.
+		freshId := rig.newSession(t)
 
-	// Step 5: what /resume actually offers, from the fresh window.
-	rows := rig.runner(t, freshId).ResumableSessions()
-	if len(rows) == 0 {
-		t.Fatal("the picker is empty after a finished goal run")
-	}
-	if rows[0].Id != goalId {
-		var got []string
+		// Step 5: what /resume actually offers, from the fresh window.
+		rows := rig.runner(t, freshId).ResumableSessions()
+		if len(rows) == 0 {
+			t.Fatal("the picker is empty after a finished goal run")
+		}
+		if rows[0].Id != goalId {
+			var got []string
+			for _, r := range rows {
+				got = append(got, r.Id+" ("+r.Title()+")")
+			}
+			t.Fatalf("the picker's first row is %q, want the finished goal run; rows = %v", rows[0].Title(), got)
+		}
+		if rows[0].Title() != "/goal a.md exists" {
+			t.Errorf("the goal run lists as %q; nothing identifies it in the picker", rows[0].Title())
+		}
 		for _, r := range rows {
-			got = append(got, r.Id+" ("+r.Title()+")")
+			if r.Id == freshId {
+				t.Error("the picker offers the session the window is already driving")
+			}
 		}
-		t.Fatalf("the picker's first row is %q, want the finished goal run; rows = %v", rows[0].Title(), got)
-	}
-	if rows[0].Title() != "/goal a.md exists" {
-		t.Errorf("the goal run lists as %q; nothing identifies it in the picker", rows[0].Title())
-	}
-	for _, r := range rows {
-		if r.Id == freshId {
-			t.Error("the picker offers the session the window is already driving")
-		}
-	}
+	})
 }
 
 // The daemon owns the session, so a goal run has to be complete on the wire with
 // no client having helped: the web UI in phase 5 of the Agents epic reads this
 // same session detail route and must render the whole run from it.
 func TestGoalRunIsCompleteOverTheSessionDetailRoute(t *testing.T) {
-	rig, _ := newGoalRig(t,
-		`{"ok": false, "reason": "b.md is still missing"}`,
-		`{"ok": true, "reason": "both exist"}`,
-	)
-	id := rig.newSession(t)
-	conn := newDaemonConn(rig.dial)
-	if _, err := conn.goalCommand(t.Context(), id, "a.md and b.md exist", ""); err != nil {
-		t.Fatal(err)
-	}
-	awaitGoalSettled(t, rig.server.get(id))
-
-	detail, err := conn.sessionDetail(t.Context(), id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kinds := map[string]int{}
-	for _, it := range detail.History {
-		kinds[it.Kind]++
-		if it.Kind == "user" {
-			t.Errorf("a harness message reached the wire as the user's words: %q", it.Text)
+	synctest.Test(t, func(t *testing.T) {
+		rig, _ := newGoalRig(t,
+			`{"ok": false, "reason": "b.md is still missing"}`,
+			`{"ok": true, "reason": "both exist"}`,
+		)
+		id := rig.newSession(t)
+		conn := newDaemonConn(rig.dial)
+		if _, err := conn.goalCommand(t.Context(), id, "a.md and b.md exist", ""); err != nil {
+			t.Fatal(err)
 		}
-	}
-	if kinds["goal_view"] != 1 {
-		t.Errorf("history carries %d goal_view items, want the one invocation", kinds["goal_view"])
-	}
-	// One step per check: the unmet one, then the achieved one.
-	if kinds["goal_progress"] != 2 {
-		t.Errorf("history carries %d goal_progress items, want 2: %+v", kinds["goal_progress"], detail.History)
-	}
-	if detail.Session.Id != id {
-		t.Errorf("detail is for %q, want %q", detail.Session.Id, id)
-	}
+		awaitGoalSettled(t, rig.server.get(id))
+
+		detail, err := conn.sessionDetail(t.Context(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kinds := map[string]int{}
+		for _, it := range detail.History {
+			kinds[it.Kind]++
+			if it.Kind == "user" {
+				t.Errorf("a harness message reached the wire as the user's words: %q", it.Text)
+			}
+		}
+		if kinds["goal_view"] != 1 {
+			t.Errorf("history carries %d goal_view items, want the one invocation", kinds["goal_view"])
+		}
+		// One step per check: the unmet one, then the achieved one.
+		if kinds["goal_progress"] != 2 {
+			t.Errorf("history carries %d goal_progress items, want 2: %+v", kinds["goal_progress"], detail.History)
+		}
+		if detail.Session.Id != id {
+			t.Errorf("detail is for %q, want %q", detail.Session.Id, id)
+		}
+	})
 }
