@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -314,7 +315,8 @@ func (p *eventPump) routeTurnEvent(ev serverapi.StreamEvent) {
 			p.mu.Unlock()
 			return
 		}
-		if ev.Id != "" {
+		// subagent_* events carry the child's id, but only the main session emits them.
+		if ev.Id != "" && !strings.HasPrefix(ev.Type, "subagent_") {
 			// Another client is driving one of the subagents. Its transcript is
 			// reseeded from the child history route on switch-in; mirroring the
 			// live stream needs per-child adoption the TUI does not have.

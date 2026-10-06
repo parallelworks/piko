@@ -1,10 +1,12 @@
 package code
 
 import (
+	"slices"
 	"sync"
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // Two goroutines reaching deliver for one turn, which the pump and a submit
@@ -54,4 +56,69 @@ func TestStopRacesASendIntoATurn(t *testing.T) {
 	})
 	wg.Go(p.stop)
 	wg.Wait()
+}
+
+func newTestPump(t *testing.T) (*eventPump, *ClientRunner) {
+	t.Helper()
+	r := &ClientRunner{ctx: t.Context(), ui: make(chan any, 16)}
+	return &eventPump{runner: r, turns: map[string]*boundTurn{}, approvals: map[string]*clientApproval{}}, r
+}
+
+// An idle session gets a child's report or message through a turn the daemon starts, the delivery its first event.
+func TestAutoWakeDeliveryReachesTheTUI(t *testing.T) {
+	const message = "Halfway through.\nThe config loader has no tests."
+	tests := []struct {
+		name    string
+		interim bool
+	}{
+		{name: "report"},
+		{name: "message", interim: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, r := newTestPump(t)
+			p.dispatch(serverapi.StreamEvent{Seq: 1, TurnId: "wake", Type: "subagent_delivered", Id: "task-1", Name: "audit", Result: "Halfway through.", Content: message, Interim: tt.interim})
+			p.dispatch(serverapi.StreamEvent{Seq: 2, TurnId: "wake", Type: "chunk", Content: "Noted."})
+			p.dispatch(serverapi.StreamEvent{Seq: 3, TurnId: "wake", Type: "done"})
+
+			var started tui.TurnStartedMsg
+			select {
+			case msg := <-r.UIEvents():
+				var ok bool
+				if started, ok = msg.(tui.TurnStartedMsg); !ok || started.Session != tui.RootSessionID {
+					t.Fatalf("the wake turn reached the UI as %#v", msg)
+				}
+			default:
+				t.Fatal("the wake turn never reached the UI")
+			}
+			var types []string
+			var d tui.StreamEvent
+			for evt := range started.Events {
+				ev := evt.(tui.StreamEvent)
+				if d == nil {
+					d = ev
+				}
+				types = append(types, ev.GetType())
+			}
+			if want := []string{"subagent_delivered", "chunk", "done"}; !slices.Equal(types, want) {
+				t.Fatalf("the wake turn streamed %v, want %v", types, want)
+			}
+			if d.GetID() != "task-1" || d.GetName() != "audit" || d.GetResult() != "Halfway through." || d.GetContent() != message || d.GetInterim() != tt.interim {
+				t.Errorf("delivery = id %q name %q preview %q body %q interim %v", d.GetID(), d.GetName(), d.GetResult(), d.GetContent(), d.GetInterim())
+			}
+		})
+	}
+}
+
+// This window reloads a child from its history, so another client's turn on that child must not become a root turn.
+func TestChildTurnFromAnotherClientIsNotAdopted(t *testing.T) {
+	p, r := newTestPump(t)
+	for i, typ := range []string{"chunk", "reasoning", "notice", "tool_start", "tool_end", "done"} {
+		p.dispatch(serverapi.StreamEvent{Seq: int64(i + 1), TurnId: "child-turn", Id: "task-1", Type: typ, Content: "x"})
+	}
+	select {
+	case msg := <-r.UIEvents():
+		t.Fatalf("a child's own stream reached the UI as %#v", msg)
+	default:
+	}
 }

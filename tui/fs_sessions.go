@@ -151,6 +151,7 @@ func (m *FSModel) reseedFromHistory(s *agentSession) {
 	}
 	if s.id == rootSessionID {
 		m.reclaimSubagentBlocks()
+		m.colorRebuiltDeliveries()
 	}
 }
 
@@ -466,6 +467,19 @@ func (m *FSModel) applySubagentDelivered(id, description, preview, report string
 	m.appendToRoot(&noticeItem{text: subagentDeliveryLine(description, id, color, preview, interim), detail: strings.TrimSpace(report), style: plainStyle})
 }
 
+func (m *FSModel) colorRebuiltDeliveries() {
+	for _, it := range m.sessions[0].items {
+		n, ok := it.(*noticeItem)
+		if !ok || n.delivery == nil {
+			continue
+		}
+		if s := m.sessionByID[n.delivery.id]; s != nil {
+			d := n.delivery
+			n.text = subagentDeliveryLine(d.description, d.id, s.color, d.preview, d.interim)
+		}
+	}
+}
+
 // subagentDeliveryLine is shared with a resume's rebuild of the notice, so both read the same.
 func subagentDeliveryLine(description, id, color, preview string, interim bool) string {
 	name := styledAgentName(description, id, color)
@@ -534,6 +548,7 @@ func (m *FSModel) populateSubagentRows() {
 		m.sessions = append(m.sessions, s)
 		m.sessionByID[info.ID] = s
 	}
+	m.colorRebuiltDeliveries()
 }
 
 // unclaimedSubagentBlocks lists id-less rebuilt blocks by description, so a rerun reuses one.

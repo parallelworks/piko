@@ -2526,7 +2526,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			// The notice's full report is for the model; the child's Task block is our record.
 			if n := parseSubagentNotice(it.Text); n != nil {
 				if !n.silent {
-					out = append(out, &noticeItem{text: subagentDeliveryLine(n.description, n.id, "", n.preview, n.interim), detail: n.body, style: plainStyle})
+					out = append(out, &noticeItem{text: subagentDeliveryLine(n.description, n.id, "", n.preview, n.interim), detail: n.body, style: plainStyle, delivery: n})
 				}
 				continue
 			}

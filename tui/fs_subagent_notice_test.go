@@ -1,9 +1,11 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -117,5 +119,63 @@ func TestReplayedPlainNoticeIsUnchanged(t *testing.T) {
 	body := ansi.Strip(strings.Join(items[0].render(80), "\n"))
 	if !strings.Contains(body, "Reconnecting in about 1s") {
 		t.Errorf("a plain notice lost its body:\n%s", body)
+	}
+}
+
+func lastRootNotice(t *testing.T, m FSModel) *noticeItem {
+	t.Helper()
+	for _, it := range slices.Backward(m.sessions[0].items) {
+		if n, ok := it.(*noticeItem); ok {
+			return n
+		}
+	}
+	t.Fatal("no notice in the main transcript")
+	return nil
+}
+
+// A resume or a reseed rebuilds a delivery line exactly as live drew it, the child's color included.
+func TestRebuiltDeliveryLineMatchesLive(t *testing.T) {
+	agent := func() *stubAgent {
+		return &stubAgent{
+			mode:          "accept-edits",
+			convHistory:   []HistoryItem{{Kind: "notice", Text: "[Message from subagent task-1 (audit) — it is still working]\nHalfway through.\n(pass task-1 as task_id to send it direction)"}},
+			subagentInfos: []SubagentInfo{{ID: "task-1", Description: "audit", Background: true, Color: "green"}},
+			subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}},
+		}
+	}
+	live := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent()}), 80, 24)
+	live.applySubagentEvent(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "audit", Background: true, Color: "green"})
+	live.applySubagentEvent(SubagentEventMsg{Type: "subagent_delivered", ID: "task-1", Description: "audit", Summary: "Halfway through.", Action: "Halfway through.", Interim: true})
+	want := lastRootNotice(t, live).render(80)
+
+	resumed := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent(), ResumeHistory: true}), 80, 24)
+	next, _ := live.Update(HistoryChangedMsg{Session: RootSessionID})
+	reseeded := next.(FSModel)
+
+	for name, m := range map[string]FSModel{"resumed": resumed, "reseeded": reseeded} {
+		if got := lastRootNotice(t, m).render(80); !slices.Equal(got, want) {
+			t.Errorf("%s line = %q, live line = %q", name, got, want)
+		}
+	}
+}
+
+// ctrl+o opens a child's message line to the whole message, live and after a resume.
+func TestSubagentMessageOpensWithCtrlO(t *testing.T) {
+	const message = "Halfway through.\nThe config loader has no tests."
+	live := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	live.applySubagentEvent(SubagentEventMsg{Type: "subagent_delivered", ID: "task-1", Description: "audit", Summary: "Halfway through.", Action: message, Interim: true})
+	resumed := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), ResumeHistory: true, Agent: &stubAgent{
+		mode:        "accept-edits",
+		convHistory: []HistoryItem{{Kind: "notice", Text: "[Message from subagent task-1 (audit) — it is still working]\n" + message + "\n(pass task-1 as task_id to send it direction)"}},
+	}}), 80, 24)
+
+	for name, m := range map[string]FSModel{"live": live, "resumed": resumed} {
+		if text := strings.Join(m.plainFull, "\n"); !strings.Contains(text, "message from audit: Halfway through.") || strings.Contains(text, "config loader") {
+			t.Errorf("%s: the closed line is not the message's first line:\n%s", name, text)
+		}
+		m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+		if text := strings.Join(m.plainFull, "\n"); !strings.Contains(text, "    The config loader has no tests.") {
+			t.Errorf("%s: ctrl+o did not open the whole message:\n%s", name, text)
+		}
 	}
 }

@@ -38,6 +38,8 @@ type noticeItem struct {
 	// detail, such as a child's delivered report, shows only while the notice is opened.
 	detail string
 	opened bool
+	// Kept so a rebuilt delivery line can take its child's color once the child registers.
+	delivery *subagentNotice
 }
 
 const noticeDetailIndent = 4
