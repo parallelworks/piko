@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+> add error handling to the config loader                                       
+                                                                                
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+MCP · github
+
+  ↑ 7 more
+  create_branch
+    Create a new branch in a GitHub repository
+  list_commits
+    Get the list of commits of a branch in a GitHub repository, newest first,
+    with each commit's author, date and message                              
+  merge_pull_request
+    Merge a pull request
+  get_pull_request_diff
+    Get the diff of a pull request
+> request_copilot_review
+    Request a review of a pull request
+
+  ↑/↓ to navigate · Enter for details · Esc to back
+                                                                  me:test/model

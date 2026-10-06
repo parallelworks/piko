@@ -85,7 +85,7 @@ func TestMCPSurfaceNavigation(t *testing.T) {
 	w := lineWidth(100)
 
 	// Depth 0: server list shows both servers and beta's failure.
-	if v := s.body(w); !strings.Contains(v, "alpha") || !strings.Contains(v, "beta") || !strings.Contains(v, "boom") {
+	if v := s.body(w, 40); !strings.Contains(v, "alpha") || !strings.Contains(v, "beta") || !strings.Contains(v, "boom") {
 		t.Fatalf("server list view wrong:\n%s", v)
 	}
 
@@ -95,7 +95,7 @@ func TestMCPSurfaceNavigation(t *testing.T) {
 		t.Fatalf("expected depth 1 (detail), got %d", s.depth)
 	}
 	for _, want := range []string{"alpha MCP Server", "Status:", "View tools", "Reconnect", "Disable"} {
-		if v := s.body(w); !strings.Contains(v, want) {
+		if v := s.body(w, 40); !strings.Contains(v, want) {
 			t.Fatalf("detail view missing %q:\n%s", want, v)
 		}
 	}
@@ -105,7 +105,7 @@ func TestMCPSurfaceNavigation(t *testing.T) {
 	if s.depth != 2 {
 		t.Fatalf("expected depth 2 (tools), got %d", s.depth)
 	}
-	if v := s.body(w); !strings.Contains(v, "do_x") {
+	if v := s.body(w, 40); !strings.Contains(v, "do_x") {
 		t.Fatalf("tool list missing tool:\n%s", v)
 	}
 
@@ -114,7 +114,7 @@ func TestMCPSurfaceNavigation(t *testing.T) {
 	if s.depth != 3 {
 		t.Fatalf("expected depth 3 (tool detail), got %d", s.depth)
 	}
-	v := s.body(w)
+	v := s.body(w, 40)
 	for _, want := range []string{"mcp__alpha__do_x", "Does x by running", "wrap across multiple lines", "q", "the query"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("tool detail missing %q:\n%s", want, v)
@@ -123,13 +123,13 @@ func TestMCPSurfaceNavigation(t *testing.T) {
 
 	// Narrower, the detail reflows to the width and keeps the whole description.
 	w = lineWidth(44)
-	for ln := range strings.SplitSeq(s.body(w), "\n") {
+	for ln := range strings.SplitSeq(s.body(w, 40), "\n") {
 		if lw := lipgloss.Width(ln); lw > w {
 			t.Errorf("line exceeds width %d after resize: %q (%d wide)", w, ln, lw)
 		}
 	}
-	if !strings.Contains(stripSpaces(s.body(w)), stripSpaces("wrap across multiple lines when the terminal is narrow")) {
-		t.Errorf("description should remain complete after wrapping:\n%s", s.body(w))
+	if !strings.Contains(stripSpaces(s.body(w, 40)), stripSpaces("wrap across multiple lines when the terminal is narrow")) {
+		t.Errorf("description should remain complete after wrapping:\n%s", s.body(w, 40))
 	}
 
 	// esc unwinds 3 -> 2 -> 1 -> 0, then closes.
@@ -151,7 +151,7 @@ func TestMCPSurfaceFailedServerDetail(t *testing.T) {
 	w := lineWidth(100)
 
 	// The server list shows only the short root cause.
-	if v := s.body(w); !strings.Contains(v, "connection refused") || strings.Contains(v, "dial tcp") {
+	if v := s.body(w, 40); !strings.Contains(v, "connection refused") || strings.Contains(v, "dial tcp") {
 		t.Fatalf("server list should show only the short error:\n%s", v)
 	}
 
@@ -160,7 +160,7 @@ func TestMCPSurfaceFailedServerDetail(t *testing.T) {
 	if s.depth != 1 {
 		t.Fatalf("expected to open failed server (depth 1), got %d", s.depth)
 	}
-	if v := s.body(w); !strings.Contains(v, "connect: dial tcp: connection refused") {
+	if v := s.body(w, 40); !strings.Contains(v, "connect: dial tcp: connection refused") {
 		t.Fatalf("failed-server detail should show the full error:\n%s", v)
 	}
 }
@@ -355,4 +355,87 @@ func findMsg[T any](t *testing.T, msg tea.Msg) T {
 // stripSpaces drops styling and whitespace, since lipgloss re-emits SGR codes per wrapped line.
 func stripSpaces(s string) string {
 	return strings.Join(strings.Fields(ansi.Strip(s)), "")
+}
+
+// mcpTestTools builds n described tools; every third description wraps across several lines.
+func mcpTestTools(n int) []MCPToolInfo {
+	tools := make([]MCPToolInfo, n)
+	for i := range tools {
+		desc := "Reads one thing"
+		if i%3 == 0 {
+			desc = strings.Repeat("A description long enough to wrap across several lines of the browser. ", 3)
+		}
+		tools[i] = MCPToolInfo{Name: fmt.Sprintf("tool_%d", i), FullName: fmt.Sprintf("mcp__s__tool_%d", i), Description: desc}
+	}
+	return tools
+}
+
+// The frame never outgrows its budget, and nothing is clamped once five rows hold a list's chrome and a row.
+func TestMCPSurfaceFitsItsBudgetAtEveryPosition(t *testing.T) {
+	servers := make([]MCPServerInfo, 10)
+	for i := range servers {
+		servers[i] = MCPServerInfo{Name: fmt.Sprintf("server_%d", i), Connected: true, Tools: mcpTestTools(10)}
+	}
+	for _, tc := range []struct {
+		name   string
+		enters int
+		cursor string
+	}{
+		{"server list", 0, "> server_"},
+		{"tool list", 2, "> tool_"},
+		{"tool detail", 3, ""},
+	} {
+		for maxHeight := 3; maxHeight <= 17; maxHeight++ {
+			s := newMCPSurface(t.Context(), &stubMCP{servers: servers})
+			for range tc.enters {
+				pressMCP(s, tea.KeyEnter)
+			}
+			for step := range 12 {
+				v := ansi.Strip(s.view(80, maxHeight))
+				if h := lipgloss.Height(v); h > maxHeight+3 {
+					t.Errorf("%s, budget %d, step %d: %d lines, want at most %d:\n%s", tc.name, maxHeight, step, h, maxHeight+3, v)
+				}
+				if tc.cursor != "" && maxHeight-1 < 5 {
+					pressMCP(s, tea.KeyDown)
+					continue
+				}
+				if strings.Contains(v, "resize terminal") {
+					t.Errorf("%s, budget %d, step %d: clamped:\n%s", tc.name, maxHeight, step, v)
+				}
+				if want := fmt.Sprintf("%s%d", tc.cursor, min(step, 9)); tc.cursor != "" && !strings.Contains(v, want) {
+					t.Errorf("%s, budget %d, step %d: %q not drawn:\n%s", tc.name, maxHeight, step, want, v)
+				}
+				pressMCP(s, tea.KeyDown)
+			}
+		}
+	}
+}
+
+// ↑/↓ scroll a tall tool detail, each step bringing a new line into view, and stop at either end.
+func TestMCPSurfaceToolDetailScrolls(t *testing.T) {
+	s := newMCPSurface(t.Context(), &stubMCP{servers: []MCPServerInfo{{Name: "s", Connected: true, Tools: mcpTestTools(1)}}})
+	for range 3 {
+		pressMCP(s, tea.KeyEnter)
+	}
+	view := func() string { return ansi.Strip(s.view(80, 8)) }
+	top := view()
+	if strings.Contains(top, "Description:") || !strings.Contains(top, "  ↓ ") || !strings.Contains(top, "↑/↓ to scroll") {
+		t.Fatalf("a tall detail should open at its top with a ↓ marker and the scroll hint:\n%s", top)
+	}
+	pressMCP(s, tea.KeyDown)
+	if v := view(); !strings.Contains(v, "Description:") {
+		t.Fatalf("the first ↓ should bring the next line into view:\n%s", v)
+	}
+	for range 20 {
+		pressMCP(s, tea.KeyDown)
+	}
+	if v := view(); strings.Contains(v, "  ↓ ") || !strings.Contains(v, "(none)") {
+		t.Fatalf("scrolling past the end should stop on the last line:\n%s", v)
+	}
+	for range 20 {
+		pressMCP(s, tea.KeyUp)
+	}
+	if v := view(); v != top {
+		t.Fatalf("scrolling past the top should stop on the first line:\n%s", v)
+	}
 }

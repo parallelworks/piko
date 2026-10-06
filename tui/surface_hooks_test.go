@@ -1,10 +1,12 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func hooksTestStatus() HooksStatus {
@@ -174,6 +176,54 @@ func TestFSHooksSubcommandsBypassBrowser(t *testing.T) {
 		mm, _ := m.submitMessage(cmd)
 		if owner := mm.(FSModel).host.owner(); owner != nil {
 			t.Fatalf("%s opened %T", cmd, owner)
+		}
+	}
+}
+
+// A hook detail taller than the footer scrolls with ↑/↓ instead of being clamped.
+func TestHooksSurfaceDetailScrolls(t *testing.T) {
+	status := hooksTestStatus()
+	status.Events[1].Matchers[0].Hooks[0].Display = strings.Repeat("Check that every test passes and the build is green before stopping. ", 8)
+	s := newHooksSurface(stubHooks{status})
+	view := func() string { return ansi.Strip(s.view(100, 10)) }
+	pressHooks(s, tea.KeyDown) // → Stop
+	pressHooks(s, tea.KeyEnter)
+	pressHooks(s, tea.KeyEnter)
+	if v := view(); strings.Contains(v, "resize terminal") || !strings.Contains(v, "↑/↓ to scroll") {
+		t.Fatalf("a tall hook detail should scroll, not clamp:\n%s", v)
+	}
+	pressHooks(s, tea.KeyDown)
+	if v := view(); !strings.Contains(v, "  ↑ ") {
+		t.Fatalf("↓ should scroll the hook detail:\n%s", v)
+	}
+}
+
+// Scrolled mid-list, the event and matcher lists keep their ↓ marker and the activity log in the budget.
+func TestHooksSurfaceListsFitMidScroll(t *testing.T) {
+	status := hooksTestStatus()
+	for i := range 40 {
+		status.Events = append(status.Events, HookEventInfo{Name: fmt.Sprintf("Event%d", i), Description: "d"})
+		status.Events[0].Matchers = append(status.Events[0].Matchers, HookMatcherInfo{Matcher: fmt.Sprintf("Tool%d", i)})
+	}
+	for _, tc := range []struct {
+		name  string
+		enter bool
+		downs int
+		want  string
+	}{
+		{"event list", false, 30, "12:00:01 PreToolUse: ran 1 hook"},
+		{"matcher list", true, 20, "  > Tool18"},
+	} {
+		s, view := hooksAt(status)
+		if tc.enter {
+			pressHooks(s, tea.KeyEnter)
+		}
+		for range tc.downs {
+			pressHooks(s, tea.KeyDown)
+		}
+		v := ansi.Strip(view())
+		if strings.Contains(v, "resize terminal") || !strings.Contains(v, "  ↑ ") || !strings.Contains(v, "  ↓ ") || !strings.Contains(v, tc.want) {
+			t.Errorf("%s mid-scroll should show both markers and %q unclamped:\n%s", tc.name, tc.want, v)
 		}
 	}
 }

@@ -582,6 +582,66 @@ func moreBelowLine(n int) string {
 	return dimStyle.Render(fmt.Sprintf("  ↓ %d more", n)) + "\n"
 }
 
+// visibleWindow keeps the cursor inside budget rows, mirroring picker.followCursor.
+func visibleWindow(n, cursor, budget int) (start, end int) {
+	if budget < 1 {
+		budget = 1
+	}
+	if n <= budget {
+		return 0, n
+	}
+	start = max(cursor-budget/2, 0)
+	end = start + budget
+	if end > n {
+		end = n
+		start = end - budget
+	}
+	return start, end
+}
+
+// lineScroll scrolls text taller than its rows a line at a time, bounded by the last window drawn.
+type lineScroll struct {
+	offset int
+	limit  int
+}
+
+func (s *lineScroll) move(delta int) {
+	s.offset = min(max(s.offset+delta, 0), s.limit)
+	// The ↑ marker takes the row of the one line offset 1 hides, so stopping there would show nothing new.
+	if s.offset == 1 {
+		s.offset += delta
+	}
+}
+
+// window draws text's lines from the offset in rows lines, the ↑ and ↓ markers among them.
+func (s *lineScroll) window(text string, rows int) string {
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	rows = max(rows, 2)
+	if len(lines) <= rows {
+		s.offset, s.limit = 0, 0
+		return text
+	}
+	// The last window has no ↓ marker, so it holds one line more than the ones above it.
+	s.limit = len(lines) - rows + 1
+	s.offset = min(s.offset, s.limit)
+	start, end := s.offset, s.offset+rows
+	var b strings.Builder
+	if start > 0 {
+		b.WriteString(moreAboveLine(start))
+		end--
+	}
+	if end < len(lines) {
+		end--
+	}
+	for _, ln := range lines[start:end] {
+		b.WriteString(ln + "\n")
+	}
+	if end < len(lines) {
+		b.WriteString(moreBelowLine(len(lines) - end))
+	}
+	return b.String()
+}
+
 // truncateLines truncates each line of a multi-line row, preserving its newlines
 // (and thus its line count).
 func truncateLines(s string, width int) string {

@@ -69,6 +69,7 @@ type hooksSurface struct {
 	events        picker // windowed cursor over status.Events
 	matcherCursor int
 	hookCursor    int
+	detail        lineScroll
 	depth         int
 	rows          int // body height from the last render, which keys page the event list against
 }
@@ -128,7 +129,7 @@ func (b *hooksSurface) handleKey(msg tea.KeyPressMsg) surfaceResult {
 	listRows := b.listRows(b.rows, len(b.activityLines()))
 	switch {
 	case key.Matches(msg, browserKeys.page):
-		// Past the event list the details don't scroll, so paging reaches the transcript.
+		// Only the event list pages itself; deeper views, the scrolling detail too, page the transcript.
 		if b.depth > 0 {
 			return surfaceResult{page: msg.String()}
 		}
@@ -154,6 +155,8 @@ func (b *hooksSurface) handleKey(msg tea.KeyPressMsg) surfaceResult {
 			if b.matcherCursor > 0 {
 				b.matcherCursor--
 			}
+		default:
+			b.detail.move(-1)
 		}
 	case key.Matches(msg, browserKeys.down):
 		switch b.depth {
@@ -168,6 +171,8 @@ func (b *hooksSurface) handleKey(msg tea.KeyPressMsg) surfaceResult {
 			if e := b.currentEvent(); e != nil && b.matcherCursor < len(e.Matchers)-1 {
 				b.matcherCursor++
 			}
+		default:
+			b.detail.move(1)
 		}
 	case key.Matches(msg, browserKeys.open):
 		switch b.depth {
@@ -176,6 +181,7 @@ func (b *hooksSurface) handleKey(msg tea.KeyPressMsg) surfaceResult {
 			b.depth = 1
 		case b.hookListDepth():
 			if len(b.currentHooks()) > 0 {
+				b.detail = lineScroll{}
 				b.depth++
 			}
 		case 1:
@@ -194,6 +200,8 @@ func (b *hooksSurface) hint() string {
 	switch {
 	case b.depth == 0:
 		return "↑/↓ to navigate · Enter to open · PgUp/PgDn to page · Esc to close"
+	case b.depth >= detailDepth && b.detail.limit > 0:
+		return "↑/↓ to scroll · Esc to back"
 	case b.depth >= detailDepth:
 		return "Esc to back"
 	default:
@@ -205,10 +213,10 @@ func (b *hooksSurface) hint() string {
 	}
 }
 
-// view leads with the menus' accent rule; the clamp only guards the taller detail views.
+// view keeps the budget's last row for the blank above the hint, which clampLines counts.
 func (b *hooksSurface) view(width, maxHeight int) string {
-	b.rows = maxHeight
-	return panelRule(width) + "\n\n" + clampLines(b.body(lineWidth(width), maxHeight), maxHeight) + "\n" + dimStyle.Render("  "+b.hint())
+	b.rows = maxHeight - 1
+	return panelRule(width) + "\n\n" + clampLines(b.body(lineWidth(width), b.rows), maxHeight) + "\n" + dimStyle.Render("  "+b.hint())
 }
 
 // body renders the browser at line width w within maxLines screen lines.
@@ -232,7 +240,7 @@ func (b *hooksSurface) body(w, maxLines int) string {
 		if b.depth == b.hookListDepth() {
 			return b.hookListView(w, maxLines)
 		}
-		return b.hookDetailView(w)
+		return b.detail.window(b.hookDetailView(w), maxLines)
 	}
 }
 
@@ -338,23 +346,6 @@ func (b *hooksSurface) emptyEventView(w int) string {
 	msg := "Add one under the \"hooks\" key in ~/.config/pw/code.json or <workspace>/.agents/settings.json, then run /hooks reload."
 	out.WriteString(dimStyle.Render(mcpWrap(msg, w, 2)) + "\n")
 	return out.String()
-}
-
-// visibleWindow keeps the cursor inside budget rows, mirroring picker.followCursor.
-func visibleWindow(n, cursor, budget int) (start, end int) {
-	if budget < 1 {
-		budget = 1
-	}
-	if n <= budget {
-		return 0, n
-	}
-	start = max(cursor-budget/2, 0)
-	end = start + budget
-	if end > n {
-		end = n
-		start = end - budget
-	}
-	return start, end
 }
 
 func (b *hooksSurface) matcherListView(w, maxLines int) string {

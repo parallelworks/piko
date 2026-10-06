@@ -106,7 +106,8 @@ type mcpSurface struct {
 	servers      []MCPServerInfo
 	serverCursor int
 	actionCursor int
-	toolCursor   int
+	tools        picker
+	detail       lineScroll
 	depth        int
 }
 
@@ -138,8 +139,8 @@ func (b *mcpSurface) refresh() {
 		if n := len(b.actions(s)); b.actionCursor >= n {
 			b.actionCursor = max(0, n-1)
 		}
-		if b.toolCursor >= len(s.Tools) {
-			b.toolCursor = max(0, len(s.Tools)-1)
+		if b.tools.cursor >= len(s.Tools) {
+			b.tools.cursor = max(0, len(s.Tools)-1)
 		}
 	}
 }
@@ -167,9 +168,11 @@ func (b *mcpSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
 				b.actionCursor--
 			}
 		case 2:
-			if b.toolCursor > 0 {
-				b.toolCursor--
+			if b.tools.cursor > 0 {
+				b.tools.cursor--
 			}
+		case 3:
+			b.detail.move(-1)
 		}
 	case key.Matches(msg, browserKeys.down):
 		switch b.depth {
@@ -182,9 +185,11 @@ func (b *mcpSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
 				b.actionCursor++
 			}
 		case 2:
-			if b.toolCursor < len(b.currentTools())-1 {
-				b.toolCursor++
+			if b.tools.cursor < len(b.currentTools())-1 {
+				b.tools.cursor++
 			}
+		case 3:
+			b.detail.move(1)
 		}
 	case key.Matches(msg, browserKeys.open):
 		switch b.depth {
@@ -195,6 +200,7 @@ func (b *mcpSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
 			return surfaceResult{}, b.activateAction()
 		case 2:
 			if len(b.currentTools()) > 0 {
+				b.detail = lineScroll{}
 				b.depth = 3
 			}
 		}
@@ -214,7 +220,7 @@ func (b *mcpSurface) activateAction() tea.Cmd {
 	// Reflect the action at once; the command's mcpRefreshMsg then brings the real result.
 	switch actions[b.actionCursor] {
 	case "View tools":
-		b.toolCursor = 0
+		b.tools.resetTop()
 		b.depth = 2
 		return nil
 	case "Reconnect":
@@ -270,38 +276,46 @@ func (b *mcpSurface) hint() string {
 	case 2:
 		return "↑/↓ to navigate · Enter for details · Esc to back"
 	default:
+		if b.detail.limit > 0 {
+			return "↑/↓ to scroll · Esc to back"
+		}
 		return "Esc to back"
 	}
 }
 
-// view leads with the menus' accent rule and clamps the body to leave the transcript room.
+// view keeps the budget's last row for the blank above the hint, which clampLines counts.
 func (b *mcpSurface) view(width, maxHeight int) string {
-	return panelRule(width) + "\n\n" + clampLines(b.body(lineWidth(width)), maxHeight) + "\n" + dimStyle.Render("  "+b.hint())
+	return panelRule(width) + "\n\n" + clampLines(b.body(lineWidth(width), maxHeight-1), maxHeight) + "\n" + dimStyle.Render("  "+b.hint())
 }
 
-// body renders the browser at line width w.
-func (b *mcpSurface) body(w int) string {
+// body renders the browser at line width w within rows screen lines.
+func (b *mcpSurface) body(w, rows int) string {
 	if len(b.servers) == 0 {
 		return boldStyle.Render("MCP servers") + "\n\n" +
 			dimStyle.Render("  No MCP servers configured. Press esc to close.") + "\n"
 	}
 	switch b.depth {
 	case 0:
-		return b.serverListView(w)
+		return b.serverListView(w, rows)
 	case 1:
 		return b.serverDetailView(w)
 	case 2:
-		return b.toolListView(w)
+		return b.toolListView(w, rows)
 	default:
-		return b.toolDetailView(w)
+		return b.detail.window(b.toolDetailView(w), rows)
 	}
 }
 
-func (b *mcpSurface) serverListView(w int) string {
+func (b *mcpSurface) serverListView(w, rows int) string {
 	var out strings.Builder
-	out.WriteString(boldStyle.Render("MCP servers"))
-	out.WriteString("\n\n")
-	for i, s := range b.servers {
+	head := boldStyle.Render("MCP servers") + "\n\n"
+	out.WriteString(head)
+	start, end := visibleWindow(len(b.servers), b.serverCursor, rows-strings.Count(head, "\n")-2)
+	if start > 0 {
+		out.WriteString(moreAboveLine(start))
+	}
+	for i := start; i < end; i++ {
+		s := b.servers[i]
 		marker := "  "
 		if i == b.serverCursor {
 			marker = "> "
@@ -316,6 +330,9 @@ func (b *mcpSurface) serverListView(w int) string {
 		out.WriteByte(' ')
 		out.WriteString(status)
 		out.WriteByte('\n')
+	}
+	if end < len(b.servers) {
+		out.WriteString(moreBelowLine(len(b.servers) - end))
 	}
 	return out.String()
 }
@@ -378,42 +395,49 @@ func mcpField(label, value string) string {
 	return "  " + boldStyle.Render(fmt.Sprintf("%-17s", label+":")) + value + "\n"
 }
 
-func (b *mcpSurface) toolListView(w int) string {
+func (b *mcpSurface) toolListView(w, rows int) string {
 	s := b.current()
 	if s == nil {
 		return ""
 	}
 	var out strings.Builder
-	out.WriteString(boldStyle.Render("MCP · " + s.Name))
-	out.WriteString("\n\n")
+	head := boldStyle.Render("MCP · "+s.Name) + "\n\n"
+	out.WriteString(head)
 	if len(s.Tools) == 0 {
 		out.WriteString(dimStyle.Render("  No tools. Press esc to go back."))
 		out.WriteString("\n")
 		return out.String()
 	}
+	budget := max(rows-strings.Count(head, "\n")-2, 1)
+	descs := make([][]string, len(s.Tools))
 	for i, t := range s.Tools {
-		marker := "  "
-		name := marker + t.Name
-		if i == b.toolCursor {
-			marker = "> "
-			name = boldStyle.Render(marker + t.Name)
-		}
-		out.WriteString(name)
-		out.WriteString("\n")
 		if t.Description != "" {
-			out.WriteString(dimStyle.Render(indentLines(wrapText(t.Description, w-4), "    ")))
-			out.WriteString("\n")
+			descs[i] = strings.Split(wrapText(t.Description, w-4), "\n")
 		}
 	}
+	// A description longer than the window is cut, or its row alone would overflow it.
+	b.tools.rowHeight = func(i int) int { return min(1+len(descs[i]), budget) }
+	b.tools.setRows(len(s.Tools), func(int) string { return "" })
+	b.tools.followCursor(budget)
+	b.tools.writeRows(&out, budget, w, func(i int, selected bool) string {
+		name := "  " + s.Tools[i].Name
+		if selected {
+			name = boldStyle.Render("> " + s.Tools[i].Name)
+		}
+		if desc := descs[i][:b.tools.rowHeight(i)-1]; len(desc) > 0 {
+			name += "\n" + dimStyle.Render(indentLines(strings.Join(desc, "\n"), "    "))
+		}
+		return name
+	}, nil)
 	return out.String()
 }
 
 func (b *mcpSurface) toolDetailView(w int) string {
 	s := b.current()
-	if s == nil || b.toolCursor >= len(s.Tools) {
+	if s == nil || b.tools.cursor >= len(s.Tools) {
 		return ""
 	}
-	t := s.Tools[b.toolCursor]
+	t := s.Tools[b.tools.cursor]
 
 	var out strings.Builder
 	out.WriteString("  " + boldStyle.Render(t.Name) + "\n")
