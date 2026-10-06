@@ -257,7 +257,8 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch e := msg.(type) {
 	case tea.MouseClickMsg:
-		if m.mouseClicks && e.Mouse().Button == tea.MouseLeft {
+		// The logo spins whatever the mouse-clicks setting: the spin acts on nothing, like select-to-copy.
+		if e.Mouse().Button == tea.MouseLeft {
 			if cmd, hit := m.splashClick(e.Mouse().X, e.Mouse().Y); hit {
 				return m, cmd
 			}

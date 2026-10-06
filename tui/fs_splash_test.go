@@ -134,22 +134,20 @@ func TestSplashClickUnderReduceMotionSwapsInPlace(t *testing.T) {
 	}
 }
 
-func TestSplashClickMisses(t *testing.T) {
-	for name, tc := range map[string]struct {
-		clicks bool
-		x      func(splashStage) int
-	}{
-		"beside the logo": {clicks: true, x: func(st splashStage) int { return st.x - 1 }},
-		"clicks off":      {clicks: false, x: func(st splashStage) int { return st.x + st.cols/2 }},
-	} {
-		t.Run(name, func(t *testing.T) {
-			m := splashFS(t, &stubAgent{mode: "accept-edits", mouseClicks: tc.clicks})
-			st, _ := m.splashStage()
-			next, _ := m.Update(tea.MouseClickMsg{X: tc.x(st), Y: st.y + st.rows/2, Button: tea.MouseLeft})
-			if next.(FSModel).splash.spinning() {
-				t.Error("the logo should not spin")
-			}
-		})
+func TestSplashClickBesideTheLogoMisses(t *testing.T) {
+	m := splashFS(t, &stubAgent{mode: "accept-edits", mouseClicks: true})
+	st, _ := m.splashStage()
+	next, _ := m.Update(tea.MouseClickMsg{X: st.x - 1, Y: st.y + st.rows/2, Button: tea.MouseLeft})
+	if next.(FSModel).splash.spinning() {
+		t.Error("a click beside the logo should not spin it")
+	}
+}
+
+func TestSplashClickSpinsWithMouseClicksOff(t *testing.T) {
+	m := splashFS(t, &stubAgent{mode: "accept-edits", mouseClicks: false})
+	m, cmd := clickSplash(t, m)
+	if cmd == nil || !m.splash.spinning() {
+		t.Error("a click on the logo should spin it with mouse clicks off")
 	}
 }
 
