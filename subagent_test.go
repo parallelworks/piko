@@ -1149,8 +1149,8 @@ func TestRemoveSubagentWorktreeReapsIgnoredOnlyContent(t *testing.T) {
 	if !removeSubagentWorktreeIfClean(t.Context(), repo, wt) {
 		t.Error("worktree with only gitignored content was not reaped; it would leak")
 	}
-	if _, err := os.Stat(wt.dir); !os.IsNotExist(err) {
-		t.Errorf("worktree directory survived reaping (stat err = %v)", err)
+	if _, err := os.Stat(filepath.Dir(wt.dir)); !os.IsNotExist(err) {
+		t.Errorf("worktree's temp directory survived reaping (stat err = %v)", err)
 	}
 }
 

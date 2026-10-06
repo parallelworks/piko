@@ -3,7 +3,9 @@ package code
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -379,5 +381,187 @@ func TestCollectInstructionFilesPrefersAgentsOverride(t *testing.T) {
 	}
 	if strings.Contains(instructions, "base rule") {
 		t.Fatal("expected AGENTS.md to be skipped when AGENTS.override.md exists in the same directory")
+	}
+}
+
+func writeInstructionFiles(t *testing.T, root string, files map[string]string) {
+	t.Helper()
+	for rel, content := range files {
+		path := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// gitRepoWithSubdir resolves symlinks so expected paths match the resolved ones the walk reports.
+func gitRepoWithSubdir(t *testing.T) (root, sub string) {
+	t.Helper()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	gitInit(t, root)
+	sub = filepath.Join(root, "sub")
+	if err := os.Mkdir(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root, sub
+}
+
+func TestCollectInstructionFilesLoadsAgentsLocal(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{
+			name:  "without AGENTS.md",
+			files: map[string]string{"AGENTS.local.md": "local rule"},
+			want:  "## AGENTS.local.md\n\nlocal rule",
+		},
+		{
+			name:  "beside an override",
+			files: map[string]string{"AGENTS.md": "base rule", "AGENTS.override.md": "override rule", "AGENTS.local.md": "local rule"},
+			want:  "## AGENTS.override.md\n\noverride rule\n\n## AGENTS.local.md\n\nlocal rule",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			writeInstructionFiles(t, ws, tc.files)
+			if got := collectInstructionFiles(t.Context(), ws); got != tc.want {
+				t.Errorf("instructions = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCollectInstructionsLoadsEachLocalFileAfterItsDirectorysSharedFile(t *testing.T) {
+	root, sub := gitRepoWithSubdir(t)
+	writeInstructionFiles(t, root, map[string]string{
+		"AGENTS.md":           "root shared",
+		"AGENTS.local.md":     "root local",
+		"sub/AGENTS.md":       "sub shared",
+		"sub/AGENTS.local.md": "sub local",
+	})
+
+	want := "## ../AGENTS.md\n\nroot shared\n\n## ../AGENTS.local.md\n\nroot local\n\n## AGENTS.md\n\nsub shared\n\n## AGENTS.local.md\n\nsub local"
+	if got := collectInstructionFiles(t.Context(), sub); got != want {
+		t.Errorf("instructions = %q, want %q", got, want)
+	}
+	wantPaths := []string{
+		filepath.Join(root, "AGENTS.md"),
+		filepath.Join(root, "AGENTS.local.md"),
+		filepath.Join(sub, "AGENTS.md"),
+		filepath.Join(sub, "AGENTS.local.md"),
+	}
+	if got := CollectInstructionPaths(t.Context(), sub); !slices.Equal(got, wantPaths) {
+		t.Errorf("InstructionsLoaded paths = %q, want %q", got, wantPaths)
+	}
+}
+
+func TestCollectInstructionsWalksFromTheGitRootThroughASymlinkedWorkspace(t *testing.T) {
+	root, _ := gitRepoWithSubdir(t)
+	writeInstructionFiles(t, root, map[string]string{"AGENTS.md": "root shared", "sub/AGENTS.md": "sub shared"})
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(root, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	want := "## ../AGENTS.md\n\nroot shared\n\n## AGENTS.md\n\nsub shared"
+	if got := collectInstructionFiles(t.Context(), filepath.Join(link, "sub")); got != want {
+		t.Errorf("instructions = %q, want %q", got, want)
+	}
+}
+
+func TestCollectInstructionsSpendsBudgetOnSharedFilesFirst(t *testing.T) {
+	const marker = "\n... (truncated)"
+	full := strings.Repeat("x", maxTotalInstructionSize)
+	for _, tc := range []struct {
+		name      string
+		files     map[string]string
+		want      string
+		wantPaths []string
+	}{
+		{
+			name:      "an ancestor's local file is cut to fit a nested shared file",
+			files:     map[string]string{"AGENTS.local.md": full, "sub/AGENTS.md": "sub shared"},
+			want:      "## ../AGENTS.local.md\n\n" + full[:maxTotalInstructionSize-len("sub shared")-len(marker)] + marker + "\n\n## AGENTS.md\n\nsub shared",
+			wantPaths: []string{"AGENTS.local.md", "sub/AGENTS.md"},
+		},
+		{
+			name:      "a local file is dropped when shared files fill the budget",
+			files:     map[string]string{"sub/AGENTS.md": full, "sub/AGENTS.local.md": "sub local"},
+			want:      "## AGENTS.md\n\n" + full,
+			wantPaths: []string{"sub/AGENTS.md"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, sub := gitRepoWithSubdir(t)
+			writeInstructionFiles(t, root, tc.files)
+
+			if got := collectInstructionFiles(t.Context(), sub); got != tc.want {
+				t.Errorf("instructions end %q (%d bytes), want %q (%d bytes)", got[max(0, len(got)-80):], len(got), tc.want[max(0, len(tc.want)-80):], len(tc.want))
+			}
+			var wantPaths []string
+			for _, rel := range tc.wantPaths {
+				wantPaths = append(wantPaths, filepath.Join(root, filepath.FromSlash(rel)))
+			}
+			if got := CollectInstructionPaths(t.Context(), sub); !slices.Equal(got, wantPaths) {
+				t.Errorf("InstructionsLoaded paths = %q, want %q", got, wantPaths)
+			}
+		})
+	}
+}
+
+func TestCollectInstructionsReadsAnIsolatedSubagentsLocalFilesFromTheDelegatingCheckout(t *testing.T) {
+	root, sub := gitRepoWithSubdir(t)
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	isolate := func(t *testing.T, workspace string) string {
+		t.Helper()
+		wt, err := addSubagentWorktree(t.Context(), workspace)
+		if err != nil {
+			t.Fatalf("addSubagentWorktree: %v", err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(wt.dir)) })
+		return wt.workspace
+	}
+	writeInstructionFiles(t, root, map[string]string{"AGENTS.md": "root shared", "sub/AGENTS.md": "sub shared"})
+	git("add", "-A")
+	git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "rules")
+	linked, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked = filepath.Join(linked, "linked")
+	git("worktree", "add", "-q", "--detach", linked)
+	for _, checkout := range []string{root, linked} {
+		writeInstructionFiles(t, checkout, map[string]string{"AGENTS.local.md": checkout + " local", "sub/AGENTS.local.md": checkout + " sub local"})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		workspace string
+		checkout  string
+	}{
+		{"main checkout", sub, root},
+		{"linked worktree", filepath.Join(linked, "sub"), linked},
+		{"isolated subagent", isolate(t, sub), root},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			want := "## ../AGENTS.md\n\nroot shared\n\n## " + filepath.Join(tc.checkout, "AGENTS.local.md") + "\n\n" + tc.checkout + " local\n\n" +
+				"## AGENTS.md\n\nsub shared\n\n## " + filepath.Join(tc.checkout, "sub", "AGENTS.local.md") + "\n\n" + tc.checkout + " sub local"
+			if got := collectInstructionFiles(t.Context(), isolate(t, tc.workspace)); got != want {
+				t.Errorf("instructions = %q, want %q", got, want)
+			}
+		})
 	}
 }

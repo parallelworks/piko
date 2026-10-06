@@ -76,7 +76,21 @@ func addSubagentWorktree(ctx context.Context, workspace string) (subagentWorktre
 	// workspace silently widens to the repo root and every relative path the
 	// delegator hands it resolves against the wrong directory.
 	workspaceDir := worktreeChildDir(ctx, workspace, dir)
+	// Gitignored files such as AGENTS.local.md exist only in the delegating checkout.
+	source := gitRoot(ctx, workspace)
+	if root := subagentWorktreeRoot(source); root != "" {
+		source = subagentWorktreeSource(root)
+	}
+	_ = os.Symlink(source, filepath.Join(parent, subagentSourceLink))
 	return subagentWorktree{dir: dir, workspace: workspaceDir, startHead: strings.TrimSpace(string(head))}, nil
+}
+
+const subagentSourceLink = "source"
+
+// subagentWorktreeSource returns the checkout the worktree at root was delegated from, or "".
+func subagentWorktreeSource(root string) string {
+	source, _ := os.Readlink(filepath.Join(filepath.Dir(root), subagentSourceLink))
+	return source
 }
 
 // worktreeChildDir maps the parent workspace's position within its repo onto the
@@ -129,6 +143,7 @@ func removeSubagentWorktreeIfClean(ctx context.Context, workspace string, wt sub
 	if exec.CommandContext(ctx, "git", "-C", workspace, "worktree", "remove", "--force", wt.dir).Run() != nil {
 		return false
 	}
+	_ = os.Remove(filepath.Join(filepath.Dir(wt.dir), subagentSourceLink))
 	_ = os.Remove(filepath.Dir(wt.dir))
 	return true
 }
