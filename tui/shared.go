@@ -39,10 +39,6 @@ const (
 	stateStreaming
 	stateToolExec
 	stateShellExec
-	stateModelSelect
-	stateAllocationSelect
-	stateLoadingAllocations
-	stateLoadingModels
 	stateAskUser
 	stateConfirm
 	statePlanApprove
@@ -77,8 +73,7 @@ func stateHoldsFooter(s agentState) bool {
 // modalOpen reports whether a user-opened modal owns the screen.
 func modalOpen(s agentState) bool {
 	switch s {
-	case stateModelSelect, stateAllocationSelect, stateLoadingModels, stateLoadingAllocations,
-		stateSettings, stateLoadingPrompt, stateLoadingSkills, stateSwitchingSession:
+	case stateSettings, stateLoadingPrompt, stateLoadingSkills, stateSwitchingSession:
 		return true
 	}
 	return false
@@ -93,30 +88,19 @@ type AgentRunner interface {
 	// and returns the file path the transcript placeholder links to.
 	SaveImageAttachment(seq int, data []byte, mime string) (string, error)
 	Model() string
-	SetModel(model string)
 	SetModelCatalog(models []parallelworks.ModelEntry)
 	ToolCallingMode() string
 	NoToolsMode() bool
-	// ToolsEffectivelyDisabled reports whether tools are off right now, whether
-	// from the launch flag or a runtime downgrade after the model rejected tools.
-	ToolsEffectivelyDisabled() bool
 	ProviderUsageAvailable() bool
 	ModelService
 	// EffectiveEffort returns the effort actually in force: the gateway-applied
 	// level when reported, and active=false when the configured level was
 	// dropped rather than applied.
 	EffectiveEffort() (level string, active bool)
-	Allocation() string
-	SetAllocation(allocation string)
 	UsageStatusLine() string
 	// UsageTokens returns cumulative input and output token counts for the
 	// live activity indicator's ↑/↓ display.
 	UsageTokens() (input, output int64)
-
-	// SaveModelPreference persists the model choice for next time.
-	SaveModelPreference(model string)
-	// SaveAllocationPreference persists the allocation choice for next time.
-	SaveAllocationPreference(allocation string)
 
 	// PermissionModeString returns the current permission mode as a string.
 	PermissionModeString() string
@@ -255,7 +239,6 @@ type AgentRunner interface {
 	// SubagentModel is the default model for delegated tasks; empty means
 	// children inherit the session's model.
 	SubagentModel() string
-	SetSubagentModel(model string)
 	// SessionRetentionDays is how long saved sessions are kept before the
 	// startup sweep deletes them; zero or negative = keep forever (default).
 	SessionRetentionDays() int
@@ -278,8 +261,16 @@ type AgentRunner interface {
 	ClearSubagents(ctx context.Context)
 }
 
-// ModelService is the part of AgentRunner the /effort slider drives.
+// ModelService is the part of AgentRunner the /model, /allocation and /effort pickers drive.
 type ModelService interface {
+	SetModel(model string)
+	SaveModelPreference(model string)
+	SetSubagentModel(model string)
+	// ToolsEffectivelyDisabled is true under the launch flag or after the model rejected tools at runtime.
+	ToolsEffectivelyDisabled() bool
+	Allocation() string
+	SetAllocation(allocation string)
+	SaveAllocationPreference(allocation string)
 	Effort() string
 	SetEffort(effort string)
 	// SupportedEfforts is empty when the platform doesn't know the model: offer the full vocabulary.

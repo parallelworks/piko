@@ -1,0 +1,264 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
+	"github.com/parallelworks/core/internal/auth"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
+	tea "charm.land/bubbletea/v2"
+)
+
+// modelTarget is what a model pick sets.
+type modelTarget int
+
+const (
+	sessionModel  modelTarget = iota
+	subagentModel             // the default for delegated tasks, set from /settings
+)
+
+// modelPickerSurface is the /model picker, which shows a spinner until its list arrives.
+type modelPickerSurface struct {
+	picker
+	ctx       context.Context
+	client    *parallelworks.Client
+	svc       ModelService
+	target    modelTarget
+	clicks    bool // clicks are captured, so the hint offers them
+	fetch     listFetch
+	all       []parallelworks.ModelEntry
+	models    []parallelworks.ModelEntry // all, filtered by the query
+	maxHeight int                        // from the last render, which keys measure against
+}
+
+func newModelPickerSurface(ctx context.Context, client *parallelworks.Client, svc ModelService, target modelTarget, clicks bool) *modelPickerSurface {
+	return &modelPickerSurface{
+		picker: newPickerWithSearch(0),
+		ctx:    ctx,
+		client: client,
+		svc:    svc,
+		target: target,
+		clicks: clicks,
+		fetch:  newListFetch("Fetching models...", "fetching models..."),
+	}
+}
+
+func (*modelPickerSurface) id() string { return "model" }
+
+func (*modelPickerSurface) bindings() []key.Binding {
+	return slices.Concat(pickerKeys.all(), modelPickerKeys.all())
+}
+
+func (p *modelPickerSurface) loading() string { return p.fetch.loading() }
+
+// refresh fetches the list again, and is how a picker opened without the catalog loads.
+func (p *modelPickerSurface) refresh() tea.Cmd {
+	return p.fetch.start(fetchModelsCmd(p.ctx, p.client))
+}
+
+func (p *modelPickerSurface) show(models []parallelworks.ModelEntry) {
+	p.fetch.pending = false
+	p.picker = newPickerWithSearch(0)
+	p.all = sortModelsByProvider(models)
+	p.refilter()
+}
+
+func (p *modelPickerSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		return p.handleKey(msg)
+	case spinner.TickMsg:
+		return surfaceResult{}, p.fetch.tick(msg)
+	case modelsLoadedMsg:
+		if p.fetch.pending {
+			p.show(msg.Models)
+		}
+	case modelsErrMsg:
+		// The root reports the error.
+		if p.fetch.pending {
+			return surfaceResult{close: true}, nil
+		}
+	}
+	return surfaceResult{}, nil
+}
+
+func (p *modelPickerSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
+	if p.fetch.pending {
+		return surfaceResult{}, nil
+	}
+	if key.Matches(msg, modelPickerKeys.refresh) {
+		return surfaceResult{}, p.refresh()
+	}
+	switch p.navigate(msg, pickerNav{budget: p.rowBudget()}) {
+	case pickerRefilter:
+		p.refilter()
+	case pickerActivate:
+		return p.pick()
+	case pickerDismiss:
+		return surfaceResult{close: true}, nil
+	}
+	return surfaceResult{}, nil
+}
+
+// pick sets the highlighted model; an org model with no allocation hands over to the allocation picker.
+func (p *modelPickerSurface) pick() (surfaceResult, tea.Cmd) {
+	if p.cursor < 0 || p.cursor >= len(p.models) {
+		return surfaceResult{}, nil
+	}
+	selected := p.models[p.cursor]
+	if selected.ToolCallingMode == "none" && !p.svc.ToolsEffectivelyDisabled() {
+		return surfaceResult{intent: noticeMsg{text: "This model does not support tools. Relaunch " + auth.ProgramName() + " with --no-tools to use it in chat-only mode, or use /model to pick a different model.", style: errorStyle}}, nil
+	}
+	if p.target == subagentModel {
+		// Leaves the session's model alone and skips the allocation prompt: children inherit it.
+		p.svc.SetSubagentModel(selected.ID)
+		return surfaceResult{close: true, intent: noticeMsg{text: "Subagent model: " + selected.ID, style: dimStyle}}, nil
+	}
+	p.svc.SetModel(selected.ID)
+	p.svc.SaveModelPreference(selected.ID)
+	res := surfaceResult{close: true, intent: noticeMsg{text: "Model: " + selected.ID, style: dimStyle}}
+	if chats.IsOrgModel(selected.ID) && p.svc.Allocation() == "" {
+		a := newAllocationPickerSurface(p.ctx, p.client, p.svc)
+		res.push = a
+		return res, a.refresh()
+	}
+	return res, nil
+}
+
+func (p *modelPickerSurface) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
+	if p.fetch.pending {
+		return surfaceResult{}, nil, false
+	}
+	clicked, took := p.listMouse(msg, row, searchPickerFirstRow(), p.rowBudget())
+	if clicked {
+		res, cmd := p.pick()
+		return res, cmd, true
+	}
+	return surfaceResult{}, nil, took
+}
+
+func (p *modelPickerSurface) refilter() {
+	if p.query() == "" {
+		p.models = p.all
+	} else {
+		lower := strings.ToLower(p.query())
+		filtered := make([]parallelworks.ModelEntry, 0)
+		for _, model := range p.all {
+			if strings.Contains(strings.ToLower(model.ID), lower) {
+				filtered = append(filtered, model)
+			} else if model.Name != nil && strings.Contains(strings.ToLower(*model.Name), lower) {
+				filtered = append(filtered, model)
+			}
+		}
+		p.models = filtered
+	}
+	p.setRows(len(p.models), func(i int) string { return providerLabel(p.models[i]) })
+}
+
+// rowBudget caps the list so the transcript above keeps some space.
+func (p *modelPickerSurface) rowBudget() int {
+	return pickerRowBudget(p.maxHeight, 4)
+}
+
+func (p *modelPickerSurface) view(width, maxHeight int) string {
+	p.maxHeight = maxHeight
+	if p.fetch.pending {
+		return p.fetch.view()
+	}
+	empty := dimStyle.Render("  No models available")
+	if p.query() != "" {
+		empty = dimStyle.Render(fmt.Sprintf("  No models match %q", p.query()))
+	}
+	chrome := searchPickerChrome{
+		title:       "Select a model",
+		titleSuffix: fmt.Sprintf("  %d models · %d providers", len(p.models), countProviders(p.rows)),
+		placeholder: "Search models…",
+		hint:        modelHint(p.clicks),
+	}
+	noTools := p.svc.ToolsEffectivelyDisabled()
+	return strings.TrimSuffix(searchPickerView(width, &p.picker, chrome, p.rowBudget(), empty, func(itemIdx int, selected bool) string {
+		return renderModelItem(p.models[itemIdx], selected && !p.onSearch(), noTools)
+	}, func(h string) string {
+		return slashCmdStyle.Render("  " + h)
+	}), "\n")
+}
+
+// modelHint advertises mouse interactions only while clicks are actually captured.
+func modelHint(mouse bool) string {
+	if mouse {
+		return "type to filter · ↑/↓ or scroll move · click or enter select · ctrl+r refresh · esc close"
+	}
+	return "type to filter · ↑/↓ move · enter select · ctrl+r refresh · esc close"
+}
+
+// renderModelItem shows the friendly name, the full ID dimmed so the exact identifier stays visible, and what the model can't do.
+func renderModelItem(model parallelworks.ModelEntry, selected, noTools bool) string {
+	name := modelShortName(model)
+	if model.Name != nil && *model.Name != "" && *model.Name != model.ID {
+		name = *model.Name
+	}
+	id := dimStyle.Render("  " + model.ID)
+	capability := ""
+	switch model.ToolCallingMode {
+	case "emulated":
+		if noTools {
+			capability = dimStyle.Render("  no tools")
+		} else {
+			capability = dimStyle.Render("  emulated tools")
+		}
+	case "none":
+		if noTools {
+			capability = dimStyle.Render("  no tools")
+		} else {
+			capability = errorStyle.Render("  unavailable · use --no-tools")
+		}
+	}
+	if model.SupportsVision != nil && !*model.SupportsVision {
+		capability += dimStyle.Render("  text only")
+	}
+	if !selected {
+		return pickerNoPointer + name + id + capability
+	}
+	return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(name) + id + capability
+}
+
+// sortModelsByProvider makes each provider's models contiguous, in first-appearance order: rows group by adjacency.
+func sortModelsByProvider(models []parallelworks.ModelEntry) []parallelworks.ModelEntry {
+	rank := make(map[string]int, len(models))
+	for _, model := range models {
+		p := providerLabel(model)
+		if _, ok := rank[p]; !ok {
+			rank[p] = len(rank)
+		}
+	}
+	sorted := slices.Clone(models)
+	slices.SortStableFunc(sorted, func(a, b parallelworks.ModelEntry) int {
+		return rank[providerLabel(a)] - rank[providerLabel(b)]
+	})
+	return sorted
+}
+
+// providerLabel is a model's group heading: its Provider, then OwnedBy, then "Other".
+func providerLabel(model parallelworks.ModelEntry) string {
+	if model.Provider != nil && *model.Provider != "" {
+		return *model.Provider
+	}
+	if model.OwnedBy != "" {
+		return model.OwnedBy
+	}
+	return "Other"
+}
+
+// modelShortName is the model ID after its last "/", shown under a provider header.
+func modelShortName(model parallelworks.ModelEntry) string {
+	if i := strings.LastIndex(model.ID, "/"); i >= 0 && i < len(model.ID)-1 {
+		return model.ID[i+1:]
+	}
+	return model.ID
+}

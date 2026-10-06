@@ -186,33 +186,12 @@ func (p *sessionPickerSurface) mouse(msg tea.MouseMsg, row int) (surfaceResult, 
 	if p.renaming {
 		return surfaceResult{}, nil, false
 	}
-	budget := p.rowBudget()
-	switch e := msg.(type) {
-	case tea.MouseWheelMsg:
-		if row < 0 {
-			return surfaceResult{}, nil, false
-		}
-		switch e.Mouse().Button {
-		case tea.MouseWheelUp:
-			p.scroll = max(p.scroll-1, 0)
-		case tea.MouseWheelDown:
-			p.scroll = min(p.scroll+1, p.maxScrollRow(budget))
-		}
-		p.clampCursorToWindow(budget)
-	case tea.MouseMotionMsg:
-		if idx, hit := p.rowAtY(row, p.firstRow(), budget); hit {
-			p.cursor = idx
-			p.focus = p.listZone()
-		}
-	case tea.MouseClickMsg:
-		if idx, hit := p.rowAtY(row, p.firstRow(), budget); hit && e.Mouse().Button == tea.MouseLeft {
-			p.cursor = idx
-			p.focus = p.listZone()
-			res, cmd := p.pick()
-			return res, cmd, true
-		}
+	clicked, took := p.listMouse(msg, row, p.firstRow(), p.rowBudget())
+	if clicked {
+		res, cmd := p.pick()
+		return res, cmd, true
 	}
-	return surfaceResult{}, nil, true
+	return surfaceResult{}, nil, took
 }
 
 // firstRow is the list's first footer row, counted from the same head panel draws.

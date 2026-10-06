@@ -9,8 +9,7 @@ Settings
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ⌕ Search settings…                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-  ↑ 6 more
-  Subagent concurrency     10
+  ↑ 7 more
   Subagent nesting depth   1
   Subagent model           inherit session  →
   Session retention        off
@@ -20,5 +19,6 @@ Settings
   Remote control for new sessions off
   Allow remote session start off
 > Remote permission ceiling accept-edits
+
   type to filter · ↑/↓ move · enter change · esc close
                                                                   me:test/model

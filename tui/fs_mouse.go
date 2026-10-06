@@ -57,6 +57,10 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	}
 	// A clickable surface hovers rows; behind any other the wheel only scrolls the transcript.
 	if s := m.host.owner(); s != nil {
+		// A loading surface takes no input, like the spinner states.
+		if l, ok := s.(loader); ok && l.loading() != "" {
+			return tea.MouseModeNone
+		}
 		if _, ok := s.(clickable); ok && m.mouseClicks {
 			return tea.MouseModeAllMotion
 		}
@@ -66,7 +70,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	switch m.state {
 	case stateReady, stateStreaming, stateToolExec, stateShellExec:
 		mode = tea.MouseModeAllMotion
-	case stateModelSelect, stateAllocationSelect, stateSettings, stateAskUser:
+	case stateSettings, stateAskUser:
 		mode = tea.MouseModeAllMotion
 	case stateConfirm, statePlanApprove:
 		// Wheel only: a permission is approved by keystroke, never hover or click, and with no
@@ -83,7 +87,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 // isPickerState states give the mouse to an overlay picker, not the transcript's drag-select.
 func isPickerState(state agentState) bool {
 	switch state {
-	case stateModelSelect, stateAllocationSelect, stateSettings, stateAskUser, stateConfirm, statePlanApprove:
+	case stateSettings, stateAskUser, stateConfirm, statePlanApprove:
 		return true
 	default:
 		return false
@@ -94,14 +98,6 @@ func isPickerState(state agentState) bool {
 func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(y int) (int, bool), confirm func() (tea.Model, tea.Cmd), ok bool) {
 	// Closures, not method values, which would bind a copy before the click moves the cursor.
 	switch m.state {
-	case stateModelSelect:
-		mv := m.fsPickerRows()
-		return &m.modelPicker, mv, func(y int) (int, bool) { return m.modelPicker.rowAtY(y, m.pickerFirstRowY(), mv) },
-			func() (tea.Model, tea.Cmd) { return m.confirmModelSelectionFS() }, true
-	case stateAllocationSelect:
-		mv := m.fsPickerRows()
-		return &m.allocationPicker, mv, func(y int) (int, bool) { return m.allocationPicker.rowAtY(y, m.pickerFirstRowY(), mv) },
-			func() (tea.Model, tea.Cmd) { return m.confirmAllocationSelection() }, true
 	case stateSettings:
 		// The number editor replaces the row list, so a click would activate a hidden setting.
 		if m.settingsEditRow != 0 {
@@ -157,9 +153,8 @@ func (m FSModel) activateSettingsFromClick() (tea.Model, tea.Cmd) {
 	return m.activateSettingsRow(m.filteredSettings())
 }
 
-// pickerFirstRowY skips the panel's accent rule, blank line and title (the 3), then the search box.
 func (m FSModel) pickerFirstRowY() int {
-	return m.vp.Height() + 3 + searchFieldHeight()
+	return m.vp.Height() + searchPickerFirstRow()
 }
 
 // askRowAtY must mirror renderAskPrompt's line layout.

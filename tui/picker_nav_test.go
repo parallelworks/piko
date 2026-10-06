@@ -19,15 +19,16 @@ func TestModelPickerUpAtTopFocusesSearchDownReturns(t *testing.T) {
 		{ID: "org:OpenAI/gpt-5", Provider: &openai},
 		{ID: "org:OpenAI/gpt-5-codex", Provider: &openai},
 	})
-	if m.modelPicker.onSearch() {
+	p := requireSurface[*modelPickerSurface](t, m)
+	if p.onSearch() {
 		t.Fatal("picker opens focused on the list, not the search box")
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
-	if !m.modelPicker.onSearch() {
+	if !p.onSearch() {
 		t.Error("up at the top item should focus the search box")
 	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
-	if m.modelPicker.onSearch() {
+	fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	if p.onSearch() {
 		t.Error("down should return focus to the list")
 	}
 }
@@ -38,13 +39,14 @@ func TestModelPickerEnterInSearchLeavesSearchWithoutConfirming(t *testing.T) {
 	m := fsPickerWithModels(t, agent, []parallelworks.ModelEntry{
 		{ID: "org:OpenAI/gpt-5", Provider: &openai},
 	})
+	p := requireSurface[*modelPickerSurface](t, m)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.modelPicker.onSearch() {
+	if p.onSearch() {
 		t.Error("enter in the search box should move focus back to the list")
 	}
-	if m.state != stateModelSelect {
-		t.Errorf("state = %v, want still in the model picker (enter in search must not confirm)", m.state)
+	if m.host.owner() != p {
+		t.Errorf("owner = %T, want still the model picker (enter in search must not confirm)", m.host.owner())
 	}
 	if agent.setModel != "" {
 		t.Errorf("enter in the search box selected model %q; it must not confirm", agent.setModel)
@@ -57,20 +59,21 @@ func TestModelPickerEscClearsFilterThenDismisses(t *testing.T) {
 	m := fsPickerWithModels(t, agent, []parallelworks.ModelEntry{
 		{ID: "org:OpenAI/gpt-5", Provider: &openai},
 	})
+	p := requireSurface[*modelPickerSurface](t, m)
 	m = fsType(t, m, "gpt")
-	if m.modelPicker.query() != "gpt" {
-		t.Fatalf("filter = %q, want gpt", m.modelPicker.query())
+	if p.query() != "gpt" {
+		t.Fatalf("filter = %q, want gpt", p.query())
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.modelPicker.query() != "" {
-		t.Errorf("first esc should clear the filter, got %q", m.modelPicker.query())
+	if p.query() != "" {
+		t.Errorf("first esc should clear the filter, got %q", p.query())
 	}
-	if m.state != stateModelSelect {
-		t.Errorf("first esc should keep the picker open, state = %v", m.state)
+	if m.host.owner() != p {
+		t.Errorf("first esc should keep the picker open, owner = %T", m.host.owner())
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.state != stateReady {
-		t.Errorf("second esc should dismiss to ready, state = %v", m.state)
+	if m.host.owner() != nil || m.state != stateReady {
+		t.Errorf("second esc should dismiss to ready, owner = %T, state = %v", m.host.owner(), m.state)
 	}
 	if agent.setModel != "" {
 		t.Errorf("dismissing must not select a model, got %q", agent.setModel)

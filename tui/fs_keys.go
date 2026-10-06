@@ -9,8 +9,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
-	"github.com/parallelworks/core/internal/auth"
 )
 
 func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -140,7 +138,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleConfirmKey(msg)
 	case statePlanApprove:
 		return m.handlePlanKey(msg)
-	case stateModelSelect, stateAllocationSelect, stateSettings:
+	case stateSettings:
 		return m.handlePickerKey(msg)
 	case stateAskUser:
 		return m.handleAskKey(msg)
@@ -1037,36 +1035,12 @@ type pickerBinding struct {
 	refilter func()
 	activate func() (tea.Model, tea.Cmd)
 	dismiss  func() (tea.Model, tea.Cmd)
-	extraKey func(key string) (tea.Model, tea.Cmd, bool)
 	takeover func(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool)
 }
 
 // pickerBinding's closures capture the model pointer to act on the state when the key resolves.
 func (m *FSModel) pickerBinding() (pickerBinding, bool) {
 	switch m.state {
-	case stateModelSelect:
-		return pickerBinding{
-			p:        &m.modelPicker,
-			budget:   m.fsPickerRows(),
-			refilter: func() { m.filterModels() },
-			activate: func() (tea.Model, tea.Cmd) { return m.confirmModelSelectionFS() },
-			dismiss:  func() (tea.Model, tea.Cmd) { return m.dismissModelPicker() },
-			extraKey: func(key string) (tea.Model, tea.Cmd, bool) {
-				if key == "ctrl+r" {
-					md, cmd := m.openModelPicker(true)
-					return md, cmd, true
-				}
-				return nil, nil, false
-			},
-		}, true
-	case stateAllocationSelect:
-		return pickerBinding{
-			p:        &m.allocationPicker,
-			budget:   m.fsPickerRows(),
-			refilter: func() { m.filterAllocations() },
-			activate: func() (tea.Model, tea.Cmd) { return m.confirmAllocationSelection() },
-			dismiss:  func() (tea.Model, tea.Cmd) { return m.dismissAllocationPicker() },
-		}, true
 	case stateSettings:
 		m.layoutSettingsRows(m.filteredSettings(), m.width)
 		return pickerBinding{
@@ -1097,11 +1071,6 @@ func (m FSModel) handlePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return md, cmd
 		}
 	}
-	if b.extraKey != nil {
-		if md, cmd, handled := b.extraKey(msg.String()); handled {
-			return md, cmd
-		}
-	}
 	switch b.p.navigate(msg, pickerNav{budget: b.budget}) {
 	case pickerRefilter:
 		b.refilter()
@@ -1111,65 +1080,6 @@ func (m FSModel) handlePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return b.dismiss()
 	}
 	return m, nil
-}
-
-func (m FSModel) dismissModelPicker() (tea.Model, tea.Cmd) {
-	m.modelList = nil
-	m.modelListAll = nil
-	m.modelPicker = picker{}
-	// A dismissed subagent-model pick must not retarget the next /model.
-	m.pickerForSubagent = false
-	if m.pickerReturn == stateSettings {
-		m.enterSettings()
-		return m, nil
-	}
-	m.state = stateReady
-	m.textarea.Focus()
-	return m.drainQueue(nil)
-}
-
-func (m FSModel) confirmModelSelectionFS() (tea.Model, tea.Cmd) {
-	if m.modelPicker.cursor < 0 || m.modelPicker.cursor >= len(m.modelList) {
-		return m, nil
-	}
-	selected := m.modelList[m.modelPicker.cursor]
-	if selected.ToolCallingMode == "none" && !m.agent.ToolsEffectivelyDisabled() {
-		m.addNotice("This model does not support tools. Relaunch "+auth.ProgramName()+" with --no-tools to use it in chat-only mode, or use /model to pick a different model.", errorStyle)
-		m.rebuild()
-		return m, nil
-	}
-	if m.pickerForSubagent {
-		// Leaves the session's model alone and skips the allocation prompt: children inherit it.
-		m.pickerForSubagent = false
-		m.agent.SetSubagentModel(selected.ID)
-		m.modelList = nil
-		m.modelListAll = nil
-		m.modelPicker = picker{}
-		m.addNotice("Subagent model: "+selected.ID, dimStyle)
-		m.enterSettings()
-		m.rebuild()
-		return m, nil
-	}
-	m.agent.SetModel(selected.ID)
-	m.agent.SaveModelPreference(selected.ID)
-	m.modelList = nil
-	m.modelListAll = nil
-	m.modelPicker = picker{}
-	m.addNotice("Model: "+selected.ID, dimStyle)
-	if chats.IsOrgModel(selected.ID) && m.agent.Allocation() == "" {
-		m.state = stateLoadingAllocations
-		m.rebuild()
-		return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
-	}
-	if m.pickerReturn == stateSettings {
-		m.enterSettings()
-		m.rebuild()
-		return m, nil
-	}
-	m.state = stateReady
-	m.textarea.Focus()
-	m.rebuild()
-	return m.drainQueue(nil)
 }
 
 func (m FSModel) handleSettingsEditKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1202,8 +1112,10 @@ func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	switch m.settingsActivate(m.ctx, rows[m.settingsPicker.cursor]) {
-	case settingsOpenModel, settingsOpenSubagentModel:
-		return m.openModelPicker(false)
+	case settingsOpenModel:
+		return m.openModelPicker(sessionModel)
+	case settingsOpenSubagentModel:
+		return m.openModelPicker(subagentModel)
 	case settingsOpenAllocation:
 		return m.openAllocationPicker()
 	case settingsSyncFollow:
@@ -1219,31 +1131,29 @@ func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
 }
 
 func (m *FSModel) enterSettings() {
-	m.pickerReturn = stateReady
 	m.settingsPicker = newPickerWithSearch(0)
 	m.refreshSettingsRows(m.width)
 	m.state = stateSettings
 	m.textarea.Blur()
 }
 
-// openModelPicker reuses this session's cached model list unless force is set.
-func (m FSModel) openModelPicker(force bool) (tea.Model, tea.Cmd) {
+// openModelPicker opens on the catalog when there is one, and fetches it when not.
+func (m FSModel) openModelPicker(target modelTarget) (tea.Model, tea.Cmd) {
+	p := newModelPickerSurface(m.ctx, m.client, m.agent, target, m.mouseOn && m.mouseClicks)
+	m.host.open(p)
 	m.textarea.Blur()
-	if !force && m.modelsCache != nil {
-		m.modelListAll = sortModelsByProvider(m.modelsCache)
-		m.modelPicker = newPickerWithSearch(0)
-		m.filterModels()
-		m.state = stateModelSelect
+	if m.modelCatalog != nil {
+		p.show(m.modelCatalog)
 		return m, nil
 	}
-	m.state = stateLoadingModels
-	return m, tea.Batch(m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
+	return m, p.refresh()
 }
 
 func (m FSModel) openAllocationPicker() (tea.Model, tea.Cmd) {
+	p := newAllocationPickerSurface(m.ctx, m.client, m.agent)
+	m.host.open(p)
 	m.textarea.Blur()
-	m.state = stateLoadingAllocations
-	return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
+	return m, p.refresh()
 }
 
 // handleAuthCommand ignores inline credentials so secrets never reach chat history or recall.
@@ -1277,60 +1187,37 @@ func isAuthSlashCommand(text string) bool {
 	return text == "/auth" || strings.HasPrefix(text, "/auth ")
 }
 
-// dismissAllocationPicker returns a deferred prompt to the input: its echo is already shown.
-func (m FSModel) dismissAllocationPicker() (tea.Model, tea.Cmd) {
-	m.allocationList = nil
-	m.allocationListAll = nil
+// allocationPicked runs the prompt that waited on an allocation, or returns it to the input if none was picked.
+func (m FSModel) allocationPicked(name string) (tea.Model, tea.Cmd) {
+	if name == "" {
+		m.returnPendingPrompt()
+		return m.handBack(nil)
+	}
+	prompt, images := m.pendingPrompt, m.pendingImages
+	m.pendingPrompt = promptSpec{}
+	m.pendingImages = nil
+	if prompt.text == "" {
+		return m.update(noticeMsg{text: "Allocation: " + name, style: dimStyle})
+	}
+	m.addNotice("Allocation: "+name, dimStyle)
+	m.textarea.Blur()
+	m.state = stateStreaming
+	turnCtx, cancel := context.WithCancel(m.ctx)
+	s := m.cur()
+	s.cancelTurn = cancel
+	s.taskRunning = false
+	m.rebuild()
+	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images, s.id))
+}
+
+// returnPendingPrompt puts a prompt that waited on an allocation back in the input: its echo stays.
+func (m *FSModel) returnPendingPrompt() {
 	if m.pendingPrompt.text != "" {
 		m.textarea.SetValue(m.pendingPrompt.text)
 		m.restoreImages(m.pendingImages)
 	}
 	m.pendingPrompt = promptSpec{}
 	m.pendingImages = nil
-	if m.pickerReturn == stateSettings {
-		m.enterSettings()
-		return m, nil
-	}
-	m.state = stateReady
-	m.textarea.Focus()
-	return m.drainQueue(nil)
-}
-
-func (m FSModel) confirmAllocationSelection() (tea.Model, tea.Cmd) {
-	if m.allocationPicker.cursor < 0 || m.allocationPicker.cursor >= len(m.allocationList) {
-		return m, nil
-	}
-	selected := m.allocationList[m.allocationPicker.cursor]
-	m.agent.SetAllocation(selected.Name)
-	m.agent.SaveAllocationPreference(selected.Name)
-	m.allocationList = nil
-	m.allocationListAll = nil
-	m.addNotice("Allocation: "+selected.Name, dimStyle)
-
-	if m.pendingPrompt.text != "" {
-		prompt := m.pendingPrompt
-		images := m.pendingImages
-		m.pendingPrompt = promptSpec{}
-		m.pendingImages = nil
-		m.textarea.Blur()
-		m.state = stateStreaming
-		turnCtx, cancel := context.WithCancel(m.ctx)
-		s := m.cur()
-		s.cancelTurn = cancel
-		s.taskRunning = false
-		m.rebuild()
-		return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images, s.id))
-	}
-
-	if m.pickerReturn == stateSettings {
-		m.enterSettings()
-		m.rebuild()
-		return m, nil
-	}
-	m.state = stateReady
-	m.textarea.Focus()
-	m.rebuild()
-	return m.drainQueue(nil)
 }
 
 // resumeSelected leaves the destructive reset to resumeSessionResultMsg, once the claim holds.
@@ -1352,12 +1239,10 @@ func (m FSModel) resumeSelected(sel SessionInfo) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(m.spinner.Tick, runResumeSessionCmd(m.ctx, root, sel, prevMode))
 }
 
-// leaveSessionPicker fetches models if none is set: the picker suppressed the initial fetch.
+// leaveSessionPicker opens the model picker if none is set: startup opened the resume picker instead.
 func (m FSModel) leaveSessionPicker() (tea.Model, tea.Cmd) {
 	if m.agent.Model() == "" {
-		m.textarea.Blur()
-		m.state = stateLoadingModels
-		return m, tea.Batch(m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
+		return m.openModelPicker(sessionModel)
 	}
 	return m.handBack(nil)
 }

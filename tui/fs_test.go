@@ -44,9 +44,7 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 	for _, st := range []agentState{
 		stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser,
-		stateConfirm, stateLoadingAllocations, stateModelSelect,
-		stateLoadingSkills,
-		stateSettings,
+		stateConfirm, stateLoadingSkills, stateSettings,
 	} {
 		m.state = st
 		v := m.View()
@@ -164,10 +162,7 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 
 	// Every overlay picker enables click/wheel/hover selection (AllMotion so hover
 	// motion is reported without a button held).
-	for _, st := range []agentState{
-		stateModelSelect, stateAskUser,
-		stateSettings, stateAllocationSelect,
-	} {
+	for _, st := range []agentState{stateAskUser, stateSettings} {
 		m.state = st
 		if got := m.View().MouseMode; got != tea.MouseModeAllMotion {
 			t.Errorf("picker state %d MouseMode = %v, want AllMotion", st, got)
@@ -191,23 +186,27 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 	m.mouseClicks = true
 
 	// A loading spinner takes no input, so mouse reporting stays off.
-	m.state = stateLoadingModels
+	m = submitFS(t, m, "/model")
 	if got := m.View().MouseMode; got != tea.MouseModeNone {
 		t.Errorf("loading MouseMode = %v, want None", got)
 	}
+	u, _ := m.Update(modelsLoadedMsg{Models: []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5"}}})
+	m = u.(FSModel)
+	if got := m.View().MouseMode; got != tea.MouseModeAllMotion {
+		t.Errorf("model picker MouseMode = %v, want AllMotion", got)
+	}
 }
 
+// fsPickerWithModels opens /model on a fetched list.
 func fsPickerWithModels(t *testing.T, agent *stubAgent, models []parallelworks.ModelEntry) FSModel {
 	t.Helper()
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 80, 24)
+	m = submitFS(t, m, "/model")
 	u, _ := m.Update(modelsLoadedMsg{Models: models})
 	m = u.(FSModel)
-	if m.state != stateModelSelect {
-		t.Fatalf("state = %v, want model select", m.state)
-	}
-	if len(m.modelPicker.rows) == 0 {
-		t.Fatal("modelRows not built when the picker opened")
+	if p := requireSurface[*modelPickerSurface](t, m); len(p.rows) == 0 {
+		t.Fatal("model rows not built when the list arrived")
 	}
 	return m
 }
@@ -219,15 +218,16 @@ func TestFSModelPickerFilterNarrows(t *testing.T) {
 		{ID: "org:OpenAI/gpt-5-codex", Provider: &openai},
 		{ID: "org:Z.ai/glm-5", Provider: &zai},
 	})
+	p := requireSurface[*modelPickerSurface](t, m)
 	for _, r := range "glm" {
 		u, _ := m.Update(tea.KeyPressMsg{Code: r})
 		m = u.(FSModel)
 	}
-	if len(m.modelList) != 1 || m.modelList[0].ID != "org:Z.ai/glm-5" {
-		t.Fatalf("filter %q narrowed to %d models, want just glm-5", m.modelPicker.query(), len(m.modelList))
+	if len(p.models) != 1 || p.models[0].ID != "org:Z.ai/glm-5" {
+		t.Fatalf("filter %q narrowed to %d models, want just glm-5", p.query(), len(p.models))
 	}
-	if m.modelPicker.cursor != 0 || m.modelPicker.scroll != 0 {
-		t.Errorf("filter should reset to top: cursor=%d scroll=%d", m.modelPicker.cursor, m.modelPicker.scroll)
+	if p.cursor != 0 || p.scroll != 0 {
+		t.Errorf("filter should reset to top: cursor=%d scroll=%d", p.cursor, p.scroll)
 	}
 }
 
@@ -238,12 +238,13 @@ func TestFSModelPickerNoResultsMessage(t *testing.T) {
 	m := fsPickerWithModels(t, &stubAgent{mode: "accept-edits"}, []parallelworks.ModelEntry{
 		{ID: "org:OpenAI/gpt-5", Provider: &openai},
 	})
+	p := requireSurface[*modelPickerSurface](t, m)
 	for _, r := range "zzz" {
 		u, _ := m.Update(tea.KeyPressMsg{Code: r})
 		m = u.(FSModel)
 	}
-	if len(m.modelList) != 0 {
-		t.Fatalf("filter should match nothing, got %d models", len(m.modelList))
+	if len(p.models) != 0 {
+		t.Fatalf("filter should match nothing, got %d models", len(p.models))
 	}
 	out := ansi.Strip(m.View().Content)
 	if !strings.Contains(out, "⌕") || !strings.Contains(out, "zzz") {
@@ -261,75 +262,20 @@ func TestFSModelPickerHoverAndClick(t *testing.T) {
 		{ID: "org:OpenAI/gpt-5", Provider: &openai},
 		{ID: "org:OpenAI/gpt-5-codex", Provider: &openai},
 	})
+	p := requireSurface[*modelPickerSurface](t, m)
 	// Rows drawn: [OpenAI header][gpt-5][gpt-5-codex]. Offset 2 is gpt-5-codex.
-	_, _, moreAbove := m.modelPicker.layout(m.fsPickerRows())
+	_, _, moreAbove := p.layout(p.rowBudget())
 	y := pickerRowY(m, moreAbove, 2)
 
 	mv, _ := m.Update(tea.MouseMotionMsg{Y: y})
 	m = mv.(FSModel)
-	if m.modelPicker.cursor != 1 {
-		t.Errorf("hover set cursor = %d, want 1 (gpt-5-codex)", m.modelPicker.cursor)
+	if p.cursor != 1 {
+		t.Errorf("hover set cursor = %d, want 1 (gpt-5-codex)", p.cursor)
 	}
 	// click returns a cmd only incidentally; the observable effect is SetModel
 	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
 	if agent.setModel != "org:OpenAI/gpt-5-codex" {
 		t.Errorf("click set model = %q, want gpt-5-codex", agent.setModel)
-	}
-}
-
-func TestFSModelPickerRequiresNoToolsModeForUnsupportedModel(t *testing.T) {
-	model := parallelworks.ModelEntry{ID: "org:Text/model", ToolCallingMode: "none"}
-	agent := &stubAgent{mode: "accept-edits"}
-	m := fsPickerWithModels(t, agent, []parallelworks.ModelEntry{model})
-	_, _ = m.confirmModelSelectionFS()
-	if agent.setModel != "" {
-		t.Fatalf("unsupported model was selected in agentic mode: %q", agent.setModel)
-	}
-
-	chatOnlyAgent := &stubAgent{mode: "accept-edits", noTools: true}
-	m = fsPickerWithModels(t, chatOnlyAgent, []parallelworks.ModelEntry{model})
-	_, _ = m.confirmModelSelectionFS()
-	if chatOnlyAgent.setModel != model.ID {
-		t.Fatalf("chat-only mode selected %q, want %q", chatOnlyAgent.setModel, model.ID)
-	}
-}
-
-func TestFSAllocationPickerHoverAndClick(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits", mouseClicks: true}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 80, 24)
-	u, _ := m.Update(allocationsLoadedMsg{Allocations: []parallelworks.Allocation{
-		{Name: "alloc-a"}, {Name: "alloc-b"},
-	}})
-	m = u.(FSModel)
-	if m.state != stateAllocationSelect {
-		t.Fatalf("state = %v, want allocation select", m.state)
-	}
-	y := pickerRowY(m, 0, 1) // second allocation (flat list, no header)
-	mv, _ := m.Update(tea.MouseMotionMsg{Y: y})
-	m = mv.(FSModel)
-	if m.allocationPicker.cursor != 1 {
-		t.Errorf("hover set cursor = %d, want 1", m.allocationPicker.cursor)
-	}
-	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
-	if agent.setAllocation != "alloc-b" {
-		t.Errorf("click set allocation = %q, want alloc-b", agent.setAllocation)
-	}
-}
-
-func TestFSAllocationPickerFilter(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	u, _ := m.Update(allocationsLoadedMsg{Allocations: []parallelworks.Allocation{
-		{Name: "prod-east"}, {Name: "prod-west"}, {Name: "staging"},
-	}})
-	m = u.(FSModel)
-	for _, r := range "stag" {
-		k, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
-		m = k.(FSModel)
-	}
-	if len(m.allocationList) != 1 || m.allocationList[0].Name != "staging" {
-		t.Fatalf("filter narrowed to %d, want just staging", len(m.allocationList))
 	}
 }
 
@@ -456,6 +402,7 @@ func TestFSModelPickerPinnedHeaderClick(t *testing.T) {
 		models[i] = parallelworks.ModelEntry{ID: id, Provider: &openai}
 	}
 	m := fsPickerWithModels(t, agent, models)
+	p := requireSurface[*modelPickerSurface](t, m)
 
 	// Scroll five rows down (wheel over the footer list) so the window opens on
 	// rows[5] (a model, mid-group).
@@ -464,12 +411,12 @@ func TestFSModelPickerPinnedHeaderClick(t *testing.T) {
 		u, _ := m.Update(tea.MouseWheelMsg{Y: listY, Button: tea.MouseWheelDown})
 		m = u.(FSModel)
 	}
-	start, _, moreAbove := m.modelPicker.layout(m.fsPickerRows())
+	start, _, moreAbove := p.layout(p.rowBudget())
 	if start != 5 {
 		t.Fatalf("scroll start = %d, want 5", start)
 	}
-	if m.modelPicker.rows[start].header != "" {
-		t.Fatalf("window should start mid-group (a model), got header %q", m.modelPicker.rows[start].header)
+	if p.rows[start].header != "" {
+		t.Fatalf("window should start mid-group (a model), got header %q", p.rows[start].header)
 	}
 
 	// Drawn rows: [pinned OpenAI header][rows[5]=gpt-4][rows[6]=gpt-5]...
@@ -481,38 +428,6 @@ func TestFSModelPickerPinnedHeaderClick(t *testing.T) {
 	}
 }
 
-func TestRowAtClick(t *testing.T) {
-	visible := []pickerRow{
-		{header: "OpenAI"},
-		{itemIdx: 3},
-		{itemIdx: 4},
-		{header: "Anthropic"},
-		{itemIdx: 7},
-	}
-	const firstRowY = 5
-
-	// Header row → not selectable.
-	if _, ok := rowAtClick(firstRowY, firstRowY, visible); ok {
-		t.Error("click on a header row should not select")
-	}
-	// First model row.
-	if idx, ok := rowAtClick(firstRowY+1, firstRowY, visible); !ok || idx != 3 {
-		t.Errorf("rowAtClick(model row) = (%d,%v), want (3,true)", idx, ok)
-	}
-	// Model row after a second header.
-	if idx, ok := rowAtClick(firstRowY+4, firstRowY, visible); !ok || idx != 7 {
-		t.Errorf("rowAtClick(second group model) = (%d,%v), want (7,true)", idx, ok)
-	}
-	// Above the window (e.g. the "↑ more" hint line).
-	if _, ok := rowAtClick(firstRowY-1, firstRowY, visible); ok {
-		t.Error("click above the window should not select")
-	}
-	// Below the window.
-	if _, ok := rowAtClick(firstRowY+len(visible), firstRowY, visible); ok {
-		t.Error("click below the window should not select")
-	}
-}
-
 func TestFSModelPickerStickyScroll(t *testing.T) {
 	openai := "OpenAI"
 	models := make([]parallelworks.ModelEntry, 40)
@@ -521,29 +436,28 @@ func TestFSModelPickerStickyScroll(t *testing.T) {
 		models[i] = parallelworks.ModelEntry{ID: id, Provider: &openai}
 	}
 	m := fsPickerWithModels(t, &stubAgent{mode: "accept-edits"}, models)
-	if m.modelPicker.scroll != 0 {
-		t.Fatalf("initial scroll = %d, want 0", m.modelPicker.scroll)
+	p := requireSurface[*modelPickerSurface](t, m)
+	if p.scroll != 0 {
+		t.Fatalf("initial scroll = %d, want 0", p.scroll)
 	}
 	// Walking down never scrolls by more than one row per step and always keeps
 	// the cursor within the visible window.
-	prev := m.modelPicker.scroll
+	prev := p.scroll
 	for range len(models) - 1 {
 		u, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 		m = u.(FSModel)
-		if m.modelPicker.scroll-prev > 1 {
-			t.Fatalf("scroll jumped from %d to %d (not sticky)", prev, m.modelPicker.scroll)
+		if p.scroll-prev > 1 {
+			t.Fatalf("scroll jumped from %d to %d (not sticky)", prev, p.scroll)
 		}
-		prev = m.modelPicker.scroll
-		start, end, _ := m.modelPicker.layout(m.fsPickerRows())
-		row := cursorDisplayRow(m.modelPicker.rows, m.modelPicker.cursor)
+		prev = p.scroll
+		start, end, _ := p.layout(p.rowBudget())
+		row := cursorDisplayRow(p.rows, p.cursor)
 		if row < start || row >= end {
 			t.Fatalf("cursor row %d outside window [%d,%d)", row, start, end)
 		}
 	}
 }
 
-// While the picker is open the wheel routes by cursor position: over the footer
-// list it moves the selection; over the transcript it scrolls the chat.
 func TestFSModelPickerWheelRoutesByRegion(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 20)
@@ -551,12 +465,12 @@ func TestFSModelPickerWheelRoutesByRegion(t *testing.T) {
 		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 	}
 	openai := "OpenAI"
-	models := make([]parallelworks.ModelEntry, 30)
-	for i := range models {
-		models[i] = parallelworks.ModelEntry{ID: fmt.Sprintf("org:OpenAI/m%d", i), Provider: &openai}
+	m.modelCatalog = make([]parallelworks.ModelEntry, 30)
+	for i := range m.modelCatalog {
+		m.modelCatalog[i] = parallelworks.ModelEntry{ID: fmt.Sprintf("org:OpenAI/m%d", i), Provider: &openai}
 	}
-	u, _ := m.Update(modelsLoadedMsg{Models: models})
-	m = u.(FSModel)
+	m = submitFS(t, m, "/model")
+	p := requireSurface[*modelPickerSurface](t, m)
 	m.follow = true
 	m.rebuild()
 	m.relayout()
@@ -568,7 +482,7 @@ func TestFSModelPickerWheelRoutesByRegion(t *testing.T) {
 	// Wheel over the footer list scrolls the list window, leaving the transcript put.
 	list, _ := m.Update(tea.MouseWheelMsg{Y: m.vp.Height() + 3, Button: tea.MouseWheelDown})
 	m = list.(FSModel)
-	if m.modelPicker.scroll == 0 {
+	if p.scroll == 0 {
 		t.Error("wheel over list did not scroll the list window")
 	}
 	if m.vp.YOffset() != bottom {
@@ -576,14 +490,14 @@ func TestFSModelPickerWheelRoutesByRegion(t *testing.T) {
 	}
 
 	// Wheel over the transcript scrolls the chat, leaving the list window put.
-	scroll := m.modelPicker.scroll
+	scroll := p.scroll
 	chat, _ := m.Update(tea.MouseWheelMsg{Y: 0, Button: tea.MouseWheelUp})
 	m = chat.(FSModel)
 	if m.vp.YOffset() >= bottom {
 		t.Errorf("wheel over transcript did not scroll up (%d → %d)", bottom, m.vp.YOffset())
 	}
-	if m.modelPicker.scroll != scroll {
-		t.Errorf("wheel over transcript moved the list window to %d, want %d", m.modelPicker.scroll, scroll)
+	if p.scroll != scroll {
+		t.Errorf("wheel over transcript moved the list window to %d, want %d", p.scroll, scroll)
 	}
 }
 
@@ -598,20 +512,21 @@ func TestFSModelPickerWheelKeepsSelectionVisible(t *testing.T) {
 	}
 	agent := &stubAgent{mode: "accept-edits"}
 	m := fsPickerWithModels(t, agent, models)
+	p := requireSurface[*modelPickerSurface](t, m)
 	listY := m.vp.Height() + 3
 	for range 25 {
 		u, _ := m.Update(tea.MouseWheelMsg{Y: listY, Button: tea.MouseWheelDown})
 		m = u.(FSModel)
-		start, end, _ := m.modelPicker.layout(m.fsPickerRows())
-		row := cursorDisplayRow(m.modelPicker.rows, m.modelPicker.cursor)
+		start, end, _ := p.layout(p.rowBudget())
+		row := cursorDisplayRow(p.rows, p.cursor)
 		if row < start || row >= end {
 			t.Fatalf("cursor row %d outside window [%d,%d) after wheel scroll", row, start, end)
 		}
 	}
-	if m.modelPicker.scroll == 0 {
+	if p.scroll == 0 {
 		t.Fatal("wheel scroll did not move the window")
 	}
-	want := m.modelList[m.modelPicker.cursor].ID
+	want := p.models[p.cursor].ID
 	_, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if agent.setModel != want {
 		t.Errorf("enter selected %q, want the visible cursor row %q", agent.setModel, want)
@@ -2303,8 +2218,7 @@ func TestFSPickerEntryClearsDrag(t *testing.T) {
 		t.Fatal("not in a drag")
 	}
 	// A keyboard-triggered model picker opens; mouse reporting goes off.
-	u, _ := m.Update(modelsLoadedMsg{Models: nil})
-	m = u.(FSModel)
+	m = submitFS(t, m, "/model")
 	if m.selecting {
 		t.Error("drag state not cleared entering the model picker")
 	}
@@ -2373,7 +2287,7 @@ func TestFSShiftTabCyclesPermissionMidTurn(t *testing.T) {
 
 	// A modal picker owns its keys — shift+tab must not cycle there.
 	stub.mode = "read-only"
-	m.state = stateModelSelect
+	m = submitFS(t, m, "/model")
 	u, _ := m.Update(shiftTab)
 	m = u.(FSModel)
 	if stub.mode != "read-only" {
@@ -2541,13 +2455,11 @@ func TestFSSettingsMenu(t *testing.T) {
 	m = fsType(t, m, "model")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.pickerReturn != stateSettings {
-		t.Errorf("launching a picker from settings should set pickerReturn=stateSettings")
-	}
-	m.state = stateModelSelect
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.state != stateSettings {
-		t.Errorf("esc from a settings-launched picker should return to settings, got %d", m.state)
+	requireSurface[*modelPickerSurface](t, m)
+	u, _ := m.Update(modelsLoadedMsg{Models: []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5"}}})
+	m = fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.host.owner() != nil || m.state != stateSettings {
+		t.Errorf("esc from a settings-launched picker should return to settings, got owner %T, state %d", m.host.owner(), m.state)
 	}
 }
 
@@ -3189,43 +3101,6 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 	}
 }
 
-// TestFSModelPickerPageKeysPageCursor verifies pgup/pgdn page the model
-// picker cursor by a screenful without scrolling the transcript behind it,
-// while the arrows still move the selection one row at a time.
-func TestFSModelPickerPageKeysPageCursor(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 20)
-	for i := range 40 {
-		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
-	}
-	m.state = stateModelSelect
-	m.modelListAll = make([]parallelworks.ModelEntry, 30)
-	for i := range m.modelListAll {
-		m.modelListAll[i] = parallelworks.ModelEntry{ID: fmt.Sprintf("model-%d", i)}
-	}
-	m.filterModels()
-	m.modelPicker.cursor = 10
-	m.follow = true
-	m.rebuild()
-	m.relayout()
-	bottom := m.vp.YOffset()
-	if bottom == 0 {
-		t.Fatal("need a scrolled transcript; YOffset is 0")
-	}
-
-	up := fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
-	if up.modelPicker.cursor >= 10 {
-		t.Errorf("pgup did not page the model cursor up: got %d, want < 10", up.modelPicker.cursor)
-	}
-	if up.vp.YOffset() != bottom {
-		t.Errorf("pgup scrolled the transcript (%d → %d), want it left in place", bottom, up.vp.YOffset())
-	}
-	down := fsKey(t, up, tea.KeyPressMsg{Code: tea.KeyDown})
-	if down.modelPicker.cursor != up.modelPicker.cursor+1 {
-		t.Errorf("down arrow did not move the model cursor: got %d, want %d", down.modelPicker.cursor, up.modelPicker.cursor+1)
-	}
-}
-
 // TestFSSlashCommandQueuesDuringTurn verifies a slash command submitted while
 // the agent is streaming is queued, not executed mid-turn — a /model switch
 // applies to the next turn, not the one in flight (matching Claude Code).
@@ -3332,9 +3207,7 @@ func TestFSTurnDoneDrainsQueuedSlashCommand(t *testing.T) {
 	done, _ := m.Update(agentTurnDoneMsg{Content: "done", Iterations: 1})
 	m = done.(FSModel)
 
-	if m.state != stateLoadingModels && m.state != stateModelSelect {
-		t.Errorf("expected picker open after turn, got state %d", m.state)
-	}
+	requireSurface[*modelPickerSurface](t, m)
 	if len(m.cur().queued) != 0 {
 		t.Errorf("queue not drained: %v", m.cur().queued)
 	}
@@ -3802,74 +3675,140 @@ func TestReauthCancelledDoesNotSwapClient(t *testing.T) {
 	}
 }
 
-// Once models have been fetched, opening the picker again reuses the cached list
-// instead of re-entering the loading state.
+// deferredTurnFS submits prompt under an org model with no allocation, landing in the allocation picker as it fetches.
+func deferredTurnFS(t *testing.T, stub *stubAgent, prompt string) FSModel {
+	t.Helper()
+	stub.model = "org:OpenAI/gpt-5"
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	m = submitFS(t, m, prompt)
+	requireSurface[*allocationPickerSurface](t, m)
+	return m
+}
+
+var prodAllocation = allocationsLoadedMsg{Allocations: []parallelworks.Allocation{{Name: "prod"}}}
+
+func TestFSAllocationPickRunsTheDeferredPrompt(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	u, _ := deferredTurnFS(t, stub, "audit the config loader").Update(prodAllocation)
+	m := u.(FSModel)
+	if len(stub.turnPrompts) != 0 {
+		t.Fatal("the turn ran before an allocation was picked")
+	}
+	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u.(FSModel)
+	collectCmdMsgs(cmd)
+	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "audit the config loader" {
+		t.Fatalf("turn prompts = %v, want the deferred prompt", stub.turnPrompts)
+	}
+	requirePhase(t, m, stateStreaming)
+	if !strings.Contains(ansi.Strip(m.View().Content), "Allocation: prod") {
+		t.Error("the pick left no allocation notice")
+	}
+}
+
+func TestFSAllocationDismissReturnsTheDeferredPrompt(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	u, _ := deferredTurnFS(t, stub, "audit the config loader").Update(prodAllocation)
+	m := fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.host.owner() != nil {
+		t.Fatalf("owner = %T, want the picker closed", m.host.owner())
+	}
+	if got := m.textarea.Value(); got != "audit the config loader" {
+		t.Errorf("input = %q, want the deferred prompt back", got)
+	}
+	if len(stub.turnPrompts) != 0 {
+		t.Errorf("a dismissed pick ran the turn: %v", stub.turnPrompts)
+	}
+}
+
+func TestFSAllocationFetchWithNothingToPickReturnsTheDeferredPrompt(t *testing.T) {
+	for name, msg := range map[string]tea.Msg{
+		"an empty list": allocationsLoadedMsg{},
+		"a fetch error": allocationsErrMsg{Err: errors.New("unreachable")},
+	} {
+		stub := &stubAgent{mode: "accept-edits"}
+		u, _ := deferredTurnFS(t, stub, "audit the config loader").Update(msg)
+		m := u.(FSModel)
+		if m.host.owner() != nil {
+			t.Fatalf("%s: owner = %T, want the picker closed", name, m.host.owner())
+		}
+		if got := m.textarea.Value(); got != "audit the config loader" {
+			t.Errorf("%s: input = %q, want the deferred prompt back", name, got)
+		}
+		if len(stub.turnPrompts) != 0 {
+			t.Errorf("%s ran the turn: %v", name, stub.turnPrompts)
+		}
+	}
+}
+
+func TestFSOrgModelPickReplacesTheModelPicker(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	m.modelCatalog = []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5"}}
+	m = fsKey(t, submitFS(t, m, "/model"), tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireSurface[*allocationPickerSurface](t, m)
+	if len(m.host.stack) != 1 {
+		t.Errorf("stack holds %d surfaces; the model picker should give way", len(m.host.stack))
+	}
+	if stub.setModel != "org:OpenAI/gpt-5" {
+		t.Errorf("model = %q, want the org model set before its allocation", stub.setModel)
+	}
+}
+
+func TestFSStartupWithoutAModelOpensTheModelPicker(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", emptyModel: true}})
+	if p := requireSurface[*modelPickerSurface](t, m); p.loading() == "" || m.startup == nil {
+		t.Errorf("the startup picker should fetch its list from Init: loading %q", p.loading())
+	}
+}
+
+func TestFSLoadingPickerKeepsTheProgressBarRunning(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = submitFS(t, sizedFS(t, m, 80, 24), "/model")
+	if got := m.View().ProgressBar.State; got != tea.ProgressBarIndeterminate {
+		t.Errorf("loading progress bar = %v, want indeterminate", got)
+	}
+	u, _ := m.Update(modelsLoadedMsg{Models: []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5"}}})
+	if got := u.(FSModel).View().ProgressBar.State; got != tea.ProgressBarNone {
+		t.Errorf("loaded progress bar = %v, want none", got)
+	}
+}
+
 func TestFSModelPickerReusesCache(t *testing.T) {
 	openai := "OpenAI"
-	models := []parallelworks.ModelEntry{
-		{ID: "org:OpenAI/gpt-5", Provider: &openai},
-	}
-	m := fsPickerWithModels(t, &stubAgent{mode: "accept-edits"}, models)
-	if m.modelsCache == nil {
-		t.Fatal("modelsCache not populated after fetch")
-	}
-	// Reopen without forcing: should skip loading and land directly in the picker.
-	u, _ := m.openModelPicker(false)
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	u, _ := m.Update(modelsLoadedMsg{Models: []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5", Provider: &openai}}})
 	m = u.(FSModel)
-	if m.state != stateModelSelect {
-		t.Fatalf("expected model select from cache, got state %d", m.state)
+	// Reopening lands straight in the cached list, with no fetch.
+	m.textarea.SetValue("/model")
+	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u.(FSModel)
+	p := requireSurface[*modelPickerSurface](t, m)
+	if p.loading() != "" || cmd != nil {
+		t.Fatalf("expected the list from the catalog, got loading %q and a command", p.loading())
 	}
-	if len(m.modelList) != 1 || m.modelList[0].ID != "org:OpenAI/gpt-5" {
-		t.Fatalf("cached list not restored, got %v", m.modelList)
+	if len(p.models) != 1 || p.models[0].ID != "org:OpenAI/gpt-5" {
+		t.Fatalf("catalog not restored, got %v", p.models)
 	}
 }
 
-// Forcing a refresh bypasses the cache and re-enters the loading state.
-func TestFSModelPickerForcedRefreshSkipsCache(t *testing.T) {
-	m := fsPickerWithModels(t, &stubAgent{mode: "accept-edits"}, []parallelworks.ModelEntry{
-		{ID: "org:OpenAI/gpt-5"},
-	})
-	if m.modelsCache == nil {
-		t.Fatal("modelsCache not populated")
-	}
-	u, _ := m.openModelPicker(true)
-	m = u.(FSModel)
-	if m.state != stateLoadingModels {
-		t.Fatalf("forced refresh should refetch, got state %d", m.state)
-	}
-}
-
-// Ctrl+R inside the model picker forces a refetch by clearing the cache.
-func TestFSModelPickerCtrlRForcesRefetch(t *testing.T) {
-	m := fsPickerWithModels(t, &stubAgent{mode: "accept-edits"}, []parallelworks.ModelEntry{
-		{ID: "org:OpenAI/gpt-5"},
-	})
-	u, _ := m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
-	m = u.(FSModel)
-	if m.state != stateLoadingModels {
-		t.Fatalf("ctrl+r should refetch, got state %d", m.state)
-	}
-}
-
-// A successful re-authentication clears the cache so the next picker open
-// refetches (the new user/org may have access to different providers/models).
 func TestReauthClearsModelCache(t *testing.T) {
 	postAuth := parallelworks.NewClient("http://post-auth")
 	stub := &stubAgent{mode: "accept-edits", client: postAuth}
-	m := fsPickerWithModels(t, stub, []parallelworks.ModelEntry{
-		{ID: "org:OpenAI/gpt-5"},
-	})
-	if m.modelsCache == nil {
-		t.Fatal("modelsCache not populated after fetch")
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	u, _ := m.Update(modelsLoadedMsg{Models: []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5"}}})
+	m = u.(FSModel)
+	if m.modelCatalog == nil {
+		t.Fatal("modelCatalog not populated after fetch")
 	}
-	// Close the picker; cache survives.
-	esc, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = esc.(FSModel)
-
 	updated, _ := m.Update(authResultMsg{result: "Re-authenticated as user."})
 	m = updated.(FSModel)
-	if m.modelsCache != nil {
-		t.Fatal("modelsCache should be cleared after re-authentication")
+	if m.modelCatalog != nil {
+		t.Fatal("modelCatalog should be cleared after re-authentication")
 	}
 }
 
@@ -4748,7 +4687,6 @@ func TestFSInitialPromptAutoSubmits(t *testing.T) {
 	// Startup landing in a picker queues the prompt instead.
 	m2 := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", emptyModel: true}, InitialPrompt: "queued start"})
 	m2 = sizedFS(t, m2, 80, 24)
-	m2.state = stateLoadingModels
 	next2, _ := m2.Update(initialPromptMsg{})
 	m2 = next2.(FSModel)
 	if len(m2.cur().queued) != 1 || m2.cur().queued[0] != "queued start" {
@@ -7057,40 +6995,6 @@ func TestFSEscStopsViewedRunningChild(t *testing.T) {
 	}
 }
 
-// The subagent-model row picks a default for delegated tasks without touching
-// the session's own model.
-func TestFSSubagentModelRowSetsDefaultOnly(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-
-	c := &m.composer
-	if action := c.settingsActivate(t.Context(), settingRow{kind: rowLaunchSubagentModel}); action != settingsOpenSubagentModel {
-		t.Fatalf("row action = %v, want settingsOpenSubagentModel", action)
-	}
-	if !c.pickerForSubagent {
-		t.Fatal("row did not target the subagent default")
-	}
-
-	m.modelList = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
-	m.modelPicker.setRows(1, func(int) string { return "" })
-	next, _ := m.confirmModelSelectionFS()
-	m = next.(FSModel)
-
-	if stub.subModel != "me:cheap/model" {
-		t.Fatalf("subagent default = %q, want the picked model", stub.subModel)
-	}
-	if stub.setModel != "" {
-		t.Fatalf("session model was changed to %q; the subagent row must not touch it", stub.setModel)
-	}
-	if m.pickerForSubagent {
-		t.Error("target flag should reset after the pick")
-	}
-	if m.state != stateSettings {
-		t.Fatalf("state = %v, want a return to settings", m.state)
-	}
-}
-
 // An unset default reads as inheriting the session model.
 func TestSubagentModelValueLabel(t *testing.T) {
 	if got := subagentModelValue(""); got != "inherit session" {
@@ -7360,31 +7264,27 @@ func TestFSChildInterruptKeepsRootConfirm(t *testing.T) {
 	}
 }
 
-// Esc from the model picker must not leave it aimed at the subagent default,
-// or the next plain /model pick would silently retarget.
-func TestFSModelPickerEscapeClearsSubagentTarget(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+func TestFSPickerClosingReturnsToTheSettingsList(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-
-	m.settingsActivate(t.Context(), settingRow{kind: rowLaunchSubagentModel})
-	m.modelList = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
-	m.modelPicker.setRows(1, func(int) string { return "" })
-	m.state = stateModelSelect
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.pickerForSubagent {
-		t.Fatal("esc left the picker aimed at the subagent default")
+	m.modelCatalog = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
+	// The fourth "subagent" row is the subagent model.
+	m = fsType(t, submitFS(t, m, "/settings"), "subagent")
+	for range 4 {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	}
-
-	m.modelList = []parallelworks.ModelEntry{{ID: "me:big/model"}}
-	m.modelPicker.setRows(1, func(int) string { return "" })
-	next, _ := m.confirmModelSelectionFS()
-	m = next.(FSModel)
-	if stub.setModel != "me:big/model" {
-		t.Errorf("session model = %q, want the picked model", stub.setModel)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireSurface[*modelPickerSurface](t, m)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.host.owner() != nil || m.state != stateSettings {
+		t.Fatalf("owner %T, state %v; want settings back", m.host.owner(), m.state)
 	}
-	if stub.subModel != "" {
-		t.Errorf("subagent default changed to %q by a plain /model pick", stub.subModel)
+	// Settings comes back as it was left, its row showing the pick.
+	if m.settingsPicker.query() != "subagent" || m.settingsPicker.cursor != 3 {
+		t.Errorf("settings came back with query %q and cursor %d, want where it was left", m.settingsPicker.query(), m.settingsPicker.cursor)
+	}
+	if out := ansi.Strip(m.View().Content); !strings.Contains(out, "me:cheap/model") {
+		t.Errorf("the subagent model row should show the pick:\n%s", out)
 	}
 }
 

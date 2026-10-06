@@ -42,6 +42,9 @@ type statusPainter interface {
 	paintStatus(line string, width int) string
 }
 
+// loader surfaces name the work they wait on, "" once it lands; while they wait the root is busy.
+type loader interface{ loading() string }
+
 // surfaceHost holds the open surfaces and decides which one owns the footer.
 type surfaceHost struct {
 	stack []surface // replaced, never edited in place: FSModel copies share the array
@@ -61,6 +64,13 @@ func (h *surfaceHost) open(s surface) {
 		stack = slices.Delete(stack, i, i+1)
 	}
 	h.stack = append(stack, s)
+}
+
+func (h surfaceHost) loading() bool {
+	return slices.ContainsFunc(h.stack, func(s surface) bool {
+		l, ok := s.(loader)
+		return ok && l.loading() != ""
+	})
 }
 
 // budget is the body height every surface gets, leaving the transcript room above.

@@ -150,21 +150,9 @@ func TestEffortMaxChip(t *testing.T) {
 	}
 }
 
-// stubEffort records what the slider asks of the model's effort.
-type stubEffort struct {
-	effort    string
-	supported []string
-	saved     string
-}
-
-func (s *stubEffort) Effort() string                     { return s.effort }
-func (s *stubEffort) SetEffort(effort string)            { s.effort = effort }
-func (s *stubEffort) SupportedEfforts() []string         { return s.supported }
-func (s *stubEffort) SaveEffortPreference(effort string) { s.saved = effort }
-
 // peerEffort changes level after every read, as a peer's update can between two.
 type peerEffort struct {
-	stubEffort
+	stubModels
 	reads []string
 }
 
@@ -217,7 +205,7 @@ func TestEffortCloudFillsPanel(t *testing.T) {
 }
 
 func TestEffortWaveLoop(t *testing.T) {
-	e := newEffortSurface(&stubEffort{effort: "max"}, false)
+	e := newEffortSurface(&stubModels{effort: "max"}, false)
 	if !effortMaxSelected(e.cursor, e.levels) {
 		t.Fatal("cursor should open on the max stop")
 	}
@@ -241,7 +229,7 @@ func TestEffortWaveLoop(t *testing.T) {
 
 // A reopened slider counts generations from zero again, so the last one's tick must not drive it.
 func TestEffortWaveIgnoresAnEarlierSlidersTick(t *testing.T) {
-	svc := &stubEffort{effort: "max"}
+	svc := &stubModels{effort: "max"}
 	closed := newEffortSurface(svc, false)
 	closed.armWave()
 	reopened := newEffortSurface(svc, false)
@@ -264,7 +252,7 @@ func TestEffortWaveReduceMotion(t *testing.T) {
 }
 
 func TestEffortSliderOpenAdjustConfirm(t *testing.T) {
-	svc := &stubEffort{effort: "medium", supported: []string{"low", "medium", "high"}}
+	svc := &stubModels{effort: "medium", supported: []string{"low", "medium", "high"}}
 	e := newEffortSurface(svc, false)
 	// Stops are the model's set: default, low, medium, high.
 	if len(e.levels) != 4 {
@@ -291,13 +279,13 @@ func TestEffortSliderOpenAdjustConfirm(t *testing.T) {
 	if n, _ := res.intent.(noticeMsg); !res.close || n.text != "Effort set to high" {
 		t.Fatalf("enter left %+v, want the slider closed on a notice of the new level", res)
 	}
-	if svc.effort != "high" || svc.saved != "high" {
-		t.Errorf("effort %q, saved %q; want both high", svc.effort, svc.saved)
+	if svc.effort != "high" || svc.savedEffort != "high" {
+		t.Errorf("effort %q, saved %q; want both high", svc.effort, svc.savedEffort)
 	}
 }
 
 func TestEffortSliderRepresentsUnsupportedActiveLevel(t *testing.T) {
-	svc := &stubEffort{effort: "xhigh", supported: []string{"low", "medium", "high"}}
+	svc := &stubModels{effort: "xhigh", supported: []string{"low", "medium", "high"}}
 	e := newEffortSurface(svc, false)
 	if len(e.levels) != 5 {
 		t.Fatalf("levels = %d, want 5 (the model's set plus the active level)", len(e.levels))
@@ -323,13 +311,13 @@ func TestEffortSliderReadsTheLevelOnce(t *testing.T) {
 }
 
 func TestEffortSliderEscCancels(t *testing.T) {
-	svc := &stubEffort{effort: "low"}
+	svc := &stubModels{effort: "low"}
 	res := pressEffort(newEffortSurface(svc, false), tea.KeyLeft, tea.KeyEscape)
 	if !res.close || res.intent != nil {
 		t.Fatalf("esc left %+v, want the slider closed with nothing to apply", res)
 	}
-	if svc.effort != "low" || svc.saved != "" {
-		t.Errorf("effort %q, saved %q; esc must change and persist nothing", svc.effort, svc.saved)
+	if svc.effort != "low" || svc.savedEffort != "" {
+		t.Errorf("effort %q, saved %q; esc must change and persist nothing", svc.effort, svc.savedEffort)
 	}
 }
 

@@ -71,20 +71,12 @@ func (m FSModel) footerView() (string, int) {
 	inputTop := -1
 
 	switch m.state {
-	case stateLoadingAllocations:
-		b.WriteString(m.spinner.View() + " Fetching allocations...\n")
-	case stateLoadingModels:
-		b.WriteString(m.spinner.View() + " Fetching models...\n")
 	case stateLoadingPrompt:
 		b.WriteString(m.spinner.View() + " Running MCP prompt...\n")
 	case stateLoadingSkills:
 		b.WriteString(m.spinner.View() + " Updating skills...\n")
 	case stateSwitchingSession:
 		b.WriteString(m.spinner.View() + " Switching session...\n")
-	case stateModelSelect:
-		b.WriteString(m.modelSelectView())
-	case stateAllocationSelect:
-		b.WriteString(m.allocationSelectView())
 	case stateSettings:
 		b.WriteString(m.settingsView(m.width, m.height))
 	case stateAskUser:
@@ -211,17 +203,17 @@ func (m FSModel) jumpPillPad() int {
 	return max((m.lineW()-lipgloss.Width(jumpPillLabel))/2, 0)
 }
 
-// fsPickerRows caps a footer picker's rows so the transcript above keeps some space.
-func (m FSModel) fsPickerRows() int {
-	return pickerRowBudget(m.height, 10)
-}
-
 // searchPickerChrome is the static text framing a search-box list picker.
 type searchPickerChrome struct {
 	title       string
 	titleSuffix string
 	placeholder string
 	hint        string
+}
+
+// searchPickerFirstRow is the footer row of a searchPickerView's list: under the rule, blank, title and search box.
+func searchPickerFirstRow() int {
+	return 3 + searchFieldHeight()
 }
 
 // searchPickerView renders a search-box list picker; renderHeader may be nil for a flat list.
@@ -240,60 +232,9 @@ func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, e
 		p.writeRows(&b, maxRows, width, renderItem, renderHeader)
 	}
 	if c.hint != "" {
-		b.WriteString(dimStyle.Render("  "+c.hint) + "\n")
+		b.WriteString("\n" + dimStyle.Render("  "+c.hint) + "\n")
 	}
 	return b.String()
-}
-
-// modelHint advertises mouse interactions only while clicks are actually captured.
-func modelHint(mouse bool) string {
-	if mouse {
-		return "type to filter · ↑/↓ or scroll move · click or enter select · ctrl+r refresh · esc close"
-	}
-	return "type to filter · ↑/↓ move · enter select · ctrl+r refresh · esc close"
-}
-
-func (m FSModel) modelSelectView() string {
-	empty := dimStyle.Render("  No models available")
-	if m.modelPicker.query() != "" {
-		empty = dimStyle.Render(fmt.Sprintf("  No models match %q", m.modelPicker.query()))
-	}
-	chrome := searchPickerChrome{
-		title:       "Select a model",
-		titleSuffix: fmt.Sprintf("  %d models · %d providers", len(m.modelList), countProviders(m.modelPicker.rows)),
-		placeholder: "Search models…",
-		hint:        modelHint(m.mouseOn && m.mouseClicks),
-	}
-	return searchPickerView(m.width, &m.modelPicker, chrome, m.fsPickerRows(), empty, func(itemIdx int, selected bool) string {
-		return m.modelRenderItem(itemIdx, selected && !m.modelPicker.onSearch())
-	}, func(h string) string {
-		return slashCmdStyle.Render("  " + h)
-	})
-}
-
-const allocationHint = "type to filter · ↑/↓ move · enter select · esc close"
-
-func (m FSModel) allocationSelectView() string {
-	empty := dimStyle.Render("  No allocations available")
-	if m.allocationPicker.query() != "" {
-		empty = dimStyle.Render(fmt.Sprintf("  No allocations match %q", m.allocationPicker.query()))
-	}
-	chrome := searchPickerChrome{
-		title:       "Select an allocation",
-		placeholder: "Search allocations…",
-		hint:        allocationHint,
-	}
-	return searchPickerView(m.width, &m.allocationPicker, chrome, m.fsPickerRows(), empty, func(itemIdx int, selected bool) string {
-		alloc := m.allocationList[itemIdx]
-		usage := ""
-		if alloc.Used != nil {
-			usage = dimStyle.Render(fmt.Sprintf(" ($%.2f / $%.2f used)", *alloc.Used, alloc.Total))
-		}
-		if selected && !m.allocationPicker.onSearch() {
-			return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(alloc.Name) + usage
-		}
-		return pickerNoPointer + alloc.Name + usage
-	}, nil)
 }
 
 const confirmHint = "↑/↓ navigate · enter select · esc deny"

@@ -76,6 +76,7 @@ type stubAgent struct {
 	inTok            int64
 	outTok           int64
 	emptyModel       bool     // Model() returns "" (unselected)
+	model            string   // Model() when set, in place of me:test/model
 	setModel         string   // captures the last SetModel call
 	effort           string   // current effort; also captures SetEffort calls
 	supportedEfforts []string // returned by SupportedEfforts
@@ -191,6 +192,9 @@ func (s *stubAgent) SaveImageAttachment(seq int, data []byte, mime string) (stri
 func (s *stubAgent) Model() string {
 	if s.emptyModel {
 		return ""
+	}
+	if s.model != "" {
+		return s.model
 	}
 	return "me:test/model"
 }
@@ -393,3 +397,28 @@ func (s *stubAgent) Steer(_ context.Context, text string) (bool, error) {
 	s.steered = append(s.steered, text)
 	return s.steerDelivered, s.steerErr
 }
+
+// stubModels records what the model, allocation and effort pickers ask of ModelService.
+type stubModels struct {
+	model           string
+	savedModel      string
+	subagentModel   string
+	noTools         bool
+	allocation      string
+	savedAllocation string
+	effort          string
+	supported       []string
+	savedEffort     string
+}
+
+func (s *stubModels) SetModel(model string)                      { s.model = model }
+func (s *stubModels) SaveModelPreference(model string)           { s.savedModel = model }
+func (s *stubModels) SetSubagentModel(model string)              { s.subagentModel = model }
+func (s *stubModels) ToolsEffectivelyDisabled() bool             { return s.noTools }
+func (s *stubModels) Allocation() string                         { return s.allocation }
+func (s *stubModels) SetAllocation(allocation string)            { s.allocation = allocation }
+func (s *stubModels) SaveAllocationPreference(allocation string) { s.savedAllocation = allocation }
+func (s *stubModels) Effort() string                             { return s.effort }
+func (s *stubModels) SetEffort(effort string)                    { s.effort = effort }
+func (s *stubModels) SupportedEfforts() []string                 { return s.supported }
+func (s *stubModels) SaveEffortPreference(effort string)         { s.savedEffort = effort }

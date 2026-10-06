@@ -9,7 +9,6 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 const (
@@ -136,124 +135,14 @@ type composer struct {
 	images   map[string]ImageAttachment
 	imageSeq int
 
-	modelListAll []parallelworks.ModelEntry
-	modelList    []parallelworks.ModelEntry
-	modelPicker  picker
-
-	// modelsCache holds the most recently fetched model list so opening the
-	// picker again reuses it instead of refetching. Cleared on re-authentication.
-	modelsCache []parallelworks.ModelEntry
-
 	settingsPicker picker
 	// settingsEditRow is the numeric settings row being edited in the type-in
 	// box (zero value = not editing); settingsEdit holds the typed number.
 	settingsEditRow settingKind
 	settingsEdit    textinput.Model
-	// pickerReturn is the state to return to when a model/allocation picker
-	// closes: stateSettings when launched from the settings menu, else the zero
-	// value (stateReady).
-	pickerReturn agentState
-	// pickerForSubagent routes the next model pick to the subagent default
-	// instead of the session model.
-	pickerForSubagent bool
 	// reduceMotion caches the spinner-animation preference so renderActivity
 	// avoids a disk read per frame; refreshed when toggled in the menu.
 	reduceMotion bool
-}
-
-// sortModelsByProvider returns the models stably regrouped so same-provider
-// entries are contiguous, providers in first-appearance order. The picker rows
-// group by adjacency and the cursor keys walk modelList order, so a provider
-// split across the API response would otherwise render as duplicate groups
-// with an inflated provider count.
-func sortModelsByProvider(models []parallelworks.ModelEntry) []parallelworks.ModelEntry {
-	rank := make(map[string]int, len(models))
-	for _, model := range models {
-		p := providerLabel(model)
-		if _, ok := rank[p]; !ok {
-			rank[p] = len(rank)
-		}
-	}
-	sorted := slices.Clone(models)
-	slices.SortStableFunc(sorted, func(a, b parallelworks.ModelEntry) int {
-		return rank[providerLabel(a)] - rank[providerLabel(b)]
-	})
-	return sorted
-}
-
-// providerLabel is the group heading for a model: its Provider, falling back to
-// OwnedBy, then "Other".
-func providerLabel(model parallelworks.ModelEntry) string {
-	if model.Provider != nil && *model.Provider != "" {
-		return *model.Provider
-	}
-	if model.OwnedBy != "" {
-		return model.OwnedBy
-	}
-	return "Other"
-}
-
-// modelShortName is the segment of the model ID after the last "/", the clean
-// name shown under a provider header.
-func modelShortName(model parallelworks.ModelEntry) string {
-	if i := strings.LastIndex(model.ID, "/"); i >= 0 && i < len(model.ID)-1 {
-		return model.ID[i+1:]
-	}
-	return model.ID
-}
-
-func (c *composer) filterModels() {
-	if c.modelPicker.query() == "" {
-		c.modelList = c.modelListAll
-	} else {
-		lower := strings.ToLower(c.modelPicker.query())
-		filtered := make([]parallelworks.ModelEntry, 0)
-		for _, model := range c.modelListAll {
-			if strings.Contains(strings.ToLower(model.ID), lower) {
-				filtered = append(filtered, model)
-			} else if model.Name != nil && strings.Contains(strings.ToLower(*model.Name), lower) {
-				filtered = append(filtered, model)
-			}
-		}
-		c.modelList = filtered
-	}
-	c.modelPicker.setRows(len(c.modelList), func(i int) string { return providerLabel(c.modelList[i]) })
-}
-
-// modelRenderItem renders one model row: the friendly name (falling back to the
-// short name), then the full model ID dimmed so the exact identifier stays
-// visible. The cursor row keeps the ❯ pointer, bold, and an underline on the
-// name as a clickability affordance.
-func (c composer) modelRenderItem(itemIdx int, selected bool) string {
-	model := c.modelList[itemIdx]
-	name := modelShortName(model)
-	if model.Name != nil && *model.Name != "" && *model.Name != model.ID {
-		name = *model.Name
-	}
-	id := dimStyle.Render("  " + model.ID)
-	capability := ""
-	noTools := c.agent.ToolsEffectivelyDisabled()
-	switch model.ToolCallingMode {
-	case "emulated":
-		if noTools {
-			capability = dimStyle.Render("  no tools")
-		} else {
-			capability = dimStyle.Render("  emulated tools")
-		}
-	case "none":
-		if noTools {
-			capability = dimStyle.Render("  no tools")
-		} else {
-			capability = errorStyle.Render("  unavailable · use --no-tools")
-		}
-	}
-	if model.SupportsVision != nil && !*model.SupportsVision {
-		capability += dimStyle.Render("  text only")
-	}
-	if !selected {
-		return pickerNoPointer + name + id + capability
-	}
-	return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(name) + id + capability
 }
 
 // restoreLastSent puts the interrupted turn's message back in the input for

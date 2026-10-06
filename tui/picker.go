@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -492,6 +493,35 @@ func (p picker) rowAtY(y, firstRowY, maxVisible int) (int, bool) {
 	return 0, false
 }
 
+// listMouse wheels the window, hovers and clicks rows at a footer row; a wheel above it isn't taken.
+func (p *picker) listMouse(msg tea.MouseMsg, row, firstRow, maxVisible int) (clicked, took bool) {
+	switch e := msg.(type) {
+	case tea.MouseWheelMsg:
+		if row < 0 {
+			return false, false
+		}
+		switch e.Mouse().Button {
+		case tea.MouseWheelUp:
+			p.scroll = max(p.scroll-1, 0)
+		case tea.MouseWheelDown:
+			p.scroll = min(p.scroll+1, p.maxScrollRow(maxVisible))
+		}
+		p.clampCursorToWindow(maxVisible)
+	case tea.MouseMotionMsg:
+		if idx, hit := p.rowAtY(row, firstRow, maxVisible); hit {
+			p.cursor = idx
+			p.focus = p.listZone()
+		}
+	case tea.MouseClickMsg:
+		if idx, hit := p.rowAtY(row, firstRow, maxVisible); hit && e.Mouse().Button == tea.MouseLeft {
+			p.cursor = idx
+			p.focus = p.listZone()
+			return true, true
+		}
+	}
+	return false, true
+}
+
 // writeRows renders the visible window: the "more above" hint, each header (via
 // renderHeader) and item (via renderItem, told whether it is the cursor row),
 // then the "more below" hint. The caller handles the empty-list message.
@@ -722,17 +752,40 @@ func itemsAfter(rows []pickerRow, end int) int {
 	return n
 }
 
-// rowAtClick maps a screen row to a selectable picker row. y is the click's row,
-// firstRowY the screen row of visible[0], and visible the rows currently drawn.
-// A click on a header row or outside the drawn range returns ok=false.
-func rowAtClick(y, firstRowY int, visible []pickerRow) (itemIdx int, ok bool) {
-	offset := y - firstRowY
-	if offset < 0 || offset >= len(visible) {
-		return 0, false
+// listFetch stands a spinner line in for a picker's list until the list lands.
+type listFetch struct {
+	spinner spinner.Model
+	label   string // the footer line, "Fetching models..."
+	hint    string // the status line's, "fetching models..."
+	pending bool
+}
+
+func newListFetch(label, hint string) listFetch {
+	return listFetch{spinner: newSpinner(), label: label, hint: hint}
+}
+
+func (f *listFetch) start(fetch tea.Cmd) tea.Cmd {
+	f.pending = true
+	return tea.Batch(f.spinner.Tick, fetch)
+}
+
+// tick ends the spinner's chain once the list has landed.
+func (f *listFetch) tick(msg spinner.TickMsg) tea.Cmd {
+	if !f.pending {
+		return nil
 	}
-	r := visible[offset]
-	if r.header != "" {
-		return 0, false
+	var cmd tea.Cmd
+	f.spinner, cmd = f.spinner.Update(msg)
+	return cmd
+}
+
+func (f listFetch) loading() string {
+	if f.pending {
+		return f.hint
 	}
-	return r.itemIdx, true
+	return ""
+}
+
+func (f listFetch) view() string {
+	return f.spinner.View() + " " + f.label
 }

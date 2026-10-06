@@ -118,10 +118,13 @@ func (m FSModel) statusLine() string {
 }
 
 func (m FSModel) statusHint() string {
-	// A surface renders its own key hint; only an armed exit needs saying here.
-	if m.host.owner() != nil {
+	// A surface renders its own key hint; only an armed exit or the work it waits on needs saying here.
+	if s := m.host.owner(); s != nil {
 		if m.exitArmed {
 			return exitArmedHint
+		}
+		if l, ok := s.(loader); ok {
+			return l.loading()
 		}
 		return ""
 	}
@@ -141,12 +144,8 @@ func (m FSModel) statusHint() string {
 		return m.workingHint("ctrl+c")
 	case stateShellExec:
 		return "esc: interrupt"
-	case stateModelSelect, stateAllocationSelect, stateSettings:
-		return "" // these menus render their key hint under the panel, not here
-	case stateLoadingAllocations:
-		return "fetching allocations..."
-	case stateLoadingModels:
-		return "fetching models..."
+	case stateSettings:
+		return "" // the menu renders its key hint under the panel, not here
 	case stateLoadingSkills:
 		return "updating skills..."
 	case stateSwitchingSession:

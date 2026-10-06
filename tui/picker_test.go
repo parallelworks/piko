@@ -28,8 +28,7 @@ func modelEntry(id, provider string) parallelworks.ModelEntry {
 	return parallelworks.ModelEntry{ID: id, Provider: &provider}
 }
 
-// modelRows builds the grouped picker rows for a set of models the way
-// filterModels does, so the test exercises the real setRows + providerLabel path.
+// modelRows groups models as the model picker's refilter does, through the real setRows and providerLabel.
 func modelRows(models []parallelworks.ModelEntry) []pickerRow {
 	var p picker
 	p.setRows(len(models), func(i int) string { return providerLabel(models[i]) })
@@ -99,30 +98,23 @@ func TestModelShortName(t *testing.T) {
 }
 
 func TestModelRenderItemShowsToolCallingCapability(t *testing.T) {
-	composer := composer{
-		agent: &stubAgent{},
-		modelList: []parallelworks.ModelEntry{
-			{ID: "me:test/emulated", ToolCallingMode: "emulated"},
-			{ID: "me:test/none", ToolCallingMode: "none"},
-			{ID: "me:test/text-only", ToolCallingMode: "native", SupportsVision: new(false)},
-			{ID: "me:test/vision", ToolCallingMode: "native", SupportsVision: new(true)},
-		},
-	}
+	emulated := parallelworks.ModelEntry{ID: "me:test/emulated", ToolCallingMode: "emulated"}
+	none := parallelworks.ModelEntry{ID: "me:test/none", ToolCallingMode: "none"}
+	textOnly := parallelworks.ModelEntry{ID: "me:test/text-only", ToolCallingMode: "native", SupportsVision: new(false)}
+	vision := parallelworks.ModelEntry{ID: "me:test/vision", ToolCallingMode: "native", SupportsVision: new(true)}
 	assertContains := func(value, expected string) {
 		t.Helper()
 		if !strings.Contains(value, expected) {
 			t.Fatalf("%q does not contain %q", value, expected)
 		}
 	}
-	assertContains(composer.modelRenderItem(0, false), "emulated tools")
-	assertContains(composer.modelRenderItem(1, false), "unavailable")
-	assertContains(composer.modelRenderItem(2, false), "text only")
-	if strings.Contains(composer.modelRenderItem(3, false), "text only") {
+	assertContains(renderModelItem(emulated, false, false), "emulated tools")
+	assertContains(renderModelItem(none, false, false), "unavailable")
+	assertContains(renderModelItem(textOnly, false, false), "text only")
+	if strings.Contains(renderModelItem(vision, false, false), "text only") {
 		t.Fatal("a vision model must not be tagged text only")
 	}
-
-	composer.agent = &stubAgent{noTools: true}
-	assertContains(composer.modelRenderItem(1, false), "no tools")
+	assertContains(renderModelItem(none, false, true), "no tools")
 }
 
 // TestPickerFlatList checks a flat (headerless) list: one row per item, cursor

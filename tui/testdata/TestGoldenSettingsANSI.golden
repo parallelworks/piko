@@ -13,7 +13,7 @@
   Subagent concurrency     10
   Subagent nesting depth   1
   Subagent model           inherit session  →
-  Session retention        off
-[90m  ↓ 6 more[m
+[90m  ↓ 7 more[m
+
 [90m  type to filter · ↑/↓ move · enter change · esc close[m
 [90m                                                                  me:test/model[m

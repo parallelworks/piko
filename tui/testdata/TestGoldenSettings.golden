@@ -18,7 +18,7 @@ Settings
   Subagent concurrency     10
   Subagent nesting depth   1
   Subagent model           inherit session  →
-  Session retention        off
-  ↓ 6 more
+  ↓ 7 more
+
   type to filter · ↑/↓ move · enter change · esc close
                                                                   me:test/model

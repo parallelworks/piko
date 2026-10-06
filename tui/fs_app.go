@@ -22,6 +22,8 @@ import (
 type FSModel struct {
 	composer
 	client *parallelworks.Client
+	// modelCatalog is the last fetched model list, which /model opens on; nil until then and after re-auth.
+	modelCatalog []parallelworks.ModelEntry
 
 	ctx        context.Context
 	banner     string
@@ -59,10 +61,6 @@ type FSModel struct {
 
 	width  int
 	height int
-
-	allocationListAll []parallelworks.Allocation
-	allocationList    []parallelworks.Allocation
-	allocationPicker  picker
 
 	// mcpPromptGen invalidates a cancelled prompt fetch's late result
 	mcpPromptGen int
@@ -150,6 +148,8 @@ type FSModel struct {
 
 	// initialPrompt (--agent initialPrompt) is the first turn, queued if startup lands in a picker.
 	initialPrompt string
+	// startup is what Init runs for a surface opened before the first frame: the model picker's fetch.
+	startup tea.Cmd
 }
 
 type initialPromptMsg struct{}
@@ -166,23 +166,19 @@ type idleEvictMsg struct{ gen int }
 // idleEvictDelay leaves a finished row up to read its Done summary, which the transcript lacks.
 const idleEvictDelay = 20 * time.Second
 
+func newSpinner() spinner.Model {
+	return spinner.New(spinner.WithSpinner(spinner.Dot), spinner.WithStyle(lipgloss.NewStyle().Foreground(lipgloss.Color("12"))))
+}
+
 func NewFullscreenModel(cfg Config) FSModel {
 	DetectColorScheme()
 
 	ta := newInputTextarea()
 
-	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
-
 	vp := viewport.New()
 
-	initialState := stateReady
-	if cfg.ResumePicker {
+	if cfg.ResumePicker || cfg.Agent.Model() == "" {
 		ta.Blur()
-	} else if cfg.Agent.Model() == "" {
-		ta.Blur()
-		initialState = stateLoadingModels
 	}
 
 	history := cfg.Agent.LoadInputHistory()
@@ -204,8 +200,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		banner:        cfg.Banner,
 		workspace:     cfg.Workspace,
 		isPlanFile:    cfg.IsPlanFile,
-		state:         initialState,
-		spinner:       sp,
+		spinner:       newSpinner(),
 		vp:            vp,
 		follow:        cfg.Agent.AutoScrollEnabled(),
 		mouseOn:       !mouseDisabled(),
@@ -214,7 +209,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		initialPrompt: cfg.InitialPrompt,
 		onDraft:       cfg.OnDraft,
 	}
-	root := &agentSession{id: rootSessionID, name: "main", agent: cfg.Agent, state: initialState}
+	root := &agentSession{id: rootSessionID, name: "main", agent: cfg.Agent}
 	m.sessions = []*agentSession{root}
 	m.sessionByID = map[string]*agentSession{rootSessionID: root}
 	if cfg.ResumePicker {
@@ -223,6 +218,10 @@ func NewFullscreenModel(cfg Config) FSModel {
 			scope = scopeAll
 		}
 		m.host.open(newSessionPickerSurface(cfg.Agent, cfg.Workspace, cfg.Banner, cfg.Agent.Model(), scope))
+	} else if cfg.Agent.Model() == "" {
+		p := newModelPickerSurface(m.ctx, m.client, cfg.Agent, sessionModel, m.mouseOn && m.mouseClicks)
+		m.host.open(p)
+		m.startup = p.refresh()
 	}
 	if cfg.Banner != "" {
 		m.cur().items = append(m.cur().items, &bannerItem{text: cfg.Banner})
@@ -236,10 +235,8 @@ func NewFullscreenModel(cfg Config) FSModel {
 }
 
 func (m FSModel) Init() tea.Cmd {
-	cmds := []tea.Cmd{textarea.Blink, fetchUsernameCmd(m.ctx, m.agent)}
-	if m.agent.Model() == "" && !m.startingInPicker() {
-		cmds = append(cmds, m.spinner.Tick, fetchModelsCmd(m.ctx, m.client))
-	} else if m.agent.Model() != "" {
+	cmds := []tea.Cmd{textarea.Blink, fetchUsernameCmd(m.ctx, m.agent), m.startup}
+	if m.agent.Model() != "" {
 		cmds = append(cmds, fetchModelMetadataCmd(m.ctx, m.client))
 	}
 	if m.initialPrompt != "" {
@@ -250,10 +247,6 @@ func (m FSModel) Init() tea.Cmd {
 
 func fetchUsernameCmd(ctx context.Context, agent AgentRunner) tea.Cmd {
 	return func() tea.Msg { return usernameLoadedMsg{name: agent.FetchUsername(ctx)} }
-}
-
-func (m FSModel) startingInPicker() bool {
-	return m.host.owner() != nil
 }
 
 // Update relayouts after every message so the viewport height tracks the footer.
@@ -853,7 +846,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.addNotice(msg.result, successStyle)
 			m.client = m.agent.CurrentClient()
-			m.modelsCache = nil
+			m.modelCatalog = nil
 		}
 		m.follow = true
 		m.rebuild()
@@ -898,17 +891,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case modelsLoadedMsg:
 		m.agent.SetModelCatalog(msg.Models)
-		m.modelListAll = sortModelsByProvider(msg.Models)
-		m.modelsCache = msg.Models
-		m.modelPicker = newPickerWithSearch(0)
-		m.filterModels()
-		// Cancel any in-progress transcript drag so it doesn't linger behind the picker.
-		if m.selecting {
-			m.selecting = false
-			m.selShown = false
-			m.applyOverlays()
-		}
-		m.state = stateModelSelect
+		m.modelCatalog = msg.Models
 		return m, nil
 
 	case modelMetadataLoadedMsg:
@@ -917,7 +900,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case modelsErrMsg:
 		m.state = stateReady
-		m.pickerForSubagent = false
 		m.textarea.Focus()
 		m.addNotice("Error fetching models: "+msg.Err.Error(), errorStyle)
 		m.rebuild()
@@ -926,21 +908,16 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case allocationsLoadedMsg:
 		if len(msg.Allocations) == 0 {
 			m.state = stateReady
-			m.pendingPrompt = promptSpec{}
+			m.returnPendingPrompt()
 			m.textarea.Focus()
 			m.addNotice("No allocations available. Contact your org admin to get access to an allocation.", errorStyle)
 			m.rebuild()
-			return m, nil
 		}
-		m.allocationListAll = msg.Allocations
-		m.allocationPicker = newPickerWithSearch(0)
-		m.filterAllocations()
-		m.state = stateAllocationSelect
 		return m, nil
 
 	case allocationsErrMsg:
 		m.state = stateReady
-		m.pendingPrompt = promptSpec{}
+		m.returnPendingPrompt()
 		m.textarea.Focus()
 		m.addNotice("Error fetching allocations: "+msg.Err.Error(), errorStyle)
 		m.rebuild()
@@ -1034,6 +1011,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resetToRootSession(true)
 		cmd := m.redrawCleared(msg.result)
 		return m, cmd
+
+	case allocationPickedMsg:
+		return m.allocationPicked(msg.name)
 
 	case sessionPickedMsg:
 		if msg.ok {
@@ -1552,22 +1532,6 @@ func (m *FSModel) denyQueuedConfirms(session string) {
 	}
 }
 
-func (m *FSModel) filterAllocations() {
-	if m.allocationPicker.query() == "" {
-		m.allocationList = m.allocationListAll
-	} else {
-		lower := strings.ToLower(m.allocationPicker.query())
-		filtered := make([]parallelworks.Allocation, 0, len(m.allocationListAll))
-		for _, a := range m.allocationListAll {
-			if strings.Contains(strings.ToLower(a.Name), lower) {
-				filtered = append(filtered, a)
-			}
-		}
-		m.allocationList = filtered
-	}
-	m.allocationPicker.setRows(len(m.allocationList), func(int) string { return "" })
-}
-
 // clearSelection drops the mouse selection, whose stored rows go wrong once the transcript changes.
 func (m *FSModel) clearSelection() {
 	m.selecting = false
@@ -1938,11 +1902,10 @@ func (m *FSModel) applyOverlays() {
 // busy reports a turn, `!` command or blocking fetch running, driving the spinner and progress bar.
 func (m FSModel) busy() bool {
 	switch m.footerState() {
-	case stateShellExec, stateLoadingAllocations, stateLoadingModels,
-		stateLoadingPrompt, stateLoadingSkills, stateSwitchingSession:
+	case stateShellExec, stateLoadingPrompt, stateLoadingSkills, stateSwitchingSession:
 		return true
 	}
-	return m.anyAgentRunning()
+	return m.host.loading() || m.anyAgentRunning()
 }
 
 // relayout keeps the viewport sized to whatever space the footer leaves.
@@ -1958,8 +1921,8 @@ func (m *FSModel) relayout() {
 		m.plan.clampScroll(m.plan.budget(m.width, m.height))
 		m.plan.setFeedbackWidth(m.width)
 	}
-	// A resize changes how settings rows wrap; re-measure before windowing.
-	if m.state == stateSettings {
+	// A resize changes how settings rows wrap; re-measure before windowing, once no picker covers them.
+	if m.state == stateSettings && m.host.owner() == nil {
 		m.refreshSettingsRows(m.width)
 	}
 	// View reuses this render, so the footer builds once per frame, not for measure and draw.
@@ -2148,10 +2111,8 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 	if chats.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
 		m.pendingPrompt = prompt
 		m.pendingImages = images
-		m.textarea.Blur()
-		m.state = stateLoadingAllocations
 		m.rebuild()
-		return m, tea.Batch(m.spinner.Tick, fetchAllocationsCmd(m.ctx, m.client))
+		return m.openAllocationPicker()
 	}
 	m.state = stateStreaming
 	turnCtx, cancel := context.WithCancel(m.ctx)
@@ -2340,8 +2301,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 	if cmdName, cmdArgs, isSlash := SplitSlashInvocation(text); isSlash {
 		switch {
 		case cmdName == "model" && cmdArgs == "":
-			m.pickerForSubagent = false
-			return m.openModelPicker(false)
+			return m.openModelPicker(sessionModel)
 		case cmdName == "allocation" && cmdArgs == "":
 			return m.openAllocationPicker()
 		case cmdName == "resume":

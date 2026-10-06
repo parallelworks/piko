@@ -89,6 +89,19 @@ func (k pickerKeyMap) all() []key.Binding {
 	return []key.Binding{k.up, k.down, k.prev, k.next, k.nextZone, k.prevZone, k.toggle, k.confirm, k.dismiss, k.page}
 }
 
+// modelPickerKeyMap holds the model picker's keys on top of the shared picker's.
+type modelPickerKeyMap struct {
+	refresh key.Binding
+}
+
+var modelPickerKeys = modelPickerKeyMap{
+	refresh: key.NewBinding(key.WithKeys("ctrl+r")),
+}
+
+func (k modelPickerKeyMap) all() []key.Binding {
+	return []key.Binding{k.refresh}
+}
+
 // sessionPickerKeyMap holds the resume picker's keys on top of the shared picker's.
 type sessionPickerKeyMap struct {
 	density key.Binding

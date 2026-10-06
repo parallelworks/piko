@@ -146,15 +146,10 @@ func (c *composer) settingsActivate(ctx context.Context, row settingRow) setting
 		c.settingsEdit = newNumberInput(numberInputLimit(row.kind))
 		c.settingsPicker.focus = c.settingsPicker.listZone()
 	case rowLaunchModel:
-		c.pickerReturn = stateSettings
-		c.pickerForSubagent = false
 		return settingsOpenModel
 	case rowLaunchSubagentModel:
-		c.pickerReturn = stateSettings
-		c.pickerForSubagent = true
 		return settingsOpenSubagentModel
 	case rowLaunchAllocation:
-		c.pickerReturn = stateSettings
 		return settingsOpenAllocation
 	}
 	return settingsHandled
@@ -255,7 +250,7 @@ func settingsMaxRows(height int) int {
 	if height <= 0 {
 		return 3
 	}
-	return max(height-14, 3)
+	return max(height-15, 3)
 }
 
 // settingsView renders the settings menu as a full-width footer panel — rule,

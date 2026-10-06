@@ -9,7 +9,6 @@ I'll guard the parse and return the error.
   ● Update(config.go)                                                           
     ⎿ Added 4 lines, removed 1 line                                             
       - return cfg                                                              
-      + if err != nil {                                                         
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 Select a model  2 models · 2 providers
@@ -20,5 +19,6 @@ Select a model  2 models · 2 providers
 ❯ GPT-5.2  me:openai/gpt-5.2
   Anthropic
   claude-sonnet-5  me:anthropic/claude-sonnet-5
+
   type to filter · ↑/↓ move · enter select · ctrl+r refresh · esc close
                                                                   me:test/model
