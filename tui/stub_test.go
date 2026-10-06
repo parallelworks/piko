@@ -8,9 +8,23 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
+
+// execCmds runs a command and every command nested in its batches, so a test
+// can observe the agent calls a model update scheduled without a program.
+func execCmds(c tea.Cmd) {
+	if c == nil {
+		return
+	}
+	if batch, ok := c().(tea.BatchMsg); ok {
+		for _, cc := range batch {
+			execCmds(cc)
+		}
+	}
+}
 
 // Dialogs gate answer keys behind a real-time grace window; tests press keys
 // the instant a dialog appears, so the suite zeroes it and the grace tests

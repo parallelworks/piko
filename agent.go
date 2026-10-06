@@ -206,6 +206,9 @@ type Agent struct {
 	// pendingCommandRecords holds slash-command records taken mid-turn, delivered
 	// at the turn's own boundary.
 	pendingCommandRecords []parallelworks.ChatMessage
+	// unsentShellRecord marks a `!` record appended since the last turn, so the
+	// promptless turn that follows it has input to send even with no queued work.
+	unsentShellRecord atomic.Bool
 
 	// goalMu guards goal: the TUI goroutine reads it to draw the marker while an
 	// evaluation goroutine advances it.
@@ -801,6 +804,7 @@ func (a *Agent) SetMessages(messages []parallelworks.ChatMessage, activations []
 	a.messagesMu.Lock()
 	a.messages = messages
 	a.messagesMu.Unlock()
+	a.unsentShellRecord.Store(false)
 	a.refreshLiveContextEstimate()
 	// Defensive parity with ResumeLoadedSession: turn-scoped grants never carry
 	// over into a restored history.
@@ -1619,6 +1623,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	// model accepts it).
 	delivered := a.deliverPendingSubagentResults()
 	delivered += a.deliverPendingUserNotes(emit)
+	if a.unsentShellRecord.Swap(false) {
+		delivered++
+	}
 
 	// A custom slash command expanded on the TUI thread; its hook fires here,
 	// before UserPromptSubmit sees the expanded prompt.
@@ -1657,8 +1664,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		a.queueHookContext(out.AdditionalContext...)
 	}
 
-	// A continuation turn (empty prompt) runs on queued subagent notices alone;
-	// with nothing delivered there is no new input, so skip the request.
+	// A continuation turn (empty prompt) runs on queued subagent notices or a
+	// `!` record alone; with nothing delivered there is no new input, so skip
+	// the request.
 	continuation := userPrompt == "" && len(images) == 0
 	if continuation && delivered == 0 {
 		return "", nil
@@ -4169,6 +4177,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.messagesMu.Unlock()
+	a.unsentShellRecord.Store(false)
 	a.refreshLiveContextEstimate()
 	a.interacted.Store(true)
 	a.rehydrateSubagents(ctx)
@@ -4354,8 +4363,9 @@ func userShell() string {
 // RunShellCommand runs a user-invoked `!` shell command directly in the user's
 // login shell in the workspace, bypassing the model and the permission engine
 // (the user typed it, so there's nothing to approve). The command and its output
-// are recorded as a user message so the model sees them on the next turn. It
-// returns the output for the TUI to display.
+// are recorded as a user message and marked unsent, so the promptless turn the
+// TUI runs next carries them to the model. It returns the output for the TUI to
+// display.
 func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, error) {
 	// Join the turn-serialization protocol: appendMessage is not concurrency-safe,
 	// so a later turn or /clear must wait for this command's write, and this
@@ -4382,6 +4392,7 @@ func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, er
 		Role:    "user",
 		Content: fmt.Sprintf("<shell-input>%s</shell-input>\n<shell-stdout>%s</shell-stdout>", command, output),
 	})
+	a.unsentShellRecord.Store(true)
 	return output, err
 }
 

@@ -837,7 +837,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.follow = true
 		m.rebuild()
-		model, cmd := m.drainQueue(nil)
+		model, cmd := m.continueOnShellOutput()
 		return model, tea.Batch(clearStrayWrites(), cmd)
 
 	case authResultMsg:
@@ -2185,7 +2185,7 @@ func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// startShell runs a `!` command; RunShellCommand records it and its output for the next turn.
+// startShell runs a `!` command; RunShellCommand records it and its output, and the result starts the turn that reacts to them.
 func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {
 	m.cur().items = append(m.cur().items, &shellEchoItem{command: command})
 	m.follow = true
@@ -2206,6 +2206,27 @@ func (m *FSModel) releaseShell() {
 	}
 	m.shellCommand = ""
 	m.cur().turnStart = time.Time{}
+}
+
+// continueOnShellOutput runs the turn a finished `!` command's output is the
+// content of, so the model reacts to it now rather than at the user's next
+// message. Input queued while the command ran drains first and composes with
+// the output instead of waiting behind the turn: a queued message becomes the
+// prompt with the output just before it, a queued /model applies to this turn,
+// and a queued `!` chains so one turn covers both outputs. The promptless turn
+// runs only when the queue left the viewed root idle; a child window records
+// only, since its `!` lands in the root conversation.
+func (m FSModel) continueOnShellOutput() (tea.Model, tea.Cmd) {
+	model, cmd := m.drainQueue(nil)
+	next, ok := model.(FSModel)
+	if !ok || next.activeID() != rootSessionID || next.state != stateReady || next.cur().turnInFlight() {
+		return model, cmd
+	}
+	// Nothing typed started this turn, so an interrupt has nothing to hand back
+	// to the composer; the prompt before the `!` line is not what was stopped.
+	next.cur().lastSent = ""
+	model, turn := next.startTurn("", promptSpec{}, nil)
+	return model, tea.Batch(cmd, turn)
 }
 
 // readOnlySlashCommands never mutate session state, so they run mid-turn instead of queueing.

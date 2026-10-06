@@ -4550,18 +4550,7 @@ func TestFSAutoWakeContinuesOnQueuedWork(t *testing.T) {
 	if m.sessions[0].cancelTurn == nil || m.state != stateStreaming {
 		t.Fatalf("continuation turn not started: cancel=%v state=%v", m.sessions[0].cancelTurn, m.state)
 	}
-	var exec func(c tea.Cmd)
-	exec = func(c tea.Cmd) {
-		if c == nil {
-			return
-		}
-		if batch, ok := c().(tea.BatchMsg); ok {
-			for _, cc := range batch {
-				exec(cc)
-			}
-		}
-	}
-	exec(cmd)
+	execCmds(cmd)
 	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "" {
 		t.Errorf("continuation prompts = %v, want one empty prompt", stub.turnPrompts)
 	}
@@ -4748,18 +4737,7 @@ func TestFSInitialPromptAutoSubmits(t *testing.T) {
 
 	next, cmd := m.Update(initialPromptMsg{})
 	m = next.(FSModel)
-	var exec func(c tea.Cmd)
-	exec = func(c tea.Cmd) {
-		if c == nil {
-			return
-		}
-		if batch, ok := c().(tea.BatchMsg); ok {
-			for _, cc := range batch {
-				exec(cc)
-			}
-		}
-	}
-	exec(cmd)
+	execCmds(cmd)
 	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "start by listing files" {
 		t.Fatalf("initial prompt not submitted: %v", stub.turnPrompts)
 	}
@@ -7772,18 +7750,6 @@ func TestSharedComposerAcrossWindows(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 	mirrored = nil
 
-	var exec func(c tea.Cmd)
-	exec = func(c tea.Cmd) {
-		if c == nil {
-			return
-		}
-		if batch, ok := c().(tea.BatchMsg); ok {
-			for _, cc := range batch {
-				exec(cc)
-			}
-		}
-	}
-
 	// A peer draft lands as the box's real value and does not echo back.
 	u, _ := m.Update(PeerDraftMsg{Text: "finish this thought"})
 	m = u.(FSModel)
@@ -7798,7 +7764,7 @@ func TestSharedComposerAcrossWindows(t *testing.T) {
 	// so the author's box clears too.
 	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = u.(FSModel)
-	exec(cmd)
+	execCmds(cmd)
 	if len(agent.turnPrompts) != 1 || agent.turnPrompts[0] != "finish this thought" {
 		t.Fatalf("enter on a peer draft submitted %v, want the peer's text", agent.turnPrompts)
 	}

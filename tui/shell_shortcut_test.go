@@ -103,20 +103,103 @@ func TestRunShellCmdInvokesAgent(t *testing.T) {
 	}
 }
 
-func TestShellResultReturnsToReady(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+// A finished command's output is the turn's content: the model reacts to it at
+// once instead of when the user next types.
+func TestShellResultStartsTurnOnOutput(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateShellExec
 	m.shellCommand = "echo hi"
 	m.shellGen = 1
 
-	updated, _ := m.Update(shellResultMsg{gen: 1, output: "hi\n"})
+	updated, cmd := m.Update(shellResultMsg{gen: 1, output: "hi\n"})
 	m = updated.(FSModel)
-	if m.state != stateReady {
-		t.Fatalf("expected stateReady after shell result, got %d", m.state)
-	}
 	if m.shellCommand != "" {
 		t.Errorf("shellCommand not cleared: %q", m.shellCommand)
+	}
+	if m.state != stateStreaming || m.cur().cancelTurn == nil {
+		t.Fatalf("expected the output to start a turn, got state %d", m.state)
+	}
+	execCmds(cmd)
+	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "" {
+		t.Errorf("turn prompts = %q, want one promptless turn", stub.turnPrompts)
+	}
+	if _, ok := m.cur().items[len(m.cur().items)-1].(*shellOutputItem); !ok {
+		t.Errorf("the turn echoed something after the output: %T", m.cur().items[len(m.cur().items)-1])
+	}
+}
+
+// Interrupting the turn a `!` started hands nothing back to the composer: the
+// prompt sent before the command is not what was stopped.
+func TestInterruptingShellTurnRestoresNothing(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	m.cur().lastSent = "refactor the parser"
+	m.state = stateShellExec
+	m.shellCommand = "go test ./..."
+	m.shellGen = 1
+
+	updated, _ := m.Update(shellResultMsg{gen: 1, output: "FAIL\n"})
+	m = updated.(FSModel)
+	if m.state != stateStreaming {
+		t.Fatalf("expected the output to start a turn, got state %d", m.state)
+	}
+	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = updated.(FSModel)
+	if m.state != stateReady {
+		t.Fatalf("esc should interrupt the turn, got state %d", m.state)
+	}
+	if got := m.textarea.Value(); got != "" {
+		t.Errorf("interrupt restored %q into the composer, want it left empty", got)
+	}
+}
+
+// Input queued while the command ran leads the turn: the queued message is the
+// prompt and the output sits just before it, one turn instead of two.
+func TestShellResultComposesQueuedInput(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	m.state = stateShellExec
+	m.shellCommand = "go test ./..."
+	m.shellGen = 1
+	m.cur().queued = []string{"fix whatever failed"}
+
+	updated, cmd := m.Update(shellResultMsg{gen: 1, output: "FAIL\n"})
+	m = updated.(FSModel)
+	execCmds(cmd)
+	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "fix whatever failed" {
+		t.Fatalf("turn prompts = %q, want the queued message as the one turn", stub.turnPrompts)
+	}
+	if len(m.cur().queued) != 0 {
+		t.Errorf("queue not drained: %q", m.cur().queued)
+	}
+}
+
+// A `!` typed in a child window records into the root conversation, so the
+// child gets no turn of its own; the output waits for the next prompt as before.
+func TestShellResultInChildWindowStartsNoTurn(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1)
+	m.state = stateShellExec
+	m.shellCommand = "git status"
+	m.shellGen = 1
+
+	updated, cmd := m.Update(shellResultMsg{gen: 1, output: "clean\n"})
+	m = updated.(FSModel)
+	execCmds(cmd)
+	if m.state != stateReady || m.cur().turnInFlight() {
+		t.Fatalf("child window should return to ready without a turn, got state %d", m.state)
+	}
+	if len(stub.turnPrompts) != 0 {
+		t.Errorf("root turn started from a child window: %q", stub.turnPrompts)
 	}
 }
 
@@ -162,19 +245,26 @@ func TestStaleShellResultNotMisroutedToNewCommand(t *testing.T) {
 	}
 }
 
+// An interrupted command records nothing, so nothing is sent: esc returns to
+// the prompt without a turn.
 func TestEscInterruptsShellExec(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 	m.state = stateShellExec
 	m.shellCommand = "sleep 100"
 	m.shellCancel = func() {}
 
-	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = updated.(FSModel)
 	if m.state != stateReady {
 		t.Fatalf("esc should interrupt shell exec back to ready, got %d", m.state)
 	}
 	if m.shellCancel != nil {
 		t.Errorf("shellCancel should be cleared after interrupt")
+	}
+	execCmds(cmd)
+	if len(stub.turnPrompts) != 0 {
+		t.Errorf("an interrupted command started a turn: %q", stub.turnPrompts)
 	}
 }
