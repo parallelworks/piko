@@ -10,4 +10,4 @@
 [90m  No, deny this command[m
 [90m  No, and provide feedback to the agent[m
 [90m  ↑/↓ navigate · enter select · esc deny[m
-[90m                                                                  me:test/model[m
+  [38;2;250;225;177mme:test/model[m

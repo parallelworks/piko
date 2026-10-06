@@ -257,6 +257,11 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch e := msg.(type) {
 	case tea.MouseClickMsg:
+		if m.mouseClicks && e.Mouse().Button == tea.MouseLeft {
+			if cmd, hit := m.splashClick(e.Mouse().X, e.Mouse().Y); hit {
+				return m, cmd
+			}
+		}
 		if m.mouseClicks && e.Mouse().Button == tea.MouseLeft && m.scrolledUp() && e.Mouse().Y == m.vp.Height() {
 			pad := m.jumpPillPad()
 			if x := e.Mouse().X; x >= pad && x < pad+lipgloss.Width(jumpPillLabel) {

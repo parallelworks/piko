@@ -347,25 +347,25 @@ func TestStatusLineShowsEffort(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 100, 30)
 
-	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "effort: high") {
-		t.Errorf("status line missing effort, got: %s", line)
+	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "me:test/model high") {
+		t.Errorf("status line missing effort beside the model, got: %s", line)
 	}
 
 	// The gateway may apply a translated level; the line shows the effective one.
 	agent.appliedEffort = "low"
-	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "effort: low") {
+	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "me:test/model low") {
 		t.Errorf("status line must show the applied level, got: %s", line)
 	}
 
 	agent.appliedEffort = ""
 	agent.effortInactive = true
-	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "effort: high (dropped)") {
+	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "me:test/model high (dropped)") {
 		t.Errorf("status line must mark a dropped effort, got: %s", line)
 	}
 
 	agent.effortInactive = false
 	agent.effort = ""
-	if line := ansi.Strip(m.statusLine()); strings.Contains(line, "effort:") {
+	if line := ansi.Strip(m.statusLine()); strings.Contains(line, "high") {
 		t.Errorf("default effort must stay off the status line, got: %s", line)
 	}
 }
@@ -379,7 +379,7 @@ func TestEffortWashCoversStatusLine(t *testing.T) {
 	footer, _ := m.footerView()
 	lines := strings.Split(strings.TrimRight(footer, "\n"), "\n")
 	last := lines[len(lines)-1]
-	if !strings.Contains(ansi.Strip(last), "effort: max") {
+	if !strings.Contains(ansi.Strip(last), "me:test/model max") {
 		t.Fatalf("status content lost under the wash, got: %q", ansi.Strip(last))
 	}
 	if !strings.Contains(last, "▀") {

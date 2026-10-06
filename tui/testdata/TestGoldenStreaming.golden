@@ -20,5 +20,5 @@ Looking at the loader
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ accept edits on (shift+tab to cycle)
-ctrl+c: stop · enter: queue a message                             me:test/model
+  ⏵⏵ accept edits on                      ctrl+c: stop · enter: queue a message
+  me:test/model

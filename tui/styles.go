@@ -33,7 +33,10 @@ var (
 
 	// Accent rule atop footer panels (settings, pickers) — matches the focused
 	// search-box border so the panel edge reads clearly against the transcript.
-	panelRuleStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
+	panelRuleStyle = accentStyle
+	accentStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
+
+	remoteControlStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
 
 	// Full-width bordered search input shared by the footer pickers. Focused shows
 	// an accent border matching the panel rule; blurred dims to signal that focus

@@ -1,10 +1,41 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/charmbracelet/x/ansi"
 )
+
+// SessionHeader heads a session with a prompt mark, the product, and where it runs.
+// The platform host sits beside the directory because nothing else on screen names
+// it, and a connection that never comes up should.
+func SessionHeader(version, workspace, host string) string {
+	title := "  " + accentStyle.Render(">_ ") + boldStyle.Render("Parallel Works Code") + dimStyle.Render(" ("+version+")")
+	place := homePath(workspace)
+	if host != "" {
+		place += " · " + host
+	}
+	return "\n" + title + "\n     " + dimStyle.Render(place)
+}
+
+// homePath abbreviates a path inside the home directory to ~, leaving any other
+// path, including a sibling that merely shares the home prefix, as it is.
+func homePath(path string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return path
+	}
+	rel, err := filepath.Rel(home, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return path
+	}
+	if rel == "." {
+		return "~"
+	}
+	return filepath.Join("~", rel)
+}
 
 func panelView(title, body, hint string, width int) string {
 	var b strings.Builder

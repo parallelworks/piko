@@ -20,5 +20,5 @@ Conversation compacted: 151 messages summarized.
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ accept edits on (shift+tab to cycle)
-? for shortcuts                                                   me:test/model
+  ⏵⏵ accept edits on (shift+tab to cycle)                       ? for shortcuts
+  me:test/model

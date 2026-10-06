@@ -20,5 +20,5 @@ Checking the loader for unhandled errors.
    ○ main
    ● audit config  idle
   ↓ for agents
-  ⏵⏵ accept edits on (shift+tab to cycle)
-? for shortcuts                                                   me:test/model
+  ⏵⏵ accept edits on (shift+tab to cycle)                       ? for shortcuts
+  me:test/model

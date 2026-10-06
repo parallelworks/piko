@@ -46,14 +46,47 @@ func (m FSModel) permissionLine() string {
 		indicator = perm
 		style = dimStyle
 	}
-	line := "  " + style.Render(indicator) + dimStyle.Render(" (shift+tab to cycle)")
-	if m.agent.RemoteControl() {
-		line += dimStyle.Render("  ·  remote control on")
-	}
+	mode := "  " + style.Render(indicator)
+	cycle := dimStyle.Render(" (shift+tab to cycle)")
+	var extras string
 	if m.copyNote != "" {
-		line += dimStyle.Render("  ·  " + m.copyNote)
+		extras = dimStyle.Render("  ·  " + m.copyNote)
 	}
-	return line
+	// The key hint rides on the right; narrowing drops the cycle hint before it, then it.
+	hint := m.statusHint()
+	for _, left := range []string{mode + cycle + extras, mode + extras} {
+		if hint == "" || lipgloss.Width(left)+2+lipgloss.Width(hint) <= m.lineW() {
+			return footerRow(left, statusBarStyle.Render(hint), m.lineW())
+		}
+	}
+	return truncateLine(mode+cycle+extras, m.lineW())
+}
+
+// footerMinLeft is the narrowest a cut left side is still worth showing beside the right.
+const footerMinLeft = 12
+
+// hintRowAbove reports whether a row above the status line is drawn to carry the key hint.
+func (m FSModel) hintRowAbove() bool {
+	return m.host.owner() == nil && (m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec)
+}
+
+// footerRow spreads left and right across one row; when both don't fit, left is cut so right stays whole.
+func footerRow(left, right string, width int) string {
+	rw := lipgloss.Width(right)
+	if rw == 0 {
+		return truncateLine(left, width)
+	}
+	if rw > width {
+		return truncateLine(right, width)
+	}
+	if room := width - rw - 2; lipgloss.Width(left) > room {
+		if room >= footerMinLeft {
+			left = truncateLine(left, room)
+		} else {
+			left = ""
+		}
+	}
+	return left + strings.Repeat(" ", width-lipgloss.Width(left)-rw) + right
 }
 
 // workingHint takes stopKey because a turn stops on ctrl+c and a child's delegated task on esc.
@@ -65,15 +98,12 @@ func (m FSModel) workingHint(stopKey string) string {
 }
 
 func (m FSModel) statusLine() string {
-	model := m.agent.Model()
-	allocation := m.agent.Allocation()
 	usage := m.agent.UsageStatusLine()
-
 	rightParts := []string{}
 	if usage != "0 tokens" {
 		rightParts = append(rightParts, usage)
 	}
-	if allocation != "" {
+	if allocation := m.agent.Allocation(); allocation != "" {
 		rightParts = append(rightParts, "alloc: "+allocation)
 	}
 	switch {
@@ -93,28 +123,47 @@ func (m FSModel) statusLine() string {
 			rightParts = append(rightParts, goal)
 		}
 	}
-	if effort, active := m.agent.EffectiveEffort(); effort != "" {
-		if active {
-			rightParts = append(rightParts, "effort: "+effort)
-		} else {
-			rightParts = append(rightParts, "effort: "+effort+" (dropped)")
+
+	// A key hint outranks the model when no row above can carry it.
+	left := m.footerPlace()
+	if hint := m.statusHint(); hint != "" && !m.hintRowAbove() {
+		left = statusBarStyle.Render(hint)
+	}
+	right := statusBarStyle.Render(strings.Join(rightParts, "  "))
+	if m.agent.RemoteControl() {
+		if len(rightParts) > 0 {
+			right += "  "
 		}
+		right += remoteControlStyle.Render("/rc")
 	}
-	if model != "" {
-		rightParts = append(rightParts, model)
-	}
-	right := strings.Join(rightParts, "  ")
-
-	left := m.statusHint()
-
 	// One row: the effort slider's curtain repaints this rune by rune, so a wrap would skew it.
-	gap := m.lineW() - lipgloss.Width(left) - lipgloss.Width(right)
-	if gap < 2 {
-		left = ""
-		right = truncateLine(right, m.lineW())
-		gap = m.lineW() - lipgloss.Width(right)
+	return footerRow(left, right, m.lineW())
+}
+
+// footerPlace is the model with its effort and the working directory.
+func (m FSModel) footerPlace() string {
+	modelInk, pathInk := lipgloss.Color("#fae1b1"), lipgloss.Color("#9ce1a1")
+	if !mdDark {
+		modelInk, pathInk = lipgloss.Color("#8a6a1f"), lipgloss.Color("#2e7d32")
 	}
-	return statusBarStyle.Render(left + strings.Repeat(" ", gap) + right)
+	model := m.agent.Model()
+	if effort, active := m.agent.EffectiveEffort(); effort != "" {
+		if !active {
+			effort += " (dropped)"
+		}
+		model = strings.TrimSpace(model + " " + effort)
+	}
+	var parts []string
+	if model != "" {
+		parts = append(parts, lipgloss.NewStyle().Foreground(modelInk).Render(model))
+	}
+	if m.workspace != "" {
+		parts = append(parts, lipgloss.NewStyle().Foreground(pathInk).Render(homePath(m.workspace)))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "  " + strings.Join(parts, dimStyle.Render(" · "))
 }
 
 func (m FSModel) statusHint() string {

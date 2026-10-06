@@ -20,5 +20,5 @@ Checking the loader for unhandled errors.
    ○ main
    ● audit config  ReadFile config.go
   ↓ for agents
-  ⏵⏵ accept edits on (shift+tab to cycle)
-esc: stop · enter: queue a message                                me:test/model
+  ⏵⏵ accept edits on (shift+tab to cycle)    esc: stop · enter: queue a message
+  me:test/model

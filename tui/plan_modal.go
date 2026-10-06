@@ -388,10 +388,7 @@ func planFileEdit(name, argsJSON string, isPlanFile func(string) bool) bool {
 // planPathHint renders a plan path on this machine: pathTail with the home
 // directory abbreviated, which is a claim only a local path can make.
 func planPathHint(path string, width int) string {
-	if home, err := os.UserHomeDir(); err == nil && home != "" && strings.HasPrefix(path, home) {
-		path = "~" + path[len(home):]
-	}
-	return pathTail(path, width)
+	return pathTail(homePath(path), width)
 }
 
 // pathTail fits a path into width, dropping the directory when it will not fit:

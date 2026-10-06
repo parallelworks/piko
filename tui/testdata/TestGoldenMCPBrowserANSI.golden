@@ -6,4 +6,4 @@
   linear [1;31m✗ connection refused[m
 
 [90m  ↑/↓ to navigate · Enter to open · Esc to close[m
-[90m                                                                  me:test/model[m
+  [38;2;250;225;177mme:test/model[m

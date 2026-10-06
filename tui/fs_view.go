@@ -25,6 +25,9 @@ func (m FSModel) View() tea.View {
 			content = sticky
 		}
 	}
+	if st, ok := m.splashStage(); ok {
+		content = m.splash.paint(content, st)
+	}
 	// relayout caches the footer each frame; render it here only for the first paint.
 	footer := m.footerCache
 	if footer == "" {
@@ -136,8 +139,8 @@ func (m FSModel) footerView() (string, int) {
 
 	switch {
 	case m.state == stateReady && isShellPrefix(m.textarea.Value()):
-		b.WriteString(shellHintLine() + "\n")
-	case m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec:
+		b.WriteString(footerRow(shellHintLine(), statusBarStyle.Render(m.statusHint()), m.lineW()) + "\n")
+	case m.hintRowAbove():
 		b.WriteString(m.permissionLine() + "\n")
 	}
 	b.WriteString(m.statusLineView())

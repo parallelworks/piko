@@ -21,4 +21,4 @@ Select a model  2 models · 2 providers
   claude-sonnet-5  me:anthropic/claude-sonnet-5
 
   type to filter · ↑/↓ move · enter select · ctrl+r refresh · esc close
-                                                                  me:test/model
+  me:test/model

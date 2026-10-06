@@ -13,6 +13,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -150,6 +151,8 @@ type FSModel struct {
 	initialPrompt string
 	// startup is what Init runs for a surface opened before the first frame: the model picker's fetch.
 	startup tea.Cmd
+
+	splash *splashState
 }
 
 type initialPromptMsg struct{}
@@ -208,6 +211,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		subBlocks:     map[string]*subagentItem{},
 		initialPrompt: cfg.InitialPrompt,
 		onDraft:       cfg.OnDraft,
+		splash:        &splashState{},
 	}
 	root := &agentSession{id: rootSessionID, name: "main", agent: cfg.Agent}
 	m.sessions = []*agentSession{root}
@@ -235,7 +239,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 }
 
 func (m FSModel) Init() tea.Cmd {
-	cmds := []tea.Cmd{textarea.Blink, fetchUsernameCmd(m.ctx, m.agent), m.startup}
+	cmds := []tea.Cmd{textarea.Blink, fetchUsernameCmd(m.ctx, m.agent), m.startup, tea.RequestBackgroundColor}
 	if m.agent.Model() != "" {
 		cmds = append(cmds, fetchModelMetadataCmd(m.ctx, m.client))
 	}
@@ -423,6 +427,17 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.reflowGen++
 		gen := m.reflowGen
 		return m, tea.Tick(reflowDebounce, func(time.Time) tea.Msg { return fsReflowMsg{gen: gen} })
+
+	case splashTickMsg:
+		return m.handleSplashTick(msg)
+
+	case tea.BackgroundColorMsg:
+		m.splash.bg = msg.Color
+		return m, nil
+
+	case tea.ColorProfileMsg:
+		m.splash.faint = msg.Profile < colorprofile.ANSI256
+		return m, nil
 
 	case fsReflowMsg:
 		if msg.gen == m.reflowGen {

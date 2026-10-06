@@ -32,7 +32,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/internal/templates"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
-	"github.com/parallelworks/core/internal/banner"
 	parallelworks "github.com/parallelworks/sdk/go/v7" //nolint:revive // needed for ChatMessage type
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
@@ -999,14 +998,9 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	// /clear. Hook startup notes and MCP connect results are transcript
 	// notices from the daemon's event feed now, not banner lines.
 	var bannerBuf bytes.Buffer
-	banner.Print(&bannerBuf, previewServiceName(), build.ReleaseVersion)
-	if hostLine := platformBanner(sdkClient.PlatformHost()); hostLine != "" {
-		fmt.Fprintln(&bannerBuf, hostLine)
-	}
-	if repoLine := gitRepoBanner(ctx, spec.workspace); repoLine != "" {
-		fmt.Fprintln(&bannerBuf, repoLine)
-	}
+	fmt.Fprintln(&bannerBuf, tui.SessionHeader(build.ReleaseVersion, spec.workspace, sdkClient.PlatformHost()))
 	if detail != nil && detail.WorkspaceUntrusted {
+		fmt.Fprintln(&bannerBuf)
 		// The trust prompt only ever runs where pw code launches, so the remedy
 		// differs for attach: the store lives on the resource.
 		if spec.remote {

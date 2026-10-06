@@ -20,5 +20,5 @@ I'll guard the parse and return the error.
    ⣾  Summarize Go files in cmd/dev  ReadFile main.go
    ⣾  Summarize Go files in cmd/cli  GrepSearch func
   ↓ for agents
-  ⏵⏵ accept edits on (shift+tab to cycle)
-? for shortcuts                                                   me:test/model
+  ⏵⏵ accept edits on (shift+tab to cycle)                       ? for shortcuts
+  me:test/model

@@ -114,41 +114,56 @@ func TestFSStatusLineShowsEffectiveToolMode(t *testing.T) {
 // losing its tail, so the line has to fit the terminal at every width.
 func TestFSStatusLineFitsEveryWidth(t *testing.T) {
 	for w := 0; w <= 120; w++ {
-		agent := &stubAgent{mode: "accept-edits", effort: "high", toolCallingMode: "emulated"}
-		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), w, 24)
+		agent := &stubAgent{mode: "accept-edits", effort: "high", toolCallingMode: "emulated", remoteControl: true}
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Workspace: "/ws/core"}), w, 24)
 
-		line := ansi.Strip(m.statusLine())
-		if strings.Contains(line, "\n") {
-			t.Fatalf("width %d: the status line must stay one row, got %q", w, line)
-		}
-		if got := lipgloss.Width(line); got > m.lineW() {
-			t.Fatalf("width %d: status line is %d wide, over the %d budget: %q", w, got, m.lineW(), line)
+		for name, line := range map[string]string{"status line": ansi.Strip(m.statusLine()), "permission row": ansi.Strip(m.permissionLine())} {
+			if strings.Contains(line, "\n") {
+				t.Fatalf("width %d: the %s must stay one row, got %q", w, name, line)
+			}
+			if got := lipgloss.Width(line); got > m.lineW() {
+				t.Fatalf("width %d: %s is %d wide, over the %d budget: %q", w, name, got, m.lineW(), line)
+			}
 		}
 	}
 }
 
-// Narrowing sheds the hint before the readout, which carries live state, and only
-// a readout left alone shows a truncation mark.
-func TestFSStatusLineShedsHintThenTruncates(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+func TestStatusLineEndsWithRemoteControl(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", remoteControl: true}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+	if line := ansi.Strip(m.statusLine()); !strings.HasSuffix(line, "/rc") {
+		t.Errorf("status line = %q, want /rc at its right end", line)
+	}
+	if row := ansi.Strip(m.permissionLine()); strings.Contains(row, "/rc") {
+		t.Errorf("permission row = %q, want /rc only on the status line", row)
+	}
+}
+
+// Narrowing sheds the cycle hint, then the key hint, before the mode, which carries live
+// state; the model row cuts its tail and shows it was cut.
+func TestFSFooterShedsHintsThenTruncates(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}, Workspace: "/ws/core"})
 
 	m = sizedFS(t, m, 80, 24)
-	if line := ansi.Strip(m.statusLine()); !strings.Contains(line, shortcutHint) {
-		t.Fatalf("a line with room to spare must keep the hint: %q", line)
+	if row := ansi.Strip(m.permissionLine()); !strings.Contains(row, "(shift+tab to cycle)") || !strings.Contains(row, shortcutHint) {
+		t.Fatalf("a row with room to spare must keep both hints: %q", row)
+	}
+
+	m = sizedFS(t, m, 40, 24)
+	row := ansi.Strip(m.permissionLine())
+	if strings.Contains(row, "(shift+tab to cycle)") || !strings.Contains(row, shortcutHint) {
+		t.Errorf("the cycle hint must give way before the key hint: %q", row)
 	}
 
 	m = sizedFS(t, m, 30, 24)
-	line := ansi.Strip(m.statusLine())
-	if strings.Contains(line, shortcutHint) {
-		t.Errorf("the hint must give way once it no longer fits: %q", line)
-	}
-	if !strings.Contains(line, "me:test/model") {
-		t.Errorf("the readout must survive the hint being dropped: %q", line)
+	row = ansi.Strip(m.permissionLine())
+	if strings.Contains(row, shortcutHint) || !strings.Contains(row, "accept edits on") {
+		t.Errorf("the key hint must give way before the mode: %q", row)
 	}
 
 	m = sizedFS(t, m, 10, 24)
 	if line := ansi.Strip(m.statusLine()); !strings.HasSuffix(line, "…") {
-		t.Errorf("a readout too wide even alone must show it was cut: %q", line)
+		t.Errorf("a model row too wide for the terminal must show it was cut: %q", line)
 	}
 }
 
@@ -1438,20 +1453,20 @@ func TestFSActivityLineForViewedSubagentTask(t *testing.T) {
 func TestFSStatusLineWhileViewedChildWorks(t *testing.T) {
 	m := viewedRunningChild(t)
 
-	if left := ansi.Strip(m.statusLine()); !strings.Contains(left, "esc: stop · enter: queue a message") {
-		t.Errorf("status line = %q, want the child's stop/queue hint", left)
+	if row := ansi.Strip(m.permissionLine()); !strings.Contains(row, "esc: stop · enter: queue a message") {
+		t.Errorf("permission row = %q, want the child's stop/queue hint", row)
 	}
 
 	m.cur().queued = []string{"also check the defaults"}
-	if left := ansi.Strip(m.statusLine()); !strings.Contains(left, "esc: stop · 1 queued · ↑: edit") {
-		t.Errorf("status line = %q, want the queued recall hint", left)
+	if row := ansi.Strip(m.permissionLine()); !strings.Contains(row, "esc: stop · 1 queued · ↑: edit") {
+		t.Errorf("permission row = %q, want the queued recall hint", row)
 	}
 
 	// A draft gives esc back to the two-press clear, so the hint must go too.
 	m.textarea.SetValue("wait")
-	left, stops := ansi.Strip(m.statusLine()), m.escStopsViewedChild()
-	if strings.Contains(left, "esc: stop") || stops {
-		t.Errorf("status line = %q (escStops=%v), want no stop hint while esc arms the clear", left, stops)
+	row, stops := ansi.Strip(m.permissionLine()), m.escStopsViewedChild()
+	if strings.Contains(row, "esc: stop") || stops {
+		t.Errorf("permission row = %q (escStops=%v), want no stop hint while esc arms the clear", row, stops)
 	}
 }
 
