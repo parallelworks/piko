@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
 )
 
 type RuleSource string
@@ -65,16 +66,22 @@ func ParseEntry(s string) (allowEntry, error) {
 	if s == "" {
 		return allowEntry{}, errors.New("empty allowlist entry")
 	}
+	tool := s
 	open := strings.IndexByte(s, '(')
+	if open >= 0 {
+		tool = strings.TrimSpace(s[:open])
+	}
+	if tool == "" {
+		return allowEntry{}, fmt.Errorf("malformed allowlist entry %q: empty tool name", s)
+	}
+	if strings.ContainsFunc(tool, unicode.IsSpace) {
+		return allowEntry{}, fmt.Errorf("malformed allowlist entry %q: tool name %q contains whitespace", s, tool)
+	}
 	if open < 0 {
 		return allowEntry{raw: s, tool: s, whole: true}, nil
 	}
 	if !strings.HasSuffix(s, ")") {
 		return allowEntry{}, fmt.Errorf("malformed allowlist entry %q: missing closing paren", s)
-	}
-	tool := strings.TrimSpace(s[:open])
-	if tool == "" {
-		return allowEntry{}, fmt.Errorf("malformed allowlist entry %q: empty tool name", s)
 	}
 	return allowEntry{raw: s, tool: tool, pattern: s[open+1 : len(s)-1]}, nil
 }

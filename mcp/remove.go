@@ -80,13 +80,21 @@ func runRemove(cmd *cobra.Command, name, scope, workspaceFlag string) error {
 		}
 	}
 
-	for _, e := range targets {
-		removed, err := settings.RemoveMCPServerAt(e.File, name)
+	// Resolved up front: the listing path skips the write-boundary check, and a
+	// refusal after an earlier file was edited would leave a partial removal.
+	paths := make([]string, len(targets))
+	for i, e := range targets {
+		if paths[i], err = scopePath(e.Scope, workspace); err != nil {
+			return err
+		}
+	}
+	for _, path := range paths {
+		removed, err := settings.RemoveMCPServerAt(path, name)
 		if err != nil {
 			return err
 		}
 		if removed {
-			fmt.Fprintf(cmd.OutOrStdout(), "Removed MCP server %q from %s\n", name, e.File)
+			fmt.Fprintf(cmd.OutOrStdout(), "Removed MCP server %q from %s\n", name, path)
 		}
 	}
 	return nil

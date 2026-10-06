@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -474,5 +475,185 @@ func TestWorkspaceDefinitionPathsDoesNotFollowExternalSkillFileSymlink(t *testin
 	files := WorkspaceDefinitionPaths(ws)
 	if len(files) != 1 || files[0] != link {
 		t.Fatalf("definition paths = %v, want the logical SKILL.md symlink marker only", files)
+	}
+}
+
+func addRule(rule string) func([]string) []string {
+	return func(rules []string) []string { return append(rules, rule) }
+}
+
+func TestProjectSettingsWritePath(t *testing.T) {
+	ws := t.TempDir()
+	if got, err := ProjectSettingsWritePath(ws, "settings.json"); err != nil || got != filepath.Join(ws, ".agents", "settings.json") {
+		t.Errorf("missing dir: got %s, %v", got, err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(ws, ".agents")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if _, err := ProjectSettingsWritePath(ws, "settings.local.json"); err == nil {
+		t.Error("a .agents symlink out of the workspace must be refused")
+	}
+	ws = t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, "config"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(ws, "config"), filepath.Join(ws, ".agents")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ProjectSettingsWritePath(ws, "settings.local.json"); err != nil {
+		t.Errorf("a .agents symlink inside the workspace was refused: %v", err)
+	}
+}
+
+func TestUpdateAllowRulesAt(t *testing.T) {
+	ws := t.TempDir()
+	path := filepath.Join(ws, ".agents", "settings.local.json")
+	type file struct {
+		Future      json.RawMessage `json:"future"`
+		MCPServers  json.RawMessage `json:"mcpServers"`
+		Permissions *struct {
+			Allow []string `json:"allow"`
+			Deny  []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	readFile := func() file {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f file
+		if err := json.Unmarshal(data, &f); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+
+	// Creates the file and its directory.
+	if err := updateAllowRulesAt(ws, path, addRule("Bash(git status:*)")); err != nil {
+		t.Fatal(err)
+	}
+	if f := readFile(); f.Permissions == nil || !slices.Equal(f.Permissions.Allow, []string{"Bash(git status:*)"}) {
+		t.Fatalf("file = %+v", f)
+	}
+
+	// Every other key, inside and outside the permissions block, survives.
+	data, err := json.MarshalIndent(map[string]any{
+		"future":      1,
+		"mcpServers":  map[string]any{"s": map[string]any{"command": "run", "experimental": true}},
+		"permissions": map[string]any{"allow": []string{"Bash(git status:*)"}, "deny": []string{"Bash(git push:*)"}},
+	}, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateAllowRulesAt(ws, path, addRule("Bash(go test:*)")); err != nil {
+		t.Fatal(err)
+	}
+	f := readFile()
+	if !slices.Equal(f.Permissions.Allow, []string{"Bash(git status:*)", "Bash(go test:*)"}) || !slices.Equal(f.Permissions.Deny, []string{"Bash(git push:*)"}) {
+		t.Errorf("permissions = %+v", f.Permissions)
+	}
+	if f.Future == nil || !strings.Contains(string(f.MCPServers), `"experimental"`) {
+		t.Errorf("other keys rewritten: future=%s mcpServers=%s", f.Future, f.MCPServers)
+	}
+
+	// An emptied list drops allow but keeps the block's other keys.
+	if err := updateAllowRulesAt(ws, path, func([]string) []string { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if f := readFile(); f.Permissions == nil || f.Permissions.Allow != nil || len(f.Permissions.Deny) != 1 {
+		t.Errorf("permissions after emptying allow = %+v", f.Permissions)
+	}
+
+	// An emptied block is dropped; an unchanged list writes nothing.
+	if err := os.WriteFile(path, []byte(`{"future":1,"permissions":{"allow":["Bash(x:*)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateAllowRulesAt(ws, path, func([]string) []string { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if f := readFile(); f.Permissions != nil || f.Future == nil {
+		t.Errorf("emptied block should be dropped: %+v", f)
+	}
+	before, _ := os.ReadFile(path)
+	if err := updateAllowRulesAt(ws, path, func(rules []string) []string { return rules }); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.ReadFile(path); string(after) != string(before) {
+		t.Error("a no-op mutate rewrote the file")
+	}
+
+	// A malformed file is refused rather than clobbered.
+	if err := os.WriteFile(path, []byte("{nope"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := updateAllowRulesAt(ws, path, addRule("x")); err == nil {
+		t.Error("expected parse error for malformed file")
+	}
+	if data, _ := os.ReadFile(path); string(data) != "{nope" {
+		t.Error("malformed file was clobbered")
+	}
+}
+
+// A settings file the trust digest skips must be neither read nor rewritten.
+func TestUpdateAllowRulesAtRefusesSymlinkedFile(t *testing.T) {
+	ws := t.TempDir()
+	target := filepath.Join(ws, "payload.json")
+	if err := os.WriteFile(target, []byte(`{"permissions":{"allow":["Bash(x:*)"]}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(ws, ".agents", "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	if err := updateAllowRulesAt(ws, link, addRule("Bash(y:*)")); err == nil {
+		t.Error("rewrote through a symlink")
+	}
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Error("the symlink was replaced")
+	}
+	if data, _ := os.ReadFile(target); strings.Contains(string(data), "Bash(y:*)") {
+		t.Error("the symlink target was rewritten")
+	}
+}
+
+// pw code's own write must not force a re-prompt, and must not approve content the user never saw.
+func TestSaveWorkspaceAllowRulesCarriesTrust(t *testing.T) {
+	xdgHome(t)
+	ws := t.TempDir()
+
+	if err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(git status:*)")); err != nil {
+		t.Fatal(err)
+	}
+	if !LoadCode().WorkspaceTrusted(ws) {
+		t.Fatal("a workspace with no other settings files must stay approved after pw code's own write")
+	}
+
+	// A hand-edited project file expires trust; the next write must not restore it.
+	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), []byte(`{"permissionMode":"bypass-permissions"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if LoadCode().WorkspaceTrusted(ws) {
+		t.Fatal("an edited settings file must expire trust")
+	}
+	if err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(go test:*)")); err != nil {
+		t.Fatal(err)
+	}
+	if LoadCode().WorkspaceTrustDecided(ws) {
+		t.Fatal("a write into an unapproved workspace must leave the decision to the launch prompt")
+	}
+
+	SaveWorkspaceSettingsTrust(ws, true)
+	if err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(go vet:*)")); err != nil {
+		t.Fatal(err)
+	}
+	if !LoadCode().WorkspaceTrusted(ws) {
+		t.Fatal("an approved workspace must stay approved with pw code's new content")
 	}
 }

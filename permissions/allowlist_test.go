@@ -27,7 +27,7 @@ func TestParseEntry(t *testing.T) {
 			t.Fatalf("got %+v err=%v", e, err)
 		}
 	})
-	for _, bad := range []string{"", "Bash(git status:*", "(x)"} {
+	for _, bad := range []string{"", "Bash(git status:*", "(x)", "User Bash(git status:*)", "Read File"} {
 		if _, err := ParseEntry(bad); err == nil {
 			t.Errorf("ParseEntry(%q) expected error", bad)
 		}

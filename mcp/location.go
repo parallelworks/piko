@@ -40,7 +40,11 @@ func locations(workspace string) ([]location, error) {
 	}, nil
 }
 
-// scopePath resolves a scope name to the file `add`/`remove` should write.
+func invalidScopeError(scope string) error {
+	return fmt.Errorf("invalid scope %q: expected user, project, agents, or local", scope)
+}
+
+// scopePath refuses a symlinked config directory, so read-only paths use locations instead.
 func scopePath(scope, workspace string) (string, error) {
 	switch scope {
 	case scopeUser:
@@ -48,11 +52,11 @@ func scopePath(scope, workspace string) (string, error) {
 	case scopeProject:
 		return filepath.Join(workspace, ".mcp.json"), nil
 	case scopeAgents:
-		return settings.ProjectSettingsPath(workspace, "settings.json"), nil
+		return settings.ProjectSettingsWritePath(workspace, "settings.json")
 	case scopeLocal:
-		return settings.ProjectSettingsPath(workspace, "settings.local.json"), nil
+		return settings.ProjectSettingsWritePath(workspace, "settings.local.json")
 	default:
-		return "", fmt.Errorf("invalid scope %q: expected user, project, agents, or local", scope)
+		return "", invalidScopeError(scope)
 	}
 }
 

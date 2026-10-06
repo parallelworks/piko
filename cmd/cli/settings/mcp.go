@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
@@ -25,16 +26,10 @@ func ReadWorkspaceSettingsFile(workspace, path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file", path)
 	}
-	resolved, err := filepath.EvalSymlinks(path)
+	// A symlinked config directory leaves the file itself regular; check the digest's boundary.
+	resolved, err := resolveWithinWorkspace(workspace, path)
 	if err != nil {
 		return nil, err
-	}
-	if resolved, err = filepath.Abs(resolved); err != nil {
-		return nil, err
-	}
-	// A symlinked config directory leaves the file itself regular; check the digest's boundary.
-	if !settingsPathWithin(workspaceTrustBoundary(workspace), resolved) {
-		return nil, fmt.Errorf("%s resolves outside %s", path, workspace)
 	}
 	resolvedInfo, err := os.Stat(resolved)
 	if err != nil {
@@ -83,63 +78,111 @@ func LoadMCPServersFrom(path string) (map[string]MCPServerConfig, error) {
 // file and parent directory as needed. Unknown top-level keys and sibling
 // server entries are preserved byte-for-byte via a raw-JSON overlay.
 func UpsertMCPServerAt(path, name string, cfg MCPServerConfig) error {
-	raw, servers, err := readRawSettings(path)
-	if err != nil {
-		return err
-	}
 	entry, err := json.Marshal(cfg)
 	if err != nil {
 		return err
 	}
-	servers[name] = entry
-	return writeRawSettings(path, raw, servers)
+	return updateRawSettings(path, os.ReadFile, func(raw map[string]json.RawMessage) (bool, error) {
+		var servers map[string]json.RawMessage
+		if err := rawKey(path, raw, "mcpServers", &servers); err != nil {
+			return false, err
+		}
+		if servers == nil {
+			servers = map[string]json.RawMessage{}
+		}
+		servers[name] = entry
+		return true, setRawKey(raw, "mcpServers", servers)
+	})
 }
 
 // RemoveMCPServerAt deletes mcpServers[name] from the file at path; removed is
 // false when the name isn't defined there. An emptied mcpServers key is dropped.
 func RemoveMCPServerAt(path, name string) (removed bool, err error) {
-	raw, servers, err := readRawSettings(path)
-	if err != nil {
-		return false, err
-	}
-	if _, ok := servers[name]; !ok {
-		return false, nil
-	}
-	delete(servers, name)
-	return true, writeRawSettings(path, raw, servers)
+	err = updateRawSettings(path, os.ReadFile, func(raw map[string]json.RawMessage) (bool, error) {
+		var servers map[string]json.RawMessage
+		if err := rawKey(path, raw, "mcpServers", &servers); err != nil {
+			return false, err
+		}
+		if _, ok := servers[name]; !ok {
+			return false, nil
+		}
+		delete(servers, name)
+		removed = true
+		if len(servers) == 0 {
+			delete(raw, "mcpServers")
+			return true, nil
+		}
+		return true, setRawKey(raw, "mcpServers", servers)
+	})
+	return removed, err
 }
 
-func readRawSettings(path string) (raw, servers map[string]json.RawMessage, err error) {
-	raw = map[string]json.RawMessage{}
-	if data, rerr := os.ReadFile(path); rerr == nil {
+func updateAllowRulesAt(workspace, path string, mutate func(rules []string) []string) error {
+	read := func(p string) ([]byte, error) { return ReadWorkspaceSettingsFile(workspace, p) }
+	return updateRawSettings(path, read, func(raw map[string]json.RawMessage) (bool, error) {
+		var perms map[string]json.RawMessage
+		var rules []string
+		if err := rawKey(path, raw, "permissions", &perms); err != nil {
+			return false, err
+		}
+		if err := rawKey(path, perms, "allow", &rules); err != nil {
+			return false, err
+		}
+		updated := mutate(slices.Clone(rules))
+		if slices.Equal(rules, updated) {
+			return false, nil
+		}
+		if perms == nil {
+			perms = map[string]json.RawMessage{}
+		}
+		if len(updated) == 0 {
+			delete(perms, "allow")
+		} else if err := setRawKey(perms, "allow", updated); err != nil {
+			return false, err
+		}
+		if len(perms) == 0 {
+			delete(raw, "permissions")
+			return true, nil
+		}
+		return true, setRawKey(raw, "permissions", perms)
+	})
+}
+
+func rawKey(path string, raw map[string]json.RawMessage, key string, v any) error {
+	if existing, ok := raw[key]; ok {
+		if err := json.Unmarshal(existing, v); err != nil {
+			return fmt.Errorf("parsing %s in %s: %w", key, path, err)
+		}
+	}
+	return nil
+}
+
+func setRawKey(raw map[string]json.RawMessage, key string, v any) error {
+	entry, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	raw[key] = entry
+	return nil
+}
+
+// updateRawSettings writes only when mutate reports a change; keys mutate leaves alone survive byte for byte.
+func updateRawSettings(path string, read func(string) ([]byte, error), mutate func(raw map[string]json.RawMessage) (bool, error)) error {
+	raw := map[string]json.RawMessage{}
+	if data, err := read(path); err == nil {
 		if err := json.Unmarshal(data, &raw); err != nil {
-			return nil, nil, fmt.Errorf("parsing %s: %w", path, err)
+			return fmt.Errorf("parsing %s: %w", path, err)
 		}
 		// A file containing JSON `null` unmarshals the map to nil.
 		if raw == nil {
 			raw = map[string]json.RawMessage{}
 		}
-	} else if !os.IsNotExist(rerr) {
-		return nil, nil, rerr
+	} else if !os.IsNotExist(err) {
+		return err
 	}
-	servers = map[string]json.RawMessage{}
-	if existing, ok := raw["mcpServers"]; ok {
-		if err := json.Unmarshal(existing, &servers); err != nil {
-			return nil, nil, fmt.Errorf("parsing mcpServers in %s: %w", path, err)
-		}
-	}
-	return raw, servers, nil
-}
-
-func writeRawSettings(path string, raw, servers map[string]json.RawMessage) error {
-	if len(servers) == 0 {
-		delete(raw, "mcpServers")
-	} else {
-		entry, err := json.Marshal(servers)
-		if err != nil {
-			return err
-		}
-		raw["mcpServers"] = entry
+	changed, err := mutate(raw)
+	if err != nil || !changed {
+		return err
 	}
 	data, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
@@ -171,6 +214,46 @@ func privateSettingsFile(path string) bool {
 
 func ProjectSettingsPath(workspace, name string) string {
 	return filepath.Join(workspace, ".agents", name)
+}
+
+// A config directory symlinked past the trust boundary would aim pw code's own writes anywhere on the host.
+func ProjectSettingsWritePath(workspace, name string) (string, error) {
+	path := ProjectSettingsPath(workspace, name)
+	if _, err := resolveWithinWorkspace(workspace, filepath.Dir(path)); err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	return path, nil
+}
+
+func resolveWithinWorkspace(workspace, path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if resolved, err = filepath.Abs(resolved); err != nil {
+		return "", err
+	}
+	if !settingsPathWithin(workspaceTrustBoundary(workspace), resolved) {
+		return "", fmt.Errorf("%s resolves to %s, outside %s", path, resolved, workspace)
+	}
+	return resolved, nil
+}
+
+// Trust carries forward only when the user had approved the workspace or nothing was there to approve.
+func SaveWorkspaceAllowRules(workspace, name string, mutate func(rules []string) []string) error {
+	path, err := ProjectSettingsWritePath(workspace, name)
+	if err != nil {
+		return err
+	}
+	files := WorkspaceSettingsPaths(workspace)
+	trusted := len(files) == 0 || LoadCode().WorkspaceSettingsTrust[workspaceSettingsDigest(workspace, files)]
+	if err := updateAllowRulesAt(workspace, path, mutate); err != nil {
+		return err
+	}
+	if trusted {
+		SaveWorkspaceSettingsTrust(workspace, true)
+	}
+	return nil
 }
 
 // WorkspaceSettingsPaths returns the workspace-authored files that configure

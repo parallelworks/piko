@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -252,27 +253,32 @@ func SaveLastReduceMotion(enabled bool) {
 	settings.SaveCodeReduceMotion(enabled)
 }
 
-// AddSavedAllowRule appends an allow rule to the user-level settings file.
-func AddSavedAllowRule(rule string) {
-	saved := settings.LoadCode().AllowRules()
-	if slices.Contains(saved, rule) {
-		return
+// A --allowedTools rule has no file, so a cli source is a no-op here.
+func updateSavedAllowRules(ctx context.Context, workspace string, source permissions.RuleSource, mutate func(rules []string) []string) error {
+	switch source {
+	case permissions.SourceUser:
+		saved := settings.LoadCode().AllowRules()
+		if updated := mutate(slices.Clone(saved)); !slices.Equal(saved, updated) {
+			settings.SaveCodeAllowRules(updated)
+		}
+	case permissions.SourceProject:
+		return settings.SaveWorkspaceAllowRules(workspace, "settings.json", mutate)
+	case permissions.SourceLocal:
+		if err := settings.SaveWorkspaceAllowRules(workspace, "settings.local.json", mutate); err != nil {
+			return err
+		}
+		settings.IgnoreLocalSettings(ctx, workspace)
 	}
-	settings.SaveCodeAllowRules(append(saved, rule))
+	return nil
 }
 
-// RemoveSavedAllowRule drops an allow rule from the user-level settings file.
-// Rules that came from the --allowedTools flag are not stored there, so
-// removing them only lasts for the session.
-func RemoveSavedAllowRule(rule string) {
-	saved := settings.LoadCode().AllowRules()
-	// The session holds the sanitized text, so a file rule with a stripped character must match too.
-	filtered := slices.DeleteFunc(slices.Clone(saved), func(s string) bool {
-		return s == rule || sanitizeMetadataText(s) == rule
-	})
-	if len(filtered) != len(saved) {
-		settings.SaveCodeAllowRules(filtered)
-	}
+// The session holds the sanitized text, so a file rule with a stripped character must match too.
+func sameAllowRule(rule string) func(string) bool {
+	return func(s string) bool { return s == rule || sanitizeMetadataText(s) == rule }
+}
+
+func removeAllowRule(rule string) func([]string) []string {
+	return func(rules []string) []string { return slices.DeleteFunc(rules, sameAllowRule(rule)) }
 }
 
 // SavedTrustedSkills returns persisted trust decisions as canonical dir → hash.

@@ -32,9 +32,26 @@ func newPermissionsTestAgent(t *testing.T) *Agent {
 	setTestHome(t)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	return NewAgent(AgentConfig{
+		Workspace:  t.TempDir(),
 		Mode:       permissions.ModeAcceptEdits,
 		AllowRules: []permissions.Rule{{Raw: "Bash(git status:*)", Source: permissions.SourceCLI}},
 	})
+}
+
+func fileAllowRules(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s settings.CodeSettings
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s.AllowRules()
 }
 
 func TestHandleSlashCommandExplainsInvalidSkill(t *testing.T) {
@@ -409,7 +426,7 @@ func TestHandlePermissionsListsEachRuleOnce(t *testing.T) {
 		[]string{"Bash(curl:*)", "Bash(shared:*)"},
 		[]string{"Bash(shared:*)", "Bash(make:*)"})
 	// An add lands at the end of the engine's list, so grouping must not trust read order.
-	if err := agent.AddAllowedRule("Bash(ls:*)"); err != nil {
+	if err := agent.AddAllowedRule(t.Context(), "Bash(ls:*)", permissions.SourceUser); err != nil {
 		t.Fatal(err)
 	}
 
@@ -441,10 +458,15 @@ func TestHandlePermissionsListsEachRuleOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, "Bash(shared:*)") || !strings.Contains(out, "settings.json") || !strings.Contains(out, "settings.local.json") {
-		t.Errorf("removing it must report both files that bring it back: %q", out)
+		t.Errorf("removing it must name both files it was deleted from: %q", out)
 	}
 	if got := rawAllowRules(agent); slices.Contains(got, "Bash(shared:*)") {
 		t.Errorf("every copy must leave the session: %v", got)
+	}
+	for _, name := range []string{"settings.json", "settings.local.json"} {
+		if got := fileAllowRules(t, settings.ProjectSettingsPath(agent.workspace, name)); slices.Contains(got, "Bash(shared:*)") {
+			t.Errorf("%s still holds the rule: %v", name, got)
+		}
 	}
 }
 
@@ -475,8 +497,11 @@ func TestHandlePermissionsFromASubagentUsesTheSession(t *testing.T) {
 	if !strings.Contains(out, "Added") {
 		t.Fatalf("unexpected add output: %q", out)
 	}
-	if saved := settings.LoadCode().AllowRules(); !slices.Contains(saved, "Bash(ls:*)") {
-		t.Errorf("an add that reports success must have persisted: %v", saved)
+	if saved := fileAllowRules(t, settings.ProjectSettingsPath(root.workspace, "settings.local.json")); !slices.Contains(saved, "Bash(ls:*)") {
+		t.Errorf("an add that reports success must have persisted to the session's workspace: %v", saved)
+	}
+	if _, err := os.Lstat(settings.ProjectSettingsPath(child.workspace, "settings.local.json")); err == nil {
+		t.Error("the child's workspace must not gain a settings file")
 	}
 	if got := rawAllowRules(root); !slices.Contains(got, "Bash(ls:*)") {
 		t.Errorf("the session should hold the rule: %v", got)
@@ -493,44 +518,115 @@ func TestHandlePermissionsFromASubagentUsesTheSession(t *testing.T) {
 	}
 }
 
-// Reporting a permanent user deletion as session-only says a rule is safe when it is gone.
-func TestHandlePermissionsRemovalReportsWhatBringsItBack(t *testing.T) {
-	agent := newScopedPermissionsAgent(t, []string{"Bash(both:*)", "Bash(curl:*)"}, nil)
-	if err := agent.AddAllowedRule("Bash(both:*)"); err == nil {
-		t.Fatal("a rule already at project scope cannot be added again")
+// A project copy of a local rule is what a team commit wants; a second copy in the same file is a plain no-op.
+func TestHandlePermissionsAddKeepsACopyPerScope(t *testing.T) {
+	agent := newScopedPermissionsAgent(t, nil, []string{"Bash(curl:*)"})
+	if _, err := handlePermissions(t.Context(), agent, "add project Bash(curl:*)"); err != nil {
+		t.Fatal(err)
 	}
-	settings.SaveCodeAllowRules([]string{"Bash(both:*)"})
-	agent.engine.SetAllowlist(permissions.NewAllowlistRules(
-		append([]permissions.Rule{{Raw: "Bash(both:*)", Source: permissions.SourceUser}}, agent.AllowRules()...)))
+	for _, name := range []string{"settings.json", "settings.local.json"} {
+		if got := fileAllowRules(t, settings.ProjectSettingsPath(agent.workspace, name)); !slices.Equal(got, []string{"Bash(curl:*)"}) {
+			t.Errorf("%s = %v, want the rule", name, got)
+		}
+	}
+	for _, source := range []permissions.RuleSource{permissions.SourceProject, permissions.SourceLocal} {
+		if !slices.Contains(agent.AllowRules(), permissions.Rule{Raw: "Bash(curl:*)", Source: source}) {
+			t.Errorf("the session lacks the %s copy: %v", source, agent.AllowRules())
+		}
+	}
+	out, err := handlePermissions(t.Context(), agent, "add project Bash(curl:*)")
+	if err != nil || !strings.HasPrefix(out, "Added allow rule to project (") {
+		t.Errorf("re-adding to the same file reads as a plain add: %q, %v", out, err)
+	}
+	if got := fileAllowRules(t, settings.ProjectSettingsPath(agent.workspace, "settings.json")); !slices.Equal(got, []string{"Bash(curl:*)"}) {
+		t.Errorf("the file must hold one copy: %v", got)
+	}
+	if n := len(slices.DeleteFunc(agent.AllowRules(), func(r permissions.Rule) bool { return r.Raw != "Bash(curl:*)" })); n != 2 {
+		t.Errorf("the session must hold one copy per scope, got %d", n)
+	}
+}
+
+// A remove that leaves a copy in some file says a rule is gone when it is not.
+func TestHandlePermissionsRemovalDeletesEveryCopy(t *testing.T) {
+	agent := newScopedPermissionsAgent(t, []string{"Bash(both:*)", "Bash(curl:*)"}, nil)
+	if err := agent.AddAllowedRule(t.Context(), "Bash(both:*)", permissions.SourceUser); err != nil {
+		t.Fatal(err)
+	}
 
 	out, err := handlePermissions(t.Context(), agent, "remove Bash(both:*)")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(out, "Removed allow rule: Bash(both:*)") || !strings.Contains(out, "Still defined in project") {
-		t.Errorf("a user rule is deleted for good and the project copy returns: %q", out)
+	if !strings.HasPrefix(out, "Removed allow rule: Bash(both:*)") || !strings.Contains(out, "user (") || !strings.Contains(out, "project (") {
+		t.Errorf("the message must name both files: %q", out)
 	}
 	if saved := settings.LoadCode().AllowRules(); slices.Contains(saved, "Bash(both:*)") {
 		t.Errorf("the user copy should be gone from disk: %v", saved)
 	}
-
-	if out, err = handlePermissions(t.Context(), agent, "remove Bash(curl:*)"); err != nil {
-		t.Fatal(err)
+	if saved := fileAllowRules(t, settings.ProjectSettingsPath(agent.workspace, "settings.json")); !slices.Equal(saved, []string{"Bash(curl:*)"}) {
+		t.Errorf("the project file should keep only the other rule: %v", saved)
 	}
-	if !strings.HasPrefix(out, "Removed allow rule for this session:") || !strings.Contains(out, "Still defined in project") {
-		t.Errorf("a project-only rule leaves for the session only: %q", out)
+	if !settings.LoadCode().WorkspaceTrusted(agent.workspace) {
+		t.Error("pw code's own edit must not expire the workspace approval")
 	}
 
 	if out, err = handlePermissions(t.Context(), agent, "remove Bash(git status:*)"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(out, "Removed allow rule for this session:") || !strings.Contains(out, "--allowedTools") {
+	if !strings.HasPrefix(out, "Removed allow rule: Bash(git status:*)") || !strings.Contains(out, "this session only") {
 		t.Errorf("a flag rule needs the flag again, not an edit: %q", out)
+	}
+}
+
+// A file that refuses the delete keeps its copy, or the session claims a removal the next one undoes.
+func TestRemoveAllowedRuleKeepsTheCopyAFileRefused(t *testing.T) {
+	agent := newScopedPermissionsAgent(t, []string{"Bash(both:*)"}, nil)
+	if err := agent.AddAllowedRule(t.Context(), "Bash(both:*)", permissions.SourceUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settings.ProjectSettingsPath(agent.workspace, "settings.json"), []byte("{nope"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := handlePermissions(t.Context(), agent, "remove Bash(both:*)")
+	if err == nil {
+		t.Fatal("the malformed project file must surface")
+	}
+	if !strings.Contains(err.Error(), "already deleted from user (") {
+		t.Errorf("the error must name the copy that is gone: %v", err)
+	}
+	if saved := settings.LoadCode().AllowRules(); slices.Contains(saved, "Bash(both:*)") {
+		t.Errorf("the user copy should be gone from disk: %v", saved)
+	}
+	got := agent.AllowRules()
+	if !slices.Contains(got, permissions.Rule{Raw: "Bash(both:*)", Source: permissions.SourceProject}) ||
+		slices.Contains(got, permissions.Rule{Raw: "Bash(both:*)", Source: permissions.SourceUser}) {
+		t.Errorf("the session must match the files: %v", got)
+	}
+}
+
+func TestHandlePermissionsAddIntoUnapprovedWorkspaceSaysSo(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	writeJSON(t, settings.ProjectSettingsPath(agent.workspace, "settings.json"), map[string]any{"permissionMode": "bypass-permissions"})
+
+	out, err := handlePermissions(t.Context(), agent, "add Bash(go test:*)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "not approved yet") {
+		t.Errorf("the add must say the rule waits on the launch prompt: %q", out)
+	}
+	if settings.LoadCode().WorkspaceTrustDecided(agent.workspace) {
+		t.Error("pw code's write must not approve a file the user never saw")
+	}
+	if got := LoadAllowRules(agent.workspace); len(got) != 0 {
+		t.Errorf("an unapproved workspace's rules must not load: %v", got)
 	}
 }
 
 func TestHandlePermissionsListAddRemove(t *testing.T) {
 	agent := newPermissionsTestAgent(t)
+	localFile := settings.ProjectSettingsPath(agent.workspace, "settings.local.json")
 
 	out, err := handlePermissions(t.Context(), agent, "")
 	if err != nil {
@@ -540,30 +636,45 @@ func TestHandlePermissionsListAddRemove(t *testing.T) {
 		t.Fatalf("list missing the startup rule or its source:\n%s", out)
 	}
 
+	// The default scope is the workspace's local file.
 	if out, err = handlePermissions(t.Context(), agent, "add Bash(go test:*)"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Added") {
+	if !strings.Contains(out, "Added allow rule to local (") || strings.Contains(out, "not approved") {
 		t.Fatalf("unexpected add output: %q", out)
 	}
 	if got := rawAllowRules(agent); !slices.Contains(got, "Bash(go test:*)") {
 		t.Fatalf("rule not applied to session: %v", got)
 	}
-	if saved := settings.LoadCode().AllowRules(); !slices.Contains(saved, "Bash(go test:*)") {
-		t.Fatalf("rule not persisted to user settings: %v", saved)
+	if !slices.Contains(fileAllowRules(t, localFile), "Bash(go test:*)") || slices.Contains(settings.LoadCode().AllowRules(), "Bash(go test:*)") {
+		t.Fatalf("default add must land in the local file only: local=%v user=%v", fileAllowRules(t, localFile), settings.LoadCode().AllowRules())
 	}
 	if d := agent.engine.Decide("Bash", json.RawMessage(`{"command":"go test ./..."}`)); !d.Allow || d.NeedsConfirm {
 		t.Fatalf("added rule does not pre-approve live decisions: %+v", d)
 	}
 
-	if out, _ = handlePermissions(t.Context(), agent, "add Bash(go test:*)"); !strings.Contains(out, "already") {
-		t.Fatalf("duplicate add not rejected: %q", out)
+	if out, err = handlePermissions(t.Context(), agent, "add user Bash(go vet:*)"); err != nil {
+		t.Fatal(err)
 	}
-	if out, _ = handlePermissions(t.Context(), agent, "add Bash(broken"); !strings.Contains(out, "malformed") {
-		t.Fatalf("malformed rule not rejected: %q", out)
+	if !strings.Contains(out, "Added allow rule to user (") || !slices.Contains(settings.LoadCode().AllowRules(), "Bash(go vet:*)") || slices.Contains(fileAllowRules(t, localFile), "Bash(go vet:*)") {
+		t.Fatalf("user-scoped add must land in the user file only: %q local=%v user=%v", out, fileAllowRules(t, localFile), settings.LoadCode().AllowRules())
 	}
 
-	if out, err = handlePermissions(t.Context(), agent, "remove 1"); err != nil {
+	if out, err = handlePermissions(t.Context(), agent, "add Bash(go test:*)"); err != nil || !strings.HasPrefix(out, "Added allow rule to local (") {
+		t.Fatalf("re-adding a rule already in the file reads as a plain add: %q, %v", out, err)
+	}
+	if got := fileAllowRules(t, localFile); !slices.Equal(got, []string{"Bash(go test:*)"}) {
+		t.Fatalf("the file must hold one copy: %v", got)
+	}
+	if _, err := handlePermissions(t.Context(), agent, "add Bash(broken"); err == nil || !strings.Contains(err.Error(), "malformed") {
+		t.Fatalf("malformed rule not rejected: %v", err)
+	}
+	if out, _ = handlePermissions(t.Context(), agent, "add user"); out != permissionsUsage {
+		t.Fatalf("a scope with no rule must print usage: %q", out)
+	}
+
+	// Listed as user, local, then cli, so go vet is 1 and go test is 2.
+	if out, err = handlePermissions(t.Context(), agent, "remove 2"); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out, "Removed allow rule: Bash(go test:*)") {
@@ -572,8 +683,15 @@ func TestHandlePermissionsListAddRemove(t *testing.T) {
 	if got := rawAllowRules(agent); slices.Contains(got, "Bash(go test:*)") {
 		t.Fatalf("rule still in session after remove: %v", got)
 	}
-	if saved := settings.LoadCode().AllowRules(); slices.Contains(saved, "Bash(go test:*)") {
+	if saved := fileAllowRules(t, localFile); slices.Contains(saved, "Bash(go test:*)") {
 		t.Fatalf("rule still persisted after remove: %v", saved)
+	}
+
+	if out, err = handlePermissions(t.Context(), agent, "remove Bash(go vet:*)"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Removed allow rule: Bash(go vet:*)") || slices.Contains(settings.LoadCode().AllowRules(), "Bash(go vet:*)") {
+		t.Fatalf("user rule not removed from the user file: %q %v", out, settings.LoadCode().AllowRules())
 	}
 
 	if out, _ = handlePermissions(t.Context(), agent, "remove 9"); !strings.Contains(out, "No rule number 9") {
@@ -583,7 +701,7 @@ func TestHandlePermissionsListAddRemove(t *testing.T) {
 	if out, err = handlePermissions(t.Context(), agent, "remove Bash(git status:*)"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Removed allow rule for this session") || !strings.Contains(out, "pass the flag again") || len(rawAllowRules(agent)) != 0 {
+	if !strings.Contains(out, "this session only") || len(rawAllowRules(agent)) != 0 {
 		t.Fatalf("flag-sourced rule not removed for session, or removal reported as permanent: %q %v", out, rawAllowRules(agent))
 	}
 

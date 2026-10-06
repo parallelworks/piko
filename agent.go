@@ -2973,43 +2973,59 @@ func (a *Agent) UntrustCommand(name string) (CustomCommand, error) {
 	return cmd, nil
 }
 
-// AddAllowedRule applies an allow rule to the session and persists it to user
-// settings.
-func (a *Agent) AddAllowedRule(rule string) error {
+// AddAllowedRule writes the file first, so a refused write leaves the session unchanged.
+func (a *Agent) AddAllowedRule(ctx context.Context, rule string, source permissions.RuleSource) error {
 	rule = strings.TrimSpace(rule)
 	if _, err := permissions.ParseEntry(rule); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errInvalidRequest, err)
 	}
+	if a.depth == 0 {
+		if err := updateSavedAllowRules(ctx, a.workspace, source, func(saved []string) []string {
+			if slices.ContainsFunc(saved, sameAllowRule(rule)) {
+				return saved
+			}
+			return append(saved, rule)
+		}); err != nil {
+			return err
+		}
+	}
+	// Each scope keeps its own copy; only the same scope dedupes.
+	added := permissions.Rule{Raw: rule, Source: source}
 	rules := a.AllowRules()
-	if slices.ContainsFunc(rules, func(r permissions.Rule) bool { return r.Raw == rule }) {
-		return fmt.Errorf("rule already in the allowlist: %s", rule)
+	if slices.Contains(rules, added) {
+		return nil
 	}
-	a.engine.SetAllowlist(permissions.NewAllowlistRules(append(rules, permissions.Rule{Raw: rule, Source: permissions.SourceUser})))
-	a.persistGlobal(func() { AddSavedAllowRule(rule) })
+	a.engine.SetAllowlist(permissions.NewAllowlistRules(append(rules, added)))
 	a.notifyConfigChange("allowlist", "permissions.allow", "", rule)
 	return nil
 }
 
-// RemoveAllowedRule returns the sources the rule was removed from; none when it was absent.
-func (a *Agent) RemoveAllowedRule(rule string) []permissions.RuleSource {
-	var removed []permissions.RuleSource
-	var kept []permissions.Rule
+// RemoveAllowedRule returns the sources the rule left; a file that refuses the write keeps its session copy.
+func (a *Agent) RemoveAllowedRule(ctx context.Context, rule string) ([]permissions.RuleSource, error) {
+	var sources []permissions.RuleSource
 	for _, r := range a.AllowRules() {
-		if r.Raw != rule {
-			kept = append(kept, r)
-			continue
-		}
-		if !slices.Contains(removed, r.Source) {
-			removed = append(removed, r.Source)
+		if r.Raw == rule && !slices.Contains(sources, r.Source) {
+			sources = append(sources, r.Source)
 		}
 	}
-	if len(removed) == 0 {
-		return nil
+	var removed []permissions.RuleSource
+	var errs []error
+	for _, source := range sources {
+		if a.depth == 0 {
+			if err := updateSavedAllowRules(ctx, a.workspace, source, removeAllowRule(rule)); err != nil {
+				errs = append(errs, err)
+				continue
+			}
+		}
+		removed = append(removed, source)
 	}
-	a.engine.SetAllowlist(permissions.NewAllowlistRules(kept))
-	a.persistGlobal(func() { RemoveSavedAllowRule(rule) })
-	a.notifyConfigChange("allowlist", "permissions.allow", rule, "")
-	return removed
+	if len(removed) > 0 {
+		a.engine.SetAllowlist(permissions.NewAllowlistRules(slices.DeleteFunc(a.AllowRules(), func(r permissions.Rule) bool {
+			return r.Raw == rule && slices.Contains(removed, r.Source)
+		})))
+		a.notifyConfigChange("allowlist", "permissions.allow", rule, "")
+	}
+	return removed, errors.Join(errs...)
 }
 
 // AttributionEnabled reports whether pw code appends its co-authored-by trailer.

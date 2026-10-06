@@ -3,6 +3,7 @@ package mcp
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/charmbracelet/huh"
@@ -23,13 +24,15 @@ func runAddWizard(opts *addOptions, workspace string) error {
 	}
 
 	if opts.scope == "" {
-		scopes := make([]huh.Option[string], 0, 4)
+		// Labels come from the read-side list; the write refusal fires once a scope is chosen.
+		locs, err := locations(workspace)
+		if err != nil {
+			return err
+		}
+		scopes := make([]huh.Option[string], 0, len(locs))
 		for _, s := range []string{scopeLocal, scopeUser, scopeProject, scopeAgents} {
-			path, err := scopePath(s, workspace)
-			if err != nil {
-				return err
-			}
-			scopes = append(scopes, huh.NewOption(fmt.Sprintf("%s (%s)", s, path), s))
+			i := slices.IndexFunc(locs, func(l location) bool { return l.Scope == s })
+			scopes = append(scopes, huh.NewOption(fmt.Sprintf("%s (%s)", s, locs[i].Path), s))
 		}
 		if err := promptErr(huh.NewSelect[string]().
 			Title("Config file").

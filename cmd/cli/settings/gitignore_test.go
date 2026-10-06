@@ -1,0 +1,113 @@
+package settings
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+// isolatedGitHome points git's global config and default excludes file into a temp dir.
+func isolatedGitHome(t *testing.T) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	return home
+}
+
+func gitRepo(t *testing.T) string {
+	t.Helper()
+	workspace := t.TempDir()
+	git(t, workspace, "init", "-q")
+	return workspace
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func localSettingsIgnored(t *testing.T, workspace string) bool {
+	t.Helper()
+	err := exec.CommandContext(t.Context(), "git", "-C", workspace, "check-ignore", "-q", "--", ".agents/settings.local.json").Run()
+	return err == nil
+}
+
+func TestIgnoreLocalSettingsWritesTheDefaultExcludesFile(t *testing.T) {
+	home := isolatedGitHome(t)
+	workspace := gitRepo(t)
+
+	IgnoreLocalSettings(t.Context(), workspace)
+	IgnoreLocalSettings(t.Context(), workspace)
+
+	excludes := filepath.Join(home, "xdg", "git", "ignore")
+	data, err := os.ReadFile(excludes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), localSettingsIgnoreRule+"\n"; got != want {
+		t.Fatalf("excludes file = %q, want %q", got, want)
+	}
+	if !localSettingsIgnored(t, workspace) {
+		t.Fatal("git still does not ignore the local settings file")
+	}
+}
+
+func TestIgnoreLocalSettingsAppendsToCoreExcludesfile(t *testing.T) {
+	home := isolatedGitHome(t)
+	workspace := gitRepo(t)
+	excludes := filepath.Join(home, "ignore")
+	if err := os.WriteFile(excludes, []byte("*.log"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, workspace, "config", "--global", "core.excludesfile", "~/ignore")
+
+	IgnoreLocalSettings(t.Context(), workspace)
+
+	data, err := os.ReadFile(excludes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), "*.log\n"+localSettingsIgnoreRule+"\n"; got != want {
+		t.Fatalf("excludes file = %q, want %q", got, want)
+	}
+	if !localSettingsIgnored(t, workspace) {
+		t.Fatal("git still does not ignore the local settings file")
+	}
+}
+
+func TestIgnoreLocalSettingsWritesNothingWhenNotNeeded(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T) string
+	}{
+		{"outside a repository", func(t *testing.T) string { return t.TempDir() }},
+		{"already ignored", func(t *testing.T) string {
+			workspace := gitRepo(t)
+			if err := os.WriteFile(filepath.Join(workspace, ".gitignore"), []byte(".agents/settings.local.json\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return workspace
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			home := isolatedGitHome(t)
+			workspace := tt.setup(t)
+
+			IgnoreLocalSettings(t.Context(), workspace)
+
+			if _, err := os.Stat(filepath.Join(home, "xdg", "git", "ignore")); !os.IsNotExist(err) {
+				t.Fatalf("excludes file: stat err = %v, want not exist", err)
+			}
+		})
+	}
+}

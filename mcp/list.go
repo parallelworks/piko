@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"text/tabwriter"
 
@@ -40,14 +41,12 @@ type serverEntry struct {
 // collectServers returns every configured server (optionally restricted to one
 // scope) in load-precedence order, with Active set per the effective file.
 func collectServers(workspace, scope string) ([]serverEntry, error) {
-	if scope != "" {
-		if _, err := scopePath(scope, workspace); err != nil {
-			return nil, err
-		}
-	}
 	locs, err := locations(workspace)
 	if err != nil {
 		return nil, err
+	}
+	if scope != "" && !slices.ContainsFunc(locs, func(l location) bool { return l.Scope == scope }) {
+		return nil, invalidScopeError(scope)
 	}
 	all := loadAll(locs)
 	eff := effectiveIndex(all)

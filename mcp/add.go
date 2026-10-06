@@ -130,6 +130,9 @@ func runAdd(cmd *cobra.Command, args []string, opts addOptions) error {
 	if err := settings.UpsertMCPServerAt(target, name, cfg); err != nil {
 		return err
 	}
+	if opts.scope == scopeLocal {
+		settings.IgnoreLocalSettings(cmd.Context(), workspace)
+	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Added MCP server %q (%s: %s) to %s\n", name, cfg.EffectiveType(), serverTarget(cfg), target)
 	warnShadowing(cmd, workspace, target, name)
 	return nil
