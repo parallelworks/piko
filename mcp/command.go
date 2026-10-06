@@ -19,7 +19,7 @@ func NewCmd() *cobra.Command {
 			Servers are stored in config files at four scopes, from lowest to
 			highest load precedence: user (~/.config/pw/code.json),
 			project (<workspace>/.mcp.json), agents (<workspace>/.agents/settings.json),
-			and local (<workspace>/.agents/settings.local.json). At load time the
+			and local (<repository>/.agents/settings.local.json). At load time the
 			highest-precedence file with any servers supplies the entire set.
 		`),
 	}

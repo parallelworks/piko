@@ -26,6 +26,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/apierror"
 	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -882,7 +883,11 @@ func TestStripFileRefContents(t *testing.T) {
 func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 	events := make(chan any, 1)
 	var approved []string
-	confirm := turnConfirmFunc(t.Context(), events, func(cmd, _ string) { approved = append(approved, cmd) })
+	confirm := turnConfirmFunc(t.Context(), events, func(_ context.Context, cmd, _ string, r tui.ConfirmResult) {
+		if r.Allowed && r.AllowDir {
+			approved = append(approved, cmd)
+		}
+	})
 
 	done := make(chan struct{})
 	var allowed bool
@@ -903,6 +908,56 @@ func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 	}
 	if len(approved) != 1 || approved[0] != "mkdir /tmp/x" {
 		t.Errorf("AllowDir should approve the command's paths, got %v", approved)
+	}
+}
+
+func TestConfirmAllowRulesSavesWorkspaceRules(t *testing.T) {
+	agent := newPermissionsTestAgent(t)
+	events := make(chan any, 1)
+	confirm := turnConfirmFunc(t.Context(), events, agent.applyConfirmAnswer)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		confirm("go test ./... && git status && git diff --stat", permissions.ShellConfirmReason)
+	}()
+	req := (<-events).(tui.ConfirmRequestMsg)
+	req.Result <- tui.ConfirmResult{Allowed: true, AllowRules: []string{"Bash(go test *)", "Bash(git status:*)", "Bash(git diff *)"}}
+	<-done
+
+	// git status:* is already held from --allowedTools, so it is skipped without error.
+	localFile := settings.ProjectSettingsPath(agent.workspace, "settings.local.json")
+	if got := fileAllowRules(t, localFile); !slices.Equal(got, []string{"Bash(go test *)", "Bash(git diff *)"}) {
+		t.Fatalf("local file holds %v", got)
+	}
+	if n := agent.pendingHookNotices; len(n) != 0 {
+		t.Errorf("a rule already in force must not raise a notice: %v", n)
+	}
+	if !slices.ContainsFunc(agent.AllowRules(), func(r permissions.Rule) bool {
+		return r.Raw == "Bash(go test *)" && r.Source == permissions.SourceLocal
+	}) {
+		t.Errorf("session rules lack the local rule: %v", agent.AllowRules())
+	}
+	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":"` + cmd + `"}`) }
+	if d := agent.engine.Decide("Bash", bash("go test ./pkg")); !d.Allow || d.NeedsConfirm {
+		t.Errorf("a saved rule must lift the per-command prompt, got %+v", d)
+	}
+	if d := agent.engine.Decide("Bash", bash("git push")); !d.NeedsConfirm {
+		t.Errorf("an unrelated command must still prompt, got %+v", d)
+	}
+	agent.engine.SetRemoteTurn(true)
+	if d := agent.engine.Decide("Bash", bash("go test ./pkg")); !d.NeedsConfirm {
+		t.Errorf("a remote turn must not inherit the saved rule, got %+v", d)
+	}
+	agent.engine.SetRemoteTurn(false)
+
+	agent.applyConfirmAnswer(t.Context(), "rm -rf build", "recursive/force delete", tui.ConfirmResult{Allowed: true, AllowRules: []string{"Bash(rm *)"}})
+	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, tui.ConfirmResult{Allowed: false, AllowRules: []string{"Bash(go vet *)"}})
+	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, tui.ConfirmResult{Allowed: true, AllowRules: []string{"Bash(pnpm *)"}})
+	if got := fileAllowRules(t, localFile); len(got) != 2 {
+		t.Errorf("a destructive, denied or uncovering answer must not save a rule: %v", got)
+	}
+	if n := agent.pendingHookNotices; len(n) != 1 || !strings.Contains(n[0], "does not cover") {
+		t.Errorf("rules that do not cover the command must say so once: %v", n)
 	}
 }
 

@@ -257,7 +257,7 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 			if !remote && e.skillAllow.Matches(tool, args) {
 				return Decision{Allow: true}
 			}
-			return Decision{Allow: true, NeedsConfirm: true, Reason: "shell command"}
+			return Decision{Allow: true, NeedsConfirm: true, Reason: ShellConfirmReason}
 		case CapMCP:
 			// External MCP tools require confirmation unless allowlisted.
 			return Decision{Allow: true, NeedsConfirm: true, Reason: "MCP tool"}

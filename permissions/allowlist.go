@@ -26,9 +26,9 @@ type Rule struct {
 }
 
 type allowEntry struct {
-	raw     string // the rule as written, e.g. "Bash(git status:*)"
+	raw     string // the rule as written, e.g. "Bash(git status *)"
 	tool    string // "Bash", "ReadFile", ...
-	pattern string // inner glob, e.g. "git status:*"; empty for whole-tool entries
+	pattern string // inner glob, e.g. "git status *"; empty for whole-tool entries
 	whole   bool   // true for plain "ReadFile" entries (whitelist every call)
 	source  RuleSource
 }
@@ -137,13 +137,15 @@ func (a *Allowlist) add(raw []string, scopedOnly bool) {
 
 // shellInterpreters run arbitrary code from their arguments, so granting one
 // (e.g. Bash(bash:*)) is equivalent to granting the whole shell. Matched on
-// the version-stripped basename, so /bin/bash and python3.12 count too.
+// the version-stripped basename, so /bin/bash and python3.12 count too. find
+// runs whatever -exec names, like xargs.
 var shellInterpreters = map[string]bool{
 	"bash": true, "sh": true, "zsh": true, "dash": true, "ksh": true, "fish": true,
 	"csh": true, "tcsh": true, "env": true, "eval": true, "exec": true, "source": true,
 	"xargs": true, "nohup": true, "timeout": true, "setsid": true, "nice": true,
 	"stdbuf": true, "watch": true, "sudo": true, "doas": true, "command": true, "ssh": true,
-	"python": true, "perl": true, "ruby": true, "node": true, "nodejs": true,
+	"time": true, ".": true, "su": true, "parallel": true, "strace": true, "script": true,
+	"find": true, "python": true, "perl": true, "ruby": true, "node": true, "nodejs": true,
 	"deno": true, "bun": true, "php": true, "lua": true, "awk": true, "gawk": true,
 	"mawk": true, "nawk": true, "busybox": true, "toybox": true,
 }
@@ -239,10 +241,14 @@ func (a *Allowlist) MatchesResolvedPath(tool, path string) bool {
 	return false
 }
 
+func hasSubstitution(command string) bool {
+	return strings.Contains(command, "$(") || strings.Contains(command, "`") ||
+		strings.Contains(command, "<(") || strings.Contains(command, ">(")
+}
+
 // matchesBash requires every sub-command to be individually allowlisted; command and process substitution are never auto-approved. The caller holds the read lock.
 func (a *Allowlist) matchesBash(command string) bool {
-	if strings.Contains(command, "$(") || strings.Contains(command, "`") ||
-		strings.Contains(command, "<(") || strings.Contains(command, ">(") {
+	if hasSubstitution(command) {
 		return false
 	}
 	segments := splitBashSegments(command)
@@ -272,7 +278,7 @@ func (a *Allowlist) matchesBashSegment(seg string) bool {
 	return false
 }
 
-// splitBashSegments splits on &&, ||, |, ;, &, and newlines; splitting on & prevents `git status & curl evil` from matching `Bash(git status:*)`.
+// splitBashSegments splits on &&, ||, |, ;, &, and newlines; splitting on & prevents `git status & curl evil` from matching `Bash(git status *)`.
 func splitBashSegments(cmd string) []string {
 	cmd = strings.ReplaceAll(cmd, "&&", "\n")
 	cmd = strings.ReplaceAll(cmd, "||", "\n")
@@ -299,11 +305,12 @@ func commandString(tool string, args json.RawMessage) string {
 	return extractPath(args)
 }
 
-// ":*" suffix matches any arguments for a prefix; "/**" matches a directory
-// and everything under it; otherwise path.Match with exact-equality fallback.
+// ":*" suffix, or a trailing " *" that is the only wildcard, matches any
+// arguments for a prefix; "/**" matches a directory and everything under it;
+// otherwise path.Match with exact-equality fallback.
 func matchPattern(pattern, value string) bool {
 	value = strings.TrimSpace(value)
-	if prefix, ok := strings.CutSuffix(pattern, ":*"); ok {
+	if prefix, ok := argsPrefix(pattern); ok {
 		return value == prefix || strings.HasPrefix(value, prefix+" ")
 	}
 	if prefix, ok := strings.CutSuffix(pattern, "/**"); ok {
@@ -313,4 +320,15 @@ func matchPattern(pattern, value string) bool {
 		return true
 	}
 	return pattern == value
+}
+
+// Claude Code reads "git log *" as "git log:*", which also matches a bare "git log".
+func argsPrefix(pattern string) (string, bool) {
+	if prefix, ok := strings.CutSuffix(pattern, ":*"); ok {
+		return prefix, true
+	}
+	if prefix, ok := strings.CutSuffix(pattern, " *"); ok && !strings.ContainsAny(prefix, "*?[") {
+		return prefix, true
+	}
+	return "", false
 }

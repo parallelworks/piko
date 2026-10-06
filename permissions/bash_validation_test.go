@@ -219,6 +219,8 @@ func TestValidateBashCommand_WorkspaceBoundary(t *testing.T) {
 		{"write outside needs confirm", "cp file.txt /opt/output/", true},
 		{"relative traversal escape needs confirm", "cp file.txt ../../etc/evil", true},
 		{"relative within workspace ok", "cp file.txt src/../lib/out", false},
+		{"sed in-place within workspace ok", "sed -i s/a/b/ main.go", false},
+		{"sed in-place outside needs confirm", "sed -i s/a/b/ ~/.zshrc", true},
 	}
 
 	for _, tt := range tests {

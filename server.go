@@ -773,9 +773,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			if !ok {
 				return false, ""
 			}
-			if answer.Allowed && answer.AllowDir {
-				agent.ApprovePathsFromCommand(command, reason)
-			}
+			agent.applyConfirmAnswer(s.ctx, command, reason, confirmResult(answer))
 			return answer.Allowed, answer.DenyMessage
 		},
 		func(ctx context.Context, question, header string, multiSelect bool, options []tui.AskOption) (tui.AskAnswer, error) {
@@ -1714,7 +1712,11 @@ func (ls *liveSession) bridgeConfirm(m tui.ConfirmRequestMsg) {
 		m.Result <- tui.ConfirmResult{Allowed: false}
 		return
 	}
-	m.Result <- tui.ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, DenyMessage: answer.DenyMessage}
+	m.Result <- confirmResult(answer)
+}
+
+func confirmResult(answer serverapi.ApprovalAnswer) tui.ConfirmResult {
+	return tui.ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage}
 }
 
 // requestApproval broadcasts an approval envelope and blocks for the first

@@ -19,7 +19,7 @@ const localSettingsIgnoreRule = "**/.agents/settings.local.json"
 func IgnoreLocalSettings(ctx context.Context, workspace string) {
 	// check-ignore exits 1 only for a path a repository does not ignore.
 	var exit *exec.ExitError
-	err := exec.CommandContext(ctx, "git", "-C", workspace, "check-ignore", "-q", "--", ".agents/settings.local.json").Run()
+	err := exec.CommandContext(ctx, "git", "-C", localSettingsRoot(workspace), "check-ignore", "-q", "--", ".agents/settings.local.json").Run()
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 		return
 	}

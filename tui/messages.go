@@ -3,6 +3,7 @@ package tui
 import (
 	"time"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -117,6 +118,10 @@ type activeConfirm struct {
 	mode    string // requesting agent's permission mode, carried with the request
 	command string
 	reason  string
+	// ruleRow is fixed when the dialog opens so a resize cannot shift the row set under the cursor.
+	ruleRow bool
+	rules   textinput.Model
+	ruleErr string
 	// shownAt gates answer keys briefly after the dialog appears: it can swap
 	// in asynchronously mid-keystroke, and an in-flight Enter must not approve.
 	shownAt time.Time
@@ -297,8 +302,9 @@ type PlanRequestMsg struct {
 // ConfirmResult holds the user's decision from a permission prompt.
 type ConfirmResult struct {
 	Allowed     bool
-	AllowDir    bool   // true = whitelist this directory for the session
-	DenyMessage string // optional message from user explaining why denied
+	AllowDir    bool     // true = whitelist this directory for the session
+	AllowRules  []string // allow rules to save for this workspace
+	DenyMessage string   // optional message from user explaining why denied
 }
 
 // ConfirmRequestMsg is sent when a dangerous command needs confirmation.
@@ -323,6 +329,7 @@ type confirmRow uint8
 const (
 	confirmAllow confirmRow = iota
 	confirmAllowDir
+	confirmAllowRules
 	confirmDeny
 	confirmFeedback
 )

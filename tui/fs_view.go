@@ -5,9 +5,11 @@ import (
 	"slices"
 	"strings"
 
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
@@ -239,6 +241,10 @@ func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, e
 
 const confirmHint = "↑/↓ navigate · enter select · esc deny"
 
+const confirmRuleHint = "type to edit the rule · enter save · esc deny"
+
+const confirmRuleLead = "Yes, and don't ask again for: "
+
 const confirmTitle = "Permission approval required"
 
 // confirmLabelWidth is where Reason and Command values start, so wrapped lines hang under them.
@@ -279,12 +285,20 @@ func (m FSModel) confirmView(width, height int) string {
 		tail.WriteString(dimStyle.Render(fmt.Sprintf("  (%d more request(s) waiting)", n)) + "\n")
 	}
 	tail.WriteString("\n")
+	hint := confirmHint
 	for i, row := range m.confirmRows() {
 		opt := m.confirmRowLabel(row)
-		if i == m.confirmPicker.cursor {
-			tail.WriteString(boldStyle.Render("> ") + boldStyle.Underline(true).Render(opt) + "\n")
-		} else {
+		switch {
+		case i != m.confirmPicker.cursor:
 			tail.WriteString(dimStyle.Render("  "+opt) + "\n")
+		case row == confirmAllowRules:
+			hint = confirmRuleHint
+			if m.confirm.ruleErr != "" {
+				hint = m.confirm.ruleErr + " · edit the rule or esc deny"
+			}
+			tail.WriteString(boldStyle.Render("> "+confirmRuleLead) + m.confirm.rules.View() + "\n")
+		default:
+			tail.WriteString(boldStyle.Render("> ") + boldStyle.Underline(true).Render(opt) + "\n")
 		}
 	}
 
@@ -293,7 +307,7 @@ func (m FSModel) confirmView(width, height int) string {
 	shown := clampLines(wrapPanelText(sanitizePanelText(command), width, confirmLabelWidth), max(height-rows, 2))
 
 	body := head.String() + dimStyle.Render("  Command       ") + shown + "\n" + tail.String()
-	return panelView(confirmTitle, body, confirmHint, width)
+	return panelView(confirmTitle, body, hint, width)
 }
 
 func (m FSModel) confirmRows() []confirmRow {
@@ -301,7 +315,53 @@ func (m FSModel) confirmRows() []confirmRow {
 	if serverapi.ConfirmGrantsDir(m.confirm.reason) {
 		rows = append(rows, confirmAllowDir)
 	}
+	if m.confirm.ruleRow {
+		rows = append(rows, confirmAllowRules)
+	}
 	return append(rows, confirmDeny, confirmFeedback)
+}
+
+// An empty seed hides the row.
+func confirmRuleSeed(command, reason string) string {
+	if !permissions.RuleConfirmReason(reason) {
+		return ""
+	}
+	rules := permissions.SuggestBashRules(command)
+	for i, r := range rules {
+		rules[i] = strings.TrimSuffix(strings.TrimPrefix(r, "Bash("), ")")
+	}
+	return strings.Join(rules, ", ")
+}
+
+func confirmRulesTyped(value string) []string {
+	var rules []string
+	for p := range strings.SplitSeq(value, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			// /permissions listings and refusals name rules wrapped.
+			if inner, ok := strings.CutPrefix(p, "Bash("); ok && strings.HasSuffix(inner, ")") {
+				p = strings.TrimSuffix(inner, ")")
+			}
+			rules = append(rules, "Bash("+p+")")
+		}
+	}
+	return rules
+}
+
+func newRuleInput(seed string) textinput.Model {
+	ti := baseTextInput()
+	ti.Prompt = ""
+	ti.SetValue(seed)
+	ti.CursorEnd()
+	return ti
+}
+
+// confirmView renders from a copy, so a width set there never reaches the model and the field would not scroll.
+func (m *FSModel) setRuleFieldWidth(width int) {
+	m.confirm.rules.SetWidth(max(width-2-lipgloss.Width(confirmRuleLead), 1))
+}
+
+func (m FSModel) onRuleRow() bool {
+	return m.confirmRows()[m.confirmPicker.cursor] == confirmAllowRules
 }
 
 func (m FSModel) confirmRowLabel(row confirmRow) string {
@@ -315,6 +375,8 @@ func (m FSModel) confirmRowLabel(row confirmRow) string {
 			return "Yes, and allow " + root + " for the session"
 		}
 		return "Yes, and allow " + root + " and everything under it for the session"
+	case confirmAllowRules:
+		return confirmRuleLead + m.confirm.rules.Value()
 	case confirmDeny:
 		return "No, deny this command"
 	case confirmFeedback:

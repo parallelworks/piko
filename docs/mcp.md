@@ -16,7 +16,7 @@ The map comes from **one file only: the highest-priority file that defines a non
 higher-priority file replaces the whole map below it rather than adding to it. From highest to
 lowest priority:
 
-1. `<workspace>/.agents/settings.local.json` — local, git-ignored
+1. `<repository>/.agents/settings.local.json` — local, git-ignored, shared by the repository's worktrees
 2. `<workspace>/.agents/settings.json` — project
 3. `<workspace>/.mcp.json` — project, the cross-tool standard MCP file
 4. `~/.config/pw/code.json` — global

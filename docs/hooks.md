@@ -42,7 +42,7 @@ Hooks are read from these files, from **lowest to highest priority**:
 | 2 | `~/.config/pw/code.json` | user |
 | 3 | `<workspace>/.mcp.json` | project (cross-tool MCP file) |
 | 4 | `<workspace>/.agents/settings.json` | project |
-| 5 (highest) | `<workspace>/.agents/settings.local.json` | local, git-ignored |
+| 5 (highest) | `<repository>/.agents/settings.local.json` | local, git-ignored, shared by the repository's worktrees |
 
 The pw-specific user file is `~/.config/pw/code.json`. On first access it is seeded from the
 vendor-neutral `~/.config/agents/settings.json` (or, older still, the `code` key of

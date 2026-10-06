@@ -16,7 +16,7 @@ const (
 	scopeUser    = "user"    // ~/.config/pw/code.json
 	scopeProject = "project" // <ws>/.mcp.json (cross-tool standard)
 	scopeAgents  = "agents"  // <ws>/.agents/settings.json
-	scopeLocal   = "local"   // <ws>/.agents/settings.local.json
+	scopeLocal   = "local"   // <repository>/.agents/settings.local.json
 )
 
 // location is one config file MCP servers can be read from or written to.

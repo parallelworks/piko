@@ -3640,7 +3640,7 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 		// Confirm prompts ride the same channel as tool events so the TUI sees them strictly in order;
 		// out-of-band delivery can race ahead of a buffered tool_start and leave the goroutine blocked.
 		if a.confirmDangerous != nil {
-			a.turnConfirm = turnConfirmFunc(ctx, ch, a.ApprovePathsFromCommand)
+			a.turnConfirm = turnConfirmFunc(ctx, ch, a.applyConfirmAnswer)
 			defer func() { a.turnConfirm = nil }()
 		}
 		// Abandon sends on cancellation so a full buffer never parks a sender.
@@ -3862,7 +3862,7 @@ func (a *Agent) FetchUsername(ctx context.Context) string {
 }
 
 // turnConfirmFunc routes confirm requests through the turn channel with cancellation on both send and reply.
-func turnConfirmFunc(ctx context.Context, events chan<- any, approveDirs func(command, reason string)) func(command, reason string) (bool, string) {
+func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx context.Context, command, reason string, r tui.ConfirmResult)) func(command, reason string) (bool, string) {
 	return func(command, reason string) (bool, string) {
 		resp := make(chan tui.ConfirmResult, 1)
 		select {
@@ -3872,8 +3872,8 @@ func turnConfirmFunc(ctx context.Context, events chan<- any, approveDirs func(co
 		}
 		select {
 		case r := <-resp:
-			if r.Allowed && r.AllowDir && approveDirs != nil {
-				approveDirs(command, reason)
+			if remember != nil {
+				remember(ctx, command, reason, r)
 			}
 			return r.Allowed, r.DenyMessage
 		case <-ctx.Done():
@@ -3900,6 +3900,38 @@ func (e AgentStreamEvent) GetAgentType() string { return e.AgentType }
 func (e AgentStreamEvent) GetInterim() bool     { return e.Interim }
 func (e AgentStreamEvent) GetStartLine() int    { return e.StartLine }
 func (e AgentStreamEvent) GetInterrupted() bool { return e.Interrupted }
+
+func (a *Agent) applyConfirmAnswer(ctx context.Context, command, reason string, r tui.ConfirmResult) {
+	if !r.Allowed {
+		return
+	}
+	if r.AllowDir {
+		a.ApprovePathsFromCommand(command, reason)
+	}
+	if len(r.AllowRules) > 0 {
+		a.approveRules(ctx, command, reason, r.AllowRules)
+	}
+}
+
+func (a *Agent) approveRules(ctx context.Context, command, reason string, rules []string) {
+	if !permissions.RuleConfirmReason(reason) {
+		return
+	}
+	root := a.subagentRoot()
+	if err := permissions.CheckRulesForCommand(rules, command); err != nil {
+		root.queueHookNotices("allow rules were not saved: " + err.Error())
+		return
+	}
+	for _, rule := range rules {
+		if slices.ContainsFunc(root.AllowRules(), func(r permissions.Rule) bool { return r.Raw == rule }) {
+			continue
+		}
+		if err := root.AddAllowedRule(ctx, rule, permissions.SourceLocal); err != nil {
+			root.queueHookNotices("allow rule " + rule + " was not saved: " + err.Error())
+			return
+		}
+	}
+}
 
 func (a *Agent) ApprovePathsFromCommand(command, reason string) {
 	if reason != outsideFileConfirmReason {

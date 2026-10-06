@@ -30,7 +30,7 @@ The **directory name is the skill name** (`deploy` above). It becomes the slash 
 name: deploy
 description: Deploy the service to an environment and verify health.
 argument-hint: <environment>
-allowed-tools: Bash(kubectl get:*) Bash(git status:*)
+allowed-tools: Bash(kubectl get *) Bash(git status *)
 user-invocable: true
 disable-model-invocation: false
 ---
@@ -266,7 +266,7 @@ the agent starts with live data already inlined instead of having to go fetch it
 ---
 name: working-tree-summary
 description: Summarize the working tree and flag risky changes.
-allowed-tools: [Bash(git diff:*)]
+allowed-tools: [Bash(git diff *)]
 ---
 ## Current changes
 
@@ -304,7 +304,7 @@ frontmatter). To turn injection off entirely, set `"disableSkillShellExecution":
 A skill's `allowed-tools` are **not** pre-approved at startup. They are merged into the
 permission engine only **when a trusted skill is invoked** (via slash or the `Skill` tool),
 and they expire automatically when that turn ends. Concretely, given
-`allowed-tools: Bash(git status:*)`:
+`allowed-tools: Bash(git status *)`:
 
 - Before invoking: a `git status` Bash call still prompts for confirmation.
 - During the invocation's turn: `git status` runs without a prompt.
@@ -312,10 +312,10 @@ and they expire automatically when that turn ends. Concretely, given
   allow rule covers it.
 
 Patterns follow the same glob form as `--allowedTools` and the settings allowlist, e.g.
-`Bash(git status:*)`, `Bash(kubectl get:*)`. In practice only `Bash` patterns matter: file
+`Bash(git status *)`, `Bash(kubectl get *)`. In practice only `Bash` patterns matter: file
 and search tools never prompt in accept-edits mode, and skill grants are not consulted for
 MCP tools. Bash patterns must be narrowly scoped — bare `Bash`, match-everything wildcards
-(`Bash(*)`, `Bash(**)`), and shell interpreters (`Bash(bash:*)`, `Bash(sh:*)`) are rejected
+(`Bash(*)`, `Bash(**)`), and shell interpreters (`Bash(bash *)`, `Bash(sh *)`) are rejected
 so a skill cannot silently grant unrestricted shell access.
 
 `/permissions` distinguishes removable user/session rules from effective skill rules, which
@@ -415,7 +415,7 @@ name: changelog
 description: Draft a changelog entry from the staged diff.
 argument-hint: <version>
 disable-model-invocation: true
-allowed-tools: Bash(git diff --cached:*)
+allowed-tools: Bash(git diff --cached *)
 ---
 Summarize the staged changes into a changelog entry for version $0.
 Run `git diff --cached` to see what's staged, then produce markdown bullets
@@ -433,7 +433,7 @@ Use it with `/changelog v7.63.0`. The model will never auto-invoke it.
 name: flaky-test
 description: Investigate a flaky Go test — run it repeatedly, isolate the race, propose a fix.
 argument-hint: <package-or-test>
-allowed-tools: Bash(go test:*)
+allowed-tools: Bash(go test *)
 ---
 Investigate flakiness in $ARGUMENTS.
 
@@ -459,7 +459,7 @@ cat > "$WS/.agents/skills/hello/SKILL.md" <<'EOF'
 name: hello
 description: Greets a target by name.
 argument-hint: <name>
-allowed-tools: Bash(git status:*)
+allowed-tools: Bash(git status *)
 ---
 Say hello to $ARGUMENTS, then run git status.
 EOF

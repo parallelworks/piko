@@ -260,6 +260,46 @@ func TestServerApprovalRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRemoteApprovalAnswerKeepsNoStandingGrant(t *testing.T) {
+	s, srv := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: permissions.DefaultRemoteCeiling.String(), RemoteControl: new(true)}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := make(chan serverapi.ApprovalAnswer, 1)
+	go func() {
+		answer, _ := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+			Kind: serverapi.ApprovalKindConfirm, Command: "go test ./...", Reason: permissions.ShellConfirmReason,
+		}, nil)
+		got <- answer
+	}()
+	var pending []serverapi.ApprovalRequest
+	testwait.Within(t, 5*time.Second, "an approval to be pending", func() bool {
+		pending = ls.pendingApprovals()
+		return len(pending) > 0
+	})
+
+	body, _ := json.Marshal(serverapi.ApprovalAnswer{Allowed: true, AllowDir: true, AllowRules: []string{"Bash(go test *)"}})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("%s/v1/sessions/%s/approvals/%s", srv.URL, ls.id, pending[0].Id), bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-PW-User", "someone@example.com")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		t.Fatalf("answer approval: %d", resp.StatusCode)
+	}
+	if answer := <-got; !answer.Allowed || answer.AllowDir || answer.AllowRules != nil {
+		t.Fatalf("a remote answer must keep the allow and drop both remember flags, got %+v", answer)
+	}
+}
+
 func TestServerEventsWSReplayAndLive(t *testing.T) {
 	s, srv := newTestServer(t)
 	seedSession(t, "20240101-000000-eeee", "watch me")

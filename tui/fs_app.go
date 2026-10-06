@@ -355,6 +355,16 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.plan.feedback, cmd = m.plan.feedback.Update(msg)
 			return m, cmd
 		}
+		// The rule row is a live field too, so a pasted rule goes there, never to the composer behind the dialog.
+		if m.state == stateConfirm {
+			if !m.onRuleRow() {
+				return m, nil
+			}
+			var cmd tea.Cmd
+			m.confirm.rules, cmd = m.confirm.rules.Update(msg)
+			m.confirm.ruleErr = ""
+			return m, cmd
+		}
 		if m.state != stateReady && m.state != stateStreaming && m.state != stateToolExec && (m.state != stateAskUser || !m.askOther) {
 			return m, nil
 		}
@@ -1269,6 +1279,9 @@ func (m FSModel) showConfirm(msg ConfirmRequestMsg) (tea.Model, tea.Cmd) {
 	m.confirmPicker = picker{}
 	m.confirm.command = sanitizePanelText(msg.Command)
 	m.confirm.reason = sanitizePanelText(msg.Reason)
+	seed := confirmRuleSeed(msg.Command, msg.Reason)
+	m.confirm.ruleRow = seed != ""
+	m.confirm.rules = newRuleInput(seed)
 	m.confirmPicker.setRows(len(m.confirmRows()), func(int) string { return "" })
 	// The dialog names the requesting agent where the user is instead of yanking the view there.
 	m.confirm.agent = msg.Agent
@@ -1920,6 +1933,9 @@ func (m *FSModel) relayout() {
 		m.plan.render(m.width)
 		m.plan.clampScroll(m.plan.budget(m.width, m.height))
 		m.plan.setFeedbackWidth(m.width)
+	}
+	if m.state == stateConfirm && m.confirm.ruleRow {
+		m.setRuleFieldWidth(m.width)
 	}
 	// A resize changes how settings rows wrap; re-measure before windowing, once no picker covers them.
 	if m.state == stateSettings && m.host.owner() == nil {

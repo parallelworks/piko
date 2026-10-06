@@ -19,6 +19,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -762,30 +763,140 @@ func TestFSConfirmSanitizesCommand(t *testing.T) {
 
 func TestFSConfirmRowsFollowTheReason(t *testing.T) {
 	cases := []struct {
-		reason string
-		dirRow bool
+		command string
+		reason  string
+		second  confirmRow
 	}{
-		{"shell command", false},
-		{"recursive/force delete", false},
-		{"MCP tool", false},
-		{serverapi.OutsideFileConfirmReason, true},
-		{serverapi.OutsideWriteConfirmReason + `: "/tmp/x" is outside "/ws"`, false},
-		{serverapi.OutsideWriteConfirmReason + `: "x" is outside "/ws"` + " (workdir: /tmp/sub)", false},
+		{"rm -rf build", "recursive/force delete", confirmDeny},
+		{"ReadFile /tmp/x", "MCP tool", confirmDeny},
+		{"ReadFile /tmp/x", serverapi.OutsideFileConfirmReason, confirmAllowDir},
+		{"cp x /tmp/x", serverapi.OutsideWriteConfirmReason + `: "/tmp/x" is outside "/ws"`, confirmDeny},
+		{"go test ./...", permissions.ShellConfirmReason, confirmAllowRules},
+		{"make help", "read-only mode: make is not a known read-only command", confirmAllowRules},
+		{"make help", "plan mode: make is not a known read-only command", confirmDeny},
+		{"go test ./...", permissions.ShellConfirmReason + " (workdir: /tmp/sub)", confirmDeny},
+		{"go test ./...", "shell command with environment overrides (env: FOO)", confirmDeny},
+		{"echo $(x)", permissions.ShellConfirmReason, confirmDeny},
 	}
 	for _, c := range cases {
 		want := []confirmRow{confirmAllow, confirmDeny, confirmFeedback}
-		if c.dirRow {
-			want = []confirmRow{confirmAllow, confirmAllowDir, confirmDeny, confirmFeedback}
+		if c.second != confirmDeny {
+			want = []confirmRow{confirmAllow, c.second, confirmDeny, confirmFeedback}
 		}
 		// Through Update, so the picker is sized after the reason lands.
-		updated, _ := approvalFS(t).Update(ConfirmRequestMsg{Command: "ReadFile /tmp/x", Reason: c.reason, Result: make(chan ConfirmResult, 1)})
+		updated, _ := approvalFS(t).Update(ConfirmRequestMsg{Command: c.command, Reason: c.reason, Result: make(chan ConfirmResult, 1)})
 		m := updated.(FSModel)
 		if rows := m.confirmRows(); !slices.Equal(rows, want) {
-			t.Errorf("confirmRows() for reason %q = %v, want %v", c.reason, rows, want)
+			t.Errorf("confirmRows() for %q / %q = %v, want %v", c.command, c.reason, rows, want)
 		}
 		if m.confirmPicker.count != len(want) {
-			t.Errorf("picker for reason %q holds %d rows, want %d", c.reason, m.confirmPicker.count, len(want))
+			t.Errorf("picker for %q / %q holds %d rows, want %d", c.command, c.reason, m.confirmPicker.count, len(want))
 		}
+	}
+}
+
+func TestFSConfirmRuleSeed(t *testing.T) {
+	if got, want := confirmRuleSeed("git status && git diff --stat", permissions.ShellConfirmReason), "git status *, git diff *"; got != want {
+		t.Errorf("seed = %q, want %q", got, want)
+	}
+	if got := confirmRuleSeed("git status\x07", permissions.ShellConfirmReason); got != "" {
+		t.Errorf("the seed must follow the raw command the agent derives rules from: %q", got)
+	}
+	if got := confirmRulesTyped(" pnpm * , Bash(git status:*),"); !slices.Equal(got, []string{"Bash(pnpm *)", "Bash(git status:*)"}) {
+		t.Errorf("typed rules = %v", got)
+	}
+}
+
+func ruleRowFS(t *testing.T, command string) (FSModel, chan ConfirmResult) {
+	t.Helper()
+	res := make(chan ConfirmResult, 1)
+	model, _ := approvalFS(t).Update(ConfirmRequestMsg{Command: command, Reason: permissions.ShellConfirmReason, Result: res, Done: make(chan struct{})})
+	model, _ = model.(FSModel).Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m := model.(FSModel)
+	m.confirm.shownAt = time.Now().Add(-time.Second)
+	return m, res
+}
+
+func TestFSConfirmRuleFieldEditsAndSaves(t *testing.T) {
+	m, res := ruleRowFS(t, "pnpm --version")
+	if got := m.confirmRowLabel(confirmAllowRules); got != confirmRuleLead+"pnpm *" {
+		t.Fatalf("seeded row = %q", got)
+	}
+	for _, r := range " -k" {
+		model, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = model.(FSModel)
+	}
+	if got := m.confirm.rules.Value(); got != "pnpm * -k" {
+		t.Fatalf("typing on the rule row must edit the field, j/k included: %q", got)
+	}
+	for range 3 {
+		model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+		m = model.(FSModel)
+	}
+	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = model.(FSModel)
+	if got := <-res; !slices.Equal(got.AllowRules, []string{"Bash(pnpm *)"}) || !got.Allowed {
+		t.Errorf("enter answered %+v", got)
+	}
+	if m.state == stateConfirm {
+		t.Error("the dialog must close once the rules are answered")
+	}
+}
+
+func TestFSConfirmRuleFieldRefusesRulesThatMissTheCommand(t *testing.T) {
+	m, res := ruleRowFS(t, "pnpm --version")
+	m.confirm.rules.SetValue("git status *")
+	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = model.(FSModel)
+	if m.state != stateConfirm || len(res) != 0 {
+		t.Fatal("a rule that does not cover the command must keep the dialog open")
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "does not cover any part of this command") {
+		t.Errorf("the panel must say why the rule was refused:\n%s", view)
+	}
+	m.confirm.rules.SetValue("")
+	model, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if got := <-res; !got.Allowed || got.AllowRules != nil {
+		t.Errorf("an empty field must answer a plain allow, got %+v", got)
+	}
+	if model.(FSModel).state == stateConfirm {
+		t.Error("the dialog must close on a plain allow")
+	}
+}
+
+func TestFSConfirmRuleFieldTakesPasteAndScrolls(t *testing.T) {
+	m, _ := ruleRowFS(t, "pnpm --version")
+	model, _ := m.Update(tea.PasteMsg{Content: " run lint --filter=web"})
+	m = model.(FSModel)
+	if got, want := m.confirm.rules.Value(), "pnpm * run lint --filter=web"; got != want {
+		t.Fatalf("a paste on the rule row = %q, want %q", got, want)
+	}
+	for _, r := range strings.Repeat("x", 60) {
+		model, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = model.(FSModel)
+	}
+	var row string
+	for line := range strings.SplitSeq(ansi.Strip(m.View().Content), "\n") {
+		if strings.Contains(line, confirmRuleLead) {
+			row = line
+		}
+	}
+	if lipgloss.Width(row) > 80 || strings.Contains(row, "pnpm") {
+		t.Errorf("the field must scroll the typed tail into view, not keep showing the seed: %q", row)
+	}
+}
+
+func TestFSConfirmRowsSurviveAResize(t *testing.T) {
+	updated, _ := approvalFS(t).Update(ConfirmRequestMsg{Command: "go test ./... && git status --short", Reason: permissions.ShellConfirmReason, Result: make(chan ConfirmResult, 1)})
+	m := updated.(FSModel)
+	want := m.confirmRows()
+	if !slices.Contains(want, confirmAllowRules) {
+		t.Fatalf("rows at 80 columns = %v, want the rule row", want)
+	}
+	updated, _ = m.Update(tea.WindowSizeMsg{Width: 40, Height: 24})
+	m = updated.(FSModel)
+	if rows := m.confirmRows(); !slices.Equal(rows, want) || m.confirmPicker.count != len(want) {
+		t.Errorf("rows after narrowing = %v (picker %d), want %v: the cursor would answer a different row", rows, m.confirmPicker.count, want)
 	}
 }
 
@@ -809,6 +920,7 @@ func TestFSConfirmSecondRowAnswersItsKind(t *testing.T) {
 			serverapi.OutsideFileConfirmReason,
 			ConfirmResult{Allowed: true, AllowDir: true},
 		},
+		{"shell command", "go test ./...", permissions.ShellConfirmReason, ConfirmResult{Allowed: true, AllowRules: []string{"Bash(go test *)"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -821,7 +933,7 @@ func TestFSConfirmSecondRowAnswersItsKind(t *testing.T) {
 			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 			select {
 			case got := <-res:
-				if got != c.want {
+				if got.Allowed != c.want.Allowed || got.AllowDir != c.want.AllowDir || !slices.Equal(got.AllowRules, c.want.AllowRules) {
 					t.Errorf("the second row answered %+v, want %+v", got, c.want)
 				}
 			default:

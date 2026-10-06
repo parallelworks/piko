@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
 
 func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -775,27 +776,19 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.pageTranscript(msg.String()) {
 		return m, nil
 	}
-	switch msg.String() {
-	case "up", "k":
+	// On the rule row every key but navigation types into the field, so j/k edit there.
+	editing := m.onRuleRow()
+	switch key := msg.String(); {
+	case key == "up" || (key == "k" && !editing):
 		m.confirmPicker.moveUp()
-		return m, nil
-	case "down", "j":
+	case key == "down" || (key == "j" && !editing):
 		m.confirmPicker.moveDown()
-		return m, nil
-	case "pgup":
-		m.vp.ScrollUp(max(m.vp.Height()/2, 1))
-		m.follow = false
-		return m, nil
-	case "pgdown":
-		m.vp.ScrollDown(max(m.vp.Height()/2, 1))
-		m.follow = m.vp.AtBottom()
-		return m, nil
-	case "enter":
+	case key == "enter":
 		if time.Since(m.confirm.shownAt) < confirmKeyGrace {
 			return m, nil
 		}
 		return m.confirmSelection()
-	case "esc":
+	case key == "esc":
 		if time.Since(m.confirm.shownAt) < confirmKeyGrace {
 			return m, nil
 		}
@@ -805,6 +798,9 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.addNotice(decision, plainStyle)
 		m.rebuild()
 		return m.nextConfirm()
+	case editing:
+		m.confirm.rules, _ = m.confirm.rules.Update(normalizeRuneKey(msg))
+		m.confirm.ruleErr = ""
 	}
 	return m, nil
 }
@@ -845,6 +841,20 @@ func (m FSModel) confirmSelection() (tea.Model, tea.Cmd) {
 	case confirmAllowDir:
 		decision := m.confirmDecisionLabel("approved", "(directory whitelisted for session)", "✓", successStyle)
 		m.replyConfirm(ConfirmResult{Allowed: true, AllowDir: true})
+		m.restoreTurnView()
+		m.addNotice(decision, plainStyle)
+	case confirmAllowRules:
+		rules := confirmRulesTyped(m.confirm.rules.Value())
+		suffix := "(rules saved for this workspace)"
+		if len(rules) == 0 {
+			suffix = ""
+		} else if err := permissions.CheckRulesForCommand(rules, m.confirm.command); err != nil {
+			m.confirm.ruleErr = err.Error()
+			m.rebuild()
+			return m, nil
+		}
+		decision := m.confirmDecisionLabel("approved", suffix, "✓", successStyle)
+		m.replyConfirm(ConfirmResult{Allowed: true, AllowRules: rules})
 		m.restoreTurnView()
 		m.addNotice(decision, plainStyle)
 	case confirmDeny:

@@ -213,6 +213,9 @@ func privateSettingsFile(path string) bool {
 }
 
 func ProjectSettingsPath(workspace, name string) string {
+	if name == localSettingsFileName {
+		return filepath.Join(localSettingsRoot(workspace), ".agents", name)
+	}
 	return filepath.Join(workspace, ".agents", name)
 }
 
@@ -233,7 +236,7 @@ func resolveWithinWorkspace(workspace, path string) (string, error) {
 	if resolved, err = filepath.Abs(resolved); err != nil {
 		return "", err
 	}
-	if !settingsPathWithin(workspaceTrustBoundary(workspace), resolved) {
+	if !settingsPathWithin(settingsBoundary(workspace, path), resolved) {
 		return "", fmt.Errorf("%s resolves to %s, outside %s", path, resolved, workspace)
 	}
 	return resolved, nil
@@ -265,7 +268,7 @@ func WorkspaceSettingsPaths(workspace string) []string {
 	for _, p := range []string{
 		filepath.Join(workspace, ".mcp.json"),
 		ProjectSettingsPath(workspace, "settings.json"),
-		ProjectSettingsPath(workspace, "settings.local.json"),
+		ProjectSettingsPath(workspace, localSettingsFileName),
 	} {
 		// Regular files only: a repo could symlink .mcp.json to /dev/zero or a
 		// FIFO, and admitting it would make the digest read block or grow unbounded
@@ -414,14 +417,7 @@ func readWorkspaceSkillDirBounded(dir string, limit int) ([]os.DirEntry, bool, e
 }
 
 func workspaceSkillBoundary(root string) string {
-	boundary := filepath.Dir(filepath.Dir(root))
-	if resolved, err := filepath.EvalSymlinks(boundary); err == nil {
-		boundary = resolved
-	}
-	if abs, err := filepath.Abs(boundary); err == nil {
-		boundary = abs
-	}
-	return filepath.Clean(boundary)
+	return canonicalDir(filepath.Dir(filepath.Dir(root)))
 }
 
 func settingsPathWithin(root, path string) bool {
@@ -457,14 +453,21 @@ func workspaceSkillRoots(workspace string) []string {
 // expires the moment any file changes.
 func workspaceSettingsDigest(workspace string, files []string) string {
 	h := sha256.New()
-	boundary := workspaceTrustBoundary(workspace)
+	trustBoundary := workspaceTrustBoundary(workspace)
+	local := ProjectSettingsPath(workspace, localSettingsFileName)
 	for _, p := range files {
+		boundary := trustBoundary
+		if p == local {
+			boundary = localSettingsBoundary(local)
+		}
 		st, err := os.Lstat(p)
 		if err != nil {
 			continue
 		}
 		key := p
-		if rel, err := filepath.Rel(workspace, p); err == nil {
+		if p == local {
+			key = ".agents/" + localSettingsFileName
+		} else if rel, err := filepath.Rel(workspace, p); err == nil {
 			key = filepath.ToSlash(rel)
 		}
 		if st.Mode()&os.ModeSymlink != 0 {

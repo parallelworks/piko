@@ -38,7 +38,7 @@ func newAddCmd() *cobra.Command {
 			Run with no arguments in a terminal to be prompted for each value.
 		`),
 		Example: templates.Examples(`
-			# Add a stdio server to <workspace>/.agents/settings.local.json (default scope)
+			# Add a stdio server to <repository>/.agents/settings.local.json (default scope)
 			pw code mcp add -e API_KEY=secret everything -- npx -y @modelcontextprotocol/server-everything
 
 			# Add an HTTP server to the shared <workspace>/.mcp.json

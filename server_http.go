@@ -476,11 +476,11 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		// AllowDir mints a standing directory grant that outlives this approval;
-		// a remote answer keeps the one-shot allow but never the grant, matching
-		// how the engine withholds the saved allowlist from remote turns.
+		// AllowDir and AllowRules outlive this approval; a remote answer keeps the one-shot
+		// allow but neither, as the engine withholds the saved allowlist from remote turns.
 		if input.RemoteUser != "" {
 			input.Body.AllowDir = false
+			input.Body.AllowRules = nil
 			// A plan approval names the mode the session leaves plan mode into;
 			// a remote answer cannot pick one past the ceiling.
 			if input.Body.Mode != "" {
