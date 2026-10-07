@@ -52,7 +52,7 @@ func TestFSRemoteCommandRunsDuringATurn(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 100, 40)
 	m.sessions[0].events = make(chan any, 1)
 	m.cur().events = m.sessions[0].events
-	m.state = stateStreaming
+	m.cur().beginTurn(func() {})
 	m.appendStreamTo(m.sessions[0], "working on it")
 
 	m.textarea.SetValue("/rc")
