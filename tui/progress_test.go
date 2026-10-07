@@ -21,12 +21,12 @@ func TestProgressBarTracksBusy(t *testing.T) {
 	}
 
 	m.cur().events = nil
-	m.state = stateShellExec
+	m.cur().beginShell("make", func() {})
 	if got := m.View().ProgressBar; got == nil || got.State != tea.ProgressBarIndeterminate {
 		t.Errorf("shell-command progress bar = %v, want Indeterminate", got)
 	}
 
-	m.state = stateReady
+	m.cur().endShell()
 	if got := m.View().ProgressBar; got == nil || got.State != tea.ProgressBarNone {
 		t.Errorf("finished progress bar = %v, want None", got)
 	}

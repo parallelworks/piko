@@ -24,17 +24,17 @@ func parseShellCmd(text string) (command string, ok bool) {
 	return command, command != ""
 }
 
-// shellResultMsg carries the output of a finished `!` shell command. gen ties it
-// to the startShell that launched it so a late result from an interrupted
-// command isn't applied to a newer one.
+// shellResultMsg is a finished `!` command's output, for the session that ran it.
 type shellResultMsg struct {
-	gen    int
+	from   *agentSession
+	run    *shellRun
 	output string
 }
 
-func runShellCmd(agent AgentRunner, ctx context.Context, gen int, command string) tea.Cmd {
+func runShellCmd(s *agentSession, ctx context.Context, run *shellRun) tea.Cmd {
+	agent := s.agent
 	return func() tea.Msg {
-		out, _ := agent.RunShellCommand(ctx, command)
-		return shellResultMsg{gen: gen, output: out}
+		out, _ := agent.RunShellCommand(ctx, run.command)
+		return shellResultMsg{from: s, run: run, output: out}
 	}
 }

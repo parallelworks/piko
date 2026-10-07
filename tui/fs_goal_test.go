@@ -93,7 +93,6 @@ func TestFSGoalClearRunsDuringATurn(t *testing.T) {
 	m := goalModel(t, stub)
 	m.sessions[0].events = make(chan any, 1)
 	m.cur().events = m.sessions[0].events
-	m.state = stateStreaming
 	m.appendStreamTo(m.sessions[0], "working on it")
 
 	m = runGoalCommand(t, m, "/goal clear")
@@ -169,7 +168,6 @@ func TestFSGoalInterruptNoticeNamesTheWayBack(t *testing.T) {
 	m := goalModel(t, stub)
 	m.sessions[0].events = make(chan any, 1)
 	m.cur().events = m.sessions[0].events
-	m.state = stateStreaming
 
 	next, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	m = next.(FSModel)
@@ -187,7 +185,7 @@ func TestFSGoalInterruptOfAChildSaysNothingAboutTheGoal(t *testing.T) {
 		t.Fatal("root agent is not the stub")
 	}
 	root.goalState, root.goalCondition = "active", "c"
-	m.state = stateStreaming
+	m.cur().beginTurn(func() {})
 
 	next, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	m = next.(FSModel)

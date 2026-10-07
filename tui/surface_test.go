@@ -19,11 +19,11 @@ func requireSurface[T surface](t *testing.T, m FSModel) T {
 	return s
 }
 
-// requirePhase fails the test unless the viewed turn is in phase want.
-func requirePhase(t *testing.T, m FSModel, want agentState) {
+// requirePhase fails the test unless no prompt or load holds the footer and the viewed turn is in phase want.
+func requirePhase(t *testing.T, m FSModel, want turnPhase) {
 	t.Helper()
-	if m.state != want {
-		t.Fatalf("turn phase = %d, want %d", m.state, want)
+	if !m.footerFree() || m.cur().phase() != want {
+		t.Fatalf("footer %d, turn phase %d; want a free footer and phase %d", m.footerState(), m.cur().phase(), want)
 	}
 }
 
@@ -176,9 +176,9 @@ func TestFSSurfaceKeepsKeysTheRootBinds(t *testing.T) {
 
 func TestFSSurfaceEscLeavesTheTurnRunning(t *testing.T) {
 	m := surfaceFS(t, &fakeSurface{name: "fake"})
-	m.state = stateStreaming
+	m.cur().beginTurn(func() {})
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	requirePhase(t, next.(FSModel), stateStreaming)
+	requirePhase(t, next.(FSModel), phaseTurn)
 }
 
 // ctrl+c passes over a surface to the root, which arms exit and says so in the status line.
@@ -331,12 +331,12 @@ func TestFSQueueWaitsBehindASurfaceItOpens(t *testing.T) {
 	next, _ := m.drainQueue(nil)
 	m = next.(FSModel)
 	requireSurface[*mcpSurface](t, m)
-	requirePhase(t, m, stateReady)
+	requirePhase(t, m, phaseIdle)
 	if q := m.cur().queued; len(q) != 1 || q[0] != "!echo hi" {
 		t.Fatalf("queued = %q, want the shell command waiting behind /mcp", q)
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
-	requirePhase(t, m, stateShellExec)
+	requirePhase(t, m, phaseShell)
 }
 
 // A permission prompt waits behind a surface, as behind the old overlays, then shows.

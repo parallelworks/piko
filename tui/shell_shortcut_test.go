@@ -50,7 +50,6 @@ func TestBangSubmitEntersShellExec(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateReady
 
 	m.textarea.SetValue("!echo hi")
 	// While typing a ! shortcut, the shell-mode hint replaces the permission line.
@@ -62,11 +61,9 @@ func TestBangSubmitEntersShellExec(t *testing.T) {
 
 	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updated.(FSModel)
-	if m.state != stateShellExec {
-		t.Fatalf("expected stateShellExec after submitting !cmd, got %d", m.state)
-	}
-	if m.shellCommand != "echo hi" {
-		t.Errorf("shellCommand = %q, want %q", m.shellCommand, "echo hi")
+	requirePhase(t, m, phaseShell)
+	if run := m.cur().shell; run.command != "echo hi" {
+		t.Errorf("shell command = %q, want %q", run.command, "echo hi")
 	}
 	// The submitted line is recalled from input history, ! and all.
 	if len(agent.appended) != 1 || agent.appended[0] != "!echo hi" {
@@ -77,15 +74,12 @@ func TestBangSubmitEntersShellExec(t *testing.T) {
 func TestBareBangIsANoOp(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateReady
 
 	updated, cmd := m.submitMessage("!")
 	m = updated.(FSModel)
 	// A bare ! is shell mode with an empty command: it neither runs a command nor
 	// sends "!" to the model.
-	if m.state != stateReady {
-		t.Fatalf("bare ! should be a no-op that stays ready, got state %d", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	if cmd != nil {
 		t.Errorf("bare ! should produce no command")
 	}
@@ -93,12 +87,14 @@ func TestBareBangIsANoOp(t *testing.T) {
 
 func TestRunShellCmdInvokesAgent(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", shellOutput: "hi-from-shell\n"}
-	msg := runShellCmd(agent, t.Context(), 7, "echo hi")().(shellResultMsg)
+	s := &agentSession{agent: agent}
+	run := s.beginShell("echo hi", func() {})
+	msg := runShellCmd(s, t.Context(), run)().(shellResultMsg)
 
 	if len(agent.shellRan) != 1 || agent.shellRan[0] != "echo hi" {
 		t.Errorf("RunShellCommand not invoked with command: %v", agent.shellRan)
 	}
-	if msg.gen != 7 || msg.output != "hi-from-shell\n" {
+	if msg.from != s || msg.run != run || msg.output != "hi-from-shell\n" {
 		t.Errorf("shellResultMsg = %+v", msg)
 	}
 }
@@ -109,18 +105,11 @@ func TestShellResultStartsTurnOnOutput(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateShellExec
-	m.shellCommand = "echo hi"
-	m.shellGen = 1
+	run := m.cur().beginShell("echo hi", func() {})
 
-	updated, cmd := m.Update(shellResultMsg{gen: 1, output: "hi\n"})
+	updated, cmd := m.Update(shellResultMsg{from: m.cur(), run: run, output: "hi\n"})
 	m = updated.(FSModel)
-	if m.shellCommand != "" {
-		t.Errorf("shellCommand not cleared: %q", m.shellCommand)
-	}
-	if m.state != stateStreaming || m.cur().cancelTurn == nil {
-		t.Fatalf("expected the output to start a turn, got state %d", m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 	execCmds(cmd)
 	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "" {
 		t.Errorf("turn prompts = %q, want one promptless turn", stub.turnPrompts)
@@ -137,20 +126,14 @@ func TestInterruptingShellTurnRestoresNothing(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 	m.cur().lastSent = "refactor the parser"
-	m.state = stateShellExec
-	m.shellCommand = "go test ./..."
-	m.shellGen = 1
+	run := m.cur().beginShell("go test ./...", func() {})
 
-	updated, _ := m.Update(shellResultMsg{gen: 1, output: "FAIL\n"})
+	updated, _ := m.Update(shellResultMsg{from: m.cur(), run: run, output: "FAIL\n"})
 	m = updated.(FSModel)
-	if m.state != stateStreaming {
-		t.Fatalf("expected the output to start a turn, got state %d", m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = updated.(FSModel)
-	if m.state != stateReady {
-		t.Fatalf("esc should interrupt the turn, got state %d", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	if got := m.textarea.Value(); got != "" {
 		t.Errorf("interrupt restored %q into the composer, want it left empty", got)
 	}
@@ -162,12 +145,10 @@ func TestShellResultComposesQueuedInput(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateShellExec
-	m.shellCommand = "go test ./..."
-	m.shellGen = 1
+	run := m.cur().beginShell("go test ./...", func() {})
 	m.cur().queued = []string{"fix whatever failed"}
 
-	updated, cmd := m.Update(shellResultMsg{gen: 1, output: "FAIL\n"})
+	updated, cmd := m.Update(shellResultMsg{from: m.cur(), run: run, output: "FAIL\n"})
 	m = updated.(FSModel)
 	execCmds(cmd)
 	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "fix whatever failed" {
@@ -188,16 +169,12 @@ func TestShellResultInChildWindowStartsNoTurn(t *testing.T) {
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
 	m.switchSession(1)
-	m.state = stateShellExec
-	m.shellCommand = "git status"
-	m.shellGen = 1
+	run := m.cur().beginShell("git status", func() {})
 
-	updated, cmd := m.Update(shellResultMsg{gen: 1, output: "clean\n"})
+	updated, cmd := m.Update(shellResultMsg{from: m.cur(), run: run, output: "clean\n"})
 	m = updated.(FSModel)
 	execCmds(cmd)
-	if m.state != stateReady || m.cur().turnInFlight() {
-		t.Fatalf("child window should return to ready without a turn, got state %d", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	if len(stub.turnPrompts) != 0 {
 		t.Errorf("root turn started from a child window: %q", stub.turnPrompts)
 	}
@@ -206,14 +183,12 @@ func TestShellResultInChildWindowStartsNoTurn(t *testing.T) {
 func TestStaleShellResultIgnoredAfterInterrupt(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateReady // already interrupted back to ready
-	m.shellGen = 1
+	run := m.cur().beginShell("echo hi", func() {})
+	m.cur().endShell() // interrupted before its result lands
 
-	updated, cmd := m.Update(shellResultMsg{gen: 1, output: "late\n"})
+	updated, cmd := m.Update(shellResultMsg{from: m.cur(), run: run, output: "late\n"})
 	m = updated.(FSModel)
-	if m.state != stateReady {
-		t.Fatalf("state should stay ready, got %d", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	if cmd != nil {
 		t.Errorf("a stale shell result should print nothing, got a command")
 	}
@@ -225,24 +200,105 @@ func TestStaleShellResultIgnoredAfterInterrupt(t *testing.T) {
 func TestStaleShellResultNotMisroutedToNewCommand(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	// A second command is now running (gen 2); the first (gen 1) was interrupted.
-	m.state = stateShellExec
-	m.shellCommand = "echo two"
-	m.shellGen = 2
+	// A second command is now running; the first was interrupted.
+	first := m.cur().beginShell("echo one", func() {})
+	m.cur().endShell()
 	canceled := false
-	m.shellCancel = func() { canceled = true }
+	m.cur().beginShell("echo two", func() { canceled = true })
 
-	updated, _ := m.Update(shellResultMsg{gen: 1, output: "one\n"})
+	updated, _ := m.Update(shellResultMsg{from: m.cur(), run: first, output: "one\n"})
 	m = updated.(FSModel)
-	if m.state != stateShellExec {
-		t.Fatalf("stale result must not end the newer command's exec, got state %d", m.state)
-	}
+	requirePhase(t, m, phaseShell)
 	if canceled {
 		t.Errorf("stale result cancelled the newer command's context")
 	}
-	if m.shellCommand != "echo two" {
-		t.Errorf("shellCommand changed by stale result: %q", m.shellCommand)
+	if got := m.cur().shell.command; got != "echo two" {
+		t.Errorf("shell command changed by stale result: %q", got)
 	}
+}
+
+// The window can move off a `!` before it finishes; its output still belongs to the session that ran it.
+func TestLateShellResultLandsOnTheSessionThatRanIt(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.textarea.SetValue("!make")
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(FSModel)
+	root := m.cur()
+	run := root.shell
+	m.switchSession(1)
+
+	updated, _ = m.Update(shellResultMsg{from: root, run: run, output: "built\n"})
+	m = updated.(FSModel)
+
+	if got := itemTexts(m, m.sessions[0]); !strings.Contains(got, "built") {
+		t.Errorf("the output missed the main window that ran it:\n%s", got)
+	}
+	if got := itemTexts(m, child); strings.Contains(got, "built") {
+		t.Errorf("the output landed in the window on screen:\n%s", got)
+	}
+	m.switchSession(0)
+	requirePhase(t, m, phaseIdle)
+}
+
+// A peer's turn that opens behind a `!` waits for it, so the `!` keeps the screen until it ends.
+func TestShellKeepsTheScreenWhenATurnOpensBehindIt(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.textarea.SetValue("!make")
+	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = updated.(FSModel)
+	run := m.cur().shell
+
+	updated, _ = m.Update(TurnStartedMsg{Session: rootSessionID, Events: make(chan any)})
+	m = updated.(FSModel)
+	requirePhase(t, m, phaseShell)
+
+	updated, _ = m.Update(shellResultMsg{from: m.cur(), run: run, output: "built\n"})
+	m = updated.(FSModel)
+	requireWorking(t, m)
+}
+
+// Stopping a session stops its `!` too, as Claude Code's stop aborts all of an agent's work.
+func TestStopSessionEndsItsShellRun(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	canceled := false
+	child.beginShell("sleep 100", func() { canceled = true })
+
+	m.stopSession(1)
+
+	if !canceled || child.phase() != phaseIdle {
+		t.Errorf("stopping the session left its command running (canceled %v, phase %d)", canceled, child.phase())
+	}
+	if m.sessionByID["task-1"] == nil {
+		t.Error("a running `!` was taken for a finished row and dismissed")
+	}
+}
+
+// Stopping everything stops every session's `!`, the viewed one's included.
+func TestStopAllEndsEveryShellRun(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	var canceled []string
+	m.cur().beginShell("make", func() { canceled = append(canceled, "main") })
+	child.beginShell("sleep 100", func() { canceled = append(canceled, "child") })
+
+	m.stopAllSessions(true)
+
+	if len(canceled) != 2 {
+		t.Errorf("stopped commands = %v, want both sessions' commands", canceled)
+	}
+	requirePhase(t, m, phaseIdle)
 }
 
 // An interrupted command records nothing, so nothing is sent: esc returns to
@@ -251,20 +307,34 @@ func TestEscInterruptsShellExec(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateShellExec
-	m.shellCommand = "sleep 100"
-	m.shellCancel = func() {}
+	canceled := false
+	m.cur().beginShell("sleep 100", func() { canceled = true })
 
 	updated, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = updated.(FSModel)
-	if m.state != stateReady {
-		t.Fatalf("esc should interrupt shell exec back to ready, got %d", m.state)
-	}
-	if m.shellCancel != nil {
-		t.Errorf("shellCancel should be cleared after interrupt")
+	requirePhase(t, m, phaseIdle)
+	if !canceled {
+		t.Errorf("the interrupt left the command running")
 	}
 	execCmds(cmd)
 	if len(stub.turnPrompts) != 0 {
 		t.Errorf("an interrupted command started a turn: %q", stub.turnPrompts)
+	}
+}
+
+// A `!` queued behind a running one runs next, and one turn reacts to both outputs.
+func TestQueuedShellChainsBeforeTheTurn(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	run := m.cur().beginShell("make", func() {})
+	m.cur().queued = []string{"!make test"}
+
+	updated, cmd := m.Update(shellResultMsg{from: m.cur(), run: run, output: "built\n"})
+	m = updated.(FSModel)
+	execCmds(cmd)
+	requirePhase(t, m, phaseShell)
+	if len(stub.turnPrompts) != 0 {
+		t.Errorf("a turn started under the queued command: %q", stub.turnPrompts)
 	}
 }

@@ -23,13 +23,13 @@ type agentSession struct {
 	cancelTurn    context.CancelFunc
 	compaction    *compactItem
 	compactCancel context.CancelFunc
+	shell         *shellRun
 	turnStart     time.Time
 	requestStart  time.Time
 	turnWord      string // status word for the current turn, picked once at turn start
 	queued        []string
 	draft         string // composer text typed while this session was viewed
 	lastSent      string // this session's most recent submission, restored on interrupt
-	state         agentState
 
 	color        string    // agent-type display color for the switcher dot
 	agentType    string    // custom agent type the child runs as; empty for plain Task children
@@ -48,6 +48,33 @@ type agentSession struct {
 	dirty bool
 	// historyStale is a peer's rewrite deferred to the turn's end; nothing announces it twice.
 	historyStale bool
+}
+
+// turnPhase is what a session's turn is doing; a delegated child stays idle while its task runs.
+type turnPhase int
+
+const (
+	phaseIdle turnPhase = iota
+	phaseTurn
+	phaseShell
+)
+
+// phase reads the work the session holds; a `!` comes first, since a turn opened behind it waits for it.
+func (s *agentSession) phase() turnPhase {
+	switch {
+	case s.shell != nil:
+		return phaseShell
+	case s.events != nil || s.cancelTurn != nil:
+		return phaseTurn
+	}
+	return phaseIdle
+}
+
+// shellRun is a `!` command in flight; its result lands only while it is still the session's run.
+type shellRun struct {
+	command string
+	cancel  context.CancelFunc
+	start   time.Time
 }
 
 // interruptTool closes a tool block whose end event never arrives, or it runs forever inside its rollup.
@@ -75,7 +102,44 @@ func (s *agentSession) activityStart() time.Time {
 	return s.started
 }
 
-// viewedChildWorking catches a delegated task, which state gates miss: it stays in stateReady.
+// beginTurn arms a turn; its stream arrives later, with openTurn.
+func (s *agentSession) beginTurn(cancel context.CancelFunc) {
+	s.cancelTurn = cancel
+}
+
+func (s *agentSession) openTurn(events <-chan any) {
+	s.events = events
+	s.turnStart = time.Now()
+	s.taskRunning = false
+	s.failed = false
+	s.producedText = false
+	s.requestStart = time.Now()
+	s.turnWord = randomActivityWord()
+}
+
+// endTurn drops the stream too: handlers guard on events, so a stale one lets late events in.
+func (s *agentSession) endTurn() {
+	if s.cancelTurn != nil {
+		s.cancelTurn()
+		s.cancelTurn = nil
+	}
+	s.events = nil
+	s.turnStart = time.Time{}
+}
+
+func (s *agentSession) beginShell(command string, cancel context.CancelFunc) *shellRun {
+	s.shell = &shellRun{command: command, cancel: cancel, start: time.Now()}
+	return s.shell
+}
+
+func (s *agentSession) endShell() {
+	if s.shell != nil {
+		s.shell.cancel()
+		s.shell = nil
+	}
+}
+
+// viewedChildWorking catches a delegated task, which phase gates miss: it stays idle.
 func (m FSModel) viewedChildWorking() bool {
 	cur := m.cur()
 	return cur.id != rootSessionID && (cur.taskRunning || cur.events != nil)
@@ -102,12 +166,12 @@ func (m FSModel) evictable(i int) bool {
 	s := m.sessions[i]
 	// The root leads to main, a failed row to its notice, and a draft would be stranded.
 	return s.id != rootSessionID && i != m.active && !s.failed &&
-		strings.TrimSpace(s.draft) == "" && !s.turnInFlight()
+		strings.TrimSpace(s.draft) == "" && !s.turnInFlight() && s.shell == nil
 }
 
 func (m FSModel) agentsIdle() bool {
 	for _, s := range m.sessions {
-		if s.turnInFlight() {
+		if s.turnInFlight() || s.shell != nil {
 			return false
 		}
 	}
@@ -202,9 +266,8 @@ func (m *FSModel) reseedActiveFromHistory() {
 }
 
 // cur is the viewed session.
-func (m FSModel) cur() *agentSession            { return m.sessions[m.active] }
-func (m *FSModel) activeSession() *agentSession { return m.sessions[m.active] }
-func (m *FSModel) activeID() string             { return m.sessions[m.active].id }
+func (m FSModel) cur() *agentSession { return m.sessions[m.active] }
+func (m *FSModel) activeID() string  { return m.sessions[m.active].id }
 
 func (m *FSModel) applySubagentEvent(msg SubagentEventMsg) {
 	switch msg.Type {
@@ -610,11 +673,9 @@ func (m *FSModel) isActive(id string) bool {
 	return id == "" || id == m.activeID()
 }
 
-// saveActive stows the window's modal state and draft; the session already holds the rest.
+// saveActive stows the window's draft; the session already holds the rest.
 func (m *FSModel) saveActive() {
-	s := m.sessions[m.active]
-	s.state = m.state
-	s.draft = m.textarea.Value()
+	m.sessions[m.active].draft = m.textarea.Value()
 }
 
 // loadActive rebuilds a child from its history, since its task runs outside the TUI event stream.
@@ -628,7 +689,6 @@ func (m *FSModel) loadActive() {
 		// A resize reflows only the viewed transcript, so catch up on one missed in the background.
 		m.reflowMarkdown()
 	}
-	m.state = s.state
 	// Each session keeps its own composer draft, so a half-typed prompt stays
 	// with the agent it was meant for (e.g. across a confirm auto-switch).
 	if m.textarea.Value() != s.draft {
@@ -647,10 +707,9 @@ func (m *FSModel) switchSession(target int) {
 	m.reseedPending = false // the switch-in reseed below supersedes any queued one
 	m.loadActive()
 	// Refocus the input where it shows, so typing (or queueing) works after switching back.
-	switch m.state {
-	case stateReady, stateStreaming, stateToolExec:
+	if m.footerFree() && m.cur().phase() != phaseShell {
 		m.textarea.Focus()
-	default:
+	} else {
 		m.textarea.Blur()
 	}
 }

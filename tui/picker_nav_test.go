@@ -70,9 +70,10 @@ func TestModelPickerEscClearsFilterThenDismisses(t *testing.T) {
 		t.Errorf("first esc should keep the picker open, owner = %T", m.host.owner())
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.host.owner() != nil || m.state != stateReady {
-		t.Errorf("second esc should dismiss to ready, owner = %T, state = %v", m.host.owner(), m.state)
+	if m.host.owner() != nil {
+		t.Errorf("second esc should dismiss the picker, owner = %T", m.host.owner())
 	}
+	requirePhase(t, m, phaseIdle)
 	if agent.setModel != "" {
 		t.Errorf("dismissing must not select a model, got %q", agent.setModel)
 	}

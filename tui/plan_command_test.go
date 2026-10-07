@@ -230,6 +230,50 @@ func TestPlanTurnReturnsToTheMainWindow(t *testing.T) {
 	}
 }
 
+// A prompt is the session's, not the window's: the planning turn starting under
+// one, from either window, leaves it on screen and answerable.
+func TestConfirmStaysUpWhenAPlanTurnStarts(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		viewChild bool
+	}{
+		{"child viewed", true},
+		{"root viewed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &stubAgent{mode: "accept-edits", planResult: PlanResult{Action: PlanTurn}}
+			m := planCommandModel(t, agent)
+			updated, cmd := m.submitMessage("/plan add a Subtract function")
+			m = updated.(FSModel)
+			child := &agentSession{id: "task-1", name: "audit config", agent: &stubAgent{mode: "accept-edits"}, activity: "idle"}
+			m.sessions = append(m.sessions, child)
+			m.sessionByID[child.id] = child
+			if tc.viewChild {
+				m.switchSession(1)
+			}
+			resp := make(chan ConfirmResult, 1)
+			next, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Agent: "audit config", Session: "task-1", Result: resp, Done: make(chan struct{})})
+			m = next.(FSModel)
+			requireConfirm(t, m, "rm -rf build")
+
+			next, _ = m.Update(cmd().(planCommandResultMsg))
+			m = next.(FSModel)
+
+			requireConfirm(t, m, "rm -rf build")
+			m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			select {
+			case r := <-resp:
+				if !r.Allowed {
+					t.Errorf("the prompt answered %+v, want the approval typed", r)
+				}
+			default:
+				t.Fatal("the prompt took the key but answered nothing")
+			}
+			requireWorking(t, m)
+		})
+	}
+}
+
 // Every form moves the session's mode, and Engine.SetMode on a child sets that
 // child's ceiling instead — so from a child's window all of them refuse rather
 // than narrow the subagent, without asking the session at all.

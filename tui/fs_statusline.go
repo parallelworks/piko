@@ -22,7 +22,8 @@ func (m FSModel) activityView() string {
 }
 
 func (m FSModel) shellActivityView() string {
-	return renderShellActivity(m.spinner.View(), m.cur().turnStart, m.shellCommand)
+	run := m.cur().shell
+	return renderShellActivity(m.spinner.View(), run.start, run.command)
 }
 
 func (m FSModel) permissionLine() string {
@@ -67,7 +68,7 @@ const footerMinLeft = 12
 
 // hintRowAbove reports whether a row above the status line is drawn to carry the key hint.
 func (m FSModel) hintRowAbove() bool {
-	return m.host.owner() == nil && (m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec)
+	return m.composerActive()
 }
 
 // footerRow spreads left and right across one row; when both don't fit, left is cut so right stays whole.
@@ -177,8 +178,14 @@ func (m FSModel) statusHint() string {
 		}
 		return ""
 	}
-	switch m.state {
+	switch m.footerState() {
 	case stateReady:
+		switch m.cur().phase() {
+		case phaseTurn:
+			return m.workingHint("ctrl+c")
+		case phaseShell:
+			return "esc: interrupt"
+		}
 		empty := strings.TrimSpace(m.textarea.Value()) == ""
 		switch {
 		case m.exitArmed:
@@ -189,10 +196,6 @@ func (m FSModel) statusHint() string {
 		case empty:
 			return shortcutHint
 		}
-	case stateStreaming, stateToolExec:
-		return m.workingHint("ctrl+c")
-	case stateShellExec:
-		return "esc: interrupt"
 	case stateLoadingSkills:
 		return "updating skills..."
 	case stateSwitchingSession:

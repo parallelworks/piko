@@ -38,9 +38,6 @@ type agentState int
 
 const (
 	stateReady agentState = iota
-	stateStreaming
-	stateToolExec
-	stateShellExec
 	stateAskUser
 	stateConfirm
 	statePlanApprove
@@ -58,23 +55,6 @@ const (
 func agentModalOpen(s agentState) bool {
 	switch s {
 	case stateConfirm, stateAskUser, statePlanApprove:
-		return true
-	}
-	return false
-}
-
-// stateHoldsFooter reports whether an inbound agent event must leave m.state
-// untouched: an agent-raised modal owns the footer, or a session switch is
-// draining the old conversation off the update loop and owns the screen until
-// its result handler restores the ready state.
-func stateHoldsFooter(s agentState) bool {
-	return agentModalOpen(s) || s == stateSwitchingSession
-}
-
-// modalOpen reports whether a blocking load owns the screen.
-func modalOpen(s agentState) bool {
-	switch s {
-	case stateLoadingPrompt, stateLoadingSkills, stateSwitchingSession:
 		return true
 	}
 	return false

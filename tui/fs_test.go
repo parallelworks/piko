@@ -41,19 +41,28 @@ func pickerRowY(m FSModel, moreAbove, offset int) int {
 }
 
 func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	for _, st := range []agentState{
-		stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser,
-		stateConfirm, stateLoadingSkills,
+	for _, tc := range []struct {
+		state agentState
+		phase turnPhase
+	}{
+		{stateReady, phaseIdle}, {stateReady, phaseTurn}, {stateReady, phaseShell},
+		{stateAskUser, phaseIdle}, {stateConfirm, phaseIdle}, {stateLoadingSkills, phaseIdle},
 	} {
-		m.state = st
+		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+		m = sizedFS(t, m, 80, 24)
+		m.state = tc.state
+		switch tc.phase {
+		case phaseTurn:
+			m.cur().beginTurn(func() {})
+		case phaseShell:
+			m.cur().beginShell("ls", func() {})
+		}
 		v := m.View()
 		if v.Content == "" {
-			t.Errorf("View() empty in state %d", st)
+			t.Errorf("View() empty in state %d, phase %d", tc.state, tc.phase)
 		}
 		if !v.AltScreen {
-			t.Errorf("View() not alt-screen in state %d", st)
+			t.Errorf("View() not alt-screen in state %d, phase %d", tc.state, tc.phase)
 		}
 	}
 }
@@ -171,10 +180,11 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
 
-	m.state = stateStreaming
+	m.cur().beginTurn(func() {})
 	if got := m.View().MouseMode; got != tea.MouseModeAllMotion {
 		t.Errorf("streaming MouseMode = %v, want AllMotion", got)
 	}
+	m.cur().endTurn()
 
 	// Every overlay picker enables click/wheel/hover selection (AllMotion so hover
 	// motion is reported without a button held).
@@ -1373,7 +1383,6 @@ func viewedRunningChild(t *testing.T) FSModel {
 	m = sizedFS(t, m, 80, 24)
 	m.cur().events = make(chan any, 4)
 	m.cur().cancelTurn = func() {}
-	m.state = stateStreaming
 
 	next, _ := m.Update(SubagentEventMsg{
 		Type: "subagent_start", ID: "task-9", Description: "audit the config loader",
@@ -1391,14 +1400,12 @@ func viewedRunningChild(t *testing.T) FSModel {
 }
 
 // A child's delegated task runs outside the TUI turn loop, so the viewed child
-// sits in stateReady and the state-based gate skipped the working line
-// entirely. It must render on the child's own clock, tokens, and spinner.
+// stays idle and the phase gate skipped the working line entirely. It must
+// render on the child's own clock, tokens, and spinner.
 func TestFSActivityLineForViewedSubagentTask(t *testing.T) {
 	m := viewedRunningChild(t)
 
-	if m.state != stateReady {
-		t.Fatalf("state = %v, want stateReady: a delegated task never enters a streaming state", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	out := ansi.Strip(m.View().Content)
 	for _, want := range []string{"12s", "↑1.2k ↓400 tokens", "esc to interrupt"} {
 		if !strings.Contains(out, want) {
@@ -2326,7 +2333,7 @@ func TestFSSearchBackspaceMultibyte(t *testing.T) {
 func TestEscInterruptSendsQueuedMessages(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateStreaming
+	m.cur().beginTurn(func() {})
 	m.cur().queued = []string{"first queued", "second queued"}
 
 	u, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
@@ -2335,9 +2342,7 @@ func TestEscInterruptSendsQueuedMessages(t *testing.T) {
 	if got := m.textarea.Value(); got != "" {
 		t.Errorf("esc retracted a queued message into the composer: %q", got)
 	}
-	if m.state != stateStreaming || m.cur().cancelTurn == nil {
-		t.Errorf("queued message did not start the next turn; state = %d", m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 	if got := m.cur().lastSent; got != "first queued" {
 		t.Errorf("sent %q, want the oldest queued message first", got)
 	}
@@ -2351,15 +2356,13 @@ func TestEscInterruptSendsQueuedMessages(t *testing.T) {
 func TestUpArrowRecallsQueuedMessage(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateStreaming
+	m.cur().beginTurn(func() {})
 	m.cur().queued = []string{"first queued", "second queued"}
 
 	u, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	m = u.(FSModel)
 
-	if m.state != stateStreaming {
-		t.Errorf("↑ disturbed the running turn; state = %d", m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 	if got := m.textarea.Value(); got != "second queued" {
 		t.Errorf("↑ recalled %q, want the most recent queued message", got)
 	}
@@ -2432,27 +2435,30 @@ func TestFSShiftTabCyclesPermissionMidTurn(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 
 	for _, tc := range []struct {
-		state agentState
-		want  string
+		running bool
+		want    string
 	}{
-		{stateReady, "accept-edits"},
-		{stateStreaming, "bypass-permissions"},
-		{stateToolExec, "plan"},
-		{stateReady, "read-only"},
+		{false, "accept-edits"},
+		{true, "bypass-permissions"},
+		{true, "plan"},
+		{false, "read-only"},
 	} {
-		m.state = tc.state
+		if tc.running {
+			m.cur().beginTurn(func() {})
+		} else {
+			m.cur().endTurn()
+		}
 		u, _ := m.Update(shiftTab)
 		m = u.(FSModel)
 		if stub.mode != tc.want {
-			t.Errorf("shift+tab in state %d: mode = %q, want %q", tc.state, stub.mode, tc.want)
+			t.Errorf("shift+tab with a turn running %v: mode = %q, want %q", tc.running, stub.mode, tc.want)
 		}
 	}
 
 	// A modal picker owns its keys — shift+tab must not cycle there.
 	stub.mode = "read-only"
 	m = submitFS(t, m, "/model")
-	u, _ := m.Update(shiftTab)
-	m = u.(FSModel)
+	m.Update(shiftTab)
 	if stub.mode != "read-only" {
 		t.Errorf("shift+tab in model-select should not cycle, mode = %q", stub.mode)
 	}
@@ -2701,9 +2707,7 @@ func TestFSSkillsCommandRunsOffUpdateLoop(t *testing.T) {
 	}
 	next, _ = m.Update(result)
 	m = next.(FSModel)
-	if m.state != stateReady {
-		t.Fatalf("state after /skills result = %v, want ready", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	if !slices.ContainsFunc(m.commands, func(command SlashCommandInfo) bool { return command.Name == "review" }) {
 		t.Fatal("/skills result did not refresh the slash palette")
 	}
@@ -2744,9 +2748,7 @@ func TestFSCompactRunsOffUpdateLoop(t *testing.T) {
 	}
 	// The composer stays usable and the progress block lives in the transcript,
 	// matching how a running turn behaves.
-	if m.state != stateReady {
-		t.Fatalf("state during compaction = %v, want ready so the composer stays live", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	if !transcriptHas(m.cur().items, "Compacting conversation") {
 		t.Error("no progress block in the transcript while compaction runs")
 	}
@@ -2966,9 +2968,7 @@ func TestFSStackedSkillInvocationRejected(t *testing.T) {
 
 	m.textarea.SetValue("/lint /test src")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.state != stateReady {
-		t.Fatalf("state = %d, want stateReady (no turn should start)", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	transcript := strings.Join(m.plainFull, "\n")
 	if !strings.Contains(transcript, "not supported") {
 		t.Errorf("no rejection notice:\n%s", transcript)
@@ -2980,9 +2980,7 @@ func TestFSStackedSkillInvocationRejected(t *testing.T) {
 	// A slash-leading path argument is not a stacked invocation.
 	m.textarea.SetValue("/lint /src/main.go")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.state == stateReady {
-		t.Error("slash-path argument was wrongly rejected as stacking")
-	}
+	requirePhase(t, m, phaseTurn)
 }
 
 func TestFSSkillInvocationRejectsMalformedArguments(t *testing.T) {
@@ -2996,9 +2994,7 @@ func TestFSSkillInvocationRejectsMalformedArguments(t *testing.T) {
 
 	m.textarea.SetValue(`/review "unterminated`)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.state != stateReady {
-		t.Fatalf("state = %d, want ready", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	if len(agent.resolvedSkills) != 0 || len(agent.turnPrompts) != 0 {
 		t.Fatalf("malformed invocation ran: resolved=%v prompts=%v", agent.resolvedSkills, agent.turnPrompts)
 	}
@@ -3128,9 +3124,7 @@ func TestFSSlashCommandQueuesDuringTurn(t *testing.T) {
 	m.cur().cancelTurn = func() {}
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
-	if m.state != stateStreaming {
-		t.Fatalf("expected stateStreaming, got %d", m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 
 	// Type "/model" and submit.
 	for _, r := range "/model" {
@@ -3140,9 +3134,7 @@ func TestFSSlashCommandQueuesDuringTurn(t *testing.T) {
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	// The slash command should stay queued; the turn is undisturbed.
-	if m.state != stateStreaming {
-		t.Errorf("/model interrupted the turn: state %d, want stateStreaming", m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model" {
 		t.Errorf("expected /model queued, got %v", m.cur().queued)
 	}
@@ -3167,9 +3159,7 @@ func TestFSRegularMessageQueuesDuringTurn(t *testing.T) {
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	if m.state != stateStreaming {
-		t.Errorf("state changed to %d; a message should not interrupt streaming", m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 	if len(m.cur().queued) != 1 || m.cur().queued[0] != "hello there" {
 		t.Errorf("expected message queued, got %v", m.cur().queued)
 	}
@@ -3254,9 +3244,7 @@ func TestFSReadOnlyCommandRunsDuringTurn(t *testing.T) {
 		t.Errorf("expected /cost to run immediately, not queue; queued=%v", m.cur().queued)
 	}
 	// Still streaming — the command didn't disrupt the turn.
-	if m.state != stateStreaming {
-		t.Errorf("expected stateStreaming after /cost, got %d", m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 	// The result ("ok") should be visible in the transcript.
 	transcript := ansi.Strip(m.View().Content)
 	if !strings.Contains(transcript, "ok") {
@@ -3285,9 +3273,7 @@ func TestFSStateChangeCommandStillQueuedDuringTurn(t *testing.T) {
 	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model" {
 		t.Fatalf("expected /model queued during turn, got %v", m.cur().queued)
 	}
-	if m.state != stateStreaming {
-		t.Errorf("expected stateStreaming, got %d", m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 }
 
 // TestFSPlainMessageStillQueuedDuringTurn verifies a plain (non-slash) message
@@ -3361,12 +3347,9 @@ func TestFSAuthUsesSecurePrompt(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("expected /auth to return a secure prompt command")
 	}
-	if m.state != stateReady {
-		t.Fatalf("expected stateReady while external prompt runs, got %v", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 
-	u, _ := m.Update(cmd())
-	m = u.(FSModel)
+	m.Update(cmd())
 	if agent.reauthCount != 1 {
 		t.Fatalf("expected one re-authentication, got %d", agent.reauthCount)
 	}
@@ -3441,9 +3424,8 @@ func TestFSHistoryNavSurvivesSwitching(t *testing.T) {
 	}}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 40, 24)
-	// main sits in streaming (as it does while subagents run); child is idle.
-	m.state = stateStreaming
-	m.sessions[0].state = stateStreaming
+	// main has a turn running (as it does while subagents run); child is idle.
+	m.sessions[0].beginTurn(func() {})
 	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
@@ -3649,9 +3631,7 @@ func TestReauthSuccessAdoptsAgentClientNoPicker(t *testing.T) {
 	if cmd != nil {
 		t.Errorf("re-auth with no model must not open the picker or refetch models")
 	}
-	if m.state != stateReady {
-		t.Errorf("re-auth with no model should leave the prompt ready, got state %d", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 }
 
 func TestReauthSuccessWithModelDoesNotRefetch(t *testing.T) {
@@ -3715,7 +3695,7 @@ func TestFSAllocationPickRunsTheDeferredPrompt(t *testing.T) {
 	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "audit the config loader" {
 		t.Fatalf("turn prompts = %v, want the deferred prompt", stub.turnPrompts)
 	}
-	requirePhase(t, m, stateStreaming)
+	requirePhase(t, m, phaseTurn)
 	if !strings.Contains(ansi.Strip(m.View().Content), "Allocation: prod") {
 		t.Error("the pick left no allocation notice")
 	}
@@ -3833,7 +3813,6 @@ func TestFSInterruptClearsSessionState(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	ch := make(chan any, 1)
-	m.state = stateStreaming
 	m.cur().events = ch
 	m.cur().cancelTurn = func() {}
 	root := m.sessions[0]
@@ -3862,9 +3841,7 @@ func TestFSInterruptClearsSessionState(t *testing.T) {
 	if len(m.cur().items) != items {
 		t.Error("late chunk after interrupt mutated the transcript")
 	}
-	if m.state != stateReady {
-		t.Errorf("state = %v, want ready after dropped late chunk", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 }
 
 // Regression: `x` on a child's row must reach the ROOT agent's StopSubagent even
@@ -3912,9 +3889,7 @@ func TestSessionSwitchRunsOffTheUpdateLoop(t *testing.T) {
 		t.Error("the switching state should render a progress line")
 	}
 	m = completeSessionSwitch(t, m, cmd)
-	if m.state != stateReady {
-		t.Fatalf("state after the clear completed = %v, want ready", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	if rootStub.clearedCount != 1 {
 		t.Errorf("ClearSubagents calls after completion = %d, want 1", rootStub.clearedCount)
 	}
@@ -3931,8 +3906,9 @@ func TestSessionSwitchRunsOffTheUpdateLoop(t *testing.T) {
 	if rootStub.resumedSession != "saved-1" {
 		t.Fatalf("resumedSession after completion = %q, want saved-1", rootStub.resumedSession)
 	}
-	if m.state != stateReady || !m.textarea.Focused() {
-		t.Errorf("completion should restore the composer (state=%v focused=%v)", m.state, m.textarea.Focused())
+	requirePhase(t, m, phaseIdle)
+	if !m.textarea.Focused() {
+		t.Error("completion should restore the composer's focus")
 	}
 }
 
@@ -4025,6 +4001,27 @@ func TestFSDraftFollowsSession(t *testing.T) {
 	if got := m.textarea.Value(); got != "child draft" {
 		t.Errorf("child draft lost: %q", got)
 	}
+}
+
+// A peer's turn on a session the window isn't viewing moves that session's phase.
+func TestBackgroundEventsMoveTheirOwnPhase(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "c", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1)
+
+	next, _ := m.Update(TurnStartedMsg{Session: rootSessionID, Events: make(chan any)})
+	m = next.(FSModel)
+	m.switchSession(0)
+	requireWorking(t, m)
+
+	m.switchSession(1)
+	next, _ = m.Update(agentTurnDoneMsg{Content: "done", Session: rootSessionID})
+	m = next.(FSModel)
+	m.switchSession(0)
+	requireIdle(t, m)
 }
 
 // A subagent's out-of-band confirm (Agent set) must show its dialog — naming the
@@ -4430,9 +4427,7 @@ func TestFSResumeRefusedLeavesConversationIntact(t *testing.T) {
 	if m.sessions[0].draft != "half-typed prompt" {
 		t.Errorf("the draft must survive a refused resume, got %q", m.sessions[0].draft)
 	}
-	if m.state != stateReady {
-		t.Errorf("state after a refused resume = %v, want ready", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 }
 
 func TestFSResumeFromChildSessionRoutesToRoot(t *testing.T) {
@@ -4499,9 +4494,7 @@ func TestFSAutoWakeContinuesOnQueuedWork(t *testing.T) {
 	}
 	next, cmd = m.Update(autoWakeMsg{gen: m.autoWakeGen})
 	m = next.(FSModel)
-	if m.sessions[0].cancelTurn == nil || m.state != stateStreaming {
-		t.Fatalf("continuation turn not started: cancel=%v state=%v", m.sessions[0].cancelTurn, m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 	execCmds(cmd)
 	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "" {
 		t.Errorf("continuation prompts = %v, want one empty prompt", stub.turnPrompts)
@@ -4807,7 +4800,6 @@ func TestFSResumeCancelsStreamingRootTurn(t *testing.T) {
 	cancelled := false
 	m.sessions[0].cancelTurn = func() { cancelled = true }
 	m.sessions[0].events = make(chan any, 1)
-	m.state = stateStreaming
 
 	next, _ := m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"})
 	m = next.(FSModel)
@@ -4822,6 +4814,27 @@ func TestFSResumeCancelsStreamingRootTurn(t *testing.T) {
 	}
 }
 
+// A refused resume has already cut the outgoing turns short, so no session may keep a turn with none behind it.
+func TestFSRefusedResumeLeavesEverySessionIdle(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m = beginTurn(t, m, "refactor the parser")
+	next, _ := m.Update(TurnStartedMsg{Session: "task-1", Events: make(chan any), Cancel: func() {}})
+	m = next.(FSModel)
+
+	next, _ = m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"})
+	m = next.(FSModel)
+	next, _ = m.Update(resumeSessionResultMsg{err: errors.New("session is live in another process")})
+	m = next.(FSModel)
+
+	requireIdle(t, m)
+	m.switchSession(1)
+	requirePhase(t, m, phaseIdle)
+}
+
 // A turn that ends with no text while children are still working reads as
 // waiting, not as a model failure.
 func TestFSTurnDoneEmptyNoticeWhileChildWorks(t *testing.T) {
@@ -4834,7 +4847,6 @@ func TestFSTurnDoneEmptyNoticeWhileChildWorks(t *testing.T) {
 	events := make(chan any, 1)
 	m.cur().events = events
 	m.sessions[0].events = events
-	m.state = stateStreaming
 	m.sessions[0].producedText = false
 	next, _ := m.Update(agentTurnDoneMsg{Session: rootSessionID, Iterations: 2})
 	m = next.(FSModel)
@@ -6273,7 +6285,6 @@ func TestInterruptRestoresOwnSessionsLastSent(t *testing.T) {
 	root := m.session(rootSessionID)
 	root.lastSent = "refactor the parser"
 	root.events = make(chan any)
-	m.state = stateStreaming
 
 	u, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	m = u.(FSModel)
@@ -6340,7 +6351,7 @@ func TestShowConfirmDropsDeadChildRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 			m = sizedFS(t, m, 80, 24)
-			m.state = stateStreaming
+			m.cur().beginTurn(func() {})
 			tc.setup(&m)
 
 			resp := make(chan ConfirmResult, 1)
@@ -6414,17 +6425,16 @@ func TestNextConfirmDrainsViewedQueue(t *testing.T) {
 func TestRestoreTurnViewRefocusesComposer(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.cur().events = make(chan any) // a running turn
-	m.textarea.Blur()               // as the agent switcher leaves it
+	m.cur().openTurn(make(chan any))
+	m.state = stateConfirm // the prompt just answered
+	m.textarea.Blur()      // as the agent switcher leaves it
 
 	m.restoreTurnView()
 
 	if !m.textarea.Focused() {
 		t.Error("restoreTurnView left the composer blurred during a running turn")
 	}
-	if m.state != stateToolExec {
-		t.Errorf("state = %d, want stateToolExec", m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 }
 
 // A late agentStartedMsg (the async gap after startTurn) must not reset the
@@ -6458,7 +6468,6 @@ func TestInterruptClearsPendingAsk(t *testing.T) {
 	root.events = make(chan any)
 	root.cancelTurn = func() {}
 	root.lastSent = "refactor the parser"
-	m.state = stateStreaming
 	m.pendingAsk = &AskUserRequestMsg{Question: "which?", Response: make(chan AskAnswer, 1)}
 
 	u, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
@@ -7293,7 +7302,6 @@ func TestFSEmptyResponseNoticeTracksTheSession(t *testing.T) {
 
 	events := make(chan any, 1)
 	m.sessions[0].events = events
-	m.state = stateStreaming
 	m.switchSession(1)
 	next, _ := m.Update(agentStreamChunkMsg{Content: "the answer", Session: rootSessionID})
 	m = next.(FSModel)
@@ -7612,7 +7620,6 @@ func TestHistoryChangedDuringATurnIsAppliedWhenItEnds(t *testing.T) {
 
 	events := make(chan any, 1)
 	m.sessions[0].events = events
-	m.state = stateStreaming
 
 	rootAgent.convHistory = []HistoryItem{{Kind: "user", Text: "a peer recorded /goal"}}
 	model, _ := m.Update(HistoryChangedMsg{Session: RootSessionID})
@@ -7711,9 +7718,7 @@ func TestFSThinkingStreamsThenFoldsWhenAnswerStarts(t *testing.T) {
 	if th == nil || !th.streaming || th.raw != "weighing the options" {
 		t.Fatalf("thinking block not streaming: %+v", th)
 	}
-	if m.state != stateStreaming {
-		t.Fatalf("state = %v, want streaming while the model thinks", m.state)
-	}
+	requirePhase(t, m, phaseTurn)
 	ticked, _ := m.Update(fsBatchTickMsg{})
 	m = ticked.(FSModel)
 	transcript := strings.Join(m.plainFull, "\n")

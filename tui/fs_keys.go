@@ -51,10 +51,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if key.Matches(msg, globalKeys.interrupt) {
-		if m.state == stateStreaming || m.state == stateToolExec {
+		if m.footerFree() && m.cur().phase() == phaseTurn {
 			return m.interruptTurn()
 		}
-		if m.state == stateShellExec {
+		if m.footerFree() && m.cur().phase() == phaseShell {
 			return m.interruptShell()
 		}
 		// A question or permission prompt belongs to a running turn: stop it, not the session.
@@ -105,7 +105,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.cancelCompaction()
 			return m.drainQueue(nil)
 		}
-		if m.state == stateReady {
+		if m.footerFree() && m.cur().phase() == phaseIdle {
 			// The composer is hidden under a surface, so keep its draft and arm exit.
 			if m.host.owner() == nil && strings.TrimSpace(m.textarea.Value()) != "" {
 				m.textarea.Reset()
@@ -126,7 +126,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.exitArmGen++
 			return m, disarmExitCmd(m.exitArmGen)
 		}
-		m.releaseTurn()
+		m.cur().endTurn()
 		m.quitting = true
 		return m, tea.Quit
 	}
@@ -180,7 +180,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.state == stateReady || m.state == stateStreaming || m.state == stateToolExec || m.state == stateShellExec {
+	if m.footerFree() {
 		if m.pageTranscript(msg.String()) {
 			return m, nil
 		}
@@ -232,8 +232,11 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m, nil
 		}
-		switch m.state {
-		case stateReady:
+		if !m.footerFree() {
+			return m, nil
+		}
+		switch m.cur().phase() {
+		case phaseIdle:
 			// Interrupting the compaction wins over the draft, as with a streaming turn typed over.
 			if m.cur().compaction != nil {
 				m.cancelCompaction()
@@ -250,15 +253,15 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.historyDraft = ""
 				m.clearArmed = false
 			}
-		case stateStreaming, stateToolExec:
+		case phaseTurn:
 			return m.interruptTurn()
-		case stateShellExec:
+		case phaseShell:
 			return m.interruptShell()
 		}
 		return m, nil
 
 	case key.Matches(msg, globalKeys.quit):
-		if m.state != stateReady {
+		if !m.footerFree() || m.cur().phase() != phaseIdle {
 			return m, nil
 		}
 		if m.textarea.Value() == "" {
@@ -275,23 +278,21 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case key.Matches(msg, globalKeys.paste):
 		// Takes the textarea's paste binding for images; pasteImageCmd falls back to text itself.
-		switch m.state {
-		case stateReady, stateStreaming, stateToolExec:
+		if m.footerFree() && m.cur().phase() != phaseShell {
 			return m, pasteImageCmd(m.ctx)
 		}
 		return m, nil
 
 	case key.Matches(msg, globalKeys.cycleMode):
 		// New mode applies to the next tool decision, not the in-flight tool.
-		switch m.state {
-		case stateReady, stateStreaming, stateToolExec:
+		if m.footerFree() && m.cur().phase() != phaseShell {
 			m.agent.CyclePermissionMode(m.ctx)
 		}
 		return m, nil
 
 	case key.Matches(msg, globalKeys.shortcuts):
 		// With text in the box, ? is a literal character and falls through to the textarea.
-		if m.state == stateReady && strings.TrimSpace(m.textarea.Value()) == "" {
+		if m.footerFree() && m.cur().phase() == phaseIdle && strings.TrimSpace(m.textarea.Value()) == "" {
 			m.showShortcuts = !m.showShortcuts
 			return m, nil
 		}
@@ -313,8 +314,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.recordHistory(text)
 		}
 		m.textarea.Reset()
-		// A viewed child is stateReady while its task runs; its input still waits for the turn.
-		if m.state == stateStreaming || m.state == stateToolExec || (m.state == stateReady && m.cur().turnInFlight()) {
+		// A viewed child stays idle while its task runs; its input still waits for the turn.
+		if m.footerFree() && m.cur().phase() != phaseShell && m.cur().turnInFlight() {
 			// /goal is how the user stops a loop, so it must not queue behind that loop's turn.
 			// /rc only flips a session-wide switch, so it need not wait either.
 			if cmdName, cmdArgs, ok := SplitSlashInvocation(text); ok {
@@ -327,7 +328,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			// Read-only commands touch no session state, so they run mid-turn; a viewed child's
 			// input still queues so it records into that child.
-			if m.state != stateReady && strings.HasPrefix(text, "/") {
+			if m.cur().phase() != phaseIdle && strings.HasPrefix(text, "/") {
 				parts := strings.SplitN(text[1:], " ", 2)
 				cmdName := parts[0]
 				if readOnlySlashCommands[cmdName] {
@@ -346,14 +347,17 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.cur().queued = append(m.cur().queued, text)
 			return m, nil
 		}
-		if m.state != stateReady {
+		if !m.footerFree() || m.cur().phase() != phaseIdle {
 			return m, nil
 		}
 		return m.submitMessage(text)
 	}
 
-	switch m.state {
-	case stateReady:
+	if !m.footerFree() {
+		return m, nil
+	}
+	switch m.cur().phase() {
+	case phaseIdle:
 		m.showShortcuts = false
 		switch msg.String() {
 		case "up":
@@ -386,7 +390,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return nm, c
 		}
 		return m, cmd
-	case stateStreaming, stateToolExec:
+	case phaseTurn:
 		// historyPrev/Next gate on the cursor; gating on empty input jams ↓ after the first ↑.
 		switch msg.String() {
 		case "up":
@@ -459,13 +463,13 @@ func (m *FSModel) recallQueuedToInput() bool {
 
 // escStopsViewedChild leaves Esc to a `!` shell, picker or menu, and to a typed draft's clear.
 func (m FSModel) escStopsViewedChild() bool {
-	if !m.viewedChildWorking() {
+	if !m.viewedChildWorking() || !m.footerFree() {
 		return false
 	}
-	switch m.state {
-	case stateStreaming, stateToolExec:
+	switch m.cur().phase() {
+	case phaseTurn:
 		return true
-	case stateReady:
+	case phaseIdle:
 		return strings.TrimSpace(m.textarea.Value()) == ""
 	}
 	return false
@@ -473,11 +477,7 @@ func (m FSModel) escStopsViewedChild() bool {
 
 // switcherFocusable is false under a modal, which takes the keys back from the list behind.
 func (m FSModel) switcherFocusable() bool {
-	switch m.state {
-	case stateReady, stateStreaming, stateToolExec:
-		return m.switcherVisible()
-	}
-	return false
+	return m.footerFree() && m.cur().phase() != phaseShell && m.switcherVisible()
 }
 
 // enterAgentList keeps a draft so ↓ is never dead; a multi-row draft moves to its last row first.
@@ -521,8 +521,8 @@ func (m FSModel) handleAgentListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bo
 			return m, nil, true
 		}
 		m.switchSession(rows[m.switcherCursor].session)
-		if m.state != stateReady && m.state != stateStreaming && m.state != stateToolExec {
-			m.leaveAgentList() // a modal in this window owns ↑/↓/enter now
+		if m.cur().phase() == phaseShell {
+			m.leaveAgentList() // this window's `!` owns ↑/↓/enter now
 		} else {
 			m.textarea.Blur() // switchSession focuses; the caret is still in the list
 		}
@@ -567,15 +567,13 @@ func (m *FSModel) stopSession(idx int) {
 	}
 	s := m.sessions[idx]
 	s.abortCompaction()
-	if s.id != rootSessionID && !s.taskRunning && s.events == nil && s.cancelTurn == nil {
+	if s.id != rootSessionID && !s.taskRunning && s.phase() == phaseIdle {
 		m.dismissSession(idx)
 		return
 	}
 	m.denyQueuedConfirms(s.id)
-	if s.cancelTurn != nil {
-		s.cancelTurn()
-		s.cancelTurn = nil
-	}
+	s.endTurn()
+	s.endShell()
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
 		m.pendingAsk = nil // a question deferred behind a dialog belongs to this root turn
@@ -590,10 +588,6 @@ func (m *FSModel) stopSession(idx int) {
 	// Viewed or not: an open streaming item would splice the next reply onto the interrupted one.
 	m.finalizeStreamingFor(s)
 	if idx == m.active {
-		m.releaseTurn()
-		m.cur().events = nil
-		m.cur().turnStart = time.Time{}
-		m.state = stateReady
 		m.textarea.Focus()
 	}
 	// Nothing drains a stopped session's queue; it would sit under the composer and never send.
@@ -603,8 +597,6 @@ func (m *FSModel) stopSession(idx int) {
 			m.addNotice("  (stopped — discarded queued messages)", dimStyle)
 		}
 	}
-	s.events = nil
-	s.state = stateReady
 	m.rebuild()
 }
 
@@ -635,29 +627,18 @@ func (m *FSModel) stopAllSessions(stopChildren bool) {
 	m.denyQueuedConfirms("")
 	// The root turn owning any deferred question or plan is being stopped.
 	m.pendingAsk, m.pendingPlan = nil, nil
-	m.releaseTurn()
-	m.finalizeStreaming()
-	m.cur().events = nil
-	m.cur().turnStart = time.Time{}
-	// Only the turn resets: an aborted prompt leaves on its resolved event, or later prompts wedge.
-	if m.state == stateStreaming || m.state == stateToolExec {
-		m.state = stateReady
-	}
-	if m.state == stateReady && m.host.owner() == nil {
+	// An aborted prompt leaves on its resolved event; resetting the footer here wedges later prompts.
+	if m.footerFree() && m.host.owner() == nil {
 		m.textarea.Focus()
 	}
 	for _, s := range m.sessions {
 		s.abortCompaction()
-		if s.cancelTurn != nil {
-			s.cancelTurn()
-			s.cancelTurn = nil
-		}
+		s.endTurn()
+		s.endShell()
 		// Viewed or not: open streaming splices the next reply onto the interrupted one,
 		// and a stranded queue auto-submits out of order later.
 		m.finalizeStreamingFor(s)
 		s.queued = nil
-		s.events = nil
-		s.state = stateReady
 	}
 	if stopChildren {
 		m.sessions[0].agent.StopAllSubagents()
@@ -910,14 +891,10 @@ func (m *FSModel) replyConfirm(r ConfirmResult) {
 	m.confirm = activeConfirm{}
 }
 
-// restoreTurnView checks events: stateToolExec over an out-of-band subagent confirm spins forever.
+// restoreTurnView hands the footer back; the turn under the prompt keeps its own phase.
 func (m *FSModel) restoreTurnView() {
-	// Both branches: a modal answered from the switcher leaves a blurred composer dropping keys.
+	// A modal answered from the switcher leaves a blurred composer dropping keys.
 	m.textarea.Focus()
-	if m.cur().events != nil {
-		m.state = stateToolExec
-		return
-	}
 	m.state = stateReady
 }
 
@@ -1120,11 +1097,9 @@ func (m FSModel) allocationPicked(name string) (tea.Model, tea.Cmd) {
 	}
 	m.addNotice("Allocation: "+name, dimStyle)
 	m.textarea.Blur()
-	m.state = stateStreaming
 	turnCtx, cancel := context.WithCancel(m.ctx)
 	s := m.cur()
-	s.cancelTurn = cancel
-	s.taskRunning = false
+	s.beginTurn(cancel)
 	m.rebuild()
 	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images, s.id))
 }
@@ -1167,15 +1142,15 @@ func (m FSModel) leaveSessionPicker() (tea.Model, tea.Cmd) {
 }
 
 func (m FSModel) paletteActive() bool {
-	return m.state == stateReady && m.paletteTyping()
+	return m.footerFree() && m.cur().phase() == phaseIdle && m.paletteTyping()
 }
 
 func (m FSModel) atPickerActive() bool {
-	return m.state == stateReady && m.atPickerTyping()
+	return m.footerFree() && m.cur().phase() == phaseIdle && m.atPickerTyping()
 }
 
 func (m FSModel) emojiPickerActive() bool {
-	return m.state == stateReady && m.emojiPickerTyping()
+	return m.footerFree() && m.cur().phase() == phaseIdle && m.emojiPickerTyping()
 }
 
 // typeaheadKey drives the @ file and : emoji pickers, whose keys are identical.

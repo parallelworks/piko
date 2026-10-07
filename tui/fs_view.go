@@ -90,8 +90,8 @@ func (m FSModel) footerView() (string, int) {
 		b.WriteString(m.plan.view(m.width, m.height))
 	}
 
-	switch m.state {
-	case stateReady, stateStreaming, stateToolExec:
+	switch {
+	case m.footerFree() && m.cur().phase() != phaseShell:
 		if m.scrolledUp() {
 			b.WriteString(m.jumpToBottomView() + "\n")
 		}
@@ -121,7 +121,7 @@ func (m FSModel) footerView() (string, int) {
 		if m.switcherVisible() {
 			b.WriteString(m.switcherView())
 		}
-	case stateShellExec:
+	case m.footerFree() && m.cur().phase() == phaseShell:
 		if m.scrolledUp() {
 			b.WriteString(m.jumpToBottomView() + "\n")
 		}
@@ -130,13 +130,13 @@ func (m FSModel) footerView() (string, int) {
 		}
 	}
 
-	if m.state == stateReady && m.showShortcuts {
+	if m.footerFree() && m.cur().phase() == phaseIdle && m.showShortcuts {
 		b.WriteString("\n" + shortcutsGrid(fullscreenShortcuts, m.width))
 		return b.String(), inputTop
 	}
 
 	switch {
-	case m.state == stateReady && isShellPrefix(m.textarea.Value()):
+	case m.footerFree() && m.cur().phase() == phaseIdle && isShellPrefix(m.textarea.Value()):
 		b.WriteString(footerRow(shellHintLine(), statusBarStyle.Render(m.statusHint()), m.lineW()) + "\n")
 	case m.hintRowAbove():
 		b.WriteString(m.permissionLine() + "\n")
@@ -160,7 +160,7 @@ func (m FSModel) scrolledUp() bool {
 }
 
 func (m FSModel) activityVisible() bool {
-	return m.state == stateStreaming || m.state == stateToolExec || m.viewedChildWorking()
+	return (m.footerFree() && m.cur().phase() == phaseTurn) || m.viewedChildWorking()
 }
 
 // stickyHeader returns the user message to pin over the view and the content line it starts on.
@@ -420,7 +420,7 @@ const queuedPreviewRows = 6
 
 // activityLineVisible covers both the turn's activity line and a running `!` command's.
 func (m FSModel) activityLineVisible() bool {
-	return m.activityVisible() || m.state == stateShellExec
+	return m.activityVisible() || (m.footerFree() && m.cur().phase() == phaseShell)
 }
 
 func (m FSModel) tailVisible() bool {
@@ -434,7 +434,7 @@ func (m FSModel) tailLines(width, itemRows int) []string {
 	}
 	var activity string
 	switch {
-	case m.state == stateShellExec:
+	case m.footerFree() && m.cur().phase() == phaseShell:
 		activity = m.shellActivityView()
 	case m.activityVisible():
 		activity = m.activityView()

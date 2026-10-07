@@ -82,7 +82,7 @@ func planFSWith(t *testing.T, agent *stubAgent) (FSModel, chan PlanDecision, str
 	t.Helper()
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 80, 24)
-	m.cur().events = make(chan any, 1)
+	m.cur().openTurn(make(chan any, 1))
 	path := filepath.Join(t.TempDir(), "plans", "p.md")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)

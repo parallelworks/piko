@@ -105,8 +105,7 @@ func TestTailPlanHangsFromTheActivityLine(t *testing.T) {
 // to hang from there too.
 func TestTailPlanHangsFromTheShellActivityLine(t *testing.T) {
 	m := tailFS(t, &stubAgent{mode: "accept-edits"})
-	m.state = stateShellExec
-	m.shellCommand = "ls -la"
+	m.cur().beginShell("ls -la", func() {})
 	m.cur().todos = firstTodos(threeTodos)
 	m.relayout()
 

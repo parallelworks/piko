@@ -83,7 +83,7 @@ func TestImagePasteMarkerAttachesFile(t *testing.T) {
 	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	m := FSModel{composer: *newTestComposer(), state: stateReady}
+	m := FSModel{composer: *newTestComposer(), sessions: []*agentSession{{}}}
 
 	u, _ := m.update(tea.PasteMsg{Content: imagePasteMarkerPrefix + path})
 	got := u.(FSModel)
@@ -252,7 +252,7 @@ func TestTypedImagePathBecomesPlaceholder(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	m := FSModel{composer: *newTestComposer(), state: stateReady}
+	m := FSModel{composer: *newTestComposer(), sessions: []*agentSession{{}}}
 	m.textarea.SetValue("'" + spaced)
 	u, _ := m.update(tea.KeyPressMsg{Code: '\'', Text: "'"})
 	got := u.(FSModel)
@@ -281,7 +281,7 @@ func TestPastedImagePathBecomesPlaceholder(t *testing.T) {
 	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	m := FSModel{composer: *newTestComposer(), state: stateStreaming}
+	m := FSModel{composer: *newTestComposer(), sessions: []*agentSession{{cancelTurn: func() {}}}}
 	u, _ := m.update(tea.PasteMsg{Content: "'" + path + "' "})
 	got := u.(FSModel)
 	if got.textarea.Value() != "[Image #1] " {
@@ -294,7 +294,7 @@ func TestPastedNonImagePathStaysText(t *testing.T) {
 	if err := os.WriteFile(path, []byte("hi"), 0600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	m := FSModel{composer: *newTestComposer(), state: stateReady}
+	m := FSModel{composer: *newTestComposer(), sessions: []*agentSession{{}}}
 	u, _ := m.update(tea.PasteMsg{Content: "'" + path + "' "})
 	got := u.(FSModel)
 	if !strings.Contains(got.textarea.Value(), path) {

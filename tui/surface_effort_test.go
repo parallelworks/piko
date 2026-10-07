@@ -332,7 +332,7 @@ func TestFSEffortConfirmHandsInputBack(t *testing.T) {
 	if m.host.owner() != nil || !m.follow {
 		t.Fatalf("owner %T, follow %v; want the slider gone and the transcript following", m.host.owner(), m.follow)
 	}
-	requirePhase(t, m, stateShellExec)
+	requirePhase(t, m, phaseShell)
 	noted := slices.ContainsFunc(m.cur().items, func(it transcriptItem) bool {
 		n, ok := it.(*noticeItem)
 		return ok && n.text == "Effort set to default"

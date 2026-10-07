@@ -124,7 +124,10 @@ func sameID(a, b surface) bool {
 	return ok && ai.id() == bi.id()
 }
 
-// footerState is the legacy agentState of the footer's owner, which the derived checks read.
+// footerState is the prompt or blocking load that holds the footer, or stateReady when none does.
 func (m FSModel) footerState() agentState {
 	return m.state
 }
+
+// footerFree reports that no prompt or blocking load holds the footer; a surface still may.
+func (m FSModel) footerFree() bool { return m.footerState() == stateReady }

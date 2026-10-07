@@ -212,21 +212,18 @@ func TestTodoPanelViewGutterFollowsTheActivityLine(t *testing.T) {
 	m := FSModel{width: 60, height: 24}
 	m.sessions = []*agentSession{{todos: firstTodos(threeTodos)}}
 
-	for _, tc := range []struct {
-		state agentState
-		want  bool
-	}{
-		{stateStreaming, true},
-		{stateToolExec, true},
-		{stateReady, false},
-	} {
-		m.state = tc.state
+	for _, running := range []bool{true, false} {
+		if running {
+			m.sessions[0].beginTurn(func() {})
+		} else {
+			m.sessions[0].endTurn()
+		}
 		got := ansi.Strip(todoPanel(m))
-		if strings.Contains(got, "⎿") != tc.want {
-			t.Errorf("state %v: gutter present = %v, want %v:\n%s", tc.state, !tc.want, tc.want, got)
+		if strings.Contains(got, "⎿") != running {
+			t.Errorf("turn running %v: gutter present = %v, want %v:\n%s", running, !running, running, got)
 		}
 		if !strings.Contains(got, todoRowIndent+todoBoxRunning) {
-			t.Errorf("state %v: markers must hold their column:\n%s", tc.state, got)
+			t.Errorf("turn running %v: markers must hold their column:\n%s", running, got)
 		}
 	}
 }

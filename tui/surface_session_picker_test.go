@@ -558,9 +558,10 @@ func TestFSSessionPickerWithClicksOff(t *testing.T) {
 		next, _ := m.Update(msg)
 		m = next.(FSModel)
 	}
-	if p.cursor != 0 || m.state != stateReady {
-		t.Errorf("cursor %d, state %v; want the picker untouched", p.cursor, m.state)
+	if p.cursor != 0 {
+		t.Errorf("cursor %d; want the picker untouched", p.cursor)
 	}
+	requirePhase(t, m, phaseIdle)
 }
 
 func TestFSResumePickerEnterResumesTheSession(t *testing.T) {
@@ -576,9 +577,10 @@ func TestFSResumePickerEnterResumesTheSession(t *testing.T) {
 func TestFSResumePickerEscReturnsToTheComposer(t *testing.T) {
 	m := sessionPickerFS(t, &stubAgent{mode: "accept-edits"}, SessionInfo{Id: "saved-1", Preview: "old work"})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.host.owner() != nil || !m.textarea.Focused() || m.state != stateReady {
-		t.Fatalf("owner %T, focused %v, state %v; want the composer back", m.host.owner(), m.textarea.Focused(), m.state)
+	if m.host.owner() != nil || !m.textarea.Focused() {
+		t.Fatalf("owner %T, focused %v; want the composer back", m.host.owner(), m.textarea.Focused())
 	}
+	requirePhase(t, m, phaseIdle)
 }
 
 // A failed rename also leaves a transcript notice, for after the picker closes.
@@ -603,12 +605,14 @@ func TestFSInitialPromptWaitsBehindTheResumePicker(t *testing.T) {
 		next, _ := m.Update(msg)
 		m = next.(FSModel)
 	}
-	if m.state != stateReady || len(m.cur().queued) != 1 {
-		t.Fatalf("state %v, queued %q; want the prompt waiting", m.state, m.cur().queued)
+	requirePhase(t, m, phaseIdle)
+	if len(m.cur().queued) != 1 {
+		t.Fatalf("queued %q; want the prompt waiting", m.cur().queued)
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.state != stateStreaming || len(m.cur().queued) != 0 {
-		t.Fatalf("state %v, queued %q; want the prompt running once the picker closes", m.state, m.cur().queued)
+	requirePhase(t, m, phaseTurn)
+	if len(m.cur().queued) != 0 {
+		t.Fatalf("queued %q; want the prompt running once the picker closes", m.cur().queued)
 	}
 }
 
@@ -651,9 +655,10 @@ func TestFSResumePickerRefusedPreCheckReturnsToTheComposer(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits", canResumeErr: errors.New("session is live in another process")}
 	m := sessionPickerFS(t, agent, SessionInfo{Id: "saved-1", Preview: "old work"})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.host.owner() != nil || m.state != stateReady {
-		t.Fatalf("owner %T, state %v; want the composer back", m.host.owner(), m.state)
+	if m.host.owner() != nil {
+		t.Fatalf("owner %T; want the composer back", m.host.owner())
 	}
+	requirePhase(t, m, phaseIdle)
 	if !strings.Contains(ansi.Strip(m.View().Content), "Failed to resume session: session is live in another process") {
 		t.Error("the refusal should say why")
 	}

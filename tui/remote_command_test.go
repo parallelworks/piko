@@ -16,9 +16,7 @@ func TestFSRemoteCommand(t *testing.T) {
 
 	mm, _ := m.submitMessage("/rc")
 	m = mm.(FSModel)
-	if m.state != stateReady {
-		t.Fatalf("/rc should stay in the composer, got state %v", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	if !stub.remoteControl {
 		t.Fatal("/rc should connect the session")
 	}
@@ -29,8 +27,9 @@ func TestFSRemoteCommand(t *testing.T) {
 
 	mm, _ = m.submitMessage("/remote-control off")
 	m = mm.(FSModel)
-	if m.state != stateReady || stub.remoteControl {
-		t.Fatalf("/remote-control off should disconnect: state %v, remote %v", m.state, stub.remoteControl)
+	requirePhase(t, m, phaseIdle)
+	if stub.remoteControl {
+		t.Fatal("/remote-control off should disconnect")
 	}
 	m.relayout()
 	if v := m.View().Content; !strings.Contains(v, "Already accepted work can continue") {

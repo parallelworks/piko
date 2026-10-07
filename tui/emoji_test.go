@@ -136,9 +136,7 @@ func TestFSEmojiPickerEnterCompletesInsteadOfSubmitting(t *testing.T) {
 	if got, want := m.textarea.Value(), "👀 "; got != want {
 		t.Errorf("textarea = %q, want %q", got, want)
 	}
-	if m.state != stateReady {
-		t.Errorf("state = %v, want stateReady (enter must not submit while the picker is open)", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 }
 
 // The picker freezes the transcript like the other footer pickers, so the list

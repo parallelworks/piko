@@ -314,18 +314,14 @@ func TestMCPPromptCommandDispatch(t *testing.T) {
 	}
 	mm, _ = m.Update(msg)
 	m = mm.(FSModel)
-	if m.state != stateStreaming {
-		t.Fatalf("expected turn to start after resolve, got state %v", m.state)
-	}
+	requireWorking(t, m)
 
 	// A failed resolution returns to ready with an error notice.
 	m.state = stateLoadingPrompt
-	m.cur().cancelTurn = nil
+	m.cur().endTurn()
 	mm, _ = m.Update(mcpPromptResultMsg{err: errors.New("boom"), gen: m.mcpPromptGen})
 	m = mm.(FSModel)
-	if m.state != stateReady {
-		t.Fatalf("expected stateReady after error, got %v", m.state)
-	}
+	requirePhase(t, m, phaseIdle)
 	if v := m.View().Content; !strings.Contains(v, "boom") {
 		t.Fatalf("error notice missing:\n%s", v)
 	}

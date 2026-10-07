@@ -67,10 +67,8 @@ func (m FSModel) mouseMode() tea.MouseMode {
 		return tea.MouseModeCellMotion
 	}
 	mode := tea.MouseModeNone
-	switch m.state {
-	case stateReady, stateStreaming, stateToolExec, stateShellExec:
-		mode = tea.MouseModeAllMotion
-	case stateAskUser:
+	switch m.footerState() {
+	case stateReady, stateAskUser:
 		mode = tea.MouseModeAllMotion
 	case stateConfirm, statePlanApprove:
 		// Wheel only: a permission is approved by keystroke, never hover or click, and with no
@@ -232,9 +230,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	// Select-to-copy ignores mouseClicks: it acts on nothing, and tracking took the native drag.
-	switch m.state {
-	case stateReady, stateStreaming, stateToolExec, stateShellExec:
-	default:
+	if !m.footerFree() {
 		return m, nil
 	}
 	switch e := msg.(type) {
