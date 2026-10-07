@@ -76,6 +76,10 @@ type appServer struct {
 	version           string
 	hostname          string
 	remotePolicyState atomic.Pointer[serverapi.RemotePolicy]
+	// tunnel is the daemon's own link to the platform.
+	tunnel         *agentdTunnel
+	machineIdMu    sync.Mutex
+	machineIdValue string
 	// newClient re-resolves credentials so a key rotated after daemon start
 	// reaches every session built after it; nil (tests, in-process servers)
 	// pins the startup client.
@@ -198,6 +202,7 @@ func newAppServer(ctx context.Context, client *parallelworks.Client, version str
 		unloaded: map[string]unloadedSession{},
 	}
 	s.refreshRemotePolicy()
+	s.tunnel = newAgentdTunnel(s)
 	if path, err := os.Executable(); err == nil {
 		s.execPath = path
 		if info, err := os.Stat(path); err == nil {
@@ -747,6 +752,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// defer's cancel stops it when the build fails.
 	go ls.heartbeatLoop(sessionCtx)
 
+	agent.remoteLink = s.tunnel
 	// A panic in the turn goroutine ends a `pw code` run's own process; here it
 	// would end every hosted session on the machine. Contained like
 	// guardSession: report, log the stack, drop this session only. The drop
@@ -905,6 +911,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	s.adoptPendingLocked(ls)
 	s.mu.Unlock()
 	registered = true
+	// `pw code --remote` is the owner turning remote control on, as /rc and a
+	// --remote resume (a settings patch) are.
+	s.tunnel.nudge(!remote && req.RemoteControl != nil && *req.RemoteControl)
 	// The first state snapshot lands in the replay buffer, so every watcher —
 	// parked ones just handed over included — starts with the control surface
 	// instead of waiting for something to change it.
@@ -960,9 +969,19 @@ var (
 // owner checks rather than failing session builds. A var so tests can
 // simulate account switches.
 var currentPlatformSubject = func() string {
-	cfg, err := parallelworks.LoadCredentialConfig()
+	identity, err := resolvePlatformIdentity()
 	if err != nil {
 		return ""
+	}
+	return identity.CanonicalName
+}
+
+// resolvePlatformIdentity reads the machine's signed-in identity fresh from the
+// credential config, so the daemon follows a `pw auth` in another shell.
+func resolvePlatformIdentity() (*parallelworks.Identity, error) {
+	cfg, err := parallelworks.LoadCredentialConfig()
+	if err != nil {
+		return nil, err
 	}
 	var opts []parallelworks.ResolveOption
 	if c := auth.GetEffectiveContext(); c != "" {
@@ -972,10 +991,13 @@ var currentPlatformSubject = func() string {
 		opts = append(opts, parallelworks.WithPlatformHost(host))
 	}
 	identity, err := cfg.ResolveIdentity(opts...)
-	if err != nil || identity == nil {
-		return ""
+	if err != nil {
+		return nil, err
 	}
-	return identity.CanonicalName
+	if identity == nil {
+		return nil, parallelworks.ErrNoCredentials
+	}
+	return identity, nil
 }
 
 // displaySubject renders an owner stamp for humans: bob@platform.example.com.
@@ -1548,6 +1570,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		RemoteControl:          agent.RemoteControl(),
 		RemotePolicy:           ls.server.remotePolicySnapshot(),
 		RemoteURL:              remoteSessionURL(agent),
+		RemoteTunnel:           ls.server.remoteTunnelSnapshot(),
 		SupportedEfforts:       agent.SupportedEfforts(),
 		EffectiveEffort:        effective,
 		EffortActive:           active,

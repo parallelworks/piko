@@ -61,7 +61,11 @@
     "noAgentHint": "이 머신에서 연결된 pw 에이전트가 없습니다.",
     "unreachableHint": "응답이 없습니다. 복구될 때까지 세션을 읽을 수 없습니다.",
     "unsupportedHint": "이 머신의 에이전트가 너무 오래되었습니다. 세션을 읽을 수 없습니다.",
-    "unsupportedHintVersion": "에이전트 {version}은(는) 너무 오래되었습니다. 세션을 읽을 수 없습니다."
+    "unsupportedHintVersion": "에이전트 {version}은(는) 너무 오래되었습니다. 세션을 읽을 수 없습니다.",
+    "computers": "내 컴퓨터",
+    "resources": "리소스",
+    "computer": "컴퓨터",
+    "resource": "리소스"
   },
   "detail": {
     "queuedNote": "{count, plural, one {현재 턴이 끝날 때까지 대기 중} other {메시지 #개가 현재 턴이 끝날 때까지 대기 중}}",

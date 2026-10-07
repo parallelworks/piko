@@ -492,6 +492,7 @@ func (r *ClientRunner) RemoteControlStatus() tui.RemoteControlStatus {
 		NewSessions: state.RemotePolicy.NewSessions,
 		RemoteStart: state.RemotePolicy.Start,
 		Ceiling:     state.RemotePolicy.MaxPermissionMode,
+		Tunnel:      state.RemoteTunnel,
 	}
 }
 

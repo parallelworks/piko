@@ -61,7 +61,11 @@
     "noAgentHint": "このマシンから接続している pw エージェントはありません。",
     "unreachableHint": "応答がありません。復旧するまでセッションを読み取れません。",
     "unsupportedHint": "このマシンのエージェントは古すぎます。セッションを読み取れません。",
-    "unsupportedHintVersion": "エージェント {version} は古すぎます。セッションを読み取れません。"
+    "unsupportedHintVersion": "エージェント {version} は古すぎます。セッションを読み取れません。",
+    "computers": "あなたのコンピューター",
+    "resources": "リソース",
+    "computer": "コンピューター",
+    "resource": "リソース"
   },
   "detail": {
     "queuedNote": "{count, plural, one {現在のターンが終わるまで待機中} other {# 件のメッセージが現在のターンが終わるまで待機中}}",

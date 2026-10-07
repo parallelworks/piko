@@ -61,7 +61,11 @@
     "noAgentHint": "No hay ningún agente pw conectado desde esta máquina.",
     "unreachableHint": "Sin respuesta. Sus sesiones no se pueden leer hasta que vuelva.",
     "unsupportedHint": "El agente de esta máquina es demasiado antiguo. Sus sesiones no se pueden leer.",
-    "unsupportedHintVersion": "El agente {version} es demasiado antiguo. Sus sesiones no se pueden leer."
+    "unsupportedHintVersion": "El agente {version} es demasiado antiguo. Sus sesiones no se pueden leer.",
+    "computers": "Tus equipos",
+    "resources": "Recursos",
+    "computer": "Equipo",
+    "resource": "Recurso"
   },
   "detail": {
     "queuedNote": "{count, plural, one {En cola hasta que termine el turno actual} other {# mensajes en cola hasta que termine el turno actual}}",

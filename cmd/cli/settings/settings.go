@@ -537,6 +537,10 @@ type RemoteControlSettings struct {
 	Start *bool `json:"start,omitempty"`
 	// MaxPermissionMode caps the permission mode a remote client may select.
 	MaxPermissionMode string `json:"maxPermissionMode,omitempty"`
+	// SelfConnect lets the pw code daemon dial the platform itself while
+	// something here is open to remote drive. Off leaves the machine reachable
+	// only through a pw agent.
+	SelfConnect *bool `json:"selfConnect,omitempty"`
 }
 
 func (c *CodeSettings) remoteControl() *RemoteControlSettings {
@@ -559,6 +563,11 @@ func SaveCodeRemoteStart(enabled bool) {
 // SaveCodeRemoteMaxPermissionMode persists the remote permission ceiling.
 func SaveCodeRemoteMaxPermissionMode(mode string) {
 	updateCode(func(c *CodeSettings) { c.remoteControl().MaxPermissionMode = mode })
+}
+
+// SaveCodeRemoteSelfConnect persists whether the daemon dials the platform itself.
+func SaveCodeRemoteSelfConnect(enabled bool) {
+	updateCode(func(c *CodeSettings) { c.remoteControl().SelfConnect = &enabled })
 }
 
 // SaveCodeDisableSubagents persists whether the Task tool is withheld.

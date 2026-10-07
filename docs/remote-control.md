@@ -96,3 +96,27 @@ rewrite HTTP. A missing daemon returns `ERR no_daemon ...`; a failed protocol ch
 
 Older daemons must be restarted with the updated CLI. Local TUI and SSH clients continue to use
 the shared socket, subject to the existing protocol-version check.
+
+## Self-connect
+
+A computer with no pw agent reaches the platform through the daemon's own tunnel
+(`/ws/agentd/tunnel`, QUIC first with a WebSocket fallback). The daemon dials it only while
+something on the machine is open to remote drive: remote session start is allowed, or a live or
+recorded session has `/rc` on. It authenticates with the machine's signed-in platform
+credential, re-reads that credential every 30 seconds, and reconnects when the identity changes.
+`remoteControl.selfConnect: false` in the user settings file turns it off.
+
+The tunnel carries only the `CONNECT pwcode:` verb: the daemon answers `OK` and serves its own
+API on the stream, and answers `ERR unsupported ...` to anything else. Every request that
+arrives over it is remote, whether or not the platform stamped `X-PW-User`. The platform lists
+the machine under a stable id kept in the state directory as `code-<hostname>.machine-id`,
+which `GET /v1/status` reports as `machineId`. Dropped connections, and a credential check the
+platform could not finish (`auth_unavailable`, 503), reconnect with backoff. A refusal (a
+rejected credential, or a platform that predates the route or lacks the Agents preview) is
+retried after 30 seconds, doubling for each refusal of the same credential up to 10 minutes, so a
+re-enabled account or a raised limit still recovers. A changed credential (a new
+`pw auth`) or the owner acting (`/rc`, a settings change) dials at the next check. Only
+another connection taking the machine over holds the tunnel down, until the owner acts again or
+the signed-in identity changes. Each user can have `AGENTD_MAX_COMPUTERS` (default 20) computers
+connected at once; a machine already connected re-registers within its own slot, and one beyond
+the cap is refused like a rejected credential. `/rc status` reports the tunnel's state.

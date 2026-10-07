@@ -1,0 +1,302 @@
+package code
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/hashicorp/yamux"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/client"
+	"github.com/parallelworks/core/internal/httpheaders"
+	sshwslib "github.com/parallelworks/core/internal/sshws"
+	"github.com/parallelworks/core/internal/testwait"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+func TestLoadMachineIdIsStableAndRepairsAGarbledFile(t *testing.T) {
+	setTestHome(t)
+	first, err := loadMachineId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sshwslib.AgentdMachineIDPattern.MatchString(first) {
+		t.Fatalf("machine id %q does not match the wire pattern", first)
+	}
+	again, err := loadMachineId()
+	if err != nil || again != first {
+		t.Fatalf("machine id changed across loads: %q then %q (%v)", first, again, err)
+	}
+	path, err := machineIdPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Errorf("machine id file mode %o, want 600", perm)
+	}
+
+	if err := os.WriteFile(path, []byte("not-an-id\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repaired, err := loadMachineId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repaired == first || !sshwslib.AgentdMachineIDPattern.MatchString(repaired) {
+		t.Fatalf("a garbled file should be replaced by a fresh valid id, got %q", repaired)
+	}
+}
+
+func TestStatusReportsMachineId(t *testing.T) {
+	s, srv := newTestServer(t)
+	status := getJSON[serverapi.Status](t, srv.URL+"/v1/status")
+	if status.MachineId == "" || status.MachineId != s.machineId() {
+		t.Fatalf("status machineId %q, want %q", status.MachineId, s.machineId())
+	}
+}
+
+func TestAgentdTunnelWantedOnlyWhileSomethingIsShared(t *testing.T) {
+	s, _ := newTestServer(t)
+	if want, _, _ := s.tunnel.wanted(); want {
+		t.Fatal("nothing is shared on a fresh machine")
+	}
+
+	settings.SaveCodeRemoteStart(true)
+	if want, _, _ := s.tunnel.wanted(); !want {
+		t.Fatal("allowing remote session start needs the tunnel")
+	}
+	settings.SaveCodeRemoteStart(false)
+
+	id := NewSessionId()
+	if _, err := s.createSession(id, serverapi.CreateSessionRequest{
+		Workspace: t.TempDir(), Model: "o:p/m", RemoteControl: new(true),
+	}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if want, _, _ := s.tunnel.wanted(); !want {
+		t.Fatal("a live session with remote control on needs the tunnel")
+	}
+
+	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	if s.get(id) != nil {
+		t.Fatal("the session should have been evicted")
+	}
+	if want, _, _ := s.tunnel.wanted(); !want {
+		t.Fatal("an evicted session with remote control on is still shared")
+	}
+
+	settings.SaveCodeRemoteSelfConnect(false)
+	want, detail, _ := s.tunnel.wanted()
+	if want || detail == "" {
+		t.Fatalf("self-connect off must keep the tunnel down and say why: want %v, detail %q", want, detail)
+	}
+}
+
+func TestForceRemoteMarksTunnelRequests(t *testing.T) {
+	var got string
+	h := forceRemote(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = r.Header.Get(httpheaders.UserHeader)
+	}))
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/status", nil))
+	if got == "" {
+		t.Fatal("a tunnel request without X-PW-User must still be remote")
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/status", nil)
+	req.Header.Set(httpheaders.UserHeader, "alice")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if got != "alice" {
+		t.Fatalf("the platform's stamp must be kept, got %q", got)
+	}
+}
+
+// The daemon dials a platform, answers a pwcode stream with its own API, and
+// treats what arrives there as remote.
+func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
+	s, _ := newTestServer(t)
+	settings.SaveCodeRemoteStart(true)
+
+	sessions := make(chan *yamux.Session, 1)
+	upgrader := websocket.Upgrader{}
+	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != sshwslib.AgentdTunnelPath || r.Header.Get("Authorization") != "Bearer test-token" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		ack, _ := json.Marshal(sshwslib.TunnelAckMessage{Success: true})
+		if err := conn.WriteMessage(websocket.BinaryMessage, append([]byte{sshwslib.MessageTypeTunnelAck}, ack...)); err != nil {
+			return
+		}
+		sess, err := yamux.Client(sshwslib.NewWsNetConn(conn), sshwslib.TunnelYamuxConfig())
+		if err != nil {
+			return
+		}
+		if _, err := sess.Open(); err != nil {
+			return
+		}
+		sessions <- sess
+		t.Cleanup(func() { sess.Close() })
+	}))
+	t.Cleanup(platform.Close)
+
+	prevLink := resolveAgentdLink
+	resolveAgentdLink = func() (agentdLink, error) {
+		return agentdLink{host: strings.TrimPrefix(platform.URL, "https://"), token: "test-token"}, nil
+	}
+	t.Cleanup(func() { resolveAgentdLink = prevLink })
+	prevInsecure := client.InsecureTLS
+	client.InsecureTLS = true
+	t.Cleanup(func() { client.InsecureTLS = prevInsecure })
+
+	tunnelServer := &http.Server{Handler: forceRemote(s.handler()), ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = tunnelServer.Serve(s.tunnel.streams) }()
+	t.Cleanup(func() { _ = tunnelServer.Close() })
+	runTunnel(t, s)
+
+	var sess *yamux.Session
+	select {
+	case sess = <-sessions:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the daemon never dialed the platform; tunnel %+v", s.tunnel.snapshot())
+	}
+	testwait.For(t, "the tunnel to report connected", func() bool {
+		return s.tunnel.snapshot().State == serverapi.RemoteTunnelConnected
+	})
+
+	request := func(raw string) *http.Response {
+		t.Helper()
+		stream, err := sess.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { stream.Close() })
+		if _, err := io.WriteString(stream, sshwslib.ConnectPWCodeHeader+"alice\n"+raw); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(stream)
+		status, err := reader.ReadString('\n')
+		if err != nil || status != sshwslib.StreamStatusOK+"\n" {
+			t.Fatalf("status line %q (%v)", status, err)
+		}
+		resp, err := http.ReadResponse(reader, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}
+
+	resp := request("GET /v1/status HTTP/1.1\r\nHost: daemon\r\n\r\n")
+	defer resp.Body.Close()
+	var status serverapi.Status
+	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status.MachineId != s.machineId() {
+		t.Errorf("status over the tunnel: machineId %q, want %q", status.MachineId, s.machineId())
+	}
+
+	refused := request("PATCH /v1/remote-policy HTTP/1.1\r\nHost: daemon\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"start\":false}")
+	defer refused.Body.Close()
+	if refused.StatusCode < 400 {
+		t.Fatalf("a tunnel request changed the remote policy: %d", refused.StatusCode)
+	}
+	if !loadRemotePolicy().remoteStart {
+		t.Fatal("remote start was turned off through the tunnel")
+	}
+}
+
+var _ net.Listener = (*streamListener)(nil)
+
+// A refused credential is not final: a token check can fail on a platform blip,
+// so the next evaluation dials again without the owner acting, and a new
+// credential is dialed without waiting out the delay.
+func TestAgentdTunnelRetriesARefusal(t *testing.T) {
+	s, _ := newTestServer(t)
+	settings.SaveCodeRemoteStart(true)
+	prevDelay := agentdRetryDelay
+	agentdRetryDelay = 2 * time.Second
+	t.Cleanup(func() { agentdRetryDelay = prevDelay })
+
+	var dials atomic.Int32
+	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dials.Add(1)
+		http.Error(w, "no", http.StatusUnauthorized)
+	}))
+	t.Cleanup(platform.Close)
+	prevLink := resolveAgentdLink
+	var token atomic.Pointer[string]
+	token.Store(new("revoked"))
+	resolveAgentdLink = func() (agentdLink, error) {
+		return agentdLink{host: strings.TrimPrefix(platform.URL, "https://"), token: *token.Load()}, nil
+	}
+	t.Cleanup(func() { resolveAgentdLink = prevLink })
+	prevInsecure := client.InsecureTLS
+	client.InsecureTLS = true
+	t.Cleanup(func() { client.InsecureTLS = prevInsecure })
+
+	runTunnel(t, s)
+	testwait.For(t, "the refusal to surface", func() bool {
+		st := s.tunnel.snapshot()
+		return st.State == serverapi.RemoteTunnelOff && st.Detail != ""
+	})
+	s.tunnel.nudge(false)
+	testwait.Never(t, 100*time.Millisecond, "a redial before the retry delay", func() bool { return dials.Load() > 1 })
+	testwait.For(t, "the evaluation after the delay to redial", func() bool {
+		s.tunnel.nudge(false)
+		return dials.Load() == 2
+	})
+	testwait.For(t, "a second refusal in a row to double the delay", func() bool {
+		return strings.HasSuffix(s.tunnel.snapshot().Detail, "retrying in 4s")
+	})
+
+	refused := time.Now()
+	token.Store(new("fresh"))
+	s.tunnel.nudge(false)
+	testwait.For(t, "a new credential to dial", func() bool { return dials.Load() == 3 })
+	if waited := time.Since(refused); waited >= agentdRetryDelay/2 {
+		t.Fatalf("a new credential waited %s, as if it were the one refused", waited)
+	}
+}
+
+// runTunnel runs the tunnel until the test ends, joined before the earlier
+// cleanups restore the globals it reads.
+func runTunnel(t *testing.T, s *appServer) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); s.tunnel.run(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
+func TestAgentdBackoffDoublesPerRefusalUpToTheCap(t *testing.T) {
+	want := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute}
+	for i, w := range want {
+		if got := agentdBackoff(i + 1); got != w {
+			t.Errorf("refusal %d: backoff %s, want %s", i+1, got, w)
+		}
+	}
+}

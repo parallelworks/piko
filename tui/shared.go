@@ -22,6 +22,8 @@ type RemoteControlStatus struct {
 	NewSessions bool
 	RemoteStart bool
 	Ceiling     string
+	// Tunnel is the daemon's own platform link; nil when it has none.
+	Tunnel *serverapi.RemoteTunnel
 }
 
 // rootSessionID names the main conversation's session in the switcher

@@ -22,12 +22,14 @@ type remotePolicy struct {
 	remoteStart bool
 	// ceiling is the widest mode a remote origin may drive.
 	ceiling permissions.Mode
+	// selfConnect lets the daemon dial the platform itself.
+	selfConnect bool
 }
 
 // loadRemotePolicy reads the settings file each time, so a change applies to
 // the next request without restarting the daemon.
 func loadRemotePolicy() remotePolicy {
-	policy := remotePolicy{ceiling: permissions.DefaultRemoteCeiling}
+	policy := remotePolicy{ceiling: permissions.DefaultRemoteCeiling, selfConnect: true}
 	cfg := settings.LoadCode().RemoteControl
 	if cfg == nil {
 		return policy
@@ -40,6 +42,9 @@ func loadRemotePolicy() remotePolicy {
 	}
 	if mode, ok := permissions.ParseMode(cfg.MaxPermissionMode); ok {
 		policy.ceiling = mode
+	}
+	if cfg.SelfConnect != nil {
+		policy.selfConnect = *cfg.SelfConnect
 	}
 	return policy
 }
@@ -56,11 +61,16 @@ func remoteSessionURL(agent *Agent) string {
 	if client == nil {
 		return ""
 	}
-	host := strings.TrimPrefix(strings.TrimPrefix(client.PlatformHost(), "https://"), "http://")
+	host := platformAddr(client.PlatformHost())
 	if host == "" {
 		return ""
 	}
-	return "https://" + strings.TrimSuffix(host, "/") + "/agents?session=" + agent.sessionId
+	return "https://" + host + "/agents?session=" + agent.sessionId
+}
+
+// platformAddr reduces a platform URL to the host[:port] the web app and tunnel use.
+func platformAddr(server string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(server, "https://"), "http://"), "/")
 }
 
 // aboveRemoteCeiling is the one spelling of the ceiling predicate; every route
@@ -121,15 +131,8 @@ func (s *appServer) registerRemotePolicyRoutes(api huma.API) {
 			settings.SaveCodeRemoteMaxPermissionMode(*p.MaxPermissionMode)
 		}
 		policy := s.refreshRemotePolicy()
-		s.mu.Lock()
-		sessions := make([]*liveSession, 0, len(s.sessions))
-		for _, ls := range s.sessions {
-			sessions = append(sessions, ls)
-		}
-		s.mu.Unlock()
-		for _, ls := range sessions {
-			ls.maybeEmitState()
-		}
+		s.emitStateAll()
+		s.tunnel.nudge(true)
 		return &remotePolicyOutput{Body: policy}, nil
 	})
 }

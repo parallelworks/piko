@@ -6,6 +6,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 func (s RemoteControlStatus) Message(modeName string) string {
@@ -13,10 +14,16 @@ func (s RemoteControlStatus) Message(modeName string) string {
 		return "Remote control is off. Already accepted work can continue. /rc turns remote control on."
 	}
 	out := "Remote control is on for this session"
+	if s.Tunnel != nil && s.Tunnel.State == serverapi.RemoteTunnelConnecting {
+		out += " (connecting to the platform)"
+	}
 	if s.URL != "" {
 		out += ": " + s.URL
 	}
 	out += fmt.Sprintf(". Permission ceiling: %s (under /settings). /rc off disconnects remote access.", s.Ceiling)
+	if s.Tunnel != nil && s.Tunnel.State == serverapi.RemoteTunnelOff && s.Tunnel.Detail != "" {
+		out += "\nThis machine is not connected to the platform: " + s.Tunnel.Detail + ". It is reachable only through a pw agent."
+	}
 	mode, modeOK := permissions.ParseMode(modeName)
 	ceiling, ceilingOK := permissions.ParseMode(s.Ceiling)
 	if modeOK && ceilingOK && permissions.Clamp(mode, ceiling) != mode {

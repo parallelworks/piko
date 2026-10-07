@@ -59,9 +59,11 @@ type Agent struct {
 	// remoteControl opens the session to remote drive; /rc flips it from the
 	// UI while the daemon reads it per remote request.
 	remoteControl atomic.Bool
-	usage         *UsageTracker
-	usageParent   *usageRecorder
-	sessionId     string
+	// remoteLink is the hosting daemon's platform tunnel; nil outside a daemon.
+	remoteLink  *agentdTunnel
+	usage       *UsageTracker
+	usageParent *usageRecorder
+	sessionId   string
 	// headerMu guards the session header: turns write it from the turn goroutine
 	// while /goal changes it from the UI and its checker.
 	headerMu sync.Mutex
@@ -2736,6 +2738,8 @@ func (a *Agent) RemoteControl() bool { return a.remoteControl.Load() }
 func (a *Agent) SetRemoteControl(enabled bool) {
 	a.remoteControl.Store(enabled)
 	a.updateSessionHeader(func(*Session) {})
+	// Only turning it on asks for a connection the platform turned away.
+	a.remoteLink.nudge(enabled)
 }
 
 func (a *Agent) RemoteControlStatus() tui.RemoteControlStatus {
@@ -2746,6 +2750,7 @@ func (a *Agent) RemoteControlStatus() tui.RemoteControlStatus {
 		NewSessions: policy.newSessionsOn,
 		RemoteStart: policy.remoteStart,
 		Ceiling:     policy.ceiling.String(),
+		Tunnel:      a.remoteLink.snapshot(),
 	}
 }
 

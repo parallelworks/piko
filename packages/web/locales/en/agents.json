@@ -61,7 +61,11 @@
     "noAgentHint": "No pw agent is connected from this machine.",
     "unreachableHint": "Not responding. Its sessions cannot be read until it is back.",
     "unsupportedHint": "The agent on this machine is too old. Sessions cannot be read from it.",
-    "unsupportedHintVersion": "Agent {version} is too old. Sessions cannot be read from it."
+    "unsupportedHintVersion": "Agent {version} is too old. Sessions cannot be read from it.",
+    "computers": "Your computers",
+    "resources": "Resources",
+    "computer": "Computer",
+    "resource": "Resource"
   },
   "detail": {
     "queuedNote": "{count, plural, one {Queued until the current turn ends} other {# messages queued until the current turn ends}}",

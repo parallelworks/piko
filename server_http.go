@@ -156,6 +156,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			Health:                  s.daemonHealth(),
 			RemoteStart:             policy.remoteStart,
 			RemoteMaxPermissionMode: policy.ceiling.String(),
+			MachineId:               s.machineId(),
 		}}, nil
 	})
 
@@ -957,16 +958,32 @@ func (s *appServer) serve(ctx context.Context) error {
 	shutdownCtx, requestShutdown := context.WithCancel(ctx)
 	defer requestShutdown()
 	s.requestShutdown = requestShutdown
+	handler := s.handler()
 	server := &http.Server{
-		Handler: s.handler(),
+		Handler: handler,
 		// A connection that opens and never finishes its headers otherwise holds
 		// a goroutine for the daemon's life; the platform tunnel makes that
 		// reachable by something other than the owning user's own socket.
 		ReadHeaderTimeout: 30 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
+	tunnelServer := &http.Server{
+		Handler:           forceRemote(handler),
+		ReadHeaderTimeout: 30 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
 	errCh := make(chan error, 1)
 	go func() { errCh <- server.Serve(ln) }()
+	go func() { _ = tunnelServer.Serve(s.tunnel.streams) }()
+	tunnelDone := make(chan struct{})
+	go func() { defer close(tunnelDone); s.tunnel.run(shutdownCtx) }()
+	// The tunnel goes first on both paths: a remote request accepted while the
+	// sessions are torn down would build one nothing is left to release.
+	stopTunnel := func(drainCtx context.Context) {
+		requestShutdown()
+		<-tunnelDone
+		_ = tunnelServer.Shutdown(drainCtx)
+	}
 	// Joined before shutdownAll below: an in-flight sweep has already
 	// deregistered the session it is evicting, so shutdownAll cannot see it —
 	// waiting the loop out lets that eviction's teardown and lease release finish
@@ -987,6 +1004,7 @@ func (s *appServer) serve(ctx context.Context) error {
 		// nothing would ever tear down.
 		failCtx, cancelFail := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancelFail()
+		stopTunnel(failCtx)
 		_ = server.Shutdown(failCtx)
 		requestShutdown()
 		<-sweepDone
@@ -1000,6 +1018,7 @@ func (s *appServer) serve(ctx context.Context) error {
 	// nothing is left to tear down, stranding its lease and subprocesses.
 	drainCtx, cancelDrain := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelDrain()
+	stopTunnel(drainCtx)
 	_ = server.Shutdown(drainCtx)
 	<-sweepDone
 	s.shutdownAll(reasonOther)
