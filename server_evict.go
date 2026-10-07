@@ -15,6 +15,9 @@ import (
 // working after the turn that spawned it ended; the caller holds the registry
 // lock across all of it, which is why the probe stays cheap.
 func (ls *liveSession) claimIdle(now time.Time) bool {
+	if ls.schedules != nil && ls.schedules.active() {
+		return false
+	}
 	if ls.agent.busy() {
 		return false
 	}
@@ -30,6 +33,9 @@ func (ls *liveSession) claimIdle(now time.Time) bool {
 // approval path: the denial that made the session evictable just refreshed
 // lastActive itself.
 func (ls *liveSession) claimEvictable() bool {
+	if ls.schedules != nil && ls.schedules.active() {
+		return false
+	}
 	if ls.agent.busy() {
 		return false
 	}

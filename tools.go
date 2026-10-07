@@ -95,6 +95,7 @@ type ToolRegistryConfig struct {
 	DenyTools         []string                  // remove these tool names from whatever would register (agent-type denylist)
 	SendToMain        func(message string) bool // child-only: enables the SendMessage tool targeting the root session; reports whether it was accepted
 	ShellTasks        *shellTaskRegistry
+	Schedules         *scheduleManager
 }
 
 // NewToolRegistry creates a registry with all built-in tools.
@@ -149,6 +150,12 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	}
 	r.register(&TodoWriteTool{})
 	r.register(&WebFetchTool{})
+	if cfg.Schedules != nil && !cronDisabled() {
+		r.register(&CronCreateTool{manager: cfg.Schedules})
+		r.register(&CronListTool{manager: cfg.Schedules})
+		r.register(&CronDeleteTool{manager: cfg.Schedules})
+		r.register(&ScheduleWakeupTool{manager: cfg.Schedules})
+	}
 	if hasModelInvocableSkill(cfg.Skills) {
 		r.register(&SkillTool{
 			skills:       cfg.Skills,

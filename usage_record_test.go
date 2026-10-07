@@ -156,7 +156,7 @@ func TestUsagePersistenceKeepsLateNamingOnOriginalSession(t *testing.T) {
 	a := usageTestAgent(t, NewSessionId(), http.HandlerFunc(usageTestResponse))
 	oldID := a.sessionId
 	recorder := a.usageRecorder(t.Context(), "naming")
-	_, err := clearConversation(t.Context(), a, NewSessionId())
+	_, err := clearConversation(t.Context(), a, NewSessionId(), nil)
 	require.NoError(t, err)
 	recorder.record(a.Model(), StreamResult{Usage: &parallelworks.Usage{PromptTokens: 40, CompletionTokens: 4}}, nil, nil)
 	assert.Zero(t, a.usage.TotalInputTokens)
@@ -233,7 +233,7 @@ func TestUsagePersistenceLegacySessionsAreIncomplete(t *testing.T) {
 	resumeUsageTestAgent(t, a, id)
 	assert.Contains(t, a.usage.Summary(), "Historical usage is unavailable")
 	assert.Equal(t, int64(100), a.usage.TotalInputTokens)
-	_, err = clearConversation(t.Context(), a, NewSessionId())
+	_, err = clearConversation(t.Context(), a, NewSessionId(), nil)
 	require.NoError(t, err)
 	assert.NotContains(t, a.usage.Summary(), "unavailable")
 }

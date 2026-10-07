@@ -319,6 +319,7 @@ type liveSession struct {
 	// Set at turn start, not on submit: a message that only queues (or is
 	// rejected) must not redefine the origin of a turn already running.
 	lastRemote bool
+	schedules  *scheduleManager
 
 	// stateMu serializes state-snapshot emission (see maybeEmitState) and guards
 	// lastState; ls.mu cannot, because emitting takes it.
@@ -659,6 +660,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	skills, skillDiags := LoadSkillsWithDiagnostics(defsWorkspace)
 	applySavedDisabledSkills(skills)
 
+	schedules := newScheduleManager(nil)
 	agentCfg := AgentConfig{
 		Client:                 s.sdkClient(),
 		Model:                  model,
@@ -679,6 +681,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		CustomCommands:         customCmds,
 		Skills:                 skills,
 		SkillDiagnostics:       skillDiags,
+		Schedules:              schedules,
 		DefsWorkspace:          defsWorkspace,
 		MCPServers:             cfgSettings.MCPServers,
 		MCPConfigPath:          MCPConfigPath(ws),
@@ -744,6 +747,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		lastActive:    time.Now(),
 		goalRemote:    remote,
 		untrustedDefs: untrustedDefs,
+		schedules:     schedules,
 	}
 	builtLS = ls
 	// Started before the build's user code, not after: SessionStart hooks and
@@ -876,6 +880,12 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			ls.emit(serverapi.StreamEvent{Type: "warning", Content: "save session header: " + err.Error()})
 		}
 	}
+	var savedCrons []SessionCron
+	if resumeSession != nil {
+		savedCrons = resumeSession.Crons
+	}
+	schedules.bind(ls, savedCrons)
+
 	// Re-adopting a session this daemon unloaded is not a new session: firing
 	// SessionStart again would run the user's hooks once per idle gap, against a
 	// SessionEnd eviction deliberately suppressed. An unload whose SessionEnd
@@ -1053,8 +1063,9 @@ type turnPrompt struct {
 	// turnId is stamped on every event the turn emits, so a client holding
 	// several submissions can attribute the stream to the message that caused
 	// it. Auto-wake continuations mint their own.
-	turnId string
-	images []tui.ImageAttachment
+	turnId     string
+	images     []tui.ImageAttachment
+	scheduleID string
 }
 
 func newTurnId() string {
@@ -1086,11 +1097,44 @@ func (ls *liveSession) submit(p turnPrompt) (queued bool, err error) {
 		if len(ls.queued) >= maxQueuedMessages {
 			return false, errQueueFull
 		}
-		ls.queued = append(ls.queued, p)
+		if p.scheduleID == "" {
+			i := len(ls.queued)
+			for i > 0 && ls.queued[i-1].scheduleID != "" {
+				i--
+			}
+			ls.queued = append(ls.queued, turnPrompt{})
+			copy(ls.queued[i+1:], ls.queued[i:])
+			ls.queued[i] = p
+		} else {
+			ls.queued = append(ls.queued, p)
+		}
 		return true, nil
 	}
 	ls.startTurnLocked(p)
 	return false, nil
+}
+
+func (ls *liveSession) cancelScheduled(id string) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	kept := ls.queued[:0]
+	for _, p := range ls.queued {
+		if p.scheduleID != id {
+			kept = append(kept, p)
+		}
+	}
+	ls.queued = kept
+}
+
+func (ls *liveSession) enqueueScheduled(id, text string, remote bool) bool {
+	p := turnPrompt{text: text, remote: remote, scheduleID: id}
+	if slashName, slashArgs, ok := tui.SplitSlashInvocation(text); ok && ls.agent != nil {
+		p.resolve = func(ctx context.Context) string {
+			return ls.agent.ResolveScheduledPrompt(ctx, slashName, slashArgs, text)
+		}
+	}
+	_, err := ls.submit(p)
+	return err == nil
 }
 
 // imageAttachments loads message image references from the session's own image
@@ -1154,6 +1198,9 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 			return turnPrompt{}, fmt.Errorf("/%s runs shell during expansion, which cannot be invoked from a remote origin; run it from the machine hosting the session", slashName)
 		}
 		return turnPrompt{text: text, remote: remote, resolve: func(ctx context.Context) string {
+			if p, ok := agent.ResolvePromptCommand(ctx, slashName, slashArgs); ok {
+				return p
+			}
 			if p, ok := agent.ResolveSkill(ctx, slashName, slashArgs); ok {
 				return p
 			}
@@ -1228,7 +1275,12 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	if err != nil {
 		return "", "", fmt.Errorf("cannot claim a new session, conversation left as is: %w", err)
 	}
-	output, err = clearConversation(ctx, ls.agent, newId)
+	output, err = clearConversation(ctx, ls.agent, newId, func() error {
+		if ls.schedules == nil {
+			return nil
+		}
+		return ls.schedules.clearPersisted()
+	})
 	if err != nil {
 		newLease.Release()
 		return "", "", err
@@ -1384,6 +1436,9 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelFunc, p turnPrompt) {
 	defer ls.guardSession("the turn pump")
 	defer cancel()
+	if p.scheduleID != "" && ls.schedules != nil {
+		defer ls.schedules.complete(p.scheduleID)
+	}
 	// Set before expansion, not just the turn: p.value can run skill shell
 	// through the engine, and turns are serialized so no other turn's decisions
 	// can be reading the flag here. A child spawned by this turn pins its own
@@ -2111,6 +2166,9 @@ func (ls *liveSession) status() string {
 }
 
 func (ls *liveSession) interrupt() {
+	if ls.schedules != nil {
+		ls.schedules.cancelSelf()
+	}
 	ls.stopWork(false, false)
 }
 
@@ -2137,10 +2195,16 @@ func (ls *liveSession) interruptTurn(turnId string) {
 func (ls *liveSession) stopWork(all, quiet bool) {
 	ls.mu.Lock()
 	cancel := ls.turnCancel
-	dropped := len(ls.queued)
+	droppedQueue := ls.queued
+	dropped := len(droppedQueue)
 	ls.queued = nil
 	ls.cancelApprovalsLocked(all)
 	ls.mu.Unlock()
+	for _, p := range droppedQueue {
+		if p.scheduleID != "" && ls.schedules != nil {
+			ls.schedules.release(p.scheduleID)
+		}
+	}
 	if cancel != nil {
 		cancel()
 	}

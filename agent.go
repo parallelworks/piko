@@ -199,6 +199,7 @@ type Agent struct {
 	subagentWorktrees map[string]subagentWorktree   // isolated children's worktrees, reaped when clean on /clear
 	subagentEpoch     int                           // bumped by ClearSubagents; a stale spawn may not register into the new conversation
 	shellTasks        *shellTaskRegistry
+	schedules         *scheduleManager
 
 	sendToMain func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
 	notesMu    sync.Mutex                // guards pendingNotes and pendingCommandRecords
@@ -268,6 +269,7 @@ type AgentConfig struct {
 	AutoCompactWindow int64         // user cap on the window auto-compaction sizes against (0 = model window)
 	MaxTurnTokens     int64         // per-turn token budget (0 = unlimited)
 	DisableSkillShell bool          // policy: skip dynamic-context shell placeholders
+	Schedules         *scheduleManager
 
 	approvedReadDirs *approvedDirectories
 
@@ -353,6 +355,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		// must be non-nil so every rebuilt registry shares the same instance.
 		approvedReadDirs:  cfg.approvedReadDirs,
 		approvedWriteDirs: newApprovedDirectories(approvedDirSet(cfg.AddDirs)),
+		schedules:         cfg.Schedules,
 	}
 	a.remoteControl.Store(cfg.RemoteControl)
 	if a.approvedReadDirs == nil {
@@ -423,6 +426,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		DenyTools:         cfg.DenyTools,
 		SendToMain:        a.sendToMain,
 		ShellTasks:        a.shellTasks,
+		Schedules:         a.schedules,
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
@@ -3190,6 +3194,7 @@ func (a *Agent) rebuildTools() {
 		DenyTools:         a.denyTools,
 		SendToMain:        a.sendToMain,
 		ShellTasks:        a.shellTasks,
+		Schedules:         a.schedules,
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
@@ -3985,6 +3990,25 @@ func (a *Agent) updateSessionHeader(mutate func(*Session)) {
 	if a.headerSaved {
 		_ = a.saveHeaderLocked()
 	}
+}
+
+// setSessionCrons persists the scheduled tasks, leaving the in-memory header
+// untouched when the save fails so a task that never reached disk cannot be
+// written out by an unrelated header save later.
+func (a *Agent) setSessionCrons(jobs []SessionCron) error {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
+	header := a.sessionHeaderLocked()
+	previous := header.Crons
+	header.Crons = jobs
+	if !a.headerSaved {
+		return nil
+	}
+	if err := a.saveHeaderLocked(); err != nil {
+		header.Crons = previous
+		return err
+	}
+	return nil
 }
 
 // mutateSessionHeader is updateSessionHeader for a caller that reports the save
@@ -4925,6 +4949,39 @@ func resolveWorkspacePath(workspace, p string) string {
 	return p
 }
 
+// ResolveScheduledPrompt invokes only skills the model itself may invoke.
+// Built-in commands, MCP prompts, custom commands, and unavailable skills stay plain text.
+func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original string) string {
+	if prompt, ok := a.ResolvePromptCommand(ctx, name, args); ok {
+		return prompt
+	}
+	s, ok := a.skillsSnapshot()[name]
+	if !ok || !s.modelInvocable() || isReservedSlashName(name) {
+		return original
+	}
+	prompt, activated := prepareSkillInvocation(ctx, a.engine, a.workspace, a.disableSkillShell, a.skillRuntime, s, args, true)
+	if !activated && prompt == "" {
+		return original
+	}
+	return prompt
+}
+
+// ResolvePromptCommand runs a built-in whose output is the turn's directive.
+// ok is false for every other name, so the caller falls through to skills and
+// custom commands.
+func (a *Agent) ResolvePromptCommand(ctx context.Context, name, args string) (string, bool) {
+	c, ok := promptSlashCommand(name)
+	if !ok {
+		return "", false
+	}
+	a.notePendingCommand(name, args)
+	prompt, err := c.Handler(ctx, a, args)
+	if err != nil {
+		return "", false
+	}
+	return prompt, true
+}
+
 // ResolveSkill expands a user-invoked skill and applies trusted allowed-tools
 // for the upcoming turn; ok is false for unknown, non-user-invocable, or
 // reserved-name skills, keeping dispatch and palette in agreement.
@@ -4981,14 +5038,23 @@ func (a *Agent) SlashPromptNames() []string {
 			set[name] = struct{}{}
 		}
 	}
+	for name, c := range SlashCommands() {
+		if c.Prompt && c.available() {
+			set[name] = struct{}{}
+		}
+	}
 	names := slices.Sorted(maps.Keys(set))
 	return names
 }
 
-// HasSlashPrompt reports whether /name dispatches to a skill or custom command
-// rather than a built-in, so the TUI can defer the possibly shell-executing
-// expansion to the cancellable turn goroutine.
+// HasSlashPrompt reports whether /name expands into a directive for the model —
+// a skill, a custom command, or one of the built-ins that drives work rather
+// than printing — so the TUI can defer the possibly shell-executing expansion
+// to the cancellable turn goroutine.
 func (a *Agent) HasSlashPrompt(name string) bool {
+	if _, ok := promptSlashCommand(name); ok {
+		return true
+	}
 	if isReservedSlashName(name) {
 		return false
 	}
@@ -5004,6 +5070,9 @@ func (a *Agent) HasSlashPrompt(name string) bool {
 // carries dynamic-context shell placeholders, so a caller can refuse the
 // expansion before it runs anything.
 func (a *Agent) slashPromptDeclaresShell(name string) bool {
+	if _, ok := promptSlashCommand(name); ok {
+		return false
+	}
 	skills, commands, _ := a.skillStateSnapshot()
 	if s, ok := skills[name]; ok {
 		return declaresShellInjections(s.Body)
@@ -5075,6 +5144,11 @@ func (a *Agent) PaletteCommands() []tui.SlashCommandInfo {
 
 // HandleSlashCommand executes a slash command and returns the output.
 func (a *Agent) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
+	// A Prompt built-in's output is a directive for the model, so dispatching it
+	// here would print the instructions at the user instead of running them.
+	if _, ok := promptSlashCommand(name); ok {
+		return "", fmt.Errorf("/%s is a prompt command; submit it as a message rather than dispatching it", name)
+	}
 	cmds := SlashCommands()
 	handler, ok := cmds[name]
 	if name == "usage" {

@@ -63,7 +63,8 @@ type Session struct {
 	Depth int `json:"depth,omitempty"`
 	// Goal is the session's standing /goal condition. Resume restores it only
 	// while it is active or paused; an achieved or cleared one is history.
-	Goal *SessionGoal `json:"goal,omitempty"`
+	Goal  *SessionGoal  `json:"goal,omitempty"`
+	Crons []SessionCron `json:"crons,omitempty"`
 }
 
 // SessionGoal is the persisted half of a /goal: the counters are per-run and

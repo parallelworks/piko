@@ -182,6 +182,38 @@ skills past the cap are hidden from the model, and `/skills` labels them
 their slash command; a model-only entry past the cap is unavailable until the collection
 is reduced or the skill is made user-invocable.
 
+## Scheduled prompts
+
+`/loop [interval] [prompt]` schedules prompts within the current hosted session. With an
+interval it creates a five-field local-time cron task; without one it starts a self-paced
+loop whose model chooses a 1–60 minute delay after each iteration. A bare `/loop` uses
+`.claude/loop.md`, then `~/.claude/loop.md`, then the built-in maintenance prompt (files
+are capped at 25,000 bytes). Recurring tasks expire after seven days, one-shot tasks
+disappear after firing, and self-paced wakeups are not restored on resume.
+
+`/loop` is a built-in command, not a skill, so its name is reserved: a project or personal
+skill named `loop` can never intercept the session scheduler. Unlike the other built-ins
+its handler produces a directive for the model rather than text for the user, which is
+what lets a reserved name drive work the way a skill does. `CLAUDE_CODE_DISABLE_CRON=1`
+withholds it from the palette and refuses the invocation while keeping the name reserved.
+
+Scheduled prompts are low priority: one due firing is coalesced per task while busy,
+and a newly submitted user prompt runs ahead of queued scheduled work. Fixed tasks are
+persisted in the session header and pin an otherwise idle hosted session; `/clear`,
+session deletion, and teardown cancel them. Interrupting cancels only the self-paced
+loop. If a self-paced iteration fails to reschedule, one 20-minute fallback is added;
+a second omission stops it.
+
+A scheduled slash prompt expands `/loop` and any enabled, model-invocable skill. Other
+built-in commands, MCP prompts, unknown skills, and skills with
+`disable-model-invocation: true` remain plain text.
+
+This behavior was compared with the official Claude Code scheduled-tasks documentation
+on 2026-09-10. `pw code` applies deterministic fire-time jitter and honors
+`CLAUDE_CODE_DISABLE_CRON=1`, which withholds `/loop` and the scheduling tools and prevents
+persisted tasks from firing. Daemon-hosted schedules remain active without an attached
+terminal, unlike Claude's foreground-session limitation.
+
 ## Argument substitution
 
 When a skill is invoked with arguments, the body is templated before expansion:

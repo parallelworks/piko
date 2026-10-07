@@ -549,6 +549,9 @@ func slashCommandInfos(custom map[string]CustomCommand, skills map[string]Skill)
 	infos := make([]tui.SlashCommandInfo, 0, len(cmds)+len(skills)+len(custom))
 	for _, name := range builtinNames {
 		c := cmds[name]
+		if !c.available() {
+			continue
+		}
 		infos = append(infos, tui.SlashCommandInfo{Name: c.Name, Usage: c.Usage, Description: c.Description})
 	}
 
