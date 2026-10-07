@@ -147,15 +147,27 @@ func (p *sessionPickerSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, te
 	case key.Matches(msg, sessionPickerKeys.rename):
 		p.beginRename()
 		return surfaceResult{}, nil
+	case key.Matches(msg, sessionPickerKeys.prev):
+		p.focusUp(p.rowBudget())
+		return surfaceResult{}, nil
+	case key.Matches(msg, sessionPickerKeys.next):
+		p.focusDown(p.rowBudget())
+		return surfaceResult{}, nil
+	case key.Matches(msg, sessionPickerKeys.nextZone):
+		p.cycleFocus(false)
+		return surfaceResult{}, nil
+	case key.Matches(msg, sessionPickerKeys.prevZone):
+		p.cycleFocus(true)
+		return surfaceResult{}, nil
+	case key.Matches(msg, pickerKeys.confirm):
+		// Unlike the other pickers, enter picks from the search box too.
+		return p.pick()
 	}
-	nav := pickerNav{budget: p.rowBudget(), pageStep: p.pageStep(), cyclesZones: true, enterConfirms: true}
-	switch p.navigate(msg, nav) {
+	switch p.navigate(msg, pickerNav{budget: p.rowBudget(), pageStep: p.pageStep()}) {
 	case pickerRefilter:
 		p.recompute()
 	case pickerToggle:
 		p.changeOption()
-	case pickerActivate:
-		return p.pick()
 	case pickerDismiss:
 		return surfaceResult{close: true, intent: sessionPickedMsg{}}, nil
 	}
@@ -394,9 +406,9 @@ func (p *sessionPickerSurface) headerRow(width int) string {
 	controls := p.controlsLine()
 	boxW := width - lipgloss.Width(controls) - 4
 	if boxW < 24 {
-		return searchField(p.focus == focusSearch, &p.search, "Type to search…", width) + "\n" + controls
+		return searchField(p.focus == focusSearch, p.search, "Type to search…", width) + "\n" + controls
 	}
-	search := searchField(p.focus == focusSearch, &p.search, "Type to search…", boxW)
+	search := searchField(p.focus == focusSearch, p.search, "Type to search…", boxW)
 	return lipgloss.JoinHorizontal(lipgloss.Center, search, "  ", controls)
 }
 

@@ -139,8 +139,6 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleConfirmKey(msg)
 	case statePlanApprove:
 		return m.handlePlanKey(msg)
-	case stateSettings:
-		return m.handlePickerKey(msg)
 	case stateAskUser:
 		return m.handleAskKey(msg)
 	}
@@ -1037,132 +1035,28 @@ func (m *FSModel) resetAsk() {
 	m.textarea.Placeholder = defaultPlaceholder
 }
 
-// pickerBinding is one footer picker's semantics over picker.navigate; a nil hook opts out.
-type pickerBinding struct {
-	p      *picker
-	budget int // visible-row budget for focus movement / followCursor
-
-	refilter func()
-	activate func() (tea.Model, tea.Cmd)
-	dismiss  func() (tea.Model, tea.Cmd)
-	takeover func(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool)
-}
-
-// pickerBinding's closures capture the model pointer to act on the state when the key resolves.
-func (m *FSModel) pickerBinding() (pickerBinding, bool) {
-	switch m.state {
-	case stateSettings:
-		m.layoutSettingsRows(m.filteredSettings(), m.width)
-		return pickerBinding{
-			p:        &m.settingsPicker,
-			budget:   settingsMaxRows(m.height),
-			refilter: func() { m.refreshSettingsRows(m.width) },
-			activate: func() (tea.Model, tea.Cmd) { return m.activateSettingsRow(m.filteredSettings()) },
-			dismiss:  func() (tea.Model, tea.Cmd) { return m.dismissSettings() },
-			takeover: func(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-				if m.settingsEditRow != 0 {
-					md, cmd := m.handleSettingsEditKey(msg)
-					return md, cmd, true
-				}
-				return nil, nil, false
-			},
-		}, true
+// openSurface gives a surface the footer, taking it from the composer and the agent list.
+func (m *FSModel) openSurface(s surface) {
+	if m.inAgentList {
+		m.leaveAgentList()
 	}
-	return pickerBinding{}, false
-}
-
-func (m FSModel) handlePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	b, ok := (&m).pickerBinding()
-	if !ok {
-		return m, nil
-	}
-	if b.takeover != nil {
-		if md, cmd, handled := b.takeover(msg); handled {
-			return md, cmd
-		}
-	}
-	switch b.p.navigate(msg, pickerNav{budget: b.budget}) {
-	case pickerRefilter:
-		b.refilter()
-	case pickerActivate:
-		return b.activate()
-	case pickerDismiss:
-		return b.dismiss()
-	}
-	return m, nil
-}
-
-func (m FSModel) handleSettingsEditKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "enter":
-		m.applySettingsEdit()
-		m.refreshSettingsRows(m.width)
-		return m, nil
-	case "esc":
-		m.settingsEditRow = 0
-		m.settingsEdit.SetValue("")
-		return m, nil
-	}
-	// Digits only; editing keys carry no rune and pass through.
-	if t := typedRune(msg); t != "" && (len(t) != 1 || t < "0" || t > "9") {
-		return m, nil
-	}
-	m.settingsEdit, _ = m.settingsEdit.Update(normalizeRuneKey(msg))
-	return m, nil
-}
-
-func (m FSModel) dismissSettings() (tea.Model, tea.Cmd) {
-	m.state = stateReady
-	m.textarea.Focus()
-	return m.drainQueue(nil)
-}
-
-func (m FSModel) activateSettingsRow(rows []settingRow) (tea.Model, tea.Cmd) {
-	if len(rows) == 0 || m.settingsPicker.cursor >= len(rows) {
-		return m, nil
-	}
-	switch m.settingsActivate(m.ctx, rows[m.settingsPicker.cursor]) {
-	case settingsOpenModel:
-		return m.openModelPicker(sessionModel)
-	case settingsOpenSubagentModel:
-		return m.openModelPicker(subagentModel)
-	case settingsOpenAllocation:
-		return m.openAllocationPicker()
-	case settingsSyncFollow:
-		m.follow = m.agent.AutoScrollEnabled()
-		if m.follow {
-			m.vp.GotoBottom()
-		}
-	case settingsSyncMouse:
-		m.mouseClicks = m.agent.MouseClicksEnabled()
-	}
-	// Toggling attribution rebuilds the system prompt, which shells out to git.
-	return m, clearStrayWrites()
-}
-
-func (m *FSModel) enterSettings() {
-	m.settingsPicker = newPickerWithSearch(0)
-	m.refreshSettingsRows(m.width)
-	m.state = stateSettings
+	m.host.open(s)
 	m.textarea.Blur()
 }
 
-// openModelPicker opens on the catalog when there is one, and fetches it when not.
+func (m *FSModel) openSettings() {
+	m.openSurface(newSettingsSurface(m.ctx, m.client, m.agent, m.catalog, m.mouseOn))
+}
+
 func (m FSModel) openModelPicker(target modelTarget) (tea.Model, tea.Cmd) {
 	p := newModelPickerSurface(m.ctx, m.client, m.agent, target, m.mouseOn && m.mouseClicks)
-	m.host.open(p)
-	m.textarea.Blur()
-	if m.modelCatalog != nil {
-		p.show(m.modelCatalog)
-		return m, nil
-	}
-	return m, p.refresh()
+	m.openSurface(p)
+	return m, p.start(m.catalog)
 }
 
 func (m FSModel) openAllocationPicker() (tea.Model, tea.Cmd) {
 	p := newAllocationPickerSurface(m.ctx, m.client, m.agent)
-	m.host.open(p)
-	m.textarea.Blur()
+	m.openSurface(p)
 	return m, p.refresh()
 }
 
@@ -1201,6 +1095,10 @@ func isAuthSlashCommand(text string) bool {
 func (m FSModel) allocationPicked(name string) (tea.Model, tea.Cmd) {
 	if name == "" {
 		m.returnPendingPrompt()
+		// Pushed from settings, the picker closes back onto it.
+		if m.host.owner() != nil {
+			return m, nil
+		}
 		return m.handBack(nil)
 	}
 	prompt, images := m.pendingPrompt, m.pendingImages

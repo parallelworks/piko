@@ -42,7 +42,6 @@ const (
 	stateAskUser
 	stateConfirm
 	statePlanApprove
-	stateSettings
 	stateLoadingPrompt // an MCP prompt command is being rendered server-side
 	stateLoadingSkills // /skills may scan or hash bundles; run it off the update loop
 	// stateSwitchingSession covers /clear and a picker resume: both wait out
@@ -70,10 +69,10 @@ func stateHoldsFooter(s agentState) bool {
 	return agentModalOpen(s) || s == stateSwitchingSession
 }
 
-// modalOpen reports whether a user-opened modal owns the screen.
+// modalOpen reports whether a blocking load owns the screen.
 func modalOpen(s agentState) bool {
 	switch s {
-	case stateSettings, stateLoadingPrompt, stateLoadingSkills, stateSwitchingSession:
+	case stateLoadingPrompt, stateLoadingSkills, stateSwitchingSession:
 		return true
 	}
 	return false
@@ -87,12 +86,10 @@ type AgentRunner interface {
 	// SaveImageAttachment writes a pasted image into the session's cache folder
 	// and returns the file path the transcript placeholder links to.
 	SaveImageAttachment(seq int, data []byte, mime string) (string, error)
-	Model() string
 	SetModelCatalog(models []parallelworks.ModelEntry)
 	ToolCallingMode() string
 	NoToolsMode() bool
 	ProviderUsageAvailable() bool
-	ModelService
 	// EffectiveEffort returns the effort actually in force: the gateway-applied
 	// level when reported, and active=false when the configured level was
 	// dropped rather than applied.
@@ -102,24 +99,11 @@ type AgentRunner interface {
 	// live activity indicator's ↑/↓ display.
 	UsageTokens() (input, output int64)
 
-	// PermissionModeString returns the current permission mode as a string.
-	PermissionModeString() string
+	SettingsService
 	// RemoteControl reports whether the web app may drive this session.
 	RemoteControl() bool
 	// SetRemoteControl opens or closes this session to the web app.
 	SetRemoteControl(enabled bool)
-	// RemoteControlStatus is what /rc reports and /settings toggles.
-	RemoteControlStatus() RemoteControlStatus
-	// SetRemoteControlNewSessions persists whether new sessions on this machine
-	// start with remote control on; SetRemoteStart whether the web app may
-	// start sessions here.
-	SetRemoteControlNewSessions(enabled bool)
-	SetRemoteStart(enabled bool)
-	// CycleRemoteCeiling advances the widest mode the web app may drive and
-	// returns its name.
-	CycleRemoteCeiling() string
-	// CyclePermissionMode advances to the next permission mode.
-	CyclePermissionMode(ctx context.Context) string
 	// SetPermissionModeByName moves to a named mode, as approving a plan does.
 	// An unknown name is ignored.
 	SetPermissionModeByName(ctx context.Context, mode string)
@@ -132,16 +116,6 @@ type AgentRunner interface {
 	// NotifyIdle fires the idle_prompt notification hook after the UI has sat
 	// ready with no input for a while.
 	NotifyIdle()
-
-	// Interactive settings menu preferences.
-	AttributionEnabled() bool
-	SetAttribution(ctx context.Context, enabled bool)
-	AutoScrollEnabled() bool
-	SetAutoScroll(enabled bool)
-	ReduceMotionEnabled() bool
-	SetReduceMotion(enabled bool)
-	MouseClicksEnabled() bool
-	SetMouseClicks(enabled bool)
 
 	// RunShellCommand runs a `!` shell command locally in the workspace,
 	// records it and its output into the conversation, and returns the output
@@ -228,25 +202,6 @@ type AgentRunner interface {
 	Username() string
 	FetchUsername(ctx context.Context) string
 
-	// Subagent controls surfaced in /settings; setters apply at the session
-	// root and persist the choice.
-	SubagentsDisabled() bool
-	SetSubagentsDisabled(disabled bool)
-	SubagentConcurrency() int
-	SetSubagentConcurrency(n int)
-	SubagentDepthLimit() int
-	SetSubagentDepthLimit(n int)
-	// SubagentModel is the default model for delegated tasks; empty means
-	// children inherit the session's model.
-	SubagentModel() string
-	// SessionRetentionDays is how long saved sessions are kept before the
-	// startup sweep deletes them; zero or negative = keep forever (default).
-	SessionRetentionDays() int
-	SetSessionRetentionDays(n int)
-	// AutoCompactWindow caps the context window auto-compaction sizes against;
-	// 0 = the model's own window.
-	AutoCompactWindow() int64
-	SetAutoCompactWindow(n int64)
 	// StopSubagent cancels a child subagent's in-flight turn.
 	StopSubagent(id string)
 	// StopAllSubagents cancels every child subagent's in-flight turn.
@@ -276,6 +231,45 @@ type ModelService interface {
 	// SupportedEfforts is empty when the platform doesn't know the model: offer the full vocabulary.
 	SupportedEfforts() []string
 	SaveEffortPreference(effort string)
+}
+
+// SettingsService is the part of AgentRunner the /settings menu drives, and the pickers it pushes.
+type SettingsService interface {
+	ModelService
+	Model() string
+	// SubagentModel is the default for delegated tasks; empty means children inherit the session's.
+	SubagentModel() string
+	PermissionModeString() string
+	CyclePermissionMode(ctx context.Context) string
+	AttributionEnabled() bool
+	SetAttribution(ctx context.Context, enabled bool)
+	AutoScrollEnabled() bool
+	SetAutoScroll(enabled bool)
+	ReduceMotionEnabled() bool
+	SetReduceMotion(enabled bool)
+	MouseClicksEnabled() bool
+	SetMouseClicks(enabled bool)
+	// The subagent setters apply at the session root and persist the choice.
+	SubagentsDisabled() bool
+	SetSubagentsDisabled(disabled bool)
+	SubagentConcurrency() int
+	SetSubagentConcurrency(n int)
+	SubagentDepthLimit() int
+	SetSubagentDepthLimit(n int)
+	// SessionRetentionDays is how long the startup sweep keeps saved sessions; zero or less keeps them forever.
+	SessionRetentionDays() int
+	SetSessionRetentionDays(n int)
+	// AutoCompactWindow caps the window auto-compaction sizes against; 0 is the model's own.
+	AutoCompactWindow() int64
+	SetAutoCompactWindow(n int64)
+	// RemoteControlStatus is what /rc reports and /settings toggles.
+	RemoteControlStatus() RemoteControlStatus
+	// SetRemoteControlNewSessions sets whether new sessions on this machine start with remote control on.
+	SetRemoteControlNewSessions(enabled bool)
+	// SetRemoteStart sets whether the web app may start sessions here.
+	SetRemoteStart(enabled bool)
+	// CycleRemoteCeiling advances the widest mode the web app may drive and returns its name.
+	CycleRemoteCeiling() string
 }
 
 // MCPService is the part of AgentRunner the /mcp browser drives.

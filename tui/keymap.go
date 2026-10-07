@@ -60,33 +60,25 @@ func (k browserKeyMap) all() []key.Binding {
 
 // pickerKeyMap holds the list-picker keys picker.navigate matches.
 type pickerKeyMap struct {
-	up       key.Binding
-	down     key.Binding
-	prev     key.Binding
-	next     key.Binding
-	nextZone key.Binding
-	prevZone key.Binding
-	toggle   key.Binding
-	confirm  key.Binding
-	dismiss  key.Binding
-	page     key.Binding
+	up      key.Binding
+	down    key.Binding
+	toggle  key.Binding
+	confirm key.Binding
+	dismiss key.Binding
+	page    key.Binding
 }
 
 var pickerKeys = pickerKeyMap{
-	up:       key.NewBinding(key.WithKeys("up")),
-	down:     key.NewBinding(key.WithKeys("down")),
-	prev:     key.NewBinding(key.WithKeys("ctrl+p")),
-	next:     key.NewBinding(key.WithKeys("ctrl+n")),
-	nextZone: key.NewBinding(key.WithKeys("tab")),
-	prevZone: key.NewBinding(key.WithKeys("shift+tab")),
-	toggle:   key.NewBinding(key.WithKeys("left", "right")),
-	confirm:  key.NewBinding(key.WithKeys("enter")),
-	dismiss:  key.NewBinding(key.WithKeys("esc")),
-	page:     key.NewBinding(key.WithKeys("pgup", "pgdown")),
+	up:      key.NewBinding(key.WithKeys("up")),
+	down:    key.NewBinding(key.WithKeys("down")),
+	toggle:  key.NewBinding(key.WithKeys("left", "right")),
+	confirm: key.NewBinding(key.WithKeys("enter")),
+	dismiss: key.NewBinding(key.WithKeys("esc")),
+	page:    key.NewBinding(key.WithKeys("pgup", "pgdown")),
 }
 
 func (k pickerKeyMap) all() []key.Binding {
-	return []key.Binding{k.up, k.down, k.prev, k.next, k.nextZone, k.prevZone, k.toggle, k.confirm, k.dismiss, k.page}
+	return []key.Binding{k.up, k.down, k.toggle, k.confirm, k.dismiss, k.page}
 }
 
 // modelPickerKeyMap holds the model picker's keys on top of the shared picker's.
@@ -104,21 +96,29 @@ func (k modelPickerKeyMap) all() []key.Binding {
 
 // sessionPickerKeyMap holds the resume picker's keys on top of the shared picker's.
 type sessionPickerKeyMap struct {
-	density key.Binding
-	expand  key.Binding
-	preview key.Binding
-	rename  key.Binding
+	density  key.Binding
+	expand   key.Binding
+	preview  key.Binding
+	rename   key.Binding
+	prev     key.Binding
+	next     key.Binding
+	nextZone key.Binding
+	prevZone key.Binding
 }
 
 var sessionPickerKeys = sessionPickerKeyMap{
-	density: key.NewBinding(key.WithKeys("ctrl+o")),
-	expand:  key.NewBinding(key.WithKeys("ctrl+g")),
-	preview: key.NewBinding(key.WithKeys("ctrl+t")),
-	rename:  key.NewBinding(key.WithKeys("f2")),
+	density:  key.NewBinding(key.WithKeys("ctrl+o")),
+	expand:   key.NewBinding(key.WithKeys("ctrl+g")),
+	preview:  key.NewBinding(key.WithKeys("ctrl+t")),
+	rename:   key.NewBinding(key.WithKeys("f2")),
+	prev:     key.NewBinding(key.WithKeys("ctrl+p")),
+	next:     key.NewBinding(key.WithKeys("ctrl+n")),
+	nextZone: key.NewBinding(key.WithKeys("tab")),
+	prevZone: key.NewBinding(key.WithKeys("shift+tab")),
 }
 
 func (k sessionPickerKeyMap) all() []key.Binding {
-	return []key.Binding{k.density, k.expand, k.preview, k.rename}
+	return []key.Binding{k.density, k.expand, k.preview, k.rename, k.prev, k.next, k.nextZone, k.prevZone}
 }
 
 // previewKeyMap holds the keys of the resume picker's session preview.

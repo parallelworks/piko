@@ -1,0 +1,360 @@
+package tui
+
+import (
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+// loadedSettings renders the menu once at a terminal's size, as the host does before any key.
+func loadedSettings(t *testing.T, svc *stubSettings, width, height int) *settingsSurface {
+	t.Helper()
+	s := newSettingsSurface(t.Context(), nil, svc, &modelCatalog{}, true)
+	var h surfaceHost
+	s.view(width, h.budget(height))
+	return s
+}
+
+// cursorOn puts the cursor on the row of the given kind.
+func cursorOn(t *testing.T, s *settingsSurface, kind settingKind) int {
+	t.Helper()
+	for i, r := range s.filtered() {
+		if r.kind == kind {
+			s.cursor = i
+			return i
+		}
+	}
+	t.Fatalf("no settings row of kind %d", kind)
+	return -1
+}
+
+func settingsType(s *settingsSurface, text string) {
+	for _, r := range text {
+		s.update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+}
+
+func TestSettingsRowsShowLiveValues(t *testing.T) {
+	s := loadedSettings(t, &stubSettings{mode: "accept-edits", subConcurrency: 10, subDepth: 1, autoScrollOff: true, reduceMotion: true, mouseClicks: true}, 80, 24)
+	want := map[string]string{
+		"Permission mode":        "accept-edits",
+		"Auto-scroll":            "off",
+		"Reduce motion":          "on",
+		"Mouse clicks":           "on",
+		"Subagents":              "on",
+		"Subagent concurrency":   "10",
+		"Subagent nesting depth": "1",
+		"Subagent model":         "inherit session",
+		"Session retention":      "off",
+		"Auto-compact window":    "auto",
+	}
+	for _, r := range s.filtered() {
+		if w, ok := want[r.label]; ok && r.value != w {
+			t.Errorf("%s = %q, want %q", r.label, r.value, w)
+		}
+		delete(want, r.label)
+	}
+	for label := range want {
+		t.Errorf("no %s row", label)
+	}
+}
+
+func TestSettingsTogglesGoThroughTheService(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kind    settingKind
+		changed func(*stubSettings) bool
+	}{
+		"permission mode":      {rowCycle, func(s *stubSettings) bool { return s.mode != "accept-edits" }},
+		"attribution":          {rowToggleAttribution, func(s *stubSettings) bool { return s.attribution }},
+		"subagents":            {rowToggleSubagents, func(s *stubSettings) bool { return s.subDisabled }},
+		"remote new sessions":  {rowToggleRemoteNewSessions, func(s *stubSettings) bool { return s.remote.NewSessions }},
+		"remote session start": {rowToggleRemoteStart, func(s *stubSettings) bool { return s.remote.RemoteStart }},
+		"remote ceiling":       {rowCycleRemoteCeiling, func(s *stubSettings) bool { return s.ceilingCycles == 1 }},
+	} {
+		svc := &stubSettings{mode: "accept-edits"}
+		s := loadedSettings(t, svc, 80, 24)
+		cursorOn(t, s, tc.kind)
+		res, cmd := s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if !tc.changed(svc) {
+			t.Errorf("%s: enter did not change the setting", name)
+		}
+		if res != (surfaceResult{}) || cmd == nil {
+			t.Errorf("%s: result %+v, cmd %v; want the menu kept open and a repaint", name, res, cmd)
+		}
+	}
+}
+
+func TestSettingsTogglesReturnTheTUIStateTheyMove(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kind  settingKind
+		want  tea.Msg
+		saved func(*stubSettings) bool
+	}{
+		"auto-scroll":   {rowToggleAutoScroll, followMsg{on: false}, func(s *stubSettings) bool { return s.autoScrollOff }},
+		"mouse clicks":  {rowToggleMouseClicks, mouseClicksMsg{on: true}, func(s *stubSettings) bool { return s.mouseClicks }},
+		"reduce motion": {rowToggleReduceMotion, reduceMotionMsg{on: true}, func(s *stubSettings) bool { return s.reduceMotion }},
+	} {
+		svc := &stubSettings{}
+		s := loadedSettings(t, svc, 80, 24)
+		cursorOn(t, s, tc.kind)
+		res, _ := s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if res.intent != tc.want || res.close || !tc.saved(svc) {
+			t.Errorf("%s: result %+v, saved %v; want the menu open with intent %+v, and the change saved", name, res, tc.saved(svc), tc.want)
+		}
+	}
+}
+
+func TestSettingsNumberRowsApplyTheTypedValue(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kind  settingKind
+		svc   stubSettings
+		typed string
+		got   func(*stubSettings) int64
+		want  int64
+	}{
+		"concurrency":               {rowNumberSubagentConcurrency, stubSettings{subConcurrency: 4}, "12", func(s *stubSettings) int64 { return int64(s.subConcurrency) }, 12},
+		"concurrency out of range":  {rowNumberSubagentConcurrency, stubSettings{subConcurrency: 4}, "0", func(s *stubSettings) int64 { return int64(s.subConcurrency) }, 4},
+		"depth left empty":          {rowNumberSubagentDepth, stubSettings{subDepth: 1}, "", func(s *stubSettings) int64 { return int64(s.subDepth) }, 1},
+		"retention":                 {rowNumberSessionRetention, stubSettings{}, "45", func(s *stubSettings) int64 { return int64(s.retentionDays) }, 45},
+		"retention 0 turns it off":  {rowNumberSessionRetention, stubSettings{retentionDays: 45}, "0", func(s *stubSettings) int64 { return int64(s.retentionDays) }, 0},
+		"auto-compact seven digits": {rowNumberAutoCompactWindow, stubSettings{}, "1048576", func(s *stubSettings) int64 { return s.autoCompactWin }, 1_048_576},
+		"auto-compact 0 restores":   {rowNumberAutoCompactWindow, stubSettings{autoCompactWin: 1_048_576}, "0", func(s *stubSettings) int64 { return s.autoCompactWin }, 0},
+	} {
+		svc := tc.svc
+		svc.mode = "accept-edits"
+		s := loadedSettings(t, &svc, 80, 24)
+		row := cursorOn(t, s, tc.kind)
+		s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if s.editRow != tc.kind || s.edit.Value() != "" {
+			t.Fatalf("%s: edit box not opened empty: row %d, value %q", name, s.editRow, s.edit.Value())
+		}
+		settingsType(s, tc.typed)
+		s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if got := tc.got(&svc); got != tc.want {
+			t.Errorf("%s: value %d, want %d", name, got, tc.want)
+		}
+		if s.editRow != 0 || s.cursor != row {
+			t.Errorf("%s: after apply the box is %d and the cursor on %d, want closed on %d", name, s.editRow, s.cursor, row)
+		}
+		// The enter that closes the box must not also activate a row.
+		if svc.mode != "accept-edits" {
+			t.Errorf("%s: permission mode changed to %q", name, svc.mode)
+		}
+	}
+}
+
+func TestSettingsNumberBoxTakesDigitsOnly(t *testing.T) {
+	svc := &stubSettings{subConcurrency: 4}
+	s := loadedSettings(t, svc, 80, 24)
+	cursorOn(t, s, rowNumberSubagentConcurrency)
+	s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	settingsType(s, "12x345")
+	if s.edit.Value() != "123" {
+		t.Fatalf("edit value = %q, want three digits with the rest ignored", s.edit.Value())
+	}
+	s.update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	if s.edit.Value() != "12" {
+		t.Fatalf("after backspace = %q, want 12", s.edit.Value())
+	}
+
+	// Esc cancels without applying, and leaves the menu open.
+	if res, _ := s.update(tea.KeyPressMsg{Code: tea.KeyEscape}); res.close {
+		t.Error("esc in the box closed the menu")
+	}
+	if svc.subConcurrency != 4 || s.editRow != 0 {
+		t.Errorf("esc applied a value: concurrency %d, box %d", svc.subConcurrency, s.editRow)
+	}
+}
+
+func TestSettingsNumberBoxTakesNoClicks(t *testing.T) {
+	svc := &stubSettings{}
+	s := loadedSettings(t, svc, 80, 24)
+	cursorOn(t, s, rowNumberSubagentConcurrency)
+	s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	// The box covers the rows, so a click on where attribution was must not toggle it.
+	if _, _, took := s.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, searchPickerFirstRow()+1); took || svc.attribution {
+		t.Errorf("a click under the number box was taken (%v) or toggled attribution (%v)", took, svc.attribution)
+	}
+}
+
+func TestSettingsLaunchersPushTheirPickers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		kind   settingKind
+		target modelTarget
+	}{
+		"model":          {rowLaunchModel, sessionModel},
+		"subagent model": {rowLaunchSubagentModel, subagentModel},
+	} {
+		s := loadedSettings(t, &stubSettings{mouseClicks: true}, 80, 24)
+		cursorOn(t, s, tc.kind)
+		res, cmd := s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		p, ok := res.push.(*modelPickerSurface)
+		if !ok || res.close || p.target != tc.target || !p.clicks {
+			t.Fatalf("%s: result %+v, want the menu kept under a model picker for target %d", name, res, tc.target)
+		}
+		if cmd == nil || p.loading() == "" {
+			t.Errorf("%s: with no catalog the picker should fetch", name)
+		}
+	}
+
+	s := loadedSettings(t, &stubSettings{}, 80, 24)
+	s.catalog.models = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
+	cursorOn(t, s, rowLaunchModel)
+	res, cmd := s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if p := res.push.(*modelPickerSurface); cmd != nil || p.loading() != "" || len(p.models) != 1 || p.clicks {
+		t.Errorf("with a catalog and clicks off, the picker should open on it without fetching or offering clicks: cmd %v, loading %q, clicks %v", cmd, p.loading(), p.clicks)
+	}
+
+	cursorOn(t, s, rowLaunchAllocation)
+	res, cmd = s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if _, ok := res.push.(*allocationPickerSurface); !ok || res.close || cmd == nil {
+		t.Errorf("allocation: result %+v, want the menu kept under a fetching allocation picker", res)
+	}
+}
+
+func TestSettingsEnterWithNoMatchesDoesNothing(t *testing.T) {
+	svc := &stubSettings{mode: "accept-edits"}
+	s := loadedSettings(t, svc, 80, 24)
+	settingsType(s, "zzz")
+	if res, cmd := s.update(tea.KeyPressMsg{Code: tea.KeyEnter}); res != (surfaceResult{}) || cmd != nil || svc.mode != "accept-edits" {
+		t.Errorf("enter on an empty list: result %+v, cmd %v, mode %q", res, cmd, svc.mode)
+	}
+}
+
+func TestSettingsClickActivatesTheRow(t *testing.T) {
+	svc := &stubSettings{}
+	s := loadedSettings(t, svc, 80, 24)
+	// Rows: [Permission mode][Co-authored-by trailer]...
+	if _, _, took := s.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, searchPickerFirstRow()+1); !took || !svc.attribution {
+		t.Errorf("clicking the attribution row: taken %v, attribution %v; want it toggled", took, svc.attribution)
+	}
+}
+
+// valueColumns maps each drawn row with a value to the column the value starts in.
+func valueColumns(s *settingsSurface) map[string]int {
+	var h surfaceHost
+	cols := map[string]int{}
+	for line := range strings.SplitSeq(ansi.Strip(s.view(80, h.budget(40))), "\n") {
+		for _, r := range s.items() {
+			if r.value == "" || !strings.HasPrefix(line, "  "+r.label+" ") && !strings.HasPrefix(line, "> "+r.label+" ") {
+				continue
+			}
+			rest := line[2+len(r.label):]
+			cols[r.label] = len(line) - len(strings.TrimLeft(rest, " "))
+		}
+	}
+	return cols
+}
+
+func TestSettingsValuesLineUpWhileFiltering(t *testing.T) {
+	s := loadedSettings(t, &stubSettings{mode: "accept-edits", remote: RemoteControlStatus{Ceiling: "accept-edits"}}, 80, 40)
+	all := valueColumns(s)
+	settingsType(s, "auto")
+	filtered := valueColumns(s)
+	// The stub has no model or allocation, so those two rows draw no value.
+	if len(all) != len(s.items())-2 || len(filtered) != 2 {
+		t.Fatalf("drew %d values unfiltered and %d filtered, want %d and 2", len(all), len(filtered), len(s.items())-2)
+	}
+	want := all["Remote control for new sessions"]
+	for label, col := range all {
+		if col != want {
+			t.Errorf("%s value starts at column %d, want %d", label, col, want)
+		}
+	}
+	for label, col := range filtered {
+		if col != want {
+			t.Errorf("filtered: %s value starts at column %d, want %d", label, col, want)
+		}
+	}
+}
+
+func TestSettingsRowStacksWhenTooWide(t *testing.T) {
+	row := settingRow{
+		label: "Remote control for new sessions",
+		value: "bypass-permissions",
+	}
+	for _, tc := range []struct {
+		name      string
+		width     int
+		selected  bool
+		wantLines int
+	}{
+		{name: "wide", width: 100, wantLines: 1},
+		{name: "narrow", width: 48, wantLines: 2},
+		{name: "narrow selected", width: 48, selected: true, wantLines: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := settingRowView(row, len(row.label), tc.width, tc.selected)
+			lines := strings.Split(view, "\n")
+			if len(lines) != tc.wantLines {
+				t.Fatalf("setting rendered %d lines, want %d:\n%s", len(lines), tc.wantLines, ansi.Strip(view))
+			}
+			for i, line := range lines {
+				if got := ansi.StringWidth(line); got > tc.width {
+					t.Errorf("line %d width = %d, want <= %d: %q", i, got, tc.width, ansi.Strip(line))
+				}
+			}
+			plain := ansi.Strip(view)
+			for _, want := range []string{row.label, row.value} {
+				if !strings.Contains(plain, want) {
+					t.Errorf("setting row missing %q:\n%s", want, plain)
+				}
+			}
+		})
+	}
+}
+
+func TestSettingsLongRowsWrapAndMapClicks(t *testing.T) {
+	s := loadedSettings(t, &stubSettings{}, 32, 30)
+	target := cursorOn(t, s, rowToggleRemoteNewSessions)
+	s.scroll = target
+	// The root clips the key hint; the rows must wrap to fit on their own.
+	var h surfaceHost
+	view := strings.TrimSuffix(s.view(32, h.budget(30)), dimStyle.Render("  "+settingsHint))
+	for i, line := range strings.Split(view, "\n") {
+		if got := ansi.StringWidth(line); got > 32 {
+			t.Errorf("line %d width = %d, want <= 32: %q", i, got, ansi.Strip(line))
+		}
+	}
+
+	budget := s.rowBudget()
+	start, end, moreAbove := s.layout(budget)
+	y := searchPickerFirstRow()
+	if moreAbove > 0 {
+		y++
+	}
+	for _, row := range s.drawnRows(start, end) {
+		if row.itemIdx == target {
+			break
+		}
+		y += s.lineSpan(row)
+	}
+	height := s.lineSpan(pickerRow{itemIdx: target})
+	if height < 2 {
+		t.Fatalf("long row height = %d, want at least 2", height)
+	}
+	for line := range height {
+		s.cursor = 0
+		s.mouse(tea.MouseMotionMsg{}, y+line)
+		if s.cursor != target {
+			t.Errorf("hovering line %d of the long row put the cursor on %d, want %d", line, s.cursor, target)
+		}
+	}
+}
+
+func TestSettingsWheelScrollUsesLineHeights(t *testing.T) {
+	s := loadedSettings(t, &stubSettings{}, 32, 20)
+	for range len(s.rows) * 2 {
+		s.mouse(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, searchPickerFirstRow())
+	}
+	budget := s.rowBudget()
+	if got, want := s.scroll, s.maxScrollRow(budget); got != want {
+		t.Errorf("settings scroll = %d, want max tall-row scroll %d", got, want)
+	}
+	if start, end, _ := s.layout(budget); end != len(s.rows) {
+		t.Errorf("last settings window = [%d,%d), want it to reach %d rows", start, end, len(s.rows))
+	}
+}

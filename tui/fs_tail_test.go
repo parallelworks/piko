@@ -298,7 +298,7 @@ func TestTailRepaintLeavesAFrozenTranscriptAlone(t *testing.T) {
 		m.cur().items = append(m.cur().items, &noticeItem{text: fmt.Sprintf("log line %d", i+1), style: dimStyle})
 	}
 	m.rebuild()
-	m.enterSettings()
+	m.openSettings()
 	m.relayout()
 
 	off := m.vp.YOffset()

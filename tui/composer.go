@@ -6,7 +6,6 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
-	"charm.land/bubbles/v2/textinput"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -102,9 +101,7 @@ func (c *composer) openAskInput(chat bool) {
 	c.textarea.Focus()
 }
 
-// composer holds the shared message-input state — the textarea, input-history
-// recall, the slash-command palette, the @ file picker, and the model
-// type-ahead filter — plus the helpers that drive them. FSModel embeds it.
+// composer is the message input: the textarea, input history, pasted images and the typeaheads.
 type composer struct {
 	agent    AgentRunner
 	textarea textarea.Model
@@ -134,15 +131,6 @@ type composer struct {
 	// a submit consumes them; imageSeq numbers pastes per session.
 	images   map[string]ImageAttachment
 	imageSeq int
-
-	settingsPicker picker
-	// settingsEditRow is the numeric settings row being edited in the type-in
-	// box (zero value = not editing); settingsEdit holds the typed number.
-	settingsEditRow settingKind
-	settingsEdit    textinput.Model
-	// reduceMotion caches the spinner-animation preference so renderActivity
-	// avoids a disk read per frame; refreshed when toggled in the menu.
-	reduceMotion bool
 }
 
 // restoreLastSent puts the interrupted turn's message back in the input for

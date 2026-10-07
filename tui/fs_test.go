@@ -33,7 +33,7 @@ func sizedFS(t *testing.T, m FSModel, w, h int) FSModel {
 // pickerRowY is the absolute screen row of a footer picker's row at the given
 // item offset, mirroring the click mapping (the "↑ more" hint shifts rows down).
 func pickerRowY(m FSModel, moreAbove, offset int) int {
-	y := m.pickerFirstRowY()
+	y := m.vp.Height() + searchPickerFirstRow()
 	if moreAbove > 0 {
 		y++
 	}
@@ -45,7 +45,7 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 	for _, st := range []agentState{
 		stateReady, stateStreaming, stateToolExec, stateShellExec, stateAskUser,
-		stateConfirm, stateLoadingSkills, stateSettings,
+		stateConfirm, stateLoadingSkills,
 	} {
 		m.state = st
 		v := m.View()
@@ -178,11 +178,13 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 
 	// Every overlay picker enables click/wheel/hover selection (AllMotion so hover
 	// motion is reported without a button held).
-	for _, st := range []agentState{stateAskUser, stateSettings} {
-		m.state = st
-		if got := m.View().MouseMode; got != tea.MouseModeAllMotion {
-			t.Errorf("picker state %d MouseMode = %v, want AllMotion", st, got)
-		}
+	m.state = stateAskUser
+	if got := m.View().MouseMode; got != tea.MouseModeAllMotion {
+		t.Errorf("ask MouseMode = %v, want AllMotion", got)
+	}
+	m.state = stateReady
+	if got := submitFS(t, m, "/settings").View().MouseMode; got != tea.MouseModeAllMotion {
+		t.Errorf("settings MouseMode = %v, want AllMotion", got)
 	}
 
 	// The permission dialog reports the wheel only: approving is a keystroke,
@@ -292,22 +294,6 @@ func TestFSModelPickerHoverAndClick(t *testing.T) {
 	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
 	if agent.setModel != "org:OpenAI/gpt-5-codex" {
 		t.Errorf("click set model = %q, want gpt-5-codex", agent.setModel)
-	}
-}
-
-func TestFSSettingsPickerClick(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits", mouseClicks: true}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 80, 24)
-	m.enterSettings()
-	m.relayout()
-	// Rows: [Permission mode][Co-authored-by trailer][Auto-scroll]...
-	// Clicking the "Co-authored-by trailer" row (offset 1) toggles attribution.
-	before := agent.attribution
-	y := m.pickerFirstRowY() + 1
-	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
-	if agent.attribution == before {
-		t.Errorf("clicking the attribution row did not toggle it (still %v)", agent.attribution)
 	}
 }
 
@@ -481,9 +467,9 @@ func TestFSModelPickerWheelRoutesByRegion(t *testing.T) {
 		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 	}
 	openai := "OpenAI"
-	m.modelCatalog = make([]parallelworks.ModelEntry, 30)
-	for i := range m.modelCatalog {
-		m.modelCatalog[i] = parallelworks.ModelEntry{ID: fmt.Sprintf("org:OpenAI/m%d", i), Provider: &openai}
+	m.catalog.models = make([]parallelworks.ModelEntry, 30)
+	for i := range m.catalog.models {
+		m.catalog.models[i] = parallelworks.ModelEntry{ID: fmt.Sprintf("org:OpenAI/m%d", i), Provider: &openai}
 	}
 	m = submitFS(t, m, "/model")
 	p := requireSurface[*modelPickerSurface](t, m)
@@ -2422,171 +2408,24 @@ func TestFSShiftTabCyclesPermissionMidTurn(t *testing.T) {
 	}
 }
 
-func TestSettingRowViewAdaptsLongContent(t *testing.T) {
-	row := settingRow{
-		label: "Remote control for new sessions",
-		value: "bypass-permissions",
+func TestFSSettingsTogglesReachTheLiveModel(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", autoScrollDisabled: true}}), 80, 20)
+	for i := range 40 {
+		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 	}
-	for _, tc := range []struct {
-		name      string
-		width     int
-		selected  bool
-		wantLines int
-	}{
-		{name: "wide", width: 100, wantLines: 1},
-		{name: "narrow", width: 48, wantLines: 2},
-		{name: "narrow selected", width: 48, selected: true, wantLines: 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			view := settingRowView(row, tc.selected, tc.width)
-			lines := strings.Split(view, "\n")
-			if len(lines) != tc.wantLines {
-				t.Fatalf("setting rendered %d lines, want %d:\n%s", len(lines), tc.wantLines, ansi.Strip(view))
-			}
-			for i, line := range lines {
-				if got := ansi.StringWidth(line); got > tc.width {
-					t.Errorf("line %d width = %d, want <= %d: %q", i, got, tc.width, ansi.Strip(line))
-				}
-			}
-			plain := ansi.Strip(view)
-			for _, want := range []string{row.label, row.value} {
-				if !strings.Contains(plain, want) {
-					t.Errorf("setting row missing %q:\n%s", want, plain)
-				}
-			}
-		})
-	}
-}
+	m.rebuild()
+	m.vp.GotoTop()
+	m = submitFS(t, m, "/settings")
+	s := requireSurface[*settingsSurface](t, m)
 
-func TestFSSettingsLongRowsWrapAndMapClicks(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 32, 30)
-	m.enterSettings()
-	rows := m.filteredSettings()
-
-	target := -1
-	for i, row := range rows {
-		if row.kind == rowToggleRemoteNewSessions {
-			target = i
-			break
-		}
-	}
-	if target < 0 {
-		t.Fatal("remote-control setting is missing")
-	}
-	m.settingsPicker.cursor = target
-	m.settingsPicker.scroll = target
-	m.relayout()
-
-	for i, line := range strings.Split(m.View().Content, "\n") {
-		if got := ansi.StringWidth(line); got > m.width {
-			t.Errorf("line %d width = %d, want <= %d: %q", i, got, m.width, ansi.Strip(line))
-		}
-	}
-
-	budget := settingsMaxRows(m.height)
-	m.layoutSettingsRows(rows, m.width)
-	m.settingsPicker.followCursor(budget)
-	start, end, moreAbove := m.settingsPicker.layout(budget)
-	y := m.pickerFirstRowY()
-	if moreAbove > 0 {
-		y++
-	}
-	for _, row := range m.settingsPicker.drawnRows(start, end) {
-		if row.itemIdx == target {
-			break
-		}
-		y += m.settingsPicker.lineSpan(row)
-	}
-	height := m.settingsPicker.lineSpan(pickerRow{itemIdx: target})
-	if height < 2 {
-		t.Fatalf("long row height = %d, want at least 2", height)
-	}
-	for line := range height {
-		if got, ok := m.settingsPicker.rowAtY(y+line, m.pickerFirstRowY(), budget); !ok || got != target {
-			t.Errorf("rowAtY on long-row line %d = (%d, %v), want (%d, true)", line, got, ok, target)
-		}
-	}
-}
-
-func TestFSSettingsWheelScrollUsesLineHeights(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 32, 20)
-	m.enterSettings()
-	m.layoutSettingsRows(m.filteredSettings(), m.width)
-	m.mouseOn = true
-
-	budget := settingsMaxRows(m.height)
-	listY := m.pickerFirstRowY()
-	for range len(m.settingsPicker.rows) * 2 {
-		next, _ := m.Update(tea.MouseWheelMsg{Y: listY, Button: tea.MouseWheelDown})
-		m = next.(FSModel)
-	}
-	if got, want := m.settingsPicker.scroll, m.settingsPicker.maxScrollRow(budget); got != want {
-		t.Errorf("settings scroll = %d, want max tall-row scroll %d", got, want)
-	}
-	start, end, _ := m.settingsPicker.layout(budget)
-	if end != len(m.settingsPicker.rows) {
-		t.Errorf("last settings window = [%d,%d), want it to reach %d rows", start, end, len(m.settingsPicker.rows))
-	}
-}
-
-func TestFSSettingsMenu(t *testing.T) {
-	agent := &stubAgent{mode: "accept-edits", attribution: true}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
-	m = sizedFS(t, m, 100, 30)
-
-	// Drive through Update (not submitMessage directly) so relayout refreshes the
-	// cached footer the full-screen View reuses.
-	m.textarea.SetValue("/settings")
-	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = updated.(FSModel)
-	if m.state != stateSettings {
-		t.Fatalf("expected stateSettings, got %d", m.state)
-	}
-	out := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Settings", "Search", "Permission mode", "Co-authored-by trailer", "Auto-scroll", "Reduce motion", "Auto-compact window", "Model", "Allocation"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("settings view missing %q:\n%s", want, out)
-		}
-	}
-
-	// Auto-scroll (full-screen only) defaults on; filter to it, toggle it off, and
-	// confirm both the persisted setting and live follow flip.
-	if !m.follow {
-		t.Fatalf("follow should start enabled")
-	}
-	m = fsType(t, m, "scroll")
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	cursorOn(t, s, rowToggleAutoScroll)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if agent.AutoScrollEnabled() {
-		t.Errorf("auto-scroll toggle did not persist off")
+	if !m.follow || !m.vp.AtBottom() {
+		t.Errorf("turning auto-scroll on: follow %v, at bottom %v; want both", m.follow, m.vp.AtBottom())
 	}
-	if m.follow {
-		t.Errorf("auto-scroll toggle did not update the live follow flag")
-	}
-
-	// First esc clears the filter and stays open; second esc returns to ready.
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.state != stateSettings {
-		t.Fatalf("first esc should clear the filter, not close; state=%d", m.state)
-	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.state != stateReady {
-		t.Errorf("expected stateReady after esc, got %d", m.state)
-	}
-
-	// A picker launched from settings returns to the menu on esc, not the prompt.
-	m.textarea.SetValue("/settings")
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = fsType(t, m, "model")
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	requireSurface[*modelPickerSurface](t, m)
-	u, _ := m.Update(modelsLoadedMsg{Models: []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5"}}})
-	m = fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEsc})
-	if m.host.owner() != nil || m.state != stateSettings {
-		t.Errorf("esc from a settings-launched picker should return to settings, got owner %T, state %d", m.host.owner(), m.state)
+	cursorOn(t, s, rowToggleReduceMotion)
+	if m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}); !m.reduceMotion {
+		t.Error("reduce motion did not reach the spinner line")
 	}
 }
 
@@ -2651,9 +2490,7 @@ func TestFSSettingsFreezesTranscript(t *testing.T) {
 
 	m.textarea.SetValue("/settings")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.state != stateSettings {
-		t.Fatalf("expected stateSettings, got %d", m.state)
-	}
+	requireSurface[*settingsSurface](t, m)
 	if got := m.vp.YOffset(); got != before {
 		t.Errorf("opening settings scrolled the transcript: YOffset %d → %d", before, got)
 	}
@@ -3873,7 +3710,7 @@ func TestFSOrgModelPickReplacesTheModelPicker(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
-	m.modelCatalog = []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5"}}
+	m.catalog.models = []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5"}}
 	m = fsKey(t, submitFS(t, m, "/model"), tea.KeyPressMsg{Code: tea.KeyEnter})
 	requireSurface[*allocationPickerSurface](t, m)
 	if len(m.host.stack) != 1 {
@@ -3929,13 +3766,13 @@ func TestReauthClearsModelCache(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 	u, _ := m.Update(modelsLoadedMsg{Models: []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5"}}})
 	m = u.(FSModel)
-	if m.modelCatalog == nil {
-		t.Fatal("modelCatalog not populated after fetch")
+	if m.catalog.models == nil {
+		t.Fatal("catalog not populated after fetch")
 	}
 	updated, _ := m.Update(authResultMsg{result: "Re-authenticated as user."})
 	m = updated.(FSModel)
-	if m.modelCatalog != nil {
-		t.Fatal("modelCatalog should be cleared after re-authentication")
+	if m.catalog.models != nil {
+		t.Fatal("catalog should be cleared after re-authentication")
 	}
 }
 
@@ -4658,141 +4495,6 @@ func TestFSAutoWakeSuppressedAndCoalesced(t *testing.T) {
 	m = next.(FSModel)
 	if m.sessions[0].cancelTurn == nil {
 		t.Fatal("eligible wake did not fire")
-	}
-}
-
-func TestSettingsMenuSubagentRows(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", subConcurrency: 10, subDepth: 1}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 30)
-	m.enterSettings()
-
-	rows := m.filteredSettings()
-	byLabel := map[string]settingRow{}
-	for _, r := range rows {
-		byLabel[r.label] = r
-	}
-	if r, ok := byLabel["Subagents"]; !ok || r.value != "on" {
-		t.Fatalf("Subagents row = %+v, want on", r)
-	}
-	if r, ok := byLabel["Subagent concurrency"]; !ok || r.value != "10" {
-		t.Fatalf("concurrency row = %+v, want 10", r)
-	}
-	if r, ok := byLabel["Subagent nesting depth"]; !ok || r.value != "1" {
-		t.Fatalf("depth row = %+v, want 1", r)
-	}
-
-	m.settingsActivate(t.Context(), byLabel["Subagents"])
-	if !stub.subDisabled {
-		t.Error("toggling the Subagents row did not disable subagents")
-	}
-
-	// Numeric rows open a type-in box: digits accumulate, enter applies.
-	m.settingsActivate(t.Context(), byLabel["Subagent concurrency"])
-	if m.settingsEditRow != rowNumberSubagentConcurrency || m.settingsEdit.Value() != "" {
-		t.Fatalf("edit box not opened empty: row=%v value=%q", m.settingsEditRow, m.settingsEdit.Value())
-	}
-	for _, r := range "12" {
-		next, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
-		m = next.(FSModel)
-	}
-	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(FSModel)
-	if stub.subConcurrency != 12 {
-		t.Errorf("typed concurrency = %d, want 12", stub.subConcurrency)
-	}
-	if m.settingsEditRow != 0 {
-		t.Error("edit box still open after apply")
-	}
-
-	// Esc cancels without applying; empty enter keeps the current value.
-	m.settingsActivate(t.Context(), byLabel["Subagent nesting depth"])
-	next, _ = m.Update(tea.KeyPressMsg{Code: '9', Text: "9"})
-	m = next.(FSModel)
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	m = next.(FSModel)
-	if stub.subDepth != 1 || m.settingsEditRow != 0 {
-		t.Errorf("esc applied a value: depth=%d editing=%v", stub.subDepth, m.settingsEditRow)
-	}
-	m.settingsActivate(t.Context(), byLabel["Subagent nesting depth"])
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(FSModel)
-	if stub.subDepth != 1 {
-		t.Errorf("empty apply changed depth to %d, want unchanged 1", stub.subDepth)
-	}
-
-	// Session retention is a numeric row too, persisted through the agent;
-	// the sweep is off by default.
-	if r, ok := byLabel["Session retention"]; !ok || r.value != "off" {
-		t.Fatalf("retention row = %+v, want off by default", r)
-	}
-	m.settingsActivate(t.Context(), byLabel["Session retention"])
-	for _, r := range "45" {
-		next, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
-		m = next.(FSModel)
-	}
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(FSModel)
-	if stub.retentionDays != 45 {
-		t.Errorf("typed retention = %d, want 45", stub.retentionDays)
-	}
-
-	// Typing 0 turns the sweep back off.
-	m.settingsActivate(t.Context(), byLabel["Session retention"])
-	next, _ = m.Update(tea.KeyPressMsg{Code: '0', Text: "0"})
-	m = next.(FSModel)
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(FSModel)
-	if stub.retentionDays != 0 {
-		t.Errorf("typing 0 should turn retention off, got %d", stub.retentionDays)
-	}
-}
-
-func TestSettingsMenuAutoCompactWindowRow(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 30)
-	m.enterSettings()
-
-	autoCompactRow := func() settingRow {
-		for _, r := range m.filteredSettings() {
-			if r.label == "Auto-compact window" {
-				return r
-			}
-		}
-		t.Fatal("no Auto-compact window row")
-		return settingRow{}
-	}
-	if r := autoCompactRow(); r.value != "auto" {
-		t.Fatalf("auto-compact row = %+v, want auto by default", r)
-	}
-
-	// Token counts need more digits than the other numeric rows allow.
-	m.settingsActivate(t.Context(), autoCompactRow())
-	for _, r := range "1048576" {
-		next, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
-		m = next.(FSModel)
-	}
-	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(FSModel)
-	if stub.autoCompactWin != 1_048_576 {
-		t.Errorf("typed window = %d, want 1048576", stub.autoCompactWin)
-	}
-	if r := autoCompactRow(); r.value != "1048576" {
-		t.Errorf("auto-compact row after edit = %+v, want 1048576", r)
-	}
-
-	// Typing 0 restores the model's own window.
-	m.settingsActivate(t.Context(), autoCompactRow())
-	next, _ = m.Update(tea.KeyPressMsg{Code: '0', Text: "0"})
-	m = next.(FSModel)
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(FSModel)
-	if stub.autoCompactWin != 0 {
-		t.Errorf("typing 0 should restore auto, got %d", stub.autoCompactWin)
-	}
-	if r := autoCompactRow(); r.value != "auto" {
-		t.Errorf("auto-compact row after reset = %+v, want auto", r)
 	}
 }
 
@@ -6158,19 +5860,19 @@ func TestFSConfirmQueuesBehindOpenModal(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "bg", Background: true})
 	m = next.(FSModel)
-	m.state = stateSettings
+	m = submitFS(t, m, "/settings")
 
 	ch := make(chan ConfirmResult, 1)
 	next, _ = m.Update(ConfirmRequestMsg{Command: "rm -rf build", Agent: "bg", Session: "task-1", Result: ch})
 	m = next.(FSModel)
-	if m.state != stateSettings {
-		t.Fatalf("confirm takeover destroyed the open modal: state = %v", m.state)
+	if _, ok := m.host.owner().(*settingsSurface); !ok {
+		t.Fatalf("confirm takeover destroyed the open modal: owner = %T", m.host.owner())
 	}
 	if len(m.confirmQueue) != 1 {
 		t.Fatalf("confirm not queued behind the modal: queue = %d", len(m.confirmQueue))
 	}
 
-	m.state = stateReady
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	next, _ = m.Update(m.spinner.Tick())
 	m = next.(FSModel)
 	if m.confirm.ch == nil || m.state != stateConfirm {
@@ -6386,15 +6088,9 @@ func TestFSMouseClicksDefaultOffSelectionStillWorks(t *testing.T) {
 	}
 
 	// Through the menu, so the live sync onto the model is covered too.
-	m.enterSettings()
-	rows := m.filteredSettings()
-	for i, r := range rows {
-		if r.kind == rowToggleMouseClicks {
-			m.settingsPicker.cursor = i
-		}
-	}
-	model, _ := m.activateSettingsRow(rows)
-	m = model.(FSModel)
+	m = submitFS(t, m, "/settings")
+	cursorOn(t, requireSurface[*settingsSurface](t, m), rowToggleMouseClicks)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !stub.mouseClicks {
 		t.Fatal("toggle did not persist the preference")
 	}
@@ -7394,7 +7090,7 @@ func TestFSChildInterruptKeepsRootConfirm(t *testing.T) {
 func TestFSPickerClosingReturnsToTheSettingsList(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.modelCatalog = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
+	m.catalog.models = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
 	// The fourth "subagent" row is the subagent model.
 	m = fsType(t, submitFS(t, m, "/settings"), "subagent")
 	for range 4 {
@@ -7403,15 +7099,27 @@ func TestFSPickerClosingReturnsToTheSettingsList(t *testing.T) {
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	requireSurface[*modelPickerSurface](t, m)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.host.owner() != nil || m.state != stateSettings {
-		t.Fatalf("owner %T, state %v; want settings back", m.host.owner(), m.state)
-	}
+	s := requireSurface[*settingsSurface](t, m)
 	// Settings comes back as it was left, its row showing the pick.
-	if m.settingsPicker.query() != "subagent" || m.settingsPicker.cursor != 3 {
-		t.Errorf("settings came back with query %q and cursor %d, want where it was left", m.settingsPicker.query(), m.settingsPicker.cursor)
+	if s.query() != "subagent" || s.cursor != 3 {
+		t.Errorf("settings came back with query %q and cursor %d, want where it was left", s.query(), s.cursor)
 	}
 	if out := ansi.Strip(m.View().Content); !strings.Contains(out, "me:cheap/model") {
 		t.Errorf("the subagent model row should show the pick:\n%s", out)
+	}
+}
+
+func TestFSAllocationEscFromSettingsKeepsTheComposerBlurred(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	m = fsType(t, submitFS(t, m, "/settings"), "allocation")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireSurface[*allocationPickerSurface](t, m)
+	u, _ := m.Update(prodAllocation)
+	m = fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape})
+	requireSurface[*settingsSurface](t, m)
+	if m.textarea.Focused() {
+		t.Error("esc from the allocation picker handed input to the composer under settings")
 	}
 }
 
@@ -7427,7 +7135,7 @@ func TestFSAgentListYieldsKeysToModal(t *testing.T) {
 	m = next.(FSModel)
 	m.inAgentList = true
 	m.switcherCursor = 1
-	m.enterSettings()
+	m.openSettings()
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'x', Text: "x"})
 	if len(m.sessions) != 2 {
@@ -7436,40 +7144,8 @@ func TestFSAgentListYieldsKeysToModal(t *testing.T) {
 	if m.inAgentList {
 		t.Error("the agent list kept the caret behind the modal")
 	}
-	if m.settingsPicker.query() != "x" {
-		t.Errorf("settings filter = %q, want the key to reach the menu", m.settingsPicker.query())
-	}
-}
-
-// Applying a numeric settings edit keeps the cursor on its row; sliding back
-// to row 0 would put the next enter on the permission-mode cycle.
-func TestFSSettingsCursorSurvivesNumericEdit(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-	m.enterSettings()
-
-	row := -1
-	for i, r := range m.filteredSettings() {
-		if r.kind == rowNumberSubagentConcurrency {
-			row = i
-		}
-	}
-	m.settingsPicker.cursor = row
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	for _, r := range "12" {
-		m = fsKey(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
-	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-
-	if stub.subConcurrency != 12 {
-		t.Fatalf("concurrency = %d, want the typed 12", stub.subConcurrency)
-	}
-	if m.settingsPicker.cursor != row {
-		t.Fatalf("cursor moved to %d after the edit, want %d", m.settingsPicker.cursor, row)
-	}
-	if stub.mode != "accept-edits" {
-		t.Errorf("permission mode changed to %q", stub.mode)
+	if q := requireSurface[*settingsSurface](t, m).query(); q != "x" {
+		t.Errorf("settings filter = %q, want the key to reach the menu", q)
 	}
 }
 
@@ -7628,34 +7304,6 @@ func TestFSReduceMotionStopsSubagentAnimation(t *testing.T) {
 	}
 	if m.runningDot() != staticActivityGlyph {
 		t.Error("switcher dot still animates under reduce motion")
-	}
-}
-
-// The numeric edit box takes at most three digits, ignores everything that is
-// not one, backspaces a digit at a time, and keeps the current value when the
-// typed number is below the row's minimum.
-func TestFSSettingsNumberInputGuards(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", subConcurrency: 4}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-	m.enterSettings()
-	m.settingsActivate(t.Context(), settingRow{kind: rowNumberSubagentConcurrency})
-
-	for _, r := range "12x345" {
-		m = fsKey(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
-	}
-	if m.settingsEdit.Value() != "123" {
-		t.Fatalf("edit value = %q, want three digits with the rest ignored", m.settingsEdit.Value())
-	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
-	if m.settingsEdit.Value() != "12" {
-		t.Fatalf("after backspace = %q, want 12", m.settingsEdit.Value())
-	}
-
-	m.settingsEdit.SetValue("0")
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if stub.subConcurrency != 4 {
-		t.Errorf("concurrency = %d, want the current value kept for an out-of-range number", stub.subConcurrency)
 	}
 }
 

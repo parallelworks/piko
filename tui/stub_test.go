@@ -54,8 +54,6 @@ type stubAgent struct {
 	mode             string
 	remoteControl    bool
 	remoteURL        string
-	remoteAll        bool
-	remoteStart      bool
 	resumeErr        error      // returned by ResumeSession, e.g. a refused claim
 	canResumeErr     error      // returned by CanResumeSession, the cheap pre-check
 	sessionLabel     string     // drives the window title
@@ -90,7 +88,6 @@ type stubAgent struct {
 	reauthCred       string                // captures ReauthenticateWithCredential input
 	client           *parallelworks.Client // returned by CurrentClient
 
-	attribution        bool
 	autoScrollDisabled bool // AutoScrollEnabled defaults on, so track the off state
 	reduceMotion       bool
 	mouseClicks        bool
@@ -121,12 +118,7 @@ type stubAgent struct {
 	idleNotified    int                    // NotifyIdle calls
 	username        string                 // returned by Username/FetchUsername
 	turnPrompts     []string               // captures RunTurnStreaming prompts
-	subDisabled     bool                   // subagent /settings state
-	subConcurrency  int
-	subDepth        int
 	subModel        string
-	retentionDays   int
-	autoCompactWin  int64
 	stopped         []string // captures StopSubagent calls
 	stopAllCount    int      // captures StopAllSubagents calls
 	clearedCount    int      // captures ClearSubagents calls
@@ -239,11 +231,11 @@ func (s *stubAgent) PermissionModeString() string    { return s.mode }
 func (s *stubAgent) RemoteControl() bool             { return s.remoteControl }
 func (s *stubAgent) SetRemoteControl(v bool)         { s.remoteControl = v }
 func (s *stubAgent) RemoteControlStatus() RemoteControlStatus {
-	return RemoteControlStatus{Enabled: s.remoteControl, URL: s.remoteURL, NewSessions: s.remoteAll, RemoteStart: s.remoteStart, Ceiling: "accept-edits"}
+	return RemoteControlStatus{Enabled: s.remoteControl, URL: s.remoteURL, Ceiling: "accept-edits"}
 }
-func (s *stubAgent) SetRemoteControlNewSessions(v bool) { s.remoteAll = v }
-func (s *stubAgent) SetRemoteStart(v bool)              { s.remoteStart = v }
-func (s *stubAgent) CycleRemoteCeiling() string         { return "accept-edits" }
+func (s *stubAgent) SetRemoteControlNewSessions(bool) {}
+func (s *stubAgent) SetRemoteStart(bool)              {}
+func (s *stubAgent) CycleRemoteCeiling() string       { return "accept-edits" }
 func (s *stubAgent) CyclePermissionMode(context.Context) string {
 	m, _ := permissions.ParseMode(s.mode)
 	s.mode = m.Cycle().String()
@@ -261,15 +253,13 @@ func (s *stubAgent) PlanCommand(args string) (PlanResult, error) {
 	s.planArgs = append(s.planArgs, args)
 	return s.planResult, s.planErr
 }
-func (s *stubAgent) NotifyIdle()                              { s.idleNotified++ }
-func (s *stubAgent) AttributionEnabled() bool                 { return s.attribution }
-func (s *stubAgent) SetAttribution(_ context.Context, v bool) { s.attribution = v }
-func (s *stubAgent) AutoScrollEnabled() bool                  { return !s.autoScrollDisabled }
-func (s *stubAgent) SetAutoScroll(v bool)                     { s.autoScrollDisabled = !v }
-func (s *stubAgent) MouseClicksEnabled() bool                 { return s.mouseClicks }
-func (s *stubAgent) SetMouseClicks(v bool)                    { s.mouseClicks = v }
-func (s *stubAgent) ReduceMotionEnabled() bool                { return s.reduceMotion }
-func (s *stubAgent) SetReduceMotion(v bool)                   { s.reduceMotion = v }
+func (s *stubAgent) NotifyIdle()               { s.idleNotified++ }
+func (s *stubAgent) AutoScrollEnabled() bool   { return !s.autoScrollDisabled }
+func (s *stubAgent) SetAutoScroll(v bool)      { s.autoScrollDisabled = !v }
+func (s *stubAgent) MouseClicksEnabled() bool  { return s.mouseClicks }
+func (s *stubAgent) SetMouseClicks(v bool)     { s.mouseClicks = v }
+func (s *stubAgent) ReduceMotionEnabled() bool { return s.reduceMotion }
+func (s *stubAgent) SetReduceMotion(v bool)    { s.reduceMotion = v }
 func (s *stubAgent) CompactConversation(ctx context.Context, args string) (string, bool, error) {
 	result, err := s.HandleSlashCommand(ctx, "compact", args)
 	return result, err == nil && !s.compactRefuses, err
@@ -368,26 +358,25 @@ func (s *stubAgent) Subagents() []SubagentInfo            { return s.subagentInf
 func (s *stubAgent) PendingSubagentWork() bool            { return s.pendingWork }
 func (s *stubAgent) Username() string                     { return s.username }
 func (s *stubAgent) FetchUsername(context.Context) string { return s.username }
-func (s *stubAgent) SubagentsDisabled() bool              { return s.subDisabled }
-func (s *stubAgent) SetSubagentsDisabled(v bool)          { s.subDisabled = v }
-func (s *stubAgent) SubagentConcurrency() int {
-	if s.subConcurrency == 0 {
-		return 10
-	}
-	return s.subConcurrency
-}
-func (s *stubAgent) SetSubagentConcurrency(n int)   { s.subConcurrency = n }
-func (s *stubAgent) SubagentDepthLimit() int        { return max(s.subDepth, 1) }
-func (s *stubAgent) SetSubagentDepthLimit(n int)    { s.subDepth = n }
-func (s *stubAgent) SubagentModel() string          { return s.subModel }
-func (s *stubAgent) SetSubagentModel(m string)      { s.subModel = m }
-func (s *stubAgent) SessionRetentionDays() int      { return s.retentionDays }
-func (s *stubAgent) SetSessionRetentionDays(n int)  { s.retentionDays = n }
-func (s *stubAgent) AutoCompactWindow() int64       { return s.autoCompactWin }
-func (s *stubAgent) SetAutoCompactWindow(n int64)   { s.autoCompactWin = n }
-func (s *stubAgent) StopSubagent(id string)         { s.stopped = append(s.stopped, id) }
-func (s *stubAgent) StopAllSubagents()              { s.stopAllCount++ }
-func (s *stubAgent) ClearSubagents(context.Context) { s.clearedCount++ }
+
+// The settings menu's own tests use stubSettings; these only feed the root's view of it.
+func (s *stubAgent) AttributionEnabled() bool             { return false }
+func (s *stubAgent) SetAttribution(context.Context, bool) {}
+func (s *stubAgent) SubagentsDisabled() bool              { return false }
+func (s *stubAgent) SetSubagentsDisabled(bool)            {}
+func (s *stubAgent) SubagentConcurrency() int             { return 10 }
+func (s *stubAgent) SetSubagentConcurrency(int)           {}
+func (s *stubAgent) SubagentDepthLimit() int              { return 1 }
+func (s *stubAgent) SetSubagentDepthLimit(int)            {}
+func (s *stubAgent) SubagentModel() string                { return s.subModel }
+func (s *stubAgent) SetSubagentModel(m string)            { s.subModel = m }
+func (s *stubAgent) SessionRetentionDays() int            { return 0 }
+func (s *stubAgent) SetSessionRetentionDays(int)          {}
+func (s *stubAgent) AutoCompactWindow() int64             { return 0 }
+func (s *stubAgent) SetAutoCompactWindow(int64)           {}
+func (s *stubAgent) StopSubagent(id string)               { s.stopped = append(s.stopped, id) }
+func (s *stubAgent) StopAllSubagents()                    { s.stopAllCount++ }
+func (s *stubAgent) ClearSubagents(context.Context)       { s.clearedCount++ }
 func (s *stubAgent) DirectSubagent(_ context.Context, id, text string) (bool, error) {
 	s.directed = append(s.directed, id+"|"+text)
 	return s.directDelivered, s.directErr
@@ -422,3 +411,54 @@ func (s *stubModels) Effort() string                             { return s.effo
 func (s *stubModels) SetEffort(effort string)                    { s.effort = effort }
 func (s *stubModels) SupportedEfforts() []string                 { return s.supported }
 func (s *stubModels) SaveEffortPreference(effort string)         { s.savedEffort = effort }
+
+// stubSettings records what the settings menu asks of SettingsService.
+type stubSettings struct {
+	stubModels
+	mode           string
+	attribution    bool
+	autoScrollOff  bool
+	reduceMotion   bool
+	mouseClicks    bool
+	subDisabled    bool
+	subConcurrency int
+	subDepth       int
+	retentionDays  int
+	autoCompactWin int64
+	remote         RemoteControlStatus
+	ceilingCycles  int
+}
+
+func (s *stubSettings) Model() string                { return s.model }
+func (s *stubSettings) SubagentModel() string        { return s.subagentModel }
+func (s *stubSettings) PermissionModeString() string { return s.mode }
+func (s *stubSettings) CyclePermissionMode(context.Context) string {
+	m, _ := permissions.ParseMode(s.mode)
+	s.mode = m.Cycle().String()
+	return s.mode
+}
+func (s *stubSettings) AttributionEnabled() bool                 { return s.attribution }
+func (s *stubSettings) SetAttribution(_ context.Context, v bool) { s.attribution = v }
+func (s *stubSettings) AutoScrollEnabled() bool                  { return !s.autoScrollOff }
+func (s *stubSettings) SetAutoScroll(v bool)                     { s.autoScrollOff = !v }
+func (s *stubSettings) ReduceMotionEnabled() bool                { return s.reduceMotion }
+func (s *stubSettings) SetReduceMotion(v bool)                   { s.reduceMotion = v }
+func (s *stubSettings) MouseClicksEnabled() bool                 { return s.mouseClicks }
+func (s *stubSettings) SetMouseClicks(v bool)                    { s.mouseClicks = v }
+func (s *stubSettings) SubagentsDisabled() bool                  { return s.subDisabled }
+func (s *stubSettings) SetSubagentsDisabled(v bool)              { s.subDisabled = v }
+func (s *stubSettings) SubagentConcurrency() int                 { return s.subConcurrency }
+func (s *stubSettings) SetSubagentConcurrency(n int)             { s.subConcurrency = n }
+func (s *stubSettings) SubagentDepthLimit() int                  { return s.subDepth }
+func (s *stubSettings) SetSubagentDepthLimit(n int)              { s.subDepth = n }
+func (s *stubSettings) SessionRetentionDays() int                { return s.retentionDays }
+func (s *stubSettings) SetSessionRetentionDays(n int)            { s.retentionDays = n }
+func (s *stubSettings) AutoCompactWindow() int64                 { return s.autoCompactWin }
+func (s *stubSettings) SetAutoCompactWindow(n int64)             { s.autoCompactWin = n }
+func (s *stubSettings) RemoteControlStatus() RemoteControlStatus { return s.remote }
+func (s *stubSettings) SetRemoteControlNewSessions(v bool)       { s.remote.NewSessions = v }
+func (s *stubSettings) SetRemoteStart(v bool)                    { s.remote.RemoteStart = v }
+func (s *stubSettings) CycleRemoteCeiling() string {
+	s.ceilingCycles++
+	return s.remote.Ceiling
+}

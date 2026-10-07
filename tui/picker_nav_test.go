@@ -1,11 +1,9 @@
 package tui
 
 import (
-	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -77,18 +75,5 @@ func TestModelPickerEscClearsFilterThenDismisses(t *testing.T) {
 	}
 	if agent.setModel != "" {
 		t.Errorf("dismissing must not select a model, got %q", agent.setModel)
-	}
-}
-
-func TestSettingsPickerSearchBoxShowsTypedFilter(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	m.enterSettings()
-	m = fsType(t, m, "auto")
-	if m.settingsPicker.query() != "auto" {
-		t.Fatalf("settings picker filter = %q, want auto", m.settingsPicker.query())
-	}
-	if out := ansi.Strip(m.View().Content); !strings.Contains(out, "auto") {
-		t.Errorf("typed filter should render in the search box:\n%s", out)
 	}
 }

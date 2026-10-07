@@ -10,15 +10,15 @@ Settings
 │ ⌕ Search settings…                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
   ↑ 7 more
-  Subagent nesting depth   1
-  Subagent model           inherit session  →
-  Session retention        off
-  Auto-compact window      auto
-  Model                    me:test/model  →
-  Allocation                 →
+  Subagent nesting depth          1
+  Subagent model                  inherit session  →
+  Session retention               off
+  Auto-compact window             auto
+  Model                           me:test/model  →
+  Allocation                        →
   Remote control for new sessions off
-  Allow remote session start off
-> Remote permission ceiling accept-edits
+  Allow remote session start      off
+> Remote permission ceiling       accept-edits
 
   type to filter · ↑/↓ move · enter change · esc close
   me:test/model

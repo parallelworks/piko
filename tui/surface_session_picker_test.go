@@ -223,6 +223,16 @@ func TestSessionPickerTabCyclesZones(t *testing.T) {
 	}
 }
 
+func TestSessionPickerCtrlNAndCtrlPMoveLikeTheArrows(t *testing.T) {
+	p := openSessions(&stubSessions{sessions: []SessionInfo{{Id: "a", Preview: "one"}, {Id: "b", Preview: "two"}}})
+	if pressSessions(p, tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl}); p.cursor != 1 {
+		t.Errorf("after ctrl+n, cursor = %d, want 1", p.cursor)
+	}
+	if pressSessions(p, tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl}); p.cursor != 0 {
+		t.Errorf("after ctrl+p, cursor = %d, want 0", p.cursor)
+	}
+}
+
 func TestSessionPickerLeftRightTogglesFocusedControl(t *testing.T) {
 	p := openSessions(&stubSessions{sessions: []SessionInfo{{Id: "a", Preview: "one"}}})
 	p.focus = focusFilter

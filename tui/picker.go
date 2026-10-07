@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
@@ -29,16 +30,14 @@ type picker struct {
 	rows   []pickerRow
 	cursor int
 	scroll int
-	// search backs the type-ahead filter; palette/@ pickers leave it zero-valued.
-	search textinput.Model
+	// search backs the type-ahead filter; palette/@ pickers leave it nil.
+	search *textinput.Model
 	count  int
 
 	// Zone/focus navigation. Zones are laid out [search?][controls...][list] and
-	// focus is the active zone index. searchZone reserves zone 0 for a search box;
-	// controlCount is the number of control zones between it and the list. A plain
-	// search+list picker has searchZone=true, controlCount=0; the resume picker
-	// adds two controls (scope, sort).
-	searchZone   bool
+	// focus is the active zone index. A search box takes zone 0; controlCount is
+	// the number of control zones between it and the list. A plain search+list
+	// picker has no controls; the resume picker adds two (scope, sort).
 	controlCount int
 	focus        int
 
@@ -51,7 +50,8 @@ type picker struct {
 // newPickerWithSearch builds a picker whose first zone is a search box, with
 // controlCount control zones between it and the list, opened focused on the list.
 func newPickerWithSearch(controlCount int) picker {
-	p := picker{searchZone: true, controlCount: controlCount, search: newSearchInput()}
+	search := newSearchInput()
+	p := picker{controlCount: controlCount, search: &search}
 	p.focus = p.listZone()
 	return p
 }
@@ -96,6 +96,17 @@ func normalizeRuneKey(msg tea.KeyPressMsg) tea.KeyPressMsg {
 	return msg
 }
 
+// typedRune is the one character a key press types, from its Text or a one-rune String.
+func typedRune(msg tea.KeyPressMsg) string {
+	if msg.Text != "" {
+		return msg.Text
+	}
+	if s := msg.String(); utf8.RuneCountInString(s) == 1 {
+		return s
+	}
+	return ""
+}
+
 func (p picker) query() string {
 	return p.search.Value()
 }
@@ -104,7 +115,7 @@ func (p picker) query() string {
 // returning true when the text changed so the caller can re-filter.
 func (p *picker) editSearch(msg tea.KeyPressMsg) bool {
 	before := p.search.Value()
-	p.search, _ = p.search.Update(normalizeRuneKey(msg))
+	*p.search, _ = p.search.Update(normalizeRuneKey(msg))
 	if p.search.Value() == before {
 		return false
 	}
@@ -135,7 +146,7 @@ func searchFieldHeight() int {
 }
 
 func (p picker) firstControlZone() int {
-	if p.searchZone {
+	if p.search != nil {
 		return 1
 	}
 	return 0
@@ -145,7 +156,7 @@ func (p picker) listZone() int { return p.firstControlZone() + p.controlCount }
 
 func (p picker) zoneCount() int { return p.listZone() + 1 }
 
-func (p picker) onSearch() bool { return p.searchZone && p.focus == 0 }
+func (p picker) onSearch() bool { return p.search != nil && p.focus == 0 }
 
 func (p picker) onList() bool { return p.focus == p.listZone() }
 
@@ -166,7 +177,7 @@ func (p *picker) focusUp(maxVisible int) {
 		return
 	case p.onList() && p.cursor > 0:
 		p.moveUp()
-	case p.searchZone:
+	case p.search != nil:
 		p.focus = 0
 	}
 	p.followCursor(maxVisible)
@@ -275,10 +286,8 @@ func (p *picker) page(key string, maxVisible int) bool {
 
 // pickerNav tunes the shared list keys to one picker.
 type pickerNav struct {
-	budget        int  // visible rows, for focus movement and followCursor
-	pageStep      int  // cursor step for pgup/pgdn; the budget when zero
-	cyclesZones   bool // tab/shift+tab traverse zones, and ctrl+p/ctrl+n alias ↑/↓
-	enterConfirms bool // enter confirms from the search box instead of stepping into the list
+	budget   int // visible rows, for focus movement and followCursor
+	pageStep int // cursor step for pgup/pgdn; the budget when zero
 }
 
 // pickerAction is what navigate leaves to the picker's owner.
@@ -309,22 +318,16 @@ func (p *picker) navigate(msg tea.KeyPressMsg, nav pickerNav) pickerAction {
 		}
 		p.setQuery("")
 		return pickerRefilter
-	case key.Matches(msg, pickerKeys.up), nav.cyclesZones && key.Matches(msg, pickerKeys.prev):
+	case key.Matches(msg, pickerKeys.up):
 		p.focusUp(nav.budget)
 		return pickerNone
-	case key.Matches(msg, pickerKeys.down), nav.cyclesZones && key.Matches(msg, pickerKeys.next):
+	case key.Matches(msg, pickerKeys.down):
 		p.focusDown(nav.budget)
-		return pickerNone
-	case nav.cyclesZones && key.Matches(msg, pickerKeys.nextZone):
-		p.cycleFocus(false)
-		return pickerNone
-	case nav.cyclesZones && key.Matches(msg, pickerKeys.prevZone):
-		p.cycleFocus(true)
 		return pickerNone
 	case p.controlIndex() >= 0 && key.Matches(msg, pickerKeys.toggle):
 		return pickerToggle
 	case key.Matches(msg, pickerKeys.confirm):
-		if p.onSearch() && !nav.enterConfirms {
+		if p.onSearch() {
 			p.focusDown(nav.budget)
 			return pickerNone
 		}

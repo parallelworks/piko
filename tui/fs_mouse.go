@@ -70,7 +70,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	switch m.state {
 	case stateReady, stateStreaming, stateToolExec, stateShellExec:
 		mode = tea.MouseModeAllMotion
-	case stateSettings, stateAskUser:
+	case stateAskUser:
 		mode = tea.MouseModeAllMotion
 	case stateConfirm, statePlanApprove:
 		// Wheel only: a permission is approved by keystroke, never hover or click, and with no
@@ -87,7 +87,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 // isPickerState states give the mouse to an overlay picker, not the transcript's drag-select.
 func isPickerState(state agentState) bool {
 	switch state {
-	case stateSettings, stateAskUser, stateConfirm, statePlanApprove:
+	case stateAskUser, stateConfirm, statePlanApprove:
 		return true
 	default:
 		return false
@@ -98,16 +98,6 @@ func isPickerState(state agentState) bool {
 func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(y int) (int, bool), confirm func() (tea.Model, tea.Cmd), ok bool) {
 	// Closures, not method values, which would bind a copy before the click moves the cursor.
 	switch m.state {
-	case stateSettings:
-		// The number editor replaces the row list, so a click would activate a hidden setting.
-		if m.settingsEditRow != 0 {
-			return nil, 0, nil, nil, false
-		}
-		mv := settingsMaxRows(m.height)
-		m.layoutSettingsRows(m.filteredSettings(), m.width)
-		fy := m.pickerFirstRowY()
-		return &m.settingsPicker, mv, func(y int) (int, bool) { return m.settingsPicker.rowAtY(y, fy, mv) },
-			func() (tea.Model, tea.Cmd) { return m.activateSettingsFromClick() }, true
 	// stateConfirm has no binding: approval must be a keystroke, and a
 	// background child's dialog can appear under the cursor mid-click.
 	case stateAskUser:
@@ -147,14 +137,6 @@ func (m *FSModel) wheelTranscript(button tea.MouseButton) {
 		m.vp.ScrollDown(wheelStep)
 		m.follow = m.vp.AtBottom()
 	}
-}
-
-func (m FSModel) activateSettingsFromClick() (tea.Model, tea.Cmd) {
-	return m.activateSettingsRow(m.filteredSettings())
-}
-
-func (m FSModel) pickerFirstRowY() int {
-	return m.vp.Height() + searchPickerFirstRow()
 }
 
 // askRowAtY must mirror renderAskPrompt's line layout.

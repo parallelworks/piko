@@ -82,8 +82,6 @@ func (m FSModel) footerView() (string, int) {
 		b.WriteString(m.spinner.View() + " Updating skills...\n")
 	case stateSwitchingSession:
 		b.WriteString(m.spinner.View() + " Switching session...\n")
-	case stateSettings:
-		b.WriteString(m.settingsView(m.width, m.height))
 	case stateAskUser:
 		b.WriteString(m.fsAskModalView())
 	case stateConfirm:
@@ -230,7 +228,7 @@ func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, e
 		b.WriteString(dimStyle.Render(c.titleSuffix))
 	}
 	b.WriteString("\n")
-	b.WriteString(searchField(p.onSearch(), &p.search, c.placeholder, width) + "\n")
+	b.WriteString(searchField(p.onSearch(), p.search, c.placeholder, width) + "\n")
 	if p.count == 0 {
 		b.WriteString(empty + "\n")
 	} else {

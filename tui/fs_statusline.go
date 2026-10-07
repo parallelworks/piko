@@ -193,8 +193,6 @@ func (m FSModel) statusHint() string {
 		return m.workingHint("ctrl+c")
 	case stateShellExec:
 		return "esc: interrupt"
-	case stateSettings:
-		return "" // the menu renders its key hint under the panel, not here
 	case stateLoadingSkills:
 		return "updating skills..."
 	case stateSwitchingSession:

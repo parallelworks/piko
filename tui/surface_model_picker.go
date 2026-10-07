@@ -23,6 +23,9 @@ const (
 	subagentModel             // the default for delegated tasks, set from /settings
 )
 
+// modelCatalog is the fetched model list the root shares with the pickers it opens; models is nil until one lands.
+type modelCatalog struct{ models []parallelworks.ModelEntry }
+
 // modelPickerSurface is the /model picker, which shows a spinner until its list arrives.
 type modelPickerSurface struct {
 	picker
@@ -60,6 +63,15 @@ func (p *modelPickerSurface) loading() string { return p.fetch.loading() }
 // refresh fetches the list again, and is how a picker opened without the catalog loads.
 func (p *modelPickerSurface) refresh() tea.Cmd {
 	return p.fetch.start(fetchModelsCmd(p.ctx, p.client))
+}
+
+// start opens on the catalog when it has a list, and fetches one when not.
+func (p *modelPickerSurface) start(c *modelCatalog) tea.Cmd {
+	if c.models != nil {
+		p.show(c.models)
+		return nil
+	}
+	return p.refresh()
 }
 
 func (p *modelPickerSurface) show(models []parallelworks.ModelEntry) {

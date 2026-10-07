@@ -23,8 +23,8 @@ import (
 type FSModel struct {
 	composer
 	client *parallelworks.Client
-	// modelCatalog is the last fetched model list, which /model opens on; nil until then and after re-auth.
-	modelCatalog []parallelworks.ModelEntry
+	// catalog is the last fetched model list, which the model pickers open on; emptied on re-auth.
+	catalog *modelCatalog
 
 	ctx        context.Context
 	banner     string
@@ -47,6 +47,7 @@ type FSModel struct {
 	subBlocks      map[string]*subagentItem // per-subagent Done block appended to the root transcript
 	follow         bool
 	verbose        bool // ctrl+o: every tool block and rollup renders expanded
+	reduceMotion   bool // cached, so the spinner line reads no preference per frame
 	mdDirty        bool
 	mdCost         time.Duration // how long the last streaming repaint took, which paces the next tick
 	tickArmed      bool
@@ -198,6 +199,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		inputHistory:  history,
 		historyIdx:    len(history),
 		reduceMotion:  cfg.Agent.ReduceMotionEnabled(),
+		catalog:       &modelCatalog{},
 		client:        cfg.Client,
 		ctx:           cfg.Ctx,
 		banner:        cfg.Banner,
@@ -221,10 +223,10 @@ func NewFullscreenModel(cfg Config) FSModel {
 		if cfg.PickerAllWorkspaces {
 			scope = scopeAll
 		}
-		m.host.open(newSessionPickerSurface(cfg.Agent, cfg.Workspace, cfg.Banner, cfg.Agent.Model(), scope))
+		m.openSurface(newSessionPickerSurface(cfg.Agent, cfg.Workspace, cfg.Banner, cfg.Agent.Model(), scope))
 	} else if cfg.Agent.Model() == "" {
 		p := newModelPickerSurface(m.ctx, m.client, cfg.Agent, sessionModel, m.mouseOn && m.mouseClicks)
-		m.host.open(p)
+		m.openSurface(p)
 		m.startup = p.refresh()
 	}
 	if cfg.Banner != "" {
@@ -871,7 +873,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else {
 			m.addNotice(msg.result, successStyle)
 			m.client = m.agent.CurrentClient()
-			m.modelCatalog = nil
+			m.catalog.models = nil
 		}
 		m.follow = true
 		m.rebuild()
@@ -916,7 +918,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case modelsLoadedMsg:
 		m.agent.SetModelCatalog(msg.Models)
-		m.modelCatalog = msg.Models
+		m.catalog.models = msg.Models
 		return m, nil
 
 	case modelMetadataLoadedMsg:
@@ -1045,6 +1047,21 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.resumeSelected(msg.sel)
 		}
 		return m.leaveSessionPicker()
+
+	case followMsg:
+		m.follow = msg.on
+		if m.follow {
+			m.vp.GotoBottom()
+		}
+		return m, nil
+
+	case mouseClicksMsg:
+		m.mouseClicks = msg.on
+		return m, nil
+
+	case reduceMotionMsg:
+		m.reduceMotion = msg.on
+		return m, nil
 
 	case noticeMsg:
 		m.addNotice(msg.text, msg.style)
@@ -1952,10 +1969,6 @@ func (m *FSModel) relayout() {
 	if m.state == stateConfirm && m.confirm.ruleRow {
 		m.setRuleFieldWidth(m.width)
 	}
-	// A resize changes how settings rows wrap; re-measure before windowing, once no picker covers them.
-	if m.state == stateSettings && m.host.owner() == nil {
-		m.refreshSettingsRows(m.width)
-	}
 	// View reuses this render, so the footer builds once per frame, not for measure and draw.
 	footer, inputTop := m.footerView()
 	m.footerCache = footer
@@ -2338,25 +2351,21 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		case cmdName == "resume":
 			// Sessions are the root's; a child adopting one would append its transcript to it.
 			root := m.sessions[0].agent
-			m.host.open(newSessionPickerSurface(root, m.workspace, m.banner, root.Model(), scopeCwd))
-			m.textarea.Blur()
+			m.openSurface(newSessionPickerSurface(root, m.workspace, m.banner, root.Model(), scopeCwd))
 			return m, nil
 		case cmdName == "mcp" && cmdArgs == "":
-			m.host.open(newMCPSurface(m.ctx, m.agent))
-			m.textarea.Blur()
+			m.openSurface(newMCPSurface(m.ctx, m.agent))
 			return m, nil
 		case cmdName == "hooks" && cmdArgs == "":
 			// Only bare /hooks browses; trust|reload mutate config and take the slash path below.
-			m.host.open(newHooksSurface(m.agent))
-			m.textarea.Blur()
+			m.openSurface(newHooksSurface(m.agent))
 			return m, nil
 		case cmdName == "settings":
-			m.enterSettings()
+			m.openSettings()
 			return m, nil
 		case cmdName == "effort" && cmdArgs == "":
 			e := newEffortSurface(m.agent, m.reduceMotion)
-			m.host.open(e)
-			m.textarea.Blur()
+			m.openSurface(e)
 			return m, e.armWave()
 		case cmdName == "auth":
 			return m.handleAuthCommand(cmdArgs)

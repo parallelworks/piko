@@ -9,15 +9,15 @@ Settings
 ╭──────────────────────────────────────────────────────────────────────────────╮
 │ ⌕ Search settings…                                                           │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-> Permission mode          accept-edits
-  Co-authored-by trailer   off
-  Auto-scroll              on
-  Reduce motion            off
-  Mouse clicks             off
-  Subagents                on
-  Subagent concurrency     10
-  Subagent nesting depth   1
-  Subagent model           inherit session  →
+> Permission mode                 accept-edits
+  Co-authored-by trailer          off
+  Auto-scroll                     on
+  Reduce motion                   off
+  Mouse clicks                    off
+  Subagents                       on
+  Subagent concurrency            10
+  Subagent nesting depth          1
+  Subagent model                  inherit session  →
   ↓ 7 more
 
   type to filter · ↑/↓ move · enter change · esc close
