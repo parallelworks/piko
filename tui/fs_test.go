@@ -1865,6 +1865,62 @@ func TestFSFailedEditShowsItsError(t *testing.T) {
 	}
 }
 
+// A rejected edit was never written, so its diff keeps its text but draws dim, not in an applied edit's colors.
+func TestFSRejectedEditDiffIsDim(t *testing.T) {
+	args := `{"path":"a.go","old_string":"old","new_string":"new"}`
+	diff := strings.Split(renderEditDiff("EditFile", args, 80, 0), "\n")
+	rendered := (&toolItem{name: "EditFile", args: args, result: serverapi.RejectedToolUse(""), done: true}).render(80)
+	if len(rendered) < len(diff) {
+		t.Fatalf("rendered %d lines, fewer than the %d-line diff", len(rendered), len(diff))
+	}
+	for i, line := range rendered[len(rendered)-len(diff):] {
+		if want := dimStyle.Render(ansi.Strip(diff[i])); line != want {
+			t.Errorf("diff line %d = %q, want %q", i, line, want)
+		}
+	}
+}
+
+// A denial reads as the user's answer, live, resumed, and replayed from an older session's text.
+func TestFSRejectedToolReadsAsARejection(t *testing.T) {
+	cases := []struct {
+		name, tool, args, result, recorded, want string
+	}{
+		{"a command with feedback", "Bash", `{"command":"rm -rf build"}`, serverapi.RejectedToolUse("keep the build dir"), "Error: user denied execution of destructive command: keep the build dir", "Tool use rejected: keep the build dir"},
+		{"a subagent's command", "Bash", `{"command":"make deploy"}`, serverapi.SubagentRejectedToolUse("use the staging bucket"), "Error: user denied command execution: use the staging bucket", "Tool use rejected: use the staging bucket"},
+		{"an MCP call", "mcp__github__create_issue", `{"title":"x"}`, serverapi.RejectedToolUse("not yet"), "Error: user denied MCP tool call: not yet", "Tool use rejected: not yet"},
+		{"a call a hook asked about", "WebFetch", `{"url":"https://x"}`, serverapi.RejectedToolUse(""), "Error: user denied WebFetch", "Tool use rejected"},
+		{"an edit", "EditFile", `{"path":"notes/todo.md","old_string":"a","new_string":"b"}`, serverapi.RejectedToolUse("keep it in the repo"), "Error: user denied writing outside the workspace: keep it in the repo", "User rejected update to notes/todo.md: keep it in the repo"},
+		{"a write", "WriteFile", `{"path":"notes/todo.md","content":"b"}`, serverapi.RejectedToolUse(""), "Error: user denied writing outside the workspace", "User rejected write to notes/todo.md"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &stubAgent{mode: "accept-edits", username: "bob"}
+			live := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+			live.cur().items = append(live.cur().items, &userItem{text: "clean up", who: "bob"})
+			live = runTools(t, live, [3]string{tc.tool, tc.args, tc.result})
+			resumed := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+			resumed.seedHistory([]HistoryItem{
+				{Kind: "user", Text: "clean up"},
+				{Kind: "tool_call", ToolName: tc.tool, ToolArgs: tc.args},
+				{Kind: "tool_result", Text: tc.recorded},
+			})
+			resumed.rebuild()
+
+			got := itemTexts(live, live.cur())
+			if want := itemTexts(resumed, resumed.cur()); got != want {
+				t.Errorf("live transcript:\n%s\nresumed transcript:\n%s", got, want)
+			}
+			blk, _ := live.cur().items[len(live.cur().items)-1].(*toolItem)
+			if blk == nil {
+				t.Fatalf("no tool block last in the transcript:\n%s", got)
+			}
+			if line := resultGutter() + toolResultStyle.Render(tc.want); !slices.Contains(blk.render(live.contentWidth()), line) {
+				t.Errorf("block does not end in the dim rejection %q:\n%s", tc.want, got)
+			}
+		})
+	}
+}
+
 func TestFSEmptyResponseNotice(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)

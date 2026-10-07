@@ -425,6 +425,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		OnlyTools:         cfg.OnlyTools,
 		DenyTools:         cfg.DenyTools,
 		SendToMain:        a.sendToMain,
+		Subagent:          a.depth > 0,
 		ShellTasks:        a.shellTasks,
 		Schedules:         a.schedules,
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
@@ -1978,6 +1979,7 @@ type toolCallOutcome struct {
 	endTurn         bool
 	endReason       string
 	hookNotices     []string
+	stopsTurn       bool
 }
 
 // executeToolCall runs one tool call and normalizes its outcome, mirroring the
@@ -1994,6 +1996,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 		endTurn:         toolResult.EndTurn,
 		endReason:       toolResult.EndReason,
 		hookNotices:     toolResult.HookNotices,
+		stopsTurn:       toolResult.stopsTurn,
 	}
 }
 
@@ -2011,11 +2014,17 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	// (one-shot RunTurn) renders them nowhere either; both fall back to the
 	// ordinary tool start/end callbacks.
 	taskToolEmit := a.parentRoot != nil || !a.hasSubagentEventSurface()
+	// The rejection that stopped the turn; the batch's later calls get it without running or asking.
+	var stop *toolCallOutcome
 	var wg sync.WaitGroup
 	for i, tc := range calls {
 		if tc.Function.Name == "Task" {
 			if taskToolEmit && emit.onToolStart != nil {
 				emit.onToolStart(tc.Function.Name, tc.Function.Arguments)
+			}
+			if stop != nil {
+				outcomes[i] = toolCallOutcome{text: stop.text}
+				continue
 			}
 			wg.Add(1)
 			go func(i int, tc parallelworks.ToolCall) {
@@ -2034,7 +2043,14 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 		if emit.onToolStart != nil {
 			emit.onToolStart(tc.Function.Name, tc.Function.Arguments)
 		}
-		outcomes[i] = a.executeToolCall(ctx, tc)
+		if stop != nil {
+			outcomes[i] = toolCallOutcome{text: stop.text}
+		} else {
+			outcomes[i] = a.executeToolCall(ctx, tc)
+			if outcomes[i].stopsTurn {
+				stop = &outcomes[i]
+			}
+		}
 		if emit.onToolEnd != nil {
 			emit.onToolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError)
 		}
@@ -2077,13 +2093,18 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	// request, right after the batch's tool results keep their pairing intact;
 	// mid-task direction injects at the same clean boundary.
 	a.deliverPendingSubagentResults()
-	a.deliverPendingUserNotes(emit)
+	notes := a.deliverPendingUserNotes(emit)
 	a.deliverPendingCommandRecords()
 	var pendingTokens int64
 	for _, outcome := range outcomes {
 		pendingTokens += estimateTextTokens(outcome.text)
 	}
 
+	// A note the user sent mid-turn still needs its answer, and an interrupt's bare
+	// denial of its pending prompt ends the turn as an interrupt.
+	if stop != nil && notes == 0 && ctx.Err() == nil {
+		return "", true, pendingTokens
+	}
 	if endTurn {
 		if endReason == "" {
 			endReason = "Turn ended by hook."
@@ -3193,6 +3214,7 @@ func (a *Agent) rebuildTools() {
 		OnlyTools:         a.onlyTools,
 		DenyTools:         a.denyTools,
 		SendToMain:        a.sendToMain,
+		Subagent:          a.depth > 0,
 		ShellTasks:        a.shellTasks,
 		Schedules:         a.schedules,
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {

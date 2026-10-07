@@ -159,20 +159,16 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		// At most one confirmation: destructive/out-of-workspace from the classifier, or from the engine (every non-allowlisted shell command in accept-edits, and a command read-only or plan mode can't recognize as read-only).
 		needConfirm := false
 		reason := ""
-		denyLabel := "Error: user denied command execution"
 		switch {
 		case validation.Risk == permissions.BashRiskDestructive && mode != permissions.ModeBypass:
 			needConfirm, reason = true, validation.Reason
-			denyLabel = "Error: user denied execution of destructive command"
 		case outsideWorkspace != nil && mode != permissions.ModeBypass:
 			needConfirm, reason = true, "command runs outside the workspace"
-			denyLabel = "Error: user denied out-of-workspace operation"
 		case len(args.Env) > 0 && mode != permissions.ModeBypass:
 			// Overrides can change executables through PATH or load startup code through BASH_ENV.
 			needConfirm, reason = true, "shell command with environment overrides"
 		case validation.NeedsConfirm:
 			needConfirm, reason = true, validation.ConfirmReason
-			denyLabel = "Error: user denied out-of-workspace operation"
 		default:
 			if d := t.engine.Decide("Bash", rawArgs); d.NeedsConfirm {
 				// A read-only child still validates against its own mode above, so
@@ -206,7 +202,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			t.notifyHookNotices(notices)
 			if resolved {
 				if !allowed {
-					return denyMessage(denyLabel, feedback), nil
+					return "Error: PermissionRequest hook denied Bash: " + feedback, nil
 				}
 				needConfirm = false
 			}
@@ -218,10 +214,8 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 				return fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s. Re-run with --permission-mode bypass-permissions to allow.", reason), nil
 			}
 			notifyPermissionPrompt(t.hooks, "Bash", reason)
-			allowed, feedback := t.ConfirmDangerous(args.Command, reason)
-			if !allowed {
-				t.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput("Bash", "", rawArgs, feedback, "user"))
-				return denyMessage(denyLabel, feedback), nil
+			if allowed, feedback := t.ConfirmDangerous(args.Command, reason); !allowed {
+				return "", &rejection{feedback: feedback}
 			}
 		}
 	}
@@ -252,15 +246,6 @@ func (t *BashTool) runBackground(ctx context.Context, args bashArgs, workdir str
 		return "Error: failed to start background command: " + err.Error(), nil
 	}
 	return fmt.Sprintf("Command running in background with ID: %s\nRead its output with BashOutput (bash_id %s); stop it with KillShell. You will be notified when it exits: when you have nothing left to do, end your turn instead of polling.", task.id, task.id), nil
-}
-
-// denyMessage appends the user's optional feedback to a denial message so the
-// agent sees why the command was rejected and can adapt.
-func denyMessage(base, feedback string) string {
-	if feedback == "" {
-		return base
-	}
-	return base + ": " + feedback
 }
 
 // runShellCommand runs command with the given shell binary (e.g. "bash", or the

@@ -23,13 +23,21 @@ func testAccess(engine *permissions.Engine, confirm func(command, reason string)
 	}
 }
 
-func permissionRequestHooks(t *testing.T, decision string) *hooks.Engine {
+// authorized folds authorize's two refusals, a deny text and a declined prompt, for assertions on whether it let the call through.
+func authorized(deny string, err error) (string, bool) {
+	if err != nil {
+		return err.Error(), false
+	}
+	return deny, deny == ""
+}
+
+func decisionHooks(t *testing.T, event, decision string) *hooks.Engine {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("hook tests need a shell")
 	}
-	raw := json.RawMessage(`{"hooks":[{"command":"echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PermissionRequest\",\"permissionDecision\":\"` + decision + `\"}}'"}]}`)
-	cfg, warns := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{"PermissionRequest": {raw}}}})
+	raw := json.RawMessage(`{"hooks":[{"command":"echo '{\"hookSpecificOutput\":{\"hookEventName\":\"` + event + `\",\"permissionDecision\":\"` + decision + `\"}}'"}]}`)
+	cfg, warns := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{event: {raw}}}})
 	if len(warns) > 0 {
 		t.Fatalf("hook config warnings: %v", warns)
 	}
@@ -45,10 +53,10 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 		return false, ""
 	}
 	read := func(w *workspaceAccess) (string, bool) {
-		return w.authorize(t.Context(), "ReadFile", nil, path, accessRead)
+		return authorized(w.authorize(t.Context(), "ReadFile", nil, path, accessRead))
 	}
 	write := func(w *workspaceAccess) (string, bool) {
-		return w.authorize(t.Context(), "WriteFile", nil, path, accessWrite)
+		return authorized(w.authorize(t.Context(), "WriteFile", nil, path, accessWrite))
 	}
 
 	t.Run("remote turn prompts despite grants and bypass", func(t *testing.T) {
@@ -85,11 +93,11 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	})
 	t.Run("hook allow and deny settle the prompt", func(t *testing.T) {
 		w := testAccess(acceptEdits(), noPrompt)
-		w.hooks = permissionRequestHooks(t, "allow")
+		w.hooks = decisionHooks(t, "PermissionRequest", "allow")
 		if deny, ok := write(w); !ok {
 			t.Fatalf("hook allow refused: %s", deny)
 		}
-		w.hooks = permissionRequestHooks(t, "deny")
+		w.hooks = decisionHooks(t, "PermissionRequest", "deny")
 		if deny, ok := read(w); ok || !strings.Contains(deny, "PermissionRequest hook denied read") {
 			t.Fatalf("hook deny = %v %q", ok, deny)
 		}
@@ -108,12 +116,6 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 		}
 		if w.allows(accessWrite, path) {
 			t.Error("allow-once recorded a grant")
-		}
-	})
-	t.Run("denial carries the feedback", func(t *testing.T) {
-		w := testAccess(acceptEdits(), func(string, string) (bool, string) { return false, "not there" })
-		if deny, ok := write(w); ok || !strings.Contains(deny, "user denied writing outside the workspace: not there") {
-			t.Fatalf("deny = %v %q", ok, deny)
 		}
 	})
 	t.Run("read-only child of a bypass session reads but does not write", func(t *testing.T) {
@@ -157,7 +159,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 			return true, ""
 		})
 		dirTarget := outside + string(filepath.Separator)
-		if deny, ok := w.authorize(t.Context(), "GlobSearch", nil, dirTarget, accessRead); !ok {
+		if deny, ok := authorized(w.authorize(t.Context(), "GlobSearch", nil, dirTarget, accessRead)); !ok {
 			t.Fatalf("directory confirm refused: %s", deny)
 		}
 		if want := "GlobSearch " + dirTarget; got != want {
@@ -169,12 +171,12 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	})
 	t.Run("a directory search and a file read in it share a prompt", func(t *testing.T) {
 		sharePrompt(t, func(w *workspaceAccess) (string, bool) {
-			return w.authorize(t.Context(), "GlobSearch", nil, outside+string(filepath.Separator), accessRead)
+			return authorized(w.authorize(t.Context(), "GlobSearch", nil, outside+string(filepath.Separator), accessRead))
 		}, read)
 	})
 	t.Run("concurrent writes to one directory share a prompt", func(t *testing.T) {
 		sharePrompt(t, write, func(w *workspaceAccess) (string, bool) {
-			return w.authorize(t.Context(), "EditFile", nil, filepath.Join(outside, "other.txt"), accessWrite)
+			return authorized(w.authorize(t.Context(), "EditFile", nil, filepath.Join(outside, "other.txt"), accessWrite))
 		})
 	})
 	t.Run("fail-closed hints", func(t *testing.T) {
@@ -186,7 +188,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 			t.Errorf("write hint = %q", deny)
 		}
 		var none *workspaceAccess
-		if deny, ok := none.authorize(t.Context(), "ReadFile", nil, path, accessRead); ok || !strings.Contains(deny, "cannot prompt") {
+		if deny, ok := authorized(none.authorize(t.Context(), "ReadFile", nil, path, accessRead)); ok || !strings.Contains(deny, "cannot prompt") {
 			t.Errorf("nil access = %v %q", ok, deny)
 		}
 	})
@@ -318,7 +320,9 @@ func TestApprovePathsFromCommandNeverGrantsBash(t *testing.T) {
 		a.ApprovePathsFromCommand(command, reason)
 		return false, ""
 	}
-	executeBash(t, bash, bashArgs{Command: "cp a.txt " + moved, Workdir: sub})
+	raw, _ := json.Marshal(bashArgs{Command: "cp a.txt " + moved, Workdir: sub})
+	_, err := bash.Execute(t.Context(), raw)
+	declined(t, err)
 	if a.approvedWriteDirs.contains(moved) {
 		t.Fatal("a workdir command's approval granted a directory")
 	}

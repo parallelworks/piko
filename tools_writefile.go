@@ -62,8 +62,8 @@ func (t *WriteFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 	if err != nil {
-		if deny, ok := t.access.authorize(ctx, t.Name(), rawArgs, resolved, accessWrite); !ok {
-			return deny, nil
+		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, resolved, accessWrite); deny != "" || err != nil {
+			return deny, err
 		}
 	}
 

@@ -45,10 +45,8 @@ func TestWriteFileOutsideWorkspacePrompts(t *testing.T) {
 
 	allow = false
 	denied := filepath.Join(filepath.Dir(outside), "denied.txt")
-	out, err = tool.Execute(t.Context(), outsideWriteArgs(t, denied, "no"))
-	if err != nil || !strings.Contains(out, "user denied") || !strings.Contains(out, "keep it in the repo") {
-		t.Fatalf("denied outside write = %q, %v", out, err)
-	}
+	_, err = tool.Execute(t.Context(), outsideWriteArgs(t, denied, "no"))
+	declined(t, err)
 	if _, err := os.Stat(denied); err == nil {
 		t.Fatal("denied file was still written")
 	}
@@ -224,9 +222,9 @@ func TestWriteFileDirApprovalDoesNotCoverBash(t *testing.T) {
 		prompts = append(prompts, reason)
 		return false, ""
 	}
-	if out := runBash(t, bash, "cp src.txt "+target); !strings.Contains(out, "denied") {
-		t.Fatalf("cp after a WriteFile dir approval = %q", out)
-	}
+	raw, _ := json.Marshal(bashArgs{Command: "cp src.txt " + target})
+	_, err := bash.Execute(t.Context(), raw)
+	declined(t, err)
 	if len(prompts) != 1 || !strings.Contains(prompts[0], serverapi.OutsideWriteConfirmReason) {
 		t.Fatalf("prompts = %q, want one out-of-workspace confirm", prompts)
 	}

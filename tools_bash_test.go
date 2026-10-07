@@ -2,6 +2,7 @@ package code
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,15 +45,26 @@ func TestBashAcceptEditsPromptsForBenignCommand(t *testing.T) {
 		},
 	}
 	args, _ := json.Marshal(bashArgs{Command: "echo hello"})
-	result, err := tool.Execute(t.Context(), args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, err := tool.Execute(t.Context(), args)
 	if !prompted {
 		t.Error("expected accept-edits to prompt for a benign shell command")
 	}
-	if !strings.Contains(result, "denied") {
-		t.Errorf("expected denial when the prompt is declined, got: %s", result)
+	declined(t, err)
+}
+
+// A PermissionRequest hook's denial is the hook's, not the user's: the user was never asked.
+func TestBashHookDenialNamesTheHook(t *testing.T) {
+	tool := &BashTool{
+		workspace: t.TempDir(),
+		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		hooks:     decisionHooks(t, "PermissionRequest", "deny"),
+		ConfirmDangerous: func(command, reason string) (bool, string) {
+			t.Errorf("the hook settled the prompt, yet the user was asked: %s", command)
+			return false, ""
+		},
+	}
+	if got, want := runBash(t, tool, "echo hello"), "Error: PermissionRequest hook denied Bash: denied by PermissionRequest hook"; got != want {
+		t.Errorf("result = %q, want %q", got, want)
 	}
 }
 
@@ -89,16 +101,11 @@ func TestBashPlanModeTiers(t *testing.T) {
 	t.Run("unrecognized asks", func(t *testing.T) {
 		prompted := false
 		args, _ := json.Marshal(bashArgs{Command: "gh pr create --fill"})
-		result, err := newTool(&prompted).Execute(t.Context(), args)
-		if err != nil {
-			t.Fatal(err)
-		}
+		_, err := newTool(&prompted).Execute(t.Context(), args)
 		if !prompted {
 			t.Error("plan mode ran an unrecognized command without asking")
 		}
-		if !strings.Contains(result, "denied") {
-			t.Errorf("expected denial when the prompt is declined, got: %s", result)
-		}
+		declined(t, err)
 	})
 
 	t.Run("mutation is refused", func(t *testing.T) {
@@ -196,16 +203,11 @@ func TestBashAcceptEditsChildStillPromptsUnderBypass(t *testing.T) {
 	}
 
 	args, _ := json.Marshal(bashArgs{Command: "git push origin HEAD"})
-	result, err := tool.Execute(t.Context(), args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, err := tool.Execute(t.Context(), args)
 	if !prompted {
-		t.Fatalf("accept-edits child ran a shell command without confirmation: %q", result)
+		t.Fatal("accept-edits child ran a shell command without confirmation")
 	}
-	if !strings.Contains(result, "denied") {
-		t.Fatalf("expected the denial to stop the command, got: %q", result)
-	}
+	declined(t, err)
 }
 
 // An allowlisted command is pre-approved and must not prompt in accept-edits.
@@ -275,26 +277,6 @@ func TestBashBackgroundedChildSuccessNotReportedAsError(t *testing.T) {
 	}
 }
 
-// Feedback attached to a denial is surfaced to the agent in the tool result so
-// it can adapt.
-func TestBashDenyFeedbackSurfaced(t *testing.T) {
-	tool := &BashTool{
-		workspace: t.TempDir(),
-		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(command, reason string) (bool, string) {
-			return false, "please do not delete that"
-		},
-	}
-	args, _ := json.Marshal(bashArgs{Command: "rm -rf /tmp/pw-code-test-doesnotexist"})
-	result, err := tool.Execute(t.Context(), args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(result, "please do not delete that") {
-		t.Errorf("expected denial feedback in result, got: %s", result)
-	}
-}
-
 func TestRunShellCommandBoundsCapturedOutput(t *testing.T) {
 	out, err := runShellCommand(
 		t.Context(), t.TempDir(), "bash",
@@ -318,6 +300,16 @@ func outsideWriteBash(t *testing.T, ws string, confirm func(command, reason stri
 		t.Fatal(err)
 	}
 	return &BashTool{workspace: ws, engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil), ConfirmDangerous: confirm}
+}
+
+// declined is the feedback a tool hands the registry when the user turns its prompt down.
+func declined(t *testing.T, err error) string {
+	t.Helper()
+	rej, ok := errors.AsType[*rejection](err)
+	if !ok {
+		t.Fatalf("err = %v, want a declined prompt", err)
+	}
+	return rej.feedback
 }
 
 func runBash(t *testing.T, tool *BashTool, command string) string {
@@ -345,9 +337,9 @@ func TestBashIgnoresAddDirForOutsideWrite(t *testing.T) {
 		return false, ""
 	}
 
-	if out := runBash(t, bash, "cp src.txt "+filepath.Join(outside, "out.txt")); !strings.Contains(out, "denied") {
-		t.Fatalf("cp under --add-dir ran without the out-of-workspace confirm: %q", out)
-	}
+	raw, _ := json.Marshal(bashArgs{Command: "cp src.txt " + filepath.Join(outside, "out.txt")})
+	_, err := bash.Execute(t.Context(), raw)
+	declined(t, err)
 	if len(prompts) != 1 || !strings.Contains(prompts[0], serverapi.OutsideWriteConfirmReason) {
 		t.Fatalf("prompts = %q, want one out-of-workspace confirm", prompts)
 	}
@@ -360,13 +352,12 @@ func TestBashOutsideWriteWithoutGrantPrompts(t *testing.T) {
 		return false, "stay put"
 	})
 	target := filepath.Join(t.TempDir(), "out.txt")
-	out := runBash(t, tool, "cp src.txt "+target)
+	raw, _ := json.Marshal(bashArgs{Command: "cp src.txt " + target})
+	_, err := tool.Execute(t.Context(), raw)
 	if len(prompts) != 1 || !strings.Contains(prompts[0], serverapi.OutsideWriteConfirmReason) {
 		t.Fatalf("prompts = %q, want one out-of-workspace confirm", prompts)
 	}
-	if !strings.Contains(out, "user denied out-of-workspace operation") || !strings.Contains(out, "stay put") {
-		t.Fatalf("denied write = %q", out)
-	}
+	declined(t, err)
 	if _, err := os.Stat(target); err == nil {
 		t.Fatal("a denied cp wrote the file")
 	}

@@ -96,8 +96,8 @@ func (t *GlobTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	if args.Path != "" {
 		resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
 		if err != nil {
-			if deny, ok := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(resolved), accessRead); !ok {
-				return deny, nil
+			if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, searchTarget(resolved), accessRead); deny != "" || err != nil {
+				return deny, err
 			}
 		}
 		baseDir = resolved

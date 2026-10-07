@@ -11,6 +11,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // TodoWrite's plan pins above the composer instead; a block too would repeat it
@@ -448,6 +449,9 @@ func ToolSummary(name, args, result string, isError bool) string {
 // toolSummary reads only the recorded name, args, and result — replayed
 // history carries nothing else, so a resumed transcript renders like a live one.
 func toolSummary(name, args, result string, isError bool) string {
+	if feedback, ok := parseRejection(result); ok {
+		return summarizeToolResult(rejectionText(name, args, feedback))
+	}
 	body, spilled := trimToolOutputNotice(strings.TrimRight(result, "\n"))
 	if isError || strings.TrimSpace(body) == "" || isErrorResult(body) {
 		return summarizeToolResult(result)
@@ -493,6 +497,40 @@ func isErrorResult(text string) bool {
 	return strings.HasPrefix(strings.TrimSpace(text), "Error:")
 }
 
+// userDeniedPrefix opens a denial recorded before the agent took its current wording.
+const userDeniedPrefix = "Error: user denied "
+
+// parseRejection reports whether a result records the user turning the call down, and what they said.
+func parseRejection(result string) (feedback string, ok bool) {
+	body := strings.TrimSpace(result)
+	if feedback, ok := serverapi.ParseRejectedToolUse(body); ok {
+		return feedback, true
+	}
+	rest, ok := strings.CutPrefix(body, userDeniedPrefix)
+	if !ok {
+		return "", false
+	}
+	_, feedback, _ = strings.Cut(rest, ": ")
+	return feedback, true
+}
+
+// rejectionText is the dim verdict under a declined call, followed by the user's reason.
+func rejectionText(name, args, feedback string) string {
+	verdict := "Tool use rejected"
+	if a, ok := parseEditArgs(args); ok && a.Path != "" {
+		switch name {
+		case "EditFile":
+			verdict = "User rejected update to " + a.Path
+		case "WriteFile":
+			verdict = "User rejected write to " + a.Path
+		}
+	}
+	if feedback == "" {
+		return verdict
+	}
+	return verdict + ": " + feedback
+}
+
 // ripgrepErrorPrefix is how tools_grep.go reports a ripgrep failure — in the
 // result text, with a nil error.
 const ripgrepErrorPrefix = "ripgrep error (exit "
@@ -503,6 +541,9 @@ const ripgrepErrorPrefix = "ripgrep error (exit "
 // and a block that summarizes a failure hides the message that is the point.
 func resultFailed(name, result string) bool {
 	body := strings.TrimSpace(result)
+	if _, ok := parseRejection(body); ok {
+		return false
+	}
 	switch name {
 	case "Bash":
 		// Raw stdout may legitimately open with "Error:", so the exit-code footer

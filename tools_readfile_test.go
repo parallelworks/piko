@@ -320,22 +320,6 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 			t.Error("expected the file's directory to be approved for reads only")
 		}
 	})
-
-	t.Run("denial returns feedback", func(t *testing.T) {
-		tool := &ReadFileTool{
-			workspace: ws,
-			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(command, reason string) (bool, string) {
-				return false, "not that file"
-			}),
-		}
-		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(res.Text, "user denied read outside the workspace") || !strings.Contains(res.Text, "not that file") {
-			t.Errorf("expected denial with feedback, got %q", res.Text)
-		}
-	})
 }
 
 func TestProjectSkillResourceSymlinkCannotBypassOutsideReadApproval(t *testing.T) {

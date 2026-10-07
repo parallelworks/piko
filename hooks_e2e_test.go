@@ -1,6 +1,7 @@
 package code
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -33,9 +34,15 @@ func sseText(content string) string {
 	return fmt.Sprintf("data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", content)
 }
 
-func sseBashCall(command string) string {
-	args := fmt.Sprintf(`{\"command\":\"%s\"}`, command)
-	return "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",\"arguments\":\"" + args + "\"}}]}}]}\n\ndata: [DONE]\n\n"
+// sseBashCall is one model response calling Bash once per command.
+func sseBashCall(commands ...string) string {
+	calls := make([]map[string]any, len(commands))
+	for i, command := range commands {
+		args, _ := json.Marshal(map[string]string{"command": command})
+		calls[i] = map[string]any{"index": i, "id": fmt.Sprintf("call_%d", i+1), "type": "function", "function": map[string]string{"name": "Bash", "arguments": string(args)}}
+	}
+	chunk, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]any{"tool_calls": calls}}}})
+	return "data: " + string(chunk) + "\n\ndata: [DONE]\n\n"
 }
 
 // newHookTestEnv scripts the mock model's responses in order; the last

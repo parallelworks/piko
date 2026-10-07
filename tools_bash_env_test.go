@@ -127,9 +127,9 @@ func TestBashEnvOverridesRequireConfirmation(t *testing.T) {
 				}
 				return allow, "do not run"
 			}
-			if out := executeBash(t, tool, args); !strings.Contains(out, "do not run") {
-				t.Fatalf("denied env command result = %q", out)
-			}
+			raw, _ := json.Marshal(args)
+			_, err := tool.Execute(t.Context(), raw)
+			declined(t, err)
 			allow = true
 			if out := executeBash(t, tool, args); out != canonicalizePath(workspace) {
 				t.Fatalf("approved env command result = %q", out)

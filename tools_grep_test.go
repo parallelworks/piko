@@ -84,9 +84,8 @@ func TestGrepOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 			return false, "no"
 		})}
 		for _, raw := range []json.RawMessage{dirArgs, fileArgs} {
-			if out, err := tool.Execute(t.Context(), raw); err != nil || !strings.Contains(out, "user denied read outside the workspace: no") {
-				t.Fatalf("denied grep = %q, %v", out, err)
-			}
+			_, err := tool.Execute(t.Context(), raw)
+			declined(t, err)
 		}
 		want := []string{"GrepSearch " + outside + string(filepath.Separator), "GrepSearch " + file}
 		if strings.Join(got, "|") != strings.Join(want, "|") {

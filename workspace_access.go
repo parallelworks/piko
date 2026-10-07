@@ -55,15 +55,15 @@ func (w *workspaceAccess) grant(kind accessKind, target string) {
 }
 
 // target is canonical (ResolveSandboxedPath's result); a trailing separator marks a directory, as in Bash approvals.
-func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs json.RawMessage, target string, kind accessKind) (string, bool) {
+func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs json.RawMessage, target string, kind accessKind) (deny string, err error) {
 	path := filepath.Clean(target)
 	if w == nil {
-		return failClosed(target), false
+		return failClosed(target), nil
 	}
 	// Standing grants and the allowlist are the local owner's authority and never pre-approve a remote origin; bypass does only up to the remote ceiling, as in Engine.Decide.
 	remote := w.engine != nil && w.engine.RemoteTurn()
 	if !remote && w.allows(kind, path) {
-		return "", true
+		return "", nil
 	}
 	if w.engine != nil && !w.engine.PlanGated() {
 		mode, session := w.engine.Mode(), w.engine.SessionMode()
@@ -73,11 +73,11 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 		}
 		// A read-only child of a bypass session reads anywhere its root can, but a write would widen a deliberately narrowed child.
 		if mode == permissions.ModeBypass || (kind == accessRead && session == permissions.ModeBypass) {
-			return "", true
+			return "", nil
 		}
 		// Only a path-scoped entry such as ReadFile(/data/**) widens the scope; a bare tool entry must not.
 		if !remote && mode != permissions.ModePlan && w.engine.Allowlist().MatchesResolvedPath(tool, path) {
-			return "", true
+			return "", nil
 		}
 	}
 	allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, w.hooks, tool, rawArgs, outsideFileConfirmReason)
@@ -86,50 +86,48 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 	}
 	if resolved {
 		if !allowed {
-			return denyMessage("Error: PermissionRequest hook denied "+kind.verb()+" outside the workspace", feedback), false
+			return "Error: PermissionRequest hook denied " + kind.verb() + " outside the workspace: " + feedback, nil
 		}
-		return "", true
+		return "", nil
 	}
 	if w.confirm == nil {
-		return failClosed(target), false
+		return failClosed(target), nil
 	}
 	// A remote turn never touches the grant set: coalescing on it would re-admit the local grants withheld above.
 	if remote {
-		return w.prompt(tool, rawArgs, target, kind)
+		return "", w.prompt(tool, target)
 	}
 	set := w.set(kind)
 	root, _ := grantRoot(target)
 	for {
 		pending, owner := set.begin(root)
 		if pending == nil {
-			return "", true
+			return "", nil
 		}
 		if !owner {
 			select {
 			case <-pending.done:
 				if set.contains(path) {
-					return "", true
+					return "", nil
 				}
 				continue
 			case <-ctx.Done():
-				return "Error: " + kind.verb() + " outside the workspace was interrupted by user", false
+				return "Error: " + kind.verb() + " outside the workspace was interrupted by user", nil
 			}
 		}
-		deny, ok := w.prompt(tool, rawArgs, target, kind)
+		err := w.prompt(tool, target)
 		// An AllowDir answer already reached the set through ApprovePathsFromCommand during the confirm.
 		set.finish(root, pending)
-		return deny, ok
+		return "", err
 	}
 }
 
-func (w *workspaceAccess) prompt(tool string, rawArgs json.RawMessage, target string, kind accessKind) (string, bool) {
+func (w *workspaceAccess) prompt(tool, target string) error {
 	notifyPermissionPrompt(w.hooks, tool, outsideFileConfirmReason)
-	allowed, feedback := w.confirm(tool+" "+target, outsideFileConfirmReason)
-	if !allowed {
-		w.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(tool, "", rawArgs, feedback, "user"))
-		return denyMessage("Error: user denied "+kind.verb()+" outside the workspace", feedback), false
+	if allowed, feedback := w.confirm(tool+" "+target, outsideFileConfirmReason); !allowed {
+		return &rejection{feedback: feedback}
 	}
-	return "", true
+	return nil
 }
 
 func failClosed(target string) string {

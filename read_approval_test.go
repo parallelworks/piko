@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,9 +116,7 @@ func TestReadApprovalDenialWakesWaiters(t *testing.T) {
 
 	select {
 	case got := <-results:
-		if got.err != nil || !strings.Contains(got.text, "denied") {
-			t.Fatalf("first denied read result = %q, %v", got.text, got.err)
-		}
+		declined(t, got.err)
 	case <-time.After(time.Second):
 		t.Fatal("first denied read did not finish")
 	}
@@ -128,9 +127,7 @@ func TestReadApprovalDenialWakesWaiters(t *testing.T) {
 	}
 	select {
 	case got := <-results:
-		if got.err != nil || !strings.Contains(got.text, "denied") {
-			t.Fatalf("second denied read result = %q, %v", got.text, got.err)
-		}
+		declined(t, got.err)
 	case <-time.After(time.Second):
 		t.Fatal("second denied read did not finish")
 	}
@@ -177,7 +174,8 @@ func TestReadApprovalCancellationWakesWaiters(t *testing.T) {
 	for range 2 {
 		select {
 		case got := <-results:
-			if got.err != nil || !strings.Contains(got.text, "interrupted") {
+			// The prompting read is declined; a waiter may instead see the cancellation itself.
+			if _, ok := errors.AsType[*rejection](got.err); !ok && !strings.Contains(got.text, "interrupted") {
 				t.Fatalf("cancelled read result = %q, %v", got.text, got.err)
 			}
 		case <-time.After(time.Second):

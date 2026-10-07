@@ -20,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -953,6 +954,83 @@ func TestExploreInheritsBypassForOutsideReads(t *testing.T) {
 	}
 	if !strings.Contains(out, "command blocked") {
 		t.Fatalf("bypass parent widened explore's shell safety: %q", out)
+	}
+}
+
+type createIssueTool struct{}
+
+func (createIssueTool) Name() string               { return "mcp__github__create_issue" }
+func (createIssueTool) Description() string        { return "create an issue" }
+func (createIssueTool) Parameters() map[string]any { return map[string]any{"type": "object"} }
+func (createIssueTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return "created", nil
+}
+
+// A subagent can't wait for the user, so its denials don't tell it to; the root's do.
+func TestDeniedCallWordingFollowsTheAgent(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(outside, []byte("outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, tool, args, reason string
+		askHook                  bool
+	}{
+		{"a shell command", "Bash", `{"command":"echo hello"}`, "shell command", false},
+		{"a read outside the workspace", "ReadFile", fmt.Sprintf(`{"path":%q}`, outside), outsideFileConfirmReason, false},
+		{"an MCP call", "mcp__github__create_issue", `{}`, "MCP tool", false},
+		{"a call a PreToolUse hook asks about", "mcp__github__create_issue", `{}`, "requested by PreToolUse hook", true},
+	}
+	for _, tc := range cases {
+		for _, feedback := range []string{"", "use the staging bucket"} {
+			t.Run(fmt.Sprintf("%s, feedback %q", tc.name, feedback), func(t *testing.T) {
+				setTestHome(t)
+				var reasons []string
+				root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+				if tc.askHook {
+					root.AttachHooks(decisionHooks(t, "PreToolUse", "ask"))
+				}
+				root.mcpTools = []ToolImpl{createIssueTool{}}
+				root.uiSend = func(msg any) bool {
+					if req, ok := msg.(tui.ConfirmRequestMsg); ok {
+						reasons = append(reasons, req.Reason)
+						req.Result <- tui.ConfirmResult{DenyMessage: feedback}
+					}
+					return true
+				}
+				root.SetInteractiveCallbacks(func(_, reason string) (bool, string) {
+					reasons = append(reasons, reason)
+					return false, feedback
+				}, nil, nil)
+				child := root.newChildAgent(root, childSpec{
+					taskId: "task-1", model: "m", workspace: root.workspace,
+					mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeBypass,
+				})
+				child.SetInteractiveCallbacks(root.subagentConfirmFunc(t.Context(), SubagentRequest{ID: "task-1", Description: "deploy"}, child), nil, nil)
+
+				call := parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: tc.tool, Arguments: tc.args}}
+				for _, who := range []struct {
+					name  string
+					agent *Agent
+					want  string
+				}{
+					{"root", root, serverapi.RejectedToolUse(feedback)},
+					{"subagent", child, serverapi.SubagentRejectedToolUse(feedback)},
+				} {
+					reasons = nil
+					result, err := who.agent.currentTools().Execute(t.Context(), call)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(reasons) != 1 || reasons[0] != tc.reason {
+						t.Fatalf("%s prompts = %q, want one for %q", who.name, reasons, tc.reason)
+					}
+					if result.Text != who.want {
+						t.Errorf("%s result = %q, want %q", who.name, result.Text, who.want)
+					}
+				}
+			})
+		}
 	}
 }
 

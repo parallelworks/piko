@@ -178,16 +178,14 @@ func TestGlobOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 			t.Fatalf("glob in an --add-dir directory = %q, %v", out, err)
 		}
 	})
-	t.Run("prompts for the directory and returns denial feedback", func(t *testing.T) {
+	t.Run("prompts for the directory", func(t *testing.T) {
 		var got string
 		tool := &GlobTool{workspace: ws, access: testAccess(nil, func(command, _ string) (bool, string) {
 			got = command
 			return false, "stay home"
 		})}
-		out, err := tool.Execute(t.Context(), raw)
-		if err != nil || !strings.Contains(out, "user denied read outside the workspace: stay home") {
-			t.Fatalf("denied glob = %q, %v", out, err)
-		}
+		_, err := tool.Execute(t.Context(), raw)
+		declined(t, err)
 		if want := "GlobSearch " + outside + string(filepath.Separator); got != want {
 			t.Errorf("confirm = %q, want %q", got, want)
 		}

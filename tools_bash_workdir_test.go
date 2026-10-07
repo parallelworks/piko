@@ -94,9 +94,9 @@ func TestBashWorkdirOutsideRequiresConfirmation(t *testing.T) {
 					}
 					return allow, "stay in the workspace"
 				}
-				if out := executeBash(t, tool, args); !strings.Contains(out, "stay in the workspace") {
-					t.Fatalf("denied command result = %q", out)
-				}
+				raw, _ := json.Marshal(args)
+				_, err := tool.Execute(t.Context(), raw)
+				declined(t, err)
 				allow = true
 				if out := executeBash(t, tool, args); out != canonicalizePath(outside) {
 					t.Fatalf("approved command ran in %q", out)

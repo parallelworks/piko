@@ -302,6 +302,7 @@ func (m FSModel) confirmView(width, height int) string {
 			tail.WriteString(boldStyle.Render("> ") + boldStyle.Underline(true).Render(opt) + "\n")
 		}
 	}
+	tail.WriteString("\n")
 
 	// The command is the only unbounded part, so it gives way before the panel overflows.
 	rows := confirmChromeLines + strings.Count(head.String(), "\n") + strings.Count(tail.String(), "\n")

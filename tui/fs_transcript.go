@@ -576,6 +576,12 @@ func (t *toolItem) render(width int) []string {
 	if t.done && edited {
 		out = append(out, resultGutter()+t.editOutcome())
 	}
+	if _, rejected := parseRejection(t.result); rejected {
+		// Dimmed, so an edit that was never written doesn't read as applied.
+		for i, line := range diff {
+			diff[i] = dimStyle.Render(ansi.Strip(line))
+		}
+	}
 	out = append(out, diff...)
 	if t.done && !edited {
 		// Only a groupable success folds to its summary; otherwise the body is the point.
@@ -659,12 +665,12 @@ func (t *toolItem) summary() string { return toolSummary(t.name, t.args, t.resul
 
 // editOutcome comes pre-rendered, since the dim result style would bleed between its bold runs.
 func (t *toolItem) editOutcome() string {
-	if !t.isError && !resultFailed(t.name, t.result) {
+	if _, rejected := parseRejection(t.result); !rejected && !t.isError && !resultFailed(t.name, t.result) {
 		if s := editSummary(t.name, t.args, boldText); s != "" {
 			return s
 		}
 	}
-	return t.resultStyle().Render(summarizeToolResult(t.result))
+	return t.resultStyle().Render(summarizeToolResult(t.shownResult()))
 }
 
 // blockRef keys a block by call ordinal, stable across regrouping; run means the rollup there.
@@ -927,7 +933,7 @@ func resultGutter() string {
 // resultBody is the output summary() cannot speak for: a failure's, or an ungroupable tool's.
 func (t *toolItem) resultBody() []string {
 	style := t.resultStyle()
-	result := strings.TrimRight(t.result, "\n")
+	result := strings.TrimRight(t.shownResult(), "\n")
 	if strings.TrimSpace(result) == "" {
 		return []string{resultGutter() + style.Render("(no output)")}
 	}
@@ -953,6 +959,14 @@ func (t *toolItem) resultBody() []string {
 	return out
 }
 
+// shownResult is the result as the block prints it, a call the user declined reading as a rejection.
+func (t *toolItem) shownResult() string {
+	if feedback, ok := parseRejection(t.result); ok {
+		return rejectionText(t.name, t.args, feedback)
+	}
+	return t.result
+}
+
 // collapsible reports whether the block has a body worth a toggle, gating no-op clicks.
 func (t *toolItem) collapsible(width int) bool {
 	// A capped header is worth expanding even before the call finishes.
@@ -971,5 +985,5 @@ func (t *toolItem) collapsible(width int) bool {
 		// Collapsed, any body folds to a summary line, so a toggle always changes it.
 		return true
 	}
-	return len(strings.Split(strings.TrimRight(t.result, "\n"), "\n")) > fsToolBodyLines
+	return len(strings.Split(strings.TrimRight(t.shownResult(), "\n"), "\n")) > fsToolBodyLines
 }

@@ -1,5 +1,4 @@
 > add error handling to the config loader                                     
-me:test/model                                                                   
 I'll guard the parse and return the error.                                      
                                                                                 
   ● Update(config.go)                                                           
@@ -20,5 +19,6 @@ Permission approval required
 > Yes, allow this command
   No, deny this command
   No, and provide feedback to the agent
+
   ↑/↓ navigate · enter select · esc deny
   me:test/model

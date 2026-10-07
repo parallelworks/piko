@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -31,17 +33,24 @@ type ToolResult struct {
 	Text   string
 	Images []tui.ImageAttachment
 	// EndTurn is set when a PreToolUse/PostToolUse hook returned continue:false;
-	// the turn loop skips remaining tool calls and returns EndReason.
+	// the turn ends with EndReason once the batch's calls finish.
 	EndTurn   bool
 	EndReason string
 	// HookNotices are system messages and non-blocking failures from this
 	// call's hook dispatches, shown so a broken guard never fails invisibly.
 	HookNotices     []string
 	skillActivation *SessionSkillActivation
+	// stopsTurn marks a rejection with nothing to go on, which stops the turn at this call.
+	stopsTurn bool
 }
 
 // TextResult wraps a plain-text tool result.
 func TextResult(text string) ToolResult { return ToolResult{Text: text} }
+
+// rejection is a gated call whose prompt the user declined; the registry words it for the model.
+type rejection struct{ feedback string }
+
+func (r *rejection) Error() string { return "tool use rejected" }
 
 // resultTool is an optional interface a tool can implement to return richer
 // output (e.g. images) than the text-only Execute. The registry prefers it.
@@ -61,6 +70,7 @@ type ToolRegistry struct {
 	engine    *permissions.Engine
 	hooks     *hooks.Engine
 	confirm   func(command, reason string) (allowed bool, feedback string)
+	subagent  bool
 	// onToolUpdate reports a PreToolUse hook rewriting the args, so the UI can
 	// re-render the call.
 	onToolUpdate  func(name, args string)
@@ -94,6 +104,7 @@ type ToolRegistryConfig struct {
 	OnlyTools         []string                  // restrict the registry to these tool names (agent-type scoping)
 	DenyTools         []string                  // remove these tool names from whatever would register (agent-type denylist)
 	SendToMain        func(message string) bool // child-only: enables the SendMessage tool targeting the root session; reports whether it was accepted
+	Subagent          bool                      // child-only: a declined call doesn't tell it to wait for the user
 	ShellTasks        *shellTaskRegistry
 	Schedules         *scheduleManager
 }
@@ -105,6 +116,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		workspace: cfg.Workspace,
 		engine:    cfg.Engine,
 		confirm:   cfg.ConfirmDangerous,
+		subagent:  cfg.Subagent,
 	}
 	if len(cfg.OnlyTools) > 0 {
 		r.only = make(map[string]bool, len(cfg.OnlyTools))
@@ -361,8 +373,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		case hooks.PermissionAsk:
 			allowed, feedback := r.askConfirm(name, args, out.PermissionReason)
 			if !allowed {
-				r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, feedback, "user"))
-				return attachNotices(TextResult(denyMessage("Error: user denied "+name, feedback))), nil
+				return attachNotices(r.rejected(name, useID, args, feedback)), nil
 			}
 			ctx = hooks.WithPreApproved(ctx)
 		}
@@ -383,7 +394,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		if allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, r.hooks, name, args, d.Reason); resolved {
 			preNotices = append(preNotices, notices...)
 			if !allowed {
-				denied := TextResult(denyMessage("Error: PermissionRequest hook denied "+name, feedback))
+				denied := TextResult("Error: PermissionRequest hook denied " + name + ": " + feedback)
 				denied.HookNotices = preNotices
 				return denied, nil
 			}
@@ -395,8 +406,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 			notifyPermissionPrompt(r.hooks, name, d.Reason)
 			allowed, feedback := r.confirm(mcpConfirmPreview(name, args), d.Reason)
 			if !allowed {
-				r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, feedback, "user"))
-				return attachNotices(TextResult(denyMessage("Error: user denied MCP tool call", feedback))), nil
+				return attachNotices(r.rejected(name, useID, args, feedback)), nil
 			}
 		}
 	}
@@ -408,6 +418,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		var text string
 		text, execErr = t.Execute(ctx, args)
 		result = TextResult(text)
+	}
+	if rej, ok := errors.AsType[*rejection](execErr); ok {
+		return attachNotices(r.rejected(name, useID, args, rej.feedback)), nil
 	}
 	if execErr != nil {
 		r.hooks.DispatchAsync(hooks.PostToolUseFailure, hooks.PostToolUseFailureInput(name, useID, args, execErr.Error()))
@@ -457,6 +470,17 @@ func (r *ToolRegistry) askConfirm(name string, args json.RawMessage, reason stri
 	}
 	summary := name + " " + string(args)
 	return r.confirm(summary, reason)
+}
+
+// rejected is a declined call's result; the call never ran, so no PostToolUse hook sees it.
+func (r *ToolRegistry) rejected(name, useID string, args json.RawMessage, feedback string) ToolResult {
+	r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, feedback, "user"))
+	if r.subagent {
+		return TextResult(serverapi.SubagentRejectedToolUse(feedback))
+	}
+	result := TextResult(serverapi.RejectedToolUse(feedback))
+	result.stopsTurn = strings.TrimSpace(feedback) == ""
+	return result
 }
 
 const maxHookToolResponseBytes = 50 * 1024

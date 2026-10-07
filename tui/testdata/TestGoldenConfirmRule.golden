@@ -1,5 +1,4 @@
 > add error handling to the config loader                                     
-I'll guard the parse and return the error.                                      
                                                                                 
   ● Update(config.go)                                                           
     ⎿ Added 4 lines, removed 1 line                                             
@@ -20,5 +19,6 @@ Permission approval required
 > Yes, and don't ask again for: go test *, git status *                         
   No, deny this command
   No, and provide feedback to the agent
+
   type to edit the rule · enter save · esc deny
   me:test/model
