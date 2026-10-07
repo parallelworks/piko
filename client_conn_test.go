@@ -29,6 +29,11 @@ func TestDecodeDaemonError(t *testing.T) {
 			want: "session not found",
 		},
 		{
+			name: "problem field details are joined",
+			body: `{"type":"/problems/validation","status":422,"detail":"validation failed","code":"validation","errors":[{"code":"required","detail":"name is required","pointer":"#/name"}]}`,
+			want: "validation failed: name is required",
+		},
+		{
 			name: "non-json body reaches the caller verbatim",
 			body: "socket closed\n",
 			want: "socket closed",

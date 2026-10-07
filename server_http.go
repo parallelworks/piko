@@ -20,10 +20,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/httpheaders"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/foundation/problem"
+	"github.com/parallelworks/foundation/problem/humaproblem"
 )
 
 // maxUnixSocketPath is the longest bindable socket path: sun_path holds 104
@@ -119,6 +122,9 @@ func stateHostname() string {
 func (s *appServer) handler() http.Handler {
 	router := chi.NewRouter()
 	router.Use(s.remoteMiddleware)
+	// The daemon answers only its owner, so a 5xx keeps its cause as the detail
+	// for the TUI to show.
+	humaproblem.Install(humaproblem.Options{Debug: true})
 	config := huma.DefaultConfig("pw code app-server", s.version)
 	config.DocsPath = ""
 	api := humachi.New(router, config)
@@ -225,7 +231,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			prompt, err := ls.resolveUserPrompt(ctx, input.Body.Prompt, input.RemoteUser != "")
 			if err != nil {
 				discard()
-				return nil, mapSessionErr(fmt.Errorf("%w: %w", errInvalidRequest, err))
+				return nil, mapSessionErr(err)
 			}
 			prompt.turnId = newTurnId()
 			if _, err := ls.submit(prompt); err != nil {
@@ -280,7 +286,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			}
 			prompt, err := ls.resolveUserPrompt(ctx, input.Body.Text, remote)
 			if err != nil {
-				return nil, mapSessionErr(fmt.Errorf("%w: %w", errInvalidRequest, err))
+				return nil, mapSessionErr(err)
 			}
 			prompt.images, err = ls.imageAttachments(input.Body.Images)
 			if err != nil {
@@ -303,7 +309,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 	huma.Post(api, "/v1/sessions/{id}/interrupt", func(ctx context.Context, input *interruptInput) (*struct{}, error) {
 		ls := s.get(input.Id)
 		if ls == nil {
-			return nil, huma.Error404NotFound("session is not live")
+			return nil, problem.Status(http.StatusNotFound, "session is not live")
 		}
 		// Deliberately not subject to the remote ceiling: interrupting only ever
 		// stops work, and the worst session to be unable to stop from the web is
@@ -326,10 +332,10 @@ func (s *appServer) registerRoutes(api huma.API) {
 	huma.Delete(api, "/v1/sessions/{id}/queued/{turnId}", func(ctx context.Context, input *queuedTurnPath) (*struct{}, error) {
 		ls := s.get(input.Id)
 		if ls == nil {
-			return nil, huma.Error404NotFound("session is not live")
+			return nil, problem.Status(http.StatusNotFound, "session is not live")
 		}
 		if !ls.withdrawQueued(input.TurnId) {
-			return nil, huma.Error409Conflict("the message is no longer queued: its turn has started")
+			return nil, problem.Status(http.StatusConflict, "the message is no longer queued: its turn has started")
 		}
 		return &struct{}{}, nil
 	})
@@ -345,7 +351,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		// listing while its id stays live; the TUI's own rename refuses the same.
 		name := strings.TrimSpace(input.Body.Name)
 		if name == "" {
-			return nil, mapSessionErr(fmt.Errorf("%w: name must not be empty", errInvalidRequest))
+			return nil, invalid(problems.SessionNameBlank, "name must not be empty")
 		}
 		// Held for the whole rename, as in delete: an adoption already in flight
 		// has loaded the header but not registered its session, so without this the
@@ -364,7 +370,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if ls := s.get(input.Id); ls != nil {
 			if err := ls.rename(name); err != nil {
 				if errors.Is(err, ErrTurnBusy) {
-					return nil, huma.Error409Conflict("session is mid-turn; retry once it settles")
+					return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
 				}
 				return nil, mapSessionErr(err)
 			}
@@ -373,7 +379,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if exists, err := sessionFileExists(input.Id); err != nil {
 			return nil, mapSessionErr(err)
 		} else if !exists {
-			return nil, huma.Error404NotFound("session not found")
+			return nil, problem.Status(http.StatusNotFound, "session not found")
 		}
 		if err := RenameSession(input.Id, name); err != nil {
 			return nil, mapSessionErr(err)
@@ -403,7 +409,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if ls := s.get(input.Id); ls != nil && ls.agent != nil {
 			if err := ls.beginFork(); err != nil {
 				if errors.Is(err, ErrTurnBusy) {
-					return nil, huma.Error409Conflict("session is mid-turn; retry once it settles")
+					return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
 				}
 				return nil, mapSessionErr(err)
 			}
@@ -445,7 +451,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 				mode, recorded = prev.mode, true
 			}
 			if recorded && aboveRemoteCeiling(mode) {
-				return nil, mapSessionErr(fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode))
+				return nil, aboveCeiling(mode)
 			}
 		}
 		// Refuse before tearing anything down: a lease this daemon holds reads as
@@ -463,7 +469,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		if !exists && ls == nil {
-			return nil, huma.Error404NotFound("session not found")
+			return nil, problem.Status(http.StatusNotFound, "session not found")
 		}
 		// The drop waits out the cancelled writers before returning; without that
 		// their trailing appends (an interruption marker, a child's last tool
@@ -488,7 +494,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 	huma.Post(api, "/v1/sessions/{id}/approvals/{approvalId}", func(ctx context.Context, input *approvalInput) (*struct{}, error) {
 		ls := s.get(input.Id)
 		if ls == nil {
-			return nil, huma.Error404NotFound("session is not live")
+			return nil, problem.Status(http.StatusNotFound, "session is not live")
 		}
 		// Answering an approval authorizes the action it guards, so it is subject
 		// to the same ceiling as sending a turn.
@@ -505,22 +511,22 @@ func (s *appServer) registerRoutes(api huma.API) {
 			if input.Body.Mode != "" {
 				mode, ok := permissions.ParseMode(input.Body.Mode)
 				if !ok {
-					return nil, mapSessionErr(fmt.Errorf("%w: invalid permission mode %q", errInvalidRequest, input.Body.Mode))
+					return nil, invalid(problems.PermissionModeInvalid, "invalid permission mode %q", input.Body.Mode)
 				}
 				if aboveRemoteCeiling(mode) {
-					return nil, mapSessionErr(fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode))
+					return nil, aboveCeiling(mode)
 				}
 			}
 		}
 		// The fresh conversation is built in this mode, and without one it would stay in plan mode.
 		if input.Body.Allowed && input.Body.Clear {
 			if mode, ok := permissions.ParseMode(input.Body.Mode); !ok || mode == permissions.ModePlan {
-				return nil, mapSessionErr(fmt.Errorf("%w: a plan restart needs a permission mode other than plan, got %q", errInvalidRequest, input.Body.Mode))
+				return nil, invalid(problems.PermissionModeInvalid, "a plan restart needs a permission mode other than plan, got %q", input.Body.Mode)
 			}
 		}
 		restart, err := ls.answerApproval(input.ApprovalId, input.Body)
 		if err != nil {
-			return nil, huma.Error409Conflict(err.Error())
+			return nil, mapSessionErr(err)
 		}
 		// The session carries the restart out itself, so no client has to live
 		// through it or know to ask for it.
@@ -534,7 +540,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		// Stopping the daemon takes every session on this machine down with it,
 		// which is strictly more than the widest thing a remote origin may drive.
 		if input.RemoteUser != "" {
-			return nil, huma.Error403Forbidden("the daemon can only be stopped from the machine hosting it")
+			return nil, problems.HostOnly.New("the daemon can only be stopped from the machine hosting it")
 		}
 		// A nil cancel means this handler was mounted without serve owning the
 		// lifecycle; `go nil()` panics on its own goroutine and takes the daemon down.
@@ -596,27 +602,34 @@ type approvalInput struct {
 }
 
 func mapSessionErr(err error) error {
+	if p, ok := errors.AsType[*problem.Problem](err); ok {
+		return p
+	}
 	switch {
 	case errors.Is(err, errSessionNotFound):
-		return huma.Error404NotFound("session not found")
-	case errors.Is(err, errInvalidSessionId), errors.Is(err, errInvalidRequest):
-		return huma.Error422UnprocessableEntity(err.Error())
-	case errors.Is(err, ErrSessionLeaseHeld), errors.Is(err, errSessionClosed):
-		return huma.Error409Conflict(err.Error())
-	case errors.Is(err, errQueueFull):
-		return huma.Error429TooManyRequests(err.Error())
-	case errors.Is(err, errRemoteAboveCeiling), errors.Is(err, errRemoteControlOff), errors.Is(err, errRemoteStartOff), errors.Is(err, errRemoteControlLocal), errors.Is(err, errOwnerMismatch):
-		return huma.Error403Forbidden(err.Error())
+		return problem.Status(http.StatusNotFound, msgSessionNotFound).WithCause(err)
+	case errors.Is(err, errRemoteControlOff):
+		return problems.RemoteControlOff.New(msgRemoteControlOff).WithCause(err)
+	case errors.Is(err, errRemoteStartOff):
+		return problems.RemoteStartOff.New(msgRemoteStartOff).WithCause(err)
+	case errors.Is(err, errRemoteControlLocal):
+		return problems.HostOnly.New(msgRemoteControlLocal).WithCause(err)
+	case errors.Is(err, errInvalidSessionId):
+		return problem.Status(http.StatusUnprocessableEntity, msgInvalidSessionId).WithCause(err)
+	case errors.Is(err, ErrSessionLeaseHeld):
+		return problems.LiveElsewhere.New(msgLeaseHeld).WithCause(err)
+	case errors.Is(err, errSessionClosed):
+		return problem.Status(http.StatusConflict, msgSessionClosed).WithCause(err)
 	// A torn first write leaves a transcript with no header: a caller problem
 	// with one remedy, not a store failure to answer 500 with forever.
 	case errors.Is(err, errNoSessionHeader):
-		return huma.Error422UnprocessableEntity("session transcript is corrupt (no header); delete the session to recover")
+		return problems.TranscriptCorrupt.New("session transcript is corrupt (no header); delete the session to recover").WithCause(err)
 	}
 	// A filesystem error from the store carries its absolute path, which reaches
 	// the caller verbatim as the 500 body — including a remote one once the
 	// tunnel lands.
 	if _, ok := errors.AsType[*fs.PathError](err); ok {
-		return huma.Error500InternalServerError("cannot read the session store")
+		return problem.Status(http.StatusInternalServerError, "cannot read the session store").WithCause(err)
 	}
 	return err
 }
@@ -699,7 +712,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 			if !errors.Is(err, os.ErrNotExist) {
 				return nil, mapSessionErr(err)
 			}
-			return nil, huma.Error404NotFound("session not found")
+			return nil, problem.Status(http.StatusNotFound, "session not found")
 		}
 		entries = parsed
 		summary, _ = summarizeEntries(session, parsed, hasContent)
@@ -764,12 +777,11 @@ var wsUpgrader = websocket.Upgrader{
 // status mapSessionErr assigns, so the websocket route classifies (and
 // sanitizes) errors exactly like the huma handlers.
 func writeStatusError(w http.ResponseWriter, err error) {
-	err = mapSessionErr(err)
-	status := http.StatusInternalServerError
-	if se, ok := errors.AsType[huma.StatusError](err); ok {
-		status = se.GetStatus()
+	p, ok := errors.AsType[*problem.Problem](mapSessionErr(err))
+	if !ok {
+		p = problem.Status(http.StatusInternalServerError, "the session's event stream could not be opened").WithCause(err)
 	}
-	http.Error(w, err.Error(), status)
+	problem.Write(w, p)
 }
 
 func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
@@ -795,7 +807,7 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		// tracking sequence numbers reads as a stream it can trust.
 		parsed, err := strconv.ParseInt(v, 10, 64)
 		if err != nil || parsed < 0 {
-			http.Error(w, "invalid after cursor", http.StatusUnprocessableEntity)
+			problem.Write(w, problem.Status(http.StatusUnprocessableEntity, "invalid after cursor"))
 			return
 		}
 		after = parsed

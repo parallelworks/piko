@@ -3,7 +3,6 @@ package code
 import (
 	"context"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/internal/paths"
 )
 
@@ -383,13 +383,13 @@ func parseCommandArgs(s string) ([]string, error) {
 		}
 	}
 	if escaped {
-		return nil, errors.New("trailing backslash in arguments")
+		return nil, problems.ArgumentsInvalid.New("trailing backslash in arguments")
 	}
 	if inSingle {
-		return nil, errors.New("unterminated single quote in arguments")
+		return nil, problems.ArgumentsInvalid.New("unterminated single quote in arguments")
 	}
 	if inDouble {
-		return nil, errors.New("unterminated double quote in arguments")
+		return nil, problems.ArgumentsInvalid.New("unterminated double quote in arguments")
 	}
 	flush()
 	return fields, nil

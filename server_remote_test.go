@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/httpheaders"
@@ -104,7 +105,7 @@ func TestSharedSocketAnswersToTheOwnersSettings(t *testing.T) {
 	t.Cleanup(client.CloseIdleConnections)
 
 	req := serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: "bypass-permissions"}
-	if status, body := postSessions(t, client, req, true); status != http.StatusForbidden || !strings.Contains(body, "starting sessions from a remote origin is off") {
+	if status, body := postSessions(t, client, req, true); status != http.StatusForbidden || !strings.Contains(body, `"code":"`+string(problems.RemoteStartOff.Code)+`"`) {
 		t.Fatalf("remote create with remoteStart off: status %d, body %s; want 403", status, body)
 	}
 	if status, body := postSessions(t, client, req, false); status != http.StatusOK || !strings.Contains(body, `"permissionMode":"bypass-permissions"`) {
@@ -113,7 +114,7 @@ func TestSharedSocketAnswersToTheOwnersSettings(t *testing.T) {
 
 	settings.SaveCodeRemoteStart(true)
 	settings.SaveCodeRemoteNewSessions(true)
-	if status, body := postSessions(t, client, req, true); status != http.StatusForbidden || !strings.Contains(body, "above the remote permission ceiling") {
+	if status, body := postSessions(t, client, req, true); status != http.StatusForbidden || !strings.Contains(body, `"code":"`+string(problems.AboveRemoteCeiling.Code)+`"`) {
 		t.Fatalf("remote bypass create under the default ceiling: status %d, body %s; want 403", status, body)
 	}
 	plain := serverapi.CreateSessionRequest{Workspace: req.Workspace, Model: "o:p/m"}
@@ -166,7 +167,7 @@ func TestRemoteBridgeHidesAndRefusesClosedSessions(t *testing.T) {
 		t.Fatalf("local listing = %v, want both sessions", got)
 	}
 
-	if status, body := do(t, http.MethodGet, remote.URL+"/v1/sessions/"+closedId, nil); status != http.StatusForbidden || !strings.Contains(string(body), "remote control is off") {
+	if status, body := do(t, http.MethodGet, remote.URL+"/v1/sessions/"+closedId, nil); status != http.StatusForbidden || !strings.Contains(string(body), `"code":"`+string(problems.RemoteControlOff.Code)+`"`) {
 		t.Fatalf("remote read of a closed session: status %d, body %s; want 403", status, body)
 	}
 	if status, body := do(t, http.MethodGet, remote.URL+"/v1/sessions/"+openId, nil); status != http.StatusOK {
@@ -181,7 +182,7 @@ func TestRemoteBridgeHidesAndRefusesClosedSessions(t *testing.T) {
 		return do(t, http.MethodPost, base+"/v1/sessions/"+id+"/commands", bytes.NewReader(payload))
 	}
 	for _, args := range []string{"", "off", "on", " \t "} {
-		if status, body := command(remote.URL, openId, args); status != http.StatusForbidden {
+		if status, body := command(remote.URL, openId, args); status != http.StatusForbidden || !strings.Contains(string(body), `"code":"`+string(problems.StandingGrant.Code)+`"`) {
 			t.Fatalf("/rc %q from a remote origin: status %d, body %s; want 403", args, status, body)
 		}
 	}

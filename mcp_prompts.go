@@ -3,12 +3,12 @@ package code
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
@@ -56,20 +56,23 @@ func (a *Agent) MCPPromptCommands() []tui.SlashCommandInfo {
 func (a *Agent) ResolveMCPPrompt(ctx context.Context, name, args string) (string, error) {
 	prompt, ok := a.findMCPPrompt(name)
 	if !ok {
-		return "", fmt.Errorf("unknown MCP prompt /%s (run /mcp to inspect connected servers)", name)
+		return "", invalid(problems.CommandUnknown, "unknown MCP prompt /%s (run /mcp to inspect connected servers)", name)
 	}
 	argMap, err := mapPromptArgs(prompt.Arguments, splitPromptArgs(args))
 	if err != nil {
-		return "", fmt.Errorf("/%s: %w", name, err)
+		return "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, mcpPromptTimeout)
 	defer cancel()
 	text, err := prompt.Get(ctx, argMap)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "", problems.MCPPromptFailed.Newf("/%s timed out on its MCP server", name).WithCause(err)
+	}
 	if err != nil {
-		return "", fmt.Errorf("/%s: %w", name, err)
+		return "", problems.MCPPromptFailed.Newf("/%s failed on its MCP server; check it with /mcp", name).WithCause(err)
 	}
 	if strings.TrimSpace(text) == "" {
-		return "", fmt.Errorf("/%s returned an empty prompt", name)
+		return "", problems.MCPPromptFailed.Newf("/%s returned an empty prompt", name)
 	}
 	return text, nil
 }
@@ -134,7 +137,7 @@ func splitPromptArgs(s string) []string {
 func mapPromptArgs(declared []mcpclient.PromptArgument, values []string) (map[string]string, error) {
 	if len(declared) == 0 {
 		if len(values) > 0 {
-			return nil, errors.New("this prompt takes no arguments")
+			return nil, invalid(problems.ArgumentsInvalid, "this prompt takes no arguments")
 		}
 		return nil, nil
 	}
@@ -149,7 +152,7 @@ func mapPromptArgs(declared []mcpclient.PromptArgument, values []string) (map[st
 	for _, d := range declared {
 		// Presence check, not emptiness: an explicitly passed "" is a valid value.
 		if _, ok := out[d.Name]; d.Required && !ok {
-			return nil, fmt.Errorf("missing required argument <%s>", d.Name)
+			return nil, invalid(problems.ArgumentsInvalid, "missing required argument <%s>", d.Name)
 		}
 	}
 	return out, nil

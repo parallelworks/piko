@@ -2,12 +2,12 @@ package permissions
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"path"
 	"strings"
 	"sync"
 	"unicode"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 )
 
 type RuleSource string
@@ -68,7 +68,7 @@ func NewAllowlistRules(rules []Rule) *Allowlist {
 func ParseEntry(s string) (allowEntry, error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return allowEntry{}, errors.New("empty allowlist entry")
+		return allowEntry{}, problems.RuleInvalid.New("empty allowlist entry")
 	}
 	tool := s
 	open := strings.IndexByte(s, '(')
@@ -76,16 +76,16 @@ func ParseEntry(s string) (allowEntry, error) {
 		tool = strings.TrimSpace(s[:open])
 	}
 	if tool == "" {
-		return allowEntry{}, fmt.Errorf("malformed allowlist entry %q: empty tool name", s)
+		return allowEntry{}, problems.RuleInvalid.Newf("malformed allowlist entry %q: empty tool name", s)
 	}
 	if strings.ContainsFunc(tool, unicode.IsSpace) {
-		return allowEntry{}, fmt.Errorf("malformed allowlist entry %q: tool name %q contains whitespace", s, tool)
+		return allowEntry{}, problems.RuleInvalid.Newf("malformed allowlist entry %q: tool name %q contains whitespace", s, tool)
 	}
 	if open < 0 {
 		return allowEntry{raw: s, tool: s, whole: true}, nil
 	}
 	if !strings.HasSuffix(s, ")") {
-		return allowEntry{}, fmt.Errorf("malformed allowlist entry %q: missing closing paren", s)
+		return allowEntry{}, problems.RuleInvalid.Newf("malformed allowlist entry %q: missing closing paren", s)
 	}
 	return allowEntry{raw: s, tool: tool, pattern: s[open+1 : len(s)-1]}, nil
 }

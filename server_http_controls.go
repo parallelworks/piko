@@ -3,12 +3,14 @@ package code
 import (
 	"context"
 	"errors"
-	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/foundation/problem"
 )
 
 type clearInput struct {
@@ -187,7 +189,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		if err := ls.claimQuietWindow(); err != nil {
-			return nil, huma.Error409Conflict("session is mid-turn; retry once it settles")
+			return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
 		}
 		defer ls.endFork()
 		result, err := ls.agent.Rewind(ctx, input.Body.CheckpointId, tui.RewindMode(input.Body.Mode))
@@ -206,7 +208,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		newId, _, err := s.clearSession(ctx, input.Id, input.RemoteUser != "", input.Body.Client)
 		if err != nil {
 			if errors.Is(err, ErrTurnBusy) {
-				return nil, huma.Error409Conflict("session is mid-turn; retry once it settles")
+				return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
 			}
 			return nil, mapSessionErr(err)
 		}
@@ -227,7 +229,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		output, compacted, err := ls.compact(ctx, input.Body.Focus)
 		if err != nil {
 			if errors.Is(err, ErrTurnBusy) {
-				return nil, huma.Error409Conflict("session is mid-turn; retry once it settles")
+				return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
 			}
 			return nil, mapSessionErr(err)
 		}
@@ -246,13 +248,13 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		name := strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/")
 		switch name {
 		case "clear", "compact", "goal", "plan":
-			return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("/%s has its own route; POST /v1/sessions/{id}/%s", name, name))
+			return nil, problems.CommandUnavailable.Newf("/%s has its own route; POST /v1/sessions/{id}/%s", name, name)
 		}
 		// Standing grants persist past this session (always-allow rules, hook and
 		// skill trust); a remote origin keeps one-shot approvals only, matching
 		// how remote approval answers are stripped of allowDir.
 		if remote && mutatesStandingGrants(name, input.Body.Args) {
-			return nil, huma.Error403Forbidden(fmt.Sprintf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args))
+			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args)
 		}
 		output, err := ls.agent.HandleSlashCommand(ctx, name, input.Body.Args)
 		if err != nil {
@@ -271,7 +273,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		output, err := ls.goalCommand(input.Body.Args, input.RemoteUser != "", input.Body.Client)
 		if err != nil {
-			return nil, huma.Error422UnprocessableEntity(err.Error())
+			return nil, mapSessionErr(err)
 		}
 		return &goalOutput{Body: serverapi.GoalResponse{Output: output, Status: goalStatusWire(ls.agent)}}, nil
 	})
@@ -308,10 +310,10 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		if len(input.Body.Data) == 0 {
-			return nil, huma.Error422UnprocessableEntity("image data is required")
+			return nil, problems.ImageInvalid.New("image data is required")
 		}
 		if len(input.Body.Data) > maxImageUploadBytes {
-			return nil, huma.Error422UnprocessableEntity("image exceeds the 6MiB attachment limit")
+			return nil, problems.ImageTooLarge.New("image exceeds the 6MiB attachment limit")
 		}
 		path, err := ls.agent.SaveImageAttachment(input.Body.Seq, input.Body.Data, input.Body.Mime)
 		if err != nil {
@@ -324,7 +326,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		// An unprompted user shell on the daemon's host, same stance as the
 		// remote refusal of shell-declaring slash prompts.
 		if input.RemoteUser != "" {
-			return nil, huma.Error403Forbidden("shell commands cannot run from a remote origin")
+			return nil, problems.HostOnly.New("shell commands cannot run from a remote origin")
 		}
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
@@ -382,7 +384,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		prompt, err := ls.agent.ResolveMCPPrompt(ctx, input.Name, input.Args)
 		if err != nil {
-			return nil, mapSessionErr(fmt.Errorf("%w: %w", errInvalidRequest, err))
+			return nil, mapSessionErr(err)
 		}
 		return &mcpPromptOutput{Body: serverapi.MCPPromptResponse{Prompt: prompt}}, nil
 	})
@@ -391,7 +393,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		// The credential is the platform token itself; it only ever travels the
 		// owner's 0600 local socket.
 		if input.RemoteUser != "" {
-			return nil, huma.Error403Forbidden("reauthentication is only available on the machine hosting the session")
+			return nil, problems.HostOnly.New("reauthentication is only available on the machine hosting the session")
 		}
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
@@ -457,10 +459,10 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		turnId, err := ls.submitChildTurn(input.SubId, input.Body.Text, remote)
 		if err != nil {
 			if errors.Is(err, ErrTurnBusy) {
-				return nil, huma.Error409Conflict("subagent is mid-turn; interrupt it or wait")
+				return nil, problems.SessionBusy.New("subagent is mid-turn; interrupt it or wait")
 			}
 			if errors.Is(err, errSessionNotFound) {
-				return nil, huma.Error404NotFound("no such subagent")
+				return nil, problem.Status(http.StatusNotFound, "no such subagent")
 			}
 			return nil, mapSessionErr(err)
 		}
@@ -502,7 +504,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		child := ls.agent.subagentById(input.SubId)
 		if child == nil {
-			return nil, huma.Error404NotFound("no such subagent")
+			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
 		if remote {
 			child.engine.SetRemoteTurn(true)
@@ -521,15 +523,15 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		child := ls.agent.subagentById(input.SubId)
 		if child == nil {
-			return nil, huma.Error404NotFound("no such subagent")
+			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
 		name := strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/")
 		switch name {
 		case "clear", "compact", "goal", "plan":
-			return nil, huma.Error422UnprocessableEntity(fmt.Sprintf("/%s is not available on a subagent", name))
+			return nil, problems.CommandUnavailable.Newf("/%s is not available on a subagent", name)
 		}
 		if input.RemoteUser != "" && mutatesStandingGrants(name, input.Body.Args) {
-			return nil, huma.Error403Forbidden(fmt.Sprintf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args))
+			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args)
 		}
 		output, err := child.HandleSlashCommand(ctx, name, input.Body.Args)
 		if err != nil {

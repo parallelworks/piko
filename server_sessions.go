@@ -176,7 +176,7 @@ func requireNotLiveElsewhere(id string) error {
 	if lease.staleFor(host) || lease.sameProcess() {
 		return nil
 	}
-	return fmt.Errorf("%w: held by %s (pid %d)", ErrSessionLeaseHeld, lease.Host, lease.Pid)
+	return leaseHeld("held by %s (pid %d)", lease.Host, lease.Pid)
 }
 
 // recordedSessionMode reads the permission mode a session's header records,

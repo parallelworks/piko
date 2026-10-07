@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/signal"
@@ -27,6 +28,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcp"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/internal/templates"
@@ -169,11 +171,15 @@ func resolveDir(label, dir string) (string, error) {
 		dir = abs
 	}
 	info, err := os.Stat(dir)
-	if err != nil {
-		return "", fmt.Errorf("%s %q is not accessible: %w", label, dir, err)
-	}
-	if !info.IsDir() {
-		return "", fmt.Errorf("%s %q is not a directory", label, dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", problems.WorkspaceInvalid.Newf("%s %q does not exist", label, dir).WithCause(errors.Join(errInvalidRequest, err))
+	case errors.Is(err, fs.ErrPermission):
+		return "", problems.WorkspaceInvalid.Newf("%s %q is not readable", label, dir).WithCause(errors.Join(errInvalidRequest, err))
+	case err != nil:
+		return "", problems.WorkspaceInvalid.Newf("%s %q is not accessible", label, dir).WithCause(errors.Join(errInvalidRequest, err))
+	case !info.IsDir():
+		return "", invalid(problems.WorkspaceInvalid, "%s %q is not a directory", label, dir)
 	}
 	// Canonicalize symlinks so the sandbox boundary check (which canonicalizes
 	// requested paths) compares against a fully-resolved root.
@@ -1123,5 +1129,5 @@ func agentToolMatchError(agent *Agent, def *AgentDef, name string, mcpPending bo
 	if mcpPending && slices.ContainsFunc(def.Tools, func(t string) bool { return strings.HasPrefix(t, "mcp__") }) {
 		return nil
 	}
-	return fmt.Errorf("agent %q tools (%s) match no tools available in this session; fix the names in its definition", name, strings.Join(def.Tools, ", "))
+	return invalid(problems.AgentInvalid, "agent %q tools (%s) match no tools available in this session; fix the names in its definition", name, strings.Join(def.Tools, ", "))
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 )
 
 // Session stores can be shared across hosts (cluster home directories), so a
@@ -48,12 +50,19 @@ type SessionLease struct {
 	HeartbeatAt time.Time `json:"heartbeat_at"`
 }
 
+const msgLeaseHeld = "session is live in another process"
+
+// leaseHeld says who holds the session; ErrSessionLeaseHeld matches it.
+func leaseHeld(format string, args ...any) error {
+	return problems.LiveElsewhere.Newf(msgLeaseHeld+": "+format, args...).WithCause(ErrSessionLeaseHeld)
+}
+
 // processId marks leases written by this process; see SessionLease.Proc.
 var processId = randomHex(8)
 
 var (
 	// ErrSessionLeaseHeld reports that another live process owns the session.
-	ErrSessionLeaseHeld = errors.New("session is live in another process")
+	ErrSessionLeaseHeld = errors.New(msgLeaseHeld)
 	// errLeaseReleased reports a renew attempted after Release, which must never
 	// recreate the file the releasing session just removed.
 	errLeaseReleased = errors.New("session lease already released")
@@ -223,7 +232,7 @@ func AcquireSessionLease(sessionId string) (*HeldSessionLease, error) {
 	}
 	if current == nil || !current.heldBy(h) {
 		if current != nil && !current.staleFor(host) {
-			return nil, fmt.Errorf("%w: held by %s (pid %d)", ErrSessionLeaseHeld, current.Host, current.Pid)
+			return nil, leaseHeld("held by %s (pid %d)", current.Host, current.Pid)
 		}
 		if err := h.write(); err != nil {
 			return nil, err
@@ -241,8 +250,7 @@ func refuseIfLiveHolder(path, host string) error {
 		return fmt.Errorf("read session lease: %w", err)
 	}
 	if existing != nil && !existing.sameProcess() && !existing.staleFor(host) {
-		return fmt.Errorf("%w: held by %s (pid %d, heartbeat %s)",
-			ErrSessionLeaseHeld, existing.Host, existing.Pid, existing.HeartbeatAt.Format(time.RFC3339))
+		return leaseHeld("held by %s (pid %d, heartbeat %s)", existing.Host, existing.Pid, existing.HeartbeatAt.Format(time.RFC3339))
 	}
 	return nil
 }
@@ -270,7 +278,7 @@ func acquireLeaseClaim(leasePath string) (release func(), err error) {
 	}
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return nil, fmt.Errorf("%w: a takeover is in progress", ErrSessionLeaseHeld)
+			return nil, leaseHeld("a takeover is in progress")
 		}
 		return nil, fmt.Errorf("claim session lease: %w", err)
 	}
@@ -302,7 +310,7 @@ func (h *HeldSessionLease) Renew() error {
 			return errLeaseReleased
 		}
 		if !current.staleFor(h.host) {
-			return fmt.Errorf("%w: taken over by %s (pid %d)", ErrSessionLeaseHeld, current.Host, current.Pid)
+			return leaseHeld("taken over by %s (pid %d)", current.Host, current.Pid)
 		}
 	}
 	return h.write()

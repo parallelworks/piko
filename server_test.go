@@ -1895,7 +1895,7 @@ func TestRemoteShellInjectingSkillRefused(t *testing.T) {
 	if !agent.slashPromptDeclaresShell("deploy") {
 		t.Fatal("the seeded skill should declare shell injections")
 	}
-	if _, err := ls.resolveUserPrompt(t.Context(), "/deploy", true); err == nil || !strings.Contains(err.Error(), "remote origin") {
+	if _, err := ls.resolveUserPrompt(t.Context(), "/deploy", true); !errors.Is(err, errHostOnly) {
 		t.Fatalf("a remote shell-injecting skill invocation must be refused, got %v", err)
 	}
 	if _, err := ls.resolveUserPrompt(t.Context(), "/deploy", false); err != nil {

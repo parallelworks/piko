@@ -26,6 +26,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/apierror"
@@ -3014,7 +3015,7 @@ func (a *Agent) UntrustCommand(name string) (CustomCommand, error) {
 func (a *Agent) AddAllowedRule(ctx context.Context, rule string, source permissions.RuleSource) error {
 	rule = strings.TrimSpace(rule)
 	if _, err := permissions.ParseEntry(rule); err != nil {
-		return fmt.Errorf("%w: %w", errInvalidRequest, err)
+		return err
 	}
 	if a.depth == 0 {
 		if err := updateSavedAllowRules(ctx, a.workspace, source, func(saved []string) []string {
@@ -5136,20 +5137,20 @@ func (a *Agent) slashPromptDeclaresShell(name string) bool {
 func (a *Agent) ValidateSlashPrompt(name, args string) error {
 	if skill, ok := a.skillsSnapshot()[name]; ok {
 		if skill.Disabled {
-			return fmt.Errorf("skill /%s is disabled; run /skills enable %s to make it available again", name, name)
+			return problems.SkillUnavailable.Newf("skill /%s is disabled; run /skills enable %s to make it available again", name, name)
 		}
 		if !skill.UserInvocable {
 			if skill.DisableModelInvocation {
-				return fmt.Errorf("skill /%s is not invocable because both user and model invocation are disabled", name)
+				return problems.SkillUnavailable.Newf("skill /%s is not invocable because both user and model invocation are disabled", name)
 			}
-			return fmt.Errorf("skill /%s is model-only; request it by name in natural language", name)
+			return problems.SkillUnavailable.Newf("skill /%s is model-only; request it by name in natural language", name)
 		}
 		if !a.skillRuntime.CanActivate(name) {
-			return fmt.Errorf("skill activation limit (%d) reached; run /clear or disable an active skill before activating /%s", maxActiveSkillPrompts, name)
+			return problems.SkillUnavailable.Newf("skill activation limit (%d) reached; run /clear or disable an active skill before activating /%s", maxActiveSkillPrompts, name)
 		}
 	}
 	if _, err := parseCommandArgs(args); err != nil {
-		return fmt.Errorf("invalid arguments for /%s: %w", name, err)
+		return err
 	}
 	return nil
 }

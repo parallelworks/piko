@@ -2,6 +2,7 @@ package code
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -98,30 +99,29 @@ func (c *daemonConn) call(ctx context.Context, method, path string, in, out any)
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
-// decodeDaemonError extracts the human message from a huma error body,
-// falling back to the raw body. huma masks an unmapped handler error behind a
-// generic detail and files the real one under errors[], so both are joined —
-// otherwise the reason never reaches the user.
+// decodeDaemonError extracts the human message from the daemon's problem
+// body, with each invalid field's reason, falling back to the raw body. A
+// daemon older than its problem details files reasons under errors[].message.
 func decodeDaemonError(resp *http.Response) string {
 	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	var humaErr struct {
-		Title  string `json:"title"`
+	var body struct {
 		Detail string `json:"detail"`
 		Errors []struct {
+			Detail  string `json:"detail"`
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
-	if json.Unmarshal(data, &humaErr) == nil && humaErr.Detail != "" {
-		reasons := make([]string, 0, len(humaErr.Errors))
-		for _, e := range humaErr.Errors {
-			if msg := strings.TrimSpace(e.Message); msg != "" && msg != humaErr.Detail {
+	if json.Unmarshal(data, &body) == nil && body.Detail != "" {
+		reasons := make([]string, 0, len(body.Errors))
+		for _, e := range body.Errors {
+			if msg := strings.TrimSpace(cmp.Or(e.Detail, e.Message)); msg != "" && msg != body.Detail {
 				reasons = append(reasons, msg)
 			}
 		}
 		if len(reasons) == 0 {
-			return humaErr.Detail
+			return body.Detail
 		}
-		return humaErr.Detail + ": " + strings.Join(reasons, "; ")
+		return body.Detail + ": " + strings.Join(reasons, "; ")
 	}
 	if len(data) > 0 {
 		return string(bytes.TrimSpace(data))

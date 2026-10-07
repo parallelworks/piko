@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -17,11 +18,13 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/foundation/problem"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -412,19 +415,16 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// it is never the caller's directory: falling back to it would root the agent
 	// in an unrelated tree and let it edit there.
 	if workspace == "" {
-		return nil, fmt.Errorf(`%w: workspace is required; this session's transcript records none, so supply one to adopt it (the message body's "workspace" field)`, errInvalidRequest)
+		return nil, invalid(problems.WorkspaceInvalid, `workspace is required; this session's transcript records none, so supply one to adopt it (the message body's "workspace" field)`)
 	}
 	// resolveWorkspace absolutizes against the process cwd, which for the daemon
 	// is wherever `daemon start` ran — a relative path would root the agent there.
 	if !filepath.IsAbs(workspace) {
-		return nil, fmt.Errorf("%w: workspace must be an absolute path", errInvalidRequest)
+		return nil, invalid(problems.WorkspaceInvalid, "workspace must be an absolute path")
 	}
 	ws, err := resolveWorkspace(workspace)
 	if err != nil {
-		// A workspace the caller named is caller input, not a store failure: left
-		// bare, the os.Stat PathError inside it reads as "cannot read the session
-		// store" and answers 500.
-		return nil, fmt.Errorf("%w: %w", errInvalidRequest, err)
+		return nil, err
 	}
 	// Workspace trust is a stdin prompt in the CLI; the daemon has no stdin, so
 	// it takes the non-TTY stance: not-yet-trusted workspace settings and
@@ -441,17 +441,17 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		if req.AgentsJSON != "" {
 			adhoc, err := ParseAgentDefsJSON(req.AgentsJSON)
 			if err != nil {
-				return nil, fmt.Errorf("%w: %w", errInvalidRequest, err)
+				return nil, err
 			}
 			maps.Copy(agentTypes, adhoc)
 		}
 		agentTypes = withBuiltInAgentDefs(agentTypes)
 		def, ok := agentTypes[req.Agent]
 		if !ok {
-			return nil, fmt.Errorf("%w: unknown agent %q; available: %s", errInvalidRequest, req.Agent, strings.Join(slices.Sorted(maps.Keys(agentTypes)), ", "))
+			return nil, invalid(problems.AgentInvalid, "unknown agent %q; available: %s", req.Agent, strings.Join(slices.Sorted(maps.Keys(agentTypes)), ", "))
 		}
 		if def.Isolation != "" {
-			return nil, fmt.Errorf("%w: agent %q declares isolation %q, which is not supported for the main session; use it only as a subagent type", errInvalidRequest, req.Agent, def.Isolation)
+			return nil, invalid(problems.AgentInvalid, "agent %q declares isolation %q, which is not supported for the main session; use it only as a subagent type", req.Agent, def.Isolation)
 		}
 		mainDef = &def
 	}
@@ -470,12 +470,12 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		model = cfgSettings.Model
 	}
 	if model == "" {
-		return nil, fmt.Errorf("%w: model is required: pass one or set a default with the interactive TUI", errInvalidRequest)
+		return nil, invalid(problems.ModelInvalid, "model is required: pass one or set a default with the interactive TUI")
 	}
 	// The CLI rejects this shape up front; without the same check the daemon
 	// builds the session, acquires its lease, and only fails on the first turn.
 	if !strings.Contains(model, "/") {
-		return nil, fmt.Errorf("%w: invalid model format %q; expected 'owner:provider/model-name'", errInvalidRequest, model)
+		return nil, invalid(problems.ModelInvalid, "invalid model format %q; expected 'owner:provider/model-name'", model)
 	}
 
 	// A session this daemon unloaded for its own reasons comes back on what it
@@ -500,7 +500,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	case req.Effort != "":
 		level, ok := tui.ParseEffort(req.Effort)
 		if !ok {
-			return nil, fmt.Errorf("%w: invalid effort %q; expected one of: default, none, minimal, low, medium, high, xhigh, max", errInvalidRequest, req.Effort)
+			return nil, invalid(problems.EffortInvalid, "invalid effort %q; expected one of: default, none, minimal, low, medium, high, xhigh, max", req.Effort)
 		}
 		effort = level
 	case unloaded:
@@ -535,7 +535,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// allocation before the first turn. A remote client would instead get a
 	// session whose every turn fails on the missing X-Allocation header.
 	if allocation == "" && remote && chats.IsOrgModel(model) {
-		return nil, fmt.Errorf("%w: an allocation is required for org provider models", errInvalidRequest)
+		return nil, invalid(problems.AllocationRequired, "an allocation is required for org provider models")
 	}
 
 	mode := permissions.ModeAcceptEdits
@@ -544,7 +544,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	case req.PermissionMode != "":
 		parsed, ok := permissions.ParseMode(req.PermissionMode)
 		if !ok {
-			return nil, fmt.Errorf("%w: invalid permission mode %q", errInvalidRequest, req.PermissionMode)
+			return nil, invalid(problems.PermissionModeInvalid, "invalid permission mode %q", req.PermissionMode)
 		}
 		mode, requested = parsed, true
 	case unloaded:
@@ -564,7 +564,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if mainDef != nil && mainDef.PermissionMode != "" {
 		defMode, ok := permissions.ParseMode(mainDef.PermissionMode)
 		if !ok {
-			return nil, fmt.Errorf("%w: agent %q has invalid permissionMode %q", errInvalidRequest, req.Agent, mainDef.PermissionMode)
+			return nil, invalid(problems.AgentInvalid, "agent %q has invalid permissionMode %q", req.Agent, mainDef.PermissionMode)
 		}
 		mode = permissions.Clamp(defMode, mode)
 	}
@@ -589,21 +589,21 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		// erroring would make the daemon unusable remotely for anyone who runs
 		// bypass locally.
 		if requested && aboveRemoteCeiling(mode) {
-			return nil, fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode)
+			return nil, aboveCeiling(mode)
 		}
 		// A session the owner runs above the ceiling refuses remote drive while it
 		// is live, so neither eviction nor a daemon restart may turn that refusal
 		// into a clamp: waiting out either would otherwise both hand the remote
 		// origin the session and strip the mode its owner chose.
 		if (unloaded || recorded) && aboveRemoteCeiling(mode) {
-			return nil, fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode)
+			return nil, aboveCeiling(mode)
 		}
 		mode = permissions.Clamp(mode, remoteCeiling())
 		// Both are standing grants — pre-approved commands and readable
 		// directories — the same class an approval's allowDir mints, which
 		// remote answers are already stripped of.
 		if len(req.AllowedTools) > 0 || len(req.AddDirs) > 0 {
-			return nil, fmt.Errorf("%w: allowedTools and addDirs pre-approve access and cannot be set from a remote origin", errRemoteAboveCeiling)
+			return nil, problems.AboveRemoteCeiling.New("allowedTools and addDirs pre-approve access and cannot be set from a remote origin").WithCause(errRemoteAboveCeiling)
 		}
 	}
 	for _, raw := range req.AllowedTools {
@@ -721,7 +721,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		// MCP servers connect in the background here, so a definition naming
 		// only their tools cannot be known wrong yet.
 		if err := agentToolMatchError(agent, mainDef, req.Agent, true); err != nil {
-			return nil, fmt.Errorf("%w: %w", errInvalidRequest, err)
+			return nil, err
 		}
 	}
 
@@ -911,7 +911,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
-		return nil, fmt.Errorf("%w: daemon is shutting down", errSessionClosed)
+		return nil, problem.Status(http.StatusConflict, "session is no longer live: the daemon is shutting down").WithCause(errSessionClosed)
 	}
 	// Past the last thing that can refuse the build, so the remembered mode is
 	// only spent on an adoption that actually happens — a panic in the hook or
@@ -961,18 +961,41 @@ func (s *appServer) ensureLive(id, workspace string, remote bool) (*liveSession,
 	return s.createSession(id, serverapi.CreateSessionRequest{Workspace: workspace}, true, remote)
 }
 
-var (
-	errSessionNotFound    = errors.New("session not found")
-	errSessionClosed      = errors.New("session is no longer live")
-	errRemoteAboveCeiling = errors.New("session runs above the remote permission ceiling; drive it from the machine hosting it")
-	errRemoteControlOff   = errors.New("remote control is off for this session; run /rc on the machine hosting it")
-	errRemoteStartOff     = errors.New("starting sessions from a remote origin is off on this machine; turn on \"Allow remote session start\" under /settings in pw code there")
-	errRemoteControlLocal = errors.New("remote control can only be changed from the machine hosting the session")
-	errInvalidSessionId   = errors.New("invalid session id")
-	errInvalidRequest     = errors.New("invalid request")
-	errQueueFull          = errors.New("too many messages queued on this session")
-	errOwnerMismatch      = errors.New("signed-in account changed")
+const (
+	msgSessionNotFound    = "session not found"
+	msgSessionClosed      = "session is no longer live"
+	msgRemoteControlOff   = "remote control is off for this session; run /rc on the machine hosting it"
+	msgRemoteStartOff     = "starting sessions from a remote origin is off on this machine; turn on \"Allow remote session start\" under /settings in pw code there"
+	msgRemoteControlLocal = "remote control can only be changed from the machine hosting the session"
+	msgInvalidSessionId   = "invalid session id"
+	msgQueueFull          = "too many messages queued on this session"
+	msgApprovalResolved   = "approval not found or already answered"
 )
+
+var (
+	errSessionNotFound    = errors.New(msgSessionNotFound)
+	errSessionClosed      = errors.New(msgSessionClosed)
+	errRemoteAboveCeiling = errors.New("session runs above the remote permission ceiling")
+	errRemoteControlOff   = errors.New(msgRemoteControlOff)
+	errRemoteStartOff     = errors.New(msgRemoteStartOff)
+	errRemoteControlLocal = errors.New(msgRemoteControlLocal)
+	errInvalidSessionId   = errors.New(msgInvalidSessionId)
+	errInvalidRequest     = errors.New("invalid request")
+	errQueueFull          = errors.New(msgQueueFull)
+	errOwnerMismatch      = errors.New("signed-in account changed")
+	errHostOnly           = errors.New("only available on the machine hosting the session")
+	errApprovalResolved   = errors.New(msgApprovalResolved)
+)
+
+// aboveCeiling refuses a remote origin a session in mode, wider than its ceiling.
+func aboveCeiling(mode permissions.Mode) error {
+	return problems.AboveRemoteCeiling.Newf("session runs in %s, above the remote permission ceiling; drive it from the machine hosting it", mode).WithCause(errRemoteAboveCeiling)
+}
+
+// invalid is a problem with the caller's input; errInvalidRequest matches it.
+func invalid(t *problem.Type, format string, args ...any) error {
+	return t.Newf(format, args...).WithCause(errInvalidRequest)
+}
 
 // currentPlatformSubject identifies the machine's signed-in platform identity
 // (user:<name>@<server>) from the local credential config; empty disables
@@ -1029,7 +1052,7 @@ func (ls *liveSession) refuseForeignOwner() error {
 	if current == "" || current == owner {
 		return nil
 	}
-	return fmt.Errorf("%w: this session belongs to %s and this machine is now signed in as %s; sign back in (/auth) to continue, or start a new session", errOwnerMismatch, displaySubject(owner), displaySubject(current))
+	return problems.OwnerMismatch.Newf("this session belongs to %s and this machine is now signed in as %s; sign back in (/auth) to continue, or start a new session", displaySubject(owner), displaySubject(current)).WithCause(errOwnerMismatch)
 }
 
 // refuseRemoteDrive reports whether a remote origin may not drive this session.
@@ -1042,7 +1065,7 @@ func (ls *liveSession) refuseRemoteDrive(remote bool) error {
 	}
 	mode := ls.agent.engine.Mode()
 	if aboveRemoteCeiling(mode) {
-		return fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode)
+		return aboveCeiling(mode)
 	}
 	return nil
 }
@@ -1095,7 +1118,7 @@ func (ls *liveSession) submit(p turnPrompt) (queued bool, err error) {
 		// entry back to back when the turn ends: a retry loop pointed at a busy
 		// session would otherwise grow it without limit and then execute all of it.
 		if len(ls.queued) >= maxQueuedMessages {
-			return false, errQueueFull
+			return false, problems.QueueFull.New(msgQueueFull).WithCause(errQueueFull)
 		}
 		if p.scheduleID == "" {
 			i := len(ls.queued)
@@ -1167,11 +1190,11 @@ func (ls *liveSession) imageAttachments(refs []serverapi.ImageRef) ([]tui.ImageA
 			return nil, err
 		}
 		if ref.Path != expected {
-			return nil, fmt.Errorf("%w: image %q is not an attachment of this session", errInvalidRequest, ref.Path)
+			return nil, invalid(problems.ImageInvalid, "image %q is not an attachment of this session", ref.Path)
 		}
 		data, err := os.ReadFile(ref.Path)
 		if err != nil {
-			return nil, fmt.Errorf("%w: read image %q: %w", errInvalidRequest, filepath.Base(ref.Path), err)
+			return nil, problems.ImageInvalid.Newf("image %q could not be read", filepath.Base(ref.Path)).WithCause(errors.Join(errInvalidRequest, err))
 		}
 		out = append(out, tui.ImageAttachment{
 			Placeholder: ref.Placeholder,
@@ -1201,7 +1224,7 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 			return turnPrompt{}, err
 		}
 		if next, _, ok := tui.SplitSlashInvocation(slashArgs); ok && agent.HasSlashPrompt(next) {
-			return turnPrompt{}, fmt.Errorf("stacking multiple skill or command invocations is not supported: /%s cannot be an argument to /%s; run them as separate prompts", next, slashName)
+			return turnPrompt{}, invalid(problems.CommandUnavailable, "stacking multiple skill or command invocations is not supported: /%s cannot be an argument to /%s; run them as separate prompts", next, slashName)
 		}
 		// A body with dynamic-context placeholders runs shell on this host at
 		// expansion; a remote origin has no way to see or approve what that
@@ -1209,7 +1232,7 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 		// args are appended to the body before expansion, so an injection smuggled
 		// through them runs the same way and is refused the same way.
 		if remote && (agent.slashPromptDeclaresShell(slashName) || declaresShellInjections(slashArgs)) {
-			return turnPrompt{}, fmt.Errorf("/%s runs shell during expansion, which cannot be invoked from a remote origin; run it from the machine hosting the session", slashName)
+			return turnPrompt{}, problems.HostOnly.Newf("/%s runs shell during expansion, which a remote origin cannot invoke", slashName).WithCause(errHostOnly)
 		}
 		return turnPrompt{text: text, remote: remote, resolve: func(ctx context.Context) string {
 			if p, ok := agent.ResolvePromptCommand(ctx, slashName, slashArgs); ok {
@@ -1233,13 +1256,13 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 		return turnPrompt{text: p, remote: remote}, nil
 	case plausibleSlashName(slashName):
 		if isReservedSlashName(slashName) {
-			return turnPrompt{}, fmt.Errorf("/%s is an interactive command and cannot be sent as a session message", slashName)
+			return turnPrompt{}, invalid(problems.CommandUnavailable, "/%s is an interactive command and cannot be sent as a session message", slashName)
 		}
 		if diagnostic, found := skillDiagnosticForName(agent.skillDiagnostics, slashName); found {
-			return turnPrompt{}, fmt.Errorf("skill /%s is unavailable: %s (%s); fix the definition and retry",
+			return turnPrompt{}, invalid(problems.SkillUnavailable, "skill /%s is unavailable: %s (%s); fix the definition and retry",
 				slashName, sanitizeMetadataText(diagnostic.Reason), sanitizeMetadataText(diagnostic.Path))
 		}
-		return turnPrompt{}, fmt.Errorf("unknown command /%s: no such skill or custom command in this workspace", slashName)
+		return turnPrompt{}, invalid(problems.CommandUnknown, "unknown command /%s: no such skill or custom command in this workspace", slashName)
 	}
 	return turnPrompt{text: text, remote: remote}, nil
 }
@@ -1894,7 +1917,7 @@ func (ls *liveSession) answerApproval(id string, answer serverapi.ApprovalAnswer
 	defer ls.mu.Unlock()
 	pending, ok := ls.approvals[id]
 	if !ok || pending.answered {
-		return nil, errors.New("approval not found or already answered")
+		return nil, problems.ApprovalResolved.New(msgApprovalResolved).WithCause(errApprovalResolved)
 	}
 	pending.answered = true
 	var restart *approvedRestart

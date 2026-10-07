@@ -2,11 +2,11 @@ package code
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
@@ -118,7 +118,7 @@ func (s *appServer) registerRemotePolicyRoutes(api huma.API) {
 		p := input.Body
 		if p.MaxPermissionMode != nil {
 			if _, ok := permissions.ParseMode(*p.MaxPermissionMode); !ok {
-				return nil, mapSessionErr(fmt.Errorf("%w: invalid remote permission ceiling %q", errInvalidRequest, *p.MaxPermissionMode))
+				return nil, invalid(problems.PermissionModeInvalid, "invalid remote permission ceiling %q", *p.MaxPermissionMode)
 			}
 		}
 		if p.NewSessions != nil {

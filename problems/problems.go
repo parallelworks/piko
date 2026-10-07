@@ -1,0 +1,77 @@
+// Package problems holds the pw code daemon's problem types.
+package problems
+
+import (
+	"net/http"
+
+	"github.com/parallelworks/foundation/problem"
+)
+
+// Registry holds the daemon's problem types. Remote callers key on their
+// codes, so never rename one.
+var Registry = problem.NewRegistry("pwcode")
+
+func define(code problem.Code, status int, title, doc string) *problem.Type {
+	return Registry.Define(problem.Type{Code: code, Status: status, Title: title, Doc: doc})
+}
+
+var (
+	AboveRemoteCeiling = define("above_remote_ceiling", http.StatusForbidden, "Above the remote permission ceiling",
+		"The session runs, or would run, with permissions wider than a remote origin may drive. Continue it on the machine hosting it.")
+	RemoteControlOff = define("remote_control_off", http.StatusForbidden, "Remote control off",
+		"The session's owner has not turned remote control on for it. Run /rc on the machine hosting it.")
+	RemoteStartOff = define("remote_start_off", http.StatusForbidden, "Remote session start off",
+		"Starting sessions from a remote origin is off on this machine. Turn on Allow remote session start under /settings in pw code there.")
+	HostOnly = define("host_only", http.StatusForbidden, "Only on the hosting machine",
+		"Changing remote control, running shell commands, reauthenticating and stopping the daemon are only available on the machine hosting the session.")
+	StandingGrant = define("standing_grant", http.StatusForbidden, "Changes standing permissions",
+		"The command changes permissions that outlast the session, which a remote origin may not. Run it on the machine hosting the session.")
+	OwnerMismatch = define("owner_mismatch", http.StatusForbidden, "Signed in as another account",
+		"The machine is signed in to a different account than the one that started the session. Sign back in with /auth there, or start a new session.")
+	SessionBusy = define("session_busy", http.StatusConflict, "Session mid-turn",
+		"The session is running a turn. Retry once it settles, or interrupt it.")
+	LiveElsewhere = define("live_elsewhere", http.StatusConflict, "Session live elsewhere",
+		"Another process or host is running the session. Use it there, or wait for it to go idle.")
+	SessionNotLive = define("session_not_live", http.StatusNotFound, "Session not live",
+		"The daemon is not hosting the session right now. Open it again to load it.")
+	MessageStarted = define("message_started", http.StatusConflict, "Message already started",
+		"The queued message can no longer be taken back: its turn has started.")
+	ApprovalResolved = define("approval_resolved", http.StatusConflict, "Approval already answered",
+		"The approval was answered elsewhere, or its turn ended.")
+	ImageTooLarge = define("image_too_large", http.StatusUnprocessableEntity, "Image too large",
+		"Attached images are limited to 6 MiB each. Attach a smaller image.")
+	TranscriptCorrupt = define("transcript_corrupt", http.StatusUnprocessableEntity, "Transcript corrupt",
+		"The session's transcript has no header, so it cannot be loaded. Delete the session to recover.")
+	SessionNameBlank = define("session_name_blank", http.StatusUnprocessableEntity, "Session name blank",
+		"A session name needs at least one character other than whitespace.")
+	WorkspaceInvalid = define("workspace_invalid", http.StatusUnprocessableEntity, "Workspace invalid",
+		"A session's workspace must be an existing directory, given as an absolute path on the machine.")
+	ModelInvalid = define("model_invalid", http.StatusUnprocessableEntity, "Model invalid",
+		"A session needs a model written as owner:provider/model-name.")
+	AllocationRequired = define("allocation_required", http.StatusUnprocessableEntity, "Allocation required",
+		"Models from an organization provider bill to an allocation, so one must be chosen.")
+	EffortInvalid = define("effort_invalid", http.StatusUnprocessableEntity, "Effort invalid",
+		"Effort is one of default, none, minimal, low, medium, high, xhigh or max.")
+	PermissionModeInvalid = define("permission_mode_invalid", http.StatusUnprocessableEntity, "Permission mode invalid",
+		"The permission mode is not one pw code knows, or not one this action accepts.")
+	AgentInvalid = define("agent_invalid", http.StatusUnprocessableEntity, "Agent definition invalid",
+		"The named agent does not exist in the workspace, or its definition cannot run as a main session. Fix the definition or choose another agent.")
+	CommandUnknown = define("command_unknown", http.StatusUnprocessableEntity, "Unknown command",
+		"No skill, custom command or MCP prompt by that name exists in the session's workspace.")
+	CommandUnavailable = define("command_unavailable", http.StatusUnprocessableEntity, "Command unavailable here",
+		"The command exists but cannot run this way: it is interactive, has its own route, is unavailable on a subagent, or was stacked inside another command.")
+	SkillUnavailable = define("skill_unavailable", http.StatusUnprocessableEntity, "Skill unavailable",
+		"The skill is disabled, model-only, has a broken definition, or the session has reached its active skill limit.")
+	ArgumentsInvalid = define("arguments_invalid", http.StatusUnprocessableEntity, "Command arguments invalid",
+		"The command's arguments do not match what it declares.")
+	MCPPromptFailed = define("mcp_prompt_failed", http.StatusBadGateway, "MCP prompt failed",
+		"The MCP server failed to produce the prompt, or produced an empty one. Check the server with /mcp.")
+	RuleInvalid = define("rule_invalid", http.StatusUnprocessableEntity, "Permission rule invalid",
+		"A permission rule is a tool name, optionally followed by a pattern in parentheses, such as Bash(git status).")
+	ImageInvalid = define("image_invalid", http.StatusUnprocessableEntity, "Image invalid",
+		"The image is empty, is not one of the session's attachments, or could not be read.")
+	GoalTooLong = define("goal_too_long", http.StatusUnprocessableEntity, "Goal too long",
+		"A goal condition is limited in length. Shorten it and set it again.")
+	QueueFull = define("queue_full", http.StatusTooManyRequests, "Message queue full",
+		"Too many messages are queued on the session. Wait for its turns to finish.")
+)

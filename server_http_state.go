@@ -3,14 +3,16 @@ package code
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/foundation/problem"
 )
 
 // liveOnly resolves a control-surface route's session: these serve the hosted
@@ -21,7 +23,7 @@ func (s *appServer) liveOnly(id string) (*liveSession, error) {
 	}
 	ls := s.get(id)
 	if ls == nil {
-		return nil, huma.Error404NotFound("session is not live; attach it first")
+		return nil, problem.Status(http.StatusNotFound, "session is not live; attach it first")
 	}
 	return ls, nil
 }
@@ -223,7 +225,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		}
 		child := ls.agent.subagentById(input.SubId)
 		if child == nil {
-			return nil, huma.Error404NotFound("no such subagent")
+			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
 		return &historyOutput{Body: historyToWire(child.ConversationHistory())}, nil
 	})
@@ -238,10 +240,10 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	if p.PermissionMode != nil {
 		mode, ok := permissions.ParseMode(*p.PermissionMode)
 		if !ok {
-			return fmt.Errorf("%w: invalid permission mode %q", errInvalidRequest, *p.PermissionMode)
+			return invalid(problems.PermissionModeInvalid, "invalid permission mode %q", *p.PermissionMode)
 		}
 		if remote && aboveRemoteCeiling(mode) {
-			return fmt.Errorf("%w (mode %s)", errRemoteAboveCeiling, mode)
+			return aboveCeiling(mode)
 		}
 		agent.SetPermissionModeByName(ctx, *p.PermissionMode)
 	}
@@ -250,14 +252,14 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	}
 	if p.Model != nil {
 		if !strings.Contains(*p.Model, "/") {
-			return fmt.Errorf("%w: invalid model format %q; expected 'owner:provider/model-name'", errInvalidRequest, *p.Model)
+			return invalid(problems.ModelInvalid, "invalid model format %q; expected 'owner:provider/model-name'", *p.Model)
 		}
 		allocation := agent.Allocation()
 		if p.Allocation != nil {
 			allocation = *p.Allocation
 		}
 		if allocation == "" && chats.IsOrgModel(*p.Model) {
-			return fmt.Errorf("%w: an allocation is required for org provider models", errInvalidRequest)
+			return invalid(problems.AllocationRequired, "an allocation is required for org provider models")
 		}
 		agent.SetModel(*p.Model)
 		if p.PersistModel {
@@ -267,7 +269,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 	if p.Effort != nil {
 		level, ok := tui.ParseEffort(*p.Effort)
 		if !ok {
-			return fmt.Errorf("%w: invalid effort %q", errInvalidRequest, *p.Effort)
+			return invalid(problems.EffortInvalid, "invalid effort %q", *p.Effort)
 		}
 		agent.SetEffort(level)
 		if p.PersistEffort {

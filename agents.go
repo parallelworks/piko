@@ -2,15 +2,19 @@ package code
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/foundation/problem"
 	"gopkg.in/yaml.v3"
 )
 
@@ -156,13 +160,13 @@ func ParseAgentDefsJSON(s string) (map[string]AgentDef, error) {
 	dec := json.NewDecoder(strings.NewReader(s))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&raw); err != nil {
-		return nil, fmt.Errorf("parse --agents JSON: %w", err)
+		return nil, jsonProblem(problems.AgentInvalid, "--agents JSON", err)
 	}
 	defs := make(map[string]AgentDef, len(raw))
 	for name, d := range raw {
 		servers, err := parseAgentMCPServersJSON(d.MCPServers)
 		if err != nil {
-			return nil, fmt.Errorf("parse --agents JSON: agent %q mcpServers: %w", name, err)
+			return nil, err
 		}
 		defs[name] = AgentDef{
 			Name: name, Description: d.Description, Tools: d.Tools,
@@ -187,12 +191,12 @@ func parseAgentMCPServersJSON(entries []json.RawMessage) ([]AgentMCPServer, erro
 		}
 		var inline map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &inline); err != nil || len(inline) != 1 {
-			return nil, fmt.Errorf("entry %s must be a server name or a single-key object", string(raw))
+			return nil, invalid(problems.AgentInvalid, "--agents JSON: mcpServers entry %s must be a server name or a single-key object", string(raw))
 		}
 		for name, cfgRaw := range inline {
 			cfg, err := decodeMCPServerConfig(cfgRaw)
 			if err != nil {
-				return nil, fmt.Errorf("server %q: %w", name, err)
+				return nil, jsonProblem(problems.AgentInvalid, fmt.Sprintf("--agents JSON: mcpServers server %q", name), err)
 			}
 			out = append(out, AgentMCPServer{Name: name, Config: cfg})
 		}
@@ -404,4 +408,25 @@ func parseAgentDefFile(fallbackName, content, source string) (AgentDef, bool) {
 	}
 	def.Prompt = strings.TrimSpace(body)
 	return def, true
+}
+
+// jsonProblem describes a JSON decode failure of what in words; the decoder's
+// own message stays the cause.
+func jsonProblem(t *problem.Type, what string, err error) error {
+	cause := errors.Join(errInvalidRequest, err)
+	var syntax *json.SyntaxError
+	var mismatch *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &syntax):
+		return t.Newf("%s is not valid JSON (byte %d)", what, syntax.Offset).WithCause(cause)
+	case errors.As(err, &mismatch):
+		return t.Newf("%s field %q must be %s, not %s", what, mismatch.Field, mismatch.Type, mismatch.Value).WithCause(cause)
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return t.Newf("%s is empty or cut off", what).WithCause(cause)
+	}
+	// encoding/json has no type for a field DisallowUnknownFields rejects.
+	if field, ok := strings.CutPrefix(fmt.Sprint(err), "json: unknown field "); ok {
+		return t.Newf("%s has unknown field %s", what, field).WithCause(cause)
+	}
+	return t.Newf("%s could not be decoded", what).WithCause(cause)
 }
