@@ -162,6 +162,9 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		switch {
 		case validation.Risk == permissions.BashRiskDestructive && mode != permissions.ModeBypass:
 			needConfirm, reason = true, validation.Reason
+		// Ahead of the case an allow rule can lift.
+		case protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir):
+			needConfirm, reason = true, protectedConfigReason
 		case outsideWorkspace != nil && mode != permissions.ModeBypass:
 			needConfirm, reason = true, "command runs outside the workspace"
 		case len(args.Env) > 0 && mode != permissions.ModeBypass:

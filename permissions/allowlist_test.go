@@ -151,29 +151,29 @@ func TestMatchesCompound(t *testing.T) {
 	}
 }
 
-func TestAdd(t *testing.T) {
+func TestAddScopedAppendsEntries(t *testing.T) {
 	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":` + jsonStr(cmd) + `}`) }
 	a := NewAllowlist([]string{"Bash(git status:*)"})
 
 	if a.Matches("Bash", bash("npm test")) {
-		t.Fatal("npm test matched before Add")
+		t.Fatal("npm test matched before AddScoped")
 	}
-	a.Add([]string{"Bash(npm test:*)", "Bash(broken", "ReadFile"})
+	a.AddScoped([]string{"Bash(npm test:*)", "Bash(broken", "ReadFile(/tmp/**)"})
 	if !a.Matches("Bash", bash("npm test -- --watch")) {
-		t.Error("npm test not matched after Add")
+		t.Error("npm test not matched after AddScoped")
 	}
-	if !a.Matches("ReadFile", json.RawMessage(`{"path":"a"}`)) {
-		t.Error("ReadFile not matched after Add")
+	if !a.Matches("ReadFile", json.RawMessage(`{"path":"/tmp/a"}`)) {
+		t.Error("ReadFile not matched after AddScoped")
 	}
 	if !a.Matches("Bash", bash("git status")) {
-		t.Error("original entry lost after Add")
+		t.Error("original entry lost after AddScoped")
 	}
 	if a.Matches("Bash", bash("broken")) {
 		t.Error("invalid entry was not skipped")
 	}
 }
 
-func TestAddPreservesSourcesAndOrder(t *testing.T) {
+func TestAddScopedPreservesSourcesAndOrder(t *testing.T) {
 	rules := []Rule{
 		{Raw: "Bash(git status:*)", Source: SourceUser},
 		{Raw: "ReadFile"},
@@ -181,43 +181,30 @@ func TestAddPreservesSourcesAndOrder(t *testing.T) {
 		{Raw: "ReadFile", Source: SourceProject},
 	}
 	a := NewAllowlistRules(rules)
-	a.Add([]string{"ReadFile", "Bash(git status:*)", "  Bash(git status:*)  ", "WriteFile", "broken("})
-	a.Add([]string{"WriteFile", "Bash(git status:*)"})
-	want := append(rules, Rule{Raw: "Bash(git status:*)"}, Rule{Raw: "WriteFile"})
+	a.AddScoped([]string{"ReadFile", "Bash(git status:*)", "  Bash(git status:*)  ", "WriteFile(/tmp/**)", "broken("})
+	a.AddScoped([]string{"WriteFile(/tmp/**)", "Bash(git status:*)"})
+	want := append(rules, Rule{Raw: "Bash(git status:*)"}, Rule{Raw: "WriteFile(/tmp/**)"})
 	if got := a.Rules(); !slices.Equal(got, want) {
 		t.Fatalf("Rules() = %v, want %v", got, want)
 	}
 }
 
-func TestAddAfterReset(t *testing.T) {
-	a := NewAllowlist([]string{"ReadFile"})
-	a.Add([]string{"WriteFile"})
+func TestAddScopedAfterReset(t *testing.T) {
+	a := NewAllowlist([]string{"ReadFile(/tmp/**)"})
+	a.AddScoped([]string{"WriteFile(/tmp/**)"})
 	a.Reset()
 	if got := a.Entries(); len(got) != 0 {
 		t.Fatalf("Entries() after Reset = %v", got)
 	}
-	if a.Matches("ReadFile", json.RawMessage(`{"path":"a"}`)) || a.Matches("WriteFile", json.RawMessage(`{"path":"a"}`)) {
+	if a.Matches("ReadFile", json.RawMessage(`{"path":"/tmp/a"}`)) || a.Matches("WriteFile", json.RawMessage(`{"path":"/tmp/a"}`)) {
 		t.Fatal("Reset kept an active rule")
 	}
-	a.Add([]string{"WriteFile", "ReadFile", "WriteFile"})
-	if got := a.Entries(); !slices.Equal(got, []string{"WriteFile", "ReadFile"}) {
+	a.AddScoped([]string{"WriteFile(/tmp/**)", "ReadFile(/tmp/**)", "WriteFile(/tmp/**)"})
+	if got := a.Entries(); !slices.Equal(got, []string{"WriteFile(/tmp/**)", "ReadFile(/tmp/**)"}) {
 		t.Fatalf("Entries() after re-adding rules = %v", got)
 	}
-	if !a.Matches("ReadFile", json.RawMessage(`{"path":"a"}`)) || !a.Matches("WriteFile", json.RawMessage(`{"path":"a"}`)) {
+	if !a.Matches("ReadFile", json.RawMessage(`{"path":"/tmp/a"}`)) || !a.Matches("WriteFile", json.RawMessage(`{"path":"/tmp/a"}`)) {
 		t.Fatal("re-added rules do not match")
-	}
-}
-
-func TestAddCanKeepRulesRejectedByAddScoped(t *testing.T) {
-	var a Allowlist
-	a.AddScoped([]string{"ReadFile", "Bash(bash:*)", "ReadFile(/tmp/**)"})
-	if got := a.Entries(); !slices.Equal(got, []string{"ReadFile(/tmp/**)"}) {
-		t.Fatalf("AddScoped kept unexpected rules: %v", got)
-	}
-	a.Add([]string{"ReadFile", "Bash(bash:*)", "ReadFile(/tmp/**)"})
-	want := []string{"ReadFile(/tmp/**)", "ReadFile", "Bash(bash:*)"}
-	if got := a.Entries(); !slices.Equal(got, want) {
-		t.Fatalf("Add lost previously rejected rules: %v", got)
 	}
 }
 
@@ -302,7 +289,7 @@ func TestMatchesRejectsProcessSubstitution(t *testing.T) {
 	}
 }
 
-func TestAddConcurrentWithMatches(t *testing.T) {
+func TestAddScopedConcurrentWithMatches(t *testing.T) {
 	bash := json.RawMessage(`{"command":"git status"}`)
 	a := NewAllowlist([]string{"Bash(git status:*)"})
 
@@ -311,14 +298,14 @@ func TestAddConcurrentWithMatches(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		for i := range 10000 {
-			a.Add([]string{fmt.Sprintf("Bash(cmd%d:*)", i)})
+			a.AddScoped([]string{fmt.Sprintf("Bash(cmd%d:*)", i)})
 		}
 	}()
 	go func() {
 		defer wg.Done()
 		for range 10000 {
 			if !a.Matches("Bash", bash) {
-				t.Error("existing entry stopped matching during Add")
+				t.Error("existing entry stopped matching during AddScoped")
 				return
 			}
 		}
@@ -340,7 +327,7 @@ func BenchmarkAddRules(b *testing.B) {
 			for b.Loop() {
 				var a Allowlist
 				for _, rule := range rules {
-					a.Add([]string{rule})
+					a.AddScoped([]string{rule})
 				}
 			}
 		})

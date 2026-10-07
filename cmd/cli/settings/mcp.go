@@ -16,8 +16,7 @@ import (
 	"syscall"
 )
 
-// ReadWorkspaceSettingsFile accepts exactly what workspaceSettingsDigest hashes as
-// content; for anything else the digest recorded a marker, not the bytes. Keep them aligned.
+// ReadWorkspaceSettingsFile accepts exactly what workspaceSettingsDigest hashes as content, so the two must stay aligned.
 func ReadWorkspaceSettingsFile(workspace, path string) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
@@ -199,7 +198,7 @@ func updateRawSettings(path string, read func(string) ([]byte, error), mutate fu
 
 // privateSettingsFile reports whether path is a settings file that can hold
 // literal MCP credentials and is not meant to be shared: pw code's own user
-// settings and a workspace's local settings. The project .mcp.json and
+// settings and the repository's local settings. The project .mcp.json and
 // .agents/settings.json are source-controlled by design, so their modes are
 // left alone. The parent directory is not narrowed either: the file mode is
 // the protection, and .agents also holds the source-controlled tree that the
@@ -236,8 +235,8 @@ func resolveWithinWorkspace(workspace, path string) (string, error) {
 	if resolved, err = filepath.Abs(resolved); err != nil {
 		return "", err
 	}
-	if !settingsPathWithin(settingsBoundary(workspace, path), resolved) {
-		return "", fmt.Errorf("%s resolves to %s, outside %s", path, resolved, workspace)
+	if boundary := settingsBoundary(workspace, path); !settingsPathWithin(boundary, resolved) {
+		return "", fmt.Errorf("%s resolves to %s, outside %s", path, resolved, boundary)
 	}
 	return resolved, nil
 }
@@ -308,7 +307,7 @@ func WorkspaceDefinitionPaths(workspace string) []string {
 		})
 	}
 	remainingSkillEntries := maxWorkspaceSkillDefinitionEntries
-	for _, root := range workspaceSkillRoots(workspace) {
+	for _, root := range WorkspaceSkillRoots(workspace) {
 		if remainingSkillEntries == 0 {
 			break
 		}
@@ -425,14 +424,14 @@ func settingsPathWithin(root, path string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// workspaceSkillRoots mirrors pw code's project-skill walk-up: the supplied
-// workspace and each ancestor through the nearest git root, nearest first.
-func workspaceSkillRoots(workspace string) []string {
+// WorkspaceSkillRoots is the skills directory of the workspace and of each ancestor through the nearest git root, nearest first.
+func WorkspaceSkillRoots(workspace string) []string {
 	skillsOf := func(dir string) string {
 		return filepath.Join(dir, ".agents", "skills")
 	}
 	roots := []string{skillsOf(workspace)}
 	for dir := workspace; ; {
+		// A worktree or submodule .git is a file, not a directory; Stat matches both.
 		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
 			return roots
 		}
@@ -455,10 +454,11 @@ func workspaceSettingsDigest(workspace string, files []string) string {
 	h := sha256.New()
 	trustBoundary := workspaceTrustBoundary(workspace)
 	local := ProjectSettingsPath(workspace, localSettingsFileName)
+	localBoundary := localSettingsBoundary(local)
 	for _, p := range files {
 		boundary := trustBoundary
 		if p == local {
-			boundary = localSettingsBoundary(local)
+			boundary = localBoundary
 		}
 		st, err := os.Lstat(p)
 		if err != nil {
@@ -520,7 +520,7 @@ func workspaceSettingsDigest(workspace string, files []string) string {
 }
 
 func workspaceTrustBoundary(workspace string) string {
-	roots := workspaceSkillRoots(workspace)
+	roots := WorkspaceSkillRoots(workspace)
 	if len(roots) == 0 {
 		return workspace
 	}

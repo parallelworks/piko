@@ -896,6 +896,13 @@ func TestShellInjectionGateModes(t *testing.T) {
 			t.Errorf("skill-granted command should run: %q", got)
 		}
 	})
+	t.Run("accept-edits-skips-config-writes", func(t *testing.T) {
+		engine := permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(echo:*)"}))
+		got := renderShellInjections(ctx, ws, "out: !`echo x > .agents/settings.local.json`", newShellInjectionGate(engine, ws, false, true))
+		if !strings.Contains(got, protectedConfigReason) {
+			t.Errorf("an allowlisted placeholder wrote a config file: %q", got)
+		}
+	})
 	t.Run("bypass-runs", func(t *testing.T) {
 		if got := run(permissions.ModeBypass, nil); got != "out: hi" {
 			t.Errorf("bypass mode should run: %q", got)

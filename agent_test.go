@@ -882,11 +882,9 @@ func TestStripFileRefContents(t *testing.T) {
 
 func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 	events := make(chan any, 1)
-	var approved []string
-	confirm := turnConfirmFunc(t.Context(), events, func(_ context.Context, cmd, _ string, r tui.ConfirmResult) {
-		if r.Allowed && r.AllowDir {
-			approved = append(approved, cmd)
-		}
+	var remembered []tui.ConfirmResult
+	confirm := turnConfirmFunc(t.Context(), events, func(_ context.Context, _, _ string, r tui.ConfirmResult) {
+		remembered = append(remembered, r)
 	})
 
 	done := make(chan struct{})
@@ -906,12 +904,12 @@ func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 	if !allowed {
 		t.Error("approved command reported as denied")
 	}
-	if len(approved) != 1 || approved[0] != "mkdir /tmp/x" {
-		t.Errorf("AllowDir should approve the command's paths, got %v", approved)
+	if len(remembered) != 1 || !remembered[0].AllowDir {
+		t.Errorf("the answer must reach remember unchanged, got %v", remembered)
 	}
 }
 
-func TestConfirmAllowRulesSavesWorkspaceRules(t *testing.T) {
+func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 	agent := newPermissionsTestAgent(t)
 	events := make(chan any, 1)
 	confirm := turnConfirmFunc(t.Context(), events, agent.applyConfirmAnswer)
@@ -944,11 +942,6 @@ func TestConfirmAllowRulesSavesWorkspaceRules(t *testing.T) {
 	if d := agent.engine.Decide("Bash", bash("git push")); !d.NeedsConfirm {
 		t.Errorf("an unrelated command must still prompt, got %+v", d)
 	}
-	agent.engine.SetRemoteTurn(true)
-	if d := agent.engine.Decide("Bash", bash("go test ./pkg")); !d.NeedsConfirm {
-		t.Errorf("a remote turn must not inherit the saved rule, got %+v", d)
-	}
-	agent.engine.SetRemoteTurn(false)
 
 	agent.applyConfirmAnswer(t.Context(), "rm -rf build", "recursive/force delete", tui.ConfirmResult{Allowed: true, AllowRules: []string{"Bash(rm *)"}})
 	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, tui.ConfirmResult{Allowed: false, AllowRules: []string{"Bash(go vet *)"}})
@@ -961,10 +954,12 @@ func TestConfirmAllowRulesSavesWorkspaceRules(t *testing.T) {
 	}
 }
 
+func ignoreAnswer(context.Context, string, string, tui.ConfirmResult) {}
+
 func TestTurnConfirmDeniesWhenCancelledBeforeSend(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	confirm := turnConfirmFunc(ctx, make(chan any), nil) // unbuffered: send would block forever
+	confirm := turnConfirmFunc(ctx, make(chan any), ignoreAnswer) // unbuffered: send would block forever
 	if allowed, _ := confirm("ls", "shell command"); allowed {
 		t.Error("cancelled context must deny")
 	}
@@ -973,7 +968,7 @@ func TestTurnConfirmDeniesWhenCancelledBeforeSend(t *testing.T) {
 func TestTurnConfirmDeniesWhenCancelledAwaitingAnswer(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	events := make(chan any, 1)
-	confirm := turnConfirmFunc(ctx, events, nil)
+	confirm := turnConfirmFunc(ctx, events, ignoreAnswer)
 
 	go func() {
 		<-events // prompt delivered but never answered

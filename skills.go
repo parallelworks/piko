@@ -23,6 +23,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/builtinskills"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	"gopkg.in/yaml.v3"
 )
 
@@ -77,33 +78,11 @@ func skillLocations(workspace string) []skillLocation {
 		locations = append(locations, skillLocation{dir: filepath.Join(home, ".agents", "skills"), source: SkillSourceUser})
 	}
 	if workspace != "" {
-		for _, dir := range repoSkillDirs(workspace) {
+		for _, dir := range settings.WorkspaceSkillRoots(workspace) {
 			locations = append(locations, skillLocation{dir: dir, source: SkillSourceProject})
 		}
 	}
 	return locations
-}
-
-// repoSkillDirs returns .agents/skills for the workspace and each ancestor up
-// to the git root, nearest first. Outside a git repo only the workspace's own
-// directory is scanned, so discovery never walks past the project boundary.
-func repoSkillDirs(workspace string) []string {
-	skillsOf := func(dir string) string {
-		return filepath.Join(dir, ".agents", "skills")
-	}
-	dirs := []string{skillsOf(workspace)}
-	for dir := workspace; ; {
-		// A worktree/submodule .git is a file, not a dir; Stat matches both.
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			return dirs
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return dirs[:1]
-		}
-		dir = parent
-		dirs = append(dirs, skillsOf(dir))
-	}
 }
 
 // maxSkillFileLen bounds one SKILL.md so a single oversized skill can't blow
@@ -1761,6 +1740,9 @@ func newShellInjectionGate(engine *permissions.Engine, workspace string, disable
 		validation := permissions.ValidateBashCommand(command, engine.Mode(), workspace)
 		if validation.Blocked {
 			return false, fmt.Sprintf("[shell command skipped: %s]", validation.Reason)
+		}
+		if protectedConfigWrite(engine, validation, command, workspace, workspace) {
+			return false, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", protectedConfigReason)
 		}
 		if engine.Mode() != permissions.ModeBypass &&
 			(validation.Risk == permissions.BashRiskDestructive || validation.NeedsConfirm) {

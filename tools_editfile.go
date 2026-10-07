@@ -78,10 +78,8 @@ func (t *EditFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 	}
 
 	resolved, err := ResolveSandboxedPath(t.workspace, args.Path)
-	if err != nil {
-		if deny, err := t.access.authorize(ctx, t.Name(), rawArgs, resolved, accessWrite); deny != "" || err != nil {
-			return deny, err
-		}
+	if deny, err := t.access.authorizeFileWrite(ctx, t.Name(), rawArgs, t.workspace, resolved, err); deny != "" || err != nil {
+		return deny, err
 	}
 
 	data, err := os.ReadFile(resolved)

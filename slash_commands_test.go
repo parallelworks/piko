@@ -636,7 +636,6 @@ func TestHandlePermissionsListAddRemove(t *testing.T) {
 		t.Fatalf("list missing the startup rule or its source:\n%s", out)
 	}
 
-	// The default scope is the workspace's local file.
 	if out, err = handlePermissions(t.Context(), agent, "add Bash(go test:*)"); err != nil {
 		t.Fatal(err)
 	}

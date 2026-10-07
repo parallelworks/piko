@@ -848,7 +848,7 @@ func (m FSModel) confirmSelection() (tea.Model, tea.Cmd) {
 		m.addNotice(decision, plainStyle)
 	case confirmAllowRules:
 		rules := confirmRulesTyped(m.confirm.rules.Value())
-		suffix := "(rules saved for this workspace)"
+		suffix := "(rules saved for this repository)"
 		if len(rules) == 0 {
 			suffix = ""
 		} else if err := permissions.CheckRulesForCommand(rules, m.confirm.command); err != nil {

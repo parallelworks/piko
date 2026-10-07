@@ -3904,9 +3904,7 @@ func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx c
 		}
 		select {
 		case r := <-resp:
-			if remember != nil {
-				remember(ctx, command, reason, r)
-			}
+			remember(ctx, command, reason, r)
 			return r.Allowed, r.DenyMessage
 		case <-ctx.Done():
 			return false, "interrupted by user"
@@ -3934,19 +3932,15 @@ func (e AgentStreamEvent) GetStartLine() int    { return e.StartLine }
 func (e AgentStreamEvent) GetInterrupted() bool { return e.Interrupted }
 
 func (a *Agent) applyConfirmAnswer(ctx context.Context, command, reason string, r tui.ConfirmResult) {
-	if !r.Allowed {
-		return
-	}
-	if r.AllowDir {
+	if r.Allowed && r.AllowDir {
 		a.ApprovePathsFromCommand(command, reason)
 	}
-	if len(r.AllowRules) > 0 {
-		a.approveRules(ctx, command, reason, r.AllowRules)
-	}
+	a.approveRules(ctx, command, reason, r)
 }
 
-func (a *Agent) approveRules(ctx context.Context, command, reason string, rules []string) {
-	if !permissions.RuleConfirmReason(reason) {
+func (a *Agent) approveRules(ctx context.Context, command, reason string, r tui.ConfirmResult) {
+	rules := r.AllowRules
+	if !r.Allowed || len(rules) == 0 || !permissions.RuleConfirmReason(reason) {
 		return
 	}
 	root := a.subagentRoot()

@@ -302,9 +302,9 @@ type PlanRequestMsg struct {
 // ConfirmResult holds the user's decision from a permission prompt.
 type ConfirmResult struct {
 	Allowed     bool
-	AllowDir    bool     // true = whitelist this directory for the session
-	AllowRules  []string // allow rules to save for this workspace
-	DenyMessage string   // optional message from user explaining why denied
+	AllowDir    bool // true = whitelist this directory for the session
+	AllowRules  []string
+	DenyMessage string // optional message from user explaining why denied
 }
 
 // ConfirmRequestMsg is sent when a dangerous command needs confirmation.

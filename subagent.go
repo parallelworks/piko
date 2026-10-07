@@ -1455,9 +1455,7 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 				}
 				approver.ApprovePathsFromCommand(command, reason)
 			}
-			if r.Allowed && len(r.AllowRules) > 0 {
-				child.approveRules(childCtx, command, reason, r.AllowRules)
-			}
+			child.approveRules(childCtx, command, reason, r)
 			return r.Allowed, r.DenyMessage
 		case <-childCtx.Done():
 			return false, "interrupted by user"

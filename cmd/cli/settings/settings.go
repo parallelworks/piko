@@ -42,7 +42,7 @@ type CodeSettings struct {
 	// empty leaves the provider default.
 	Effort         string `json:"effort,omitempty"`
 	PermissionMode string `json:"permissionMode,omitempty"`
-	// Permissions mirrors Claude Code's settings block; deny and ask are later fields here.
+	// Permissions is the permissions block; only Allow is enforced.
 	Permissions *PermissionSettings `json:"permissions,omitempty"`
 	// LegacyAllowedTools is the pre-permissions key; user-file loads fold it into Permissions.Allow.
 	LegacyAllowedTools []string `json:"allowedTools,omitempty"`

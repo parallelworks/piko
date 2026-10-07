@@ -53,6 +53,7 @@ func TestDecideNonMutatingBash(t *testing.T) {
 		"env pnpm run deploy",
 		"find . -name '*.go' -delete",
 		"find . -type f -exec rm {} +",
+		"yq -i .a=1 cfg.yaml",
 	}
 
 	mutations := []string{

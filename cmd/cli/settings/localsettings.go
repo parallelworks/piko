@@ -6,9 +6,7 @@ import (
 	"strings"
 )
 
-// localSettingsRoot is the repository root, through a linked worktree to the
-// main checkout, as Claude Code keeps .claude/settings.local.json; outside git
-// it is the workspace.
+// localSettingsRoot is the repository root (the main checkout for a linked worktree), or the workspace outside git.
 func localSettingsRoot(workspace string) string {
 	for dir := workspace; ; {
 		gitPath := filepath.Join(dir, ".git")
@@ -26,8 +24,7 @@ func localSettingsRoot(workspace string) string {
 	}
 }
 
-// A .git file is followed only when its gitdir sits in the worktrees list of a
-// non-bare repository, so a stray one cannot aim the file elsewhere.
+// A .git file is followed only when its gitdir sits in a non-bare repository's worktrees list, so a stray one cannot aim the file elsewhere.
 func mainCheckout(dir, gitFile string) string {
 	data, err := os.ReadFile(gitFile)
 	if err != nil {
@@ -59,8 +56,7 @@ func mainCheckout(dir, gitFile string) string {
 	return filepath.Dir(commonDir)
 }
 
-// settingsBoundary is the directory a workspace settings path must resolve
-// within; the local file and its directory answer to the root they live under.
+// settingsBoundary is where a workspace settings path must resolve; the local file and its directory answer to the root they live under.
 func settingsBoundary(workspace, path string) string {
 	local := ProjectSettingsPath(workspace, localSettingsFileName)
 	if path == local || path == filepath.Dir(local) {

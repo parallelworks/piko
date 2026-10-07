@@ -529,7 +529,6 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 		return f
 	}
 
-	// Creates the file and its directory.
 	if err := updateAllowRulesAt(ws, path, addRule("Bash(git status:*)")); err != nil {
 		t.Fatal(err)
 	}

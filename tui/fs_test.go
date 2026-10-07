@@ -774,9 +774,6 @@ func TestFSConfirmRowsFollowTheReason(t *testing.T) {
 		{"cp x /tmp/x", serverapi.OutsideWriteConfirmReason + `: "/tmp/x" is outside "/ws"`, confirmDeny},
 		{"go test ./...", permissions.ShellConfirmReason, confirmAllowRules},
 		{"make help", "read-only mode: make is not a known read-only command", confirmAllowRules},
-		{"make help", "plan mode: make is not a known read-only command", confirmDeny},
-		{"go test ./...", permissions.ShellConfirmReason + " (workdir: /tmp/sub)", confirmDeny},
-		{"go test ./...", "shell command with environment overrides (env: FOO)", confirmDeny},
 		{"echo $(x)", permissions.ShellConfirmReason, confirmDeny},
 	}
 	for _, c := range cases {

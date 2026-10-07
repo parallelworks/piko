@@ -111,25 +111,13 @@ func (a *Allowlist) Rules() []Rule {
 	return out
 }
 
-// Add parses and appends entries at runtime, skipping unparsable or duplicate
-// ones so a repeated skill can't grow the list without bound. Safe for
-// concurrent use with Matches.
-func (a *Allowlist) Add(raw []string) {
-	a.add(raw, false)
-}
-
-// AddScoped is Add that keeps only narrowly-scoped entries, so a skill grant
-// can pre-approve concrete commands but never the whole shell. See narrowScope.
+// Narrow entries only, added once, so a skill grant never widens to the whole shell or grows the list.
 func (a *Allowlist) AddScoped(raw []string) {
-	a.add(raw, true)
-}
-
-func (a *Allowlist) add(raw []string, scopedOnly bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	for _, s := range raw {
 		e, err := ParseEntry(s)
-		if err != nil || scopedOnly && !e.narrowScope() {
+		if err != nil || !e.narrowScope() {
 			continue
 		}
 		if a.entrySet == nil {
@@ -147,10 +135,7 @@ func (a *Allowlist) add(raw []string, scopedOnly bool) {
 	}
 }
 
-// shellInterpreters run arbitrary code from their arguments, so granting one
-// (e.g. Bash(bash:*)) is equivalent to granting the whole shell. Matched on
-// the version-stripped basename, so /bin/bash and python3.12 count too. find
-// runs whatever -exec names, like xargs.
+// Each runs arbitrary code from its arguments (find via -exec); matched on the version-stripped basename.
 var shellInterpreters = map[string]bool{
 	"bash": true, "sh": true, "zsh": true, "dash": true, "ksh": true, "fish": true,
 	"csh": true, "tcsh": true, "env": true, "eval": true, "exec": true, "source": true,
@@ -318,9 +303,7 @@ func commandString(tool string, args json.RawMessage) string {
 	return extractPath(args)
 }
 
-// ":*" suffix, or a trailing " *" that is the only wildcard, matches any
-// arguments for a prefix; "/**" matches a directory and everything under it;
-// otherwise path.Match with exact-equality fallback.
+// ":*" or a lone trailing " *" matches any arguments; "/**" a directory's contents; otherwise path.Match.
 func matchPattern(pattern, value string) bool {
 	value = strings.TrimSpace(value)
 	if prefix, ok := argsPrefix(pattern); ok {
@@ -335,7 +318,7 @@ func matchPattern(pattern, value string) bool {
 	return pattern == value
 }
 
-// Claude Code reads "git log *" as "git log:*", which also matches a bare "git log".
+// "git log *" reads as "git log:*", which also matches a bare "git log".
 func argsPrefix(pattern string) (string, bool) {
 	if prefix, ok := strings.CutSuffix(pattern, ":*"); ok {
 		return prefix, true
