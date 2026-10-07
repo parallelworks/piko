@@ -248,8 +248,13 @@ func TestPlanCommandRefusesFromAChildWindow(t *testing.T) {
 			if cmd != nil || len(agent.planArgs) != 0 || len(childAgent.planArgs) != 0 {
 				t.Error("/plan from a child window asked the session anyway")
 			}
-			if m.cur().turnInFlight() || m.planOpening != "" {
+			if m.cur().turnInFlight() {
 				t.Error("/plan from a child window started work anyway")
+			}
+			// An editor the plan was handed to files it when it exits.
+			m.Update(planEditedMsg{})
+			if len(agent.recordedCommands) != 0 {
+				t.Errorf("/plan from a child window handed the plan to an editor: %q", agent.recordedCommands)
 			}
 			want := []string{"user:" + slashInvocationText("plan", args), "answer:" + planFromChildHint}
 			if got := planRecordShape(m.cur(), 0); !slices.Equal(got, want) {

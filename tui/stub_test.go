@@ -80,7 +80,6 @@ type stubAgent struct {
 	supportedEfforts []string // returned by SupportedEfforts
 	appliedEffort    string   // EffectiveEffort returns this when set
 	effortInactive   bool     // EffectiveEffort reports the configured level as dropped
-	setAllocation    string   // captures the last SetAllocation call
 	providerUsage    bool
 	toolCallingMode  string
 	noTools          bool
@@ -109,7 +108,6 @@ type stubAgent struct {
 	enabled        map[string]bool // captures SetMCPServerEnabled calls
 	mcpPromptCmds  []SlashCommandInfo
 	promptText     string   // returned by ResolveMCPPrompt
-	promptErr      error    // returned by ResolveMCPPrompt
 	promptResolved []string // captures ResolveMCPPrompt invocations as "name|args"
 
 	subagentsByID   map[string]AgentRunner // returned by Subagent
@@ -118,13 +116,13 @@ type stubAgent struct {
 	idleNotified    int                    // NotifyIdle calls
 	username        string                 // returned by Username/FetchUsername
 	turnPrompts     []string               // captures RunTurnStreaming prompts
+	turnCtxs        []context.Context      // captures RunTurnStreaming contexts
 	subModel        string
 	stopped         []string // captures StopSubagent calls
 	stopAllCount    int      // captures StopAllSubagents calls
 	clearedCount    int      // captures ClearSubagents calls
 	directed        []string
 	directDelivered bool
-	directErr       error
 	steered         []string
 	steerDelivered  bool
 	steerErr        error
@@ -169,8 +167,9 @@ func (s *stubAgent) RunShellCommand(_ context.Context, command string) (string, 
 	return "stub-output", nil
 }
 
-func (s *stubAgent) RunTurnStreaming(_ context.Context, prompt string, _ ...ImageAttachment) <-chan any {
+func (s *stubAgent) RunTurnStreaming(ctx context.Context, prompt string, _ ...ImageAttachment) <-chan any {
 	s.turnPrompts = append(s.turnPrompts, prompt)
+	s.turnCtxs = append(s.turnCtxs, ctx)
 	ch := make(chan any)
 	close(ch)
 	return ch
@@ -221,7 +220,7 @@ func (s *stubAgent) EffectiveEffort() (string, bool) {
 	return s.effort, true
 }
 func (s *stubAgent) Allocation() string              { return "" }
-func (s *stubAgent) SetAllocation(a string)          { s.setAllocation = a }
+func (s *stubAgent) SetAllocation(string)            {}
 func (s *stubAgent) UsageStatusLine() string         { return "0 tokens" }
 func (s *stubAgent) UsageTokens() (int64, int64)     { return s.inTok, s.outTok }
 func (s *stubAgent) SaveModelPreference(string)      {}
@@ -351,7 +350,7 @@ func (s *stubAgent) SetMCPServerEnabled(_ context.Context, name string, enabled 
 func (s *stubAgent) MCPPromptCommands() []SlashCommandInfo { return s.mcpPromptCmds }
 func (s *stubAgent) ResolveMCPPrompt(_ context.Context, name, args string) (string, error) {
 	s.promptResolved = append(s.promptResolved, name+"|"+args)
-	return s.promptText, s.promptErr
+	return s.promptText, nil
 }
 func (s *stubAgent) Subagent(id string) AgentRunner       { return s.subagentsByID[id] }
 func (s *stubAgent) Subagents() []SubagentInfo            { return s.subagentInfos }
@@ -379,7 +378,7 @@ func (s *stubAgent) StopAllSubagents()                    { s.stopAllCount++ }
 func (s *stubAgent) ClearSubagents(context.Context)       { s.clearedCount++ }
 func (s *stubAgent) DirectSubagent(_ context.Context, id, text string) (bool, error) {
 	s.directed = append(s.directed, id+"|"+text)
-	return s.directDelivered, s.directErr
+	return s.directDelivered, nil
 }
 
 func (s *stubAgent) Steer(_ context.Context, text string) (bool, error) {

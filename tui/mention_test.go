@@ -182,8 +182,8 @@ func TestMentionRunsFollowUpTurnOnIdleChild(t *testing.T) {
 		t.Fatalf("the root ran a turn: %v", root.turnPrompts)
 	}
 	child := m.sessionByID["task-1"]
-	if child.state != stateStreaming || child.cancelTurn == nil {
-		t.Fatalf("child state = %v, want a streaming turn", child.state)
+	if child.cancelTurn == nil {
+		t.Fatal("the child has no turn in flight")
 	}
 	if !transcriptHas(child.items, "take another look at auth.go") {
 		t.Error("the child's transcript is missing the echoed message")
@@ -197,6 +197,8 @@ func TestMentionRunsFollowUpTurnOnIdleChild(t *testing.T) {
 	if n := len(m.inputHistory); n == 0 || m.inputHistory[n-1] != "@task-1 take another look at auth.go" {
 		t.Errorf("input history = %v, want the mention recorded", m.inputHistory)
 	}
+	m.switchSession(1)
+	requireWorking(t, m)
 }
 
 func TestMentionDirectsWorkingChild(t *testing.T) {
@@ -258,8 +260,7 @@ func TestMentionRoutesWhileRootStreams(t *testing.T) {
 	childAgent := &stubAgent{mode: "accept-edits", convHistory: []HistoryItem{{Kind: "user", Text: "task prompt"}}}
 	m, root := mentionModel(t, childAgent, "")
 	m = finishChildTask(t, m)
-	m.state = stateStreaming
-	m.sessions[0].events = make(chan any)
+	m = beginTurn(t, m, "refactor the session store")
 
 	m.textarea.SetValue("@task-1 also check refresh tokens")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -274,9 +275,10 @@ func TestMentionRoutesWhileRootStreams(t *testing.T) {
 	if got := childAgent.turnPrompts; len(got) != 1 || got[0] != "also check refresh tokens" {
 		t.Fatalf("child prompts = %v", got)
 	}
-	if len(root.turnPrompts) != 0 || m.state != stateStreaming {
-		t.Fatalf("root prompts = %v state = %v; the root's turn must be untouched", root.turnPrompts, m.state)
+	if got := root.turnPrompts; len(got) != 1 || got[0] != "refactor the session store" {
+		t.Fatalf("root prompts = %v; the root's turn must be untouched", got)
 	}
+	requireWorking(t, m)
 }
 
 func TestMentionResolvesUniqueAgentType(t *testing.T) {
@@ -430,9 +432,7 @@ func TestInputAgent(t *testing.T) {
 	check("child window, addressing another child", m.sessions[2])
 
 	m.textarea.SetValue("")
-	m.state = stateAskUser
-	m.askSession = rootSessionID
+	u, _ := m.Update(AskUserRequestMsg{Question: "which file?", Response: make(chan AskAnswer, 1)})
+	m = u.(FSModel)
 	check("root question shown over a child window", nil)
-	m.askSession = "task-2"
-	check("child question", m.sessions[2])
 }

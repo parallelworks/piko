@@ -813,9 +813,7 @@ func ruleRowFS(t *testing.T, command string) (FSModel, chan ConfirmResult) {
 	res := make(chan ConfirmResult, 1)
 	model, _ := approvalFS(t).Update(ConfirmRequestMsg{Command: command, Reason: permissions.ShellConfirmReason, Result: res, Done: make(chan struct{})})
 	model, _ = model.(FSModel).Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	m := model.(FSModel)
-	m.confirm.shownAt = time.Now().Add(-time.Second)
-	return m, res
+	return model.(FSModel), res
 }
 
 func TestFSConfirmRuleFieldEditsAndSaves(t *testing.T) {
@@ -930,7 +928,6 @@ func TestFSConfirmSecondRowAnswersItsKind(t *testing.T) {
 			model, _ := m.Update(ConfirmRequestMsg{Command: c.command, Reason: c.reason, Result: res, Done: make(chan struct{})})
 			model, _ = model.(FSModel).Update(tea.KeyPressMsg{Code: tea.KeyDown})
 			m = model.(FSModel)
-			m.confirm.shownAt = time.Now().Add(-time.Second)
 			m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 			select {
 			case got := <-res:
@@ -2497,8 +2494,8 @@ func fsKey(t *testing.T, m FSModel, k tea.KeyPressMsg) FSModel {
 // feeds the switch's result back into Update.
 func completeSessionSwitch(t *testing.T, m FSModel, cmd tea.Cmd) FSModel {
 	t.Helper()
-	if m.state != stateSwitchingSession {
-		t.Fatalf("state = %v, want stateSwitchingSession", m.state)
+	if !strings.Contains(footerText(m), "Switching session...") {
+		t.Fatalf("the session switch is not running; footer:\n%s", footerText(m))
 	}
 	if cmd == nil {
 		t.Fatal("the session switch returned no command")
@@ -4051,11 +4048,9 @@ func TestFSSubagentConfirmShowsOutOfBand(t *testing.T) {
 		t.Fatalf("out-of-band child confirm auto-answered: %+v", r)
 	default:
 	}
-	if m.state != stateConfirm {
-		t.Fatalf("state = %v, want confirm dialog", m.state)
-	}
-	if m.confirm.agent != "audit" {
-		t.Errorf("confirmAgent = %q, want the child's name", m.confirm.agent)
+	requireConfirm(t, m, "rm -rf build")
+	if got := promptField(m, "Agent"); got != "audit" {
+		t.Errorf("confirm agent = %q, want the child's name", got)
 	}
 	if m.activeID() != rootSessionID {
 		t.Errorf("active session = %q, want the view to stay put (no yank into the child)", m.activeID())
@@ -4090,7 +4085,8 @@ func TestReadNextAgentEventPreservesConfirmSession(t *testing.T) {
 // interrupt must not mark a background child as interrupted. On the transcript
 // a detached child is a launch notice and, later, a finished line, never a block.
 func TestFSBackgroundSubagentLifecycle(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-8": &stubAgent{mode: "accept-edits"}}}})
+	root := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-8": &stubAgent{mode: "accept-edits"}}}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: root})
 	m = sizedFS(t, m, 80, 24)
 
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-8", Description: "long scan", Background: true})
@@ -4107,11 +4103,11 @@ func TestFSBackgroundSubagentLifecycle(t *testing.T) {
 		t.Fatalf("no launch notice for the background task; transcript:\n%s", rootTranscriptText(m))
 	}
 
-	m.state = stateStreaming
-	m.cur().cancelTurn = func() {}
-	m.sessions[0].events = make(chan any, 1)
-	next, _ = m.interruptTurn()
-	m = next.(FSModel)
+	m = beginTurn(t, m, "keep scanning")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if root.turnCtxs[0].Err() == nil {
+		t.Fatal("ctrl+c did not stop the root turn")
+	}
 	if !s.taskRunning || s.activity == "interrupted" {
 		t.Error("root interrupt wrongly stopped the background child")
 	}
@@ -4278,11 +4274,11 @@ func TestFSConfirmQueueSerializesConcurrentChildren(t *testing.T) {
 	next, _ = m.Update(ConfirmRequestMsg{Command: "make deploy-b", Reason: "shell", Agent: "worker-b", Session: "task-2", Result: respB})
 	m = next.(FSModel)
 
-	if m.confirm.command != "make deploy-a" || m.confirm.agent != "worker-a" {
-		t.Fatalf("dialog shows %q/%q, want the FIRST child's request kept on screen", m.confirm.command, m.confirm.agent)
+	if command, agent := promptField(m, "Command"), promptField(m, "Agent"); command != "make deploy-a" || agent != "worker-a" {
+		t.Fatalf("dialog shows %q/%q, want the FIRST child's request kept on screen", command, agent)
 	}
-	if len(m.confirmQueue) != 1 {
-		t.Fatalf("confirmQueue len = %d, want 1", len(m.confirmQueue))
+	if n := waitingRequests(m); n != 1 {
+		t.Fatalf("requests waiting = %d, want 1", n)
 	}
 	select {
 	case r := <-respA:
@@ -4305,8 +4301,8 @@ func TestFSConfirmQueueSerializesConcurrentChildren(t *testing.T) {
 	default:
 		t.Fatal("approving did not answer the first confirm")
 	}
-	if m.state != stateConfirm || m.confirm.command != "make deploy-b" || m.confirm.agent != "worker-b" {
-		t.Fatalf("after answering, dialog = %v %q/%q, want the queued child's request replayed", m.state, m.confirm.command, m.confirm.agent)
+	if command, agent := promptField(m, "Command"), promptField(m, "Agent"); command != "make deploy-b" || agent != "worker-b" {
+		t.Fatalf("after answering, dialog = %q/%q, want the queued child's request replayed", command, agent)
 	}
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = next.(FSModel)
@@ -4318,8 +4314,8 @@ func TestFSConfirmQueueSerializesConcurrentChildren(t *testing.T) {
 	default:
 		t.Fatal("esc did not answer the replayed confirm")
 	}
-	if len(m.confirmQueue) != 0 {
-		t.Errorf("confirmQueue not drained: %d left", len(m.confirmQueue))
+	if command := promptField(m, "Command"); command != "" {
+		t.Errorf("queue not drained: %q still on screen", command)
 	}
 }
 
@@ -4665,17 +4661,15 @@ func TestFSOutOfBandConfirmResolveEndsSpinner(t *testing.T) {
 	resp := make(chan ConfirmResult, 1)
 	next, _ := m.Update(ConfirmRequestMsg{Command: "find . | wc -l", Reason: "shell", Agent: "audit", Session: "task-3", Result: resp})
 	m = next.(FSModel)
-	if m.state != stateConfirm || m.activeID() != rootSessionID {
-		t.Fatalf("confirm not shown in place: state=%v active=%q", m.state, m.activeID())
+	if promptField(m, "Command") != "find . | wc -l" || m.activeID() != rootSessionID {
+		t.Fatalf("confirm not shown in place: active=%q footer:\n%s", m.activeID(), footerText(m))
 	}
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter}) // approve
 	m = next.(FSModel)
 	if r := <-resp; !r.Allowed {
 		t.Fatal("approve did not allow the command")
 	}
-	if m.state != stateReady {
-		t.Fatalf("state = %v after out-of-band approve, want ready (stuck spinner regression)", m.state)
-	}
+	requireIdle(t, m)
 
 	// Denying an out-of-band confirm returns to the composer the same way.
 	respDeny := make(chan ConfirmResult, 1)
@@ -4686,23 +4680,19 @@ func TestFSOutOfBandConfirmResolveEndsSpinner(t *testing.T) {
 	if r := <-respDeny; r.Allowed {
 		t.Fatal("esc did not deny the out-of-band confirm")
 	}
-	if m.state != stateReady {
-		t.Fatalf("state = %v after out-of-band deny, want ready", m.state)
-	}
+	requireIdle(t, m)
 
 	// The same prompt during a live turn still returns to the running turn.
-	m.cur().events = make(chan any, 1)
+	m = beginTurn(t, m, "clean up")
 	resp2 := make(chan ConfirmResult, 1)
-	m.confirm.ch = resp2
-	m.state = stateConfirm
+	next, _ = m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Session: rootSessionID, Result: resp2})
+	m = next.(FSModel)
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape}) // deny
 	m = next.(FSModel)
 	if r := <-resp2; r.Allowed {
 		t.Fatal("esc did not deny")
 	}
-	if m.state != stateToolExec {
-		t.Fatalf("state = %v after in-band deny, want the live turn's tool-exec", m.state)
-	}
+	requireWorking(t, m)
 }
 
 // A wake that cannot run yet (modal open over the root's window) must re-arm
@@ -4712,7 +4702,9 @@ func TestFSAutoWakeRearmsInsteadOfDropping(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 
-	m.state = stateConfirm
+	resp := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "make deploy", Reason: "shell", Agent: "worker", Session: "task-1", Result: resp})
+	m = next.(FSModel)
 	next, cmd := m.Update(autoWakeMsg{gen: m.autoWakeGen})
 	m = next.(FSModel)
 	if m.sessions[0].cancelTurn != nil {
@@ -4722,7 +4714,7 @@ func TestFSAutoWakeRearmsInsteadOfDropping(t *testing.T) {
 		t.Fatal("blocked wake did not re-arm")
 	}
 
-	m.state = stateReady
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
 	m = next.(FSModel)
 	if m.sessions[0].cancelTurn == nil {
@@ -4743,21 +4735,27 @@ func TestFSAutoWakeFiresWhileViewingChild(t *testing.T) {
 	m.switchSession(1)
 
 	m.textarea.SetValue("half-typed note to the child")
-	next, _ := m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	next, cmd := m.Update(autoWakeMsg{gen: m.autoWakeGen})
 	m = next.(FSModel)
 	root := m.sessions[0]
-	if root.cancelTurn == nil || root.state != stateStreaming || root.activity != "continuing on subagent results" {
-		t.Fatalf("background continuation not started while viewing child: cancel=%v state=%v activity=%q", root.cancelTurn, root.state, root.activity)
+	if root.cancelTurn == nil || root.activity != "continuing on subagent results" {
+		t.Fatalf("background continuation not started while viewing child: cancel=%v activity=%q", root.cancelTurn != nil, root.activity)
 	}
-	if m.activeID() != "task-1" || m.state != stateReady {
-		t.Fatalf("child view disturbed: active=%q state=%v", m.activeID(), m.state)
+	if m.activeID() != "task-1" || strings.Contains(statusRow(m), ": stop") || !strings.Contains(footerText(m), "half-typed note to the child") {
+		t.Fatalf("child view disturbed: active=%q footer:\n%s", m.activeID(), footerText(m))
 	}
+	m = deliverStart(t, m, cmd)
+	m.switchSession(0)
+	requireWorking(t, m)
+	m.switchSession(1)
 
 	// A draft on the root composer defers the wake until it clears.
-	root.cancelTurn = nil
-	root.state = stateReady
-	root.draft = "root draft in progress"
-	next, cmd := m.Update(autoWakeMsg{gen: m.autoWakeGen})
+	next, _ = m.Update(agentTurnDoneMsg{Content: "folded in", Session: rootSessionID})
+	m = next.(FSModel)
+	m.switchSession(0)
+	m.textarea.SetValue("root draft in progress")
+	m.switchSession(1)
+	next, cmd = m.Update(autoWakeMsg{gen: m.autoWakeGen})
 	m = next.(FSModel)
 	if m.sessions[0].cancelTurn != nil {
 		t.Fatal("wake fired over the root's saved draft")
@@ -4772,7 +4770,7 @@ func TestFSAutoWakeFiresWhileViewingChild(t *testing.T) {
 // the switch mutates the root agent's session on a background goroutine, and a
 // turn started here would race it onto an abandoned transcript.
 func TestFSAutoWakeBlockedDuringSessionSwitch(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
+	stub := &stubAgent{mode: "accept-edits", pendingWork: true, sessions: []SessionInfo{{Id: "saved-1", Preview: "earlier work"}}}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
@@ -4780,7 +4778,9 @@ func TestFSAutoWakeBlockedDuringSessionSwitch(t *testing.T) {
 	m.sessionByID["task-1"] = child
 	m.switchSession(1)
 
-	m.state = stateSwitchingSession
+	m = submitFS(t, m, "/resume")
+	next, switching := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
 	next, cmd := m.Update(autoWakeMsg{gen: m.autoWakeGen})
 	m = next.(FSModel)
 	if m.sessions[0].cancelTurn != nil {
@@ -4792,7 +4792,7 @@ func TestFSAutoWakeBlockedDuringSessionSwitch(t *testing.T) {
 
 	// Once the switch completes and the state returns to ready, the re-armed wake
 	// fires.
-	m.state = stateReady
+	m = completeSessionSwitch(t, m, switching)
 	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
 	m = next.(FSModel)
 	if m.sessions[0].cancelTurn == nil {
@@ -4904,32 +4904,30 @@ func TestStopAllSessionsFinalizesAndClearsNonViewed(t *testing.T) {
 // the ROOT (the asker), never cancel the viewed child's turn or discard its
 // queue.
 func TestConfirmCtrlCStopsOwnerNotViewed(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
+	rootAgent, childAgent := &stubAgent{mode: "accept-edits"}, &stubAgent{mode: "accept-edits"}
+	rootAgent.subagentsByID = map[string]AgentRunner{"task-1": childAgent}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: rootAgent})
 	m = sizedFS(t, m, 80, 24)
-	rootCanceled, childCanceled := false, false
-	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
-	child.events = make(chan any, 1)
-	child.cancelTurn = func() { childCanceled = true }
-	child.queued = []string{"keep me"}
+	child := &agentSession{id: "task-1", name: "child", agent: childAgent, fromHistory: true}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
+	m = beginTurn(t, m, "deploy the service")
 	m.switchSession(1) // view the child
-	root := m.sessions[0]
-	root.events = make(chan any, 1)
-	root.cancelTurn = func() { rootCanceled = true }
+	m = beginTurn(t, m, "audit the config")
+	m = submitFS(t, m, "keep me")
 
 	resp := make(chan ConfirmResult, 1)
-	m.state = stateConfirm
-	m.confirm.ch = resp
-	m.confirm.session = rootSessionID // the root's own turn owns this prompt
+	u, _ := m.Update(ConfirmRequestMsg{Command: "make deploy", Reason: "shell", Session: rootSessionID, Result: resp}) // the root's own turn owns this prompt
+	m = u.(FSModel)
+	requireConfirm(t, m, "make deploy")
 
-	u, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	m = u.(FSModel)
 
-	if !rootCanceled {
+	if rootAgent.turnCtxs[0].Err() == nil {
 		t.Error("ctrl+c on a root-owned confirm did not stop the root turn")
 	}
-	if childCanceled {
+	if childAgent.turnCtxs[0].Err() != nil {
 		t.Error("ctrl+c on a root-owned confirm cancelled the viewed child")
 	}
 	if len(child.queued) != 1 {
@@ -4943,17 +4941,17 @@ func TestFSBackgroundSessionConfirmLabeledInPlace(t *testing.T) {
 	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
+	m = beginTurn(t, m, "ship it") // root turn runs in the background
 	m.switchSession(1)
-	m.sessions[0].events = make(chan any, 1) // root turn runs in the background
 
 	resp := make(chan ConfirmResult, 1)
 	next, _ := m.Update(ConfirmRequestMsg{Command: "make deploy", Reason: "shell", Session: rootSessionID, Result: resp})
 	m = next.(FSModel)
-	if m.state != stateConfirm || m.activeID() != "task-1" {
-		t.Fatalf("state=%v active=%q, want the dialog in place over the child view", m.state, m.activeID())
+	if promptField(m, "Command") != "make deploy" || m.activeID() != "task-1" {
+		t.Fatalf("active=%q footer:\n%s\nwant the dialog in place over the child view", m.activeID(), footerText(m))
 	}
-	if m.confirm.agent != "main" {
-		t.Errorf("confirmAgent = %q, want the owning session's name", m.confirm.agent)
+	if got := promptField(m, "Agent"); got != "main" {
+		t.Errorf("confirm agent = %q, want the owning session's name", got)
 	}
 }
 
@@ -5912,6 +5910,7 @@ func TestFSBackgroundTurnDoneBackfillsContent(t *testing.T) {
 // picker, shell exec) is open must queue, not clobber the modal, and must
 // replay from the spinner tick once the footer is free again.
 func TestFSConfirmQueuesBehindOpenModal(t *testing.T) {
+	advance := holdGrace(t)
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
 	m = sizedFS(t, m, 80, 24)
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "bg", Background: true})
@@ -5924,18 +5923,28 @@ func TestFSConfirmQueuesBehindOpenModal(t *testing.T) {
 	if _, ok := m.host.owner().(*settingsSurface); !ok {
 		t.Fatalf("confirm takeover destroyed the open modal: owner = %T", m.host.owner())
 	}
-	if len(m.confirmQueue) != 1 {
-		t.Fatalf("confirm not queued behind the modal: queue = %d", len(m.confirmQueue))
+	select {
+	case r := <-ch:
+		t.Fatalf("confirm not queued behind the modal: answered %+v", r)
+	default:
 	}
 
+	advance(time.Second)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	next, _ = m.Update(m.spinner.Tick())
 	m = next.(FSModel)
-	if m.confirm.ch == nil || m.state != stateConfirm {
-		t.Fatalf("queued confirm not replayed after the modal closed: state = %v", m.state)
+	if promptField(m, "Command") != "rm -rf build" {
+		t.Fatalf("queued confirm not replayed after the modal closed; footer:\n%s", footerText(m))
 	}
-	if len(m.confirmQueue) != 0 {
-		t.Errorf("queue not drained: %d left", len(m.confirmQueue))
+	if n := waitingRequests(m); n != 0 {
+		t.Errorf("queue not drained: %d left", n)
+	}
+	// Shown only now, so its grace holds a keystroke already in flight.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	select {
+	case r := <-ch:
+		t.Fatalf("a keystroke answered the dialog the moment the modal closed: %+v", r)
+	default:
 	}
 }
 
@@ -6193,22 +6202,17 @@ func TestFSTurnDoneKeepsOutOfBandConfirmOpen(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
-	ch := make(chan any, 1)
-	m.cur().events = ch
-	m.cur().cancelTurn = func() {}
-	m.state = stateStreaming
+	m = beginTurn(t, m, "launch both")
 
 	resp := make(chan ConfirmResult, 1)
 	next, _ := m.Update(ConfirmRequestMsg{Command: "WriteFile /tmp/x.txt", Reason: serverapi.OutsideFileConfirmReason, Agent: "child", Session: "task-1", Result: resp})
 	m = next.(FSModel)
-	if m.state != stateConfirm {
-		t.Fatalf("state = %v, want confirm while the root streams", m.state)
-	}
+	requireConfirm(t, m, "/tmp/x.txt")
 
 	next, _ = m.Update(agentTurnDoneMsg{Content: "launched both", Session: rootSessionID})
 	m = next.(FSModel)
-	if m.state != stateConfirm || m.confirm.ch == nil {
-		t.Fatalf("root turn-done tore down the child's dialog: state = %v", m.state)
+	if promptField(m, "Command") != "/tmp/x.txt" {
+		t.Fatalf("root turn-done tore down the child's dialog; footer:\n%s", footerText(m))
 	}
 	select {
 	case r := <-resp:
@@ -6226,9 +6230,7 @@ func TestFSTurnDoneKeepsOutOfBandConfirmOpen(t *testing.T) {
 	default:
 		t.Fatal("answering the surviving dialog delivered nothing")
 	}
-	if m.state != stateReady {
-		t.Fatalf("state after answering = %v, want ready", m.state)
-	}
+	requireIdle(t, m)
 }
 
 // The same survival guarantee when the root turn ERRORS while a child's
@@ -6237,10 +6239,7 @@ func TestFSTurnErrorKeepsOutOfBandConfirmOpen(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
-	ch := make(chan any, 1)
-	m.cur().events = ch
-	m.cur().cancelTurn = func() {}
-	m.state = stateStreaming
+	m = beginTurn(t, m, "launch both")
 
 	resp := make(chan ConfirmResult, 1)
 	next, _ := m.Update(ConfirmRequestMsg{Command: "WriteFile /tmp/x.txt", Reason: serverapi.OutsideFileConfirmReason, Agent: "child", Session: "task-1", Result: resp})
@@ -6248,14 +6247,25 @@ func TestFSTurnErrorKeepsOutOfBandConfirmOpen(t *testing.T) {
 
 	next, _ = m.Update(agentErrorMsg{Err: errors.New("stream cut"), Session: rootSessionID})
 	m = next.(FSModel)
-	if m.state != stateConfirm || m.confirm.ch == nil {
-		t.Fatalf("root turn error tore down the child's dialog: state = %v", m.state)
+	if promptField(m, "Command") != "/tmp/x.txt" {
+		t.Fatalf("root turn error tore down the child's dialog; footer:\n%s", footerText(m))
 	}
 	select {
 	case r := <-resp:
 		t.Fatalf("dialog answered without the user: %+v", r)
 	default:
 	}
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	select {
+	case r := <-resp:
+		if !r.Allowed {
+			t.Fatalf("enter on the default option = %+v, want approve", r)
+		}
+	default:
+		t.Fatal("answering the surviving dialog delivered nothing")
+	}
+	requireIdle(t, m)
 }
 
 // Interrupting a turn restores that session's own last message, not another
@@ -6282,38 +6292,33 @@ func TestInterruptRestoresOwnSessionsLastSent(t *testing.T) {
 func TestAskDefersBehindLiveConfirm(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	root := m.session(rootSessionID)
-	root.events = make(chan any) // a live root turn, so the question isn't dismissed
+	m = beginTurn(t, m, "deploy it") // a live root turn, so the question isn't dismissed
 
 	resp := make(chan ConfirmResult, 1)
-	m.state = stateConfirm
-	m.confirm.ch = resp
-
-	askResp := make(chan AskAnswer, 1)
-	u, _ := m.Update(AskUserRequestMsg{Question: "which?", Response: askResp})
+	u, _ := m.Update(ConfirmRequestMsg{Command: "make deploy", Reason: "shell", Session: rootSessionID, Result: resp})
 	m = u.(FSModel)
 
-	if m.state != stateConfirm {
-		t.Fatalf("state = %d, want the confirm still on screen", m.state)
-	}
+	askResp := make(chan AskAnswer, 1)
+	u, _ = m.Update(AskUserRequestMsg{Question: "which?", Response: askResp})
+	m = u.(FSModel)
+
+	requireConfirm(t, m, "make deploy")
 	select {
 	case <-resp:
 		t.Fatal("the confirm channel was answered (orphaned) instead of left up")
 	default:
 	}
-	if m.pendingAsk == nil {
-		t.Fatal("question was not deferred behind the confirm")
-	}
 
 	// Answering the confirm surfaces the deferred question.
-	m.confirm = activeConfirm{}
-	u, _ = m.nextConfirm()
-	m = u.(FSModel)
-	if m.state != stateAskUser {
-		t.Fatalf("state = %d after the confirm resolved, want the deferred question shown", m.state)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(footerText(m), "which?") {
+		t.Fatalf("the deferred question was not shown after the confirm resolved; footer:\n%s", footerText(m))
 	}
-	if m.pendingAsk != nil {
-		t.Error("pendingAsk not cleared after showing")
+	m = submitFS(t, m, "the first one")
+	u, _ = m.Update(m.spinner.Tick())
+	m = u.(FSModel)
+	if strings.Contains(footerText(m), "which?") {
+		t.Error("the answered question was shown again")
 	}
 }
 
@@ -6365,7 +6370,7 @@ func TestShowConfirmDropsDeadChildRequest(t *testing.T) {
 func TestShowConfirmShowsLiveChildRequest(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateStreaming
+	m = beginTurn(t, m, "fan out")
 	child := &agentSession{id: "task-1", name: "A", agent: &stubAgent{mode: "accept-edits"}, taskRunning: false} // marker cleared, but the turn ctx is live
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
@@ -6374,9 +6379,7 @@ func TestShowConfirmShowsLiveChildRequest(t *testing.T) {
 	u, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf x", Agent: "A", Session: "task-1", Result: resp, Done: make(chan struct{})})
 	m = u.(FSModel)
 
-	if m.state != stateConfirm {
-		t.Fatalf("state = %d, want a live child's confirm shown", m.state)
-	}
+	requireConfirm(t, m, "rm -rf x")
 	select {
 	case <-resp:
 		t.Error("a live child's confirm was auto-denied")
@@ -6389,15 +6392,23 @@ func TestShowConfirmShowsLiveChildRequest(t *testing.T) {
 func TestNextConfirmDrainsViewedQueue(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateReady
-	m.cur().queued = []string{"and also fix the imports"}
-
-	u, _ := m.nextConfirm()
+	m = beginTurn(t, m, "fix the build")
+	m = submitFS(t, m, "and also fix the imports")
+	resp := make(chan ConfirmResult, 1)
+	u, _ := m.Update(ConfirmRequestMsg{Command: "go vet ./...", Reason: "shell", Agent: "audit", Session: "task-1", Result: resp})
 	m = u.(FSModel)
+	u, _ = m.Update(agentTurnDoneMsg{Content: "fixed", Session: rootSessionID})
+	m = u.(FSModel)
+	if len(m.cur().queued) != 1 {
+		t.Fatalf("queued = %v, want the message held behind the dialog", m.cur().queued)
+	}
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	if len(m.cur().queued) != 0 {
 		t.Errorf("a viewed session's queue was not drained once the footer freed: %v", m.cur().queued)
 	}
+	requireWorking(t, m)
 }
 
 // Restoring the turn view after a modal (a subagent confirm answered while the
@@ -6485,18 +6496,25 @@ func TestResetClearsPendingAsk(t *testing.T) {
 func TestAskDefersBehindModal(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.session(rootSessionID).events = make(chan any) // live root turn
-	m.state = stateShellExec                         // a modal owns the footer
+	m = beginTurn(t, m, "pick an auth method") // live root turn
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m.switchSession(1)
+	m = submitFS(t, m, "!make test") // a modal owns the footer
 
 	askResp := make(chan AskAnswer, 1)
 	u, _ := m.Update(AskUserRequestMsg{Question: "which?", Response: askResp})
 	m = u.(FSModel)
 
-	if m.state != stateShellExec {
-		t.Fatalf("state = %d, want the shell modal untouched", m.state)
+	if row := statusRow(m); !strings.HasPrefix(row, "esc: interrupt") {
+		t.Fatalf("status line = %q, want the shell modal untouched", row)
 	}
-	if m.pendingAsk == nil {
-		t.Fatal("question was not deferred behind the modal")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	u, _ = m.Update(m.spinner.Tick())
+	m = u.(FSModel)
+	if !strings.Contains(footerText(m), "which?") {
+		t.Fatalf("question was not deferred behind the modal; footer:\n%s", footerText(m))
 	}
 }
 
@@ -6523,16 +6541,15 @@ func TestAuthResultKeepsLiveConfirm(t *testing.T) {
 // A keystroke already in flight when the dialog swaps in must not answer it;
 // after the grace window the same key works.
 func TestFSConfirmIgnoresInFlightEnter(t *testing.T) {
-	confirmKeyGrace = 350 * time.Millisecond
-	defer func() { confirmKeyGrace = 0 }()
+	advance := holdGrace(t)
 	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 	resp := make(chan ConfirmResult, 1)
 	next, _ := m.Update(ConfirmRequestMsg{Command: "WriteFile /tmp/x.txt", Agent: "child", Session: "task-1", Result: resp})
 	m = next.(FSModel)
-	// Rely on showConfirm's own stamp (grace window is 350ms; the test runs in
-	// microseconds), so dropping that stamp in production makes this test fail.
+	// Rely on showConfirm's own stamp (the held clock hasn't moved since),
+	// so dropping that stamp in production makes this test fail.
 
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
@@ -6541,13 +6558,10 @@ func TestFSConfirmIgnoresInFlightEnter(t *testing.T) {
 		t.Fatalf("in-flight enter answered the dialog: %+v", r)
 	default:
 	}
-	if m.state != stateConfirm {
-		t.Fatalf("state = %v, want the dialog still up", m.state)
-	}
+	requireConfirm(t, m, "WriteFile /tmp/x.txt")
 
-	m.confirm.shownAt = time.Now().Add(-time.Second)
-	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(FSModel)
+	advance(time.Second)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	select {
 	case r := <-resp:
 		if !r.Allowed {
@@ -7028,15 +7042,18 @@ func TestFSQueuedChildInputRunsAfterSwitchAway(t *testing.T) {
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.switchSession(0)
 
-	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	next, cmd := m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
 	m = next.(FSModel)
 	child := m.sessionByID["task-1"]
 	if len(child.queued) != 0 {
 		t.Fatalf("queued input stranded on the background child: %v", child.queued)
 	}
-	if child.cancelTurn == nil || child.state != stateStreaming {
-		t.Fatalf("no turn started for the queued input: state=%v", child.state)
+	m = deliverStart(t, m, cmd)
+	if got := childAgent.turnPrompts; child.cancelTurn == nil || !slices.Equal(got, []string{"also check the tests"}) {
+		t.Fatalf("no turn started for the queued input: prompts=%v", got)
 	}
+	m.switchSession(1)
+	requireWorking(t, m)
 }
 
 func TestFSQueuedSkillInvocationRunsAfterSwitchAway(t *testing.T) {
@@ -7123,23 +7140,34 @@ func TestFSChildInterruptKeepsRootConfirm(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
 	m = next.(FSModel)
+	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
+	m = next.(FSModel)
+	m = beginTurn(t, m, "deploy the service")
 	m.switchSession(1)
-	m.state = stateStreaming
-	m.sessions[0].events = make(chan any)
-	m.cur().events = make(chan any)
+	// The request parks behind an open surface, and another client's turn on the child starts under it.
+	m = submitFS(t, m, "/settings")
+	childStopped := false
+	next, _ = m.Update(TurnStartedMsg{Session: "task-1", Events: make(chan any), Cancel: func() { childStopped = true }})
+	m = next.(FSModel)
 
 	resp := make(chan ConfirmResult, 1)
-	m.confirmQueue = []ConfirmRequestMsg{{Command: "make deploy", Session: rootSessionID, Result: resp}}
-	model, _ := m.interruptTurn()
-	m = model.(FSModel)
+	next, _ = m.Update(ConfirmRequestMsg{Command: "make deploy", Session: rootSessionID, Result: resp})
+	m = next.(FSModel)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if !childStopped {
+		t.Fatal("ctrl+c did not interrupt the viewed child's turn")
+	}
 
 	select {
 	case r := <-resp:
 		t.Fatalf("interrupting the child answered the root's request: %+v", r)
 	default:
 	}
-	if m.state != stateConfirm || m.confirm.session != rootSessionID {
-		t.Fatalf("the root's parked request was not shown: state=%v session=%q", m.state, m.confirm.session)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	next, _ = m.Update(m.spinner.Tick())
+	m = next.(FSModel)
+	if promptField(m, "Command") != "make deploy" || promptField(m, "Agent") != "main" {
+		t.Fatalf("the root's parked request was not shown; footer:\n%s", footerText(m))
 	}
 }
 

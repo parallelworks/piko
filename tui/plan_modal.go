@@ -237,7 +237,7 @@ func (p *planReview) onFeedbackRow() bool { return p.picker.cursor == planFeedba
 
 // inGrace reports whether the pane appeared too recently to be answered — by a
 // key or by a click, both of which may have been aimed at what it covered.
-func (p *planReview) inGrace() bool { return time.Since(p.shownAt) < confirmKeyGrace }
+func (p *planReview) inGrace() bool { return inKeyGrace(p.shownAt) }
 
 // planRowKey maps a digit to the row it selects. Both key paths ask here, so
 // they cannot disagree about how many rows there are to select.
@@ -448,7 +448,7 @@ func (m FSModel) showPlan(msg PlanRequestMsg) (tea.Model, tea.Cmd) {
 		remote:   m.session(rootSessionID).agent.Remote(),
 		response: msg.Response,
 		done:     msg.Done,
-		shownAt:  time.Now(),
+		shownAt:  graceNow(),
 		feedback: newPlanFeedbackInput(),
 	}
 	m.plan.picker.setRows(len(planOptions), func(int) string { return "" })

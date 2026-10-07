@@ -165,7 +165,6 @@ func TestQueuedPromptResolvedElsewhereNeverOpens(t *testing.T) {
 	close(done)
 
 	m.confirmPicker.cursor = 0
-	m.confirm.shownAt = time.Now().Add(-time.Second)
 	model, _ = m.confirmSelection()
 	if m = model.(FSModel); m.state == statePlanApprove {
 		t.Error("the resolved plan opened its pane once the dialog closed")

@@ -1307,7 +1307,7 @@ func (m FSModel) showConfirm(msg ConfirmRequestMsg) (tea.Model, tea.Cmd) {
 	m.state = stateConfirm
 	m.confirm.ch = msg.Result
 	m.confirm.done = msg.Done
-	m.confirm.shownAt = time.Now()
+	m.confirm.shownAt = graceNow()
 	m.confirmPicker = picker{}
 	m.confirm.command = sanitizePanelText(msg.Command)
 	m.confirm.reason = sanitizePanelText(msg.Reason)

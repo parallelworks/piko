@@ -96,8 +96,6 @@ func planFSWith(t *testing.T, agent *stubAgent) (FSModel, chan PlanDecision, str
 	if next.state != statePlanApprove {
 		t.Fatalf("state = %v, want statePlanApprove", next.state)
 	}
-	// The keystroke grace is a real-time window; these tests answer immediately.
-	next.plan.shownAt = time.Now().Add(-time.Second)
 	return next, ch, path
 }
 
@@ -284,9 +282,7 @@ func tallPlanFS(t *testing.T) (FSModel, chan PlanDecision) {
 	m.cur().events = make(chan any, 1)
 	ch := make(chan PlanDecision, 1)
 	model, _ := m.Update(PlanRequestMsg{Plan: body.String(), Path: "/plans/p.md", Response: ch})
-	next := model.(FSModel)
-	next.plan.shownAt = time.Now().Add(-time.Second)
-	return next, ch
+	return model.(FSModel), ch
 }
 
 // The reported bug: the wheel moved the option cursor because the state
@@ -759,12 +755,10 @@ func planOptionY(t *testing.T, m FSModel, label string) int {
 // moment ago must wait out the same grace the answer keys do — otherwise it
 // approves a plan the user has not read, clearing the conversation with it.
 func TestPlanClickWaitsOutTheGrace(t *testing.T) {
-	confirmKeyGrace = 350 * time.Millisecond
-	defer func() { confirmKeyGrace = 0 }()
+	advance := holdGrace(t)
 
 	m, ch, _ := planFS(t)
 	m.mouseClicks = true
-	m.plan.shownAt = time.Now()
 	// A row other than the default, so a click that leaves the selection behind
 	// is visible: the user's next Enter would then answer the row they never chose.
 	y := planOptionY(t, m, planOptions[2])
@@ -783,7 +777,7 @@ func TestPlanClickWaitsOutTheGrace(t *testing.T) {
 	default:
 	}
 
-	next.plan.shownAt = time.Now().Add(-time.Second)
+	advance(time.Second)
 	if _, _ = next.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft}); !(<-ch).Approved {
 		t.Error("a click after the grace window did not approve the plan")
 	}
@@ -793,11 +787,9 @@ func TestPlanClickWaitsOutTheGrace(t *testing.T) {
 // Holding everything instead swallowed scrolling and cursor movement, which
 // decide nothing, while letting esc through — and esc rejects the plan.
 func TestPlanGraceHoldsOnlyTheAnswerKeys(t *testing.T) {
-	confirmKeyGrace = 350 * time.Millisecond
-	defer func() { confirmKeyGrace = 0 }()
+	holdGrace(t)
 
 	m, ch, _ := planFS(t)
-	m.plan.shownAt = time.Now()
 
 	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	next := model.(FSModel)
@@ -841,7 +833,6 @@ func TestPlanAnsweredOverAChildWindowActsOnTheRoot(t *testing.T) {
 		if next.state != statePlanApprove || next.activeID() != "task-1" {
 			t.Fatalf("state = %v over window %q, want the pane open over the child", next.state, next.activeID())
 		}
-		next.plan.shownAt = time.Now().Add(-time.Second)
 		return next, ch, child
 	}
 

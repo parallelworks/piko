@@ -782,12 +782,12 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key == "down" || (key == "j" && !editing):
 		m.confirmPicker.moveDown()
 	case key == "enter":
-		if time.Since(m.confirm.shownAt) < confirmKeyGrace {
+		if inKeyGrace(m.confirm.shownAt) {
 			return m, nil
 		}
 		return m.confirmSelection()
 	case key == "esc":
-		if time.Since(m.confirm.shownAt) < confirmKeyGrace {
+		if inKeyGrace(m.confirm.shownAt) {
 			return m, nil
 		}
 		decision := m.confirmDecisionLabel("denied", "", "✗", dimStyle)
@@ -805,6 +805,11 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 // confirmKeyGrace keeps a keystroke already in flight from answering a dialog that just appeared.
 var confirmKeyGrace = 350 * time.Millisecond
+
+// graceNow is the clock the key grace reads, so a test moves time instead of a prompt's stamp.
+var graceNow = time.Now
+
+func inKeyGrace(shownAt time.Time) bool { return graceNow().Sub(shownAt) < confirmKeyGrace }
 
 // confirmDecisionLabel says who decided what on a permission prompt; render it with plainStyle.
 func (m *FSModel) confirmDecisionLabel(verdict, suffix, mark string, markStyle lipgloss.Style) string {
