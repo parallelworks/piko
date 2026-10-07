@@ -36,6 +36,8 @@ func (s RemoteControlStatus) Message(modeName string) string {
 // web app and says where to find it. The machine-wide switches live in
 // /settings.
 func (m FSModel) handleRemoteCommand(args string) (tea.Model, tea.Cmd) {
+	// /rc runs mid-turn, and a notice behind open streaming draws above the rest of the reply.
+	m.finalizeStreamingFor(m.cur())
 	switch strings.ToLower(strings.TrimSpace(args)) {
 	case "", "on":
 		m.agent.SetRemoteControl(true)

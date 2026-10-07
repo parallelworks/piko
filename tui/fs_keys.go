@@ -316,8 +316,14 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		// A viewed child is stateReady while its task runs; its input still waits for the turn.
 		if m.state == stateStreaming || m.state == stateToolExec || (m.state == stateReady && m.cur().turnInFlight()) {
 			// /goal is how the user stops a loop, so it must not queue behind that loop's turn.
-			if cmdName, cmdArgs, ok := SplitSlashInvocation(text); ok && cmdName == "goal" {
-				return m.handleGoalCommand(cmdArgs)
+			// /rc only flips a session-wide switch, so it need not wait either.
+			if cmdName, cmdArgs, ok := SplitSlashInvocation(text); ok {
+				switch cmdName {
+				case "goal":
+					return m.handleGoalCommand(cmdArgs)
+				case "remote-control", "rc":
+					return m.handleRemoteCommand(cmdArgs)
+				}
 			}
 			// Read-only commands touch no session state, so they run mid-turn; a viewed child's
 			// input still queues so it records into that child.
