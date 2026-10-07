@@ -12,10 +12,11 @@ import (
 
 // ceilingExemptRoutes are the mutating routes that deliberately do not answer to
 // the remote permission ceiling, each for a reason recorded at its handler:
-// interrupting only ever stops work, and rename and fork neither run the agent
-// nor destroy anything.
+// interrupting and withdrawing a queued message only ever stop work, and rename
+// and fork neither run the agent nor destroy anything.
 var ceilingExemptRoutes = []string{
 	"POST /v1/sessions/{id}/interrupt",
+	"DELETE /v1/sessions/{id}/queued/{turnId}",
 	"POST /v1/sessions/{id}/rename",
 	"POST /v1/sessions/{id}/fork",
 }

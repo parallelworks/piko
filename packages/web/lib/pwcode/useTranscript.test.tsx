@@ -5,6 +5,7 @@ import type { PwCodeHistoryItem, PwCodeSessionDetail } from './types'
 import {
   type PwCodeSendResult,
   type PwCodeSteerResult,
+  type PwCodeWithdrawResult,
   usePwCodeTranscript,
 } from './useTranscript'
 
@@ -347,5 +348,87 @@ describe('usePwCodeTranscript before the page sees a turn start', () => {
     expect(
       hook.result.current.transcript?.messages.map(m => m.content)
     ).toEqual(['second'])
+  })
+})
+
+describe('usePwCodeTranscript taking back a queued message', () => {
+  function queuedBehindTurn(
+    withdraw: (turnId: string) => Promise<PwCodeWithdrawResult>
+  ) {
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: async () => ({ turnId: 'tn-2' }),
+        withdraw,
+        onEffect: () => {},
+      })
+    )
+    act(() => {
+      hook.result.current.onEvent({ seq: 1, type: 'chunk', content: 'working' })
+    })
+    return hook
+  }
+  const queuedId = (hook: ReturnType<typeof queuedBehindTurn>) =>
+    hook.result.current.transcript?.queued[0]?.id ?? ''
+
+  it('removes it by the turn it was accepted as', async () => {
+    const withdraw = vi.fn(async () => ({}))
+    const hook = queuedBehindTurn(withdraw)
+    await act(async () => {
+      await hook.result.current.sendMessage('second')
+    })
+    const id = queuedId(hook)
+    expect(hook.result.current.canRemoveQueued(id)).toBe(true)
+    let refusal: string | null = 'unset'
+    await act(async () => {
+      refusal = await hook.result.current.removeQueued(id)
+    })
+    expect(refusal).toBeNull()
+    expect(withdraw).toHaveBeenCalledWith('tn-2')
+    expect(hook.result.current.transcript?.queued).toEqual([])
+  })
+
+  it('keeps it when its turn started first, and lets the echo place it', async () => {
+    const hook = queuedBehindTurn(async () => ({
+      error: 'its turn has started',
+    }))
+    await act(async () => {
+      await hook.result.current.sendMessage('second')
+    })
+    const id = queuedId(hook)
+    let refusal: string | null = null
+    await act(async () => {
+      refusal = await hook.result.current.removeQueued(id)
+    })
+    expect(refusal).toBe('its turn has started')
+    act(() => {
+      hook.result.current.onEvent({ seq: 2, type: 'done' })
+      hook.result.current.onEvent({
+        seq: 3,
+        type: 'user_message',
+        content: 'second',
+        turnId: 'tn-2',
+      })
+    })
+    expect(hook.result.current.transcript?.queued).toEqual([])
+    expect(
+      hook.result.current.transcript?.messages.map(m => m.content)
+    ).toContain('second')
+  })
+
+  it('offers nothing to take back for a message that was not queued', async () => {
+    const hook = renderHook(() =>
+      usePwCodeTranscript({
+        detail: idle,
+        send: async () => ({ turnId: 'tn-1' }),
+        withdraw: async () => ({}),
+        onEffect: () => {},
+      })
+    )
+    await act(async () => {
+      await hook.result.current.sendMessage('hello')
+    })
+    const sent = hook.result.current.transcript?.messages[0]?.id ?? ''
+    expect(hook.result.current.canRemoveQueued(sent)).toBe(false)
   })
 })

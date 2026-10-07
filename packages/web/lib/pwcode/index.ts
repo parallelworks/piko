@@ -34,5 +34,6 @@ export {
 export {
   type PwCodeSendResult,
   type PwCodeSteerResult,
+  type PwCodeWithdrawResult,
   usePwCodeTranscript,
 } from './useTranscript'

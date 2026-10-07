@@ -1114,6 +1114,20 @@ func (ls *liveSession) submit(p turnPrompt) (queued bool, err error) {
 	return false, nil
 }
 
+// withdrawQueued drops a queued message before its turn starts, reporting
+// false once it has started (or never was queued), which the caller cannot undo.
+func (ls *liveSession) withdrawQueued(turnId string) bool {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	for i, p := range ls.queued {
+		if p.turnId == turnId {
+			ls.queued = append(ls.queued[:i:i], ls.queued[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
 func (ls *liveSession) cancelScheduled(id string) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()

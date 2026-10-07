@@ -20,6 +20,8 @@ export type PwCodeSendResult =
 
 export type PwCodeSteerResult = { delivered: boolean } | { error: string }
 
+export type PwCodeWithdrawResult = { error?: string }
+
 interface Unechoed {
   text: string
   turnId?: string
@@ -81,6 +83,7 @@ export function usePwCodeTranscript({
   detail,
   send,
   steer,
+  withdraw,
   onEffect,
 }: {
   /** The session shown, so frames from the conversation it cleared are dropped. */
@@ -89,6 +92,8 @@ export function usePwCodeTranscript({
   send: (text: string) => Promise<PwCodeSendResult>
   /** Hands text to the running turn, as typing into a busy terminal does. */
   steer?: (text: string) => Promise<PwCodeSteerResult>
+  /** Takes back a queued message, by the turn it was accepted as. */
+  withdraw?: (turnId: string) => Promise<PwCodeWithdrawResult>
   onEffect: (effect: StreamEffect) => void
 }): {
   transcript: TranscriptState | null
@@ -100,6 +105,10 @@ export function usePwCodeTranscript({
     options?: { steer?: boolean }
   ) => Promise<string | null>
   resolveApproval: (approvalId: string) => void
+  /** Queued messages the daemon has named a turn for can be taken back. */
+  canRemoveQueued: (id: string) => boolean
+  /** Resolves to the refusal, or null once the message is gone. */
+  removeQueued: (id: string) => Promise<string | null>
   /** Where a reconnect resumes from: the last seq applied, read outside render. */
   cursor: () => number
 } {
@@ -119,9 +128,11 @@ export function usePwCodeTranscript({
   const appliedSinceSeed = useRef<PwCodeStreamEvent[]>([])
   const sendRef = useRef(send)
   const steerRef = useRef(steer)
+  const withdrawRef = useRef(withdraw)
   const onEffectRef = useRef(onEffect)
   sendRef.current = send
   steerRef.current = steer
+  withdrawRef.current = withdraw
   onEffectRef.current = onEffect
 
   useEffect(() => {
@@ -275,7 +286,47 @@ export function usePwCodeTranscript({
     [apply]
   )
 
+  const queuedTurn = (id: string) => {
+    const sent = unechoed.current.get(id)
+    const queued = transcriptRef.current?.queued.some(m => m.id === id)
+    return sent && !sent.steered && queued ? sent.turnId : undefined
+  }
+
+  const canRemoveQueued = useCallback(
+    (id: string) => !!withdrawRef.current && !!queuedTurn(id),
+    []
+  )
+
+  const removeQueued = useCallback(
+    async (id: string) => {
+      const turnId = queuedTurn(id)
+      const withdrawFrom = withdrawRef.current
+      if (!turnId || !withdrawFrom) {
+        return null
+      }
+      const result = await withdrawFrom(turnId)
+      if (result.error) {
+        // Its turn started first; the echo brings it into the transcript.
+        return result.error
+      }
+      unechoed.current.delete(id)
+      ownTurnIds.current.delete(turnId)
+      apply(state => dropMessage(state, id))
+      return null
+    },
+    [apply]
+  )
+
   const cursor = useCallback(() => transcriptRef.current?.cursor ?? 0, [])
 
-  return { transcript, sending, onEvent, sendMessage, resolveApproval, cursor }
+  return {
+    transcript,
+    sending,
+    onEvent,
+    sendMessage,
+    resolveApproval,
+    canRemoveQueued,
+    removeQueued,
+    cursor,
+  }
 }

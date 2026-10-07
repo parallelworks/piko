@@ -134,6 +134,11 @@ type sessionIdPath struct {
 	Id string `path:"id"`
 }
 
+type queuedTurnPath struct {
+	Id     string `path:"id"`
+	TurnId string `path:"turnId"`
+}
+
 // The path param is spelled out: huma drops params on an unexported embed.
 type interruptInput struct {
 	Id string `path:"id"`
@@ -313,6 +318,19 @@ func (s *appServer) registerRoutes(api huma.API) {
 			turnId = input.Body.TurnId
 		}
 		ls.interruptTurn(turnId)
+		return &struct{}{}, nil
+	})
+
+	// Outside the remote ceiling like interrupt: withdrawing a message only ever
+	// keeps work from starting.
+	huma.Delete(api, "/v1/sessions/{id}/queued/{turnId}", func(ctx context.Context, input *queuedTurnPath) (*struct{}, error) {
+		ls := s.get(input.Id)
+		if ls == nil {
+			return nil, huma.Error404NotFound("session is not live")
+		}
+		if !ls.withdrawQueued(input.TurnId) {
+			return nil, huma.Error409Conflict("the message is no longer queued: its turn has started")
+		}
 		return &struct{}{}, nil
 	})
 
