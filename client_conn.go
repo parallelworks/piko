@@ -235,6 +235,23 @@ func (c *daemonConn) clear(ctx context.Context, id, client string) (string, erro
 	return out.Id, nil
 }
 
+func (c *daemonConn) rewindCheckpoints(ctx context.Context, id string) ([]serverapi.RewindCheckpoint, error) {
+	var out []serverapi.RewindCheckpoint
+	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/checkpoints", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonConn) rewind(ctx context.Context, id, checkpointID, mode string) (*serverapi.RewindResponse, error) {
+	var out serverapi.RewindResponse
+	request := serverapi.RewindRequest{CheckpointId: checkpointID, Mode: mode}
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/rewind", request, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *daemonConn) compact(ctx context.Context, id, focus string) (*serverapi.CompactResponse, error) {
 	var out serverapi.CompactResponse
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/compact", serverapi.CompactRequest{Focus: focus}, &out); err != nil {

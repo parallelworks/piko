@@ -64,6 +64,7 @@ type Agent struct {
 	usage       *UsageTracker
 	usageParent *usageRecorder
 	sessionId   string
+	checkpoints *checkpointStore
 	// headerMu guards the session header: turns write it from the turn goroutine
 	// while /goal changes it from the UI and its checker.
 	headerMu sync.Mutex
@@ -317,6 +318,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		engine:                 permissions.NewEngine(cfg.Mode, permissions.NewAllowlistRules(cfg.AllowRules)),
 		usage:                  &UsageTracker{sessionID: cfg.SessionId},
 		sessionId:              cfg.SessionId,
+		checkpoints:            newCheckpointStore(cfg.SessionId, cfg.Workspace),
 		compactAt:              cfg.CompactAt,
 		autoCompactWindow:      clampAutoCompactWindow(cfg.AutoCompactWindow),
 		maxTurnTokens:          cfg.MaxTurnTokens,
@@ -427,6 +429,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		SendToMain:        a.sendToMain,
 		Subagent:          a.depth > 0,
 		ShellTasks:        a.shellTasks,
+		Checkpoints:       a.checkpoints,
 		Schedules:         a.schedules,
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
@@ -1688,6 +1691,10 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	a.messagesMu.Lock()
 	turnStart := len(a.messages)
 	a.messagesMu.Unlock()
+	if !continuation && a.depth == 0 {
+		a.checkpoints.begin(userPrompt, turnStart, a.skillRuntime.ActiveRecords())
+		defer a.checkpoints.end()
+	}
 	stageUserMessage := func() {
 		a.messagesMu.Lock()
 		userMsgIndex = len(a.messages)
@@ -3216,6 +3223,7 @@ func (a *Agent) rebuildTools() {
 		SendToMain:        a.sendToMain,
 		Subagent:          a.depth > 0,
 		ShellTasks:        a.shellTasks,
+		Checkpoints:       a.checkpoints,
 		Schedules:         a.schedules,
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
@@ -4279,6 +4287,32 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 
 func (a *Agent) Interacted() bool {
 	return a.interacted.Load()
+}
+
+func (a *Agent) RewindCheckpoints() []tui.RewindCheckpoint {
+	checkpoints := a.checkpoints.list()
+	out := make([]tui.RewindCheckpoint, len(checkpoints))
+	for i, cp := range checkpoints {
+		out[i] = tui.RewindCheckpoint{ID: cp.ID, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: cp.HasChanges}
+	}
+	return out
+}
+
+func (a *Agent) Rewind(_ context.Context, checkpointID string, mode tui.RewindMode) (tui.RewindResult, error) {
+	a.messagesMu.Lock()
+	a.wakeLocked()
+	messages := slices.Clone(a.messages)
+	a.messagesMu.Unlock()
+
+	newMessages, activations, prompt, restored, err := a.checkpoints.rewind(checkpointID, RewindMode(mode), messages)
+	if err != nil {
+		return tui.RewindResult{}, err
+	}
+	if mode == tui.RewindConversation || mode == tui.RewindCodeAndConversation {
+		a.SetMessages(newMessages, activations)
+		PersistCompaction(a.sessionId, dropLeadingSystem(newMessages), "rewind", len(messages), activations)
+	}
+	return tui.RewindResult{Prompt: prompt, FilesRestored: restored, Mode: mode}, nil
 }
 
 // ConversationHistory returns the current conversation as display items, omitting the system message.

@@ -66,8 +66,9 @@ type streamEvent struct {
 	// Usage stats (final chunk only)
 	Usage           *parallelworks.Usage
 	ReasoningTokens int64
-	// Raw Responses output items (terminal event only)
-	ResponsesOutput []any
+	// Raw Responses output items and canonical tool calls (terminal event only)
+	ResponsesOutput    []any
+	CompletedToolCalls []parallelworks.ToolCall
 	// Applied-effort report from the response headers (first event only)
 	AppliedEffort string
 	// Stream completed
@@ -357,6 +358,7 @@ func (a *toolCallAccumulator) Complete() []parallelworks.ToolCall {
 func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), onProgress func()) StreamResult {
 	acc := newToolCallAccumulator()
 	var result StreamResult
+	var completedToolCalls []parallelworks.ToolCall
 	var contentBuf, reasoningBuf bytes.Buffer
 
 	for evt := range ch {
@@ -397,6 +399,9 @@ func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), o
 		if len(evt.ResponsesOutput) > 0 {
 			result.ResponsesOutput = evt.ResponsesOutput
 		}
+		if len(evt.CompletedToolCalls) > 0 {
+			completedToolCalls = evt.CompletedToolCalls
+		}
 		if evt.AppliedEffort != "" {
 			result.AppliedEffort = evt.AppliedEffort
 		}
@@ -405,5 +410,8 @@ func collectStream(ch <-chan streamEvent, onContent, onReasoning func(string), o
 	result.Content = contentBuf.String()
 	result.Reasoning = reasoningBuf.String()
 	result.ToolCalls = acc.Complete()
+	if len(completedToolCalls) > 0 {
+		result.ToolCalls = completedToolCalls
+	}
 	return result
 }

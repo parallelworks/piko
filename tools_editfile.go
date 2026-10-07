@@ -14,9 +14,10 @@ import (
 
 // EditFileTool performs exact string replacement in an existing file.
 type EditFileTool struct {
-	workspace string
-	hooks     *hooks.Engine
-	access    *workspaceAccess
+	workspace   string
+	hooks       *hooks.Engine
+	access      *workspaceAccess
+	checkpoints *checkpointStore
 }
 
 type editFileArgs struct {
@@ -106,6 +107,9 @@ func (t *EditFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (st
 		newContent = strings.Replace(content, args.OldString, args.NewString, 1)
 	}
 
+	if err := t.checkpoints.beforeWrite(resolved); err != nil {
+		return "", fmt.Errorf("checkpoint file: %w", err)
+	}
 	if err := atomicWrite(resolved, []byte(newContent)); err != nil {
 		return "", err
 	}

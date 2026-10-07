@@ -106,6 +106,7 @@ type ToolRegistryConfig struct {
 	SendToMain        func(message string) bool // child-only: enables the SendMessage tool targeting the root session; reports whether it was accepted
 	Subagent          bool                      // child-only: a declined call doesn't tell it to wait for the user
 	ShellTasks        *shellTaskRegistry
+	Checkpoints       *checkpointStore
 	Schedules         *scheduleManager
 }
 
@@ -150,8 +151,8 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		r.register(&KillShellTool{shells: cfg.ShellTasks})
 	}
 	r.register(&ReadFileTool{workspace: cfg.Workspace, access: r.access, skillRuntime: cfg.SkillRuntime})
-	r.register(&WriteFileTool{workspace: cfg.Workspace, access: r.access})
-	r.register(&EditFileTool{workspace: cfg.Workspace, access: r.access})
+	r.register(&WriteFileTool{workspace: cfg.Workspace, access: r.access, checkpoints: cfg.Checkpoints})
+	r.register(&EditFileTool{workspace: cfg.Workspace, access: r.access, checkpoints: cfg.Checkpoints})
 	r.register(&GlobTool{workspace: cfg.Workspace, access: r.access})
 	r.register(&GrepTool{workspace: cfg.Workspace, access: r.access})
 	if cfg.AskUser != nil {

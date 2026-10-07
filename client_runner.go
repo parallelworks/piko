@@ -830,6 +830,31 @@ func (r *ClientRunner) RenameSavedSession(id, name string) error {
 	return r.conn.rename(r.ctx, id, name)
 }
 
+func (r *ClientRunner) RewindCheckpoints() []tui.RewindCheckpoint {
+	checkpoints, err := r.conn.rewindCheckpoints(r.ctx, r.currentSession())
+	if err != nil {
+		return nil
+	}
+	out := make([]tui.RewindCheckpoint, len(checkpoints))
+	for i, cp := range checkpoints {
+		out[i] = tui.RewindCheckpoint{ID: cp.Id, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: cp.HasChanges}
+	}
+	return out
+}
+
+func (r *ClientRunner) Rewind(ctx context.Context, checkpointID string, mode tui.RewindMode) (tui.RewindResult, error) {
+	result, err := r.conn.rewind(ctx, r.currentSession(), checkpointID, string(mode))
+	if err != nil {
+		return tui.RewindResult{}, err
+	}
+	r.mu.Lock()
+	r.history = nil
+	r.mu.Unlock()
+	return tui.RewindResult{
+		Prompt: result.Prompt, FilesRestored: result.FilesRestored, Mode: tui.RewindMode(result.Mode),
+	}, nil
+}
+
 func (r *ClientRunner) ConversationHistory() []tui.HistoryItem {
 	r.mu.Lock()
 	cached := r.history

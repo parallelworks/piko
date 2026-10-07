@@ -14,6 +14,27 @@ import (
 )
 
 // RemoteControlStatus is what /rc reports and /settings toggles.
+type RewindMode string
+
+const (
+	RewindCodeAndConversation RewindMode = "code_and_conversation"
+	RewindConversation        RewindMode = "conversation"
+	RewindCode                RewindMode = "code"
+)
+
+type RewindCheckpoint struct {
+	ID         string
+	Prompt     string
+	CreatedAt  time.Time
+	HasChanges bool
+}
+
+type RewindResult struct {
+	Prompt        string
+	FilesRestored int
+	Mode          RewindMode
+}
+
 type RemoteControlStatus struct {
 	Enabled bool
 	URL     string
@@ -109,6 +130,10 @@ type AgentRunner interface {
 	// on the event feed. GoalStatus backs the marker above the composer.
 	GoalCommand(args string) (string, error)
 	GoalStatus() GoalStatus
+
+	// Rewind support
+	RewindCheckpoints() []RewindCheckpoint
+	Rewind(ctx context.Context, checkpointID string, mode RewindMode) (RewindResult, error)
 
 	// Slash command support
 	HandleSlashCommand(ctx context.Context, name, args string) (string, error)

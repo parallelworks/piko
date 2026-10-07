@@ -104,6 +104,27 @@ func TestAgentChatRequestReasoningEffort(t *testing.T) {
 	}
 }
 
+func TestCollectStreamUsesCompletedToolCallArguments(t *testing.T) {
+	idx := int64(0)
+	callID := "call-1"
+	callType := "function"
+	ch := make(chan streamEvent, 3)
+	ch <- streamEvent{ToolCallDeltas: []parallelworks.ToolCall{{
+		Index: &idx, ID: &callID, Type: &callType,
+		Function: parallelworks.FunctionCall{Name: "ReadFile"},
+	}}}
+	ch <- streamEvent{CompletedToolCalls: []parallelworks.ToolCall{{
+		ID: &callID, Type: &callType,
+		Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{"path":"README.md"}`},
+	}}}
+	ch <- streamEvent{Done: true}
+	close(ch)
+
+	result := collectStream(ch, nil, nil, nil)
+	require.Len(t, result.ToolCalls, 1)
+	require.JSONEq(t, `{"path":"README.md"}`, result.ToolCalls[0].Function.Arguments)
+}
+
 func TestCollectStreamCapturesAppliedEffort(t *testing.T) {
 	ch := make(chan streamEvent, 3)
 	ch <- streamEvent{AppliedEffort: "high"}

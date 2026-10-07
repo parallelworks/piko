@@ -10,12 +10,20 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/internal/env"
 )
 
-// setClipboard is a package var so tests can capture the copied text.
-var setClipboard = tea.SetClipboard
+var (
+	setClipboard   = tea.SetClipboard
+	clipboardWrite = clipboard.WriteAll
+)
+
+type clipboardCopyMsg struct {
+	text string
+	err  error
+}
 
 const wheelStep = 3
 
@@ -241,7 +249,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 		}
-		if m.mouseClicks && e.Mouse().Button == tea.MouseLeft && m.scrolledUp() && e.Mouse().Y == m.vp.Height() {
+		if e.Mouse().Button == tea.MouseLeft && m.scrolledUp() && e.Mouse().Y == m.vp.Height() {
 			pad := m.jumpPillPad()
 			if x := e.Mouse().X; x >= pad && x < pad+lipgloss.Width(jumpPillLabel) {
 				m.follow = true
@@ -344,14 +352,19 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// copySelection uses OSC 52, which reaches the user's terminal over SSH; the note is optimistic.
 func (m *FSModel) copySelection(text string) tea.Cmd {
 	m.selText = text
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	m.copyNote = fmt.Sprintf("copied %d chars", len([]rune(text)))
-	return setClipboard(text)
+	if overSSH() || overWebTerminal() {
+		m.copyNote = fmt.Sprintf("copy requested for %d chars", len([]rune(text)))
+		return setClipboard(text)
+	}
+	m.copyNote = "copying…"
+	return func() tea.Msg {
+		return clipboardCopyMsg{text: text, err: clipboardWrite(text)}
+	}
 }
 
 // screenToCell relies on the transcript filling the top rows, so only YOffset shifts a row.

@@ -124,6 +124,7 @@ type FSModel struct {
 	exitArmed   bool
 	exitArmGen  int
 	clearArmed  bool
+	rewindArmed bool
 	clearArmGen int
 
 	// autoWakeGen coalesces wake-ups: each result re-arms the debounce and only the newest fires.
@@ -327,6 +328,45 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 
+	case clipboardCopyMsg:
+		if msg.err == nil {
+			m.copyNote = fmt.Sprintf("copied %d chars", len([]rune(msg.text)))
+			return m, nil
+		}
+		m.copyNote = fmt.Sprintf("copy requested for %d chars (terminal fallback)", len([]rune(msg.text)))
+		return m, setClipboard(msg.text)
+
+	case rewindIntentMsg:
+		return m, func() tea.Msg {
+			result, err := m.agent.Rewind(m.ctx, msg.checkpoint.ID, msg.mode)
+			return rewindResultMsg{result: result, err: err}
+		}
+
+	case rewindResultMsg:
+		m.textarea.Focus()
+		if msg.err != nil {
+			m.addNotice("Could not rewind: "+msg.err.Error(), errorStyle)
+			m.rebuild()
+			return m, nil
+		}
+		if msg.result.Mode == RewindConversation || msg.result.Mode == RewindCodeAndConversation {
+			m.cur().items = nil
+			m.seedHistory(m.agent.ConversationHistory())
+			m.textarea.SetValue(msg.result.Prompt)
+			m.textarea.MoveToEnd()
+		}
+		notice := "Conversation restored"
+		switch msg.result.Mode {
+		case RewindCode:
+			notice = fmt.Sprintf("Restored code (%d file(s))", msg.result.FilesRestored)
+		case RewindCodeAndConversation:
+			notice = fmt.Sprintf("Conversation and %d file(s) restored", msg.result.FilesRestored)
+		}
+		m.addNotice(notice, dimStyle)
+		m.follow = true
+		m.rebuild()
+		return m, nil
+
 	case tea.PasteMsg:
 		// The composer isn't focused under a surface, so a paste has nowhere to go.
 		if m.host.owner() != nil {
@@ -492,7 +532,15 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.mdDirty = false
 			start := time.Now()
 			m.refreshStreaming()
-			m.rebuild()
+			var target transcriptItem
+			if m.cur().streaming != nil {
+				target = m.cur().streaming
+			} else if m.cur().thinking != nil {
+				target = m.cur().thinking
+			}
+			if target == nil || !m.repaintResizedItem(target) {
+				m.rebuild()
+			}
 			m.mdCost = time.Since(start)
 		}
 		return m, nil
@@ -504,8 +552,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case clearDisarmMsg:
-		if m.clearArmed && msg.gen == m.clearArmGen {
+		if msg.gen == m.clearArmGen {
 			m.clearArmed = false
+			m.rewindArmed = false
 		}
 		return m, nil
 
@@ -1777,6 +1826,45 @@ func (m *FSModel) repaintItem(target transcriptItem) bool {
 	return true
 }
 
+func (m *FSModel) repaintResizedItem(target transcriptItem) bool {
+	if m.searching {
+		return false
+	}
+	idx := slices.Index(m.cur().items, target)
+	if idx < 0 {
+		return false
+	}
+	start, end := -1, -1
+	for i, owner := range m.lineOwner {
+		if owner == idx {
+			if start < 0 {
+				start = i
+			}
+			end = i + 1
+		} else if start >= 0 {
+			break
+		}
+	}
+	if start < 0 {
+		return false
+	}
+	rendered := target.render(m.contentWidth())
+	if len(rendered) == end-start {
+		return m.repaintItem(target)
+	}
+	m.clearSelection()
+	n := len(rendered)
+	m.baseLines = slices.Replace(m.baseLines, start, end, make([]string, n)...)
+	m.plainLines = slices.Replace(m.plainLines, start, end, make([]string, n)...)
+	m.plainFull = slices.Replace(m.plainFull, start, end, make([]string, n)...)
+	m.lineLinks = slices.Replace(m.lineLinks, start, end, make([][]linkSpan, n)...)
+	m.lineOwner = slices.Replace(m.lineOwner, start, end, slices.Repeat([]int{idx}, n)...)
+	m.tailStart += n - (end - start)
+	m.writeContentLines(start, rendered)
+	m.applyOverlays()
+	return true
+}
+
 func (m *FSModel) writeContentLines(start int, rendered []string) {
 	maxW := m.lineW()
 	for i, ln := range rendered {
@@ -2259,6 +2347,15 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			// Sessions are the root's; a child adopting one would append its transcript to it.
 			root := m.sessions[0].agent
 			m.openSurface(newSessionPickerSurface(root, m.workspace, m.banner, root.Model(), scopeCwd))
+			return m, nil
+		case cmdName == "rewind":
+			if m.activeID() != rootSessionID {
+				m.addNotice("Rewind is only available from the main session.", errorStyle)
+				m.rebuild()
+				return m, nil
+			}
+			m.host.open(newRewindSurface(m.agent.RewindCheckpoints()))
+			m.textarea.Blur()
 			return m, nil
 		case cmdName == "mcp" && cmdArgs == "":
 			m.openSurface(newMCPSurface(m.ctx, m.agent))

@@ -14,9 +14,10 @@ import (
 
 // WriteFileTool writes content to a file, creating parent directories as needed.
 type WriteFileTool struct {
-	workspace string
-	hooks     *hooks.Engine
-	access    *workspaceAccess
+	workspace   string
+	hooks       *hooks.Engine
+	access      *workspaceAccess
+	checkpoints *checkpointStore
 }
 
 type writeFileArgs struct {
@@ -70,6 +71,9 @@ func (t *WriteFileTool) Execute(ctx context.Context, rawArgs json.RawMessage) (s
 	}
 
 	_, statErr := os.Stat(resolved)
+	if err := t.checkpoints.beforeWrite(resolved); err != nil {
+		return "", fmt.Errorf("checkpoint file: %w", err)
+	}
 	if err := atomicWrite(resolved, []byte(args.Content)); err != nil {
 		return "", err
 	}

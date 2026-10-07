@@ -102,6 +102,10 @@ type stubAgent struct {
 	slashStarted       chan<- struct{}
 	slashResult        string
 	compactRefuses     bool // CompactConversation returns its message with compacted=false
+	rewindCheckpoints  []RewindCheckpoint
+	rewindResult       RewindResult
+	rewindID           string
+	rewindMode         RewindMode
 
 	mcpServers     []MCPServerInfo
 	reconnected    []string        // captures ReconnectMCPServer calls
@@ -252,13 +256,19 @@ func (s *stubAgent) PlanCommand(args string) (PlanResult, error) {
 	s.planArgs = append(s.planArgs, args)
 	return s.planResult, s.planErr
 }
-func (s *stubAgent) NotifyIdle()               { s.idleNotified++ }
-func (s *stubAgent) AutoScrollEnabled() bool   { return !s.autoScrollDisabled }
-func (s *stubAgent) SetAutoScroll(v bool)      { s.autoScrollDisabled = !v }
-func (s *stubAgent) MouseClicksEnabled() bool  { return s.mouseClicks }
-func (s *stubAgent) SetMouseClicks(v bool)     { s.mouseClicks = v }
-func (s *stubAgent) ReduceMotionEnabled() bool { return s.reduceMotion }
-func (s *stubAgent) SetReduceMotion(v bool)    { s.reduceMotion = v }
+func (s *stubAgent) NotifyIdle()                           { s.idleNotified++ }
+func (s *stubAgent) AutoScrollEnabled() bool               { return !s.autoScrollDisabled }
+func (s *stubAgent) SetAutoScroll(v bool)                  { s.autoScrollDisabled = !v }
+func (s *stubAgent) MouseClicksEnabled() bool              { return s.mouseClicks }
+func (s *stubAgent) SetMouseClicks(v bool)                 { s.mouseClicks = v }
+func (s *stubAgent) ReduceMotionEnabled() bool             { return s.reduceMotion }
+func (s *stubAgent) SetReduceMotion(v bool)                { s.reduceMotion = v }
+func (s *stubAgent) RewindCheckpoints() []RewindCheckpoint { return s.rewindCheckpoints }
+func (s *stubAgent) Rewind(_ context.Context, id string, mode RewindMode) (RewindResult, error) {
+	s.rewindID = id
+	s.rewindMode = mode
+	return s.rewindResult, nil
+}
 func (s *stubAgent) CompactConversation(ctx context.Context, args string) (string, bool, error) {
 	result, err := s.HandleSlashCommand(ctx, "compact", args)
 	return result, err == nil && !s.compactRefuses, err

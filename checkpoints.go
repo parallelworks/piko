@@ -1,0 +1,350 @@
+package code
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"sync"
+	"time"
+
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+const maxCheckpoints = 100
+
+type RewindMode string
+
+const (
+	RewindCodeAndConversation RewindMode = "code_and_conversation"
+	RewindConversation        RewindMode = "conversation"
+	RewindCode                RewindMode = "code"
+)
+
+type rewindCheckpoint struct {
+	ID         string
+	Prompt     string
+	CreatedAt  time.Time
+	HasChanges bool
+}
+
+type checkpointFile struct {
+	Exists bool        `json:"exists"`
+	Mode   fs.FileMode `json:"mode,omitempty"`
+	Blob   string      `json:"blob,omitempty"`
+}
+
+type sessionCheckpoint struct {
+	ID           string                    `json:"id"`
+	Prompt       string                    `json:"prompt"`
+	CreatedAt    time.Time                 `json:"createdAt"`
+	MessageCount int                       `json:"messageCount"`
+	Activations  []SessionSkillActivation  `json:"activations,omitempty"`
+	Files        map[string]checkpointFile `json:"files,omitempty"`
+}
+
+type checkpointStore struct {
+	mu        sync.Mutex
+	sessionID string
+	workspace string
+	activeID  string
+}
+
+func newCheckpointStore(sessionID, workspace string) *checkpointStore {
+	if sessionID == "" {
+		return nil
+	}
+	return &checkpointStore{sessionID: sessionID, workspace: workspace}
+}
+
+func (s *checkpointStore) dir() (string, error) {
+	dir, err := SessionDir()
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, s.sessionID, "checkpoints")
+	if err := os.MkdirAll(filepath.Join(path, "blobs"), 0o700); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+func (s *checkpointStore) load() ([]sessionCheckpoint, error) {
+	dir, err := s.dir()
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "index.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var checkpoints []sessionCheckpoint
+	if err := json.Unmarshal(data, &checkpoints); err != nil {
+		return nil, err
+	}
+	return checkpoints, nil
+}
+
+func (s *checkpointStore) save(checkpoints []sessionCheckpoint) error {
+	dir, err := s.dir()
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(checkpoints)
+	if err != nil {
+		return err
+	}
+	if err := atomicWrite(filepath.Join(dir, "index.json"), data); err != nil {
+		return err
+	}
+	return pruneCheckpointBlobs(filepath.Join(dir, "blobs"), checkpoints)
+}
+
+func pruneCheckpointBlobs(dir string, checkpoints []sessionCheckpoint) error {
+	referenced := map[string]bool{}
+	for _, checkpoint := range checkpoints {
+		for _, file := range checkpoint.Files {
+			if file.Blob != "" {
+				referenced[file.Blob] = true
+			}
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && !referenced[entry.Name()] {
+			if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *checkpointStore) begin(prompt string, messageCount int, activations []SessionSkillActivation) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	checkpoints, err := s.load()
+	if err != nil {
+		return
+	}
+	id := strconv.FormatInt(time.Now().UnixNano(), 10)
+	checkpoints = append(checkpoints, sessionCheckpoint{
+		ID: id, Prompt: prompt, CreatedAt: time.Now(), MessageCount: messageCount,
+		Activations: append([]SessionSkillActivation(nil), activations...), Files: map[string]checkpointFile{},
+	})
+	if len(checkpoints) > maxCheckpoints {
+		checkpoints = checkpoints[len(checkpoints)-maxCheckpoints:]
+	}
+	if s.save(checkpoints) == nil {
+		s.activeID = id
+	}
+}
+
+func (s *checkpointStore) end() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.activeID = ""
+	s.mu.Unlock()
+}
+
+func (s *checkpointStore) beforeWrite(path string) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activeID == "" {
+		return nil
+	}
+	checkpoints, err := s.load()
+	if err != nil {
+		return err
+	}
+	idx := -1
+	for i := range checkpoints {
+		if checkpoints[i].ID == s.activeID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if checkpoints[idx].Files == nil {
+		checkpoints[idx].Files = map[string]checkpointFile{}
+	}
+	if _, ok := checkpoints[idx].Files[path]; ok {
+		return nil
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		checkpoints[idx].Files[path] = checkpointFile{}
+		return s.save(checkpoints)
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	hash := sha256.Sum256(data)
+	blob := hex.EncodeToString(hash[:])
+	dir, err := s.dir()
+	if err != nil {
+		return err
+	}
+	blobPath := filepath.Join(dir, "blobs", blob)
+	if _, err := os.Stat(blobPath); errors.Is(err, os.ErrNotExist) {
+		if err := atomicWrite(blobPath, data); err != nil {
+			return err
+		}
+	}
+	checkpoints[idx].Files[path] = checkpointFile{Exists: true, Mode: info.Mode().Perm(), Blob: blob}
+	return s.save(checkpoints)
+}
+
+func (s *checkpointStore) list() []rewindCheckpoint {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	checkpoints, err := s.load()
+	if err != nil {
+		return nil
+	}
+	out := make([]rewindCheckpoint, 0, len(checkpoints))
+	for i, cp := range slices.Backward(checkpoints) {
+		hasChanges := false
+		for j := i; j < len(checkpoints) && !hasChanges; j++ {
+			hasChanges = len(checkpoints[j].Files) > 0
+		}
+		out = append(out, rewindCheckpoint{ID: cp.ID, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: hasChanges})
+	}
+	return out
+}
+
+func (s *checkpointStore) selected(id string) ([]sessionCheckpoint, int, error) {
+	checkpoints, err := s.load()
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := range checkpoints {
+		if checkpoints[i].ID == id {
+			return checkpoints, i, nil
+		}
+	}
+	return nil, 0, errors.New("checkpoint no longer exists")
+}
+
+func (s *checkpointStore) restoreFiles(checkpoints []sessionCheckpoint, start int) (int, error) {
+	states := map[string]checkpointFile{}
+	for i := start; i < len(checkpoints); i++ {
+		for path, state := range checkpoints[i].Files {
+			if _, ok := states[path]; !ok {
+				states[path] = state
+			}
+		}
+	}
+	paths := make([]string, 0, len(states))
+	for path := range states {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	dir, err := s.dir()
+	if err != nil {
+		return 0, err
+	}
+	restored := 0
+	for _, path := range paths {
+		state := states[path]
+		if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if !state.Exists {
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return restored, err
+			}
+			restored++
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "blobs", state.Blob))
+		if err != nil {
+			return restored, err
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return restored, err
+		}
+		if err := atomicWrite(path, data); err != nil {
+			return restored, err
+		}
+		if state.Mode != 0 {
+			_ = os.Chmod(path, state.Mode)
+		}
+		restored++
+	}
+	return restored, nil
+}
+
+func (s *checkpointStore) rewind(id string, mode RewindMode, messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {
+	if s == nil {
+		return nil, nil, "", 0, errors.New("this session has no checkpoints")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	checkpoints, idx, err := s.selected(id)
+	if err != nil {
+		return nil, nil, "", 0, err
+	}
+	cp := checkpoints[idx]
+	restored := 0
+	if mode == RewindCode || mode == RewindCodeAndConversation {
+		restored, err = s.restoreFiles(checkpoints, idx)
+		if err != nil {
+			return nil, nil, "", restored, err
+		}
+	}
+	if mode == RewindConversation || mode == RewindCodeAndConversation {
+		if cp.MessageCount < 0 || cp.MessageCount > len(messages) {
+			return nil, nil, "", restored, errors.New("checkpoint conversation is no longer available")
+		}
+		messages = append([]parallelworks.ChatMessage(nil), messages[:cp.MessageCount]...)
+		checkpoints = checkpoints[:idx]
+	} else {
+		for i := idx; i < len(checkpoints); i++ {
+			checkpoints[i].Files = map[string]checkpointFile{}
+		}
+	}
+	if err := s.save(checkpoints); err != nil {
+		return nil, nil, "", restored, err
+	}
+	return messages, append([]SessionSkillActivation(nil), cp.Activations...), cp.Prompt, restored, nil
+}

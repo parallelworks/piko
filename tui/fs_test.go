@@ -1141,7 +1141,7 @@ func TestFSStickyHeader(t *testing.T) {
 }
 
 func TestFSJumpToBottom(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	for range 40 {
 		m.cur().items = append(m.cur().items, &noticeItem{text: "filler line", style: lipgloss.NewStyle()})
@@ -1202,9 +1202,9 @@ func TestFSJumpToTop(t *testing.T) {
 
 func TestFSDragSelectCopy(t *testing.T) {
 	var captured string
-	orig := setClipboard
-	setClipboard = func(s string) tea.Cmd { captured = s; return orig(s) }
-	defer func() { setClipboard = orig }()
+	orig := clipboardWrite
+	clipboardWrite = func(s string) error { captured = s; return nil }
+	defer func() { clipboardWrite = orig }()
 
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
@@ -1225,6 +1225,8 @@ func TestFSDragSelectCopy(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("release produced no copy command")
 	}
+	copied, _ := m.Update(cmd())
+	m = copied.(FSModel)
 
 	if captured != "hello" {
 		t.Errorf("copied %q, want %q", captured, "hello")
@@ -1236,9 +1238,9 @@ func TestFSDragSelectCopy(t *testing.T) {
 
 func TestFSInputDragSelectCopy(t *testing.T) {
 	var captured string
-	orig := setClipboard
-	setClipboard = func(s string) tea.Cmd { captured = s; return orig(s) }
-	defer func() { setClipboard = orig }()
+	orig := clipboardWrite
+	clipboardWrite = func(s string) error { captured = s; return nil }
+	defer func() { clipboardWrite = orig }()
 
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
@@ -1266,6 +1268,8 @@ func TestFSInputDragSelectCopy(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("release produced no copy command")
 	}
+	copied, _ := m.Update(cmd())
+	m = copied.(FSModel)
 	if captured != "fix" {
 		t.Errorf("copied %q, want %q", captured, "fix")
 	}
@@ -2042,6 +2046,34 @@ func TestFSSearchCurrentMatchDistinct(t *testing.T) {
 	}
 	if !strings.Contains(content, underlineOn) {
 		t.Error("other matches should be underlined, distinct from the current one")
+	}
+}
+
+type countedTranscriptItem struct{ renders int }
+
+func (i *countedTranscriptItem) render(int) []string {
+	i.renders++
+	return []string{"old transcript row"}
+}
+
+func TestFSStreamingRepaintDoesNotRenderPriorTranscript(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 40, 12)
+	old := &countedTranscriptItem{}
+	m.cur().items = append(m.cur().items, old)
+	m.appendStreamTo(m.cur(), "short")
+	m.refreshStreaming()
+	m.rebuild()
+	before := old.renders
+
+	m.appendStreamTo(m.cur(), strings.Repeat(" growing", 80))
+	next, _ := m.Update(fsBatchTickMsg{})
+	m = next.(FSModel)
+	if old.renders != before {
+		t.Fatalf("streaming repaint re-rendered prior transcript item %d time(s)", old.renders-before)
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), "growing") {
+		t.Fatal("streaming repaint did not update the active message")
 	}
 }
 

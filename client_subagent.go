@@ -2,6 +2,7 @@ package code
 
 import (
 	"context"
+	"errors"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
@@ -35,6 +36,11 @@ func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, _ ...
 	pump.bindTurn(resp.TurnId, c.subId, ch)
 	go r.relayInterrupt(ctx, c.subId, "")
 	return ch
+}
+
+func (c *childRunner) RewindCheckpoints() []tui.RewindCheckpoint { return nil }
+func (c *childRunner) Rewind(context.Context, string, tui.RewindMode) (tui.RewindResult, error) {
+	return tui.RewindResult{}, errors.New("rewind is only available from the main session")
 }
 
 func (c *childRunner) ConversationHistory() []tui.HistoryItem {

@@ -415,7 +415,10 @@ func readResponsesStream(r io.Reader, ch chan<- streamEvent) {
 			}}}
 
 		case "response.completed", "response.incomplete":
-			evt := streamEvent{ResponsesOutput: rawOutputItems(event.Response.Output)}
+			evt := streamEvent{
+				ResponsesOutput:    rawOutputItems(event.Response.Output),
+				CompletedToolCalls: completedResponseToolCalls(event.Response.Output),
+			}
 			if u := event.Response.Usage; u.TotalTokens > 0 {
 				evt.Usage = &parallelworks.Usage{
 					PromptTokens:        u.InputTokens,

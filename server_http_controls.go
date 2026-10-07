@@ -8,6 +8,7 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 type clearInput struct {
@@ -30,6 +31,14 @@ type compactInput struct {
 }
 type compactOutput struct {
 	Body serverapi.CompactResponse
+}
+type rewindInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.RewindRequest
+}
+type rewindOutput struct {
+	Body serverapi.RewindResponse
 }
 type commandInput struct {
 	Id         string `path:"id"`
@@ -153,6 +162,46 @@ type childStopInput struct {
 }
 
 func (s *appServer) registerControlRoutes(api huma.API) {
+	huma.Get(api, "/v1/sessions/{id}/checkpoints", func(ctx context.Context, input *clearInput) (*struct{ Body []serverapi.RewindCheckpoint }, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		checkpoints := ls.agent.RewindCheckpoints()
+		out := make([]serverapi.RewindCheckpoint, len(checkpoints))
+		for i, cp := range checkpoints {
+			out[i] = serverapi.RewindCheckpoint{Id: cp.ID, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: cp.HasChanges}
+		}
+		return &struct{ Body []serverapi.RewindCheckpoint }{Body: out}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/rewind", func(ctx context.Context, input *rewindInput) (*rewindOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := ls.refuseForeignOwner(); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := ls.claimQuietWindow(); err != nil {
+			return nil, huma.Error409Conflict("session is mid-turn; retry once it settles")
+		}
+		defer ls.endFork()
+		result, err := ls.agent.Rewind(ctx, input.Body.CheckpointId, tui.RewindMode(input.Body.Mode))
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if result.Mode == tui.RewindConversation || result.Mode == tui.RewindCodeAndConversation {
+			ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "rewind"})
+		}
+		return &rewindOutput{Body: serverapi.RewindResponse{
+			Prompt: result.Prompt, FilesRestored: result.FilesRestored, Mode: string(result.Mode),
+		}}, nil
+	})
+
 	huma.Post(api, "/v1/sessions/{id}/clear", func(ctx context.Context, input *clearSessionInput) (*clearOutput, error) {
 		newId, _, err := s.clearSession(ctx, input.Id, input.RemoteUser != "", input.Body.Client)
 		if err != nil {

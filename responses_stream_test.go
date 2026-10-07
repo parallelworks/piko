@@ -330,6 +330,19 @@ func TestReadResponsesStream_ToolCallAccumulation(t *testing.T) {
 	assert.Equal(t, "{}", second.Function.Arguments)
 }
 
+func TestReadResponsesStream_CompletedOutputRepairsMissingArgumentDeltas(t *testing.T) {
+	result := collectSSE(t, strings.Join([]string{
+		`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","id":"item_1","call_id":"call_a","name":"ReadFile","arguments":""}}`,
+		``,
+		`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"function_call","id":"item_1","call_id":"call_a","name":"ReadFile","arguments":"{\"path\":\"README.md\"}"}]}}`,
+		``,
+	}, "\n"))
+
+	require.NoError(t, result.Err)
+	require.Len(t, result.ToolCalls, 1)
+	assert.JSONEq(t, `{"path":"README.md"}`, result.ToolCalls[0].Function.Arguments)
+}
+
 func TestReadResponsesStream_CapturesOutputItemsForReplay(t *testing.T) {
 	result := collectSSE(t, strings.Join([]string{
 		`data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"blob"},{"type":"message","id":"msg_1","role":"assistant","status":"completed","content":[{"type":"output_text","text":"hi","annotations":[]}]},{"type":"function_call","id":"fc_1","call_id":"call_1","name":"Bash","arguments":"{}"}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}`,

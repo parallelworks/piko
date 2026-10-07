@@ -18,6 +18,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if !key.Matches(msg, globalKeys.escape) {
 		m.clearArmed = false
+		m.rewindArmed = false
 	}
 	m.copyNote = "" // a transient copy confirmation clears on the next keystroke
 
@@ -252,7 +253,17 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.historyIdx = len(m.inputHistory)
 				m.historyDraft = ""
 				m.clearArmed = false
+				return m, nil
 			}
+			if m.rewindArmed {
+				m.rewindArmed = false
+				m.host.open(newRewindSurface(m.agent.RewindCheckpoints()))
+				m.textarea.Blur()
+				return m, nil
+			}
+			m.rewindArmed = true
+			m.clearArmGen++
+			return m, disarmClearCmd(m.clearArmGen)
 		case phaseTurn:
 			return m.interruptTurn()
 		case phaseShell:
