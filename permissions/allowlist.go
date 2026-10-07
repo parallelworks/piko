@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -33,12 +32,17 @@ type allowEntry struct {
 	source  RuleSource
 }
 
+func (e allowEntry) rule() Rule {
+	return Rule{Raw: e.raw, Source: e.source}
+}
+
 // Allowlist pre-approves specific tool invocations from --allowedTools or
 // settings, so they never prompt. Entries can grow at runtime (skill
 // allowed-tools merge in from the TUI and turn goroutines concurrently).
 type Allowlist struct {
-	mu      sync.RWMutex
-	entries []allowEntry
+	mu       sync.RWMutex
+	entries  []allowEntry
+	entrySet map[Rule]struct{}
 }
 
 func NewAllowlist(raw []string) *Allowlist {
@@ -102,7 +106,7 @@ func (a *Allowlist) Rules() []Rule {
 	defer a.mu.RUnlock()
 	out := make([]Rule, len(a.entries))
 	for i, e := range a.entries {
-		out[i] = Rule{Raw: e.raw, Source: e.source}
+		out[i] = e.rule()
 	}
 	return out
 }
@@ -125,13 +129,21 @@ func (a *Allowlist) add(raw []string, scopedOnly bool) {
 	defer a.mu.Unlock()
 	for _, s := range raw {
 		e, err := ParseEntry(s)
-		if err != nil || slices.Contains(a.entries, e) {
+		if err != nil || scopedOnly && !e.narrowScope() {
 			continue
 		}
-		if scopedOnly && !e.narrowScope() {
+		if a.entrySet == nil {
+			a.entrySet = make(map[Rule]struct{}, len(a.entries)+len(raw))
+			for _, entry := range a.entries {
+				a.entrySet[entry.rule()] = struct{}{}
+			}
+		}
+		key := e.rule()
+		if _, exists := a.entrySet[key]; exists {
 			continue
 		}
 		a.entries = append(a.entries, e)
+		a.entrySet[key] = struct{}{}
 	}
 }
 
@@ -198,6 +210,7 @@ func (a *Allowlist) Reset() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.entries = nil
+	a.entrySet = nil
 }
 
 // Matches reports whether any entry pre-approves this tool invocation. For Bash every sub-command must be individually allowlisted to prevent smuggling via compound commands.

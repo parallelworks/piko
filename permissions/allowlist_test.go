@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 )
@@ -172,6 +173,54 @@ func TestAdd(t *testing.T) {
 	}
 }
 
+func TestAddPreservesSourcesAndOrder(t *testing.T) {
+	rules := []Rule{
+		{Raw: "Bash(git status:*)", Source: SourceUser},
+		{Raw: "ReadFile"},
+		{Raw: "ReadFile"},
+		{Raw: "ReadFile", Source: SourceProject},
+	}
+	a := NewAllowlistRules(rules)
+	a.Add([]string{"ReadFile", "Bash(git status:*)", "  Bash(git status:*)  ", "WriteFile", "broken("})
+	a.Add([]string{"WriteFile", "Bash(git status:*)"})
+	want := append(rules, Rule{Raw: "Bash(git status:*)"}, Rule{Raw: "WriteFile"})
+	if got := a.Rules(); !slices.Equal(got, want) {
+		t.Fatalf("Rules() = %v, want %v", got, want)
+	}
+}
+
+func TestAddAfterReset(t *testing.T) {
+	a := NewAllowlist([]string{"ReadFile"})
+	a.Add([]string{"WriteFile"})
+	a.Reset()
+	if got := a.Entries(); len(got) != 0 {
+		t.Fatalf("Entries() after Reset = %v", got)
+	}
+	if a.Matches("ReadFile", json.RawMessage(`{"path":"a"}`)) || a.Matches("WriteFile", json.RawMessage(`{"path":"a"}`)) {
+		t.Fatal("Reset kept an active rule")
+	}
+	a.Add([]string{"WriteFile", "ReadFile", "WriteFile"})
+	if got := a.Entries(); !slices.Equal(got, []string{"WriteFile", "ReadFile"}) {
+		t.Fatalf("Entries() after re-adding rules = %v", got)
+	}
+	if !a.Matches("ReadFile", json.RawMessage(`{"path":"a"}`)) || !a.Matches("WriteFile", json.RawMessage(`{"path":"a"}`)) {
+		t.Fatal("re-added rules do not match")
+	}
+}
+
+func TestAddCanKeepRulesRejectedByAddScoped(t *testing.T) {
+	var a Allowlist
+	a.AddScoped([]string{"ReadFile", "Bash(bash:*)", "ReadFile(/tmp/**)"})
+	if got := a.Entries(); !slices.Equal(got, []string{"ReadFile(/tmp/**)"}) {
+		t.Fatalf("AddScoped kept unexpected rules: %v", got)
+	}
+	a.Add([]string{"ReadFile", "Bash(bash:*)", "ReadFile(/tmp/**)"})
+	want := []string{"ReadFile(/tmp/**)", "ReadFile", "Bash(bash:*)"}
+	if got := a.Entries(); !slices.Equal(got, want) {
+		t.Fatalf("Add lost previously rejected rules: %v", got)
+	}
+}
+
 func TestAddScopedRejectsUnscopedEntries(t *testing.T) {
 	bash := func(cmd string) json.RawMessage { return json.RawMessage(`{"command":` + jsonStr(cmd) + `}`) }
 	a := &Allowlist{}
@@ -275,6 +324,27 @@ func TestAddConcurrentWithMatches(t *testing.T) {
 		}
 	}()
 	wg.Wait()
+	if got := len(a.Entries()); got != 10001 {
+		t.Fatalf("got %d rules after concurrent additions, want 10001", got)
+	}
+}
+
+func BenchmarkAddRules(b *testing.B) {
+	for _, size := range []int{100, 1000, 10000} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			rules := make([]string, size)
+			for i := range rules {
+				rules[i] = fmt.Sprintf("Bash(cmd%d:*)", i)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				var a Allowlist
+				for _, rule := range rules {
+					a.Add([]string{rule})
+				}
+			}
+		})
+	}
 }
 
 func jsonStr(s string) string {
