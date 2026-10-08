@@ -18,7 +18,15 @@ func (m FSModel) activityView() string {
 	if s.id == rootSessionID && m.sessions[0].agent.GoalStatus().Checking {
 		word = "Checking the goal"
 	}
-	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, len(s.queued))
+	// Under an overlay only ctrl+c reaches a turn, and nothing reaches a child's delegated task.
+	interruptKey := "esc"
+	if m.overlayOpen() {
+		interruptKey = ""
+		if m.cur().phase() == phaseTurn {
+			interruptKey = "ctrl+c"
+		}
+	}
+	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, len(s.queued), interruptKey)
 }
 
 func (m FSModel) shellActivityView() string {

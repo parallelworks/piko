@@ -72,3 +72,13 @@ func TestDoubleEscapeOpensRewind(t *testing.T) {
 		t.Fatalf("second escape opened %T, want rewind surface", m.host.owner())
 	}
 }
+
+// /rewind typed mid-turn waits for the turn, since it replaces the conversation the turn is writing.
+func TestFSRewindWaitsForTheTurn(t *testing.T) {
+	m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits"}), "/rewind")
+	if owner := m.host.owner(); owner != nil {
+		t.Fatalf("owner = %T mid-turn, want /rewind queued", owner)
+	}
+	next, _ := m.Update(agentTurnDoneMsg{Session: rootSessionID, Content: "done", Iterations: 1})
+	requireSurface[*rewindSurface](t, next.(FSModel))
+}

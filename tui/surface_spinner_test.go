@@ -83,15 +83,17 @@ func TestCancelledMCPPromptDropsItsLateResult(t *testing.T) {
 
 // A failed render hands input back, so what queued behind the prompt runs now rather than after some later turn.
 func TestFailedMCPPromptRunsWhatQueuedBehindIt(t *testing.T) {
-	m := beginTurn(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24), "review the parser")
+	m := beginTurn(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", slashResult: "Model set to o:p/next"}}), 80, 24), "review the parser")
 	m = submitFS(t, m, "/mcp__github__pr_review 456")
-	m = submitFS(t, m, "/model")
+	m = submitFS(t, m, "/model o:p/next")
 	next, _ := m.Update(agentTurnDoneMsg{Session: rootSessionID, Content: "done", Iterations: 1})
 	m = next.(FSModel)
 
 	next, _ = m.Update(mcpPromptResultMsg{from: requireSurface[*mcpPromptSpinner](t, m), err: errors.New("boom")})
 	m = next.(FSModel)
-	requireSurface[*modelPickerSurface](t, m)
+	if !transcriptHas(m.cur().items, "Model set to o:p/next") {
+		t.Error("the command queued behind the prompt did not run")
+	}
 	if !transcriptHas(m.cur().items, "Error: boom") {
 		t.Error("the render's error was not shown")
 	}

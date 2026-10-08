@@ -99,7 +99,7 @@ func TestModelPickerSetsTheSessionModel(t *testing.T) {
 	if !res.close || res.push != nil {
 		t.Errorf("result %+v, want the picker closed with nothing after it", res)
 	}
-	if n, ok := res.intent.(noticeMsg); !ok || n.text != "Model: me:openai/gpt-5" {
+	if n, ok := res.intent.(settingMsg); !ok || n.text != "Model: me:openai/gpt-5" {
 		t.Errorf("intent = %#v, want the model notice", res.intent)
 	}
 }
@@ -154,7 +154,7 @@ func TestModelPickerHandsAnOrgModelToTheAllocationPicker(t *testing.T) {
 	if cmd == nil || !a.loading() {
 		t.Errorf("the allocation picker should be fetching: loading %v", a.loading())
 	}
-	if n, ok := res.intent.(noticeMsg); !ok || n.text != "Model: org:OpenAI/gpt-5" {
+	if n, ok := res.intent.(settingMsg); !ok || n.text != "Model: org:OpenAI/gpt-5" {
 		t.Errorf("intent = %#v, want the model notice", res.intent)
 	}
 

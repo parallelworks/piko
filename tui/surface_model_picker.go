@@ -134,7 +134,7 @@ func (p *modelPickerSurface) pick() (surfaceResult, tea.Cmd) {
 	}
 	p.svc.SetModel(selected.ID)
 	p.svc.SaveModelPreference(selected.ID)
-	res := surfaceResult{close: true, intent: noticeMsg{text: "Model: " + selected.ID, style: dimStyle}}
+	res := surfaceResult{close: true, intent: settingMsg{text: "Model: " + selected.ID}}
 	if chats.IsOrgModel(selected.ID) && p.svc.Allocation() == "" {
 		a := newAllocationPickerSurface(p.ctx, p.client, p.svc)
 		res.push = a

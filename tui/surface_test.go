@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 // requireSurface fails the test unless a T owns the footer, and returns it.
@@ -402,5 +405,147 @@ func TestFSSurfaceDropsADragInProgress(t *testing.T) {
 	next, _ := m.Update(asyncTickMsg{})
 	if m = next.(FSModel); m.selecting || m.selShown {
 		t.Error("a transcript drag survived a surface taking the footer")
+	}
+}
+
+func workingFS(t *testing.T, agent *stubAgent) FSModel {
+	t.Helper()
+	return beginTurn(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24), "refactor the parser")
+}
+
+// These overlays open at once over a running turn; the turn and the queue are left alone.
+func TestFSOverlayCommandsOpenMidTurn(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"/model":      "*tui.modelPickerSurface",
+		"/allocation": "*tui.allocationPickerSurface",
+		"/effort":     "*tui.effortSurface",
+		"/settings":   "*tui.settingsSurface",
+		"/mcp":        "*tui.mcpSurface",
+		"/hooks":      "*tui.hooksSurface",
+	} {
+		m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits"}), cmd)
+		if got := fmt.Sprintf("%T", m.host.owner()); got != want {
+			t.Errorf("%s mid-turn: owner = %s, want %s", cmd, got, want)
+		}
+		if q := m.cur().queued; len(q) != 0 {
+			t.Errorf("%s mid-turn queued %v", cmd, q)
+		}
+		requirePhase(t, m, phaseTurn)
+	}
+}
+
+// An open surface keeps the footer, and its own state, through every event of the turn under it.
+func TestFSOpenSurfaceSurvivesAWholeTurn(t *testing.T) {
+	m := workingFS(t, &stubAgent{mode: "accept-edits"})
+	m.catalog.models = []parallelworks.ModelEntry{{ID: "me:openai/gpt-5"}, {ID: "me:anthropic/claude-sonnet-5"}, {ID: "me:zai/glm-5"}}
+	m = submitFS(t, m, "/model")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	picker := requireSurface[*modelPickerSurface](t, m)
+	before := picker.view(m.width, m.host.budget(m.height))
+
+	for _, msg := range []tea.Msg{
+		agentStreamChunkMsg{Content: "Reading the parser.", Session: rootSessionID},
+		agentToolStartMsg{Name: "Read", Args: `{"path":"parser.go"}`, Session: rootSessionID},
+		agentToolEndMsg{Name: "Read", Result: "package parser", Session: rootSessionID},
+		agentStreamChunkMsg{Content: " Done.", Session: rootSessionID},
+		agentTurnDoneMsg{Content: "Reading the parser. Done.", Iterations: 2, Session: rootSessionID},
+	} {
+		next, _ := m.Update(msg)
+		m = next.(FSModel)
+		if got := requireSurface[*modelPickerSurface](t, m); got != picker {
+			t.Fatalf("after %T a different picker owns the footer", msg)
+		}
+		if after := picker.view(m.width, m.host.budget(m.height)); after != before {
+			t.Fatalf("after %T the picker changed:\n%s\nwant:\n%s", msg, after, before)
+		}
+	}
+	requirePhase(t, m, phaseIdle)
+	for _, want := range []string{"Reading the parser.", "Done."} {
+		if !transcriptHas(m.cur().items, want) {
+			t.Errorf("the turn's %q did not reach the transcript behind the picker", want)
+		}
+	}
+}
+
+// A model, effort or allocation picked mid-turn waits for the next turn, and the notice says so.
+func TestFSSettingPickedMidTurnSaysItWaits(t *testing.T) {
+	for name, tc := range map[string]struct {
+		working bool
+		want    string
+	}{
+		"mid-turn": {true, "Model: me:zai/glm-5 (applies to the next turn)"},
+		"idle":     {false, "Model: me:zai/glm-5"},
+	} {
+		agent := &stubAgent{mode: "accept-edits"}
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+		if tc.working {
+			m = beginTurn(t, m, "refactor the parser")
+		}
+		m.catalog.models = []parallelworks.ModelEntry{{ID: "me:zai/glm-5"}}
+		m = fsKey(t, submitFS(t, m, "/model"), tea.KeyPressMsg{Code: tea.KeyEnter})
+		if agent.setModel != "me:zai/glm-5" {
+			t.Errorf("%s: model set = %q, want the pick sent to the session", name, agent.setModel)
+		}
+		if !strings.Contains(ansi.Strip(m.View().Content), tc.want) {
+			t.Errorf("%s: no %q notice", name, tc.want)
+		}
+	}
+}
+
+// ctrl+c under a surface stops the turn behind it and leaves the surface open.
+func TestFSCtrlCUnderASurfaceStopsTheTurnBehindIt(t *testing.T) {
+	m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits"}), "/mcp")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	requireSurface[*mcpSurface](t, m)
+	requirePhase(t, m, phaseIdle)
+	if m.exitArmed {
+		t.Error("the ctrl+c that stopped the turn also armed exit")
+	}
+}
+
+func typeFS(t *testing.T, m FSModel, text string) FSModel {
+	t.Helper()
+	for _, r := range text {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	return m
+}
+
+// The slash palette works mid-turn as it does idle, and picking an overlay opens it over the turn.
+func TestFSPaletteWorksMidTurn(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"},
+		Commands: []SlashCommandInfo{{Name: "model", Description: "pick a model"}}}), 80, 24)
+	m = typeFS(t, beginTurn(t, m, "refactor the parser"), "/mo")
+	if footer := footerText(m); !strings.Contains(footer, "/model  pick a model") {
+		t.Fatalf("no palette mid-turn; footer:\n%s", footer)
+	}
+	if line := ansi.Strip(m.activityView()); !strings.Contains(line, "ctrl+c to interrupt") {
+		t.Errorf("activity line = %q, want ctrl+c, since the palette takes esc", line)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireSurface[*modelPickerSurface](t, m)
+	requirePhase(t, m, phaseTurn)
+}
+
+// The @ picker offers files mid-turn too, so a steering message can name one.
+func TestFSAtPickerWorksMidTurn(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", files: []string{"cmd/parser.go"}}
+	m := typeFS(t, workingFS(t, agent), "check @pars")
+	if !strings.Contains(footerText(m), "cmd/parser.go") {
+		t.Fatalf("no @ picker mid-turn; footer:\n%s", footerText(m))
+	}
+}
+
+// Under a surface nothing stops a child's delegated task, so its activity line names no key.
+func TestFSActivityLineUnderASurfaceNamesNoKeyForAChildsTask(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}, taskRunning: true, started: time.Now()}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID[child.id] = child
+	m.switchSession(1)
+	m = submitFS(t, m, "/mcp")
+	requireSurface[*mcpSurface](t, m)
+	if line := ansi.Strip(m.activityView()); strings.Contains(line, "to interrupt") {
+		t.Errorf("activity line = %q, want no interrupt key", line)
 	}
 }

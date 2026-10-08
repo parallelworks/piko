@@ -3142,32 +3142,27 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 	}
 }
 
-// TestFSSlashCommandQueuesDuringTurn verifies a slash command submitted while
-// the agent is streaming is queued, not executed mid-turn — a /model switch
-// applies to the next turn, not the one in flight (matching Claude Code).
+// A typed /model <name> isn't an overlay, so it queues mid-turn and applies to the next turn.
 func TestFSSlashCommandQueuesDuringTurn(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 
-	// Simulate an active agent turn.
 	ch := make(chan any)
 	m.cur().cancelTurn = func() {}
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 	requirePhase(t, m, phaseTurn)
 
-	// Type "/model" and submit.
-	for _, r := range "/model" {
+	for _, r := range "/model o:p/next" {
 		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = u.(FSModel)
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	// The slash command should stay queued; the turn is undisturbed.
 	requirePhase(t, m, phaseTurn)
-	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model" {
-		t.Errorf("expected /model queued, got %v", m.cur().queued)
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model o:p/next" {
+		t.Errorf("expected /model o:p/next queued, got %v", m.cur().queued)
 	}
 }
 
@@ -3216,10 +3211,9 @@ func TestFSPasteDuringTurn(t *testing.T) {
 	}
 }
 
-// TestFSTurnDoneDrainsQueuedSlashCommand verifies a /model queued during a turn
-// opens the picker once the turn finishes (drainQueue -> submitMessage).
+// A slash command queued mid-turn runs once the turn finishes.
 func TestFSTurnDoneDrainsQueuedSlashCommand(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits"}
+	stub := &stubAgent{mode: "accept-edits", slashResult: "Model set to o:p/next"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 
@@ -3228,21 +3222,21 @@ func TestFSTurnDoneDrainsQueuedSlashCommand(t *testing.T) {
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 
-	// Queue /model mid-turn.
-	for _, r := range "/model" {
+	for _, r := range "/model o:p/next" {
 		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = u.(FSModel)
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model" {
-		t.Fatalf("expected /model queued, got %v", m.cur().queued)
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model o:p/next" {
+		t.Fatalf("expected /model o:p/next queued, got %v", m.cur().queued)
 	}
 
-	// Turn finishes; the queued command should now run and open the picker.
 	done, _ := m.Update(agentTurnDoneMsg{Content: "done", Iterations: 1})
 	m = done.(FSModel)
 
-	requireSurface[*modelPickerSurface](t, m)
+	if !transcriptHas(m.cur().items, "Model set to o:p/next") {
+		t.Error("the queued command did not run when the turn finished")
+	}
 	if len(m.cur().queued) != 0 {
 		t.Errorf("queue not drained: %v", m.cur().queued)
 	}
@@ -3280,53 +3274,6 @@ func TestFSReadOnlyCommandRunsDuringTurn(t *testing.T) {
 	transcript := ansi.Strip(m.View().Content)
 	if !strings.Contains(transcript, "ok") {
 		t.Errorf("expected /cost result in transcript, got:\n%s", transcript)
-	}
-}
-
-// TestFSStateChangeCommandStillQueuedDuringTurn verifies that a state-changing
-// slash command like /model is still queued (not executed) during a turn.
-func TestFSStateChangeCommandStillQueuedDuringTurn(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-
-	ch := make(chan any)
-	m.cur().cancelTurn = func() {}
-	started, _ := m.Update(agentStartedMsg{events: ch})
-	m = started.(FSModel)
-
-	for _, r := range "/model" {
-		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
-		m = u.(FSModel)
-	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-
-	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model" {
-		t.Fatalf("expected /model queued during turn, got %v", m.cur().queued)
-	}
-	requirePhase(t, m, phaseTurn)
-}
-
-// TestFSPlainMessageStillQueuedDuringTurn verifies a plain (non-slash) message
-// submitted during a turn is queued, not sent.
-func TestFSPlainMessageStillQueuedDuringTurn(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-
-	ch := make(chan any)
-	m.cur().cancelTurn = func() {}
-	started, _ := m.Update(agentStartedMsg{events: ch})
-	m = started.(FSModel)
-
-	for _, r := range "hello world" {
-		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
-		m = u.(FSModel)
-	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-
-	if len(m.cur().queued) != 1 || m.cur().queued[0] != "hello world" {
-		t.Fatalf("expected plain message queued, got %v", m.cur().queued)
 	}
 }
 
@@ -3729,6 +3676,26 @@ func TestFSAllocationPickRunsTheDeferredPrompt(t *testing.T) {
 	requirePhase(t, m, phaseTurn)
 	if !strings.Contains(ansi.Strip(m.View().Content), "Allocation: prod") {
 		t.Error("the pick left no allocation notice")
+	}
+}
+
+// A turn started under the allocation picker keeps running; the waiting prompt goes back to the input.
+func TestFSAllocationPickLeavesATurnThatStartedUnderIt(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	u, _ := deferredTurnFS(t, stub, "audit the config loader").Update(prodAllocation)
+	m := u.(FSModel)
+	u, _ = m.Update(TurnStartedMsg{Session: rootSessionID, Events: make(chan any), Cancel: func() {}})
+	u, cmd := u.(FSModel).Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u.(FSModel)
+	collectCmdMsgs(cmd)
+	if len(stub.turnPrompts) != 0 {
+		t.Fatalf("turn prompts = %v, want no second turn over the running one", stub.turnPrompts)
+	}
+	if got := m.textarea.Value(); got != "audit the config loader" {
+		t.Errorf("input = %q, want the waiting prompt back", got)
+	}
+	if !transcriptHas(m.cur().items, "main is still working; wait for its turn to finish.") {
+		t.Error("no notice that main is still working")
 	}
 }
 
@@ -4817,25 +4784,26 @@ func TestFSAutoWakeBlockedDuringSessionSwitch(t *testing.T) {
 	}
 }
 
-// Resuming while the root turn streams must cancel that turn so the background
-// ResumeSession's WaitForTurn returns instead of wedging on the whole turn.
-func TestFSResumeCancelsStreamingRootTurn(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+// A resume cancels a child's running turn, so the switch waits only for the unwind.
+func TestFSResumeCancelsStreamingChildTurn(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
 
 	cancelled := false
-	m.sessions[0].cancelTurn = func() { cancelled = true }
-	m.sessions[0].events = make(chan any, 1)
+	next, _ := m.Update(TurnStartedMsg{Session: "task-1", Events: make(chan any), Cancel: func() { cancelled = true }})
+	m = next.(FSModel)
 
-	next, _ := m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"})
+	next, _ = m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"})
 	m = next.(FSModel)
 	if !cancelled {
-		t.Fatal("resuming did not cancel the outgoing root turn")
+		t.Fatal("resuming did not cancel the child's outgoing turn")
 	}
 	requireSurface[*switchSpinner](t, m)
-	if m.sessions[0].cancelTurn != nil {
-		t.Fatal("the cancelled turn's cancelTurn should be cleared")
+	if child.turnInFlight() {
+		t.Fatal("the cancelled child turn is still in flight")
 	}
 }
 
@@ -4846,7 +4814,6 @@ func TestFSRefusedResumeLeavesEverySessionIdle(t *testing.T) {
 	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
-	m = beginTurn(t, m, "refactor the parser")
 	next, _ := m.Update(TurnStartedMsg{Session: "task-1", Events: make(chan any), Cancel: func() {}})
 	m = next.(FSModel)
 

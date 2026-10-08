@@ -254,16 +254,12 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		if !strings.Contains(*p.Model, "/") {
 			return invalid(problems.ModelInvalid, "invalid model format %q; expected 'owner:provider/model-name'", *p.Model)
 		}
-		allocation := agent.Allocation()
+		allocation := ls.nextAllocation()
 		if p.Allocation != nil {
 			allocation = *p.Allocation
 		}
 		if allocation == "" && chats.IsOrgModel(*p.Model) {
 			return invalid(problems.AllocationRequired, "an allocation is required for org provider models")
-		}
-		agent.SetModel(*p.Model)
-		if p.PersistModel {
-			agent.SaveModelPreference(*p.Model)
 		}
 	}
 	if p.Effort != nil {
@@ -271,16 +267,10 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		if !ok {
 			return invalid(problems.EffortInvalid, "invalid effort %q", *p.Effort)
 		}
-		agent.SetEffort(level)
-		if p.PersistEffort {
-			agent.SaveEffortPreference(level)
-		}
+		p.Effort = &level
 	}
-	if p.Allocation != nil {
-		agent.SetAllocation(*p.Allocation)
-		if p.PersistAllocation {
-			agent.SaveAllocationPreference(*p.Allocation)
-		}
+	if !ls.holdForTurn(p) {
+		ls.applyTurnSettings(p)
 	}
 	if p.SubagentModel != nil {
 		agent.SetSubagentModel(*p.SubagentModel)
@@ -304,6 +294,67 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		agent.SetAttribution(ctx, *p.Attribution)
 	}
 	return nil
+}
+
+// applyTurnSettings sets what every request of a turn reads.
+func (ls *liveSession) applyTurnSettings(p serverapi.SessionSettingsPatch) {
+	agent := ls.agent
+	if p.Model != nil {
+		agent.SetModel(*p.Model)
+		if p.PersistModel {
+			agent.SaveModelPreference(*p.Model)
+		}
+	}
+	if p.Effort != nil {
+		agent.SetEffort(*p.Effort)
+		if p.PersistEffort {
+			agent.SaveEffortPreference(*p.Effort)
+		}
+	}
+	if p.Allocation != nil {
+		agent.SetAllocation(*p.Allocation)
+		if p.PersistAllocation {
+			agent.SaveAllocationPreference(*p.Allocation)
+		}
+	}
+}
+
+// holdForTurn keeps p's model, effort and allocation for the next turn boundary while a turn runs.
+func (ls *liveSession) holdForTurn(p serverapi.SessionSettingsPatch) bool {
+	if p.Model == nil && p.Effort == nil && p.Allocation == nil {
+		return false
+	}
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if !ls.turnActive {
+		return false
+	}
+	held := serverapi.SessionSettingsPatch{}
+	if ls.held != nil {
+		held = *ls.held
+	}
+	if p.Model != nil {
+		held.Model, held.PersistModel = p.Model, p.PersistModel
+	}
+	if p.Effort != nil {
+		held.Effort, held.PersistEffort = p.Effort, p.PersistEffort
+	}
+	if p.Allocation != nil {
+		held.Allocation, held.PersistAllocation = p.Allocation, p.PersistAllocation
+	}
+	ls.held = &held
+	return true
+}
+
+// nextAllocation is the allocation the next turn runs on, counting one held for it.
+func (ls *liveSession) nextAllocation() string {
+	ls.mu.Lock()
+	held := ls.held
+	ls.mu.Unlock()
+	if held != nil && held.Allocation != nil {
+		return *held.Allocation
+	}
+	return ls.agent.Allocation()
 }
 
 // marshalToolParameters renders an MCP tool's JSON-Schema parameters as a

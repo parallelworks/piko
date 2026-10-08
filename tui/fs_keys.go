@@ -321,22 +321,17 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				case "remote-control", "rc":
 					return m.handleRemoteCommand(cmdArgs)
 				}
-			}
-			// Read-only commands touch no session state, so they run mid-turn; a viewed child's
-			// input still queues so it records into that child.
-			if m.cur().phase() != phaseIdle && strings.HasPrefix(text, "/") {
-				parts := strings.SplitN(text[1:], " ", 2)
-				cmdName := parts[0]
-				if readOnlySlashCommands[cmdName] {
-					cmdArgs := ""
-					if len(parts) > 1 {
-						cmdArgs = strings.TrimSpace(parts[1])
-					}
+				// /resume and /rewind replace the conversation, so they wait for the turn.
+				if model, cmd, ok := m.openOverlay(cmdName, cmdArgs); ok {
+					return model, cmd
+				}
+				// A viewed child's read-only command still queues, so it records into that child.
+				if readOnlySlashCommands[cmdName] && m.cur().phase() != phaseIdle {
 					return m.runReadOnlyCommand(cmdName, cmdArgs)
 				}
 			}
-			// Plain text steers the turn in flight at its next boundary; slash and `!` commands
-			// queue, so a mid-turn /model applies to the next turn.
+			// Plain text steers the turn in flight at its next boundary; other slash and `!`
+			// commands queue behind it.
 			if !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
 				return m.steerCurrent(text)
 			}
@@ -349,77 +344,39 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.submitMessage(text)
 	}
 
-	if !m.footerFree() {
+	if !m.composerActive() {
 		return m, nil
 	}
-	switch m.cur().phase() {
-	case phaseIdle:
-		m.showShortcuts = false
-		switch msg.String() {
-		case "up":
-			if m.historyPrev() {
-				return m, nil
-			}
-		case "down":
-			if m.historyNext() {
-				return m, nil
-			}
-			if m.enterAgentList() {
-				return m, nil
-			}
+	m.showShortcuts = false
+	// historyPrev/Next gate on the cursor; gating on empty input jams ↓ after the first ↑.
+	switch msg.String() {
+	case "up":
+		if m.recallQueuedToInput() || m.historyPrev() {
+			return m, nil
 		}
-		m.palettePicker.resetTop()
-		browsing := m.browsingHistory()
-		before := ""
-		if browsing {
-			before = m.textarea.Value()
+	case "down":
+		if m.historyNext() || m.enterAgentList() {
+			return m, nil
 		}
-		var cmd tea.Cmd
-		m.textarea, cmd = m.textarea.Update(msg)
-		if browsing && m.textarea.Value() != before {
-			m.historyIdx = len(m.inputHistory)
-			m.historyDraft = ""
-		}
-		m.absorbDroppedImages()
-		m.refreshCompletions()
-		if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
-			return nm, c
-		}
-		return m, cmd
-	case phaseTurn:
-		// historyPrev/Next gate on the cursor; gating on empty input jams ↓ after the first ↑.
-		switch msg.String() {
-		case "up":
-			if m.recallQueuedToInput() {
-				return m, nil
-			}
-			if m.historyPrev() {
-				return m, nil
-			}
-		case "down":
-			if m.historyNext() {
-				return m, nil
-			}
-			if m.enterAgentList() {
-				return m, nil
-			}
-		}
-		browsing := m.browsingHistory()
-		before := ""
-		if browsing {
-			before = m.textarea.Value()
-		}
-		var cmd tea.Cmd
-		m.textarea, cmd = m.textarea.Update(msg)
-		if browsing && m.textarea.Value() != before {
-			m.historyIdx = len(m.inputHistory)
-			m.historyDraft = ""
-		}
-		m.absorbDroppedImages()
-		return m, cmd
 	}
-
-	return m, nil
+	m.palettePicker.resetTop()
+	browsing := m.browsingHistory()
+	before := ""
+	if browsing {
+		before = m.textarea.Value()
+	}
+	var cmd tea.Cmd
+	m.textarea, cmd = m.textarea.Update(msg)
+	if browsing && m.textarea.Value() != before {
+		m.historyIdx = len(m.inputHistory)
+		m.historyDraft = ""
+	}
+	m.absorbDroppedImages()
+	m.refreshCompletions()
+	if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
+		return nm, c
+	}
+	return m, cmd
 }
 
 func (m FSModel) updateOwner(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -1085,11 +1042,16 @@ func (m FSModel) allocationPicked(name string) (tea.Model, tea.Cmd) {
 		}
 		return m.handBack(nil)
 	}
+	// A turn that started under the picker keeps running, and the prompt goes back to the input.
+	if m.pendingPrompt.text != "" && m.cur().turnInFlight() {
+		m.returnPendingPrompt()
+		m.addNotice(stillWorking(m.cur()), dimStyle)
+	}
 	prompt, images := m.pendingPrompt, m.pendingImages
 	m.pendingPrompt = promptSpec{}
 	m.pendingImages = nil
 	if prompt.text == "" {
-		return m.update(noticeMsg{text: "Allocation: " + name, style: dimStyle})
+		return m.update(settingMsg{text: "Allocation: " + name})
 	}
 	m.addNotice("Allocation: "+name, dimStyle)
 	m.textarea.Blur()
@@ -1113,20 +1075,26 @@ func (m *FSModel) returnPendingPrompt() {
 // resumeSelected leaves the destructive reset to resumeSessionResultMsg, once the claim holds.
 func (m FSModel) resumeSelected(sel SessionInfo) (tea.Model, tea.Cmd) {
 	// Root even with a child viewed: a child adopting a saved session would append to its file.
-	root := m.sessions[0].agent
+	root := m.sessions[0]
+	// A turn can start under an open picker, or run in main behind a child's window.
+	if root.turnInFlight() {
+		m.addNotice(stillWorking(root), dimStyle)
+		m.rebuild()
+		return m.leaveSessionPicker()
+	}
 	// A cheap early refusal (live in another process); the claim in ResumeSession decides.
-	if err := root.CanResumeSession(sel.Id); err != nil {
+	if err := root.agent.CanResumeSession(sel.Id); err != nil {
 		m.addNotice("Failed to resume session: "+err.Error(), errorStyle)
 		m.rebuild()
 		model, cmd := m.leaveSessionPicker()
 		return model, tea.Batch(clearStrayWrites(), cmd)
 	}
-	prevMode := root.PermissionModeString()
-	// The root may stream behind a viewed child; cancelling bounds the switch's wait to the unwind.
+	prevMode := root.agent.PermissionModeString()
+	// Children may still run; cancelling bounds the switch's wait to the unwind.
 	m.cancelOutgoingTurns()
 	s := newSwitchSpinner()
 	m.openSurface(s)
-	return m, s.start(runResumeSessionCmd(m.ctx, root, sel, prevMode, s))
+	return m, s.start(runResumeSessionCmd(m.ctx, root.agent, sel, prevMode, s))
 }
 
 // leaveSessionPicker opens the model picker if none is set: startup opened the resume picker instead.
@@ -1138,15 +1106,15 @@ func (m FSModel) leaveSessionPicker() (tea.Model, tea.Cmd) {
 }
 
 func (m FSModel) paletteActive() bool {
-	return m.footerFree() && m.cur().phase() == phaseIdle && m.paletteTyping()
+	return m.composerActive() && m.paletteTyping()
 }
 
 func (m FSModel) atPickerActive() bool {
-	return m.footerFree() && m.cur().phase() == phaseIdle && m.atPickerTyping()
+	return m.composerActive() && m.atPickerTyping()
 }
 
 func (m FSModel) emojiPickerActive() bool {
-	return m.footerFree() && m.cur().phase() == phaseIdle && m.emojiPickerTyping()
+	return m.composerActive() && m.emojiPickerTyping()
 }
 
 // typeaheadKey drives the @ file and : emoji pickers, whose keys are identical.

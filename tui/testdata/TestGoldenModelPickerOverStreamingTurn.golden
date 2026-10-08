@@ -1,0 +1,24 @@
+> add error handling to the config loader                                     
+  ● Update(config.go)                                                           
+    ⎿ Added 4 lines, removed 1 line                                             
+      - return cfg                                                              
+      + if err != nil {                                                         
+      +     return nil, err                                                     
+      + }                                                                       
+      + return cfg, nil                                                         
+                                                                                
+me:test/model                                                                   
+Looking at the loader                                                           
+                                                                                
+⣾ Thinking…  (ctrl+c to interrupt)                                              
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Select a model  1 models · 1 providers
+╭──────────────────────────────────────────────────────────────────────────────╮
+│ ⌕ Search models…                                                             │
+╰──────────────────────────────────────────────────────────────────────────────╯
+  Anthropic
+❯ claude-sonnet-5  me:anthropic/claude-sonnet-5
+
+  type to filter · ↑/↓ move · enter select · ctrl+r refresh · esc close
+  me:test/model

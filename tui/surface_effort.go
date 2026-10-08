@@ -142,7 +142,7 @@ func (e *effortSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) 
 		level := e.levels[e.cursor]
 		e.svc.SetEffort(level.Value)
 		e.svc.SaveEffortPreference(level.Value)
-		return surfaceResult{close: true, intent: noticeMsg{text: "Effort set to " + level.Label, style: dimStyle}}, nil
+		return surfaceResult{close: true, intent: settingMsg{text: "Effort set to " + level.Label}}, nil
 	}
 	return surfaceResult{}, nil
 }

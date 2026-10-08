@@ -478,3 +478,28 @@ func TestPlanOpenReportsAnEditorFailure(t *testing.T) {
 		t.Errorf("plan record = %q, want %q", got, want)
 	}
 }
+
+// A /plan turn landing while a prompt waits on an allocation queues instead of replacing it.
+func TestPlanTurnQueuesBehindAPromptWaitingOnAnAllocation(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", planResult: PlanResult{Action: PlanTurn}}
+	u, _ := deferredTurnFS(t, stub, "audit the config loader").Update(prodAllocation)
+	m := u.(FSModel)
+
+	next, _ := m.Update(planCommandResultMsg{args: "add a Subtract function", result: PlanResult{Action: PlanTurn}})
+	m = next.(FSModel)
+	requireSurface[*allocationPickerSurface](t, m)
+	if q := m.cur().queued; !slices.Equal(q, []string{"add a Subtract function"}) {
+		t.Fatalf("queued = %v, want the planning request behind the waiting prompt", q)
+	}
+
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = deliverStart(t, next.(FSModel), cmd)
+	if !slices.Equal(stub.turnPrompts, []string{"audit the config loader"}) {
+		t.Fatalf("turn prompts = %v, want the prompt that waited on the allocation", stub.turnPrompts)
+	}
+	next, _ = m.Update(agentTurnDoneMsg{Session: rootSessionID, Content: "done", Iterations: 1})
+	m = next.(FSModel)
+	if len(m.cur().queued) != 0 || m.pendingPrompt.text != "add a Subtract function" {
+		t.Errorf("queued %v, waiting %q; want the planning request run next", m.cur().queued, m.pendingPrompt.text)
+	}
+}

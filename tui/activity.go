@@ -39,7 +39,7 @@ var staticActivityGlyph = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).R
 // word, elapsed seconds, ↑/↓ token counts, and an interrupt hint. When
 // reduceMotion is set the spinner frame is a static glyph instead of the
 // animated one.
-func renderActivity(spinner string, reduceMotion bool, start time.Time, word string, in, out int64, queued int) string {
+func renderActivity(spinner string, reduceMotion bool, start time.Time, word string, in, out int64, queued int, interruptKey string) string {
 	if word == "" {
 		word = activityWords[0]
 	}
@@ -57,7 +57,9 @@ func renderActivity(spinner string, reduceMotion bool, start time.Time, word str
 	if queued > 0 {
 		meta = append(meta, fmt.Sprintf("%d queued", queued))
 	}
-	meta = append(meta, "esc to interrupt")
+	if interruptKey != "" {
+		meta = append(meta, interruptKey+" to interrupt")
+	}
 	return line + dimStyle.Render("  ("+strings.Join(meta, " · ")+")")
 }
 

@@ -898,3 +898,46 @@ func TestSessionInfoTitlePrefersNamesOverPreview(t *testing.T) {
 		t.Errorf("title = %q, want the placeholder", got)
 	}
 }
+
+// /resume typed in main's window mid-turn waits for the turn.
+func TestFSResumeWaitsForTheTurn(t *testing.T) {
+	m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits"}), "/resume")
+	if owner := m.host.owner(); owner != nil {
+		t.Fatalf("owner = %T mid-turn, want /resume queued", owner)
+	}
+	next, _ := m.Update(agentTurnDoneMsg{Session: rootSessionID, Content: "done", Iterations: 1})
+	requireSurface[*sessionPickerSurface](t, next.(FSModel))
+}
+
+// A pick that would replace the conversation main's turn is writing is refused, and the turn runs on.
+func TestFSResumePickIsRefusedWhileMainWorks(t *testing.T) {
+	sessions := []SessionInfo{{Id: "20240101-000000-abcd", Preview: "earlier work"}}
+	for name, open := range map[string]func(FSModel) FSModel{
+		"from a child's window": func(m FSModel) FSModel {
+			m = beginTurn(t, m, "refactor the parser")
+			child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}, activity: "idle"}
+			m.sessions = append(m.sessions, child)
+			m.sessionByID[child.id] = child
+			m.switchSession(1)
+			return submitFS(t, m, "/resume")
+		},
+		"a turn starts under the picker": func(m FSModel) FSModel {
+			m = submitFS(t, m, "/resume")
+			next, _ := m.Update(TurnStartedMsg{Session: rootSessionID, Events: make(chan any), Cancel: func() {}})
+			return next.(FSModel)
+		},
+	} {
+		m := open(sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", sessions: sessions}}), 80, 24))
+		requireSurface[*sessionPickerSurface](t, m)
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		if owner := m.host.owner(); owner != nil {
+			t.Errorf("%s: owner = %T, want the picker closed and no switch", name, owner)
+		}
+		if !transcriptHas(m.cur().items, "main is still working; wait for its turn to finish.") {
+			t.Errorf("%s: the refusal was not shown", name)
+		}
+		if !m.sessions[0].turnInFlight() {
+			t.Errorf("%s: the refused pick stopped main's turn", name)
+		}
+	}
+}

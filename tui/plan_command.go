@@ -67,10 +67,9 @@ func (m FSModel) applyPlanCommandResult(msg planCommandResultMsg) (tea.Model, te
 		// The request is a prompt the user typed, so it goes the way every other
 		// prompt does. The window may have moved while the session answered, and
 		// the turn belongs to the conversation that asked for it.
-		if root.turnInFlight() {
-			// Starting it here would open a second turn and orphan the first one's
-			// cancel. The request queues, not the invocation: a background queue
-			// sends its text as a prompt, and /plan as a message is refused.
+		if root.turnInFlight() || m.pendingPrompt.text != "" {
+			// Starting it here would orphan the running turn's cancel or replace the prompt waiting
+			// on an allocation. The request queues, not the invocation: /plan as a message is refused.
 			root.queued = append(root.queued, msg.args)
 			return m, nil
 		}

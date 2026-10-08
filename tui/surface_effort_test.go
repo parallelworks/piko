@@ -276,7 +276,7 @@ func TestEffortSliderOpenAdjustConfirm(t *testing.T) {
 	}
 
 	res := pressEffort(e, tea.KeyEnter)
-	if n, _ := res.intent.(noticeMsg); !res.close || n.text != "Effort set to high" {
+	if n, _ := res.intent.(settingMsg); !res.close || n.text != "Effort set to high" {
 		t.Fatalf("enter left %+v, want the slider closed on a notice of the new level", res)
 	}
 	if svc.effort != "high" || svc.savedEffort != "high" {

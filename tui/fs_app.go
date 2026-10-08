@@ -377,9 +377,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return m, nil
 				}
 				_ = os.Remove(path)
-				if m.cur().phase() == phaseIdle {
-					m.refreshCompletions()
-				}
+				m.refreshCompletions()
 			}
 			return m, nil
 		}
@@ -409,8 +407,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.textarea, cmd = m.textarea.Update(msg)
 		if m.composerActive() {
 			m.absorbDroppedImages()
-		}
-		if m.footerFree() && m.cur().phase() == phaseIdle {
 			m.refreshCompletions()
 			if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
 				return nm, c
@@ -430,9 +426,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.text != "" {
 			m.textarea.InsertString(msg.text)
 			m.noteBufferEdited()
-			if m.cur().phase() == phaseIdle {
-				m.refreshCompletions()
-			}
+			m.refreshCompletions()
 			return m, nil
 		}
 		if err := m.attachImage(msg.data, msg.mime); err != nil {
@@ -440,9 +434,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m, nil
 		}
-		if m.cur().phase() == phaseIdle {
-			m.refreshCompletions()
-		}
+		m.refreshCompletions()
 		return m, nil
 
 	case tea.WindowSizeMsg:
@@ -1058,6 +1050,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case reduceMotionMsg:
 		m.reduceMotion = msg.on
 		return m, nil
+
+	case settingMsg:
+		text := msg.text
+		if m.sessions[0].turnInFlight() {
+			text += " (applies to the next turn)"
+		}
+		return m.update(noticeMsg{text: text, style: dimStyle})
 
 	case noticeMsg:
 		m.addNotice(msg.text, msg.style)
@@ -2012,10 +2011,16 @@ func (m *FSModel) relayout() {
 	}
 }
 
+// overlayOpen reports a surface or typeahead over the composer, which takes esc first.
+func (m FSModel) overlayOpen() bool {
+	return m.host.owner() != nil || m.paletteActive() || m.atPickerActive() || m.emojiPickerActive()
+}
+
 // transcriptFrozen reports whether an overlay owns the screen and the transcript must hold still.
 func (m FSModel) transcriptFrozen() bool {
-	if m.host.owner() != nil || m.paletteActive() || m.atPickerActive() || m.emojiPickerActive() {
-		return true
+	if m.overlayOpen() {
+		// A turn under the overlay keeps the pin, so its output stays in view above it.
+		return m.cur().phase() == phaseIdle
 	}
 	switch m.footerState() {
 	// The live turn and the agent's prompts keep the pin so recent output stays in view.
@@ -2330,17 +2335,16 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 	}
 	m.cur().lastSent = text
 	if cmdName, cmdArgs, isSlash := SplitSlashInvocation(text); isSlash {
-		switch {
-		case cmdName == "model" && cmdArgs == "":
-			return m.openModelPicker(sessionModel)
-		case cmdName == "allocation" && cmdArgs == "":
-			return m.openAllocationPicker()
-		case cmdName == "resume":
+		if model, cmd, ok := m.openOverlay(cmdName, cmdArgs); ok {
+			return model, cmd
+		}
+		switch cmdName {
+		case "resume":
 			// Sessions are the root's; a child adopting one would append its transcript to it.
 			root := m.sessions[0].agent
 			m.openSurface(newSessionPickerSurface(root, m.workspace, m.banner, root.Model(), scopeCwd))
 			return m, nil
-		case cmdName == "rewind":
+		case "rewind":
 			if m.activeID() != rootSessionID {
 				m.addNotice("Rewind is only available from the main session.", errorStyle)
 				m.rebuild()
@@ -2349,27 +2353,13 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.host.open(newRewindSurface(m.agent.RewindCheckpoints()))
 			m.textarea.Blur()
 			return m, nil
-		case cmdName == "mcp" && cmdArgs == "":
-			m.openSurface(newMCPSurface(m.ctx, m.agent))
-			return m, nil
-		case cmdName == "hooks" && cmdArgs == "":
-			// Only bare /hooks browses; trust|reload mutate config and take the slash path below.
-			m.openSurface(newHooksSurface(m.agent))
-			return m, nil
-		case cmdName == "settings":
-			m.openSettings()
-			return m, nil
-		case cmdName == "effort" && cmdArgs == "":
-			e := newEffortSurface(m.agent, m.reduceMotion)
-			m.openSurface(e)
-			return m, e.armWave()
-		case cmdName == "auth":
+		case "auth":
 			return m.handleAuthCommand(cmdArgs)
-		case cmdName == "remote-control" || cmdName == "rc":
+		case "remote-control", "rc":
 			return m.handleRemoteCommand(cmdArgs)
-		case cmdName == "goal":
+		case "goal":
 			return m.handleGoalCommand(cmdArgs)
-		case cmdName == "plan":
+		case "plan":
 			return m.runPlanCommand(cmdArgs)
 		}
 
@@ -2397,7 +2387,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		if target.turnInFlight() {
 			// Mutating commands block on the agent's turn; waiting would freeze the UI, even the
 			// permission prompt that turn may be about to raise.
-			m.addNotice(target.name+" is still working; wait for its turn to finish.", dimStyle)
+			m.addNotice(stillWorking(target), dimStyle)
 			m.rebuild()
 			return m, nil
 		}
@@ -2445,6 +2435,37 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 	}
 	m.pruneImages(keep...)
 	return m.startTurn(linkifyImagePlaceholders(text, images), promptSpec{text: text}, images)
+}
+
+// openOverlay opens the surface a bare overlay command names, if that overlay may open mid-turn.
+func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
+	switch {
+	case name == "model" && args == "":
+		model, cmd := m.openModelPicker(sessionModel)
+		return model, cmd, true
+	case name == "allocation" && args == "":
+		model, cmd := m.openAllocationPicker()
+		return model, cmd, true
+	case name == "mcp" && args == "":
+		m.openSurface(newMCPSurface(m.ctx, m.agent))
+		return m, nil, true
+	case name == "hooks" && args == "":
+		// Only bare /hooks browses; trust|reload mutate config and take the slash path.
+		m.openSurface(newHooksSurface(m.agent))
+		return m, nil, true
+	case name == "settings":
+		m.openSettings()
+		return m, nil, true
+	case name == "effort" && args == "":
+		e := newEffortSurface(m.agent, m.reduceMotion)
+		m.openSurface(e)
+		return m, e.armWave(), true
+	}
+	return m, nil, false
+}
+
+func stillWorking(s *agentSession) string {
+	return s.name + " is still working; wait for its turn to finish."
 }
 
 func slashPromptSpec(agent AgentRunner, text string) (promptSpec, string, bool) {

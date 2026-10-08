@@ -283,6 +283,8 @@ type liveSession struct {
 	// turnId names the running turn, so an interrupt aimed at an earlier turn
 	// can be told apart from one aimed at this one.
 	turnId string
+	// held is a model, effort or allocation set mid-turn, for lockSettled to apply; replaced, never edited.
+	held *serverapi.SessionSettingsPatch
 	// pumps counts live turn pumps. The agent releases its turn slot when the
 	// event channel closes, but the pump keeps running past that to release the
 	// slot and emit the boundary state event, which reads settings off disk.
@@ -1519,7 +1521,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelFunc, 
 // it. The unlock is deferred so a panic here leaves the lock released:
 // guardSession's report goes through emit, which waits on the same lock.
 func (ls *liveSession) beginTurnStream(ctx context.Context, text string, images []tui.ImageAttachment) <-chan any {
-	ls.mu.Lock()
+	ls.lockSettled()
 	defer ls.mu.Unlock()
 	if ls.closed || ctx.Err() != nil {
 		ls.turnCancel = nil
@@ -1542,7 +1544,7 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, images 
 // released: guardSession's own report goes through emit, which would otherwise
 // block on this lock forever and wedge the session instead of dropping it.
 func (ls *liveSession) finishTurn() {
-	ls.mu.Lock()
+	ls.lockSettled()
 	defer ls.mu.Unlock()
 	ls.turnCancel = nil
 	ls.turnId = ""
@@ -1554,6 +1556,19 @@ func (ls *liveSession) finishTurn() {
 	}
 	ls.turnActive = false
 	ls.turnStartedAt = time.Time{}
+}
+
+// lockSettled takes ls.mu once no held settings are left, applying them unlocked like any settings write.
+func (ls *liveSession) lockSettled() {
+	ls.mu.Lock()
+	for ls.held != nil {
+		p := *ls.held
+		ls.held = nil
+		ls.mu.Unlock()
+		ls.applyTurnSettings(p)
+		ls.maybeEmitState()
+		ls.mu.Lock()
+	}
 }
 
 // turnStarted reports when the running turn began, if one is running.
