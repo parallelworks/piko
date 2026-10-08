@@ -4354,7 +4354,7 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode tui.RewindMo
 	}
 	if mode == tui.RewindConversation || mode == tui.RewindCodeAndConversation {
 		a.SetMessages(newMessages, activations)
-		PersistCompaction(a.sessionId, dropLeadingSystem(newMessages), "rewind", len(messages), activations)
+		PersistCompaction(a.sessionId, dropLeadingSystem(newMessages), rewindCompaction, len(messages), activations)
 	}
 	return tui.RewindResult{Prompt: prompt, FilesRestored: restored, Mode: mode}, nil
 }
@@ -4366,12 +4366,25 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode tui.RewindMo
 func (a *Agent) ConversationHistory() []tui.HistoryItem {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
+	return messagesToHistory(a.conversationLocked())
+}
+
+// Compacted reports whether the conversation opens with a compaction summary,
+// so what came before it survives only in the transcript.
+func (a *Agent) Compacted() bool {
+	a.messagesMu.Lock()
+	defer a.messagesMu.Unlock()
+	msgs := dropLeadingSystem(a.conversationLocked())
+	return len(msgs) > 0 && isCompactSummaryMessage(msgs[0])
+}
+
+func (a *Agent) conversationLocked() []parallelworks.ChatMessage {
 	if a.hibernated {
 		if msgs := a.hibernatedMessagesLocked(); msgs != nil {
-			return messagesToHistory(msgs)
+			return msgs
 		}
 	}
-	return messagesToHistory(a.messages)
+	return a.messages
 }
 
 // SessionHistory returns a saved session's conversation as display items,

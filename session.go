@@ -107,7 +107,14 @@ type SessionMessage struct {
 type SessionCompaction struct {
 	Summary       string `json:"summary"`
 	OriginalCount int    `json:"original_count"`
+	// Kept counts the messages after the summary that were already in the
+	// transcript before this marker; nil in transcripts that predate it.
+	Kept *int `json:"kept,omitempty"`
 }
+
+// rewindCompaction is the summary of the marker a rewind writes: its messages
+// replace the live conversation outright, keeping none of it.
+const rewindCompaction = "rewind"
 
 // SessionSkillActivation is a structured record of a skill activation, so
 // resume restores active-skill state from these entries instead of scanning
@@ -669,7 +676,13 @@ func PersistCompaction(sessionId string, compacted []parallelworks.ChatMessage, 
 	if sessionId == "" {
 		return
 	}
-	_ = AppendCompaction(sessionId, SessionCompaction{Summary: summary, OriginalCount: originalCount})
+	kept := 0
+	for _, msg := range compacted {
+		if msg.Role != "system" && !isCompactSummaryMessage(msg) {
+			kept++
+		}
+	}
+	_ = AppendCompaction(sessionId, SessionCompaction{Summary: summary, OriginalCount: originalCount, Kept: &kept})
 	for _, act := range activations {
 		appendSkillActivation(sessionId, act)
 	}
@@ -728,6 +741,13 @@ var errNoSessionHeader = errors.New("session file has no header")
 // entries alone can't distinguish an untouched stub from a file whose tail is a
 // compaction marker.
 func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []SessionSkillActivation, bool, error) {
+	return readSessionEntries(sessionId, nil)
+}
+
+// readSessionEntries is loadSessionEntries that, given compacted, also collects
+// the stretches of conversation each compaction took out of the live context,
+// oldest first.
+func readSessionEntries(sessionId string, compacted *[][]SessionMessage) (*Session, []SessionMessage, []SessionSkillActivation, bool, error) {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
 		return nil, nil, nil, false, err
@@ -744,6 +764,16 @@ func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []Session
 	var messages []SessionMessage
 	var activations []SessionSkillActivation
 	hasContent := false
+	// A compaction marker written before Kept was recorded: what it kept is
+	// only known once the messages written after it have been read.
+	var unsettled []SessionMessage
+	legacy := false
+	settle := func() {
+		if legacy {
+			*compacted = append(*compacted, unsettled[:len(unsettled)-keptByContent(unsettled, messages)])
+			unsettled, legacy = nil, false
+		}
+	}
 
 	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
 		if line == "" {
@@ -774,6 +804,16 @@ func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []Session
 			// re-appends the live activations so skills stay active across compaction.
 			// (Older files without re-appended records lose activation state here,
 			// which fails closed: the skill just needs re-invoking.)
+			if compacted != nil {
+				settle()
+				switch c := entry.Compaction; {
+				case c == nil || c.Summary == rewindCompaction:
+				case c.Kept != nil:
+					*compacted = append(*compacted, messages[:len(messages)-min(*c.Kept, len(messages))])
+				default:
+					unsettled, legacy = messages, true
+				}
+			}
 			messages = nil
 			activations = nil
 			hasContent = true
@@ -782,6 +822,9 @@ func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []Session
 				activations = append(activations, *entry.SkillActivation)
 			}
 		}
+	}
+	if compacted != nil {
+		settle()
 	}
 	activations = latestActivationsPerName(activations)
 
@@ -801,6 +844,40 @@ func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []Session
 
 	session.usageRecords = usageRecords
 	return session, messages, activations, hasContent, nil
+}
+
+// keptByContent infers how many of before's last messages a compaction wrote
+// again after its summary, for markers that predate SessionCompaction.Kept.
+func keptByContent(before, after []SessionMessage) int {
+	if len(after) > 0 && isCompactSummaryMessage(*after[0].Message) {
+		after = after[1:]
+	}
+	for k := min(len(before), len(after)); k > 0; k-- {
+		if slices.EqualFunc(before[len(before)-k:], after[:k], sameKeptMessage) {
+			return k
+		}
+	}
+	return 0
+}
+
+// sameKeptMessage compares what compaction leaves of a message it keeps: it
+// prunes tool output and strips images, but keeps roles, call ids and text.
+func sameKeptMessage(a, b SessionMessage) bool {
+	x, y := a.Message, b.Message
+	if x.Role != y.Role || !samePtr(x.ToolCallID, y.ToolCallID) ||
+		!slices.EqualFunc(x.ToolCalls, y.ToolCalls, func(p, q parallelworks.ToolCall) bool { return samePtr(p.ID, q.ID) }) {
+		return false
+	}
+	if x.Role == "tool" {
+		return true
+	}
+	s, sok := x.Content.(string)
+	t, tok := y.Content.(string)
+	return !sok || !tok || s == t
+}
+
+func samePtr[T comparable](a, b *T) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 // latestActivationsPerName keeps only each skill's most recent activation

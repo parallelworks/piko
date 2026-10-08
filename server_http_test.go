@@ -2,6 +2,7 @@ package code
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -78,4 +79,115 @@ func TestInterruptedTurnEndsWithAFlaggedError(t *testing.T) {
 		}
 	}
 	waitTurnFlagCleared(t, ls)
+}
+
+// A compaction keeps only a tail of the conversation in the model's context,
+// but a transcript opened later still reads from the first message.
+func TestSessionDetailShowsMessagesBeforeCompaction(t *testing.T) {
+	user := func(text string) parallelworks.ChatMessage {
+		return parallelworks.ChatMessage{Role: "user", Content: text}
+	}
+	assistant := func(text string) parallelworks.ChatMessage {
+		return parallelworks.ChatMessage{Role: "assistant", Content: text}
+	}
+	summary := user(compactSummaryMarker + "\n\nsummary")
+	compact := func(t *testing.T, id string, legacy bool, kept ...parallelworks.ChatMessage) {
+		t.Helper()
+		compacted := append([]parallelworks.ChatMessage{{Role: "system", Content: "sys"}, summary}, kept...)
+		if !legacy {
+			PersistCompaction(id, compacted, "summary", 10, nil)
+			return
+		}
+		if err := AppendCompaction(id, SessionCompaction{Summary: "summary", OriginalCount: 10}); err != nil {
+			t.Fatalf("AppendCompaction: %v", err)
+		}
+		for _, msg := range compacted[1:] {
+			if err := appendMessage(id, msg, isCompactSummaryMessage(msg)); err != nil {
+				t.Fatalf("appendMessage: %v", err)
+			}
+		}
+	}
+	appendAll := func(t *testing.T, id string, msgs ...parallelworks.ChatMessage) {
+		t.Helper()
+		for _, msg := range msgs {
+			if err := appendMessage(id, msg, false); err != nil {
+				t.Fatalf("appendMessage: %v", err)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name  string
+		write func(t *testing.T, id string)
+		want  []string
+	}{
+		{
+			name: "kept recorded",
+			write: func(t *testing.T, id string) {
+				appendAll(t, id, user("one"), assistant("two"), user("three"), assistant("four"))
+				compact(t, id, false, user("three"), assistant("four"))
+				appendAll(t, id, user("five"))
+			},
+			want: []string{"user:one", "assistant:two", "notice:Compacted the conversation", "user:three", "assistant:four", "user:five"},
+		},
+		{
+			name: "marker without kept",
+			write: func(t *testing.T, id string) {
+				appendAll(t, id, user("one"), assistant("two"), user("three"), assistant("four"))
+				compact(t, id, true, user("three"), assistant("four"))
+				appendAll(t, id, user("three"), assistant("four"))
+			},
+			want: []string{"user:one", "assistant:two", "notice:Compacted the conversation", "user:three", "assistant:four", "user:three", "assistant:four"},
+		},
+		{
+			name: "compacted twice",
+			write: func(t *testing.T, id string) {
+				appendAll(t, id, user("one"), assistant("two"))
+				compact(t, id, false, assistant("two"))
+				appendAll(t, id, user("three"), assistant("four"))
+				compact(t, id, true, assistant("four"))
+			},
+			want: []string{"user:one", "notice:Compacted the conversation", "assistant:two", "user:three", "notice:Compacted the conversation", "assistant:four"},
+		},
+		{
+			name: "rewind drops what it cut",
+			write: func(t *testing.T, id string) {
+				appendAll(t, id, user("one"), assistant("two"))
+				compact(t, id, false, assistant("two"))
+				appendAll(t, id, user("three"), assistant("four"))
+				PersistCompaction(id, []parallelworks.ChatMessage{summary, assistant("two")}, rewindCompaction, 4, nil)
+			},
+			want: []string{"user:one", "notice:Compacted the conversation", "assistant:two"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setTestHome(t)
+			id := NewSessionId()
+			if err := SaveSession(&Session{Id: id, Model: "test", UpdatedAt: time.Now()}); err != nil {
+				t.Fatalf("SaveSession: %v", err)
+			}
+			tc.write(t, id)
+
+			_, messages, _, err := LoadSession(id)
+			if err != nil {
+				t.Fatalf("LoadSession: %v", err)
+			}
+			agent := NewAgent(AgentConfig{Workspace: t.TempDir()})
+			agent.SetMessages(messages, nil)
+			hosted := &appServer{sessions: map[string]*liveSession{id: {id: id, agent: agent, approvals: map[string]*pendingApproval{}}}}
+			for name, s := range map[string]*appServer{"saved": {}, "hosted": hosted} {
+				detail, err := s.sessionDetail(id)
+				if err != nil {
+					t.Fatalf("%s sessionDetail: %v", name, err)
+				}
+				var got []string
+				for _, item := range detail.History {
+					got = append(got, item.Kind+":"+item.Text)
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("%s history = %q, want %q", name, got, tc.want)
+				}
+			}
+		})
+	}
 }

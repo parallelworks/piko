@@ -796,6 +796,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 	ls := s.get(id)
 	var summary SessionSummary
 	var entries []SessionMessage
+	var compacted [][]SessionMessage
 	if ls != nil {
 		// A hosted session serves its history from memory, so parsing the
 		// transcript would buy only the summary — which the listing index
@@ -815,7 +816,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 	} else {
 		// One parse serves both the summary and the history; transcripts hold
 		// full message bodies, so reading them twice per request is not free.
-		session, parsed, _, hasContent, err := loadSessionEntries(id)
+		session, parsed, _, hasContent, err := readSessionEntries(id, &compacted)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				return nil, mapSessionErr(err)
@@ -838,13 +839,32 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 		ls.mu.Lock()
 		detail.LastSeq = ls.seq
 		ls.mu.Unlock()
-		detail.History = historyToWire(ls.agent.ConversationHistory())
+		history := ls.agent.ConversationHistory()
+		if ls.agent.Compacted() {
+			// Only now is the transcript worth parsing: it alone holds what
+			// compaction took out of the conversation.
+			if _, _, _, _, err := readSessionEntries(id, &compacted); err == nil {
+				history = append(compactedHistory(compacted), history...)
+			}
+		}
+		detail.History = historyToWire(history)
 		detail.Approvals = ls.pendingApprovals()
 		detail.WorkspaceUntrusted = ls.untrustedDefs
 		return detail, nil
 	}
-	detail.History = historyToWire(messagesToHistory(entriesToMessages(entries)))
+	detail.History = historyToWire(append(compactedHistory(compacted), messagesToHistory(entriesToMessages(entries))...))
 	return detail, nil
+}
+
+// compactedHistory shows what each compaction took out of the conversation,
+// so a transcript still reads from the start.
+func compactedHistory(compacted [][]SessionMessage) []tui.HistoryItem {
+	var items []tui.HistoryItem
+	for _, entries := range compacted {
+		items = append(items, messagesToHistory(entriesToMessages(entries))...)
+		items = append(items, tui.HistoryItem{Kind: "notice", Text: "Compacted the conversation"})
+	}
+	return items
 }
 
 func historyToWire(items []tui.HistoryItem) []serverapi.HistoryItem {
