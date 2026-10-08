@@ -433,8 +433,10 @@ func (s SessionInfo) Title() string {
 	if label := serverapi.SessionLabel(s.Name, s.AutoName, s.Preview); label != "" {
 		return label
 	}
-	return "(empty session)"
+	return emptySessionTitle
 }
+
+const emptySessionTitle = "(empty session)"
 
 // Config holds parameters for creating a new agent TUI.
 type Config struct {
