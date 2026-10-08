@@ -662,6 +662,35 @@ func TestReadoptionAfterEvictionKeepsEffortAndAllocation(t *testing.T) {
 	}
 }
 
+func TestIdleSweepDeletesASessionNobodyUsed(t *testing.T) {
+	s, _ := newTestServer(t)
+	ws := t.TempDir()
+	create := func() string {
+		id := NewSessionId()
+		if _, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m"}, false, false); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	untouched, messaged, named, pinned := create(), create(), create(), create()
+	if err := appendMessage(messaged, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.get(named).agent.RenameSession("keep"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := updateSessionView(pinned, func(v *SessionView) { v.PinnedAt = new(time.Now()) }); err != nil {
+		t.Fatal(err)
+	}
+
+	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+	for id, want := range map[string]bool{untouched: false, messaged: true, named: true, pinned: true} {
+		if got, err := sessionFileExists(id); err != nil || got != want {
+			t.Errorf("session %s on disk after the sweep = %v (err %v), want %v", id, got, err, want)
+		}
+	}
+}
+
 // While a session runs above the ceiling, refuseRemoteDrive refuses a remote
 // message. Eviction must not turn that refusal into a clamp, or waiting out the
 // idle timeout would both hand the session over and strip the owner's mode.

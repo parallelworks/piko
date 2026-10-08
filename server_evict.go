@@ -2,6 +2,8 @@ package code
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -116,7 +118,7 @@ func (s *appServer) evictIfIdle(ls *liveSession, now time.Time) {
 	defer release()
 
 	if s.claimForUnload(ls, func() bool { return ls.claimIdle(now) }) {
-		ls.teardown(reasonIdle)
+		s.unloadIdle(ls)
 		return
 	}
 	// An approval nobody is left to answer would otherwise pin the agent, its
@@ -141,7 +143,7 @@ func (s *appServer) evictIfIdle(ls *liveSession, now time.Time) {
 	deadline := time.Now().Add(abandonedSettleWait)
 	for {
 		if s.claimForUnload(ls, ls.claimEvictable) {
-			ls.teardown(reasonIdle)
+			s.unloadIdle(ls)
 			return
 		}
 		if !time.Now().Before(deadline) {
@@ -149,6 +151,38 @@ func (s *appServer) evictIfIdle(ls *liveSession, now time.Time) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+// unloadIdle tears down an evicted session, then deletes it if nobody ever
+// used it: the header is written at creation so the caller's id survives
+// eviction, and a window closed before its first message would otherwise
+// leave an "(empty session)" in every list for good.
+func (s *appServer) unloadIdle(ls *liveSession) {
+	id := ls.currentId()
+	ls.teardown(reasonIdle)
+	if !untouchedSession(id) {
+		return
+	}
+	s.forgetUnload(id)
+	if err := deleteSession(id); err != nil {
+		return
+	}
+	s.closePending(id)
+	s.lists.notify(id)
+}
+
+// untouchedSession reports whether a session holds nothing anyone put there:
+// no message, name, goal, schedule or pin, and no worktree made for it.
+func untouchedSession(id string) bool {
+	header, _, _, hasContent, err := loadSessionEntries(id)
+	if err != nil || header == nil || hasContent {
+		return false
+	}
+	if header.Name != "" || header.Goal != nil || len(header.Crons) > 0 || !readSessionView(id).empty() {
+		return false
+	}
+	worktrees, err := sessionWorktreesDir()
+	return err == nil && !strings.HasPrefix(header.Workspace, worktrees+string(filepath.Separator))
 }
 
 // claimForUnload deregisters ls when claim reports it evictable, under one

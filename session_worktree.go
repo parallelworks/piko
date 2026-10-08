@@ -21,6 +21,14 @@ type sessionWorktree struct {
 	workspace string
 }
 
+func sessionWorktreesDir() (string, error) {
+	state, err := paths.StateDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(state, "code-worktrees"), nil
+}
+
 // addSessionWorktree checks out the default branch of the workspace's
 // repository, detached, in a new worktree under the state dir. It is the
 // user's to keep once a session runs in it.
@@ -33,11 +41,10 @@ func addSessionWorktree(ctx context.Context, workspace string) (sessionWorktree,
 	if !ok {
 		return sessionWorktree{}, fmt.Errorf("no default branch found in %s", root)
 	}
-	state, err := paths.StateDir()
+	worktrees, err := sessionWorktreesDir()
 	if err != nil {
 		return sessionWorktree{}, err
 	}
-	worktrees := filepath.Join(state, "code-worktrees")
 	if err := os.MkdirAll(worktrees, 0o700); err != nil {
 		return sessionWorktree{}, err
 	}
