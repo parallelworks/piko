@@ -60,9 +60,6 @@ type FSModel struct {
 	width  int
 	height int
 
-	// mcpPromptGen invalidates a cancelled prompt fetch's late result
-	mcpPromptGen int
-
 	pendingPrompt promptSpec
 	pendingImages []ImageAttachment
 
@@ -488,7 +485,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handleMouse(msg)
 
 	case spinner.TickMsg:
-		if m.busy() {
+		// A surface's spinner ticks are its own; this runs on the root's, or on ID 0, which bubbles gives every spinner.
+		if (msg.ID == 0 || msg.ID == m.spinner.ID()) && m.busy() {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			// One reseed per tick, or each of a busy child's tool calls rebuilds its transcript.
@@ -610,7 +608,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		root := m.sessions[0]
-		if root.events != nil || m.state == stateSwitchingSession {
+		if root.events != nil || m.host.holdingSession() {
 			// Nothing announces the change twice, so the flag makes the turn's end reseed.
 			root.historyStale = true
 			return m, nil
@@ -970,15 +968,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case mcpPromptResultMsg:
-		if m.state != stateLoadingPrompt || msg.gen != m.mcpPromptGen {
-			return m, nil // cancelled or superseded; drop the stale result
+		if !m.host.close(msg.from) {
+			return m, nil
 		}
-		m.state = stateReady
 		if msg.err != nil {
-			m.textarea.Focus()
 			m.addNotice("Error: "+msg.err.Error(), errorStyle)
 			m.rebuild()
-			return m, nil
+			return m.handBack(nil)
 		}
 		return m.startTurn(msg.echo, promptSpec{text: msg.prompt}, nil)
 
@@ -1009,10 +1005,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return model, tea.Batch(clearStrayWrites(), cmd)
 
 	case skillsCommandResultMsg:
-		if m.state != stateLoadingSkills {
+		if !m.host.close(msg.from) {
 			return m, nil
 		}
-		m.state = stateReady
 		m.textarea.Focus()
 		if msg.err != nil {
 			m.addNotice("Error: "+msg.err.Error(), errorStyle)
@@ -1026,10 +1021,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return model, tea.Batch(clearStrayWrites(), cmd)
 
 	case clearCommandResultMsg:
-		if m.state != stateSwitchingSession {
+		if !m.host.close(msg.from) {
 			return m, nil
 		}
-		m.state = stateReady
 		m.textarea.Focus()
 		if msg.err != nil {
 			m.addNotice("Error: "+msg.err.Error(), errorStyle)
@@ -1077,10 +1071,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.handBack(nil)
 
 	case resumeSessionResultMsg:
-		if m.state != stateSwitchingSession {
+		if !m.host.close(msg.from) {
 			return m, nil
 		}
-		m.state = stateReady
 		m.textarea.Focus()
 		if msg.err != nil {
 			// A refused resume loses only the interrupted turn; history and view stay as they were.
@@ -1424,10 +1417,9 @@ func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 	if rootActive {
 		draft = m.textarea.Value()
 	}
-	// A session switch blocks from any window: it mutates the root's session id off the loop,
-	// and a continuation here would race it onto the abandoned transcript.
-	blocked := root.events != nil || root.cancelTurn != nil ||
-		strings.TrimSpace(draft) != "" || m.state == stateSwitchingSession ||
+	// A surface blocks from any window: a session switch mutates the root's session id off the
+	// loop, and a continuation here would race it onto the abandoned transcript.
+	blocked := root.events != nil || root.cancelTurn != nil || strings.TrimSpace(draft) != "" ||
 		m.host.owner() != nil || (rootActive && (!m.footerFree() || m.cur().phase() != phaseIdle))
 	// Re-arm rather than drop, so a completion never strands behind a transient blocker.
 	if blocked {
@@ -1972,10 +1964,6 @@ func (m *FSModel) applyOverlays() {
 
 // busy reports a turn, `!` command or blocking fetch running, driving the spinner and progress bar.
 func (m FSModel) busy() bool {
-	switch m.footerState() {
-	case stateLoadingPrompt, stateLoadingSkills, stateSwitchingSession:
-		return true
-	}
 	return m.host.loading() || m.anyAgentRunning() || slices.ContainsFunc(m.sessions, func(s *agentSession) bool { return s.shell != nil })
 }
 
@@ -2219,7 +2207,7 @@ func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {
 func (m FSModel) continueOnShellOutput(s *agentSession) (tea.Model, tea.Cmd) {
 	model, cmd := m.drainQueue(nil)
 	next, ok := model.(FSModel)
-	if !ok || s != next.sessions[0] || next.cur() != s || !next.footerFree() || s.phase() != phaseIdle || s.turnInFlight() {
+	if !ok || s != next.sessions[0] || next.cur() != s || !next.footerFree() || next.host.loading() || s.phase() != phaseIdle || s.turnInFlight() {
 		return model, cmd
 	}
 	// Nothing typed started this turn, so an interrupt has nothing to hand back
@@ -2239,41 +2227,45 @@ var readOnlySlashCommands = map[string]bool{
 }
 
 type skillsCommandResultMsg struct {
+	from   *spinnerSurface
 	args   string
 	result string
 	err    error
 }
 
-func runSkillsCommandCmd(ctx context.Context, agent AgentRunner, args string) tea.Cmd {
+// runSkillsCommandCmd runs off the loop: /skills may scan or hash bundles.
+func runSkillsCommandCmd(ctx context.Context, agent AgentRunner, args string, from *spinnerSurface) tea.Cmd {
 	return func() tea.Msg {
 		result, err := agent.HandleSlashCommand(ctx, "skills", args)
-		return skillsCommandResultMsg{args: args, result: result, err: err}
+		return skillsCommandResultMsg{from: from, args: args, result: result, err: err}
 	}
 }
 
 type clearCommandResultMsg struct {
+	from   *switchSpinner
 	result string
 	err    error
 }
 
 // runClearCommandCmd runs off the loop: /clear's lease fsync and child wait would freeze the UI.
-func runClearCommandCmd(ctx context.Context, agent AgentRunner, args string) tea.Cmd {
+func runClearCommandCmd(ctx context.Context, agent AgentRunner, args string, from *switchSpinner) tea.Cmd {
 	return func() tea.Msg {
 		result, err := agent.HandleSlashCommand(ctx, "clear", args)
-		return clearCommandResultMsg{result: result, err: err}
+		return clearCommandResultMsg{from: from, result: result, err: err}
 	}
 }
 
 type resumeSessionResultMsg struct {
+	from     *switchSpinner
 	sel      SessionInfo
 	prevMode string
 	err      error
 }
 
 // runResumeSessionCmd runs off the update loop: the switch waits out the old turn and children.
-func runResumeSessionCmd(ctx context.Context, agent AgentRunner, sel SessionInfo, prevMode string) tea.Cmd {
+func runResumeSessionCmd(ctx context.Context, agent AgentRunner, sel SessionInfo, prevMode string, from *switchSpinner) tea.Cmd {
 	return func() tea.Msg {
-		return resumeSessionResultMsg{sel: sel, prevMode: prevMode, err: agent.ResumeSession(ctx, sel.Id)}
+		return resumeSessionResultMsg{from: from, sel: sel, prevMode: prevMode, err: agent.ResumeSession(ctx, sel.Id)}
 	}
 }
 
@@ -2392,10 +2384,9 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 
 		if strings.HasPrefix(cmdName, "mcp__") {
-			m.textarea.Blur()
-			m.state = stateLoadingPrompt
-			m.mcpPromptGen++
-			return m, tea.Batch(m.spinner.Tick, fetchMCPPromptCmd(m.ctx, m.agent, cmdName, cmdArgs, m.mcpPromptGen))
+			s := newMCPPromptSpinner()
+			m.openSurface(s)
+			return m, s.start(fetchMCPPromptCmd(m.ctx, m.agent, cmdName, cmdArgs, s))
 		}
 
 		target := m.cur()
@@ -2411,9 +2402,9 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if cmdName == "skills" {
-			m.textarea.Blur()
-			m.state = stateLoadingSkills
-			return m, tea.Batch(m.spinner.Tick, runSkillsCommandCmd(m.ctx, target.agent, cmdArgs))
+			s := newSpinnerSurface("Updating skills...")
+			m.openSurface(s)
+			return m, s.start(runSkillsCommandCmd(m.ctx, target.agent, cmdArgs, s))
 		}
 		if cmdName == "compact" {
 			// A model round trip, so off the loop; the composer stays live to queue behind it.
@@ -2429,9 +2420,9 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.spinner.Tick, runCompactCommandCmd(ctx, target.agent, cmdArgs, target.id, target.compaction))
 		}
 		if cmdName == "clear" {
-			m.textarea.Blur()
-			m.state = stateSwitchingSession
-			return m, tea.Batch(m.spinner.Tick, runClearCommandCmd(m.ctx, target.agent, cmdArgs))
+			s := newSwitchSpinner()
+			m.openSurface(s)
+			return m, s.start(runClearCommandCmd(m.ctx, target.agent, cmdArgs, s))
 		}
 		result, err := target.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 		if err != nil {

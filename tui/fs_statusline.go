@@ -168,13 +168,10 @@ func (m FSModel) footerPlace() string {
 }
 
 func (m FSModel) statusHint() string {
-	// A surface renders its own key hint; only an armed exit or the work it waits on needs saying here.
-	if s := m.host.owner(); s != nil {
+	// A surface renders its own key hint and spinner line; only an armed exit needs saying here.
+	if m.host.owner() != nil {
 		if m.exitArmed {
 			return exitArmedHint
-		}
-		if l, ok := s.(loader); ok {
-			return l.loading()
 		}
 		return ""
 	}
@@ -196,10 +193,6 @@ func (m FSModel) statusHint() string {
 		case empty:
 			return shortcutHint
 		}
-	case stateLoadingSkills:
-		return "updating skills..."
-	case stateSwitchingSession:
-		return "switching session..."
 	case stateAskUser:
 		switch {
 		case m.askFeedback:

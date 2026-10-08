@@ -62,12 +62,6 @@ const (
 	stateAskUser
 	stateConfirm
 	statePlanApprove
-	stateLoadingPrompt // an MCP prompt command is being rendered server-side
-	stateLoadingSkills // /skills may scan or hash bundles; run it off the update loop
-	// stateSwitchingSession covers /clear and a picker resume: both wait out
-	// the old conversation's writers and move the lease claim, so they run off
-	// the update loop like /compact.
-	stateSwitchingSession
 )
 
 // agentModalOpen reports whether a prompt the agent raised owns the footer.

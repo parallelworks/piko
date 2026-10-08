@@ -19,7 +19,7 @@ func requireSurface[T surface](t *testing.T, m FSModel) T {
 	return s
 }
 
-// requirePhase fails the test unless no prompt or load holds the footer and the viewed turn is in phase want.
+// requirePhase fails the test unless no prompt holds the footer and the viewed turn is in phase want.
 func requirePhase(t *testing.T, m FSModel, want turnPhase) {
 	t.Helper()
 	if !m.footerFree() || m.cur().phase() != want {

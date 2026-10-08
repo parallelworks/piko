@@ -65,8 +65,8 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	}
 	// A clickable surface hovers rows; behind any other the wheel only scrolls the transcript.
 	if s := m.host.owner(); s != nil {
-		// A loading surface takes no input, like the spinner states.
-		if l, ok := s.(loader); ok && l.loading() != "" {
+		// A loading surface takes no input.
+		if l, ok := s.(loader); ok && l.loading() {
 			return tea.MouseModeNone
 		}
 		if _, ok := s.(clickable); ok && m.mouseClicks {

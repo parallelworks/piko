@@ -30,7 +30,7 @@ func newAllocationPickerSurface(ctx context.Context, client *parallelworks.Clien
 		ctx:    ctx,
 		client: client,
 		svc:    svc,
-		fetch:  newListFetch("Fetching allocations...", "fetching allocations..."),
+		fetch:  newListFetch("Fetching allocations..."),
 	}
 }
 
@@ -41,7 +41,7 @@ func (*allocationPickerSurface) id() string { return "allocation" }
 
 func (*allocationPickerSurface) bindings() []key.Binding { return pickerKeys.all() }
 
-func (p *allocationPickerSurface) loading() string { return p.fetch.loading() }
+func (p *allocationPickerSurface) loading() bool { return p.fetch.loading() }
 
 func (p *allocationPickerSurface) refresh() tea.Cmd {
 	return p.fetch.start(fetchAllocationsCmd(p.ctx, p.client))

@@ -46,7 +46,7 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 		phase turnPhase
 	}{
 		{stateReady, phaseIdle}, {stateReady, phaseTurn}, {stateReady, phaseShell},
-		{stateAskUser, phaseIdle}, {stateConfirm, phaseIdle}, {stateLoadingSkills, phaseIdle},
+		{stateAskUser, phaseIdle}, {stateConfirm, phaseIdle},
 	} {
 		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 		m = sizedFS(t, m, 80, 24)
@@ -2708,8 +2708,9 @@ func TestFSSkillsCommandRunsOffUpdateLoop(t *testing.T) {
 
 	next, cmd := m.submitMessage("/skills reload")
 	m = next.(FSModel)
-	if m.state != stateLoadingSkills || cmd == nil {
-		t.Fatalf("/skills state/cmd = %v/%v, want nonblocking loading command", m.state, cmd != nil)
+	requireSurface[*spinnerSurface](t, m)
+	if cmd == nil {
+		t.Fatal("/skills returned no command, want a nonblocking load")
 	}
 	batchMsg := cmd()
 	batch, ok := batchMsg.(tea.BatchMsg)
@@ -2725,9 +2726,7 @@ func TestFSSkillsCommandRunsOffUpdateLoop(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("background /skills handler did not start")
 	}
-	if m.state != stateLoadingSkills {
-		t.Fatal("blocking handler changed model state outside Update")
-	}
+	requireSurface[*spinnerSurface](t, m)
 	close(release)
 
 	var result skillsCommandResultMsg
@@ -2739,7 +2738,7 @@ func TestFSSkillsCommandRunsOffUpdateLoop(t *testing.T) {
 	}
 	next, _ = m.Update(result)
 	m = next.(FSModel)
-	requirePhase(t, m, phaseIdle)
+	requireIdle(t, m)
 	if !slices.ContainsFunc(m.commands, func(command SlashCommandInfo) bool { return command.Name == "review" }) {
 		t.Fatal("/skills result did not refresh the slash palette")
 	}
@@ -3785,8 +3784,8 @@ func TestFSOrgModelPickReplacesTheModelPicker(t *testing.T) {
 
 func TestFSStartupWithoutAModelOpensTheModelPicker(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", emptyModel: true}})
-	if p := requireSurface[*modelPickerSurface](t, m); p.loading() == "" || m.startup == nil {
-		t.Errorf("the startup picker should fetch its list from Init: loading %q", p.loading())
+	if p := requireSurface[*modelPickerSurface](t, m); !p.loading() || m.startup == nil {
+		t.Errorf("the startup picker should fetch its list from Init: loading %v", p.loading())
 	}
 }
 
@@ -3813,8 +3812,8 @@ func TestFSModelPickerReusesCache(t *testing.T) {
 	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = u.(FSModel)
 	p := requireSurface[*modelPickerSurface](t, m)
-	if p.loading() != "" || cmd != nil {
-		t.Fatalf("expected the list from the catalog, got loading %q and a command", p.loading())
+	if p.loading() || cmd != nil {
+		t.Fatalf("expected the list from the catalog, got loading %v and a command", p.loading())
 	}
 	if len(p.models) != 1 || p.models[0].ID != "org:OpenAI/gpt-5" {
 		t.Fatalf("catalog not restored, got %v", p.models)
@@ -3910,9 +3909,7 @@ func TestSessionSwitchRunsOffTheUpdateLoop(t *testing.T) {
 
 	next, cmd := m.submitMessage("/clear")
 	m = next.(FSModel)
-	if m.state != stateSwitchingSession {
-		t.Fatalf("state after /clear = %v, want stateSwitchingSession", m.state)
-	}
+	requireSurface[*switchSpinner](t, m)
 	if rootStub.clearedCount != 0 {
 		t.Fatal("/clear ran on the update loop instead of the command goroutine")
 	}
@@ -3921,16 +3918,14 @@ func TestSessionSwitchRunsOffTheUpdateLoop(t *testing.T) {
 		t.Error("the switching state should render a progress line")
 	}
 	m = completeSessionSwitch(t, m, cmd)
-	requirePhase(t, m, phaseIdle)
+	requireIdle(t, m)
 	if rootStub.clearedCount != 1 {
 		t.Errorf("ClearSubagents calls after completion = %d, want 1", rootStub.clearedCount)
 	}
 
 	next, cmd = m.resumeSelected(SessionInfo{Id: "saved-1"})
 	m = next.(FSModel)
-	if m.state != stateSwitchingSession {
-		t.Fatalf("state after picking a session = %v, want stateSwitchingSession", m.state)
-	}
+	requireSurface[*switchSpinner](t, m)
 	if rootStub.resumedSession != "" {
 		t.Fatal("the resume ran on the update loop instead of the command goroutine")
 	}
@@ -4838,9 +4833,7 @@ func TestFSResumeCancelsStreamingRootTurn(t *testing.T) {
 	if !cancelled {
 		t.Fatal("resuming did not cancel the outgoing root turn")
 	}
-	if m.state != stateSwitchingSession {
-		t.Fatalf("state = %v, want stateSwitchingSession", m.state)
-	}
+	requireSurface[*switchSpinner](t, m)
 	if m.sessions[0].cancelTurn != nil {
 		t.Fatal("the cancelled turn's cancelTurn should be cleared")
 	}
@@ -4859,7 +4852,8 @@ func TestFSRefusedResumeLeavesEverySessionIdle(t *testing.T) {
 
 	next, _ = m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"})
 	m = next.(FSModel)
-	next, _ = m.Update(resumeSessionResultMsg{err: errors.New("session is live in another process")})
+	switching := requireSurface[*switchSpinner](t, m)
+	next, _ = m.Update(resumeSessionResultMsg{from: switching, err: errors.New("session is live in another process")})
 	m = next.(FSModel)
 
 	requireIdle(t, m)

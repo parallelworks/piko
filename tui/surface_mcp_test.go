@@ -299,9 +299,7 @@ func TestMCPPromptCommandDispatch(t *testing.T) {
 	// Submitting the command resolves it asynchronously, then runs it as a turn.
 	mm, cmd := m.submitMessage("/mcp__github__pr_review 456")
 	m = mm.(FSModel)
-	if m.state != stateLoadingPrompt {
-		t.Fatalf("expected stateLoadingPrompt, got %v", m.state)
-	}
+	requireSurface[*mcpPromptSpinner](t, m)
 	if cmd == nil {
 		t.Fatal("expected a resolve command")
 	}
@@ -317,9 +315,10 @@ func TestMCPPromptCommandDispatch(t *testing.T) {
 	requireWorking(t, m)
 
 	// A failed resolution returns to ready with an error notice.
-	m.state = stateLoadingPrompt
 	m.cur().endTurn()
-	mm, _ = m.Update(mcpPromptResultMsg{err: errors.New("boom"), gen: m.mcpPromptGen})
+	mm, _ = m.submitMessage("/mcp__github__pr_review 456")
+	m = mm.(FSModel)
+	mm, _ = m.Update(mcpPromptResultMsg{from: requireSurface[*mcpPromptSpinner](t, m), err: errors.New("boom")})
 	m = mm.(FSModel)
 	requirePhase(t, m, phaseIdle)
 	if v := m.View().Content; !strings.Contains(v, "boom") {

@@ -338,3 +338,20 @@ func TestQueuedShellChainsBeforeTheTurn(t *testing.T) {
 		t.Errorf("a turn started under the queued command: %q", stub.turnPrompts)
 	}
 }
+
+// A load the queue starts when the command ends holds the reply, as it holds any turn.
+func TestShellReplyWaitsForALoadTheQueueStarts(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	run := m.cur().beginShell("make", func() {})
+	m.cur().queued = []string{"/skills reload"}
+
+	updated, cmd := m.Update(shellResultMsg{from: m.cur(), run: run, output: "built\n"})
+	m = updated.(FSModel)
+	execCmds(cmd)
+	requireSurface[*spinnerSurface](t, m)
+	if len(stub.turnPrompts) != 0 || m.cur().turnInFlight() {
+		t.Errorf("a turn started under the load: %q", stub.turnPrompts)
+	}
+}

@@ -755,16 +755,15 @@ func itemsAfter(rows []pickerRow, end int) int {
 	return n
 }
 
-// listFetch stands a spinner line in for a picker's list until the list lands.
+// listFetch is the spinner line shown until work lands: a picker's list, or a spinner surface's result.
 type listFetch struct {
 	spinner spinner.Model
-	label   string // the footer line, "Fetching models..."
-	hint    string // the status line's, "fetching models..."
+	label   string
 	pending bool
 }
 
-func newListFetch(label, hint string) listFetch {
-	return listFetch{spinner: newSpinner(), label: label, hint: hint}
+func newListFetch(label string) listFetch {
+	return listFetch{spinner: newSpinner(), label: label}
 }
 
 func (f *listFetch) start(fetch tea.Cmd) tea.Cmd {
@@ -782,12 +781,7 @@ func (f *listFetch) tick(msg spinner.TickMsg) tea.Cmd {
 	return cmd
 }
 
-func (f listFetch) loading() string {
-	if f.pending {
-		return f.hint
-	}
-	return ""
-}
+func (f listFetch) loading() bool { return f.pending }
 
 func (f listFetch) view() string {
 	return f.spinner.View() + " " + f.label

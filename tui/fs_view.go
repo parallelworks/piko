@@ -76,12 +76,6 @@ func (m FSModel) footerView() (string, int) {
 	inputTop := -1
 
 	switch m.state {
-	case stateLoadingPrompt:
-		b.WriteString(m.spinner.View() + " Running MCP prompt...\n")
-	case stateLoadingSkills:
-		b.WriteString(m.spinner.View() + " Updating skills...\n")
-	case stateSwitchingSession:
-		b.WriteString(m.spinner.View() + " Switching session...\n")
 	case stateAskUser:
 		b.WriteString(m.fsAskModalView())
 	case stateConfirm:

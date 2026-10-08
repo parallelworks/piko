@@ -24,8 +24,8 @@ func TestAllocationPickerLoadsInPlace(t *testing.T) {
 	if cmd := p.refresh(); cmd == nil {
 		t.Fatal("refresh returned no fetch")
 	}
-	if got := p.loading(); got != "fetching allocations..." {
-		t.Errorf("loading() = %q, want the status line's hint", got)
+	if !p.loading() {
+		t.Error("the picker is not loading")
 	}
 	// Keys and the mouse wait for the list.
 	if res, cmd := p.update(tea.KeyPressMsg{Code: tea.KeyEscape}); res.close || cmd != nil {
@@ -35,8 +35,8 @@ func TestAllocationPickerLoadsInPlace(t *testing.T) {
 		t.Error("a loading picker took the wheel from the transcript")
 	}
 	p.update(allocationsLoadedMsg{Allocations: []parallelworks.Allocation{{Name: "prod"}}})
-	if p.loading() != "" || len(p.allocations) != 1 {
-		t.Fatalf("the list did not replace the spinner: loading %q, %d allocations", p.loading(), len(p.allocations))
+	if p.loading() || len(p.allocations) != 1 {
+		t.Fatalf("the list did not replace the spinner: loading %v, %d allocations", p.loading(), len(p.allocations))
 	}
 }
 

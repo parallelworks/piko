@@ -195,7 +195,7 @@ func TestSettingsLaunchersPushTheirPickers(t *testing.T) {
 		if !ok || res.close || p.target != tc.target || !p.clicks {
 			t.Fatalf("%s: result %+v, want the menu kept under a model picker for target %d", name, res, tc.target)
 		}
-		if cmd == nil || p.loading() == "" {
+		if cmd == nil || !p.loading() {
 			t.Errorf("%s: with no catalog the picker should fetch", name)
 		}
 	}
@@ -204,8 +204,8 @@ func TestSettingsLaunchersPushTheirPickers(t *testing.T) {
 	s.catalog.models = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
 	cursorOn(t, s, rowLaunchModel)
 	res, cmd := s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if p := res.push.(*modelPickerSurface); cmd != nil || p.loading() != "" || len(p.models) != 1 || p.clicks {
-		t.Errorf("with a catalog and clicks off, the picker should open on it without fetching or offering clicks: cmd %v, loading %q, clicks %v", cmd, p.loading(), p.clicks)
+	if p := res.push.(*modelPickerSurface); cmd != nil || p.loading() || len(p.models) != 1 || p.clicks {
+		t.Errorf("with a catalog and clicks off, the picker should open on it without fetching or offering clicks: cmd %v, loading %v, clicks %v", cmd, p.loading(), p.clicks)
 	}
 
 	cursorOn(t, s, rowLaunchAllocation)

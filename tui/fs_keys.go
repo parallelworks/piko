@@ -22,8 +22,13 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	m.copyNote = "" // a transient copy confirmation clears on the next keystroke
 
-	if m.host.owner() != nil && !key.Matches(msg, globalKeys.interrupt) {
-		return m.updateOwner(msg)
+	if m.host.owner() != nil {
+		if !key.Matches(msg, globalKeys.interrupt) {
+			return m.updateOwner(msg)
+		}
+		if res, cmd, ok := m.host.interrupt(); ok {
+			return m.applySurfaceResult(res, cmd)
+		}
 	}
 
 	if m.searching {
@@ -39,16 +44,6 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		} else {
 			m.leaveAgentList() // any other key leaves the list and is handled normally
 		}
-	}
-
-	// The generation bump turns the cancelled MCP prompt fetch's late result into a no-op.
-	if m.state == stateLoadingPrompt && key.Matches(msg, globalKeys.escape, globalKeys.interrupt) {
-		m.mcpPromptGen++
-		m.state = stateReady
-		m.textarea.Focus()
-		m.addNotice("  (mcp prompt cancelled)", dimStyle)
-		m.rebuild()
-		return m.drainQueue(nil)
 	}
 
 	if key.Matches(msg, globalKeys.interrupt) {
@@ -120,22 +115,12 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				return m, disarmExitCmd(m.exitArmGen)
 			}
 		}
-		// A switch (/clear or a resume) moves the lease on a background goroutine;
-		// a single ctrl+c would quit and orphan the half-claimed lease.
-		if m.state == stateSwitchingSession && !m.exitArmed {
-			m.exitArmed = true
-			m.exitArmGen++
-			return m, disarmExitCmd(m.exitArmGen)
-		}
 		m.cur().endTurn()
 		m.quitting = true
 		return m, tea.Quit
 	}
 
 	switch m.state {
-	case stateSwitchingSession:
-		// Any key falling through would move m.state and strand the switch's result handler.
-		return m, nil
 	case stateConfirm:
 		return m.handleConfirmKey(msg)
 	case statePlanApprove:
@@ -1139,9 +1124,9 @@ func (m FSModel) resumeSelected(sel SessionInfo) (tea.Model, tea.Cmd) {
 	prevMode := root.PermissionModeString()
 	// The root may stream behind a viewed child; cancelling bounds the switch's wait to the unwind.
 	m.cancelOutgoingTurns()
-	m.textarea.Blur()
-	m.state = stateSwitchingSession
-	return m, tea.Batch(m.spinner.Tick, runResumeSessionCmd(m.ctx, root, sel, prevMode))
+	s := newSwitchSpinner()
+	m.openSurface(s)
+	return m, s.start(runResumeSessionCmd(m.ctx, root, sel, prevMode, s))
 }
 
 // leaveSessionPicker opens the model picker if none is set: startup opened the resume picker instead.

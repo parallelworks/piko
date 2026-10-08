@@ -25,8 +25,8 @@ func TestModelPickerLoadsInPlace(t *testing.T) {
 	if cmd := p.refresh(); cmd == nil {
 		t.Fatal("refresh returned no fetch")
 	}
-	if got := p.loading(); got != "fetching models..." {
-		t.Errorf("loading() = %q, want the status line's hint", got)
+	if !p.loading() {
+		t.Error("the picker is not loading")
 	}
 	if view := p.view(80, 17); !strings.Contains(view, "Fetching models...") {
 		t.Errorf("a loading picker should show its spinner line, got %q", view)
@@ -40,8 +40,8 @@ func TestModelPickerLoadsInPlace(t *testing.T) {
 	}
 
 	p.update(modelsLoadedMsg{Models: []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5"}}})
-	if p.loading() != "" || len(p.models) != 1 {
-		t.Fatalf("the list did not replace the spinner: loading %q, %d models", p.loading(), len(p.models))
+	if p.loading() || len(p.models) != 1 {
+		t.Fatalf("the list did not replace the spinner: loading %v, %d models", p.loading(), len(p.models))
 	}
 	if view := p.view(80, 17); !strings.Contains(view, "Select a model") {
 		t.Errorf("a loaded picker should show its list, got %q", view)
@@ -79,8 +79,8 @@ func TestModelPickerCtrlRRefetches(t *testing.T) {
 		p.update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
 	_, cmd := p.update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
-	if cmd == nil || p.loading() == "" {
-		t.Fatalf("ctrl+r should refetch: loading %q", p.loading())
+	if cmd == nil || !p.loading() {
+		t.Fatalf("ctrl+r should refetch: loading %v", p.loading())
 	}
 	// The fresh list opens unfiltered, at the top.
 	p.update(modelsLoadedMsg{Models: []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5"}, {ID: "org:OpenAI/gpt-5-codex"}}})
@@ -151,8 +151,8 @@ func TestModelPickerHandsAnOrgModelToTheAllocationPicker(t *testing.T) {
 	if !res.close || !ok {
 		t.Fatalf("result %+v, want the allocation picker in the model picker's place", res)
 	}
-	if cmd == nil || a.loading() != "fetching allocations..." {
-		t.Errorf("the allocation picker should be fetching: loading %q", a.loading())
+	if cmd == nil || !a.loading() {
+		t.Errorf("the allocation picker should be fetching: loading %v", a.loading())
 	}
 	if n, ok := res.intent.(noticeMsg); !ok || n.text != "Model: org:OpenAI/gpt-5" {
 		t.Errorf("intent = %#v, want the model notice", res.intent)

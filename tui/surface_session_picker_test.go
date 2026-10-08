@@ -645,7 +645,7 @@ func TestFSResumePickerNoModelFetchesModels(t *testing.T) {
 	requireSurface[*sessionPickerSurface](t, m)
 	esc, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = esc.(FSModel)
-	if p := requireSurface[*modelPickerSurface](t, m); p.loading() == "" {
+	if p := requireSurface[*modelPickerSurface](t, m); !p.loading() {
 		t.Error("escaping the resume picker with no model should fetch models")
 	}
 }

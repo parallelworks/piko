@@ -32,6 +32,11 @@ type noticeMsg struct {
 // identified surfaces come to the front when opened again instead of stacking twice.
 type identified interface{ id() string }
 
+// interrupter surfaces take ctrl+c before the root, which otherwise stops the turn or arms exit.
+type interrupter interface {
+	interrupt() (surfaceResult, tea.Cmd)
+}
+
 // clickable surfaces take the mouse at a row counted from the footer's top.
 type clickable interface {
 	mouse(msg tea.MouseMsg, row int) (res surfaceResult, cmd tea.Cmd, took bool)
@@ -42,8 +47,11 @@ type statusPainter interface {
 	paintStatus(line string, width int) string
 }
 
-// loader surfaces name the work they wait on, "" once it lands; while they wait the root is busy.
-type loader interface{ loading() string }
+// loader surfaces show a spinner line until their work lands; while one waits the root is busy.
+type loader interface{ loading() bool }
+
+// holdsSession surfaces stand for a session switch, which the root's history must not be reseeded under.
+type holdsSession interface{ holdsSession() }
 
 // surfaceHost holds the open surfaces and decides which one owns the footer.
 type surfaceHost struct {
@@ -66,10 +74,26 @@ func (h *surfaceHost) open(s surface) {
 	h.stack = append(stack, s)
 }
 
+// close removes s and reports whether it was open, so a result for a closed surface is dropped.
+func (h *surfaceHost) close(s surface) bool {
+	if !slices.Contains(h.stack, s) {
+		return false
+	}
+	h.apply(s, surfaceResult{close: true})
+	return true
+}
+
+func (h surfaceHost) holdingSession() bool {
+	return slices.ContainsFunc(h.stack, func(s surface) bool {
+		_, ok := s.(holdsSession)
+		return ok
+	})
+}
+
 func (h surfaceHost) loading() bool {
 	return slices.ContainsFunc(h.stack, func(s surface) bool {
 		l, ok := s.(loader)
-		return ok && l.loading() != ""
+		return ok && l.loading()
 	})
 }
 
@@ -94,6 +118,17 @@ func (h *surfaceHost) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, 
 	res, cmd, took := c.mouse(msg, row)
 	h.apply(s, res)
 	return res, cmd, took
+}
+
+func (h *surfaceHost) interrupt() (surfaceResult, tea.Cmd, bool) {
+	s := h.owner()
+	i, ok := s.(interrupter)
+	if !ok {
+		return surfaceResult{}, nil, false
+	}
+	res, cmd := i.interrupt()
+	h.apply(s, res)
+	return res, cmd, true
 }
 
 func (h *surfaceHost) broadcast(msg tea.Msg) tea.Cmd {
@@ -124,10 +159,10 @@ func sameID(a, b surface) bool {
 	return ok && ai.id() == bi.id()
 }
 
-// footerState is the prompt or blocking load that holds the footer, or stateReady when none does.
+// footerState is the prompt that holds the footer, or stateReady when none does.
 func (m FSModel) footerState() agentState {
 	return m.state
 }
 
-// footerFree reports that no prompt or blocking load holds the footer; a surface still may.
+// footerFree reports that no prompt holds the footer; a surface still may.
 func (m FSModel) footerFree() bool { return m.footerState() == stateReady }

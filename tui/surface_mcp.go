@@ -67,23 +67,23 @@ func mcpStatusNotice(msg MCPStatusMsg) string {
 	return "  " + warnStyle.Render("✗ MCP "+msg.Server+" failed") + dimStyle.Render(" — run /mcp for details")
 }
 
-// mcpPromptResultMsg carries a rendered MCP prompt; gen drops a cancelled fetch's late result.
+// mcpPromptResultMsg carries a rendered MCP prompt; from drops a cancelled fetch's late result.
 type mcpPromptResultMsg struct {
+	from   *mcpPromptSpinner
 	echo   string // the /command invocation to echo as the user message
 	prompt string
 	err    error
-	gen    int
 }
 
 // fetchMCPPromptCmd renders /name args through the server's prompts/get, off the UI goroutine.
-func fetchMCPPromptCmd(ctx context.Context, agent AgentRunner, name, args string, gen int) tea.Cmd {
+func fetchMCPPromptCmd(ctx context.Context, agent AgentRunner, name, args string, from *mcpPromptSpinner) tea.Cmd {
 	return func() tea.Msg {
 		echo := "/" + name
 		if args != "" {
 			echo += " " + args
 		}
 		prompt, err := agent.ResolveMCPPrompt(ctx, name, args)
-		return mcpPromptResultMsg{echo: echo, prompt: prompt, err: err, gen: gen}
+		return mcpPromptResultMsg{from: from, echo: echo, prompt: prompt, err: err}
 	}
 }
 
