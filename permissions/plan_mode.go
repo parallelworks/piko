@@ -12,6 +12,7 @@ import (
 // gets researched. SendMessage stays out: the session it reaches is not gated.
 var planAllowedTools = map[string]bool{
 	"ReadFile":        true,
+	"NotebookRead":    true,
 	"GlobSearch":      true,
 	"GrepSearch":      true,
 	"WebFetch":        true,

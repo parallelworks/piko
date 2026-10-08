@@ -92,6 +92,8 @@ type ToolRegistryConfig struct {
 	DisableSkillShell bool
 	ExtraTools        []ToolImpl // tools from external sources (e.g. MCP servers)
 	AddDirs           []string   // extra directories the file tools may read, search, and edit without prompting
+	Notebook          *serverapi.NotebookPairing
+	Client            func() *parallelworks.Client // the session's current client, which /auth replaces
 	// ApprovedReadDirs/ApprovedWriteDirs are the agent-owned runtime approval
 	// sets. When set they are used directly (shared by reference), so approvals
 	// survive a registry rebuild; AddDirs is only consulted when the former is nil.
@@ -153,6 +155,13 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	r.register(&ReadFileTool{workspace: cfg.Workspace, access: r.access, skillRuntime: cfg.SkillRuntime})
 	r.register(&WriteFileTool{workspace: cfg.Workspace, access: r.access, checkpoints: cfg.Checkpoints})
 	r.register(&EditFileTool{workspace: cfg.Workspace, access: r.access, checkpoints: cfg.Checkpoints})
+	if cfg.Notebook != nil {
+		r.register(&NotebookReadTool{workspace: cfg.Workspace, access: r.access, client: cfg.Client, pairing: cfg.Notebook})
+		r.register(&NotebookEditTool{workspace: cfg.Workspace, access: r.access, client: cfg.Client, pairing: cfg.Notebook})
+		if cfg.Notebook.Kernel != "" && cfg.Client != nil {
+			r.register(&NotebookRunTool{client: cfg.Client, pairing: cfg.Notebook})
+		}
+	}
 	r.register(&GlobTool{workspace: cfg.Workspace, access: r.access})
 	r.register(&GrepTool{workspace: cfg.Workspace, access: r.access})
 	if cfg.AskUser != nil {

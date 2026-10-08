@@ -27,6 +27,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/apierror"
@@ -51,6 +52,7 @@ type Agent struct {
 	allocation    string
 	workspace     string
 	addDirs       []string
+	notebook      *serverapi.NotebookPairing
 	messages      []parallelworks.ChatMessage
 	tools         *ToolRegistry
 	engine        *permissions.Engine
@@ -255,7 +257,8 @@ type AgentConfig struct {
 	Mode              permissions.Mode
 	AllowRules        []permissions.Rule
 	AddDirs           []string // extra directories the file tools may read, search, and edit without prompting
-	RemoteControl     bool     // the session may be driven from a remote origin
+	Notebook          *serverapi.NotebookPairing
+	RemoteControl     bool // the session may be driven from a remote origin
 	SessionId         string
 	DisableTools      bool // chat-only mode, no function calling
 	DisableTask       bool // omit the Task tool regardless of depth
@@ -316,6 +319,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		allocation:             cfg.Allocation,
 		workspace:              cfg.Workspace,
 		addDirs:                cfg.AddDirs,
+		notebook:               cfg.Notebook,
 		engine:                 permissions.NewEngine(cfg.Mode, permissions.NewAllowlistRules(cfg.AllowRules)),
 		usage:                  &UsageTracker{sessionID: cfg.SessionId},
 		sessionId:              cfg.SessionId,
@@ -421,6 +425,8 @@ func NewAgent(cfg AgentConfig) *Agent {
 		SkillRuntime:      skillRuntime,
 		DisableSkillShell: cfg.DisableSkillShell,
 		AddDirs:           cfg.AddDirs,
+		Notebook:          cfg.Notebook,
+		Client:            a.currentClient,
 		ApprovedReadDirs:  a.approvedReadDirs,
 		ApprovedWriteDirs: a.approvedWriteDirs,
 		DisableTask:       a.disableTask,
@@ -3248,6 +3254,8 @@ func (a *Agent) rebuildTools() {
 		DisableSkillShell: a.disableSkillShell,
 		ExtraTools:        extra,
 		AddDirs:           a.addDirs,
+		Notebook:          a.notebook,
+		Client:            a.currentClient,
 		ApprovedReadDirs:  a.approvedReadDirs,
 		ApprovedWriteDirs: a.approvedWriteDirs,
 		DisableTask:       a.taskDisabled(),

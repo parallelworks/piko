@@ -25,6 +25,8 @@ const (
 	CapBash
 	// CapMCP covers tools provided by external MCP servers.
 	CapMCP
+	// CapExec covers tools that run code outside the shell, such as NotebookRun in a notebook's kernel.
+	CapExec
 )
 
 // MCPToolPrefix namespaces tools discovered from MCP servers: mcp__<server>__<tool>.
@@ -38,6 +40,8 @@ func CapabilityFor(tool string) Capability {
 		return CapEdit
 	case tool == "Bash":
 		return CapBash
+	case tool == "NotebookRun":
+		return CapExec
 	default:
 		return CapRead
 	}
@@ -261,6 +265,8 @@ func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
 		case CapMCP:
 			// External MCP tools require confirmation unless allowlisted.
 			return Decision{Allow: true, NeedsConfirm: true, Reason: "MCP tool"}
+		case CapExec:
+			return Decision{Allow: true, NeedsConfirm: true, Reason: "code in the notebook kernel"}
 		}
 	}
 	return Decision{Allow: false, Reason: "unknown permission mode"}

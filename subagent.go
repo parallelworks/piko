@@ -762,6 +762,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		Workspace:              spec.workspace,
 		Mode:                   spec.mode,
 		AddDirs:                a.addDirs,
+		Notebook:               a.notebook,
 		approvedReadDirs:       root.approvedReadDirs,
 		CompactAt:              a.compactAt,
 		AutoCompactWindow:      a.AutoCompactWindow(),

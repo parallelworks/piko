@@ -1,0 +1,143 @@
+package code
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+)
+
+const testNotebook = `{
+ "cells": [
+  {"cell_type": "markdown", "id": "intro", "metadata": {}, "source": ["# Title\n"]},
+  {"cell_type": "code", "id": "load", "metadata": {"pw_comments": []}, "execution_count": 3,
+   "outputs": [{"output_type": "stream", "name": "stdout", "text": ["40 rows\n"]}], "source": "df = load()"}
+ ],
+ "metadata": {"kernelspec": {"name": "python3"}},
+ "nbformat": 4, "nbformat_minor": 5
+}`
+
+func writeTestNotebook(t *testing.T) (string, *serverapi.NotebookPairing) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "demo.ipynb")
+	if err := os.WriteFile(path, []byte(testNotebook), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir, &serverapi.NotebookPairing{Path: path}
+}
+
+func runNotebookTool(t *testing.T, tool ToolImpl, args map[string]any) string {
+	t.Helper()
+	raw, _ := json.Marshal(args)
+	out, err := tool.Execute(t.Context(), raw)
+	if err != nil {
+		t.Fatalf("%s: %v", tool.Name(), err)
+	}
+	return out
+}
+
+func TestNotebookReadListsCellsAndOutputs(t *testing.T) {
+	dir, pairing := writeTestNotebook(t)
+	out := runNotebookTool(t, &NotebookReadTool{workspace: dir, pairing: pairing}, map[string]any{})
+	for _, want := range []string{"2 cells", "cell intro (markdown)", "# Title", "cell load (code) [3]", "df = load()", "40 rows"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("read output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestNotebookEditReplaceInsertDelete(t *testing.T) {
+	dir, pairing := writeTestNotebook(t)
+	edit := &NotebookEditTool{workspace: dir, pairing: pairing}
+
+	runNotebookTool(t, edit, map[string]any{"cell_id": "load", "new_source": "df = load(limit=10)"})
+	runNotebookTool(t, edit, map[string]any{"cell_id": "intro", "new_source": "df.head()", "cell_type": "code", "edit_mode": "insert"})
+	runNotebookTool(t, edit, map[string]any{"cell_id": "intro", "new_source": "", "edit_mode": "delete"})
+
+	_, cells, err := notebookFile{path: pairing.Path, local: pairing.Path}.read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cells) != 2 {
+		t.Fatalf("got %d cells, want 2", len(cells))
+	}
+	inserted, loaded := cells[0], cells[1]
+	if nbText(inserted["source"]) != "df.head()" || inserted["id"] == "" || inserted["execution_count"] != nil {
+		t.Errorf("inserted cell = %v", inserted)
+	}
+	if nbText(loaded["source"]) != "df = load(limit=10)" || len(loaded["outputs"].([]any)) != 0 || loaded["execution_count"] != nil {
+		t.Errorf("replaced cell should have new source and cleared outputs: %v", loaded)
+	}
+	if _, ok := loaded["metadata"].(map[string]any)["pw_comments"]; !ok {
+		t.Error("replacing a cell dropped its metadata")
+	}
+}
+
+func TestNotebookEditRejectsUnknownCellAndMissingType(t *testing.T) {
+	dir, pairing := writeTestNotebook(t)
+	edit := &NotebookEditTool{workspace: dir, pairing: pairing}
+	if out := runNotebookTool(t, edit, map[string]any{"cell_id": "nope", "new_source": "x"}); !strings.Contains(out, "no cell with id") {
+		t.Errorf("unknown cell: %s", out)
+	}
+	if out := runNotebookTool(t, edit, map[string]any{"new_source": "x", "edit_mode": "insert"}); !strings.Contains(out, "cell_type") {
+		t.Errorf("insert without cell_type: %s", out)
+	}
+}
+
+func TestNotebookEditPinsIDsSoStalePositionalIDsFail(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "old.ipynb")
+	old := `{"cells": [{"cell_type": "markdown", "metadata": {}, "source": "A"}, {"cell_type": "markdown", "metadata": {}, "source": "B"}], "metadata": {}, "nbformat": 4, "nbformat_minor": 4}`
+	if err := os.WriteFile(path, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	edit := &NotebookEditTool{workspace: dir, pairing: &serverapi.NotebookPairing{Path: path}}
+
+	if out := runNotebookTool(t, edit, map[string]any{"new_source": "NEW", "cell_type": "markdown", "edit_mode": "insert"}); !strings.Contains(out, "use NotebookRead") {
+		t.Errorf("insert into an id-less notebook should say ids changed: %s", out)
+	}
+	if out := runNotebookTool(t, edit, map[string]any{"cell_id": "cell-1", "new_source": "meant for B"}); !strings.Contains(out, "no cell with id") {
+		t.Errorf("a stale positional id must not edit a cell: %s", out)
+	}
+	nb, cells, err := notebookFile{path: path, local: path}.read(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nbText(cells[1]["source"]) != "A" || nb["nbformat_minor"] != float64(5) {
+		t.Errorf("cell A changed or nbformat_minor not 5: %v %v", cells[1]["source"], nb["nbformat_minor"])
+	}
+}
+
+func TestWorkspaceNotebookPairing(t *testing.T) {
+	for in, want := range map[string]string{"workspace:toc.ipynb": "workspace:toc.ipynb", "workspace:~/a/b.ipynb": "workspace:a/b.ipynb"} {
+		got, err := resolveNotebookPairing(in, "k1")
+		if err != nil || got.Path != want || got.Kernel != "k1" {
+			t.Errorf("%s: got %+v, %v; want %s", in, got, err, want)
+		}
+	}
+	if _, err := resolveNotebookPairing("workspace:notes.txt", ""); err == nil {
+		t.Error("workspace:notes.txt should be rejected as not a notebook")
+	}
+	pairing := &serverapi.NotebookPairing{Path: "workspace:toc.ipynb"}
+	read := &NotebookReadTool{workspace: t.TempDir(), pairing: pairing}
+	if out := runNotebookTool(t, read, map[string]any{"notebook_path": "workspace:.ssh/other.ipynb"}); !strings.Contains(out, "only the paired workspace notebook") {
+		t.Errorf("an unpaired workspace notebook must be refused: %s", out)
+	}
+}
+
+func TestNotebookRunNeedsConfirmationAndIsDeniedReadOnly(t *testing.T) {
+	if got := permissions.NewEngine(permissions.ModeAcceptEdits, nil).Decide("NotebookRun", json.RawMessage(`{"code":"1"}`)); !got.Allow || !got.NeedsConfirm {
+		t.Errorf("accept-edits: %+v, want allowed with confirmation", got)
+	}
+	if got := permissions.NewEngine(permissions.ModeReadOnly, nil).Decide("NotebookRun", json.RawMessage(`{"code":"1"}`)); got.Allow {
+		t.Errorf("read-only: %+v, want denied", got)
+	}
+	if got := permissions.NewEngine(permissions.ModePlan, nil).Decide("NotebookRead", json.RawMessage(`{}`)); !got.Allow || got.NeedsConfirm {
+		t.Errorf("plan: NotebookRead %+v, want allowed like ReadFile", got)
+	}
+}

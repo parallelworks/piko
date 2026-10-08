@@ -49,6 +49,8 @@ var (
 	flagRemote         bool
 	flagAllowedTools   []string
 	flagAddDirs        []string
+	flagNotebook       string
+	flagKernel         string
 	flagOutputFormat   string
 	flagResume         string // local session resume
 	flagNoTools        bool
@@ -120,6 +122,8 @@ func init() {
 	Cmd.Flags().BoolVar(&flagRemote, "remote", false, "Start with remote control on (the same as /rc)")
 	Cmd.Flags().StringSliceVar(&flagAllowedTools, "allowedTools", nil, "Tools pre-approved without prompting, e.g. ReadFile, 'Bash(git status *)', or 'ReadFile(/data/**)' to allow reads outside the workspace")
 	Cmd.Flags().StringSliceVar(&flagAddDirs, "add-dir", nil, "Directories outside the workspace the agent may read, search, and edit without prompting (repeatable)")
+	Cmd.Flags().StringVar(&flagNotebook, "notebook", "", "Pair with this notebook (.ipynb), a local path or workspace:<path in your workspace> from any machine: the agent can read and edit its cells")
+	Cmd.Flags().StringVar(&flagKernel, "kernel", "", "The platform kernel the paired notebook runs on: the agent can run code in it (needs --notebook)")
 	Cmd.Flags().StringVarP(&flagOutputFormat, "output", "o", "text", "Output format: text, json")
 	Cmd.Flags().StringVarP(&flagResume, "resume", "r", "", "Resume a session on this machine: pass a session ID or 'latest', or use --resume alone to pick from a list")
 	// Allow `--resume` with no value to open the interactive session picker.
@@ -164,6 +168,30 @@ func resolveAddDirs(dirs []string) ([]string, error) {
 		resolved = append(resolved, abs)
 	}
 	return resolved, nil
+}
+
+func resolveNotebookPairing(notebook, kernel string) (*serverapi.NotebookPairing, error) {
+	if notebook == "" {
+		if kernel != "" {
+			return nil, errors.New("--kernel needs --notebook")
+		}
+		return nil, nil
+	}
+	if rel, ok := strings.CutPrefix(notebook, workspaceNotebookPrefix); ok {
+		rel = strings.TrimLeft(strings.TrimPrefix(rel, "~"), "/")
+		if rel == "" || filepath.Ext(rel) != ".ipynb" {
+			return nil, fmt.Errorf("--notebook %s is not a notebook file", notebook)
+		}
+		return &serverapi.NotebookPairing{Path: workspaceNotebookPrefix + rel, Kernel: kernel}, nil
+	}
+	path, err := filepath.Abs(notebook)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := os.Stat(path); err != nil || info.IsDir() || filepath.Ext(path) != ".ipynb" {
+		return nil, fmt.Errorf("--notebook %s is not a notebook file", notebook)
+	}
+	return &serverapi.NotebookPairing{Path: path, Kernel: kernel}, nil
 }
 
 func resolveDir(label, dir string) (string, error) {
@@ -291,6 +319,10 @@ func run(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	notebook, err := resolveNotebookPairing(flagNotebook, flagKernel)
+	if err != nil {
+		return err
+	}
 
 	// Load config files, asking about not-yet-approved workspace settings first.
 	promptWorkspaceSettingsTrust(ws)
@@ -407,6 +439,7 @@ func run(cmd *cobra.Command, args []string) error {
 			PermissionMode: flagPermissionMode,
 			AllowedTools:   flagAllowedTools,
 			AddDirs:        addDirs,
+			Notebook:       notebook,
 			NoTools:        flagNoTools,
 			Agent:          flagAgent,
 			AgentsJSON:     flagAgents,
