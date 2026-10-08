@@ -18,11 +18,13 @@ import (
 	"github.com/hashicorp/yamux"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/client"
 	"github.com/parallelworks/core/internal/httpheaders"
 	sshwslib "github.com/parallelworks/core/internal/sshws"
 	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/zalando/go-keyring"
 )
 
 func TestLoadMachineIdIsStableAndRepairsAGarbledFile(t *testing.T) {
@@ -162,7 +164,7 @@ func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
 
 	prevLink := resolveAgentdLink
 	resolveAgentdLink = func() (agentdLink, error) {
-		return agentdLink{host: strings.TrimPrefix(platform.URL, "https://"), token: "test-token"}, nil
+		return staticLink(strings.TrimPrefix(platform.URL, "https://"), "test-token"), nil
 	}
 	t.Cleanup(func() { resolveAgentdLink = prevLink })
 	prevInsecure := client.InsecureTLS
@@ -248,7 +250,7 @@ func TestAgentdTunnelRetriesARefusal(t *testing.T) {
 	var token atomic.Pointer[string]
 	token.Store(new("revoked"))
 	resolveAgentdLink = func() (agentdLink, error) {
-		return agentdLink{host: strings.TrimPrefix(platform.URL, "https://"), token: *token.Load()}, nil
+		return staticLink(strings.TrimPrefix(platform.URL, "https://"), *token.Load()), nil
 	}
 	t.Cleanup(func() { resolveAgentdLink = prevLink })
 	prevInsecure := client.InsecureTLS
@@ -281,6 +283,162 @@ func TestAgentdTunnelRetriesARefusal(t *testing.T) {
 
 // runTunnel runs the tunnel until the test ends, joined before the earlier
 // cleanups restore the globals it reads.
+func staticLink(host, token string) agentdLink {
+	return agentdLink{host: host, key: host + "\x00" + token, token: sshwslib.StaticToken(token)}
+}
+
+// A `pw auth login` access token lasts an hour, so a tunnel that redials after
+// it expires must dial with a renewed token, not the one it started with.
+func TestAgentdTunnelRedialsWithARenewedSignIn(t *testing.T) {
+	s, _ := newTestServer(t)
+	settings.SaveCodeRemoteStart(true)
+	keyring.MockInit()
+	t.Setenv("PW_API_KEY", "")
+	t.Setenv("PW_CONTEXT", "")
+
+	dials := make(chan string, 4)
+	upgrader := websocket.Upgrader{}
+	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/oidc/token":
+			if r.PostFormValue("grant_type") != "refresh_token" || r.PostFormValue("refresh_token") != "pwor_first" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"access_token":"pwoa_renewed","refresh_token":"pwor_second","expires_in":3600,"token_type":"Bearer"}`)
+		case sshwslib.AgentdTunnelPath:
+			dials <- r.Header.Get("Authorization")
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			// The access token expires while this connection is up; closing it makes the daemon redial.
+			expireSignIn(t)
+			ack, _ := json.Marshal(sshwslib.TunnelAckMessage{Success: true})
+			_ = conn.WriteMessage(websocket.BinaryMessage, append([]byte{sshwslib.MessageTypeTunnelAck}, ack...))
+			_ = conn.Close()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(platform.Close)
+	prevHTTP := auth.HTTPClientOverride
+	auth.HTTPClientOverride = platform.Client()
+	t.Cleanup(func() { auth.HTTPClientOverride = prevHTTP })
+	prevInsecure := client.InsecureTLS
+	client.InsecureTLS = true
+	t.Cleanup(func() { client.InsecureTLS = prevInsecure })
+
+	host := strings.TrimPrefix(platform.URL, "https://")
+	if err := auth.CreateOrUpdateCredentialsFile(&auth.CredentialFileFormat{
+		CurrentIdentity: "ada",
+		Identities: map[string]auth.Identity{"ada": {
+			Server: host, Name: "ada", CanonicalName: "user:ada@" + host, Organization: "acme", Token: "pwoa_first",
+			OAuth: &auth.OAuthSession{ClientId: auth.OAuthClientId, ExpiresAt: time.Now().Add(time.Hour), RefreshToken: "pwor_first"},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runTunnel(t, s)
+	for i, want := range []string{"Bearer pwoa_first", "Bearer pwoa_renewed"} {
+		select {
+		case got := <-dials:
+			if got != want {
+				t.Fatalf("dial %d sent %q, want %q", i+1, got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("dial %d never came; tunnel %+v", i+1, s.tunnel.snapshot())
+		}
+	}
+}
+
+// A refused `pw auth login` credential waits out the retry delay through a
+// renewal, which is the same sign-in, but signing in again dials at once.
+func TestAgentdTunnelRedialsAtOnceAfterSigningInAgain(t *testing.T) {
+	s, _ := newTestServer(t)
+	settings.SaveCodeRemoteStart(true)
+	keyring.MockInit()
+	t.Setenv("PW_API_KEY", "")
+	t.Setenv("PW_CONTEXT", "")
+	prevDelay := agentdRetryDelay
+	agentdRetryDelay = 2 * time.Second
+	t.Cleanup(func() { agentdRetryDelay = prevDelay })
+
+	var dials atomic.Int32
+	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/oidc/token" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"access_token":"pwoa_renewed","refresh_token":"pwor_second","expires_in":3600}`)
+			return
+		}
+		dials.Add(1)
+		http.Error(w, "no", http.StatusUnauthorized)
+	}))
+	t.Cleanup(platform.Close)
+	prevHTTP := auth.HTTPClientOverride
+	auth.HTTPClientOverride = platform.Client()
+	t.Cleanup(func() { auth.HTTPClientOverride = prevHTTP })
+	prevInsecure := client.InsecureTLS
+	client.InsecureTLS = true
+	t.Cleanup(func() { client.InsecureTLS = prevInsecure })
+
+	host := strings.TrimPrefix(platform.URL, "https://")
+	saveSignIn := func(signInId, token string, expiresAt time.Time) {
+		t.Helper()
+		if err := auth.CreateOrUpdateCredentialsFile(&auth.CredentialFileFormat{
+			CurrentIdentity: "ada",
+			Identities: map[string]auth.Identity{"ada": {
+				Server: host, Name: "ada", CanonicalName: "user:ada@" + host, Organization: "acme", Token: token,
+				OAuth: &auth.OAuthSession{ClientId: auth.OAuthClientId, SignInId: signInId, ExpiresAt: expiresAt, RefreshToken: "pwor_first"},
+			}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	saveSignIn("first", "pwoa_first", time.Now().Add(time.Hour))
+
+	runTunnel(t, s)
+	testwait.For(t, "the refusal to surface", func() bool {
+		st := s.tunnel.snapshot()
+		return st.State == serverapi.RemoteTunnelOff && st.Detail != ""
+	})
+
+	saveSignIn("first", "pwoa_first", time.Now().Add(-time.Minute))
+	if token, err := (auth.SignIn{ContextName: "ada"}).Token(t.Context()); err != nil || token != "pwoa_renewed" {
+		t.Fatalf("renewal gave %q (%v)", token, err)
+	}
+	s.tunnel.nudge(false)
+	testwait.Never(t, 200*time.Millisecond, "a renewed token to skip the retry delay", func() bool { return dials.Load() > 1 })
+
+	signedInAgain := time.Now()
+	saveSignIn("second", "pwoa_again", time.Now().Add(time.Hour))
+	s.tunnel.nudge(false)
+	testwait.For(t, "the new sign-in to dial", func() bool { return dials.Load() == 2 })
+	if waited := time.Since(signedInAgain); waited >= agentdRetryDelay/2 {
+		t.Fatalf("signing in again waited %s, as if it were the sign-in refused", waited)
+	}
+}
+
+func expireSignIn(t *testing.T) {
+	credentials, err := auth.GetCredentialsFromFilesystem()
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	identity := credentials.Identities["ada"]
+	if identity.OAuth == nil || identity.Token != "pwoa_first" {
+		return
+	}
+	identity.OAuth.ExpiresAt = time.Now().Add(-time.Minute)
+	credentials.Identities["ada"] = identity
+	if err := auth.CreateOrUpdateCredentialsFile(credentials); err != nil {
+		t.Error(err)
+	}
+}
+
 func runTunnel(t *testing.T, s *appServer) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())

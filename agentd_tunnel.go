@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/client"
 	"github.com/parallelworks/core/internal/env"
 	"github.com/parallelworks/core/internal/httpheaders"
@@ -59,12 +60,14 @@ type agentdTunnel struct {
 	status serverapi.RemoteTunnel
 }
 
+// agentdLink is where the tunnel dials and with what. key names the credential:
+// a `pw auth login` context keeps its key across renewals and gets a new one
+// when signed in again.
 type agentdLink struct {
 	host  string
-	token string
+	key   string
+	token sshwslib.TokenSource
 }
-
-func (l agentdLink) key() string { return l.host + "\x00" + l.token }
 
 type agentdRun struct {
 	key       string
@@ -159,16 +162,16 @@ func (t *agentdTunnel) run(ctx context.Context) {
 				t.setStatus(serverapi.RemoteTunnelOff, "not signed in to the platform")
 				break
 			}
-			if cur != nil && cur.key == link.key() {
+			if cur != nil && cur.key == link.key {
 				break
 			}
 			stop()
 			// The delay holds only the credential that failed: a fresh `pw auth`
 			// dials at the next evaluation, with its own count.
-			if retryKey != link.key() || explicit {
+			if retryKey != link.key || explicit {
 				failures = 0
 			}
-			if (halted == link.key() || (retryKey == link.key() && time.Now().Before(retryAt))) && !explicit {
+			if (halted == link.key || (retryKey == link.key && time.Now().Before(retryAt))) && !explicit {
 				break
 			}
 			// Checked here rather than in serve so an unwritable state dir is
@@ -226,7 +229,7 @@ func retryingIn(reason string, delay time.Duration) string {
 
 func (t *agentdTunnel) start(ctx context.Context, link agentdLink, machineId string, ended chan<- agentdRunEnd, runs *sync.WaitGroup) *agentdRun {
 	runCtx, cancel := context.WithCancel(ctx)
-	run := &agentdRun{key: link.key(), cancel: cancel}
+	run := &agentdRun{key: link.key, cancel: cancel}
 	t.setStatus(serverapi.RemoteTunnelConnecting, "")
 	runs.Go(func() {
 		// Stays set only if serve panics: the loop must still hear this run end,
@@ -312,12 +315,22 @@ var resolveAgentdLink = func() (agentdLink, error) {
 	if err != nil {
 		return agentdLink{}, err
 	}
-	token := identity.Credential()
 	host := platformAddr(identity.Server)
-	if token == "" || host == "" {
+	if host == "" {
 		return agentdLink{}, errors.New("no platform credential")
 	}
-	return agentdLink{host: host, token: token}, nil
+	if signIn, ok := auth.CurrentOAuthSignIn(); ok {
+		login := signIn.Id
+		if login == "" {
+			login = signIn.ContextName
+		}
+		return agentdLink{host: host, key: host + "\x00oauth\x00" + login, token: signIn.Token}, nil
+	}
+	token := identity.Credential()
+	if token == "" {
+		return agentdLink{}, errors.New("no platform credential")
+	}
+	return agentdLink{host: host, key: host + "\x00" + token, token: sshwslib.StaticToken(token)}, nil
 }
 
 func (s *appServer) remoteTunnelSnapshot() *serverapi.RemoteTunnel {
