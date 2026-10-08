@@ -121,6 +121,99 @@ func (k sessionPickerKeyMap) all() []key.Binding {
 	return []key.Binding{k.density, k.expand, k.preview, k.rename, k.prev, k.next, k.nextZone, k.prevZone}
 }
 
+// agentCenterKeyMap holds the agents list's keys on top of the shared picker's.
+type agentCenterKeyMap struct {
+	help        key.Binding
+	open        key.Binding
+	nextFilter  key.Binding
+	prevFilter  key.Binding
+	group       key.Binding
+	search      key.Binding
+	newSession  key.Binding
+	newWorktree key.Binding
+	resume      key.Binding
+	fork        key.Binding
+	rename      key.Binding
+	pin         key.Binding
+	stop        key.Binding
+	archive     key.Binding
+	hide        key.Binding
+	remove      key.Binding
+}
+
+var agentCenterKeys = agentCenterKeyMap{
+	help:        key.NewBinding(key.WithKeys("?")),
+	open:        key.NewBinding(key.WithKeys("right")),
+	nextFilter:  key.NewBinding(key.WithKeys("tab")),
+	prevFilter:  key.NewBinding(key.WithKeys("shift+tab")),
+	group:       key.NewBinding(key.WithKeys("g")),
+	search:      key.NewBinding(key.WithKeys("f3", "/")),
+	newSession:  key.NewBinding(key.WithKeys("n")),
+	newWorktree: key.NewBinding(key.WithKeys("w")),
+	resume:      key.NewBinding(key.WithKeys("o")),
+	fork:        key.NewBinding(key.WithKeys("f")),
+	rename:      key.NewBinding(key.WithKeys("r")),
+	pin:         key.NewBinding(key.WithKeys("p")),
+	stop:        key.NewBinding(key.WithKeys("x")),
+	archive:     key.NewBinding(key.WithKeys("a")),
+	hide:        key.NewBinding(key.WithKeys("h")),
+	remove:      key.NewBinding(key.WithKeys("backspace")),
+}
+
+// agentCenterActions names each rebindable key in the agentsKeymap setting.
+func (k *agentCenterKeyMap) actions() map[string]*key.Binding {
+	return map[string]*key.Binding{
+		"help": &k.help, "open": &k.open, "filter_next": &k.nextFilter, "filter_prev": &k.prevFilter,
+		"group": &k.group, "search": &k.search, "new": &k.newSession, "new_worktree": &k.newWorktree,
+		"resume": &k.resume, "fork": &k.fork, "rename": &k.rename, "toggle_pin": &k.pin,
+		"stop": &k.stop, "archive": &k.archive, "hide": &k.hide, "delete": &k.remove,
+	}
+}
+
+// openAgentsAction is the agentsKeymap entry that opens the agents list from
+// the chat, on top of ← at an empty prompt; it has no default.
+const openAgentsAction = "open_agents"
+
+// withKeymap is the default keys with the user's overrides: an action given
+// keys answers only to them, one given none is unbound, and an unknown action
+// is ignored.
+func (k agentCenterKeyMap) withKeymap(overrides map[string][]string) agentCenterKeyMap {
+	actions := k.actions()
+	for name, keys := range overrides {
+		if b, ok := actions[name]; ok {
+			*b = key.NewBinding(key.WithKeys(keys...))
+			if len(keys) == 0 {
+				b.SetEnabled(false)
+			}
+		}
+	}
+	return k
+}
+
+// keyLabel is a binding's first key as the help spells it.
+func keyLabel(b key.Binding) string {
+	keys := b.Keys()
+	if !b.Enabled() || len(keys) == 0 {
+		return "—"
+	}
+	switch keys[0] {
+	case "shift+tab":
+		return "⇧tab"
+	case "tab":
+		if len(keys) > 1 && keys[1] == "shift+tab" {
+			return "tab/⇧tab"
+		}
+	}
+	return keys[0]
+}
+
+func (k agentCenterKeyMap) all() []key.Binding {
+	return []key.Binding{
+		k.help, k.open, k.nextFilter, k.prevFilter, k.group, k.search, k.newSession, k.newWorktree,
+		k.resume, k.fork, k.rename, k.pin, k.stop, k.archive, k.hide, k.remove,
+	}
+}
+
 // previewKeyMap holds the keys of the resume picker's session preview.
 type previewKeyMap struct {
 	back     key.Binding

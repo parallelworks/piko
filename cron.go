@@ -207,9 +207,17 @@ func (m *scheduleManager) bind(ls *liveSession, saved []SessionCron) {
 		} else if !j.Next.After(now) {
 			continue
 		}
-		if _, err := parseCron(j.Expression); err == nil {
-			m.jobs[j.ID] = j
+		s, err := parseCron(j.Expression)
+		if err != nil {
+			continue
 		}
+		// Runs missed while nothing hosted the session (archived, unloaded or the
+		// daemon down) are skipped, not fired the moment it is opened again.
+		if j.Recurring && !j.Next.After(now) {
+			nominal := s.next(now)
+			j.Next = nominal.Add(cronJitter(j.ID, true, nominal, s.next(nominal)))
+		}
+		m.jobs[j.ID] = j
 	}
 	m.mu.Unlock()
 	go m.run(ls.ctx)

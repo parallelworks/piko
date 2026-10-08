@@ -138,6 +138,11 @@ type SessionSummary struct {
 	Effort         string    `json:"effort,omitempty"`
 	Allocation     string    `json:"allocation,omitempty"`
 	RemoteControl  bool      `json:"remote_control,omitempty"`
+	InputTokens    int64     `json:"input_tokens,omitempty"`
+	OutputTokens   int64     `json:"output_tokens,omitempty"`
+	// View is read fresh from its own file on every listing, never cached in
+	// the index: changing it does not touch the transcript the index keys on.
+	View SessionView `json:"-"`
 }
 
 // SessionDir returns the sessions directory.
@@ -479,7 +484,7 @@ func reclaimUnsavedAttachments() {
 }
 
 // removeSessionFiles deletes one session's subagent transcripts, attachments,
-// transcript, and lease. The transcript goes last: the retention sweep is
+// transcript, lease, and view. The transcript goes last: the retention sweep is
 // keyed on it, so dying between deletes must leave it for a retry, not an
 // unreachable orphaned dir.
 func removeSessionFiles(dir, id string) error {
@@ -493,6 +498,9 @@ func removeSessionFiles(dir, id string) error {
 		return err
 	}
 	if err := os.Remove(filepath.Join(dir, id+".lease")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, id+sessionViewSuffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
@@ -940,6 +948,11 @@ func summarizeEntries(session *Session, entries []SessionMessage, hasContent boo
 		// multi-byte preview truncates without a mojibake tail.
 		preview = strings.ToValidUTF8(preview[:80], "") + "..."
 	}
+	var inputTokens, outputTokens int64
+	for _, u := range session.usageRecords {
+		inputTokens += u.Usage.PromptTokens
+		outputTokens += u.Usage.CompletionTokens
+	}
 
 	return SessionSummary{
 		Id:             session.Id,
@@ -955,6 +968,8 @@ func summarizeEntries(session *Session, entries []SessionMessage, hasContent boo
 		Effort:         session.Effort,
 		Allocation:     session.Allocation,
 		RemoteControl:  session.RemoteControl,
+		InputTokens:    inputTokens,
+		OutputTokens:   outputTokens,
 	}, !hasContent && session.Name == "" && session.AutoName == ""
 }
 
@@ -981,6 +996,10 @@ func ListSessionsAndLeases() ([]SessionSummary, map[string]*SessionLease, error)
 	summaries, err := summarize(dir, entries, busy)
 	if err != nil {
 		return nil, nil, err
+	}
+	views := viewsIn(dir, entries)
+	for i := range summaries {
+		summaries[i].View = views[summaries[i].Id]
 	}
 	return summaries, leases, nil
 }

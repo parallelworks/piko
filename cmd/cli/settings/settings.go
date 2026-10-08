@@ -108,6 +108,12 @@ type CodeSettings struct {
 	// toggle blocks, drag-select); the wheel always scrolls. nil defaults to
 	// off: keystrokes only.
 	MouseClicks *bool `json:"mouseClicks,omitempty"`
+	// AgentsGrouping is how the agents list groups sessions: "project" (the
+	// default), "status" or "model".
+	AgentsGrouping string `json:"agentsGrouping,omitempty"`
+	// AgentsKeymap rebinds the agents list's keys, action name to keys, and
+	// "open_agents" adds keys that open it from the chat.
+	AgentsKeymap map[string][]string `json:"agentsKeymap,omitempty"`
 	// WorkspaceSettingsTrust records the user's answers to the workspace-
 	// settings prompt, keyed by a digest of the files' content: a repo-shipped
 	// settings file can set the permission mode and pre-approve tools, so
@@ -668,6 +674,10 @@ func SaveCodeAutoScroll(enabled bool) {
 // SaveCodeMouseClicks persists whether mouse clicks act on the full-screen UI.
 func SaveCodeMouseClicks(enabled bool) {
 	updateCode(func(c *CodeSettings) { c.MouseClicks = &enabled })
+}
+
+func SaveCodeAgentsGrouping(grouping string) {
+	updateCode(func(c *CodeSettings) { c.AgentsGrouping = grouping })
 }
 
 // SaveCodeReduceMotion persists the reduce-motion (spinner animation) preference.

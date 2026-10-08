@@ -133,6 +133,7 @@ func (s *appServer) handler() http.Handler {
 	s.registerStateRoutes(api)
 	s.registerControlRoutes(api)
 	router.Get("/v1/sessions/{id}/events", s.handleEventsWS)
+	router.Get("/v1/events", s.handleListEventsWS)
 	return router
 }
 
@@ -202,7 +203,9 @@ func (s *appServer) registerRoutes(api huma.API) {
 			if seen[id] || ls.status() == serverapi.SessionStatusIdle || (remote && !ls.agent.RemoteControl()) {
 				continue
 			}
-			out = append(out, s.wireSession(ls.summary(), ls, leases[id]))
+			sum := ls.summary()
+			sum.View = readSessionView(id)
+			out = append(out, s.wireSession(sum, ls, leases[id]))
 			appended = true
 		}
 		// ListSessions already sorted; re-sort only when a row landed outside it,
@@ -210,13 +213,29 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if appended {
 			slices.SortFunc(out, func(a, b serverapi.Session) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 		}
+		fillBranches(out)
 		return &sessionsOutput{Body: out}, nil
 	})
 
 	huma.Post(api, "/v1/sessions", func(ctx context.Context, input *createSessionInput) (*createSessionOutput, error) {
+		var worktree sessionWorktree
+		if input.Body.Worktree {
+			// Checked before git runs: createSession would refuse a bad workspace
+			// only after a worktree had been left behind for it.
+			if !filepath.IsAbs(input.Body.Workspace) {
+				return nil, invalid(problems.WorkspaceInvalid, "workspace must be an absolute path")
+			}
+			var err error
+			worktree, err = addSessionWorktree(ctx, input.Body.Workspace)
+			if err != nil {
+				return nil, invalid(problems.WorkspaceInvalid, "%s", err.Error())
+			}
+			input.Body.Workspace = worktree.workspace
+		}
 		id := NewSessionId()
 		ls, err := s.createSession(id, input.Body, false, input.RemoteUser != "")
 		if err != nil {
+			worktree.remove(ctx)
 			return nil, mapSessionErr(err)
 		}
 		// On a refused prompt the caller never learns this id, so nothing would
@@ -226,6 +245,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		discard := func() {
 			s.drop(id, reasonOther)
 			_ = deleteSession(id)
+			worktree.remove(ctx)
 		}
 		if input.Body.Prompt != "" {
 			prompt, err := ls.resolveUserPrompt(ctx, input.Body.Prompt, input.RemoteUser != "")
@@ -384,6 +404,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if err := RenameSession(input.Id, name); err != nil {
 			return nil, mapSessionErr(err)
 		}
+		s.lists.notify(input.Id)
 		return &struct{}{}, nil
 	})
 
@@ -419,6 +440,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
+		s.lists.notify(id)
 		return &forkOutput{Body: serverapi.ForkResponse{Id: id}}, nil
 	})
 
@@ -488,6 +510,60 @@ func (s *appServer) registerRoutes(api huma.API) {
 		if delErr != nil && !errors.Is(delErr, errSessionNotFound) {
 			return nil, mapSessionErr(delErr)
 		}
+		s.lists.notify(input.Id)
+		return &struct{}{}, nil
+	})
+
+	// Archive and pin stay outside the remote ceiling like interrupt: archiving
+	// only stops work, and both only relabel the owner's own store.
+	huma.Post(api, "/v1/sessions/{id}/archive", func(ctx context.Context, input *sessionIdPath) (*struct{}, error) {
+		if err := s.requireListedSession(input.Id); err != nil {
+			return nil, err
+		}
+		// Archiving promises the work stopped, which only the holder can do.
+		if err := requireNotLiveElsewhere(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := archiveSessionView(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// As in Codex, an archived session is shut down, not just hidden: nothing
+		// runs in it, its saved schedules included, until opening it restores it.
+		s.dropHoldingClaim(input.Id, reasonArchive)
+		s.lists.notify(input.Id)
+		return &struct{}{}, nil
+	})
+
+	huma.Delete(api, "/v1/sessions/{id}/archive", func(ctx context.Context, input *sessionIdPath) (*struct{}, error) {
+		if err := s.requireListedSession(input.Id); err != nil {
+			return nil, err
+		}
+		if _, err := unarchiveSessionView(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		s.lists.notify(input.Id)
+		return &struct{}{}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/pin", func(ctx context.Context, input *sessionIdPath) (*struct{}, error) {
+		if err := s.requireListedSession(input.Id); err != nil {
+			return nil, err
+		}
+		if err := pinSessionView(input.Id, true); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		s.lists.notify(input.Id)
+		return &struct{}{}, nil
+	})
+
+	huma.Delete(api, "/v1/sessions/{id}/pin", func(ctx context.Context, input *sessionIdPath) (*struct{}, error) {
+		if err := s.requireListedSession(input.Id); err != nil {
+			return nil, err
+		}
+		if err := pinSessionView(input.Id, false); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		s.lists.notify(input.Id)
 		return &struct{}{}, nil
 	})
 
@@ -620,6 +696,8 @@ func mapSessionErr(err error) error {
 		return problems.LiveElsewhere.New(msgLeaseHeld).WithCause(err)
 	case errors.Is(err, errSessionClosed):
 		return problem.Status(http.StatusConflict, msgSessionClosed).WithCause(err)
+	case errors.Is(err, errSessionArchived):
+		return problems.SessionArchived.New(msgSessionArchived).WithCause(err)
 	// A torn first write leaves a transcript with no header: a caller problem
 	// with one remedy, not a store failure to answer 500 with forever.
 	case errors.Is(err, errNoSessionHeader):
@@ -634,18 +712,46 @@ func mapSessionErr(err error) error {
 	return err
 }
 
-// wireSession renders one listing row. ls is the session's hosted instance and
-// lease its on-disk claim, both resolved by the caller so a listing pays one
-// registry snapshot and one lease pass rather than a lookup per row.
-func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *SessionLease) serverapi.Session {
-	out := serverapi.Session{
+// requireListedSession 404s an id that is neither saved nor hosted here, so a
+// view file is never written for a session that does not exist.
+func (s *appServer) requireListedSession(id string) error {
+	if err := checkSessionId(id); err != nil {
+		return mapSessionErr(err)
+	}
+	if s.get(id) != nil {
+		return nil
+	}
+	exists, err := sessionFileExists(id)
+	if err != nil {
+		return mapSessionErr(err)
+	}
+	if !exists {
+		return mapSessionErr(errSessionNotFound)
+	}
+	return nil
+}
+
+// summaryRow is a listing row from the store alone: idle, with no live state.
+func summaryRow(sum SessionSummary) serverapi.Session {
+	return serverapi.Session{
 		Id: sum.Id, Name: sum.Name, AutoName: sum.AutoName, Model: sum.Model, Workspace: sum.Workspace,
 		CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
 		Messages: sum.Messages, Preview: sum.Preview,
 		PermissionMode: sum.PermissionMode, Effort: sum.Effort, Allocation: sum.Allocation,
-		RemoteControl: sum.RemoteControl,
-		Status:        serverapi.SessionStatusIdle,
+		Status:       serverapi.SessionStatusIdle,
+		ArchivedAt:   sum.View.ArchivedAt,
+		PinnedAt:     sum.View.PinnedAt,
+		InputTokens:  sum.InputTokens,
+		OutputTokens: sum.OutputTokens,
 	}
+}
+
+// wireSession renders one listing row. ls is the session's hosted instance and
+// lease its on-disk claim, both resolved by the caller so a listing pays one
+// registry snapshot and one lease pass rather than a lookup per row.
+func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *SessionLease) serverapi.Session {
+	out := summaryRow(sum)
+	out.RemoteControl = sum.RemoteControl
 	if ls != nil {
 		out.Status = ls.status()
 		out.LiveHost = s.hostname
@@ -654,6 +760,7 @@ func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *Sess
 		}
 		out.RemoteControl = ls.agent.RemoteControl()
 		out.Approvals = ls.pendingApprovals()
+		out.LastError = ls.failure()
 		// Live values, not the header's: the ceiling clamp, the unload record,
 		// and a model resolved at adoption are applied in memory, and the caller
 		// must see what actually runs.
@@ -664,6 +771,7 @@ func (s *appServer) wireSession(sum SessionSummary, ls *liveSession, lease *Sess
 			out.PermissionMode = ls.agent.PermissionModeString()
 			out.Effort = ls.agent.Effort()
 			out.Allocation = ls.agent.Allocation()
+			out.InputTokens, out.OutputTokens = ls.agent.usage.ownSnapshot()
 		}
 		return out
 	}
@@ -721,7 +829,9 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 	if ls == nil {
 		lease, _ = ReadSessionLease(id)
 	}
+	summary.View = readSessionView(id)
 	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease)}
+	detail.Branch = workspaceBranch(detail.Workspace)
 	if ls != nil {
 		// Seq sampled before the history read: a turn finishing in between then
 		// replays past the cursor as a duplicate rather than vanishing from both.

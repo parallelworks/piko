@@ -38,6 +38,12 @@ var (
 
 	remoteControlStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
 
+	centerSelectedStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("12"))
+	centerTabActiveStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("8"))
+	centerNeedsYouStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	centerReadyStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	centerSearchPromptStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
+
 	// Full-width bordered search input shared by the footer pickers. Focused shows
 	// an accent border matching the panel rule; blurred dims to signal that focus
 	// has moved to the row list.

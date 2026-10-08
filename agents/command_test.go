@@ -3,6 +3,7 @@ package agents
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -38,6 +39,21 @@ func TestDefaultViewKeepsLiveAndRecentIdle(t *testing.T) {
 	// Nothing dropped when the store is small.
 	if _, omitted := defaultView(sessions[:5]); omitted != 0 {
 		t.Fatalf("small store omitted = %d, want 0", omitted)
+	}
+}
+
+func TestDefaultViewLeavesOutArchived(t *testing.T) {
+	now := time.Now()
+	sessions := []serverapi.Session{
+		{Id: "kept", Status: serverapi.SessionStatusIdle, UpdatedAt: now},
+		{Id: "archived", Status: serverapi.SessionStatusIdle, ArchivedAt: &now},
+	}
+	shown, omitted := defaultView(sessions)
+	if len(shown) != 1 || shown[0].Id != "kept" || omitted != 1 {
+		t.Fatalf("shown = %+v, omitted %d", shown, omitted)
+	}
+	if got := renderStatus(sessions[1]); got != "archived" {
+		t.Errorf("archived status = %q", got)
 	}
 }
 

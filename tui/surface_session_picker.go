@@ -56,10 +56,12 @@ type sessionPickerSurface struct {
 	sortBy    sessionSort
 	density   sessionDensity
 	expanded  bool
-	workspace string    // current cwd, for the Cwd scope
-	banner    string    // heads a preview, as it heads a resumed transcript
-	model     string    // the current model, which a resume keeps when the session stored none
-	now       time.Time // reference for relative ages, frozen at open
+	workspace string // current cwd, for the Cwd scope
+	banner    string // heads a preview, as it heads a resumed transcript
+	model     string // the current model, which a resume keeps when the session stored none
+	// stacked pickers open over the agents list, which esc goes back to.
+	stacked bool
+	now     time.Time // reference for relative ages, frozen at open
 
 	width, maxHeight int // from the last render, which keys and the mouse measure against
 
@@ -71,16 +73,8 @@ type sessionPickerSurface struct {
 	notice string
 
 	// ctrl+t preview: a read-only peek that renders like a resume, minus the prompt box.
-	previewing      bool
-	previewTitle    string
-	previewItems    []HistoryItem // raw history; rebuilt into previewLines when invalidated
-	previewErr      bool
-	previewModel    string
-	previewLines    []string
-	previewWidth    int // 0 until previewLines has been rendered; reset to invalidate
-	previewScroll   int
-	previewAtBottom bool // pending: land at the tail once previewLines exists (like a resume)
-	previewExpanded bool // tool blocks expanded via ctrl+o
+	previewing bool
+	preview    sessionPreview
 }
 
 // newSessionPickerSurface's scope is the workspace for `pw code -r`, the machine for `pw agents`.
@@ -106,6 +100,9 @@ func newSessionPickerSurface(svc SessionService, workspace, banner, model string
 type sessionPickedMsg struct {
 	sel SessionInfo
 	ok  bool
+	// worktree marks a session in a worktree just made for it, which a switch
+	// that fails leaves behind.
+	worktree bool
 }
 
 func (*sessionPickerSurface) id() string { return "resume" }
@@ -119,7 +116,7 @@ func (p *sessionPickerSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return p.handleKey(msg)
 	case fsReflowMsg:
-		p.previewWidth = 0
+		p.preview.width = 0
 	}
 	return surfaceResult{}, nil
 }
@@ -169,6 +166,9 @@ func (p *sessionPickerSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, te
 	case pickerToggle:
 		p.changeOption()
 	case pickerDismiss:
+		if p.stacked {
+			return surfaceResult{close: true}, nil
+		}
 		return surfaceResult{close: true, intent: sessionPickedMsg{}}, nil
 	}
 	return surfaceResult{}, nil
@@ -177,21 +177,17 @@ func (p *sessionPickerSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, te
 // pick closes the picker on the highlighted session, or on none when the list is empty.
 func (p *sessionPickerSurface) pick() (surfaceResult, tea.Cmd) {
 	sel, ok := p.selected()
+	if !ok && p.stacked {
+		// Back to the agents list below, as esc goes: no pick must not hand input to the chat under it.
+		return surfaceResult{close: true}, nil
+	}
 	return surfaceResult{close: true, intent: sessionPickedMsg{sel: sel, ok: ok}}, nil
 }
 
 // mouse hovers and clicks rows and wheels the list; the open preview takes every wheel.
 func (p *sessionPickerSurface) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
 	if p.previewing {
-		if e, ok := msg.(tea.MouseWheelMsg); ok {
-			switch e.Mouse().Button {
-			case tea.MouseWheelUp:
-				p.previewScroll -= wheelStep
-			case tea.MouseWheelDown:
-				p.previewScroll += wheelStep
-			}
-			p.clampPreviewScroll(p.previewRowBudget())
-		}
+		p.preview.wheel(msg, p.previewRowBudget())
 		return surfaceResult{}, nil, true
 	}
 	// A click mid-rename would resume or reselect and discard the edit.
@@ -459,6 +455,9 @@ func (p *sessionPickerSurface) rowLines(s SessionInfo, selected bool, width int)
 	default:
 		head = pickerNoPointer + age + dot + s.Title()
 	}
+	if s.Archived {
+		head += dimStyle.Render(" · archived")
+	}
 	lines := []string{head}
 	if p.density == densityComfy {
 		lines = append(lines, sessionDetailIndent+dimStyle.Render(p.metaLine(s)))
@@ -590,52 +589,23 @@ func (p *sessionPickerSurface) openPreview() {
 	if !ok {
 		return
 	}
-	items, err := p.svc.SessionHistory(sel.Id)
-	p.previewItems = items
-	p.previewErr = err != nil
-	p.previewModel = sel.Model
-	if p.previewModel == "" {
-		// A resume keeps the current model when the session stored none; match it.
-		p.previewModel = p.model
-	}
-	p.previewLines = nil
-	p.previewWidth = 0
-	p.previewTitle = sel.Title()
-	p.previewScroll = 0
-	p.previewAtBottom = true
-	p.previewExpanded = false
+	p.preview = newSessionPreview(p.svc, sel, p.banner, p.model)
 	p.previewing = true
 }
 
 // previewKey scrolls the preview, leaves it, or resumes its session.
 func (p *sessionPickerSurface) previewKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
-	budget := p.previewRowBudget()
 	switch {
 	case key.Matches(msg, previewKeys.back):
 		p.previewing = false
-	case key.Matches(msg, previewKeys.up):
-		p.previewScroll--
-	case key.Matches(msg, previewKeys.down):
-		p.previewScroll++
-	case key.Matches(msg, previewKeys.pageUp):
-		p.previewScroll -= max(budget/2, 1)
-	case key.Matches(msg, previewKeys.pageDown):
-		p.previewScroll += max(budget/2, 1)
-	case key.Matches(msg, previewKeys.top):
-		p.previewScroll = 0
-	case key.Matches(msg, previewKeys.bottom):
-		p.previewScroll = len(p.previewLines)
-	case key.Matches(msg, previewKeys.tools):
-		p.previewExpanded = !p.previewExpanded
-		p.previewWidth = 0
 	case key.Matches(msg, previewKeys.resume):
 		if _, ok := p.selected(); ok {
 			return p.pick()
 		}
 		p.previewing = false
-		return surfaceResult{}, nil
+	default:
+		p.preview.scrollKey(msg, p.previewRowBudget())
 	}
-	p.clampPreviewScroll(budget)
 	return surfaceResult{}, nil
 }
 
@@ -648,59 +618,6 @@ func (p *sessionPickerSurface) previewRowBudget() int {
 	return max(p.maxHeight-2, 3)
 }
 
-func (p *sessionPickerSurface) clampPreviewScroll(visible int) {
-	maxScroll := max(len(p.previewLines)-visible, 0)
-	if p.previewScroll > maxScroll {
-		p.previewScroll = maxScroll
-	}
-	if p.previewScroll < 0 {
-		p.previewScroll = 0
-	}
-}
-
 func (p *sessionPickerSurface) previewView(width int) string {
-	if p.previewErr {
-		return panelView(p.previewTitle, dimStyle.Render("  (failed to load session)")+"\n", p.previewHint(), width)
-	}
-	if len(p.previewItems) == 0 {
-		return panelView(p.previewTitle, dimStyle.Render("  (no message content)")+"\n", p.previewHint(), width)
-	}
-	// Resizes invalidate through the reflow debounce, so a drag doesn't re-run glamour per width.
-	if p.previewWidth == 0 {
-		w := max(width-2, 20)
-		p.previewLines = renderPreviewLines(p.previewItems, p.banner, p.previewModel, w, p.previewExpanded)
-		p.previewWidth = w
-	}
-	budget := p.previewRowBudget()
-	if p.previewAtBottom {
-		// Land at the tail, where the conversation left off, not at the banner.
-		p.previewScroll = len(p.previewLines)
-		p.previewAtBottom = false
-	}
-	p.clampPreviewScroll(budget)
-	start := p.previewScroll
-	end := min(start+budget, len(p.previewLines))
-	var body strings.Builder
-	if start > 0 {
-		body.WriteString(moreAboveLine(start))
-	}
-	for i := start; i < end; i++ {
-		body.WriteString(p.previewLines[i] + "\n")
-	}
-	if end < len(p.previewLines) {
-		body.WriteString(moreBelowLine(len(p.previewLines) - end))
-	}
-	return panelView(p.previewTitle, body.String(), p.previewHint(), width)
-}
-
-// renderPreviewLines renders a session's history the way a resume would show it.
-func renderPreviewLines(history []HistoryItem, banner, model string, width int, expanded bool) []string {
-	var items []transcriptItem
-	if banner != "" {
-		items = append(items, &bannerItem{text: banner})
-	}
-	items = append(items, buildTranscriptItems(history, model, "", width, "", nil)...)
-	collapseChoices{}.applyTo(items, !expanded)
-	lines, _ := renderItemLines(items, width)
-	return lines
+	return panelView(p.preview.title, p.preview.body(width, p.previewRowBudget()), p.previewHint(), width)
 }

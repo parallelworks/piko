@@ -34,6 +34,8 @@ var (
 		"Another process or host is running the session. Use it there, or wait for it to go idle.")
 	SessionNotLive = define("session_not_live", http.StatusNotFound, "Session not live",
 		"The daemon is not hosting the session right now. Open it again to load it.")
+	SessionArchived = define("session_archived", http.StatusConflict, "Session archived",
+		"The session is archived, so nothing runs in it. Open it from the resume picker to restore it.")
 	MessageStarted = define("message_started", http.StatusConflict, "Message already started",
 		"The queued message can no longer be taken back: its turn has started.")
 	ApprovalResolved = define("approval_resolved", http.StatusConflict, "Approval already answered",

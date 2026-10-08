@@ -13,7 +13,7 @@ import (
 // cost a re-parse.
 const sessionIndexFile = "index.json"
 
-const sessionIndexVersion = 2
+const sessionIndexVersion = 3
 
 type sessionIndexEntry struct {
 	Summary SessionSummary `json:"summary"`
@@ -88,20 +88,26 @@ func loadSessionIndex(dir string) sessionIndex {
 // the whole index per poll — but the in-process memo serves the polls between
 // turns.
 func cachedSummary(id string) (SessionSummary, error) {
+	summary, _, err := cachedListing(id)
+	return summary, err
+}
+
+// cachedListing is cachedSummary plus whether the listing hides the session.
+func cachedListing(id string) (SessionSummary, bool, error) {
 	dir, err := SessionDir()
 	if err != nil {
-		return SessionSummary{}, err
+		return SessionSummary{}, false, err
 	}
 	info, statErr := os.Stat(filepath.Join(dir, id+".jsonl"))
 	if statErr != nil {
-		return SessionSummary{}, statErr
+		return SessionSummary{}, false, statErr
 	}
 	// Memo first: the callers' sessions are the hosted ones, which the disk
 	// index refuses to store, so on the steady-state poll the memo is what
 	// answers — reading the index first would re-parse every session's summary
 	// from disk per request just to miss.
 	if cached, ok := memoSummary(id, info.Size(), info.ModTime().UnixNano()); ok {
-		return cached.Summary, nil
+		return cached.Summary, cached.Hidden, nil
 	}
 	// The parse below happens outside the index lock; holding a process-global
 	// mutex across a full transcript read would serialize every listing and
@@ -110,14 +116,14 @@ func cachedSummary(id string) (SessionSummary, error) {
 	idx := loadSessionIndex(dir)
 	sessionIndexMu.Unlock()
 	if cached, ok := idx.Entries[id]; ok && cached.Size == info.Size() && cached.MtimeNs == info.ModTime().UnixNano() {
-		return cached.Summary, nil
+		return cached.Summary, cached.Hidden, nil
 	}
 	summary, hidden, err := summarizeSession(id)
 	if err != nil {
-		return SessionSummary{}, err
+		return SessionSummary{}, false, err
 	}
 	storeMemoSummary(id, sessionIndexEntry{Summary: summary, Hidden: hidden, Size: info.Size(), MtimeNs: info.ModTime().UnixNano()})
-	return summary, nil
+	return summary, hidden, nil
 }
 
 func saveSessionIndex(dir string, idx sessionIndex) {

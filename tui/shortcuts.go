@@ -26,6 +26,7 @@ var fullscreenShortcuts = []shortcut{
 	{":", "for emoji"},
 	{"shift+enter", "for newline"},
 	{"↑/↓", "for history"},
+	{"←", "for agents"},
 	{"shift+tab", "to cycle mode"},
 	{"ctrl+l", "to clear screen"},
 	{"esc", "to clear input"},

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/jwt"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -355,7 +357,8 @@ func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, imag
 		refs[i] = serverapi.ImageRef{Placeholder: img.Placeholder, Path: img.Path, Mime: img.Mime}
 	}
 	pump.beginSubmit()
-	resp, err := r.conn.sendMessage(ctx, r.currentSession(), serverapi.MessageRequest{Text: prompt, Images: refs})
+	session := r.currentSession()
+	resp, err := r.conn.sendMessage(ctx, session, serverapi.MessageRequest{Text: prompt, Images: refs})
 	if err != nil {
 		pump.abortSubmit()
 		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error()}}
@@ -365,25 +368,25 @@ func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, imag
 	pump.bindTurn(resp.TurnId, "", ch)
 	// The TUI cancels the turn context to interrupt; no local turn goroutine
 	// watches it, so relay the cancellation to the daemon.
-	go r.relayInterrupt(ctx, "", resp.TurnId)
+	go r.relayInterrupt(ctx, session, "", resp.TurnId)
 	return ch
 }
 
 // relayInterrupt turns a cancelled turn context into the daemon interrupt (or
 // subagent stop) the TUI expects it to mean. The TUI also cancels the context
 // once a turn ends, so the relay names the turn: by then the daemon can be on
-// the next queued one.
-func (r *ClientRunner) relayInterrupt(ctx context.Context, subId, turnId string) {
+// the next queued one. A window that switched away leaves the turn running.
+func (r *ClientRunner) relayInterrupt(ctx context.Context, session, subId, turnId string) {
 	select {
 	case <-ctx.Done():
-		if r.ctx.Err() != nil {
+		if r.ctx.Err() != nil || r.currentSession() != session {
 			return
 		}
 		if subId != "" {
-			_ = r.conn.subagentStop(r.ctx, r.currentSession(), subId)
+			_ = r.conn.subagentStop(r.ctx, session, subId)
 			return
 		}
-		_ = r.conn.interrupt(r.ctx, r.currentSession(), turnId)
+		_ = r.conn.interrupt(r.ctx, session, turnId)
 	case <-r.ctx.Done():
 	}
 }
@@ -787,29 +790,135 @@ func (r *ClientRunner) ResumableSessions() []tui.SessionInfo {
 		if s.Id == current {
 			continue
 		}
-		status := s.Status
-		if s.Status == serverapi.SessionStatusIdle {
-			status = ""
-		}
-		out = append(out, tui.SessionInfo{
-			Id:        s.Id,
-			Name:      s.Name,
-			AutoName:  s.AutoName,
-			Preview:   s.Preview,
-			Workspace: s.Workspace,
-			Model:     s.Model,
-			Messages:  s.Messages,
-			CreatedAt: s.CreatedAt,
-			UpdatedAt: s.UpdatedAt,
-			Status:    status,
-			LiveHost:  s.LiveHost,
-		})
+		out = append(out, sessionInfoFromWire(s, current))
 	}
 	return out
 }
 
+func (r *ClientRunner) AgentSessions() ([]tui.SessionInfo, error) {
+	sessions, err := r.conn.listSessions(r.ctx)
+	if err != nil {
+		return nil, err
+	}
+	current := r.currentSession()
+	out := make([]tui.SessionInfo, 0, len(sessions))
+	for _, s := range sessions {
+		out = append(out, sessionInfoFromWire(s, current))
+	}
+	return out, nil
+}
+
+func sessionInfoFromWire(s serverapi.Session, current string) tui.SessionInfo {
+	status := s.Status
+	if s.Status == serverapi.SessionStatusIdle {
+		status = ""
+	}
+	return tui.SessionInfo{
+		Id:        s.Id,
+		Name:      s.Name,
+		AutoName:  s.AutoName,
+		Preview:   s.Preview,
+		Workspace: s.Workspace,
+		Model:     s.Model,
+		Messages:  s.Messages,
+		CreatedAt: s.CreatedAt,
+		UpdatedAt: s.UpdatedAt,
+		Status:    status,
+		LiveHost:  s.LiveHost,
+		Hosted:    s.Status == serverapi.SessionStatusIdle && s.LiveHost != "",
+		Branch:    s.Branch,
+		Archived:  s.ArchivedAt != nil,
+		Pinned:    s.PinnedAt != nil,
+		Error:     s.LastError,
+		Tokens:    [2]int64{s.InputTokens, s.OutputTokens},
+		Effort:    s.Effort,
+		Current:   s.Id == current,
+	}
+}
+
+// StopSession ignores a session that is not loaded: there is nothing to stop.
+func (r *ClientRunner) StopSession(id string) error {
+	if err := r.conn.interrupt(r.ctx, id, ""); err != nil && !daemonErrStatus(err, http.StatusNotFound) {
+		return err
+	}
+	return nil
+}
+
+// WatchSessions signals each change the daemon reports to the session list,
+// coalescing signals the reader has not taken yet. The channel closes when the
+// feed drops; stop closes it too.
+func (r *ClientRunner) WatchSessions() (<-chan tui.SessionsChange, func(), error) {
+	conn, err := r.conn.dialListEvents(r.ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	changes := make(chan tui.SessionsChange, 16)
+	done := make(chan struct{})
+	go func() {
+		defer close(changes)
+		for {
+			var ev serverapi.SessionsChangedEvent
+			if err := conn.ReadJSON(&ev); err != nil {
+				return
+			}
+			// A remote origin's events name nothing, so it lists again.
+			change := tui.SessionsChange{Ids: ev.Ids, Full: len(ev.Ids) == 0}
+			current := r.currentSession()
+			for _, s := range ev.Sessions {
+				change.Rows = append(change.Rows, sessionInfoFromWire(s, current))
+			}
+			// Every change is delivered: a patch skipped would leave its row stale.
+			select {
+			case changes <- change:
+			case <-done:
+				return
+			}
+		}
+	}()
+	var once sync.Once
+	return changes, func() {
+		once.Do(func() {
+			close(done)
+			_ = conn.Close()
+		})
+	}, nil
+}
+
+func (r *ClientRunner) ArchiveSession(id string) error { return r.conn.archiveSession(r.ctx, id) }
+
+func (r *ClientRunner) PinSession(id string, pinned bool) error {
+	return r.conn.pinSession(r.ctx, id, pinned)
+}
+
+func (r *ClientRunner) DeleteSavedSession(id string) error { return r.conn.deleteSession(r.ctx, id) }
+
+func (r *ClientRunner) ForkSavedSession(id string) (string, error) {
+	return r.conn.forkSession(r.ctx, id)
+}
+
+func (r *ClientRunner) AgentsGrouping() string { return settings.LoadCode().AgentsGrouping }
+
+func (r *ClientRunner) SetAgentsGrouping(grouping string) { settings.SaveCodeAgentsGrouping(grouping) }
+
+func (r *ClientRunner) AgentsKeymap() map[string][]string {
+	return settings.LoadCode().AgentsKeymap
+}
+
+func (r *ClientRunner) NewSession(workspace string, worktree bool) (tui.SessionInfo, error) {
+	detail, err := r.conn.createSession(r.ctx, serverapi.CreateSessionRequest{Workspace: workspace, Worktree: worktree})
+	if err != nil {
+		return tui.SessionInfo{}, err
+	}
+	return sessionInfoFromWire(detail.Session, r.currentSession()), nil
+}
+
 func (r *ClientRunner) ResumeSession(ctx context.Context, id string) error {
 	_, err := r.attach(id)
+	return err
+}
+
+func (r *ClientRunner) QueueMessage(text string) error {
+	_, err := r.conn.sendMessage(r.ctx, r.currentSession(), serverapi.MessageRequest{Text: text})
 	return err
 }
 

@@ -12,13 +12,18 @@ import (
 
 // ceilingExemptRoutes are the mutating routes that deliberately do not answer to
 // the remote permission ceiling, each for a reason recorded at its handler:
-// interrupting and withdrawing a queued message only ever stop work, and rename
-// and fork neither run the agent nor destroy anything.
+// interrupting and withdrawing a queued message only ever stop work, rename
+// and fork neither run the agent nor destroy anything, and archive and pin
+// only stop work and relabel.
 var ceilingExemptRoutes = []string{
 	"POST /v1/sessions/{id}/interrupt",
 	"DELETE /v1/sessions/{id}/queued/{turnId}",
 	"POST /v1/sessions/{id}/rename",
 	"POST /v1/sessions/{id}/fork",
+	"POST /v1/sessions/{id}/archive",
+	"DELETE /v1/sessions/{id}/archive",
+	"POST /v1/sessions/{id}/pin",
+	"DELETE /v1/sessions/{id}/pin",
 }
 
 // The ceiling is applied per route by binding X-PW-User on that route's input,
@@ -33,6 +38,7 @@ func TestEveryMutatingRouteResolvesRemoteOrigin(t *testing.T) {
 	s.registerRoutes(api)
 
 	checked := 0
+	exempted := map[string]bool{}
 	for path, item := range api.OpenAPI().Paths {
 		for method, op := range map[string]*huma.Operation{
 			http.MethodPost:   item.Post,
@@ -45,6 +51,7 @@ func TestEveryMutatingRouteResolvesRemoteOrigin(t *testing.T) {
 			}
 			route := method + " " + path
 			if slices.Contains(ceilingExemptRoutes, route) {
+				exempted[route] = true
 				continue
 			}
 			checked++
@@ -55,8 +62,13 @@ func TestEveryMutatingRouteResolvesRemoteOrigin(t *testing.T) {
 	}
 	// Without this the whole test passes on an empty route set, which is exactly
 	// how a guardrail stops guarding anything.
-	if checked < len(ceilingExemptRoutes) {
-		t.Fatalf("only %d mutating routes inspected; the walk is not seeing the registered API", checked)
+	if checked == 0 {
+		t.Fatal("no mutating routes inspected; the walk is not seeing the registered API")
+	}
+	for _, route := range ceilingExemptRoutes {
+		if !exempted[route] {
+			t.Errorf("ceiling-exempt %s is not registered; the walk is not seeing the registered API", route)
+		}
 	}
 }
 

@@ -82,6 +82,18 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 	// explicit verb that does.
 	huma.Post(api, "/v1/sessions/{id}/attach", func(ctx context.Context, input *attachInput) (*sessionDetailOutput, error) {
 		remote := input.RemoteUser != ""
+		if err := checkSessionId(input.Id); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		// Opening an archived session is how it is restored, so before the
+		// adoption an archived one is refused.
+		restored, err := unarchiveSessionView(input.Id)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if restored {
+			s.lists.notify(input.Id)
+		}
 		ls, err := s.ensureLive(input.Id, input.Body.Workspace, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)

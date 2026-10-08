@@ -507,10 +507,10 @@ func RunAgentsInteractive(ctx context.Context) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGTERM)
 	defer stop()
 	return runInteractive(ctx, dial, sdkClient, sessionSpec{
-		workspace:           ws,
-		resumePicker:        true,
-		pickerAllWorkspaces: true,
-		create:              serverapi.CreateSessionRequest{Workspace: ws},
+		workspace:    ws,
+		resumePicker: true,
+		agentCenter:  true,
+		create:       serverapi.CreateSessionRequest{Workspace: ws},
 	})
 }
 
@@ -521,9 +521,9 @@ type sessionSpec struct {
 	workspace    string
 	resumeId     string
 	resumePicker bool
-	// pickerAllWorkspaces opens the launch picker unscoped (`pw agents`)
-	// instead of filtered to the launch directory (`pw code -r`).
-	pickerAllWorkspaces bool
+	// agentCenter opens the agents list at launch (`pw agents`) instead of
+	// the resume picker scoped to the launch directory (`pw code -r`).
+	agentCenter bool
 	// remote marks a `pw code attach` connection: the workspace, shell, and
 	// plan files live on the daemon's host, not this machine.
 	remote bool
@@ -1054,17 +1054,17 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	bannerStr := strings.TrimRight(bannerBuf.String(), "\n")
 
 	cfg := tui.Config{
-		Ctx:                 ctx,
-		Client:              sdkClient,
-		Agent:               runner,
-		Commands:            runner.PaletteCommands(),
-		ResumePicker:        spec.resumePicker,
-		PickerAllWorkspaces: spec.pickerAllWorkspaces,
-		OnDraft:             runner.SetDraft,
-		ResumeHistory:       spec.resumeId != "",
-		Banner:              bannerStr,
-		Workspace:           spec.workspace,
-		IsPlanFile:          permissions.IsPlanFile,
+		Ctx:           ctx,
+		Client:        sdkClient,
+		Agent:         runner,
+		Commands:      runner.PaletteCommands(),
+		ResumePicker:  spec.resumePicker,
+		AgentCenter:   spec.agentCenter,
+		OnDraft:       runner.SetDraft,
+		ResumeHistory: spec.resumeId != "",
+		Banner:        bannerStr,
+		Workspace:     spec.workspace,
+		IsPlanFile:    permissions.IsPlanFile,
 	}
 	if mainAgentDef != nil {
 		cfg.InitialPrompt = mainAgentDef.InitialPrompt

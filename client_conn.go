@@ -131,14 +131,22 @@ func decodeDaemonError(resp *http.Response) string {
 
 // dialEvents opens a session's watcher feed from the given cursor.
 func (c *daemonConn) dialEvents(ctx context.Context, sessionId string, after int64) (*websocket.Conn, error) {
+	return c.dialWS(ctx, "/v1/sessions/"+url.PathEscape(sessionId)+"/events?after="+strconv.FormatInt(after, 10))
+}
+
+// dialListEvents opens the feed of session-list changes.
+func (c *daemonConn) dialListEvents(ctx context.Context) (*websocket.Conn, error) {
+	return c.dialWS(ctx, "/v1/events")
+}
+
+func (c *daemonConn) dialWS(ctx context.Context, path string) (*websocket.Conn, error) {
 	dialer := &websocket.Dialer{
 		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return c.dial(ctx)
 		},
 		HandshakeTimeout: 15 * time.Second,
 	}
-	u := "ws://daemon/v1/sessions/" + url.PathEscape(sessionId) + "/events?after=" + strconv.FormatInt(after, 10)
-	conn, resp, err := dialer.DialContext(ctx, u, nil)
+	conn, resp, err := dialer.DialContext(ctx, "ws://daemon"+path, nil)
 	if resp != nil && resp.Body != nil {
 		defer resp.Body.Close()
 	}
@@ -455,6 +463,24 @@ func (c *daemonConn) deleteSession(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil, nil)
 }
 
+func (c *daemonConn) forkSession(ctx context.Context, id string) (string, error) {
+	var out serverapi.ForkResponse
+	err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/fork", nil, &out)
+	return out.Id, err
+}
+
+func (c *daemonConn) archiveSession(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/archive", nil, nil)
+}
+
+func (c *daemonConn) pinSession(ctx context.Context, id string, pinned bool) error {
+	method := http.MethodDelete
+	if pinned {
+		method = http.MethodPost
+	}
+	return c.call(ctx, method, "/v1/sessions/"+url.PathEscape(id)+"/pin", nil, nil)
+}
+
 // ListAgentSessions returns this machine's pw code sessions: the daemon's
 // listing (live status included) when one is serving, else the store's, with
 // leased sessions marked by their holder. Listing never starts a daemon.
@@ -471,19 +497,14 @@ func ListAgentSessions(ctx context.Context) ([]serverapi.Session, error) {
 	hostname := stateHostname()
 	out := make([]serverapi.Session, 0, len(summaries))
 	for _, sum := range summaries {
-		row := serverapi.Session{
-			Id: sum.Id, Name: sum.Name, Model: sum.Model, Workspace: sum.Workspace,
-			CreatedAt: sum.CreatedAt, UpdatedAt: sum.UpdatedAt,
-			Messages: sum.Messages, Preview: sum.Preview,
-			PermissionMode: sum.PermissionMode, Effort: sum.Effort, Allocation: sum.Allocation,
-			Status: serverapi.SessionStatusIdle,
-		}
+		row := summaryRow(sum)
 		if lease := leases[sum.Id]; lease != nil && lease.Host != "" && !lease.staleFor(hostname) && !lease.sameProcess() {
 			row.Status = serverapi.SessionStatusLiveElsewhere
 			row.LiveHost = lease.Host
 		}
 		out = append(out, row)
 	}
+	fillBranches(out)
 	return out, nil
 }
 

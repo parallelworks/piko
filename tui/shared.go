@@ -174,6 +174,9 @@ type AgentRunner interface {
 	// session is live in another process) without changing any state, so the
 	// picker can refuse before the current conversation's view is torn down.
 	CanResumeSession(id string) error
+	// QueueMessage hands text to the current session's own queue, behind its
+	// running turn, so it still runs there after this window switches away.
+	QueueMessage(text string) error
 	// SessionLabel is the current session's display label, empty when it has
 	// neither a rename nor a generated name.
 	SessionLabel() string
@@ -283,13 +286,47 @@ type MCPService interface {
 	SetMCPServerEnabled(ctx context.Context, name string, enabled bool)
 }
 
+// SessionsChange is one change to the agents list: the sessions whose
+// listing changed, with the current row of each still listed. Full asks for
+// the whole list again, when changes outran the reader.
+type SessionsChange struct {
+	Ids  []string
+	Rows []SessionInfo
+	Full bool
+}
+
 // SessionService is the part of AgentRunner the resume picker drives.
 type SessionService interface {
 	ResumableSessions() []SessionInfo
+	// AgentSessions lists every session for the agents list, this window's
+	// own included and marked Current.
+	AgentSessions() ([]SessionInfo, error)
+	// WatchSessions delivers each change to the list AgentSessions reads. The
+	// channel closes when the feed drops; stop ends it.
+	WatchSessions() (changes <-chan SessionsChange, stop func(), err error)
 	// RenameSavedSession relabels a saved session by id, active or not.
 	RenameSavedSession(id, name string) error
 	// SessionHistory reads a saved session for a preview, without adopting it.
 	SessionHistory(id string) ([]HistoryItem, error)
+	// StopSession interrupts a session's turn; an unloaded session has
+	// nothing to stop.
+	StopSession(id string) error
+	// ArchiveSession stops a session's work and drops it from the agents
+	// list; opening it again restores it.
+	ArchiveSession(id string) error
+	PinSession(id string, pinned bool) error
+	DeleteSavedSession(id string) error
+	// ForkSavedSession copies a session and returns the copy's id.
+	ForkSavedSession(id string) (string, error)
+	// NewSession starts a session in workspace, or with worktree in a new git
+	// worktree of it.
+	NewSession(workspace string, worktree bool) (SessionInfo, error)
+	// AgentsGrouping is the agents list's saved grouping: "project",
+	// "status" or "model".
+	AgentsGrouping() string
+	SetAgentsGrouping(grouping string)
+	// AgentsKeymap is the user's agents-list key overrides, action to keys.
+	AgentsKeymap() map[string][]string
 }
 
 // HooksService is the part of AgentRunner the /hooks browser reads.
@@ -378,6 +415,17 @@ type SessionInfo struct {
 	// status dot. LiveHost names the holder for live_elsewhere.
 	Status   string
 	LiveHost string
+	// Hosted marks an idle session this machine's daemon still holds loaded.
+	Hosted   bool
+	Branch   string
+	Archived bool
+	Pinned   bool
+	Effort   string
+	// Tokens are the session's input and output token totals.
+	Tokens [2]int64
+	// Error is why the last turn failed, while the daemon still hosts it.
+	Error   string
+	Current bool
 }
 
 // Title is the session's display label, or a placeholder when it has none.
@@ -399,9 +447,9 @@ type Config struct {
 	Banner        string             // re-shown on /clear
 	Workspace     string             // workspace root, for resolving edited-file paths to line numbers
 	InitialPrompt string             // auto-submitted as the first user turn (--agent initialPrompt)
-	// PickerAllWorkspaces opens the launch picker browsing every workspace's
-	// sessions (`pw agents`) instead of scoping to the launch directory.
-	PickerAllWorkspaces bool
+	// AgentCenter opens the agents list at launch (`pw agents`) in place of
+	// the resume picker.
+	AgentCenter bool
 	// IsPlanFile reports whether a written path is a plan document, whose diff
 	// the plan block repeats. Injected because the file lives on the session's
 	// host: where this machine keeps its own plans says nothing about it. Nil

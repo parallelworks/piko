@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -33,6 +34,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if m.searching {
 		return m.handleSearchKey(msg)
+	}
+
+	if m.composerActive() && key.Matches(msg, m.openAgents) {
+		return m.openAgentCenter()
 	}
 
 	if m.inAgentList {
@@ -356,6 +361,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	m.showShortcuts = false
 	// historyPrev/Next gate on the cursor; gating on empty input jams ↓ after the first ↑.
 	switch msg.String() {
+	case "left":
+		if m.textarea.Value() == "" {
+			return m.openAgentCenter()
+		}
 	case "up":
 		if m.recallQueuedToInput() || m.historyPrev() {
 			return m, nil
@@ -991,6 +1000,39 @@ func (m *FSModel) openSurface(s surface) {
 	m.textarea.Blur()
 }
 
+// finishDetach archives or deletes the session the window just left for a
+// blank one, then shows the agents list over it, as the action began there.
+func (m FSModel) finishDetach(d agentCenterDetachMsg) (tea.Model, tea.Cmd) {
+	root := m.sessions[0].agent
+	var err error
+	switch d.action {
+	case "archive":
+		err = root.ArchiveSession(d.sel.Id)
+	case "delete":
+		err = root.DeleteSavedSession(d.sel.Id)
+	}
+	if err != nil {
+		m.addNotice("Could not "+d.action+" task: "+err.Error(), errorStyle)
+	}
+	m.rebuild()
+	return m.openAgentCenter()
+}
+
+func openAgentsBinding(keymap map[string][]string) key.Binding {
+	keys := keymap[openAgentsAction]
+	b := key.NewBinding(key.WithKeys(keys...))
+	b.SetEnabled(len(keys) > 0)
+	return b
+}
+
+// openAgentCenter lists the root's sessions: a child adopting one would append to its file.
+func (m FSModel) openAgentCenter() (tea.Model, tea.Cmd) {
+	root := m.sessions[0].agent
+	c := newAgentCenterSurface(root, m.workspace, m.banner, root.Model(), m.hiddenSessions)
+	m.openSurface(c)
+	return m, c.init()
+}
+
 func (m *FSModel) openSettings() {
 	m.openSurface(newSettingsSurface(m.ctx, m.client, m.agent, m.catalog, m.mouseOn))
 }
@@ -1082,25 +1124,78 @@ func (m *FSModel) returnPendingPrompt() {
 func (m FSModel) resumeSelected(sel SessionInfo) (tea.Model, tea.Cmd) {
 	// Root even with a child viewed: a child adopting a saved session would append to its file.
 	root := m.sessions[0]
-	// A turn can start under an open picker, or run in main behind a child's window.
-	if root.turnInFlight() {
-		m.addNotice(stillWorking(root), dimStyle)
-		m.rebuild()
-		return m.leaveSessionPicker()
+	// A refusal keeps the window in the session a pending detach would archive
+	// or delete, so the detach rides only on a resume that actually starts.
+	detach := m.detach
+	m.detach = nil
+	if model, cmd, refused := m.refuseSwitchWithQueuedCommands(); refused {
+		return model, cmd
 	}
 	// A cheap early refusal (live in another process); the claim in ResumeSession decides.
 	if err := root.agent.CanResumeSession(sel.Id); err != nil {
 		m.addNotice("Failed to resume session: "+err.Error(), errorStyle)
+		m.noteKeptWorktree()
 		m.rebuild()
 		model, cmd := m.leaveSessionPicker()
 		return model, tea.Batch(clearStrayWrites(), cmd)
 	}
+	if err := m.handOffQueued(root); err != nil {
+		m.addNotice("Failed to switch sessions: "+err.Error(), errorStyle)
+		m.noteKeptWorktree()
+		m.rebuild()
+		return m.leaveSessionPicker()
+	}
+	m.detach = detach
 	prevMode := root.agent.PermissionModeString()
-	// Children may still run; cancelling bounds the switch's wait to the unwind.
-	m.cancelOutgoingTurns()
+	// The outgoing turn keeps running in its session: the daemon hosts it, and
+	// the window lets go of it only once the resume has moved the runner on.
 	s := newSwitchSpinner()
 	m.openSurface(s)
 	return m, s.start(runResumeSessionCmd(m.ctx, root.agent, sel, prevMode, s))
+}
+
+// refuseSwitchWithQueuedCommands keeps the window where it is while the
+// root's running turn has a command queued behind it: only this window can run
+// one, and a switch would drop it. It reports whether it refused.
+func (m FSModel) refuseSwitchWithQueuedCommands() (tea.Model, tea.Cmd, bool) {
+	root := m.sessions[0]
+	if !root.turnInFlight() || !slices.ContainsFunc(root.queued, isLocalCommand) {
+		return m, nil, false
+	}
+	m.addNotice(root.name+" has a command queued; let its turn finish first.", dimStyle)
+	m.noteKeptWorktree()
+	m.rebuild()
+	model, cmd := m.leaveSessionPicker()
+	return model, cmd, true
+}
+
+// noteKeptWorktree names the checkout a failed switch to a new worktree's
+// session left behind.
+func (m *FSModel) noteKeptWorktree() {
+	if m.worktree == "" {
+		return
+	}
+	m.addNotice("A checkout was kept at "+m.worktree+"; remove it with `git worktree remove` from the source repository if it is no longer needed.", dimStyle)
+	m.worktree = ""
+}
+
+func isLocalCommand(text string) bool {
+	return strings.HasPrefix(text, "/") || strings.HasPrefix(text, "!")
+}
+
+// handOffQueued moves the messages queued behind root's running turn to the
+// session's own queue, so they run there after the window switches away.
+func (m *FSModel) handOffQueued(root *agentSession) error {
+	if !root.turnInFlight() {
+		return nil
+	}
+	for len(root.queued) > 0 {
+		if err := root.agent.QueueMessage(root.queued[0]); err != nil {
+			return err
+		}
+		root.queued = root.queued[1:]
+	}
+	return nil
 }
 
 // leaveSessionPicker opens the model picker if none is set: startup opened the resume picker instead.

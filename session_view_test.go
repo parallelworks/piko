@@ -1,0 +1,306 @@
+package code
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+func listedSession(t *testing.T, url, id string) (serverapi.Session, bool) {
+	t.Helper()
+	for _, s := range getJSON[[]serverapi.Session](t, url+"/v1/sessions") {
+		if s.Id == id {
+			return s, true
+		}
+	}
+	return serverapi.Session{}, false
+}
+
+func TestServerArchivePinAndRestore(t *testing.T) {
+	_, srv := newTestServer(t)
+	const id = "20240101-000000-dddd"
+	seedSession(t, id, "origin")
+
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/archive", nil); status >= 300 {
+		t.Fatalf("archive: %d %s", status, body)
+	}
+	if row, ok := listedSession(t, srv.URL, id); !ok || row.ArchivedAt == nil {
+		t.Fatalf("archived row = %+v (listed %v)", row, ok)
+	}
+	if status, body := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id+"/archive", nil); status >= 300 {
+		t.Fatalf("unarchive: %d %s", status, body)
+	}
+	if row, _ := listedSession(t, srv.URL, id); row.ArchivedAt != nil {
+		t.Fatalf("restored row = %+v", row)
+	}
+
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/pin", nil); status >= 300 {
+		t.Fatalf("pin: %d %s", status, body)
+	}
+	if row, _ := listedSession(t, srv.URL, id); row.PinnedAt == nil {
+		t.Fatalf("pinned row = %+v", row)
+	}
+	if detail := getJSON[serverapi.SessionDetail](t, srv.URL+"/v1/sessions/"+id); detail.PinnedAt == nil {
+		t.Fatalf("pinned detail = %+v", detail.Session)
+	}
+
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/archive", nil); status >= 300 {
+		t.Fatalf("archive: %d %s", status, body)
+	}
+	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/attach", map[string]string{}); status >= 300 {
+		t.Fatalf("attach: %d %s", status, body)
+	}
+	row, _ := listedSession(t, srv.URL, id)
+	if row.ArchivedAt != nil || row.PinnedAt == nil {
+		t.Fatalf("opening an archived session should restore it and keep its pin: %+v", row)
+	}
+
+	if status, body := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id+"/pin", nil); status >= 300 {
+		t.Fatalf("unpin: %d %s", status, body)
+	}
+	if row, _ := listedSession(t, srv.URL, id); row.PinnedAt != nil {
+		t.Fatalf("unpinned row = %+v", row)
+	}
+}
+
+func TestUnreadableSessionViewDoesNotBlockOpening(t *testing.T) {
+	_, srv := newTestServer(t)
+	const id = "20240101-000000-abab"
+	seedSession(t, id, "origin")
+	path, err := sessionViewPath(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/attach", map[string]string{}); status >= 300 {
+		t.Fatalf("attach over an unreadable view: %d %s", status, body)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("attach should replace the unreadable view")
+	}
+}
+
+func TestServerArchiveUnknownSession(t *testing.T) {
+	_, srv := newTestServer(t)
+	for _, route := range []string{"archive", "pin"} {
+		if status, _ := postJSON(t, srv.URL+"/v1/sessions/20240101-000000-eeee/"+route, nil); status != http.StatusNotFound {
+			t.Fatalf("%s of an unknown session = %d, want 404", route, status)
+		}
+	}
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "20240101-000000-eeee"+sessionViewSuffix)); !os.IsNotExist(err) {
+		t.Fatal("a refused archive left a view file behind")
+	}
+}
+
+func TestDeleteRemovesSessionView(t *testing.T) {
+	_, srv := newTestServer(t)
+	const id = "20240101-000000-ffff"
+	seedSession(t, id, "origin")
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/archive", nil); status >= 300 {
+		t.Fatalf("archive: %d %s", status, body)
+	}
+	if status, body := do(t, http.MethodDelete, srv.URL+"/v1/sessions/"+id, nil); status >= 300 {
+		t.Fatalf("delete: %d %s", status, body)
+	}
+	path, err := sessionViewPath(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("delete left the session's view file")
+	}
+}
+
+func TestWorkspaceBranch(t *testing.T) {
+	repo := t.TempDir()
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	git(repo, "init", "-q", "-b", "main")
+	git(repo, "commit", "-q", "--allow-empty", "-m", "init")
+	sub := filepath.Join(repo, "pkg", "x")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := workspaceBranch(sub); got != "main" {
+		t.Fatalf("branch from a subdirectory = %q, want main", got)
+	}
+
+	wt := filepath.Join(t.TempDir(), "wt")
+	git(repo, "worktree", "add", "-q", "-b", "feature/x", wt)
+	if got := workspaceBranch(wt); got != "feature/x" {
+		t.Fatalf("linked worktree branch = %q, want feature/x", got)
+	}
+	git(wt, "checkout", "-q", "--detach")
+	if got := workspaceBranch(wt); len(got) != 7 {
+		t.Fatalf("detached HEAD = %q, want a short commit", got)
+	}
+	if got := workspaceBranch(t.TempDir()); got != "" {
+		t.Fatalf("outside a repository = %q, want empty", got)
+	}
+}
+
+func TestCreateSessionInWorktree(t *testing.T) {
+	_, srv := newTestServer(t)
+	repo := t.TempDir()
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"commit", "-q", "--allow-empty", "-m", "init"}} {
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	status, body := postJSON(t, srv.URL+"/v1/sessions", serverapi.CreateSessionRequest{Workspace: repo, Model: "o:p/m", Worktree: true})
+	if status != http.StatusOK {
+		t.Fatalf("create: %d %s", status, body)
+	}
+	var detail serverapi.SessionDetail
+	if err := json.Unmarshal(body, &detail); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail.Workspace, "code-worktrees") {
+		t.Fatalf("session did not start in a worktree: %s", detail.Workspace)
+	}
+	if got := workspaceBranch(detail.Workspace); len(got) != 7 {
+		t.Fatalf("worktree HEAD = %q, want a detached commit", got)
+	}
+
+	status, _ = postJSON(t, srv.URL+"/v1/sessions", serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m", Worktree: true})
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("worktree outside a repository = %d, want 422", status)
+	}
+
+	status, _ = postJSON(t, srv.URL+"/v1/sessions", serverapi.CreateSessionRequest{Workspace: repo, Model: "o:p/m", Agent: "nope", Worktree: true})
+	if status != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown agent = %d, want 422", status)
+	}
+	out, err := exec.CommandContext(t.Context(), "git", "-C", repo, "worktree", "list", "--porcelain").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(out), "worktree "); n != 2 {
+		t.Fatalf("a refused session should not leave its worktree behind: %d worktrees\n%s", n, out)
+	}
+}
+
+func TestDefaultBranchRefIgnoresTheCheckedOutBranch(t *testing.T) {
+	repo := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"commit", "-q", "--allow-empty", "-m", "init"},
+		{"checkout", "-q", "-b", "feature"},
+		{"commit", "-q", "--allow-empty", "-m", "wip"},
+	} {
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	if ref, ok := defaultBranchRef(t.Context(), repo); !ok || ref != "refs/heads/main" {
+		t.Fatalf("default branch = %q %v, want refs/heads/main", ref, ok)
+	}
+}
+
+func TestListingCarriesTokensAndLastError(t *testing.T) {
+	s, srv := newTestServer(t)
+	const id = "20240101-000000-gggg"
+	seedSession(t, id, "origin")
+	path, err := sessionFilePath(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usage := func(req string) SessionMessage {
+		return SessionMessage{Type: "usage", Timestamp: time.Now(), Usage: &SessionUsage{RequestID: req, SessionID: id, Usage: parallelworks.Usage{PromptTokens: 1200, CompletionTokens: 34}}}
+	}
+	if err := appendJSONL(path, usage("r1"), usage("r2"), usage("r2")); err != nil {
+		t.Fatal(err)
+	}
+	if row, _ := listedSession(t, srv.URL, id); row.InputTokens != 2400 || row.OutputTokens != 68 {
+		t.Fatalf("tokens = %d in, %d out; want 2400, 68", row.InputTokens, row.OutputTokens)
+	}
+
+	live := NewSessionId()
+	ls, err := s.createSession(live, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls.handleTurnMessage(AgentStreamEvent{Type: "error", Content: "provider returned 500"}, "")
+	if detail := getJSON[serverapi.SessionDetail](t, srv.URL+"/v1/sessions/"+live); detail.LastError != "provider returned 500" {
+		t.Fatalf("lastError = %q", detail.LastError)
+	}
+	ls.handleTurnMessage(AgentStreamEvent{Type: "error", Content: "interrupted", Interrupted: true}, "")
+	// Read before unlocking: the turn this starts fails against the fake
+	// provider and records its own error.
+	ls.mu.Lock()
+	ls.startTurnLocked(turnPrompt{turnId: "t"})
+	got := ls.lastError
+	ls.mu.Unlock()
+	if got != "" {
+		t.Fatalf("a new turn should clear the failure, got %q", got)
+	}
+}
+
+// Archiving shuts a session down as Codex does: nothing runs in it, and its
+// schedules wait in the transcript until opening it restores it.
+func TestArchiveShutsTheSessionDownUntilItIsOpened(t *testing.T) {
+	s, srv := newTestServer(t)
+	const id = "20240101-000000-cece"
+	seedSession(t, id, "origin")
+	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/attach", map[string]string{}); status >= 300 {
+		t.Fatalf("attach: %d %s", status, body)
+	}
+	job, err := s.get(id).schedules.create("5 * * * *", "check the build", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/archive", nil); status >= 300 {
+		t.Fatalf("archive: %d %s", status, body)
+	}
+	if s.get(id) != nil {
+		t.Fatal("an archived session is still hosted, so its schedules still fire")
+	}
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/messages", map[string]string{"text": "hi"}); status != http.StatusConflict || !strings.Contains(string(body), "session_archived") {
+		t.Fatalf("message to an archived session: %d %s, want a session_archived refusal", status, body)
+	}
+
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/attach", map[string]string{}); status >= 300 {
+		t.Fatalf("attach: %d %s", status, body)
+	}
+	if row, _ := listedSession(t, srv.URL, id); row.ArchivedAt != nil {
+		t.Fatalf("opening should restore the session: %+v", row)
+	}
+	jobs, _ := s.get(id).schedules.list()
+	if len(jobs) != 1 || jobs[0].ID != job.ID {
+		t.Fatalf("restored schedules = %+v, want %s back", jobs, job.ID)
+	}
+}

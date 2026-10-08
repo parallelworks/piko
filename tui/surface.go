@@ -50,6 +50,18 @@ type statusPainter interface {
 	paintStatus(line string, width int) string
 }
 
+// closer surfaces release what they hold, such as a feed, when they leave the stack.
+type closer interface{ closed() }
+
+func notifyClosed(s surface) {
+	if c, ok := s.(closer); ok {
+		c.closed()
+	}
+}
+
+// fullScreener surfaces take the whole screen, transcript and status line included.
+type fullScreener interface{ fullScreen() }
+
 // loader surfaces show a spinner line until their work lands; while one waits the root is busy.
 type loader interface{ loading() bool }
 
@@ -75,6 +87,18 @@ func (h *surfaceHost) open(s surface) {
 		stack = slices.Delete(stack, i, i+1)
 	}
 	h.stack = append(stack, s)
+}
+
+// remove closes the open surface with this id, if any.
+func (h *surfaceHost) remove(id string) {
+	h.stack = slices.DeleteFunc(slices.Clone(h.stack), func(s surface) bool {
+		i, ok := s.(identified)
+		if ok && i.id() == id {
+			notifyClosed(s)
+			return true
+		}
+		return false
+	})
 }
 
 // close removes s and reports whether it was open, so a result for a closed surface is dropped.
@@ -147,6 +171,7 @@ func (h *surfaceHost) broadcast(msg tea.Msg) tea.Cmd {
 func (h *surfaceHost) apply(s surface, res surfaceResult) {
 	if res.close {
 		h.stack = slices.DeleteFunc(slices.Clone(h.stack), func(o surface) bool { return o == s })
+		notifyClosed(s)
 	}
 	if res.push != nil {
 		h.open(res.push)

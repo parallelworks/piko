@@ -1289,3 +1289,50 @@ func TestDeferredRemotePolicyUsesDaemon(t *testing.T) {
 		t.Fatal("changing machine policy must not create a session")
 	}
 }
+
+// A window that switches sessions mid-turn lets go of the turn, and the TUI's
+// cancel of it then stops nothing: the session keeps running it.
+func TestSwitchingSessionsLeavesTheOutgoingTurnRunning(t *testing.T) {
+	release := make(chan struct{})
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(modelSrv.Close)
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+	})
+	rig := newClientTestRigWithModel(t, modelSrv.URL)
+	outgoing, next := rig.newSession(t), rig.newSession(t)
+	runner := rig.runner(t, outgoing)
+	conn := newDaemonConn(rig.dial)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	runner.RunTurnStreaming(ctx, "hello")
+	testwait.Within(t, 5*time.Second, "the outgoing turn runs", func() bool {
+		detail, err := conn.sessionDetail(t.Context(), outgoing)
+		return err == nil && detail.Status == serverapi.SessionStatusRunning
+	})
+	if err := runner.ResumeSession(t.Context(), next); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	testwait.Never(t, 200*time.Millisecond, "the switch's cancel stops the outgoing turn", func() bool {
+		detail, err := conn.sessionDetail(t.Context(), outgoing)
+		return err != nil || detail.Status != serverapi.SessionStatusRunning
+	})
+	close(release)
+	testwait.Within(t, 5*time.Second, "the outgoing turn finishes on its own", func() bool {
+		detail, err := conn.sessionDetail(t.Context(), outgoing)
+		return err == nil && detail.Status != serverapi.SessionStatusRunning
+	})
+}

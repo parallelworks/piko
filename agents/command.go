@@ -29,19 +29,26 @@ const recentIdleShown = 10
 // registry extends it across machines.
 var Cmd = &cobra.Command{
 	Use:   "agents",
-	Short: "Browse and attach to pw code agent sessions on this machine",
+	Short: "Browse, attach to, and manage pw code agent sessions on this machine",
 	Long: templates.LongDesc(`
 		Browse pw code agent sessions and their live status: running, awaiting
 		approval, idle, or live on another host sharing this session store.
 
-		The default interactive mode opens the session picker — choose a
-		session to attach to it, or start a fresh one. It downgrades to the
-		text listing when stdout is not a terminal. The text view shows every
-		live session plus the most recent idle ones; **--all** lists the whole
+		The default interactive mode opens the agent command center: sessions
+		grouped by project and filtered by status (needs you, working, ready,
+		inactive), with a details pane showing each one's last message. From
+		it you can open, start, fork, rename, pin, stop, archive, hide, or
+		delete sessions, or start one in a new git worktree; press ? for the
+		keys.
+		Inside pw code, press ← at an empty prompt or run /agents to open it.
+		It downgrades to the text listing when stdout is not a terminal.
+
+		The text view shows every live session plus the most recent idle ones,
+		leaving out archived sessions; **--all** lists the whole
 		session store. Listing never starts a daemon; attaching does.
 	`),
 	Example: templates.Examples(`
-		# Pick a session and attach
+		# Open the agent command center
 		pw agents
 
 		# Live sessions plus recent history, as text
@@ -58,8 +65,8 @@ var Cmd = &cobra.Command{
 }
 
 func init() {
-	Cmd.Flags().StringVarP(&outputFormat, "output", "o", "interactive", "Output format (interactive, text, json); interactive opens the session picker and downgrades to text when stdout is not a terminal")
-	Cmd.Flags().BoolVarP(&showAll, "all", "a", false, "List every saved session, not just live ones and recent history")
+	Cmd.Flags().StringVarP(&outputFormat, "output", "o", "interactive", "Output format (interactive, text, json); interactive opens the agent command center and downgrades to text when stdout is not a terminal")
+	Cmd.Flags().BoolVarP(&showAll, "all", "a", false, "List every saved session, archived ones included, not just live ones and recent history")
 }
 
 func run(cmd *cobra.Command, _ []string) error {
@@ -101,31 +108,38 @@ func run(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if omitted > 0 {
-		fmt.Printf("… %d older idle session(s) not shown; use --all to list every session\n", omitted)
+		fmt.Printf("… %d older idle or archived session(s) not shown; use --all to list every session\n", omitted)
 	}
 	return nil
 }
 
 // defaultView keeps every live session and the most recent idle ones, both in
-// the listing's newest-first order, reporting how many idle rows were dropped.
+// the listing's newest-first order, leaving out archived sessions,
+// and reports how many rows were dropped.
 func defaultView(sessions []serverapi.Session) ([]serverapi.Session, int) {
 	var live, idle []serverapi.Session
+	omitted := 0
 	for _, s := range sessions {
-		if s.Status == serverapi.SessionStatusIdle {
+		switch {
+		case s.ArchivedAt != nil:
+			omitted++
+		case s.Status == serverapi.SessionStatusIdle:
 			idle = append(idle, s)
-		} else {
+		default:
 			live = append(live, s)
 		}
 	}
-	omitted := 0
 	if len(idle) > recentIdleShown {
-		omitted = len(idle) - recentIdleShown
+		omitted += len(idle) - recentIdleShown
 		idle = idle[:recentIdleShown]
 	}
 	return append(live, idle...), omitted
 }
 
 func renderStatus(s serverapi.Session) string {
+	if s.ArchivedAt != nil {
+		return "archived"
+	}
 	if s.Status == serverapi.SessionStatusLiveElsewhere && s.LiveHost != "" {
 		return "live on " + s.LiveHost
 	}

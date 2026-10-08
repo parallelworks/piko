@@ -4784,8 +4784,9 @@ func TestFSAutoWakeBlockedDuringSessionSwitch(t *testing.T) {
 	}
 }
 
-// A resume cancels a child's running turn, so the switch waits only for the unwind.
-func TestFSResumeCancelsStreamingChildTurn(t *testing.T) {
+// A switch lets go of the outgoing turns only once the resume has moved on, so
+// their sessions keep running them.
+func TestFSResumeLetsGoOfTurnsOnlyOnceItSucceeds(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
@@ -4798,23 +4799,26 @@ func TestFSResumeCancelsStreamingChildTurn(t *testing.T) {
 
 	next, _ = m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"})
 	m = next.(FSModel)
-	if !cancelled {
-		t.Fatal("resuming did not cancel the child's outgoing turn")
+	switching := requireSurface[*switchSpinner](t, m)
+	if cancelled || !child.turnInFlight() {
+		t.Fatal("the switch let go of the child's turn before the resume moved on")
 	}
-	requireSurface[*switchSpinner](t, m)
-	if child.turnInFlight() {
-		t.Fatal("the cancelled child turn is still in flight")
+	next, _ = m.Update(resumeSessionResultMsg{from: switching, sel: SessionInfo{Id: "20240101-000000-abcd"}})
+	m = next.(FSModel)
+	if !cancelled {
+		t.Fatal("the resumed window still holds the outgoing child's turn")
 	}
 }
 
-// A refused resume has already cut the outgoing turns short, so no session may keep a turn with none behind it.
-func TestFSRefusedResumeLeavesEverySessionIdle(t *testing.T) {
+// A refused resume leaves every outgoing turn as it was.
+func TestFSRefusedResumeKeepsOutgoingTurns(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
-	next, _ := m.Update(TurnStartedMsg{Session: "task-1", Events: make(chan any), Cancel: func() {}})
+	cancelled := false
+	next, _ := m.Update(TurnStartedMsg{Session: "task-1", Events: make(chan any), Cancel: func() { cancelled = true }})
 	m = next.(FSModel)
 
 	next, _ = m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"})
@@ -4823,9 +4827,9 @@ func TestFSRefusedResumeLeavesEverySessionIdle(t *testing.T) {
 	next, _ = m.Update(resumeSessionResultMsg{from: switching, err: errors.New("session is live in another process")})
 	m = next.(FSModel)
 
-	requireIdle(t, m)
-	m.switchSession(1)
-	requirePhase(t, m, phaseIdle)
+	if cancelled || !child.turnInFlight() {
+		t.Fatal("a refused resume stopped the child's turn")
+	}
 }
 
 // A turn that ends with no text while children are still working reads as

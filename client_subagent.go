@@ -26,7 +26,8 @@ func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, _ ...
 	pump := r.pump
 	r.mu.Unlock()
 	pump.beginSubmit()
-	resp, err := r.conn.subagentMessage(ctx, r.currentSession(), c.subId, prompt)
+	session := r.currentSession()
+	resp, err := r.conn.subagentMessage(ctx, session, c.subId, prompt)
 	if err != nil {
 		pump.abortSubmit()
 		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error(), Id: c.subId}}
@@ -34,7 +35,7 @@ func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, _ ...
 		return ch
 	}
 	pump.bindTurn(resp.TurnId, c.subId, ch)
-	go r.relayInterrupt(ctx, c.subId, "")
+	go r.relayInterrupt(ctx, session, c.subId, "")
 	return ch
 }
 
@@ -161,6 +162,7 @@ func (c *childRunner) ResumeSession(ctx context.Context, id string) error {
 	return c.root.ResumeSession(ctx, id)
 }
 func (c *childRunner) CanResumeSession(id string) error { return c.root.CanResumeSession(id) }
+func (c *childRunner) QueueMessage(text string) error   { return c.root.QueueMessage(text) }
 func (c *childRunner) SessionLabel() string             { return c.root.SessionLabel() }
 func (c *childRunner) RenameSavedSession(id, name string) error {
 	return c.root.RenameSavedSession(id, name)
@@ -168,6 +170,25 @@ func (c *childRunner) RenameSavedSession(id, name string) error {
 func (c *childRunner) SessionHistory(id string) ([]tui.HistoryItem, error) {
 	return c.root.SessionHistory(id)
 }
+func (c *childRunner) AgentSessions() ([]tui.SessionInfo, error) { return c.root.AgentSessions() }
+func (c *childRunner) StopSession(id string) error               { return c.root.StopSession(id) }
+func (c *childRunner) ArchiveSession(id string) error            { return c.root.ArchiveSession(id) }
+func (c *childRunner) PinSession(id string, pinned bool) error {
+	return c.root.PinSession(id, pinned)
+}
+func (c *childRunner) DeleteSavedSession(id string) error { return c.root.DeleteSavedSession(id) }
+func (c *childRunner) ForkSavedSession(id string) (string, error) {
+	return c.root.ForkSavedSession(id)
+}
+func (c *childRunner) NewSession(workspace string, worktree bool) (tui.SessionInfo, error) {
+	return c.root.NewSession(workspace, worktree)
+}
+func (c *childRunner) WatchSessions() (<-chan tui.SessionsChange, func(), error) {
+	return c.root.WatchSessions()
+}
+func (c *childRunner) AgentsKeymap() map[string][]string { return c.root.AgentsKeymap() }
+func (c *childRunner) AgentsGrouping() string            { return c.root.AgentsGrouping() }
+func (c *childRunner) SetAgentsGrouping(grouping string) { c.root.SetAgentsGrouping(grouping) }
 func (c *childRunner) SearchFiles(query string) []string { return c.root.SearchFiles(query) }
 func (c *childRunner) LoadInputHistory() []string        { return c.root.LoadInputHistory() }
 func (c *childRunner) AppendInputHistory(text string)    { c.root.AppendInputHistory(text) }

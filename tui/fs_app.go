@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
@@ -53,6 +55,20 @@ type FSModel struct {
 	idleGen           int    // invalidates armed idle_prompt notifications once anything happens
 	repaintedThisTurn bool   // whether this turn already forced a stray-write repaint
 	todosHidden       bool   // ctrl+t collapsed the pinned todo panel
+	// hiddenSessions are the sessions h took out of the agents list; opening
+	// one puts it back, and nothing saves the set.
+	hiddenSessions map[string]bool
+	// detach is an archive or delete of the session this window was in, run
+	// once the switch to a blank session lands.
+	detach *agentCenterDetachMsg
+	// worktree is the checkout a pick of a new worktree's session is opening,
+	// named to the user if the switch fails, as Codex does.
+	worktree string
+	// openAgents is the agentsKeymap open_agents binding, unbound by default.
+	openAgents key.Binding
+	// sessionWorkspace is where the root session runs, which a resume can move
+	// away from the launch workspace.
+	sessionWorkspace string
 
 	vp      viewport.Model
 	spinner spinner.Model
@@ -187,37 +203,40 @@ func NewFullscreenModel(cfg Config) FSModel {
 	}
 
 	m := FSModel{
-		agent:         cfg.Agent,
-		textarea:      ta,
-		commands:      cfg.Commands,
-		inputHistory:  history,
-		historyIdx:    len(history),
-		reduceMotion:  cfg.Agent.ReduceMotionEnabled(),
-		catalog:       &modelCatalog{},
-		client:        cfg.Client,
-		ctx:           cfg.Ctx,
-		banner:        cfg.Banner,
-		workspace:     cfg.Workspace,
-		isPlanFile:    cfg.IsPlanFile,
-		spinner:       newSpinner(),
-		vp:            vp,
-		follow:        cfg.Agent.AutoScrollEnabled(),
-		mouseOn:       !mouseDisabled(),
-		mouseClicks:   cfg.Agent.MouseClicksEnabled(),
-		subBlocks:     map[string]*subagentItem{},
-		initialPrompt: cfg.InitialPrompt,
-		onDraft:       cfg.OnDraft,
-		splash:        &splashState{},
+		agent:            cfg.Agent,
+		textarea:         ta,
+		commands:         cfg.Commands,
+		inputHistory:     history,
+		historyIdx:       len(history),
+		reduceMotion:     cfg.Agent.ReduceMotionEnabled(),
+		catalog:          &modelCatalog{},
+		client:           cfg.Client,
+		ctx:              cfg.Ctx,
+		banner:           cfg.Banner,
+		workspace:        cfg.Workspace,
+		isPlanFile:       cfg.IsPlanFile,
+		spinner:          newSpinner(),
+		vp:               vp,
+		follow:           cfg.Agent.AutoScrollEnabled(),
+		mouseOn:          !mouseDisabled(),
+		mouseClicks:      cfg.Agent.MouseClicksEnabled(),
+		subBlocks:        map[string]*subagentItem{},
+		initialPrompt:    cfg.InitialPrompt,
+		onDraft:          cfg.OnDraft,
+		splash:           &splashState{},
+		hiddenSessions:   map[string]bool{},
+		openAgents:       openAgentsBinding(cfg.Agent.AgentsKeymap()),
+		sessionWorkspace: cfg.Workspace,
 	}
 	root := &agentSession{id: rootSessionID, name: "main", agent: cfg.Agent}
 	m.sessions = []*agentSession{root}
 	m.sessionByID = map[string]*agentSession{rootSessionID: root}
-	if cfg.ResumePicker {
-		scope := scopeCwd
-		if cfg.PickerAllWorkspaces {
-			scope = scopeAll
-		}
-		m.openSurface(newSessionPickerSurface(cfg.Agent, cfg.Workspace, cfg.Banner, cfg.Agent.Model(), scope))
+	if cfg.AgentCenter {
+		c := newAgentCenterSurface(cfg.Agent, cfg.Workspace, cfg.Banner, cfg.Agent.Model(), m.hiddenSessions)
+		m.openSurface(c)
+		m.startup = c.init()
+	} else if cfg.ResumePicker {
+		m.openSurface(newSessionPickerSurface(cfg.Agent, cfg.Workspace, cfg.Banner, cfg.Agent.Model(), scopeCwd))
 	} else if cfg.Agent.Model() == "" {
 		p := newModelPickerSurface(m.ctx, m.client, cfg.Agent, sessionModel, m.mouseOn && m.mouseClicks)
 		m.openSurface(p)
@@ -1047,9 +1066,33 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case sessionPickedMsg:
 		if msg.ok {
+			// A pick from the resume picker stacked over the agents list leaves both.
+			m.host.remove("agents")
+			delete(m.hiddenSessions, msg.sel.Id)
+			m.worktree = ""
+			if msg.worktree {
+				m.worktree = msg.sel.Workspace
+			}
 			return m.resumeSelected(msg.sel)
 		}
 		return m.leaveSessionPicker()
+
+	case agentCenterNewMsg:
+		root := m.sessions[0].agent
+		if msg.workspace == m.sessionWorkspace && len(root.ConversationHistory()) == 0 {
+			return m.leaveSessionPicker()
+		}
+		// Checked before the session exists: a refused switch would orphan it.
+		if model, cmd, refused := m.refuseSwitchWithQueuedCommands(); refused {
+			return model, cmd
+		}
+		info, err := root.NewSession(msg.workspace, false)
+		if err != nil {
+			m.addNotice("Failed to start a session: "+err.Error(), errorStyle)
+			m.rebuild()
+			return m.leaveSessionPicker()
+		}
+		return m.resumeSelected(info)
 
 	case followMsg:
 		m.follow = msg.on
@@ -1089,13 +1132,18 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.textarea.Focus()
+		detach := m.detach
+		m.detach = nil
 		if msg.err != nil {
-			// A refused resume loses only the interrupted turn; history and view stay as they were.
+			// A refused resume changes nothing: the outgoing turn was never let go of.
 			m.addNotice("Failed to resume session: "+msg.err.Error(), errorStyle)
+			m.noteKeptWorktree()
 			m.rebuild()
 			model, cmd := m.drainQueue(nil)
 			return model, tea.Batch(clearStrayWrites(), cmd)
 		}
+		m.worktree = ""
+		m.sessionWorkspace = cmp.Or(msg.sel.Workspace, m.sessionWorkspace)
 		// Keep the agent's children: ResumeSession settled the outgoing and rehydrated the resumed.
 		m.resetToRootSession(false)
 		hist := m.agent.ConversationHistory()
@@ -1119,8 +1167,25 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// After seedHistory, so the revived children can claim the task blocks it rebuilt.
 		m.populateSubagentRows()
 		m.follow = true
+		if detach != nil {
+			return m.finishDetach(*detach)
+		}
 		m.rebuild()
 		return m.drainQueue(nil)
+
+	case agentCenterDetachMsg:
+		if model, cmd, refused := m.refuseSwitchWithQueuedCommands(); refused {
+			return model, cmd
+		}
+		root := m.sessions[0].agent
+		info, err := root.NewSession(cmp.Or(msg.sel.Workspace, m.workspace), false)
+		if err != nil {
+			m.addNotice("Could not "+msg.action+" task: "+err.Error(), errorStyle)
+			m.rebuild()
+			return m.handBack(nil)
+		}
+		m.detach = &msg
+		return m.resumeSelected(info)
 
 	case AskUserRequestMsg:
 		// Taking a modal's footer would orphan a confirm's channel (wedging prompts) or let its
@@ -2065,14 +2130,6 @@ func lineWidth(width int) int {
 	return width - 1
 }
 
-// cancelOutgoingTurns cuts turns and `!` runs short for a switch's WaitForTurn; the view stays until the commit.
-func (m *FSModel) cancelOutgoingTurns() {
-	for _, s := range m.sessions {
-		s.endTurn()
-		s.endShell()
-	}
-}
-
 func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	// Only the root owns a goal; read before endTurn settles the status this reports on.
 	goalPausing := m.activeID() == rootSessionID && m.sessions[0].agent.GoalStatus().Active
@@ -2474,6 +2531,9 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 		// Only bare /hooks browses; trust|reload mutate config and take the slash path.
 		m.openSurface(newHooksSurface(m.agent))
 		return m, nil, true
+	case name == "agents" && args == "":
+		model, cmd := m.openAgentCenter()
+		return model, cmd, true
 	case name == "settings":
 		m.openSettings()
 		return m, nil, true

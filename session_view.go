@@ -1,0 +1,138 @@
+package code
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+// SessionView is how the agents list shows a session. It lives in its own
+// file beside the transcript because a hosted agent rewrites its header every
+// turn, which would clobber a flag stored there.
+type SessionView struct {
+	ArchivedAt *time.Time `json:"archived_at,omitempty"`
+	PinnedAt   *time.Time `json:"pinned_at,omitempty"`
+}
+
+func (v SessionView) empty() bool { return v.ArchivedAt == nil && v.PinnedAt == nil }
+
+const sessionViewSuffix = ".view"
+
+func sessionViewPath(id string) (string, error) {
+	dir, err := SessionDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, id+sessionViewSuffix), nil
+}
+
+func readSessionViewFile(path string) (SessionView, error) {
+	var v SessionView
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return v, err
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return SessionView{}, fmt.Errorf("parse session view: %w", err)
+	}
+	return v, nil
+}
+
+// readSessionView is a session's view, empty when it has none or it cannot be read.
+func readSessionView(id string) SessionView {
+	path, err := sessionViewPath(id)
+	if err != nil {
+		return SessionView{}
+	}
+	v, _ := readSessionViewFile(path)
+	return v
+}
+
+// sessionViewMu serializes view updates, which read, change and rewrite the file.
+var sessionViewMu sync.Mutex
+
+// updateSessionView applies change to a session's view and saves it,
+// reporting whether it changed; a view left empty removes the file. A file
+// that does not parse is replaced: every attach unarchives, so refusing over
+// it would leave the session unopenable.
+func updateSessionView(id string, change func(*SessionView)) (bool, error) {
+	if err := checkSessionId(id); err != nil {
+		return false, err
+	}
+	sessionViewMu.Lock()
+	defer sessionViewMu.Unlock()
+	path, err := sessionViewPath(id)
+	if err != nil {
+		return false, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	var v SessionView
+	corrupt := len(data) > 0 && json.Unmarshal(data, &v) != nil
+	if corrupt {
+		v = SessionView{}
+	}
+	before := v
+	change(&v)
+	if v == before && !corrupt {
+		return false, nil
+	}
+	if v.empty() {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return false, err
+		}
+		return true, nil
+	}
+	data, err = json.Marshal(v)
+	if err != nil {
+		return false, err
+	}
+	return true, writeFileAtomic(path, data, 0o600)
+}
+
+func archiveSessionView(id string) error {
+	now := time.Now()
+	_, err := updateSessionView(id, func(v *SessionView) { v.ArchivedAt = &now })
+	return err
+}
+
+// unarchiveSessionView brings a session back to the list, reporting whether it
+// was archived; opening one does too.
+func unarchiveSessionView(id string) (bool, error) {
+	return updateSessionView(id, func(v *SessionView) { v.ArchivedAt = nil })
+}
+
+func pinSessionView(id string, pinned bool) error {
+	now := time.Now()
+	_, err := updateSessionView(id, func(v *SessionView) {
+		v.PinnedAt = nil
+		if pinned {
+			v.PinnedAt = &now
+		}
+	})
+	return err
+}
+
+// viewsIn reads every view file in one session-dir scan, like leasesIn.
+func viewsIn(dir string, entries []os.DirEntry) map[string]SessionView {
+	out := make(map[string]SessionView)
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), sessionViewSuffix) {
+			continue
+		}
+		v, err := readSessionViewFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			continue
+		}
+		out[strings.TrimSuffix(e.Name(), sessionViewSuffix)] = v
+	}
+	return out
+}

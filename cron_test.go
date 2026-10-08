@@ -553,3 +553,22 @@ func TestOneShotJitterNeverSchedulesInThePast(t *testing.T) {
 		delete(m.jobs, job.ID)
 	}
 }
+
+// A recurring run missed while nothing hosted the session moves to its next
+// occurrence instead of firing as soon as the session is opened again.
+func TestScheduleRebindSkipsMissedRecurringRuns(t *testing.T) {
+	now := time.Date(2026, 9, 10, 12, 7, 0, 0, time.Local)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	m := newScheduleManager(func() time.Time { return now })
+	m.bind(&liveSession{ctx: ctx}, []SessionCron{
+		{ID: "hourly01", Expression: "5 * * * *", Recurring: true, ExpiresAt: now.Add(24 * time.Hour), Next: now.Add(-2 * time.Hour)},
+	})
+	jobs, _ := m.list()
+	if len(jobs) != 1 || !jobs[0].Next.After(now) {
+		t.Fatalf("restored jobs = %+v, want the missed run moved past %v", jobs, now)
+	}
+	if want := time.Date(2026, 9, 10, 13, 5, 0, 0, time.Local); jobs[0].Next.Before(want) {
+		t.Fatalf("next run = %v, want the 13:05 occurrence or its jitter after it", jobs[0].Next)
+	}
+}

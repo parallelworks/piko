@@ -56,6 +56,7 @@ type stubAgent struct {
 	remoteURL        string
 	resumeErr        error      // returned by ResumeSession, e.g. a refused claim
 	canResumeErr     error      // returned by CanResumeSession, the cheap pre-check
+	handedOff        []string   // texts QueueMessage sent to the session's own queue
 	sessionLabel     string     // drives the window title
 	planResult       PlanResult // returned by PlanCommand
 	planErr          error      // returned by PlanCommand
@@ -64,6 +65,8 @@ type stubAgent struct {
 	sessions         []SessionInfo
 	convHistory      []HistoryItem // returned by ConversationHistory when set
 	resumedSession   string        // captures the last ResumeSession call
+	centerActions    []string
+	agentsKeymap     map[string][]string
 	files            []string
 	history          []string          // returned by LoadInputHistory
 	appended         []string          // captures AppendInputHistory calls
@@ -334,10 +337,33 @@ func (s *stubAgent) ResumeSession(_ context.Context, id string) error {
 	s.resumedSession = id
 	return s.resumeErr
 }
-func (s *stubAgent) CanResumeSession(string) error                { return s.canResumeErr }
+func (s *stubAgent) CanResumeSession(string) error { return s.canResumeErr }
+func (s *stubAgent) QueueMessage(text string) error {
+	s.handedOff = append(s.handedOff, text)
+	return nil
+}
 func (s *stubAgent) SessionLabel() string                         { return s.sessionLabel }
 func (s *stubAgent) RenameSavedSession(string, string) error      { return nil }
 func (s *stubAgent) SessionHistory(string) ([]HistoryItem, error) { return nil, nil }
+func (s *stubAgent) AgentSessions() ([]SessionInfo, error)        { return s.sessions, nil }
+func (s *stubAgent) StopSession(string) error                     { return nil }
+func (s *stubAgent) ArchiveSession(id string) error {
+	s.centerActions = append(s.centerActions, "archive "+id)
+	return nil
+}
+func (s *stubAgent) PinSession(string, bool) error     { return nil }
+func (s *stubAgent) AgentsKeymap() map[string][]string { return s.agentsKeymap }
+func (s *stubAgent) WatchSessions() (<-chan SessionsChange, func(), error) {
+	return make(chan SessionsChange), func() {}, nil
+}
+func (s *stubAgent) AgentsGrouping() string                  { return "" }
+func (s *stubAgent) SetAgentsGrouping(string)                {}
+func (s *stubAgent) DeleteSavedSession(string) error         { return nil }
+func (s *stubAgent) ForkSavedSession(string) (string, error) { return "", nil }
+func (s *stubAgent) NewSession(workspace string, _ bool) (SessionInfo, error) {
+	s.centerActions = append(s.centerActions, "new "+workspace)
+	return SessionInfo{Id: "blank", Workspace: workspace}, nil
+}
 func (s *stubAgent) ConversationHistory() []HistoryItem {
 	if s.convHistory != nil {
 		return s.convHistory

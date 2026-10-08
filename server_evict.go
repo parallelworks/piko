@@ -168,6 +168,7 @@ func (s *appServer) claimForUnload(ls *liveSession, claim func() bool) bool {
 	}
 	s.noteSeqFloorLocked(ls)
 	delete(s.sessions, ls.id)
+	s.lists.notify(ls.id)
 	return true
 }
 

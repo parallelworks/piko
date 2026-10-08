@@ -95,6 +95,9 @@ type appServer struct {
 	// requestShutdown is set by serve; POST /v1/shutdown triggers it.
 	requestShutdown context.CancelFunc
 
+	// lists tells /v1/events subscribers which sessions' listing changed.
+	lists listHub
+
 	mu       sync.Mutex
 	sessions map[string]*liveSession
 	// closed refuses registrations once shutdownAll has swapped the registry
@@ -258,6 +261,8 @@ func (s *appServer) beginCreate(id string) func() {
 // liveSession is one hosted agent plus its fan-out state. The daemon owns the
 // turn lifecycle; UIs only observe and answer.
 type liveSession struct {
+	// lastError is why the last turn failed, until the next one starts.
+	lastError string
 	// id and lease move together when /clear switches the live session to a
 	// fresh id: both are written only under the server lock plus the session
 	// lock, so a reader holding either sees a consistent pair.
@@ -923,6 +928,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	s.sessions[id] = ls
 	s.adoptPendingLocked(ls)
 	s.mu.Unlock()
+	s.lists.notify(id)
 	registered = true
 	// `pw code --remote` is the owner turning remote control on, as /rc and a
 	// --remote resume (a settings patch) are.
@@ -961,12 +967,16 @@ func (s *appServer) ensureLive(id, workspace string, remote bool) (*liveSession,
 	} else if !exists {
 		return nil, errSessionNotFound
 	}
+	if readSessionView(id).ArchivedAt != nil {
+		return nil, errSessionArchived
+	}
 	return s.createSession(id, serverapi.CreateSessionRequest{Workspace: workspace}, true, remote)
 }
 
 const (
 	msgSessionNotFound    = "session not found"
 	msgSessionClosed      = "session is no longer live"
+	msgSessionArchived    = "session is archived; open it from the resume picker to restore it"
 	msgRemoteControlOff   = "remote control is off for this session; run /rc on the machine hosting it"
 	msgRemoteStartOff     = "starting sessions from a remote origin is off on this machine; turn on \"Allow remote session start\" under /settings in pw code there"
 	msgRemoteControlLocal = "remote control can only be changed from the machine hosting the session"
@@ -978,6 +988,7 @@ const (
 var (
 	errSessionNotFound    = errors.New(msgSessionNotFound)
 	errSessionClosed      = errors.New(msgSessionClosed)
+	errSessionArchived    = errors.New(msgSessionArchived)
 	errRemoteAboveCeiling = errors.New("session runs above the remote permission ceiling")
 	errRemoteControlOff   = errors.New(msgRemoteControlOff)
 	errRemoteStartOff     = errors.New(msgRemoteStartOff)
@@ -1338,12 +1349,16 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 		return "", "", errSessionClosed
 	}
 	oldLease := ls.lease
+	oldId := ls.id
 	delete(s.sessions, ls.id)
 	ls.id = newId
 	ls.lease = newLease
+	// The failure was the outgoing conversation's; the fresh one has run no turn.
+	ls.lastError = ""
 	s.sessions[newId] = ls
 	ls.mu.Unlock()
 	s.mu.Unlock()
+	s.lists.notify(oldId, newId)
 	// Released only after the swap: detached children were settled by the
 	// wind-down, so nothing writes the outgoing transcript past this point.
 	oldLease.Release()
@@ -1462,6 +1477,8 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.turnActive = true
 	ls.turnStartedAt = time.Now()
 	ls.turnId = p.turnId
+	ls.lastError = ""
+	ls.notifyList()
 	// Counted under the session lock, which claimClose also takes, so a teardown
 	// either wins and no pump starts or loses and waits for this one. A pump that
 	// chains the next queued turn registers it before returning, so the count
@@ -1557,6 +1574,13 @@ func (ls *liveSession) finishTurn() {
 	}
 	ls.turnActive = false
 	ls.turnStartedAt = time.Time{}
+	ls.notifyList()
+}
+
+func (ls *liveSession) failure() string {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	return ls.lastError
 }
 
 // lockSettled takes ls.mu once no held settings are left, applying them unlocked like any settings write.
@@ -1603,6 +1627,11 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		// and status lines need no follow-up request to price the turn.
 		if m.Type == "done" && m.ID == "" {
 			ev.Turn = ls.turnResult(m)
+		}
+		if m.Type == "error" && m.ID == "" && !m.Interrupted {
+			ls.mu.Lock()
+			ls.lastError = m.Content
+			ls.mu.Unlock()
 		}
 		ls.emit(ev)
 		// Usage, iterations, mode, and tool state only move at request
@@ -2010,6 +2039,9 @@ func (ls *liveSession) emitEvent(ev serverapi.StreamEvent, touch bool) {
 		ls.lastActive = time.Now()
 	}
 	ev.Seq = ls.seq
+	if listChangingEvent(ev.Type) {
+		ls.notifyList()
+	}
 	ls.events = append(ls.events, ev)
 	ls.eventBytes += eventPayloadBytes(ev)
 	for len(ls.events) > 1 && (len(ls.events) > eventBufferCap || ls.eventBytes > eventBufferBytes) {
@@ -2433,14 +2465,19 @@ var dropSettleWait = 5 * time.Second
 func (ls *liveSession) dropSelfHoldingClaim(reason string) {
 	s := ls.server
 	s.mu.Lock()
-	if s.sessions[ls.id] == ls {
-		delete(s.sessions, ls.id)
+	id, registered := ls.id, s.sessions[ls.id] == ls
+	if registered {
+		delete(s.sessions, id)
 	}
 	claimed := ls.claimClose()
 	if claimed {
 		s.noteSeqFloorLocked(ls)
 	}
 	s.mu.Unlock()
+	// Before teardown, which can wait out cancelled writers for seconds.
+	if registered {
+		s.lists.notify(id)
+	}
 	if !claimed {
 		return
 	}
@@ -2455,6 +2492,7 @@ func (ls *liveSession) dropSelfHoldingClaim(reason string) {
 const (
 	reasonIdle      = "idle"
 	reasonDelete    = "delete"
+	reasonArchive   = "archive"
 	reasonLeaseLost = "lease lost"
 	reasonPanic     = "panic"
 	reasonOther     = "other"

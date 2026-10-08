@@ -18,14 +18,15 @@ func (m FSModel) View() tea.View {
 		return tea.NewView("")
 	}
 	content := m.vp.View()
-	if sticky, _ := m.stickyHeader(); sticky != "" {
+	_, fullScreen := m.host.owner().(fullScreener)
+	if sticky, _ := m.stickyHeader(); sticky != "" && !fullScreen {
 		if nl := strings.IndexByte(content, '\n'); nl >= 0 {
 			content = sticky + content[nl:]
 		} else {
 			content = sticky
 		}
 	}
-	if st, ok := m.splashStage(); ok {
+	if st, ok := m.splashStage(); ok && !fullScreen {
 		content = m.splash.paint(content, st)
 	}
 	// relayout caches the footer each frame; render it here only for the first paint.
@@ -33,7 +34,10 @@ func (m FSModel) View() tea.View {
 	if footer == "" {
 		footer, _ = m.footerView()
 	}
-	if footer != "" {
+	switch {
+	case fullScreen:
+		content = footer
+	case footer != "":
 		content += "\n" + footer
 	}
 	// A line wider than the grid corrupts it; one exactly as wide fits, for edge-to-edge rules.
@@ -70,6 +74,9 @@ func (m FSModel) progressBar() *tea.ProgressBar {
 // footerView also returns the input box's footer-relative row, or -1 when it is not drawn.
 func (m FSModel) footerView() (string, int) {
 	if s := m.host.owner(); s != nil {
+		if _, ok := s.(fullScreener); ok {
+			return s.view(m.width, m.height), -1
+		}
 		return s.view(m.width, m.host.budget(m.height)) + "\n" + m.statusLineView(), -1
 	}
 	var b strings.Builder
