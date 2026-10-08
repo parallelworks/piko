@@ -3,7 +3,6 @@ package tui
 import (
 	"context"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"testing"
@@ -11,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -89,14 +89,16 @@ type stubAgent struct {
 	providerUsage    bool
 	toolCallingMode  string
 	noTools          bool
-	reauthCount      int                   // captures SignIn and ReauthenticateWithCredential calls
-	signInLines      []string              // SignIn writes these, as the platform login prints its instructions
-	signInResult     string                // returned by SignIn
-	signInErr        error                 // returned by SignIn
-	signInWait       bool                  // SignIn waits for its context, as a sign-in left unanswered does
-	signInEnded      chan struct{}         // closed when SignIn returns, when set
-	reauthCred       string                // captures ReauthenticateWithCredential input
-	client           *parallelworks.Client // returned by CurrentClient
+	reauthCount      int                    // captures SignIn and ReauthenticateWithCredential calls
+	signInLines      []string               // SignIn writes these, as the platform login prints its other lines
+	signInBrowser    *auth.BrowserPrompt    // SignIn shows this browser link, when set
+	signInDevice     *auth.DeviceCodePrompt // SignIn shows this device code, when set
+	signInResult     string                 // returned by SignIn
+	signInErr        error                  // returned by SignIn
+	signInWait       bool                   // SignIn waits for its context, as a sign-in left unanswered does
+	signInEnded      chan struct{}          // closed when SignIn returns, when set
+	reauthCred       string                 // captures ReauthenticateWithCredential input
+	client           *parallelworks.Client  // returned by CurrentClient
 
 	autoScrollDisabled bool // AutoScrollEnabled defaults on, so track the off state
 	reduceMotion       bool
@@ -328,13 +330,19 @@ func (s *stubAgent) RecordCommandOutput(name, args, output string) {
 func (s *stubAgent) ResolveCustomCommand(context.Context, string, string) (string, bool) {
 	return "", false
 }
-func (s *stubAgent) SignIn(ctx context.Context, out io.Writer) (string, error) {
+func (s *stubAgent) SignIn(ctx context.Context, prompt SignInPrompt) (string, error) {
 	if s.signInEnded != nil {
 		defer close(s.signInEnded)
 	}
 	s.reauthCount++
 	for _, line := range s.signInLines {
-		fmt.Fprintf(out, "%s\n\n", line)
+		fmt.Fprintf(prompt, "%s\n\n", line)
+	}
+	if s.signInBrowser != nil {
+		prompt.BrowserURL(*s.signInBrowser)
+	}
+	if s.signInDevice != nil {
+		prompt.DeviceCode(*s.signInDevice)
 	}
 	if s.signInWait {
 		<-ctx.Done()

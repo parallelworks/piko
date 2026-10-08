@@ -78,6 +78,16 @@ func (p *signInPlatform) tokenSentBy(t *testing.T, sdk *parallelworks.Client) st
 	return p.seen[len(p.seen)-1]
 }
 
+// signInRecorder stands in for the TUI's sign-in panel.
+type signInRecorder struct {
+	strings.Builder
+	browser []auth.BrowserPrompt
+	device  []auth.DeviceCodePrompt
+}
+
+func (r *signInRecorder) BrowserURL(p auth.BrowserPrompt)    { r.browser = append(r.browser, p) }
+func (r *signInRecorder) DeviceCode(p auth.DeviceCodePrompt) { r.device = append(r.device, p) }
+
 func withPlatformLogin(t *testing.T, fake func(context.Context, auth.LoginOptions) (string, error)) {
 	t.Helper()
 	prev := platformLogin
@@ -109,12 +119,16 @@ func TestClientRunnerSignInSwitchesTheSessionToTheNewLogin(t *testing.T) {
 		if opts.OpenBrowser == nil {
 			t.Error("the sign-in cannot open a browser")
 		}
-		fmt.Fprintf(opts.Out, "Opened your browser to sign in to %s.\n", opts.Host)
+		fmt.Fprintf(opts.Out, "Could not open a browser, so signing in with a code instead.\n")
+		if opts.OnBrowserURL == nil || opts.OnDeviceCode == nil {
+			t.Fatal("the sign-in has nowhere to show its link or code")
+		}
+		opts.OnDeviceCode(auth.DeviceCodePrompt{Host: opts.Host, VerificationUri: "https://" + opts.Host + "/device", UserCode: "BCDF-GHJK"})
 		platform.saveSignIn(t, "grace", "pwoa_grace")
 		return "grace", nil
 	})
 
-	var out strings.Builder
+	var out signInRecorder
 	msg, err := runner.SignIn(t.Context(), &out)
 	if err != nil {
 		t.Fatal(err)
@@ -122,8 +136,11 @@ func TestClientRunnerSignInSwitchesTheSessionToTheNewLogin(t *testing.T) {
 	if gotHost != platform.host {
 		t.Errorf("signed in to %q, want the current context's %q", gotHost, platform.host)
 	}
-	if !strings.Contains(out.String(), "Opened your browser") {
-		t.Errorf("the sign-in's instructions did not reach the TUI: %q", out.String())
+	if !strings.Contains(out.String(), "Could not open a browser") {
+		t.Errorf("the sign-in's other lines did not reach the TUI: %q", out.String())
+	}
+	if len(out.device) != 1 || out.device[0].UserCode != "BCDF-GHJK" {
+		t.Errorf("the device code did not reach the TUI: %+v", out.device)
 	}
 	if msg != "Re-authenticated as grace. You can continue chatting." {
 		t.Errorf("message = %q", msg)
@@ -148,7 +165,7 @@ func TestClientRunnerSignInFallsBackToPaste(t *testing.T) {
 		withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
 			return "", auth.ErrOAuthUnsupported
 		})
-		if _, err := rig.runner(t, id).SignIn(t.Context(), &strings.Builder{}); !errors.Is(err, tui.ErrPasteSignIn) {
+		if _, err := rig.runner(t, id).SignIn(t.Context(), &signInRecorder{}); !errors.Is(err, tui.ErrPasteSignIn) {
 			t.Fatalf("err = %v, want ErrPasteSignIn", err)
 		}
 	})
@@ -163,7 +180,7 @@ func TestClientRunnerSignInFallsBackToPaste(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(runner.Close)
-		if _, err := runner.SignIn(t.Context(), &strings.Builder{}); !errors.Is(err, tui.ErrPasteSignIn) {
+		if _, err := runner.SignIn(t.Context(), &signInRecorder{}); !errors.Is(err, tui.ErrPasteSignIn) {
 			t.Fatalf("err = %v, want ErrPasteSignIn", err)
 		}
 	})
@@ -176,7 +193,7 @@ func TestClientRunnerSignInFallsBackToPaste(t *testing.T) {
 			t.Error("signed in with no platform host")
 			return "", nil
 		})
-		if _, err := rig.runner(t, id).SignIn(t.Context(), &strings.Builder{}); !errors.Is(err, tui.ErrPasteSignIn) {
+		if _, err := rig.runner(t, id).SignIn(t.Context(), &signInRecorder{}); !errors.Is(err, tui.ErrPasteSignIn) {
 			t.Fatalf("err = %v, want ErrPasteSignIn", err)
 		}
 	})
@@ -195,7 +212,7 @@ func TestClientRunnerSignInBeforeTheSessionExists(t *testing.T) {
 		return "grace", nil
 	})
 
-	if _, err := runner.SignIn(t.Context(), &strings.Builder{}); err != nil {
+	if _, err := runner.SignIn(t.Context(), &signInRecorder{}); err != nil {
 		t.Fatal(err)
 	}
 	if got := platform.tokenSentBy(t, runner.CurrentClient()); got != "Bearer pwoa_grace" {
@@ -230,7 +247,7 @@ func TestClientRunnerSignInRefusesWhenTheEnvironmentPicksTheCredential(t *testin
 	for _, override := range []string{"PW_API_KEY", "PW_CONTEXT"} {
 		t.Run(override, func(t *testing.T) {
 			t.Setenv(override, "ada")
-			if _, err := runner.SignIn(t.Context(), &strings.Builder{}); err == nil || !strings.Contains(err.Error(), override+" is set") {
+			if _, err := runner.SignIn(t.Context(), &signInRecorder{}); err == nil || !strings.Contains(err.Error(), override+" is set") {
 				t.Errorf("SignIn err = %v, want it to name %s", err, override)
 			}
 			if _, err := runner.ReauthenticateWithCredential(t.Context(), "pwt_grace"); err == nil || !strings.Contains(err.Error(), override+" is set") {
@@ -256,7 +273,7 @@ func TestClientRunnerAttachSignInBeforeTheSessionExists(t *testing.T) {
 	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, true)
 	t.Cleanup(runner.Close)
 
-	if _, err := runner.SignIn(t.Context(), &strings.Builder{}); !errors.Is(err, errSignInOnResource) {
+	if _, err := runner.SignIn(t.Context(), &signInRecorder{}); !errors.Is(err, errSignInOnResource) {
 		t.Errorf("SignIn err = %v, want it to send the person to the resource", err)
 	}
 	if _, err := runner.ReauthenticateWithCredential(t.Context(), "pwt_grace"); !errors.Is(err, errSignInOnResource) {
@@ -285,7 +302,7 @@ func TestClientRunnerSignInLogsToTheTranscript(t *testing.T) {
 		return "grace", nil
 	})
 
-	var out strings.Builder
+	var out signInRecorder
 	if _, err := runner.SignIn(t.Context(), &out); err != nil {
 		t.Fatal(err)
 	}

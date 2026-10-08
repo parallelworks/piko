@@ -35,6 +35,7 @@ var (
 	// search-box border so the panel edge reads clearly against the transcript.
 	panelRuleStyle = accentStyle
 	accentStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("12"))
+	linkStyle      = accentStyle.Underline(true)
 
 	remoteControlStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
 

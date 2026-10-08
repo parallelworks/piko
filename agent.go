@@ -1176,7 +1176,7 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 		return "Re-authentication cancelled.", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("authentication failed: %w", err)
+		return "", err
 	}
 
 	newClient, err := auth.GetSDKClient()

@@ -11,8 +11,16 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
+
+// SignInPrompt shows what a sign-in asks of the person; anything else it says arrives through Write.
+type SignInPrompt interface {
+	io.Writer
+	BrowserURL(auth.BrowserPrompt)
+	DeviceCode(auth.DeviceCodePrompt)
+}
 
 // RemoteControlStatus is what /rc reports and /settings toggles.
 type RewindMode string
@@ -158,8 +166,8 @@ type AgentRunner interface {
 	// command, or ok=false if name is a built-in / unknown command.
 	ResolveCustomCommand(ctx context.Context, name, args string) (string, bool)
 
-	// SignIn writes the browser or device-code steps to out, or returns ErrPasteSignIn when only a paste can sign in.
-	SignIn(ctx context.Context, out io.Writer) (string, error)
+	// SignIn hands the browser link or device code to prompt, or returns ErrPasteSignIn when only a paste can sign in.
+	SignIn(ctx context.Context, prompt SignInPrompt) (string, error)
 	// ReauthenticateWithCredential applies a token/API key captured by the
 	// secure prompt subprocess.
 	ReauthenticateWithCredential(ctx context.Context, credential string) (string, error)

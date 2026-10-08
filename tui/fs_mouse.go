@@ -362,7 +362,7 @@ func (m *FSModel) copySelection(text string) tea.Cmd {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
-	if overSSH() || overWebTerminal() {
+	if osc52Only() {
 		m.copyNote = fmt.Sprintf("copy requested for %d chars", len([]rune(text)))
 		return setClipboard(text)
 	}
@@ -371,6 +371,9 @@ func (m *FSModel) copySelection(text string) tea.Cmd {
 		return clipboardCopyMsg{text: text, err: clipboardWrite(text)}
 	}
 }
+
+// osc52Only reports whether this machine's clipboard is not the person's, so only an OSC 52 request can reach theirs.
+func osc52Only() bool { return overSSH() || overWebTerminal() }
 
 // screenToCell relies on the transcript filling the top rows, so only YOffset shifts a row.
 func (m FSModel) screenToCell(x, y int) cell {

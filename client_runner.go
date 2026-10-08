@@ -728,7 +728,7 @@ var platformLogin = auth.Login
 var errSignInOnResource = errors.New("the resource hosting this session keeps its own sign-in, and the session has not started there yet; run 'pw auth' on the resource")
 
 // SignIn signs in to the current context's platform the way `pw auth` does.
-func (r *ClientRunner) SignIn(ctx context.Context, out io.Writer) (string, error) {
+func (r *ClientRunner) SignIn(ctx context.Context, prompt tui.SignInPrompt) (string, error) {
 	if err := r.refuseSignIn(); err != nil {
 		return "", err
 	}
@@ -739,7 +739,10 @@ func (r *ClientRunner) SignIn(ctx context.Context, out io.Writer) (string, error
 	if host == "" {
 		return "", fmt.Errorf("%w: no platform host is known", tui.ErrPasteSignIn)
 	}
-	subject, err := platformLogin(authLogContext(ctx, out), login.Options(host, "", false, out))
+	opts := login.Options(host, "", false, prompt)
+	opts.OnBrowserURL = prompt.BrowserURL
+	opts.OnDeviceCode = prompt.DeviceCode
+	subject, err := platformLogin(authLogContext(ctx, prompt), opts)
 	// FIXME(#21215): remove once every deployment ships the built-in pw-cli client.
 	if errors.Is(err, auth.ErrOAuthUnsupported) {
 		return "", fmt.Errorf("%w: this platform does not support it yet", tui.ErrPasteSignIn)
@@ -792,7 +795,7 @@ func (r *ClientRunner) finishReauthentication(ctx context.Context, subject strin
 		return "Re-authentication cancelled.", nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("authentication failed: %w", err)
+		return "", err
 	}
 	// The daemon shares this machine's credential store; tell it to re-resolve
 	// so the hosted agent's pinned client rotates too. A deferred launch has no
