@@ -1049,14 +1049,8 @@ func (m FSModel) openAllocationPicker() (tea.Model, tea.Cmd) {
 	return m, p.refresh()
 }
 
-// handleAuthCommand ignores inline credentials so secrets never reach chat history or recall.
 func (m FSModel) handleAuthCommand(args string) (tea.Model, tea.Cmd) {
-	if strings.TrimSpace(args) != "" {
-		m.addNotice("Inline credentials are not supported; opening secure authentication prompt.", dimStyle)
-	}
-	m.follow = true
-	m.rebuild()
-	return m, authPromptCmd(m.ctx, m.agent)
+	return m.startSignIn(strings.TrimSpace(args) != "")
 }
 
 // maybeStartAuthPromptFromInput diverts typed or pasted "/auth " before a secret is sent or saved.
@@ -1066,13 +1060,7 @@ func (m FSModel) maybeStartAuthPromptFromInput() (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	m.textarea.Reset()
-	m.textarea.Blur()
-	if strings.TrimSpace(v[6:]) != "" {
-		m.addNotice("Inline credentials are not supported; opening secure authentication prompt.", dimStyle)
-	}
-	m.follow = true
-	m.rebuild()
-	return m, authPromptCmd(m.ctx, m.agent)
+	return m.startSignIn(strings.TrimSpace(v[6:]) != "")
 }
 
 func isAuthSlashCommand(text string) bool {

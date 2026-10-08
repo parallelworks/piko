@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 	"unicode"
@@ -157,8 +158,9 @@ type AgentRunner interface {
 	// command, or ok=false if name is a built-in / unknown command.
 	ResolveCustomCommand(ctx context.Context, name, args string) (string, bool)
 
-	// Reauthenticate prompts for and applies a new token/API key mid-session.
-	Reauthenticate(ctx context.Context) (string, error)
+	// SignIn signs in through the browser or with a device code, writing what the person must do to out.
+	// It returns ErrPasteSignIn when only a pasted credential can sign this session in.
+	SignIn(ctx context.Context, out io.Writer) (string, error)
 	// ReauthenticateWithCredential applies a token/API key captured by the
 	// secure prompt subprocess.
 	ReauthenticateWithCredential(ctx context.Context, credential string) (string, error)

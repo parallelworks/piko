@@ -1,0 +1,181 @@
+package code
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/internal/auth"
+	"github.com/parallelworks/core/internal/client"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/zalando/go-keyring"
+)
+
+// signInPlatform is a platform that records the bearer token each API request sends.
+type signInPlatform struct {
+	host string
+	mu   sync.Mutex
+	seen []string
+}
+
+func newSignInPlatform(t *testing.T) *signInPlatform {
+	t.Helper()
+	p := &signInPlatform{}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		p.seen = append(p.seen, r.Header.Get("Authorization"))
+		p.mu.Unlock()
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	prevHTTP := auth.HTTPClientOverride
+	auth.HTTPClientOverride = srv.Client()
+	t.Cleanup(func() { auth.HTTPClientOverride = prevHTTP })
+	prevInsecure := client.InsecureTLS
+	client.InsecureTLS = true
+	t.Cleanup(func() { client.InsecureTLS = prevInsecure })
+	p.host = strings.TrimPrefix(srv.URL, "https://")
+	return p
+}
+
+// saveSignIn saves a login as the named context and makes it current, as `pw auth login` does.
+func (p *signInPlatform) saveSignIn(t *testing.T, name, token string) {
+	t.Helper()
+	if err := auth.UpdateCredentials(t.Context(), func(creds *auth.CredentialFileFormat) error {
+		if creds.Identities == nil {
+			creds.Identities = map[string]auth.Identity{}
+		}
+		creds.Identities[name] = auth.Identity{
+			Server: p.host, Name: name, CanonicalName: "user:" + name + "@" + p.host, Organization: "acme", Token: token,
+			OAuth: &auth.OAuthSession{ClientId: auth.OAuthClientId, SignInId: name + "-login", ExpiresAt: time.Now().Add(time.Hour), RefreshToken: "pwor_" + name},
+		}
+		creds.CurrentIdentity = name
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	auth.ResetSDKClient()
+}
+
+// tokenSentBy reports the bearer token a request from sdk carries.
+func (p *signInPlatform) tokenSentBy(t *testing.T, sdk *parallelworks.Client) string {
+	t.Helper()
+	_, _ = sdk.GetWhoami(t.Context())
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.seen) == 0 {
+		t.Fatal("the client sent no request to the platform")
+	}
+	return p.seen[len(p.seen)-1]
+}
+
+func withPlatformLogin(t *testing.T, fake func(context.Context, auth.LoginOptions) (string, error)) {
+	t.Helper()
+	prev := platformLogin
+	platformLogin = fake
+	t.Cleanup(func() { platformLogin = prev })
+}
+
+func signInTestEnv(t *testing.T) {
+	t.Helper()
+	keyring.MockInit()
+	t.Setenv("PW_API_KEY", "")
+	t.Setenv("PW_CONTEXT", "")
+	t.Setenv("PW_PLATFORM_HOST", "")
+}
+
+// /auth signs in to the current context's platform, and the TUI's runner and the daemon's session
+// both send the new sign-in's token afterwards, without a restart.
+func TestClientRunnerSignInSwitchesTheSessionToTheNewLogin(t *testing.T) {
+	rig := newClientTestRig(t)
+	signInTestEnv(t)
+	platform := newSignInPlatform(t)
+	platform.saveSignIn(t, "ada", "pwoa_ada")
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+
+	var gotHost string
+	withPlatformLogin(t, func(_ context.Context, opts auth.LoginOptions) (string, error) {
+		gotHost = opts.Host
+		if opts.OpenBrowser == nil {
+			t.Error("the sign-in cannot open a browser")
+		}
+		fmt.Fprintf(opts.Out, "Opened your browser to sign in to %s.\n", opts.Host)
+		platform.saveSignIn(t, "grace", "pwoa_grace")
+		return "grace", nil
+	})
+
+	var out strings.Builder
+	msg, err := runner.SignIn(t.Context(), &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotHost != platform.host {
+		t.Errorf("signed in to %q, want the current context's %q", gotHost, platform.host)
+	}
+	if !strings.Contains(out.String(), "Opened your browser") {
+		t.Errorf("the sign-in's instructions did not reach the TUI: %q", out.String())
+	}
+	if msg != "Re-authenticated as grace. You can continue chatting." {
+		t.Errorf("message = %q", msg)
+	}
+	if got := platform.tokenSentBy(t, runner.CurrentClient()); got != "Bearer pwoa_grace" {
+		t.Errorf("the TUI's client sends %q after signing in, want the new sign-in's token", got)
+	}
+	if got := platform.tokenSentBy(t, rig.server.get(id).agent.CurrentClient()); got != "Bearer pwoa_grace" {
+		t.Errorf("the daemon's session sends %q after signing in, want the new sign-in's token", got)
+	}
+}
+
+// FIXME(#21215): remove once every deployment ships the built-in pw-cli client.
+func TestClientRunnerSignInFallsBackToPaste(t *testing.T) {
+	rig := newClientTestRig(t)
+	signInTestEnv(t)
+	platform := newSignInPlatform(t)
+	platform.saveSignIn(t, "ada", "pwoa_ada")
+	id := rig.newSession(t)
+
+	t.Run("platform without browser sign-in", func(t *testing.T) {
+		withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
+			return "", auth.ErrOAuthUnsupported
+		})
+		if _, err := rig.runner(t, id).SignIn(t.Context(), &strings.Builder{}); !errors.Is(err, tui.ErrPasteSignIn) {
+			t.Fatalf("err = %v, want ErrPasteSignIn", err)
+		}
+	})
+
+	t.Run("attached to a remote resource", func(t *testing.T) {
+		withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
+			t.Error("signed in on this machine for a session whose resource keeps its own sign-in")
+			return "", nil
+		})
+		runner, _, err := NewClientRunner(t.Context(), rig.dial, rig.sdk, id, rig.ws, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(runner.Close)
+		if _, err := runner.SignIn(t.Context(), &strings.Builder{}); !errors.Is(err, tui.ErrPasteSignIn) {
+			t.Fatalf("err = %v, want ErrPasteSignIn", err)
+		}
+	})
+
+	t.Run("no platform host", func(t *testing.T) {
+		if err := auth.CreateOrUpdateCredentialsFile(&auth.CredentialFileFormat{}); err != nil {
+			t.Fatal(err)
+		}
+		withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
+			t.Error("signed in with no platform host")
+			return "", nil
+		})
+		if _, err := rig.runner(t, id).SignIn(t.Context(), &strings.Builder{}); !errors.Is(err, tui.ErrPasteSignIn) {
+			t.Fatalf("err = %v, want ErrPasteSignIn", err)
+		}
+	})
+}

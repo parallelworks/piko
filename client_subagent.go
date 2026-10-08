@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"errors"
+	"io"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
@@ -150,8 +151,8 @@ func (c *childRunner) RecordCommandOutput(name, args, output string) {
 func (c *childRunner) ResolveCustomCommand(ctx context.Context, name, args string) (string, bool) {
 	return c.root.ResolveCustomCommand(ctx, name, args)
 }
-func (c *childRunner) Reauthenticate(ctx context.Context) (string, error) {
-	return c.root.Reauthenticate(ctx)
+func (c *childRunner) SignIn(ctx context.Context, out io.Writer) (string, error) {
+	return c.root.SignIn(ctx, out)
 }
 func (c *childRunner) ReauthenticateWithCredential(ctx context.Context, credential string) (string, error) {
 	return c.root.ReauthenticateWithCredential(ctx, credential)

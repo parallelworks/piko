@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/auth/login"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
@@ -719,8 +721,23 @@ func slashInvocationText(name, args string) string {
 
 // --- Auth ---
 
-func (r *ClientRunner) Reauthenticate(ctx context.Context) (string, error) {
-	subject, err := auth.PromptAndAuthenticateCredential(ctx, "")
+// platformLogin is replaced in tests.
+var platformLogin = auth.Login
+
+// SignIn signs in to the current context's platform the way `pw auth` does.
+func (r *ClientRunner) SignIn(ctx context.Context, out io.Writer) (string, error) {
+	if r.remote {
+		return "", fmt.Errorf("%w: the resource hosting this session keeps its own sign-in", tui.ErrPasteSignIn)
+	}
+	host := auth.LoginHost(nil)
+	if host == "" {
+		return "", fmt.Errorf("%w: no platform host is known", tui.ErrPasteSignIn)
+	}
+	subject, err := platformLogin(ctx, login.Options(host, "", false, out))
+	// FIXME(#21215): remove once every deployment ships the built-in pw-cli client.
+	if errors.Is(err, auth.ErrOAuthUnsupported) {
+		return "", fmt.Errorf("%w: this platform does not support it yet", tui.ErrPasteSignIn)
+	}
 	return r.finishReauthentication(ctx, subject, err)
 }
 

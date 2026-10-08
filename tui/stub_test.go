@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -88,7 +89,12 @@ type stubAgent struct {
 	providerUsage    bool
 	toolCallingMode  string
 	noTools          bool
-	reauthCount      int                   // captures Reauthenticate calls
+	reauthCount      int                   // captures SignIn and ReauthenticateWithCredential calls
+	signInLines      []string              // SignIn writes these, as the platform login prints its instructions
+	signInResult     string                // returned by SignIn
+	signInErr        error                 // returned by SignIn
+	signInWait       bool                  // SignIn waits for its context, as a sign-in left unanswered does
+	signInEnded      chan struct{}         // closed when SignIn returns, when set
 	reauthCred       string                // captures ReauthenticateWithCredential input
 	client           *parallelworks.Client // returned by CurrentClient
 
@@ -322,9 +328,19 @@ func (s *stubAgent) RecordCommandOutput(name, args, output string) {
 func (s *stubAgent) ResolveCustomCommand(context.Context, string, string) (string, bool) {
 	return "", false
 }
-func (s *stubAgent) Reauthenticate(context.Context) (string, error) {
+func (s *stubAgent) SignIn(ctx context.Context, out io.Writer) (string, error) {
+	if s.signInEnded != nil {
+		defer close(s.signInEnded)
+	}
 	s.reauthCount++
-	return "stub reauth", nil
+	for _, line := range s.signInLines {
+		fmt.Fprintf(out, "%s\n\n", line)
+	}
+	if s.signInWait {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	return s.signInResult, s.signInErr
 }
 func (s *stubAgent) ReauthenticateWithCredential(_ context.Context, credential string) (string, error) {
 	s.reauthCount++

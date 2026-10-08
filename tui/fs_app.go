@@ -897,21 +897,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return model, tea.Batch(clearStrayWrites(), cmd)
 
 	case authResultMsg:
-		if m.footerFree() {
-			m.textarea.Focus()
-		}
-		if msg.err != nil {
-			m.addNotice("Re-authentication failed: "+msg.err.Error(), errorStyle)
-		} else if msg.result == "Re-authentication cancelled." {
-			m.addNotice(msg.result, dimStyle)
-		} else {
-			m.addNotice(msg.result, successStyle)
-			m.client = m.agent.CurrentClient()
-			m.catalog.models = nil
-		}
-		m.follow = true
-		m.rebuild()
-		return m, nil
+		return m.applyAuthResult(msg)
+
+	case signInMsg:
+		return m.handleSignIn(msg)
 
 	case agentErrorMsg:
 		s := m.session(msg.Session)

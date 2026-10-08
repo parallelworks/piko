@@ -449,6 +449,8 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			ls.agent.SetOwner(subject)
 		}
 		s.rotateCredential(ctx, ls)
+		// The tunnel would otherwise keep the old sign-in until its next evaluation.
+		s.tunnel.nudge(false)
 		return &reauthOutput{Body: serverapi.ReauthResponse{Message: message}}, nil
 	})
 

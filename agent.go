@@ -1894,8 +1894,8 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				}
 				// 401 means expired/invalid credentials; the SDK won't retry, so nudge /auth.
 				if ctx.Err() == nil && isUnauthorizedError(result.Err) {
-					emit.notice("\n⚠️ Authentication failed: your token or API key is expired or invalid.\nRun `/auth` to re-authenticate without leaving this session.\n")
-					return "", fmt.Errorf("authentication expired or invalid (run /auth to re-authenticate): %w", result.Err)
+					emit.notice("\n⚠️ Authentication failed: your sign-in, token or API key is expired or invalid.\nRun `/auth` to sign in again without leaving this session.\n")
+					return "", fmt.Errorf("authentication expired or invalid (run /auth to sign in again): %w", result.Err)
 				}
 				if msg := ApiErrorMessage(result.Err); msg != "" {
 					return "", errors.New(msg)
