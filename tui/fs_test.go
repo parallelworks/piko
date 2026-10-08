@@ -318,8 +318,8 @@ func TestFSAskPickerClick(t *testing.T) {
 		Response: resp,
 	})
 	m = u.(FSModel)
-	if m.state != stateAskUser || m.askOther {
-		t.Fatalf("state = %v askOther = %v, want ask list", m.state, m.askOther)
+	if m.state != stateAskUser {
+		t.Fatalf("state = %v, want the question", m.state)
 	}
 	m.relayout()
 	// Rows: option 0 (OAuth) + its description line, then option 1 (JWT).
@@ -359,8 +359,8 @@ func TestFSAskPickerWrappedRowMapping(t *testing.T) {
 		Response: resp,
 	})
 	m = u.(FSModel)
-	if m.state != stateAskUser || m.askOther {
-		t.Fatalf("state = %v askOther = %v, want ask list", m.state, m.askOther)
+	if m.state != stateAskUser {
+		t.Fatalf("state = %v, want the question", m.state)
 	}
 	m.relayout()
 
@@ -3074,6 +3074,7 @@ func TestFSPromptPageKeysScrollTranscript(t *testing.T) {
 			m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 		}
 		m.state = st
+		m.askOptions = []AskOption{{Label: "yes"}, {Label: "no"}}
 		m.confirmPicker.cursor = 1
 		m.askPicker.cursor = 1
 		m.follow = true
@@ -3117,6 +3118,7 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 	}
 	m.state = stateConfirm
+	m.confirm.feedback = newConfirmFeedbackRow()
 	m.confirmPicker.cursor = 2
 	m.follow = true
 	m.rebuild()
@@ -6282,7 +6284,7 @@ func TestAskDefersBehindLiveConfirm(t *testing.T) {
 	if !strings.Contains(footerText(m), "which?") {
 		t.Fatalf("the deferred question was not shown after the confirm resolved; footer:\n%s", footerText(m))
 	}
-	m = submitFS(t, m, "the first one")
+	m = answerFS(t, m, "the first one")
 	u, _ = m.Update(m.spinner.Tick())
 	m = u.(FSModel)
 	if strings.Contains(footerText(m), "which?") {

@@ -31,6 +31,13 @@ func deliverStart(t *testing.T, m FSModel, cmd tea.Cmd) FSModel {
 	return m
 }
 
+// answerFS pastes text into the prompt row under the cursor and submits it.
+func answerFS(t *testing.T, m FSModel, text string) FSModel {
+	t.Helper()
+	next, _ := m.Update(tea.PasteMsg{Content: text})
+	return fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter})
+}
+
 // holdGrace turns the prompt key grace on with its clock stopped, and returns a way to move the clock.
 func holdGrace(t *testing.T) (advance func(time.Duration)) {
 	t.Helper()

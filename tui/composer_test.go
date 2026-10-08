@@ -230,20 +230,10 @@ func TestInputArgumentHintTruncatesToWidth(t *testing.T) {
 }
 
 func TestInputSlashHighlightSkipsNonCommands(t *testing.T) {
-	cases := []struct {
-		value string
-		state agentState
-	}{
-		{"/model", stateAskUser},
-		{"!ls /model", stateReady},
-	}
-	for _, tc := range cases {
-		m := slashHighlightFS(t, false)
-		m.state = tc.state
-		m.textarea.SetValue(tc.value)
-		if row := inputRows(m)[0]; strings.Contains(row, slashCmdOn) || strings.Contains(row, "[model-name]") {
-			t.Errorf("%q in state %v was treated as a command:\n%q", tc.value, tc.state, row)
-		}
+	m := slashHighlightFS(t, false)
+	m.textarea.SetValue("!ls /model")
+	if row := inputRows(m)[0]; strings.Contains(row, slashCmdOn) || strings.Contains(row, "[model-name]") {
+		t.Errorf("a shell command's /model argument was treated as a command:\n%q", row)
 	}
 }
 

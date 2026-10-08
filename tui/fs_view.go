@@ -289,6 +289,10 @@ func (m FSModel) confirmView(width, height int) string {
 	tail.WriteString("\n")
 	hint := confirmHint
 	for i, row := range m.confirmRows() {
+		if row == confirmFeedback {
+			tail.WriteString(m.confirm.feedback.view(i == m.confirmPicker.cursor, width))
+			continue
+		}
 		opt := m.confirmRowLabel(row)
 		switch {
 		case i != m.confirmPicker.cursor:
@@ -382,14 +386,29 @@ func (m FSModel) confirmRowLabel(row confirmRow) string {
 		return confirmRuleLead + m.confirm.rules.Value()
 	case confirmDeny:
 		return "No, deny this command"
-	case confirmFeedback:
-		return "No, and provide feedback to the agent"
 	}
 	return ""
 }
 
+func newConfirmFeedbackRow() typedRow {
+	return newTypedRow("", "No, and provide feedback to the agent")
+}
+
 func (m FSModel) fsAskModalView() string {
-	return renderAskPrompt(m.askHeader, m.askQuestion, m.askOptions, m.askMultiSelect, m.askPicker.cursor, m.askSelected, m.askOther, m.inputView(), m.width)
+	return renderAskPrompt(m.askHeader, m.askQuestion, m.askOptions, m.askMultiSelect, m.askPicker.cursor, m.askSelected, &m.askAnswerRow, m.askHint(), m.width)
+}
+
+func (m FSModel) askHint() string {
+	switch {
+	case len(m.askOptions) == 0:
+		return "enter submit · esc interrupt"
+	case m.askTypedRow() != nil:
+		return "↑/↓ move · enter submit · esc interrupt"
+	case m.askMultiSelect:
+		return "↑/↓ move · space toggle · enter confirm · esc interrupt"
+	default:
+		return "↑/↓ move · enter select · esc interrupt"
+	}
 }
 
 // askFirstRowY tracks renderAskPrompt: a rule, three blanks, and the wrapped header and question.
@@ -703,13 +722,12 @@ func (m FSModel) inputView() string {
 	if isShellPrefix(m.textarea.Value()) {
 		m.textarea.SetPromptFunc(2, shellPromptFunc)
 	}
-	// Only over the default: the ask modal's prompt is more specific.
-	if len(m.cur().queued) > 0 && m.textarea.Placeholder == defaultPlaceholder {
+	if len(m.cur().queued) > 0 {
 		m.textarea.Placeholder = queuedPlaceholder
 	}
 	body := m.textarea.View()
 	// Empty skips the placeholder, which mentions /help.
-	composing := m.state != stateAskUser && m.textarea.Value() != "" && !isShellPrefix(m.textarea.Value())
+	composing := m.textarea.Value() != "" && !isShellPrefix(m.textarea.Value())
 	if composing {
 		body = m.highlightInputCommands(body)
 	}
@@ -750,12 +768,6 @@ func (m FSModel) appendArgumentHint(body, hint string) string {
 }
 
 func (m FSModel) inputAgent() *agentSession {
-	if m.state == stateAskUser {
-		if s := m.sessionByID[m.askSession]; s != nil && s.id != rootSessionID {
-			return s
-		}
-		return nil
-	}
 	if s, _, ok := m.mentionedSession(m.textarea.Value()); ok {
 		return s
 	}

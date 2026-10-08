@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -85,9 +86,7 @@ type FSModel struct {
 	askMultiSelect bool
 	askPicker      picker
 	askSelected    map[int]bool
-	askOther       bool
-	askChat        bool
-	askFeedback    bool
+	askAnswerRow   typedRow // "Write my own answer…", or the only row of a question with no options
 	askResponseCh  chan<- AskAnswer
 	askDone        <-chan struct{}
 	askSession     string // session that asked; the viewed window may be another agent's
@@ -340,6 +339,23 @@ func (m FSModel) composerActive() bool {
 	return m.host.owner() == nil && m.footerFree() && m.cur().phase() != phaseShell
 }
 
+// promptRow is the typed row under the shown prompt's cursor, or nil.
+func (m *FSModel) promptRow() *typedRow {
+	switch m.state {
+	case statePlanApprove:
+		if m.plan.onFeedbackRow() {
+			return &m.plan.feedback
+		}
+	case stateAskUser:
+		return m.askTypedRow()
+	case stateConfirm:
+		if m.confirmRows()[m.confirmPicker.cursor] == confirmFeedback {
+			return &m.confirm.feedback
+		}
+	}
+	return nil
+}
+
 func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
@@ -401,14 +417,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		// A paste on the plan pane belongs to its feedback row, not the composer behind the pane.
-		if m.state == statePlanApprove {
-			if !m.plan.onFeedbackRow() {
-				return m, nil
-			}
-			var cmd tea.Cmd
-			m.plan.feedback, cmd = m.plan.feedback.Update(msg)
-			return m, cmd
+		// A paste on a prompt belongs to its typed row, not the composer behind the prompt.
+		if row := m.promptRow(); row != nil {
+			return m, row.update(msg)
 		}
 		// The rule row is a live field too, so a pasted rule goes there, never to the composer behind the dialog.
 		if m.state == stateConfirm {
@@ -420,7 +431,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.confirm.ruleErr = ""
 			return m, cmd
 		}
-		if !m.composerActive() && (m.state != stateAskUser || !m.askOther) {
+		if !m.composerActive() {
 			return m, nil
 		}
 		if m.composerActive() && shouldCollapsePaste(msg.Content) {
@@ -1317,7 +1328,7 @@ func watchApproval(done <-chan struct{}) tea.Cmd {
 
 // approvalResolvedElsewhere closes a prompt that stopped being this window's to answer.
 func (m FSModel) approvalResolvedElsewhere(done <-chan struct{}) (tea.Model, tea.Cmd) {
-	// Questions and plans note in the root's transcript; confirms and deny-feedback, where shown.
+	// Questions and plans note in the root's transcript; confirms, where shown.
 	owner := m.cur()
 	switch {
 	case m.state == stateConfirm && m.confirm.done == done:
@@ -1326,11 +1337,6 @@ func (m FSModel) approvalResolvedElsewhere(done <-chan struct{}) (tea.Model, tea
 		if s := m.session(m.askSession); s != nil {
 			owner = s
 		}
-		// The daemon's channel needs no reply, but deny-feedback parks a goroutine on this one.
-		if m.askResponseCh != nil {
-			m.askResponseCh <- AskAnswer{}
-		}
-		m.textarea.Reset()
 		m.resetAsk()
 	case m.state == statePlanApprove && m.plan.done == done:
 		m.plan = planReview{}
@@ -1380,6 +1386,7 @@ func (m FSModel) showConfirm(msg ConfirmRequestMsg) (tea.Model, tea.Cmd) {
 	m.confirm.ruleRow = seed != ""
 	m.confirm.rules = newRuleInput(seed)
 	m.confirmPicker.setRows(len(m.confirmRows()), func(int) string { return "" })
+	m.confirm.feedback = newConfirmFeedbackRow()
 	// The dialog names the requesting agent where the user is instead of yanking the view there.
 	m.confirm.agent = msg.Agent
 	m.confirm.session = msg.Session
@@ -1578,10 +1585,6 @@ func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
 
 // showAsk takes the footer for a question from the root turn.
 func (m FSModel) showAsk(msg AskUserRequestMsg) (tea.Model, tea.Cmd) {
-	// Answer preempted deny-feedback (buffered), or its goroutine and the confirm it feeds strand.
-	if m.askResponseCh != nil {
-		m.askResponseCh <- AskAnswer{}
-	}
 	m.resetAsk()
 	if alreadyResolved(msg.Done) {
 		msg.Response <- AskAnswer{}
@@ -1600,15 +1603,8 @@ func (m FSModel) showAsk(msg AskUserRequestMsg) (tea.Model, tea.Cmd) {
 	m.askResponseCh = msg.Response
 	m.askDone = msg.Done
 	m.askSelected = map[int]bool{}
-	m.askPicker.setRows(len(msg.Options)+2, func(int) string { return "" })
-	m.askOther = len(msg.Options) == 0
-	if m.askOther {
-		m.textarea.SetValue("")
-		m.textarea.Placeholder = "Answer the question above..."
-		m.textarea.Focus()
-	} else {
-		m.textarea.Blur()
-	}
+	m.askAnswerRow = newAskAnswerRow(len(msg.Options))
+	m.askPicker.setRows(askRows(len(msg.Options)), func(int) string { return "" })
 	return m, nil
 }
 
@@ -2045,11 +2041,13 @@ func (m *FSModel) relayout() {
 	}
 	// A finishing child folds the list between keys, so re-anchor here, not at every mutation site.
 	m.reanchorSwitcherCursor()
-	// Settle the pane here, not on footerView's copy, or it re-renders and the scroll never sticks.
+	// Settle the prompt here, not on footerView's copy: the row's width sets its height, which the budget reads.
+	if row := m.promptRow(); row != nil {
+		row.setWidth(m.width)
+	}
 	if m.state == statePlanApprove {
 		m.plan.render(m.width)
 		m.plan.clampScroll(m.plan.budget(m.width, m.height))
-		m.plan.setFeedbackWidth(m.width)
 	}
 	if m.state == stateConfirm && m.confirm.ruleRow {
 		m.setRuleFieldWidth(m.width)
@@ -2710,6 +2708,9 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			switch b := pending[0].(type) {
 			case *askAnswerItem:
 				b.answer = it.Text
+				if strings.HasPrefix(it.Text, serverapi.AskChatResultPrefix) {
+					b.answer = askChatLabel
+				}
 			case *subagentItem:
 				if strings.HasPrefix(it.Text, backgroundStartedPrefix) {
 					// A detached call's record is its launch and completion notices.

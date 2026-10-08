@@ -107,10 +107,7 @@ func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(
 	// stateConfirm has no binding: approval must be a keystroke, and a
 	// background child's dialog can appear under the cursor mid-click.
 	case stateAskUser:
-		if m.askOther {
-			return nil, 0, nil, nil, false
-		}
-		return &m.askPicker, len(m.askPicker.rows), m.askRowAtY, func() (tea.Model, tea.Cmd) { return m.confirmAskSelection() }, true
+		return &m.askPicker, len(m.askPicker.rows), m.askRowAtY, func() (tea.Model, tea.Cmd) { return m.handleAskKey(tea.KeyPressMsg{Code: tea.KeyEnter}) }, true
 	case statePlanApprove:
 		// A click must not approve the plan while an editor is still changing it.
 		if m.plan.editing {
@@ -157,13 +154,16 @@ func (m FSModel) askRowAtY(y int) (int, bool) {
 		line += h
 	}
 	otherIdx := len(m.askOptions)
-	hOther := askOptionHeight("Write my own answer…", "", m.width, askIndent(otherIdx, false))
+	hOther := m.askAnswerRow.height(m.askPicker.cursor == otherIdx)
 	if hit(hOther) {
 		return otherIdx, true
 	}
+	if otherIdx == 0 {
+		return 0, false // a question with no options has no chat row
+	}
 	line += hOther
-	line++ // the rule before "Chat about this"
-	if hit(askOptionHeight("Chat about this", "", m.width, askIndent(otherIdx+1, false))) {
+	line++ // the rule before the chat option
+	if hit(askOptionHeight(askChatLabel, "", m.width, askIndent(otherIdx+1, false))) {
 		return otherIdx + 1, true
 	}
 	return 0, false
@@ -206,7 +206,8 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				p.clampCursorToWindow(mv)
 				return m, nil
 			case tea.MouseMotionMsg:
-				if !m.mouseClicks {
+				// Keys on a typed row are text, so a drifting pointer must not hand them to the list.
+				if !m.mouseClicks || m.promptRow() != nil {
 					return m, nil
 				}
 				if idx, hit := rowAt(e.Mouse().Y); hit {
@@ -226,6 +227,10 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					p.cursor = idx
 					p.focus = p.listZone()
+					// A typed row sends on Enter only, so clicking into a half-written note keeps it.
+					if m.promptRow() != nil {
+						return m, nil
+					}
 					return confirm()
 				}
 			}

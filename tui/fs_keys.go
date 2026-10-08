@@ -729,6 +729,9 @@ func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if m.pageTranscript(msg.String()) {
 		return m, nil
 	}
+	if row := m.promptRow(); row != nil && !row.navKey(msg.String()) {
+		return m, row.update(msg)
+	}
 	// On the rule row every key but navigation types into the field, so j/k edit there.
 	editing := m.onRuleRow()
 	switch key := msg.String(); {
@@ -821,32 +824,15 @@ func (m FSModel) confirmSelection() (tea.Model, tea.Cmd) {
 		m.restoreTurnView()
 		m.addNotice(decision, plainStyle)
 	case confirmFeedback:
-		confirmCh, confirmDone := m.confirm.ch, m.confirm.done
-		m.confirm = activeConfirm{}
-		m.resetAsk()
-		// Unanswered until the feedback lands, so keep watching for a peer answering first.
-		m.askDone = confirmDone
-		m.state = stateAskUser
-		m.askQuestion = "Provide feedback for the agent:"
-		m.askHeader = "Feedback"
-		m.askMultiSelect = false
-		m.askOther = true
-		m.askFeedback = true
-		feedbackCh := make(chan AskAnswer, 1)
-		m.askResponseCh = feedbackCh
-		m.textarea.SetValue("")
-		m.textarea.Placeholder = "Type feedback for why this was denied..."
-		m.textarea.Focus()
-		go func() {
-			feedback := <-feedbackCh
-			if confirmCh != nil {
-				confirmCh <- ConfirmResult{Allowed: false, DenyMessage: feedback.Text}
-			}
-		}()
-		m.addNotice("  Denied. Type feedback:", dimStyle)
-		// No nextConfirm: queued confirms replay once the feedback is submitted or abandoned.
-		m.rebuild()
-		return m, nil
+		feedback := m.confirm.feedback.value()
+		if feedback == "" {
+			return m, nil
+		}
+		// No echo here: the denied call's block shows the text, on the session that made the call.
+		decision := m.confirmDecisionLabel("denied", "", "✗", dimStyle)
+		m.replyConfirm(ConfirmResult{Allowed: false, DenyMessage: feedback})
+		m.restoreTurnView()
+		m.addNotice(decision, plainStyle)
 	}
 	m.rebuild()
 	return m.nextConfirm()
@@ -871,25 +857,20 @@ func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.askOther {
-		switch ev, answer := applyAskOtherKey(msg.String(), m.textarea.Value(), len(m.askOptions) > 0, m.askChat); ev {
-		case askSubmit:
-			m.submitAsk(answer)
+	if row := m.askTypedRow(); row != nil {
+		switch key := msg.String(); {
+		case key == "enter":
+			// An empty row is an answer still being written.
+			text := row.value()
+			if text == "" {
+				return m, nil
+			}
+			m.submitAsk(AskAnswer{Text: text})
 			m.rebuild()
 			return m.nextConfirm()
-		case askBack:
-			m.askOther = false
-			m.askChat = false
-			m.textarea.Blur()
-			return m, nil
-		case askCancel:
-			return m.cancelAsk()
-		case askNone:
-			return m, nil
+		case !row.navKey(key):
+			return m, row.update(msg)
 		}
-		var cmd tea.Cmd
-		m.textarea, cmd = m.textarea.Update(msg)
-		return m, cmd
 	}
 
 	switch ev, answer := applyAskListKey(msg.String(), m.askOptions, m.askMultiSelect, &m.askPicker.cursor, m.askSelected); ev {
@@ -897,43 +878,22 @@ func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.submitAsk(answer)
 		m.rebuild()
 		return m.nextConfirm()
-	case askFreeText:
-		m.askOther = true
-		m.askChat = answer.Chat
-		m.openAskInput(answer.Chat)
 	case askCancel:
 		return m.cancelAsk()
 	}
 	return m, nil
 }
 
-// confirmAskSelection is a click on an ask option, answered as Enter would be.
-func (m FSModel) confirmAskSelection() (tea.Model, tea.Cmd) {
-	switch ev, answer := applyAskListKey("enter", m.askOptions, m.askMultiSelect, &m.askPicker.cursor, m.askSelected); ev {
-	case askSubmit:
-		m.submitAsk(answer)
-		m.rebuild()
-		return m.nextConfirm()
-	case askFreeText:
-		m.askOther = true
-		m.askChat = answer.Chat
-		m.openAskInput(answer.Chat)
+// askTypedRow is the typed row under the question's cursor, or nil on an option.
+func (m *FSModel) askTypedRow() *typedRow {
+	if m.askPicker.cursor == len(m.askOptions) {
+		return &m.askAnswerRow
 	}
-	return m, nil
+	return nil
 }
 
 // cancelAsk interrupts the turn, since answering "dismissed" invites the model to re-ask at once.
 func (m FSModel) cancelAsk() (tea.Model, tea.Cmd) {
-	// The denial already stands; only its explanation is abandoned.
-	if m.askFeedback {
-		m.submitAsk(AskAnswer{})
-		m.rebuild()
-		return m.nextConfirm()
-	}
-	if m.askOther {
-		// A partial answer only: list mode leaves the box, and a pre-question draft, untouched.
-		m.textarea.Reset()
-	}
 	owner := m.askSession
 	m.resetAsk()
 	if owner == "" || owner == m.activeID() {
@@ -956,26 +916,19 @@ func (m *FSModel) submitAsk(answer AskAnswer) {
 		m.askResponseCh <- answer
 		m.askResponseCh = nil
 	}
-	feedback := m.askFeedback
 	question := m.askQuestion
 	// Record on the asker: the root can ask over a child, whose transcript reseeds from history.
 	owner := m.session(m.askSession)
 	if owner == nil {
 		owner = m.cur()
 	}
-	m.textarea.Reset()
 	m.resetAsk()
 	m.restoreTurnView()
-	// Feedback and "discuss" replies read as user turns; only a direct answer gets a Q&A block.
-	if feedback || answer.Chat {
-		echo := answer.Text
-		if echo == "" {
-			echo = "(dismissed)"
-		}
-		owner.items = append(owner.items, &userItem{text: echo, who: m.agent.Username()})
-		return
+	text := answer.Text
+	if answer.Chat {
+		text = askChatLabel
 	}
-	owner.items = append(owner.items, &askAnswerItem{question: question, answer: answer.Text})
+	owner.items = append(owner.items, &askAnswerItem{question: question, answer: text})
 }
 
 func (m *FSModel) resetAsk() {
@@ -985,10 +938,7 @@ func (m *FSModel) resetAsk() {
 	m.askOptions = nil
 	m.askSelected = nil
 	m.askPicker = picker{}
-	m.askOther = false
-	m.askChat = false
-	m.askFeedback = false
-	m.textarea.Placeholder = defaultPlaceholder
+	m.askAnswerRow = typedRow{}
 }
 
 // openSurface gives a surface the footer, taking it from the composer and the agent list.

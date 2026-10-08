@@ -171,22 +171,25 @@ func TestQueuedPromptResolvedElsewhereNeverOpens(t *testing.T) {
 	}
 }
 
-// Denying with feedback leaves the request unanswered until the note is typed,
-// so a peer answering in that window still has to close this prompt — otherwise
-// the feedback lands in a channel whose reader is gone.
+// Feedback being typed leaves the request unanswered, so a peer answering it
+// elsewhere still has to close this prompt, or the note goes to a reader that is gone.
 func TestDenyFeedbackPromptClosesWhenAnotherWindowAnswers(t *testing.T) {
 	done := make(chan struct{})
-	model, cmd := approvalFS(t).Update(ConfirmRequestMsg{Command: "rm -rf build", Result: make(chan ConfirmResult, 1), Done: done})
+	result := make(chan ConfirmResult, 1)
+	model, cmd := approvalFS(t).Update(ConfirmRequestMsg{Command: "rm -rf build", Result: result, Done: done})
 	m := model.(FSModel)
 	m.confirmPicker.cursor = slices.Index(m.confirmRows(), confirmFeedback)
-	model, _ = m.confirmSelection()
-	if m = model.(FSModel); m.state != stateAskUser || !m.askFeedback {
-		t.Fatalf("state = %v (feedback %v), want the feedback prompt", m.state, m.askFeedback)
-	}
+	model, _ = m.Update(tea.PasteMsg{Content: "keep the build dir"})
+	m = model.(FSModel)
 
 	close(done)
 	model, _ = m.Update(awaitApprovalResolved(t, cmd))
-	if m = model.(FSModel); m.state == stateAskUser {
-		t.Error("the feedback prompt stayed open after another window answered")
+	if m = model.(FSModel); m.state == stateConfirm {
+		t.Error("the prompt stayed open after another window answered while feedback was typed")
+	}
+	select {
+	case r := <-result:
+		t.Errorf("this window answered a request another window resolved: %+v", r)
+	default:
 	}
 }

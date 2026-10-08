@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -88,7 +87,7 @@ type planReview struct {
 	picker picker
 	// feedback is the last row, typed into directly rather than opening a
 	// second prompt over the plan the user is describing changes to.
-	feedback textinput.Model
+	feedback typedRow
 	response chan<- PlanDecision
 	// shownAt gates answer keys briefly after the pane appears: it swaps in
 	// asynchronously, and an in-flight Enter must not approve a plan.
@@ -99,46 +98,42 @@ type planReview struct {
 	done    <-chan struct{}
 }
 
-// newPlanFeedbackInput builds the last row's field. It carries no prompt of its
-// own: the row's "4. " number is the prompt.
-func newPlanFeedbackInput() textinput.Model {
-	ti := baseTextInput()
-	ti.Prompt = ""
-	return ti
+func newPlanFeedbackRow() typedRow {
+	return newTypedRow(strconv.Itoa(planFeedbackRow+1)+". ", planFeedbackPlaceholder)
 }
 
-// planOptionRows is what the option block costs, measured rather than assumed:
+// optionRows is what the option block costs, measured rather than assumed:
 // a label wraps at a narrow width, and an unmeasured wrap is a row the pane
 // would take from the terminal instead of from the plan.
-func planOptionRows(width int, withHint bool) int {
+func (p *planReview) optionRows(width int, withHint bool) int {
 	rows := 0
 	if withHint {
 		rows++
 	}
 	for i := range planOptions {
-		rows += planRowHeight(i, width)
+		rows += p.rowHeight(i, width)
 	}
 	return rows
 }
 
-// planRowHeight is one option row's height in screen lines. The click hit-test
+// rowHeight is one option row's height in screen lines. The click hit-test
 // and the height budget both ask here: measuring the typed row as a wrapped
 // label made a click below the field land on it, and a plan needing that row's
 // note would be rejected by a click aimed at the hint under it.
-func planRowHeight(i, width int) int {
+func (p *planReview) rowHeight(i, width int) int {
 	if i == planFeedbackRow {
-		return 1 // the field is one clipped line, typed or not
+		return p.feedback.height(p.onFeedbackRow())
 	}
 	return askOptionHeight(planOptions[i], "", width, askIndent(i, false))
 }
 
-// planChromeRows is what the pane costs besides the scrolling window, and
+// chromeRows is what the pane costs besides the scrolling window, and
 // whether there is room for the rows that explain the prompt rather than make
 // it — the question above the options and the shift+tab hint under the field.
 // A terminal too short for both keeps the plan and the options.
-func planChromeRows(width, height int) (rows int, explain bool) {
-	explain = height <= 0 || height >= planFixedRows+planOptionRows(width, true)+planQuestionRows(width)+planMinWindow
-	rows = planFixedRows + planOptionRows(width, explain)
+func (p *planReview) chromeRows(width, height int) (rows int, explain bool) {
+	explain = height <= 0 || height >= planFixedRows+p.optionRows(width, true)+planQuestionRows(width)+planMinWindow
+	rows = planFixedRows + p.optionRows(width, explain)
 	if explain {
 		rows += planQuestionRows(width)
 	}
@@ -151,7 +146,7 @@ func (p *planReview) budget(width, height int) int {
 	if height <= 0 {
 		return 15
 	}
-	rows, _ := planChromeRows(width, height)
+	rows, _ := p.chromeRows(width, height)
 	return max(height-rows, 1)
 }
 
@@ -202,7 +197,7 @@ func (p *planReview) clampScroll(rows int) {
 func (p *planReview) optionsTopOffset(width, height int) int {
 	p.render(width)
 	start, end, above, below := p.window(p.budget(width, height))
-	_, explain := planChromeRows(width, height)
+	_, explain := p.chromeRows(width, height)
 	rows := 2 + (end - start) + 1 // rule, blank, window, rule
 	if explain {
 		rows += planQuestionRows(width)
@@ -331,7 +326,7 @@ func (p *planReview) view(width, height int) string {
 	}
 	// The plan ends on a blank, then the rule introduces the question it sits
 	// directly above — the rule belongs to the prompt, not to the plan.
-	_, explain := planChromeRows(width, height)
+	_, explain := p.chromeRows(width, height)
 	if explain {
 		b.WriteString("\n" + planQuestionRule(width) + "\n")
 		b.WriteString(wrapPanelText(planQuestion, width, 0) + "\n\n")
@@ -340,13 +335,13 @@ func (p *planReview) view(width, height int) string {
 	}
 	for i, opt := range planOptions {
 		if i == planFeedbackRow {
-			b.WriteString(p.feedbackRow(width))
+			b.WriteString(p.feedback.view(p.onFeedbackRow(), width))
 			if explain {
 				b.WriteString(dimStyle.Render(strings.Repeat(" ", askIndent(i, false))+planFeedbackHint) + "\n")
 			}
 			continue
 		}
-		b.WriteString(askOptionRow(i, p.picker.cursor, len(planOptions), opt, "", false, false, width))
+		b.WriteString(askOptionRow(i, p.picker.cursor, opt, "", false, false, width))
 	}
 	if hint := p.hintLine(width); hint != "" {
 		b.WriteString("\n" + dimStyle.Render(ansi.Truncate(hint, max(width, 1), "…")) + "\n")
@@ -400,37 +395,6 @@ func pathTail(path string, width int) string {
 	return "…/" + filepath.Base(path)
 }
 
-// feedbackRow draws the typed row: a live field under the cursor, the dim
-// placeholder (or dim typed text) when the cursor is elsewhere. It mirrors
-// searchField's focused/blurred split without the box, so the row still reads
-// as one of the numbered options.
-func (p *planReview) feedbackRow(width int) string {
-	num := strconv.Itoa(planFeedbackRow+1) + ". "
-	indent := planFeedbackIndent()
-	if !p.onFeedbackRow() {
-		text := p.feedback.Value()
-		if text == "" {
-			text = planFeedbackPlaceholder
-		}
-		// Clipped, not wrapped: the row is one line of the pane's height budget
-		// however much has been typed into it.
-		return dimStyle.Render("  "+num+clip(text, max(width-indent, 1))) + "\n"
-	}
-	p.feedback.Placeholder = planFeedbackPlaceholder
-	p.setFeedbackWidth(width)
-	return boldStyle.Render("> "+num) + p.feedback.View() + "\n"
-}
-
-// planFeedbackIndent is what the row's "  4. " prefix costs the field.
-func planFeedbackIndent() int { return len("  ") + len(strconv.Itoa(planFeedbackRow+1)+". ") }
-
-// setFeedbackWidth sizes the live field. feedbackRow runs against the copy
-// footerView renders from, so a width set only there never reaches the model and
-// the field never scrolls a note past the end of the row.
-func (p *planReview) setFeedbackWidth(width int) {
-	p.feedback.SetWidth(max(width-planFeedbackIndent(), 1))
-}
-
 // showPlan takes the footer for a plan approval and puts the plan itself in the
 // root transcript, where it can be scrolled, searched, and copied.
 func (m FSModel) showPlan(msg PlanRequestMsg) (tea.Model, tea.Cmd) {
@@ -449,7 +413,7 @@ func (m FSModel) showPlan(msg PlanRequestMsg) (tea.Model, tea.Cmd) {
 		response: msg.Response,
 		done:     msg.Done,
 		shownAt:  graceNow(),
-		feedback: newPlanFeedbackInput(),
+		feedback: newPlanFeedbackRow(),
 	}
 	m.plan.picker.setRows(len(planOptions), func(int) string { return "" })
 	m.textarea.Blur()
@@ -539,10 +503,8 @@ func (m FSModel) handlePlanKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	// On the typed row every key that is not navigation belongs to the field,
 	// mirroring how a picker's search zone claims its keys.
-	if m.plan.onFeedbackRow() && !planNavKey(key) {
-		var cmd tea.Cmd
-		m.plan.feedback, cmd = m.plan.feedback.Update(normalizeRuneKey(msg))
-		return m, cmd
+	if m.plan.onFeedbackRow() && !m.plan.navKey(key) {
+		return m, m.plan.feedback.update(msg)
 	}
 	switch applyPlanKey(key, &m.plan.picker.cursor) {
 	case planApprove:
@@ -561,16 +523,8 @@ func (m FSModel) handlePlanKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// planNavKey reports whether a key drives the prompt itself rather than the
-// feedback field. Digits and k/j are deliberately absent: on the typed row they
-// are text.
-func planNavKey(key string) bool {
-	switch key {
-	case "up", "down", "enter", "esc", "ctrl+g":
-		return true
-	}
-	return false
-}
+// navKey reports whether a key drives the prompt itself rather than the feedback field.
+func (p *planReview) navKey(key string) bool { return key == "ctrl+g" || p.feedback.navKey(key) }
 
 // planSelection applies the row at the picker cursor, shared by the Enter key
 // and a picker click.
@@ -578,7 +532,7 @@ func (m FSModel) planSelection() (tea.Model, tea.Cmd) {
 	cursor := m.plan.picker.cursor
 	if cursor == planFeedbackRow {
 		// An empty field is not a rejection; the user is still composing.
-		feedback := strings.TrimSpace(m.plan.feedback.Value())
+		feedback := m.plan.feedback.value()
 		if feedback == "" {
 			return m, nil
 		}
@@ -613,7 +567,7 @@ func (m FSModel) planSelection() (tea.Model, tea.Cmd) {
 // planning round trip. It keeps the conversation: nothing the agent learned
 // while planning is worth discarding over a one-line amendment.
 func (m FSModel) approveWithFeedback() (tea.Model, tea.Cmd) {
-	note := strings.TrimSpace(m.plan.feedback.Value())
+	note := m.plan.feedback.value()
 	if note == "" {
 		return m, nil // nothing to approve with; the key is not a second Enter
 	}
@@ -657,7 +611,7 @@ func (m FSModel) keepPlanning(feedback string) (tea.Model, tea.Cmd) {
 func (m FSModel) planRowAtY(y int) (int, bool) {
 	line := m.vp.Height() + m.plan.optionsTopOffset(m.width, m.height)
 	for i := range planOptions {
-		h := planRowHeight(i, m.width)
+		h := m.plan.rowHeight(i, m.width)
 		if y >= line && y < line+h {
 			return i, true
 		}

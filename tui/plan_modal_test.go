@@ -204,7 +204,7 @@ func TestPlanFeedbackRowIsTypedInPlace(t *testing.T) {
 	if next.state != statePlanApprove {
 		t.Fatalf("state = %v, want the pane to stay open while typing", next.state)
 	}
-	if got := next.plan.feedback.Value(); got != "cover the resume path" {
+	if got := next.plan.feedback.input.Value(); got != "cover the resume path" {
 		t.Fatalf("field holds %q", got)
 	}
 	if !strings.Contains(next.View().Content, "cover the resume path") {
@@ -255,7 +255,7 @@ func TestPlanFeedbackSurvivesLeavingTheRow(t *testing.T) {
 		t.Error("the typed text vanished when the cursor left the row")
 	}
 	model, _ = next.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-	if got := model.(FSModel).plan.feedback.Value(); got != "narrow it" {
+	if got := model.(FSModel).plan.feedback.input.Value(); got != "narrow it" {
 		t.Errorf("field holds %q after returning to the row", got)
 	}
 }
@@ -356,7 +356,7 @@ func TestPlanHomeAndEndBelongToTheFeedbackField(t *testing.T) {
 		if next.plan.scroll != 10 {
 			t.Errorf("%v scrolled the plan to %d instead of moving the caret", key, next.plan.scroll)
 		}
-		if got := next.plan.feedback.Value(); got != "narrow it" {
+		if got := next.plan.feedback.input.Value(); got != "narrow it" {
 			t.Errorf("%v changed the typed note to %q", key, got)
 		}
 	}
@@ -427,6 +427,26 @@ func TestPlanPaneHoldsItsHeightWhileScrolling(t *testing.T) {
 			} else if at != optionRow {
 				t.Errorf("height %d, scroll %d: the options moved from row %d to %d", height, scroll, optionRow, at)
 			}
+		}
+	}
+}
+
+// A note of several lines grows the row, and the plan window gives up the rows so the frame still fits.
+func TestPlanFeedbackRowGrowsWithinThePane(t *testing.T) {
+	m, _ := tallPlanFS(t)
+	m.plan.picker.cursor = planFeedbackRow
+	model, _ := m.Update(tea.PasteMsg{Content: "cover resume\nand the fork path\nand /clear"})
+	m = model.(FSModel)
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	if len(lines) != m.height {
+		t.Errorf("frame is %d lines in a %d-line terminal", len(lines), m.height)
+	}
+	if last := lines[len(lines)-2]; !strings.Contains(last, "ctrl+g") {
+		t.Errorf("the pane ends on %q, want the ctrl+g hint", last)
+	}
+	for _, want := range []string{"cover resume", "and the fork path", "and /clear"} {
+		if !slices.ContainsFunc(lines, func(l string) bool { return strings.Contains(l, want) }) {
+			t.Errorf("%q is not on screen", want)
 		}
 	}
 }
@@ -907,7 +927,7 @@ func TestPlanFeedbackFieldGetsItsWidth(t *testing.T) {
 	m, _, _ := planFS(t)
 	m.plan.picker.cursor = planFeedbackRow
 	m.relayout()
-	if got := m.plan.feedback.Width(); got <= 0 || got >= m.width {
+	if got := m.plan.feedback.input.Width(); got <= 0 || got >= m.width {
 		t.Errorf("feedback width = %d, want it sized to the row inside %d columns", got, m.width)
 	}
 }
@@ -918,7 +938,7 @@ func TestPlanFeedbackAcceptsAPaste(t *testing.T) {
 	m, _, _ := planFS(t)
 	m.plan.picker.cursor = planFeedbackRow
 	model, _ := m.Update(tea.PasteMsg{Content: "cover the resume path"})
-	if got := model.(FSModel).plan.feedback.Value(); got != "cover the resume path" {
+	if got := model.(FSModel).plan.feedback.input.Value(); got != "cover the resume path" {
 		t.Errorf("field holds %q after a paste", got)
 	}
 }

@@ -201,20 +201,7 @@ func (m FSModel) statusHint() string {
 		case empty:
 			return shortcutHint
 		}
-	case stateAskUser:
-		switch {
-		case m.askFeedback:
-			return "enter: submit · esc: deny without feedback"
-		case m.askOther && len(m.askOptions) > 0:
-			return "enter: submit · esc: back"
-		case m.askOther:
-			return "enter: submit · esc: interrupt"
-		case m.askMultiSelect:
-			return "↑/↓ move · space toggle · enter confirm · esc interrupt"
-		default:
-			return "↑/↓ move · enter select · esc interrupt"
-		}
-	case stateConfirm:
+	case stateAskUser, stateConfirm:
 		return "" // the key hint renders under the prompt, not in the status line
 	}
 	return ""

@@ -23,20 +23,26 @@ const (
 )
 
 func newInputTextarea() textarea.Model {
-	ta := textarea.New()
+	ta := newTextarea(minInputHeight, maxInputHeight)
 	ta.Placeholder = defaultPlaceholder
-	ta.ShowLineNumbers = false
-	ta.CharLimit = 0
-	// Sized by visual rows, so soft-wrapped pastes expand the input too.
-	ta.DynamicHeight = true
-	ta.MinHeight = minInputHeight
-	ta.MaxHeight = maxInputHeight
 	ta.SetPromptFunc(2, func(info textarea.PromptInfo) string {
 		if info.LineNumber == 0 {
 			return "> "
 		}
 		return "  "
 	})
+	return ta
+}
+
+// newTextarea is the multi-line input the composer and the prompts' typed rows share.
+func newTextarea(minHeight, maxHeight int) textarea.Model {
+	ta := textarea.New()
+	ta.ShowLineNumbers = false
+	ta.CharLimit = 0
+	// Sized by visual rows, so soft-wrapped pastes expand the input too.
+	ta.DynamicHeight = true
+	ta.MinHeight = minHeight
+	ta.MaxHeight = maxHeight
 	// A legacy terminal can't distinguish shift+enter from enter, so ctrl+j and alt+enter are fallbacks.
 	ta.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
 	// The default cursor-line background is a hardcoded ANSI block that's illegible on light or custom terminal palettes.
@@ -88,17 +94,6 @@ func shellPromptFunc(info textarea.PromptInfo) string {
 		return shellPrefixStyle.Render("!") + " "
 	}
 	return "  "
-}
-
-// openAskInput readies the textarea for a free-text ask answer or discussion.
-func (c *composer) openAskInput(chat bool) {
-	c.textarea.SetValue("")
-	if chat {
-		c.textarea.Placeholder = "Type a message to discuss..."
-	} else {
-		c.textarea.Placeholder = "Type your answer..."
-	}
-	c.textarea.Focus()
 }
 
 // composer is the message input: the textarea, input history, pasted images and the typeaheads.
@@ -165,14 +160,18 @@ func (c composer) browsingHistory() bool {
 	return c.historyIdx < len(c.inputHistory)
 }
 
-// cursorOnFirstRow and cursorOnLastRow count soft-wrapped rows, not logical lines.
-func (c composer) cursorOnFirstRow() bool {
-	return c.textarea.Line() == 0 && c.textarea.LineInfo().RowOffset == 0
+func (c composer) cursorOnFirstRow() bool { return atFirstRow(&c.textarea) }
+
+func (c composer) cursorOnLastRow() bool { return atLastRow(&c.textarea) }
+
+// atFirstRow and atLastRow count soft-wrapped rows, not logical lines.
+func atFirstRow(ta *textarea.Model) bool {
+	return ta.Line() == 0 && ta.LineInfo().RowOffset == 0
 }
 
-func (c composer) cursorOnLastRow() bool {
-	li := c.textarea.LineInfo()
-	return c.textarea.Line() == c.textarea.LineCount()-1 && li.RowOffset == li.Height-1
+func atLastRow(ta *textarea.Model) bool {
+	li := ta.LineInfo()
+	return ta.Line() == ta.LineCount()-1 && li.RowOffset == li.Height-1
 }
 
 // recordHistory stores and persists a new prompt, then resets the recall cursor to the draft.

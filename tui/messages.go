@@ -112,12 +112,13 @@ type usernameLoadedMsg struct{ name string }
 // activeConfirm is the permission request currently on screen, set and cleared
 // as one unit so no field can go stale independently.
 type activeConfirm struct {
-	ch      chan<- ConfirmResult
-	agent   string // requesting agent's name shown on the dialog and decision notice
-	session string // requesting agent's session id, for its mode and display color
-	mode    string // requesting agent's permission mode, carried with the request
-	command string
-	reason  string
+	ch       chan<- ConfirmResult
+	agent    string // requesting agent's name shown on the dialog and decision notice
+	session  string // requesting agent's session id, for its mode and display color
+	mode     string // requesting agent's permission mode, carried with the request
+	command  string
+	reason   string
+	feedback typedRow
 	// ruleRow is fixed when the dialog opens so a resize cannot shift the row set under the cursor.
 	ruleRow bool
 	rules   textinput.Model
@@ -260,8 +261,8 @@ type AskOption struct {
 }
 
 // AskAnswer is the user's response to an AskUserQuestion prompt. Chat means the
-// user chose to discuss the question instead of answering it, with Text carrying
-// their message. Empty Text without Chat means the prompt was dismissed.
+// user picked "Chat about this" instead of answering. Empty Text without Chat
+// means the prompt was dismissed.
 type AskAnswer struct {
 	Text string
 	Chat bool

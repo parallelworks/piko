@@ -432,7 +432,18 @@ func TestInputAgent(t *testing.T) {
 	check("child window, addressing another child", m.sessions[2])
 
 	m.textarea.SetValue("")
-	u, _ := m.Update(AskUserRequestMsg{Question: "which file?", Response: make(chan AskAnswer, 1)})
-	m = u.(FSModel)
-	check("root question shown over a child window", nil)
+	resp := make(chan AskAnswer, 1)
+	u, _ := m.Update(AskUserRequestMsg{Question: "which file?", Response: resp})
+	m = answerFS(t, u.(FSModel), "config.go")
+	select {
+	case a := <-resp:
+		if a.Text != "config.go" {
+			t.Errorf("root question got %q, want the answer typed over the child window", a.Text)
+		}
+	default:
+		t.Fatal("an answer typed over a child window never reached the root's question")
+	}
+	if a := findAskAnswer(m.sessions[0].items); a == nil || a.answer != "config.go" {
+		t.Errorf("answer recorded on main = %+v, want config.go", a)
+	}
 }
