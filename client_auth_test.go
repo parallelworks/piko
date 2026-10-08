@@ -11,9 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/client"
+	"github.com/parallelworks/core/internal/logger"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/zalando/go-keyring"
 )
@@ -178,4 +180,116 @@ func TestClientRunnerSignInFallsBackToPaste(t *testing.T) {
 			t.Fatalf("err = %v, want ErrPasteSignIn", err)
 		}
 	})
+}
+
+// /auth before the first prompt has no daemon session to tell; the session created later reads the store itself.
+func TestClientRunnerSignInBeforeTheSessionExists(t *testing.T) {
+	rig := newClientTestRig(t)
+	signInTestEnv(t)
+	platform := newSignInPlatform(t)
+	platform.saveSignIn(t, "ada", "pwoa_ada")
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
+	t.Cleanup(runner.Close)
+	withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
+		platform.saveSignIn(t, "grace", "pwoa_grace")
+		return "grace", nil
+	})
+
+	if _, err := runner.SignIn(t.Context(), &strings.Builder{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := platform.tokenSentBy(t, runner.CurrentClient()); got != "Bearer pwoa_grace" {
+		t.Errorf("the TUI's client sends %q after signing in, want the new sign-in's token", got)
+	}
+}
+
+// A client that reaches /auth through the daemon, such as remote control, gets told where to sign in instead of a prompt nobody can answer.
+func TestDaemonAuthCommandPointsAtTheTerminal(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+
+	_, err := rig.runner(t, id).HandleSlashCommand(t.Context(), "auth", "")
+	if err == nil || !strings.Contains(err.Error(), "run /auth there, or pw auth on that machine") {
+		t.Fatalf("err = %v, want it to point at the terminal running pw code", err)
+	}
+}
+
+// A sign-in the session would never use is refused before it is saved, for the browser and the paste alike.
+func TestClientRunnerSignInRefusesWhenTheEnvironmentPicksTheCredential(t *testing.T) {
+	rig := newClientTestRig(t)
+	signInTestEnv(t)
+	platform := newSignInPlatform(t)
+	platform.saveSignIn(t, "ada", "pwoa_ada")
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
+		t.Error("signed in although the environment picks the session's credential")
+		return "", nil
+	})
+
+	for _, override := range []string{"PW_API_KEY", "PW_CONTEXT"} {
+		t.Run(override, func(t *testing.T) {
+			t.Setenv(override, "ada")
+			if _, err := runner.SignIn(t.Context(), &strings.Builder{}); err == nil || !strings.Contains(err.Error(), override+" is set") {
+				t.Errorf("SignIn err = %v, want it to name %s", err, override)
+			}
+			if _, err := runner.ReauthenticateWithCredential(t.Context(), "pwt_grace"); err == nil || !strings.Contains(err.Error(), override+" is set") {
+				t.Errorf("ReauthenticateWithCredential err = %v, want it to name %s", err, override)
+			}
+		})
+	}
+	creds, err := auth.GetCredentialsFromFilesystem()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creds.CurrentIdentity != "ada" || len(creds.Identities) != 1 {
+		t.Errorf("credentials changed to current %q with %d contexts, want ada's alone", creds.CurrentIdentity, len(creds.Identities))
+	}
+}
+
+// `pw code attach` before the first prompt has no session on the resource to hand a credential to.
+func TestClientRunnerAttachSignInBeforeTheSessionExists(t *testing.T) {
+	rig := newClientTestRig(t)
+	signInTestEnv(t)
+	platform := newSignInPlatform(t)
+	platform.saveSignIn(t, "ada", "pwoa_ada")
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, true)
+	t.Cleanup(runner.Close)
+
+	if _, err := runner.SignIn(t.Context(), &strings.Builder{}); !errors.Is(err, errSignInOnResource) {
+		t.Errorf("SignIn err = %v, want it to send the person to the resource", err)
+	}
+	if _, err := runner.ReauthenticateWithCredential(t.Context(), "pwt_grace"); !errors.Is(err, errSignInOnResource) {
+		t.Errorf("ReauthenticateWithCredential err = %v, want it to send the person to the resource", err)
+	}
+	creds, err := auth.GetCredentialsFromFilesystem()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creds.CurrentIdentity != "ada" || len(creds.Identities) != 1 {
+		t.Errorf("credentials changed to current %q with %d contexts, want ada's alone", creds.CurrentIdentity, len(creds.Identities))
+	}
+}
+
+// The sign-in's warnings reach the transcript; the global logger would write over the full-screen TUI.
+func TestClientRunnerSignInLogsToTheTranscript(t *testing.T) {
+	rig := newClientTestRig(t)
+	signInTestEnv(t)
+	platform := newSignInPlatform(t)
+	platform.saveSignIn(t, "ada", "pwoa_ada")
+	runner := rig.runner(t, rig.newSession(t))
+	withPlatformLogin(t, func(ctx context.Context, _ auth.LoginOptions) (string, error) {
+		logger.Ctx(ctx).Warn().Msg("Could not sign the replaced login out on the platform")
+		logger.Ctx(ctx).Debug().Msg("noise")
+		platform.saveSignIn(t, "grace", "pwoa_grace")
+		return "grace", nil
+	})
+
+	var out strings.Builder
+	if _, err := runner.SignIn(t.Context(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Could not sign the replaced login out") || strings.Contains(out.String(), "noise") {
+		t.Errorf("transcript got %q, want the warning alone", out.String())
+	}
 }

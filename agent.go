@@ -1155,14 +1155,6 @@ func (a *Agent) CurrentClient() *parallelworks.Client {
 	return a.currentClient()
 }
 
-// Reauthenticate prompts for a fresh token/API key using the shared CLI secret
-// prompt, persists it, then swaps in a rebuilt SDK client so subsequent turns
-// use the new credential.
-func (a *Agent) Reauthenticate(ctx context.Context) (string, error) {
-	subject, err := auth.PromptAndAuthenticateCredential(ctx, "")
-	return a.finishReauthentication(subject, err)
-}
-
 // ReauthenticateWithCredential applies a credential obtained from the secure
 // prompt subprocess. It exists so the TUI can use Bubble Tea's ExecProcess
 // path, preserving normal Ctrl-C behavior during password entry.

@@ -6,16 +6,21 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/parallelworks/core/internal/auth"
 )
 
 // ErrPasteSignIn means the session cannot sign in through the browser, so /auth asks for a pasted credential.
 var ErrPasteSignIn = errors.New("browser sign-in is unavailable")
 
 const signInCancelled = "Sign-in cancelled."
+
+// signInURL is linked whole, or a terminal opens just the first row of a wrapped authorize URL.
+var signInURL = regexp.MustCompile(`https?://\S+`)
 
 type authResultMsg struct {
 	result string
@@ -136,7 +141,7 @@ func (m FSModel) handleSignIn(msg signInMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if !msg.done {
-		m.addNotice(msg.text, plainStyle)
+		m.addNotice(signInURL.ReplaceAllStringFunc(msg.text, func(u string) string { return hyperlink(u, u) }), plainStyle)
 		m.follow = true
 		m.rebuild()
 		return m, msg.from.next()
@@ -157,7 +162,7 @@ func (m FSModel) applyAuthResult(msg authResultMsg) (tea.Model, tea.Cmd) {
 		m.textarea.Focus()
 	}
 	if msg.err != nil {
-		m.addNotice("Re-authentication failed: "+msg.err.Error(), errorStyle)
+		m.addNotice("Re-authentication failed: "+authFailureText(msg.err), errorStyle)
 	} else if msg.result == "Re-authentication cancelled." {
 		m.addNotice(msg.result, dimStyle)
 	} else {
@@ -167,7 +172,18 @@ func (m FSModel) applyAuthResult(msg authResultMsg) (tea.Model, tea.Cmd) {
 	}
 	m.follow = true
 	m.rebuild()
-	return m, nil
+	return m.drainQueue(nil)
+}
+
+// authFailureText points at /auth where internal/auth's message names the pw auth command.
+func authFailureText(err error) string {
+	switch {
+	case errors.Is(err, auth.ErrSignInCodeExpired):
+		return "the sign-in code expired before it was approved; run /auth again"
+	case errors.Is(err, auth.ErrSignInExpired):
+		return "your sign-in has expired or was signed out; run /auth again"
+	}
+	return err.Error()
 }
 
 // startSignIn opens the sign-in; inline credentials are ignored so secrets never reach chat history or recall.

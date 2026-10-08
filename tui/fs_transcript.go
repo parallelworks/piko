@@ -50,6 +50,7 @@ func (n *noticeItem) canCollapse(int) bool { return n.detail != "" }
 
 func (n *noticeItem) render(width int) []string {
 	out := styledLines(n.style, "", ansi.Wrap(n.text, max(width, 1), ""))
+	closeRowLinks(out)
 	if n.detail == "" || !n.opened {
 		return out
 	}

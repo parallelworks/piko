@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/parallelworks/core/internal/auth"
 )
 
 // pumpSignIn runs the sign-in's commands as a program would, feeding each sign-in message back
@@ -108,6 +110,26 @@ func TestFSAuthReportsAFailedSignIn(t *testing.T) {
 	}
 }
 
+// internal/auth names pw auth for these; inside pw code the way to sign in again is /auth.
+func TestFSAuthFailurePointsAtAuthAgain(t *testing.T) {
+	for _, err := range []error{auth.ErrSignInCodeExpired, auth.ErrSignInExpired} {
+		agent := &stubAgent{mode: "accept-edits", signInErr: fmt.Errorf("authentication failed: %w", err)}
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+
+		mm, cmd := m.submitMessage("/auth")
+		m, _ = pumpSignIn(t, mm.(FSModel), cmd)
+		var shown strings.Builder
+		for _, it := range m.cur().items {
+			if n, ok := it.(*noticeItem); ok {
+				shown.WriteString(n.text + "\n")
+			}
+		}
+		if !strings.Contains(shown.String(), "run /auth again") || strings.Contains(shown.String(), "pw auth") {
+			t.Errorf("the failure for %q shows %q, want it to point at /auth", err, shown.String())
+		}
+	}
+}
+
 // FIXME(#21215): remove once every deployment ships the built-in pw-cli client.
 func TestFSAuthFallsBackToPasteWithoutBrowserSignIn(t *testing.T) {
 	withInlineAuthPrompt(t)
@@ -161,5 +183,46 @@ func TestFSAuthCancelAbandonsTheSignIn(t *testing.T) {
 		if transcriptHas(m.cur().items, "Re-authenticated as bob") {
 			t.Errorf("%s: the abandoned sign-in's late result was applied", k)
 		}
+	}
+}
+
+// What queued behind a /auth that ran when a turn ended goes out once the sign-in ends.
+func TestFSAuthDrainsTheQueueWhenItEnds(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", signInResult: "Re-authenticated as bob. You can continue chatting."}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+	m.cur().queued = []string{"next prompt"}
+
+	mm, cmd := m.submitMessage("/auth")
+	m, _ = pumpSignIn(t, mm.(FSModel), cmd)
+	if len(m.cur().queued) != 0 {
+		t.Errorf("queued = %v after the sign-in ended, want it sent", m.cur().queued)
+	}
+}
+
+// The authorize URL is longer than a row, so each row it wraps onto has to open the whole URL.
+func TestFSAuthLinksTheWholeWrappedURL(t *testing.T) {
+	url := "https://platform.test/api/oidc/authorize?client_id=pw-cli&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fcallback&state=abcdefghijklmnop"
+	agent := &stubAgent{mode: "accept-edits", signInLines: []string{"If it did not open, visit:\n\n  " + url}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 40, 24)
+
+	mm, cmd := m.submitMessage("/auth")
+	m, _ = pumpSignIn(t, mm.(FSModel), cmd)
+	var linked int
+	for _, it := range m.cur().items {
+		n, ok := it.(*noticeItem)
+		if !ok {
+			continue
+		}
+		for _, row := range n.render(40) {
+			for _, span := range extractLinkSpans(row) {
+				if span.url != url {
+					t.Errorf("a row links %q, want the whole URL", span.url)
+				}
+				linked++
+			}
+		}
+	}
+	if linked < 2 {
+		t.Errorf("%d rows link the URL, want every row it wraps onto", linked)
 	}
 }

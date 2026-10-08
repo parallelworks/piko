@@ -20,6 +20,7 @@ import (
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/jwt"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/rs/zerolog"
 )
 
 // ClientRunner drives a daemon-hosted session as the TUI's AgentRunner: the
@@ -724,8 +725,13 @@ func slashInvocationText(name, args string) string {
 // platformLogin is replaced in tests.
 var platformLogin = auth.Login
 
+var errSignInOnResource = errors.New("the resource hosting this session keeps its own sign-in, and the session has not started there yet; run 'pw auth' on the resource")
+
 // SignIn signs in to the current context's platform the way `pw auth` does.
 func (r *ClientRunner) SignIn(ctx context.Context, out io.Writer) (string, error) {
+	if err := r.refuseSignIn(); err != nil {
+		return "", err
+	}
 	if r.remote {
 		return "", fmt.Errorf("%w: the resource hosting this session keeps its own sign-in", tui.ErrPasteSignIn)
 	}
@@ -733,15 +739,20 @@ func (r *ClientRunner) SignIn(ctx context.Context, out io.Writer) (string, error
 	if host == "" {
 		return "", fmt.Errorf("%w: no platform host is known", tui.ErrPasteSignIn)
 	}
-	subject, err := platformLogin(ctx, login.Options(host, "", false, out))
+	subject, err := platformLogin(authLogContext(ctx, out), login.Options(host, "", false, out))
 	// FIXME(#21215): remove once every deployment ships the built-in pw-cli client.
 	if errors.Is(err, auth.ErrOAuthUnsupported) {
 		return "", fmt.Errorf("%w: this platform does not support it yet", tui.ErrPasteSignIn)
 	}
-	return r.finishReauthentication(ctx, subject, err)
+	// Once the sign-in is saved, a cancel must not leave the daemon and this client on the old one.
+	return r.finishReauthentication(context.WithoutCancel(ctx), subject, err)
 }
 
 func (r *ClientRunner) ReauthenticateWithCredential(ctx context.Context, credential string) (string, error) {
+	if err := r.refuseSignIn(); err != nil {
+		return "", err
+	}
+	ctx = authLogContext(ctx, io.Discard)
 	subject, err := auth.AuthenticateWithCredential(ctx, credential, "")
 	if err == nil && r.remote {
 		// The credential was persisted to this machine's store; the daemon's
@@ -754,6 +765,28 @@ func (r *ClientRunner) ReauthenticateWithCredential(ctx context.Context, credent
 	return r.finishReauthentication(ctx, subject, err)
 }
 
+// refuseSignIn explains a sign-in this session would never use, before anything is saved.
+func (r *ClientRunner) refuseSignIn() error {
+	switch src := auth.CredentialOverride(); src {
+	case "":
+	case "--context":
+		return fmt.Errorf("--context picks the credential this session uses, so a new sign-in would not reach it; restart %s code without it", auth.ProgramName())
+	default:
+		return fmt.Errorf("%s is set and picks the credential this session uses, so a new sign-in would not reach it; unset it and restart %s code", src, auth.ProgramName())
+	}
+	// The daemon takes a credential only into a live session.
+	if r.remote && r.currentSession() == "" {
+		return errSignInOnResource
+	}
+	return nil
+}
+
+// authLogContext sends the sign-in's warnings to w; the global logger would write to stderr over the full-screen TUI.
+func authLogContext(ctx context.Context, w io.Writer) context.Context {
+	out := zerolog.ConsoleWriter{Out: w, NoColor: true, PartsExclude: []string{zerolog.TimestampFieldName, zerolog.LevelFieldName}}
+	return zerolog.New(out).Level(zerolog.WarnLevel).WithContext(ctx)
+}
+
 func (r *ClientRunner) finishReauthentication(ctx context.Context, subject string, err error) (string, error) {
 	if errors.Is(err, auth.ErrNoCredentialProvided) {
 		return "Re-authentication cancelled.", nil
@@ -762,9 +795,12 @@ func (r *ClientRunner) finishReauthentication(ctx context.Context, subject strin
 		return "", fmt.Errorf("authentication failed: %w", err)
 	}
 	// The daemon shares this machine's credential store; tell it to re-resolve
-	// so the hosted agent's pinned client rotates too.
-	if _, err := r.conn.reauthenticate(ctx, r.currentSession(), ""); err != nil {
-		return "", err
+	// so the hosted agent's pinned client rotates too. A deferred launch has no
+	// session yet, and the daemon reads the store when it creates one.
+	if id := r.currentSession(); id != "" {
+		if _, err := r.conn.reauthenticate(ctx, id, ""); err != nil {
+			return "", err
+		}
 	}
 	return r.finishLocalClientSwap(subject)
 }

@@ -158,8 +158,7 @@ type AgentRunner interface {
 	// command, or ok=false if name is a built-in / unknown command.
 	ResolveCustomCommand(ctx context.Context, name, args string) (string, bool)
 
-	// SignIn signs in through the browser or with a device code, writing what the person must do to out.
-	// It returns ErrPasteSignIn when only a pasted credential can sign this session in.
+	// SignIn writes the browser or device-code steps to out, or returns ErrPasteSignIn when only a paste can sign in.
 	SignIn(ctx context.Context, out io.Writer) (string, error)
 	// ReauthenticateWithCredential applies a token/API key captured by the
 	// secure prompt subprocess.
