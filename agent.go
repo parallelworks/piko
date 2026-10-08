@@ -368,6 +368,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 			a.approvedReadDirs.add(dir, true)
 		}
 	}
+	a.grantSessionPastes()
 	// The plan directory sits outside the workspace, so without this every plan
 	// write would raise an out-of-workspace confirmation the user never asked for.
 	if dir, err := PlanDir(); err == nil {
@@ -2403,6 +2404,39 @@ func (a *Agent) SaveImageAttachment(seq int, data []byte, mime string) (string, 
 	return path, nil
 }
 
+// grantSessionPastes lets the file tools read this session's saved pastes
+// without a prompt. Grants live in memory, so a session resumed in a new
+// process must re-grant the folder its transcript's paste paths point into.
+func (a *Agent) grantSessionPastes() {
+	if a.sessionId == "" {
+		return
+	}
+	if dir, err := paths.CachePath("code-pastes", a.sessionId); err == nil {
+		a.approvedReadDirs.add(dir, true)
+	}
+}
+
+// SaveTextAttachment writes a large pasted text into the session's cache folder
+// and lets the file tools read it without an out-of-workspace prompt.
+func (a *Agent) SaveTextAttachment(seq int, text string) (string, error) {
+	session := a.sessionId
+	if session == "" {
+		session = "unsaved"
+	}
+	path, err := paths.CacheFile("code-pastes", session, fmt.Sprintf("paste-%d.txt", seq))
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		return "", err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		return "", err
+	}
+	a.approvedReadDirs.add(path, false)
+	return path, nil
+}
+
 // Model returns the current model.
 func (a *Agent) Model() string {
 	a.modelMu.Lock()
@@ -4263,6 +4297,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	// background child would deliver its result into the resumed session.
 	a.ClearSubagents(ctx)
 	a.sessionId = session.Id
+	a.grantSessionPastes()
 	// Restart the adopted session's retention clock: nothing else writes the
 	// file until the first new turn, and a sweep must not see a stale mtime.
 	TouchSession(session.Id)

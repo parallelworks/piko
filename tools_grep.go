@@ -331,7 +331,8 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 		if args.FileType != "" && !matchesType(info.Name(), args.FileType) {
 			return nil
 		}
-		if info.Size() > 1024*1024 {
+		// A file named outright is searched whatever its size, e.g. a saved paste.
+		if info.Size() > 1024*1024 && path != searchPath {
 			return nil
 		}
 
@@ -354,6 +355,9 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 			if re.MatchString(scanner.Text()) {
 				fileMatched = true
 				fileCount++
+				if outputMode == "count" {
+					continue
+				}
 				count++
 
 				if count <= offset {
@@ -366,8 +370,6 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 				switch outputMode {
 				case "content":
 					fmt.Fprintf(&results, "%s:%d:%s\n", relPath, lineNum, scanner.Text())
-				case "count":
-					// handled below
 				case "files_with_matches":
 					fmt.Fprintf(&results, "%s\n", relPath)
 					return nil // one match per file
@@ -376,8 +378,17 @@ func (t *GrepTool) executeFallback(ctx context.Context, args grepArgs, searchPat
 			}
 		}
 		if outputMode == "count" && fileMatched {
+			// Offset and head_limit page the per-file count lines, as they do rg's.
+			count++
+			if count <= offset {
+				return nil
+			}
+			if emitted >= headLimit {
+				return errGrepLimitReached
+			}
 			// Per-file match count, not the running cross-file total.
 			fmt.Fprintf(&results, "%s:%d\n", relPath, fileCount)
+			emitted++
 		}
 		return nil
 	})

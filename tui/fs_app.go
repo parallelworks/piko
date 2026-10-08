@@ -229,6 +229,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 	if cfg.ResumeHistory {
 		m.seedHistory(resumeHist)
 		m.seedImageCounter(resumeHist)
+		m.seedPasteCounter(resumeHist)
 		m.populateSubagentRows()
 	}
 	return m
@@ -296,7 +297,7 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // broadcastToSurfaces is routing step 7: async results and ticks reach every surface first.
 func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
-	case tea.KeyPressMsg, tea.PasteMsg, clipboardImageMsg, tea.WindowSizeMsg,
+	case tea.KeyPressMsg, tea.PasteMsg, clipboardImageMsg, pasteSavedMsg, tea.WindowSizeMsg,
 		tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return nil
 	case agentStartedMsg, TurnStartedMsg, HistoryChangedMsg, SessionClearedMsg, ForeignMessageMsg, PeerDraftMsg,
@@ -403,6 +404,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.composerActive() && (m.state != stateAskUser || !m.askOther) {
 			return m, nil
 		}
+		if m.composerActive() && shouldCollapsePaste(msg.Content) {
+			return m.pasteText(msg.Content)
+		}
 		var cmd tea.Cmd
 		m.textarea, cmd = m.textarea.Update(msg)
 		if m.composerActive() {
@@ -414,6 +418,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, cmd
 
+	case pasteSavedMsg:
+		return m.pasteSaved(msg)
+
 	case clipboardImageMsg:
 		if !m.composerActive() {
 			return m, nil
@@ -424,6 +431,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.text != "" {
+			if shouldCollapsePaste(msg.text) {
+				return m.pasteText(msg.text)
+			}
 			m.textarea.InsertString(msg.text)
 			m.noteBufferEdited()
 			m.refreshCompletions()
@@ -582,6 +592,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.beginTurn(context.CancelFunc(msg.Cancel))
 		}
 		s.openTurn(msg.Events)
+		// This window typed nothing that started the turn, so an error or interrupt
+		// must not hand back its own earlier, already-answered message.
+		s.lastSent = ""
 		if m.isActive(msg.Session) {
 			m.repaintedThisTurn = false
 		}
@@ -907,6 +920,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(s.queued) > 0 {
 			s.queued = nil
 			m.addNotice("  (discarded queued messages)", dimStyle)
+		} else if failedBeforeReply(s) {
+			m.restoreLastSent(s.lastSent)
 		}
 		m.rebuild()
 		return m, nil
@@ -1088,7 +1103,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.historyIdx = len(m.inputHistory)
 		// Pending pastes are the previous session's; recalled prompts must not attach them here.
 		m.resetImages()
+		m.resetPastes()
 		m.seedImageCounter(hist)
+		m.seedPasteCounter(hist)
 		m.clearSelection()
 		m.cur().items = nil
 		m.appendBanner(m.cur())
@@ -1341,8 +1358,8 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 	for len(s.queued) > 0 {
 		text := s.queued[0]
 		s.queued = s.queued[1:]
-		prompt := promptSpec{text: text}
-		if resolved, problem, ok := slashPromptSpec(s.agent, text); ok {
+		prompt := promptSpec{text: m.expandPastes(text)}
+		if resolved, problem, ok := slashPromptSpec(s.agent, prompt.text); ok {
 			if problem != "" {
 				s.items = append(s.items, &noticeItem{text: problem, style: errorStyle, local: true})
 				continue
@@ -1467,6 +1484,7 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 // redrawCleared repaints the window onto the fresh conversation a clear left.
 func (m *FSModel) redrawCleared(notice string) tea.Cmd {
 	m.resetImages()
+	m.resetPastes()
 	m.clearSelection()
 	m.appendBanner(m.cur())
 	m.addNotice(notice, dimStyle)
@@ -2171,7 +2189,7 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 	m.idleGen++
 	s := m.cur()
-	delivered, err := m.agent.Steer(m.ctx, text)
+	delivered, err := m.agent.Steer(m.ctx, m.expandPastes(text))
 	if err != nil {
 		// Queue it anyway: a failed delivery must not lose what was typed during a turn.
 		m.addNotice("Error: "+err.Error(), errorStyle)
@@ -2364,7 +2382,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 
 		// Checked before MCP prompts so an mcp__-named user command stays reachable.
-		if prompt, problem, ok := slashPromptSpec(m.agent, text); ok {
+		if prompt, problem, ok := slashPromptSpec(m.agent, m.expandPastes(text)); ok {
 			if problem != "" {
 				m.addNotice(problem, errorStyle)
 				m.rebuild()
@@ -2434,7 +2452,10 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		keep = append(keep, s.queued...)
 	}
 	m.pruneImages(keep...)
-	return m.startTurn(linkifyImagePlaceholders(text, images), promptSpec{text: text}, images)
+	// The sent text and input history stay live too, so a rejected send can be
+	// restored and ↑ can recall a message with its paste.
+	m.prunePastes(append(append(keep, text), m.inputHistory...)...)
+	return m.startTurn(linkifyImagePlaceholders(text, images), promptSpec{text: m.expandPastes(text)}, images)
 }
 
 // openOverlay opens the surface a bare overlay command names, if that overlay may open mid-turn.

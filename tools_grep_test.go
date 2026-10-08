@@ -21,6 +21,24 @@ func writeGrepFixture(t *testing.T) string {
 	return ws
 }
 
+// A named file past the 1MB walk cap is still searched, and count mode reports
+// a file's total even when it has more matches than head_limit.
+func TestGrepFallbackCountsLargeNamedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "paste-1.txt")
+	if err := os.WriteFile(path, []byte(strings.Repeat("needle in a haystack\n", 60000)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tool := &GrepTool{workspace: t.TempDir()}
+
+	out, err := tool.executeFallback(t.Context(), grepArgs{Pattern: "needle"}, path, "count", 250, 0)
+	if err != nil {
+		t.Fatalf("executeFallback: %v", err)
+	}
+	if out != "paste-1.txt:60000\n" {
+		t.Fatalf("count = %q, want paste-1.txt:60000", out)
+	}
+}
+
 // The tool's own glob parameter documents "*.{ts,tsx}" as valid syntax, so the
 // no-ripgrep fallback has to honor brace groups too.
 func TestGrepFallbackGlobBraceGroup(t *testing.T) {

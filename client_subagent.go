@@ -70,6 +70,9 @@ func (c *childRunner) Model() string {
 func (c *childRunner) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
 	return c.root.SaveImageAttachment(seq, data, mime)
 }
+func (c *childRunner) SaveTextAttachment(seq int, text string) (string, error) {
+	return c.root.SaveTextAttachment(seq, text)
+}
 func (c *childRunner) SetModel(model string) { c.root.SetModel(model) }
 func (c *childRunner) SetModelCatalog(models []parallelworks.ModelEntry) {
 	c.root.SetModelCatalog(models)

@@ -296,6 +296,14 @@ func (c *daemonConn) uploadImage(ctx context.Context, id string, seq int, data [
 	return out.Path, nil
 }
 
+func (c *daemonConn) uploadText(ctx context.Context, id string, seq int, text string) (string, error) {
+	var out serverapi.TextUploadResponse
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/texts", serverapi.TextUploadRequest{Seq: seq, Data: []byte(text)}, &out); err != nil {
+		return "", err
+	}
+	return out.Path, nil
+}
+
 func (c *daemonConn) shell(ctx context.Context, id, command string) (string, error) {
 	var out serverapi.ShellResponse
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/shell", serverapi.ShellRequest{Command: command}, &out); err != nil {

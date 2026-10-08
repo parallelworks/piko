@@ -83,6 +83,9 @@ type AgentRunner interface {
 	// SaveImageAttachment writes a pasted image into the session's cache folder
 	// and returns the file path the transcript placeholder links to.
 	SaveImageAttachment(seq int, data []byte, mime string) (string, error)
+	// SaveTextAttachment writes a large pasted text where the agent's tools can
+	// read it and returns that path.
+	SaveTextAttachment(seq int, text string) (string, error)
 	SetModelCatalog(models []parallelworks.ModelEntry)
 	ToolCallingMode() string
 	NoToolsMode() bool

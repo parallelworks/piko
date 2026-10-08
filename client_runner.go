@@ -392,6 +392,10 @@ func (r *ClientRunner) SaveImageAttachment(seq int, data []byte, mime string) (s
 	return r.conn.uploadImage(r.ctx, r.currentSession(), seq, data, mime)
 }
 
+func (r *ClientRunner) SaveTextAttachment(seq int, text string) (string, error) {
+	return r.conn.uploadText(r.ctx, r.currentSession(), seq, text)
+}
+
 // --- Model / effort / allocation / usage ---
 
 func (r *ClientRunner) Model() string { return r.snapshotState().Model }

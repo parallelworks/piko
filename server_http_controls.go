@@ -2,6 +2,7 @@ package code
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"strings"
@@ -78,6 +79,14 @@ type imageInput struct {
 }
 type imageOutput struct {
 	Body serverapi.ImageUploadResponse
+}
+type textInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	Body       serverapi.TextUploadRequest
+}
+type textOutput struct {
+	Body serverapi.TextUploadResponse
 }
 type shellInput struct {
 	Id         string `path:"id"`
@@ -320,7 +329,28 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		return &imageOutput{Body: serverapi.ImageUploadResponse{Path: path}}, nil
-	})
+	}, withMaxBody(maxImageUploadBytes))
+
+	huma.Post(api, "/v1/sessions/{id}/texts", func(ctx context.Context, input *textInput) (*textOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if len(input.Body.Data) == 0 {
+			return nil, huma.Error422UnprocessableEntity("text data is required")
+		}
+		if len(input.Body.Data) > serverapi.MaxPasteBytes {
+			return nil, huma.Error422UnprocessableEntity("text exceeds the 16MiB paste limit")
+		}
+		path, err := ls.agent.SaveTextAttachment(input.Body.Seq, string(input.Body.Data))
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &textOutput{Body: serverapi.TextUploadResponse{Path: path}}, nil
+	}, withMaxBody(serverapi.MaxPasteBytes), func(op *huma.Operation) { op.BodyReadTimeout = serverapi.PasteUploadTimeout })
 
 	huma.Post(api, "/v1/sessions/{id}/shell", func(ctx context.Context, input *shellInput) (*shellOutput, error) {
 		// An unprompted user shell on the daemon's host, same stance as the
@@ -578,6 +608,14 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 // maxImageUploadBytes caps one image attachment; the TUI's own paste cap is
 // 5MiB, so anything past this is not a paste the TUI produced.
 const maxImageUploadBytes = 6 << 20
+
+// withMaxBody lifts huma's 1MB default body cap to fit an upload of n raw bytes
+// sent base64 in JSON.
+func withMaxBody(n int) func(*huma.Operation) {
+	return func(op *huma.Operation) {
+		op.MaxBodyBytes = int64(base64.StdEncoding.EncodedLen(n)) + 4096
+	}
+}
 
 // mutatesStandingGrants reports whether a built-in command invocation would
 // mint permissions that outlive the answer: always-allow rules, hook trust, or

@@ -298,6 +298,12 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if text == "" {
 			return m, nil
 		}
+		if ph, uploading := m.uploadingPaste(text); uploading {
+			m.pasteSendWaiting = true
+			m.addNotice("  (waiting for "+ph+" to upload)", dimStyle)
+			m.rebuild()
+			return m, nil
+		}
 		if target, body, ok := m.mentionedSession(text); ok {
 			if body == "" {
 				return m, nil

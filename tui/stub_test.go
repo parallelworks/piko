@@ -68,6 +68,8 @@ type stubAgent struct {
 	history          []string          // returned by LoadInputHistory
 	appended         []string          // captures AppendInputHistory calls
 	savedImages      []ImageAttachment // captures SaveImageAttachment calls
+	savedTexts       []string          // captures SaveTextAttachment calls
+	saveTextErr      error             // returned by SaveTextAttachment
 	shellRan         []string          // captures RunShellCommand calls
 	shellOutput      string            // returned by RunShellCommand (default "stub-output")
 	recordedCommands []string          // captures RecordCommandOutput calls
@@ -183,6 +185,14 @@ func (s *stubAgent) SaveImageAttachment(seq int, data []byte, mime string) (stri
 	path := fmt.Sprintf("/tmp/stub/image-%d.png", seq)
 	s.savedImages = append(s.savedImages, ImageAttachment{Path: path, Mime: mime, Data: data})
 	return path, nil
+}
+
+func (s *stubAgent) SaveTextAttachment(seq int, text string) (string, error) {
+	if s.saveTextErr != nil {
+		return "", s.saveTextErr
+	}
+	s.savedTexts = append(s.savedTexts, text)
+	return fmt.Sprintf("/tmp/stub/paste-%d.txt", seq), nil
 }
 func (s *stubAgent) Model() string {
 	if s.emptyModel {

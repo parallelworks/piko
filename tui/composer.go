@@ -131,6 +131,16 @@ type composer struct {
 	// a submit consumes them; imageSeq numbers pastes per session.
 	images   map[string]ImageAttachment
 	imageSeq int
+
+	// pastes holds collapsed text pastes keyed by their "[Pasted text #N ...]"
+	// placeholder; pasteSeq numbers them per session like imageSeq.
+	pastes   map[string]pastedText
+	pasteSeq int
+	// pasteGen drops an upload that finishes after its pastes were reset.
+	pasteGen int
+	// pasteSendWaiting is set when Enter met a paste still uploading, so the
+	// upload finishing says the message can go.
+	pasteSendWaiting bool
 }
 
 // restoreLastSent puts the interrupted turn's message back in the input for

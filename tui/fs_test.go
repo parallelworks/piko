@@ -6267,6 +6267,10 @@ func TestFSTurnErrorKeepsOutOfBandConfirmOpen(t *testing.T) {
 	default:
 		t.Fatal("answering the surviving dialog delivered nothing")
 	}
+	if got := m.textarea.Value(); got != "launch both" {
+		t.Fatalf("composer = %q, want the root's unanswered message back to resend", got)
+	}
+	m.textarea.SetValue("")
 	requireIdle(t, m)
 }
 

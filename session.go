@@ -267,6 +267,7 @@ func CleanupOldSessions(retentionDays int, keepId string) {
 	// even when retention is off.
 	reclaimOrphanLeases(dir, entries, leases, host)
 	reclaimWriteTemps(dir, entries)
+	reclaimUnsavedAttachments()
 	if retentionDays <= 0 {
 		return
 	}
@@ -440,12 +441,52 @@ func leaseHeldNow(dir, id, host string) bool {
 	return !lease.staleFor(host) || lease.sameProcess()
 }
 
-// removeSessionFiles deletes one session's subagent transcripts, transcript,
-// and lease. The subagent dir goes first: the retention sweep is keyed on the
-// transcript, so dying between deletes must leave the transcript for a retry,
-// not an unreachable orphaned dir.
+// sessionAttachmentCaches are the cache folders holding a session's pasted
+// images and texts, each keyed by session id.
+var sessionAttachmentCaches = []string{"code-images", "code-pastes"}
+
+// unsavedAttachmentsStaleAfter is how long pastes made before a session had an
+// id are kept; nothing resumable refers to them.
+const unsavedAttachmentsStaleAfter = 24 * time.Hour
+
+func removeSessionAttachments(id string) error {
+	// Join cleans "", "." and "..", which would target the cache root or above.
+	if slices.Contains([]string{"", ".", ".."}, id) || strings.ContainsRune(id, filepath.Separator) {
+		return nil
+	}
+	for _, cache := range sessionAttachmentCaches {
+		dir, err := paths.CachePath(cache, id)
+		if err != nil {
+			return err
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func reclaimUnsavedAttachments() {
+	for _, cache := range sessionAttachmentCaches {
+		dir, err := paths.CachePath(cache, "unsaved")
+		if err != nil {
+			continue
+		}
+		if info, err := os.Stat(dir); err == nil && time.Since(info.ModTime()) > unsavedAttachmentsStaleAfter {
+			_ = os.RemoveAll(dir)
+		}
+	}
+}
+
+// removeSessionFiles deletes one session's subagent transcripts, attachments,
+// transcript, and lease. The transcript goes last: the retention sweep is
+// keyed on it, so dying between deletes must leave it for a retry, not an
+// unreachable orphaned dir.
 func removeSessionFiles(dir, id string) error {
 	if err := os.RemoveAll(filepath.Join(dir, id)); err != nil {
+		return err
+	}
+	if err := removeSessionAttachments(id); err != nil {
 		return err
 	}
 	if err := os.Remove(filepath.Join(dir, id+".jsonl")); err != nil && !errors.Is(err, fs.ErrNotExist) {
