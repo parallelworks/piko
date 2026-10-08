@@ -340,10 +340,10 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		if len(input.Body.Data) == 0 {
-			return nil, huma.Error422UnprocessableEntity("text data is required")
+			return nil, problem.Status(http.StatusUnprocessableEntity, "text data is required")
 		}
 		if len(input.Body.Data) > serverapi.MaxPasteBytes {
-			return nil, huma.Error422UnprocessableEntity("text exceeds the 16MiB paste limit")
+			return nil, problem.Status(http.StatusUnprocessableEntity, "text exceeds the 16MiB paste limit")
 		}
 		path, err := ls.agent.SaveTextAttachment(input.Body.Seq, string(input.Body.Data))
 		if err != nil {
