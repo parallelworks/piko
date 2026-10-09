@@ -68,7 +68,6 @@ type agentState int
 
 const (
 	stateReady agentState = iota
-	statePlanApprove
 )
 
 // AgentRunner drives a session; package code's ClientRunner and childRunner implement it.

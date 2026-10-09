@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -235,9 +234,7 @@ func (c *confirmPrompt) view(width, maxHeight int) string {
 	head.WriteString(dimStyle.Render("  Reason        ") + reason + "\n")
 
 	var tail strings.Builder
-	if c.waiting > 0 {
-		tail.WriteString(dimStyle.Render(fmt.Sprintf("  (%d more request(s) waiting)", c.waiting)) + "\n")
-	}
+	tail.WriteString(waitingLine(c.waiting))
 	tail.WriteString("\n")
 	hint := confirmHint
 	for i, row := range c.rows() {

@@ -681,3 +681,25 @@ func TestFSActivityLineUnderASurfaceNamesNoKeyForAChildsTask(t *testing.T) {
 		t.Errorf("activity line = %q, want no interrupt key", line)
 	}
 }
+
+// The agents list takes the whole screen, so the badge takes its last row rather than adding one.
+func TestPromptsWaitingBehindTheAgentsListAreCounted(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	next, _ := m.openAgentCenter()
+	m = next.(FSModel)
+	for _, msg := range []tea.Msg{
+		ConfirmRequestMsg{Command: "go vet ./...", Agent: "audit", Session: "task-1", Result: make(chan ConfirmResult, 1)},
+		AskUserRequestMsg{Question: "which?", Response: make(chan AskAnswer, 1)},
+	} {
+		next, _ = m.Update(msg)
+		m = next.(FSModel)
+	}
+	requireSurface[*agentCenterSurface](t, m)
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	if len(lines) != 24 {
+		t.Errorf("the frame is %d lines in a 24-line terminal", len(lines))
+	}
+	if last := strings.TrimSpace(lines[len(lines)-1]); last != "2 requests waiting while this panel is open" {
+		t.Errorf("the last row is %q, want the waiting badge", last)
+	}
+}

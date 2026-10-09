@@ -71,17 +71,21 @@ func (m FSModel) progressBar() *tea.ProgressBar {
 // footerView also returns the input box's footer-relative row, or -1 when it is not drawn.
 func (m FSModel) footerView() (string, int) {
 	if s := m.host.owner(); s != nil {
+		badge := m.waitingBadge()
 		if _, ok := s.(fullScreener); ok {
-			return s.view(m.width, m.height), -1
+			if badge == "" {
+				return s.view(m.width, m.height), -1
+			}
+			return s.view(m.width, m.height-1) + "\n" + badge, -1
 		}
-		return s.view(m.width, m.host.budget(m.height)) + "\n" + m.statusLineView(), -1
+		footer := s.view(m.width, m.host.budget(m.height)) + "\n"
+		if badge != "" {
+			footer += badge + "\n"
+		}
+		return footer + m.statusLineView(), -1
 	}
 	var b strings.Builder
 	inputTop := -1
-
-	if m.state == statePlanApprove {
-		b.WriteString(m.plan.view(m.width, m.height))
-	}
 
 	switch {
 	case m.footerFree() && m.cur().phase() != phaseShell:
@@ -136,6 +140,14 @@ func (m FSModel) footerView() (string, int) {
 	}
 	b.WriteString(m.statusLineView())
 	return b.String(), inputTop
+}
+
+func (m FSModel) waitingBadge() string {
+	n := m.host.waitingBehind()
+	if n == 0 {
+		return ""
+	}
+	return dimStyle.Render(ansi.Truncate("  "+plural(n, "request")+" waiting while this panel is open", max(m.width, 1), "…"))
 }
 
 func (m FSModel) statusLineView() string {

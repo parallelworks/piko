@@ -55,8 +55,8 @@ func TestReplayedApprovalIsNotAnsweredOnAttach(t *testing.T) {
 	t.Run("plan", func(t *testing.T) {
 		ch := make(chan PlanDecision, 1)
 		model, _ := approvalFS(t).Update(PlanRequestMsg{Plan: "# Plan", Path: "/plans/p.md", Response: ch, Done: make(chan struct{})})
-		if got := model.(FSModel).state; got != statePlanApprove {
-			t.Errorf("state = %v, want the plan prompt to open", got)
+		if planShown(model.(FSModel)) == nil {
+			t.Errorf("owner = %T, want the plan prompt to open", model.(FSModel).host.owner())
 		}
 		select {
 		case d := <-ch:
@@ -107,7 +107,7 @@ func TestPromptClosesWhenAnotherWindowAnswers(t *testing.T) {
 			open: func(done chan struct{}) tea.Msg {
 				return PlanRequestMsg{Plan: "# Plan", Response: make(chan PlanDecision, 1), Done: done}
 			},
-			shown: func(m FSModel) bool { return m.state == statePlanApprove || m.plan.response != nil },
+			shown: func(m FSModel) bool { return planShown(m) != nil },
 		},
 		{
 			name: "ask",
@@ -155,12 +155,12 @@ func TestQueuedPromptResolvedElsewhereNeverOpens(t *testing.T) {
 	done := make(chan struct{})
 	planned := make(chan PlanDecision, 1)
 	model, _ = m.Update(PlanRequestMsg{Plan: "# Plan", Response: planned, Done: done})
-	if m = model.(FSModel); m.pendingPlan == nil {
+	if m = model.(FSModel); waitingRequests(m) != 1 {
 		t.Fatal("the plan was dropped instead of queued behind the dialog")
 	}
 	close(done)
 
-	if m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}); m.state == statePlanApprove {
+	if m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}); planShown(m) != nil || m.host.prompting() {
 		t.Error("the resolved plan opened its pane once the dialog closed")
 	}
 }

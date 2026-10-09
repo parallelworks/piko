@@ -35,6 +35,15 @@ func runPlan(t *testing.T, m FSModel, args string) (FSModel, tea.Cmd) {
 	return next.(FSModel), cmd
 }
 
+func stubEditorExit(t *testing.T, plan string, err error) {
+	t.Helper()
+	restore := editPlanCmd
+	t.Cleanup(func() { editPlanCmd = restore })
+	editPlanCmd = func(_ string, reply func(planEditedMsg) tea.Msg) (tea.Cmd, bool) {
+		return func() tea.Msg { return reply(planEditedMsg{plan: plan, err: err}) }, false
+	}
+}
+
 func lastPlanItem(m FSModel) *planItem {
 	var found *planItem
 	for _, it := range m.cur().items {
@@ -315,19 +324,17 @@ func TestPlanOpenReportsTheEditor(t *testing.T) {
 	agent := &stubAgent{mode: "plan", planResult: PlanResult{Action: PlanOpen, Body: "# Plan\n\nOld.", Path: "/plans/p.md"}}
 	m := planCommandModel(t, agent)
 	before := len(m.cur().items)
+	stubEditorExit(t, "# Plan\n\nNew.", nil)
 	m, cmd := runPlan(t, m, "open")
-	if cmd == nil || m.planOpening != "/plans/p.md" {
-		t.Fatalf("/plan open did not hand the file over: cmd=%v planOpening=%q", cmd != nil, m.planOpening)
+	if cmd == nil {
+		t.Fatal("/plan open did not hand the file over")
 	}
 	if got := planRecordShape(m.cur(), before); !slices.Equal(got, []string{"user:/plan open"}) {
 		t.Fatalf("record while the editor is open = %q, want the invocation alone", got)
 	}
 
-	edited, _ := m.Update(planEditedMsg{plan: "# Plan\n\nNew."})
+	edited, _ := m.Update(cmd())
 	m = edited.(FSModel)
-	if m.planOpening != "" {
-		t.Errorf("planOpening = %q after the edit, want empty", m.planOpening)
-	}
 	want := []string{"user:/plan open", "answer:Opened plan in editor: /plans/p.md"}
 	if got := planRecordShape(m.cur(), before); !slices.Equal(got, want) {
 		t.Errorf("plan record = %q, want %q", got, want)
@@ -336,7 +343,7 @@ func TestPlanOpenReportsTheEditor(t *testing.T) {
 	if !slices.Equal(agent.recordedCommands, []string{"plan open => /plans/p.md"}) {
 		t.Errorf("recorded %q, want the opened plan path", agent.recordedCommands)
 	}
-	if m.state == statePlanApprove {
+	if planShown(m) != nil {
 		t.Error("/plan open must not open the approval pane")
 	}
 }
@@ -353,8 +360,8 @@ func TestPlanOpenRefusesWhenTheSessionIsHostedElsewhere(t *testing.T) {
 	before := len(m.cur().items)
 	m, cmd := runPlan(t, m, "open")
 
-	if cmd != nil || m.planOpening != "" {
-		t.Fatalf("an editor was launched on another machine's plan: cmd=%v planOpening=%q", cmd != nil, m.planOpening)
+	if cmd != nil {
+		t.Fatal("an editor was launched on another machine's plan")
 	}
 	shape := planRecordShape(m.cur(), before)
 	if len(shape) != 2 || shape[0] != "user:/plan open" || !strings.Contains(shape[1], "machine hosting this session") {
@@ -469,9 +476,10 @@ func TestPlanOpenReportsAnEditorFailure(t *testing.T) {
 	agent := &stubAgent{mode: "plan", planResult: PlanResult{Action: PlanOpen, Body: "# Plan", Path: "/plans/p.md"}}
 	m := planCommandModel(t, agent)
 	before := len(m.cur().items)
-	m, _ = runPlan(t, m, "open")
+	stubEditorExit(t, "", errNoEditorForTest)
+	m, cmd := runPlan(t, m, "open")
 
-	edited, _ := m.Update(planEditedMsg{err: errNoEditorForTest})
+	edited, _ := m.Update(cmd())
 	m = edited.(FSModel)
 	want := []string{"user:/plan open", "answer:Error: " + errNoEditorForTest.Error()}
 	if got := planRecordShape(m.cur(), before); !slices.Equal(got, want) {

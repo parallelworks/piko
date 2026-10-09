@@ -108,8 +108,8 @@ func (a *askPrompt) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bo
 	i, hit := a.rowAt(row)
 	switch e := msg.(type) {
 	case tea.MouseMotionMsg:
-		// Keys on a typed row are text, so a drifting pointer must not hand them to the list.
-		if hit && a.typedRow() == nil {
+		// Keys on a typed row are text, so a drifting pointer never moves the cursor onto it or off it.
+		if hit && a.typedRow() == nil && i != len(a.req.Options) {
 			a.picker.cursor = i
 		}
 	case tea.MouseClickMsg:
@@ -198,9 +198,7 @@ func (a *askPrompt) view(width, _ int) string {
 		b.WriteString(askOptionRow(len(a.req.Options)+1, cursor, askChatLabel, "", false, false, width))
 	}
 	// Below the rows, so the mouse's row math never counts it.
-	if a.waiting > 0 {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("  (%d more request(s) waiting)", a.waiting)) + "\n")
-	}
+	b.WriteString(waitingLine(a.waiting))
 	return strings.TrimSuffix(panelView(a.header(), b.String()+"\n", a.hint(), width), "\n")
 }
 

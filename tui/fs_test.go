@@ -5813,6 +5813,9 @@ func TestFSConfirmQueuesBehindOpenModal(t *testing.T) {
 		t.Fatalf("confirm not queued behind the modal: answered %+v", r)
 	default:
 	}
+	if !strings.Contains(footerText(m), "1 request waiting while this panel is open") {
+		t.Errorf("nothing says a request waits behind the open panel; footer:\n%s", footerText(m))
+	}
 
 	advance(time.Second)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
@@ -5823,6 +5826,9 @@ func TestFSConfirmQueuesBehindOpenModal(t *testing.T) {
 	}
 	if n := waitingRequests(m); n != 0 {
 		t.Errorf("queue not drained: %d left", n)
+	}
+	if strings.Contains(footerText(m), "waiting while this panel is open") {
+		t.Errorf("the badge outlived the panel; footer:\n%s", footerText(m))
 	}
 	// Shown only now, so its grace holds a keystroke already in flight.
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})

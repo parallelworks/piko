@@ -78,39 +78,12 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	switch m.footerState() {
 	case stateReady:
 		mode = tea.MouseModeAllMotion
-	case statePlanApprove:
-		// With no mouse mode the terminal turns the plan pane's wheel into arrow keys that move its cursor.
-		mode = tea.MouseModeCellMotion
 	}
 	// With clicks off nothing hovers; cell motion still reports the wheel and drags.
 	if mode == tea.MouseModeAllMotion && !m.mouseClicks {
 		mode = tea.MouseModeCellMotion
 	}
 	return mode
-}
-
-// isPickerState states give the mouse to an overlay picker, not the transcript's drag-select.
-func isPickerState(state agentState) bool {
-	switch state {
-	case statePlanApprove:
-		return true
-	default:
-		return false
-	}
-}
-
-// overlayPickerBinding's rowAt maps a screen row to an item index; confirm is what a click runs.
-func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(y int) (int, bool), confirm func() (tea.Model, tea.Cmd), ok bool) {
-	// Closures, not method values, which would bind a copy before the click moves the cursor.
-	switch m.state {
-	case statePlanApprove:
-		// A click must not approve the plan while an editor is still changing it.
-		if m.plan.editing {
-			return nil, 0, nil, nil, false
-		}
-		return &m.plan.picker, len(m.plan.picker.rows), m.planRowAtY, func() (tea.Model, tea.Cmd) { return m.planSelection() }, true
-	}
-	return nil, 0, nil, nil, false
 }
 
 // mouseOwner offers the surface the wheel, and hover and clicks when those are on.
@@ -143,67 +116,6 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if m.host.owner() != nil {
 		return m.mouseOwner(msg.(tea.MouseMsg))
-	}
-	// The plan pane covers the screen, so it owns the wheel wherever the cursor is.
-	if m.state == statePlanApprove {
-		if e, ok := msg.(tea.MouseWheelMsg); ok {
-			switch e.Mouse().Button {
-			case tea.MouseWheelUp:
-				m.scrollPlan(-wheelStep)
-			case tea.MouseWheelDown:
-				m.scrollPlan(wheelStep)
-			}
-			return m, nil
-		}
-	}
-	if isPickerState(m.state) {
-		if p, mv, rowAt, confirm, ok := m.overlayPickerBinding(); ok {
-			switch e := msg.(type) {
-			case tea.MouseWheelMsg:
-				if e.Mouse().Y < m.vp.Height() {
-					m.wheelTranscript(e.Mouse().Button)
-					return m, nil
-				}
-				maxTop := p.maxScrollRow(mv)
-				switch e.Mouse().Button {
-				case tea.MouseWheelUp:
-					p.scroll = max(p.scroll-1, 0)
-				case tea.MouseWheelDown:
-					p.scroll = min(p.scroll+1, maxTop)
-				}
-				p.clampCursorToWindow(mv)
-				return m, nil
-			case tea.MouseMotionMsg:
-				// Keys on a typed row are text, so a drifting pointer must not hand them to the list.
-				if !m.mouseClicks || m.promptRow() != nil {
-					return m, nil
-				}
-				if idx, hit := rowAt(e.Mouse().Y); hit {
-					p.cursor = idx
-					p.focus = p.listZone()
-				}
-				return m, nil
-			case tea.MouseClickMsg:
-				if !m.mouseClicks || e.Mouse().Button != tea.MouseLeft {
-					return m, nil
-				}
-				if idx, hit := rowAt(e.Mouse().Y); hit {
-					// The pane swaps in asynchronously, so a click aimed at what was underneath
-					// must not answer an unread plan or move the row Enter takes.
-					if m.state == statePlanApprove && m.plan.inGrace() {
-						return m, nil
-					}
-					p.cursor = idx
-					p.focus = p.listZone()
-					// A typed row sends on Enter only, so clicking into a half-written note keeps it.
-					if m.promptRow() != nil {
-						return m, nil
-					}
-					return confirm()
-				}
-			}
-			return m, nil
-		}
 	}
 	// Ahead of the live-states-only gate: the wheel scrolls the transcript under an overlay too.
 	if e, ok := msg.(tea.MouseWheelMsg); ok {

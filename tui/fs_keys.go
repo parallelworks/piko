@@ -55,12 +55,6 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.footerFree() && m.cur().phase() == phaseShell {
 			return m.interruptShell()
 		}
-		if m.state == statePlanApprove {
-			// The plan prompt belongs to the root's turn: stop that turn, not the session,
-			// and not the child whose window it was answered over.
-			m.replyPlan(PlanDecision{})
-			return m.stopPromptOwner(rootSessionID)
-		}
 		// After the modal cases, which own the key first: a compaction runs with the composer live.
 		if m.cur().compaction != nil {
 			m.cancelCompaction()
@@ -83,10 +77,6 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.cur().endTurn()
 		m.quitting = true
 		return m, tea.Quit
-	}
-
-	if m.state == statePlanApprove {
-		return m.handlePlanKey(msg)
 	}
 
 	if m.paletteActive() {
@@ -499,7 +489,6 @@ func (m *FSModel) stopSession(idx int) {
 	s.endShell()
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
-		m.pendingPlan = nil // a plan deferred behind a dialog belongs to this root turn
 	} else {
 		// A child's initial task cancels apart from a user-prompted turn, so stop it regardless.
 		m.sessions[0].agent.StopSubagent(s.id)
@@ -547,10 +536,7 @@ func (m *FSModel) dismissSession(idx int) {
 // stopAllSessions takes stopChildren=false on resume, whose rehydrated children must survive.
 func (m *FSModel) stopAllSessions(stopChildren bool) {
 	m.dropPrompts(func(prompt) bool { return true })
-	// The root turn owning any deferred plan is being stopped.
-	m.pendingPlan = nil
-	// A plan on screen leaves on its resolved event; resetting the footer here wedges later prompts.
-	if m.footerFree() && m.host.owner() == nil {
+	if m.host.owner() == nil {
 		m.textarea.Focus()
 	}
 	for _, s := range m.sessions {

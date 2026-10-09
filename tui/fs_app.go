@@ -80,12 +80,6 @@ type FSModel struct {
 	pendingPrompt promptSpec
 	pendingImages []ImageAttachment
 
-	plan planReview
-	// pendingPlan holds an approval that arrived while a dialog owned the footer.
-	pendingPlan *PlanRequestMsg
-	// planOpening is the file /plan open sent to an editor, telling its edit from the pane's.
-	planOpening string
-
 	searching     bool
 	searchQuery   string
 	searchMatches []int      // content line indices containing the query (for jump nav)
@@ -266,8 +260,8 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		fm.selecting = false
 		fm.selShown = false
 	}
-	// Hover fires constantly and can't change the layout, bar a picker's or surface's highlight.
-	if _, isMotion := msg.(tea.MouseMotionMsg); isMotion && !fm.selecting && fm.host.owner() == nil && !isPickerState(fm.state) {
+	// Hover fires constantly and can't change the layout, bar a surface's highlight.
+	if _, isMotion := msg.(tea.MouseMotionMsg); isMotion && !fm.selecting && fm.host.owner() == nil {
 		return fm, cmd
 	}
 	// Turn-ending paths that can't return a command rely on this refresh; it sits below the
@@ -308,7 +302,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 		agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
 		SubagentEventMsg, SubagentWorkQueuedMsg:
 		return nil
-	case ConfirmRequestMsg, AskUserRequestMsg, PlanRequestMsg, approvalResolvedMsg:
+	case ConfirmRequestMsg, AskUserRequestMsg, PlanRequestMsg, approvalResolvedMsg, planEditedMsg:
 		return nil
 	case fsReflowMsg:
 		// Only the tick settling a resize reflows; a drag's stale ones would re-render every width.
@@ -321,14 +315,6 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 
 func (m FSModel) composerActive() bool {
 	return m.host.owner() == nil && m.footerFree() && m.cur().phase() != phaseShell
-}
-
-// promptRow is the typed row under the plan review's cursor, or nil.
-func (m *FSModel) promptRow() *typedRow {
-	if m.state == statePlanApprove && m.plan.onFeedbackRow() {
-		return &m.plan.feedback
-	}
-	return nil
 }
 
 func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -398,10 +384,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.refreshCompletions()
 			}
 			return m, nil
-		}
-		// A paste on a prompt belongs to its typed row, not the composer behind the prompt.
-		if row := m.promptRow(); row != nil {
-			return m, row.update(msg)
 		}
 		if !m.composerActive() {
 			return m, nil
@@ -480,8 +462,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.gen == m.reflowGen {
 			m.reflowMarkdown()
 			m.rebuild()
-			// The plan pane's cache drops on the settled tick too, not on every drag width.
-			m.plan.width = 0
 		}
 		return m, nil
 
@@ -518,11 +498,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if !m.repaintItem(item) {
 					m.rebuild()
 				}
-			}
-			if m.pendingPlan != nil && m.confirmTakeoverSafe() {
-				// A plan deferred behind a modal replays now; its requester is still blocked.
-				model, show := m.nextConfirm()
-				return model, tea.Batch(cmd, show)
 			}
 			return m, cmd
 		}
@@ -1228,35 +1203,41 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case PlanRequestMsg:
-		if !m.confirmTakeoverSafe() {
-			m.pendingPlan = &msg
-			return m, watchApproval(msg.Done)
-		}
-		model, cmd := m.showPlan(msg)
-		return model, tea.Batch(cmd, watchApproval(msg.Done))
+		// The root's runner: over a child's window, setting the mode would narrow the subagent instead.
+		root := m.session(rootSessionID).agent
+		m.host.enqueue(newPlanPrompt(m.ctx, msg, root, root.Remote()))
+		return m, watchApproval(msg.Done)
 
 	case planEditedMsg:
-		if m.state != statePlanApprove {
-			// `/plan open`, which has no review pane to fold the edit back into.
-			return m.planCommandEdited(msg)
+		// The pane takes /plan open's edit too while it shows: the file is the plan it would approve.
+		if p, ok := m.host.owner().(*planPrompt); ok && (msg.pane == nil || msg.pane == p) {
+			res, cmd := m.host.update(msg)
+			return m.applySurfaceResult(res, cmd)
 		}
-		m.plan.editing = false
-		// A GUI editor can leave /plan open awaiting this edit; left set, later pane edits misfile.
-		m.planOpening = ""
-		// Notices go to the root: the pane can cover a child's window, which lacks the plan block.
+		return m.planCommandEdited(msg)
+
+	case planShownMsg:
 		root := m.session(rootSessionID)
-		if msg.err != nil {
-			m.addNoticeTo(root, "Error: "+msg.err.Error(), errorStyle)
-		} else if body := strings.TrimSpace(msg.plan); body == "" {
-			// An emptied file is not a plan; say so, or the pane silently shows one the file lacks.
-			m.addNoticeTo(root, "  The plan file is empty; keeping the plan as it was", dimStyle)
-		} else if body != strings.TrimSpace(m.plan.body) {
-			m.plan.body = body
-			// The rewrite invalidates the pane's rendered lines and its scroll offset into them.
-			m.plan.width, m.plan.scroll = 0, 0
-			m.replacePlanItem(body)
-			m.addNoticeTo(root, "  Plan updated from "+m.plan.path, dimStyle)
+		root.items = append(root.items, &planItem{plan: msg.plan})
+		m.follow = true
+		m.rebuild()
+		return m, nil
+
+	case planDecidedMsg:
+		m.restoreTurnView()
+		root := m.session(rootSessionID)
+		if msg.note != "" {
+			root.items = append(root.items, &userItem{text: msg.note, who: m.agent.Username()})
 		}
+		m.addNoticeTo(root, msg.outcome, msg.style)
+		m.rebuild()
+		return m.nextConfirm()
+
+	case planRevisedMsg:
+		if msg.plan != "" {
+			m.replacePlanItem(msg.plan)
+		}
+		m.addNoticeTo(m.session(rootSessionID), msg.notice, msg.style)
 		m.rebuild()
 		return m, nil
 
@@ -1316,9 +1297,6 @@ func (m FSModel) approvalResolvedElsewhere(done <-chan struct{}) (tea.Model, tea
 		if _, ok := p.(notesToRoot); ok {
 			owner = m.sessions[0]
 		}
-	case m.state == statePlanApprove && m.plan.done == done:
-		m.plan = planReview{}
-		owner = m.session(rootSessionID)
 	default:
 		return m, nil
 	}
@@ -1355,8 +1333,7 @@ func (m FSModel) newConfirm(msg ConfirmRequestMsg) *confirmPrompt {
 	return newConfirmPrompt(msg, away, modes)
 }
 
-// showPrompt puts the head prompt on screen once nothing holds the footer: an open surface, a
-// plan the root draws, or the viewed `!`, which keeps the screen until it ends.
+// showPrompt waits out an open surface and the viewed `!`, which keeps the screen until it ends.
 func (m *FSModel) showPrompt() tea.Cmd {
 	dropped := m.dropResolvedPrompts()
 	p := m.host.waitingPrompt()
@@ -1367,9 +1344,13 @@ func (m *FSModel) showPrompt() tea.Cmd {
 	// Leave the agent list so ↑/↓/enter drive the prompt, not the switcher.
 	m.inAgentList = false
 	m.host.show(graceNow())
-	m.host.update(promptShownMsg{viewed: m.activeID()})
+	res, cmd := m.host.update(promptShownMsg{viewed: m.activeID()})
+	next, shown := m.applySurfaceResult(res, cmd)
+	if fm, ok := next.(FSModel); ok {
+		*m = fm
+	}
 	m.rebuild()
-	return tea.Batch(dropped, m.rearmPromptPump(p))
+	return tea.Batch(dropped, shown, m.rearmPromptPump(p))
 }
 
 // dropResolvedPrompts takes out prompts answered before they showed; their streams still move on.
@@ -1538,31 +1519,13 @@ func (m *FSModel) redrawCleared(notice string) tea.Cmd {
 	return clearStrayWrites()
 }
 
-// confirmTakeoverSafe reports whether a prompt can take the footer without wrecking an open modal.
-func (m FSModel) confirmTakeoverSafe() bool {
-	if m.host.owner() != nil {
-		return false
-	}
-	return m.footerFree() && m.cur().phase() != phaseShell
-}
-
-// nextConfirm leaves a queued prompt to showPrompt, then shows a deferred plan.
+// nextConfirm leaves a queued prompt to showPrompt, and with none left drains the viewed session's queue.
 func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
 	dropped := m.dropResolvedPrompts()
 	if m.host.prompting() {
 		return m, dropped
 	}
-	var next tea.Model
-	var cmd tea.Cmd
-	switch {
-	case m.pendingPlan != nil:
-		plan := *m.pendingPlan
-		m.pendingPlan = nil
-		next, cmd = m.showPlan(plan)
-	default:
-		// No modal left, so drain the viewed session's queue a just-closed dialog had blocked.
-		next, cmd = m.drainQueue(nil)
-	}
+	next, cmd := m.drainQueue(nil)
 	return next, tea.Batch(dropped, cmd)
 }
 
@@ -2014,14 +1977,6 @@ func (m *FSModel) relayout() {
 	}
 	// A finishing child folds the list between keys, so re-anchor here, not at every mutation site.
 	m.reanchorSwitcherCursor()
-	// Settle the prompt here, not on footerView's copy: the row's width sets its height, which the budget reads.
-	if row := m.promptRow(); row != nil {
-		row.setWidth(m.width)
-	}
-	if m.state == statePlanApprove {
-		m.plan.render(m.width)
-		m.plan.clampScroll(m.plan.budget(m.width, m.height))
-	}
 	// View reuses this render, so the footer builds once per frame, not for measure and draw.
 	footer, inputTop := m.footerView()
 	m.footerCache = footer
@@ -2064,8 +2019,9 @@ func (m FSModel) typeaheadOpen() bool {
 func (m FSModel) transcriptFrozen() bool {
 	if s := m.host.owner(); s != nil {
 		_, live := s.(liveTranscript)
-		// A turn under a surface keeps the pin, so its output stays in view above it.
-		return !live && m.cur().phase() == phaseIdle
+		// A running turn keeps the pin under a user surface, so its output stays in view; a prompt doesn't.
+		_, asked := s.(prompt)
+		return !live && (asked || m.cur().phase() == phaseIdle)
 	}
 	if m.typeaheadOpen() {
 		return m.cur().phase() == phaseIdle
@@ -2106,8 +2062,6 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	s.interruptTool()
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
-		// A deferred plan died with the root turn's context; nextConfirm must not revive it.
-		m.pendingPlan = nil
 	}
 	m.state = stateReady
 	m.textarea.Focus()

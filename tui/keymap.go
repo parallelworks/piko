@@ -302,3 +302,38 @@ var askKeys = askKeyMap{
 func (k askKeyMap) all() []key.Binding {
 	return []key.Binding{k.up, k.down, k.toggle, k.pick, k.choose, k.cancel, k.page}
 }
+
+// planKeyMap holds the plan review's keys; on its typed row digits, j, k, home and end type instead.
+type planKeyMap struct {
+	up        key.Binding
+	down      key.Binding
+	pick      key.Binding
+	choose    key.Binding
+	cancel    key.Binding
+	edit      key.Binding
+	withNote  key.Binding
+	pageUp    key.Binding
+	pageDown  key.Binding
+	top       key.Binding
+	bottom    key.Binding
+	fieldEnds key.Binding
+}
+
+var planKeys = planKeyMap{
+	up:        key.NewBinding(key.WithKeys("up", "k")),
+	down:      key.NewBinding(key.WithKeys("down", "j")),
+	pick:      key.NewBinding(key.WithKeys("1", "2", "3", "4", "5", "6", "7", "8", "9")),
+	choose:    key.NewBinding(key.WithKeys("enter")),
+	cancel:    key.NewBinding(key.WithKeys("esc")),
+	edit:      key.NewBinding(key.WithKeys("ctrl+g")),
+	withNote:  key.NewBinding(key.WithKeys("shift+tab")),
+	pageUp:    key.NewBinding(key.WithKeys("pgup")),
+	pageDown:  key.NewBinding(key.WithKeys("pgdown")),
+	top:       key.NewBinding(key.WithKeys("home", "ctrl+home")),
+	bottom:    key.NewBinding(key.WithKeys("end", "ctrl+end")),
+	fieldEnds: key.NewBinding(key.WithKeys("home", "end")),
+}
+
+func (k planKeyMap) all() []key.Binding {
+	return []key.Binding{k.up, k.down, k.pick, k.choose, k.cancel, k.edit, k.withNote, k.pageUp, k.pageDown, k.top, k.bottom}
+}

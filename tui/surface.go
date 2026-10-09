@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -93,6 +94,13 @@ type prompt interface {
 // promptsWaitingMsg tells the prompt on screen how many queue behind it.
 type promptsWaitingMsg struct{ n int }
 
+func waitingLine(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return dimStyle.Render(fmt.Sprintf("  (%d more request(s) waiting)", n)) + "\n"
+}
+
 // promptShownMsg tells a prompt which session's window it appeared in.
 type promptShownMsg struct{ viewed string }
 
@@ -134,6 +142,13 @@ func (h surfaceHost) shownPrompt() prompt {
 		return nil
 	}
 	return h.prompts[0]
+}
+
+func (h surfaceHost) waitingBehind() int {
+	if h.userSurface() == nil {
+		return 0
+	}
+	return len(h.prompts)
 }
 
 func (h surfaceHost) prompting() bool { return len(h.prompts) > 0 }
@@ -283,6 +298,12 @@ func (h *surfaceHost) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, 
 	if !ok {
 		return surfaceResult{}, nil, false
 	}
+	// A click or hover aimed at what the prompt just covered would answer it, or move the row Enter takes.
+	if _, wheel := msg.(tea.MouseWheelMsg); !wheel && h.inGrace() {
+		if _, ok := s.(prompt); ok {
+			return surfaceResult{}, nil, true
+		}
+	}
 	res, cmd, took := c.mouse(msg, row)
 	h.apply(s, res)
 	return res, cmd, took
@@ -318,6 +339,11 @@ func (h *surfaceHost) broadcast(msg tea.Msg) tea.Cmd {
 		h.apply(s, res)
 		cmds = append(cmds, cmd)
 	}
+	for _, p := range h.prompts {
+		res, cmd := p.update(msg)
+		h.apply(p, res)
+		cmds = append(cmds, cmd)
+	}
 	return tea.Batch(cmds...)
 }
 
@@ -344,7 +370,7 @@ func sameID(a, b surface) bool {
 	return ok && ai.id() == bi.id()
 }
 
-// footerState is the plan the root draws, or stateReady; a prompt on the host holds the footer too.
+// footerState is always stateReady: every footer owner is on the host.
 func (m FSModel) footerState() agentState {
 	return m.state
 }
