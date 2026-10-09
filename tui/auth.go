@@ -338,10 +338,6 @@ func (s *signInSurface) rows(width int) []string {
 		b.WriteString(signInLink(s.device.VerificationUri, inner) + "\n\n")
 		para("Enter this code at the URL, then approve (c to copy)", plainStyle)
 		b.WriteString(indentLines(signInCodeStyle.Render(s.device.UserCode), "  ") + "\n")
-		if s.device.DeviceName != "" {
-			b.WriteString("\n")
-			para(`The page should name this device "`+s.device.DeviceName+`". If it doesn't, choose Deny.`, dimStyle)
-		}
 		b.WriteString("\n")
 	case s.browser != nil:
 		para("Browser didn't open? Use the URL below (c to copy)", plainStyle)

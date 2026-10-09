@@ -794,7 +794,7 @@ func authLogContext(ctx context.Context, w io.Writer) context.Context {
 }
 
 func (r *ClientRunner) finishReauthentication(ctx context.Context, subject string, err error) (string, error) {
-	if errors.Is(err, auth.ErrNoCredentialProvided) {
+	if errors.Is(err, auth.ErrNoCredentialProvided) || errors.Is(err, auth.ErrSignInCancelled) {
 		return "Re-authentication cancelled.", nil
 	}
 	if err != nil {

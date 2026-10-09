@@ -651,12 +651,14 @@ func TestClientRunnerReauthCancelled(t *testing.T) {
 	id := rig.newSession(t)
 	runner := rig.runner(t, id)
 
-	msg, err := runner.finishReauthentication(t.Context(), "", auth.ErrNoCredentialProvided)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if msg != "Re-authentication cancelled." {
-		t.Fatalf("unexpected cancellation message: %q", msg)
+	for _, cancelled := range []error{auth.ErrNoCredentialProvided, auth.ErrSignInCancelled} {
+		msg, err := runner.finishReauthentication(t.Context(), "", cancelled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if msg != "Re-authentication cancelled." {
+			t.Fatalf("unexpected cancellation message for %v: %q", cancelled, msg)
+		}
 	}
 }
 

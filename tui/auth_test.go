@@ -242,12 +242,12 @@ func TestFSAuthShowsAndCopiesTheDeviceCode(t *testing.T) {
 	copied := stubClipboard(t)
 	agent := &stubAgent{
 		signInLines:  []string{"Could not open a browser, so signing in with a code instead."},
-		signInDevice: &auth.DeviceCodePrompt{Host: "platform.test", VerificationUri: "https://platform.test/device", UserCode: "BCDF-GHJK", DeviceName: "build-box"},
+		signInDevice: &auth.DeviceCodePrompt{Host: "platform.test", VerificationUri: "https://platform.test/device", UserCode: "BCDF-GHJK"},
 	}
 	m, s := openWaitingSignIn(t, agent, 80)
 
 	shown := panelText(s, 80)
-	for _, want := range []string{"Sign in to platform.test", "https://platform.test/device", "Enter this code at the URL, then approve", "BCDF-GHJK", `"build-box"`, "Could not open a browser", "c to copy code · u to copy URL"} {
+	for _, want := range []string{"Sign in to platform.test", "https://platform.test/device", "Enter this code at the URL, then approve", "BCDF-GHJK", "Could not open a browser", "c to copy code · u to copy URL"} {
 		if !strings.Contains(shown, want) {
 			t.Errorf("panel is missing %q:\n%s", want, shown)
 		}
