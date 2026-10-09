@@ -79,10 +79,7 @@ func (m FSModel) footerView() (string, int) {
 	var b strings.Builder
 	inputTop := -1
 
-	switch m.state {
-	case stateAskUser:
-		b.WriteString(m.fsAskModalView())
-	case statePlanApprove:
+	if m.state == statePlanApprove {
 		b.WriteString(m.plan.view(m.width, m.height))
 	}
 
@@ -234,34 +231,6 @@ func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, e
 		b.WriteString("\n" + dimStyle.Render("  "+c.hint) + "\n")
 	}
 	return b.String()
-}
-
-func (m FSModel) fsAskModalView() string {
-	return renderAskPrompt(m.askHeader, m.askQuestion, m.askOptions, m.askMultiSelect, m.askPicker.cursor, m.askSelected, &m.askAnswerRow, m.askHint(), m.width)
-}
-
-func (m FSModel) askHint() string {
-	switch {
-	case len(m.askOptions) == 0:
-		return "enter submit · esc interrupt"
-	case m.askTypedRow() != nil:
-		return "↑/↓ move · enter submit · esc interrupt"
-	case m.askMultiSelect:
-		return "↑/↓ move · space toggle · enter confirm · esc interrupt"
-	default:
-		return "↑/↓ move · enter select · esc interrupt"
-	}
-}
-
-// askFirstRowY tracks renderAskPrompt: a rule, three blanks, and the wrapped header and question.
-func (m FSModel) askFirstRowY() int {
-	header := m.askHeader
-	if header == "" {
-		header = "Question"
-	}
-	hHeader := lipgloss.Height(wrapPanelText(header, m.width, 0))
-	hQuestion := lipgloss.Height(wrapPanelText(m.askQuestion, m.width, 0))
-	return m.vp.Height() + 4 + hHeader + hQuestion
 }
 
 func (m FSModel) searchBarView() string {

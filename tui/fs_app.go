@@ -80,19 +80,6 @@ type FSModel struct {
 	pendingPrompt promptSpec
 	pendingImages []ImageAttachment
 
-	askQuestion    string
-	askHeader      string
-	askOptions     []AskOption
-	askMultiSelect bool
-	askPicker      picker
-	askSelected    map[int]bool
-	askAnswerRow   typedRow // "Write my own answer…", or the only row of a question with no options
-	askResponseCh  chan<- AskAnswer
-	askDone        <-chan struct{}
-	askSession     string // session that asked; the viewed window may be another agent's
-	// pendingAsk waits for the dialog on screen; taking its footer would orphan it.
-	pendingAsk *AskUserRequestMsg
-
 	plan planReview
 	// pendingPlan holds an approval that arrived while a dialog owned the footer.
 	pendingPlan *PlanRequestMsg
@@ -336,15 +323,10 @@ func (m FSModel) composerActive() bool {
 	return m.host.owner() == nil && m.footerFree() && m.cur().phase() != phaseShell
 }
 
-// promptRow is the typed row under the shown prompt's cursor, or nil.
+// promptRow is the typed row under the plan review's cursor, or nil.
 func (m *FSModel) promptRow() *typedRow {
-	switch m.state {
-	case statePlanApprove:
-		if m.plan.onFeedbackRow() {
-			return &m.plan.feedback
-		}
-	case stateAskUser:
-		return m.askTypedRow()
+	if m.state == statePlanApprove && m.plan.onFeedbackRow() {
+		return &m.plan.feedback
 	}
 	return nil
 }
@@ -537,8 +519,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.rebuild()
 				}
 			}
-			if (m.pendingAsk != nil || m.pendingPlan != nil) && m.confirmTakeoverSafe() {
-				// A question or plan deferred behind a modal replays now; its requester is still blocked.
+			if m.pendingPlan != nil && m.confirmTakeoverSafe() {
+				// A plan deferred behind a modal replays now; its requester is still blocked.
 				model, show := m.nextConfirm()
 				return model, tea.Batch(cmd, show)
 			}
@@ -1178,14 +1160,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.resumeSelected(info)
 
 	case AskUserRequestMsg:
-		// Taking a prompt's or surface's footer would orphan its channel (wedging prompts) or let
-		// its async result clobber the question, so defer; the spinner tick replays it.
-		if !m.confirmTakeoverSafe() {
-			m.pendingAsk = &msg
-			return m, watchApproval(msg.Done)
-		}
-		model, cmd := m.showAsk(msg)
-		return model, tea.Batch(cmd, watchApproval(msg.Done))
+		m.host.enqueue(newAskPrompt(msg))
+		return m, watchApproval(msg.Done)
 
 	case initialPromptMsg:
 		prompt := m.initialPrompt
@@ -1295,6 +1271,14 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		return m.nextConfirm()
 
+	case askAnsweredMsg:
+		// On the asker: the root can ask over a child, whose transcript reseeds from history.
+		root := m.sessions[0]
+		root.items = append(root.items, &askAnswerItem{question: msg.question, answer: msg.answer})
+		m.restoreTurnView()
+		m.rebuild()
+		return m.nextConfirm()
+
 	case stopPromptOwnerMsg:
 		return m.stopPromptOwner(msg.session)
 
@@ -1329,12 +1313,9 @@ func (m FSModel) approvalResolvedElsewhere(done <-chan struct{}) (tea.Model, tea
 		// It never showed, so the stream it rode in on still waits on it.
 		return m, m.rearmPromptPump(p)
 	case p != nil:
-		// The prompt on screen closes like a question or plan below.
-	case m.state == stateAskUser && m.askDone == done:
-		if s := m.session(m.askSession); s != nil {
-			owner = s
+		if _, ok := p.(notesToRoot); ok {
+			owner = m.sessions[0]
 		}
-		m.resetAsk()
 	case m.state == statePlanApprove && m.plan.done == done:
 		m.plan = planReview{}
 		owner = m.session(rootSessionID)
@@ -1375,7 +1356,7 @@ func (m FSModel) newConfirm(msg ConfirmRequestMsg) *confirmPrompt {
 }
 
 // showPrompt puts the head prompt on screen once nothing holds the footer: an open surface, a
-// question or plan the root draws, or the viewed `!`, which keeps the screen until it ends.
+// plan the root draws, or the viewed `!`, which keeps the screen until it ends.
 func (m *FSModel) showPrompt() tea.Cmd {
 	dropped := m.dropResolvedPrompts()
 	p := m.host.waitingPrompt()
@@ -1565,7 +1546,7 @@ func (m FSModel) confirmTakeoverSafe() bool {
 	return m.footerFree() && m.cur().phase() != phaseShell
 }
 
-// nextConfirm leaves a queued prompt to showPrompt, then shows a deferred question or plan.
+// nextConfirm leaves a queued prompt to showPrompt, then shows a deferred plan.
 func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
 	dropped := m.dropResolvedPrompts()
 	if m.host.prompting() {
@@ -1574,10 +1555,6 @@ func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
 	var next tea.Model
 	var cmd tea.Cmd
 	switch {
-	case m.pendingAsk != nil:
-		ask := *m.pendingAsk
-		m.pendingAsk = nil
-		next, cmd = m.showAsk(ask)
 	case m.pendingPlan != nil:
 		plan := *m.pendingPlan
 		m.pendingPlan = nil
@@ -1589,32 +1566,7 @@ func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
 	return next, tea.Batch(dropped, cmd)
 }
 
-// showAsk takes the footer for a question from the root turn.
-func (m FSModel) showAsk(msg AskUserRequestMsg) (tea.Model, tea.Cmd) {
-	m.resetAsk()
-	if alreadyResolved(msg.Done) {
-		msg.Response <- AskAnswer{}
-		return m.nextConfirm()
-	}
-	// A transcript search left open would silently swallow the prompt's keys.
-	m.closeSearch()
-	// Leave the agent list so ↑/↓/enter drive the question, not the switcher.
-	m.inAgentList = false
-	m.state = stateAskUser
-	m.askSession = rootSessionID
-	m.askQuestion = msg.Question
-	m.askHeader = msg.Header
-	m.askOptions = msg.Options
-	m.askMultiSelect = msg.MultiSelect
-	m.askResponseCh = msg.Response
-	m.askDone = msg.Done
-	m.askSelected = map[int]bool{}
-	m.askAnswerRow = newAskAnswerRow(len(msg.Options))
-	m.askPicker.setRows(askRows(len(msg.Options)), func(int) string { return "" })
-	return m, nil
-}
-
-// dropPrompts denies the prompts drop picks, on screen or waiting, as their requesters are stopped.
+// dropPrompts cancels the prompts drop picks, on screen or waiting, as their requesters are stopped.
 func (m *FSModel) dropPrompts(drop func(prompt) bool) {
 	gone, shown := m.host.dismissWhere(drop)
 	for _, p := range gone {
@@ -2119,8 +2071,8 @@ func (m FSModel) transcriptFrozen() bool {
 		return m.cur().phase() == phaseIdle
 	}
 	switch m.footerState() {
-	// The live turn and the agent's prompts keep the pin so recent output stays in view.
-	case stateReady, stateAskUser:
+	// The live turn keeps the pin so recent output stays in view.
+	case stateReady:
 		return false
 	default:
 		return true
@@ -2154,8 +2106,7 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	s.interruptTool()
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
-		// Deferred prompts died with the root turn's context; nextConfirm must not revive them.
-		m.pendingAsk = nil
+		// A deferred plan died with the root turn's context; nextConfirm must not revive it.
 		m.pendingPlan = nil
 	}
 	m.state = stateReady

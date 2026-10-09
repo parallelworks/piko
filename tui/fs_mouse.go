@@ -76,7 +76,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	}
 	mode := tea.MouseModeNone
 	switch m.footerState() {
-	case stateReady, stateAskUser:
+	case stateReady:
 		mode = tea.MouseModeAllMotion
 	case statePlanApprove:
 		// With no mouse mode the terminal turns the plan pane's wheel into arrow keys that move its cursor.
@@ -92,7 +92,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 // isPickerState states give the mouse to an overlay picker, not the transcript's drag-select.
 func isPickerState(state agentState) bool {
 	switch state {
-	case stateAskUser, statePlanApprove:
+	case statePlanApprove:
 		return true
 	default:
 		return false
@@ -103,8 +103,6 @@ func isPickerState(state agentState) bool {
 func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(y int) (int, bool), confirm func() (tea.Model, tea.Cmd), ok bool) {
 	// Closures, not method values, which would bind a copy before the click moves the cursor.
 	switch m.state {
-	case stateAskUser:
-		return &m.askPicker, len(m.askPicker.rows), m.askRowAtY, func() (tea.Model, tea.Cmd) { return m.handleAskKey(tea.KeyPressMsg{Code: tea.KeyEnter}) }, true
 	case statePlanApprove:
 		// A click must not approve the plan while an editor is still changing it.
 		if m.plan.editing {
@@ -137,33 +135,6 @@ func (m *FSModel) wheelTranscript(button tea.MouseButton) {
 		m.vp.ScrollDown(wheelStep)
 		m.follow = m.vp.AtBottom()
 	}
-}
-
-// askRowAtY must mirror renderAskPrompt's line layout.
-func (m FSModel) askRowAtY(y int) (int, bool) {
-	line := m.askFirstRowY()
-	hit := func(h int) bool { return y >= line && y < line+h }
-	for i, opt := range m.askOptions {
-		h := askOptionHeight(opt.Label, opt.Description, m.width, askIndent(i, m.askMultiSelect))
-		if hit(h) {
-			return i, true
-		}
-		line += h
-	}
-	otherIdx := len(m.askOptions)
-	hOther := m.askAnswerRow.height(m.askPicker.cursor == otherIdx)
-	if hit(hOther) {
-		return otherIdx, true
-	}
-	if otherIdx == 0 {
-		return 0, false // a question with no options has no chat row
-	}
-	line += hOther
-	line++ // the rule before the chat option
-	if hit(askOptionHeight(askChatLabel, "", m.width, askIndent(otherIdx+1, false))) {
-		return otherIdx + 1, true
-	}
-	return 0, false
 }
 
 func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {

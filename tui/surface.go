@@ -77,6 +77,9 @@ type paster interface {
 	paste(text string) (surfaceResult, tea.Cmd)
 }
 
+// notesToRoot prompts belong to the root's turn wherever they show, so their notes go to its transcript.
+type notesToRoot interface{ notesToRoot() }
+
 // prompt is a surface the agent raises; its requester waits until it is answered.
 type prompt interface {
 	surface
@@ -84,7 +87,7 @@ type prompt interface {
 	session() string                    // the session that asked, which takes the prompt with it when stopped
 	chain() string                      // the session whose event stream it rode in on; "" when out of band
 	answerKey(msg tea.KeyPressMsg) bool // a key that answers, which the key grace holds back
-	cancel()                            // answers no for a prompt dismissed undecided
+	cancel()                            // runs when it goes with its session, undecided
 }
 
 // promptsWaitingMsg tells the prompt on screen how many queue behind it.
@@ -341,7 +344,7 @@ func sameID(a, b surface) bool {
 	return ok && ai.id() == bi.id()
 }
 
-// footerState is the question or plan the root draws, or stateReady; a prompt on the host holds the footer too.
+// footerState is the plan the root draws, or stateReady; a prompt on the host holds the footer too.
 func (m FSModel) footerState() agentState {
 	return m.state
 }

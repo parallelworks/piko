@@ -55,10 +55,6 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.footerFree() && m.cur().phase() == phaseShell {
 			return m.interruptShell()
 		}
-		// A question belongs to a running turn: stop it, not the session.
-		if m.state == stateAskUser {
-			return m.cancelAsk()
-		}
 		if m.state == statePlanApprove {
 			// The plan prompt belongs to the root's turn: stop that turn, not the session,
 			// and not the child whose window it was answered over.
@@ -89,11 +85,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 
-	switch m.state {
-	case statePlanApprove:
+	if m.state == statePlanApprove {
 		return m.handlePlanKey(msg)
-	case stateAskUser:
-		return m.handleAskKey(msg)
 	}
 
 	if m.paletteActive() {
@@ -506,8 +499,7 @@ func (m *FSModel) stopSession(idx int) {
 	s.endShell()
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
-		m.pendingAsk = nil // a question deferred behind a dialog belongs to this root turn
-		m.pendingPlan = nil
+		m.pendingPlan = nil // a plan deferred behind a dialog belongs to this root turn
 	} else {
 		// A child's initial task cancels apart from a user-prompted turn, so stop it regardless.
 		m.sessions[0].agent.StopSubagent(s.id)
@@ -555,9 +547,9 @@ func (m *FSModel) dismissSession(idx int) {
 // stopAllSessions takes stopChildren=false on resume, whose rehydrated children must survive.
 func (m *FSModel) stopAllSessions(stopChildren bool) {
 	m.dropPrompts(func(prompt) bool { return true })
-	// The root turn owning any deferred question or plan is being stopped.
-	m.pendingAsk, m.pendingPlan = nil, nil
-	// A question or plan on screen leaves on its resolved event; resetting the footer here wedges later prompts.
+	// The root turn owning any deferred plan is being stopped.
+	m.pendingPlan = nil
+	// A plan on screen leaves on its resolved event; resetting the footer here wedges later prompts.
 	if m.footerFree() && m.host.owner() == nil {
 		m.textarea.Focus()
 	}
@@ -718,95 +710,6 @@ func (m *FSModel) restoreTurnView() {
 	// A modal answered from the switcher leaves a blurred composer dropping keys.
 	m.textarea.Focus()
 	m.state = stateReady
-}
-
-func (m FSModel) handleAskKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.pageTranscript(msg.String()) {
-		return m, nil
-	}
-
-	if row := m.askTypedRow(); row != nil {
-		switch key := msg.String(); {
-		case key == "enter":
-			// An empty row is an answer still being written.
-			text := row.value()
-			if text == "" {
-				return m, nil
-			}
-			m.submitAsk(AskAnswer{Text: text})
-			m.rebuild()
-			return m.nextConfirm()
-		case !row.navKey(key):
-			return m, row.update(msg)
-		}
-	}
-
-	switch ev, answer := applyAskListKey(msg.String(), m.askOptions, m.askMultiSelect, &m.askPicker.cursor, m.askSelected); ev {
-	case askSubmit:
-		m.submitAsk(answer)
-		m.rebuild()
-		return m.nextConfirm()
-	case askCancel:
-		return m.cancelAsk()
-	}
-	return m, nil
-}
-
-// askTypedRow is the typed row under the question's cursor, or nil on an option.
-func (m *FSModel) askTypedRow() *typedRow {
-	if m.askPicker.cursor == len(m.askOptions) {
-		return &m.askAnswerRow
-	}
-	return nil
-}
-
-// cancelAsk interrupts the turn, since answering "dismissed" invites the model to re-ask at once.
-func (m FSModel) cancelAsk() (tea.Model, tea.Cmd) {
-	owner := m.askSession
-	m.resetAsk()
-	if owner == "" || owner == m.activeID() {
-		return m.interruptTurn()
-	}
-	// Stop the asking session, not the viewed one, or its parked ask callback stays wedged forever.
-	for i, s := range m.sessions {
-		if s.id == owner {
-			m.stopSession(i)
-			break
-		}
-	}
-	m.restoreTurnView()
-	m.rebuild()
-	return m.nextConfirm()
-}
-
-func (m *FSModel) submitAsk(answer AskAnswer) {
-	if m.askResponseCh != nil {
-		m.askResponseCh <- answer
-		m.askResponseCh = nil
-	}
-	question := m.askQuestion
-	// Record on the asker: the root can ask over a child, whose transcript reseeds from history.
-	owner := m.session(m.askSession)
-	if owner == nil {
-		owner = m.cur()
-	}
-	m.resetAsk()
-	m.restoreTurnView()
-	text := answer.Text
-	if answer.Chat {
-		text = askChatLabel
-	}
-	owner.items = append(owner.items, &askAnswerItem{question: question, answer: text})
-}
-
-func (m *FSModel) resetAsk() {
-	m.askResponseCh = nil
-	m.askDone = nil
-	m.askSession = ""
-	m.askOptions = nil
-	m.askSelected = nil
-	m.askPicker = picker{}
-	m.askAnswerRow = typedRow{}
 }
 
 // openSurface gives a surface the footer, taking it from the composer and the agent list.

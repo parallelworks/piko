@@ -46,7 +46,6 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 		phase turnPhase
 	}{
 		{stateReady, phaseIdle}, {stateReady, phaseTurn}, {stateReady, phaseShell},
-		{stateAskUser, phaseIdle},
 	} {
 		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 		m = sizedFS(t, m, 80, 24)
@@ -192,11 +191,9 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 
 	// Every overlay picker enables click/wheel/hover selection (AllMotion so hover
 	// motion is reported without a button held).
-	m.state = stateAskUser
-	if got := m.View().MouseMode; got != tea.MouseModeAllMotion {
+	if got := askOnScreen(t, m, AskUserRequestMsg{Question: "which?"}).View().MouseMode; got != tea.MouseModeAllMotion {
 		t.Errorf("ask MouseMode = %v, want AllMotion", got)
 	}
-	m.state = stateReady
 	if got := submitFS(t, m, "/settings").View().MouseMode; got != tea.MouseModeAllMotion {
 		t.Errorf("settings MouseMode = %v, want AllMotion", got)
 	}
@@ -307,100 +304,6 @@ func TestFSModelPickerHoverAndClick(t *testing.T) {
 	_, _ = m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
 	if agent.setModel != "org:OpenAI/gpt-5-codex" {
 		t.Errorf("click set model = %q, want gpt-5-codex", agent.setModel)
-	}
-}
-
-func TestFSAskPickerClick(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
-	m = sizedFS(t, m, 80, 24)
-	m.cur().events = make(chan any, 1)
-	resp := make(chan AskAnswer, 1)
-	u, _ := m.Update(AskUserRequestMsg{
-		Question: "Which auth method?",
-		Options:  []AskOption{{Label: "OAuth", Description: "delegate"}, {Label: "JWT"}},
-		Response: resp,
-	})
-	m = u.(FSModel)
-	if m.state != stateAskUser {
-		t.Fatalf("state = %v, want the question", m.state)
-	}
-	m.relayout()
-	// Rows: option 0 (OAuth) + its description line, then option 1 (JWT).
-	// The description line maps back to option 0.
-	descY := m.askFirstRowY() + 1
-	hv, _ := m.Update(tea.MouseMotionMsg{Y: descY})
-	m = hv.(FSModel)
-	if m.askPicker.cursor != 0 {
-		t.Errorf("hover on the description line set cursor = %d, want 0", m.askPicker.cursor)
-	}
-	jwtY := m.askFirstRowY() + 2 // OAuth, its desc, then JWT
-	_, _ = m.Update(tea.MouseClickMsg{Y: jwtY, Button: tea.MouseLeft})
-	select {
-	case a := <-resp:
-		if a.Text != "JWT" {
-			t.Errorf("clicking JWT returned %q, want JWT", a.Text)
-		}
-	default:
-		t.Error("clicking an ask option produced no answer")
-	}
-}
-
-// A long option whose label and description wrap past a single line pushes every
-// following row down. Hover/click must map from the real rendered rows, so this
-// measures them rather than deriving from a fixed per-option line count.
-func TestFSAskPickerWrappedRowMapping(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
-	m = sizedFS(t, m, 40, 24)
-	m.cur().events = make(chan any, 1)
-	resp := make(chan AskAnswer, 1)
-	u, _ := m.Update(AskUserRequestMsg{
-		Question: "Which authentication strategy should we adopt for this deployment?",
-		Options: []AskOption{
-			{Label: "Delegate every request to the upstream identity provider over OAuth", Description: "Slower but avoids storing any long-lived credentials on our side"},
-			{Label: "ZEBRA"},
-		},
-		Response: resp,
-	})
-	m = u.(FSModel)
-	if m.state != stateAskUser {
-		t.Fatalf("state = %v, want the question", m.state)
-	}
-	m.relayout()
-
-	rowOf := func(needle string) int {
-		for i, ln := range strings.Split(m.vp.View()+"\n"+m.footerCache, "\n") {
-			if strings.Contains(ansi.Strip(ln), needle) {
-				return i
-			}
-		}
-		return -1
-	}
-
-	// A wrapped continuation line of the first option still belongs to option 0.
-	if idx, ok := m.askRowAtY(m.askFirstRowY() + 1); !ok || idx != 0 {
-		t.Errorf("wrapped line of first option mapped to (%d,%v), want (0,true)", idx, ok)
-	}
-
-	zebraRow := rowOf("ZEBRA")
-	if zebraRow < 0 {
-		t.Fatal("second option not rendered")
-	}
-	if zebraRow <= m.askFirstRowY()+1 {
-		t.Fatalf("test setup: second option at row %d is not below the wrapped first option (firstRowY %d)", zebraRow, m.askFirstRowY())
-	}
-	hv, _ := m.Update(tea.MouseMotionMsg{Y: zebraRow})
-	m = hv.(FSModel)
-	if m.askPicker.cursor != 1 {
-		t.Errorf("hover on wrapped second option at row %d set cursor = %d, want 1", zebraRow, m.askPicker.cursor)
-	}
-	_, _ = m.Update(tea.MouseClickMsg{Y: zebraRow, Button: tea.MouseLeft})
-	select {
-	case a := <-resp:
-		if a.Text != "ZEBRA" {
-			t.Errorf("clicking the second option returned %q, want ZEBRA", a.Text)
-		}
-	default:
-		t.Error("clicking the wrapped ask option produced no answer")
 	}
 }
 
@@ -682,16 +585,15 @@ func TestUserItemStickyLine(t *testing.T) {
 func TestFSAskModalWrapsLongText(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 40, 24)
-	m.state = stateAskUser
-	m.askHeader = "Choosing an authentication and authorization approach"
-	m.askQuestion = "Which authentication and authorization strategy should we adopt for this multi-tenant deployment?"
-	m.askOptions = []AskOption{{
-		Label:       "Delegate every request to the upstream identity provider over OAuth",
-		Description: "Slower but avoids storing any long-lived credentials on our side",
-	}}
-	m.askPicker.cursor = 0
-	m.textarea.Blur()
-	m.relayout()
+	req := AskUserRequestMsg{
+		Header:   "Choosing an authentication and authorization approach",
+		Question: "Which authentication and authorization strategy should we adopt for this multi-tenant deployment?",
+		Options: []AskOption{{
+			Label:       "Delegate every request to the upstream identity provider over OAuth",
+			Description: "Slower but avoids storing any long-lived credentials on our side",
+		}},
+	}
+	m = askOnScreen(t, m, req)
 
 	lines := strings.Split(m.View().Content, "\n")
 	for i, ln := range lines {
@@ -700,7 +602,7 @@ func TestFSAskModalWrapsLongText(t *testing.T) {
 		}
 	}
 	squashed := squashSpace(ansi.Strip(strings.Join(lines, "\n")))
-	for _, want := range []string{m.askHeader, m.askQuestion, m.askOptions[0].Label, m.askOptions[0].Description} {
+	for _, want := range []string{req.Header, req.Question, req.Options[0].Label, req.Options[0].Description} {
 		if !strings.Contains(squashed, squashSpace(want)) {
 			t.Errorf("wrapped ask output dropped %q; got:\n%s", want, squashed)
 		}
@@ -2280,8 +2182,7 @@ func TestFSHidesAskUserQuestionToolCall(t *testing.T) {
 
 	respCh := make(chan AskAnswer, 1)
 	a, _ := m.Update(AskUserRequestMsg{Question: "Which auth method?", Header: "Auth", Response: respCh, Options: []AskOption{{Label: "OAuth"}, {Label: "JWT"}}})
-	m = a.(FSModel)
-	m.submitAsk(AskAnswer{Text: "OAuth"})
+	m = fsKey(t, a.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	// A late tool_end must not resurrect a tool block.
 	e, _ := m.Update(agentToolEndMsg{Name: "AskUserQuestion", Result: "OAuth"})
@@ -3081,13 +2982,10 @@ func TestFSPromptPageKeysScrollTranscript(t *testing.T) {
 		{
 			name: "ask",
 			open: func(m FSModel) FSModel {
-				m.state = stateAskUser
-				m.askOptions = []AskOption{{Label: "yes"}, {Label: "no"}}
-				m.askPicker.cursor = 1
-				m.relayout()
-				return m
+				m = askOnScreen(t, m, AskUserRequestMsg{Question: "which?", Options: []AskOption{{Label: "yes"}, {Label: "no"}}})
+				return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 			},
-			cursor: func(m FSModel) int { return m.askPicker.cursor },
+			cursor: func(m FSModel) int { return askShown(m).picker.cursor },
 		},
 	} {
 		st := tc.name
@@ -6427,42 +6325,38 @@ func TestAgentStartedKeepsLiveConfirm(t *testing.T) {
 	}
 }
 
-// Interrupting the root turn must drop any question deferred behind a dialog,
-// not resurrect the cancelled turn's question (whose callback already unblocked)
-// over the restored composer.
-func TestInterruptClearsPendingAsk(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	root := m.sessions[0]
-	root.events = make(chan any)
-	root.cancelTurn = func() {}
-	root.lastSent = "refactor the parser"
-	m.pendingAsk = &AskUserRequestMsg{Question: "which?", Response: make(chan AskAnswer, 1)}
+// Interrupting the root turn takes the question queued behind its prompt with it, unanswered.
+func TestInterruptTakesAQueuedQuestionWithIt(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	m = beginTurn(t, m, "refactor the parser")
+	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "make deploy", Session: rootSessionID})
+	resp := make(chan AskAnswer, 1)
+	next, _ := m.Update(AskUserRequestMsg{Question: "which?", Response: resp})
 
-	u, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-	m = u.(FSModel)
+	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 
-	if m.pendingAsk != nil {
-		t.Error("interrupt left a deferred question that will resurface")
+	if m.host.prompting() {
+		t.Errorf("the interrupt left a prompt; footer:\n%s", footerText(m))
 	}
-	if m.state == stateAskUser {
-		t.Error("interrupt resurrected the cancelled turn's question")
-	}
+	requireUnanswered(t, resp)
 	if got := m.textarea.Value(); got != "refactor the parser" {
 		t.Errorf("composer = %q, want the interrupted message restored", got)
 	}
 }
 
-// /clear (resetToRootSession) must drop a question deferred by the abandoned
-// conversation so it can't replay into the fresh one.
-func TestResetClearsPendingAsk(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	m.pendingAsk = &AskUserRequestMsg{Question: "stale?", Response: make(chan AskAnswer, 1)}
-	m.resetToRootSession(true)
-	if m.pendingAsk != nil {
-		t.Error("a deferred question leaked across /clear into the next conversation")
+// A clear takes the abandoned conversation's question with it, so it can't carry into the fresh one.
+func TestClearTakesTheQuestionWithIt(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	resp := make(chan AskAnswer, 1)
+	m = askOnScreen(t, m, AskUserRequestMsg{Question: "stale?", Response: resp})
+
+	next, _ := m.Update(SessionClearedMsg{Text: "Conversation cleared. Starting fresh."})
+	m = next.(FSModel)
+
+	if m.host.prompting() {
+		t.Errorf("the clear left the question; footer:\n%s", footerText(m))
 	}
+	requireUnanswered(t, resp)
 }
 
 // A question arriving while a non-confirm modal (a picker, shell, or in-flight

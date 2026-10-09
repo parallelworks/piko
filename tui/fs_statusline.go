@@ -202,8 +202,6 @@ func (m FSModel) statusHint() string {
 		case empty:
 			return shortcutHint
 		}
-	case stateAskUser:
-		return "" // the key hint renders under the prompt, not in the status line
 	}
 	return ""
 }

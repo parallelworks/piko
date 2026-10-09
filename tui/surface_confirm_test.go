@@ -282,21 +282,6 @@ func TestFSRequestMovesItsTurnStreamOn(t *testing.T) {
 	}
 }
 
-// Permission requests waiting in the queue go before a question deferred behind them.
-func TestFSQueuedConfirmsShowBeforeADeferredQuestion(t *testing.T) {
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
-	m = beginTurn(t, m, "deploy it")
-	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "make deploy", Session: rootSessionID})
-	next, _ := m.Update(ConfirmRequestMsg{Command: "go vet ./...", Agent: "audit", Session: "task-1", Result: make(chan ConfirmResult, 1)})
-	next, _ = next.(FSModel).Update(AskUserRequestMsg{Question: "which?", Response: make(chan AskAnswer, 1)})
-	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter})
-	requireConfirm(t, m, "go vet ./...")
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !strings.Contains(footerText(m), "which?") {
-		t.Fatalf("the question did not follow the last request; footer:\n%s", footerText(m))
-	}
-}
-
 // ctrl+c reaches the prompt, not the exit, so an exit armed just before it appeared isn't offered.
 func TestFSPromptHidesAnExitArmedBeforeIt(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
@@ -310,8 +295,7 @@ func TestFSPromptHidesAnExitArmedBeforeIt(t *testing.T) {
 	}
 }
 
-// A waiting request answered elsewhere, its resolution not yet in, doesn't hold back what follows
-// the prompt on screen: answering that one shows the question deferred behind both at once.
+// A waiting request answered elsewhere, its resolution not yet in, doesn't hold back the question behind it.
 func TestFSRequestAnsweredElsewhereBeforeItsTurnHoldsNothingBack(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
 	m = beginTurn(t, m, "deploy it")
@@ -325,7 +309,7 @@ func TestFSRequestAnsweredElsewhereBeforeItsTurnHoldsNothingBack(t *testing.T) {
 	if !strings.Contains(footerText(m), "which?") {
 		t.Fatalf("the question waited behind a request already answered elsewhere; footer:\n%s", footerText(m))
 	}
-	if m.host.prompting() {
+	if m = answerFS(t, m, "the first one"); m.host.prompting() {
 		t.Error("the request answered elsewhere is still queued")
 	}
 	if len(result) != 0 {

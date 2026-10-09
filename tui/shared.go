@@ -68,7 +68,6 @@ type agentState int
 
 const (
 	stateReady agentState = iota
-	stateAskUser
 	statePlanApprove
 )
 

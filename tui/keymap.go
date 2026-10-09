@@ -277,3 +277,28 @@ var confirmKeys = confirmKeyMap{
 func (k confirmKeyMap) all() []key.Binding {
 	return []key.Binding{k.up, k.down, k.choose, k.deny, k.page}
 }
+
+// askKeyMap holds the question's keys; on its typed row digits, j, k and space type instead.
+type askKeyMap struct {
+	up     key.Binding
+	down   key.Binding
+	toggle key.Binding
+	pick   key.Binding
+	choose key.Binding
+	cancel key.Binding
+	page   key.Binding
+}
+
+var askKeys = askKeyMap{
+	up:     key.NewBinding(key.WithKeys("up", "k")),
+	down:   key.NewBinding(key.WithKeys("down", "j")),
+	toggle: key.NewBinding(key.WithKeys("space", " ")),
+	pick:   key.NewBinding(key.WithKeys("1", "2", "3", "4", "5", "6", "7", "8", "9")),
+	choose: key.NewBinding(key.WithKeys("enter")),
+	cancel: key.NewBinding(key.WithKeys("esc")),
+	page:   key.NewBinding(key.WithKeys("pgup", "pgdown")),
+}
+
+func (k askKeyMap) all() []key.Binding {
+	return []key.Binding{k.up, k.down, k.toggle, k.pick, k.choose, k.cancel, k.page}
+}
