@@ -1892,6 +1892,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 				if msg := ApiErrorMessage(result.Err); msg != "" {
 					return "", errors.New(msg)
 				}
+				if signInErr, ok := errors.AsType[*auth.SignInError](result.Err); ok {
+					return "", signInErr.Err
+				}
 				return "", fmt.Errorf("stream error: %w", result.Err)
 			}
 		}
