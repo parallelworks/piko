@@ -90,10 +90,6 @@ type FSModel struct {
 	askResponseCh  chan<- AskAnswer
 	askDone        <-chan struct{}
 	askSession     string // session that asked; the viewed window may be another agent's
-	confirm        activeConfirm
-	confirmPicker  picker
-	// confirmQueue shows requests FIFO, so an answer never resolves one the user didn't see.
-	confirmQueue []ConfirmRequestMsg
 	// pendingAsk waits for the dialog on screen; taking its footer would orphan it.
 	pendingAsk *AskUserRequestMsg
 
@@ -277,6 +273,7 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return next, cmd
 	}
+	cmd = tea.Batch(cmd, fm.showPrompt())
 	// A surface or modal eats a drag's release; left set, the next hover grows a phantom selection.
 	if fm.host.owner() != nil || !fm.footerFree() {
 		fm.selecting = false
@@ -348,10 +345,6 @@ func (m *FSModel) promptRow() *typedRow {
 		}
 	case stateAskUser:
 		return m.askTypedRow()
-	case stateConfirm:
-		if m.confirmRows()[m.confirmPicker.cursor] == confirmFeedback {
-			return &m.confirm.feedback
-		}
 	}
 	return nil
 }
@@ -401,11 +394,18 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.PasteMsg:
-		// The composer isn't focused under a surface, so a paste has nowhere to go.
+		path, image := imagePasteMarkerPath(msg.Content)
+		// The composer isn't focused under a surface, so only a surface that takes text gets a paste.
 		if m.host.owner() != nil {
+			if image {
+				return m, nil
+			}
+			if res, cmd, took := m.host.paste(msg.Content); took {
+				return m.applySurfaceResult(res, cmd)
+			}
 			return m, nil
 		}
-		if path, ok := imagePasteMarkerPath(msg.Content); ok {
+		if image {
 			if m.composerActive() {
 				if err := m.attachImageFile(path); err != nil {
 					m.addNotice("Could not attach image: "+err.Error(), errorStyle)
@@ -420,16 +420,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// A paste on a prompt belongs to its typed row, not the composer behind the prompt.
 		if row := m.promptRow(); row != nil {
 			return m, row.update(msg)
-		}
-		// The rule row is a live field too, so a pasted rule goes there, never to the composer behind the dialog.
-		if m.state == stateConfirm {
-			if !m.onRuleRow() {
-				return m, nil
-			}
-			var cmd tea.Cmd
-			m.confirm.rules, cmd = m.confirm.rules.Update(msg)
-			m.confirm.ruleErr = ""
-			return m, cmd
 		}
 		if !m.composerActive() {
 			return m, nil
@@ -547,8 +537,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.rebuild()
 				}
 			}
-			if m.confirm.ch == nil && (len(m.confirmQueue) > 0 || m.pendingAsk != nil || m.pendingPlan != nil) && m.confirmTakeoverSafe() {
-				// A request queued behind a modal replays now; its requester is still blocked.
+			if (m.pendingAsk != nil || m.pendingPlan != nil) && m.confirmTakeoverSafe() {
+				// A question or plan deferred behind a modal replays now; its requester is still blocked.
 				model, show := m.nextConfirm()
 				return model, tea.Batch(cmd, show)
 			}
@@ -850,7 +840,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		modalUp := agentModalOpen(m.footerState())
+		modalUp := !m.footerFree()
 		if m.footerFree() && m.cur().phase() == phaseIdle {
 			m.textarea.Focus()
 		}
@@ -1188,9 +1178,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.resumeSelected(info)
 
 	case AskUserRequestMsg:
-		// Taking a modal's footer would orphan a confirm's channel (wedging prompts) or let its
-		// async result clobber the question, so defer; the spinner tick replays it like a confirm.
-		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
+		// Taking a prompt's or surface's footer would orphan its channel (wedging prompts) or let
+		// its async result clobber the question, so defer; the spinner tick replays it.
+		if !m.confirmTakeoverSafe() {
 			m.pendingAsk = &msg
 			return m, watchApproval(msg.Done)
 		}
@@ -1262,7 +1252,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case PlanRequestMsg:
-		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
+		if !m.confirmTakeoverSafe() {
 			m.pendingPlan = &msg
 			return m, watchApproval(msg.Done)
 		}
@@ -1295,15 +1285,18 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case ConfirmRequestMsg:
-		if m.confirm.ch != nil || !m.confirmTakeoverSafe() {
-			// A takeover would destroy the request or modal on screen, so wait FIFO and replay from
-			// the spinner tick, which the blocked requester keeps firing.
-			m.confirmQueue = append(m.confirmQueue, msg)
-			m.rebuild()
-			return m, watchApproval(msg.Done)
-		}
-		model, cmd := m.showConfirm(msg)
-		return model, tea.Batch(cmd, watchApproval(msg.Done))
+		// Requests wait first in, first out; showPrompt puts the head on screen once nothing holds it.
+		m.host.enqueue(m.newConfirm(msg))
+		return m, watchApproval(msg.Done)
+
+	case confirmDecisionMsg:
+		m.restoreTurnView()
+		m.addNotice(m.confirmDecisionLabel(msg), plainStyle)
+		m.rebuild()
+		return m.nextConfirm()
+
+	case stopPromptOwnerMsg:
+		return m.stopPromptOwner(msg.session)
 
 	case approvalResolvedMsg:
 		return m.approvalResolvedElsewhere(msg.done)
@@ -1330,9 +1323,13 @@ func watchApproval(done <-chan struct{}) tea.Cmd {
 func (m FSModel) approvalResolvedElsewhere(done <-chan struct{}) (tea.Model, tea.Cmd) {
 	// Questions and plans note in the root's transcript; confirms, where shown.
 	owner := m.cur()
+	p, shown := m.host.dismiss(done)
 	switch {
-	case m.state == stateConfirm && m.confirm.done == done:
-		m.confirm = activeConfirm{}
+	case p != nil && !shown:
+		// It never showed, so the stream it rode in on still waits on it.
+		return m, m.rearmPromptPump(p)
+	case p != nil:
+		// The prompt on screen closes like a question or plan below.
 	case m.state == stateAskUser && m.askDone == done:
 		if s := m.session(m.askSession); s != nil {
 			owner = s
@@ -1364,51 +1361,57 @@ func alreadyResolved(done <-chan struct{}) bool {
 	}
 }
 
-func (m FSModel) showConfirm(msg ConfirmRequestMsg) (tea.Model, tea.Cmd) {
-	s := m.session(msg.Session)
-	if alreadyResolved(msg.Done) {
-		msg.Result <- ConfirmResult{Allowed: false}
-		model, cmd := m.nextConfirm()
-		// A request dropped unshown still continues its pump, or the turn's rest never arrives.
-		return model, tea.Batch(cmd, m.rearmConfirmPump(msg))
+// newConfirm builds a permission prompt; a request that carries no mode reads its session's.
+func (m FSModel) newConfirm(msg ConfirmRequestMsg) *confirmPrompt {
+	var away string
+	if s := m.session(msg.Session); s != nil {
+		away = s.name
 	}
-	m.closeSearch()
-	// Leave the agent list so ↑/↓/enter drive the dialog, not the switcher.
-	m.inAgentList = false
-	m.state = stateConfirm
-	m.confirm.ch = msg.Result
-	m.confirm.done = msg.Done
-	m.confirm.shownAt = graceNow()
-	m.confirmPicker = picker{}
-	m.confirm.command = sanitizePanelText(msg.Command)
-	m.confirm.reason = sanitizePanelText(msg.Reason)
-	seed := confirmRuleSeed(msg.Command, msg.Reason)
-	m.confirm.ruleRow = seed != ""
-	m.confirm.rules = newRuleInput(seed)
-	m.confirmPicker.setRows(len(m.confirmRows()), func(int) string { return "" })
-	m.confirm.feedback = newConfirmFeedbackRow()
-	// The dialog names the requesting agent where the user is instead of yanking the view there.
-	m.confirm.agent = msg.Agent
-	m.confirm.session = msg.Session
-	m.confirm.mode = msg.Mode
-	if m.confirm.agent == "" && s != nil && !m.isActive(msg.Session) {
-		m.confirm.agent = s.name
+	modes := modeSource(m.agent)
+	if s := m.sessionByID[msg.Session]; s != nil && s.agent != nil {
+		modes = s.agent
 	}
-	m.rebuild()
-	return m, m.rearmConfirmPump(msg)
+	return newConfirmPrompt(msg, away, modes)
 }
 
-// rearmConfirmPump continues the session pump a confirm rode in on.
-func (m FSModel) rearmConfirmPump(msg ConfirmRequestMsg) tea.Cmd {
-	// Out-of-band and replayed requests ride no chain; re-arming would add a second reader here.
-	if msg.Agent != "" || msg.Session == "" {
+// showPrompt puts the head prompt on screen once nothing holds the footer: an open surface, a
+// question or plan the root draws, or the viewed `!`, which keeps the screen until it ends.
+func (m *FSModel) showPrompt() tea.Cmd {
+	dropped := m.dropResolvedPrompts()
+	p := m.host.waitingPrompt()
+	if p == nil || m.host.userSurface() != nil || !m.footerFree() || m.cur().phase() == phaseShell {
+		return dropped
+	}
+	m.closeSearch()
+	// Leave the agent list so ↑/↓/enter drive the prompt, not the switcher.
+	m.inAgentList = false
+	m.host.show(graceNow())
+	m.host.update(promptShownMsg{viewed: m.activeID()})
+	m.rebuild()
+	return tea.Batch(dropped, m.rearmPromptPump(p))
+}
+
+// dropResolvedPrompts takes out prompts answered before they showed; their streams still move on.
+func (m *FSModel) dropResolvedPrompts() tea.Cmd {
+	shown := m.host.shownPrompt()
+	gone, _ := m.host.dismissWhere(func(p prompt) bool { return p != shown && alreadyResolved(p.resolved()) })
+	cmds := make([]tea.Cmd, 0, len(gone))
+	for _, p := range gone {
+		cmds = append(cmds, m.rearmPromptPump(p))
+	}
+	return tea.Batch(cmds...)
+}
+
+// rearmPromptPump continues the event stream a prompt rode in on, which waits while the prompt does.
+func (m FSModel) rearmPromptPump(p prompt) tea.Cmd {
+	if p.chain() == "" {
 		return nil
 	}
-	s := m.session(msg.Session)
-	if s == nil {
+	s := m.session(p.chain())
+	if s == nil || s.events == nil {
 		return nil
 	}
-	return readNextAgentEvent(s.events, msg.Session)
+	return readNextAgentEvent(s.events, s.id)
 }
 
 // startQueuedTurn alone drains a background session's queue; the composer drains the viewed one.
@@ -1497,7 +1500,7 @@ func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 	// A surface blocks from any window: a session switch mutates the root's session id off the
 	// loop, and a continuation here would race it onto the abandoned transcript.
 	blocked := root.events != nil || root.cancelTurn != nil || strings.TrimSpace(draft) != "" ||
-		m.host.owner() != nil || (rootActive && (!m.footerFree() || m.cur().phase() != phaseIdle))
+		m.host.userSurface() != nil || (rootActive && (!m.footerFree() || m.cur().phase() != phaseIdle))
 	// Re-arm rather than drop, so a completion never strands behind a transient blocker.
 	if blocked {
 		return m, m.scheduleAutoWake()
@@ -1562,25 +1565,28 @@ func (m FSModel) confirmTakeoverSafe() bool {
 	return m.footerFree() && m.cur().phase() != phaseShell
 }
 
-// nextConfirm shows the oldest queued request, then a deferred question or plan once none remain.
+// nextConfirm leaves a queued prompt to showPrompt, then shows a deferred question or plan.
 func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
-	if len(m.confirmQueue) == 0 {
-		if m.pendingAsk != nil {
-			ask := *m.pendingAsk
-			m.pendingAsk = nil
-			return m.showAsk(ask)
-		}
-		if m.pendingPlan != nil {
-			plan := *m.pendingPlan
-			m.pendingPlan = nil
-			return m.showPlan(plan)
-		}
-		// No modal left, so drain the viewed session's queue a just-closed dialog had blocked.
-		return m.drainQueue(nil)
+	dropped := m.dropResolvedPrompts()
+	if m.host.prompting() {
+		return m, dropped
 	}
-	next := m.confirmQueue[0]
-	m.confirmQueue = m.confirmQueue[1:]
-	return m.showConfirm(next)
+	var next tea.Model
+	var cmd tea.Cmd
+	switch {
+	case m.pendingAsk != nil:
+		ask := *m.pendingAsk
+		m.pendingAsk = nil
+		next, cmd = m.showAsk(ask)
+	case m.pendingPlan != nil:
+		plan := *m.pendingPlan
+		m.pendingPlan = nil
+		next, cmd = m.showPlan(plan)
+	default:
+		// No modal left, so drain the viewed session's queue a just-closed dialog had blocked.
+		next, cmd = m.drainQueue(nil)
+	}
+	return next, tea.Batch(dropped, cmd)
 }
 
 // showAsk takes the footer for a question from the root turn.
@@ -1608,21 +1614,36 @@ func (m FSModel) showAsk(msg AskUserRequestMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// denyQueuedConfirms fails closed one session's queued requests, or all when session is empty.
-func (m *FSModel) denyQueuedConfirms(session string) {
-	kept := m.confirmQueue[:0]
-	for _, q := range m.confirmQueue {
-		if session == "" || q.Session == session {
-			// Buffered, so a requester that already gave up never blocks this.
-			q.Result <- ConfirmResult{Allowed: false}
-			continue
+// dropPrompts denies the prompts drop picks, on screen or waiting, as their requesters are stopped.
+func (m *FSModel) dropPrompts(drop func(prompt) bool) {
+	gone, shown := m.host.dismissWhere(drop)
+	for _, p := range gone {
+		p.cancel()
+	}
+	if shown && m.footerFree() && m.host.owner() == nil {
+		m.textarea.Focus()
+	}
+}
+
+// stopPromptOwner stops the session a prompt dismissed with ctrl+c belonged to, not the viewed one.
+func (m FSModel) stopPromptOwner(owner string) (tea.Model, tea.Cmd) {
+	// interruptTurn fits only the root owning it on screen; stopSession also reaches a child's initial task.
+	if (owner == "" || owner == rootSessionID) && m.activeID() == rootSessionID {
+		return m.interruptTurn()
+	}
+	target := owner
+	if target == "" {
+		target = rootSessionID
+	}
+	for i, s := range m.sessions {
+		if s.id == target {
+			m.stopSession(i)
+			break
 		}
-		kept = append(kept, q)
 	}
-	m.confirmQueue = slices.Clip(kept)
-	if len(m.confirmQueue) == 0 {
-		m.confirmQueue = nil
-	}
+	m.restoreTurnView()
+	m.rebuild()
+	return m.nextConfirm()
 }
 
 // clearSelection drops the mouse selection, whose stored rows go wrong once the transcript changes.
@@ -2049,9 +2070,6 @@ func (m *FSModel) relayout() {
 		m.plan.render(m.width)
 		m.plan.clampScroll(m.plan.budget(m.width, m.height))
 	}
-	if m.state == stateConfirm && m.confirm.ruleRow {
-		m.setRuleFieldWidth(m.width)
-	}
 	// View reuses this render, so the footer builds once per frame, not for measure and draw.
 	footer, inputTop := m.footerView()
 	m.footerCache = footer
@@ -2081,20 +2099,28 @@ func (m *FSModel) relayout() {
 	}
 }
 
-// overlayOpen reports a surface or typeahead over the composer, which takes esc first.
+// overlayOpen reports a user surface or typeahead over the composer, which takes esc first.
 func (m FSModel) overlayOpen() bool {
-	return m.host.owner() != nil || m.paletteActive() || m.atPickerActive() || m.emojiPickerActive()
+	return m.host.userSurface() != nil || m.typeaheadOpen()
+}
+
+func (m FSModel) typeaheadOpen() bool {
+	return m.paletteActive() || m.atPickerActive() || m.emojiPickerActive()
 }
 
 // transcriptFrozen reports whether an overlay owns the screen and the transcript must hold still.
 func (m FSModel) transcriptFrozen() bool {
-	if m.overlayOpen() {
-		// A turn under the overlay keeps the pin, so its output stays in view above it.
+	if s := m.host.owner(); s != nil {
+		_, live := s.(liveTranscript)
+		// A turn under a surface keeps the pin, so its output stays in view above it.
+		return !live && m.cur().phase() == phaseIdle
+	}
+	if m.typeaheadOpen() {
 		return m.cur().phase() == phaseIdle
 	}
 	switch m.footerState() {
 	// The live turn and the agent's prompts keep the pin so recent output stays in view.
-	case stateReady, stateAskUser, stateConfirm:
+	case stateReady, stateAskUser:
 		return false
 	default:
 		return true
@@ -2120,7 +2146,7 @@ func lineWidth(width int) int {
 func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	// Only the root owns a goal; read before endTurn settles the status this reports on.
 	goalPausing := m.activeID() == rootSessionID && m.sessions[0].agent.GoalStatus().Active
-	rearm := m.denyInterruptedConfirms()
+	m.dropPrompts(func(p prompt) bool { return m.stoppedByInterrupt(p.session()) })
 	s := m.cur()
 	s.endTurn()
 	m.finalizeStreamingFor(s)
@@ -2149,7 +2175,7 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	model, cmd := m.nextConfirm()
 	// Explicit, not inferred from the cancel, as clients cancel on normal turn ends too. Not the
 	// typed-command path, whose echo would record an invocation nobody typed.
-	return model, tea.Batch(rearm, cmd, m.pauseGoalCmd(goalPausing))
+	return model, tea.Batch(cmd, m.pauseGoalCmd(goalPausing))
 }
 
 // pauseGoalCmd reports only a failure; the interrupt notice already said what happened.
@@ -2164,28 +2190,6 @@ func (m FSModel) pauseGoalCmd(pausing bool) tea.Cmd {
 		}
 		return nil
 	}
-}
-
-// denyInterruptedConfirms fails only requests this interrupt stops, never others' unseen ones.
-func (m *FSModel) denyInterruptedConfirms() tea.Cmd {
-	kept := m.confirmQueue[:0]
-	var cmds []tea.Cmd
-	for _, q := range m.confirmQueue {
-		if !m.stoppedByInterrupt(q.Session) {
-			kept = append(kept, q)
-			continue
-		}
-		q.Result <- ConfirmResult{Allowed: false}
-		// Only showConfirm re-arms a parked request's pump, so one dropped unshown re-arms it here.
-		if s := m.sessionByID[q.Session]; q.Agent == "" && q.Session != m.activeID() && s != nil && s.events != nil {
-			cmds = append(cmds, readNextAgentEvent(s.events, q.Session))
-		}
-	}
-	m.confirmQueue = slices.Clip(kept)
-	if len(m.confirmQueue) == 0 {
-		m.confirmQueue = nil
-	}
-	return tea.Batch(cmds...)
 }
 
 // stoppedByInterrupt reports if session stops too; a root interrupt stops only inline children.

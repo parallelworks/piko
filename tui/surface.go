@@ -2,6 +2,7 @@ package tui
 
 import (
 	"slices"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -68,16 +69,142 @@ type loader interface{ loading() bool }
 // holdsSession surfaces stand for a session switch, which the root's history must not be reseeded under.
 type holdsSession interface{ holdsSession() }
 
-// surfaceHost holds the open surfaces and decides which one owns the footer.
-type surfaceHost struct {
-	stack []surface // replaced, never edited in place: FSModel copies share the array
+// liveTranscript surfaces keep the transcript following the turn under them.
+type liveTranscript interface{ keepsTranscriptLive() }
+
+// paster surfaces take a paste, which never reaches the composer behind them.
+type paster interface {
+	paste(text string) (surfaceResult, tea.Cmd)
 }
 
+// prompt is a surface the agent raises; its requester waits until it is answered.
+type prompt interface {
+	surface
+	resolved() <-chan struct{}          // closes once answered elsewhere; nil when nothing else can answer it
+	session() string                    // the session that asked, which takes the prompt with it when stopped
+	chain() string                      // the session whose event stream it rode in on; "" when out of band
+	answerKey(msg tea.KeyPressMsg) bool // a key that answers, which the key grace holds back
+	cancel()                            // answers no for a prompt dismissed undecided
+}
+
+// promptsWaitingMsg tells the prompt on screen how many queue behind it.
+type promptsWaitingMsg struct{ n int }
+
+// promptShownMsg tells a prompt which session's window it appeared in.
+type promptShownMsg struct{ viewed string }
+
+// confirmKeyGrace keeps a keystroke already in flight from answering a prompt that just appeared.
+var confirmKeyGrace = 350 * time.Millisecond
+
+// graceNow is the clock the key grace reads, so a test moves time instead of a prompt's stamp.
+var graceNow = time.Now
+
+func inKeyGrace(shownAt time.Time) bool { return graceNow().Sub(shownAt) < confirmKeyGrace }
+
+// surfaceHost holds the open surfaces and the prompt queue, and decides which one owns the footer.
+type surfaceHost struct {
+	stack   []surface // replaced, never edited in place: FSModel copies share the array
+	prompts []prompt  // first in, first out; replaced like stack
+	shownAt time.Time // when the head prompt appeared; zero while it waits
+}
+
+// owner is the top surface, else the prompt on screen: a prompt waits behind an open surface.
 func (h surfaceHost) owner() surface {
+	if len(h.stack) > 0 {
+		return h.stack[len(h.stack)-1]
+	}
+	if p := h.shownPrompt(); p != nil {
+		return p
+	}
+	return nil
+}
+
+func (h surfaceHost) userSurface() surface {
 	if len(h.stack) == 0 {
 		return nil
 	}
 	return h.stack[len(h.stack)-1]
+}
+
+func (h surfaceHost) shownPrompt() prompt {
+	if len(h.prompts) == 0 || h.shownAt.IsZero() {
+		return nil
+	}
+	return h.prompts[0]
+}
+
+func (h surfaceHost) prompting() bool { return len(h.prompts) > 0 }
+
+func (h surfaceHost) waitingPrompt() prompt {
+	if len(h.prompts) == 0 || !h.shownAt.IsZero() {
+		return nil
+	}
+	return h.prompts[0]
+}
+
+func (h *surfaceHost) enqueue(p prompt) {
+	h.prompts = append(slices.Clip(h.prompts), p)
+	h.tellWaiting()
+}
+
+func (h *surfaceHost) show(now time.Time) {
+	h.shownAt = now
+	h.tellWaiting()
+}
+
+// dismiss removes the prompt done resolves, and reports whether it was on screen.
+func (h *surfaceHost) dismiss(done <-chan struct{}) (p prompt, shown bool) {
+	if done == nil {
+		return nil, false
+	}
+	i := slices.IndexFunc(h.prompts, func(p prompt) bool { return p.resolved() == done })
+	if i < 0 {
+		return nil, false
+	}
+	p, shown = h.prompts[i], i == 0 && !h.shownAt.IsZero()
+	h.removePrompt(i)
+	return p, shown
+}
+
+// dismissWhere removes the prompts drop picks, in queue order, and reports whether the one on screen went.
+func (h *surfaceHost) dismissWhere(drop func(prompt) bool) (gone []prompt, shown bool) {
+	// Swept on every update, so the common case of nothing to drop allocates nothing.
+	if !slices.ContainsFunc(h.prompts, drop) {
+		return nil, false
+	}
+	shown = h.shownPrompt() != nil && drop(h.prompts[0])
+	kept := make([]prompt, 0, len(h.prompts))
+	for _, p := range h.prompts {
+		if drop(p) {
+			gone = append(gone, p)
+			continue
+		}
+		kept = append(kept, p)
+	}
+	h.prompts = kept
+	if shown {
+		h.shownAt = time.Time{}
+	}
+	h.tellWaiting()
+	return gone, shown
+}
+
+func (h *surfaceHost) removePrompt(i int) {
+	h.prompts = slices.Delete(slices.Clone(h.prompts), i, i+1)
+	if i == 0 {
+		h.shownAt = time.Time{}
+	}
+	h.tellWaiting()
+}
+
+func (h *surfaceHost) tellWaiting() {
+	if len(h.prompts) > 0 {
+		h.prompts[0].update(promptsWaitingMsg{n: len(h.prompts) - 1})
+	}
+}
+
+func (h surfaceHost) inGrace() bool {
+	return !h.shownAt.IsZero() && inKeyGrace(h.shownAt)
 }
 
 func (h *surfaceHost) open(s surface) {
@@ -126,13 +253,22 @@ func (h surfaceHost) loading() bool {
 	})
 }
 
-// budget is the body height every surface gets, leaving the transcript room above.
+// budget is the body height the owner gets: a surface leaves the transcript room above, and a
+// prompt one line, as the agent waits on everything it shows.
 func (h surfaceHost) budget(height int) int {
+	if _, ok := h.owner().(prompt); ok {
+		return max(3, height-2)
+	}
 	return max(3, height-7)
 }
 
 func (h *surfaceHost) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	s := h.owner()
+	if p, ok := s.(prompt); ok && h.inGrace() {
+		if k, ok := msg.(tea.KeyPressMsg); ok && p.answerKey(k) {
+			return surfaceResult{}, nil
+		}
+	}
 	res, cmd := s.update(msg)
 	h.apply(s, res)
 	return res, cmd
@@ -147,6 +283,18 @@ func (h *surfaceHost) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, 
 	res, cmd, took := c.mouse(msg, row)
 	h.apply(s, res)
 	return res, cmd, took
+}
+
+// paste gives a paste to an owner that takes text, and reports whether one did.
+func (h *surfaceHost) paste(text string) (surfaceResult, tea.Cmd, bool) {
+	s := h.owner()
+	p, ok := s.(paster)
+	if !ok {
+		return surfaceResult{}, nil, false
+	}
+	res, cmd := p.paste(text)
+	h.apply(s, res)
+	return res, cmd, true
 }
 
 func (h *surfaceHost) interrupt() (surfaceResult, tea.Cmd, bool) {
@@ -172,8 +320,12 @@ func (h *surfaceHost) broadcast(msg tea.Msg) tea.Cmd {
 
 func (h *surfaceHost) apply(s surface, res surfaceResult) {
 	if res.close {
-		h.stack = slices.DeleteFunc(slices.Clone(h.stack), func(o surface) bool { return o == s })
-		notifyClosed(s)
+		if i := slices.IndexFunc(h.prompts, func(p prompt) bool { return p == s }); i >= 0 {
+			h.removePrompt(i)
+		} else {
+			h.stack = slices.DeleteFunc(slices.Clone(h.stack), func(o surface) bool { return o == s })
+			notifyClosed(s)
+		}
 	}
 	if res.push != nil {
 		h.open(res.push)
@@ -189,10 +341,12 @@ func sameID(a, b surface) bool {
 	return ok && ai.id() == bi.id()
 }
 
-// footerState is the prompt that holds the footer, or stateReady when none does.
+// footerState is the question or plan the root draws, or stateReady; a prompt on the host holds the footer too.
 func (m FSModel) footerState() agentState {
 	return m.state
 }
 
 // footerFree reports that no prompt holds the footer; a surface still may.
-func (m FSModel) footerFree() bool { return m.footerState() == stateReady }
+func (m FSModel) footerFree() bool {
+	return m.footerState() == stateReady && m.host.shownPrompt() == nil
+}

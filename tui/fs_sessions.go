@@ -690,7 +690,7 @@ func (m *FSModel) loadActive() {
 		m.reflowMarkdown()
 	}
 	// Each session keeps its own composer draft, so a half-typed prompt stays
-	// with the agent it was meant for (e.g. across a confirm auto-switch).
+	// with the agent it was meant for.
 	if m.textarea.Value() != s.draft {
 		m.textarea.SetValue(s.draft)
 	}

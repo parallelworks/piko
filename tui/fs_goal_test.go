@@ -141,12 +141,20 @@ func TestFSGoalIndicatorSitsAboveTheComposer(t *testing.T) {
 // keep it in the status line: a loop waiting on the tool call you are approving
 // is exactly when a standing goal has to stay on screen.
 func TestFSGoalIndicatorFallsBackWhereThereIsNoComposer(t *testing.T) {
-	for _, state := range []agentState{stateConfirm, stateAskUser} {
+	for name, open := range map[string]func(FSModel) FSModel{
+		"permission prompt": func(m FSModel) FSModel {
+			next, _ := m.Update(ConfirmRequestMsg{Command: "make", Result: make(chan ConfirmResult, 1)})
+			return next.(FSModel)
+		},
+		"question": func(m FSModel) FSModel {
+			m.state = stateAskUser
+			return m
+		},
+	} {
 		stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c"}
-		m := goalModel(t, stub)
-		m.state = state
+		m := open(goalModel(t, stub))
 		if line := ansi.Strip(m.statusLine()); !strings.Contains(line, "◎ /goal active") {
-			t.Errorf("state %v drops the standing goal: %q", state, line)
+			t.Errorf("the %s drops the standing goal: %q", name, line)
 		}
 	}
 }

@@ -69,20 +69,8 @@ type agentState int
 const (
 	stateReady agentState = iota
 	stateAskUser
-	stateConfirm
 	statePlanApprove
 )
-
-// agentModalOpen reports whether a prompt the agent raised owns the footer.
-// Resetting the state under one orphans its response channel, which wedges every
-// later prompt, so callers leave the state alone while it is up.
-func agentModalOpen(s agentState) bool {
-	switch s {
-	case stateConfirm, stateAskUser, statePlanApprove:
-		return true
-	}
-	return false
-}
 
 // AgentRunner drives a session; package code's ClientRunner and childRunner implement it.
 type AgentRunner interface {

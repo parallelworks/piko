@@ -3,7 +3,6 @@ package tui
 import (
 	"time"
 
-	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -108,26 +107,6 @@ type SubagentEventMsg struct {
 // usernameLoadedMsg delivers the authenticated username once resolved, so
 // transcript headers can name the person instead of "you".
 type usernameLoadedMsg struct{ name string }
-
-// activeConfirm is the permission request currently on screen, set and cleared
-// as one unit so no field can go stale independently.
-type activeConfirm struct {
-	ch       chan<- ConfirmResult
-	agent    string // requesting agent's name shown on the dialog and decision notice
-	session  string // requesting agent's session id, for its mode and display color
-	mode     string // requesting agent's permission mode, carried with the request
-	command  string
-	reason   string
-	feedback typedRow
-	// ruleRow is fixed when the dialog opens so a resize cannot shift the row set under the cursor.
-	ruleRow bool
-	rules   textinput.Model
-	ruleErr string
-	// shownAt gates answer keys briefly after the dialog appears: it can swap
-	// in asynchronously mid-keystroke, and an in-flight Enter must not approve.
-	shownAt time.Time
-	done    <-chan struct{}
-}
 
 // agentToolUpdateMsg signals a PreToolUse hook rewrote the pending tool's args.
 type agentToolUpdateMsg struct {
@@ -321,16 +300,6 @@ type ConfirmRequestMsg struct {
 	// because its session row may not have materialized when the dialog shows.
 	Mode string
 	// Done closes once the request stops being this window's to answer. Already
-	// closed on arrival is a phantom; closing while the dialog is up dismisses it.
+	// closed on arrival is a phantom; closing it later dismisses it, shown or queued.
 	Done <-chan struct{}
 }
-
-type confirmRow uint8
-
-const (
-	confirmAllow confirmRow = iota
-	confirmAllowDir
-	confirmAllowRules
-	confirmDeny
-	confirmFeedback
-)

@@ -4,13 +4,10 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
 
 func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -58,48 +55,15 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.footerFree() && m.cur().phase() == phaseShell {
 			return m.interruptShell()
 		}
-		// A question or permission prompt belongs to a running turn: stop it, not the session.
+		// A question belongs to a running turn: stop it, not the session.
 		if m.state == stateAskUser {
 			return m.cancelAsk()
-		}
-		if m.state == stateConfirm {
-			owner := m.confirm.session
-			m.replyConfirm(ConfirmResult{Allowed: false})
-			// Stop the prompt's owner, not the viewed window: interruptTurn fits only the root
-			// owning it on screen, and stopSession also reaches a child's initial task.
-			if (owner == "" || owner == rootSessionID) && m.activeID() == rootSessionID {
-				return m.interruptTurn()
-			}
-			target := owner
-			if target == "" {
-				target = rootSessionID
-			}
-			for i, s := range m.sessions {
-				if s.id == target {
-					m.stopSession(i)
-					break
-				}
-			}
-			m.restoreTurnView()
-			m.rebuild()
-			return m.nextConfirm()
 		}
 		if m.state == statePlanApprove {
 			// The plan prompt belongs to the root's turn: stop that turn, not the session,
 			// and not the child whose window it was answered over.
 			m.replyPlan(PlanDecision{})
-			if m.activeID() == rootSessionID {
-				return m.interruptTurn()
-			}
-			for i, s := range m.sessions {
-				if s.id == rootSessionID {
-					m.stopSession(i)
-					break
-				}
-			}
-			m.restoreTurnView()
-			m.rebuild()
-			return m.nextConfirm()
+			return m.stopPromptOwner(rootSessionID)
 		}
 		// After the modal cases, which own the key first: a compaction runs with the composer live.
 		if m.cur().compaction != nil {
@@ -126,8 +90,6 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch m.state {
-	case stateConfirm:
-		return m.handleConfirmKey(msg)
 	case statePlanApprove:
 		return m.handlePlanKey(msg)
 	case stateAskUser:
@@ -539,7 +501,7 @@ func (m *FSModel) stopSession(idx int) {
 		m.dismissSession(idx)
 		return
 	}
-	m.denyQueuedConfirms(s.id)
+	m.dropPrompts(func(p prompt) bool { return p.session() == s.id })
 	s.endTurn()
 	s.endShell()
 	if s.id == rootSessionID {
@@ -571,7 +533,7 @@ func (m *FSModel) stopSession(idx int) {
 // dismissSession drops only the row: the child stays registered for task_id follow-ups and reruns.
 func (m *FSModel) dismissSession(idx int) {
 	s := m.sessions[idx]
-	m.denyQueuedConfirms(s.id)
+	m.dropPrompts(func(p prompt) bool { return p.session() == s.id })
 	if idx == m.active {
 		m.switchSession(0)
 	}
@@ -592,10 +554,10 @@ func (m *FSModel) dismissSession(idx int) {
 
 // stopAllSessions takes stopChildren=false on resume, whose rehydrated children must survive.
 func (m *FSModel) stopAllSessions(stopChildren bool) {
-	m.denyQueuedConfirms("")
+	m.dropPrompts(func(prompt) bool { return true })
 	// The root turn owning any deferred question or plan is being stopped.
 	m.pendingAsk, m.pendingPlan = nil, nil
-	// An aborted prompt leaves on its resolved event; resetting the footer here wedges later prompts.
+	// A question or plan on screen leaves on its resolved event; resetting the footer here wedges later prompts.
 	if m.footerFree() && m.host.owner() == nil {
 		m.textarea.Focus()
 	}
@@ -725,124 +687,30 @@ func (m *FSModel) pageTranscript(key string) bool {
 	return true
 }
 
-func (m FSModel) handleConfirmKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if m.pageTranscript(msg.String()) {
-		return m, nil
-	}
-	if row := m.promptRow(); row != nil && !row.navKey(msg.String()) {
-		return m, row.update(msg)
-	}
-	// On the rule row every key but navigation types into the field, so j/k edit there.
-	editing := m.onRuleRow()
-	switch key := msg.String(); {
-	case key == "up" || (key == "k" && !editing):
-		m.confirmPicker.moveUp()
-	case key == "down" || (key == "j" && !editing):
-		m.confirmPicker.moveDown()
-	case key == "enter":
-		if inKeyGrace(m.confirm.shownAt) {
-			return m, nil
-		}
-		return m.confirmSelection()
-	case key == "esc":
-		if inKeyGrace(m.confirm.shownAt) {
-			return m, nil
-		}
-		decision := m.confirmDecisionLabel("denied", "", "✗", dimStyle)
-		m.replyConfirm(ConfirmResult{Allowed: false})
-		m.restoreTurnView()
-		m.addNotice(decision, plainStyle)
-		m.rebuild()
-		return m.nextConfirm()
-	case editing:
-		m.confirm.rules, _ = m.confirm.rules.Update(normalizeRuneKey(msg))
-		m.confirm.ruleErr = ""
-	}
-	return m, nil
-}
-
-// confirmKeyGrace keeps a keystroke already in flight from answering a dialog that just appeared.
-var confirmKeyGrace = 350 * time.Millisecond
-
-// graceNow is the clock the key grace reads, so a test moves time instead of a prompt's stamp.
-var graceNow = time.Now
-
-func inKeyGrace(shownAt time.Time) bool { return graceNow().Sub(shownAt) < confirmKeyGrace }
-
 // confirmDecisionLabel says who decided what on a permission prompt; render it with plainStyle.
-func (m *FSModel) confirmDecisionLabel(verdict, suffix, mark string, markStyle lipgloss.Style) string {
+func (m *FSModel) confirmDecisionLabel(d confirmDecisionMsg) string {
 	who := m.agent.Username()
 	if who == "" {
 		who = "You"
 	}
+	verdict, mark, markStyle := "denied", "✗", dimStyle
+	if d.approved {
+		verdict, mark, markStyle = "approved", "✓", successStyle
+	}
 	label := "  " + markStyle.Render(mark) + " " + who + " " + verdict
-	if m.confirm.agent != "" {
+	if d.agent != "" {
 		color := ""
-		if s := m.sessionByID[m.confirm.session]; s != nil {
+		if s := m.sessionByID[d.session]; s != nil {
 			color = s.color
 		}
-		label += " for " + styledAgentName(m.confirm.agent, m.confirm.agent, color)
+		label += " for " + styledAgentName(d.agent, d.agent, color)
 	}
-	if suffix != "" {
-		label += " " + suffix
+	if d.suffix != "" {
+		label += " " + d.suffix
 	}
 	// A multi-line command would render its later lines flush-left, outside the gutter.
-	command := "    " + toolGutterStyle.Render("⎿") + " " + dimStyle.Render(clip(sanitizeLabel(m.confirm.command), 70))
+	command := "    " + toolGutterStyle.Render("⎿") + " " + dimStyle.Render(clip(sanitizeLabel(d.command), 70))
 	return label + "\n" + command
-}
-
-// confirmSelection is Enter-only: a permission approval never comes from a click.
-func (m FSModel) confirmSelection() (tea.Model, tea.Cmd) {
-	switch m.confirmRows()[m.confirmPicker.cursor] {
-	case confirmAllow:
-		decision := m.confirmDecisionLabel("approved", "", "✓", successStyle)
-		m.replyConfirm(ConfirmResult{Allowed: true})
-		m.restoreTurnView()
-		m.addNotice(decision, plainStyle)
-	case confirmAllowDir:
-		decision := m.confirmDecisionLabel("approved", "(directory whitelisted for session)", "✓", successStyle)
-		m.replyConfirm(ConfirmResult{Allowed: true, AllowDir: true})
-		m.restoreTurnView()
-		m.addNotice(decision, plainStyle)
-	case confirmAllowRules:
-		rules := confirmRulesTyped(m.confirm.rules.Value())
-		suffix := "(rules saved for this repository)"
-		if len(rules) == 0 {
-			suffix = ""
-		} else if err := permissions.CheckRulesForCommand(rules, m.confirm.command); err != nil {
-			m.confirm.ruleErr = err.Error()
-			m.rebuild()
-			return m, nil
-		}
-		decision := m.confirmDecisionLabel("approved", suffix, "✓", successStyle)
-		m.replyConfirm(ConfirmResult{Allowed: true, AllowRules: rules})
-		m.restoreTurnView()
-		m.addNotice(decision, plainStyle)
-	case confirmDeny:
-		decision := m.confirmDecisionLabel("denied", "", "✗", dimStyle)
-		m.replyConfirm(ConfirmResult{Allowed: false})
-		m.restoreTurnView()
-		m.addNotice(decision, plainStyle)
-	case confirmFeedback:
-		feedback := m.confirm.feedback.value()
-		if feedback == "" {
-			return m, nil
-		}
-		// No echo here: the denied call's block shows the text, on the session that made the call.
-		decision := m.confirmDecisionLabel("denied", "", "✗", dimStyle)
-		m.replyConfirm(ConfirmResult{Allowed: false, DenyMessage: feedback})
-		m.restoreTurnView()
-		m.addNotice(decision, plainStyle)
-	}
-	m.rebuild()
-	return m.nextConfirm()
-}
-
-func (m *FSModel) replyConfirm(r ConfirmResult) {
-	if m.confirm.ch != nil {
-		m.confirm.ch <- r
-	}
-	m.confirm = activeConfirm{}
 }
 
 // restoreTurnView hands the footer back; the turn under the prompt keeps its own phase.

@@ -23,7 +23,7 @@ func feedbackRowFS(t *testing.T, req ConfirmRequestMsg) FSModel {
 	for range 2 {
 		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	}
-	if m.promptRow() != &m.confirm.feedback {
+	if c := confirmShown(m); c == nil || c.typedRow() == nil {
 		t.Fatal("the cursor is not on the feedback row")
 	}
 	return m

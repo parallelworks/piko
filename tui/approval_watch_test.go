@@ -83,8 +83,8 @@ func TestReplayedApprovalIsNotAnsweredOnAttach(t *testing.T) {
 	t.Run("root confirm", func(t *testing.T) {
 		ch := make(chan ConfirmResult, 1)
 		model, _ := approvalFS(t).Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Result: ch, Done: make(chan struct{})})
-		if got := model.(FSModel).state; got != stateConfirm {
-			t.Errorf("state = %v, want the permission dialog to open", got)
+		if confirmShown(model.(FSModel)) == nil {
+			t.Errorf("owner = %T, want the permission dialog to open", model.(FSModel).host.owner())
 		}
 		select {
 		case r := <-ch:
@@ -100,46 +100,42 @@ func TestPromptClosesWhenAnotherWindowAnswers(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		open  func(done chan struct{}) tea.Msg
-		state agentState
+		shown func(m FSModel) bool
 	}{
 		{
 			name: "plan",
 			open: func(done chan struct{}) tea.Msg {
 				return PlanRequestMsg{Plan: "# Plan", Response: make(chan PlanDecision, 1), Done: done}
 			},
-			state: statePlanApprove,
+			shown: func(m FSModel) bool { return m.state == statePlanApprove || m.plan.response != nil },
 		},
 		{
 			name: "ask",
 			open: func(done chan struct{}) tea.Msg {
 				return AskUserRequestMsg{Question: "which?", Response: make(chan AskAnswer, 1), Done: done}
 			},
-			state: stateAskUser,
+			shown: func(m FSModel) bool { return m.state == stateAskUser || m.askResponseCh != nil },
 		},
 		{
 			name: "confirm",
 			open: func(done chan struct{}) tea.Msg {
 				return ConfirmRequestMsg{Command: "rm -rf build", Result: make(chan ConfirmResult, 1), Done: done}
 			},
-			state: stateConfirm,
+			shown: func(m FSModel) bool { return confirmShown(m) != nil },
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			done := make(chan struct{})
 			model, cmd := approvalFS(t).Update(tc.open(done))
-			if got := model.(FSModel).state; got != tc.state {
-				t.Fatalf("state = %v, want %v", got, tc.state)
+			if !tc.shown(model.(FSModel)) {
+				t.Fatalf("the %s prompt did not open", tc.name)
 			}
 			close(done)
 			resolved := awaitApprovalResolved(t, cmd)
 
 			model, _ = model.(FSModel).Update(resolved)
-			m := model.(FSModel)
-			if m.state == tc.state {
-				t.Errorf("state = %v, want the prompt dismissed", m.state)
-			}
-			if m.confirm.ch != nil || m.askResponseCh != nil || m.plan.response != nil {
-				t.Error("a resolved prompt left its answer channel behind")
+			if m := model.(FSModel); tc.shown(m) || m.host.prompting() {
+				t.Error("a resolved prompt stayed up or left its answer channel behind")
 			}
 		})
 	}
@@ -152,8 +148,8 @@ func TestQueuedPromptResolvedElsewhereNeverOpens(t *testing.T) {
 	dialog := make(chan ConfirmResult, 1)
 	model, _ := m.Update(ConfirmRequestMsg{Command: "make deploy", Result: dialog, Done: make(chan struct{})})
 	m = model.(FSModel)
-	if m.state != stateConfirm {
-		t.Fatalf("state = %v, want the dialog to own the footer", m.state)
+	if confirmShown(m) == nil {
+		t.Fatalf("owner = %T, want the dialog to own the footer", m.host.owner())
 	}
 
 	done := make(chan struct{})
@@ -164,9 +160,7 @@ func TestQueuedPromptResolvedElsewhereNeverOpens(t *testing.T) {
 	}
 	close(done)
 
-	m.confirmPicker.cursor = 0
-	model, _ = m.confirmSelection()
-	if m = model.(FSModel); m.state == statePlanApprove {
+	if m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}); m.state == statePlanApprove {
 		t.Error("the resolved plan opened its pane once the dialog closed")
 	}
 }
@@ -178,13 +172,14 @@ func TestDenyFeedbackPromptClosesWhenAnotherWindowAnswers(t *testing.T) {
 	result := make(chan ConfirmResult, 1)
 	model, cmd := approvalFS(t).Update(ConfirmRequestMsg{Command: "rm -rf build", Result: result, Done: done})
 	m := model.(FSModel)
-	m.confirmPicker.cursor = slices.Index(m.confirmRows(), confirmFeedback)
+	c := requireSurface[*confirmPrompt](t, m)
+	c.picker.cursor = slices.Index(c.rows(), confirmFeedback)
 	model, _ = m.Update(tea.PasteMsg{Content: "keep the build dir"})
 	m = model.(FSModel)
 
 	close(done)
 	model, _ = m.Update(awaitApprovalResolved(t, cmd))
-	if m = model.(FSModel); m.state == stateConfirm {
+	if m = model.(FSModel); m.host.prompting() {
 		t.Error("the prompt stayed open after another window answered while feedback was typed")
 	}
 	select {

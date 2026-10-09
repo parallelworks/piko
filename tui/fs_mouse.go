@@ -78,9 +78,8 @@ func (m FSModel) mouseMode() tea.MouseMode {
 	switch m.footerState() {
 	case stateReady, stateAskUser:
 		mode = tea.MouseModeAllMotion
-	case stateConfirm, statePlanApprove:
-		// Wheel only: a permission is approved by keystroke, never hover or click, and with no
-		// mouse mode the terminal turns the plan pane's wheel into arrow keys that move its cursor.
+	case statePlanApprove:
+		// With no mouse mode the terminal turns the plan pane's wheel into arrow keys that move its cursor.
 		mode = tea.MouseModeCellMotion
 	}
 	// With clicks off nothing hovers; cell motion still reports the wheel and drags.
@@ -93,7 +92,7 @@ func (m FSModel) mouseMode() tea.MouseMode {
 // isPickerState states give the mouse to an overlay picker, not the transcript's drag-select.
 func isPickerState(state agentState) bool {
 	switch state {
-	case stateAskUser, stateConfirm, statePlanApprove:
+	case stateAskUser, statePlanApprove:
 		return true
 	default:
 		return false
@@ -104,8 +103,6 @@ func isPickerState(state agentState) bool {
 func (m *FSModel) overlayPickerBinding() (p *picker, maxVisible int, rowAt func(y int) (int, bool), confirm func() (tea.Model, tea.Cmd), ok bool) {
 	// Closures, not method values, which would bind a copy before the click moves the cursor.
 	switch m.state {
-	// stateConfirm has no binding: approval must be a keystroke, and a
-	// background child's dialog can appear under the cursor mid-click.
 	case stateAskUser:
 		return &m.askPicker, len(m.askPicker.rows), m.askRowAtY, func() (tea.Model, tea.Cmd) { return m.handleAskKey(tea.KeyPressMsg{Code: tea.KeyEnter}) }, true
 	case statePlanApprove:

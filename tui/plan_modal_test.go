@@ -511,23 +511,21 @@ func TestPlanQueuesBehindAConfirm(t *testing.T) {
 	confirmCh := make(chan ConfirmResult, 1)
 	model, _ := m.Update(ConfirmRequestMsg{Command: "go test ./...", Reason: "shell command", Result: confirmCh})
 	withConfirm := model.(FSModel)
-	if withConfirm.state != stateConfirm {
-		t.Fatalf("state = %v, want stateConfirm", withConfirm.state)
+	if confirmShown(withConfirm) == nil {
+		t.Fatalf("owner = %T, want the permission dialog", withConfirm.host.owner())
 	}
 
 	planCh := make(chan PlanDecision, 1)
 	model, _ = withConfirm.Update(PlanRequestMsg{Plan: "# Plan", Path: "/plans/p.md", Response: planCh})
 	queued := model.(FSModel)
-	if queued.state != stateConfirm {
+	if confirmShown(queued) == nil {
 		t.Fatalf("the plan stole the permission dialog's footer (state = %v)", queued.state)
 	}
 	if queued.pendingPlan == nil {
 		t.Fatal("the plan was dropped instead of queued")
 	}
 
-	queued.confirmPicker.cursor = 0
-	model, _ = queued.confirmSelection()
-	if shown := model.(FSModel); shown.state != statePlanApprove {
+	if shown := fsKey(t, queued, tea.KeyPressMsg{Code: tea.KeyEnter}); shown.state != statePlanApprove {
 		t.Errorf("state after answering the dialog = %v, want the queued plan to show", shown.state)
 	}
 }

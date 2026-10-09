@@ -145,6 +145,160 @@ func TestSurfaceHostBudgetKeepsThreeRows(t *testing.T) {
 	}
 }
 
+// fakePrompt is a prompt asked by session that answers on enter.
+type fakePrompt struct {
+	fakeSurface
+	done      chan struct{}
+	asker     string
+	waiting   int
+	cancelled bool
+}
+
+func newFakePrompt(name, session string) *fakePrompt {
+	return &fakePrompt{name: name, done: make(chan struct{}), asker: session}
+}
+
+func (p *fakePrompt) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	switch msg := msg.(type) {
+	case promptsWaitingMsg:
+		p.waiting = msg.n
+		return surfaceResult{}, nil
+	case promptShownMsg:
+		return surfaceResult{}, nil
+	}
+	return p.fakeSurface.update(msg)
+}
+
+func (p *fakePrompt) resolved() <-chan struct{}          { return p.done }
+func (p *fakePrompt) session() string                    { return p.asker }
+func (p *fakePrompt) chain() string                      { return "" }
+func (p *fakePrompt) answerKey(msg tea.KeyPressMsg) bool { return msg.Code == tea.KeyEnter }
+func (p *fakePrompt) cancel()                            { p.cancelled = true }
+
+func TestSurfaceHostPromptsShowFirstInFirstOut(t *testing.T) {
+	var h surfaceHost
+	first, second := newFakePrompt("first", rootSessionID), newFakePrompt("second", "task-1")
+	h.enqueue(first)
+	h.enqueue(second)
+	if h.owner() != nil {
+		t.Fatalf("owner = %v before the root showed a prompt", h.owner())
+	}
+	h.show(time.Now())
+	if h.owner() != first {
+		t.Fatalf("owner = %v, want the first prompt", h.owner())
+	}
+	if first.waiting != 1 {
+		t.Errorf("the prompt on screen counts %d waiting behind it, want 1", first.waiting)
+	}
+	h.apply(first, surfaceResult{close: true})
+	if h.owner() != nil || h.waitingPrompt() != second {
+		t.Fatalf("after the first closed: owner %v, waiting %v; want the second waiting to be shown", h.owner(), h.waitingPrompt())
+	}
+	h.show(time.Now())
+	if h.owner() != second || second.waiting != 0 {
+		t.Fatalf("owner = %v counting %d waiting, want the second alone", h.owner(), second.waiting)
+	}
+}
+
+func TestSurfaceHostPromptWaitsBehindAnOpenSurface(t *testing.T) {
+	var h surfaceHost
+	panel, p := &fakeSurface{name: "panel"}, newFakePrompt("confirm", rootSessionID)
+	h.enqueue(p)
+	h.show(time.Now())
+	h.open(panel)
+	if h.owner() != panel {
+		t.Fatalf("owner = %v, want the surface over the prompt", h.owner())
+	}
+	h.apply(panel, surfaceResult{close: true})
+	if h.owner() != p {
+		t.Fatalf("owner = %v, want the prompt back once the surface closed", h.owner())
+	}
+}
+
+func TestSurfaceHostDismissRemovesAQueuedPrompt(t *testing.T) {
+	var h surfaceHost
+	shown, queued := newFakePrompt("shown", rootSessionID), newFakePrompt("queued", "task-1")
+	h.enqueue(shown)
+	h.enqueue(queued)
+	h.show(time.Now())
+	if p, onScreen := h.dismiss(queued.done); p != queued || onScreen {
+		t.Fatalf("dismiss = %v, %v; want the queued prompt, not on screen", p, onScreen)
+	}
+	if h.owner() != shown || len(h.prompts) != 1 || shown.waiting != 0 {
+		t.Fatalf("owner %v with %d prompts, %d counted waiting; want the shown one alone", h.owner(), len(h.prompts), shown.waiting)
+	}
+	if queued.cancelled {
+		t.Error("a prompt answered elsewhere was answered again here")
+	}
+}
+
+func TestSurfaceHostDismissTheShownPromptLeavesTheNextWaiting(t *testing.T) {
+	var h surfaceHost
+	shown, next := newFakePrompt("shown", rootSessionID), newFakePrompt("next", "task-1")
+	h.enqueue(shown)
+	h.enqueue(next)
+	h.show(time.Now())
+	if p, onScreen := h.dismiss(shown.done); p != shown || !onScreen {
+		t.Fatalf("dismiss = %v, %v; want the prompt on screen", p, onScreen)
+	}
+	if h.owner() != nil || h.waitingPrompt() != next {
+		t.Fatalf("owner %v, waiting %v; want the next prompt waiting to be shown", h.owner(), h.waitingPrompt())
+	}
+	if p, _ := h.dismiss(nil); p != nil {
+		t.Errorf("dismiss(nil) removed %v; a prompt nothing else can answer has no resolution", p)
+	}
+}
+
+func TestSurfaceHostDismissWhereRemovesTheSessionsPrompts(t *testing.T) {
+	var h surfaceHost
+	root, child, other := newFakePrompt("root", rootSessionID), newFakePrompt("child", "task-1"), newFakePrompt("child again", "task-1")
+	h.enqueue(root)
+	h.enqueue(child)
+	h.enqueue(other)
+	h.show(time.Now())
+	gone, onScreen := h.dismissWhere(func(p prompt) bool { return p.session() == "task-1" })
+	if len(gone) != 2 || gone[0] != child || gone[1] != other || onScreen {
+		t.Fatalf("gone %v (on screen %v), want both child prompts in queue order", gone, onScreen)
+	}
+	if child.cancelled || other.cancelled || root.cancelled {
+		t.Error("dismissWhere answered a prompt; whether one is denied is its caller's call")
+	}
+	if h.owner() != root || root.waiting != 0 {
+		t.Fatalf("owner %v counting %d waiting, want the root's prompt alone", h.owner(), root.waiting)
+	}
+	if _, onScreen := h.dismissWhere(func(p prompt) bool { return p == root }); !onScreen || h.owner() != nil {
+		t.Fatalf("dismissing the prompt on screen: on screen %v, owner %v", onScreen, h.owner())
+	}
+}
+
+// The grace holds back only the keys that answer; moving or typing decides nothing.
+func TestSurfaceHostKeyGraceHoldsBackAnswerKeys(t *testing.T) {
+	advance := holdGrace(t)
+	var h surfaceHost
+	p := newFakePrompt("confirm", rootSessionID)
+	h.enqueue(p)
+	h.show(graceNow())
+	h.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	h.update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if len(p.got) != 1 || p.got[0].(tea.KeyPressMsg).Code != tea.KeyDown {
+		t.Fatalf("prompt got %v in its grace, want only the down key", p.got)
+	}
+	advance(time.Second)
+	h.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if len(p.got) != 2 {
+		t.Fatalf("prompt got %v after the grace, want the enter too", p.got)
+	}
+}
+
+func TestSurfaceHostPromptGetsAllButTwoRows(t *testing.T) {
+	var h surfaceHost
+	h.enqueue(newFakePrompt("confirm", rootSessionID))
+	h.show(time.Now())
+	if got := h.budget(24); got != 22 {
+		t.Errorf("prompt budget(24) = %d, want 22: the screen less the status line and one transcript line", got)
+	}
+}
+
 func surfaceFS(t *testing.T, s surface) FSModel {
 	t.Helper()
 	m := goldenFS(t)
@@ -340,28 +494,6 @@ func TestFSQueueWaitsBehindASurfaceItOpens(t *testing.T) {
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	requirePhase(t, m, phaseShell)
-}
-
-// A permission prompt waits behind a surface, as behind the old overlays, then shows.
-func TestFSConfirmQueuesBehindAnOpenSurface(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}})
-	m = sizedFS(t, m, 80, 24)
-	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "bg", Background: true})
-	m = next.(FSModel)
-	m.host.open(&fakeSurface{name: "fake", result: surfaceResult{close: true}})
-
-	next, _ = m.Update(ConfirmRequestMsg{Command: "rm -rf build", Agent: "bg", Session: "task-1", Result: make(chan ConfirmResult, 1)})
-	m = next.(FSModel)
-	requireSurface[*fakeSurface](t, m)
-	if len(m.confirmQueue) != 1 || m.state == stateConfirm {
-		t.Fatalf("confirm took the footer from a surface: queue %d, state %d", len(m.confirmQueue), m.state)
-	}
-
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
-	next, _ = m.Update(m.spinner.Tick())
-	if m = next.(FSModel); m.state != stateConfirm {
-		t.Fatalf("queued confirm not shown after the surface closed: state %d", m.state)
-	}
 }
 
 func TestFSAutoWakeWaitsForAnOpenSurface(t *testing.T) {

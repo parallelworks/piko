@@ -5,12 +5,9 @@ import (
 	"slices"
 	"strings"
 
-	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 func (m FSModel) View() tea.View {
@@ -85,8 +82,6 @@ func (m FSModel) footerView() (string, int) {
 	switch m.state {
 	case stateAskUser:
 		b.WriteString(m.fsAskModalView())
-	case stateConfirm:
-		b.WriteString(m.confirmView(m.width, m.height))
 	case statePlanApprove:
 		b.WriteString(m.plan.view(m.width, m.height))
 	}
@@ -239,159 +234,6 @@ func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, e
 		b.WriteString("\n" + dimStyle.Render("  "+c.hint) + "\n")
 	}
 	return b.String()
-}
-
-const confirmHint = "↑/↓ navigate · enter select · esc deny"
-
-const confirmRuleHint = "type to edit the rule · enter save · esc deny"
-
-const confirmRuleLead = "Yes, and don't ask again for: "
-
-const confirmTitle = "Permission approval required"
-
-// confirmLabelWidth is where Reason and Command values start, so wrapped lines hang under them.
-const confirmLabelWidth = 16
-
-// confirmChromeLines: one transcript line, the rule, a blank, title, hint and status line.
-const confirmChromeLines = 6
-
-// confirmReasonLines caps a reason a model-authored path can grow, so the command keeps height.
-const confirmReasonLines = 4
-
-// confirmView is one footer panel so transcript content cannot wedge between details and options.
-func (m FSModel) confirmView(width, height int) string {
-	command := m.confirm.command
-	if _, target, ok := serverapi.SplitFileConfirm(command, m.confirm.reason); ok {
-		command = target
-	}
-	var head strings.Builder
-	head.WriteString(dimStyle.Render("  Tool          ") + confirmToolLabel(m.confirm.command, m.confirm.reason) + "\n")
-	if m.confirm.agent != "" {
-		head.WriteString(dimStyle.Render("  Agent         ") + sanitizeLabel(m.confirm.agent) + "\n")
-	}
-	// Show the requesting agent's mode, which a child may clamp tighter than the viewed window's.
-	// The request carries it because the child's session row may not exist yet.
-	mode := m.confirm.mode
-	if mode == "" {
-		mode = m.agent.PermissionModeString()
-		if s := m.sessionByID[m.confirm.session]; s != nil && s.agent != nil {
-			mode = s.agent.PermissionModeString()
-		}
-	}
-	head.WriteString(dimStyle.Render("  Mode          ") + mode + "\n")
-	reason := clampLines(wrapPanelText(m.confirm.reason, width, confirmLabelWidth), confirmReasonLines)
-	head.WriteString(dimStyle.Render("  Reason        ") + reason + "\n")
-
-	var tail strings.Builder
-	if n := len(m.confirmQueue); n > 0 {
-		tail.WriteString(dimStyle.Render(fmt.Sprintf("  (%d more request(s) waiting)", n)) + "\n")
-	}
-	tail.WriteString("\n")
-	hint := confirmHint
-	for i, row := range m.confirmRows() {
-		if row == confirmFeedback {
-			tail.WriteString(m.confirm.feedback.view(i == m.confirmPicker.cursor, width))
-			continue
-		}
-		opt := m.confirmRowLabel(row)
-		switch {
-		case i != m.confirmPicker.cursor:
-			tail.WriteString(dimStyle.Render("  "+opt) + "\n")
-		case row == confirmAllowRules:
-			hint = confirmRuleHint
-			if m.confirm.ruleErr != "" {
-				hint = m.confirm.ruleErr + " · edit the rule or esc deny"
-			}
-			tail.WriteString(boldStyle.Render("> "+confirmRuleLead) + m.confirm.rules.View() + "\n")
-		default:
-			tail.WriteString(boldStyle.Render("> ") + boldStyle.Underline(true).Render(opt) + "\n")
-		}
-	}
-	tail.WriteString("\n")
-
-	// The command is the only unbounded part, so it gives way before the panel overflows.
-	rows := confirmChromeLines + strings.Count(head.String(), "\n") + strings.Count(tail.String(), "\n")
-	shown := clampLines(wrapPanelText(sanitizePanelText(command), width, confirmLabelWidth), max(height-rows, 2))
-
-	body := head.String() + dimStyle.Render("  Command       ") + shown + "\n" + tail.String()
-	return panelView(confirmTitle, body, hint, width)
-}
-
-func (m FSModel) confirmRows() []confirmRow {
-	rows := []confirmRow{confirmAllow}
-	if serverapi.ConfirmGrantsDir(m.confirm.reason) {
-		rows = append(rows, confirmAllowDir)
-	}
-	if m.confirm.ruleRow {
-		rows = append(rows, confirmAllowRules)
-	}
-	return append(rows, confirmDeny, confirmFeedback)
-}
-
-// An empty seed hides the row.
-func confirmRuleSeed(command, reason string) string {
-	if !permissions.RuleConfirmReason(reason) {
-		return ""
-	}
-	rules := permissions.SuggestBashRules(command)
-	for i, r := range rules {
-		rules[i] = strings.TrimSuffix(strings.TrimPrefix(r, "Bash("), ")")
-	}
-	return strings.Join(rules, ", ")
-}
-
-func confirmRulesTyped(value string) []string {
-	var rules []string
-	for p := range strings.SplitSeq(value, ",") {
-		if p = strings.TrimSpace(p); p != "" {
-			// /permissions listings and refusals name rules wrapped.
-			if inner, ok := strings.CutPrefix(p, "Bash("); ok && strings.HasSuffix(inner, ")") {
-				p = strings.TrimSuffix(inner, ")")
-			}
-			rules = append(rules, "Bash("+p+")")
-		}
-	}
-	return rules
-}
-
-func newRuleInput(seed string) textinput.Model {
-	ti := baseTextInput()
-	ti.Prompt = ""
-	ti.SetValue(seed)
-	ti.CursorEnd()
-	return ti
-}
-
-// confirmView renders from a copy, so a width set there never reaches the model and the field would not scroll.
-func (m *FSModel) setRuleFieldWidth(width int) {
-	m.confirm.rules.SetWidth(max(width-2-lipgloss.Width(confirmRuleLead), 1))
-}
-
-func (m FSModel) onRuleRow() bool {
-	return m.confirmRows()[m.confirmPicker.cursor] == confirmAllowRules
-}
-
-func (m FSModel) confirmRowLabel(row confirmRow) string {
-	switch row {
-	case confirmAllow:
-		return "Yes, allow this command"
-	case confirmAllowDir:
-		_, path, _ := serverapi.SplitFileConfirm(m.confirm.command, m.confirm.reason)
-		root, subtree := serverapi.GrantRoot(sanitizeLabel(path))
-		if !subtree {
-			return "Yes, and allow " + root + " for the session"
-		}
-		return "Yes, and allow " + root + " and everything under it for the session"
-	case confirmAllowRules:
-		return confirmRuleLead + m.confirm.rules.Value()
-	case confirmDeny:
-		return "No, deny this command"
-	}
-	return ""
-}
-
-func newConfirmFeedbackRow() typedRow {
-	return newTypedRow("", "No, and provide feedback to the agent")
 }
 
 func (m FSModel) fsAskModalView() string {

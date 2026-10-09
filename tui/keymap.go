@@ -256,3 +256,24 @@ var effortKeys = effortKeyMap{
 func (k effortKeyMap) all() []key.Binding {
 	return []key.Binding{k.lower, k.raise, k.confirm, k.cancel}
 }
+
+// confirmKeyMap holds the permission prompt's keys; on the rule row j and k type instead of moving.
+type confirmKeyMap struct {
+	up     key.Binding
+	down   key.Binding
+	choose key.Binding
+	deny   key.Binding
+	page   key.Binding
+}
+
+var confirmKeys = confirmKeyMap{
+	up:     key.NewBinding(key.WithKeys("up", "k")),
+	down:   key.NewBinding(key.WithKeys("down", "j")),
+	choose: key.NewBinding(key.WithKeys("enter")),
+	deny:   key.NewBinding(key.WithKeys("esc")),
+	page:   key.NewBinding(key.WithKeys("pgup", "pgdown")),
+}
+
+func (k confirmKeyMap) all() []key.Binding {
+	return []key.Binding{k.up, k.down, k.choose, k.deny, k.page}
+}

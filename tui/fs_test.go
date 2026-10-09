@@ -46,7 +46,7 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 		phase turnPhase
 	}{
 		{stateReady, phaseIdle}, {stateReady, phaseTurn}, {stateReady, phaseShell},
-		{stateAskUser, phaseIdle}, {stateConfirm, phaseIdle},
+		{stateAskUser, phaseIdle},
 	} {
 		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 		m = sizedFS(t, m, 80, 24)
@@ -64,6 +64,10 @@ func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
 		if !v.AltScreen {
 			t.Errorf("View() not alt-screen in state %d, phase %d", tc.state, tc.phase)
 		}
+	}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	if v := confirmOnScreen(t, m, ConfirmRequestMsg{Command: "rm -rf build"}).View(); v.Content == "" || !v.AltScreen {
+		t.Error("View() under a permission prompt is empty or not alt-screen")
 	}
 }
 
@@ -199,8 +203,7 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 
 	// The permission dialog reports the wheel only: approving is a keystroke,
 	// never a hover or click.
-	m.state = stateConfirm
-	if got := m.View().MouseMode; got != tea.MouseModeCellMotion {
+	if got := confirmOnScreen(t, m, ConfirmRequestMsg{Command: "rm -rf build"}).View().MouseMode; got != tea.MouseModeCellMotion {
 		t.Errorf("confirm MouseMode = %v, want CellMotion", got)
 	}
 
@@ -707,10 +710,11 @@ func TestFSAskModalWrapsLongText(t *testing.T) {
 func TestFSConfirmWrapsLongCommand(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 40, 24)
-	m.state = stateConfirm
-	m.confirm.reason = "This rewrites the entire repository history so it needs explicit approval before it runs"
-	m.confirm.command = "git filter-branch --force --index-filter cat --prune-empty --tag-name-filter cat -- --all"
-	m.relayout()
+	req := ConfirmRequestMsg{
+		Reason:  "This rewrites the entire repository history so it needs explicit approval before it runs",
+		Command: "git filter-branch --force --index-filter cat --prune-empty --tag-name-filter cat -- --all",
+	}
+	m = confirmOnScreen(t, m, req)
 
 	lines := strings.Split(m.View().Content, "\n")
 	for i, ln := range lines {
@@ -719,7 +723,7 @@ func TestFSConfirmWrapsLongCommand(t *testing.T) {
 		}
 	}
 	squashed := squashSpace(ansi.Strip(strings.Join(lines, "\n")))
-	for _, want := range []string{m.confirm.reason, m.confirm.command} {
+	for _, want := range []string{req.Reason, req.Command} {
 		if !strings.Contains(squashed, squashSpace(want)) {
 			t.Errorf("wrapped confirm output dropped %q; got:\n%s", want, squashed)
 		}
@@ -731,14 +735,11 @@ func TestFSConfirmWrapsLongCommand(t *testing.T) {
 func TestFSConfirmClampsTallCommand(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateConfirm
-	m.confirm.reason = "command is destructive"
 	var cmd strings.Builder
 	for i := 1; i <= 40; i++ {
 		fmt.Fprintf(&cmd, "echo \"=== %d ===\"; ls /workspaces/core/packages;\n", i)
 	}
-	m.confirm.command = cmd.String()
-	m.relayout()
+	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: cmd.String(), Reason: "command is destructive"})
 
 	view := ansi.Strip(m.View().Content)
 	if got := len(strings.Split(view, "\n")); got > 24 {
@@ -756,12 +757,10 @@ func TestFSConfirmClampsTallCommand(t *testing.T) {
 func TestFSConfirmSanitizesCommand(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateConfirm
-	m.confirm.command = "echo safe\n\x1b[2J\x1b[Hrm -rf /"
-	m.relayout()
+	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "echo safe\n\x1b[2J\x1b[Hrm -rf /"})
 
 	// The panel's own styling is escape codes; only the command's are the bug.
-	body := m.confirmView(80, 24)
+	body := confirmShown(m).view(80, m.host.budget(24))
 	for _, injected := range []string{"\x1b[2J", "\x1b[H"} {
 		if strings.Contains(body, injected) {
 			t.Errorf("confirm dialog passed %q through from the command:\n%q", injected, body)
@@ -793,12 +792,12 @@ func TestFSConfirmRowsFollowTheReason(t *testing.T) {
 		}
 		// Through Update, so the picker is sized after the reason lands.
 		updated, _ := approvalFS(t).Update(ConfirmRequestMsg{Command: c.command, Reason: c.reason, Result: make(chan ConfirmResult, 1)})
-		m := updated.(FSModel)
-		if rows := m.confirmRows(); !slices.Equal(rows, want) {
-			t.Errorf("confirmRows() for %q / %q = %v, want %v", c.command, c.reason, rows, want)
+		p := requireSurface[*confirmPrompt](t, updated.(FSModel))
+		if rows := p.rows(); !slices.Equal(rows, want) {
+			t.Errorf("rows() for %q / %q = %v, want %v", c.command, c.reason, rows, want)
 		}
-		if m.confirmPicker.count != len(want) {
-			t.Errorf("picker for %q / %q holds %d rows, want %d", c.command, c.reason, m.confirmPicker.count, len(want))
+		if p.picker.count != len(want) {
+			t.Errorf("picker for %q / %q holds %d rows, want %d", c.command, c.reason, p.picker.count, len(want))
 		}
 	}
 }
@@ -825,14 +824,14 @@ func ruleRowFS(t *testing.T, command string) (FSModel, chan ConfirmResult) {
 
 func TestFSConfirmRuleFieldEditsAndSaves(t *testing.T) {
 	m, res := ruleRowFS(t, "pnpm --version")
-	if got := m.confirmRowLabel(confirmAllowRules); got != confirmRuleLead+"pnpm *" {
+	if got := confirmShown(m).rowLabel(confirmAllowRules); got != confirmRuleLead+"pnpm *" {
 		t.Fatalf("seeded row = %q", got)
 	}
 	for _, r := range " -k" {
 		model, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = model.(FSModel)
 	}
-	if got := m.confirm.rules.Value(); got != "pnpm * -k" {
+	if got := confirmShown(m).rules.Value(); got != "pnpm * -k" {
 		t.Fatalf("typing on the rule row must edit the field, j/k included: %q", got)
 	}
 	for range 3 {
@@ -844,28 +843,28 @@ func TestFSConfirmRuleFieldEditsAndSaves(t *testing.T) {
 	if got := <-res; !slices.Equal(got.AllowRules, []string{"Bash(pnpm *)"}) || !got.Allowed {
 		t.Errorf("enter answered %+v", got)
 	}
-	if m.state == stateConfirm {
+	if m.host.prompting() {
 		t.Error("the dialog must close once the rules are answered")
 	}
 }
 
 func TestFSConfirmRuleFieldRefusesRulesThatMissTheCommand(t *testing.T) {
 	m, res := ruleRowFS(t, "pnpm --version")
-	m.confirm.rules.SetValue("git status *")
+	confirmShown(m).rules.SetValue("git status *")
 	model, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = model.(FSModel)
-	if m.state != stateConfirm || len(res) != 0 {
+	if confirmShown(m) == nil || len(res) != 0 {
 		t.Fatal("a rule that does not cover the command must keep the dialog open")
 	}
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "does not cover any part of this command") {
 		t.Errorf("the panel must say why the rule was refused:\n%s", view)
 	}
-	m.confirm.rules.SetValue("")
+	confirmShown(m).rules.SetValue("")
 	model, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if got := <-res; !got.Allowed || got.AllowRules != nil {
 		t.Errorf("an empty field must answer a plain allow, got %+v", got)
 	}
-	if model.(FSModel).state == stateConfirm {
+	if model.(FSModel).host.prompting() {
 		t.Error("the dialog must close on a plain allow")
 	}
 }
@@ -874,7 +873,7 @@ func TestFSConfirmRuleFieldTakesPasteAndScrolls(t *testing.T) {
 	m, _ := ruleRowFS(t, "pnpm --version")
 	model, _ := m.Update(tea.PasteMsg{Content: " run lint --filter=web"})
 	m = model.(FSModel)
-	if got, want := m.confirm.rules.Value(), "pnpm * run lint --filter=web"; got != want {
+	if got, want := confirmShown(m).rules.Value(), "pnpm * run lint --filter=web"; got != want {
 		t.Fatalf("a paste on the rule row = %q, want %q", got, want)
 	}
 	for _, r := range strings.Repeat("x", 60) {
@@ -895,14 +894,15 @@ func TestFSConfirmRuleFieldTakesPasteAndScrolls(t *testing.T) {
 func TestFSConfirmRowsSurviveAResize(t *testing.T) {
 	updated, _ := approvalFS(t).Update(ConfirmRequestMsg{Command: "go test ./... && git status --short", Reason: permissions.ShellConfirmReason, Result: make(chan ConfirmResult, 1)})
 	m := updated.(FSModel)
-	want := m.confirmRows()
+	p := requireSurface[*confirmPrompt](t, m)
+	want := p.rows()
 	if !slices.Contains(want, confirmAllowRules) {
 		t.Fatalf("rows at 80 columns = %v, want the rule row", want)
 	}
 	updated, _ = m.Update(tea.WindowSizeMsg{Width: 40, Height: 24})
-	m = updated.(FSModel)
-	if rows := m.confirmRows(); !slices.Equal(rows, want) || m.confirmPicker.count != len(want) {
-		t.Errorf("rows after narrowing = %v (picker %d), want %v: the cursor would answer a different row", rows, m.confirmPicker.count, want)
+	p = requireSurface[*confirmPrompt](t, updated.(FSModel))
+	if rows := p.rows(); !slices.Equal(rows, want) || p.picker.count != len(want) {
+		t.Errorf("rows after narrowing = %v (picker %d), want %v: the cursor would answer a different row", rows, p.picker.count, want)
 	}
 }
 
@@ -949,9 +949,6 @@ func TestFSConfirmSecondRowAnswersItsKind(t *testing.T) {
 }
 
 func TestFSConfirmLabelsFileTools(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	m.state = stateConfirm
 	sep := string(filepath.Separator)
 	dir := filepath.Join(sep+"data", "proj")
 	file := filepath.Join(dir, "f.txt")
@@ -964,16 +961,16 @@ func TestFSConfirmLabelsFileTools(t *testing.T) {
 		{"GrepSearch " + file, serverapi.OutsideFileConfirmReason, "GrepSearch", subtree, file},
 	}
 	for _, c := range cases {
-		m.confirm.command, m.confirm.reason = c.command, c.reason
+		p := newConfirmPrompt(ConfirmRequestMsg{Command: c.command, Reason: c.reason}, "", &stubAgent{mode: "accept-edits"})
 		if got := confirmToolLabel(c.command, c.reason); got != c.tool {
 			t.Errorf("confirmToolLabel(%q, %q) = %q, want %q", c.command, c.reason, got, c.tool)
 		}
-		if got := m.confirmRowLabel(confirmAllowDir); got != c.option {
-			t.Errorf("confirmRowLabel(confirmAllowDir) for %q = %q, want %q", c.command, got, c.option)
+		if got := p.rowLabel(confirmAllowDir); got != c.option {
+			t.Errorf("rowLabel(confirmAllowDir) for %q = %q, want %q", c.command, got, c.option)
 		}
-		body := ansi.Strip(m.confirmView(80, 24))
+		body := ansi.Strip(p.view(80, 22))
 		if !strings.Contains(body, "Command       "+c.shown+"\n") {
-			t.Errorf("confirmView for %q does not show the command as %q:\n%s", c.command, c.shown, body)
+			t.Errorf("view for %q does not show the command as %q:\n%s", c.command, c.shown, body)
 		}
 	}
 }
@@ -1712,11 +1709,11 @@ func TestFSWrappedHeaderKeepsLinksWhole(t *testing.T) {
 func TestFSConfirmClampsLongReason(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.state = stateConfirm
 	// A long out-of-workspace reason is the tallest a three-row Bash confirm gets.
-	m.confirm.reason = serverapi.OutsideWriteConfirmReason + `: "` + strings.Repeat("deep/", 200) + `x" is outside "/ws"`
-	m.confirm.command = "rm -rf /tmp/scratch"
-	m.relayout()
+	m = confirmOnScreen(t, m, ConfirmRequestMsg{
+		Command: "rm -rf /tmp/scratch",
+		Reason:  serverapi.OutsideWriteConfirmReason + `: "` + strings.Repeat("deep/", 200) + `x" is outside "/ws"`,
+	})
 
 	view := ansi.Strip(m.View().Content)
 	if got := len(strings.Split(view, "\n")); got > 24 {
@@ -1989,10 +1986,8 @@ func TestFSSessionClearedLeavesChildrenToTheDaemon(t *testing.T) {
 	}
 }
 
-// A prompt the clear aborted leaves on its own resolved event, however the two land.
-// Hidden by the reset instead, its reply channel stayed set and every later prompt
-// waited behind it for good.
-func TestFSSessionClearedLeavesAShownPromptToItsResolution(t *testing.T) {
+// A clear denies the prompts of the sessions it stops, and their late resolution finds nothing.
+func TestFSSessionClearedTakesItsPromptsWithIt(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	child := &agentSession{id: "task-1", name: "audit", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true}
@@ -2004,20 +1999,26 @@ func TestFSSessionClearedLeavesAShownPromptToItsResolution(t *testing.T) {
 	}
 
 	done := make(chan struct{})
-	next, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Agent: "audit", Session: "task-1", Result: make(chan ConfirmResult, 1), Done: done})
+	result := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Agent: "audit", Session: "task-1", Result: result, Done: done})
 	m = next.(FSModel)
 	next, _ = m.Update(SessionClearedMsg{Text: "Conversation cleared. Starting fresh."})
 	m = next.(FSModel)
-	if !strings.Contains(footer(m), "rm -rf build") {
-		t.Fatalf("the clear hid the prompt before its request was resolved:\n%s", footer(m))
+	if strings.Contains(footer(m), "rm -rf build") {
+		t.Fatalf("the cleared session's prompt stayed up:\n%s", footer(m))
+	}
+	select {
+	case r := <-result:
+		if r.Allowed {
+			t.Errorf("the clear approved its session's prompt: %+v", r)
+		}
+	default:
+		t.Error("the clear left its session's prompt unanswered")
 	}
 
 	close(done)
 	next, _ = m.Update(approvalResolvedMsg{done: done})
 	m = next.(FSModel)
-	if strings.Contains(footer(m), "rm -rf build") {
-		t.Fatalf("the resolved prompt stayed up:\n%s", footer(m))
-	}
 	next, _ = m.Update(ConfirmRequestMsg{Command: "go vet ./...", Reason: "shell", Result: make(chan ConfirmResult, 1)})
 	m = next.(FSModel)
 	if !strings.Contains(footer(m), "go vet ./...") {
@@ -3050,9 +3051,7 @@ func TestFSConfirmPromptIsSelfContained(t *testing.T) {
 	updated, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell command", Result: resp})
 	m = updated.(FSModel)
 
-	if m.state != stateConfirm {
-		t.Fatalf("state = %d, want stateConfirm", m.state)
-	}
+	requireSurface[*confirmPrompt](t, m)
 	if transcript := strings.Join(m.plainFull, "\n"); strings.Contains(transcript, "Permission approval required") {
 		t.Errorf("permission prompt leaked into the transcript scrollback:\n%s", transcript)
 	}
@@ -3067,33 +3066,53 @@ func TestFSConfirmPromptIsSelfContained(t *testing.T) {
 // TestFSPromptPageKeysScrollTranscript verifies pgup/pgdn scroll the transcript
 // behind an agent-driven prompt instead of moving its option cursor.
 func TestFSPromptPageKeysScrollTranscript(t *testing.T) {
-	for _, st := range []agentState{stateConfirm, stateAskUser} {
+	for _, tc := range []struct {
+		name   string
+		open   func(m FSModel) FSModel
+		cursor func(m FSModel) int
+	}{
+		{
+			name: "confirm",
+			open: func(m FSModel) FSModel {
+				return fsKey(t, confirmOnScreen(t, m, ConfirmRequestMsg{Command: "rm -rf build"}), tea.KeyPressMsg{Code: tea.KeyDown})
+			},
+			cursor: func(m FSModel) int { return confirmShown(m).picker.cursor },
+		},
+		{
+			name: "ask",
+			open: func(m FSModel) FSModel {
+				m.state = stateAskUser
+				m.askOptions = []AskOption{{Label: "yes"}, {Label: "no"}}
+				m.askPicker.cursor = 1
+				m.relayout()
+				return m
+			},
+			cursor: func(m FSModel) int { return m.askPicker.cursor },
+		},
+	} {
+		st := tc.name
 		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 		m = sizedFS(t, m, 80, 20)
 		for i := range 40 {
 			m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 		}
-		m.state = st
-		m.askOptions = []AskOption{{Label: "yes"}, {Label: "no"}}
-		m.confirmPicker.cursor = 1
-		m.askPicker.cursor = 1
 		m.follow = true
 		m.rebuild()
-		m.relayout()
+		m = tc.open(m)
 		bottom := m.vp.YOffset()
 		if bottom == 0 {
-			t.Fatalf("state %d: need a scrolled transcript; YOffset is 0", st)
+			t.Fatalf("%s: need a scrolled transcript; YOffset is 0", st)
 		}
 
 		up := fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
 		if up.vp.YOffset() >= bottom {
-			t.Errorf("state %d: pgup did not scroll the transcript up (%d → %d)", st, bottom, up.vp.YOffset())
+			t.Errorf("%s: pgup did not scroll the transcript up (%d → %d)", st, bottom, up.vp.YOffset())
 		}
 		if up.follow {
-			t.Errorf("state %d: pgup left follow enabled", st)
+			t.Errorf("%s: pgup left follow enabled", st)
 		}
-		if up.confirmPicker.cursor != 1 || up.askPicker.cursor != 1 {
-			t.Errorf("state %d: pgup moved an option cursor (confirm=%d ask=%d)", st, up.confirmPicker.cursor, up.askPicker.cursor)
+		if got := tc.cursor(up); got != 1 {
+			t.Errorf("%s: pgup moved the option cursor to %d", st, got)
 		}
 
 		down := up
@@ -3104,7 +3123,7 @@ func TestFSPromptPageKeysScrollTranscript(t *testing.T) {
 			down = fsKey(t, down, tea.KeyPressMsg{Code: tea.KeyPgDown})
 		}
 		if !down.vp.AtBottom() || !down.follow {
-			t.Errorf("state %d: paging back to the tail did not re-follow: atBottom=%v follow=%v", st, down.vp.AtBottom(), down.follow)
+			t.Errorf("%s: paging back to the tail did not re-follow: atBottom=%v follow=%v", st, down.vp.AtBottom(), down.follow)
 		}
 	}
 }
@@ -3117,12 +3136,12 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 	for i := range 40 {
 		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 	}
-	m.state = stateConfirm
-	m.confirm.feedback = newConfirmFeedbackRow()
-	m.confirmPicker.cursor = 2
 	m.follow = true
 	m.rebuild()
-	m.relayout()
+	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "rm -rf build"})
+	for range 2 {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	}
 	bottom := m.vp.YOffset()
 	if bottom == 0 {
 		t.Fatal("need a scrolled transcript; YOffset is 0")
@@ -3133,8 +3152,8 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 	if m.vp.YOffset() >= bottom {
 		t.Errorf("wheel-up did not scroll the transcript (%d → %d)", bottom, m.vp.YOffset())
 	}
-	if m.confirmPicker.cursor != 2 {
-		t.Errorf("wheel-up moved the option cursor to %d", m.confirmPicker.cursor)
+	if got := confirmShown(m).picker.cursor; got != 2 {
+		t.Errorf("wheel-up moved the option cursor to %d", got)
 	}
 
 	click, _ := m.Update(tea.MouseClickMsg{X: 2, Y: 0, Button: tea.MouseLeft})
@@ -4294,8 +4313,8 @@ func TestFSConfirmQueueDeniedOnInterrupt(t *testing.T) {
 			t.Errorf("%s confirm not failed closed on interrupt", name)
 		}
 	}
-	if len(m.confirmQueue) != 0 {
-		t.Errorf("confirmQueue survived interrupt: %d left", len(m.confirmQueue))
+	if m.host.prompting() {
+		t.Error("a prompt survived the interrupt")
 	}
 }
 
@@ -4311,13 +4330,14 @@ func TestConfirmViewSanitizesHostileCommand(t *testing.T) {
 	next, _ := m.Update(ConfirmRequestMsg{Command: hostile, Reason: "shell\x1b[1A", Agent: "worker", Session: "task-1", Result: resp})
 	m = next.(FSModel)
 
-	for name, s := range map[string]string{"command": m.confirm.command, "reason": m.confirm.reason} {
+	p := requireSurface[*confirmPrompt](t, m)
+	for name, s := range map[string]string{"command": p.command, "reason": p.reason} {
 		if strings.ContainsAny(s, "\x1b\r\x07") {
 			t.Errorf("%s kept control characters: %q", name, s)
 		}
 	}
-	if !strings.Contains(m.confirm.command, "rm -rf ~") {
-		t.Errorf("sanitizing hid part of the command: %q", m.confirm.command)
+	if !strings.Contains(p.command, "rm -rf ~") {
+		t.Errorf("sanitizing hid part of the command: %q", p.command)
 	}
 }
 
@@ -6141,17 +6161,14 @@ func TestFSConfirmDialogIgnoresClicks(t *testing.T) {
 	ch := make(chan ConfirmResult, 1)
 	next, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf /", Reason: "dangerous", Agent: "bg", Session: "task-1", Result: ch})
 	m = next.(FSModel)
-	if m.state != stateConfirm {
-		t.Fatalf("state = %v, want confirm", m.state)
-	}
-	if _, _, _, _, ok := m.overlayPickerBinding(); ok {
-		t.Fatal("confirm dialog exposes a mouse binding; approvals must be keystrokes")
+	if _, ok := surface(requireSurface[*confirmPrompt](t, m)).(clickable); ok {
+		t.Fatal("confirm dialog takes the mouse; approvals must be keystrokes")
 	}
 	for y := 0; y < m.height; y++ {
 		next, _ = m.Update(tea.MouseClickMsg{X: 4, Y: y, Button: tea.MouseLeft})
 		m = next.(FSModel)
 	}
-	if m.state != stateConfirm || m.confirm.ch == nil {
+	if confirmShown(m) == nil {
 		t.Fatal("a click answered the permission dialog")
 	}
 	select {
@@ -6320,16 +6337,12 @@ func TestShowConfirmDropsDeadChildRequest(t *testing.T) {
 			u, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf x", Agent: "A", Session: "task-1", Result: resp, Done: dead})
 			m = u.(FSModel)
 
-			if m.state == stateConfirm {
+			if m.host.prompting() {
 				t.Error("a dead child's confirm was shown as a phantom dialog")
 			}
-			select {
-			case r := <-resp:
-				if r.Allowed {
-					t.Error("a dead child's confirm must be denied")
-				}
-			default:
-				t.Error("a dead child's confirm was neither shown nor answered")
+			// Its requester watches Done too, so it has already moved on: nothing answers it here.
+			if len(resp) != 0 {
+				t.Errorf("a dead child's confirm was answered: %+v", <-resp)
 			}
 		})
 	}
@@ -6388,8 +6401,7 @@ func TestRestoreTurnViewRefocusesComposer(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.cur().openTurn(make(chan any))
-	m.state = stateConfirm // the prompt just answered
-	m.textarea.Blur()      // as the agent switcher leaves it
+	m.textarea.Blur() // as the agent switcher leaves it
 
 	m.restoreTurnView()
 
@@ -6405,18 +6417,13 @@ func TestAgentStartedKeepsLiveConfirm(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.sessions[0].cancelTurn = func() {} // else agentStartedMsg is ignored as interrupted
-	resp := make(chan ConfirmResult, 1)
-	m.state = stateConfirm
-	m.confirm.ch = resp
+	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "rm -rf build"})
 
 	u, _ := m.Update(agentStartedMsg{session: rootSessionID, events: make(chan any)})
 	m = u.(FSModel)
 
-	if m.state != stateConfirm {
-		t.Fatalf("state = %d, want the confirm dialog still up", m.state)
-	}
-	if m.confirm.ch == nil {
-		t.Fatal("agentStartedMsg orphaned the live confirm dialog")
+	if confirmShown(m) == nil {
+		t.Fatalf("owner = %T, want the confirm dialog still up", m.host.owner())
 	}
 }
 
@@ -6491,18 +6498,13 @@ func TestAskDefersBehindModal(t *testing.T) {
 func TestAuthResultKeepsLiveConfirm(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	resp := make(chan ConfirmResult, 1)
-	m.state = stateConfirm
-	m.confirm.ch = resp
+	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "rm -rf build"})
 
 	u, _ := m.Update(authResultMsg{result: "Re-authenticated as x. You can continue chatting."})
 	m = u.(FSModel)
 
-	if m.state != stateConfirm {
-		t.Fatalf("state = %d, want the confirm dialog still up", m.state)
-	}
-	if m.confirm.ch == nil {
-		t.Fatal("auth result orphaned the live confirm dialog")
+	if confirmShown(m) == nil {
+		t.Fatalf("owner = %T, want the confirm dialog still up", m.host.owner())
 	}
 }
 
@@ -7657,8 +7659,8 @@ func TestFSInbandConfirmForAGoneSessionDoesNotPanic(t *testing.T) {
 
 	resp := make(chan ConfirmResult, 1)
 	model, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Session: "task-gone", Result: resp, Done: make(chan struct{})})
-	if got := model.(FSModel).state; got != stateConfirm {
-		t.Errorf("state = %v, want the dialog to open for a request whose row is gone", got)
+	if confirmShown(model.(FSModel)) == nil {
+		t.Errorf("owner = %T, want the dialog to open for a request whose row is gone", model.(FSModel).host.owner())
 	}
 }
 

@@ -177,8 +177,9 @@ func (m FSModel) footerPlace() string {
 
 func (m FSModel) statusHint() string {
 	// A surface renders its own key hint and spinner line; only an armed exit needs saying here.
-	if m.host.owner() != nil {
-		if m.exitArmed {
+	if s := m.host.owner(); s != nil {
+		// One that takes ctrl+c itself, as a prompt does, leaves an exit armed before it appeared unreachable.
+		if _, takesCtrlC := s.(interrupter); m.exitArmed && !takesCtrlC {
 			return exitArmedHint
 		}
 		return ""
@@ -201,7 +202,7 @@ func (m FSModel) statusHint() string {
 		case empty:
 			return shortcutHint
 		}
-	case stateAskUser, stateConfirm:
+	case stateAskUser:
 		return "" // the key hint renders under the prompt, not in the status line
 	}
 	return ""
