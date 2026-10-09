@@ -1339,7 +1339,6 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		child.messagesMu.Unlock()
 		child.usage.restoreUsage(hdr, true)
 		child.SeedSessionHeader(hdr)
-		child.interacted.Store(true)
 		a.registerSubagent(ctx, taskId, child, func() {}, epoch)
 	}
 	// Restored agents are flattened for permissions; historical usage keeps its original ancestry.

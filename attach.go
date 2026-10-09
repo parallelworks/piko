@@ -90,7 +90,7 @@ func newAttachCmd() *cobra.Command {
 				workspace:    attachWorkspace,
 				resumeId:     sessionId,
 				resumePicker: sessionId == "" && attachWorkspace == "",
-				remote:       true,
+				resource:     resource,
 				create: serverapi.CreateSessionRequest{
 					Workspace:      attachWorkspace,
 					Model:          attachModel,

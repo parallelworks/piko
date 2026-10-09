@@ -148,9 +148,6 @@ func TestClientRunnerStreamsOwnTurn(t *testing.T) {
 	if done.Turn.Model != "o:p/m" {
 		t.Errorf("turn model = %q", done.Turn.Model)
 	}
-	if !runner.Interacted() {
-		t.Error("a completed turn must mark the runner interacted")
-	}
 	// The turn boundary pushed a state snapshot; the cached status line serves
 	// the per-frame getters without a request.
 	testwait.Within(t, 5*time.Second, "runner.Model() != \"\"", func() bool { return runner.Model() != "" })

@@ -43,13 +43,12 @@ type ClientRunner struct {
 	state     serverapi.SessionState
 	// goalAt is when state's goal elapsed was measured here, so the marker can
 	// tick a goal's clock between the state events that refresh it.
-	goalAt     time.Time
-	palette    *serverapi.Palette
-	history    []tui.HistoryItem
-	subagents  []serverapi.Subagent
-	pump       *eventPump
-	interacted bool
-	username   string
+	goalAt    time.Time
+	palette   *serverapi.Palette
+	history   []tui.HistoryItem
+	subagents []serverapi.Subagent
+	pump      *eventPump
+	username  string
 	// pendingCreate defers the session until a model exists (the TUI's launch
 	// picker chooses one): control-surface reads answer from it, and choosing
 	// a model or sending the first prompt creates and attaches the session.
@@ -268,14 +267,6 @@ func (r *ClientRunner) SessionId() string { return r.currentSession() }
 // lives on its filesystem is not reachable from here.
 func (r *ClientRunner) Remote() bool { return r.remote }
 
-// Interacted reports whether this connection ran at least one turn, for the
-// exit-time resume hint.
-func (r *ClientRunner) Interacted() bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.interacted
-}
-
 func (r *ClientRunner) setState(state serverapi.SessionState) {
 	r.mu.Lock()
 	r.state = state
@@ -353,7 +344,6 @@ func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, imag
 	}
 	r.mu.Lock()
 	pump := r.pump
-	r.interacted = true
 	r.mu.Unlock()
 	refs := make([]serverapi.ImageRef, len(images))
 	for i, img := range images {
@@ -696,9 +686,6 @@ func (r *ClientRunner) GoalCommand(args string) (string, error) {
 		return "", err
 	}
 	r.mu.Lock()
-	// A goal's turns are the daemon's to start, so nothing else here would mark
-	// this launch as one worth telling the user how to resume.
-	r.interacted = true
 	r.state.Goal = resp.Status
 	r.goalAt = time.Now()
 	r.mu.Unlock()

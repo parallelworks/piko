@@ -1,15 +1,22 @@
 package code
 
 import (
+	"context"
+	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/internal/auth"
+	"github.com/parallelworks/core/internal/testwait"
 )
 
 // Repo-controlled text must not redraw the prompt, forge a list entry, or show a different rule.
@@ -475,5 +482,109 @@ func TestTurnResultReportsActivatedSkills(t *testing.T) {
 	}
 	if turn.Model != "test-model" || turn.Iters != 3 {
 		t.Fatalf("turn result = %+v", turn)
+	}
+}
+
+func TestExitHintLeavesNothingToResumeUnsaid(t *testing.T) {
+	rig := newClientTestRig(t)
+	conn := newDaemonConn(rig.dial)
+	if got := exitHint(t.Context(), conn, rig.newSession(t), sessionSpec{}); got != "" {
+		t.Errorf("a session nothing was said in got a hint: %q", got)
+	}
+	if got := exitHint(t.Context(), conn, "20240101-000000-9999", sessionSpec{}); got != "" {
+		t.Errorf("a discarded session got a hint: %q", got)
+	}
+	if got := exitHint(t.Context(), conn, "", sessionSpec{}); got != "" {
+		t.Errorf("a launch that never created a session got a hint: %q", got)
+	}
+}
+
+// A session picked from the launch picker gets the line like one named with -r, without a turn run here.
+func TestExitHintResumesAnIdleSession(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), "hello"))
+	conn := newDaemonConn(rig.dial)
+	testwait.Within(t, 5*time.Second, "the turn settles", func() bool {
+		d, err := conn.sessionDetail(t.Context(), id)
+		return err == nil && d.Status == serverapi.SessionStatusIdle
+	})
+
+	want := "\nResume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
+	if got := exitHint(t.Context(), conn, id, sessionSpec{}); got != want {
+		t.Errorf("hint = %q, want %q", got, want)
+	}
+}
+
+func TestExitHintSaysRunningWorkContinues(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	ls.mu.Lock()
+	ls.turnActive = true
+	ls.turnStartedAt = time.Now()
+	ls.mu.Unlock()
+
+	want := "\nDisconnected from this session. The agent will continue to work in the background.\n" +
+		"Resume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n" +
+		"To stop the current turn, resume it and press ctrl+c.\n"
+	if got := exitHint(t.Context(), newDaemonConn(rig.dial), id, sessionSpec{}); got != want {
+		t.Errorf("hint = %q, want %q", got, want)
+	}
+}
+
+func TestExitHintOffersNoStopWhenOnlyAChildRuns(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	child := NewAgent(AgentConfig{Workspace: t.TempDir()})
+	child.turnDone = make(chan struct{}) // never closed: the child never settles
+	ls.agent.subagents = map[string]*Agent{"task-1": child}
+	// Unblock the fake child so shutdown's settle wait doesn't ride the clock.
+	t.Cleanup(func() { close(child.turnDone) })
+
+	want := "\nDisconnected from this session. The agent will continue to work in the background.\n" +
+		"Resume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
+	if got := exitHint(t.Context(), newDaemonConn(rig.dial), id, sessionSpec{}); got != want {
+		t.Errorf("hint = %q, want %q", got, want)
+	}
+}
+
+func TestExitHintStillResumesWhenTheDaemonIsUnreachable(t *testing.T) {
+	down := newDaemonConn(func(context.Context) (net.Conn, error) { return nil, errors.New("connection refused") })
+	id := "20240101-000000-1234"
+	want := "\nResume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
+	if got := exitHint(t.Context(), down, id, sessionSpec{}); got != want {
+		t.Errorf("hint = %q, want %q", got, want)
+	}
+}
+
+func TestExitHintSaysAnApprovalWaits(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go ls.requestApproval(ctx, serverapi.ApprovalRequest{Kind: serverapi.ApprovalKindConfirm, Command: "rm -rf build"}, nil)
+	conn := newDaemonConn(rig.dial)
+	testwait.Within(t, 5*time.Second, "the approval is pending", func() bool {
+		d, err := conn.sessionDetail(t.Context(), id)
+		return err == nil && d.Status == serverapi.SessionStatusAwaitingApproval
+	})
+
+	want := "\nDisconnected from this session. It's waiting for your approval.\n" +
+		"Resume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
+	if got := exitHint(t.Context(), conn, id, sessionSpec{}); got != want {
+		t.Errorf("hint = %q, want %q", got, want)
+	}
+}
+
+func TestResumeCommandAttachesWhereTheSessionRuns(t *testing.T) {
+	id := "20240101-000000-1234"
+	if got, want := (sessionSpec{}).resumeCommand(id), auth.ProgramName()+" code -r "+id; got != want {
+		t.Errorf("local = %q, want %q", got, want)
+	}
+	if got, want := (sessionSpec{resource: "my-cluster"}).resumeCommand(id), auth.ProgramName()+" code attach my-cluster/"+id; got != want {
+		t.Errorf("attach = %q, want %q", got, want)
 	}
 }

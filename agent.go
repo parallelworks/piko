@@ -111,7 +111,6 @@ type Agent struct {
 	denyTools    []string            // agent-type tool denylist; survives registry rebuilds
 	maxTurns     int                 // agentic iteration cap per turn (agent-type maxTurns)
 	stallTimeout time.Duration       // how long a delegated turn may go without progress; 0 = unlimited
-	interacted   atomic.Bool         // a turn ran or a session was resumed this run; written from the TUI, turn, and Task goroutines
 
 	skillStateMu     sync.RWMutex
 	customCommands   map[string]CustomCommand
@@ -2355,7 +2354,6 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 }
 
 func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...tui.ImageAttachment) (string, error) {
-	a.interacted.Store(true)
 	return a.runTurn(ctx, userPrompt, turnEmitter{
 		onChunk:     a.onContent,
 		onReasoning: a.onReasoning,
@@ -3685,7 +3683,6 @@ func (a *Agent) deliverPendingCommandRecords() {
 }
 
 func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...tui.ImageAttachment) <-chan any {
-	a.interacted.Store(true)
 	ch := make(chan any, 64)
 
 	prevDone, release := a.beginTurn()
@@ -4319,13 +4316,8 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	a.messagesMu.Unlock()
 	a.unsentShellRecord.Store(false)
 	a.refreshLiveContextEstimate()
-	a.interacted.Store(true)
 	a.rehydrateSubagents(ctx)
 	a.restoreGoal(session.Goal)
-}
-
-func (a *Agent) Interacted() bool {
-	return a.interacted.Load()
 }
 
 func (a *Agent) RewindCheckpoints() []tui.RewindCheckpoint {
@@ -4612,7 +4604,6 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 	if run.after != nil {
 		output = run.after(output)
 	}
-	a.interacted.Store(true)
 	a.appendMessage(parallelworks.ChatMessage{
 		Role:    "user",
 		Content: fmt.Sprintf("<shell-input>%s</shell-input>\n<shell-stdout>%s</shell-stdout>", command, output),
@@ -4637,7 +4628,6 @@ func (a *Agent) RecordCommandOutput(name, args, output string) bool {
 	if args != "" {
 		cmd += " " + args
 	}
-	a.interacted.Store(true)
 	msg := parallelworks.ChatMessage{
 		Role:    "user",
 		Content: fmt.Sprintf("<command-input>%s</command-input>\n<command-stdout>%s</command-stdout>", cmd, output),

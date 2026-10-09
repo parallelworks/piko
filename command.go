@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -524,10 +525,18 @@ type sessionSpec struct {
 	// agentCenter opens the agents list at launch (`pw agents`) instead of
 	// the resume picker scoped to the launch directory (`pw code -r`).
 	agentCenter bool
-	// remote marks a `pw code attach` connection: the workspace, shell, and
-	// plan files live on the daemon's host, not this machine.
-	remote bool
-	create serverapi.CreateSessionRequest
+	// resource is a `pw code attach` connection's target: the workspace, shell,
+	// and plan files live on its daemon's host, not this machine.
+	resource string
+	create   serverapi.CreateSessionRequest
+}
+
+// resumeCommand attaches a new TUI to session id where this one ran.
+func (s sessionSpec) resumeCommand(id string) string {
+	if s.resource != "" {
+		return fmt.Sprintf("%s code attach %s/%s", auth.ProgramName(), s.resource, id)
+	}
+	return fmt.Sprintf("%s code -r %s", auth.ProgramName(), id)
 }
 
 // ChatMessageAlias is re-exported for session loading.
@@ -1020,7 +1029,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		// No model anywhere yet: the TUI opens its model picker first, and the
 		// session is created the moment one is chosen (or the first prompt
 		// lands). Creating now would just be refused for the missing model.
-		runner = NewDeferredClientRunner(ctx, dial, sdkClient, spec.create, spec.workspace, spec.remote)
+		runner = NewDeferredClientRunner(ctx, dial, sdkClient, spec.create, spec.workspace, spec.resource != "")
 	default:
 		created, createErr := spec.open(ctx, newDaemonConn(dial))
 		if createErr != nil {
@@ -1029,7 +1038,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		if spec.resumeId == "" {
 			createdId = created.Id
 		}
-		runner, detail, err = NewClientRunner(ctx, dial, sdkClient, created.Id, spec.workspace, spec.remote)
+		runner, detail, err = NewClientRunner(ctx, dial, sdkClient, created.Id, spec.workspace, spec.resource != "")
 	}
 	if err != nil {
 		return err
@@ -1045,7 +1054,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		fmt.Fprintln(&bannerBuf)
 		// The trust prompt only ever runs where pw code launches, so the remedy
 		// differs for attach: the store lives on the resource.
-		if spec.remote {
+		if spec.resource != "" {
 			fmt.Fprintln(&bannerBuf, "Workspace configuration files are not yet approved and stay unloaded; run pw code interactively in this workspace on the resource to decide.")
 		} else {
 			fmt.Fprintln(&bannerBuf, "Workspace configuration files are not yet approved and stay unloaded; restart pw code in this workspace to decide.")
@@ -1105,19 +1114,39 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		discardUnusedSession(cleanupCtx, newDaemonConn(dial), createdId)
 	}
 
-	// On exit, tell the user how to pick this conversation back up — whenever a
-	// turn ran or a session was resumed this run — and, like pw vscode's
-	// outliving-worker notice, say so when work is still running and spending.
-	if runner.Interacted() || spec.resumeId != "" {
-		id := runner.SessionId()
-		hintCtx, cancelHint := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-		defer cancelHint()
-		if detail, err := newDaemonConn(dial).sessionDetail(hintCtx, id); err == nil && detail.Status == serverapi.SessionStatusRunning {
-			fmt.Printf("\nThe session's turn is still running in the daemon and keeps spending until it finishes.\nInterrupt it by resuming, or stop everything with:  %s code daemon stop\n", auth.ProgramName())
-		}
-		fmt.Printf("\nResume this conversation:  %s code -r %s\n", auth.ProgramName(), id)
-	}
+	hintCtx, cancelHint := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancelHint()
+	fmt.Print(exitHint(hintCtx, newDaemonConn(dial), runner.SessionId(), spec))
 	return nil
+}
+
+// exitHint tells the user how to get back to the session the TUI leaves, and
+// whether its work goes on without them; "" when nothing is left to resume.
+func exitHint(ctx context.Context, conn *daemonConn, id string, spec sessionSpec) string {
+	if id == "" {
+		return ""
+	}
+	resume := "Resume this conversation:  " + spec.resumeCommand(id) + "\n"
+	detail, err := conn.sessionDetail(ctx, id)
+	switch {
+	case daemonErrStatus(err, http.StatusNotFound):
+		return ""
+	case err != nil:
+		// A slow link or a down daemon doesn't end the session; only a 404 means it's gone.
+		return "\n" + resume
+	case detail.Status == serverapi.SessionStatusRunning:
+		hint := "\nDisconnected from this session. The agent will continue to work in the background.\n" + resume
+		// Background subagents alone also read as running, and ctrl+c stops only a turn.
+		if detail.TurnStartedAt != nil {
+			hint += "To stop the current turn, resume it and press ctrl+c.\n"
+		}
+		return hint
+	case detail.Status == serverapi.SessionStatusAwaitingApproval:
+		return "\nDisconnected from this session. It's waiting for your approval.\n" + resume
+	case len(detail.History) > 0:
+		return "\n" + resume
+	}
+	return ""
 }
 
 // discardUnusedSession deletes a session this launch created and nothing was
