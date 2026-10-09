@@ -434,18 +434,6 @@ function newestRunningToolId(
   return null
 }
 
-function appendText(
-  parts: MessagePart[],
-  kind: 'text' | 'reasoning',
-  text: string
-): MessagePart[] {
-  const last = parts[parts.length - 1]
-  if (last && last.kind === kind) {
-    return [...parts.slice(0, -1), { ...last, text: last.text + text }]
-  }
-  return [...parts, { kind, text }]
-}
-
 export function resolveApprovalEverywhere(
   state: TranscriptState,
   id: string
@@ -540,20 +528,6 @@ export function turnRunning(state: TranscriptState | null): boolean {
   )
 }
 
-/** Mirrors the TUI: the in-flight text and thinking go, not whatever part
- *  happens to be last, which can be a tool card. */
-function retractStreamingText(parts: MessagePart[]): MessagePart[] {
-  let end = parts.length
-  while (end > 0) {
-    const part = parts[end - 1]
-    if (!part || (part.kind !== 'text' && part.kind !== 'reasoning')) {
-      break
-    }
-    end -= 1
-  }
-  return parts.slice(0, end)
-}
-
 /** Daemons before the interrupted flag close a stopped turn with the
  *  cancelled context's error. */
 function stoppedTurn(ev: PwCodeStreamEvent): boolean {
@@ -566,11 +540,15 @@ function applyPartEvent(
 ): MessagePart[] | null {
   switch (ev.type) {
     case 'chunk':
-      return appendText(parts, 'text', ev.content ?? '')
+      return applyPartDelta(parts, { type: 'text', text: ev.content ?? '' })
     case 'reasoning':
-      return appendText(parts, 'reasoning', ev.content ?? '')
+      return applyPartDelta(parts, {
+        type: 'reasoning',
+        text: ev.content ?? '',
+      })
     case 'retract':
-      return retractStreamingText(parts)
+      // Mirrors the TUI: the in-flight text and thinking go.
+      return applyPartDelta(parts, { type: 'retract' })
     case 'tool_start':
       if (hiddenTranscriptTool(ev.name ?? '')) {
         return parts
