@@ -96,7 +96,10 @@
     "footerLiveElsewhere": "이 세션이 다른 호스트에 보유된 동안 읽기 전용입니다",
     "footerUnreachable": "읽기 전용, 마지막 읽기 {when}",
     "send": "보내기",
-    "savingSettings": "저장 중…"
+    "savingSettings": "저장 중…",
+    "goalAchieved": "✓ 목표 달성 ({elapsed} · {turns, plural, other {#턴}} · 토큰 {tokens}개)",
+    "goalContinuing": "아직 목표에 도달하지 않음… 계속 진행 중",
+    "goalCheckFailed": "목표 확인 실패: {error}. 목표는 그대로 설정되어 있으며 다음 턴이 끝난 후 다시 확인합니다."
   },
   "permission": {
     "read-only": "읽기 전용",

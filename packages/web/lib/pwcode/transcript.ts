@@ -8,10 +8,8 @@ import {
   askQuestionFromArgs,
   type ChatMessage,
   classifyPseudoUserMessage,
-  compactCount,
   finalizeParts,
   firstNonEmptyLine,
-  formatElapsed,
   hiddenTranscriptTool,
   INTERRUPTED_NOTICE,
   interruptionNotice,
@@ -163,7 +161,7 @@ export function approvalAnswerBody(
  *  React does not remount (and collapse) the whole transcript. */
 export function historyToMessages(
   history: PwCodeHistoryItem[],
-  options: { finalizeOpen?: boolean } = {}
+  options: { finalizeOpen?: boolean; goalNotice?: GoalNotice | undefined } = {}
 ): ChatMessage[] {
   const finalizeOpen = options.finalizeOpen ?? true
   const messages: ChatMessage[] = []
@@ -301,7 +299,7 @@ export function historyToMessages(
         append({ kind: 'notice', text: item.text ?? '' }, index)
         return
       case 'goal_progress': {
-        const text = goalProgressNotice(parseGoalProgress(item.text))
+        const text = goalText(parseGoalProgress(item.text), options.goalNotice)
         if (text) {
           append({ kind: 'notice', text }, index)
         }
@@ -365,12 +363,14 @@ export function resumeCursor(detail: PwCodeSessionDetail): number {
 }
 
 export function initialTranscript(
-  detail: PwCodeSessionDetail
+  detail: PwCodeSessionDetail,
+  goalNotice?: GoalNotice
 ): TranscriptState {
   const running =
     detail.status === 'running' || detail.status === 'awaiting_approval'
   const messages = historyToMessages(detail.history ?? [], {
     finalizeOpen: !running,
+    goalNotice,
   })
   let streaming: ChatMessage | null = null
   // A turn in flight keeps its history-seeded parts so open calls can complete.
@@ -674,28 +674,19 @@ function parseGoalProgress(
   }
 }
 
-function plural(n: number, word: string): string {
-  return `${n} ${word}${n === 1 ? '' : 's'}`
-}
+/** How a /goal loop step reads, in the reader's language. */
+export type GoalNotice = (progress: PwCodeGoalProgress) => string
 
-/** A /goal loop step in the terminal's words. A loop stopped with nothing to
- *  report files nothing there, and nothing here. */
-export function goalProgressNotice(
-  p: PwCodeGoalProgress | null | undefined
+/** A loop stopped with nothing to report files nothing in the terminal, and
+ *  nothing here. */
+function goalText(
+  p: PwCodeGoalProgress | null | undefined,
+  goalNotice: GoalNotice | undefined
 ): string | null {
-  if (!p) {
+  if (!p || !goalNotice || (!p.err && p.outcome === 'stopped')) {
     return null
   }
-  if (p.err) {
-    return `Goal check failed: ${p.err}. The goal is still set and is checked again after the next turn.`
-  }
-  if (p.outcome === 'achieved') {
-    return `✓ Goal achieved (${formatElapsed((p.elapsedMs ?? 0) / 1000)} · ${plural(p.turns ?? 0, 'turn')} · ${compactCount(p.tokens ?? 0)} tokens)`
-  }
-  if (p.outcome === 'stopped') {
-    return null
-  }
-  return 'Goal not yet met… continuing'
+  return goalNotice(p)
 }
 
 function finishTurn(state: TranscriptState): TranscriptState {
@@ -797,6 +788,7 @@ export function applyStreamEvent(
     sessionId?: string | undefined
     /** The own message this user_message or user_note echoes, when known. */
     echoOf?: string | undefined
+    goalNotice?: GoalNotice | undefined
   } = {}
 ): { state: TranscriptState; effects: StreamEffect[] } {
   const now = options.now ?? nowIso
@@ -921,7 +913,7 @@ export function applyStreamEvent(
       }
       break
     case 'goal': {
-      const text = goalProgressNotice(ev.goalProgress)
+      const text = goalText(ev.goalProgress, options.goalNotice)
       if (!text) {
         break
       }

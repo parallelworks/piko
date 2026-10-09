@@ -15,7 +15,11 @@ import {
   resolveApprovalEverywhere,
   resumeCursor,
   type TranscriptState,
+  type GoalNotice,
 } from './transcript'
+
+const goalNotice: GoalNotice = p =>
+  p.err ? `failed: ${p.err}` : `${p.outcome ?? 'continuing'} after ${p.turns}`
 
 const item = (
   kind: PwCodeHistoryItem['kind'],
@@ -146,24 +150,24 @@ describe('historyToMessages', () => {
   })
 
   it('renders plan views from the plan body and goal records as notices', () => {
-    const [msg] = historyToMessages([
-      item('plan_view', { text: 'saw plan', planBody: '# Plan' }),
-      // What the daemon files: the loop step as JSON.
-      item('goal_progress', {
-        text: '{"turns":1,"condition":"DONE","outcome":"achieved","elapsedMs":6557,"tokens":28190}',
-      }),
-      item('goal_progress', { text: '{"turns":1,"reason":"not yet"}' }),
-      item('goal_progress', { text: '{"err":"model unavailable"}' }),
-      item('goal_progress', { text: '{"outcome":"stopped"}' }),
-    ])
+    const [msg] = historyToMessages(
+      [
+        item('plan_view', { text: 'saw plan', planBody: '# Plan' }),
+        // What the daemon files: the loop step as JSON.
+        item('goal_progress', {
+          text: '{"turns":1,"condition":"DONE","outcome":"achieved","elapsedMs":6557,"tokens":28190}',
+        }),
+        item('goal_progress', { text: '{"turns":1,"reason":"not yet"}' }),
+        item('goal_progress', { text: '{"err":"model unavailable"}' }),
+        item('goal_progress', { text: '{"outcome":"stopped"}' }),
+      ],
+      { goalNotice }
+    )
     expect(msg?.parts).toEqual([
       { kind: 'text', text: '# Plan' },
-      { kind: 'notice', text: '✓ Goal achieved (6s · 1 turn · 28.2k tokens)' },
-      { kind: 'notice', text: 'Goal not yet met… continuing' },
-      {
-        kind: 'notice',
-        text: 'Goal check failed: model unavailable. The goal is still set and is checked again after the next turn.',
-      },
+      { kind: 'notice', text: 'achieved after 1' },
+      { kind: 'notice', text: 'continuing after 1' },
+      { kind: 'notice', text: 'failed: model unavailable' },
     ])
   })
 })
@@ -922,14 +926,12 @@ describe('goal events', () => {
           elapsedMs: 90_000,
           tokens: 512,
         },
-      })
+      }),
+      { goalNotice }
     )
     expect(state.streaming).toBeNull()
     expect(state.messages.at(-1)?.parts).toEqual([
-      {
-        kind: 'notice',
-        text: '✓ Goal achieved (1m30s · 2 turns · 512 tokens)',
-      },
+      { kind: 'notice', text: 'achieved after 2' },
     ])
     expect(liveSessionStatus('idle', state)).toBe('idle')
   })
@@ -941,15 +943,17 @@ describe('goal events', () => {
     ).state
     state = applyStreamEvent(
       state,
-      ev(2, 'goal', { goalProgress: { turns: 1 } })
+      ev(2, 'goal', { goalProgress: { turns: 1 } }),
+      { goalNotice }
     ).state
     expect(state.streaming?.parts?.at(-1)).toEqual({
       kind: 'notice',
-      text: 'Goal not yet met… continuing',
+      text: 'continuing after 1',
     })
     const quiet = applyStreamEvent(
       state,
-      ev(3, 'goal', { goalProgress: { outcome: 'stopped' } })
+      ev(3, 'goal', { goalProgress: { outcome: 'stopped' } }),
+      { goalNotice }
     ).state
     expect(quiet.streaming?.parts).toEqual(state.streaming?.parts)
   })

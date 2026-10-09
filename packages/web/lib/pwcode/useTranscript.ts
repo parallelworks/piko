@@ -8,6 +8,7 @@ import {
   markQueued,
   pendingMessages,
   resolveApprovalEverywhere,
+  type GoalNotice,
   type StreamEffect,
   type TranscriptState,
   turnRunning,
@@ -85,6 +86,7 @@ export function usePwCodeTranscript({
   steer,
   withdraw,
   onEffect,
+  goalNotice,
 }: {
   /** The session shown, so frames from the conversation it cleared are dropped. */
   sessionId?: string | undefined
@@ -95,6 +97,7 @@ export function usePwCodeTranscript({
   /** Takes back a queued message, by the turn it was accepted as. */
   withdraw?: (turnId: string) => Promise<PwCodeWithdrawResult>
   onEffect: (effect: StreamEffect) => void
+  goalNotice?: GoalNotice
 }): {
   transcript: TranscriptState | null
   sending: boolean
@@ -134,12 +137,14 @@ export function usePwCodeTranscript({
   steerRef.current = steer
   withdrawRef.current = withdraw
   onEffectRef.current = onEffect
+  const goalNoticeRef = useRef(goalNotice)
+  goalNoticeRef.current = goalNotice
 
   useEffect(() => {
     if (!detail) {
       return
     }
-    let next = initialTranscript(detail)
+    let next = initialTranscript(detail, goalNoticeRef.current)
     // A snapshot without a lastSeq is the transcript on disk, which the socket
     // cannot be ahead of.
     const { lastSeq } = detail
@@ -151,7 +156,9 @@ export function usePwCodeTranscript({
     for (const ev of replay) {
       // Replayed without the own-message sets: the seed has no optimistic copy
       // for an echo to stand in for.
-      next = applyStreamEvent(next, ev).state
+      next = applyStreamEvent(next, ev, {
+        goalNotice: goalNoticeRef.current,
+      }).state
     }
     for (const [localId, { text, steered }] of unechoed.current) {
       next = steered
@@ -191,6 +198,7 @@ export function usePwCodeTranscript({
         ownTexts: ownTexts.current,
         sessionId,
         echoOf,
+        goalNotice: goalNoticeRef.current,
       })
       if (ev.type === 'replay_truncated') {
         appliedSinceSeed.current = []

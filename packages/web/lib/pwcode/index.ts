@@ -21,6 +21,7 @@ export {
   approvalAnswerBody,
   approvalToPart,
   dropMessage,
+  type GoalNotice,
   historyToMessages,
   initialTranscript,
   liveSessionStatus,

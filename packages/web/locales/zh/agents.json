@@ -96,7 +96,10 @@
     "footerLiveElsewhere": "此会话被其他主机持有时为只读",
     "footerUnreachable": "只读，最后读取于{when}",
     "send": "发送",
-    "savingSettings": "保存中…"
+    "savingSettings": "保存中…",
+    "goalAchieved": "✓ 目标已达成（{elapsed} · {turns, plural, other {# 轮}} · {tokens} 个令牌）",
+    "goalContinuing": "目标尚未达成……继续中",
+    "goalCheckFailed": "目标检查失败：{error}。目标仍然有效，将在下一轮结束后再次检查。"
   },
   "permission": {
     "read-only": "只读",
