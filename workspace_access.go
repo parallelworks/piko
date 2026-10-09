@@ -18,6 +18,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/internal/env"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/paths"
 	"mvdan.cc/sh/v3/expand"
@@ -314,7 +315,7 @@ func optionValues(field string) []string {
 	if len(field) > 2 && field[0] == '-' && field[1] != '-' {
 		for i := 2; i < len(field) && i <= maxOptionCluster+1; i++ {
 			values = append(values, field[i:])
-			if c := field[i]; !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z') {
+			if c := field[i]; (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') {
 				break
 			}
 		}
@@ -392,7 +393,7 @@ func shellPaths(command, workdir string) shellReading {
 	home, _ := os.UserHomeDir()
 	// mvdan reads ~+ and ~- as the homes of users named + and -.
 	pairs := append(os.Environ(), "PWD="+workdir, "HOME="+home, "HOME +="+workdir)
-	if old := os.Getenv("OLDPWD"); old != "" {
+	if old := env.OldPWD(); old != "" {
 		pairs = append(pairs, "HOME -="+old)
 	}
 	env := &shellEnv{Environ: expand.ListEnviron(pairs...), set: map[string]expand.Variable{}}
@@ -839,7 +840,7 @@ func globComponents(glob string) []string {
 		prefix = append(prefix, unescapeGlob(c))
 	}
 	var out []string
-	for _, c := range strings.Split(strings.TrimPrefix(canonicalizeAncestor(filepath.Join(prefix...)), "/"), "/") {
+	for c := range strings.SplitSeq(strings.TrimPrefix(canonicalizeAncestor(filepath.Join(prefix...)), "/"), "/") {
 		if c != "" {
 			out = append(out, pattern.QuoteMeta(c, 0))
 		}

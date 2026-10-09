@@ -287,7 +287,7 @@ func TestConfigGuardSkipsFIFOs(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(ws, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := exec.Command("mkfifo", filepath.Join(ws, "sub", "pipe")).Run(); err != nil {
+	if err := exec.CommandContext(t.Context(), "mkfifo", filepath.Join(ws, "sub", "pipe")).Run(); err != nil {
 		t.Skipf("mkfifo: %v", err)
 	}
 	done := make(chan string, 1)

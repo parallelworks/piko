@@ -2381,12 +2381,19 @@ func TestRemoteShellGivesUpWaitingByItsDeadline(t *testing.T) {
 	remoteShellBudget = 3 * time.Second
 	t.Cleanup(func() { remoteShellBudget = budget })
 	s, srv := newTestServer(t)
-	ws := workspaceWithBashHooks(t, map[string][]string{"PreToolUse": {"sleep 1"}})
+	hooked := filepath.Join(t.TempDir(), "hooked")
+	ws := workspaceWithBashHooks(t, map[string][]string{"PreToolUse": {"touch '" + hooked + "'; sleep 1"}})
 	id := newRemoteShellSession(t, s, ws).agent.sessionId
 
 	local := make(chan int, 1)
 	go func() {
-		time.Sleep(300 * time.Millisecond)
+		if !testwait.Reached(t, "the remote command's PreToolUse hook", func() bool {
+			_, err := os.Stat(hooked)
+			return err == nil
+		}) {
+			local <- 0
+			return
+		}
 		status, _ := postShell(t, srv.URL, id, "sleep 5", false)
 		local <- status
 	}()
