@@ -49,11 +49,11 @@ func submit(t *testing.T, m FSModel) FSModel {
 func TestShortPasteStaysInTheInput(t *testing.T) {
 	m, stub := pasteModel(t)
 	m = paste(t, m, "just a few words")
-	if got := m.textarea.Value(); got != "just a few words" {
+	if got := m.composer.textarea.Value(); got != "just a few words" {
 		t.Fatalf("textarea = %q", got)
 	}
-	if len(m.pastes) != 0 || len(stub.savedTexts) != 0 {
-		t.Fatalf("a short paste was collapsed: pastes=%v saved=%d", m.pastes, len(stub.savedTexts))
+	if len(m.composer.pastes) != 0 || len(stub.savedTexts) != 0 {
+		t.Fatalf("a short paste was collapsed: pastes=%v saved=%d", m.composer.pastes, len(stub.savedTexts))
 	}
 }
 
@@ -61,10 +61,10 @@ func TestTallPasteCollapsesAndSendsInFull(t *testing.T) {
 	m, stub := pasteModel(t)
 	content := numberedLines(200)
 	m = paste(t, m, content)
-	if got := m.textarea.Value(); got != "[Pasted text #1 +200 lines] " {
+	if got := m.composer.textarea.Value(); got != "[Pasted text #1 +200 lines] " {
 		t.Fatalf("textarea = %q, want the placeholder", got)
 	}
-	m.textarea.InsertString("summarize this")
+	m.composer.textarea.InsertString("summarize this")
 	m = submit(t, m)
 
 	if len(stub.turnPrompts) != 1 {
@@ -84,7 +84,7 @@ func TestHugePasteIsSavedToAFile(t *testing.T) {
 	m, stub := pasteModel(t)
 	content := numberedLines(12000)
 	m = paste(t, m, content)
-	if got := m.textarea.Value(); got != "[Pasted text #1 +12000 lines] " {
+	if got := m.composer.textarea.Value(); got != "[Pasted text #1 +12000 lines] " {
 		t.Fatalf("textarea = %q", got)
 	}
 	if len(stub.savedTexts) != 1 || stub.savedTexts[0] != content {
@@ -108,7 +108,7 @@ func TestSendWaitsForPasteUpload(t *testing.T) {
 	if len(stub.turnPrompts) != 0 {
 		t.Fatal("the message was sent before its paste finished uploading")
 	}
-	if got := m.textarea.Value(); got != "[Pasted text #1 +12000 lines] " {
+	if got := m.composer.textarea.Value(); got != "[Pasted text #1 +12000 lines] " {
 		t.Fatalf("textarea = %q, want the message kept", got)
 	}
 	if !strings.Contains(m.View().Content, "waiting for [Pasted text #1 +12000 lines] to upload") {
@@ -131,13 +131,13 @@ func TestSendWaitsForPasteUpload(t *testing.T) {
 func TestFailedPasteUploadLeavesTheInput(t *testing.T) {
 	m, stub := pasteModel(t)
 	stub.saveTextErr = errors.New("connection reset")
-	m.textarea.InsertString("look at ")
+	m.composer.textarea.InsertString("look at ")
 	m = paste(t, m, numberedLines(12000))
-	if got := m.textarea.Value(); got != "look at " {
+	if got := m.composer.textarea.Value(); got != "look at " {
 		t.Fatalf("textarea = %q, want the placeholder removed", got)
 	}
-	if len(m.pastes) != 0 {
-		t.Fatalf("pastes = %v, want the failed paste dropped", m.pastes)
+	if len(m.composer.pastes) != 0 {
+		t.Fatalf("pastes = %v, want the failed paste dropped", m.composer.pastes)
 	}
 	if !strings.Contains(m.View().Content, "Could not paste: connection reset") {
 		t.Fatal("no notice for the failed upload")
@@ -148,7 +148,7 @@ func TestCarriageReturnPasteCountsLines(t *testing.T) {
 	m, stub := pasteModel(t)
 	content := numberedLines(12000)
 	m = paste(t, m, strings.ReplaceAll(content, "\n", "\r"))
-	if got := m.textarea.Value(); got != "[Pasted text #1 +12000 lines] " {
+	if got := m.composer.textarea.Value(); got != "[Pasted text #1 +12000 lines] " {
 		t.Fatalf("textarea = %q", got)
 	}
 	if len(stub.savedTexts) != 1 || stub.savedTexts[0] != content {
@@ -157,7 +157,7 @@ func TestCarriageReturnPasteCountsLines(t *testing.T) {
 
 	m, _ = pasteModel(t)
 	m = paste(t, m, strings.Repeat("short\r", 12))
-	if got := m.textarea.Value(); got != "[Pasted text #1 +12 lines] " {
+	if got := m.composer.textarea.Value(); got != "[Pasted text #1 +12 lines] " {
 		t.Fatalf("a short CR paste taller than the input stayed inline: %q", got)
 	}
 }
@@ -187,7 +187,7 @@ func TestRecalledMessageStillSendsItsPaste(t *testing.T) {
 func TestOversizedPasteIsRefused(t *testing.T) {
 	m, stub := pasteModel(t)
 	m = paste(t, m, strings.Repeat("x", MaxPasteTextBytes+1))
-	if m.textarea.Value() != "" || len(stub.savedTexts) != 0 {
+	if m.composer.textarea.Value() != "" || len(stub.savedTexts) != 0 {
 		t.Fatal("an over-limit paste was inserted")
 	}
 	if !strings.Contains(m.View().Content, "Could not paste") {
@@ -204,7 +204,7 @@ func TestSendRejectedBeforeReplyRestoresPaste(t *testing.T) {
 
 	u, _ := m.Update(agentErrorMsg{Err: errors.New("request body is too large"), Session: rootSessionID})
 	m = u.(FSModel)
-	if got := m.textarea.Value(); got != "[Pasted text #1 +50 lines]" {
+	if got := m.composer.textarea.Value(); got != "[Pasted text #1 +50 lines]" {
 		t.Fatalf("textarea after failed send = %q, want the message back", got)
 	}
 	m = submit(t, m)
@@ -215,14 +215,14 @@ func TestSendRejectedBeforeReplyRestoresPaste(t *testing.T) {
 
 func TestErrorAfterReplyDoesNotRestore(t *testing.T) {
 	m, _ := pasteModel(t)
-	m.textarea.SetValue("hello")
+	m.composer.textarea.SetValue("hello")
 	m = submit(t, m)
 	m.cur().events = make(chan any)
 	m.cur().items = append(m.cur().items, &assistantItem{})
 
 	u, _ := m.Update(agentErrorMsg{Err: errors.New("stream cut"), Session: rootSessionID})
 	m = u.(FSModel)
-	if got := m.textarea.Value(); got != "" {
+	if got := m.composer.textarea.Value(); got != "" {
 		t.Fatalf("textarea = %q, want empty after a turn that already replied", got)
 	}
 }
@@ -231,7 +231,7 @@ func TestErrorAfterReplyDoesNotRestore(t *testing.T) {
 // window's input with this window's own earlier, already-answered message.
 func TestPeerTurnErrorDoesNotRestoreOwnMessage(t *testing.T) {
 	m, _ := pasteModel(t)
-	m.textarea.SetValue("hello")
+	m.composer.textarea.SetValue("hello")
 	m = finishTurn(t, submit(t, m))
 	for _, msg := range []tea.Msg{
 		ForeignMessageMsg{Session: rootSessionID, Text: "sent from the web"},
@@ -241,7 +241,7 @@ func TestPeerTurnErrorDoesNotRestoreOwnMessage(t *testing.T) {
 		u, _ := m.Update(msg)
 		m = u.(FSModel)
 	}
-	if got := m.textarea.Value(); got != "" {
+	if got := m.composer.textarea.Value(); got != "" {
 		t.Fatalf("textarea = %q, want empty after a peer's turn failed", got)
 	}
 }

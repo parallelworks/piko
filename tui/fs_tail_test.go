@@ -257,7 +257,7 @@ func TestTailHangsFromTheBottomOfAShortTranscript(t *testing.T) {
 // against the height the footer actually leaves.
 func TestTailHoldsTheBottomAsTheComposerGrows(t *testing.T) {
 	m := tailFS(t, &stubAgent{mode: "accept-edits"})
-	m.textarea.SetValue("first line\nsecond line\nthird line")
+	m.composer.textarea.SetValue("first line\nsecond line\nthird line")
 	m.relayout()
 
 	if len(m.plainFull) != m.vp.Height() {

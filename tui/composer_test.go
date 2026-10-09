@@ -150,7 +150,7 @@ func TestInputHighlightsKnownSlashCommand(t *testing.T) {
 	}
 	for _, tc := range cases {
 		m := slashHighlightFS(t, false)
-		m.textarea.SetValue(tc.value)
+		m.composer.textarea.SetValue(tc.value)
 		row := inputRows(m)[0]
 		switch {
 		case tc.painted == "" && strings.Contains(row, slashCmdOn):
@@ -164,7 +164,7 @@ func TestInputHighlightsKnownSlashCommand(t *testing.T) {
 func TestInputSlashHighlightHonorsUsageGate(t *testing.T) {
 	for _, available := range []bool{false, true} {
 		m := slashHighlightFS(t, available)
-		m.textarea.SetValue("/usage")
+		m.composer.textarea.SetValue("/usage")
 		if got := strings.Contains(inputRows(m)[0], slashCmdOn+"/usage"); got != available {
 			t.Errorf("providerUsage=%v: /usage painted = %v", available, got)
 		}
@@ -181,8 +181,8 @@ func TestInputSlashHighlightKeepsCaretVisible(t *testing.T) {
 	}
 	for _, tc := range cases {
 		m := slashHighlightFS(t, false)
-		m.textarea.SetValue("/model")
-		m.textarea.SetCursorColumn(tc.col)
+		m.composer.textarea.SetValue("/model")
+		m.composer.textarea.SetCursorColumn(tc.col)
 		row := inputRows(m)[0]
 		caret := regexp.MustCompile("\x1b\\[7[;0-9]*m").FindString(row)
 		if caret == "" {
@@ -209,7 +209,7 @@ func TestInputArgumentHint(t *testing.T) {
 	}
 	for _, tc := range cases {
 		m := slashHighlightFS(t, false)
-		m.textarea.SetValue(tc.value)
+		m.composer.textarea.SetValue(tc.value)
 		if got := strings.TrimRight(ansi.Strip(inputRows(m)[0]), " "); got != tc.want {
 			t.Errorf("%q: row = %q, want %q", tc.value, got, tc.want)
 		}
@@ -218,8 +218,8 @@ func TestInputArgumentHint(t *testing.T) {
 
 func TestInputArgumentHintTruncatesToWidth(t *testing.T) {
 	m := slashHighlightFS(t, false)
-	m.commands = []SlashCommandInfo{{Name: "model", Usage: "/model " + strings.Repeat("x", 200)}}
-	m.textarea.SetValue("/model")
+	m.composer.commands = []SlashCommandInfo{{Name: "model", Usage: "/model " + strings.Repeat("x", 200)}}
+	m.composer.textarea.SetValue("/model")
 	row := inputRows(m)[0]
 	if w := ansi.StringWidth(row); w != m.width {
 		t.Errorf("row width = %d, want %d:\n%q", w, m.width, ansi.Strip(row))
@@ -231,7 +231,7 @@ func TestInputArgumentHintTruncatesToWidth(t *testing.T) {
 
 func TestInputSlashHighlightSkipsNonCommands(t *testing.T) {
 	m := slashHighlightFS(t, false)
-	m.textarea.SetValue("!ls /model")
+	m.composer.textarea.SetValue("!ls /model")
 	if row := inputRows(m)[0]; strings.Contains(row, slashCmdOn) || strings.Contains(row, "[model-name]") {
 		t.Errorf("a shell command's /model argument was treated as a command:\n%q", row)
 	}
@@ -239,7 +239,7 @@ func TestInputSlashHighlightSkipsNonCommands(t *testing.T) {
 
 func TestInputArgumentHintStaysOutOfSelection(t *testing.T) {
 	m := slashHighlightFS(t, false)
-	m.textarea.SetValue("/model")
+	m.composer.textarea.SetValue("/model")
 	m.selInput, m.selShown = true, true
 	m.selAnchor, m.selCursor = cell{}, cell{col: 40}
 	m.selText = selectionTextLines(m.inputContentLines(), m.selAnchor, m.selCursor)

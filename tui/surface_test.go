@@ -25,8 +25,8 @@ func requireSurface[T surface](t *testing.T, m FSModel) T {
 // requirePhase fails the test unless no prompt holds the footer and the viewed turn is in phase want.
 func requirePhase(t *testing.T, m FSModel, want turnPhase) {
 	t.Helper()
-	if !m.footerFree() || m.cur().phase() != want {
-		t.Fatalf("footer %d, turn phase %d; want a free footer and phase %d", m.footerState(), m.cur().phase(), want)
+	if p := m.host.shownPrompt(); p != nil || m.cur().phase() != want {
+		t.Fatalf("prompt %T on screen, turn phase %d; want none and phase %d", p, m.cur().phase(), want)
 	}
 }
 
@@ -256,9 +256,9 @@ func TestSurfaceHostDismissWhereRemovesTheSessionsPrompts(t *testing.T) {
 	h.enqueue(child)
 	h.enqueue(other)
 	h.show(time.Now())
-	gone, onScreen := h.dismissWhere(func(p prompt) bool { return p.session() == "task-1" })
-	if len(gone) != 2 || gone[0] != child || gone[1] != other || onScreen {
-		t.Fatalf("gone %v (on screen %v), want both child prompts in queue order", gone, onScreen)
+	gone := h.dismissWhere(func(p prompt) bool { return p.session() == "task-1" })
+	if len(gone) != 2 || gone[0] != child || gone[1] != other {
+		t.Fatalf("gone %v, want both child prompts in queue order", gone)
 	}
 	if child.cancelled || other.cancelled || root.cancelled {
 		t.Error("dismissWhere answered a prompt; whether one is denied is its caller's call")
@@ -266,8 +266,13 @@ func TestSurfaceHostDismissWhereRemovesTheSessionsPrompts(t *testing.T) {
 	if h.owner() != root || root.waiting != 0 {
 		t.Fatalf("owner %v counting %d waiting, want the root's prompt alone", h.owner(), root.waiting)
 	}
-	if _, onScreen := h.dismissWhere(func(p prompt) bool { return p == root }); !onScreen || h.owner() != nil {
-		t.Fatalf("dismissing the prompt on screen: on screen %v, owner %v", onScreen, h.owner())
+	h.dismissWhere(func(p prompt) bool { return p == root })
+	if h.owner() != nil {
+		t.Fatalf("dismissing the prompt on screen left owner %v", h.owner())
+	}
+	h.enqueue(newFakePrompt("next", rootSessionID))
+	if p := h.shownPrompt(); p != nil {
+		t.Fatalf("%v counts as shown before the root shows it", p)
 	}
 }
 
@@ -313,7 +318,7 @@ func TestFSSurfaceTakesKeysBeforeTheComposer(t *testing.T) {
 	if got := requireSurface[*fakeSurface](t, m).got; len(got) != 1 {
 		t.Fatalf("surface got %d messages, want the key", len(got))
 	}
-	if v := m.textarea.Value(); v != "" {
+	if v := m.composer.textarea.Value(); v != "" {
 		t.Errorf("composer took %q under a surface", v)
 	}
 }
@@ -360,10 +365,10 @@ func TestFSCtrlCPassesOverASurface(t *testing.T) {
 
 func TestFSCtrlCOverASurfaceKeepsTheDraft(t *testing.T) {
 	m := surfaceFS(t, &fakeSurface{name: "fake"})
-	m.textarea.SetValue("half a thought")
+	m.composer.textarea.SetValue("half a thought")
 	next, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	m = next.(FSModel)
-	if v := m.textarea.Value(); v != "half a thought" {
+	if v := m.composer.textarea.Value(); v != "half a thought" {
 		t.Errorf("draft = %q, want it kept under the surface", v)
 	}
 	if !m.exitArmed {
@@ -385,7 +390,7 @@ func TestFSSurfaceViewReplacesTheInputBox(t *testing.T) {
 func TestFSPasteSkipsTheComposerUnderASurface(t *testing.T) {
 	m := surfaceFS(t, &fakeSurface{name: "fake"})
 	next, _ := m.Update(tea.PasteMsg{Content: "hello"})
-	if v := next.(FSModel).textarea.Value(); v != "" {
+	if v := next.(FSModel).composer.textarea.Value(); v != "" {
 		t.Errorf("composer took paste %q under a surface", v)
 	}
 }
@@ -465,15 +470,17 @@ func TestFSSurfacePageIntentScrollsTheTranscript(t *testing.T) {
 
 // Closing the last surface hands input back to the composer and runs what queued behind it.
 func TestFSClosingTheLastSurfaceHandsBackTheComposer(t *testing.T) {
-	m := surfaceFS(t, &fakeSurface{name: "fake", result: surfaceResult{close: true}})
-	m.textarea.Blur()
+	m := sizedFS(t, surfaceFS(t, &fakeSurface{name: "fake", result: surfaceResult{close: true}}), 80, 24)
+	if m.composer.textarea.Focused() {
+		t.Fatal("the composer is focused under the surface")
+	}
 	m.cur().queued = []string{"run the tests"}
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = next.(FSModel)
 	if m.host.owner() != nil {
 		t.Fatalf("%T still owns the footer", m.host.owner())
 	}
-	if !m.textarea.Focused() {
+	if !m.composer.textarea.Focused() {
 		t.Error("the composer is not focused after the surface closed")
 	}
 	if len(m.cur().queued) != 0 {
@@ -519,7 +526,7 @@ func TestFSIdleNotifyWaitsForAnOpenSurface(t *testing.T) {
 func TestFSPeerDraftWaitsForTheComposer(t *testing.T) {
 	m := surfaceFS(t, &fakeSurface{name: "fake"})
 	next, _ := m.Update(PeerDraftMsg{Text: "from the other window"})
-	if v := next.(FSModel).textarea.Value(); v != "" {
+	if v := next.(FSModel).composer.textarea.Value(); v != "" {
 		t.Errorf("peer draft %q landed in the composer under a surface", v)
 	}
 }

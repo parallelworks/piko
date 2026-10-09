@@ -43,7 +43,7 @@ func TestClipboardNoticeWebTerminal(t *testing.T) {
 }
 
 func newTestComposer() *composer {
-	return &composer{agent: &stubAgent{}, textarea: newInputTextarea()}
+	return &composer{textarea: newInputTextarea()}
 }
 
 func tinyPNG(t *testing.T) []byte {
@@ -56,13 +56,13 @@ func tinyPNG(t *testing.T) []byte {
 }
 
 func TestAttachImageInsertsNumberedPlaceholder(t *testing.T) {
-	c := newTestComposer()
+	c, stub := newTestComposer(), &stubAgent{}
 	data := tinyPNG(t)
 
-	if err := c.attachImage(data, "image/png"); err != nil {
+	if err := c.attachImage(stub, data, "image/png"); err != nil {
 		t.Fatalf("attachImage: %v", err)
 	}
-	if err := c.attachImage(data, "image/png"); err != nil {
+	if err := c.attachImage(stub, data, "image/png"); err != nil {
 		t.Fatalf("attachImage: %v", err)
 	}
 
@@ -72,7 +72,6 @@ func TestAttachImageInsertsNumberedPlaceholder(t *testing.T) {
 	if len(c.images) != 2 {
 		t.Errorf("expected 2 pending images, got %d", len(c.images))
 	}
-	stub := c.agent.(*stubAgent)
 	if len(stub.savedImages) != 2 || stub.savedImages[0].Mime != "image/png" {
 		t.Errorf("images not saved through the agent: %+v", stub.savedImages)
 	}
@@ -83,13 +82,13 @@ func TestImagePasteMarkerAttachesFile(t *testing.T) {
 	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	m := FSModel{composer: *newTestComposer(), sessions: []*agentSession{{}}}
+	m := FSModel{composer: *newTestComposer(), agent: &stubAgent{}, sessions: []*agentSession{{}}}
 
 	u, _ := m.update(tea.PasteMsg{Content: imagePasteMarkerPrefix + path})
 	got := u.(FSModel)
 
-	if got.textarea.Value() != "[Image #1] " {
-		t.Fatalf("textarea = %q, want image placeholder", got.textarea.Value())
+	if got.composer.textarea.Value() != "[Image #1] " {
+		t.Fatalf("textarea = %q, want image placeholder", got.composer.textarea.Value())
 	}
 	stub := got.agent.(*stubAgent)
 	if len(stub.savedImages) != 1 || stub.savedImages[0].Mime != "image/png" {
@@ -172,7 +171,7 @@ func TestSeedImageCounter(t *testing.T) {
 		t.Fatalf("imageSeq = %d, want 7", c.imageSeq)
 	}
 
-	if err := c.attachImage(tinyPNG(t), "image/png"); err != nil {
+	if err := c.attachImage(&stubAgent{}, tinyPNG(t), "image/png"); err != nil {
 		t.Fatalf("attachImage: %v", err)
 	}
 	if got := c.textarea.Value(); got != "[Image #8] " {
@@ -219,7 +218,7 @@ func TestRestoreImagesMakesThemConsumableAgain(t *testing.T) {
 
 func TestResetImagesDropsPendingAndCounter(t *testing.T) {
 	c := newTestComposer()
-	if err := c.attachImage(tinyPNG(t), "image/png"); err != nil {
+	if err := c.attachImage(&stubAgent{}, tinyPNG(t), "image/png"); err != nil {
 		t.Fatalf("attachImage: %v", err)
 	}
 	c.resetImages()
@@ -233,7 +232,7 @@ func TestAttachImageExitsHistoryBrowsing(t *testing.T) {
 	c.inputHistory = []string{"old prompt"}
 	c.historyIdx = 0 // browsing the recalled entry
 
-	if err := c.attachImage(tinyPNG(t), "image/png"); err != nil {
+	if err := c.attachImage(&stubAgent{}, tinyPNG(t), "image/png"); err != nil {
 		t.Fatalf("attachImage: %v", err)
 	}
 	if c.browsingHistory() {
@@ -252,19 +251,19 @@ func TestTypedImagePathBecomesPlaceholder(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	m := FSModel{composer: *newTestComposer(), sessions: []*agentSession{{}}}
-	m.textarea.SetValue("'" + spaced)
+	m := FSModel{composer: *newTestComposer(), agent: &stubAgent{}, sessions: []*agentSession{{}}}
+	m.composer.textarea.SetValue("'" + spaced)
 	u, _ := m.update(tea.KeyPressMsg{Code: '\'', Text: "'"})
 	got := u.(FSModel)
-	if got.textarea.Value() != "[Image #1]" {
-		t.Fatalf("closing quote: textarea = %q, want placeholder", got.textarea.Value())
+	if got.composer.textarea.Value() != "[Image #1]" {
+		t.Fatalf("closing quote: textarea = %q, want placeholder", got.composer.textarea.Value())
 	}
 
-	got.textarea.SetValue("[Image #1] describe " + plain[:len(plain)-1])
+	got.composer.textarea.SetValue("[Image #1] describe " + plain[:len(plain)-1])
 	u, _ = got.update(tea.KeyPressMsg{Code: 'g', Text: "g"})
 	got = u.(FSModel)
-	if got.textarea.Value() != "[Image #1] describe [Image #2]" {
-		t.Fatalf("bare path: textarea = %q, want second placeholder", got.textarea.Value())
+	if got.composer.textarea.Value() != "[Image #1] describe [Image #2]" {
+		t.Fatalf("bare path: textarea = %q, want second placeholder", got.composer.textarea.Value())
 	}
 	if len(got.agent.(*stubAgent).savedImages) != 2 {
 		t.Fatalf("images not attached through agent: %+v", got.agent.(*stubAgent).savedImages)
@@ -281,11 +280,11 @@ func TestPastedImagePathBecomesPlaceholder(t *testing.T) {
 	if err := os.WriteFile(path, tinyPNG(t), 0600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	m := FSModel{composer: *newTestComposer(), sessions: []*agentSession{{cancelTurn: func() {}}}}
+	m := FSModel{composer: *newTestComposer(), agent: &stubAgent{}, sessions: []*agentSession{{cancelTurn: func() {}}}}
 	u, _ := m.update(tea.PasteMsg{Content: "'" + path + "' "})
 	got := u.(FSModel)
-	if got.textarea.Value() != "[Image #1] " {
-		t.Fatalf("textarea = %q, want placeholder", got.textarea.Value())
+	if got.composer.textarea.Value() != "[Image #1] " {
+		t.Fatalf("textarea = %q, want placeholder", got.composer.textarea.Value())
 	}
 }
 
@@ -294,11 +293,11 @@ func TestPastedNonImagePathStaysText(t *testing.T) {
 	if err := os.WriteFile(path, []byte("hi"), 0600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	m := FSModel{composer: *newTestComposer(), sessions: []*agentSession{{}}}
+	m := FSModel{composer: *newTestComposer(), agent: &stubAgent{}, sessions: []*agentSession{{}}}
 	u, _ := m.update(tea.PasteMsg{Content: "'" + path + "' "})
 	got := u.(FSModel)
-	if !strings.Contains(got.textarea.Value(), path) {
-		t.Fatalf("textarea = %q, want the pasted path as text", got.textarea.Value())
+	if !strings.Contains(got.composer.textarea.Value(), path) {
+		t.Fatalf("textarea = %q, want the pasted path as text", got.composer.textarea.Value())
 	}
 	if len(got.agent.(*stubAgent).savedImages) != 0 {
 		t.Fatal("a non-image path must not be attached")

@@ -87,20 +87,19 @@ func (m FSModel) footerView() (string, int) {
 	var b strings.Builder
 	inputTop := -1
 
-	switch {
-	case m.footerFree() && m.cur().phase() != phaseShell:
-		if m.scrolledUp() {
-			b.WriteString(m.jumpToBottomView() + "\n")
-		}
+	if m.scrolledUp() {
+		b.WriteString(m.jumpToBottomView() + "\n")
+	}
+	if m.cur().phase() != phaseShell {
 		if m.searching {
 			b.WriteString(m.searchBarView())
 		}
 		if m.paletteActive() {
-			b.WriteString(renderPaletteList(m.filteredCommands(), &m.palettePicker, m.width))
+			b.WriteString(renderPaletteList(m.composer.filteredCommands(m.agent), &m.composer.palettePicker, m.width))
 		} else if m.atPickerActive() {
-			b.WriteString(renderAtPickerList(m.mentionMatches, m.fileMatches, &m.atPicker, m.width))
+			b.WriteString(renderAtPickerList(m.composer.mentionMatches, m.composer.fileMatches, &m.composer.atPicker, m.width))
 		} else if m.emojiPickerActive() {
-			b.WriteString(renderEmojiList(m.emojiMatches, &m.emojiPicker, m.width))
+			b.WriteString(renderEmojiList(m.composer.emojiMatches, &m.composer.emojiPicker, m.width))
 		}
 		if m.clearArmed {
 			b.WriteString(escAgainHintView(m.width) + "\n")
@@ -118,22 +117,17 @@ func (m FSModel) footerView() (string, int) {
 		if m.switcherVisible() {
 			b.WriteString(m.switcherView())
 		}
-	case m.footerFree() && m.cur().phase() == phaseShell:
-		if m.scrolledUp() {
-			b.WriteString(m.jumpToBottomView() + "\n")
-		}
-		if b.Len() == 0 {
-			b.WriteString("\n")
-		}
+	} else if b.Len() == 0 {
+		b.WriteString("\n")
 	}
 
-	if m.footerFree() && m.cur().phase() == phaseIdle && m.showShortcuts {
+	if m.cur().phase() == phaseIdle && m.composer.showShortcuts {
 		b.WriteString("\n" + shortcutsGrid(fullscreenShortcuts, m.width))
 		return b.String(), inputTop
 	}
 
 	switch {
-	case m.footerFree() && m.cur().phase() == phaseIdle && isShellPrefix(m.textarea.Value()):
+	case m.cur().phase() == phaseIdle && isShellPrefix(m.composer.textarea.Value()):
 		b.WriteString(footerRow(shellHintLine(), statusBarStyle.Render(m.statusHint()), m.lineW()) + "\n")
 	case m.hintRowAbove():
 		b.WriteString(m.permissionLine() + "\n")
@@ -165,7 +159,7 @@ func (m FSModel) scrolledUp() bool {
 }
 
 func (m FSModel) activityVisible() bool {
-	return (m.footerFree() && m.cur().phase() == phaseTurn) || m.viewedChildWorking()
+	return (m.host.shownPrompt() == nil && m.cur().phase() == phaseTurn) || m.viewedChildWorking()
 }
 
 // stickyHeader returns the user message to pin over the view and the content line it starts on.
@@ -211,7 +205,6 @@ func (m FSModel) jumpPillPad() int {
 	return max((m.lineW()-lipgloss.Width(jumpPillLabel))/2, 0)
 }
 
-// searchPickerChrome is the static text framing a search-box list picker.
 type searchPickerChrome struct {
 	title       string
 	titleSuffix string
@@ -261,9 +254,8 @@ const queuedIndent = "  "
 // queuedPreviewRows stops a pasted wall of text pushing the turn off screen; ↑ recalls it whole.
 const queuedPreviewRows = 6
 
-// activityLineVisible covers both the turn's activity line and a running `!` command's.
 func (m FSModel) activityLineVisible() bool {
-	return m.activityVisible() || (m.footerFree() && m.cur().phase() == phaseShell)
+	return m.activityVisible() || (m.host.shownPrompt() == nil && m.cur().phase() == phaseShell)
 }
 
 func (m FSModel) tailVisible() bool {
@@ -277,7 +269,7 @@ func (m FSModel) tailLines(width, itemRows int) []string {
 	}
 	var activity string
 	switch {
-	case m.footerFree() && m.cur().phase() == phaseShell:
+	case m.host.shownPrompt() == nil && m.cur().phase() == phaseShell:
 		activity = m.shellActivityView()
 	case m.activityVisible():
 		activity = m.activityView()
@@ -542,15 +534,15 @@ func (m FSModel) runningDot() string {
 }
 
 func (m FSModel) inputView() string {
-	if isShellPrefix(m.textarea.Value()) {
-		m.textarea.SetPromptFunc(2, shellPromptFunc)
+	if isShellPrefix(m.composer.textarea.Value()) {
+		m.composer.textarea.SetPromptFunc(2, shellPromptFunc)
 	}
 	if len(m.cur().queued) > 0 {
-		m.textarea.Placeholder = queuedPlaceholder
+		m.composer.textarea.Placeholder = queuedPlaceholder
 	}
-	body := m.textarea.View()
+	body := m.composer.textarea.View()
 	// Empty skips the placeholder, which mentions /help.
-	composing := m.textarea.Value() != "" && !isShellPrefix(m.textarea.Value())
+	composing := m.composer.textarea.Value() != "" && !isShellPrefix(m.composer.textarea.Value())
 	if composing {
 		body = m.highlightInputCommands(body)
 	}
@@ -558,7 +550,7 @@ func (m FSModel) inputView() string {
 		body = m.highlightInputSelection(body)
 	}
 	// After the selection, so a drag never paints the hint as selected.
-	if hint, ok := m.argumentHint(); ok && composing {
+	if hint, ok := m.composer.argumentHint(m.agent); ok && composing {
 		body = m.appendArgumentHint(body, hint)
 	}
 	return inputBoxView(m.width, body, m.inputAgent(), m.agent.SessionLabel())
@@ -566,7 +558,7 @@ func (m FSModel) inputView() string {
 
 func (m FSModel) highlightInputCommands(body string) string {
 	known := func(name string) bool {
-		_, ok := m.knownCommand(name)
+		_, ok := m.composer.knownCommand(m.agent, name)
 		return ok
 	}
 	rows := strings.Split(body, "\n")
@@ -579,7 +571,7 @@ func (m FSModel) highlightInputCommands(body string) string {
 }
 
 func (m FSModel) appendArgumentHint(body, hint string) string {
-	value := m.textarea.Value()
+	value := m.composer.textarea.Value()
 	col := inputPromptWidth + ansi.StringWidth(value) + 1 // past the caret cell
 	sep := " "
 	if strings.HasSuffix(value, " ") {
@@ -591,7 +583,7 @@ func (m FSModel) appendArgumentHint(body, hint string) string {
 }
 
 func (m FSModel) inputAgent() *agentSession {
-	if s, _, ok := m.mentionedSession(m.textarea.Value()); ok {
+	if s, _, ok := m.mentionedSession(m.composer.textarea.Value()); ok {
 		return s
 	}
 	if cur := m.cur(); cur.id != rootSessionID {

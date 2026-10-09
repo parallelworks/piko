@@ -13,7 +13,7 @@ import (
 // beginTurn submits prompt in the viewed window and delivers the turn's start, as the runtime would.
 func beginTurn(t *testing.T, m FSModel, prompt string) FSModel {
 	t.Helper()
-	m.textarea.SetValue(prompt)
+	m.composer.textarea.SetValue(prompt)
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	return deliverStart(t, next.(FSModel), cmd)
 }

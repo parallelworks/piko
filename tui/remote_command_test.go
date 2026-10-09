@@ -55,7 +55,7 @@ func TestFSRemoteCommandRunsDuringATurn(t *testing.T) {
 	m.cur().beginTurn(func() {})
 	m.appendStreamTo(m.sessions[0], "working on it")
 
-	m.textarea.SetValue("/rc")
+	m.composer.textarea.SetValue("/rc")
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 

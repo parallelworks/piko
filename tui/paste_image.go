@@ -42,7 +42,6 @@ var ImageFileExts = map[string]bool{
 
 var promptTokenRe = regexp.MustCompile(`'[^'\n]+'|"[^"\n]+"|[^\s'"]+`)
 
-// clipboardImageMsg delivers the result of a ctrl+v clipboard read.
 type clipboardImageMsg struct {
 	data []byte
 	mime string
@@ -53,8 +52,7 @@ type clipboardImageMsg struct {
 // clipboardReadText is a package var so tests can stub the clipboard.
 var clipboardReadText = clipboard.ReadAll
 
-// pasteImageCmd reads the clipboard off the UI thread: an image when present,
-// otherwise falling back to text so ctrl+v still pastes like the textarea did.
+// pasteImageCmd reads the clipboard off the loop, falling back to text so ctrl+v pastes like the textarea did.
 func pasteImageCmd(ctx context.Context) tea.Cmd {
 	return func() tea.Msg {
 		data, mime, err := clipimage.Read(ctx)
@@ -68,9 +66,8 @@ func pasteImageCmd(ctx context.Context) tea.Cmd {
 	}
 }
 
-// attachImage caches the pasted image and inserts its placeholder at the cursor.
-func (c *composer) attachImage(data []byte, mime string) error {
-	placeholder, err := c.cacheImage(data, mime)
+func (c *composer) attachImage(r AgentRunner, data []byte, mime string) error {
+	placeholder, err := c.cacheImage(r, data, mime)
 	if err != nil {
 		return err
 	}
@@ -79,13 +76,13 @@ func (c *composer) attachImage(data []byte, mime string) error {
 	return nil
 }
 
-func (c *composer) cacheImage(data []byte, mime string) (string, error) {
+func (c *composer) cacheImage(r AgentRunner, data []byte, mime string) (string, error) {
 	fitted, err := clipimage.Fit(data, maxPasteImageBytes, maxPasteImageDim)
 	if err != nil {
 		return "", err
 	}
 	seq := c.imageSeq + 1
-	path, err := c.agent.SaveImageAttachment(seq, fitted, mime)
+	path, err := r.SaveImageAttachment(seq, fitted, mime)
 	if err != nil {
 		return "", err
 	}
@@ -98,12 +95,12 @@ func (c *composer) cacheImage(data []byte, mime string) (string, error) {
 	return placeholder, nil
 }
 
-func (c *composer) attachImageFile(path string) error {
+func (c *composer) attachImageFile(r AgentRunner, path string) error {
 	data, mime, err := readImageFile(path)
 	if err != nil {
 		return err
 	}
-	return c.attachImage(data, mime)
+	return c.attachImage(r, data, mime)
 }
 
 func readImageFile(path string) ([]byte, string, error) {
@@ -125,7 +122,7 @@ func readImageFile(path string) ([]byte, string, error) {
 	return data, mime, nil
 }
 
-func (c *composer) absorbDroppedImages() {
+func (c *composer) absorbDroppedImages(r AgentRunner) {
 	text := c.textarea.Value()
 	replaced := false
 	for _, token := range promptTokenRe.FindAllString(text, -1) {
@@ -143,7 +140,7 @@ func (c *composer) absorbDroppedImages() {
 		if err != nil {
 			continue
 		}
-		placeholder, err := c.cacheImage(data, mime)
+		placeholder, err := c.cacheImage(r, data, mime)
 		if err != nil {
 			continue
 		}
@@ -164,8 +161,7 @@ func imagePasteMarkerPath(content string) (string, bool) {
 	return path, true
 }
 
-// noteBufferEdited keeps recall/palette state in sync after a programmatic
-// buffer change, mirroring what the typing path does for keystrokes.
+// noteBufferEdited does for a programmatic edit what the typing path does for a keystroke.
 func (c *composer) noteBufferEdited() {
 	c.palettePicker.resetTop()
 	if c.browsingHistory() {
@@ -174,8 +170,7 @@ func (c *composer) noteBufferEdited() {
 	}
 }
 
-// takeImages consumes the pending images whose placeholders survive in the
-// submitted text, in order of appearance; a deleted placeholder drops its image.
+// takeImages consumes, in order, the images whose placeholders the sent text still holds.
 func (c *composer) takeImages(text string) []ImageAttachment {
 	if len(c.images) == 0 {
 		return nil
@@ -192,9 +187,7 @@ func (c *composer) takeImages(text string) []ImageAttachment {
 	return atts
 }
 
-// pruneImages drops pending images whose placeholder no longer appears in any
-// of the given texts (the live draft plus queued messages), freeing pastes the
-// user deleted before submitting.
+// pruneImages frees images whose placeholder no text in keep holds, as the user deleted it before sending.
 func (c *composer) pruneImages(keep ...string) {
 	if len(c.images) == 0 {
 		return
@@ -212,8 +205,7 @@ func (c *composer) pruneImages(keep ...string) {
 	}
 }
 
-// restoreImages re-registers attachments whose placeholders return to the
-// input, e.g. when a deferred send is cancelled.
+// restoreImages re-registers images whose placeholders return to the input, as when a deferred send is cancelled.
 func (c *composer) restoreImages(atts []ImageAttachment) {
 	for _, att := range atts {
 		if c.images == nil {
@@ -223,14 +215,12 @@ func (c *composer) restoreImages(atts []ImageAttachment) {
 	}
 }
 
-// resetImages discards all pending pastes, e.g. on /clear or session switch.
 func (c *composer) resetImages() {
 	c.images = nil
 	c.imageSeq = 0
 }
 
-// linkifyImagePlaceholders wraps each sent placeholder in an OSC 8 file:// link
-// so the transcript entry is clickable.
+// linkifyImagePlaceholders links each sent placeholder to its file, so the transcript entry opens it on click.
 func linkifyImagePlaceholders(text string, atts []ImageAttachment) string {
 	for _, att := range atts {
 		if att.Path == "" {
@@ -241,8 +231,7 @@ func linkifyImagePlaceholders(text string, atts []ImageAttachment) string {
 	return text
 }
 
-// seedImageCounter advances numbering past any placeholders in resumed history
-// so new pastes never reuse an existing number.
+// seedImageCounter numbers past resumed history's placeholders, so a new paste never reuses one.
 func (c *composer) seedImageCounter(items []HistoryItem) {
 	for _, it := range items {
 		for _, match := range imagePlaceholderRe.FindAllStringSubmatch(it.Text, -1) {
@@ -253,8 +242,7 @@ func (c *composer) seedImageCounter(items []HistoryItem) {
 	}
 }
 
-// clipboardNotice renders the user-facing text for a failed paste, or "" when
-// the message carries content to insert instead.
+// clipboardNotice is a failed paste's user-facing text, or "" when the message carries content to insert.
 func clipboardNotice(msg clipboardImageMsg) string {
 	if msg.err == nil {
 		return ""
@@ -274,9 +262,7 @@ func clipboardNotice(msg clipboardImageMsg) string {
 	return msg.err.Error()
 }
 
-// overSSH reports whether pw code is running inside an SSH session, where the
-// local clipboard is unreachable. sshd sets these on the session; the pwtty web
-// terminal starts its PTY directly, so they stay unset there.
+// overSSH means no local clipboard; the pwtty web terminal starts its PTY without sshd, so these stay unset there.
 func overSSH() bool {
 	return env.SSHConnection() != "" || env.SSHTTY() != ""
 }

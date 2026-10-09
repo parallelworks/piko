@@ -15,14 +15,12 @@ import (
 const (
 	// A paste taller than the input box, or this long, collapses to a placeholder.
 	pasteCollapseMinBytes = 1000
-	// Larger pastes are saved to a session file the model reads with its tools,
-	// keeping the message small enough for the daemon and the context window.
+	// Larger pastes go to a session file the model reads, keeping the message small for the daemon and context.
 	pasteInlineMaxBytes = 64 << 10
 	MaxPasteTextBytes   = serverapi.MaxPasteBytes
 )
 
-// pastedText is one collapsed paste waiting in the composer: inline pastes
-// carry their text, saved ones the session file holding it.
+// pastedText carries an inline paste's text, or the session file a saved one went to.
 type pastedText struct {
 	text      string
 	path      string
@@ -32,8 +30,7 @@ type pastedText struct {
 	bytes     int
 }
 
-// pasteSavedMsg delivers a saved paste's upload, which runs off the UI thread:
-// over the attach relay a 16MiB paste takes more than a minute.
+// pasteSavedMsg ends an upload run off the loop, as a 16MiB paste takes over a minute over the attach relay.
 type pasteSavedMsg struct {
 	gen         int
 	placeholder string
@@ -47,16 +44,13 @@ func shouldCollapsePaste(content string) bool {
 	return len(content) >= pasteCollapseMinBytes || strings.Count(normalizeNewlines(content), "\n") >= maxInputHeight
 }
 
-// normalizeNewlines converts CR line endings, which terminals such as iTerm2
-// send for newlines in a bracketed paste, to LF.
+// normalizeNewlines turns the CR line endings terminals such as iTerm2 send in a bracketed paste into LF.
 func normalizeNewlines(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 }
 
-// attachPastedText stores a large paste and inserts its placeholder at the
-// cursor, so the textarea never holds (or truncates) the pasted text itself.
-// A paste too large to send inline uploads in the returned command.
-func (c *composer) attachPastedText(content string) (tea.Cmd, error) {
+// attachPastedText inserts a placeholder the textarea can't truncate; a large paste uploads in the returned command.
+func (c *composer) attachPastedText(r AgentRunner, content string) (tea.Cmd, error) {
 	content = normalizeNewlines(content)
 	if len(content) > MaxPasteTextBytes {
 		return nil, fmt.Errorf("paste is larger than %d MiB", MaxPasteTextBytes>>20)
@@ -71,7 +65,7 @@ func (c *composer) attachPastedText(content string) (tea.Cmd, error) {
 	var upload tea.Cmd
 	if len(content) > pasteInlineMaxBytes {
 		paste.uploading = true
-		upload = saveTextCmd(c.agent, c.pasteGen, c.pasteSeq, placeholder, content)
+		upload = saveTextCmd(r, c.pasteGen, c.pasteSeq, placeholder, content)
 	} else {
 		paste.text = content
 	}
@@ -91,8 +85,7 @@ func saveTextCmd(agent AgentRunner, gen, seq int, placeholder, text string) tea.
 	}
 }
 
-// uploadingPaste returns a placeholder in text whose paste has not finished
-// uploading, which the message cannot be sent without.
+// uploadingPaste returns a placeholder in text whose paste is still uploading, which blocks the send.
 func (c *composer) uploadingPaste(text string) (string, bool) {
 	for _, ph := range pastePlaceholderRe.FindAllString(text, -1) {
 		if c.pastes[ph].uploading {
@@ -109,8 +102,7 @@ func pastePlaceholder(seq int, p pastedText) string {
 	return fmt.Sprintf("[Pasted text #%d %d chars]", seq, p.chars)
 }
 
-// expandPastes swaps each placeholder for what the model should see: the text
-// itself, or a pointer to the file a large paste was saved to.
+// expandPastes swaps each placeholder for its text, or for a pointer to the file a large paste was saved to.
 func (c *composer) expandPastes(text string) string {
 	if len(c.pastes) == 0 {
 		return text
@@ -127,8 +119,7 @@ func (c *composer) expandPastes(text string) string {
 	})
 }
 
-// prunePastes drops pastes whose placeholder appears in none of the given
-// texts. Callers keep the last sent message so a failed send can restore it.
+// prunePastes drops pastes no text in keep references; callers keep the last sent so a failed send can restore it.
 func (c *composer) prunePastes(keep ...string) {
 	if len(c.pastes) == 0 {
 		return
@@ -153,8 +144,7 @@ func (c *composer) resetPastes() {
 	c.pasteSendWaiting = false
 }
 
-// seedPasteCounter advances numbering past placeholders in resumed history so
-// a new paste never reuses a number the transcript already shows.
+// seedPasteCounter numbers past resumed history's placeholders, so a new paste never reuses a shown one.
 func (c *composer) seedPasteCounter(items []HistoryItem) {
 	for _, it := range items {
 		for _, match := range pastePlaceholderRe.FindAllStringSubmatch(it.Text, -1) {
@@ -166,51 +156,47 @@ func (c *composer) seedPasteCounter(items []HistoryItem) {
 }
 
 func (m FSModel) pasteText(content string) (tea.Model, tea.Cmd) {
-	upload, err := m.attachPastedText(content)
+	upload, err := m.composer.attachPastedText(m.agent, content)
 	if err != nil {
 		m.addNotice("Could not paste: "+err.Error(), errorStyle)
 		m.rebuild()
 		return m, nil
 	}
-	if m.state == stateReady {
-		m.refreshCompletions()
-	}
+	m.refreshCompletions()
 	return m, upload
 }
 
-// pasteSaved records where an upload saved its paste, or takes a failed
-// paste's placeholder back out of the input.
+// pasteSaved records where an upload saved its paste, or takes a failed paste's placeholder back out of the input.
 func (m FSModel) pasteSaved(msg pasteSavedMsg) (tea.Model, tea.Cmd) {
-	p, ok := m.pastes[msg.placeholder]
-	if msg.gen != m.pasteGen || !ok || !p.uploading {
+	p, ok := m.composer.pastes[msg.placeholder]
+	if msg.gen != m.composer.pasteGen || !ok || !p.uploading {
 		return m, nil
 	}
 	if msg.err != nil {
-		delete(m.pastes, msg.placeholder)
-		value := m.textarea.Value()
+		delete(m.composer.pastes, msg.placeholder)
+		value := m.composer.textarea.Value()
 		next := strings.Replace(value, msg.placeholder+" ", "", 1)
 		if next == value {
 			next = strings.Replace(value, msg.placeholder, "", 1)
 		}
 		if next != value {
-			m.setInputCursorAtEnd(next)
+			m.composer.setInputCursorAtEnd(next)
 		}
 		m.addNotice("Could not paste: "+msg.err.Error(), errorStyle)
 		m.rebuild()
 		return m, nil
 	}
 	p.path, p.uploading = msg.path, false
-	m.pastes[msg.placeholder] = p
-	if _, waiting := m.uploadingPaste(m.textarea.Value()); m.pasteSendWaiting && !waiting {
-		m.pasteSendWaiting = false
+	m.composer.pastes[msg.placeholder] = p
+	if _, waiting := m.composer.uploadingPaste(m.composer.textarea.Value()); m.composer.pasteSendWaiting && !waiting {
+		m.composer.pasteSendWaiting = false
 		m.addNotice("  ("+msg.placeholder+" uploaded; press Enter to send)", dimStyle)
 		m.rebuild()
 	}
 	return m, nil
 }
 
-// failedBeforeReply reports whether nothing but notices follows the session's
-// last message, i.e. the turn died before the model answered.
+// failedBeforeReply reports whether only notices follow the session's last message: the turn died before a reply.
 func failedBeforeReply(s *agentSession) bool {
 	for _, it := range slices.Backward(s.items) {
 		switch it.(type) {

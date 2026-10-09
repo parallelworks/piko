@@ -1241,10 +1241,7 @@ func TestCompactConversationUpdatesLiveContextEstimate(t *testing.T) {
 	}
 }
 
-// /compact must not rewrite history under a delegated turn: a viewed subagent
-// sits in stateReady while its turn runs on a detached goroutine, so handleCompact
-// joins the turn queue and rejects when a turn is already in flight rather than
-// sampling turnActive() (TOCTOU) and clobbering the appends with SetMessages.
+// A delegated turn runs on a detached goroutine, so /compact joins the turn queue rather than sampling turnActive() and clobbering its appends.
 func TestHandleCompactRejectsDuringActiveTurn(t *testing.T) {
 	setTestHome(t)
 

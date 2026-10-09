@@ -11,7 +11,6 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
-	"charm.land/bubbles/v2/textarea"
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -24,7 +23,9 @@ import (
 
 // FSModel is pw code's alt-screen UI, owning a scrollable transcript instead of scrollback.
 type FSModel struct {
-	composer
+	composer composer
+	// agent is the viewed session's runner, kept in step with cur().
+	agent  AgentRunner
 	client *parallelworks.Client
 	// catalog is the last fetched model list, which the model pickers open on; emptied on re-auth.
 	catalog *modelCatalog
@@ -34,8 +35,7 @@ type FSModel struct {
 	workspace  string
 	isPlanFile func(string) bool
 
-	state agentState
-	host  surfaceHost
+	host surfaceHost
 
 	// Transcript and turn state live on agentSession, viewed or not; cur() is the viewed one.
 	sessions       []*agentSession // the root first, then subagents
@@ -56,19 +56,15 @@ type FSModel struct {
 	idleGen           int    // invalidates armed idle_prompt notifications once anything happens
 	repaintedThisTurn bool   // whether this turn already forced a stray-write repaint
 	todosHidden       bool   // ctrl+t collapsed the pinned todo panel
-	// hiddenSessions are the sessions h took out of the agents list; opening
-	// one puts it back, and nothing saves the set.
+	// hiddenSessions are the sessions h hid from the agents list until opened again; nothing saves the set.
 	hiddenSessions map[string]bool
-	// detach is an archive or delete of the session this window was in, run
-	// once the switch to a blank session lands.
+	// detach is an archive or delete of the session this window was in, run once the switch to a blank session lands.
 	detach *agentCenterDetachMsg
-	// worktree is the checkout a pick of a new worktree's session is opening,
-	// named to the user if the switch fails, as Codex does.
+	// worktree is the checkout a pick of a new worktree's session is opening, named to the user if the switch fails.
 	worktree string
 	// openAgents is the agentsKeymap open_agents binding, unbound by default.
 	openAgents key.Binding
-	// sessionWorkspace is where the root session runs, which a resume can move
-	// away from the launch workspace.
+	// sessionWorkspace is where the root session runs, which a resume can move away from the launch workspace.
 	sessionWorkspace string
 
 	vp      viewport.Model
@@ -167,10 +163,6 @@ func NewFullscreenModel(cfg Config) FSModel {
 
 	vp := viewport.New()
 
-	if cfg.ResumePicker || cfg.Agent.Model() == "" {
-		ta.Blur()
-	}
-
 	history := cfg.Agent.LoadInputHistory()
 	var resumeHist []HistoryItem
 	if cfg.ResumeHistory {
@@ -180,10 +172,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 
 	m := FSModel{
 		agent:            cfg.Agent,
-		textarea:         ta,
-		commands:         cfg.Commands,
-		inputHistory:     history,
-		historyIdx:       len(history),
+		composer:         composer{textarea: ta, commands: cfg.Commands, inputHistory: history, historyIdx: len(history)},
 		reduceMotion:     cfg.Agent.ReduceMotionEnabled(),
 		catalog:          &modelCatalog{},
 		client:           cfg.Client,
@@ -223,15 +212,15 @@ func NewFullscreenModel(cfg Config) FSModel {
 	}
 	if cfg.ResumeHistory {
 		m.seedHistory(resumeHist)
-		m.seedImageCounter(resumeHist)
-		m.seedPasteCounter(resumeHist)
+		m.composer.seedImageCounter(resumeHist)
+		m.composer.seedPasteCounter(resumeHist)
 		m.populateSubagentRows()
 	}
 	return m
 }
 
 func (m FSModel) Init() tea.Cmd {
-	cmds := []tea.Cmd{textarea.Blink, fetchUsernameCmd(m.ctx, m.agent), m.startup, tea.RequestBackgroundColor}
+	cmds := []tea.Cmd{fetchUsernameCmd(m.ctx, m.agent), m.startup, tea.RequestBackgroundColor}
 	if m.agent.Model() != "" {
 		cmds = append(cmds, fetchModelMetadataCmd(m.ctx, m.client))
 	}
@@ -255,8 +244,9 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return next, cmd
 	}
 	cmd = tea.Batch(cmd, fm.showPrompt())
-	// A surface or modal eats a drag's release; left set, the next hover grows a phantom selection.
-	if fm.host.owner() != nil || !fm.footerFree() {
+	fm.composer.setFocus(fm.composerFocused())
+	// A surface eats a drag's release; left set, the next hover grows a phantom selection.
+	if fm.host.owner() != nil {
 		fm.selecting = false
 		fm.selShown = false
 	}
@@ -273,14 +263,14 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// the applied text from echoing back to its author.
 	if fm.peerDraftPending && fm.composerActive() {
 		fm.peerDraftPending = false
-		if fm.textarea.Value() != fm.peerDraft {
-			fm.textarea.SetValue(fm.peerDraft)
-			fm.textarea.MoveToEnd()
+		if fm.composer.textarea.Value() != fm.peerDraft {
+			fm.composer.textarea.SetValue(fm.peerDraft)
+			fm.composer.textarea.MoveToEnd()
 			fm.lastDraft = fm.peerDraft
 		}
 	}
 	// Mirrors keystrokes to other windows; the sender debounces, so this is one compare per Update.
-	if draft := fm.textarea.Value(); draft != fm.lastDraft {
+	if draft := fm.composer.textarea.Value(); draft != fm.lastDraft {
 		fm.lastDraft = draft
 		if fm.onDraft != nil {
 			fm.onDraft(draft)
@@ -314,7 +304,12 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 }
 
 func (m FSModel) composerActive() bool {
-	return m.host.owner() == nil && m.footerFree() && m.cur().phase() != phaseShell
+	return m.host.owner() == nil && m.cur().phase() != phaseShell
+}
+
+// composerFocused hides the composer's cursor while the agent list has the keys, to show where they land.
+func (m FSModel) composerFocused() bool {
+	return m.composerActive() && !m.inAgentList
 }
 
 func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -331,23 +326,28 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, setClipboard(msg.text)
 
 	case rewindIntentMsg:
-		return m, func() tea.Msg {
+		// A turn sent before the rewind lands would race it truncating the conversation.
+		s := newSpinnerSurface("Rewinding...")
+		m.openSurface(s)
+		return m, s.start(func() tea.Msg {
 			result, err := m.agent.Rewind(m.ctx, msg.checkpoint.ID, msg.mode)
-			return rewindResultMsg{result: result, err: err}
-		}
+			return rewindResultMsg{from: s, result: result, err: err}
+		})
 
 	case rewindResultMsg:
-		m.textarea.Focus()
+		if !m.host.close(msg.from) {
+			return m, nil
+		}
 		if msg.err != nil {
 			m.addNotice("Could not rewind: "+msg.err.Error(), errorStyle)
 			m.rebuild()
-			return m, nil
+			return m.drainQueue(nil)
 		}
 		if msg.result.Mode == RewindConversation || msg.result.Mode == RewindCodeAndConversation {
 			m.cur().items = nil
 			m.seedHistory(m.agent.ConversationHistory())
-			m.textarea.SetValue(msg.result.Prompt)
-			m.textarea.MoveToEnd()
+			m.composer.textarea.SetValue(msg.result.Prompt)
+			m.composer.textarea.MoveToEnd()
 		}
 		notice := "Conversation restored"
 		switch msg.result.Mode {
@@ -359,7 +359,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.addNotice(notice, dimStyle)
 		m.follow = true
 		m.rebuild()
-		return m, nil
+		return m.drainQueue(nil)
 
 	case tea.PasteMsg:
 		path, image := imagePasteMarkerPath(msg.Content)
@@ -373,32 +373,31 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if image {
-			if m.composerActive() {
-				if err := m.attachImageFile(path); err != nil {
-					m.addNotice("Could not attach image: "+err.Error(), errorStyle)
-					m.rebuild()
-					return m, nil
-				}
-				_ = os.Remove(path)
-				m.refreshCompletions()
-			}
-			return m, nil
-		}
 		if !m.composerActive() {
 			return m, nil
 		}
-		if m.composerActive() && shouldCollapsePaste(msg.Content) {
+		// A paste lands in the composer, so like a typed key it takes the caret from the agent list.
+		if m.inAgentList {
+			m.leaveAgentList()
+		}
+		if image {
+			if err := m.composer.attachImageFile(m.agent, path); err != nil {
+				m.addNotice("Could not attach image: "+err.Error(), errorStyle)
+				m.rebuild()
+				return m, nil
+			}
+			_ = os.Remove(path)
+			m.refreshCompletions()
+			return m, nil
+		}
+		if shouldCollapsePaste(msg.Content) {
 			return m.pasteText(msg.Content)
 		}
-		var cmd tea.Cmd
-		m.textarea, cmd = m.textarea.Update(msg)
-		if m.composerActive() {
-			m.absorbDroppedImages()
-			m.refreshCompletions()
-			if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
-				return nm, c
-			}
+		cmd := m.typeIntoComposer(msg)
+		m.composer.absorbDroppedImages(m.agent)
+		m.refreshCompletions()
+		if nm, c := m.maybeStartAuthPromptFromInput(); c != nil {
+			return nm, c
 		}
 		return m, cmd
 
@@ -418,12 +417,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if shouldCollapsePaste(msg.text) {
 				return m.pasteText(msg.text)
 			}
-			m.textarea.InsertString(msg.text)
-			m.noteBufferEdited()
+			m.composer.textarea.InsertString(msg.text)
+			m.composer.noteBufferEdited()
 			m.refreshCompletions()
 			return m, nil
 		}
-		if err := m.attachImage(msg.data, msg.mime); err != nil {
+		if err := m.composer.attachImage(m.agent, msg.data, msg.mime); err != nil {
 			m.addNotice("Could not attach image: "+err.Error(), errorStyle)
 			m.rebuild()
 			return m, nil
@@ -435,7 +434,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		first := m.width == 0
 		m.width = msg.Width
 		m.height = msg.Height
-		m.textarea.SetWidth(max(m.width, 12))
+		m.composer.textarea.SetWidth(max(m.width, 12))
 		// Rewrapping at a new width shifts every line, invalidating a selection's stored rows.
 		m.clearSelection()
 		// First size reflows now so resumed content wraps; later ones debounce glamour in a drag.
@@ -607,15 +606,15 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		root.items = append(root.items, &userItem{text: msg.Text, who: m.agent.Username()})
 		// A peer sent the shared draft; empty ours too, or it sits here ready to send twice.
 		m.peerDraft, m.peerDraftPending = "", false
-		if strings.TrimSpace(m.textarea.Value()) == msg.Text {
-			m.textarea.Reset()
+		if strings.TrimSpace(m.composer.textarea.Value()) == msg.Text {
+			m.composer.textarea.Reset()
 			m.lastDraft = ""
 		}
 		m.rebuild()
 		return m, nil
 
 	case PeerDraftMsg:
-		// Update's tail applies it when the composer can take it, never over a modal mid-answer.
+		// Update's tail applies it once the composer can take it.
 		m.peerDraft = msg.Text
 		m.peerDraftPending = true
 		return m, nil
@@ -713,7 +712,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, readNextAgentEvent(s.events, msg.Session)
 
 	case idleNotifyMsg:
-		if msg.Gen == m.idleGen && m.footerFree() && m.cur().phase() == phaseIdle && m.host.owner() == nil {
+		if msg.Gen == m.idleGen && m.cur().phase() == phaseIdle && m.host.owner() == nil {
 			m.agent.NotifyIdle()
 		}
 		return m, nil
@@ -797,10 +796,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		modalUp := !m.footerFree()
-		if m.footerFree() && m.cur().phase() == phaseIdle {
-			m.textarea.Focus()
-		}
+		promptShown := m.host.shownPrompt() != nil
 		if !s.producedText {
 			if n := m.runningBackgroundCount(); n > 0 {
 				m.addNotice("  ✻ Waiting for "+plural(n, "background agent")+" to finish", dimStyle)
@@ -815,13 +811,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// drainQueue copies m, or the returned model keeps the old gen and drops the wake as stale.
 		if msg.Session == rootSessionID && s.agent.PendingSubagentWork() {
 			wake := m.scheduleAutoWake()
-			if modalUp {
+			if promptShown {
 				return m, wake
 			}
 			model, cmd := m.drainQueue(nil)
 			return model, tea.Batch(cmd, wake)
 		}
-		if modalUp {
+		if promptShown {
 			return m, nil
 		}
 		if msg.Session == rootSessionID {
@@ -850,9 +846,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if s != m.cur() {
 			return m, clearStrayWrites()
-		}
-		if m.footerFree() {
-			m.textarea.Focus()
 		}
 		m.follow = true
 		m.rebuild()
@@ -885,14 +878,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.isActive(msg.Session) {
 			return m, nil
 		}
-		if m.footerFree() && m.cur().phase() == phaseIdle {
-			m.textarea.Focus()
-		}
 		if len(s.queued) > 0 {
 			s.queued = nil
 			m.addNotice("  (discarded queued messages)", dimStyle)
 		} else if failedBeforeReply(s) {
-			m.restoreLastSent(s.lastSent)
+			m.composer.restoreLastSent(s.lastSent)
 		}
 		m.rebuild()
 		return m, nil
@@ -907,7 +897,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case modelsErrMsg:
-		m.textarea.Focus()
 		m.addNotice("Error fetching models: "+msg.Err.Error(), errorStyle)
 		m.rebuild()
 		return m, nil
@@ -915,7 +904,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case allocationsLoadedMsg:
 		if len(msg.Allocations) == 0 {
 			m.returnPendingPrompt()
-			m.textarea.Focus()
 			m.addNotice("No allocations available. Contact your org admin to get access to an allocation.", errorStyle)
 			m.rebuild()
 		}
@@ -923,7 +911,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case allocationsErrMsg:
 		m.returnPendingPrompt()
-		m.textarea.Focus()
 		m.addNotice("Error fetching allocations: "+msg.Err.Error(), errorStyle)
 		m.rebuild()
 		return m, nil
@@ -933,7 +920,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case MCPStatusMsg:
-		m.commands = mergeMCPPromptCommands(m.commands, m.agent.MCPPromptCommands())
+		m.composer.commands = mergeMCPPromptCommands(m.composer.commands, m.agent.MCPPromptCommands())
 		// Only failures are announced; a healthy connection is the norm, and /mcp lists servers.
 		if msg.Err != nil {
 			m.addNotice(mcpStatusNotice(msg), plainStyle)
@@ -942,7 +929,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case mcpRefreshMsg:
-		m.commands = mergeMCPPromptCommands(m.commands, m.agent.MCPPromptCommands())
+		m.composer.commands = mergeMCPPromptCommands(m.composer.commands, m.agent.MCPPromptCommands())
 		return m, nil
 
 	case mcpPromptResultMsg:
@@ -952,7 +939,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.addNotice("Error: "+msg.err.Error(), errorStyle)
 			m.rebuild()
-			return m.handBack(nil)
+			return m.drainQueue(nil)
 		}
 		return m.startTurn(msg.echo, promptSpec{text: msg.prompt}, nil)
 
@@ -986,11 +973,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.host.close(msg.from) {
 			return m, nil
 		}
-		m.textarea.Focus()
 		if msg.err != nil {
 			m.addNotice("Error: "+msg.err.Error(), errorStyle)
 		} else {
-			m.commands = mergeMCPPromptCommands(m.agent.PaletteCommands(), m.agent.MCPPromptCommands())
+			m.composer.commands = mergeMCPPromptCommands(m.agent.PaletteCommands(), m.agent.MCPPromptCommands())
 			m.agent.RecordCommandOutput("skills", msg.args, msg.result)
 			m.addNotice(msg.result, lipgloss.NewStyle())
 		}
@@ -1002,7 +988,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.host.close(msg.from) {
 			return m, nil
 		}
-		m.textarea.Focus()
 		if msg.err != nil {
 			m.addNotice("Error: "+msg.err.Error(), errorStyle)
 			m.rebuild()
@@ -1074,16 +1059,15 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m, nil
 		}
-		// The surface closed on it, so show it and give input back.
+		// The surface closed on it, so show it and run what queued behind the surface.
 		m.follow = true
 		m.rebuild()
-		return m.handBack(nil)
+		return m.drainQueue(nil)
 
 	case resumeSessionResultMsg:
 		if !m.host.close(msg.from) {
 			return m, nil
 		}
-		m.textarea.Focus()
 		detach := m.detach
 		m.detach = nil
 		if msg.err != nil {
@@ -1099,13 +1083,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Keep the agent's children: ResumeSession settled the outgoing and rehydrated the resumed.
 		m.resetToRootSession(false)
 		hist := m.agent.ConversationHistory()
-		m.inputHistory = seedFromConversation(m.inputHistory, hist)
-		m.historyIdx = len(m.inputHistory)
+		m.composer.inputHistory = seedFromConversation(m.composer.inputHistory, hist)
+		m.composer.historyIdx = len(m.composer.inputHistory)
 		// Pending pastes are the previous session's; recalled prompts must not attach them here.
-		m.resetImages()
-		m.resetPastes()
-		m.seedImageCounter(hist)
-		m.seedPasteCounter(hist)
+		m.composer.resetImages()
+		m.composer.resetPastes()
+		m.composer.seedImageCounter(hist)
+		m.composer.seedPasteCounter(hist)
 		m.clearSelection()
 		m.cur().items = nil
 		m.appendBanner(m.cur())
@@ -1134,7 +1118,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if err != nil {
 			m.addNotice("Could not "+msg.action+" task: "+err.Error(), errorStyle)
 			m.rebuild()
-			return m.handBack(nil)
+			return m.drainQueue(nil)
 		}
 		m.detach = &msg
 		return m.resumeSelected(info)
@@ -1149,7 +1133,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if prompt == "" {
 			return m, nil
 		}
-		if m.footerFree() && m.cur().phase() == phaseIdle && m.host.owner() == nil {
+		if m.cur().phase() == phaseIdle && m.host.owner() == nil {
 			return m.submitMessage(prompt)
 		}
 		// Startup landed in a picker; the queued prompt submits when it closes.
@@ -1202,7 +1186,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.idleRowsExpanded = false
 		if m.inAgentList && !m.switcherVisible() {
-			// The list emptied under the caret; staying blurs the composer and eats every key.
+			// The list emptied under the caret, which would keep the composer's cursor hidden.
 			m.leaveAgentList()
 		}
 		return m, nil
@@ -1229,7 +1213,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case planDecidedMsg:
-		m.restoreTurnView()
 		root := m.session(rootSessionID)
 		if msg.note != "" {
 			root.items = append(root.items, &userItem{text: msg.note, who: m.agent.Username()})
@@ -1252,7 +1235,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, watchApproval(msg.Done)
 
 	case confirmDecisionMsg:
-		m.restoreTurnView()
 		m.addNotice(m.confirmDecisionLabel(msg), plainStyle)
 		m.rebuild()
 		return m.nextConfirm()
@@ -1261,7 +1243,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// On the asker: the root can ask over a child, whose transcript reseeds from history.
 		root := m.sessions[0]
 		root.items = append(root.items, &askAnswerItem{question: msg.question, answer: msg.answer})
-		m.restoreTurnView()
 		m.rebuild()
 		return m.nextConfirm()
 
@@ -1305,7 +1286,6 @@ func (m FSModel) approvalResolvedElsewhere(done <-chan struct{}) (tea.Model, tea
 	default:
 		return m, nil
 	}
-	m.restoreTurnView()
 	// A peer's answer and a cancelled turn look the same here, so the notice claims neither.
 	m.addNoticeTo(owner, "  Resolved somewhere else.", dimStyle)
 	m.rebuild()
@@ -1342,7 +1322,7 @@ func (m FSModel) newConfirm(msg ConfirmRequestMsg) *confirmPrompt {
 func (m *FSModel) showPrompt() tea.Cmd {
 	dropped := m.dropResolvedPrompts()
 	p := m.host.waitingPrompt()
-	if p == nil || m.host.userSurface() != nil || !m.footerFree() || m.cur().phase() == phaseShell {
+	if p == nil || m.host.userSurface() != nil || m.cur().phase() == phaseShell {
 		return dropped
 	}
 	m.closeSearch()
@@ -1361,7 +1341,7 @@ func (m *FSModel) showPrompt() tea.Cmd {
 // dropResolvedPrompts takes out prompts answered before they showed; their streams still move on.
 func (m *FSModel) dropResolvedPrompts() tea.Cmd {
 	shown := m.host.shownPrompt()
-	gone, _ := m.host.dismissWhere(func(p prompt) bool { return p != shown && alreadyResolved(p.resolved()) })
+	gone := m.host.dismissWhere(func(p prompt) bool { return p != shown && alreadyResolved(p.resolved()) })
 	cmds := make([]tea.Cmd, 0, len(gone))
 	for _, p := range gone {
 		cmds = append(cmds, m.rearmPromptPump(p))
@@ -1381,7 +1361,7 @@ func (m FSModel) rearmPromptPump(p prompt) tea.Cmd {
 	return readNextAgentEvent(s.events, s.id)
 }
 
-// startQueuedTurn alone drains a background session's queue; the composer drains the viewed one.
+// startQueuedTurn alone drains a background session's queue; drainQueue drains the viewed one.
 func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 	if s == m.cur() || s.turnInFlight() || len(s.queued) == 0 {
 		return nil
@@ -1389,7 +1369,7 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 	for len(s.queued) > 0 {
 		text := s.queued[0]
 		s.queued = s.queued[1:]
-		prompt := promptSpec{text: m.expandPastes(text)}
+		prompt := promptSpec{text: m.composer.expandPastes(text)}
 		if resolved, problem, ok := slashPromptSpec(s.agent, prompt.text); ok {
 			if problem != "" {
 				s.items = append(s.items, &noticeItem{text: problem, style: errorStyle, local: true})
@@ -1462,12 +1442,12 @@ func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
 	rootActive := m.activeID() == rootSessionID
 	draft := root.draft
 	if rootActive {
-		draft = m.textarea.Value()
+		draft = m.composer.textarea.Value()
 	}
 	// A surface blocks from any window: a session switch mutates the root's session id off the
 	// loop, and a continuation here would race it onto the abandoned transcript.
 	blocked := root.events != nil || root.cancelTurn != nil || strings.TrimSpace(draft) != "" ||
-		m.host.userSurface() != nil || (rootActive && (!m.footerFree() || m.cur().phase() != phaseIdle))
+		m.host.userSurface() != nil || (rootActive && (m.host.shownPrompt() != nil || m.cur().phase() != phaseIdle))
 	// Re-arm rather than drop, so a completion never strands behind a transient blocker.
 	if blocked {
 		return m, m.scheduleAutoWake()
@@ -1514,8 +1494,8 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 
 // redrawCleared repaints the window onto the fresh conversation a clear left.
 func (m *FSModel) redrawCleared(notice string) tea.Cmd {
-	m.resetImages()
-	m.resetPastes()
+	m.composer.resetImages()
+	m.composer.resetPastes()
 	m.clearSelection()
 	m.appendBanner(m.cur())
 	m.addNotice(notice, dimStyle)
@@ -1536,12 +1516,9 @@ func (m FSModel) nextConfirm() (tea.Model, tea.Cmd) {
 
 // dropPrompts cancels the prompts drop picks, on screen or waiting, as their requesters are stopped.
 func (m *FSModel) dropPrompts(drop func(prompt) bool) {
-	gone, shown := m.host.dismissWhere(drop)
+	gone := m.host.dismissWhere(drop)
 	for _, p := range gone {
 		p.cancel()
-	}
-	if shown && m.footerFree() && m.host.owner() == nil {
-		m.textarea.Focus()
 	}
 }
 
@@ -1561,7 +1538,6 @@ func (m FSModel) stopPromptOwner(owner string) (tea.Model, tea.Cmd) {
 			break
 		}
 	}
-	m.restoreTurnView()
 	m.rebuild()
 	return m.nextConfirm()
 }
@@ -1732,7 +1708,6 @@ func dropItemFrom(items []transcriptItem, target transcriptItem) []transcriptIte
 // clearStrayWrites wipes subprocess terminal writes (e.g. malloc logs) the diff renderer keeps.
 func clearStrayWrites() tea.Cmd { return tea.ClearScreen }
 
-// repaintStrayWrites limits clearStrayWrites to once per turn.
 func (m *FSModel) repaintStrayWrites() tea.Cmd {
 	if m.repaintedThisTurn {
 		return nil
@@ -1993,7 +1968,7 @@ func (m *FSModel) relayout() {
 		m.inputBoxLines = 0
 	} else {
 		m.inputBoxTop = m.vp.Height() + inputTop
-		m.inputBoxLines = lipgloss.Height(m.textarea.View())
+		m.inputBoxLines = lipgloss.Height(m.composer.textarea.View())
 	}
 	// After the height the tail hangs from; here so queue and spinner mutators needn't refresh it.
 	frozen := m.transcriptFrozen()
@@ -2028,16 +2003,7 @@ func (m FSModel) transcriptFrozen() bool {
 		_, asked := s.(prompt)
 		return !live && (asked || m.cur().phase() == phaseIdle)
 	}
-	if m.typeaheadOpen() {
-		return m.cur().phase() == phaseIdle
-	}
-	switch m.footerState() {
-	// The live turn keeps the pin so recent output stays in view.
-	case stateReady:
-		return false
-	default:
-		return true
-	}
+	return m.typeaheadOpen() && m.cur().phase() == phaseIdle
 }
 
 func (m FSModel) contentWidth() int {
@@ -2068,12 +2034,10 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
 	}
-	m.state = stateReady
-	m.textarea.Focus()
 	// Only with nothing queued: restoring over queued text would revive a stale prompt. The queue
 	// survives, since Esc stops the turn in flight, not what waits behind it.
 	if len(m.cur().queued) == 0 {
-		m.restoreLastSent(m.cur().lastSent)
+		m.composer.restoreLastSent(m.cur().lastSent)
 	}
 	notice := "  (interrupted)"
 	if goalPausing {
@@ -2119,7 +2083,6 @@ func (m *FSModel) stoppedByInterrupt(session string) bool {
 
 func (m FSModel) interruptShell() (tea.Model, tea.Cmd) {
 	m.cur().endShell()
-	m.textarea.Focus()
 	m.addNotice("  (interrupted)", dimStyle)
 	m.rebuild()
 	return m, nil
@@ -2147,7 +2110,7 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 	m.idleGen++
 	s := m.cur()
-	delivered, err := m.agent.Steer(m.ctx, m.expandPastes(text))
+	delivered, err := m.agent.Steer(m.ctx, m.composer.expandPastes(text))
 	if err != nil {
 		// Queue it anyway: a failed delivery must not lose what was typed during a turn.
 		m.addNotice("Error: "+err.Error(), errorStyle)
@@ -2179,22 +2142,14 @@ func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(m.spinner.Tick, runShellCmd(s, shellCtx, run))
 }
 
-// continueOnShellOutput runs the turn a finished `!` command's output is the
-// content of, so the model reacts to it now rather than at the user's next
-// message. Input queued while the command ran drains first and composes with
-// the output instead of waiting behind the turn: a queued message becomes the
-// prompt with the output just before it, a queued /model applies to this turn,
-// and a queued `!` chains so one turn covers both outputs. The promptless turn
-// runs only for main's own `!`, once the queue leaves main idle on screen; a
-// child's `!` lands in main's conversation without a turn.
+// continueOnShellOutput has the model react to main's `!` now; what queued meanwhile drains first and joins the output.
 func (m FSModel) continueOnShellOutput(s *agentSession) (tea.Model, tea.Cmd) {
 	model, cmd := m.drainQueue(nil)
 	next, ok := model.(FSModel)
-	if !ok || s != next.sessions[0] || next.cur() != s || !next.footerFree() || next.host.loading() || s.phase() != phaseIdle || s.turnInFlight() {
+	if !ok || s != next.sessions[0] || next.cur() != s || next.host.shownPrompt() != nil || next.host.loading() || s.phase() != phaseIdle || s.turnInFlight() {
 		return model, cmd
 	}
-	// Nothing typed started this turn, so an interrupt has nothing to hand back
-	// to the composer; the prompt before the `!` line is not what was stopped.
+	// Nothing typed started this turn, so an interrupt must not restore the prompt before the `!`.
 	s.lastSent = ""
 	model, turn := next.startTurn("", promptSpec{}, nil)
 	return model, tea.Batch(cmd, turn)
@@ -2328,8 +2283,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 				m.rebuild()
 				return m, nil
 			}
-			m.host.open(newRewindSurface(m.agent.RewindCheckpoints()))
-			m.textarea.Blur()
+			m.openSurface(newRewindSurface(m.agent.RewindCheckpoints()))
 			return m, nil
 		case "auth":
 			return m.handleAuthCommand(cmdArgs)
@@ -2342,7 +2296,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 
 		// Checked before MCP prompts so an mcp__-named user command stays reachable.
-		if prompt, problem, ok := slashPromptSpec(m.agent, m.expandPastes(text)); ok {
+		if prompt, problem, ok := slashPromptSpec(m.agent, m.composer.expandPastes(text)); ok {
 			if problem != "" {
 				m.addNotice(problem, errorStyle)
 				m.rebuild()
@@ -2404,18 +2358,18 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		return m, clearStrayWrites()
 	}
 
-	images := m.takeImages(text)
+	images := m.composer.takeImages(text)
 	// Prune against every session's draft and queue, or a paste in another window's draft is lost.
-	keep := []string{m.textarea.Value()}
+	keep := []string{m.composer.textarea.Value()}
 	for _, s := range m.sessions {
 		keep = append(keep, s.draft)
 		keep = append(keep, s.queued...)
 	}
-	m.pruneImages(keep...)
+	m.composer.pruneImages(keep...)
 	// The sent text and input history stay live too, so a rejected send can be
 	// restored and ↑ can recall a message with its paste.
-	m.prunePastes(append(append(keep, text), m.inputHistory...)...)
-	return m.startTurn(linkifyImagePlaceholders(text, images), promptSpec{text: m.expandPastes(text)}, images)
+	m.composer.prunePastes(append(append(keep, text), m.composer.inputHistory...)...)
+	return m.startTurn(linkifyImagePlaceholders(text, images), promptSpec{text: m.composer.expandPastes(text)}, images)
 }
 
 // openOverlay opens the surface a bare overlay command names, if that overlay may open mid-turn.
@@ -2485,7 +2439,7 @@ func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 	var model tea.Model = m
 	for {
 		step, ok := model.(FSModel)
-		if !ok || !step.footerFree() || step.cur().phase() != phaseIdle || step.host.owner() != nil || step.cur().turnInFlight() || len(step.cur().queued) == 0 {
+		if !ok || step.cur().phase() != phaseIdle || step.host.owner() != nil || step.cur().turnInFlight() || len(step.cur().queued) == 0 {
 			break
 		}
 		next := step.cur().queued[0]

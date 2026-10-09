@@ -90,14 +90,14 @@ func TestFSEmojiPickerCompletesShortcode(t *testing.T) {
 	if !m.emojiPickerActive() {
 		t.Fatal("typing :ey should open the emoji picker")
 	}
-	view := ansi.Strip(renderEmojiList(m.emojiMatches, &m.emojiPicker, m.width))
+	view := ansi.Strip(renderEmojiList(m.composer.emojiMatches, &m.composer.emojiPicker, m.width))
 	if !strings.Contains(view, ":eye:") || !strings.Contains(view, "👁️") {
 		t.Errorf("emoji picker does not render the shortcode and its glyph:\n%s", view)
 	}
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
-	if got, want := m.textarea.Value(), "look 👀 "; got != want {
+	if got, want := m.composer.textarea.Value(), "look 👀 "; got != want {
 		t.Errorf("textarea = %q, want %q", got, want)
 	}
 	if m.emojiPickerActive() {
@@ -133,7 +133,7 @@ func TestFSEmojiPickerEnterCompletesInsteadOfSubmitting(t *testing.T) {
 
 	m = fsTypeText(t, m, ":eyes")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if got, want := m.textarea.Value(), "👀 "; got != want {
+	if got, want := m.composer.textarea.Value(), "👀 "; got != want {
 		t.Errorf("textarea = %q, want %q", got, want)
 	}
 	requirePhase(t, m, phaseIdle)
@@ -156,7 +156,7 @@ func TestFSEmojiPickerFreezesTranscript(t *testing.T) {
 		t.Fatalf("test needs a scrolled transcript; YOffset is 0")
 	}
 
-	m.textarea.SetValue(":ey")
+	m.composer.textarea.SetValue(":ey")
 	m.refreshCompletions()
 	if !m.emojiPickerActive() {
 		t.Fatal("typing :ey should open the emoji picker")

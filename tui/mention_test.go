@@ -114,30 +114,30 @@ func TestAtPickerListsAgentsBeforeFiles(t *testing.T) {
 	m, root := mentionModel(t, &stubAgent{mode: "accept-edits"}, "")
 	root.files = []string{"cmd/task_runner.go"}
 
-	m.textarea.SetValue("look at @task")
+	m.composer.textarea.SetValue("look at @task")
 	m.refreshCompletions()
 	if !m.atPickerActive() {
 		t.Fatal("typing @task with a live child should open the @ picker")
 	}
-	if len(m.mentionMatches) != 1 || m.mentionMatches[0].id != "task-1" || !m.mentionMatches[0].working {
-		t.Fatalf("mention matches = %+v, want the working task-1", m.mentionMatches)
+	if len(m.composer.mentionMatches) != 1 || m.composer.mentionMatches[0].id != "task-1" || !m.composer.mentionMatches[0].working {
+		t.Fatalf("mention matches = %+v, want the working task-1", m.composer.mentionMatches)
 	}
-	if len(m.fileMatches) != 1 {
-		t.Fatalf("file matches = %v, want the one workspace file", m.fileMatches)
+	if len(m.composer.fileMatches) != 1 {
+		t.Fatalf("file matches = %v, want the one workspace file", m.composer.fileMatches)
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
-	if got := m.textarea.Value(); got != "look at @task-1 " {
+	if got := m.composer.textarea.Value(); got != "look at @task-1 " {
 		t.Fatalf("tab inserted %q, want the subagent id", got)
 	}
 	if m.atPickerActive() {
 		t.Fatal("the picker should close after inserting a mention")
 	}
 
-	m.textarea.SetValue("look at @task")
+	m.composer.textarea.SetValue("look at @task")
 	m.refreshCompletions()
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
-	if got := m.textarea.Value(); got != "look at @cmd/task_runner.go " {
+	if got := m.composer.textarea.Value(); got != "look at @cmd/task_runner.go " {
 		t.Fatalf("tab on the file row inserted %q", got)
 	}
 }
@@ -146,13 +146,13 @@ func TestAtPickerWithoutChildrenListsOnlyFiles(t *testing.T) {
 	root := &stubAgent{mode: "accept-edits", files: []string{"cmd/task_runner.go"}}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: root})
 	m = sizedFS(t, m, 80, 24)
-	m.textarea.SetValue("@task")
+	m.composer.textarea.SetValue("@task")
 	m.refreshCompletions()
-	if len(m.mentionMatches) != 0 || len(m.fileMatches) != 1 {
-		t.Fatalf("mentions=%v files=%v, want files only", m.mentionMatches, m.fileMatches)
+	if len(m.composer.mentionMatches) != 0 || len(m.composer.fileMatches) != 1 {
+		t.Fatalf("mentions=%v files=%v, want files only", m.composer.mentionMatches, m.composer.fileMatches)
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if got := m.textarea.Value(); got != "@cmd/task_runner.go " {
+	if got := m.composer.textarea.Value(); got != "@cmd/task_runner.go " {
 		t.Fatalf("enter inserted %q", got)
 	}
 }
@@ -162,7 +162,7 @@ func TestMentionRunsFollowUpTurnOnIdleChild(t *testing.T) {
 	m, root := mentionModel(t, childAgent, "")
 	m = finishChildTask(t, m)
 
-	m.textarea.SetValue("@task-1 take another look at auth.go")
+	m.composer.textarea.SetValue("@task-1 take another look at auth.go")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 
@@ -191,11 +191,11 @@ func TestMentionRunsFollowUpTurnOnIdleChild(t *testing.T) {
 	if !transcriptHas(m.sessions[0].items, "sent to") {
 		t.Error("the main transcript is missing the delivery line")
 	}
-	if m.textarea.Value() != "" {
-		t.Errorf("composer still holds %q", m.textarea.Value())
+	if m.composer.textarea.Value() != "" {
+		t.Errorf("composer still holds %q", m.composer.textarea.Value())
 	}
-	if n := len(m.inputHistory); n == 0 || m.inputHistory[n-1] != "@task-1 take another look at auth.go" {
-		t.Errorf("input history = %v, want the mention recorded", m.inputHistory)
+	if n := len(m.composer.inputHistory); n == 0 || m.composer.inputHistory[n-1] != "@task-1 take another look at auth.go" {
+		t.Errorf("input history = %v, want the mention recorded", m.composer.inputHistory)
 	}
 	m.switchSession(1)
 	requireWorking(t, m)
@@ -206,7 +206,7 @@ func TestMentionDirectsWorkingChild(t *testing.T) {
 	m, root := mentionModel(t, childAgent, "")
 	root.directDelivered = true
 
-	m.textarea.SetValue("@task-1 focus on the token refresh path")
+	m.composer.textarea.SetValue("@task-1 focus on the token refresh path")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 
@@ -228,7 +228,7 @@ func TestMentionQueuesWhenChildBusyLocally(t *testing.T) {
 	childAgent := &stubAgent{mode: "accept-edits", convHistory: []HistoryItem{{Kind: "user", Text: "task prompt"}}}
 	m, root := mentionModel(t, childAgent, "")
 
-	m.textarea.SetValue("@task-1 then list the callers")
+	m.composer.textarea.SetValue("@task-1 then list the callers")
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 
@@ -262,7 +262,7 @@ func TestMentionRoutesWhileRootStreams(t *testing.T) {
 	m = finishChildTask(t, m)
 	m = beginTurn(t, m, "refactor the session store")
 
-	m.textarea.SetValue("@task-1 also check refresh tokens")
+	m.composer.textarea.SetValue("@task-1 also check refresh tokens")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 
@@ -286,7 +286,7 @@ func TestMentionResolvesUniqueAgentType(t *testing.T) {
 	m, root := mentionModel(t, childAgent, "reviewer")
 	m = finishChildTask(t, m)
 
-	m.textarea.SetValue("@reviewer re-check auth.go")
+	m.composer.textarea.SetValue("@reviewer re-check auth.go")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 
@@ -312,7 +312,7 @@ func TestAmbiguousAgentTypeMentionIsAnOrdinaryPrompt(t *testing.T) {
 		m = next.(FSModel)
 	}
 
-	m.textarea.SetValue("@reviewer which of you found the bug")
+	m.composer.textarea.SetValue("@reviewer which of you found the bug")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 	collectCmdMsgs(cmd)
@@ -330,7 +330,7 @@ func TestUnknownMentionIsAnOrdinaryPrompt(t *testing.T) {
 	m, root := mentionModel(t, childAgent, "")
 	m = finishChildTask(t, m)
 
-	m.textarea.SetValue("@nobody hello there")
+	m.composer.textarea.SetValue("@nobody hello there")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 	collectCmdMsgs(cmd)
@@ -348,14 +348,14 @@ func TestBareMentionSubmitsNothing(t *testing.T) {
 	m, root := mentionModel(t, childAgent, "")
 	m = finishChildTask(t, m)
 
-	m.textarea.SetValue("@task-1 ")
+	m.composer.textarea.SetValue("@task-1 ")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 
 	if cmd != nil || len(root.directed) != 0 || len(childAgent.turnPrompts) != 0 || len(root.turnPrompts) != 0 {
 		t.Fatal("a mention with no message must send nothing")
 	}
-	if got := m.textarea.Value(); got != "@task-1 " {
+	if got := m.composer.textarea.Value(); got != "@task-1 " {
 		t.Fatalf("the draft was cleared to %q", got)
 	}
 }
@@ -374,7 +374,7 @@ func TestMentionFromChildWindowReachesSibling(t *testing.T) {
 	}
 	m.switchSession(1)
 
-	m.textarea.SetValue("@task-2 compare notes with task-1")
+	m.composer.textarea.SetValue("@task-2 compare notes with task-1")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 	collectCmdMsgs(cmd)
@@ -416,22 +416,22 @@ func TestInputAgent(t *testing.T) {
 	}
 
 	check("root window, empty input", nil)
-	m.textarea.SetValue("look at @task-2 later")
+	m.composer.textarea.SetValue("look at @task-2 later")
 	check("root window, mention not leading", nil)
-	m.textarea.SetValue("@task-2 take another look")
+	m.composer.textarea.SetValue("@task-2 take another look")
 	check("root window, addressed by id", m.sessions[2])
-	m.textarea.SetValue("@reviewer take another look")
+	m.composer.textarea.SetValue("@reviewer take another look")
 	check("root window, addressed by agent type", m.sessions[2])
-	m.textarea.SetValue("@task-9 nobody")
+	m.composer.textarea.SetValue("@task-9 nobody")
 	check("root window, unknown mention", nil)
 
-	m.textarea.SetValue("")
+	m.composer.textarea.SetValue("")
 	m.switchSession(1)
 	check("child window", m.sessions[1])
-	m.textarea.SetValue("@task-2 take another look")
+	m.composer.textarea.SetValue("@task-2 take another look")
 	check("child window, addressing another child", m.sessions[2])
 
-	m.textarea.SetValue("")
+	m.composer.textarea.SetValue("")
 	resp := make(chan AskAnswer, 1)
 	u, _ := m.Update(AskUserRequestMsg{Question: "which file?", Response: resp})
 	m = answerFS(t, u.(FSModel), "config.go")

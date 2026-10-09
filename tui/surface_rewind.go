@@ -15,6 +15,7 @@ type rewindIntentMsg struct {
 }
 
 type rewindResultMsg struct {
+	from   *spinnerSurface
 	result RewindResult
 	err    error
 }

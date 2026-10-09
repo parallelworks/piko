@@ -174,8 +174,9 @@ func TestFSStopAllTakesThePromptsWithIt(t *testing.T) {
 			t.Errorf("the %s prompt was not denied", name)
 		}
 	}
-	if m.host.prompting() || !m.textarea.Focused() {
-		t.Errorf("prompting %v, composer focused %v; want the prompts gone and input handed back", m.host.prompting(), m.textarea.Focused())
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.host.prompting() || !m.composer.textarea.Focused() || m.composer.textarea.Value() != "h" {
+		t.Errorf("prompting %v, composer focused %v holding %q; want the prompts gone and input handed back", m.host.prompting(), m.composer.textarea.Focused(), m.composer.textarea.Value())
 	}
 }
 

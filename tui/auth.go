@@ -96,7 +96,6 @@ type signInCopiedMsg struct {
 	gen  int
 }
 
-// signInCopyMsg is how a copy's native clipboard write went.
 type signInCopyMsg struct {
 	from *signInSurface
 	gen  int
@@ -177,7 +176,6 @@ func (s *signInSurface) next() tea.Cmd {
 	}
 }
 
-// apply records what the sign-in reported, before it ends.
 func (s *signInSurface) apply(ev signInEvent) {
 	switch {
 	case ev.browser != nil:
@@ -281,8 +279,7 @@ func (s *signInSurface) interrupt() (surfaceResult, tea.Cmd) {
 
 func (s *signInSurface) closed() { s.cancel() }
 
-// mouse opens the link under a click, which a terminal capturing the mouse would not.
-// A device-code sign-in means no browser here reaches the person, so its link is left to their terminal.
+// mouse opens the clicked link itself, except on a device-code sign-in, where no browser here reaches the person.
 func (s *signInSurface) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
 	click, ok := msg.(tea.MouseClickMsg)
 	if !ok || click.Button != tea.MouseLeft || s.device != nil || row < 0 || row >= len(s.shown) {
@@ -400,7 +397,6 @@ func signInLink(url string, width int) string {
 	return indentLines(strings.Join(rows, "\n"), "  ")
 }
 
-// handleSignIn shows what the sign-in reports as it comes, then applies how it ended.
 func (m FSModel) handleSignIn(msg signInMsg) (tea.Model, tea.Cmd) {
 	s := msg.from
 	if !m.host.isOpen(s) {
@@ -427,9 +423,6 @@ func (m FSModel) handleSignIn(msg signInMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m FSModel) applyAuthResult(msg authResultMsg) (tea.Model, tea.Cmd) {
-	if m.footerFree() && m.host.owner() == nil {
-		m.textarea.Focus()
-	}
 	for _, note := range msg.notes {
 		m.addNotice(note, dimStyle)
 	}

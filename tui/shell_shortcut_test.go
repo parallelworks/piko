@@ -51,7 +51,7 @@ func TestBangSubmitEntersShellExec(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 80, 24)
 
-	m.textarea.SetValue("!echo hi")
+	m.composer.textarea.SetValue("!echo hi")
 	// While typing a ! shortcut, the shell-mode hint replaces the permission line.
 	// footerView renders fresh (View() would use the relayout footer cache).
 	footer, _ := m.footerView()
@@ -134,7 +134,7 @@ func TestInterruptingShellTurnRestoresNothing(t *testing.T) {
 	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m = updated.(FSModel)
 	requirePhase(t, m, phaseIdle)
-	if got := m.textarea.Value(); got != "" {
+	if got := m.composer.textarea.Value(); got != "" {
 		t.Errorf("interrupt restored %q into the composer, want it left empty", got)
 	}
 }
@@ -224,7 +224,7 @@ func TestLateShellResultLandsOnTheSessionThatRanIt(t *testing.T) {
 	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
-	m.textarea.SetValue("!make")
+	m.composer.textarea.SetValue("!make")
 	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updated.(FSModel)
 	root := m.cur()
@@ -248,7 +248,7 @@ func TestLateShellResultLandsOnTheSessionThatRanIt(t *testing.T) {
 func TestShellKeepsTheScreenWhenATurnOpensBehindIt(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.textarea.SetValue("!make")
+	m.composer.textarea.SetValue("!make")
 	updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = updated.(FSModel)
 	run := m.cur().shell

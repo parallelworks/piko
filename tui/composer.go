@@ -54,7 +54,6 @@ func newTextarea(minHeight, maxHeight int) textarea.Model {
 	return ta
 }
 
-// ruleLine is a full-width dim horizontal rule.
 func ruleLine(width int) string {
 	return dimStyle.Render(strings.Repeat("─", max(width, 1)))
 }
@@ -87,8 +86,7 @@ func inputBoxView(width int, body string, agent *agentSession, sessionLabel stri
 	return top + "\n" + body + "\n" + ruleStyle.Render(strings.Repeat("─", width))
 }
 
-// shellPromptFunc swaps the input's leading "> " for a magenta "! " so a `!`
-// shell shortcut being typed reads as shell mode.
+// shellPromptFunc swaps the input's "> " for a magenta "! " so a `!` command being typed reads as shell mode.
 func shellPromptFunc(info textarea.PromptInfo) string {
 	if info.LineNumber == 0 {
 		return shellPrefixStyle.Render("!") + " "
@@ -98,15 +96,13 @@ func shellPromptFunc(info textarea.PromptInfo) string {
 
 // composer is the message input: the textarea, input history, pasted images and the typeaheads.
 type composer struct {
-	agent    AgentRunner
 	textarea textarea.Model
 	commands []SlashCommandInfo
 
 	showShortcuts bool // the ? keybindings grid is expanded
 
 	palettePicker picker
-	// paletteDismissedFor is the input value when Esc closed the palette; the
-	// palette stays hidden until the input changes, without touching the draft.
+	// paletteDismissedFor hides the palette Esc closed until the input changes, leaving the draft alone.
 	paletteDismissedFor string
 
 	fileMatches    []string
@@ -122,26 +118,30 @@ type composer struct {
 	historyIdx   int
 	historyDraft string
 
-	// images holds pasted images keyed by their "[Image #N]" placeholder until
-	// a submit consumes them; imageSeq numbers pastes per session.
+	// images holds pasted images by placeholder until a submit takes them; imageSeq numbers them per session.
 	images   map[string]ImageAttachment
 	imageSeq int
 
-	// pastes holds collapsed text pastes keyed by their "[Pasted text #N ...]"
-	// placeholder; pasteSeq numbers them per session like imageSeq.
+	// pastes holds collapsed text pastes by placeholder; pasteSeq numbers them like imageSeq.
 	pastes   map[string]pastedText
 	pasteSeq int
 	// pasteGen drops an upload that finishes after its pastes were reset.
 	pasteGen int
-	// pasteSendWaiting is set when Enter met a paste still uploading, so the
-	// upload finishing says the message can go.
+	// pasteSendWaiting is set when Enter met a paste still uploading, so the upload's end says the message can go.
 	pasteSendWaiting bool
 }
 
-// restoreLastSent puts the interrupted turn's message back in the input for
-// editing and resending, unless the user already typed a new draft. lastSent is
-// the interrupted session's own last message, so interrupting one agent never
-// resurfaces another's prompt.
+// setFocus drops Focus's blink command: the composer's cursor never blinks.
+func (c *composer) setFocus(on bool) {
+	switch {
+	case on && !c.textarea.Focused():
+		c.textarea.Focus()
+	case !on && c.textarea.Focused():
+		c.textarea.Blur()
+	}
+}
+
+// restoreLastSent refills an empty input with the session's own last message, never another agent's.
 func (c *composer) restoreLastSent(lastSent string) {
 	if strings.TrimSpace(c.textarea.Value()) != "" || lastSent == "" {
 		return
@@ -174,12 +174,11 @@ func atLastRow(ta *textarea.Model) bool {
 	return ta.Line() == ta.LineCount()-1 && li.RowOffset == li.Height-1
 }
 
-// recordHistory stores and persists a new prompt, then resets the recall cursor to the draft.
-func (c *composer) recordHistory(text string) {
+func (c *composer) recordHistory(r AgentRunner, text string) {
 	prev := len(c.inputHistory)
 	c.inputHistory = appendHistory(c.inputHistory, text)
 	if len(c.inputHistory) > prev {
-		c.agent.AppendInputHistory(text)
+		r.AppendInputHistory(text)
 	}
 	c.historyIdx = len(c.inputHistory)
 	c.historyDraft = ""
@@ -215,27 +214,26 @@ func (c *composer) historyNext() bool {
 	return true
 }
 
-// filteredCommands returns the commands whose name prefix-matches the partial
-// slash command currently typed.
-func (c composer) filteredCommands() []SlashCommandInfo {
-	return slices.DeleteFunc(filterCommands(c.commands, c.textarea.Value()), c.commandHidden)
+// filteredCommands returns the commands whose name prefix-matches the slash command being typed.
+func (c composer) filteredCommands(r AgentRunner) []SlashCommandInfo {
+	return slices.DeleteFunc(filterCommands(c.commands, c.textarea.Value()), func(cmd SlashCommandInfo) bool { return commandHidden(r, cmd) })
 }
 
-func (c composer) commandHidden(cmd SlashCommandInfo) bool {
-	return cmd.Name == "usage" && !c.agent.ProviderUsageAvailable()
+func commandHidden(r AgentRunner, cmd SlashCommandInfo) bool {
+	return cmd.Name == "usage" && !r.ProviderUsageAvailable()
 }
 
-func (c composer) knownCommand(name string) (SlashCommandInfo, bool) {
+func (c composer) knownCommand(r AgentRunner, name string) (SlashCommandInfo, bool) {
 	for _, cmd := range c.commands {
-		if cmd.Name == name && !c.commandHidden(cmd) {
+		if cmd.Name == name && !commandHidden(r, cmd) {
 			return cmd, true
 		}
 	}
 	return SlashCommandInfo{}, false
 }
 
-// Shown until an argument is typed, and again after a trailing space, as in Claude Code.
-func (c composer) argumentHint() (string, bool) {
+// argumentHint shows until an argument is typed, and again after a trailing space.
+func (c composer) argumentHint(r AgentRunner) (string, bool) {
 	value := c.textarea.Value()
 	if !strings.HasPrefix(value, "/") || strings.Contains(value, "\n") || c.textarea.LineInfo().Height != 1 {
 		return "", false
@@ -244,7 +242,7 @@ func (c composer) argumentHint() (string, bool) {
 		return "", false
 	}
 	name, _, _ := SplitSlashInvocation(value)
-	cmd, ok := c.knownCommand(name)
+	cmd, ok := c.knownCommand(r, name)
 	if !ok {
 		return "", false
 	}
@@ -252,24 +250,20 @@ func (c composer) argumentHint() (string, bool) {
 	return hint, hint != ""
 }
 
-// insertPaletteSelection replaces the trailing slash token with the chosen
-// command, keeping whatever was typed before it.
+// insertPaletteSelection replaces the trailing slash token, keeping whatever was typed before it.
 func (c *composer) insertPaletteSelection(name, suffix string) {
 	val := c.textarea.Value()
 	c.textarea.SetValue(val[:strings.LastIndexAny(val, " \t\n")+1] + "/" + name + suffix)
 }
 
-// paletteTyping reports whether the input is a slash command still being typed
-// with matches to show; callers add the ready-state gate.
-func (c composer) paletteTyping() bool {
+// paletteTyping reports a slash command being typed with matches to show; callers add the composerActive gate.
+func (c composer) paletteTyping(r AgentRunner) bool {
 	return !c.browsingHistory() && isSlashTyping(c.textarea.Value()) &&
-		c.textarea.Value() != c.paletteDismissedFor && len(c.filteredCommands()) > 0
+		c.textarea.Value() != c.paletteDismissedFor && len(c.filteredCommands(r)) > 0
 }
 
-// refreshAtMatches recomputes the @ picker: live subagents matching the query
-// on every call (cheap), and file matches only when the query changes, so the
-// walk runs at most once per distinct query.
-func (c *composer) refreshAtMatches(targets []mentionTarget) {
+// refreshAtMatches matches live subagents on every call, but walks the files only when the query changes.
+func (c *composer) refreshAtMatches(r AgentRunner, targets []mentionTarget) {
 	q, ok := atQuery(c.textarea.Value())
 	if !ok {
 		c.closeAtPicker()
@@ -278,20 +272,18 @@ func (c *composer) refreshAtMatches(targets []mentionTarget) {
 	c.mentionMatches = matchMentions(targets, q)
 	if q != c.fileQuery || c.fileMatches == nil {
 		c.fileQuery = q
-		c.fileMatches = c.agent.SearchFiles(q)
+		c.fileMatches = r.SearchFiles(q)
 		c.atPicker.resetTop()
 	}
 }
 
-// atPickerTyping reports whether an @ reference with matches is being typed;
-// callers add the ready-state gate.
+// atPickerTyping reports an @ reference being typed with matches; callers add the composerActive gate.
 func (c composer) atPickerTyping() bool {
 	_, ok := atQuery(c.textarea.Value())
 	return !c.browsingHistory() && ok && len(c.mentionMatches)+len(c.fileMatches) > 0
 }
 
-// insertAtSelection replaces the trailing @query with the chosen subagent id
-// or path, reporting whether the picker should reopen on the inserted text.
+// insertAtSelection reports whether the picker should reopen on what it inserted, as it does on a directory.
 func (c *composer) insertAtSelection() bool {
 	val := c.textarea.Value()
 	before, _, ok := strings.CutLast(val, "@")
@@ -310,8 +302,7 @@ func (c *composer) insertAtSelection() bool {
 	}
 	sel := c.fileMatches[idx]
 	if strings.HasSuffix(sel, "/") {
-		// A directory: insert without a trailing space and re-open the picker on
-		// its contents so the user keeps browsing inward.
+		// No trailing space on a directory: the picker reopens on its contents to keep browsing inward.
 		c.textarea.SetValue(before + "@" + sel)
 		return true
 	}
@@ -327,8 +318,7 @@ func (c *composer) closeAtPicker() {
 	c.atPicker.resetTop()
 }
 
-// refreshEmojiMatches recomputes emoji matches only when the query changes, so
-// the picker keeps its cursor while the same shortcode is being typed.
+// refreshEmojiMatches searches only when the query changes, so the picker keeps its cursor on the same shortcode.
 func (c *composer) refreshEmojiMatches() {
 	q, ok := colonQuery(c.textarea.Value())
 	if !ok {
@@ -344,14 +334,12 @@ func (c *composer) refreshEmojiMatches() {
 	}
 }
 
-// emojiPickerTyping reports whether a :shortcode with matches is being typed;
-// callers add the ready-state gate.
+// emojiPickerTyping reports a :shortcode being typed with matches; callers add the composerActive gate.
 func (c composer) emojiPickerTyping() bool {
 	_, ok := colonQuery(c.textarea.Value())
 	return !c.browsingHistory() && ok && len(c.emojiMatches) > 0
 }
 
-// insertEmojiSelection replaces the trailing :shortcode with the chosen glyph.
 func (c *composer) insertEmojiSelection() {
 	if c.emojiPicker.cursor >= len(c.emojiMatches) {
 		return

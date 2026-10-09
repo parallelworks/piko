@@ -16,7 +16,7 @@ func feedbackRowFS(t *testing.T, req ConfirmRequestMsg) FSModel {
 	child := &agentSession{id: "task-3", name: "audit", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true}
 	m.sessions = append(m.sessions, child)
 	m.sessionByID[child.id] = child
-	m.textarea.SetValue("half-typed prompt")
+	m.composer.textarea.SetValue("half-typed prompt")
 	next, _ := m.Update(req)
 	m = next.(FSModel)
 	requireConfirm(t, m, req.Command)
@@ -137,7 +137,7 @@ func TestConfirmFeedbackKeepsTheDraft(t *testing.T) {
 	m := feedbackRowFS(t, ConfirmRequestMsg{Command: "rm -rf build", Reason: "shell", Result: make(chan ConfirmResult, 1)})
 	m = typeFS(t, m, "no")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if got := m.textarea.Value(); got != "half-typed prompt" {
+	if got := m.composer.textarea.Value(); got != "half-typed prompt" {
 		t.Errorf("composer = %q, want the draft kept", got)
 	}
 	if !strings.Contains(ansi.Strip(m.View().Content), "half-typed prompt") {

@@ -287,13 +287,13 @@ func TestMCPPromptCommandDispatch(t *testing.T) {
 	mm, _ := m.Update(MCPStatusMsg{Server: "github", ToolCount: 1, PromptCount: 1})
 	m = mm.(FSModel)
 	found := false
-	for _, c := range m.commands {
+	for _, c := range m.composer.commands {
 		if c.Name == "mcp__github__pr_review" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("prompt command not merged into palette: %+v", m.commands)
+		t.Fatalf("prompt command not merged into palette: %+v", m.composer.commands)
 	}
 
 	// Submitting the command resolves it asynchronously, then runs it as a turn.

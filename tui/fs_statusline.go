@@ -184,24 +184,21 @@ func (m FSModel) statusHint() string {
 		}
 		return ""
 	}
-	switch m.footerState() {
-	case stateReady:
-		switch m.cur().phase() {
-		case phaseTurn:
-			return m.workingHint("ctrl+c")
-		case phaseShell:
-			return "esc: interrupt"
-		}
-		empty := strings.TrimSpace(m.textarea.Value()) == ""
-		switch {
-		case m.exitArmed:
-			return exitArmedHint
-		// ctrl+c arms the exit and a draft owns esc, so only an empty box's esc stops the child.
-		case m.viewedChildWorking() && empty:
-			return m.workingHint("esc")
-		case empty:
-			return shortcutHint
-		}
+	switch m.cur().phase() {
+	case phaseTurn:
+		return m.workingHint("ctrl+c")
+	case phaseShell:
+		return "esc: interrupt"
+	}
+	empty := strings.TrimSpace(m.composer.textarea.Value()) == ""
+	switch {
+	case m.exitArmed:
+		return exitArmedHint
+	// ctrl+c arms the exit and a draft owns esc, so only an empty box's esc stops the child.
+	case m.viewedChildWorking() && empty:
+		return m.workingHint("esc")
+	case empty:
+		return shortcutHint
 	}
 	return ""
 }

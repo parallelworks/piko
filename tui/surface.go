@@ -22,7 +22,7 @@ type surfaceResult struct {
 	close  bool
 	push   surface
 	page   string  // a pgup or pgdown the surface leaves to the transcript behind it
-	intent tea.Msg // applied by the root in place of handing input back
+	intent tea.Msg // a message the root runs instead of draining the queue
 }
 
 // noticeMsg is an intent for a transcript notice, which the root adds behind the surface.
@@ -184,13 +184,14 @@ func (h *surfaceHost) dismiss(done <-chan struct{}) (p prompt, shown bool) {
 	return p, shown
 }
 
-// dismissWhere removes the prompts drop picks, in queue order, and reports whether the one on screen went.
-func (h *surfaceHost) dismissWhere(drop func(prompt) bool) (gone []prompt, shown bool) {
+// dismissWhere removes the prompts drop picks, in queue order.
+func (h *surfaceHost) dismissWhere(drop func(prompt) bool) []prompt {
 	// Swept on every update, so the common case of nothing to drop allocates nothing.
 	if !slices.ContainsFunc(h.prompts, drop) {
-		return nil, false
+		return nil
 	}
-	shown = h.shownPrompt() != nil && drop(h.prompts[0])
+	shown := h.shownPrompt() != nil && drop(h.prompts[0])
+	var gone []prompt
 	kept := make([]prompt, 0, len(h.prompts))
 	for _, p := range h.prompts {
 		if drop(p) {
@@ -204,7 +205,7 @@ func (h *surfaceHost) dismissWhere(drop func(prompt) bool) (gone []prompt, shown
 		h.shownAt = time.Time{}
 	}
 	h.tellWaiting()
-	return gone, shown
+	return gone
 }
 
 func (h *surfaceHost) removePrompt(i int) {
@@ -234,7 +235,6 @@ func (h *surfaceHost) open(s surface) {
 	h.stack = append(stack, s)
 }
 
-// remove closes the open surface with this id, if any.
 func (h *surfaceHost) remove(id string) {
 	h.stack = slices.DeleteFunc(slices.Clone(h.stack), func(s surface) bool {
 		i, ok := s.(identified)
@@ -271,8 +271,7 @@ func (h surfaceHost) loading() bool {
 	})
 }
 
-// budget is the body height the owner gets: a surface leaves the transcript room above, and a
-// prompt one line, as the agent waits on everything it shows.
+// budget leaves room above a surface, but one line above a prompt, as the agent waits on all a prompt shows.
 func (h surfaceHost) budget(height int) int {
 	if _, ok := h.owner().(prompt); ok {
 		return max(3, height-2)
@@ -368,14 +367,4 @@ func sameID(a, b surface) bool {
 	}
 	bi, ok := b.(identified)
 	return ok && ai.id() == bi.id()
-}
-
-// footerState is always stateReady: every footer owner is on the host.
-func (m FSModel) footerState() agentState {
-	return m.state
-}
-
-// footerFree reports that no prompt holds the footer; a surface still may.
-func (m FSModel) footerFree() bool {
-	return m.footerState() == stateReady && m.host.shownPrompt() == nil
 }

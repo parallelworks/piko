@@ -19,7 +19,7 @@ func goalModel(t *testing.T, stub *stubAgent) FSModel {
 // so the test executes the returned command and feeds its result back.
 func runGoalCommand(t *testing.T, m FSModel, text string) FSModel {
 	t.Helper()
-	m.textarea.SetValue(text)
+	m.composer.textarea.SetValue(text)
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 	if cmd == nil {

@@ -12,7 +12,7 @@ import (
 // palette handling a slash command would otherwise trigger.
 func submitFS(t *testing.T, m FSModel, text string) FSModel {
 	t.Helper()
-	m.textarea.SetValue(text)
+	m.composer.textarea.SetValue(text)
 	return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 }
 

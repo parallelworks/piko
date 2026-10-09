@@ -64,12 +64,6 @@ const rootSessionID = "root"
 // conversation from outside the package (TurnStartedMsg, HistoryChangedMsg).
 const RootSessionID = rootSessionID
 
-type agentState int
-
-const (
-	stateReady agentState = iota
-)
-
 // AgentRunner drives a session; package code's ClientRunner and childRunner implement it.
 type AgentRunner interface {
 	// RunTurnStreaming runs a turn and sends real-time events.

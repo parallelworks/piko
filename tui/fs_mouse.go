@@ -58,7 +58,6 @@ func mouseDisabled() bool {
 	return false
 }
 
-// mouseMode's AllMotion reports buttonless motion, for hover; unlisted states report nothing.
 func (m FSModel) mouseMode() tea.MouseMode {
 	if !m.mouseOn {
 		return tea.MouseModeNone
@@ -74,16 +73,11 @@ func (m FSModel) mouseMode() tea.MouseMode {
 		}
 		return tea.MouseModeCellMotion
 	}
-	mode := tea.MouseModeNone
-	switch m.footerState() {
-	case stateReady:
-		mode = tea.MouseModeAllMotion
-	}
 	// With clicks off nothing hovers; cell motion still reports the wheel and drags.
-	if mode == tea.MouseModeAllMotion && !m.mouseClicks {
-		mode = tea.MouseModeCellMotion
+	if !m.mouseClicks {
+		return tea.MouseModeCellMotion
 	}
-	return mode
+	return tea.MouseModeAllMotion
 }
 
 // mouseOwner offers the surface the wheel, and hover and clicks when those are on.
@@ -117,15 +111,11 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.host.owner() != nil {
 		return m.mouseOwner(msg.(tea.MouseMsg))
 	}
-	// Ahead of the live-states-only gate: the wheel scrolls the transcript under an overlay too.
 	if e, ok := msg.(tea.MouseWheelMsg); ok {
 		m.wheelTranscript(e.Mouse().Button)
 		return m, nil
 	}
 	// Select-to-copy ignores mouseClicks: it acts on nothing, and tracking took the native drag.
-	if !m.footerFree() {
-		return m, nil
-	}
 	switch e := msg.(type) {
 	case tea.MouseClickMsg:
 		// The logo spins whatever the mouse-clicks setting: the spin acts on nothing, like select-to-copy.
@@ -269,7 +259,7 @@ const inputPromptWidth = 2
 
 // screenToInputCell's clamp pins an out-of-range row so a drag can run past the box edge.
 func (m FSModel) screenToInputCell(x, y int, clamp bool) (cell, bool) {
-	if m.inputBoxLines <= 0 || strings.TrimSpace(m.textarea.Value()) == "" {
+	if m.inputBoxLines <= 0 || strings.TrimSpace(m.composer.textarea.Value()) == "" {
 		return cell{}, false
 	}
 	top := m.inputBoxTop + 1 // first textarea row sits below the top rule
@@ -289,21 +279,21 @@ func (m *FSModel) moveInputCaretTo(c cell) {
 	if c.row < 0 || c.row >= len(lines) {
 		return
 	}
-	target := m.textarea.ScrollYOffset() + c.row
-	m.textarea.MoveToBegin()
+	target := m.composer.textarea.ScrollYOffset() + c.row
+	m.composer.textarea.MoveToBegin()
 	for range target {
-		m.textarea.CursorDown()
+		m.composer.textarea.CursorDown()
 	}
-	info := m.textarea.LineInfo()
-	m.textarea.SetCursorColumn(info.StartColumn + len([]rune(sliceCols(lines[c.row], 0, c.col))))
+	info := m.composer.textarea.LineInfo()
+	m.composer.textarea.SetCursorColumn(info.StartColumn + len([]rune(sliceCols(lines[c.row], 0, c.col))))
 }
 
 // inputContentLines strips the prompt prefix and padding so selection columns hit typed text.
 func (m FSModel) inputContentLines() []string {
-	if strings.TrimSpace(m.textarea.Value()) == "" {
+	if strings.TrimSpace(m.composer.textarea.Value()) == "" {
 		return nil
 	}
-	raw := strings.Split(m.textarea.View(), "\n")
+	raw := strings.Split(m.composer.textarea.View(), "\n")
 	out := make([]string, len(raw))
 	for i, ln := range raw {
 		out[i] = strings.TrimRight(sliceCols(ansi.Strip(ln), inputPromptWidth, -1), " ")

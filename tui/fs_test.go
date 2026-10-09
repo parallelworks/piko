@@ -40,36 +40,6 @@ func pickerRowY(m FSModel, moreAbove, offset int) int {
 	return y + offset
 }
 
-func TestFSViewDoesNotPanicAcrossStates(t *testing.T) {
-	for _, tc := range []struct {
-		state agentState
-		phase turnPhase
-	}{
-		{stateReady, phaseIdle}, {stateReady, phaseTurn}, {stateReady, phaseShell},
-	} {
-		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-		m = sizedFS(t, m, 80, 24)
-		m.state = tc.state
-		switch tc.phase {
-		case phaseTurn:
-			m.cur().beginTurn(func() {})
-		case phaseShell:
-			m.cur().beginShell("ls", func() {})
-		}
-		v := m.View()
-		if v.Content == "" {
-			t.Errorf("View() empty in state %d, phase %d", tc.state, tc.phase)
-		}
-		if !v.AltScreen {
-			t.Errorf("View() not alt-screen in state %d, phase %d", tc.state, tc.phase)
-		}
-	}
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
-	if v := confirmOnScreen(t, m, ConfirmRequestMsg{Command: "rm -rf build"}).View(); v.Content == "" || !v.AltScreen {
-		t.Error("View() under a permission prompt is empty or not alt-screen")
-	}
-}
-
 func TestFSViewSetsWindowTitle(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 
@@ -204,12 +174,10 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 		t.Errorf("confirm MouseMode = %v, want CellMotion", got)
 	}
 
-	// With clicks off, hover/drag tracking has nothing to drive: interactive
-	// states drop to wheel-only reporting.
+	// With clicks off nothing hovers, so only the wheel and drags report.
 	m.mouseClicks = false
-	m.state = stateReady
 	if got := m.View().MouseMode; got != tea.MouseModeCellMotion {
-		t.Errorf("clicks-off ready MouseMode = %v, want CellMotion", got)
+		t.Errorf("clicks-off MouseMode = %v, want CellMotion", got)
 	}
 	m.mouseClicks = true
 
@@ -451,15 +419,11 @@ func TestFSModelPickerWheelKeepsSelectionVisible(t *testing.T) {
 	}
 }
 
-// TestFSViewNeverExceedsBounds is the full-screen analog of the inline
-// TestViewNeverWraps: no line may exceed the width and the frame may not exceed
-// the height.
 func TestFSViewNeverExceedsBounds(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	for _, dim := range [][2]int{{80, 24}, {40, 12}, {120, 40}, {30, 8}} {
 		w, h := dim[0], dim[1]
 		m = sizedFS(t, m, w, h)
-		m.state = stateReady
 		lines := strings.Split(m.View().Content, "\n")
 		if len(lines) > h {
 			t.Errorf("%dx%d: view has %d lines, exceeds height", w, h, len(lines))
@@ -1143,7 +1107,7 @@ func TestFSInputDragSelectCopy(t *testing.T) {
 
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
-	m.textarea.SetValue("fix the bug")
+	m.composer.textarea.SetValue("fix the bug")
 	m.relayout() // recompute the input box bounds for the new value
 
 	if m.inputBoxTop < 0 || m.inputBoxLines != 1 {
@@ -1185,7 +1149,7 @@ func TestFSInputClickNoDragDoesNotCopy(t *testing.T) {
 
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.textarea.SetValue("fix the bug")
+	m.composer.textarea.SetValue("fix the bug")
 	m.relayout()
 	y := m.inputBoxTop + 1
 
@@ -1353,7 +1317,7 @@ func TestFSStatusLineWhileViewedChildWorks(t *testing.T) {
 	}
 
 	// A draft gives esc back to the two-press clear, so the hint must go too.
-	m.textarea.SetValue("wait")
+	m.composer.textarea.SetValue("wait")
 	row, stops := ansi.Strip(m.permissionLine()), m.escStopsViewedChild()
 	if strings.Contains(row, "esc: stop") || stops {
 		t.Errorf("permission row = %q (escStops=%v), want no stop hint while esc arms the clear", row, stops)
@@ -2273,7 +2237,7 @@ func TestEscInterruptSendsQueuedMessages(t *testing.T) {
 	u, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = u.(FSModel)
 
-	if got := m.textarea.Value(); got != "" {
+	if got := m.composer.textarea.Value(); got != "" {
 		t.Errorf("esc retracted a queued message into the composer: %q", got)
 	}
 	requirePhase(t, m, phaseTurn)
@@ -2297,7 +2261,7 @@ func TestUpArrowRecallsQueuedMessage(t *testing.T) {
 	m = u.(FSModel)
 
 	requirePhase(t, m, phaseTurn)
-	if got := m.textarea.Value(); got != "second queued" {
+	if got := m.composer.textarea.Value(); got != "second queued" {
 		t.Errorf("↑ recalled %q, want the most recent queued message", got)
 	}
 	if len(m.cur().queued) != 1 || m.cur().queued[0] != "first queued" {
@@ -2478,7 +2442,7 @@ func TestFSSettingsFreezesTranscript(t *testing.T) {
 		t.Fatalf("test needs a scrolled transcript; YOffset is 0")
 	}
 
-	m.textarea.SetValue("/settings")
+	m.composer.textarea.SetValue("/settings")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	requireSurface[*settingsSurface](t, m)
 	if got := m.vp.YOffset(); got != before {
@@ -2503,7 +2467,7 @@ func TestFSPaletteFreezesTranscript(t *testing.T) {
 		t.Fatalf("test needs a scrolled transcript; YOffset is 0")
 	}
 
-	m.textarea.SetValue("/")
+	m.composer.textarea.SetValue("/")
 	if !m.paletteActive() {
 		t.Fatalf("typing / should activate the slash palette")
 	}
@@ -2520,7 +2484,7 @@ func TestFSPaletteEscapeDismissesWithoutClearingDraft(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: agent, Commands: []SlashCommandInfo{{Name: "model"}, {Name: "mcp"}}})
 	m = sizedFS(t, m, 80, 20)
 
-	m.textarea.SetValue("/m")
+	m.composer.textarea.SetValue("/m")
 	if !m.paletteActive() {
 		t.Fatal("typing /m should open the palette")
 	}
@@ -2528,7 +2492,7 @@ func TestFSPaletteEscapeDismissesWithoutClearingDraft(t *testing.T) {
 	if m.paletteActive() {
 		t.Error("esc did not close the palette")
 	}
-	if got := m.textarea.Value(); got != "/m" {
+	if got := m.composer.textarea.Value(); got != "/m" {
 		t.Errorf("esc changed the draft to %q", got)
 	}
 	if m.clearArmed {
@@ -2547,12 +2511,12 @@ func TestFSPaletteCompletionKeepsPrecedingText(t *testing.T) {
 	m := NewFullscreenModel(Config{Agent: agent, Commands: []SlashCommandInfo{{Name: "goal"}}})
 	m = sizedFS(t, m, 80, 20)
 
-	m.textarea.SetValue("explain /go")
+	m.composer.textarea.SetValue("explain /go")
 	if !m.paletteActive() {
 		t.Fatal("a slash token after ordinary text should open the palette")
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
-	if got := m.textarea.Value(); got != "explain /goal " {
+	if got := m.composer.textarea.Value(); got != "explain /goal " {
 		t.Errorf("tab completion dropped the preceding text: %q", got)
 	}
 }
@@ -2564,11 +2528,11 @@ func TestFSPaletteShowsArgumentHints(t *testing.T) {
 		{Name: "deploy", Usage: "/deploy <env>", Description: "Deploy the app."},
 	}})
 	m = sizedFS(t, m, 80, 20)
-	m.textarea.SetValue("/de")
+	m.composer.textarea.SetValue("/de")
 	if !m.paletteActive() {
 		t.Fatal("palette should be active")
 	}
-	view := ansi.Strip(renderPaletteList(m.filteredCommands(), &m.palettePicker, m.width))
+	view := ansi.Strip(renderPaletteList(m.composer.filteredCommands(m.agent), &m.composer.palettePicker, m.width))
 	if !strings.Contains(view, "/deploy <env>") {
 		t.Errorf("palette does not render the argument hint:\n%s", view)
 	}
@@ -2583,7 +2547,7 @@ func TestFSSkillInvocationShowsActivationFeedback(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: []SlashCommandInfo{{Name: "deploy"}}})
 	m = sizedFS(t, m, 80, 24)
 
-	m.textarea.SetValue("/deploy prod")
+	m.composer.textarea.SetValue("/deploy prod")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if transcriptHas(m.cur().items, "activated skill /deploy") {
 		t.Fatal("activation notice appeared before the authoritative agent event")
@@ -2641,7 +2605,7 @@ func TestFSSkillsCommandRunsOffUpdateLoop(t *testing.T) {
 	next, _ = m.Update(result)
 	m = next.(FSModel)
 	requireIdle(t, m)
-	if !slices.ContainsFunc(m.commands, func(command SlashCommandInfo) bool { return command.Name == "review" }) {
+	if !slices.ContainsFunc(m.composer.commands, func(command SlashCommandInfo) bool { return command.Name == "review" }) {
 		t.Fatal("/skills result did not refresh the slash palette")
 	}
 	if !transcriptHas(m.cur().items, "Reloaded 1 skill(s).") {
@@ -2845,7 +2809,7 @@ func TestFSCompactCancelYieldsToOpenPalette(t *testing.T) {
 	}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 80, 24)
-	m.commands = agent.paletteCommands
+	m.composer.commands = agent.paletteCommands
 
 	m, _, _ = startCompaction(t, m, started)
 	for _, r := range "/mo" {
@@ -2899,7 +2863,7 @@ func TestFSStackedSkillInvocationRejected(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 80, 24)
 
-	m.textarea.SetValue("/lint /test src")
+	m.composer.textarea.SetValue("/lint /test src")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	requirePhase(t, m, phaseIdle)
 	transcript := strings.Join(m.plainFull, "\n")
@@ -2911,7 +2875,7 @@ func TestFSStackedSkillInvocationRejected(t *testing.T) {
 	}
 
 	// A slash-leading path argument is not a stacked invocation.
-	m.textarea.SetValue("/lint /src/main.go")
+	m.composer.textarea.SetValue("/lint /src/main.go")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	requirePhase(t, m, phaseTurn)
 }
@@ -2925,7 +2889,7 @@ func TestFSSkillInvocationRejectsMalformedArguments(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 80, 24)
 
-	m.textarea.SetValue(`/review "unterminated`)
+	m.composer.textarea.SetValue(`/review "unterminated`)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	requirePhase(t, m, phaseIdle)
 	if len(agent.resolvedSkills) != 0 || len(agent.turnPrompts) != 0 {
@@ -3125,7 +3089,7 @@ func TestFSPasteDuringTurn(t *testing.T) {
 	u, _ := m.Update(tea.PasteMsg{Content: "pasted mid-turn"})
 	m = u.(FSModel)
 
-	if got := m.textarea.Value(); got != "pasted mid-turn" {
+	if got := m.composer.textarea.Value(); got != "pasted mid-turn" {
 		t.Errorf("paste during streaming dropped: textarea = %q", got)
 	}
 }
@@ -3227,7 +3191,7 @@ func TestFSAuthInlineCredentialNotStored(t *testing.T) {
 	m = sizedFS(t, m, 80, 24)
 
 	secret := "my-secret-token"
-	m.textarea.SetValue("/auth " + secret)
+	m.composer.textarea.SetValue("/auth " + secret)
 	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = u.(FSModel)
 	if cmd == nil {
@@ -3262,8 +3226,8 @@ func TestFSAuthPasteInlineCredentialNotStored(t *testing.T) {
 	if strings.Contains(view, secret) {
 		t.Errorf("pasted credential leaked plaintext:\n%s", view)
 	}
-	if m.textarea.Value() != "" {
-		t.Fatalf("expected pasted inline credential to be cleared, got %q", m.textarea.Value())
+	if m.composer.textarea.Value() != "" {
+		t.Fatalf("expected pasted inline credential to be cleared, got %q", m.composer.textarea.Value())
 	}
 }
 
@@ -3293,14 +3257,14 @@ func TestFSHistoryNavSurvivesSwitching(t *testing.T) {
 
 	// walk presses k until done, failing if the recalled entry changes on the way.
 	walk := func(label string, k tea.KeyPressMsg, done func() bool) {
-		want := m.textarea.Value()
+		want := m.composer.textarea.Value()
 		for i := 0; !done(); i++ {
 			if i > 10 {
 				t.Fatalf("%s: arrow never reached the edge of %q", label, want)
 			}
 			press(k)
-			if m.textarea.Value() != want {
-				t.Fatalf("%s: arrow inside a recalled entry changed it to %q", label, m.textarea.Value())
+			if m.composer.textarea.Value() != want {
+				t.Fatalf("%s: arrow inside a recalled entry changed it to %q", label, m.composer.textarea.Value())
 			}
 		}
 	}
@@ -3310,18 +3274,18 @@ func TestFSHistoryNavSurvivesSwitching(t *testing.T) {
 		n := len(stub.history)
 		for i := n - 1; i >= 0; i-- {
 			press(up)
-			if m.textarea.Value() != stub.history[i] {
-				t.Fatalf("%s: ↑ did not recall %q, got %q (idx=%d)", label, stub.history[i], m.textarea.Value(), m.historyIdx)
+			if m.composer.textarea.Value() != stub.history[i] {
+				t.Fatalf("%s: ↑ did not recall %q, got %q (idx=%d)", label, stub.history[i], m.composer.textarea.Value(), m.composer.historyIdx)
 			}
-			multiRow := m.textarea.LineCount() > 1 || m.textarea.LineInfo().Height > 1
-			if multiRow && m.cursorOnFirstRow() {
+			multiRow := m.composer.textarea.LineCount() > 1 || m.composer.textarea.LineInfo().Height > 1
+			if multiRow && m.composer.cursorOnFirstRow() {
 				t.Fatalf("%s: ↑ recalled %q with the cursor on its first row; it must land at the end", label, stub.history[i])
 			}
-			walk(label, up, func() bool { return m.cursorOnFirstRow() })
+			walk(label, up, func() bool { return m.composer.cursorOnFirstRow() })
 		}
 		press(up)
-		if m.textarea.Value() != stub.history[0] {
-			t.Fatalf("%s: ↑ at the oldest prompt must be a no-op, got %q", label, m.textarea.Value())
+		if m.composer.textarea.Value() != stub.history[0] {
+			t.Fatalf("%s: ↑ at the oldest prompt must be a no-op, got %q", label, m.composer.textarea.Value())
 		}
 		for i := 1; i <= n; i++ {
 			press(down)
@@ -3329,13 +3293,13 @@ func TestFSHistoryNavSurvivesSwitching(t *testing.T) {
 			if i < n {
 				want = stub.history[i]
 			}
-			if m.textarea.Value() != want || m.textarea.Line() != 0 || m.textarea.Column() != 0 {
-				t.Fatalf("%s: ↓ should show %q with the cursor at the start, got %q line=%d col=%d (idx=%d)", label, want, m.textarea.Value(), m.textarea.Line(), m.textarea.Column(), m.historyIdx)
+			if m.composer.textarea.Value() != want || m.composer.textarea.Line() != 0 || m.composer.textarea.Column() != 0 {
+				t.Fatalf("%s: ↓ should show %q with the cursor at the start, got %q line=%d col=%d (idx=%d)", label, want, m.composer.textarea.Value(), m.composer.textarea.Line(), m.composer.textarea.Column(), m.composer.historyIdx)
 			}
-			walk(label, down, func() bool { return m.cursorOnLastRow() })
+			walk(label, down, func() bool { return m.composer.cursorOnLastRow() })
 		}
-		if m.historyIdx != n {
-			t.Fatalf("%s: history cursor not reset after returning to the draft, idx=%d", label, m.historyIdx)
+		if m.composer.historyIdx != n {
+			t.Fatalf("%s: history cursor not reset after returning to the draft, idx=%d", label, m.composer.historyIdx)
 		}
 	}
 	// switchViaList uses the real key path: ↓ from the empty input enters the
@@ -3345,7 +3309,7 @@ func TestFSHistoryNavSurvivesSwitching(t *testing.T) {
 	switchViaList := func(target int) {
 		press(down)
 		if !m.inAgentList {
-			t.Fatalf("↓ from empty input did not enter the agent list (idx=%d)", m.historyIdx)
+			t.Fatalf("↓ from empty input did not enter the agent list (idx=%d)", m.composer.historyIdx)
 		}
 		for m.switcherCursor < target {
 			press(down)
@@ -3375,17 +3339,17 @@ func TestFSHistoryNavSurvivesSwitching(t *testing.T) {
 
 	// ↓ must never be a dead key: with a typed draft at the newest position it
 	// drops into the agent list (draft preserved), and ↑ from the top returns.
-	m.textarea.SetValue("half-typed draft")
+	m.composer.textarea.SetValue("half-typed draft")
 	press(down)
 	if !m.inAgentList {
-		t.Fatalf("↓ with a draft did not enter the agent list (stuck): idx=%d", m.historyIdx)
+		t.Fatalf("↓ with a draft did not enter the agent list (stuck): idx=%d", m.composer.historyIdx)
 	}
 	press(up) // at the top row → back to the input
 	if m.inAgentList {
 		t.Fatal("↑ from the top row did not return to the input")
 	}
-	if m.textarea.Value() != "half-typed draft" {
-		t.Fatalf("draft was lost entering/leaving the agent list, got %q", m.textarea.Value())
+	if m.composer.textarea.Value() != "half-typed draft" {
+		t.Fatalf("draft was lost entering/leaving the agent list, got %q", m.composer.textarea.Value())
 	}
 }
 
@@ -3452,19 +3416,19 @@ func TestFSResumeSkipsRecordedBlocksFromHistory(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, ResumeHistory: true})
 	m = sizedFS(t, m, 80, 24)
 
-	for _, h := range m.inputHistory {
+	for _, h := range m.composer.inputHistory {
 		if strings.HasPrefix(h, "<command-input>") || strings.HasPrefix(h, "<shell-input>") {
-			t.Errorf("recorded block leaked into recall history: %q (all: %v)", h, m.inputHistory)
+			t.Errorf("recorded block leaked into recall history: %q (all: %v)", h, m.composer.inputHistory)
 		}
 	}
 	found := false
-	for _, h := range m.inputHistory {
+	for _, h := range m.composer.inputHistory {
 		if h == "real prompt" {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("real prompt missing from recall history, got %v", m.inputHistory)
+		t.Errorf("real prompt missing from recall history, got %v", m.composer.inputHistory)
 	}
 }
 
@@ -3569,11 +3533,35 @@ func TestFSAllocationPickLeavesATurnThatStartedUnderIt(t *testing.T) {
 	if len(stub.turnPrompts) != 0 {
 		t.Fatalf("turn prompts = %v, want no second turn over the running one", stub.turnPrompts)
 	}
-	if got := m.textarea.Value(); got != "audit the config loader" {
+	if got := m.composer.textarea.Value(); got != "audit the config loader" {
 		t.Errorf("input = %q, want the waiting prompt back", got)
 	}
 	if !transcriptHas(m.cur().items, "main is still working; wait for its turn to finish.") {
 		t.Error("no notice that main is still working")
+	}
+}
+
+// A turn a closing surface starts takes typed keys, as any turn does.
+func TestFSTurnStartedByASurfaceTakesTypedKeys(t *testing.T) {
+	for name, start := range map[string]func(t *testing.T) FSModel{
+		"allocation pick": func(t *testing.T) FSModel {
+			u, _ := deferredTurnFS(t, &stubAgent{mode: "accept-edits"}, "audit the config loader").Update(prodAllocation)
+			return fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter})
+		},
+		"mcp prompt": func(t *testing.T) FSModel {
+			m := submitFS(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24), "/mcp__github__pr_review 456")
+			next, _ := m.Update(mcpPromptResultMsg{from: requireSurface[*mcpPromptSpinner](t, m), echo: "/mcp__github__pr_review 456", prompt: "Review PR 456"})
+			return next.(FSModel)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := start(t)
+			requirePhase(t, m, phaseTurn)
+			m = fsKey(t, m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+			if got := m.composer.textarea.Value(); got != "h" {
+				t.Errorf("input = %q, want the key typed during the turn", got)
+			}
+		})
 	}
 }
 
@@ -3584,7 +3572,7 @@ func TestFSAllocationDismissReturnsTheDeferredPrompt(t *testing.T) {
 	if m.host.owner() != nil {
 		t.Fatalf("owner = %T, want the picker closed", m.host.owner())
 	}
-	if got := m.textarea.Value(); got != "audit the config loader" {
+	if got := m.composer.textarea.Value(); got != "audit the config loader" {
 		t.Errorf("input = %q, want the deferred prompt back", got)
 	}
 	if len(stub.turnPrompts) != 0 {
@@ -3603,7 +3591,7 @@ func TestFSAllocationFetchWithNothingToPickReturnsTheDeferredPrompt(t *testing.T
 		if m.host.owner() != nil {
 			t.Fatalf("%s: owner = %T, want the picker closed", name, m.host.owner())
 		}
-		if got := m.textarea.Value(); got != "audit the config loader" {
+		if got := m.composer.textarea.Value(); got != "audit the config loader" {
 			t.Errorf("%s: input = %q, want the deferred prompt back", name, got)
 		}
 		if len(stub.turnPrompts) != 0 {
@@ -3653,7 +3641,7 @@ func TestFSModelPickerReusesCache(t *testing.T) {
 	u, _ := m.Update(modelsLoadedMsg{Models: []parallelworks.ModelEntry{{ID: "org:OpenAI/gpt-5", Provider: &openai}}})
 	m = u.(FSModel)
 	// Reopening lands straight in the cached list, with no fetch.
-	m.textarea.SetValue("/model")
+	m.composer.textarea.SetValue("/model")
 	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = u.(FSModel)
 	p := requireSurface[*modelPickerSurface](t, m)
@@ -3779,7 +3767,7 @@ func TestSessionSwitchRunsOffTheUpdateLoop(t *testing.T) {
 		t.Fatalf("resumedSession after completion = %q, want saved-1", rootStub.resumedSession)
 	}
 	requirePhase(t, m, phaseIdle)
-	if !m.textarea.Focused() {
+	if !m.composer.textarea.Focused() {
 		t.Error("completion should restore the composer's focus")
 	}
 }
@@ -3859,18 +3847,18 @@ func TestFSDraftFollowsSession(t *testing.T) {
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
 
-	m.textarea.SetValue("root draft")
+	m.composer.textarea.SetValue("root draft")
 	m.switchSession(1)
-	if got := m.textarea.Value(); got != "" {
+	if got := m.composer.textarea.Value(); got != "" {
 		t.Errorf("child textarea = %q, want empty", got)
 	}
-	m.textarea.SetValue("child draft")
+	m.composer.textarea.SetValue("child draft")
 	m.switchSession(0)
-	if got := m.textarea.Value(); got != "root draft" {
+	if got := m.composer.textarea.Value(); got != "root draft" {
 		t.Errorf("root draft lost: %q", got)
 	}
 	m.switchSession(1)
-	if got := m.textarea.Value(); got != "child draft" {
+	if got := m.composer.textarea.Value(); got != "child draft" {
 		t.Errorf("child draft lost: %q", got)
 	}
 }
@@ -4390,13 +4378,13 @@ func TestFSAutoWakeSuppressedAndCoalesced(t *testing.T) {
 		t.Fatal("stale debounce generation fired")
 	}
 
-	m.textarea.SetValue("half-typed prompt")
+	m.composer.textarea.SetValue("half-typed prompt")
 	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
 	m = next.(FSModel)
 	if m.sessions[0].cancelTurn != nil {
 		t.Fatal("wake fired over the user's draft")
 	}
-	m.textarea.SetValue("")
+	m.composer.textarea.SetValue("")
 
 	stub.pendingWork = false
 	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
@@ -4486,7 +4474,7 @@ func TestFSSwitcherCaretSurvivesEnter(t *testing.T) {
 	if !m.inAgentList || m.switcherCursor != 0 {
 		t.Fatalf("↑ after enter: in=%v cursor=%d, want caret moved up the list", m.inAgentList, m.switcherCursor)
 	}
-	if got := m.textarea.Value(); got != "" {
+	if got := m.composer.textarea.Value(); got != "" {
 		t.Fatalf("↑ after enter recalled history into the input: %q", got)
 	}
 	press(up) // past the top row → back to the input
@@ -4597,7 +4585,7 @@ func TestFSAutoWakeFiresWhileViewingChild(t *testing.T) {
 	m.sessionByID["task-1"] = child
 	m.switchSession(1)
 
-	m.textarea.SetValue("half-typed note to the child")
+	m.composer.textarea.SetValue("half-typed note to the child")
 	next, cmd := m.Update(autoWakeMsg{gen: m.autoWakeGen})
 	m = next.(FSModel)
 	root := m.sessions[0]
@@ -4616,7 +4604,7 @@ func TestFSAutoWakeFiresWhileViewingChild(t *testing.T) {
 	next, _ = m.Update(agentTurnDoneMsg{Content: "folded in", Session: rootSessionID})
 	m = next.(FSModel)
 	m.switchSession(0)
-	m.textarea.SetValue("root draft in progress")
+	m.composer.textarea.SetValue("root draft in progress")
 	m.switchSession(1)
 	next, cmd = m.Update(autoWakeMsg{gen: m.autoWakeGen})
 	m = next.(FSModel)
@@ -4900,9 +4888,7 @@ func TestFSSpinnerTickAnimatesRunningBlocks(t *testing.T) {
 	}
 }
 
-// The composer cursor tracks focus around the agent list: hidden while the
-// caret browses agents (including after Enter selects one), visible again the
-// moment any exit path returns to the input.
+// The composer's cursor hides while the caret is in the agent list, after enter too, and returns on every way out.
 func TestFSAgentListFocusFollowsCursor(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
@@ -4917,32 +4903,65 @@ func TestFSAgentListFocusFollowsCursor(t *testing.T) {
 	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
 
 	press(down)
-	if !m.inAgentList || m.textarea.Focused() {
-		t.Fatalf("in list: focused=%v, want the composer cursor hidden", m.textarea.Focused())
+	if !m.inAgentList || m.composer.textarea.Focused() {
+		t.Fatalf("in list: focused=%v, want the composer cursor hidden", m.composer.textarea.Focused())
 	}
 	press(up) // past the top row → input
-	if m.inAgentList || !m.textarea.Focused() {
-		t.Fatalf("↑ exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.textarea.Focused())
+	if m.inAgentList || !m.composer.textarea.Focused() {
+		t.Fatalf("↑ exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.composer.textarea.Focused())
 	}
 
 	press(down)
 	press(esc)
-	if m.inAgentList || !m.textarea.Focused() {
-		t.Fatalf("esc exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.textarea.Focused())
+	if m.inAgentList || !m.composer.textarea.Focused() {
+		t.Fatalf("esc exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.composer.textarea.Focused())
 	}
 
 	press(down)
 	press(down)
 	press(enter) // view the child; the caret stays in the list
-	if !m.inAgentList || m.textarea.Focused() {
-		t.Fatalf("after enter: in=%v focused=%v, want the cursor still hidden", m.inAgentList, m.textarea.Focused())
+	if !m.inAgentList || m.composer.textarea.Focused() {
+		t.Fatalf("after enter: in=%v focused=%v, want the cursor still hidden", m.inAgentList, m.composer.textarea.Focused())
 	}
 	press(tea.KeyPressMsg{Code: 'h', Text: "h"}) // typing falls through to the input
-	if m.inAgentList || !m.textarea.Focused() {
-		t.Fatalf("typing exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.textarea.Focused())
+	if m.inAgentList || !m.composer.textarea.Focused() {
+		t.Fatalf("typing exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.composer.textarea.Focused())
 	}
-	if got := m.textarea.Value(); got != "h" {
+	if got := m.composer.textarea.Value(); got != "h" {
 		t.Fatalf("typed rune lost on the way out of the list: %q", got)
+	}
+}
+
+// A turn ending under the agent list leaves the caret there.
+func TestFSTurnEndingInTheAgentListKeepsTheCaretThere(t *testing.T) {
+	m := beginTurn(t, sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24), "review the parser")
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+
+	next, _ := m.Update(agentTurnDoneMsg{Session: rootSessionID, Content: "done", Iterations: 1})
+	m = next.(FSModel)
+	if !m.inAgentList || m.composer.textarea.Focused() {
+		t.Fatalf("turn done: in=%v focused=%v, want the caret still in the list", m.inAgentList, m.composer.textarea.Focused())
+	}
+}
+
+// A paste in the agent list takes the caret back and lands in the composer, as a typed key does.
+func TestFSPasteInTheAgentListLandsInTheComposer(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	if !m.inAgentList {
+		t.Fatal("↓ did not enter the agent list")
+	}
+
+	next, _ := m.Update(tea.PasteMsg{Content: "hello"})
+	m = next.(FSModel)
+	if m.inAgentList || !m.composer.textarea.Focused() || m.composer.textarea.Value() != "hello" {
+		t.Fatalf("in=%v focused=%v value=%q, want the paste in the composer with the caret back", m.inAgentList, m.composer.textarea.Focused(), m.composer.textarea.Value())
 	}
 }
 
@@ -5534,8 +5553,7 @@ func TestFSStopKeyIgnoresSummaryRow(t *testing.T) {
 	}
 }
 
-// Browsing must not suspend eviction: enter deliberately keeps the caret in the
-// list, so deferring on inAgentList would stall the feature for the session.
+// Browsing doesn't hold off eviction: enter keeps the caret in the list, so waiting on inAgentList would stall it.
 func TestFSIdleEvictProceedsWhileBrowsing(t *testing.T) {
 	m := idleChildrenFS(t, 2)
 	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
@@ -5548,17 +5566,16 @@ func TestFSIdleEvictProceedsWhileBrowsing(t *testing.T) {
 	if !m.sessionByID["task-1"].hidden {
 		t.Fatal("browsing the list suspended eviction")
 	}
-	// Evicting empties the switcher out from under the caret. Leaving the list
-	// focused with nothing drawn strands a blurred composer that eats every key.
+	// Evicting empties the switcher under the caret, which must leave the list so the composer shows its cursor.
 	if m.inAgentList {
 		t.Fatal("the agent list stayed focused after its last row was evicted")
 	}
-	if !m.textarea.Focused() {
-		t.Fatal("composer left blurred with no switcher on screen; input is swallowed")
+	if !m.composer.textarea.Focused() {
+		t.Fatal("composer left blurred with no switcher on screen")
 	}
 	press(tea.KeyPressMsg{Code: 'h', Text: "h"})
-	if m.textarea.Value() != "h" {
-		t.Fatalf("keystroke dropped after eviction; composer holds %q", m.textarea.Value())
+	if m.composer.textarea.Value() != "h" {
+		t.Fatalf("keystroke dropped after eviction; composer holds %q", m.composer.textarea.Value())
 	}
 }
 
@@ -6153,10 +6170,10 @@ func TestFSTurnErrorKeepsOutOfBandConfirmOpen(t *testing.T) {
 	default:
 		t.Fatal("answering the surviving dialog delivered nothing")
 	}
-	if got := m.textarea.Value(); got != "launch both" {
+	if got := m.composer.textarea.Value(); got != "launch both" {
 		t.Fatalf("composer = %q, want the root's unanswered message back to resend", got)
 	}
-	m.textarea.SetValue("")
+	m.composer.textarea.SetValue("")
 	requireIdle(t, m)
 }
 
@@ -6171,7 +6188,7 @@ func TestInterruptRestoresOwnSessionsLastSent(t *testing.T) {
 
 	u, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	m = u.(FSModel)
-	if got := m.textarea.Value(); got != "refactor the parser" {
+	if got := m.composer.textarea.Value(); got != "refactor the parser" {
 		t.Errorf("interrupt restored %q, want the interrupted session's own last message", got)
 	}
 }
@@ -6298,19 +6315,28 @@ func TestNextConfirmDrainsViewedQueue(t *testing.T) {
 	requireWorking(t, m)
 }
 
-// Restoring the turn view after a modal (a subagent confirm answered while the
-// caret was in the agent switcher, which blurs the composer) must re-focus the
-// composer, or every keystroke is silently dropped for the rest of the turn.
-func TestRestoreTurnViewRefocusesComposer(t *testing.T) {
+// A prompt that took the caret from the agent list, once answered, leaves the composer taking keys for the rest of the turn.
+func TestFSPromptAnsweredFromTheAgentListRefocusesTheComposer(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
+	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
+	m.sessions = append(m.sessions, child)
+	m.sessionByID["task-1"] = child
 	m.cur().openTurn(make(chan any))
-	m.textarea.Blur() // as the agent switcher leaves it
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	if !m.inAgentList || m.composer.textarea.Focused() {
+		t.Fatalf("in list: in=%v focused=%v, want the caret in the list", m.inAgentList, m.composer.textarea.Focused())
+	}
 
-	m.restoreTurnView()
+	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "ls", Session: "task-1", Agent: "child"})
+	if m.composer.textarea.Focused() {
+		t.Fatal("the composer is focused under the prompt")
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'h', Text: "h"})
 
-	if !m.textarea.Focused() {
-		t.Error("restoreTurnView left the composer blurred during a running turn")
+	if !m.composer.textarea.Focused() || m.composer.textarea.Value() != "h" {
+		t.Fatalf("after answering: focused=%v value=%q, want the composer taking keys", m.composer.textarea.Focused(), m.composer.textarea.Value())
 	}
 	requirePhase(t, m, phaseTurn)
 }
@@ -6345,7 +6371,7 @@ func TestInterruptTakesAQueuedQuestionWithIt(t *testing.T) {
 		t.Errorf("the interrupt left a prompt; footer:\n%s", footerText(m))
 	}
 	requireUnanswered(t, resp)
-	if got := m.textarea.Value(); got != "refactor the parser" {
+	if got := m.composer.textarea.Value(); got != "refactor the parser" {
 		t.Errorf("composer = %q, want the interrupted message restored", got)
 	}
 }
@@ -6880,7 +6906,7 @@ func TestFSEnterQueuesIntoRunningChild(t *testing.T) {
 	m = next.(FSModel)
 	m.switchSession(len(m.sessions) - 1)
 
-	m.textarea.SetValue("/cost")
+	m.composer.textarea.SetValue("/cost")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if len(childAgent.recordedCommands) != 0 {
 		t.Fatalf("slash output was recorded into a mid-task child: %v", childAgent.recordedCommands)
@@ -6908,7 +6934,7 @@ func TestFSQueuedChildInputRunsAfterSwitchAway(t *testing.T) {
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
 	m = next.(FSModel)
 	m.switchSession(1)
-	m.textarea.SetValue("also check the tests")
+	m.composer.textarea.SetValue("also check the tests")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.switchSession(0)
 
@@ -6939,7 +6965,7 @@ func TestFSQueuedSkillInvocationRunsAfterSwitchAway(t *testing.T) {
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
 	m = next.(FSModel)
 	m.switchSession(1)
-	m.textarea.SetValue(`/review "path with spaces"`)
+	m.composer.textarea.SetValue(`/review "path with spaces"`)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.switchSession(0)
 
@@ -6992,7 +7018,7 @@ func TestFSClearRefusedWhileRootTurnRuns(t *testing.T) {
 	m.switchSession(1)
 	m.sessions[0].events = make(chan any)
 
-	m.textarea.SetValue("/clear")
+	m.composer.textarea.SetValue("/clear")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if len(m.sessions) != 2 {
 		t.Fatal("/clear reset the conversation while the root turn was still running")
@@ -7072,7 +7098,7 @@ func TestFSAllocationEscFromSettingsKeepsTheComposerBlurred(t *testing.T) {
 	u, _ := m.Update(prodAllocation)
 	m = fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape})
 	requireSurface[*settingsSurface](t, m)
-	if m.textarea.Focused() {
+	if m.composer.textarea.Focused() {
 		t.Error("esc from the allocation picker handed input to the composer under settings")
 	}
 }
@@ -7112,7 +7138,7 @@ func TestFSEscClearsDraftBeforeStoppingChild(t *testing.T) {
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
 	m = next.(FSModel)
 	m.switchSession(1)
-	m.textarea.SetValue("half a prompt")
+	m.composer.textarea.SetValue("half a prompt")
 
 	esc := tea.KeyPressMsg{Code: tea.KeyEsc}
 	m = fsKey(t, m, esc)
@@ -7120,8 +7146,8 @@ func TestFSEscClearsDraftBeforeStoppingChild(t *testing.T) {
 		t.Fatalf("first esc stopped the child instead of arming the clear: stopped=%v", stub.stopped)
 	}
 	m = fsKey(t, m, esc)
-	if len(stub.stopped) != 0 || m.textarea.Value() != "" {
-		t.Fatalf("second esc did not clear the draft: stopped=%v value=%q", stub.stopped, m.textarea.Value())
+	if len(stub.stopped) != 0 || m.composer.textarea.Value() != "" {
+		t.Fatalf("second esc did not clear the draft: stopped=%v value=%q", stub.stopped, m.composer.textarea.Value())
 	}
 	m = fsKey(t, m, esc)
 	if len(stub.stopped) != 1 {
@@ -7381,7 +7407,7 @@ func TestSharedComposerAcrossWindows(t *testing.T) {
 	// A peer draft lands as the box's real value and does not echo back.
 	u, _ := m.Update(PeerDraftMsg{Text: "finish this thought"})
 	m = u.(FSModel)
-	if got := m.textarea.Value(); got != "finish this thought" {
+	if got := m.composer.textarea.Value(); got != "finish this thought" {
 		t.Fatalf("peer draft in box = %q, want the peer's text", got)
 	}
 	if len(mirrored) != 0 {
@@ -7406,7 +7432,7 @@ func TestSharedComposerAcrossWindows(t *testing.T) {
 	m = u.(FSModel)
 	u, _ = m.Update(tea.KeyPressMsg{Code: 'd', Text: "d"})
 	m = u.(FSModel)
-	if got := m.textarea.Value(); got != "abcd" {
+	if got := m.composer.textarea.Value(); got != "abcd" {
 		t.Fatalf("typing on a peer draft = %q, want %q", got, "abcd")
 	}
 	if len(mirrored) != 1 || mirrored[0] != "abcd" {
@@ -7416,8 +7442,8 @@ func TestSharedComposerAcrossWindows(t *testing.T) {
 	// A peer clearing their box clears this one.
 	u, _ = m.Update(PeerDraftMsg{Text: ""})
 	m = u.(FSModel)
-	if m.textarea.Value() != "" {
-		t.Fatalf("peer clear left %q in the box", m.textarea.Value())
+	if m.composer.textarea.Value() != "" {
+		t.Fatalf("peer clear left %q in the box", m.composer.textarea.Value())
 	}
 
 	// A foreign submit of the shared draft empties the box.
@@ -7425,7 +7451,7 @@ func TestSharedComposerAcrossWindows(t *testing.T) {
 	m = u.(FSModel)
 	u, _ = m.Update(ForeignMessageMsg{Session: RootSessionID, Text: "abcdex"})
 	m = u.(FSModel)
-	if m.textarea.Value() != "" {
+	if m.composer.textarea.Value() != "" {
 		t.Fatal("a draft sent from another window must clear the box that held it")
 	}
 }
@@ -7848,42 +7874,42 @@ func TestFSArrowsWalkWrappedRowsBeforeHistory(t *testing.T) {
 	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
 
 	draft := strings.Repeat("x", 90) + "\nsecond"
-	m.textarea.SetValue(draft)
+	m.composer.textarea.SetValue(draft)
 	press(up)
-	li := m.textarea.LineInfo()
-	if m.textarea.Line() != 0 || li.Height < 2 || li.RowOffset != li.Height-1 {
-		t.Fatalf("↑ from the second line should land on the last row of the wrapped first line, got line=%d row=%d/%d", m.textarea.Line(), li.RowOffset, li.Height)
+	li := m.composer.textarea.LineInfo()
+	if m.composer.textarea.Line() != 0 || li.Height < 2 || li.RowOffset != li.Height-1 {
+		t.Fatalf("↑ from the second line should land on the last row of the wrapped first line, got line=%d row=%d/%d", m.composer.textarea.Line(), li.RowOffset, li.Height)
 	}
 	for range li.Height - 1 {
 		press(up)
-		if m.textarea.Value() != draft {
-			t.Fatalf("↑ inside the wrapped first line recalled history: %q", m.textarea.Value())
+		if m.composer.textarea.Value() != draft {
+			t.Fatalf("↑ inside the wrapped first line recalled history: %q", m.composer.textarea.Value())
 		}
 	}
-	if !m.cursorOnFirstRow() {
-		t.Fatalf("↑×%d did not reach the first row, got line=%d row=%d", li.Height-1, m.textarea.Line(), m.textarea.LineInfo().RowOffset)
+	if !m.composer.cursorOnFirstRow() {
+		t.Fatalf("↑×%d did not reach the first row, got line=%d row=%d", li.Height-1, m.composer.textarea.Line(), m.composer.textarea.LineInfo().RowOffset)
 	}
 	press(up)
-	if m.textarea.Value() != "older" || m.textarea.Column() != len("older") {
-		t.Fatalf("↑ from the first row should recall history with the cursor at the end, got %q col=%d", m.textarea.Value(), m.textarea.Column())
+	if m.composer.textarea.Value() != "older" || m.composer.textarea.Column() != len("older") {
+		t.Fatalf("↑ from the first row should recall history with the cursor at the end, got %q col=%d", m.composer.textarea.Value(), m.composer.textarea.Column())
 	}
 
 	press(down)
-	if m.textarea.Value() != draft || m.textarea.Line() != 0 || m.textarea.Column() != 0 {
-		t.Fatalf("↓ should restore the draft with the cursor at the start, got %q line=%d col=%d", m.textarea.Value(), m.textarea.Line(), m.textarea.Column())
+	if m.composer.textarea.Value() != draft || m.composer.textarea.Line() != 0 || m.composer.textarea.Column() != 0 {
+		t.Fatalf("↓ should restore the draft with the cursor at the start, got %q line=%d col=%d", m.composer.textarea.Value(), m.composer.textarea.Line(), m.composer.textarea.Column())
 	}
-	for i := 0; !m.cursorOnLastRow(); i++ {
+	for i := 0; !m.composer.cursorOnLastRow(); i++ {
 		if i > 10 {
-			t.Fatalf("↓ never reached the last row, stuck at line=%d row=%d", m.textarea.Line(), m.textarea.LineInfo().RowOffset)
+			t.Fatalf("↓ never reached the last row, stuck at line=%d row=%d", m.composer.textarea.Line(), m.composer.textarea.LineInfo().RowOffset)
 		}
 		press(down)
-		if m.inAgentList || m.textarea.Value() != draft {
-			t.Fatalf("↓ inside the draft left the input: inList=%v value=%q", m.inAgentList, m.textarea.Value())
+		if m.inAgentList || m.composer.textarea.Value() != draft {
+			t.Fatalf("↓ inside the draft left the input: inList=%v value=%q", m.inAgentList, m.composer.textarea.Value())
 		}
 	}
 	press(down)
-	if !m.inAgentList || m.textarea.Value() != draft {
-		t.Fatalf("↓ from the last row should enter the agent list with the draft kept, got inList=%v value=%q", m.inAgentList, m.textarea.Value())
+	if !m.inAgentList || m.composer.textarea.Value() != draft {
+		t.Fatalf("↓ from the last row should enter the agent list with the draft kept, got inList=%v value=%q", m.inAgentList, m.composer.textarea.Value())
 	}
 }
 
@@ -7898,11 +7924,11 @@ func TestFSRecallScrollsToCursor(t *testing.T) {
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	m = next.(FSModel)
 
-	if m.textarea.Value() != tall {
-		t.Fatalf("↑ did not recall the tall entry, got %q", m.textarea.Value())
+	if m.composer.textarea.Value() != tall {
+		t.Fatalf("↑ did not recall the tall entry, got %q", m.composer.textarea.Value())
 	}
-	top, h := m.textarea.ScrollYOffset(), m.textarea.Height()
-	if row := m.textarea.Line(); row < top || row > top+h-1 {
+	top, h := m.composer.textarea.ScrollYOffset(), m.composer.textarea.Height()
+	if row := m.composer.textarea.Line(); row < top || row > top+h-1 {
 		t.Fatalf("cursor row %d is outside the visible rows [%d,%d]", row, top, top+h-1)
 	}
 }
@@ -7910,7 +7936,7 @@ func TestFSRecallScrollsToCursor(t *testing.T) {
 func TestFSInputClickMovesCaret(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.textarea.SetValue("fix the bug")
+	m.composer.textarea.SetValue("fix the bug")
 	m.relayout()
 	y := m.inputBoxTop + 1
 
@@ -7919,11 +7945,11 @@ func TestFSInputClickMovesCaret(t *testing.T) {
 	rel, _ := m.Update(tea.MouseReleaseMsg{X: inputPromptWidth + 4, Y: y, Button: tea.MouseLeft})
 	m = rel.(FSModel)
 
-	if got := m.textarea.Column(); got != 4 {
+	if got := m.composer.textarea.Column(); got != 4 {
 		t.Errorf("caret column = %d, want 4", got)
 	}
-	m.textarea.InsertString("X")
-	if got := m.textarea.Value(); got != "fix Xthe bug" {
+	m.composer.textarea.InsertString("X")
+	if got := m.composer.textarea.Value(); got != "fix Xthe bug" {
 		t.Errorf("value after typing = %q, want %q", got, "fix Xthe bug")
 	}
 }
@@ -7931,7 +7957,7 @@ func TestFSInputClickMovesCaret(t *testing.T) {
 func TestFSInputClickMovesCaretOnWrappedRow(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.textarea.SetValue("first line\nsecond line")
+	m.composer.textarea.SetValue("first line\nsecond line")
 	m.relayout()
 	if m.inputBoxLines != 2 {
 		t.Fatalf("inputBoxLines = %d, want 2", m.inputBoxLines)
@@ -7943,10 +7969,10 @@ func TestFSInputClickMovesCaretOnWrappedRow(t *testing.T) {
 	rel, _ := m.Update(tea.MouseReleaseMsg{X: inputPromptWidth + 6, Y: y, Button: tea.MouseLeft})
 	m = rel.(FSModel)
 
-	if got := m.textarea.Line(); got != 1 {
+	if got := m.composer.textarea.Line(); got != 1 {
 		t.Errorf("caret line = %d, want 1", got)
 	}
-	if got := m.textarea.Column(); got != 6 {
+	if got := m.composer.textarea.Column(); got != 6 {
 		t.Errorf("caret column = %d, want 6", got)
 	}
 }

@@ -268,7 +268,6 @@ func (m *FSModel) reseedActiveFromHistory() {
 	m.rebuild()
 }
 
-// cur is the viewed session.
 func (m FSModel) cur() *agentSession { return m.sessions[m.active] }
 func (m *FSModel) activeID() string  { return m.sessions[m.active].id }
 
@@ -678,7 +677,7 @@ func (m *FSModel) isActive(id string) bool {
 
 // saveActive stows the window's draft; the session already holds the rest.
 func (m *FSModel) saveActive() {
-	m.sessions[m.active].draft = m.textarea.Value()
+	m.sessions[m.active].draft = m.composer.textarea.Value()
 }
 
 // loadActive rebuilds a child from its history, since its task runs outside the TUI event stream.
@@ -692,10 +691,9 @@ func (m *FSModel) loadActive() {
 		// A resize reflows only the viewed transcript, so catch up on one missed in the background.
 		m.reflowMarkdown()
 	}
-	// Each session keeps its own composer draft, so a half-typed prompt stays
-	// with the agent it was meant for.
-	if m.textarea.Value() != s.draft {
-		m.textarea.SetValue(s.draft)
+	// Each session keeps its own draft, so a half-typed prompt stays with the agent it was meant for.
+	if m.composer.textarea.Value() != s.draft {
+		m.composer.textarea.SetValue(s.draft)
 	}
 	m.rebuild()
 }
@@ -709,10 +707,4 @@ func (m *FSModel) switchSession(target int) {
 	m.follow = true
 	m.reseedPending = false // the switch-in reseed below supersedes any queued one
 	m.loadActive()
-	// Refocus the input where it shows, so typing (or queueing) works after switching back.
-	if m.footerFree() && m.cur().phase() != phaseShell {
-		m.textarea.Focus()
-	} else {
-		m.textarea.Blur()
-	}
 }

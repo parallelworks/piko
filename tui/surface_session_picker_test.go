@@ -648,8 +648,8 @@ func TestFSResumePickerEnterResumesTheSession(t *testing.T) {
 func TestFSResumePickerEscReturnsToTheComposer(t *testing.T) {
 	m := sessionPickerFS(t, &stubAgent{mode: "accept-edits"}, SessionInfo{Id: "saved-1", Preview: "old work"})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.host.owner() != nil || !m.textarea.Focused() {
-		t.Fatalf("owner %T, focused %v; want the composer back", m.host.owner(), m.textarea.Focused())
+	if m.host.owner() != nil || !m.composer.textarea.Focused() {
+		t.Fatalf("owner %T, focused %v; want the composer back", m.host.owner(), m.composer.textarea.Focused())
 	}
 	requirePhase(t, m, phaseIdle)
 }
@@ -734,8 +734,8 @@ func TestFSResumePickerRefusedPreCheckReturnsToTheComposer(t *testing.T) {
 		t.Error("the refusal should say why")
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'x', Text: "x"})
-	if m.textarea.Value() != "x" {
-		t.Errorf("composer = %q, want the next key typed into it", m.textarea.Value())
+	if m.composer.textarea.Value() != "x" {
+		t.Errorf("composer = %q, want the next key typed into it", m.composer.textarea.Value())
 	}
 }
 
