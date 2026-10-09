@@ -747,6 +747,9 @@ func (r *ClientRunner) SignIn(ctx context.Context, prompt tui.SignInPrompt) (str
 	if errors.Is(err, auth.ErrOAuthUnsupported) {
 		return "", fmt.Errorf("%w: this platform does not support it yet", tui.ErrPasteSignIn)
 	}
+	if errors.Is(err, auth.ErrSignInDisabled) {
+		return "", fmt.Errorf("%w: a platform administrator turned off signing in through the pw CLI", tui.ErrPasteSignIn)
+	}
 	// Once the sign-in is saved, a cancel must not leave the daemon and this client on the old one.
 	return r.finishReauthentication(context.WithoutCancel(ctx), subject, err)
 }

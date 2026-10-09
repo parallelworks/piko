@@ -170,6 +170,16 @@ func TestClientRunnerSignInFallsBackToPaste(t *testing.T) {
 		}
 	})
 
+	t.Run("platform that turned the pw CLI off", func(t *testing.T) {
+		withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
+			return "", auth.ErrSignInDisabled
+		})
+		_, err := rig.runner(t, id).SignIn(t.Context(), &signInRecorder{})
+		if !errors.Is(err, tui.ErrPasteSignIn) || !strings.Contains(err.Error(), "administrator turned off") {
+			t.Fatalf("err = %v, want ErrPasteSignIn saying an administrator turned the CLI off", err)
+		}
+	})
+
 	t.Run("attached to a remote resource", func(t *testing.T) {
 		withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
 			t.Error("signed in on this machine for a session whose resource keeps its own sign-in")
