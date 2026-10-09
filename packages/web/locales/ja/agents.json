@@ -23,7 +23,9 @@
     "moreOptions": "その他のオプション",
     "groupNeedsYou": "要対応",
     "groupActive": "アクティブ",
-    "groupInactive": "非アクティブ"
+    "groupInactive": "非アクティブ",
+    "resize": "セッション一覧のサイズを変更",
+    "resizeHint": "ドラッグしてサイズを変更、ダブルクリックでリセット"
   },
   "start": {
     "workspaceLabel": "作業ディレクトリ",

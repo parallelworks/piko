@@ -23,7 +23,9 @@
     "moreOptions": "更多选项",
     "groupNeedsYou": "需要你处理",
     "groupActive": "活跃",
-    "groupInactive": "非活跃"
+    "groupInactive": "非活跃",
+    "resize": "调整会话列表大小",
+    "resizeHint": "拖动以调整大小；双击以重置"
   },
   "start": {
     "workspaceLabel": "工作目录",

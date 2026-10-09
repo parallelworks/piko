@@ -23,7 +23,9 @@
     "moreOptions": "More options",
     "groupNeedsYou": "Needs you",
     "groupActive": "Active",
-    "groupInactive": "Inactive"
+    "groupInactive": "Inactive",
+    "resize": "Resize session list",
+    "resizeHint": "Drag to resize; double-click to reset"
   },
   "start": {
     "workspaceLabel": "Working directory",

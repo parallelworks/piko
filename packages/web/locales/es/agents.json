@@ -23,7 +23,9 @@
     "moreOptions": "Más opciones",
     "groupNeedsYou": "Requiere tu atención",
     "groupActive": "Activas",
-    "groupInactive": "Inactivas"
+    "groupInactive": "Inactivas",
+    "resize": "Cambiar el tamaño de la lista de sesiones",
+    "resizeHint": "Arrastra para cambiar el tamaño; haz doble clic para restablecerlo"
   },
   "start": {
     "workspaceLabel": "Directorio de trabajo",
