@@ -43,7 +43,17 @@
     "howAllAfter": "を実行して Remote control for new sessions をオンにします。",
     "linkResolving": "セッション {id} を探しています…",
     "linkMissing": "セッション {id} のリモートコントロールはオフです。そのセッションで /rc を実行すると、ここに表示されます。",
-    "startHereNone": "リモートでのセッション開始を許可しているマシンはまだありません。使用しているマシンの pw code で /settings を実行し、Allow remote session start をオンにすると、ここに表示されます。"
+    "startHereNone": "リモートでのセッション開始を許可しているマシンはまだありません。使用しているマシンの pw code で /settings を実行し、Allow remote session start をオンにすると、ここに表示されます。",
+    "handoffCard": "チャット「{title}」から開始します",
+    "handoffUntitled": "無題",
+    "handoffLoading": "チャットを読み込んでいます…",
+    "handoffRemove": "チャットなしで開始",
+    "handoffPlaceholder": "このチャットでエージェントに何をさせますか？",
+    "handoffDefaultTask": "以下の会話で話し合った作業を続けてください。",
+    "handoffIntro": "これは AI チャット「{title}」の続きです。これまでの会話:",
+    "handoffOmitted": "短くするため、最初の {count} 件のメッセージを省略しています。",
+    "handoffUser": "ユーザー",
+    "handoffAssistant": "アシスタント"
   },
   "status": {
     "idle": "アイドル",

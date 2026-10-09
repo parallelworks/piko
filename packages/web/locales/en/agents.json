@@ -43,7 +43,17 @@
     "howAllAfter": "there and turn on Remote control for new sessions.",
     "linkResolving": "Looking for session {id}…",
     "linkMissing": "Remote control is off for session {id}. Run /rc in it and it is listed here.",
-    "startHereNone": "No machine allows remote session start yet. In pw code on a machine you use, run /settings and turn on Allow remote session start, and it is listed here."
+    "startHereNone": "No machine allows remote session start yet. In pw code on a machine you use, run /settings and turn on Allow remote session start, and it is listed here.",
+    "handoffCard": "Starts with the chat “{title}”",
+    "handoffUntitled": "Untitled",
+    "handoffLoading": "Loading the chat…",
+    "handoffRemove": "Start without the chat",
+    "handoffPlaceholder": "What should the agent do with this chat?",
+    "handoffDefaultTask": "Continue the work discussed in the conversation below.",
+    "handoffIntro": "This continues the AI chat “{title}”. The conversation so far:",
+    "handoffOmitted": "{count, plural, one {The first message is left out} other {The first # messages are left out}} to keep this short.",
+    "handoffUser": "User",
+    "handoffAssistant": "Assistant"
   },
   "status": {
     "idle": "idle",

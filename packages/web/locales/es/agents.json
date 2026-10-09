@@ -43,7 +43,17 @@
     "howAllAfter": "allí y activa Remote control for new sessions.",
     "linkResolving": "Buscando la sesión {id}…",
     "linkMissing": "El control remoto está desactivado para la sesión {id}. Ejecuta /rc en ella y aparecerá aquí.",
-    "startHereNone": "Ninguna máquina permite el inicio remoto de sesiones todavía. En pw code, en una máquina que uses, ejecuta /settings y activa Allow remote session start; aparecerá aquí."
+    "startHereNone": "Ninguna máquina permite el inicio remoto de sesiones todavía. En pw code, en una máquina que uses, ejecuta /settings y activa Allow remote session start; aparecerá aquí.",
+    "handoffCard": "Empieza con el chat «{title}»",
+    "handoffUntitled": "Sin título",
+    "handoffLoading": "Cargando el chat…",
+    "handoffRemove": "Empezar sin el chat",
+    "handoffPlaceholder": "¿Qué debe hacer el agente con este chat?",
+    "handoffDefaultTask": "Continúa el trabajo tratado en la conversación de abajo.",
+    "handoffIntro": "Esto continúa el chat de IA «{title}». La conversación hasta ahora:",
+    "handoffOmitted": "{count, plural, one {Se omite el primer mensaje} other {Se omiten los primeros # mensajes}} para abreviar.",
+    "handoffUser": "Usuario",
+    "handoffAssistant": "Asistente"
   },
   "status": {
     "idle": "inactiva",

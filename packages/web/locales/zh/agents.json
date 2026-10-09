@@ -43,7 +43,17 @@
     "howAllAfter": "并开启 Remote control for new sessions。",
     "linkResolving": "正在查找会话 {id}…",
     "linkMissing": "会话 {id} 的远程控制已关闭。在该会话中运行 /rc，它就会列在这里。",
-    "startHereNone": "目前还没有机器允许远程启动会话。在你使用的机器上的 pw code 中运行 /settings 并开启 Allow remote session start，它就会列在这里。"
+    "startHereNone": "目前还没有机器允许远程启动会话。在你使用的机器上的 pw code 中运行 /settings 并开启 Allow remote session start，它就会列在这里。",
+    "handoffCard": "以聊天“{title}”开始",
+    "handoffUntitled": "未命名",
+    "handoffLoading": "正在加载聊天…",
+    "handoffRemove": "不带聊天开始",
+    "handoffPlaceholder": "智能体应如何处理这段聊天？",
+    "handoffDefaultTask": "继续下面对话中讨论的工作。",
+    "handoffIntro": "这是 AI 聊天“{title}”的延续。目前的对话：",
+    "handoffOmitted": "为保持简短，省略了前 {count} 条消息。",
+    "handoffUser": "用户",
+    "handoffAssistant": "助手"
   },
   "status": {
     "idle": "空闲",
