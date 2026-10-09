@@ -785,7 +785,7 @@ func (m *FSModel) returnPendingPrompt() {
 }
 
 // resumeSelected leaves the destructive reset to resumeSessionResultMsg, once the claim holds.
-func (m FSModel) resumeSelected(sel SessionInfo) (tea.Model, tea.Cmd) {
+func (m FSModel) resumeSelected(sel SessionInfo, moveHere bool) (tea.Model, tea.Cmd) {
 	// Root even with a child viewed: a child adopting a saved session would append to its file.
 	root := m.sessions[0]
 	// A refusal keeps the window in the session a pending detach would archive
@@ -815,7 +815,7 @@ func (m FSModel) resumeSelected(sel SessionInfo) (tea.Model, tea.Cmd) {
 	// the window lets go of it only once the resume has moved the runner on.
 	s := newSwitchSpinner()
 	m.openSurface(s)
-	return m, s.start(runResumeSessionCmd(m.ctx, root.agent, sel, prevMode, s))
+	return m, s.start(runResumeSessionCmd(m.ctx, root.agent, sel, moveHere, prevMode, s))
 }
 
 // refuseSwitchWithQueuedCommands refuses while root's turn has a command queued, which only this window can run.

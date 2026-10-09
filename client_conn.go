@@ -188,11 +188,12 @@ func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSess
 	return &out, nil
 }
 
-func (c *daemonConn) attach(ctx context.Context, id, workspace string) (*serverapi.SessionDetail, error) {
+func (c *daemonConn) attach(ctx context.Context, id, workspace string, move bool) (*serverapi.SessionDetail, error) {
 	var out serverapi.SessionDetail
 	in := struct {
-		Workspace string `json:"workspace,omitempty"`
-	}{Workspace: workspace}
+		Workspace     string `json:"workspace,omitempty"`
+		MoveWorkspace bool   `json:"moveWorkspace,omitempty"`
+	}{Workspace: workspace, MoveWorkspace: move}
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/attach", in, &out); err != nil {
 		return nil, err
 	}

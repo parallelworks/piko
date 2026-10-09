@@ -1009,10 +1009,18 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.worktree = ""
 			if msg.worktree {
 				m.worktree = msg.sel.Workspace
+				return m.resumeSelected(msg.sel, false)
 			}
-			return m.resumeSelected(msg.sel)
+			if choice := newWorkspaceChoice(msg.sel, m.workspace, m.sessions[0].agent.Remote()); choice != nil {
+				m.openSurface(choice)
+				return m, nil
+			}
+			return m.resumeSelected(msg.sel, false)
 		}
 		return m.leaveSessionPicker()
+
+	case workspaceChosenMsg:
+		return m.resumeSelected(msg.sel, msg.moveHere)
 
 	case agentCenterNewMsg:
 		root := m.sessions[0].agent
@@ -1029,7 +1037,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m.leaveSessionPicker()
 		}
-		return m.resumeSelected(info)
+		return m.resumeSelected(info, false)
 
 	case followMsg:
 		m.follow = msg.on
@@ -1080,6 +1088,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.worktree = ""
 		m.sessionWorkspace = cmp.Or(msg.sel.Workspace, m.sessionWorkspace)
+		if msg.moved {
+			m.sessionWorkspace = m.workspace
+		}
 		// Keep the agent's children: ResumeSession settled the outgoing and rehydrated the resumed.
 		m.resetToRootSession(false)
 		hist := m.agent.ConversationHistory()
@@ -1094,6 +1105,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cur().items = nil
 		m.appendBanner(m.cur())
 		m.addNotice("⏷ Resumed session — "+msg.sel.Title(), dimStyle)
+		if msg.moved {
+			m.addNotice("Now runs in "+homePath(m.workspace)+" instead of "+homePath(msg.sel.Workspace), dimStyle)
+		}
 		// Resume restores the recorded mode, which can grant more than this run had; the status
 		// line alone is too quiet for authority the user did not just choose.
 		if cur := m.agent.PermissionModeString(); cur != msg.prevMode {
@@ -1121,7 +1135,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.drainQueue(nil)
 		}
 		m.detach = &msg
-		return m.resumeSelected(info)
+		return m.resumeSelected(info, false)
 
 	case AskUserRequestMsg:
 		m.host.enqueue(newAskPrompt(msg))
@@ -2196,14 +2210,16 @@ func runClearCommandCmd(ctx context.Context, agent AgentRunner, args string, fro
 type resumeSessionResultMsg struct {
 	from     *switchSpinner
 	sel      SessionInfo
+	moved    bool
 	prevMode string
 	err      error
 }
 
 // runResumeSessionCmd runs off the update loop: the switch waits out the old turn and children.
-func runResumeSessionCmd(ctx context.Context, agent AgentRunner, sel SessionInfo, prevMode string, from *switchSpinner) tea.Cmd {
+func runResumeSessionCmd(ctx context.Context, agent AgentRunner, sel SessionInfo, moveHere bool, prevMode string, from *switchSpinner) tea.Cmd {
 	return func() tea.Msg {
-		return resumeSessionResultMsg{from: from, sel: sel, prevMode: prevMode, err: agent.ResumeSession(ctx, sel.Id)}
+		err := agent.ResumeSession(ctx, sel.Id, moveHere)
+		return resumeSessionResultMsg{from: from, sel: sel, moved: moveHere, prevMode: prevMode, err: err}
 	}
 }
 

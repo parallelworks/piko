@@ -158,8 +158,8 @@ func (c *childRunner) ReauthenticateWithCredential(ctx context.Context, credenti
 }
 func (c *childRunner) CurrentClient() *parallelworks.Client { return c.root.CurrentClient() }
 func (c *childRunner) ResumableSessions() []tui.SessionInfo { return c.root.ResumableSessions() }
-func (c *childRunner) ResumeSession(ctx context.Context, id string) error {
-	return c.root.ResumeSession(ctx, id)
+func (c *childRunner) ResumeSession(ctx context.Context, id string, moveHere bool) error {
+	return c.root.ResumeSession(ctx, id, moveHere)
 }
 func (c *childRunner) CanResumeSession(id string) error { return c.root.CanResumeSession(id) }
 func (c *childRunner) QueueMessage(text string) error   { return c.root.QueueMessage(text) }

@@ -581,7 +581,7 @@ func TestClientRunnerResumeSwitchesSessions(t *testing.T) {
 	}
 
 	second := rig.newSession(t)
-	if err := runner.ResumeSession(t.Context(), second); err != nil {
+	if err := runner.ResumeSession(t.Context(), second, false); err != nil {
 		t.Fatal(err)
 	}
 	if runner.SessionId() != second {
@@ -1333,7 +1333,7 @@ func TestSwitchingSessionsLeavesTheOutgoingTurnRunning(t *testing.T) {
 		detail, err := conn.sessionDetail(t.Context(), outgoing)
 		return err == nil && detail.Status == serverapi.SessionStatusRunning
 	})
-	if err := runner.ResumeSession(t.Context(), next); err != nil {
+	if err := runner.ResumeSession(t.Context(), next, false); err != nil {
 		t.Fatal(err)
 	}
 	cancel()

@@ -157,8 +157,9 @@ type AgentRunner interface {
 
 	SessionService
 	// ResumeSession loads the given session into the agent (messages, model,
-	// conversation id) so the conversation continues where it left off.
-	ResumeSession(ctx context.Context, id string) error
+	// conversation id) so the conversation continues where it left off;
+	// moveHere runs it in this window's workspace instead of its own.
+	ResumeSession(ctx context.Context, id string, moveHere bool) error
 	// CanResumeSession reports whether resuming id would be refused (the
 	// session is live in another process) without changing any state, so the
 	// picker can refuse before the current conversation's view is torn down.

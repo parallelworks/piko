@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/http"
 	"os"
@@ -415,9 +416,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// workspace on one must not move the session's root. A request value fills
 	// in only when the header records none (a synthesized header, from an
 	// interrupted first write), which is the one way such a session can be
-	// adopted at all.
+	// adopted at all. Only an attach that asks to move it overrides the header.
 	workspace := req.Workspace
-	if resumeSession != nil && resumeSession.Workspace != "" {
+	fromHeader := resumeSession != nil && resumeSession.Workspace != "" && !req.MoveWorkspace
+	if fromHeader {
 		workspace = resumeSession.Workspace
 	}
 	// The daemon is a detached child whose cwd is wherever `daemon start` ran, so
@@ -432,6 +434,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		return nil, invalid(problems.WorkspaceInvalid, "workspace must be an absolute path")
 	}
 	ws, err := resolveWorkspace(workspace)
+	if fromHeader && errors.Is(err, fs.ErrNotExist) {
+		return nil, problems.WorkspaceInvalid.Newf("this session's workspace %q no longer exists; pick the session from /resume in pw code to continue it in another directory", workspace).WithCause(err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -874,9 +879,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			agent.SetModel(model)
 			agent.rebuildSystemPrompt(s.ctx)
 		}
-		// A workspace the caller just supplied for a header that recorded none is
-		// persisted, so the next adoption needs nothing.
-		if resumeSession.Workspace == "" {
+		// A workspace the caller just supplied for a header that recorded none, or
+		// moved the session to, is persisted, so the next adoption needs nothing.
+		if resumeSession.Workspace == "" || req.MoveWorkspace {
 			if err := agent.saveHeader(); err != nil {
 				ls.emit(serverapi.StreamEvent{Type: "warning", Content: "save session header: " + err.Error()})
 			}
@@ -958,6 +963,11 @@ func checkSessionId(id string) error {
 // session is not currently live in this daemon. workspace matters only for a
 // transcript whose header records none; a recorded header always wins.
 func (s *appServer) ensureLive(id, workspace string, remote bool) (*liveSession, error) {
+	return s.adopt(id, serverapi.CreateSessionRequest{Workspace: workspace}, remote)
+}
+
+// adopt is ensureLive with the whole adoption request; a hosted session ignores it.
+func (s *appServer) adopt(id string, req serverapi.CreateSessionRequest, remote bool) (*liveSession, error) {
 	if ls := s.get(id); ls != nil {
 		return ls, nil
 	}
@@ -972,7 +982,7 @@ func (s *appServer) ensureLive(id, workspace string, remote bool) (*liveSession,
 	if readSessionView(id).ArchivedAt != nil {
 		return nil, errSessionArchived
 	}
-	return s.createSession(id, serverapi.CreateSessionRequest{Workspace: workspace}, true, remote)
+	return s.createSession(id, req, true, remote)
 }
 
 const (

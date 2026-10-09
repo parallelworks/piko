@@ -33,8 +33,11 @@ type attachInput struct {
 	RemoteUser string `header:"X-PW-User"`
 	Body       struct {
 		// Workspace adopts a session whose transcript records none; a recorded
-		// header always wins.
+		// header wins unless MoveWorkspace is set.
 		Workspace string `json:"workspace,omitempty"`
+		// MoveWorkspace resumes the session in Workspace instead of the one it
+		// was started in, which only the hosting machine may ask for.
+		MoveWorkspace bool `json:"moveWorkspace,omitempty"`
 	}
 }
 type stateOutput struct {
@@ -85,6 +88,13 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err := checkSessionId(input.Id); err != nil {
 			return nil, mapSessionErr(err)
 		}
+		move := input.Body.MoveWorkspace
+		if move && remote {
+			return nil, problems.HostOnly.New("a session can only move to another workspace from the machine hosting it")
+		}
+		if move && input.Body.Workspace == "" {
+			return nil, invalid(problems.WorkspaceInvalid, "moveWorkspace needs the workspace to move the session to")
+		}
 		// Opening an archived session is how it is restored, so before the
 		// adoption an archived one is refused.
 		restored, err := unarchiveSessionView(input.Id)
@@ -94,9 +104,12 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if restored {
 			s.lists.notify(input.Id)
 		}
-		ls, err := s.ensureLive(input.Id, input.Body.Workspace, remote)
+		ls, err := s.adopt(input.Id, serverapi.CreateSessionRequest{Workspace: input.Body.Workspace, MoveWorkspace: move}, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
+		}
+		if ws, err := resolveWorkspace(input.Body.Workspace); move && (err != nil || ws != ls.agent.workspace) {
+			return nil, invalid(problems.WorkspaceInvalid, "this session is running in %q; it can only move to another workspace once it is no longer running", ls.agent.workspace)
 		}
 		if err := ls.refuseRemoteDrive(remote); err != nil {
 			return nil, mapSessionErr(err)

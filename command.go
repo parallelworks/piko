@@ -726,7 +726,7 @@ func (spec sessionSpec) open(ctx context.Context, conn *daemonConn) (*serverapi.
 	if spec.resumeId == "" {
 		return conn.createSession(ctx, spec.create)
 	}
-	detail, err := conn.attach(ctx, spec.resumeId, spec.workspace)
+	detail, err := conn.attach(ctx, spec.resumeId, spec.workspace, false)
 	if err != nil {
 		return nil, err
 	}

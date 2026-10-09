@@ -3756,7 +3756,7 @@ func TestSessionSwitchRunsOffTheUpdateLoop(t *testing.T) {
 		t.Errorf("ClearSubagents calls after completion = %d, want 1", rootStub.clearedCount)
 	}
 
-	next, cmd = m.resumeSelected(SessionInfo{Id: "saved-1"})
+	next, cmd = m.resumeSelected(SessionInfo{Id: "saved-1"}, false)
 	m = next.(FSModel)
 	requireSurface[*switchSpinner](t, m)
 	if rootStub.resumedSession != "" {
@@ -4236,7 +4236,7 @@ func TestFSResumeClearsSubagents(t *testing.T) {
 	m.sessionByID["task-1"] = child
 	m.subBlocks["task-1"] = &subagentItem{description: "worker"}
 
-	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"})
+	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"}, false)
 	m = completeSessionSwitch(t, next.(FSModel), cmd)
 
 	if rootStub.resumedSession != "saved-1" {
@@ -4273,7 +4273,7 @@ func TestFSResumeRefusedLeavesConversationIntact(t *testing.T) {
 	m.subBlocks["task-1"] = &subagentItem{description: "worker"}
 	m.sessions[0].draft = "half-typed prompt"
 
-	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"})
+	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"}, false)
 	m = completeSessionSwitch(t, next.(FSModel), cmd)
 
 	if rootStub.clearedCount != 0 || rootStub.stopAllCount != 0 {
@@ -4304,7 +4304,7 @@ func TestFSResumeFromChildSessionRoutesToRoot(t *testing.T) {
 		t.Fatal("setup: child session should be active")
 	}
 
-	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"})
+	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"}, false)
 	m = completeSessionSwitch(t, next.(FSModel), cmd)
 
 	if childStub.resumedSession != "" {
@@ -4329,7 +4329,7 @@ func TestFSResumePopulatesRevivedChildren(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: rootStub})
 	m = sizedFS(t, m, 80, 24)
 
-	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"})
+	next, cmd := m.resumeSelected(SessionInfo{Id: "saved-1"}, false)
 	m = completeSessionSwitch(t, next.(FSModel), cmd)
 
 	if len(m.sessions) != 2 || m.sessions[1].id != "task-3" {
@@ -4664,7 +4664,7 @@ func TestFSResumeLetsGoOfTurnsOnlyOnceItSucceeds(t *testing.T) {
 	next, _ := m.Update(TurnStartedMsg{Session: "task-1", Events: make(chan any), Cancel: func() { cancelled = true }})
 	m = next.(FSModel)
 
-	next, _ = m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"})
+	next, _ = m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"}, false)
 	m = next.(FSModel)
 	switching := requireSurface[*switchSpinner](t, m)
 	if cancelled || !child.turnInFlight() {
@@ -4688,7 +4688,7 @@ func TestFSRefusedResumeKeepsOutgoingTurns(t *testing.T) {
 	next, _ := m.Update(TurnStartedMsg{Session: "task-1", Events: make(chan any), Cancel: func() { cancelled = true }})
 	m = next.(FSModel)
 
-	next, _ = m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"})
+	next, _ = m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"}, false)
 	m = next.(FSModel)
 	switching := requireSurface[*switchSpinner](t, m)
 	next, _ = m.Update(resumeSessionResultMsg{from: switching, err: errors.New("session is live in another process")})

@@ -66,6 +66,7 @@ type stubAgent struct {
 	sessions         []SessionInfo
 	convHistory      []HistoryItem // returned by ConversationHistory when set
 	resumedSession   string        // captures the last ResumeSession call
+	resumedMoved     bool
 	centerActions    []string
 	agentsKeymap     map[string][]string
 	files            []string
@@ -357,7 +358,8 @@ func (s *stubAgent) ReauthenticateWithCredential(_ context.Context, credential s
 }
 func (s *stubAgent) CurrentClient() *parallelworks.Client { return s.client }
 func (s *stubAgent) ResumableSessions() []SessionInfo     { return s.sessions }
-func (s *stubAgent) ResumeSession(_ context.Context, id string) error {
+func (s *stubAgent) ResumeSession(_ context.Context, id string, moveHere bool) error {
+	s.resumedMoved = moveHere
 	s.resumedSession = id
 	return s.resumeErr
 }

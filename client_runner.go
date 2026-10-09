@@ -118,7 +118,7 @@ func NewClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.
 		ui:        make(chan any, 8192),
 		clientId:  "win-" + randomHex(6),
 	}
-	detail, err := r.attach(sessionId)
+	detail, err := r.attach(sessionId, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -178,7 +178,7 @@ func (r *ClientRunner) ensureSession() error {
 	r.mu.Lock()
 	r.pendingCreate = nil
 	r.mu.Unlock()
-	_, err = r.attach(detail.Id)
+	_, err = r.attach(detail.Id, false)
 	return err
 }
 
@@ -214,9 +214,10 @@ func (r *ClientRunner) deferredPatch(p serverapi.SessionSettingsPatch) bool {
 }
 
 // attach makes the session live, seeds the caches, and (re)starts the pump
-// tailing from the detail read's high-water mark.
-func (r *ClientRunner) attach(id string) (*serverapi.SessionDetail, error) {
-	detail, err := r.conn.attach(r.ctx, id, r.workspace)
+// tailing from the detail read's high-water mark. move resumes it in this
+// window's workspace instead of its own.
+func (r *ClientRunner) attach(id string, move bool) (*serverapi.SessionDetail, error) {
+	detail, err := r.conn.attach(r.ctx, id, r.workspace, move)
 	if err != nil {
 		return nil, err
 	}
@@ -958,8 +959,8 @@ func (r *ClientRunner) NewSession(workspace string, worktree bool) (tui.SessionI
 	return sessionInfoFromWire(detail.Session, r.currentSession()), nil
 }
 
-func (r *ClientRunner) ResumeSession(ctx context.Context, id string) error {
-	_, err := r.attach(id)
+func (r *ClientRunner) ResumeSession(ctx context.Context, id string, moveHere bool) error {
+	_, err := r.attach(id, moveHere)
 	return err
 }
 
