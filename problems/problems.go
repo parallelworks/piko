@@ -11,8 +11,8 @@ import (
 // codes, so never rename one.
 var Registry = problem.NewRegistry("pwcode")
 
-func define(code problem.Code, status int, title, doc string) *problem.Type {
-	return Registry.Define(problem.Type{Code: code, Status: status, Title: title, Doc: doc})
+func define(code problem.Code, status int, title, doc string, params ...string) *problem.Type {
+	return Registry.Define(problem.Type{Code: code, Status: status, Title: title, Doc: doc, Params: params})
 }
 
 var (
@@ -23,7 +23,9 @@ var (
 	RemoteStartOff = define("remote_start_off", http.StatusForbidden, "Remote session start off",
 		"Starting sessions from a remote origin is off on this machine. Turn on Allow remote session start under /settings in pw code there.")
 	HostOnly = define("host_only", http.StatusForbidden, "Only on the hosting machine",
-		"Changing remote control, running shell commands, reauthenticating and stopping the daemon are only available on the machine hosting the session.")
+		"Changing remote control, reauthenticating and stopping the daemon are only available on the machine hosting the session.")
+	ShellRefused = define("shell_refused", http.StatusForbidden, "Shell command refused",
+		"A ! command from a remote origin runs only what a remote approval of the same Bash call could. The session's mode, pw code's guard on its own configuration, or the owner's hooks refused this one. Run it on the machine hosting the session.", "reason")
 	StandingGrant = define("standing_grant", http.StatusForbidden, "Changes standing permissions",
 		"The command changes permissions that outlast the session, which a remote origin may not. Run it on the machine hosting the session.")
 	OwnerMismatch = define("owner_mismatch", http.StatusForbidden, "Signed in as another account",

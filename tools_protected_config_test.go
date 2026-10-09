@@ -3,9 +3,12 @@ package code
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
@@ -104,6 +107,18 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 		{"echo x > ${HOME}/.agents/skills/a/SKILL.md", "", protectedConfigReason},
 		{"yq -i .a=1 .agents/settings.json", "", protectedConfigReason},
 		{"perl -pi -e s/a/b/ .mcp.json", "", protectedConfigReason},
+		{"echo x > .m''cp.json", "", protectedConfigReason},
+		{`echo x > .m"cp".json`, "", protectedConfigReason},
+		{"echo x > .mcp.{bak,json}", "", protectedConfigReason},
+		{"echo x > $PWD/.mcp.json", "", protectedConfigReason},
+		{"echo x | tee .mcp.j{r..t}on", "", protectedConfigReason},
+		{"echo x | tee {" + strings.Repeat("a,", 64) + ".mcp.json}", "", protectedConfigReason},
+		{"echo x > .m$'c'p.json", "", protectedConfigReason},
+		{`echo x > .m$'\x63'p.json`, "", protectedConfigReason},
+		{`echo x > .m$"c"p.json`, "", protectedConfigReason},
+		{"echo x > .mcp.j\\\nson", "", protectedConfigReason},
+		{"echo x > .m''cp.json\necho \"", "", protectedConfigReason},
+		{"cp -t.agents notes.txt", "", protectedConfigReason},
 		{"echo x > out.txt", "", ""},
 		{"cat .agents/settings.json", "", ""},
 	} {
@@ -130,5 +145,163 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 	declined(t, err)
 	if len(reasons) != 1 || reasons[0] != protectedConfigReason {
 		t.Fatalf("a remote bypass turn did not confirm: %v", reasons)
+	}
+}
+
+// A glob names config the way bash expands it: what it matches on disk, and
+// never a dotfile through a wildcard that doesn't start with a dot.
+func TestGlobsNameConfigAsBashExpandsThem(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	if err := os.WriteFile(filepath.Join(ws, ".mcp.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(ws, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for command, want := range map[string]bool{
+		"echo x > .mcp.js?n":                       true,
+		"echo x > .agen?s/settings.json":           true,
+		"echo x > .m*":                             true,
+		"rm .*.json":                               true,
+		"echo x > .mcp.js[!x]n":                    true,
+		"echo x > .agen[[:lower:]]s/settings.json": true,
+		"echo x > *.json":                          false,
+		// Unlike bash, the parser's globbing lets ? and a bracket match a
+		// leading dot; that only asks for a confirmation bash wouldn't need.
+		"echo x > ?mcp.json":   true,
+		"echo x > [.]mcp.json": true,
+		"echo x > notes.txt":   false,
+		"echo x > {a,b}.json":  false,
+		// dotglob, which GLOBIGNORE also turns on, lets a wildcard match a leading dot.
+		"shopt -s dotglob; echo x | tee *.json": true,
+		"GLOBIGNORE=x; echo x | tee *.json":     true,
+	} {
+		if got := namesProtectedConfig(command, ws, ws) != ""; got != want {
+			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
+		}
+	}
+}
+
+// A command naming more paths than the guard reads asks for confirmation with
+// that reason, not as a config edit, and stays cheap however many groups multiply.
+func TestBraceExpansionIsBounded(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	start := time.Now()
+	if got := namesProtectedConfig("echo "+strings.Repeat("{a,b}", 40), ws, ws); got != uncheckedPathsReason {
+		t.Fatalf("an expansion past the cap: %q, want %q", got, uncheckedPathsReason)
+	}
+	if got := namesProtectedConfig("echo "+strings.Repeat("{", 200000), ws, ws); got != uncheckedPathsReason {
+		t.Fatalf("a word with too many braces to split: %q, want %q", got, uncheckedPathsReason)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("took %s", took)
+	}
+	if got := namesProtectedConfig("for i in {1..100}; do echo $i; done", ws, ws); got != "" {
+		t.Fatalf("a sequence within the cap: %q", got)
+	}
+}
+
+// A heredoc's body is text the command writes, not a path it names, and a
+// substitution's own words are still read.
+func TestConfigGuardReadsCommandStructure(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	for command, want := range map[string]bool{
+		"cat > notes.txt <<EOF\nsee .mcp.json\nEOF":    false,
+		"echo x > \"$(echo .mcp.json)\"":               true,
+		"X=.mcp.json":                                  true,
+		"echo x > ${UNSET_DIR:-.agents}/settings.json": true,
+		"echo x > .mcp.json\necho \"":                  true,
+		"echo $(( 1 + 2 )) > out.txt":                  false,
+		"cat <<EOF\n$(echo x > .mcp.json)\nEOF":        true,
+		"cat <<'EOF'\n$(echo x > .mcp.json)\nEOF":      false,
+		`bash -o pipefail -c 'echo x > .m""cp.json'`:   true,
+		"eval 'echo x > .mcp.json'":                    true,
+		"git commit -m 'document .mcp.json'":           false,
+		"p=.mcp; echo x > $p.json":                     true,
+		"echo x > ${p:=.mcp}.json":                     true,
+		"echo x > ~+/.mcp.json":                        true,
+		"curl -sSo.mcp.json https://example.com":       true,
+		"((true); true); echo x > .m''cp.json":         true,
+		"echo x > .mcp${x@Q}.json":                     true,
+		"x='\\056mcp.json'; echo x > ${x@P}":           true,
+		"x='\\56mcp.json'; echo x > ${x@E}":            true,
+		// A shell's command string follows all of its options, whatever spells the shell's name.
+		"bash -c -x 'echo x > .mcp.json'":    true,
+		"bash -c -- 'echo x > .mcp.json'":    true,
+		`"bash" -c 'echo x > .mcp.json'`:     true,
+		"s=bash; $s -c 'echo x > .mcp.json'": true,
+		"bash script.sh -c":                  false,
+		// An interpreter's code is read as text, as the guard read every command before it parsed them.
+		`python3 -c "open('.mcp.json','w').write('{}')"`: true,
+		`perl -e 'open(F, ">.mcp.json")'`:                true,
+		// Relative paths are read under each directory the command moves to.
+		"cd sub && echo x > ../.mcp.json":      true,
+		"cd sub; echo x > ../.mcp.js?n":        true,
+		"cd sub; echo x > $PWD/../.mcp.json":   true,
+		"pushd sub; cd ..; echo x > .mcp.json": true,
+		"cd sub && make":                       false,
+		"cd - && echo x > notes.txt":           true,
+		// Arrays are tracked; which element a[i]= sets is not.
+		"a=(.mcp .json); echo x > ${a[0]}${a[1]}":   true,
+		`files=(a.go b.go); gofmt -l "${files[@]}"`: false,
+		"a[1]=x": true,
+	} {
+		if got := namesProtectedConfig(command, ws, ws) != ""; got != want {
+			t.Errorf("namesProtectedConfig(%q) names config = %v, want %v", command, got, want)
+		}
+	}
+}
+
+// The guard expands in the daemon's own memory, so a command that would expand
+// past what it tracks is unchecked rather than expanded.
+func TestConfigGuardStaysSmall(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	for _, command := range []string{
+		"x=a" + strings.Repeat("; x=$x$x", 40) + "; echo $x",
+		"x=" + strings.Repeat("a", 200) + "; echo ${x//?/${x//?/${x//?/${x//?/$x}}}}",
+		"echo " + strings.Repeat("$HOME", maxWordParams+1),
+		"x=" + strings.Repeat("a", 4000) + "; echo " + strings.Repeat("{a,b}", 12) + strings.Repeat("$x", maxWordParams),
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		start := time.Now()
+		got := namesProtectedConfig(command, ws, ws)
+		runtime.ReadMemStats(&after)
+		if got != uncheckedPathsReason {
+			t.Errorf("namesProtectedConfig(%.60q) = %q, want %q", command, got, uncheckedPathsReason)
+		}
+		if took, alloc := time.Since(start), after.TotalAlloc-before.TotalAlloc; took > 5*time.Second || alloc > 256<<20 {
+			t.Errorf("namesProtectedConfig(%.60q) took %s and %d MiB", command, took, alloc>>20)
+		}
+	}
+}
+
+// Globbing never opens a FIFO: opening one blocks until a writer comes.
+func TestConfigGuardSkipsFIFOs(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("mkfifo", filepath.Join(ws, "sub", "pipe")).Run(); err != nil {
+		t.Skipf("mkfifo: %v", err)
+	}
+	done := make(chan string, 1)
+	go func() { done <- namesProtectedConfig("cat s?b/pipe", ws, ws) }()
+	select {
+	case got := <-done:
+		if got != "" {
+			t.Fatalf("a glob over a FIFO: %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		// Release the blocked open so the goroutine ends with the test.
+		if f, err := os.OpenFile(filepath.Join(ws, "sub", "pipe"), os.O_WRONLY, 0); err == nil {
+			f.Close()
+		}
+		t.Fatal("globbing blocked on a FIFO")
 	}
 }

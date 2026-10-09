@@ -73,10 +73,14 @@ func platformAddr(server string) string {
 	return strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(server, "https://"), "http://"), "/")
 }
 
-// aboveRemoteCeiling is the one spelling of the ceiling predicate; every route
-// that refuses or clamps remote drive answers to it.
 func aboveRemoteCeiling(mode permissions.Mode) bool {
-	return permissions.Clamp(mode, remoteCeiling()) != mode
+	return exceedsCeiling(mode, remoteCeiling())
+}
+
+// exceedsCeiling is the one spelling of the ceiling predicate; every route that
+// refuses or clamps remote drive answers to it.
+func exceedsCeiling(mode, ceiling permissions.Mode) bool {
+	return permissions.Clamp(mode, ceiling) != mode
 }
 
 func (p remotePolicy) wire() serverapi.RemotePolicy {

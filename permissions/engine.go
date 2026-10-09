@@ -210,10 +210,18 @@ func (e *Engine) planGated() bool {
 }
 
 func (e *Engine) Decide(tool string, args json.RawMessage) Decision {
+	return e.decide(tool, args, e.remoteTurn.Load(), e.RemoteCeiling())
+}
+
+// DecideRemote decides as on a remote turn clamped to ceiling; the engine's own is refreshed only at turn start.
+func (e *Engine) DecideRemote(tool string, args json.RawMessage, ceiling Mode) Decision {
+	return e.decide(tool, args, true, ceiling)
+}
+
+func (e *Engine) decide(tool string, args json.RawMessage, remote bool, ceiling Mode) Decision {
 	mode := e.Mode()
-	remote := e.remoteTurn.Load()
 	if remote {
-		mode = Clamp(mode, e.RemoteCeiling())
+		mode = Clamp(mode, ceiling)
 	}
 
 	// Plan mode's hard constraints (mutating Bash denied even if allowlisted) take precedence over the allowlist.

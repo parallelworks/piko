@@ -840,8 +840,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		s.endShell()
+		// A child's run records into main's history, not the child's, so only main's rebuilds can draw it.
+		recorded := msg.recorded && s.id == rootSessionID
+		if recorded && msg.run.echo != nil {
+			msg.run.echo.local = false
+		}
 		if out := strings.TrimRight(msg.output, "\n"); out != "" {
-			s.items = append(s.items, &shellOutputItem{output: out})
+			s.items = append(s.items, &shellOutputItem{output: out, local: !recorded})
 		}
 		if s != m.cur() {
 			return m, clearStrayWrites()
@@ -2164,10 +2169,12 @@ func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 // startShell runs a `!` command; RunShellCommand records it and its output, and the result starts the turn that reacts to them.
 func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {
 	s := m.cur()
-	s.items = append(s.items, &shellEchoItem{command: command})
+	echo := &shellEchoItem{command: command, local: true}
+	s.items = append(s.items, echo)
 	m.follow = true
 	shellCtx, cancel := context.WithCancel(m.ctx)
 	run := s.beginShell(command, cancel)
+	run.echo = echo
 	m.rebuild()
 	return m, tea.Batch(m.spinner.Tick, runShellCmd(s, shellCtx, run))
 }
@@ -2532,6 +2539,14 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 	for _, it := range items {
 		switch it.Kind {
 		case "user":
+			if command, output, ok := recordedShellRun(it.Text); ok {
+				open = false
+				out = append(out, &shellEchoItem{command: command})
+				if output = strings.TrimRight(output, "\n"); output != "" {
+					out = append(out, &shellOutputItem{output: output})
+				}
+				continue
+			}
 			if isRecordedBlock(it.Text) {
 				continue
 			}

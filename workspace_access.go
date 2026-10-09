@@ -3,9 +3,14 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
+	"iter"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -15,6 +20,9 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/paths"
+	"mvdan.cc/sh/v3/expand"
+	"mvdan.cc/sh/v3/pattern"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 const outsideFileConfirmReason = serverapi.OutsideFileConfirmReason
@@ -223,35 +231,648 @@ func underRoot(path, root string) bool {
 }
 
 // Inspections keep the ordinary shell confirm; other commands naming pw code's config confirm ahead of any rule or local bypass.
-func protectedConfigWrite(engine *permissions.Engine, v permissions.BashValidationResult, command, workspace, workdir string) bool {
+func protectedConfigWrite(engine *permissions.Engine, v permissions.BashValidationResult, command, workspace, workdir string) string {
 	if engine.Mode() == permissions.ModeBypass && !engine.RemoteTurn() {
-		return false
+		return ""
 	}
+	return changesProtectedConfig(v, command, workspace, workdir)
+}
+
+func changesProtectedConfig(v permissions.BashValidationResult, command, workspace, workdir string) string {
 	if _, inspects := permissions.InspectsOnly(command); inspects && v.Risk == permissions.BashRiskReadOnly {
-		return false
+		return ""
 	}
 	return namesProtectedConfig(command, workspace, workdir)
 }
 
-// Operators split rather than trim, so `echo x>.mcp.json` and `--output=.mcp.json` expose the path.
-func namesProtectedConfig(command, workspace, workdir string) bool {
+// uncheckedPathsReason confirms a command whose paths the guard can't all read.
+const uncheckedPathsReason = "names paths pw code can't check against its own configuration"
+
+const (
+	// maxPathFields caps the paths, and the word expansions, read from one command.
+	maxPathFields = 4096
+	// maxGlobEntries caps the directory entries globbing reads, so a glob over a network filesystem stays cheap.
+	maxGlobEntries = 4096
+	// maxWordBraces caps a word's unquoted braces; splitting them costs memory quadratic in their number.
+	maxWordBraces = 256
+	// maxShellSources caps the commands read from one, counting each eval or sh -c argument it runs.
+	maxShellSources = 16
+	// maxOptionCluster caps the letters of a short-option cluster such as -sSo whose value may follow any of them.
+	maxOptionCluster = 8
+	// maxVarBytes caps a value the guard tracks: the guard expands in the daemon's own memory, and x=$x$x doubles x each time.
+	maxVarBytes = 4096
+	// maxWordParams caps a word's parameter expansions, each of which adds up to a tracked value.
+	maxWordParams = 64
+	// maxReplBytes caps the literal replacement of a ${x//pat/repl}, which can stand in for every character of x.
+	maxReplBytes = 16
+	// maxExpandedBytes caps what all of one command's words expand to.
+	maxExpandedBytes = 16 << 20
+	// maxShellDirs caps the directories a command's relative paths are read under.
+	maxShellDirs = 8
+)
+
+var (
+	errTooManyBraces = errors.New("too many braces to expand")
+	errValueTooLong  = errors.New("value too long to track")
+)
+
+// namesProtectedConfig reads command as bash does and answers why it may touch pw code's configuration; "" when it doesn't.
+func namesProtectedConfig(command, workspace, workdir string) string {
 	roots := protectedConfigRoots(workspace)
-	home, _ := os.UserHomeDir()
-	for _, tok := range strings.FieldsFunc(command, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(`;&|<>()"'=`, r) }) {
-		if strings.HasPrefix(tok, "-") {
-			continue
+	read := shellPaths(command, workdir)
+	seen := map[string]bool{}
+	for _, path := range read.named {
+		for _, value := range optionValues(path) {
+			for _, candidate := range read.under(value) {
+				if seen[candidate] {
+					continue
+				}
+				seen[candidate] = true
+				if resolved, _ := ResolveSandboxedPath(workdir, candidate); underAnyRoot(resolved, roots) {
+					return protectedConfigReason
+				}
+			}
 		}
-		for _, prefix := range []string{"~/", "$HOME/", "${HOME}/"} {
-			if rest, ok := strings.CutPrefix(tok, prefix); ok && home != "" {
-				tok = filepath.Join(home, rest)
+	}
+	if slices.ContainsFunc(read.globs, func(p string) bool {
+		return slices.ContainsFunc(read.dirs, func(dir string) bool { return patternNamesRoot(dir, p, roots, read.dotGlob) })
+	}) {
+		return protectedConfigReason
+	}
+	if !read.complete {
+		return uncheckedPathsReason
+	}
+	return ""
+}
+
+// optionValues adds the path an option carries, as in `--output=.mcp.json`, `cp -t.agents` or `curl -sSo.mcp.json`.
+func optionValues(field string) []string {
+	values := []string{field}
+	if _, value, ok := strings.Cut(field, "="); ok {
+		values = append(values, value)
+	}
+	if len(field) > 2 && field[0] == '-' && field[1] != '-' {
+		for i := 2; i < len(field) && i <= maxOptionCluster+1; i++ {
+			values = append(values, field[i:])
+			if c := field[i]; !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z') {
 				break
 			}
 		}
-		if resolved, _ := ResolveSandboxedPath(workdir, tok); underAnyRoot(resolved, roots) {
-			return true
+	}
+	return values
+}
+
+// shellEnv is the environment a command starts with and what it assigns on the way, in order, as bash runs straight-line code.
+type shellEnv struct {
+	expand.Environ
+	set map[string]expand.Variable
+	// overflow is set once a value went untracked for its size.
+	overflow bool
+}
+
+func (e *shellEnv) Get(name string) expand.Variable {
+	if vr, ok := e.set[name]; ok {
+		return vr
+	}
+	return e.Environ.Get(name)
+}
+
+// Each lists the assigned variables after the inherited ones they shadow, as ${!prefix*} reads them.
+func (e *shellEnv) Each(f func(name string, vr expand.Variable) bool) {
+	more := true
+	e.Environ.Each(func(name string, vr expand.Variable) bool {
+		more = f(name, vr)
+		return more
+	})
+	for name, vr := range e.set {
+		if !more || !f(name, vr) {
+			return
 		}
 	}
-	return false
+}
+
+// Set takes what the command assigns, and what an expansion such as ${x:=v} or $((x=1)) does.
+func (e *shellEnv) Set(name string, vr expand.Variable) error {
+	size := len(vr.Str)
+	for _, s := range vr.List {
+		size += len(s)
+	}
+	if size > maxVarBytes {
+		e.overflow = true
+		return errValueTooLong
+	}
+	e.set[name] = vr
+	return nil
+}
+
+// shellReading is what the guard reads from a command.
+type shellReading struct {
+	named, globs []string
+	// dirs are where a relative path may resolve: the workdir first, then each directory the command changes to.
+	dirs []string
+	// dotGlob is set once the command lets a wildcard match a leading dot.
+	dotGlob  bool
+	complete bool
+}
+
+// under is path as each directory the command may run from reads it.
+func (r shellReading) under(path string) []string {
+	if filepath.IsAbs(path) || len(r.dirs) < 2 {
+		return []string{path}
+	}
+	out := []string{path}
+	for _, dir := range r.dirs[1:] {
+		out = append(out, filepath.Join(dir, path))
+	}
+	return out
+}
+
+// shellPaths expands command's words as bash would: the paths they name, the globs among them, where the command moves, and whether every word was read.
+func shellPaths(command, workdir string) shellReading {
+	home, _ := os.UserHomeDir()
+	// mvdan reads ~+ and ~- as the homes of users named + and -.
+	pairs := append(os.Environ(), "PWD="+workdir, "HOME="+home, "HOME +="+workdir)
+	if old := os.Getenv("OLDPWD"); old != "" {
+		pairs = append(pairs, "HOME -="+old)
+	}
+	env := &shellEnv{Environ: expand.ListEnviron(pairs...), set: map[string]expand.Variable{}}
+	budget := maxGlobEntries
+	cfg := &expand.Config{
+		Env: env,
+		// A substitution's output is unknown until it runs; the words inside it are read where they stand.
+		CmdSubst:  func(io.Writer, *syntax.CmdSubst) error { return nil },
+		ProcSubst: func(*syntax.ProcSubst) (string, error) { return os.DevNull, nil },
+		// Bash matches nothing in a directory it can't read. Only a directory is opened: opening a FIFO blocks until a writer comes.
+		ReadDir2: func(dir string) ([]fs.DirEntry, error) {
+			if budget <= 0 {
+				return nil, nil
+			}
+			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+				return nil, nil
+			}
+			f, err := os.Open(dir)
+			if err != nil {
+				return nil, nil
+			}
+			defer f.Close()
+			entries, _ := f.ReadDir(budget)
+			budget -= len(entries)
+			return entries, nil
+		},
+	}
+	// What names a call, an assignment's value and a -c argument are read unglobbed; Literal would keep unquoted backslashes.
+	whole := *cfg
+	whole.ReadDir2 = nil
+	read := shellReading{dirs: []string{workdir}, complete: true}
+	spent := 0
+	// fields expands words, counting what they expand to against maxExpandedBytes.
+	fields := func(cfg *expand.Config, words ...*syntax.Word) ([]string, error) {
+		if spent > maxExpandedBytes || slices.ContainsFunc(words, unboundedWord) {
+			return nil, errValueTooLong
+		}
+		out, err := expand.Fields(cfg, words...)
+		for _, f := range out {
+			spent += len(f)
+		}
+		if spent > maxExpandedBytes {
+			return nil, errValueTooLong
+		}
+		return out, err
+	}
+	// value is an assignment's value, whose word already met maxPathFields as it was read, since bash expands no braces in it.
+	value := func(words ...*syntax.Word) (string, bool) {
+		out, err := fields(&whole, words...)
+		return strings.Join(out, " "), err == nil
+	}
+	// argFields expands a word read ahead of its turn, as a call's argument or an array's element, under a brace cap of its own.
+	aheadExpansions := 0
+	argFields := func(cfg *expand.Config, word *syntax.Word) ([]string, bool) {
+		var out []string
+		for alt, err := range wordAlternatives(cfg, word) {
+			if aheadExpansions++; err != nil || aheadExpansions > maxPathFields {
+				read.complete = false
+				return nil, false
+			}
+			f, err := fields(cfg, alt)
+			if spent > maxExpandedBytes {
+				read.complete = false
+				return nil, false
+			}
+			if err == nil {
+				out = append(out, f...)
+			}
+		}
+		return out, true
+	}
+	setString := func(name, v string) {
+		_ = env.Set(name, expand.Variable{Set: true, Kind: expand.String, Str: v})
+	}
+	pwd := workdir
+	var pushed []string
+	sources := []string{command}
+	// moveTo follows a cd or pushd, so $PWD, ~+ and globs read the new directory and relative paths are read under it too.
+	moveTo := func(dir string) {
+		if !filepath.IsAbs(dir) {
+			dir = filepath.Join(pwd, dir)
+		}
+		setString("HOME -", pwd)
+		setString("OLDPWD", pwd)
+		pwd = dir
+		setString("PWD", pwd)
+		setString("HOME +", pwd)
+		if len(read.dirs) == maxShellDirs {
+			read.complete = false
+			return
+		}
+		if !slices.Contains(read.dirs, pwd) {
+			read.dirs = append(read.dirs, pwd)
+		}
+	}
+	readCall := func(args []string) {
+		switch name := filepath.Base(args[0]); name {
+		case "cd", "pushd":
+			dir, known := cdTarget(name, args[1:], home)
+			if !known {
+				read.complete = false
+				return
+			}
+			if name == "pushd" {
+				pushed = append(pushed, pwd)
+			}
+			moveTo(dir)
+		case "popd":
+			if n := len(pushed); n > 0 {
+				moveTo(pushed[n-1])
+				pushed = pushed[:n-1]
+			}
+		case "shopt":
+			if slices.Contains(args, "dotglob") {
+				read.dotGlob, cfg.DotGlob = true, true
+			}
+		}
+		if script, ok := shellScript(args); ok {
+			sources = append(sources, script)
+		}
+		for _, code := range interpreterCode(args) {
+			read.named = append(read.named, splitShellOperators(code)...)
+		}
+		if len(read.named) > maxPathFields {
+			read.named, read.complete = read.named[:maxPathFields], false
+		}
+	}
+	expansions := 0
+	for i := 0; i < len(sources); i++ {
+		if i == maxShellSources {
+			read.complete = false
+			return read
+		}
+		parsed := commandWords(sources[i])
+		read.named = append(read.named, parsed.unparsed...)
+		read.complete = read.complete && parsed.complete
+		for _, w := range parsed.words {
+			switch {
+			case w.call != nil:
+				var args []string
+				readAll := true
+				for _, word := range w.call {
+					out, ok := argFields(&whole, word)
+					if !ok {
+						readAll = false
+						break
+					}
+					args = append(args, out...)
+				}
+				if readAll && len(args) > 0 {
+					readCall(args)
+				}
+				continue
+			case w.array != nil:
+				// Elements are split and globbed as arguments are; an index such as [3]= is read as the next element.
+				var list []string
+				for _, el := range w.array.Array.Elems {
+					if el.Value == nil {
+						continue
+					}
+					if out, ok := argFields(cfg, el.Value); ok {
+						list = append(list, out...)
+					}
+				}
+				if w.array.Append {
+					list = append(slices.Clone(env.Get(w.array.Name.Value).List), list...)
+				}
+				_ = env.Set(w.array.Name.Value, expand.Variable{Set: true, Kind: expand.Indexed, List: list})
+				continue
+			}
+			if unboundedWord(w.word) {
+				read.named = append(read.named, splitShellOperators(printWord(w.word))...)
+				read.complete = false
+				continue
+			}
+			for alt, err := range wordAlternatives(cfg, w.word) {
+				if expansions++; err != nil || expansions > maxPathFields {
+					read.complete = false
+					return read
+				}
+				out, err := fields(cfg, alt)
+				if errors.Is(err, errValueTooLong) {
+					read.complete = false
+					return read
+				}
+				if err != nil {
+					// A word bash would refuse to expand is read as typed.
+					read.named = append(read.named, splitShellOperators(printWord(alt))...)
+					continue
+				}
+				if read.named = append(read.named, out...); len(read.named) > maxPathFields {
+					read.complete = false
+					return read
+				}
+				if p, err := expand.Pattern(cfg, alt); err == nil && pattern.HasMeta(p, 0) {
+					read.globs = append(read.globs, p)
+				}
+			}
+			if a := w.assign; a != nil {
+				if a.Name.Value == "GLOBIGNORE" {
+					// Bash turns dotglob on with it.
+					read.dotGlob, cfg.DotGlob = true, true
+				}
+				if a.Index != nil {
+					// Which element a[i]= sets is arithmetic the guard doesn't follow.
+					read.complete = false
+					continue
+				}
+				if v, ok := value(w.word); ok {
+					if a.Append {
+						v = env.Get(a.Name.Value).String() + v
+					}
+					setString(a.Name.Value, v)
+				}
+			}
+		}
+	}
+	read.complete = read.complete && !env.overflow
+	return read
+}
+
+// unboundedWord reports a word whose expansion the guard can't keep small: too many parameters, or a ${x//pat/repl} whose replacement isn't a short literal, which multiplies one value by another.
+func unboundedWord(word *syntax.Word) bool {
+	params, unbounded := 0, false
+	syntax.Walk(word, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			return false
+		case *syntax.ParamExp:
+			params++
+			if r := n.Repl; r != nil && r.With != nil && len(r.With.Parts) > 0 {
+				if lit := r.With.Lit(); lit == "" || len(lit) > maxReplBytes {
+					unbounded = true
+				}
+			}
+		}
+		return !unbounded && params <= maxWordParams
+	})
+	return unbounded || params > maxWordParams
+}
+
+// shellWord is a word the guard reads, with the assignment it is the value of; or, read ahead of their words, a simple command or an array assignment.
+type shellWord struct {
+	word   *syntax.Word
+	assign *syntax.Assign
+	call   []*syntax.Word
+	array  *syntax.Assign
+}
+
+// parsedCommand is a command's words in the order bash reads them, and any lines the parser couldn't read, split as typed.
+type parsedCommand struct {
+	words    []shellWord
+	unparsed []string
+	complete bool
+}
+
+// commandWords parses command as bash, a line at a time when the whole fails, since bash runs the lines before a syntax error.
+func commandWords(command string) parsedCommand {
+	parser := syntax.NewParser(syntax.Variant(syntax.LangBash))
+	var parsed parsedCommand
+	assigns := map[*syntax.Word]*syntax.Assign{}
+	// mvdan skips ${x@P}, @K and @k and differs from bash on @Q and @E, so a command using any of them is unchecked.
+	transforms := false
+	var visit func(syntax.Node) bool
+	visit = func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.ParamExp:
+			transforms = transforms || n.Exp != nil && n.Exp.Op == syntax.OtherParamOps
+		case *syntax.Word:
+			parsed.words = append(parsed.words, shellWord{word: n, assign: assigns[n]})
+		case *syntax.Assign:
+			if n.Name != nil && n.Value != nil {
+				assigns[n.Value] = n
+			}
+			if n.Name != nil && n.Array != nil {
+				parsed.words = append(parsed.words, shellWord{array: n})
+			}
+		case *syntax.CallExpr:
+			if len(n.Args) > 0 {
+				parsed.words = append(parsed.words, shellWord{call: n.Args})
+			}
+		case *syntax.Redirect:
+			if n.Hdoc == nil {
+				return true
+			}
+			// A heredoc's text is not paths, but an unquoted one runs the substitutions in it.
+			for _, part := range n.Hdoc.Parts {
+				if _, text := part.(*syntax.Lit); !text {
+					syntax.Walk(part, visit)
+				}
+			}
+			return false
+		}
+		return true
+	}
+	collect := func(src string) bool {
+		file, err := parser.Parse(strings.NewReader(src), "")
+		if err != nil {
+			return false
+		}
+		syntax.Walk(file, visit)
+		return true
+	}
+	if collect(command) {
+		parsed.complete = !transforms
+		return parsed
+	}
+	// The parser refuses some lines bash runs, so a line it can't read leaves the command unchecked.
+	for line := range strings.SplitSeq(command, "\n") {
+		if !collect(line) {
+			parsed.unparsed = append(parsed.unparsed, splitShellOperators(line)...)
+		}
+	}
+	return parsed
+}
+
+// cdTarget is where a cd or pushd with args moves, or false when that is only known once it runs (cd -, pushd +1, a bare pushd).
+func cdTarget(name string, args []string, home string) (string, bool) {
+	for i, a := range args {
+		switch {
+		case a == "--":
+			if i+1 < len(args) {
+				return args[i+1], true
+			}
+			return home, name == "cd"
+		case a == "-" || name == "pushd" && strings.HasPrefix(a, "+"):
+			return "", false
+		case len(a) > 1 && a[0] == '-':
+			continue
+		}
+		return a, true
+	}
+	return home, name == "cd"
+}
+
+// shellNames are the shells whose -c argument is a command in bash's syntax.
+var shellNames = []string{"bash", "sh", "dash", "ash", "ksh", "mksh", "zsh"}
+
+// shellScript is what a call hands a shell to run, read from its expanded arguments: eval's, or a shell's command string.
+func shellScript(args []string) (string, bool) {
+	for i, arg := range args {
+		switch name := filepath.Base(arg); {
+		case name == "eval":
+			return strings.Join(args[i+1:], " "), true
+		case slices.Contains(shellNames, name):
+			if script, ok := commandString(args[i+1:]); ok {
+				return script, true
+			}
+		}
+	}
+	return "", false
+}
+
+// commandString is the command a shell given these arguments runs: with -c among its options, the first operand after all of them, as in bash -c -x 'cmd' or bash -c -- 'cmd'.
+func commandString(args []string) (string, bool) {
+	command := false
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--":
+			i++
+		case a == "--rcfile" || a == "--init-file":
+			i++
+			continue
+		case strings.HasPrefix(a, "--"):
+			continue
+		case len(a) > 1 && (a[0] == '-' || a[0] == '+'):
+			command = command || a[0] == '-' && strings.ContainsRune(a[1:], 'c')
+			// -o and -O name an option in the next argument.
+			if strings.ContainsAny(a[1:], "oO") {
+				i++
+			}
+			continue
+		}
+		if command && i < len(args) {
+			return args[i], true
+		}
+		return "", false
+	}
+	return "", false
+}
+
+// interpreters run code passed as an argument, whose quoted text the shell's own reading leaves whole.
+var interpreters = []string{"python", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "awk", "gawk", "mawk", "nawk", "sed", "osascript", "Rscript"}
+
+// interpreterCode is the arguments an interpreter in a call runs as code, such as python3 -c's or perl -e's; a path in one confirms as it did before the guard parsed commands.
+func interpreterCode(args []string) []string {
+	for i, arg := range args {
+		if slices.Contains(interpreters, strings.TrimRight(filepath.Base(arg), "0123456789.")) {
+			return args[i+1:]
+		}
+	}
+	return nil
+}
+
+func splitShellOperators(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || strings.ContainsRune(`;&|<>()"'=`, r) })
+}
+
+// wordAlternatives is a word's brace expansions, or the word itself; the expansion stops with an error past bash's practical size.
+func wordAlternatives(cfg *expand.Config, word *syntax.Word) iter.Seq2[*syntax.Word, error] {
+	braces := 0
+	for _, part := range word.Parts {
+		if lit, ok := part.(*syntax.Lit); ok {
+			braces += strings.Count(lit.Value, "{")
+		}
+	}
+	if braces > maxWordBraces {
+		return func(yield func(*syntax.Word, error) bool) { yield(nil, errTooManyBraces) }
+	}
+	split := *word
+	if !syntax.SplitBraces(&split) {
+		return func(yield func(*syntax.Word, error) bool) { yield(word, nil) }
+	}
+	return expand.BracesSeq(cfg, &split)
+}
+
+func printWord(word *syntax.Word) string {
+	var b strings.Builder
+	_ = syntax.NewPrinter().Print(&b, word)
+	return b.String()
+}
+
+// patternNamesRoot matches a glob by name against the roots, so a file it would create, or one globbing left unread, still counts.
+func patternNamesRoot(workdir, glob string, roots []string, dotGlob bool) bool {
+	if !strings.HasPrefix(glob, "/") {
+		glob = pattern.QuoteMeta(workdir, 0) + "/" + glob
+	}
+	comps := globComponents(glob)
+	return slices.ContainsFunc(roots, func(root string) bool {
+		names := strings.Split(strings.TrimPrefix(root, "/"), "/")
+		return len(comps) >= len(names) && componentsMatch(comps[:len(names)], names, dotGlob)
+	})
+}
+
+// globComponents splits an absolute glob, resolving its literal leading directories so they compare with the canonical roots.
+func globComponents(glob string) []string {
+	comps := strings.Split(strings.TrimPrefix(glob, "/"), "/")
+	literal := 0
+	for literal < len(comps) && !pattern.HasMeta(comps[literal], 0) {
+		literal++
+	}
+	prefix := []string{"/"}
+	for _, c := range comps[:literal] {
+		prefix = append(prefix, unescapeGlob(c))
+	}
+	var out []string
+	for _, c := range strings.Split(strings.TrimPrefix(canonicalizeAncestor(filepath.Join(prefix...)), "/"), "/") {
+		if c != "" {
+			out = append(out, pattern.QuoteMeta(c, 0))
+		}
+	}
+	return append(out, comps[literal:]...)
+}
+
+// componentsMatch matches glob components to path names as bash does, where a wildcard matches a leading dot only under dotglob.
+func componentsMatch(globs, names []string, dotGlob bool) bool {
+	for i, name := range names {
+		if !dotGlob && strings.HasPrefix(name, ".") && !strings.HasPrefix(unescapeGlob(globs[i]), ".") {
+			return false
+		}
+		expr, err := pattern.Regexp(globs[i], pattern.EntireString)
+		if err != nil {
+			return false
+		}
+		if ok, _ := regexp.MatchString(expr, name); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func unescapeGlob(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 func failClosed(target string) string {

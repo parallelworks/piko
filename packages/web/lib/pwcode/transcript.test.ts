@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { PwCodeHistoryItem, PwCodeStreamEvent } from './types'
 import {
   appendOwnMessage,
+  appendShellRun,
   appendSteeredMessage,
   dropMessage,
   pendingMessages,
@@ -68,6 +69,35 @@ describe('historyToMessages', () => {
     ])
     expect(cmd?.pseudo).toBe('command-input')
     expect(fromMain?.author?.username).toBe('main session')
+  })
+
+  it('draws a recorded ! run as the command with its output, ahead of the reply', () => {
+    const messages = historyToMessages([
+      item('user', {
+        text: '<shell-input>cat x</shell-input>\n<shell-stdout>has ``` and </shell-stdout> inside\n</shell-stdout>',
+      }),
+      item('assistant', { text: 'x looks fine' }),
+    ])
+    expect(messages).toHaveLength(1)
+    expect(messages[0]?.parts).toEqual([
+      {
+        kind: 'notice',
+        text: '! cat x',
+        detail: '````\nhas ``` and </shell-stdout> inside\n````',
+      },
+      { kind: 'text', text: 'x looks fine' },
+    ])
+  })
+
+  it('keeps the indentation a ! run printed on its first line', () => {
+    const [msg] = historyToMessages([
+      item('user', {
+        text: '<shell-input>git status --short</shell-input>\n<shell-stdout>\n M a.go\n?? b.go\n</shell-stdout>',
+      }),
+    ])
+    expect(msg?.parts?.[0]).toMatchObject({
+      detail: '```\n M a.go\n?? b.go\n```',
+    })
   })
 
   it('draws a Task as a subagent block and keeps hidden tools from stealing results', () => {
@@ -673,6 +703,16 @@ describe('sending a message', () => {
       { ownTurnIds: new Set(['t-1']) }
     ).state
     expect(state.messages).toHaveLength(1)
+  })
+
+  it('shows a ! run the page made, with no output block when it printed nothing', () => {
+    const state = appendShellRun(empty, 'touch a', '\n')
+    expect(state.messages).toHaveLength(1)
+    expect(state.messages[0]).toMatchObject({
+      role: 'assistant',
+      parts: [{ kind: 'notice', text: '! touch a' }],
+    })
+    expect(state.messages[0]?.parts?.[0]).not.toHaveProperty('detail')
   })
 })
 

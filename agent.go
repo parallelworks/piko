@@ -4546,6 +4546,28 @@ func userShell() string {
 // TUI runs next carries them to the model. It returns the output for the TUI to
 // display.
 func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, error) {
+	output, _, err := a.runShortcut(ctx, command, terminalShortcut())
+	return output, err
+}
+
+// shortcutRun is how a `!` command runs: by, when set, ends both the wait for the run ahead and the command; stopped notes a run its time cut off; after sees the output before it is recorded.
+type shortcutRun struct {
+	shell   string
+	limit   time.Duration
+	by      time.Time
+	stopped string
+	after   func(output string) string
+}
+
+func terminalShortcut() shortcutRun {
+	return shortcutRun{shell: userShell(), limit: shellShortcutTimeout}
+}
+
+// minShortcutTime is the least a run with a deadline starts with; one left less gives up instead.
+const minShortcutTime = time.Second
+
+// runShortcut reports whether the run was recorded; one whose caller went away is dropped.
+func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun) (output string, recorded bool, err error) {
 	// Join the turn-serialization protocol: appendMessage is not concurrency-safe,
 	// so a later turn or /clear must wait for this command's write, and this
 	// command must wait for any prior turn (it can outlive a UI interrupt).
@@ -4554,17 +4576,41 @@ func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, er
 	done := make(chan struct{})
 	a.turnDone = done
 	a.turnMu.Unlock()
-	defer close(done)
 	if prevDone != nil {
-		<-prevDone
+		var expired <-chan time.Time
+		if !run.by.IsZero() {
+			timer := time.NewTimer(time.Until(run.by) - minShortcutTime)
+			defer timer.Stop()
+			expired = timer.C
+		}
+		select {
+		case <-prevDone:
+		case <-expired:
+			// What queued behind this run still waits for the one ahead of it.
+			go func() { <-prevDone; close(done) }()
+			return "", false, ErrTurnBusy
+		}
 	}
+	defer close(done)
 
-	output, err := runShellCommand(ctx, a.workspace, userShell(), command, shellShortcutTimeout, nil)
+	limit := run.limit
+	if !run.by.IsZero() {
+		limit = time.Until(run.by)
+	}
+	runCtx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	output, err = runShellCommand(runCtx, a.workspace, run.shell, command, limit, nil)
 
 	// An interrupted command is dropped from the display; keep the transcript
 	// consistent by not recording it either.
 	if ctx.Err() != nil {
-		return output, err
+		return output, false, err
+	}
+	if runCtx.Err() != nil && run.stopped != "" {
+		output += "\n" + run.stopped
+	}
+	if run.after != nil {
+		output = run.after(output)
 	}
 	a.interacted.Store(true)
 	a.appendMessage(parallelworks.ChatMessage{
@@ -4572,7 +4618,7 @@ func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, er
 		Content: fmt.Sprintf("<shell-input>%s</shell-input>\n<shell-stdout>%s</shell-stdout>", command, output),
 	})
 	a.unsentShellRecord.Store(true)
-	return output, err
+	return output, true, err
 }
 
 // RecordCommandOutput records an informational slash command and its output as a

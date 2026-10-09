@@ -15,8 +15,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -1069,6 +1071,144 @@ func (ls *liveSession) refuseForeignOwner() error {
 	return problems.OwnerMismatch.Newf("this session belongs to %s and this machine is now signed in as %s; sign back in (/auth) to continue, or start a new session", displaySubject(owner), displaySubject(current)).WithCause(errOwnerMismatch)
 }
 
+// remoteShellBudget leaves ingress's 30s forward room for the turn wait, the hooks and the kill.
+var remoteShellBudget = 24 * time.Second
+
+// remoteShellPostHookTime is held back from the command for the owner's PostToolUse hooks.
+const remoteShellPostHookTime = 4 * time.Second
+
+const remoteShellStopped = "[stopped: a ! command from a remote origin ran out of time; run longer ones from the terminal]"
+
+const msgShellBusy = "session is busy: run the command once the turn or command ahead of it finishes"
+
+// maxRemoteShellCommand matches ingress's cap, in characters as its schema counts them; the terminal's own ! has none.
+const maxRemoteShellCommand = 64 << 10
+
+// runRemoteShell refuses mid-turn, as waiting would outlast the forward, and runs in bash, the shell its checks model.
+func (ls *liveSession) runRemoteShell(command string) (serverapi.ShellResponse, bool, error) {
+	if utf8.RuneCountInString(command) > maxRemoteShellCommand {
+		return serverapi.ShellResponse{}, false, shellRefused("it is longer than the 64 KiB a remote ! command may be")
+	}
+	deadline := time.Now().Add(remoteShellBudget)
+	if err := ls.claimQuietWindow(); err != nil {
+		if errors.Is(err, ErrTurnBusy) {
+			return serverapi.ShellResponse{}, false, problems.SessionBusy.New(msgShellBusy)
+		}
+		return serverapi.ShellResponse{}, false, err
+	}
+	defer ls.endFork()
+	// Like a turn, the run belongs to the session: a request gone mid-run still records it and meets its PostToolUse hooks.
+	hookCtx, cancel := context.WithDeadline(ls.ctx, deadline)
+	defer cancel()
+	// Checked after the wait, so a mode narrowed while it lasted still applies.
+	preContext, err := ls.refuseRemoteShell(hookCtx, command)
+	if err != nil {
+		return serverapi.ShellResponse{}, false, err
+	}
+	var stop string
+	run := shortcutRun{shell: "bash", by: deadline, stopped: remoteShellStopped}
+	if ls.agent.Hooks().HasHooks(hooks.PostToolUse) {
+		run.by = run.by.Add(-remoteShellPostHookTime)
+	}
+	run.after = func(output string) string {
+		result := ls.agent.Tools().postToolUse(hookCtx, "Bash", "", bashInput(command), TextResult(output))
+		ls.warnHookNotices(result.HookNotices)
+		if result.EndTurn {
+			stop = cmp.Or(result.EndReason, "a PostToolUse hook stopped it")
+		}
+		return prependContext(result.Text, preContext)
+	}
+	if time.Until(run.by) < minShortcutTime {
+		return serverapi.ShellResponse{}, false, shellRefused("its PreToolUse hooks used the time a remote ! command has")
+	}
+	output, recorded, err := ls.agent.runShortcut(ls.ctx, command, run)
+	if errors.Is(err, ErrTurnBusy) {
+		return serverapi.ShellResponse{}, false, problems.SessionBusy.New(msgShellBusy)
+	}
+	return serverapi.ShellResponse{Output: output, Stop: stop}, recorded, err
+}
+
+// shellRefused is a remote `!` command only the hosting machine may run; the reason reaches the web in its own language's sentence.
+func shellRefused(format string, args ...any) error {
+	reason := fmt.Sprintf(format, args...)
+	return problems.ShellRefused.New("this command can only run from the machine hosting the session: "+reason).With("reason", reason).WithCause(errHostOnly)
+}
+
+// refuseRemoteShell allows what a remote approval of the same Bash call could; typing it is the approval.
+func (ls *liveSession) refuseRemoteShell(ctx context.Context, command string) (preContext []string, err error) {
+	// The request was let in before the wait; remote control turned off since then still refuses.
+	if !ls.agent.RemoteControl() {
+		return nil, errRemoteControlOff
+	}
+	ceiling := remoteCeiling()
+	if err := ls.refuseAboveCeiling(ceiling); err != nil {
+		return nil, err
+	}
+	if err := ls.refuseForeignOwner(); err != nil {
+		return nil, err
+	}
+	if _, ok := ls.agent.Tools().lookup("Bash"); !ok || ls.agent.NoToolsMode() {
+		return nil, shellRefused("this session has no Bash tool")
+	}
+	verdict, reason := checkShellCommand(ls.agent.engine, command, ls.agent.workspace, true, ceiling, true)
+	switch verdict {
+	case shellAllowed, shellApproved:
+	default:
+		if engine := ls.agent.Hooks(); engine.HasHooks(hooks.PermissionDenied) {
+			engine.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput("Bash", "", bashInput(command), reason, "mode"))
+		}
+		if verdict == shellConfig {
+			return nil, shellRefused("it %s", reason)
+		}
+		return nil, shellRefused("%s", reason)
+	}
+	return ls.refuseByHooks(ctx, command, verdict == shellApproved, reason)
+}
+
+// refuseByHooks applies the owner's PreToolUse and PermissionRequest hooks, answering with PreToolUse's context for the model; a rewrite refuses, as what runs must be what was typed.
+func (ls *liveSession) refuseByHooks(ctx context.Context, command string, confirmed bool, confirm string) ([]string, error) {
+	engine := ls.agent.Hooks()
+	args := bashInput(command)
+	var preContext []string
+	if engine.HasHooks(hooks.PreToolUse) {
+		out, err := engine.Dispatch(ctx, hooks.PreToolUse, hooks.PreToolUseInput("Bash", "", args))
+		if err != nil {
+			return nil, shellRefused("its PreToolUse hooks did not run: %v", err)
+		}
+		ls.warnHookNotices(hookNotices(out))
+		if out.Permission == hooks.PermissionDeny || out.Block || !out.Continue {
+			reason := blockReason(out, "blocked")
+			engine.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput("Bash", "", args, reason, "hook"))
+			return nil, shellRefused("a PreToolUse hook denied it: %s", reason)
+		}
+		if len(out.UpdatedInput) > 0 {
+			return nil, shellRefused("a PreToolUse hook rewrites it")
+		}
+		preContext = out.AdditionalContext
+		// As in the Bash tool, a hook's allow, or its ask that typing answered, skips the confirmation.
+		if out.Permission != "" {
+			return preContext, nil
+		}
+	}
+	if !confirmed {
+		return preContext, nil
+	}
+	allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, engine, "Bash", args, confirm)
+	// A PermissionRequest hook that failed to run lets the typed command through, so its failure must show.
+	ls.warnHookNotices(notices)
+	if resolved && !allowed {
+		return nil, shellRefused("a PermissionRequest hook denied it: %s", feedback)
+	}
+	return preContext, nil
+}
+
+// warnHookNotices fans notices out unnumbered: a numbered warning outside a turn opens one in the web transcript that no done event ever closes.
+func (ls *liveSession) warnHookNotices(notices []string) {
+	for _, notice := range notices {
+		ls.emitEphemeral(serverapi.StreamEvent{Type: "warning", Content: notice})
+	}
+}
+
 // refuseRemoteDrive reports whether a remote origin may not drive this session.
 // The ceiling is applied when a session is built, but one already live at a
 // wider mode belongs to the local user who chose it: narrowing it would change
@@ -1077,8 +1217,11 @@ func (ls *liveSession) refuseRemoteDrive(remote bool) error {
 	if !remote {
 		return nil
 	}
-	mode := ls.agent.engine.Mode()
-	if aboveRemoteCeiling(mode) {
+	return ls.refuseAboveCeiling(remoteCeiling())
+}
+
+func (ls *liveSession) refuseAboveCeiling(ceiling permissions.Mode) error {
+	if mode := ls.agent.engine.Mode(); exceedsCeiling(mode, ceiling) {
 		return aboveCeiling(mode)
 	}
 	return nil

@@ -618,7 +618,7 @@ func (r *ClientRunner) SetMouseClicks(enabled bool) { SaveLastMouseClicks(enable
 // --- Shell + slash ---
 
 func (r *ClientRunner) RunShellCommand(ctx context.Context, command string) (string, error) {
-	return r.conn.shell(ctx, r.currentSession(), command)
+	return r.conn.shell(ctx, r.currentSession(), command, r.clientId)
 }
 
 func (r *ClientRunner) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {

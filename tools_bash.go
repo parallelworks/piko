@@ -159,12 +159,17 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		// At most one confirmation: destructive/out-of-workspace from the classifier, or from the engine (every non-allowlisted shell command in accept-edits, and a command read-only or plan mode can't recognize as read-only).
 		needConfirm := false
 		reason := ""
+		destructive := validation.Risk == permissions.BashRiskDestructive && mode != permissions.ModeBypass
+		configReason := ""
+		if !destructive {
+			configReason = protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir)
+		}
 		switch {
-		case validation.Risk == permissions.BashRiskDestructive && mode != permissions.ModeBypass:
+		case destructive:
 			needConfirm, reason = true, validation.Reason
 		// Ahead of the case an allow rule can lift.
-		case protectedConfigWrite(t.engine, validation, args.Command, t.workspace, workdir):
-			needConfirm, reason = true, protectedConfigReason
+		case configReason != "":
+			needConfirm, reason = true, configReason
 		case outsideWorkspace != nil && mode != permissions.ModeBypass:
 			needConfirm, reason = true, "command runs outside the workspace"
 		case len(args.Env) > 0 && mode != permissions.ModeBypass:

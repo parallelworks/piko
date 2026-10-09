@@ -24,17 +24,36 @@ func parseShellCmd(text string) (command string, ok bool) {
 	return command, command != ""
 }
 
+// recordedShellRun splits a `!` run as the conversation records it into its command and output.
+func recordedShellRun(text string) (command, output string, ok bool) {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(text), "<shell-input>")
+	if !ok {
+		return "", "", false
+	}
+	command, rest, ok = strings.Cut(rest, "</shell-input>")
+	if !ok {
+		return "", "", false
+	}
+	rest, ok = strings.CutPrefix(strings.TrimSpace(rest), "<shell-stdout>")
+	if !ok {
+		return "", "", false
+	}
+	output, ok = strings.CutSuffix(rest, "</shell-stdout>")
+	return command, output, ok
+}
+
 // shellResultMsg is a finished `!` command's output, for the session that ran it.
 type shellResultMsg struct {
-	from   *agentSession
-	run    *shellRun
-	output string
+	from     *agentSession
+	run      *shellRun
+	output   string
+	recorded bool // a failed request may have left the run out of the conversation
 }
 
 func runShellCmd(s *agentSession, ctx context.Context, run *shellRun) tea.Cmd {
 	agent := s.agent
 	return func() tea.Msg {
-		out, _ := agent.RunShellCommand(ctx, run.command)
-		return shellResultMsg{from: s, run: run, output: out}
+		out, err := agent.RunShellCommand(ctx, run.command)
+		return shellResultMsg{from: s, run: run, output: out, recorded: err == nil}
 	}
 }

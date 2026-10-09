@@ -6826,7 +6826,7 @@ func TestFSRunningChildLocalItemsSurviveReseed(t *testing.T) {
 		t.Fatal("the viewed child should still be running its task")
 	}
 	m.addNotice("✓ you approved rm -rf build for scan", plainStyle)
-	m.cur().items = append(m.cur().items, &shellEchoItem{command: "git status"})
+	m.cur().items = append(m.cur().items, &shellEchoItem{command: "git status", local: true})
 
 	childAgent.convHistory = append(childAgent.convHistory, HistoryItem{Kind: "assistant", Text: "scanned 3 files"})
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_action", ID: "task-1", Action: "ReadFile"})

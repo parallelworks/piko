@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   appendOwnMessage,
+  appendShellRun,
   appendSteeredMessage,
   applyStreamEvent,
   dropMessage,
@@ -108,6 +109,7 @@ export function usePwCodeTranscript({
     options?: { steer?: boolean }
   ) => Promise<string | null>
   resolveApproval: (approvalId: string) => void
+  noteShellRun: (command: string, output: string) => void
   /** Queued messages the daemon has named a turn for can be taken back. */
   canRemoveQueued: (id: string) => boolean
   /** Resolves to the refusal, or null once the message is gone. */
@@ -294,6 +296,12 @@ export function usePwCodeTranscript({
     [apply]
   )
 
+  const noteShellRun = useCallback(
+    (command: string, output: string) =>
+      apply(state => appendShellRun(state, command, output)),
+    [apply]
+  )
+
   const queuedTurn = (id: string) => {
     const sent = unechoed.current.get(id)
     const queued = transcriptRef.current?.queued.some(m => m.id === id)
@@ -333,6 +341,7 @@ export function usePwCodeTranscript({
     onEvent,
     sendMessage,
     resolveApproval,
+    noteShellRun,
     canRemoveQueued,
     removeQueued,
     cursor,

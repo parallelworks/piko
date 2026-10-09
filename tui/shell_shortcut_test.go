@@ -355,3 +355,75 @@ func TestShellReplyWaitsForALoadTheQueueStarts(t *testing.T) {
 		t.Errorf("a turn started under the load: %q", stub.turnPrompts)
 	}
 }
+
+// A peer's `!` reaches this window as a history change. The rebuild draws every
+// recorded run from history, so the peer's shows, and this window's own stays
+// where it ran instead of being added again after everything since.
+func TestHistoryChangedDrawsRecordedShellRuns(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	model, _ := m.startShell("echo mine")
+	m = model.(FSModel)
+	model, _ = m.Update(shellResultMsg{from: m.cur(), run: m.cur().shell, output: "mine-out\n", recorded: true})
+	m = model.(FSModel)
+
+	stub.convHistory = []HistoryItem{
+		{Kind: "user", Text: "<shell-input>echo mine</shell-input>\n<shell-stdout>mine-out\n</shell-stdout>"},
+		{Kind: "assistant", Text: "noted"},
+		{Kind: "user", Text: "<shell-input>echo theirs</shell-input>\n<shell-stdout>theirs-out</shell-stdout>"},
+		{Kind: "assistant", Text: "seen"},
+	}
+	model, _ = m.Update(HistoryChangedMsg{Session: RootSessionID})
+	m = model.(FSModel)
+
+	got := itemTexts(m, m.sessions[0])
+	order := []string{"! echo mine", "mine-out", "noted", "! echo theirs", "theirs-out", "seen"}
+	at := -1
+	for _, want := range order {
+		if strings.Count(got, want) != 1 {
+			t.Fatalf("want %q once, in order %q:\n%s", want, order, got)
+		}
+		i := strings.Index(got, want)
+		if i < at {
+			t.Fatalf("want the order %q:\n%s", order, got)
+		}
+		at = i
+	}
+}
+
+// A run still going is in no history yet, so a rebuild keeps it, after what the
+// peer recorded.
+func TestHistoryChangedKeepsTheShellRunInFlight(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	model, _ := m.startShell("make")
+	m = model.(FSModel)
+
+	stub.convHistory = []HistoryItem{{Kind: "user", Text: "<shell-input>ls</shell-input>\n<shell-stdout>a.go</shell-stdout>"}}
+	model, _ = m.Update(HistoryChangedMsg{Session: RootSessionID})
+	m = model.(FSModel)
+
+	got := itemTexts(m, m.sessions[0])
+	if peer, mine := strings.Index(got, "! ls"), strings.Index(got, "! make"); peer < 0 || mine < peer {
+		t.Errorf("want the peer's recorded run, then the one still running:\n%s", got)
+	}
+}
+
+func TestRecordedShellRun(t *testing.T) {
+	cases := []struct {
+		text, command, output string
+		ok                    bool
+	}{
+		{"<shell-input>ls</shell-input>\n<shell-stdout>a.go\n</shell-stdout>", "ls", "a.go\n", true},
+		{"<shell-input>cat x</shell-input>\n<shell-stdout>has </shell-stdout> inside</shell-stdout>", "cat x", "has </shell-stdout> inside", true},
+		{"<command-input>/status</command-input>\n<command-stdout>ok</command-stdout>", "", "", false},
+		{"<shell-input>ls</shell-input>", "", "", false},
+		{"run <shell-input>ls</shell-input>\n<shell-stdout>a.go</shell-stdout>", "", "", false},
+	}
+	for _, c := range cases {
+		command, output, ok := recordedShellRun(c.text)
+		if command != c.command || output != c.output || ok != c.ok {
+			t.Errorf("recordedShellRun(%q) = (%q, %q, %v), want (%q, %q, %v)", c.text, command, output, ok, c.command, c.output, c.ok)
+		}
+	}
+}

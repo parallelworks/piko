@@ -353,20 +353,26 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 	}, withMaxBody(serverapi.MaxPasteBytes), func(op *huma.Operation) { op.BodyReadTimeout = serverapi.PasteUploadTimeout })
 
 	huma.Post(api, "/v1/sessions/{id}/shell", func(ctx context.Context, input *shellInput) (*shellOutput, error) {
-		// An unprompted user shell on the daemon's host, same stance as the
-		// remote refusal of shell-declaring slash prompts.
-		if input.RemoteUser != "" {
-			return nil, problems.HostOnly.New("shell commands cannot run from a remote origin")
-		}
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
 			return nil, err
 		}
-		output, err := ls.agent.RunShellCommand(ctx, input.Body.Command)
+		command := input.Body.Command
+		var resp serverapi.ShellResponse
+		var recorded bool
+		if input.RemoteUser == "" {
+			resp.Output, recorded, err = ls.agent.runShortcut(ctx, command, terminalShortcut())
+		} else {
+			resp, recorded, err = ls.runRemoteShell(command)
+		}
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		return &shellOutput{Body: serverapi.ShellResponse{Output: output}}, nil
+		// Every other attached window learns of the run from the record it left.
+		if recorded {
+			ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "shell", Client: input.Body.Client})
+		}
+		return &shellOutput{Body: resp}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/prompt-check", func(ctx context.Context, input *promptCheckInput) (*promptCheckOutput, error) {

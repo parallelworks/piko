@@ -88,6 +88,56 @@ function assistantMessage(parts: MessagePart[] = [], id?: string): ChatMessage {
   return { id: id ?? synthId('a'), role: 'assistant', parts }
 }
 
+// The output is last and can itself contain the closing tag, so it runs to the final one.
+const SHELL_RECORD =
+  /^<shell-input>([\s\S]*?)<\/shell-input>\s*<shell-stdout>([\s\S]*)<\/shell-stdout>\s*$/
+
+/** A `!` command and what it printed, from the user message the daemon records them as. */
+function parseShellRecord(
+  text: string
+): { command: string; output: string } | null {
+  const match = SHELL_RECORD.exec(text.trim())
+  if (!match) {
+    return null
+  }
+  return { command: (match[1] ?? '').trim(), output: match[2] ?? '' }
+}
+
+function fenced(text: string): string {
+  const longest = (text.match(/`+/g) ?? []).reduce(
+    (max, run) => Math.max(max, run.length),
+    0
+  )
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  return `${fence}\n${text}\n${fence}`
+}
+
+/** A `!` run as the terminal shows it: the command, then its output. */
+function shellRunPart(command: string, output: string): MessagePart {
+  // Only blank lines go from the front: the first line's indentation is output.
+  const shown = output.replace(/^\s*\n/, '').trimEnd()
+  return {
+    kind: 'notice',
+    text: `! ${command}`,
+    ...(shown ? { detail: fenced(shown) } : {}),
+  }
+}
+
+/** The daemon emits nothing for a `!` run, so the page that ran it shows it. */
+export function appendShellRun(
+  state: TranscriptState,
+  command: string,
+  output: string
+): TranscriptState {
+  return {
+    ...state,
+    messages: [
+      ...state.messages,
+      assistantMessage([shellRunPart(command, output)]),
+    ],
+  }
+}
+
 /** The daemon pairs results to calls positionally; the wire carries no ids. */
 function completeOldestRunning(
   parts: MessagePart[],
@@ -199,12 +249,18 @@ export function historyToMessages(
 
   history.forEach((item, index) => {
     switch (item.kind) {
-      case 'user':
+      case 'user': {
         flush(true)
+        const shell = parseShellRecord(item.text ?? '')
+        if (shell) {
+          append(shellRunPart(shell.command, shell.output), index)
+          return
+        }
         messages.push(
           userMessage(item.text ?? '', item.fromMain ?? false, `h-u-${index}`)
         )
         return
+      }
       case 'assistant': {
         const interrupted = interruptionNotice(item.text ?? '')
         append(

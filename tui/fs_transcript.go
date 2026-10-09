@@ -268,14 +268,20 @@ func (p *planItem) render(width int) []string {
 }
 
 // shellEchoItem is the `! command` line echoed when a shell shortcut runs.
-type shellEchoItem struct{ command string }
+type shellEchoItem struct {
+	command string
+	local   bool // not in this session's history: running, interrupted, or a child's
+}
 
 func (b *shellEchoItem) render(int) []string {
 	return []string{shellPrefixStyle.Render("!") + " " + b.command}
 }
 
 // shellOutputItem renders raw so the command's own ANSI, like colored git output, survives reflow.
-type shellOutputItem struct{ output string }
+type shellOutputItem struct {
+	output string
+	local  bool
+}
 
 func (b *shellOutputItem) render(int) []string {
 	return strings.Split(b.output, "\n")

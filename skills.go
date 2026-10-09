@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1737,30 +1736,13 @@ func newShellInjectionGate(engine *permissions.Engine, workspace string, disable
 		if !trusted {
 			return false, shellUntrustedNotice
 		}
-		validation := permissions.ValidateBashCommand(command, engine.Mode(), workspace)
-		if validation.Blocked {
-			return false, fmt.Sprintf("[shell command skipped: %s]", validation.Reason)
-		}
-		if protectedConfigWrite(engine, validation, command, workspace, workspace) {
-			return false, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", protectedConfigReason)
-		}
-		if engine.Mode() != permissions.ModeBypass &&
-			(validation.Risk == permissions.BashRiskDestructive || validation.NeedsConfirm) {
-			reason := validation.Reason
-			if validation.ConfirmReason != "" {
-				reason = validation.ConfirmReason
-			}
+		verdict, reason := checkShellCommand(engine, command, workspace, engine.RemoteTurn(), engine.RemoteCeiling(), false)
+		switch verdict {
+		case shellBlocked:
+			return false, fmt.Sprintf("[shell command skipped: %s]", reason)
+		case shellConfig, shellRisky:
 			return false, fmt.Sprintf("[shell command skipped: requires confirmation for %s]", reason)
-		}
-		args, err := json.Marshal(map[string]string{"command": command})
-		if err != nil {
-			return false, shellNotAllowedNotice
-		}
-		d := engine.Decide("Bash", args)
-		if !d.Allow {
-			return false, fmt.Sprintf("[shell command skipped: %s]", d.Reason)
-		}
-		if d.NeedsConfirm {
+		case shellUnapproved:
 			return false, shellNotAllowedNotice
 		}
 		return true, ""

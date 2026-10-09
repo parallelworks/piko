@@ -312,9 +312,9 @@ func (c *daemonConn) uploadText(ctx context.Context, id string, seq int, text st
 	return out.Path, nil
 }
 
-func (c *daemonConn) shell(ctx context.Context, id, command string) (string, error) {
+func (c *daemonConn) shell(ctx context.Context, id, command, client string) (string, error) {
 	var out serverapi.ShellResponse
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/shell", serverapi.ShellRequest{Command: command}, &out); err != nil {
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/shell", serverapi.ShellRequest{Command: command, Client: client}, &out); err != nil {
 		return "", err
 	}
 	return out.Output, nil

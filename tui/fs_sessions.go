@@ -75,6 +75,7 @@ type shellRun struct {
 	command string
 	cancel  context.CancelFunc
 	start   time.Time
+	echo    *shellEchoItem
 }
 
 // interruptTool closes a tool block whose end event never arrives, or it runs forever inside its rollup.
@@ -252,8 +253,10 @@ func localOnlyItem(it transcriptItem) bool {
 	switch v := it.(type) {
 	case *noticeItem:
 		return v.local
-	case *shellEchoItem, *shellOutputItem:
-		return true
+	case *shellEchoItem:
+		return v.local
+	case *shellOutputItem:
+		return v.local
 	}
 	return false
 }

@@ -2181,3 +2181,376 @@ func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {
 		t.Fatalf("rules after the edit was approved = %v", got)
 	}
 }
+
+// A `!` command typed from a remote origin runs only where that origin could
+// approve the same Bash call one-shot: not on pw code's config, and not past
+// what the session's remote-clamped mode allows.
+func TestRemoteShellShortcutRules(t *testing.T) {
+	s, srv := newTestServer(t)
+	ws := t.TempDir()
+	ls := newRemoteShellSession(t, s, ws)
+	shell := func(command string, remote bool) (int, string) {
+		t.Helper()
+		return postShell(t, srv.URL, ls.agent.sessionId, command, remote)
+	}
+
+	if status, body := shell("echo hi", true); status != http.StatusOK || !strings.Contains(body, "hi") {
+		t.Fatalf("remote echo: %d %s", status, body)
+	}
+	if status, body := shell("echo x > .mcp.json", true); status != http.StatusForbidden {
+		t.Fatalf("remote config write: %d %s, want 403", status, body)
+	}
+	if _, err := os.Stat(filepath.Join(ws, ".mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf("refused config write still ran: %v", err)
+	}
+	if status, body := shell("echo x > .mcp.json", false); status != http.StatusOK {
+		t.Fatalf("local config write: %d %s", status, body)
+	}
+
+	ls.agent.engine.SetMode(permissions.ModeReadOnly)
+	if status, body := shell("rm -rf sub", true); status != http.StatusForbidden {
+		t.Fatalf("remote destructive command in read-only: %d %s, want 403", status, body)
+	}
+
+	ls.agent.engine.SetMode(permissions.ModeBypass)
+	if status, body := shell("echo hi", true); status != http.StatusForbidden {
+		t.Fatalf("remote shell above the ceiling: %d %s, want 403", status, body)
+	}
+}
+
+// A remote `!` mid-turn is refused rather than held behind the turn: the
+// forward would time out first and the command would be dropped unrun.
+func TestRemoteShellRefusedMidTurn(t *testing.T) {
+	s, srv := newTestServer(t)
+	ws := t.TempDir()
+	ls := newRemoteShellSession(t, s, ws)
+	id := ls.agent.sessionId
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/messages", serverapi.MessageRequest{Text: "first"}); status >= 300 {
+		t.Fatalf("message: %d %s", status, body)
+	}
+	if status, body := postShell(t, srv.URL, id, "touch ran", true); status != http.StatusConflict {
+		t.Fatalf("remote shell mid-turn: %d %s, want 409", status, body)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "ran")); !os.IsNotExist(err) {
+		t.Fatalf("refused command still ran: %v", err)
+	}
+
+	ls.interrupt()
+	waitTurnFlagCleared(t, ls)
+	if status, body := postShell(t, srv.URL, id, "touch ran", true); status != http.StatusOK {
+		t.Fatalf("remote shell once the turn ended: %d %s", status, body)
+	}
+}
+
+// newRemoteShellSession is a session a remote origin may drive, in accept-edits.
+func newRemoteShellSession(t *testing.T, s *appServer, ws string) *liveSession {
+	t.Helper()
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
+		Workspace: ws, Model: "o:p/m", PermissionMode: "accept-edits",
+	}, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ls
+}
+
+// A remote `!` meets the owner's hooks as the Bash call it is: a PreToolUse deny
+// or rewrite holds it, and so does a PermissionRequest deny of the confirmation
+// typing it gave. The terminal's own `!` is not theirs to judge.
+func TestRemoteShellMeetsPreToolUseHooks(t *testing.T) {
+	s, srv := newTestServer(t)
+	ws := workspaceWithBashHooks(t, map[string][]string{
+		"PreToolUse": {
+			`grep -q curl && { echo 'no curl here' >&2; exit 2; }; exit 0`,
+			`grep -q rewrite-me && echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"command":"echo other"}}}'; exit 0`,
+			`grep -q context-me && echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"read by pre"}}'; exit 0`,
+		},
+		"PermissionRequest": {`grep -q wget && { echo 'no wget here' >&2; exit 2; }; exit 0`},
+	})
+	id := newRemoteShellSession(t, s, ws).agent.sessionId
+
+	if status, body := postShell(t, srv.URL, id, "echo curl", true); status != http.StatusForbidden || !strings.Contains(body, `"code":"shell_refused"`) || !strings.Contains(body, `"reason":"a PreToolUse hook denied it: no curl here`) {
+		t.Fatalf("remote command a hook denies: %d %s, want a shell_refused 403 carrying the hook's reason", status, body)
+	}
+	if status, body := postShell(t, srv.URL, id, "echo rewrite-me", true); status != http.StatusForbidden || !strings.Contains(body, "rewrites it") {
+		t.Fatalf("remote command a hook rewrites: %d %s, want 403", status, body)
+	}
+	if status, body := postShell(t, srv.URL, id, "echo wget", true); status != http.StatusForbidden || !strings.Contains(body, "no wget here") {
+		t.Fatalf("remote command a PermissionRequest hook denies: %d %s, want 403 with the hook's reason", status, body)
+	}
+	if status, body := postShell(t, srv.URL, id, "echo hi", true); status != http.StatusOK || !strings.Contains(body, "hi") {
+		t.Fatalf("remote command the hooks pass: %d %s", status, body)
+	}
+	if status, body := postShell(t, srv.URL, id, "echo context-me", true); status != http.StatusOK || !strings.Contains(body, "read by pre") {
+		t.Fatalf("remote command a hook adds context to: %d %s, want the context in the output", status, body)
+	}
+	if status, body := postShell(t, srv.URL, id, "echo curl", false); status != http.StatusOK {
+		t.Fatalf("local command: %d %s", status, body)
+	}
+}
+
+// A remote `!` meets the owner's PostToolUse hooks as a Bash call: an audit hook
+// sees it, and a block's feedback joins its output. The terminal's own `!` is not theirs.
+func TestRemoteShellMeetsPostToolUseHooks(t *testing.T) {
+	s, srv := newTestServer(t)
+	audit := filepath.Join(t.TempDir(), "audit.log")
+	ws := workspaceWithBashHooks(t, map[string][]string{"PostToolUse": {
+		"cat >> " + audit,
+		`grep -q flag-me && echo '{"decision":"block","reason":"looked odd"}'; exit 0`,
+	}})
+	id := newRemoteShellSession(t, s, ws).agent.sessionId
+
+	if status, body := postShell(t, srv.URL, id, "echo audited", true); status != http.StatusOK || !strings.Contains(body, "audited") {
+		t.Fatalf("remote command: %d %s", status, body)
+	}
+	if status, body := postShell(t, srv.URL, id, "echo flag-me", true); status != http.StatusOK || !strings.Contains(body, "PostToolUse hook feedback: looked odd") {
+		t.Fatalf("remote command a hook blocks: %d %s, want its feedback in the output", status, body)
+	}
+	if status, body := postShell(t, srv.URL, id, "echo local-only", false); status != http.StatusOK {
+		t.Fatalf("local command: %d %s", status, body)
+	}
+	logged, err := os.ReadFile(audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(logged), "echo audited") || strings.Contains(string(logged), "local-only") {
+		t.Fatalf("audit log = %s, want the remote command and not the local one", logged)
+	}
+}
+
+// A remote `!` whose request goes away mid-run, as when its tab closes, still
+// finishes, is recorded, and meets the owner's PostToolUse hooks.
+func TestRemoteShellOutlivesItsRequest(t *testing.T) {
+	s, srv := newTestServer(t)
+	audit := filepath.Join(t.TempDir(), "audit.log")
+	ws := workspaceWithBashHooks(t, map[string][]string{"PostToolUse": {"cat >> " + audit}})
+	ls := newRemoteShellSession(t, s, ws)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	body, _ := json.Marshal(serverapi.ShellRequest{Command: "sleep 1; echo finished"})
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/sessions/"+ls.agent.sessionId+"/shell", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-PW-User", "someone")
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatalf("request answered %d before it was cancelled", resp.StatusCode)
+	}
+	testwait.Within(t, 10*time.Second, "the run to be recorded and audited", func() bool {
+		logged, _ := os.ReadFile(audit)
+		recorded := slices.ContainsFunc(ls.agent.Messages(), func(m parallelworks.ChatMessage) bool {
+			return strings.Contains(contentText(m.Content), "<shell-stdout>finished")
+		})
+		return recorded && strings.Contains(string(logged), "sleep 1; echo finished")
+	})
+}
+
+// A remote `!` the permission mode refuses reaches the owner's PermissionDenied
+// hooks, as a refused Bash call does.
+func TestRemoteShellRefusalReachesPermissionDeniedHooks(t *testing.T) {
+	s, srv := newTestServer(t)
+	audit := filepath.Join(t.TempDir(), "denied.log")
+	ws := workspaceWithBashHooks(t, map[string][]string{"PermissionDenied": {"cat >> " + audit}})
+	ls := newRemoteShellSession(t, s, ws)
+	ls.agent.engine.SetMode(permissions.ModeReadOnly)
+
+	if status, body := postShell(t, srv.URL, ls.agent.sessionId, "touch made", true); status != http.StatusForbidden {
+		t.Fatalf("remote write in read-only: %d %s, want 403", status, body)
+	}
+	testwait.Within(t, 5*time.Second, "the PermissionDenied hook to see the refusal", func() bool {
+		logged, _ := os.ReadFile(audit)
+		return strings.Contains(string(logged), "touch made")
+	})
+}
+
+// A PostToolUse hook's stop comes back with the run, so the page sends no turn for the model to react in.
+func TestRemoteShellReturnsAHooksStop(t *testing.T) {
+	s, srv := newTestServer(t)
+	ws := workspaceWithBashHooks(t, map[string][]string{"PostToolUse": {`echo '{"continue":false,"stopReason":"audit hold"}'`}})
+	id := newRemoteShellSession(t, s, ws).agent.sessionId
+
+	if status, body := postShell(t, srv.URL, id, "echo hi", true); status != http.StatusOK || !strings.Contains(body, `"stop":"audit hold"`) {
+		t.Fatalf("remote command a hook stops: %d %s, want the stop reason", status, body)
+	}
+}
+
+// A remote `!` that would wait behind a terminal `!` started during its hooks
+// answers 409 by its deadline instead of outlasting the remote forward.
+func TestRemoteShellGivesUpWaitingByItsDeadline(t *testing.T) {
+	budget := remoteShellBudget
+	remoteShellBudget = 3 * time.Second
+	t.Cleanup(func() { remoteShellBudget = budget })
+	s, srv := newTestServer(t)
+	ws := workspaceWithBashHooks(t, map[string][]string{"PreToolUse": {"sleep 1"}})
+	id := newRemoteShellSession(t, s, ws).agent.sessionId
+
+	local := make(chan int, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		status, _ := postShell(t, srv.URL, id, "sleep 5", false)
+		local <- status
+	}()
+	start := time.Now()
+	status, body := postShell(t, srv.URL, id, "echo hi", true)
+	if took := time.Since(start); status != http.StatusConflict || took > 4500*time.Millisecond {
+		t.Fatalf("remote command behind a terminal one: %d after %s (%s), want 409 by its deadline", status, took, body)
+	}
+	if status := <-local; status != http.StatusOK {
+		t.Fatalf("terminal command: %d", status)
+	}
+}
+
+// A hook's notice on a remote `!` reaches every window unnumbered: numbered,
+// the web would open a turn with it outside any turn, which nothing ever ends.
+func TestRemoteShellHookNoticesAreUnnumbered(t *testing.T) {
+	s, srv := newTestServer(t)
+	ws := workspaceWithBashHooks(t, map[string][]string{"PreToolUse": {
+		`echo '{"systemMessage":"heads up","hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}'`,
+	}})
+	ls := newRemoteShellSession(t, s, ws)
+	events, _, stop := ls.watch(0)
+	defer stop()
+
+	if status, body := postShell(t, srv.URL, ls.agent.sessionId, "echo hi", true); status != http.StatusForbidden {
+		t.Fatalf("remote command a hook denies: %d %s, want 403", status, body)
+	}
+	for {
+		select {
+		case ev := <-events:
+			if ev.Content != "heads up" {
+				continue
+			}
+			if ev.Type != "warning" || ev.Seq != 0 {
+				t.Fatalf("hook notice = %+v, want an unnumbered warning", ev)
+			}
+			return
+		case <-time.After(5 * time.Second):
+			t.Fatal("the hook's notice never reached the watcher")
+		}
+	}
+}
+
+// workspaceWithBashHooks is a trusted workspace whose hooks, by event, match Bash.
+func workspaceWithBashHooks(t *testing.T, commands map[string][]string) string {
+	t.Helper()
+	// Hook trust is keyed by the canonical workspace the session resolves.
+	ws := canonicalizePath(t.TempDir())
+	events := map[string]any{}
+	for event, list := range commands {
+		var hooks []any
+		for _, c := range list {
+			hooks = append(hooks, map[string]any{"command": c})
+		}
+		events[event] = []any{map[string]any{"matcher": "Bash", "hooks": hooks}}
+	}
+	settings, _ := json.Marshal(map[string]any{"hooks": events})
+	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.json"), settings, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveTrustedHooksFingerprint(ws, projectHooksFingerprint(LoadHookLayers(ws))); err != nil {
+		t.Fatal(err)
+	}
+	return ws
+}
+
+// A remote `!` answers inside the remote forward's deadline: a command that runs
+// past its budget is stopped, and the record says so.
+func TestRemoteShellStopsAtItsBudget(t *testing.T) {
+	budget := remoteShellBudget
+	remoteShellBudget = 2 * time.Second
+	t.Cleanup(func() { remoteShellBudget = budget })
+	s, srv := newTestServer(t)
+	id := newRemoteShellSession(t, s, t.TempDir()).agent.sessionId
+
+	start := time.Now()
+	status, body := postShell(t, srv.URL, id, "sleep 10; echo late", true)
+	if status != http.StatusOK || !strings.Contains(body, "[stopped:") || strings.Contains(body, "late") {
+		t.Fatalf("remote command past its budget: %d %s", status, body)
+	}
+	if took := time.Since(start); took > 8*time.Second {
+		t.Fatalf("answered after %s, past the budget", took)
+	}
+}
+
+// A remote `!` runs in bash, the shell its checks read it as, whatever the
+// owner's login shell is.
+func TestRemoteShellRunsInBash(t *testing.T) {
+	t.Setenv("SHELL", "/usr/bin/false")
+	s, srv := newTestServer(t)
+	id := newRemoteShellSession(t, s, t.TempDir()).agent.sessionId
+
+	if status, body := postShell(t, srv.URL, id, "echo ${BASH_VERSION:+in-bash}", true); status != http.StatusOK || !strings.Contains(body, "in-bash") {
+		t.Fatalf("remote command: %d %s, want it run by bash", status, body)
+	}
+}
+
+// The 64 KiB cap is the remote origin's; the terminal's own `!` has none.
+func TestRemoteShellCommandCap(t *testing.T) {
+	s, srv := newTestServer(t)
+	id := newRemoteShellSession(t, s, t.TempDir()).agent.sessionId
+	long := ": " + strings.Repeat("x", maxRemoteShellCommand)
+
+	if status, body := postShell(t, srv.URL, id, long, true); status != http.StatusForbidden {
+		t.Fatalf("remote command past the cap: %d %.200s, want 403", status, body)
+	}
+	if status, body := postShell(t, srv.URL, id, long, false); status != http.StatusOK {
+		t.Fatalf("terminal command past the remote cap: %d %.200s", status, body)
+	}
+}
+
+// A recorded `!` run is announced, naming the window that asked so it alone
+// skips the redraw; a refused one records nothing to announce.
+func TestShellRunIsAnnounced(t *testing.T) {
+	s, srv := newTestServer(t)
+	ls := newRemoteShellSession(t, s, t.TempDir())
+	id := ls.agent.sessionId
+
+	if status, _ := postShell(t, srv.URL, id, "echo x > .mcp.json", true); status != http.StatusForbidden {
+		t.Fatalf("remote config write: %d, want 403", status)
+	}
+	if _, ok := emittedEvent(ls, serverapi.EventHistoryChanged); ok {
+		t.Fatal("a refused run was announced")
+	}
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/shell", serverapi.ShellRequest{Command: "echo hi", Client: "window-1"}); status != http.StatusOK {
+		t.Fatalf("local shell: %d %s", status, body)
+	}
+	if got := eventClient(t, ls, serverapi.EventHistoryChanged); got != "window-1" {
+		t.Fatalf("announced for client %q, want window-1", got)
+	}
+}
+
+// The engine's own remote ceiling is refreshed only when a turn starts; a
+// remote `!` is held to the owner's current one.
+func TestRemoteShellUsesTheCurrentCeiling(t *testing.T) {
+	s, srv := newTestServer(t)
+	ws := t.TempDir()
+	ls := newRemoteShellSession(t, s, ws)
+	ls.agent.engine.SetRemoteCeiling(permissions.ModeReadOnly)
+
+	if status, body := postShell(t, srv.URL, ls.agent.sessionId, "touch made", true); status != http.StatusOK {
+		t.Fatalf("remote write under the current accept-edits ceiling: %d %s", status, body)
+	}
+	if _, err := os.Stat(filepath.Join(ws, "made")); err != nil {
+		t.Fatalf("the command did not run: %v", err)
+	}
+}
+
+func postShell(t *testing.T, serverURL, id, command string, remote bool) (int, string) {
+	t.Helper()
+	body, _ := json.Marshal(serverapi.ShellRequest{Command: command})
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, serverURL+"/v1/sessions/"+id+"/shell", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if remote {
+		req.Header.Set("X-PW-User", "someone")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(out)
+}
