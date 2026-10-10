@@ -6,7 +6,6 @@
     "newSession": "Nueva sesión",
     "search": "Buscar sesiones",
     "noSessions": "Aún no hay sesiones abiertas",
-    "noSessionsBody": "Ejecuta /rc en una sesión de pw code y aparecerá aquí.",
     "open": "Abrir barra lateral",
     "close": "Cerrar barra lateral",
     "untitled": "Sin título",
@@ -25,19 +24,22 @@
     "groupActive": "Activas",
     "groupInactive": "Inactivas",
     "resize": "Cambiar el tamaño de la lista de sesiones",
-    "resizeHint": "Arrastra para cambiar el tamaño; haz doble clic para restablecerlo"
+    "resizeHint": "Arrastra para cambiar el tamaño; haz doble clic para restablecerlo",
+    "moreActions": "Más acciones"
   },
   "start": {
+    "heading": "Iniciar una sesión de agente",
+    "subheading": "Elige una máquina y un directorio y describe la tarea.",
     "workspaceLabel": "Directorio de trabajo",
     "workspacePlaceholder": "/home/tu-usuario/tu-repo",
     "startButton": "Iniciar sesión",
-    "idleInSidebar": "{count, plural, one {# sesión inactiva está} other {# sesiones inactivas están}} en la barra lateral.",
     "chooseMachine": "Elegir máquina",
     "chooseDirectory": "Elegir directorio",
     "otherPath": "Usar otra ruta…",
     "composerPlaceholder": "Describe una tarea o haz una pregunta",
     "choosePermission": "Elige lo que el agente puede hacer",
     "howTitle": "Las sesiones que abras aparecen aquí",
+    "howLabel": "Cómo aparecen aquí las sesiones",
     "howRemoteBefore": "En una sesión de pw code en curso, ejecuta",
     "howRemoteAfter": "y aparecerá aquí en unos segundos.",
     "howNewBefore": "Inicia una sesión nueva que esté abierta desde el primer turno con",
@@ -131,8 +133,6 @@
   },
   "dash": {
     "needsYou": "Te necesita",
-    "working": "En curso",
-    "recent": "Recientes",
     "waitingFor": "esperando {when}",
     "answerInSession": "Esperando una respuesta. Abre la sesión para responder."
   }

@@ -6,7 +6,6 @@
     "newSession": "New session",
     "search": "Search sessions",
     "noSessions": "No sessions open yet",
-    "noSessionsBody": "Run /rc in a pw code session and it is listed here.",
     "open": "Open sidebar",
     "close": "Close sidebar",
     "untitled": "Untitled",
@@ -25,19 +24,22 @@
     "groupActive": "Active",
     "groupInactive": "Inactive",
     "resize": "Resize session list",
-    "resizeHint": "Drag to resize; double-click to reset"
+    "resizeHint": "Drag to resize; double-click to reset",
+    "moreActions": "More actions"
   },
   "start": {
+    "heading": "Start an agent session",
+    "subheading": "Choose a machine and directory, then describe the task.",
     "workspaceLabel": "Working directory",
     "workspacePlaceholder": "/home/you/your-repo",
     "startButton": "Start session",
-    "idleInSidebar": "{count, plural, one {# idle session is} other {# idle sessions are}} in the sidebar.",
     "chooseMachine": "Choose a machine",
     "chooseDirectory": "Choose a directory",
     "otherPath": "Use another path…",
     "composerPlaceholder": "Describe a task or ask a question",
     "choosePermission": "Choose what the agent may do",
     "howTitle": "Sessions you open show up here",
+    "howLabel": "How sessions show up here",
     "howRemoteBefore": "In a running pw code session, run",
     "howRemoteAfter": "and it is listed here within a few seconds.",
     "howNewBefore": "Start a new session that is open from its first turn with",
@@ -131,8 +133,6 @@
   },
   "dash": {
     "needsYou": "Needs you",
-    "working": "Working",
-    "recent": "Recent",
     "waitingFor": "waiting {when}",
     "answerInSession": "Waiting for an answer. Open the session to respond."
   }

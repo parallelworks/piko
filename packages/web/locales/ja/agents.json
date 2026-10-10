@@ -6,7 +6,6 @@
     "newSession": "新しいセッション",
     "search": "セッションを検索",
     "noSessions": "まだ開いているセッションはありません",
-    "noSessionsBody": "pw code セッションで /rc を実行すると、ここに表示されます。",
     "open": "サイドバーを開く",
     "close": "サイドバーを閉じる",
     "untitled": "無題",
@@ -25,19 +24,22 @@
     "groupActive": "アクティブ",
     "groupInactive": "非アクティブ",
     "resize": "セッション一覧のサイズを変更",
-    "resizeHint": "ドラッグしてサイズを変更、ダブルクリックでリセット"
+    "resizeHint": "ドラッグしてサイズを変更、ダブルクリックでリセット",
+    "moreActions": "その他の操作"
   },
   "start": {
+    "heading": "エージェントセッションを開始",
+    "subheading": "マシンとディレクトリを選択して、タスクを説明してください。",
     "workspaceLabel": "作業ディレクトリ",
     "workspacePlaceholder": "/home/you/your-repo",
     "startButton": "セッションを開始",
-    "idleInSidebar": "アイドル状態のセッション {count} 件はサイドバーにあります。",
     "chooseMachine": "マシンを選択",
     "chooseDirectory": "ディレクトリを選択",
     "otherPath": "別のパスを使う…",
     "composerPlaceholder": "タスクを説明するか質問してください",
     "choosePermission": "エージェントに許可する操作を選択",
     "howTitle": "開いたセッションがここに表示されます",
+    "howLabel": "セッションがここに表示されるしくみ",
     "howRemoteBefore": "実行中の pw code セッションで",
     "howRemoteAfter": "を実行すると、数秒でここに表示されます。",
     "howNewBefore": "最初のターンから開いている新しいセッションを始めるには",
@@ -131,8 +133,6 @@
   },
   "dash": {
     "needsYou": "対応が必要",
-    "working": "作業中",
-    "recent": "最近",
     "waitingFor": "{when} 待機中",
     "answerInSession": "回答を待っています。セッションを開いて応答してください。"
   }

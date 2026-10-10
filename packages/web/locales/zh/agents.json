@@ -6,7 +6,6 @@
     "newSession": "新会话",
     "search": "搜索会话",
     "noSessions": "还没有打开的会话",
-    "noSessionsBody": "在 pw code 会话中运行 /rc，它就会显示在这里。",
     "open": "打开侧边栏",
     "close": "关闭侧边栏",
     "untitled": "未命名",
@@ -25,19 +24,22 @@
     "groupActive": "活跃",
     "groupInactive": "非活跃",
     "resize": "调整会话列表大小",
-    "resizeHint": "拖动以调整大小；双击以重置"
+    "resizeHint": "拖动以调整大小；双击以重置",
+    "moreActions": "更多操作"
   },
   "start": {
+    "heading": "启动代理会话",
+    "subheading": "选择机器和目录，然后描述任务。",
     "workspaceLabel": "工作目录",
     "workspacePlaceholder": "/home/you/your-repo",
     "startButton": "启动会话",
-    "idleInSidebar": "{count} 个空闲会话在侧边栏中。",
     "chooseMachine": "选择机器",
     "chooseDirectory": "选择目录",
     "otherPath": "使用其他路径…",
     "composerPlaceholder": "描述任务或提出问题",
     "choosePermission": "选择代理可以执行的操作",
     "howTitle": "你打开的会话会显示在这里",
+    "howLabel": "会话如何显示在这里",
     "howRemoteBefore": "在运行中的 pw code 会话里执行",
     "howRemoteAfter": "，几秒钟内它就会列在这里。",
     "howNewBefore": "要启动一个从第一轮起就打开的新会话，运行",
@@ -131,8 +133,6 @@
   },
   "dash": {
     "needsYou": "需要你处理",
-    "working": "进行中",
-    "recent": "最近",
     "waitingFor": "已等待 {when}",
     "answerInSession": "正在等待回答。打开会话进行回复。"
   }
