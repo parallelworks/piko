@@ -459,6 +459,7 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest) {
 	case serverapi.ApprovalKindConfirm:
 		result := make(chan tui.ConfirmResult, 1)
 		msg := tui.ConfirmRequestMsg{
+			Tool:    req.Tool,
 			Command: req.Command,
 			Reason:  req.Reason,
 			Result:  result,

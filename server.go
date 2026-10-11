@@ -787,9 +787,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 
 	agent.SetInteractiveCallbacks(
-		func(command, reason string) (bool, string) {
+		func(tool, command, reason string) (bool, string) {
 			answer, ok := ls.requestApproval(s.ctx, serverapi.ApprovalRequest{
 				Kind:    serverapi.ApprovalKindConfirm,
+				Tool:    tool,
 				Command: command,
 				Reason:  reason,
 				Mode:    agent.PermissionModeString(),
@@ -2006,6 +2007,7 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 	mode := cmp.Or(m.Mode, ls.agent.PermissionModeString())
 	answer, ok := ls.requestApproval(ls.server.ctx, serverapi.ApprovalRequest{
 		Kind:       serverapi.ApprovalKindConfirm,
+		Tool:       m.Tool,
 		Command:    m.Command,
 		Reason:     m.Reason,
 		Agent:      m.Agent,

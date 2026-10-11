@@ -26,7 +26,7 @@ type BashTool struct {
 	engine    *permissions.Engine
 	hooks     *hooks.Engine
 	// ConfirmDangerous is called for destructive or out-of-workspace commands; nil means fail closed.
-	ConfirmDangerous func(command, reason string) (allowed bool, feedback string)
+	ConfirmDangerous ConfirmFunc
 	// queueNotices surfaces hook notices from the confirm path (set by
 	// attachRegistryHooks; nil in tests).
 	queueNotices func(notices ...string)
@@ -70,6 +70,14 @@ func (b *boundedCommandOutput) Len() int      { return b.buf.Len() }
 func (b *boundedCommandOutput) Bytes() []byte { return b.buf.Bytes() }
 
 func (t *BashTool) Name() string { return "Bash" }
+
+func (t *BashTool) ConfirmPreview(rawArgs json.RawMessage) string {
+	args, err := parseArgs[bashArgs](rawArgs)
+	if err != nil {
+		return t.Name() + " " + string(rawArgs)
+	}
+	return args.Command
+}
 
 func (t *BashTool) Header() serverapi.ToolHeader {
 	return serverapi.ToolHeader{Label: "Bash", Arg: "command"}
@@ -222,7 +230,7 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 				return fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s. Re-run with --permission-mode bypass-permissions to allow.", reason), nil
 			}
 			notifyPermissionPrompt(t.hooks, "Bash", reason)
-			if allowed, feedback := t.ConfirmDangerous(args.Command, reason); !allowed {
+			if allowed, feedback := t.ConfirmDangerous("Bash", args.Command, reason); !allowed {
 				return "", &rejection{feedback: feedback}
 			}
 		}

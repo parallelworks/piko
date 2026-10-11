@@ -120,7 +120,7 @@ func TestBashEnvOverridesRequireConfirmation(t *testing.T) {
 				t.Fatalf("startup file ran before approval: %v", err)
 			}
 			allow, prompts := false, 0
-			tool.ConfirmDangerous = func(command, reason string) (bool, string) {
+			tool.ConfirmDangerous = func(_, command, reason string) (bool, string) {
 				prompts++
 				if command != "pwd -P" || !strings.Contains(reason, "BASH_ENV") || strings.Contains(reason, startup) {
 					t.Errorf("unexpected confirmation: %q, %q", command, reason)

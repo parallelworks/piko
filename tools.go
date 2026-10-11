@@ -65,6 +65,9 @@ type resultTool interface {
 	ExecuteResult(ctx context.Context, args json.RawMessage) (ToolResult, error)
 }
 
+// ConfirmFunc asks a person to approve a call to tool; command is what the prompt shows.
+type ConfirmFunc func(tool, command, reason string) (allowed bool, feedback string)
+
 // confirmPreviewer is a tool whose confirmation must show its whole input, not a truncated preview of the arguments.
 type confirmPreviewer interface {
 	ConfirmPreview(args json.RawMessage) string
@@ -81,7 +84,7 @@ type ToolRegistry struct {
 	workspace string
 	engine    *permissions.Engine
 	hooks     *hooks.Engine
-	confirm   func(command, reason string) (allowed bool, feedback string)
+	confirm   ConfirmFunc
 	subagent  bool
 	// onToolUpdate reports a PreToolUse hook rewriting the args, so the UI can
 	// re-render the call.
@@ -95,7 +98,7 @@ type ToolRegistry struct {
 type ToolRegistryConfig struct {
 	Workspace         string
 	Engine            *permissions.Engine
-	ConfirmDangerous  func(command, reason string) (allowed bool, feedback string)
+	ConfirmDangerous  ConfirmFunc
 	AskUser           AskUserFunc
 	ApprovePlan       PlanApprovalFunc
 	SavePlan          func(plan string) (path string, err error)
@@ -392,7 +395,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 			// Skip interactive confirmation only; engine denials still stand.
 			ctx = hooks.WithPreApproved(ctx)
 		case hooks.PermissionAsk:
-			allowed, feedback := r.askConfirm(name, args, out.PermissionReason)
+			allowed, feedback := r.askConfirm(t, name, args, out.PermissionReason)
 			if !allowed {
 				return attachNotices(r.rejected(name, useID, args, feedback)), nil
 			}
@@ -425,7 +428,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 				return attachNotices(TextResult(fmt.Sprintf("Error: %s requires confirmation but cannot prompt in this mode — re-run with --allowedTools %s or --permission-mode bypass-permissions.", name, name))), nil
 			}
 			notifyPermissionPrompt(r.hooks, name, d.Reason)
-			allowed, feedback := r.confirm(confirmPreview(t, name, args), d.Reason)
+			allowed, feedback := r.confirm(name, confirmPreview(t, name, args), d.Reason)
 			if !allowed {
 				return attachNotices(r.rejected(name, useID, args, feedback)), nil
 			}
@@ -482,15 +485,14 @@ func (r *ToolRegistry) postToolUse(ctx context.Context, name, useID string, args
 
 // askConfirm routes a hook "ask" decision through the interactive confirm
 // callback; with no way to prompt (one-shot) it fails closed.
-func (r *ToolRegistry) askConfirm(name string, args json.RawMessage, reason string) (bool, string) {
+func (r *ToolRegistry) askConfirm(t ToolImpl, name string, args json.RawMessage, reason string) (bool, string) {
 	if reason == "" {
 		reason = "requested by PreToolUse hook"
 	}
 	if r.confirm == nil {
 		return false, "confirmation required by hook but no prompt available in this mode"
 	}
-	summary := name + " " + string(args)
-	return r.confirm(summary, reason)
+	return r.confirm(name, confirmPreview(t, name, args), reason)
 }
 
 // rejected is a declined call's result; the call never ran, so no PostToolUse hook sees it.
@@ -538,7 +540,8 @@ func toolErrorText(ctx context.Context, name string, err error) string {
 	return fmt.Sprintf("Error executing %s: %s", name, err.Error())
 }
 
-// confirmPreview is what a call's confirmation prompt shows: the tool's own preview, or its name and truncated arguments.
+// confirmPreview is what a call's confirmation prompt shows: the tool's own
+// preview, or its name and every argument, since a cut preview hides what is approved.
 func confirmPreview(t ToolImpl, name string, args json.RawMessage) string {
 	if p, ok := t.(confirmPreviewer); ok {
 		return p.ConfirmPreview(args)
@@ -546,10 +549,6 @@ func confirmPreview(t ToolImpl, name string, args json.RawMessage) string {
 	a := strings.TrimSpace(string(args))
 	if a == "" || a == "{}" {
 		return name
-	}
-	const max = 200
-	if len(a) > max {
-		a = string(textutil.TruncateUTF8([]byte(a), max)) + "…"
 	}
 	return name + " " + a
 }

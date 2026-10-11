@@ -15,7 +15,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-func testAccess(engine *permissions.Engine, confirm func(command, reason string) (bool, string), addDirs ...string) *workspaceAccess {
+func testAccess(engine *permissions.Engine, confirm func(_, command, reason string) (bool, string), addDirs ...string) *workspaceAccess {
 	return &workspaceAccess{
 		engine:  engine,
 		confirm: confirm,
@@ -49,7 +49,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	outside := canonicalizePath(t.TempDir())
 	path := filepath.Join(outside, "notes.txt")
 	acceptEdits := func() *permissions.Engine { return permissions.NewEngine(permissions.ModeAcceptEdits, nil) }
-	noPrompt := func(command, reason string) (bool, string) {
+	noPrompt := func(_, command, reason string) (bool, string) {
 		t.Errorf("unexpected prompt: %s | %s", command, reason)
 		return false, ""
 	}
@@ -64,7 +64,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 		e := permissions.NewEngine(permissions.ModeBypass, nil)
 		e.SetRemoteTurn(true)
 		prompts := 0
-		w := testAccess(e, func(string, string) (bool, string) {
+		w := testAccess(e, func(string, string, string) (bool, string) {
 			prompts++
 			return true, ""
 		}, outside)
@@ -105,7 +105,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	})
 	t.Run("confirm names the tool and path and allow-once grants nothing", func(t *testing.T) {
 		var got string
-		w := testAccess(acceptEdits(), func(command, reason string) (bool, string) {
+		w := testAccess(acceptEdits(), func(_, command, reason string) (bool, string) {
 			got = command + " | " + reason
 			return true, ""
 		})
@@ -152,7 +152,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	t.Run("a directory target prompts with a trailing separator and grants itself", func(t *testing.T) {
 		var got string
 		var w *workspaceAccess
-		w = testAccess(acceptEdits(), func(command, reason string) (bool, string) {
+		w = testAccess(acceptEdits(), func(_, command, reason string) (bool, string) {
 			got = command
 			if target, kind, ok := parseFileConfirm(command, reason); ok {
 				w.grant(kind, target)
@@ -201,7 +201,7 @@ func sharePrompt(t *testing.T, first, second func(w *workspaceAccess) (string, b
 	release := make(chan struct{})
 	var prompts atomic.Int32
 	var w *workspaceAccess
-	w = testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(command, reason string) (bool, string) {
+	w = testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_, command, reason string) (bool, string) {
 		prompts.Add(1)
 		started <- struct{}{}
 		<-release
@@ -317,7 +317,7 @@ func TestApprovePathsFromCommandNeverGrantsBash(t *testing.T) {
 	}
 	moved := filepath.Join(canonicalizePath(t.TempDir()), "m.txt")
 	bash, _ := a.currentTools().tool("Bash").(*BashTool)
-	bash.ConfirmDangerous = func(command, reason string) (bool, string) {
+	bash.ConfirmDangerous = func(_, command, reason string) (bool, string) {
 		a.ApprovePathsFromCommand(command, reason)
 		return false, ""
 	}
@@ -439,7 +439,7 @@ func TestAuthorizeProtectedLadder(t *testing.T) {
 		return authorized(w.authorizeProtected(t.Context(), "WriteFile", nil, target))
 	}
 	prompts := 0
-	count := func(string, string) (bool, string) {
+	count := func(string, string, string) (bool, string) {
 		prompts++
 		return true, ""
 	}

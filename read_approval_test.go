@@ -38,7 +38,7 @@ func TestReadApprovalCoalescesDirectoryAcrossTools(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var prompts atomic.Int32
-	confirm := func(command, reason string) (bool, string) {
+	confirm := func(_, command, reason string) (bool, string) {
 		prompts.Add(1)
 		started <- struct{}{}
 		<-release
@@ -91,7 +91,7 @@ func TestReadApprovalDenialWakesWaiters(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var prompts atomic.Int32
-	confirm := func(string, string) (bool, string) {
+	confirm := func(string, string, string) (bool, string) {
 		prompts.Add(1)
 		started <- struct{}{}
 		<-release
@@ -149,7 +149,7 @@ func TestReadApprovalCancellationWakesWaiters(t *testing.T) {
 	approved := newApprovedDirectories(nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	started := make(chan struct{}, 1)
-	confirm := func(string, string) (bool, string) {
+	confirm := func(string, string, string) (bool, string) {
 		started <- struct{}{}
 		<-ctx.Done()
 		return false, "interrupted by user"

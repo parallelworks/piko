@@ -1417,13 +1417,14 @@ func childModeCeiling(def AgentDef) permissions.Mode {
 }
 
 // subagentConfirmFunc asks the daemon out-of-band; a read-directory approval goes to the session root so siblings share it, while write approvals stay with the child.
-func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentRequest, child *Agent) func(command, reason string) (bool, string) {
-	confirm := func(command, reason string) (bool, string) {
+func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentRequest, child *Agent) ConfirmFunc {
+	confirm := func(tool, command, reason string) (bool, string) {
 		if a.uiSend == nil {
 			return false, "no interactive session to approve this command"
 		}
 		resp := make(chan ConfirmResult, 1)
 		delivered := a.uiSend(confirmRequestMsg{
+			Tool:    tool,
 			Command: command,
 			Reason:  reason,
 			Agent:   req.Description,

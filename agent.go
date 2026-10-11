@@ -143,8 +143,8 @@ type Agent struct {
 	onReasoning      func(string)
 	onToolStart      func(name string, args string)
 	onToolEnd        func(name, args, result string, isError bool)
-	confirmDangerous func(command, reason string) (allowed bool, feedback string)
-	turnConfirm      func(command, reason string) (allowed bool, feedback string)
+	confirmDangerous ConfirmFunc
+	turnConfirm      ConfirmFunc
 	subagentEmitMu   sync.Mutex
 	subagentEmit     func(AgentStreamEvent) bool // funnels subagent progress onto the active turn's channel, false = teardown dropped it; guarded (background children read it after the turn)
 	uiSend           func(any) bool              // out-of-band delivery to the hosting daemon; set once before any turn runs
@@ -293,7 +293,7 @@ type AgentConfig struct {
 	OnRetract        func(streamed string) bool // takes streamed text back off the surface; nil = cannot be taken back
 	OnToolStart      func(name string, args string)
 	OnToolEnd        func(name, args, result string, isError bool)
-	ConfirmDangerous func(command, reason string) (allowed bool, feedback string)
+	ConfirmDangerous ConfirmFunc
 	AskUser          AskUserFunc
 	SendToMain       func(message string) bool // gives a child the SendMessage tool targeting the root session; reports whether the message was accepted
 }
@@ -3204,7 +3204,7 @@ func (a *Agent) SetUISend(send func(any) bool) {
 
 // SetInteractiveCallbacks sets the confirmation and user-input callbacks.
 // These are set separately because they may reference the agent itself.
-func (a *Agent) SetInteractiveCallbacks(confirm func(command, reason string) (allowed bool, feedback string), ask AskUserFunc, approvePlan PlanApprovalFunc) {
+func (a *Agent) SetInteractiveCallbacks(confirm ConfirmFunc, ask AskUserFunc, approvePlan PlanApprovalFunc) {
 	a.confirmDangerous = confirm
 	a.askUser = ask
 	a.approvePlan = approvePlan
@@ -3279,12 +3279,12 @@ func (a *Agent) rebuildTools() {
 
 // confirm dispatches a permission request to the active streaming turn's
 // confirm path when one is installed, falling back to the direct callback.
-func (a *Agent) confirm(command, reason string) (bool, string) {
+func (a *Agent) confirm(tool, command, reason string) (bool, string) {
 	if a.turnConfirm != nil {
-		return a.turnConfirm(command, reason)
+		return a.turnConfirm(tool, command, reason)
 	}
 	if a.confirmDangerous != nil {
-		return a.confirmDangerous(command, reason)
+		return a.confirmDangerous(tool, command, reason)
 	}
 	return false, ""
 }
@@ -3953,6 +3953,7 @@ type ConfirmResult struct {
 
 // confirmRequestMsg asks the daemon to approve a command; a subagent's names itself in Session, Agent and Mode.
 type confirmRequestMsg struct {
+	Tool    string
 	Command string
 	Reason  string
 	Result  chan<- ConfirmResult
@@ -3963,11 +3964,11 @@ type confirmRequestMsg struct {
 }
 
 // turnConfirmFunc routes confirm requests through the turn channel with cancellation on both send and reply.
-func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx context.Context, command, reason string, r ConfirmResult)) func(command, reason string) (bool, string) {
-	return func(command, reason string) (bool, string) {
+func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx context.Context, command, reason string, r ConfirmResult)) ConfirmFunc {
+	return func(tool, command, reason string) (bool, string) {
 		resp := make(chan ConfirmResult, 1)
 		select {
-		case events <- confirmRequestMsg{Command: command, Reason: reason, Result: resp}:
+		case events <- confirmRequestMsg{Tool: tool, Command: command, Reason: reason, Result: resp}:
 		case <-ctx.Done():
 			return false, "interrupted by user"
 		}

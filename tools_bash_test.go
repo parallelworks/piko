@@ -39,7 +39,7 @@ func TestBashAcceptEditsPromptsForBenignCommand(t *testing.T) {
 	tool := &BashTool{
 		workspace: t.TempDir(),
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(command, reason string) (bool, string) {
+		ConfirmDangerous: func(_, command, reason string) (bool, string) {
 			prompted = true
 			return false, ""
 		},
@@ -58,7 +58,7 @@ func TestBashHookDenialNamesTheHook(t *testing.T) {
 		workspace: t.TempDir(),
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
 		hooks:     decisionHooks(t, "PermissionRequest", "deny"),
-		ConfirmDangerous: func(command, reason string) (bool, string) {
+		ConfirmDangerous: func(_, command, reason string) (bool, string) {
 			t.Errorf("the hook settled the prompt, yet the user was asked: %s", command)
 			return false, ""
 		},
@@ -76,7 +76,7 @@ func TestBashPlanModeTiers(t *testing.T) {
 		return &BashTool{
 			workspace: t.TempDir(),
 			engine:    permissions.NewEngine(permissions.ModePlan, nil),
-			ConfirmDangerous: func(command, reason string) (bool, string) {
+			ConfirmDangerous: func(_, command, reason string) (bool, string) {
 				*prompted = true
 				return false, ""
 			},
@@ -130,7 +130,7 @@ func TestBashBypassNeverPrompts(t *testing.T) {
 	tool := &BashTool{
 		workspace: t.TempDir(),
 		engine:    permissions.NewEngine(permissions.ModeBypass, nil),
-		ConfirmDangerous: func(command, reason string) (bool, string) {
+		ConfirmDangerous: func(_, command, reason string) (bool, string) {
 			prompted = true
 			return false, ""
 		},
@@ -158,7 +158,7 @@ func TestBashReadOnlyChildInheritsBypassPrompts(t *testing.T) {
 	tool := &BashTool{
 		workspace: t.TempDir(),
 		engine:    child,
-		ConfirmDangerous: func(command, reason string) (bool, string) {
+		ConfirmDangerous: func(_, command, reason string) (bool, string) {
 			prompted = true
 			return false, ""
 		},
@@ -196,7 +196,7 @@ func TestBashAcceptEditsChildStillPromptsUnderBypass(t *testing.T) {
 	tool := &BashTool{
 		workspace: t.TempDir(),
 		engine:    child,
-		ConfirmDangerous: func(command, reason string) (bool, string) {
+		ConfirmDangerous: func(_, command, reason string) (bool, string) {
 			prompted = true
 			return false, ""
 		},
@@ -216,7 +216,7 @@ func TestBashAcceptEditsAllowlistSkipsPrompt(t *testing.T) {
 	tool := &BashTool{
 		workspace: t.TempDir(),
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(echo:*)"})),
-		ConfirmDangerous: func(command, reason string) (bool, string) {
+		ConfirmDangerous: func(_, command, reason string) (bool, string) {
 			prompted = true
 			return false, ""
 		},
@@ -294,7 +294,7 @@ func TestRunShellCommandBoundsCapturedOutput(t *testing.T) {
 	}
 }
 
-func outsideWriteBash(t *testing.T, ws string, confirm func(command, reason string) (bool, string)) *BashTool {
+func outsideWriteBash(t *testing.T, ws string, confirm func(_, command, reason string) (bool, string)) *BashTool {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(ws, "src.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -332,7 +332,7 @@ func TestBashIgnoresAddDirForOutsideWrite(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, AddDirs: []string{outside}})
 	bash, _ := a.currentTools().tool("Bash").(*BashTool)
 	var prompts []string
-	bash.ConfirmDangerous = func(command, reason string) (bool, string) {
+	bash.ConfirmDangerous = func(_, command, reason string) (bool, string) {
 		prompts = append(prompts, reason)
 		return false, ""
 	}
@@ -347,7 +347,7 @@ func TestBashIgnoresAddDirForOutsideWrite(t *testing.T) {
 
 func TestBashOutsideWriteWithoutGrantPrompts(t *testing.T) {
 	var prompts []string
-	tool := outsideWriteBash(t, t.TempDir(), func(command, reason string) (bool, string) {
+	tool := outsideWriteBash(t, t.TempDir(), func(_, command, reason string) (bool, string) {
 		prompts = append(prompts, command+" | "+reason)
 		return false, "stay put"
 	})
@@ -366,7 +366,7 @@ func TestBashOutsideWriteWithoutGrantPrompts(t *testing.T) {
 // A plain allow approves one command only: the next outside write confirms again.
 func TestBashOutsideWritePromptsEveryTime(t *testing.T) {
 	prompts := 0
-	tool := outsideWriteBash(t, t.TempDir(), func(command, reason string) (bool, string) {
+	tool := outsideWriteBash(t, t.TempDir(), func(_, command, reason string) (bool, string) {
 		prompts++
 		return true, ""
 	})

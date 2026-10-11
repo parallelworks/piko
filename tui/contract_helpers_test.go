@@ -92,7 +92,13 @@ func waitingRequests(m FSModel) int {
 
 func requireConfirm(t *testing.T, m FSModel, command string) {
 	t.Helper()
-	if got := promptField(m, "Command"); got != command {
+	var got string
+	for _, field := range []string{"Command", "Code", "Path", "Call"} {
+		if got = promptField(m, field); got != "" {
+			break
+		}
+	}
+	if got != command {
 		t.Fatalf("permission prompt on screen is for %q, want %q; footer:\n%s", got, command, footerText(m))
 	}
 }

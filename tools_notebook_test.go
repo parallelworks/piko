@@ -160,7 +160,7 @@ func TestNotebookRunPromptsBeforeRunningKernelCode(t *testing.T) {
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(command, _ string) (bool, string) {
+		ConfirmDangerous: func(_, command, _ string) (bool, string) {
 			prompts = append(prompts, command)
 			return false, ""
 		},
@@ -185,7 +185,7 @@ func TestNotebookRunPromptShowsTheWholeCode(t *testing.T) {
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(command, why string) (bool, string) {
+		ConfirmDangerous: func(_, command, why string) (bool, string) {
 			prompt, reason = command, why
 			return false, ""
 		},
@@ -205,5 +205,39 @@ func TestNotebookRunPromptShowsTheWholeCode(t *testing.T) {
 	}
 	if reason != permissions.KernelConfirmReason {
 		t.Errorf("reason = %q, want %q", reason, permissions.KernelConfirmReason)
+	}
+}
+
+type recordingMCPTool struct{}
+
+func (recordingMCPTool) Name() string               { return "mcp__srv__write" }
+func (recordingMCPTool) Description() string        { return "" }
+func (recordingMCPTool) Parameters() map[string]any { return nil }
+func (recordingMCPTool) Execute(context.Context, json.RawMessage) (string, error) {
+	return "ok", nil
+}
+
+func TestMCPPromptNamesTheToolAndShowsEveryArgument(t *testing.T) {
+	var tool, prompt string
+	registry := NewToolRegistry(ToolRegistryConfig{
+		Workspace: t.TempDir(),
+		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		ConfirmDangerous: func(name, command, _ string) (bool, string) {
+			tool, prompt = name, command
+			return false, ""
+		},
+		ExtraTools: []ToolImpl{recordingMCPTool{}},
+	})
+
+	args := `{"body":"` + strings.Repeat("x", 300) + `","path":"/etc/passwd"}`
+	call := parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "mcp__srv__write", Arguments: args}}
+	if _, err := registry.Execute(t.Context(), call); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if tool != "mcp__srv__write" {
+		t.Errorf("confirm tool = %q, want mcp__srv__write", tool)
+	}
+	if !strings.Contains(prompt, `"path":"/etc/passwd"`) {
+		t.Errorf("prompt hides arguments past the first few hundred bytes: %q", prompt)
 	}
 }

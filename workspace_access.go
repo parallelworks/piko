@@ -49,7 +49,7 @@ func (k accessKind) verb() string {
 
 type workspaceAccess struct {
 	engine  *permissions.Engine
-	confirm func(command, reason string) (allowed bool, feedback string) // nil fails closed
+	confirm ConfirmFunc // nil fails closed
 	hooks   *hooks.Engine
 	notify  func(notices ...string)
 	// Children share the root's read set but own their write set, so none inherits the plan-directory write grant.
@@ -151,7 +151,7 @@ func (w *workspaceAccess) hookDecision(ctx context.Context, tool string, rawArgs
 
 func (w *workspaceAccess) prompt(tool, target, reason string) error {
 	notifyPermissionPrompt(w.hooks, tool, reason)
-	if allowed, feedback := w.confirm(tool+" "+target, reason); !allowed {
+	if allowed, feedback := w.confirm(tool, tool+" "+target, reason); !allowed {
 		return &rejection{feedback: feedback}
 	}
 	return nil

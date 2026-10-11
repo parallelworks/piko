@@ -62,8 +62,11 @@ func fetchMCPPromptCmd(ctx context.Context, agent AgentRunner, name, args string
 	}
 }
 
-// confirmToolLabel names the tool behind a confirm, which Bash, file and MCP tools all share.
-func confirmToolLabel(command, reason string) string {
+// confirmToolLabel names the tool behind a confirm, inferring it for a daemon that does not send one.
+func confirmToolLabel(tool, command, reason string) string {
+	if tool != "" {
+		return sanitizeLabel(tool)
+	}
 	if strings.HasPrefix(command, "mcp__") {
 		tool, _, _ := strings.Cut(command, " ")
 		return tool

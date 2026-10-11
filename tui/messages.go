@@ -291,6 +291,8 @@ type ConfirmResult struct {
 
 // ConfirmRequestMsg is sent when a dangerous command needs confirmation.
 type ConfirmRequestMsg struct {
+	// Tool is empty from a daemon that predates it; the dialog then infers it.
+	Tool    string
 	Command string
 	Reason  string
 	Result  chan<- ConfirmResult

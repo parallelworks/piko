@@ -86,7 +86,7 @@ func TestGrepOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 		}
 	})
 	t.Run("--add-dir searches silently", func(t *testing.T) {
-		noPrompt := func(command, _ string) (bool, string) {
+		noPrompt := func(_, command, _ string) (bool, string) {
 			t.Errorf("unexpected prompt: %s", command)
 			return false, ""
 		}
@@ -97,7 +97,7 @@ func TestGrepOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 	})
 	t.Run("a directory target prompts with a trailing separator and a file with its path", func(t *testing.T) {
 		var got []string
-		tool := &GrepTool{workspace: ws, access: testAccess(nil, func(command, _ string) (bool, string) {
+		tool := &GrepTool{workspace: ws, access: testAccess(nil, func(_, command, _ string) (bool, string) {
 			got = append(got, command)
 			return false, "no"
 		})}

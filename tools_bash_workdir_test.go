@@ -87,7 +87,7 @@ func TestBashWorkdirOutsideRequiresConfirmation(t *testing.T) {
 					t.Fatalf("outside workdir ran without confirmation: %q", out)
 				}
 				allow, prompts := false, 0
-				tool.ConfirmDangerous = func(command, reason string) (bool, string) {
+				tool.ConfirmDangerous = func(_, command, reason string) (bool, string) {
 					prompts++
 					if command != args.Command || !strings.Contains(reason, canonicalizePath(outside)) {
 						t.Errorf("confirmation omitted execution context: %q, %q", command, reason)

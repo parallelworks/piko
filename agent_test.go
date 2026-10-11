@@ -890,7 +890,7 @@ func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 	var allowed bool
 	go func() {
 		defer close(done)
-		allowed, _ = confirm("mkdir /tmp/x", "out-of-workspace")
+		allowed, _ = confirm("Bash", "mkdir /tmp/x", "out-of-workspace")
 	}()
 
 	req := (<-events).(confirmRequestMsg)
@@ -915,7 +915,7 @@ func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		confirm("go test ./... && git status && git diff --stat", permissions.ShellConfirmReason)
+		confirm("Bash", "go test ./... && git status && git diff --stat", permissions.ShellConfirmReason)
 	}()
 	req := (<-events).(confirmRequestMsg)
 	req.Result <- ConfirmResult{Allowed: true, AllowRules: []string{"Bash(go test *)", "Bash(git status:*)", "Bash(git diff *)"}}
@@ -959,7 +959,7 @@ func TestTurnConfirmDeniesWhenCancelledBeforeSend(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	confirm := turnConfirmFunc(ctx, make(chan any), ignoreAnswer) // unbuffered: send would block forever
-	if allowed, _ := confirm("ls", "shell command"); allowed {
+	if allowed, _ := confirm("Bash", "ls", "shell command"); allowed {
 		t.Error("cancelled context must deny")
 	}
 }
@@ -973,7 +973,7 @@ func TestTurnConfirmDeniesWhenCancelledAwaitingAnswer(t *testing.T) {
 		<-events // prompt delivered but never answered
 		cancel() // e.g. the user pressed Esc
 	}()
-	if allowed, _ := confirm("ls", "shell command"); allowed {
+	if allowed, _ := confirm("Bash", "ls", "shell command"); allowed {
 		t.Error("cancellation while awaiting an answer must deny")
 	}
 }
@@ -2629,7 +2629,7 @@ func TestSubagentConfirmSurvivesTaskCompletion(t *testing.T) {
 	}
 	// The forwarder must be armed on a live context, not the spawn turn's
 	// cancelled one, or it denies instantly before the UI reply can count.
-	allowed, feedback := child.confirmDangerous("rm -rf build", "shell")
+	allowed, feedback := child.confirmDangerous("Bash", "rm -rf build", "shell")
 	if !allowed {
 		t.Fatalf("post-task confirm denied (%q); switcher prompts to a retained child must still be approvable", feedback)
 	}
@@ -2759,7 +2759,7 @@ func TestOnlyTheRootIsOfferedAskUserQuestion(t *testing.T) {
 	defer srv.Close()
 	ws := t.TempDir()
 	parentId := NewSessionId()
-	deny := func(string, string) (bool, string) { return false, "" }
+	deny := func(string, string, string) (bool, string) { return false, "" }
 	ask := func(context.Context, string, string, bool, []serverapi.AskOption) (AskAnswer, error) {
 		return AskAnswer{}, nil
 	}

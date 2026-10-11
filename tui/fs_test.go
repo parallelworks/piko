@@ -829,22 +829,42 @@ func TestFSConfirmLabelsFileTools(t *testing.T) {
 	}
 	for _, c := range cases {
 		p := newConfirmPrompt(ConfirmRequestMsg{Command: c.command, Reason: c.reason}, "", &stubAgent{mode: "accept-edits"})
-		if got := confirmToolLabel(c.command, c.reason); got != c.tool {
+		if got := confirmToolLabel("", c.command, c.reason); got != c.tool {
 			t.Errorf("confirmToolLabel(%q, %q) = %q, want %q", c.command, c.reason, got, c.tool)
 		}
 		if got := p.rowLabel(confirmAllowDir); got != c.option {
 			t.Errorf("rowLabel(confirmAllowDir) for %q = %q, want %q", c.command, got, c.option)
 		}
 		body := ansi.Strip(p.view(80, 22))
-		if !strings.Contains(body, "Command       "+c.shown+"\n") {
-			t.Errorf("view for %q does not show the command as %q:\n%s", c.command, c.shown, body)
+		if !strings.Contains(body, "Path          "+c.shown+"\n") {
+			t.Errorf("view for %q does not show the path as %q:\n%s", c.command, c.shown, body)
 		}
 	}
 }
 
 func TestFSConfirmLabelsNotebookRun(t *testing.T) {
-	if got := confirmToolLabel("print(1)", permissions.KernelConfirmReason); got != "NotebookRun" {
+	if got := confirmToolLabel("", "print(1)", permissions.KernelConfirmReason); got != "NotebookRun" {
 		t.Errorf("confirmToolLabel(kernel code) = %q, want NotebookRun", got)
+	}
+}
+
+// A hook can force a prompt for any tool, so the dialog names the tool the request
+// carries instead of guessing Bash from the command text.
+func TestFSConfirmNamesTheRequestedTool(t *testing.T) {
+	cases := []struct{ tool, command, field, allow, deny string }{
+		{"Bash", "go test ./...", "Command", "Yes, allow this command", "No, deny this command"},
+		{"NotebookRun", "df.describe()", "Code", "Yes, run this code", "No, don't run this code"},
+		{"mcp__github__create_issue", `mcp__github__create_issue {"title":"x"}`, "Call", "Yes, allow this call", "No, deny this call"},
+		{"WebFetch", `WebFetch {"url":"https://example.com"}`, "Call", "Yes, allow this call", "No, deny this call"},
+	}
+	for _, c := range cases {
+		p := newConfirmPrompt(ConfirmRequestMsg{Tool: c.tool, Command: c.command, Reason: "requested by PreToolUse hook"}, "", &stubAgent{mode: "accept-edits"})
+		body := ansi.Strip(p.view(100, 22))
+		for _, want := range []string{"Tool          " + c.tool + "\n", fmt.Sprintf("%-14s", c.field) + c.command + "\n", c.allow, c.deny} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s prompt lacks %q:\n%s", c.tool, want, body)
+			}
+		}
 	}
 }
 
@@ -6123,7 +6143,7 @@ func TestFSTurnDoneKeepsOutOfBandConfirmOpen(t *testing.T) {
 
 	next, _ = m.Update(agentTurnDoneMsg{Content: "launched both", Session: rootSessionID})
 	m = next.(FSModel)
-	if promptField(m, "Command") != "/tmp/x.txt" {
+	if promptField(m, "Path") != "/tmp/x.txt" {
 		t.Fatalf("root turn-done tore down the child's dialog; footer:\n%s", footerText(m))
 	}
 	select {
@@ -6159,7 +6179,7 @@ func TestFSTurnErrorKeepsOutOfBandConfirmOpen(t *testing.T) {
 
 	next, _ = m.Update(agentErrorMsg{Err: errors.New("stream cut"), Session: rootSessionID})
 	m = next.(FSModel)
-	if promptField(m, "Command") != "/tmp/x.txt" {
+	if promptField(m, "Path") != "/tmp/x.txt" {
 		t.Fatalf("root turn error tore down the child's dialog; footer:\n%s", footerText(m))
 	}
 	select {

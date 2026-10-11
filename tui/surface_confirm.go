@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -48,6 +49,7 @@ type confirmPrompt struct {
 	modes    modeSource // the asking session's mode, when the request carries none
 	command  string
 	reason   string
+	tool     string
 	picker   picker
 	feedback typedRow
 	// ruleRow is fixed when the prompt opens so a resize cannot shift the row set under the cursor.
@@ -75,6 +77,7 @@ func newConfirmPrompt(req ConfirmRequestMsg, away string, modes modeSource) *con
 		modes:    modes,
 		command:  sanitizePanelText(req.Command),
 		reason:   sanitizePanelText(req.Reason),
+		tool:     confirmToolLabel(req.Tool, req.Command, req.Reason),
 		feedback: newTypedRow("", "No, and provide feedback to the agent"),
 	}
 	seed := confirmRuleSeed(req.Command, req.Reason)
@@ -220,7 +223,7 @@ func (c *confirmPrompt) view(width, maxHeight int) string {
 		command = target
 	}
 	var head strings.Builder
-	head.WriteString(dimStyle.Render("  Tool          ") + confirmToolLabel(c.command, c.reason) + "\n")
+	head.WriteString(dimStyle.Render("  Tool          ") + c.tool + "\n")
 	if c.agent != "" {
 		head.WriteString(dimStyle.Render("  Agent         ") + sanitizeLabel(c.agent) + "\n")
 	}
@@ -262,7 +265,8 @@ func (c *confirmPrompt) view(width, maxHeight int) string {
 	rows := confirmChromeLines + strings.Count(head.String(), "\n") + strings.Count(tail.String(), "\n")
 	shown := clampLines(wrapPanelText(sanitizePanelText(command), width, confirmLabelWidth), max(maxHeight-rows, 2))
 
-	body := head.String() + dimStyle.Render("  Command       ") + shown + "\n" + tail.String()
+	field, _, _ := c.subject()
+	body := head.String() + dimStyle.Render(fmt.Sprintf("  %-*s", confirmLabelWidth-2, field)) + shown + "\n" + tail.String()
 	return strings.TrimSuffix(panelView(confirmTitle, body, hint, width), "\n")
 }
 
@@ -288,10 +292,24 @@ func (c *confirmPrompt) onRuleRow() bool {
 	return c.rows()[c.picker.cursor] == confirmAllowRules
 }
 
+// subject is what the prompt calls the thing it approves: its field label and the allow and deny rows.
+func (c *confirmPrompt) subject() (field, allow, deny string) {
+	switch _, _, file := serverapi.SplitFileConfirm(c.command, c.reason); {
+	case c.tool == "Bash":
+		return "Command", "Yes, allow this command", "No, deny this command"
+	case c.tool == "NotebookRun":
+		return "Code", "Yes, run this code", "No, don't run this code"
+	case file:
+		return "Path", "Yes, allow this once", "No, deny"
+	}
+	return "Call", "Yes, allow this call", "No, deny this call"
+}
+
 func (c *confirmPrompt) rowLabel(row confirmRow) string {
 	switch row {
 	case confirmAllow:
-		return "Yes, allow this command"
+		_, allow, _ := c.subject()
+		return allow
 	case confirmAllowDir:
 		_, path, _ := serverapi.SplitFileConfirm(c.command, c.reason)
 		root, subtree := serverapi.GrantRoot(sanitizeLabel(path))
@@ -302,7 +320,8 @@ func (c *confirmPrompt) rowLabel(row confirmRow) string {
 	case confirmAllowRules:
 		return confirmRuleLead + c.rules.Value()
 	case confirmDeny:
-		return "No, deny this command"
+		_, _, deny := c.subject()
+		return deny
 	}
 	return ""
 }

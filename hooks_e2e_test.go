@@ -291,7 +291,7 @@ func TestHooksPreToolUseAllowSkipsConfirm(t *testing.T) {
 
 	// In accept-edits mode a shell command normally prompts; the hook allow
 	// must skip the prompt entirely.
-	env.agent.SetInteractiveCallbacks(func(command, reason string) (bool, string) {
+	env.agent.SetInteractiveCallbacks(func(_, command, reason string) (bool, string) {
 		t.Errorf("confirm prompt shown despite hook allow: %s (%s)", command, reason)
 		return false, ""
 	}, nil, nil)
@@ -605,5 +605,27 @@ func TestHooksReviewIsSafeAcrossRequests(t *testing.T) {
 	wg.Wait()
 	if msg, err := handleHooksTrust(env.agent); err != nil || !strings.Contains(msg, "trusted") {
 		t.Fatalf("trust after the concurrent reviews failed: %q %v", msg, err)
+	}
+}
+
+func TestHooksPreToolUseAskShowsTheBashCommand(t *testing.T) {
+	env := scriptedEnv(t, permissions.ModeBypass,
+		`echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask"}}'`,
+		`{"PreToolUse":[{"matcher":"Bash","hooks":[{"command":"SCRIPT"}]}]}`,
+		sseBashCall("touch asked-file"),
+		sseText("done"))
+
+	var tool, command string
+	env.agent.SetInteractiveCallbacks(func(name, c, _ string) (bool, string) {
+		tool, command = name, c
+		return false, ""
+	}, nil, nil)
+	env.agent.AttachHooks(env.agent.hooks)
+
+	if _, err := env.agent.RunTurn(t.Context(), "make the file"); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+	if tool != "Bash" || command != "touch asked-file" {
+		t.Errorf("prompt = (%q, %q), want (Bash, the command itself)", tool, command)
 	}
 }
