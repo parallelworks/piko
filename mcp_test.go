@@ -4,13 +4,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 func TestMCPServersAndHandler(t *testing.T) {
 	a := &Agent{
-		mcpStatus: map[string]*tui.MCPServerInfo{
-			"alpha": {Name: "alpha", Connected: true, Tools: []tui.MCPToolInfo{
+		mcpStatus: map[string]*serverapi.MCPServer{
+			"alpha": {Name: "alpha", Connected: true, Tools: []serverapi.MCPTool{
 				{Name: "do_x", FullName: "mcp__alpha__do_x", Description: "does x"},
 			}},
 			"beta":  {Name: "beta", Err: "dial failed"},

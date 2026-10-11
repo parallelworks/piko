@@ -13,7 +13,8 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -147,10 +148,6 @@ func mainAuthoredPrompt(marker string, req SubagentRequest) string {
 	return marker + "\n" + req.Prompt
 }
 
-// autoAgentPalette is the display palette auto-assigned to children whose
-// definition declares no color; sourced from the tui so every entry renders.
-var autoAgentPalette = tui.AgentColorNames
-
 // agentColorOrAuto keeps a definition's declared color and otherwise derives a
 // stable palette color from the task id, so every child gets a distinguishable
 // dot and a revived child keeps the color it had.
@@ -167,7 +164,8 @@ func agentColorOrAuto(defColor, id string) string {
 			n += int(r)
 		}
 	}
-	return autoAgentPalette[(n-1+len(autoAgentPalette))%len(autoAgentPalette)]
+	palette := serverapi.AgentColorNames
+	return palette[(n-1+len(palette))%len(palette)]
 }
 
 // subagentOutcome is a finished background task's result — or a running
@@ -181,12 +179,7 @@ type subagentOutcome struct {
 	shellExit   *int
 }
 
-// queueSubagentResult queues an outcome for the current conversation. Detached
-// spawns and interim messages pass their own spawn epoch to queueSubagentOutcome
-// instead, so a child of an abandoned conversation is dropped.
-func (a *Agent) queueSubagentResult(r subagentOutcome) bool {
-	return a.queueSubagentOutcome(r, a.currentSubagentEpoch())
-}
+type subagentWorkQueuedMsg struct{}
 
 // queueSubagentOutcome holds a child's outcome (a background completion, a
 // validation error, or an interim message) for the model's next request
@@ -204,12 +197,12 @@ func (a *Agent) queueSubagentOutcome(r subagentOutcome, epoch int) bool {
 	a.pendingResults = append(a.pendingResults, r)
 	uiSend := a.uiSend
 	a.subagentsMu.Unlock()
-	// Nudge the TUI so an idle session can continue on this result instead of
+	// Nudge the daemon so an idle session can continue on this result instead of
 	// waiting for the user's next message. A cancellation is the user stopping
 	// work — never wake the session over it; the outcome still delivers at the
 	// next real turn.
 	if uiSend != nil && !errors.Is(r.err, context.Canceled) {
-		uiSend(tui.SubagentWorkQueuedMsg{})
+		uiSend(subagentWorkQueuedMsg{})
 	}
 	return true
 }
@@ -293,7 +286,7 @@ func sanitizeNoticeField(s string) string {
 	s = strings.ReplaceAll(s, "[", `\[`)
 	s = strings.ReplaceAll(s, "]", `\]`)
 	s = scanHarnessTag.ReplaceAllString(s, `<$1\$2`)
-	return tui.Clip(s, 200)
+	return textutil.Clip(s, 200)
 }
 
 // previewLine reduces a delivered report to its first non-empty line, clipped
@@ -301,7 +294,7 @@ func sanitizeNoticeField(s string) string {
 func previewLine(text string) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		if s := strings.TrimSpace(line); s != "" {
-			return tui.Clip(s, 70)
+			return textutil.Clip(s, 70)
 		}
 	}
 	return ""
@@ -939,7 +932,7 @@ func subagentFailureReason(err error, timeout time.Duration) string {
 		}
 		return "timed out"
 	}
-	return tui.Clip(strings.Join(strings.Fields(err.Error()), " "), 160)
+	return textutil.Clip(strings.Join(strings.Fields(err.Error()), " "), 160)
 }
 
 func (a *Agent) replaceSubagentCancel(id string, cancel context.CancelFunc) {
@@ -1423,18 +1416,14 @@ func childModeCeiling(def AgentDef) permissions.Mode {
 	return permissions.ModeReadOnly
 }
 
-// subagentConfirmFunc builds a child's permission-confirm callback: the request
-// is delivered out-of-band to the TUI (naming the child and its session) and the
-// reply's read-directory approval is applied to the session root so sibling
-// agents honor the session-wide grant. Write approvals remain local to the
-// requesting child. Without a TUI (one-shot mode) it fails closed.
+// subagentConfirmFunc asks the daemon out-of-band; a read-directory approval goes to the session root so siblings share it, while write approvals stay with the child.
 func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentRequest, child *Agent) func(command, reason string) (bool, string) {
 	confirm := func(command, reason string) (bool, string) {
 		if a.uiSend == nil {
 			return false, "no interactive session to approve this command"
 		}
-		resp := make(chan tui.ConfirmResult, 1)
-		delivered := a.uiSend(tui.ConfirmRequestMsg{
+		resp := make(chan ConfirmResult, 1)
+		delivered := a.uiSend(confirmRequestMsg{
 			Command: command,
 			Reason:  reason,
 			Agent:   req.Description,
@@ -1539,15 +1528,15 @@ func (a *Agent) subagentById(id string) *Agent {
 }
 
 // Subagents lists the session root's live children in spawn order.
-func (a *Agent) Subagents() []tui.SubagentInfo {
+func (a *Agent) Subagents() []serverapi.Subagent {
 	root := a.subagentRoot()
 	root.subagentsMu.Lock()
 	defer root.subagentsMu.Unlock()
 	ids := slices.SortedFunc(maps.Keys(root.subagents), compareTaskIds)
-	out := make([]tui.SubagentInfo, 0, len(ids))
+	out := make([]serverapi.Subagent, 0, len(ids))
 	for _, id := range ids {
 		child := root.subagents[id]
-		info := tui.SubagentInfo{ID: id, Description: id, Color: child.agentColor}
+		info := serverapi.Subagent{ID: id, Description: id, Color: child.agentColor, Model: child.Model()}
 		if s := child.session; s != nil {
 			if s.Description != "" {
 				info.Description = s.Description
@@ -1667,10 +1656,7 @@ func (a *Agent) reapCleanSubagentWorktrees(ctx context.Context) {
 // unwind before reaping worktrees, so a wedged child can't hang process exit.
 const subagentReapWait = 5 * time.Second
 
-// emitSubagent forwards a subagent progress event onto the active turn's event
-// channel when one is streaming; a background child running after the turn
-// ended — or whose send lost to the turn's teardown — delivers out-of-band to
-// the TUI instead.
+// emitSubagent uses the streaming turn's channel, or the daemon out-of-band once the turn ended or its teardown won the send.
 func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 	// The lock is held across the call so the turn goroutine can clear the
 	// hook under it before closing its channel (no send-on-closed). Holding
@@ -1687,7 +1673,7 @@ func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 		a.subagentEmitMu.Unlock()
 	}
 	if a.uiSend != nil {
-		a.uiSend(tui.SubagentEventMsg{
+		a.uiSend(subagentEventMsg{
 			Type:        ev.Type,
 			ID:          ev.ID,
 			Description: ev.Name,
@@ -1702,8 +1688,20 @@ func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 	}
 }
 
-// hasSubagentEventSurface reports whether an event this agent emits would reach
-// a renderer: the active streaming turn's channel, or the TUI out-of-band.
+type subagentEventMsg struct {
+	Type        string
+	ID          string
+	Description string
+	Action      string
+	Summary     string
+	IsError     bool
+	Background  bool
+	Color       string
+	Interim     bool
+	AgentType   string
+}
+
+// hasSubagentEventSurface reports whether a streaming turn or the daemon would take an event this agent emits.
 func (a *Agent) hasSubagentEventSurface() bool {
 	a.subagentEmitMu.Lock()
 	defer a.subagentEmitMu.Unlock()

@@ -133,7 +133,7 @@ func TestForkCopiesSubagentTranscripts(t *testing.T) {
 	if err := SaveSession(&Session{Id: childId, Model: "m", Workspace: "/w", CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(childId, parallelworks.ChatMessage{Role: "user", Content: "child work"}, false); err != nil {
+	if err := AppendMessageAs(childId, parallelworks.ChatMessage{Role: "user", Content: "child work"}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -442,7 +442,7 @@ func TestEnsureLiveKeepsSavedWorkspace(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: ws, CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -640,7 +640,7 @@ func TestReadoptionAfterEvictionKeepsEffortAndAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A transcript is needed for re-adoption; the session writes one lazily.
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	settings.SaveCodeAllocation("some-other-budget")
@@ -673,7 +673,7 @@ func TestIdleSweepDeletesASessionNobodyUsed(t *testing.T) {
 		return id
 	}
 	untouched, messaged, named, pinned := create(), create(), create(), create()
-	if err := appendMessage(messaged, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(messaged, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.get(named).agent.RenameSession("keep"); err != nil {
@@ -703,7 +703,7 @@ func TestRemoteReadoptionOfAnEvictedBypassSessionIsRefused(t *testing.T) {
 	}, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -834,7 +834,7 @@ func TestMessageRacingEvictionReadopts(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hello"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hello"}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1006,7 +1006,7 @@ func TestResumeHonorsRequestedModel(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "saved:p/m", Workspace: ws, CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1041,7 +1041,7 @@ func TestResumeWithRequestedModelKeepsOneSystemPrompt(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "saved:p/m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1074,7 +1074,7 @@ func TestReadoptionAfterEvictionKeepsMode(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: ws, CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	settings.SaveCodePermissionMode("accept-edits")
@@ -1111,7 +1111,7 @@ func TestRefusedAdoptionKeepsRememberedMode(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: ws, CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	settings.SaveCodePermissionMode("bypass-permissions")
@@ -1198,7 +1198,7 @@ func TestCreateSessionRequiresWorkspace(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "o:p/m", CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ensureLive(id, "", false); !errors.Is(err, errInvalidRequest) {
@@ -1316,7 +1316,7 @@ func TestSubagentCompletionWakesIdleSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ls.agent.queueSubagentResult(subagentOutcome{id: "task-1", description: "build", content: "done"})
+	ls.agent.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "build", content: "done"}, ls.agent.currentSubagentEpoch())
 
 	testwait.Within(t, 15*time.Second, "a background subagent completion to start a continuation turn", func() bool {
 		ls.mu.Lock()
@@ -1361,7 +1361,7 @@ func TestConcurrentCreateBuildsOneSession(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: t.TempDir(), CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "adopt me"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "adopt me"}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1407,7 +1407,7 @@ func TestRemoteDeleteOfEvictedAboveCeilingSessionIsRefused(t *testing.T) {
 	}, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
@@ -1469,7 +1469,7 @@ func TestReadoptionAfterPanicDropKeepsMode(t *testing.T) {
 	}, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	victim := s.get(id)
@@ -1648,7 +1648,7 @@ func TestMessageAdoptsWorkspacelessSessionWithSuppliedWorkspace(t *testing.T) {
 	if err := SaveSession(&Session{Id: id, Model: "o:p/m", CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1911,7 +1911,7 @@ func TestRemoteShellInjectingSkillRefused(t *testing.T) {
 	ws := t.TempDir()
 	writeSkill(t, filepath.Join(ws, ".agents", "skills"), "deploy",
 		"---\nname: deploy\ndescription: deploy\nallowed-tools: Bash(git status:*)\n---\nEnv: !`git status`")
-	skill := LoadSkills(ws)["deploy"]
+	skill := loadSkills(ws)["deploy"]
 	agent := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, Skills: map[string]Skill{"deploy": skill}})
 	ls := &liveSession{
 		id:        NewSessionId(),

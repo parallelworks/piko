@@ -14,18 +14,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 const maxCheckpoints = 100
-
-type RewindMode string
-
-const (
-	RewindCodeAndConversation RewindMode = "code_and_conversation"
-	RewindConversation        RewindMode = "conversation"
-	RewindCode                RewindMode = "code"
-)
 
 type rewindCheckpoint struct {
 	ID         string
@@ -314,7 +307,7 @@ func (s *checkpointStore) restoreFiles(checkpoints []sessionCheckpoint, start in
 	return restored, nil
 }
 
-func (s *checkpointStore) rewind(id string, mode RewindMode, messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {
+func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {
 	if s == nil {
 		return nil, nil, "", 0, errors.New("this session has no checkpoints")
 	}
@@ -326,13 +319,13 @@ func (s *checkpointStore) rewind(id string, mode RewindMode, messages []parallel
 	}
 	cp := checkpoints[idx]
 	restored := 0
-	if mode == RewindCode || mode == RewindCodeAndConversation {
+	if mode == serverapi.RewindCode || mode == serverapi.RewindCodeAndConversation {
 		restored, err = s.restoreFiles(checkpoints, idx)
 		if err != nil {
 			return nil, nil, "", restored, err
 		}
 	}
-	if mode == RewindConversation || mode == RewindCodeAndConversation {
+	if mode == serverapi.RewindConversation || mode == serverapi.RewindCodeAndConversation {
 		if cp.MessageCount < 0 || cp.MessageCount > len(messages) {
 			return nil, nil, "", restored, errors.New("checkpoint conversation is no longer available")
 		}

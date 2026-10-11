@@ -17,7 +17,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -534,7 +534,7 @@ func TestHookStatusBrowserSnapshot(t *testing.T) {
 	if len(status.Events) != len(hooks.Specs) {
 		t.Fatalf("expected all %d registry events, got %d", len(hooks.Specs), len(status.Events))
 	}
-	byName := map[string]tui.HookEventInfo{}
+	byName := map[string]serverapi.HookEvent{}
 	for i, e := range status.Events {
 		if e.Name != string(hooks.Specs[i].Name) {
 			t.Fatalf("event %d out of registry order: got %s want %s", i, e.Name, hooks.Specs[i].Name)
@@ -582,10 +582,28 @@ func TestHookStatusBrowserSnapshot(t *testing.T) {
 	if !foundEdited {
 		t.Fatal("edited hook missing from browser snapshot")
 	}
-	if want := projectHooksFingerprint(LoadHookLayers(env.ws)); env.agent.reviewedHooksFp != want {
-		t.Fatalf("browser must record the reviewed fingerprint: got %q want %q", env.agent.reviewedHooksFp, want)
+	if !env.agent.reviewedHooks(projectHooksFingerprint(LoadHookLayers(env.ws))) {
+		t.Fatal("browser must record the reviewed fingerprint")
 	}
 	if msg, err := handleHooksTrust(env.agent); err != nil || !strings.Contains(msg, "trusted") {
 		t.Fatalf("trust after browser review failed: %q %v", msg, err)
+	}
+}
+
+// The /hooks route and the /hooks command answer separate requests, and both record what they showed.
+func TestHooksReviewIsSafeAcrossRequests(t *testing.T) {
+	env := newHookTestEnv(t, permissions.ModeAcceptEdits, `{"Stop":[{"hooks":[{"command":"echo c"}]}]}`, sseText("ok"))
+	edited := `{"hooks":{"Stop":[{"hooks":[{"command":"echo edited"}]}]}}`
+	if err := os.WriteFile(filepath.Join(env.ws, ".agents", "settings.json"), []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() { env.agent.HookStatus() })
+		wg.Go(func() { _, _ = handleHooks(t.Context(), env.agent, "") })
+	}
+	wg.Wait()
+	if msg, err := handleHooksTrust(env.agent); err != nil || !strings.Contains(msg, "trusted") {
+		t.Fatalf("trust after the concurrent reviews failed: %q %v", msg, err)
 	}
 }

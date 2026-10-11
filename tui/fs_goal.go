@@ -9,14 +9,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// GoalStatus is the session's /goal state as the marker above the composer reads it.
-type GoalStatus struct {
-	Active   bool
-	Paused   bool
-	Checking bool // an evaluation is in flight session-side
-	Elapsed  time.Duration
-}
-
 type goalCommandResultMsg struct {
 	args   string
 	output string
@@ -125,7 +117,8 @@ func (m FSModel) goalIndicator() (string, lipgloss.Style) {
 	case status.Paused:
 		return "◎ /goal paused", dimStyle
 	case status.Active:
-		return "◎ /goal active (" + status.Elapsed.Truncate(time.Second).String() + ")", goalStyle
+		elapsed := time.Duration(status.ElapsedMs) * time.Millisecond
+		return "◎ /goal active (" + elapsed.Truncate(time.Second).String() + ")", goalStyle
 	}
 	return "", dimStyle
 }

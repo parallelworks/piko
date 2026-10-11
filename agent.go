@@ -28,7 +28,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/apierror"
 	"github.com/parallelworks/core/internal/auth"
@@ -122,15 +121,15 @@ type Agent struct {
 	// kept so /skills reload re-scans commands and skills under the same approval.
 	defsWorkspace string
 
-	mcpManager     *mcpclient.Manager            // nil when no MCP servers are configured
-	mcpMu          sync.Mutex                    // guards mcpTools, mcpPrompts, mcpStatus, and the tools-registry swap
-	mcpTools       []ToolImpl                    // tools discovered from MCP servers, reused across registry rebuilds
-	mcpPrompts     map[string][]mcpclient.Prompt // prompts discovered from MCP servers, invocable as slash commands
-	mcpStatus      map[string]*tui.MCPServerInfo // per-server connection state for /mcp
-	mcpGen         map[string]int                // per-server action counter; a stale reconnect won't override a newer action
-	mcpConnMu      map[string]*sync.Mutex        // per-server dial+apply lock (guarded by mcpMu); a stale path can only close its own session
-	mcpInitDone    chan struct{}                 // closed when the initial MCP connect round finishes; nil when no servers
-	mcpReadyOnce   sync.Once                     // guards closing mcpInitDone exactly once
+	mcpManager     *mcpclient.Manager              // nil when no MCP servers are configured
+	mcpMu          sync.Mutex                      // guards mcpTools, mcpPrompts, mcpStatus, and the tools-registry swap
+	mcpTools       []ToolImpl                      // tools discovered from MCP servers, reused across registry rebuilds
+	mcpPrompts     map[string][]mcpclient.Prompt   // prompts discovered from MCP servers, invocable as slash commands
+	mcpStatus      map[string]*serverapi.MCPServer // per-server connection state for /mcp
+	mcpGen         map[string]int                  // per-server action counter; a stale reconnect won't override a newer action
+	mcpConnMu      map[string]*sync.Mutex          // per-server dial+apply lock (guarded by mcpMu); a stale path can only close its own session
+	mcpInitDone    chan struct{}                   // closed when the initial MCP connect round finishes; nil when no servers
+	mcpReadyOnce   sync.Once                       // guards closing mcpInitDone exactly once
 	mcpConnectOnce sync.Once
 
 	fileListMu sync.Mutex
@@ -148,7 +147,7 @@ type Agent struct {
 	turnConfirm      func(command, reason string) (allowed bool, feedback string)
 	subagentEmitMu   sync.Mutex
 	subagentEmit     func(AgentStreamEvent) bool // funnels subagent progress onto the active turn's channel, false = teardown dropped it; guarded (background children read it after the turn)
-	uiSend           func(any) bool              // out-of-band delivery to the TUI (prog.Send); set once before any turn runs
+	uiSend           func(any) bool              // out-of-band delivery to the hosting daemon; set once before any turn runs
 	askUser          AskUserFunc
 	approvePlan      PlanApprovalFunc
 
@@ -399,9 +398,9 @@ func NewAgent(cfg AgentConfig) *Agent {
 		a.mcpGen = make(map[string]int, len(cfg.MCPServers))
 		a.mcpConnMu = make(map[string]*sync.Mutex, len(cfg.MCPServers))
 		a.mcpPrompts = make(map[string][]mcpclient.Prompt, len(cfg.MCPServers))
-		a.mcpStatus = make(map[string]*tui.MCPServerInfo, len(cfg.MCPServers))
+		a.mcpStatus = make(map[string]*serverapi.MCPServer, len(cfg.MCPServers))
 		for name, sc := range cfg.MCPServers {
-			a.mcpStatus[name] = &tui.MCPServerInfo{
+			a.mcpStatus[name] = &serverapi.MCPServer{
 				Name:       name,
 				Transport:  sc.EffectiveType(),
 				Command:    sc.Command,
@@ -581,14 +580,14 @@ func (a *Agent) connectServerGuarded(ctx context.Context, name string, gen int, 
 }
 
 // MCPServers returns the state of every configured MCP server, sorted by name, for the /mcp browser.
-func (a *Agent) MCPServers() []tui.MCPServerInfo {
+func (a *Agent) MCPServers() []serverapi.MCPServer {
 	a.mcpMu.Lock()
 	defer a.mcpMu.Unlock()
-	out := make([]tui.MCPServerInfo, 0, len(a.mcpStatus))
+	out := make([]serverapi.MCPServer, 0, len(a.mcpStatus))
 	for _, s := range a.mcpStatus {
 		out = append(out, *s)
 	}
-	slices.SortFunc(out, func(a, b tui.MCPServerInfo) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(out, func(a, b serverapi.MCPServer) int { return strings.Compare(a.Name, b.Name) })
 	return out
 }
 
@@ -596,7 +595,7 @@ func (a *Agent) MCPServers() []tui.MCPServerInfo {
 func (a *Agent) applyMCPResultLocked(name string, r mcpclient.ServerResult) {
 	info := a.mcpStatus[name]
 	if info == nil {
-		info = &tui.MCPServerInfo{Name: name}
+		info = &serverapi.MCPServer{Name: name}
 		a.mcpStatus[name] = info
 	}
 	info.Connecting = false
@@ -617,27 +616,27 @@ func (a *Agent) applyMCPResultLocked(name string, r mcpclient.ServerResult) {
 		a.tools.RemoveTools(stale)
 
 		impls := make([]ToolImpl, len(r.Tools))
-		infos := make([]tui.MCPToolInfo, len(r.Tools))
+		infos := make([]serverapi.MCPTool, len(r.Tools))
 		for i, t := range r.Tools {
 			impls[i] = t
 			full := t.Name()
-			infos[i] = tui.MCPToolInfo{
+			infos[i] = serverapi.MCPTool{
 				Name:        strings.TrimPrefix(full, "mcp__"+name+"__"),
 				FullName:    full,
 				Description: t.Description(),
-				Parameters:  t.Parameters(),
+				Parameters:  marshalToolParameters(t.Parameters()),
 			}
 		}
 		a.mcpTools = append(a.mcpTools, impls...)
 		a.tools.AddTools(impls)
 		a.mcpPrompts[name] = r.Prompts
-		pinfos := make([]tui.MCPPromptInfo, len(r.Prompts))
+		pinfos := make([]serverapi.MCPPrompt, len(r.Prompts))
 		for i, p := range r.Prompts {
 			args := make([]string, len(p.Arguments))
 			for j, arg := range p.Arguments {
 				args[j] = arg.Name
 			}
-			pinfos[i] = tui.MCPPromptInfo{
+			pinfos[i] = serverapi.MCPPrompt{
 				Name:        p.Name,
 				FullName:    "mcp__" + name + "__" + p.Name,
 				Description: p.Description,
@@ -649,6 +648,18 @@ func (a *Agent) applyMCPResultLocked(name string, r mcpclient.ServerResult) {
 		delete(a.mcpPrompts, name)
 		info.Connected, info.Err, info.Tools, info.Prompts = false, r.Err.Error(), nil, nil
 	}
+}
+
+// marshalToolParameters pre-serializes an MCP tool's JSON-Schema, which the wire carries opaquely.
+func marshalToolParameters(params map[string]any) string {
+	if len(params) == 0 {
+		return ""
+	}
+	data, err := json.Marshal(params)
+	if err != nil {
+		return ""
+	}
+	return string(data)
 }
 
 // nextMCPGen bumps and returns a server's action generation, superseding any in-flight action.
@@ -1595,7 +1606,7 @@ func withLimitSummaryInstruction(messages []parallelworks.ChatMessage) []paralle
 	return append([]parallelworks.ChatMessage{{Role: "system", Content: limitSummaryInstruction}}, messages...)
 }
 
-func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter, images []tui.ImageAttachment) (string, error) {
+func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter, images []ImageAttachment) (string, error) {
 	defer a.engine.ResetSkillAllowedTools()
 	a.wake() // a resumed hibernated child needs its conversation back first
 	if a.parentRoot != nil {
@@ -1982,7 +1993,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 // parallel batch joins.
 type toolCallOutcome struct {
 	text            string
-	images          []tui.ImageAttachment
+	images          []ImageAttachment
 	skillActivation *SessionSkillActivation
 	isError         bool
 	endTurn         bool
@@ -2353,7 +2364,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	return summary, true, nil
 }
 
-func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...tui.ImageAttachment) (string, error) {
+func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...ImageAttachment) (string, error) {
 	return a.runTurn(ctx, userPrompt, turnEmitter{
 		onChunk:     a.onContent,
 		onReasoning: a.onReasoning,
@@ -2808,9 +2819,9 @@ func (a *Agent) SetRemoteControl(enabled bool) {
 	a.remoteLink.nudge(enabled)
 }
 
-func (a *Agent) RemoteControlStatus() tui.RemoteControlStatus {
+func (a *Agent) RemoteControlStatus() permissions.RemoteControlStatus {
 	policy := loadRemotePolicy()
-	return tui.RemoteControlStatus{
+	return permissions.RemoteControlStatus{
 		Enabled:     a.RemoteControl(),
 		URL:         remoteSessionURL(a),
 		NewSessions: policy.newSessionsOn,
@@ -3186,9 +3197,7 @@ func (a *Agent) SetCallbacks(cb AgentCallbacks) {
 	a.onStreamProgress = cb.OnStreamProgress
 }
 
-// SetUISend installs the out-of-band TUI delivery function (prog.Send). It must
-// be set before any turn runs; subagent confirms and lifecycle events use it so
-// they work outside a streaming turn's event channel.
+// SetUISend must run before any turn: subagent confirms and lifecycle events reach the daemon through it outside a turn's channel.
 func (a *Agent) SetUISend(send func(any) bool) {
 	a.uiSend = send
 }
@@ -3474,8 +3483,6 @@ func (a *Agent) providerUsageTarget(ctx context.Context) (providerUsageTarget, b
 	return target, ok
 }
 
-// AgentStreamEvent is an event emitted during a streaming agent turn.
-// Matches tui.AgentEvent shape for interface compatibility.
 type AgentStreamEvent struct {
 	Type       string // "chunk", "reasoning", "notice", "warning", "tool_start", "tool_end", "done", "error", "subagent_start", "subagent_action", "subagent_end"
 	Content    string
@@ -3682,7 +3689,7 @@ func (a *Agent) deliverPendingCommandRecords() {
 	}
 }
 
-func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...tui.ImageAttachment) <-chan any {
+func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...ImageAttachment) <-chan any {
 	ch := make(chan any, 64)
 
 	prevDone, release := a.beginTurn()
@@ -3788,7 +3795,7 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 				// Resolved here, not in the TUI: the event only has to reach a buffered
 				// channel, which this turn's own write outruns, and a deletion's hunk can
 				// only be found while the file is still pre-edit.
-				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args, StartLine: tui.DiffStartLine(a.workspace, name, args)})
+				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args, StartLine: serverapi.DiffStartLine(a.workspace, name, args)})
 			},
 			onToolEnd: func(name, _, result string, isError bool) {
 				send(AgentStreamEvent{Type: "tool_end", Name: name, Result: result, IsError: isError})
@@ -3936,12 +3943,31 @@ func (a *Agent) FetchUsername(ctx context.Context) string {
 	return name
 }
 
+// ConfirmResult holds the user's decision from a permission prompt.
+type ConfirmResult struct {
+	Allowed     bool
+	AllowDir    bool // true = whitelist this directory for the session
+	AllowRules  []string
+	DenyMessage string
+}
+
+// confirmRequestMsg asks the daemon to approve a command; a subagent's names itself in Session, Agent and Mode.
+type confirmRequestMsg struct {
+	Command string
+	Reason  string
+	Result  chan<- ConfirmResult
+	Session string
+	Agent   string
+	Mode    string
+	Done    <-chan struct{}
+}
+
 // turnConfirmFunc routes confirm requests through the turn channel with cancellation on both send and reply.
-func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx context.Context, command, reason string, r tui.ConfirmResult)) func(command, reason string) (bool, string) {
+func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx context.Context, command, reason string, r ConfirmResult)) func(command, reason string) (bool, string) {
 	return func(command, reason string) (bool, string) {
-		resp := make(chan tui.ConfirmResult, 1)
+		resp := make(chan ConfirmResult, 1)
 		select {
-		case events <- tui.ConfirmRequestMsg{Command: command, Reason: reason, Result: resp}:
+		case events <- confirmRequestMsg{Command: command, Reason: reason, Result: resp}:
 		case <-ctx.Done():
 			return false, "interrupted by user"
 		}
@@ -3955,33 +3981,14 @@ func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx c
 	}
 }
 
-// A renamed or dropped getter would silently break readNextAgentEvent's
-// structural decode; pin the shape at compile time.
-var _ tui.StreamEvent = AgentStreamEvent{}
-
-func (e AgentStreamEvent) GetType() string      { return e.Type }
-func (e AgentStreamEvent) GetContent() string   { return e.Content }
-func (e AgentStreamEvent) GetName() string      { return e.Name }
-func (e AgentStreamEvent) GetArgs() string      { return e.Args }
-func (e AgentStreamEvent) GetResult() string    { return e.Result }
-func (e AgentStreamEvent) GetIsError() bool     { return e.IsError }
-func (e AgentStreamEvent) GetIters() int        { return e.Iters }
-func (e AgentStreamEvent) GetID() string        { return e.ID }
-func (e AgentStreamEvent) GetBackground() bool  { return e.Background }
-func (e AgentStreamEvent) GetColor() string     { return e.Color }
-func (e AgentStreamEvent) GetAgentType() string { return e.AgentType }
-func (e AgentStreamEvent) GetInterim() bool     { return e.Interim }
-func (e AgentStreamEvent) GetStartLine() int    { return e.StartLine }
-func (e AgentStreamEvent) GetInterrupted() bool { return e.Interrupted }
-
-func (a *Agent) applyConfirmAnswer(ctx context.Context, command, reason string, r tui.ConfirmResult) {
+func (a *Agent) applyConfirmAnswer(ctx context.Context, command, reason string, r ConfirmResult) {
 	if r.Allowed && r.AllowDir {
 		a.ApprovePathsFromCommand(command, reason)
 	}
 	a.approveRules(ctx, command, reason, r)
 }
 
-func (a *Agent) approveRules(ctx context.Context, command, reason string, r tui.ConfirmResult) {
+func (a *Agent) approveRules(ctx context.Context, command, reason string, r ConfirmResult) {
 	rules := r.AllowRules
 	if !r.Allowed || len(rules) == 0 || !permissions.RuleConfirmReason(reason) {
 		return
@@ -4200,38 +4207,6 @@ func (a *Agent) resetSessionHeader() {
 	a.headerSaved = false
 }
 
-// HasSavedSession reports whether the current session has a file on disk.
-func (a *Agent) HasSavedSession() bool {
-	if a.sessionId == "" {
-		return false
-	}
-	exists, _ := sessionFileExists(a.sessionId)
-	return exists
-}
-
-// ResumableSessions lists saved sessions for the resume picker, newest first.
-func (a *Agent) ResumableSessions() []tui.SessionInfo {
-	summaries, err := ListSessions()
-	if err != nil {
-		return nil
-	}
-	out := make([]tui.SessionInfo, 0, len(summaries))
-	for _, s := range summaries {
-		out = append(out, tui.SessionInfo{
-			Id:        s.Id,
-			Name:      s.Name,
-			AutoName:  s.AutoName,
-			Preview:   s.Preview,
-			Workspace: s.Workspace,
-			Model:     s.Model,
-			Messages:  s.Messages,
-			CreatedAt: s.CreatedAt,
-			UpdatedAt: s.UpdatedAt,
-		})
-	}
-	return out
-}
-
 // WaitForTurn blocks until any in-flight turn goroutine has finished. A slash
 // command that mutates session state must call this first: after an interrupt
 // the TUI returns to ready while the turn goroutine is still draining, and its
@@ -4320,37 +4295,37 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	a.restoreGoal(session.Goal)
 }
 
-func (a *Agent) RewindCheckpoints() []tui.RewindCheckpoint {
+func (a *Agent) RewindCheckpoints() []serverapi.RewindCheckpoint {
 	checkpoints := a.checkpoints.list()
-	out := make([]tui.RewindCheckpoint, len(checkpoints))
+	out := make([]serverapi.RewindCheckpoint, len(checkpoints))
 	for i, cp := range checkpoints {
-		out[i] = tui.RewindCheckpoint{ID: cp.ID, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: cp.HasChanges}
+		out[i] = serverapi.RewindCheckpoint{ID: cp.ID, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: cp.HasChanges}
 	}
 	return out
 }
 
-func (a *Agent) Rewind(_ context.Context, checkpointID string, mode tui.RewindMode) (tui.RewindResult, error) {
+func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.RewindMode) (serverapi.RewindResponse, error) {
 	a.messagesMu.Lock()
 	a.wakeLocked()
 	messages := slices.Clone(a.messages)
 	a.messagesMu.Unlock()
 
-	newMessages, activations, prompt, restored, err := a.checkpoints.rewind(checkpointID, RewindMode(mode), messages)
+	newMessages, activations, prompt, restored, err := a.checkpoints.rewind(checkpointID, mode, messages)
 	if err != nil {
-		return tui.RewindResult{}, err
+		return serverapi.RewindResponse{}, err
 	}
-	if mode == tui.RewindConversation || mode == tui.RewindCodeAndConversation {
+	if mode == serverapi.RewindConversation || mode == serverapi.RewindCodeAndConversation {
 		a.SetMessages(newMessages, activations)
 		PersistCompaction(a.sessionId, dropLeadingSystem(newMessages), rewindCompaction, len(messages), activations)
 	}
-	return tui.RewindResult{Prompt: prompt, FilesRestored: restored, Mode: mode}, nil
+	return serverapi.RewindResponse{Prompt: prompt, FilesRestored: restored, Mode: mode}, nil
 }
 
 // ConversationHistory returns the current conversation as display items, omitting the system message.
 // A hibernated child answers with a read-only (cached) peek at its session
 // file — a view never materializes the buffer; only a turn (wake in runTurn)
 // does.
-func (a *Agent) ConversationHistory() []tui.HistoryItem {
+func (a *Agent) ConversationHistory() []serverapi.HistoryItem {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
 	return messagesToHistory(a.conversationLocked())
@@ -4374,20 +4349,10 @@ func (a *Agent) conversationLocked() []parallelworks.ChatMessage {
 	return a.messages
 }
 
-// SessionHistory returns a saved session's conversation as display items,
-// read-only — it does not adopt the session the way ResumeSession does.
-func (a *Agent) SessionHistory(id string) ([]tui.HistoryItem, error) {
-	_, messages, _, err := LoadSession(id)
-	if err != nil {
-		return nil, err
-	}
-	return messagesToHistory(messages), nil
-}
-
 // messagesToHistory maps chat messages to display items; the system message has
 // no case and is dropped.
-func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
-	var items []tui.HistoryItem
+func messagesToHistory(messages []parallelworks.ChatMessage) []serverapi.HistoryItem {
+	var items []serverapi.HistoryItem
 	for _, msg := range messages {
 		switch msg.Role {
 		case "user":
@@ -4406,7 +4371,7 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 				// Delivered subagent results and interim messages are
 				// harness-authored; rendering them as the person's own words
 				// misattributes them. (Recorded ! blocks are skipped later.)
-				items = append(items, tui.HistoryItem{Kind: "notice", Text: text})
+				items = append(items, serverapi.HistoryItem{Kind: "notice", Text: text})
 				continue
 			}
 			if item, ok := planViewRecord(text); ok {
@@ -4423,19 +4388,19 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []tui.HistoryItem {
 				continue
 			}
 			text, fromMain := splitMainMarker(text)
-			items = append(items, tui.HistoryItem{Kind: "user", Text: text, FromMain: fromMain})
+			items = append(items, serverapi.HistoryItem{Kind: "user", Text: text, FromMain: fromMain})
 		case "assistant":
 			if msg.ReasoningContent != nil && strings.TrimSpace(*msg.ReasoningContent) != "" {
-				items = append(items, tui.HistoryItem{Kind: "thinking", Text: *msg.ReasoningContent})
+				items = append(items, serverapi.HistoryItem{Kind: "thinking", Text: *msg.ReasoningContent})
 			}
 			if text := contentText(msg.Content); strings.TrimSpace(text) != "" {
-				items = append(items, tui.HistoryItem{Kind: "assistant", Text: text})
+				items = append(items, serverapi.HistoryItem{Kind: "assistant", Text: text})
 			}
 			for _, tc := range msg.ToolCalls {
-				items = append(items, tui.HistoryItem{Kind: "tool_call", ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments})
+				items = append(items, serverapi.HistoryItem{Kind: "tool_call", ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments})
 			}
 		case "tool":
-			items = append(items, tui.HistoryItem{Kind: "tool_result", Text: contentText(msg.Content)})
+			items = append(items, serverapi.HistoryItem{Kind: "tool_result", Text: contentText(msg.Content)})
 		}
 	}
 	return items
@@ -4649,33 +4614,33 @@ func (a *Agent) RecordCommandOutput(name, args, output string) bool {
 // the plan says now instead of a copy that went stale, and a /plan costs the
 // conversation one line rather than the whole document. Reading it is this
 // process's job: the file is on this host, and a viewer may be on another.
-func planViewRecord(text string) (tui.HistoryItem, bool) {
+func planViewRecord(text string) (serverapi.HistoryItem, bool) {
 	invocation, ok := innerTag(text, "command-input")
 	if !ok || (invocation != "/plan" && !strings.HasPrefix(invocation, "/plan ")) {
-		return tui.HistoryItem{}, false
+		return serverapi.HistoryItem{}, false
 	}
 	_, rest, _ := strings.Cut(text, "</command-input>")
 	path, ok := innerTag(strings.TrimSpace(rest), "command-stdout")
 	if !ok || !permissions.IsPlanFile(path) {
-		return tui.HistoryItem{}, false
+		return serverapi.HistoryItem{}, false
 	}
-	return tui.HistoryItem{Kind: "plan_view", ToolName: invocation, Text: path}, true
+	return serverapi.HistoryItem{Kind: "plan_view", ToolName: invocation, Text: path}, true
 }
 
 // goalViewRecord translates a recorded /goal block into the display record a
 // resumed transcript rebuilds from. Unlike a plan, the answer is the whole
 // record: there is no file to re-read.
-func goalViewRecord(text string) (tui.HistoryItem, bool) {
+func goalViewRecord(text string) (serverapi.HistoryItem, bool) {
 	invocation, ok := innerTag(text, "command-input")
 	if !ok || (invocation != "/goal" && !strings.HasPrefix(invocation, "/goal ")) {
-		return tui.HistoryItem{}, false
+		return serverapi.HistoryItem{}, false
 	}
 	_, rest, _ := strings.Cut(text, "</command-input>")
 	output, ok := innerTag(strings.TrimSpace(rest), "command-stdout")
 	if !ok {
-		return tui.HistoryItem{}, false
+		return serverapi.HistoryItem{}, false
 	}
-	return tui.HistoryItem{Kind: "goal_view", ToolName: invocation, Text: output}, true
+	return serverapi.HistoryItem{Kind: "goal_view", ToolName: invocation, Text: output}, true
 }
 
 // recordedCommandLabel returns the command from a recorded slash-command
@@ -4914,10 +4879,10 @@ const fileRefContentsMarker = "\n\n--- Contents of @"
 // may point outside the workspace (e.g. @../shot.png or @~/Downloads/shot.png)
 // because the user is explicitly attaching a file, whereas text refs stay
 // workspace-bounded.
-func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
+func (a *Agent) resolveFileRefs(prompt string) (string, []ImageAttachment) {
 	var b strings.Builder
 	b.WriteString(prompt)
-	var images []tui.ImageAttachment
+	var images []ImageAttachment
 	seen := map[string]bool{}
 	for field := range strings.FieldsSeq(prompt) {
 		if !strings.HasPrefix(field, "@") || len(field) == 1 {
@@ -4931,7 +4896,7 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
 		}
 		seen[ref] = true
 
-		if tui.ImageFileExts[strings.ToLower(filepath.Ext(ref))] {
+		if clipimage.FileExts[strings.ToLower(filepath.Ext(ref))] {
 			if img, ok := a.loadImageRef(ref); ok {
 				images = append(images, img)
 			}
@@ -4967,7 +4932,7 @@ func (a *Agent) resolveFileRefs(prompt string) (string, []tui.ImageAttachment) {
 func droppedImagePaths(prompt string) []string {
 	var paths []string
 	consider := func(p string) {
-		if (filepath.IsAbs(p) || strings.HasPrefix(p, "~/")) && tui.ImageFileExts[strings.ToLower(filepath.Ext(p))] {
+		if (filepath.IsAbs(p) || strings.HasPrefix(p, "~/")) && clipimage.FileExts[strings.ToLower(filepath.Ext(p))] {
 			paths = append(paths, p)
 		}
 	}
@@ -4980,7 +4945,7 @@ func droppedImagePaths(prompt string) []string {
 	return paths
 }
 
-func (a *Agent) resolveTurnFileRefs(prompt string, activation SessionSkillActivation, isSkillInvocation bool) (string, []tui.ImageAttachment) {
+func (a *Agent) resolveTurnFileRefs(prompt string, activation SessionSkillActivation, isSkillInvocation bool) (string, []ImageAttachment) {
 	if !isSkillInvocation {
 		return a.resolveFileRefs(prompt)
 	}
@@ -4995,10 +4960,10 @@ func (a *Agent) resolveTurnFileRefs(prompt string, activation SessionSkillActiva
 // loadImageRef reads an @path image reference and fits it to the model's budget.
 // The mime is taken from the fitted bytes since FitImage re-encodes oversized
 // images to PNG.
-func (a *Agent) loadImageRef(ref string) (tui.ImageAttachment, bool) {
+func (a *Agent) loadImageRef(ref string) (ImageAttachment, bool) {
 	img, ok := readFittedImage(resolveWorkspacePath(a.workspace, ref))
 	if !ok {
-		return tui.ImageAttachment{}, false
+		return ImageAttachment{}, false
 	}
 	img.Placeholder = "@" + ref
 	return img, true
@@ -5007,42 +4972,42 @@ func (a *Agent) loadImageRef(ref string) (tui.ImageAttachment, bool) {
 // readFittedImage reads an image file at an absolute path and fits it to the
 // model's budget, returning ok=false if it is not a readable image. The mime is
 // taken from the fitted bytes since FitImage re-encodes oversized images to PNG.
-func readFittedImage(path string) (tui.ImageAttachment, bool) {
+func readFittedImage(path string) (ImageAttachment, bool) {
 	f, err := os.Open(path)
 	if err != nil {
-		return tui.ImageAttachment{}, false
+		return ImageAttachment{}, false
 	}
 	defer f.Close()
 	return readFittedImageFile(f, path)
 }
 
-func readFittedImageFile(f *os.File, path string) (tui.ImageAttachment, bool) {
+func readFittedImageFile(f *os.File, path string) (ImageAttachment, bool) {
 	fi, err := f.Stat()
 	if err != nil || fi.IsDir() || fi.Size() > maxRefImageReadBytes {
-		return tui.ImageAttachment{}, false
+		return ImageAttachment{}, false
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return tui.ImageAttachment{}, false
+		return ImageAttachment{}, false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxRefImageReadBytes+1))
 	if len(data) > maxRefImageReadBytes {
-		return tui.ImageAttachment{}, false
+		return ImageAttachment{}, false
 	}
 	if err != nil || !strings.HasPrefix(http.DetectContentType(data), "image/") {
-		return tui.ImageAttachment{}, false
+		return ImageAttachment{}, false
 	}
 	fitted, err := clipimage.Fit(data, maxRefImageBytes, maxRefImageDim)
 	if err != nil {
-		return tui.ImageAttachment{}, false
+		return ImageAttachment{}, false
 	}
-	return tui.ImageAttachment{Path: path, Mime: http.DetectContentType(fitted), Data: fitted}, true
+	return ImageAttachment{Path: path, Mime: http.DetectContentType(fitted), Data: fitted}, true
 }
 
 // multimodalContent builds a ChatMessage Content value: a plain string when
 // there is nothing to separate, else an OpenAI-style parts array holding the
 // text, each injected block, and image_url data URLs. Injected context gets its
 // own part so a rebuilt transcript can tell it from the words the user typed.
-func multimodalContent(text string, images []tui.ImageAttachment, injected ...string) any {
+func multimodalContent(text string, images []ImageAttachment, injected ...string) any {
 	if len(images) == 0 && len(injected) == 0 {
 		return text
 	}
@@ -5275,7 +5240,7 @@ func (a *Agent) ReloadSkills(ctx context.Context) string {
 
 // PaletteCommands returns the current built-in, skill, and custom command
 // palette entries, so the TUI can refresh after /skills reload.
-func (a *Agent) PaletteCommands() []tui.SlashCommandInfo {
+func (a *Agent) PaletteCommands() []serverapi.SlashCommand {
 	skills, commands, _ := a.skillStateSnapshot()
 	return slashCommandInfos(commands, skills)
 }

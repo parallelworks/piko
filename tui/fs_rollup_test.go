@@ -10,6 +10,7 @@ import (
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // runTools drives a turn's worth of tool calls through the live event path.
@@ -987,7 +988,7 @@ func TestReseedKeepsTheDiffGutter(t *testing.T) {
 
 	for _, it := range items {
 		if tl, ok := it.(*toolItem); ok {
-			if want := DiffStartLine(dir, "EditFile", args); tl.startLine != want || want == 0 {
+			if want := serverapi.DiffStartLine(dir, "EditFile", args); tl.startLine != want || want == 0 {
 				t.Errorf("startLine = %d, want the live path's %d", tl.startLine, want)
 			}
 			return
@@ -1128,25 +1129,6 @@ func TestCompactingReseedDropsStaleChoices(t *testing.T) {
 
 	if !loneToolIn(t, m).collapsed {
 		t.Error("a choice recorded before the compaction was applied to a different call")
-	}
-}
-
-// The session preview has no workspace, so a relative edit path must not be
-// resolved against wherever the CLI happens to be running.
-func TestDiffStartLineNeedsAWorkspace(t *testing.T) {
-	decoy := t.TempDir()
-	body := []byte("package main\n\nfunc Load() error {\n\treturn err\n}\n")
-	if err := os.WriteFile(filepath.Join(decoy, "config.go"), body, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(decoy)
-
-	args := `{"path":"config.go","old_string":"return nil","new_string":"return err"}`
-	if got := DiffStartLine("", "EditFile", args); got != 0 {
-		t.Errorf("an empty workspace read ./config.go and reported line %d, want 0", got)
-	}
-	if got := DiffStartLine(decoy, "EditFile", args); got != 4 {
-		t.Errorf("DiffStartLine inside the workspace = %d, want 4", got)
 	}
 }
 

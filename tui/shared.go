@@ -6,10 +6,10 @@ import (
 	"io"
 	"strings"
 	"time"
-	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -22,39 +22,21 @@ type SignInPrompt interface {
 	DeviceCode(auth.DeviceCodePrompt)
 }
 
-// RemoteControlStatus is what /rc reports and /settings toggles.
-type RewindMode string
-
-const (
-	RewindCodeAndConversation RewindMode = "code_and_conversation"
-	RewindConversation        RewindMode = "conversation"
-	RewindCode                RewindMode = "code"
+type (
+	RewindMode          = serverapi.RewindMode
+	RewindCheckpoint    = serverapi.RewindCheckpoint
+	RewindResult        = serverapi.RewindResponse
+	SubagentInfo        = serverapi.Subagent
+	HistoryItem         = serverapi.HistoryItem
+	GoalStatus          = serverapi.GoalStatus
+	RemoteControlStatus = permissions.RemoteControlStatus
 )
 
-type RewindCheckpoint struct {
-	ID         string
-	Prompt     string
-	CreatedAt  time.Time
-	HasChanges bool
-}
-
-type RewindResult struct {
-	Prompt        string
-	FilesRestored int
-	Mode          RewindMode
-}
-
-type RemoteControlStatus struct {
-	Enabled bool
-	URL     string
-	// NewSessions is the machine's remoteControl setting; RemoteStart its
-	// remoteStart setting.
-	NewSessions bool
-	RemoteStart bool
-	Ceiling     string
-	// Tunnel is the daemon's own platform link; nil when it has none.
-	Tunnel *serverapi.RemoteTunnel
-}
+const (
+	RewindCodeAndConversation = serverapi.RewindCodeAndConversation
+	RewindConversation        = serverapi.RewindConversation
+	RewindCode                = serverapi.RewindCode
+)
 
 // rootSessionID names the main conversation's session in the switcher
 // registry; every other id is a subagent task id.
@@ -66,8 +48,7 @@ const RootSessionID = rootSessionID
 
 // AgentRunner drives a session; package code's ClientRunner and childRunner implement it.
 type AgentRunner interface {
-	// RunTurnStreaming runs a turn and sends real-time events.
-	// Events are AgentStreamEvent structs with Type, Content, Name, Args, Result, IsError, Iters fields.
+	// RunTurnStreaming runs a turn and sends its events: AgentEvent values and ConfirmRequestMsg prompts.
 	RunTurnStreaming(ctx context.Context, prompt string, images ...ImageAttachment) <-chan any
 	// SaveImageAttachment writes a pasted image into the session's cache folder
 	// and returns the file path the transcript placeholder links to.
@@ -77,7 +58,6 @@ type AgentRunner interface {
 	SaveTextAttachment(seq int, text string) (string, error)
 	SetModelCatalog(models []parallelworks.ModelEntry)
 	ToolCallingMode() string
-	NoToolsMode() bool
 	ProviderUsageAvailable() bool
 	// EffectiveEffort returns the effort actually in force: the gateway-applied
 	// level when reported, and active=false when the configured level was
@@ -324,31 +304,6 @@ type HooksService interface {
 	HookStatus() HooksStatus
 }
 
-// SubagentInfo describes one live child of the session root for the switcher.
-type SubagentInfo struct {
-	ID          string
-	Description string
-	Background  bool
-	Color       string
-	AgentType   string
-}
-
-// SplitSlashInvocation parses a "/name args" prompt (ok=false otherwise); the
-// single parser for every dispatch path so input can't resolve differently.
-func SplitSlashInvocation(text string) (name, args string, ok bool) {
-	text = strings.TrimSpace(text)
-	if !strings.HasPrefix(text, "/") || len(text) == 1 {
-		return "", "", false
-	}
-	rest := text[1:]
-	// TrimSpace from the separator on: a fixed +1 slice would leave orphan bytes
-	// after a multi-byte whitespace rune.
-	if i := strings.IndexFunc(rest, unicode.IsSpace); i >= 0 {
-		return rest[:i], strings.TrimSpace(rest[i:]), true
-	}
-	return rest, "", true
-}
-
 // /plan's answer leaves one of five things for the window to do, crossing from
 // the session as strings for the same reason the permission modes do.
 const (
@@ -369,26 +324,6 @@ type PlanResult struct {
 	Path   string
 }
 
-// HistoryItem is one renderable entry of the conversation, used when a resumed
-// session is redrawn into the transcript.
-type HistoryItem struct {
-	// Kind is "user", "assistant", "thinking", "tool_call", "tool_result",
-	// "notice", "plan_view", or "goal_view" — a recorded /plan or /goal, whose
-	// ToolName is the invocation and whose Text is the plan file it named or the
-	// answer it gave, rather than anything to do with a tool.
-	Kind     string
-	Text     string
-	ToolName string
-	ToolArgs string
-	FromMain bool // user-role message authored by the main session's model, not the human
-	// Goal carries a "goal_progress" record's fields, already decoded: the
-	// transport types are the daemon's, and tui does not import them.
-	Goal *GoalProgressMsg
-	// PlanBody is a "plan_view" record's plan as the file reads now, resolved by
-	// the session because the file is on its host rather than the viewer's.
-	PlanBody string
-}
-
 // SessionInfo is the raw session metadata the picker filters and sorts client-side.
 type SessionInfo struct {
 	Id        string
@@ -400,9 +335,7 @@ type SessionInfo struct {
 	Messages  int
 	CreatedAt time.Time
 	UpdatedAt time.Time
-	// Status is the session's live state ("running", "awaiting_approval",
-	// "live_elsewhere"; empty or "idle" otherwise), rendered as the row's
-	// status dot. LiveHost names the holder for live_elsewhere.
+	// Status is the row's dot: "running", "awaiting_approval" or "live_elsewhere", whose holder LiveHost names.
 	Status   string
 	LiveHost string
 	// Hosted marks an idle session this machine's daemon still holds loaded.
@@ -453,15 +386,7 @@ type Config struct {
 	OnDraft func(string)
 }
 
-// SlashCommandInfo describes a slash command for the palette overlay.
-type SlashCommandInfo struct {
-	Name        string
-	Usage       string
-	Description string
-	// MCP marks a dynamically merged MCP prompt entry, so re-merges replace
-	// them without touching a user command that happens to carry an mcp__ name.
-	MCP bool
-}
+type SlashCommandInfo = serverapi.SlashCommand
 
 // appendHistory adds text unless it duplicates the last entry (bash ignoredups).
 func appendHistory(hist []string, text string) []string {
@@ -523,11 +448,8 @@ func runAgentTurn(agent AgentRunner, ctx context.Context, prompt promptSpec, ima
 	}
 }
 
-// StreamEvent is the shape readNextAgentEvent decodes agent events through.
-// The sender (code.AgentStreamEvent) must satisfy it, and the code package
-// pins that with `var _ tui.StreamEvent = AgentStreamEvent{}` — a renamed
-// getter would otherwise still build and silently kill the whole event pump.
-type StreamEvent interface {
+// AgentEvent is what readNextAgentEvent decodes; each sender pins it, since a renamed getter would still build and silently stop the pump.
+type AgentEvent interface {
 	GetType() string
 	GetContent() string
 	GetName() string
@@ -574,7 +496,7 @@ func agentEventMsg(evt any, session string) tea.Msg {
 		return cm
 	}
 
-	if e, ok := evt.(StreamEvent); ok {
+	if e, ok := evt.(AgentEvent); ok {
 		switch e.GetType() {
 		case "chunk":
 			return agentStreamChunkMsg{Content: e.GetContent(), Session: session}

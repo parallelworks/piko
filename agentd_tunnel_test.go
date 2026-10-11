@@ -94,7 +94,7 @@ func TestAgentdTunnelWantedOnlyWhileSomethingIsShared(t *testing.T) {
 		t.Fatal("a live session with remote control on needs the tunnel")
 	}
 
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))

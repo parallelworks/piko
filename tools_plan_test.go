@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 func planTool(t *testing.T, mode permissions.Mode, approve PlanApprovalFunc) (*ExitPlanModeTool, *Agent) {
@@ -26,9 +25,9 @@ func exitPlanArgs(plan string) json.RawMessage {
 // Outside plan mode the call is meaningless, and answering it with a prompt
 // would let the model elevate a session the user never put into planning.
 func TestExitPlanModeOutsidePlanMode(t *testing.T) {
-	tool, _ := planTool(t, permissions.ModeAcceptEdits, func(context.Context, string, string) (tui.PlanDecision, error) {
+	tool, _ := planTool(t, permissions.ModeAcceptEdits, func(context.Context, string, string) (PlanDecision, error) {
 		t.Fatal("approval prompt shown outside plan mode")
-		return tui.PlanDecision{}, nil
+		return PlanDecision{}, nil
 	})
 	got, err := tool.Execute(t.Context(), exitPlanArgs("# Plan"))
 	if err != nil {
@@ -54,7 +53,9 @@ func TestExitPlanModeWithoutApproval(t *testing.T) {
 
 func TestExitPlanModeSubagentHasNoTool(t *testing.T) {
 	setTestHome(t)
-	approve := func(context.Context, string, string) (tui.PlanDecision, error) { return tui.PlanDecision{}, nil }
+	approve := func(context.Context, string, string) (PlanDecision, error) {
+		return PlanDecision{}, nil
+	}
 	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan})
 	root.SetInteractiveCallbacks(nil, nil, approve)
 	if root.Tools().tool("ExitPlanMode") == nil {
@@ -88,7 +89,7 @@ func TestExitPlanModeNeedsAWayToAsk(t *testing.T) {
 // never makes and a conversation they clear.
 func TestExitPlanModeSavesThePlanBeforeAsking(t *testing.T) {
 	var pathAtPrompt string
-	tool, agent := planTool(t, permissions.ModePlan, func(_ context.Context, _, path string) (tui.PlanDecision, error) {
+	tool, agent := planTool(t, permissions.ModePlan, func(_ context.Context, _, path string) (PlanDecision, error) {
 		pathAtPrompt = path
 		body, err := os.ReadFile(path)
 		if err != nil {
@@ -97,7 +98,7 @@ func TestExitPlanModeSavesThePlanBeforeAsking(t *testing.T) {
 		if !strings.Contains(string(body), "Do the thing") {
 			t.Errorf("plan file holds %q", body)
 		}
-		return tui.PlanDecision{}, nil
+		return PlanDecision{}, nil
 	})
 	if _, err := tool.Execute(t.Context(), exitPlanArgs("# Plan\n\nDo the thing.")); err != nil {
 		t.Fatalf("Execute: %v", err)
@@ -109,9 +110,9 @@ func TestExitPlanModeSavesThePlanBeforeAsking(t *testing.T) {
 
 func TestExitPlanModeInterruptedTurn(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
-	tool, _ := planTool(t, permissions.ModePlan, func(context.Context, string, string) (tui.PlanDecision, error) {
+	tool, _ := planTool(t, permissions.ModePlan, func(context.Context, string, string) (PlanDecision, error) {
 		cancel()
-		return tui.PlanDecision{}, context.Canceled
+		return PlanDecision{}, context.Canceled
 	})
 	got, err := tool.Execute(ctx, exitPlanArgs("# Plan"))
 	if err != nil {
@@ -126,25 +127,25 @@ func TestPlanDecisionResult(t *testing.T) {
 	const path = "/plans/p.md"
 	for _, tc := range []struct {
 		name     string
-		decision tui.PlanDecision
+		decision PlanDecision
 		want     []string
 		notWant  []string
 	}{
-		{name: "approved", decision: tui.PlanDecision{Approved: true, Mode: "accept-edits"}, want: []string{"approved", "accept-edits", path}},
-		{name: "cleared", decision: tui.PlanDecision{Approved: true, Mode: "bypass-permissions", Clear: true}, want: []string{"End your turn"}},
-		{name: "feedback", decision: tui.PlanDecision{Feedback: "cover the resume path"}, want: []string{"cover the resume path", "ExitPlanMode again"}},
-		{name: "approved with a note", decision: tui.PlanDecision{Approved: true, Mode: "bypass-permissions", Feedback: "also cover Modulo"}, want: []string{"approved the plan with one change", "also cover Modulo", "bypass-permissions"}},
-		{name: "dismissed", decision: tui.PlanDecision{}, want: []string{"did not approve", path}},
+		{name: "approved", decision: PlanDecision{Approved: true, Mode: "accept-edits"}, want: []string{"approved", "accept-edits", path}},
+		{name: "cleared", decision: PlanDecision{Approved: true, Mode: "bypass-permissions", Clear: true}, want: []string{"End your turn"}},
+		{name: "feedback", decision: PlanDecision{Feedback: "cover the resume path"}, want: []string{"cover the resume path", "ExitPlanMode again"}},
+		{name: "approved with a note", decision: PlanDecision{Approved: true, Mode: "bypass-permissions", Feedback: "also cover Modulo"}, want: []string{"approved the plan with one change", "also cover Modulo", "bypass-permissions"}},
+		{name: "dismissed", decision: PlanDecision{}, want: []string{"did not approve", path}},
 		// A plan the user rewrote by hand has to come back to the model, or it
 		// revises the copy it submitted and the next save overwrites the edit.
 		{
 			name:     "hand-edited",
-			decision: tui.PlanDecision{Feedback: "and cover resume", Plan: "# Plan\n\nThe user's own wording."},
+			decision: PlanDecision{Feedback: "and cover resume", Plan: "# Plan\n\nThe user's own wording."},
 			want:     []string{"edited the plan themselves", "The user's own wording"},
 		},
 		{
 			name:     "unedited",
-			decision: tui.PlanDecision{Feedback: "and cover resume", Plan: "  # Submitted\n"},
+			decision: PlanDecision{Feedback: "and cover resume", Plan: "  # Submitted\n"},
 			want:     []string{"and cover resume"},
 			notWant:  []string{"edited the plan themselves"},
 		},
@@ -165,8 +166,8 @@ func TestPlanDecisionResult(t *testing.T) {
 
 // The prompt must not advertise implementing before the user has approved it.
 func TestExitPlanModeRejectedKeepsPlanning(t *testing.T) {
-	tool, agent := planTool(t, permissions.ModePlan, func(context.Context, string, string) (tui.PlanDecision, error) {
-		return tui.PlanDecision{Feedback: "too broad"}, nil
+	tool, agent := planTool(t, permissions.ModePlan, func(context.Context, string, string) (PlanDecision, error) {
+		return PlanDecision{Feedback: "too broad"}, nil
 	})
 	got, err := tool.Execute(t.Context(), exitPlanArgs("# Plan"))
 	if err != nil {

@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
 const maxShellBufferBytes = 200 * 1024
@@ -93,7 +94,7 @@ func (t *shellTask) snapshot() (status shellTaskStatus, exitCode int) {
 }
 
 func shellDisplayLabel(s string, max int) string {
-	return tui.Clip(strings.Join(strings.Fields(s), " "), max)
+	return textutil.Clip(strings.Join(strings.Fields(s), " "), max)
 }
 
 type shellTaskRegistry struct {
@@ -256,8 +257,8 @@ type bashOutputArgs struct {
 
 func (t *BashOutputTool) Name() string { return "BashOutput" }
 
-func (t *BashOutputTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "BashOutput", Arg: "bash_id"}
+func (t *BashOutputTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "BashOutput", Arg: "bash_id"}
 }
 
 func (t *BashOutputTool) Description() string {
@@ -337,8 +338,8 @@ type killShellArgs struct {
 
 func (t *KillShellTool) Name() string { return "KillShell" }
 
-func (t *KillShellTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "KillShell", Arg: "shell_id"}
+func (t *KillShellTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "KillShell", Arg: "shell_id"}
 }
 
 func (t *KillShellTool) Description() string {

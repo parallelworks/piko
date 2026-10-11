@@ -31,6 +31,25 @@ func TestInterruptAcceptsAnEmptyBody(t *testing.T) {
 	}
 }
 
+// A client reads a null history as one it has yet to load, so an empty conversation arrives as [].
+func TestSessionDetailSendsAnEmptyHistoryAsAList(t *testing.T) {
+	s, srv := newTestServer(t)
+	saved := NewSessionId()
+	if err := SaveSession(&Session{Id: saved, Model: "test", UpdatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	live := NewSessionId()
+	if _, err := s.createSession(live, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{saved, live} {
+		status, body := do(t, http.MethodGet, srv.URL+"/v1/sessions/"+id, nil)
+		if status != http.StatusOK || !strings.Contains(string(body), `"history":[]`) {
+			t.Errorf("session %s = %d %s, want an empty history list", id, status, body)
+		}
+	}
+}
+
 // Watchers other than the one that pressed Stop see only the turn's closing
 // error, so it must say it was an interrupt rather than read as a failure.
 func TestInterruptedTurnEndsWithAFlaggedError(t *testing.T) {
@@ -102,16 +121,16 @@ func TestSessionDetailShowsMessagesBeforeCompaction(t *testing.T) {
 			t.Fatalf("AppendCompaction: %v", err)
 		}
 		for _, msg := range compacted[1:] {
-			if err := appendMessage(id, msg, isCompactSummaryMessage(msg)); err != nil {
-				t.Fatalf("appendMessage: %v", err)
+			if err := appendMessageEntry(id, msg, isCompactSummaryMessage(msg), skillActivationMessageMarker(msg), skillActivationMessageName(msg), skillInvocationMessageText(msg), ""); err != nil {
+				t.Fatalf("appendMessageEntry: %v", err)
 			}
 		}
 	}
 	appendAll := func(t *testing.T, id string, msgs ...parallelworks.ChatMessage) {
 		t.Helper()
 		for _, msg := range msgs {
-			if err := appendMessage(id, msg, false); err != nil {
-				t.Fatalf("appendMessage: %v", err)
+			if err := AppendMessageAs(id, msg, ""); err != nil {
+				t.Fatalf("AppendMessageAs: %v", err)
 			}
 		}
 	}

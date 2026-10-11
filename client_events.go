@@ -15,7 +15,7 @@ import (
 // pump decodes turn traffic through.
 type wireEvent struct{ ev serverapi.StreamEvent }
 
-var _ tui.StreamEvent = wireEvent{}
+var _ tui.AgentEvent = wireEvent{}
 
 func (e wireEvent) GetType() string      { return e.ev.Type }
 func (e wireEvent) GetContent() string   { return e.ev.Content }
@@ -265,7 +265,7 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 	case serverapi.EventGoal:
 		// A step of the loop the session drives; the TUI renders it from the facts.
 		if g := ev.Goal; g != nil {
-			r.sendUI(goalProgressMsg(*g))
+			r.sendUI(tui.GoalProgressFromWire(*g))
 		}
 		return
 	case serverapi.EventApprovalRequest:
@@ -289,8 +289,7 @@ func (p *eventPump) routeTurnEvent(ev serverapi.StreamEvent) {
 		// Out-of-band traffic from detached children.
 		switch ev.Type {
 		case "subagent_start", "subagent_action", "subagent_end", "subagent_delivered":
-			// Session and Chain stay zero: out-of-band events apply
-			// unconditionally, exactly like the in-process uiSend path.
+			// Session and Chain stay zero, so an out-of-band event applies whatever turn is open.
 			r.sendUI(subagentEventFromWire(ev))
 		case "notice", "warning":
 			r.sendUI(tui.AmbientNoticeMsg{Text: ev.Content, Warn: ev.Type == "warning"})
@@ -484,10 +483,6 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest) {
 		r.sendUI(msg)
 	case serverapi.ApprovalKindAsk:
 		response := make(chan tui.AskAnswer, 1)
-		options := make([]tui.AskOption, len(req.Options))
-		for i, o := range req.Options {
-			options[i] = tui.AskOption{Label: o.Label, Description: o.Description}
-		}
 		go func() {
 			select {
 			case res := <-response:
@@ -499,7 +494,7 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest) {
 			Question:    req.Question,
 			Header:      req.Header,
 			MultiSelect: req.MultiSelect,
-			Options:     options,
+			Options:     req.Options,
 			Response:    response,
 			Done:        ca.done,
 		})

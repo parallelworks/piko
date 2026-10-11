@@ -224,10 +224,10 @@ func TestGoalElapsedExcludesPausesAndStopsWhenAchieved(t *testing.T) {
 			t.Errorf("%s elapsed = %s, want about %s", label, got, want)
 		}
 	}
-	nearly("paused", a.GoalStatus().Elapsed, 5*time.Minute)
+	nearly("paused", time.Duration(a.GoalStatus().ElapsedMs)*time.Millisecond, 5*time.Minute)
 
 	a.ResumeGoal()
-	nearly("resumed", a.GoalStatus().Elapsed, 5*time.Minute)
+	nearly("resumed", time.Duration(a.GoalStatus().ElapsedMs)*time.Millisecond, 5*time.Minute)
 	a.goalMu.Lock()
 	unchanged := a.goal.startedAt.Equal(setAt)
 	a.goalMu.Unlock()
@@ -238,7 +238,7 @@ func TestGoalElapsedExcludesPausesAndStopsWhenAchieved(t *testing.T) {
 	if _, err := a.EvaluateGoal(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	nearly("achieved", a.GoalStatus().Elapsed, 5*time.Minute)
+	nearly("achieved", time.Duration(a.GoalStatus().ElapsedMs)*time.Millisecond, 5*time.Minute)
 	if out, _, _ := a.setGoal(""); !strings.Contains(out, "Goal achieved") ||
 		!strings.Contains(out, "5m0s") {
 		t.Errorf("achieved status = %q, want the clock stopped at five minutes", out)
@@ -805,18 +805,20 @@ func TestGoalSilentStopIsNotRecorded(t *testing.T) {
 	a.recordGoalProgress(serverapi.GoalProgress{
 		Outcome: serverapi.GoalOutcomeStopped, Err: "gateway timeout",
 	})
-	items := historyFromWire(historyToWire(messagesToHistory(a.Messages())))
-	if len(items) != 1 || items[0].Kind != "goal_progress" || items[0].Goal == nil {
+	items := messagesToHistory(a.Messages())
+	if len(items) != 1 || items[0].Kind != "goal_progress" {
 		t.Fatalf("a failed check did not survive the round trip: %+v", items)
 	}
-	if items[0].Goal.Err != "gateway timeout" {
-		t.Errorf("failed check = %+v", items[0].Goal)
+	step, ok := serverapi.DecodeGoalProgress(items[0].Text)
+	if !ok {
+		t.Fatalf("a failed check did not survive the round trip: %+v", items)
+	}
+	if step.Err != "gateway timeout" {
+		t.Errorf("failed check = %+v", step)
 	}
 }
 
-// messagesToHistory building the record right is not enough: it reaches a client
-// through historyToWire/historyFromWire, and a field those two do not copy is
-// dropped in silence. That is what left a resumed transcript with no loop.
+// A resumed transcript rebuilds each goal step from its record alone, so a field the record drops is lost in silence.
 func TestGoalProgressSurvivesTheHistoryWire(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Workspace: t.TempDir()})
@@ -828,26 +830,26 @@ func TestGoalProgressSurvivesTheHistoryWire(t *testing.T) {
 		ElapsedMs: 52_000, Tokens: 2100,
 	})
 
-	got := historyFromWire(historyToWire(messagesToHistory(a.Messages())))
+	got := messagesToHistory(a.Messages())
 	if len(got) != 2 {
 		t.Fatalf("rebuilt %d items, want 2: %+v", len(got), got)
 	}
-	step := got[0].Goal
-	if step == nil {
+	step, ok := serverapi.DecodeGoalProgress(got[0].Text)
+	if !ok {
 		t.Fatal("the continuing step lost its payload crossing the wire")
 	}
 	if step.Turns != 2 || step.Condition != "the tests pass" || step.Reason != "one test still fails" {
 		t.Errorf("continuing step = %+v", step)
 	}
-	if step.Achieved || step.Stopped {
+	if step.Outcome != "" {
 		t.Errorf("continuing step reads as finished: %+v", step)
 	}
-	done := got[1].Goal
-	if done == nil || !done.Achieved || done.Turns != 5 || done.Tokens != 2100 {
+	done, ok := serverapi.DecodeGoalProgress(got[1].Text)
+	if !ok || done.Outcome != serverapi.GoalOutcomeAchieved || done.Turns != 5 || done.Tokens != 2100 {
 		t.Fatalf("achieved step = %+v", done)
 	}
-	if done.Elapsed != 52*time.Second {
-		t.Errorf("achieved elapsed = %s, want 52s", done.Elapsed)
+	if done.ElapsedMs != 52_000 {
+		t.Errorf("achieved elapsed = %dms, want 52000", done.ElapsedMs)
 	}
 }
 

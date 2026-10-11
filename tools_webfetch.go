@@ -15,7 +15,7 @@ import (
 
 	"github.com/giraffesyo/downmark"
 	downmarkhtml "github.com/giraffesyo/downmark/convert/html"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/netguard"
 )
 
@@ -29,8 +29,8 @@ type webFetchArgs struct {
 
 func (t *WebFetchTool) Name() string { return "WebFetch" }
 
-func (t *WebFetchTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "WebFetch", Arg: "url"}
+func (t *WebFetchTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "WebFetch", Arg: "url"}
 }
 
 func (t *WebFetchTool) Description() string {

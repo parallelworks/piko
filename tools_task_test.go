@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -282,14 +281,14 @@ func TestSubagentConfirmFuncForwardsToUI(t *testing.T) {
 	child.tools = NewToolRegistry(ToolRegistryConfig{Workspace: child.workspace, Engine: child.engine})
 	req := SubagentRequest{ID: "task-7", Description: "audit configs"}
 
-	var sent tui.ConfirmRequestMsg
+	var sent confirmRequestMsg
 	parent.uiSend = func(msg any) bool {
-		m, ok := msg.(tui.ConfirmRequestMsg)
+		m, ok := msg.(confirmRequestMsg)
 		if !ok {
 			t.Fatalf("unexpected message type %T", msg)
 		}
 		sent = m
-		m.Result <- tui.ConfirmResult{Allowed: true}
+		m.Result <- ConfirmResult{Allowed: true}
 		return true
 	}
 
@@ -306,7 +305,7 @@ func TestSubagentConfirmFuncForwardsToUI(t *testing.T) {
 	}
 
 	parent.uiSend = func(msg any) bool {
-		msg.(tui.ConfirmRequestMsg).Result <- tui.ConfirmResult{Allowed: false, DenyMessage: "not now"}
+		msg.(confirmRequestMsg).Result <- ConfirmResult{Allowed: false, DenyMessage: "not now"}
 		return true
 	}
 	allowed, feedback := confirm("curl evil", "network")
@@ -372,7 +371,7 @@ func TestBackgroundResultQueueDeliversOnce(t *testing.T) {
 func TestClearSubagentsDropsPendingResults(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass})
 	a.registerSubagent(t.Context(), "task-1", &Agent{}, func() {}, a.currentSubagentEpoch())
-	a.queueSubagentResult(subagentOutcome{id: "task-1", content: "late"})
+	a.queueSubagentOutcome(subagentOutcome{id: "task-1", content: "late"}, a.currentSubagentEpoch())
 	a.ClearSubagents(t.Context())
 	a.deliverPendingSubagentResults()
 	if len(a.messages) != 0 {
@@ -408,9 +407,9 @@ func TestRunSubagentBackgroundReturnsImmediately(t *testing.T) {
 
 func TestEmitSubagentFallsBackToUISend(t *testing.T) {
 	a := &Agent{}
-	var got tui.SubagentEventMsg
+	var got subagentEventMsg
 	a.uiSend = func(msg any) bool {
-		got = msg.(tui.SubagentEventMsg)
+		got = msg.(subagentEventMsg)
 		return true
 	}
 	a.emitSubagent(AgentStreamEvent{Type: "subagent_end", ID: "task-4", Result: "2 tool uses", IsError: true, Background: true})
@@ -421,7 +420,7 @@ func TestEmitSubagentFallsBackToUISend(t *testing.T) {
 	// With a streaming emitter installed, events ride the turn channel instead.
 	var streamed []AgentStreamEvent
 	a.setSubagentEmit(func(ev AgentStreamEvent) bool { streamed = append(streamed, ev); return true })
-	got = tui.SubagentEventMsg{}
+	got = subagentEventMsg{}
 	a.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: "task-4", Content: "ReadFile"})
 	if len(streamed) != 1 || got.ID != "" {
 		t.Errorf("turn emitter not preferred: streamed=%d uiSend=%+v", len(streamed), got)

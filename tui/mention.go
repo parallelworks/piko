@@ -5,6 +5,7 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
 type mentionTarget struct {
@@ -134,7 +135,7 @@ func (m FSModel) sendToSubagent(s *agentSession, text string) (tea.Model, tea.Cm
 }
 
 func mentionSentLine(s *agentSession, verb, text string) string {
-	return dimStyle.Render("  ↳ "+verb+" ") + styledAgentName(s.name, s.id, s.color) + dimStyle.Render(": "+clip(sanitizeLabel(text), 60))
+	return dimStyle.Render("  ↳ "+verb+" ") + styledAgentName(s.name, s.id, s.color) + dimStyle.Render(": "+textutil.Clip(sanitizeLabel(text), 60))
 }
 
 func (m *FSModel) refreshCompletions() {

@@ -165,9 +165,7 @@ func TestPlanIsRefusedOnTheGenericCommandRoute(t *testing.T) {
 	}
 }
 
-// messagesToHistory building the record right is not enough: it reaches a client
-// through historyToWire/historyFromWire, and a field those two do not copy is
-// dropped in silence. The plan is the file's, and only this process can read it.
+// The plan is the file's, and only this process can read it, so the record carries it to the client.
 func TestPlanBodySurvivesTheHistoryWire(t *testing.T) {
 	setTestHome(t)
 	a := NewAgent(AgentConfig{Workspace: t.TempDir()})
@@ -178,7 +176,7 @@ func TestPlanBodySurvivesTheHistoryWire(t *testing.T) {
 	a.RecordCommandOutput("plan", "", path)
 	a.RecordCommandOutput("plan", serverapi.PlanOpenArg, path)
 
-	got := historyFromWire(historyToWire(messagesToHistory(a.Messages())))
+	got := messagesToHistory(a.Messages())
 	if len(got) != 2 {
 		t.Fatalf("rebuilt %d items, want 2: %+v", len(got), got)
 	}

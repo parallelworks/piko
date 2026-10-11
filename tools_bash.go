@@ -16,8 +16,8 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // BashTool executes shell commands in the workspace directory.
@@ -71,8 +71,8 @@ func (b *boundedCommandOutput) Bytes() []byte { return b.buf.Bytes() }
 
 func (t *BashTool) Name() string { return "Bash" }
 
-func (t *BashTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "Bash", Arg: "command"}
+func (t *BashTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "Bash", Arg: "command"}
 }
 
 func (t *BashTool) Description() string {

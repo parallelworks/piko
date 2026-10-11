@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
 func (m FSModel) View() tea.View {
@@ -520,7 +521,7 @@ func (m FSModel) switcherSessionRow(i int, caret string) string {
 		if s.failed {
 			activityStyle = errorStyle
 		}
-		row += activityStyle.Render("  " + clip(sanitizeLabel(s.activity), 60))
+		row += activityStyle.Render("  " + textutil.Clip(sanitizeLabel(s.activity), 60))
 	}
 	return row
 }

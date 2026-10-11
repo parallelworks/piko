@@ -22,7 +22,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/httpheaders"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/problem"
@@ -208,7 +207,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			out = append(out, s.wireSession(sum, ls, leases[id]))
 			appended = true
 		}
-		// ListSessions already sorted; re-sort only when a row landed outside it,
+		// ListSessionsAndLeases already sorted; re-sort only when a row landed outside it,
 		// or the newest sessions would trail the list in map order.
 		if appended {
 			slices.SortFunc(out, func(a, b serverapi.Session) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
@@ -847,36 +846,32 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 				history = append(compactedHistory(compacted), history...)
 			}
 		}
-		detail.History = historyToWire(history)
+		detail.History = wireHistory(history)
 		detail.Approvals = ls.pendingApprovals()
 		detail.WorkspaceUntrusted = ls.untrustedDefs
 		return detail, nil
 	}
-	detail.History = historyToWire(append(compactedHistory(compacted), messagesToHistory(entriesToMessages(entries))...))
+	detail.History = wireHistory(append(compactedHistory(compacted), messagesToHistory(entriesToMessages(entries))...))
 	return detail, nil
 }
 
 // compactedHistory shows what each compaction took out of the conversation,
 // so a transcript still reads from the start.
-func compactedHistory(compacted [][]SessionMessage) []tui.HistoryItem {
-	var items []tui.HistoryItem
+func compactedHistory(compacted [][]SessionMessage) []serverapi.HistoryItem {
+	var items []serverapi.HistoryItem
 	for _, entries := range compacted {
 		items = append(items, messagesToHistory(entriesToMessages(entries))...)
-		items = append(items, tui.HistoryItem{Kind: "notice", Text: "Compacted the conversation"})
+		items = append(items, serverapi.HistoryItem{Kind: "notice", Text: "Compacted the conversation"})
 	}
 	return items
 }
 
-func historyToWire(items []tui.HistoryItem) []serverapi.HistoryItem {
-	out := make([]serverapi.HistoryItem, len(items))
-	for i, item := range items {
-		out[i] = serverapi.HistoryItem{
-			Kind: item.Kind, Text: item.Text,
-			ToolName: item.ToolName, ToolArgs: item.ToolArgs, FromMain: item.FromMain,
-			PlanBody: item.PlanBody,
-		}
+// wireHistory keeps an empty conversation "history":[] rather than null, which a client reads as not yet loaded.
+func wireHistory(items []serverapi.HistoryItem) []serverapi.HistoryItem {
+	if items == nil {
+		return []serverapi.HistoryItem{}
 	}
-	return out
+	return items
 }
 
 // wsWriteTimeout bounds one event write; it is generous because a watcher may

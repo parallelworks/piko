@@ -39,17 +39,17 @@ func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, _ ...
 	return ch
 }
 
-func (c *childRunner) RewindCheckpoints() []tui.RewindCheckpoint { return nil }
-func (c *childRunner) Rewind(context.Context, string, tui.RewindMode) (tui.RewindResult, error) {
-	return tui.RewindResult{}, errors.New("rewind is only available from the main session")
+func (c *childRunner) RewindCheckpoints() []serverapi.RewindCheckpoint { return nil }
+func (c *childRunner) Rewind(context.Context, string, serverapi.RewindMode) (serverapi.RewindResponse, error) {
+	return serverapi.RewindResponse{}, errors.New("rewind is only available from the main session")
 }
 
-func (c *childRunner) ConversationHistory() []tui.HistoryItem {
+func (c *childRunner) ConversationHistory() []serverapi.HistoryItem {
 	items, err := c.root.conn.subagentHistory(c.root.ctx, c.root.currentSession(), c.subId)
 	if err != nil {
 		return nil
 	}
-	return historyFromWire(items)
+	return items
 }
 
 func (c *childRunner) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
@@ -58,7 +58,7 @@ func (c *childRunner) HandleSlashCommand(ctx context.Context, name, args string)
 
 func (c *childRunner) Model() string {
 	for _, sub := range c.root.cachedSubagents() {
-		if sub.Id == c.subId {
+		if sub.ID == c.subId {
 			return sub.Model
 		}
 	}
@@ -79,7 +79,6 @@ func (c *childRunner) SetModelCatalog(models []parallelworks.ModelEntry) {
 	c.root.SetModelCatalog(models)
 }
 func (c *childRunner) ToolCallingMode() string            { return c.root.ToolCallingMode() }
-func (c *childRunner) NoToolsMode() bool                  { return c.root.NoToolsMode() }
 func (c *childRunner) ToolsEffectivelyDisabled() bool     { return c.root.ToolsEffectivelyDisabled() }
 func (c *childRunner) ProviderUsageAvailable() bool       { return c.root.ProviderUsageAvailable() }
 func (c *childRunner) Effort() string                     { return c.root.Effort() }
@@ -138,9 +137,9 @@ func (c *childRunner) HasSlashPrompt(name string) bool { return c.root.HasSlashP
 func (c *childRunner) ValidateSlashPrompt(name, args string) error {
 	return c.root.ValidateSlashPrompt(name, args)
 }
-func (c *childRunner) GoalCommand(args string) (string, error) { return c.root.GoalCommand(args) }
-func (c *childRunner) GoalStatus() tui.GoalStatus              { return c.root.GoalStatus() }
-func (c *childRunner) PaletteCommands() []tui.SlashCommandInfo { return c.root.PaletteCommands() }
+func (c *childRunner) GoalCommand(args string) (string, error)   { return c.root.GoalCommand(args) }
+func (c *childRunner) GoalStatus() serverapi.GoalStatus          { return c.root.GoalStatus() }
+func (c *childRunner) PaletteCommands() []serverapi.SlashCommand { return c.root.PaletteCommands() }
 func (c *childRunner) ResolveSkill(ctx context.Context, name, args string) (string, bool) {
 	return c.root.ResolveSkill(ctx, name, args)
 }
@@ -167,7 +166,7 @@ func (c *childRunner) SessionLabel() string             { return c.root.SessionL
 func (c *childRunner) RenameSavedSession(id, name string) error {
 	return c.root.RenameSavedSession(id, name)
 }
-func (c *childRunner) SessionHistory(id string) ([]tui.HistoryItem, error) {
+func (c *childRunner) SessionHistory(id string) ([]serverapi.HistoryItem, error) {
 	return c.root.SessionHistory(id)
 }
 func (c *childRunner) AgentSessions() ([]tui.SessionInfo, error) { return c.root.AgentSessions() }
@@ -192,15 +191,15 @@ func (c *childRunner) SetAgentsGrouping(grouping string) { c.root.SetAgentsGroup
 func (c *childRunner) SearchFiles(query string) []string { return c.root.SearchFiles(query) }
 func (c *childRunner) LoadInputHistory() []string        { return c.root.LoadInputHistory() }
 func (c *childRunner) AppendInputHistory(text string)    { c.root.AppendInputHistory(text) }
-func (c *childRunner) HookStatus() tui.HooksStatus       { return c.root.HookStatus() }
-func (c *childRunner) MCPServers() []tui.MCPServerInfo   { return c.root.MCPServers() }
+func (c *childRunner) HookStatus() serverapi.HooksStatus { return c.root.HookStatus() }
+func (c *childRunner) MCPServers() []serverapi.MCPServer { return c.root.MCPServers() }
 func (c *childRunner) ReconnectMCPServer(ctx context.Context, name string) {
 	c.root.ReconnectMCPServer(ctx, name)
 }
 func (c *childRunner) SetMCPServerEnabled(ctx context.Context, name string, enabled bool) {
 	c.root.SetMCPServerEnabled(ctx, name, enabled)
 }
-func (c *childRunner) MCPPromptCommands() []tui.SlashCommandInfo { return c.root.MCPPromptCommands() }
+func (c *childRunner) MCPPromptCommands() []serverapi.SlashCommand { return c.root.MCPPromptCommands() }
 func (c *childRunner) ResolveMCPPrompt(ctx context.Context, name, args string) (string, error) {
 	return c.root.ResolveMCPPrompt(ctx, name, args)
 }
@@ -209,7 +208,7 @@ func (c *childRunner) SetSkillDisabled(ctx context.Context, name string, disable
 	return c.root.SetSkillDisabled(ctx, name, disabled)
 }
 func (c *childRunner) Subagent(id string) tui.AgentRunner { return c.root.Subagent(id) }
-func (c *childRunner) Subagents() []tui.SubagentInfo      { return c.root.Subagents() }
+func (c *childRunner) Subagents() []serverapi.Subagent    { return c.root.Subagents() }
 func (c *childRunner) PendingSubagentWork() bool          { return c.root.PendingSubagentWork() }
 func (c *childRunner) Username() string                   { return c.root.Username() }
 func (c *childRunner) FetchUsername(ctx context.Context) string {

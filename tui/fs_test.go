@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -4436,7 +4437,7 @@ func TestFSSubagentColorFlowsToRowsAndBlocks(t *testing.T) {
 	}
 	// Every auto-assignable name must render, or a child would silently lose
 	// its color.
-	for _, name := range AgentColorNames {
+	for _, name := range serverapi.AgentColorNames {
 		if _, ok := agentColorStyle(name); !ok {
 			t.Errorf("AgentColorNames entry %q has no color code", name)
 		}
@@ -5012,7 +5013,7 @@ func TestFSUsernameIdentity(t *testing.T) {
 	if strings.Contains(decision, successStyle.Render("bob approved")) {
 		t.Errorf("decision body is styled green, want normal text: %q", decision)
 	}
-	if !strings.Contains(decision, dimStyle.Render(clip("find . | wc -l", 70))) {
+	if !strings.Contains(decision, dimStyle.Render(textutil.Clip("find . | wc -l", 70))) {
 		t.Errorf("command line is not dimmed: %q", decision)
 	}
 }

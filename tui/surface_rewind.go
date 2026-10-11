@@ -7,6 +7,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
 type rewindIntentMsg struct {
@@ -130,13 +131,13 @@ func (r *rewindSurface) view(width, maxHeight int) string {
 				style = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
 			}
 			prompt := strings.Join(strings.Fields(r.checkpoints[i].Prompt), " ")
-			b.WriteString(marker + style.Render(Clip(prompt, max(width-6, 10))) + "\n")
+			b.WriteString(marker + style.Render(textutil.Clip(prompt, max(width-6, 10))) + "\n")
 		}
 		b.WriteString(dimStyle.Render("↑/↓ choose · enter continue · esc cancel"))
 		return b.String()
 	}
 	b.WriteString("Rewind options\n")
-	b.WriteString(dimStyle.Render(Clip(strings.Join(strings.Fields(r.selected.Prompt), " "), max(width-4, 10))) + "\n\n")
+	b.WriteString(dimStyle.Render(textutil.Clip(strings.Join(strings.Fields(r.selected.Prompt), " "), max(width-4, 10))) + "\n\n")
 	for i, action := range r.actions() {
 		marker := "  "
 		style := lipgloss.NewStyle()

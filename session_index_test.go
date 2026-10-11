@@ -15,7 +15,7 @@ func seedSession(t *testing.T, id, prompt string) {
 	if err := SaveSession(&Session{Id: id, Model: "m", Workspace: "/w", CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: prompt}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: prompt}, ""); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -24,7 +24,7 @@ func TestListSessionsUsesIndexCache(t *testing.T) {
 	setTestHome(t)
 	seedSession(t, "20240101-000000-aaaa", "first prompt")
 
-	summaries, err := ListSessions()
+	summaries, _, err := ListSessionsAndLeases()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestListSessionsUsesIndexCache(t *testing.T) {
 	idx.Entries["20240101-000000-aaaa"] = entry
 	saveSessionIndex(dir, idx)
 
-	summaries, err = ListSessions()
+	summaries, _, err = ListSessionsAndLeases()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,10 +53,10 @@ func TestListSessionsUsesIndexCache(t *testing.T) {
 	}
 
 	// Grow the file so size differs; the stamp mismatch must force a re-parse.
-	if err := appendMessage("20240101-000000-aaaa", parallelworks.ChatMessage{Role: "user", Content: "second"}, false); err != nil {
+	if err := AppendMessageAs("20240101-000000-aaaa", parallelworks.ChatMessage{Role: "user", Content: "second"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	summaries, err = ListSessions()
+	summaries, _, err = ListSessionsAndLeases()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestListSessionsPrunesDeletedFromIndex(t *testing.T) {
 	seedSession(t, "20240101-000000-bbbb", "keep")
 	seedSession(t, "20240101-000000-cccc", "remove")
 
-	if _, err := ListSessions(); err != nil {
+	if _, _, err := ListSessionsAndLeases(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -85,7 +85,7 @@ func TestListSessionsPrunesDeletedFromIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	summaries, err := ListSessions()
+	summaries, _, err := ListSessionsAndLeases()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestListSessionsSurvivesCorruptIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	summaries, err := ListSessions()
+	summaries, _, err := ListSessionsAndLeases()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +136,7 @@ func TestListSessionsCachesHiddenSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	summaries, err := ListSessions()
+	summaries, _, err := ListSessionsAndLeases()
 	if err != nil {
 		t.Fatal(err)
 	}

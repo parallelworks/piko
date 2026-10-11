@@ -493,7 +493,7 @@ func TestAssigningAPlanPathSavesNoSession(t *testing.T) {
 
 	a.PlanFilePath()
 	a.namePlanFile(t.Context(), "plan the gzip work")
-	if a.HasSavedSession() {
+	if exists, _ := sessionFileExists(a.sessionId); exists {
 		t.Error("assigning a plan file created a session file for a conversation with no messages")
 	}
 

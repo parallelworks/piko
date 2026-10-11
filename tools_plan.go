@@ -8,12 +8,20 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
+
+// PlanDecision answers a plan review: Mode is where approval leaves plan mode for, Clear restarts from the plan alone, and Plan may carry ctrl+g's edit.
+type PlanDecision struct {
+	Approved bool
+	Mode     string
+	Clear    bool
+	Feedback string
+	Plan     string
+}
 
 // PlanApprovalFunc presents a finished plan and returns what the user chose.
 // It honors ctx so a cancelled turn unblocks a pending prompt.
-type PlanApprovalFunc = func(ctx context.Context, plan, path string) (tui.PlanDecision, error)
+type PlanApprovalFunc = func(ctx context.Context, plan, path string) (PlanDecision, error)
 
 // ExitPlanModeTool presents the finished plan for approval and, when the user
 // approves, leaves plan mode into the mode they picked.
@@ -78,7 +86,7 @@ func (t *ExitPlanModeTool) Execute(ctx context.Context, rawArgs json.RawMessage)
 	return planDecisionResult(decision, args.Plan, path), nil
 }
 
-func planDecisionResult(d tui.PlanDecision, submitted, path string) string {
+func planDecisionResult(d PlanDecision, submitted, path string) string {
 	edited := planEditNotice(d, submitted)
 	switch {
 	case !d.Approved && d.Feedback != "":
@@ -98,7 +106,7 @@ func planDecisionResult(d tui.PlanDecision, submitted, path string) string {
 // planEditNotice hands back a plan the user rewrote by hand (ctrl+g). Without it
 // the model works from the copy it submitted, so a revision silently drops the
 // edit — and the next save writes that revision over it.
-func planEditNotice(d tui.PlanDecision, submitted string) string {
+func planEditNotice(d PlanDecision, submitted string) string {
 	if d.Plan == "" || strings.TrimSpace(d.Plan) == strings.TrimSpace(submitted) {
 		return ""
 	}

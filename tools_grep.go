@@ -13,7 +13,7 @@ import (
 	"strings"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // GrepTool searches file contents using regex patterns.
@@ -41,8 +41,8 @@ type grepArgs struct {
 
 func (t *GrepTool) Name() string { return "GrepSearch" }
 
-func (t *GrepTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "Grep", Arg: "pattern"}
+func (t *GrepTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "Grep", Arg: "pattern"}
 }
 
 func (t *GrepTool) Description() string {

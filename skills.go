@@ -108,15 +108,7 @@ type SkillDiagnostic struct {
 	Reason string
 }
 
-// LoadSkills scans the skill directories for <name>/SKILL.md files (following
-// symlinks) and returns skills keyed by directory name; earlier dirs win.
-func LoadSkills(workspace string) map[string]Skill {
-	skills, _ := LoadSkillsWithDiagnostics(workspace)
-	return skills
-}
-
-// LoadSkillsWithDiagnostics is LoadSkills plus a diagnostic for every skill
-// directory that failed to load and every capacity truncation.
+// LoadSkillsWithDiagnostics keys <name>/SKILL.md skills by directory name, earlier dirs winning, and explains each one skipped or truncated.
 func LoadSkillsWithDiagnostics(workspace string) (map[string]Skill, []SkillDiagnostic) {
 	skills := map[string]Skill{}
 	var diags []SkillDiagnostic
@@ -1604,16 +1596,8 @@ func inactiveSkillNotice(name string) string {
 	return fmt.Sprintf("[Instructions from an earlier /%s activation were removed because that skill is disabled, unavailable, or changed.]", name)
 }
 
-// ResolveSkillPrompt substitutes argument placeholders (ARGUMENTS: fallback
-// unless the body consumed the full string via $ARGUMENTS/$ARGS, so indexed
-// placeholders never silently drop the rest of the request) and states the
-// skill dir for relative reads; shell placeholders are handled by the caller —
-// see renderShellInjections.
-func ResolveSkillPrompt(s Skill, args string) string {
-	return ResolveSkillPromptWithRuntime(s, args, nil)
-}
-
-func ResolveSkillPromptWithRuntime(s Skill, args string, _ *SkillRuntime) string {
+// resolveSkillPrompt appends ARGUMENTS: unless the body consumed the whole string, so indexed placeholders never drop the rest.
+func resolveSkillPrompt(s Skill, args string) string {
 	body := s.Body
 	body, fullArgsConsumed := ResolveCommandTemplate(body, args, s.Arguments)
 	if args != "" && !fullArgsConsumed {
@@ -1628,7 +1612,7 @@ func ResolveSkillPromptWithRuntime(s Skill, args string, _ *SkillRuntime) string
 
 func prepareSkillInvocation(ctx context.Context, engine *permissions.Engine, workspace string, disableShell bool, runtime *SkillRuntime, skill Skill, args string, deduplicate bool) (string, bool) {
 	trusted := runtime.IsTrusted(skill)
-	prompt := ResolveSkillPromptWithRuntime(skill, args, runtime)
+	prompt := resolveSkillPrompt(skill, args)
 	prompt = expandSkillInvocation(ctx, engine, workspace, disableShell, trusted, skill.AllowedTools, prompt)
 	if !trusted {
 		prompt = untrustedSkillNotice(skill) + prompt
@@ -1678,7 +1662,7 @@ func skillPreload(ctx context.Context, engine *permissions.Engine, workspace str
 			continue
 		}
 		trusted := runtime.IsTrusted(s)
-		prompt := ResolveSkillPromptWithRuntime(s, "", runtime)
+		prompt := resolveSkillPrompt(s, "")
 		prompt = renderShellInjections(ctx, workspace, prompt, newShellInjectionGate(engine, workspace, disableShell, trusted))
 		if !trusted {
 			prompt = untrustedSkillNotice(s) + prompt

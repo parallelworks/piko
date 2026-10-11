@@ -24,7 +24,7 @@ func seedSessionIn(t *testing.T, id, workspace string) {
 	if err := SaveSession(&Session{Id: id, Model: "o:p/m", Workspace: workspace, RemoteControl: true, CreatedAt: time.Now(), UpdatedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
 }

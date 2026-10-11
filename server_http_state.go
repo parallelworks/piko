@@ -2,7 +2,6 @@ package code
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/foundation/problem"
 )
 
@@ -171,15 +169,11 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			return nil, err
 		}
 		agent := ls.agent
-		headers := map[string]serverapi.ToolHeader{}
-		for name, h := range agent.tools.ToolHeaders() {
-			headers[name] = serverapi.ToolHeader{Label: h.Label, Arg: h.Arg}
-		}
 		return &paletteOutput{Body: serverapi.Palette{
-			Commands:    commandsToWire(agent.PaletteCommands()),
-			MCPPrompts:  commandsToWire(agent.MCPPromptCommands()),
+			Commands:    agent.PaletteCommands(),
+			MCPPrompts:  agent.MCPPromptCommands(),
 			Prompts:     agent.SlashPromptNames(),
-			ToolHeaders: headers,
+			ToolHeaders: agent.tools.ToolHeaders(),
 		}}, nil
 	})
 
@@ -197,7 +191,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		return &hooksOutput{Body: hooksStatusToWire(ls.agent.HookStatus())}, nil
+		return &hooksOutput{Body: ls.agent.HookStatus()}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/mcp", func(ctx context.Context, input *sessionIdPath) (*mcpOutput, error) {
@@ -205,7 +199,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		return &mcpOutput{Body: mcpServersToWire(ls.agent.MCPServers())}, nil
+		return &mcpOutput{Body: ls.agent.MCPServers()}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/files", func(ctx context.Context, input *filesInput) (*filesOutput, error) {
@@ -225,22 +219,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		infos := ls.agent.Subagents()
-		out := make([]serverapi.Subagent, 0, len(infos))
-		for _, info := range infos {
-			row := serverapi.Subagent{
-				Id:          info.ID,
-				Description: info.Description,
-				Background:  info.Background,
-				Color:       info.Color,
-				AgentType:   info.AgentType,
-			}
-			if child := ls.agent.subagentById(info.ID); child != nil {
-				row.Model = child.Model()
-			}
-			out = append(out, row)
-		}
-		return &subagentsOutput{Body: out}, nil
+		return &subagentsOutput{Body: ls.agent.Subagents()}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/subagents/{subId}/history", func(ctx context.Context, input *subagentHistoryInput) (*historyOutput, error) {
@@ -252,7 +231,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if child == nil {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
-		return &historyOutput{Body: historyToWire(child.ConversationHistory())}, nil
+		return &historyOutput{Body: wireHistory(child.ConversationHistory())}, nil
 	})
 }
 
@@ -288,7 +267,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		}
 	}
 	if p.Effort != nil {
-		level, ok := tui.ParseEffort(*p.Effort)
+		level, ok := serverapi.ParseEffort(*p.Effort)
 		if !ok {
 			return invalid(problems.EffortInvalid, "invalid effort %q", *p.Effort)
 		}
@@ -380,85 +359,4 @@ func (ls *liveSession) nextAllocation() string {
 		return *held.Allocation
 	}
 	return ls.agent.Allocation()
-}
-
-// marshalToolParameters renders an MCP tool's JSON-Schema parameters as a
-// string; the wire carries schemas opaquely.
-func marshalToolParameters(params map[string]any) string {
-	if len(params) == 0 {
-		return ""
-	}
-	data, err := json.Marshal(params)
-	if err != nil {
-		return ""
-	}
-	return string(data)
-}
-
-func commandsToWire(infos []tui.SlashCommandInfo) []serverapi.SlashCommand {
-	out := make([]serverapi.SlashCommand, len(infos))
-	for i, c := range infos {
-		out[i] = serverapi.SlashCommand{Name: c.Name, Usage: c.Usage, Description: c.Description, MCP: c.MCP}
-	}
-	return out
-}
-
-func hooksStatusToWire(hs tui.HooksStatus) serverapi.HooksStatus {
-	out := serverapi.HooksStatus{
-		Available:    hs.Available,
-		Disabled:     hs.Disabled,
-		HasUntrusted: hs.HasUntrusted,
-		Activity:     hs.Activity,
-	}
-	for _, ev := range hs.Events {
-		wireEv := serverapi.HookEvent{
-			Name:         ev.Name,
-			Description:  ev.Description,
-			MatcherField: ev.MatcherField,
-			Dormant:      ev.Dormant,
-			DormantNote:  ev.DormantNote,
-		}
-		for _, m := range ev.Matchers {
-			wireM := serverapi.HookMatcher{Matcher: m.Matcher}
-			for _, h := range m.Hooks {
-				wireM.Hooks = append(wireM.Hooks, serverapi.HookInfo{
-					Display: h.Display, Type: h.Type, Timeout: h.Timeout, Source: h.Source,
-				})
-			}
-			wireEv.Matchers = append(wireEv.Matchers, wireM)
-		}
-		out.Events = append(out.Events, wireEv)
-	}
-	return out
-}
-
-func mcpServersToWire(servers []tui.MCPServerInfo) []serverapi.MCPServer {
-	out := make([]serverapi.MCPServer, 0, len(servers))
-	for _, srv := range servers {
-		row := serverapi.MCPServer{
-			Name:       srv.Name,
-			Connected:  srv.Connected,
-			Connecting: srv.Connecting,
-			Disabled:   srv.Disabled,
-			Err:        srv.Err,
-			Transport:  srv.Transport,
-			Command:    srv.Command,
-			Args:       srv.Args,
-			URL:        srv.URL,
-			ConfigPath: srv.ConfigPath,
-		}
-		for _, t := range srv.Tools {
-			row.Tools = append(row.Tools, serverapi.MCPTool{
-				Name: t.Name, FullName: t.FullName, Description: t.Description,
-				Parameters: marshalToolParameters(t.Parameters),
-			})
-		}
-		for _, p := range srv.Prompts {
-			row.Prompts = append(row.Prompts, serverapi.MCPPrompt{
-				Name: p.Name, FullName: p.FullName, Description: p.Description, Args: p.Args,
-			})
-		}
-		out = append(out, row)
-	}
-	return out
 }

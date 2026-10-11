@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // ReadFileTool reads file contents with optional offset and limit.
@@ -34,8 +34,8 @@ type readFileArgs struct {
 
 func (t *ReadFileTool) Name() string { return "ReadFile" }
 
-func (t *ReadFileTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "Read", Arg: "path"}
+func (t *ReadFileTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "Read", Arg: "path"}
 }
 
 func (t *ReadFileTool) Description() string {
@@ -103,7 +103,7 @@ func (t *ReadFileTool) ExecuteResult(ctx context.Context, rawArgs json.RawMessag
 			if img, ok := readFittedImageFile(f, resolved); ok {
 				return ToolResult{
 					Text:   fmt.Sprintf("Read image %s (attached below).", args.Path),
-					Images: []tui.ImageAttachment{img},
+					Images: []ImageAttachment{img},
 				}, nil
 			}
 		}

@@ -5,6 +5,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // exitConfirmTimeout is how long the "press ctrl+c again to exit" prompt stays
@@ -78,10 +80,6 @@ type agentToolEndMsg struct {
 // SubagentWorkQueuedMsg signals that a background completion or interim child
 // message queued for the root model, so an idle session can continue on it.
 type SubagentWorkQueuedMsg struct{}
-
-// SessionNameMsg reports the session's label changed, so viewers repaint and
-// the daemon pushes the new state to every other attached client.
-type SessionNameMsg struct{}
 
 // SubagentEventMsg is one subagent lifecycle event ("subagent_start",
 // "subagent_action", "subagent_end", "subagent_delivered"). Chain marks an
@@ -224,6 +222,19 @@ type GoalProgressMsg struct {
 	Tokens  int64
 }
 
+func GoalProgressFromWire(p serverapi.GoalProgress) GoalProgressMsg {
+	return GoalProgressMsg{
+		Turns:     p.Turns,
+		Condition: p.Condition,
+		Reason:    p.Reason,
+		Achieved:  p.Outcome == serverapi.GoalOutcomeAchieved,
+		Stopped:   p.Outcome == serverapi.GoalOutcomeStopped,
+		Err:       p.Err,
+		Elapsed:   time.Duration(p.ElapsedMs) * time.Millisecond,
+		Tokens:    p.Tokens,
+	}
+}
+
 // MCPStatusMsg announces the outcome of connecting to one MCP server, sent as
 // servers resolve in the background.
 type MCPStatusMsg struct {
@@ -233,15 +244,9 @@ type MCPStatusMsg struct {
 	Err         error
 }
 
-// AskOption is one selectable choice in a structured AskUserQuestion.
-type AskOption struct {
-	Label       string
-	Description string
-}
+type AskOption = serverapi.AskOption
 
-// AskAnswer is the user's response to an AskUserQuestion prompt. Chat means the
-// user picked "Chat about this" instead of answering. Empty Text without Chat
-// means the prompt was dismissed.
+// AskAnswer answers an AskUserQuestion; Chat means "Chat about this", and empty Text without Chat a dismissal.
 type AskAnswer struct {
 	Text string
 	Chat bool
@@ -258,10 +263,7 @@ type AskUserRequestMsg struct {
 	Done        <-chan struct{} // resolution signal, as on ConfirmRequestMsg
 }
 
-// PlanDecision is the user's answer to a plan approval prompt. Mode names the
-// permission mode the session switched to on approval, Clear means the
-// conversation is being restarted from the plan alone, and Plan carries the
-// body as approved — ctrl+g may have edited it.
+// PlanDecision answers a plan review: Mode is where approval leaves plan mode for, Clear restarts from the plan alone, and Plan may carry ctrl+g's edit.
 type PlanDecision struct {
 	Approved bool
 	Mode     string
@@ -284,7 +286,7 @@ type ConfirmResult struct {
 	Allowed     bool
 	AllowDir    bool // true = whitelist this directory for the session
 	AllowRules  []string
-	DenyMessage string // optional message from user explaining why denied
+	DenyMessage string
 }
 
 // ConfirmRequestMsg is sent when a dangerous command needs confirmation.

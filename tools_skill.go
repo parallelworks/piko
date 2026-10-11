@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // SkillTool lets the model self-invoke a skill: the expansion is returned as
@@ -23,8 +23,8 @@ type SkillTool struct {
 
 func (t *SkillTool) Name() string { return "Skill" }
 
-func (t *SkillTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "Skill", Arg: "name"}
+func (t *SkillTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "Skill", Arg: "name"}
 }
 
 // Description stays generic: per-skill names and descriptions live in the

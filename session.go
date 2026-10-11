@@ -189,7 +189,7 @@ func sessionFilePath(sessionId string) (string, error) {
 
 // SubagentSessionId is the compound id storing a child's transcript under its
 // parent session's directory. The subdirectory keeps children out of
-// ListSessions (which reads only top-level .jsonl files) and ties their
+// ListSessionsAndLeases (which reads only top-level .jsonl files) and ties their
 // lifetime to the parent session.
 func SubagentSessionId(parentId, taskId string) string {
 	return filepath.Join(parentId, "subagents", "agent-"+taskId)
@@ -640,13 +640,6 @@ func appendSkillMessageAs(sessionId string, msg parallelworks.ChatMessage, marke
 	return appendMessageEntry(sessionId, msg, false, marker, skillActivationMessageName(msg), invocation, author)
 }
 
-func appendMessage(sessionId string, msg parallelworks.ChatMessage, isCompactSummary bool) error {
-	return appendMessageEntry(
-		sessionId, msg, isCompactSummary,
-		skillActivationMessageMarker(msg), skillActivationMessageName(msg), skillInvocationMessageText(msg), "",
-	)
-}
-
 func appendMessageEntry(sessionId string, msg parallelworks.ChatMessage, isCompactSummary bool, skillActivationMarker, skillActivationName, skillInvocation, author string) error {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
@@ -1079,15 +1072,6 @@ func ListSessionsAndLeases() ([]SessionSummary, map[string]*SessionLease, error)
 		summaries[i].View = views[summaries[i].Id]
 	}
 	return summaries, leases, nil
-}
-
-// ListSessions returns summaries of all saved sessions, newest first.
-func ListSessions() ([]SessionSummary, error) {
-	dir, entries, err := readSessionDir()
-	if err != nil {
-		return nil, err
-	}
-	return summarize(dir, entries, nil)
 }
 
 func readSessionDir() (string, []os.DirEntry, error) {

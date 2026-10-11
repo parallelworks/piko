@@ -11,7 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
 // TaskTool delegates an independent sub-task to a subagent that runs its own
@@ -91,7 +91,7 @@ func taskToolLabel(argsJSON string) string {
 	}
 	label := a.Description
 	if label == "" {
-		label = tui.Clip(a.Prompt, 40)
+		label = textutil.Clip(a.Prompt, 40)
 	}
 	if label == "" {
 		return name
@@ -204,7 +204,7 @@ func (t *TaskTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		return "", errors.New("prompt is required")
 	}
 	if args.Description == "" {
-		args.Description = tui.Clip(args.Prompt, 40)
+		args.Description = textutil.Clip(args.Prompt, 40)
 	}
 	if t.spawn == nil {
 		return "Error: subagents not available in this mode", nil

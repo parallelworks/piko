@@ -10,6 +10,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
 // transcriptItem is held by pointer, so streaming text, results and collapse mutate it in place.
@@ -218,7 +219,7 @@ type askAnswerItem struct {
 
 func (a *askAnswerItem) render(int) []string {
 	header := "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render("User answered the question:")
-	q := clip(strings.ReplaceAll(a.question, "\n", " "), 100)
+	q := textutil.Clip(strings.ReplaceAll(a.question, "\n", " "), 100)
 	line := resultGutter() + toolResultStyle.Render("· "+q+" → "+a.answer)
 	return []string{header, line}
 }
@@ -367,7 +368,7 @@ func thinkingHeading(raw string) string {
 	default:
 		return ""
 	}
-	return clip(sanitizeLabel(line), 60)
+	return textutil.Clip(sanitizeLabel(line), 60)
 }
 
 // appendThinking merges back-to-back thoughts, which would otherwise stack as identical lines.
@@ -437,7 +438,7 @@ func (s *subagentLaunchItem) render(width int) []string {
 		if i == len(s.rows)-1 {
 			branch = "└"
 		}
-		desc := clip(r.description, max(width-6, 20))
+		desc := textutil.Clip(r.description, max(width-6, 20))
 		name := boldStyle.Render(desc)
 		if st, ok := agentColorStyle(r.color); ok {
 			name = st.Bold(true).Render(desc)
@@ -497,7 +498,7 @@ func (s *subagentItem) render(width int) []string {
 		title = s.agentType
 	}
 	// Clip the model-controlled description to end in an ellipsis, not at the terminal edge.
-	desc := clip(s.description, max(width-lipgloss.Width(title)-6, 20))
+	desc := textutil.Clip(s.description, max(width-lipgloss.Width(title)-6, 20))
 	header := "  " + dot + " " + toolNameStyle.Render(title) + toolArgsStyle.Render("("+desc+")")
 	gutter := "    " + toolGutterStyle.Render("⎿") + " "
 

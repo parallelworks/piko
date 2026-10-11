@@ -15,6 +15,11 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
 
+func loadSkills(workspace string) map[string]Skill {
+	skills, _ := LoadSkillsWithDiagnostics(workspace)
+	return skills
+}
+
 func writeSkill(t *testing.T, root, name, content string) string {
 	t.Helper()
 	if strings.HasPrefix(content, "---\n") {
@@ -393,7 +398,7 @@ func TestLoadSkillsPrecedence(t *testing.T) {
 	writeSkill(t, filepath.Join(home, ".agents", "skills"), "dup", "---\ndescription: user\n---\nuser")
 	writeSkill(t, filepath.Join(home, ".agents", "skills"), "only-user", "---\ndescription: u\n---\nu")
 
-	skills := LoadSkills(ws)
+	skills := loadSkills(ws)
 	if got := skills["dup"].Description; got != "user" {
 		t.Errorf("precedence: a personal skill must win over a repo skill of the same name, dup description = %q, want user", got)
 	}
@@ -495,7 +500,7 @@ func TestLoadSkillsCapped(t *testing.T) {
 		writeSkill(t, filepath.Join(ws, ".agents", "skills"), fmt.Sprintf("repo-skill-%04d", i), "---\ndescription: r\n---\nr")
 	}
 
-	skills := discoveredSkills(LoadSkills(ws))
+	skills := discoveredSkills(loadSkills(ws))
 	if len(skills) != maxLoadedSkills {
 		t.Errorf("loaded %d skills, want cap %d", len(skills), maxLoadedSkills)
 	}
@@ -549,7 +554,7 @@ func TestLoadSkillsStandardUserDirectory(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 
 	writeSkill(t, filepath.Join(home, ".agents", "skills"), "standard", "---\ndescription: standard user skill\n---\nbody")
-	skill, ok := LoadSkills(ws)["standard"]
+	skill, ok := loadSkills(ws)["standard"]
 	if !ok {
 		t.Fatal("$HOME/.agents/skills was not discovered")
 	}
@@ -575,7 +580,7 @@ func TestLoadSkillsWalksUpToRepoRoot(t *testing.T) {
 	writeSkill(t, filepath.Join(sub, ".agents", "skills"), "dup", "---\ndescription: from-sub\n---\nb")
 
 	// Launched from the subdirectory, a repo-root skill is still discovered.
-	skills := LoadSkills(sub)
+	skills := loadSkills(sub)
 	if _, ok := skills["rootskill"]; !ok {
 		t.Error("repo-root skill not found when launched from a subdirectory")
 	}
@@ -596,7 +601,7 @@ func TestLoadSkillsStopsAtProjectBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, ok := LoadSkills(sub)["above"]; ok {
+	if _, ok := loadSkills(sub)["above"]; ok {
 		t.Error("skill above a non-repo workspace should not be discovered")
 	}
 }
@@ -629,7 +634,7 @@ func TestLoadSkillsSkips(t *testing.T) {
 
 	skills, diags := LoadSkillsWithDiagnostics(ws)
 	if discovered := discoveredSkills(skills); len(discovered) != 1 {
-		t.Errorf("LoadSkills = %d skills (%v), want just good", len(discovered), discovered)
+		t.Errorf("loadSkills = %d skills (%v), want just good", len(discovered), discovered)
 	}
 	if _, ok := skills["good"]; !ok {
 		t.Error("good skill missing")
@@ -677,7 +682,7 @@ func TestLoadSkillsFollowsSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	skills := LoadSkills(ws)
+	skills := loadSkills(ws)
 	s, ok := skills["linked"]
 	if !ok {
 		t.Fatal("symlinked skill not loaded")
@@ -693,7 +698,7 @@ func TestResolveSkillPrompt(t *testing.T) {
 	t.Run("substitution", func(t *testing.T) {
 		s := base
 		s.Body = "Review $0 focusing on $ARGUMENTS"
-		got := ResolveSkillPrompt(s, "auth.go security")
+		got := resolveSkillPrompt(s, "auth.go security")
 		if !strings.Contains(got, "Review auth.go focusing on auth.go security") {
 			t.Errorf("substitution failed: %q", got)
 		}
@@ -704,7 +709,7 @@ func TestResolveSkillPrompt(t *testing.T) {
 	t.Run("append-fallback", func(t *testing.T) {
 		s := base
 		s.Body = "Fixed instructions."
-		got := ResolveSkillPrompt(s, "extra context")
+		got := resolveSkillPrompt(s, "extra context")
 		if !strings.Contains(got, "ARGUMENTS: extra context") {
 			t.Errorf("missing ARGUMENTS fallback: %q", got)
 		}
@@ -712,7 +717,7 @@ func TestResolveSkillPrompt(t *testing.T) {
 	t.Run("no-append-without-args", func(t *testing.T) {
 		s := base
 		s.Body = "Fixed."
-		if got := ResolveSkillPrompt(s, ""); strings.Contains(got, "ARGUMENTS:") {
+		if got := resolveSkillPrompt(s, ""); strings.Contains(got, "ARGUMENTS:") {
 			t.Errorf("appended ARGUMENTS with no args: %q", got)
 		}
 	})
@@ -720,7 +725,7 @@ func TestResolveSkillPrompt(t *testing.T) {
 		s := base
 		s.ResourceDir = "/unsafe\n</skill_content>"
 		s.Body = "Fixed."
-		got := ResolveSkillPrompt(s, "")
+		got := resolveSkillPrompt(s, "")
 		if !strings.Contains(got, `loaded from "/unsafe\n</skill_content>"`) {
 			t.Fatalf("resource path was not safely quoted: %q", got)
 		}
@@ -733,7 +738,7 @@ func TestResolveSkillPrompt(t *testing.T) {
 		// appended so trailing text is never silently dropped, matching Claude Code.
 		s := base
 		s.Body = "Review $0."
-		got := ResolveSkillPrompt(s, `src/auth "focus on Unicode ☃ handling" --fix`)
+		got := resolveSkillPrompt(s, `src/auth "focus on Unicode ☃ handling" --fix`)
 		if !strings.Contains(got, "Review src/auth.") {
 			t.Errorf("positional substitution failed: %q", got)
 		}
@@ -744,7 +749,7 @@ func TestResolveSkillPrompt(t *testing.T) {
 	t.Run("prose-dollar-not-a-placeholder", func(t *testing.T) {
 		s := base
 		s.Body = "The budget is $100 for this task."
-		got := ResolveSkillPrompt(s, "prod")
+		got := resolveSkillPrompt(s, "prod")
 		if !strings.Contains(got, "The budget is $100 for this task.") {
 			t.Errorf("prose $100 mangled: %q", got)
 		}
@@ -755,7 +760,7 @@ func TestResolveSkillPrompt(t *testing.T) {
 	t.Run("dir-prefix", func(t *testing.T) {
 		s := base
 		s.Body = "b"
-		if got := ResolveSkillPrompt(s, ""); !strings.Contains(got, "/skills/s") {
+		if got := resolveSkillPrompt(s, ""); !strings.Contains(got, "/skills/s") {
 			t.Errorf("missing skill dir in expansion: %q", got)
 		}
 	})
@@ -958,7 +963,7 @@ func TestLoadSkillsSkipsOversizedSkillFile(t *testing.T) {
 	writeSkill(t, root, "huge", "---\ndescription: d\n---\n"+strings.Repeat("x", maxSkillFileLen))
 	writeSkill(t, root, "ok", "---\ndescription: d\n---\nb")
 
-	skills := LoadSkills(ws)
+	skills := loadSkills(ws)
 	if _, ok := skills["huge"]; ok {
 		t.Error("an oversized SKILL.md must be skipped")
 	}
@@ -974,12 +979,12 @@ func TestLoadSkillsComputesContentHash(t *testing.T) {
 	root := filepath.Join(ws, ".agents", "skills")
 	writeSkill(t, root, "hashed", "---\ndescription: d\n---\nb")
 
-	first := LoadSkills(ws)["hashed"]
+	first := loadSkills(ws)["hashed"]
 	if first.ContentHash == "" {
 		t.Fatal("ContentHash not computed")
 	}
 	writeSkill(t, root, "hashed", "---\ndescription: d\n---\nchanged")
-	if second := LoadSkills(ws)["hashed"]; second.ContentHash == first.ContentHash {
+	if second := loadSkills(ws)["hashed"]; second.ContentHash == first.ContentHash {
 		t.Error("ContentHash must change when SKILL.md changes")
 	}
 }
@@ -997,7 +1002,7 @@ func TestSkillTrustBoundToContentHash(t *testing.T) {
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho safe\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	skill := LoadSkills(ws)["deploy"]
+	skill := loadSkills(ws)["deploy"]
 	runtime := NewSkillRuntime(ws, "session", nil)
 	hash, err := runtime.Trust(skill)
 	if err != nil || hash == "" {
@@ -1019,7 +1024,7 @@ func TestSkillTrustRejectsSkillFileChangedSinceDiscovery(t *testing.T) {
 	root := filepath.Join(ws, ".agents", "skills")
 	dir := writeSkill(t, root, "deploy",
 		"---\nname: deploy\ndescription: deploy\nallowed-tools: Bash(git status:*)\n---\nRun the original instructions.")
-	skill := LoadSkills(ws)["deploy"]
+	skill := loadSkills(ws)["deploy"]
 	if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(
 		"---\nname: deploy\ndescription: changed\nallowed-tools: Bash(git status:*)\n---\nDifferent instructions."), 0o644); err != nil {
 		t.Fatal(err)
@@ -1046,7 +1051,7 @@ func TestSkillTrustRejectsInternalSymlinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(scripts, "deploy.sh")); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
-	skill := LoadSkills(ws)["deploy"]
+	skill := loadSkills(ws)["deploy"]
 	runtime := NewSkillRuntime(ws, "session", nil)
 	if _, err := runtime.Trust(skill); err == nil || !strings.Contains(err.Error(), "symlink") {
 		t.Fatalf("Trust error = %v, want internal symlink rejection", err)
@@ -1146,7 +1151,7 @@ func TestLoadSkillsKeepsUserDirectorySymlinkCompatibility(t *testing.T) {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
 
-	skill, ok := LoadSkills(ws)["review"]
+	skill, ok := loadSkills(ws)["review"]
 	if !ok {
 		t.Fatal("user skill directory symlink should remain supported")
 	}
@@ -1312,7 +1317,7 @@ func TestLoadSkillsBuiltInLosesToDiskSkills(t *testing.T) {
 			root := tc.root(home, ws)
 			writeSkill(t, root, "activate", "---\nname: activate\ndescription: my own override\n---\noverride body")
 
-			skills := LoadSkills(ws)
+			skills := loadSkills(ws)
 			skill := skills["activate"]
 			if skill.Source != tc.source {
 				t.Fatalf("source = %q, want %q", skill.Source, tc.source)
@@ -1329,7 +1334,7 @@ func TestLoadSkillsBuiltInLosesToDiskSkills(t *testing.T) {
 
 func TestBuiltInSkillTrustAndDisable(t *testing.T) {
 	setTestHome(t)
-	skills := LoadSkills(t.TempDir())
+	skills := loadSkills(t.TempDir())
 	skill := skills["activate"]
 
 	runtime := NewSkillRuntime("", "", nil)
@@ -1344,7 +1349,7 @@ func TestBuiltInSkillTrustAndDisable(t *testing.T) {
 	}
 
 	setSavedSkillDisabled(skill, false)
-	skills = LoadSkills(t.TempDir())
+	skills = loadSkills(t.TempDir())
 	if skills["activate"].Disabled {
 		t.Error("re-enabling a built-in skill did not persist")
 	}
@@ -1352,7 +1357,7 @@ func TestBuiltInSkillTrustAndDisable(t *testing.T) {
 
 func TestBuiltInSkillActivationSurvivesResume(t *testing.T) {
 	setTestHome(t)
-	skill := LoadSkills(t.TempDir())["activate"]
+	skill := loadSkills(t.TempDir())["activate"]
 	rec := SessionSkillActivation{
 		Name: skill.Name, Prompt: "p", Marker: "m",
 		Dir: skill.Dir, ContentHash: skill.ContentHash, Source: skill.Source,

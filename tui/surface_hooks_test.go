@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 func hooksTestStatus() HooksStatus {
@@ -14,7 +15,7 @@ func hooksTestStatus() HooksStatus {
 		Available:    true,
 		HasUntrusted: true,
 		Events: []HookEventInfo{
-			{Name: "PreToolUse", Description: "Before tool execution", MatcherField: "tool_name", Matchers: []HookMatcherInfo{
+			{Name: "PreToolUse", Description: "Before tool execution", MatcherField: "tool_name", Matchers: []serverapi.HookMatcher{
 				{Matcher: "Bash", Hooks: []HookInfo{
 					{Display: "audit.sh", Type: "command", Timeout: 5, Source: "~/.config/pw/code.json"},
 					{Display: "https://example.com/hook", Type: "http", Source: ".agents/settings.json"},
@@ -23,7 +24,7 @@ func hooksTestStatus() HooksStatus {
 					{Display: "guard.sh", Type: "command", Source: ".agents/settings.json", Untrusted: true},
 				}},
 			}},
-			{Name: "Stop", Description: "Right before the agent concludes its response", Matchers: []HookMatcherInfo{
+			{Name: "Stop", Description: "Right before the agent concludes its response", Matchers: []serverapi.HookMatcher{
 				{Matcher: "*", Hooks: []HookInfo{{Display: "Are the tests green?", Type: "prompt", Source: "~/.config/pw/code.json"}}},
 			}},
 			{Name: "SessionEnd", Description: "When the session ends", MatcherField: "reason"},
@@ -203,7 +204,7 @@ func TestHooksSurfaceListsFitMidScroll(t *testing.T) {
 	status := hooksTestStatus()
 	for i := range 40 {
 		status.Events = append(status.Events, HookEventInfo{Name: fmt.Sprintf("Event%d", i), Description: "d"})
-		status.Events[0].Matchers = append(status.Events[0].Matchers, HookMatcherInfo{Matcher: fmt.Sprintf("Tool%d", i)})
+		status.Events[0].Matchers = append(status.Events[0].Matchers, serverapi.HookMatcher{Matcher: fmt.Sprintf("Tool%d", i)})
 	}
 	for _, tc := range []struct {
 		name  string

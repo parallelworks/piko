@@ -462,7 +462,7 @@ func TestDefinitionsRequireWorkspaceTrust(t *testing.T) {
 	if _, ok := LoadCustomCommands(t.Context(), untrusted)["clear"]; ok {
 		t.Error("unapproved repo slash command was registered")
 	}
-	if _, ok := LoadSkills(untrusted)["inject"]; ok {
+	if _, ok := loadSkills(untrusted)["inject"]; ok {
 		t.Error("unapproved repo skill was registered")
 	}
 
@@ -474,7 +474,7 @@ func TestDefinitionsRequireWorkspaceTrust(t *testing.T) {
 	if _, ok := LoadCustomCommands(t.Context(), trusted)["clear"]; !ok {
 		t.Error("approved repo slash command should load")
 	}
-	if _, ok := LoadSkills(trusted)["inject"]; !ok {
+	if _, ok := loadSkills(trusted)["inject"]; !ok {
 		t.Error("approved repo skill should load")
 	}
 }

@@ -1,4 +1,4 @@
-package tui
+package permissions
 
 import (
 	"strings"
@@ -7,7 +7,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-func TestRemoteControlStatusMessageReportsTheTunnel(t *testing.T) {
+func TestRemoteControlMessageReportsTheTunnel(t *testing.T) {
 	base := RemoteControlStatus{Enabled: true, URL: "https://x/agents?session=a", Ceiling: "accept-edits"}
 
 	if msg := base.Message("accept-edits"); strings.Contains(msg, "connecting") || strings.Contains(msg, "not connected") {

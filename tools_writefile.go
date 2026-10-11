@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // WriteFileTool writes content to a file, creating parent directories as needed.
@@ -27,8 +27,8 @@ type writeFileArgs struct {
 
 func (t *WriteFileTool) Name() string { return "WriteFile" }
 
-func (t *WriteFileTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "Write", Arg: "path"}
+func (t *WriteFileTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "Write", Arg: "path"}
 }
 
 func (t *WriteFileTool) Description() string {

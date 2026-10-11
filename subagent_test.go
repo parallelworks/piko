@@ -21,7 +21,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -172,20 +171,20 @@ func TestAgentColorOrAuto(t *testing.T) {
 // mark the moment the child's words reached the main conversation.
 func TestDeliverEmitsSubagentDelivered(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
-	var events []tui.SubagentEventMsg
+	var events []subagentEventMsg
 	a.uiSend = func(msg any) bool {
-		if ev, ok := msg.(tui.SubagentEventMsg); ok {
+		if ev, ok := msg.(subagentEventMsg); ok {
 			events = append(events, ev)
 		}
 		return true
 	}
 	a.subagents = map[string]*Agent{"task-1": {}}
-	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "probe", content: "  \n438 Go files\nsecond line"})
-	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "probe", content: "hit a blocker", interim: true})
+	a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "probe", content: "  \n438 Go files\nsecond line"}, a.currentSubagentEpoch())
+	a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "probe", content: "hit a blocker", interim: true}, a.currentSubagentEpoch())
 	if n := a.deliverPendingSubagentResults(); n != 2 {
 		t.Fatalf("delivered %d, want 2", n)
 	}
-	var delivered []tui.SubagentEventMsg
+	var delivered []subagentEventMsg
 	for _, ev := range events {
 		if ev.Type == "subagent_delivered" {
 			delivered = append(delivered, ev)
@@ -240,9 +239,9 @@ func TestSubagentEndEventCarriesFailureReason(t *testing.T) {
 	// A tool-calling mode of "none" fails the child's turn deterministically
 	// before any request leaves the process.
 	parent.toolCallingModes = map[string]string{"glm-4.6": "none"}
-	var events []tui.SubagentEventMsg
+	var events []subagentEventMsg
 	parent.uiSend = func(msg any) bool {
-		if ev, ok := msg.(tui.SubagentEventMsg); ok {
+		if ev, ok := msg.(subagentEventMsg); ok {
 			events = append(events, ev)
 		}
 		return true
@@ -251,7 +250,7 @@ func TestSubagentEndEventCarriesFailureReason(t *testing.T) {
 	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "count files"}); err == nil {
 		t.Fatal("expected the child turn to fail")
 	}
-	var end *tui.SubagentEventMsg
+	var end *subagentEventMsg
 	for i, ev := range events {
 		if ev.Type == "subagent_end" {
 			end = &events[i]
@@ -286,7 +285,7 @@ func TestListSessionsPreviewSkipsSyntheticMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sums, err := ListSessions()
+	sums, _, err := ListSessionsAndLeases()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,11 +626,11 @@ func TestChildModeCeilingFailsSafe(t *testing.T) {
 func TestPendingSubagentWorkIgnoresCanceled(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 	a.subagents = map[string]*Agent{"task-1": {}}
-	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "probe", err: fmt.Errorf("stream error: %w", context.Canceled)})
+	a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "probe", err: fmt.Errorf("stream error: %w", context.Canceled)}, a.currentSubagentEpoch())
 	if a.PendingSubagentWork() {
 		t.Fatal("a canceled-only queue must not report pending work")
 	}
-	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "probe", content: "done"})
+	a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "probe", content: "done"}, a.currentSubagentEpoch())
 	if !a.PendingSubagentWork() {
 		t.Fatal("a real completion must report pending work")
 	}
@@ -663,12 +662,12 @@ func TestBackgroundSpawnFailureDelivers(t *testing.T) {
 
 func TestBackgroundFailureDeliveryIncludesPartialOutput(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
-	a.queueSubagentResult(subagentOutcome{
+	a.queueSubagentOutcome(subagentOutcome{
 		id:          "task-1",
 		description: "audit",
 		content:     "found the unsafe call in parser.go",
 		err:         errors.New("provider overloaded"),
-	})
+	}, a.currentSubagentEpoch())
 	if n := a.deliverPendingSubagentResults(); n != 1 {
 		t.Fatalf("delivered %d results, want 1", n)
 	}
@@ -756,15 +755,15 @@ func TestSubagentUsesSessionDefaultsUnlessTypeOverrides(t *testing.T) {
 // whatever the user types next; the model alone learns no result is coming.
 func TestDeliverCanceledChildSkipsNotice(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
-	var events []tui.SubagentEventMsg
+	var events []subagentEventMsg
 	a.uiSend = func(msg any) bool {
-		if ev, ok := msg.(tui.SubagentEventMsg); ok {
+		if ev, ok := msg.(subagentEventMsg); ok {
 			events = append(events, ev)
 		}
 		return true
 	}
 	a.subagents = map[string]*Agent{"task-1": {}}
-	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "probe", err: fmt.Errorf("stream error: %w", context.Canceled)})
+	a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "probe", err: fmt.Errorf("stream error: %w", context.Canceled)}, a.currentSubagentEpoch())
 	if n := a.deliverPendingSubagentResults(); n != 1 {
 		t.Fatalf("delivered %d, want 1", n)
 	}
@@ -992,9 +991,9 @@ func TestDeniedCallWordingFollowsTheAgent(t *testing.T) {
 				}
 				root.mcpTools = []ToolImpl{createIssueTool{}}
 				root.uiSend = func(msg any) bool {
-					if req, ok := msg.(tui.ConfirmRequestMsg); ok {
+					if req, ok := msg.(confirmRequestMsg); ok {
 						reasons = append(reasons, req.Reason)
-						req.Result <- tui.ConfirmResult{DenyMessage: feedback}
+						req.Result <- ConfirmResult{DenyMessage: feedback}
 					}
 					return true
 				}
@@ -1038,11 +1037,11 @@ func TestSubagentsShareSessionReadApprovals(t *testing.T) {
 	setTestHome(t)
 	root := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 	root.uiSend = func(msg any) bool {
-		req, ok := msg.(tui.ConfirmRequestMsg)
+		req, ok := msg.(confirmRequestMsg)
 		if !ok {
 			return true
 		}
-		req.Result <- tui.ConfirmResult{Allowed: true, AllowDir: true}
+		req.Result <- ConfirmResult{Allowed: true, AllowDir: true}
 		return true
 	}
 	first := root.newChildAgent(root, childSpec{
@@ -2036,7 +2035,7 @@ func TestSpawnPreloadsDefinitionSkills(t *testing.T) {
 	parent := NewAgent(AgentConfig{
 		Client: parallelworks.NewClient(srv.URL), Model: "m",
 		Workspace: ws, Mode: permissions.ModeBypass,
-		Skills: LoadSkills(ws),
+		Skills: loadSkills(ws),
 		AgentTypes: map[string]AgentDef{
 			"deployer": {Name: "deployer", Skills: []string{"deploy", "hidden", "missing"}},
 		},

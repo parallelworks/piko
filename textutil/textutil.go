@@ -23,3 +23,15 @@ func TruncateUTF8(b []byte, n int) []byte {
 	}
 	return b
 }
+
+// Clip shortens s to at most max runes, ending in "..." when cut, without splitting a multi-byte rune.
+func Clip(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max <= 3 {
+		return string(r[:max])
+	}
+	return string(r[:max-3]) + "..."
+}

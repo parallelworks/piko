@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // EditFileTool performs exact string replacement in an existing file.
@@ -30,8 +30,8 @@ type editFileArgs struct {
 func (t *EditFileTool) Name() string { return "EditFile" }
 
 // The wire name stays EditFile: permission rules and agent tool lists match on it.
-func (t *EditFileTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "Update", Arg: "path"}
+func (t *EditFileTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "Update", Arg: "path"}
 }
 
 func (t *EditFileTool) Description() string {

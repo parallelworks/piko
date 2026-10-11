@@ -9,7 +9,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // mcpPromptTimeout bounds one prompts/get call when a prompt command runs.
@@ -17,10 +17,10 @@ const mcpPromptTimeout = 30 * time.Second
 
 // MCPPromptCommands returns a palette entry for every prompt on the connected
 // MCP servers, named mcp__<server>__<prompt>, sorted by name.
-func (a *Agent) MCPPromptCommands() []tui.SlashCommandInfo {
+func (a *Agent) MCPPromptCommands() []serverapi.SlashCommand {
 	a.mcpMu.Lock()
 	defer a.mcpMu.Unlock()
-	var out []tui.SlashCommandInfo
+	var out []serverapi.SlashCommand
 	for server, prompts := range a.mcpPrompts {
 		for _, p := range prompts {
 			// The name is the dispatch key: one a misbehaving server laces with
@@ -44,7 +44,7 @@ func (a *Agent) MCPPromptCommands() []tui.SlashCommandInfo {
 			if desc == "" {
 				desc = "MCP prompt from " + server
 			}
-			out = append(out, tui.SlashCommandInfo{Name: name, Usage: usage.String(), Description: desc})
+			out = append(out, serverapi.SlashCommand{Name: name, Usage: usage.String(), Description: desc})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

@@ -170,10 +170,10 @@ func (s *stubAgent) GoalCommand(args string) (string, error) {
 
 func (s *stubAgent) GoalStatus() GoalStatus {
 	return GoalStatus{
-		Active:   s.goalState == "active",
-		Paused:   s.goalState == "paused",
-		Checking: s.goalChecking,
-		Elapsed:  90 * time.Second,
+		Active:    s.goalState == "active",
+		Paused:    s.goalState == "paused",
+		Checking:  s.goalChecking,
+		ElapsedMs: (90 * time.Second).Milliseconds(),
 	}
 }
 
@@ -227,7 +227,6 @@ func (s *stubAgent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	}
 }
 func (s *stubAgent) ToolCallingMode() string        { return s.toolCallingMode }
-func (s *stubAgent) NoToolsMode() bool              { return s.noTools }
 func (s *stubAgent) ToolsEffectivelyDisabled() bool { return s.noTools }
 func (s *stubAgent) ProviderUsageAvailable() bool   { return s.providerUsage }
 func (s *stubAgent) Effort() string                 { return s.effort }

@@ -10,11 +10,14 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
@@ -165,7 +168,7 @@ func TestAttachInstallsDaemonToolHeaders(t *testing.T) {
 	rig := newClientTestRig(t)
 	rig.runner(t, rig.newSession(t))
 
-	want := tui.ToolHeader{Label: "Update", Arg: "path"}
+	want := serverapi.ToolHeader{Label: "Update", Arg: "path"}
 	if got := tui.ToolHeaderFor("EditFile"); got != want {
 		t.Errorf("EditFile header = %+v, want %+v", got, want)
 	}
@@ -286,6 +289,7 @@ func TestClientRunnerAskRoundTrip(t *testing.T) {
 	go func() {
 		answer, _ := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
 			Kind: serverapi.ApprovalKindAsk, Question: "which auth method?",
+			Options: []serverapi.AskOption{{Label: "OAuth", Description: "sign in through the provider"}, {Label: "API key"}},
 		}, nil)
 		got <- answer
 	}()
@@ -293,6 +297,9 @@ func TestClientRunnerAskRoundTrip(t *testing.T) {
 	ask := awaitUI[tui.AskUserRequestMsg](t, runner)
 	if ask.Question != "which auth method?" || ask.Done == nil {
 		t.Fatalf("unexpected question: %+v", ask)
+	}
+	if len(ask.Options) != 2 || ask.Options[0] != (tui.AskOption{Label: "OAuth", Description: "sign in through the provider"}) || ask.Options[1].Label != "API key" {
+		t.Fatalf("options = %+v, want both as the agent offered them", ask.Options)
 	}
 	ask.Response <- tui.AskAnswer{Text: "OAuth"}
 	select {
@@ -305,6 +312,42 @@ func TestClientRunnerAskRoundTrip(t *testing.T) {
 	}
 }
 
+// /hooks and /mcp reach the TUI as the daemon reports them: an untrusted project hook marked, a tool's parameters intact.
+func TestClientRunnerCarriesHookTrustAndMCPParameters(t *testing.T) {
+	rig := newClientTestRig(t)
+	if err := os.MkdirAll(filepath.Join(rig.ws, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hooks := `{"hooks":{"Stop":[{"hooks":[{"command":"echo done"}]}]}}`
+	if err := os.WriteFile(filepath.Join(rig.ws, ".agents", "settings.json"), []byte(hooks), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	a := rig.server.get(id).agent
+	a.mcpMu.Lock()
+	a.mcpStatus = map[string]*serverapi.MCPServer{}
+	a.mcpPrompts = map[string][]mcpclient.Prompt{}
+	a.applyMCPResultLocked("docs", mcpclient.ServerResult{Server: "docs", Tools: []mcpclient.Tool{mcpStubTool{name: "mcp__docs__search"}}})
+	a.mcpMu.Unlock()
+
+	untrusted := false
+	for _, e := range runner.HookStatus().Events {
+		for _, m := range e.Matchers {
+			for _, h := range m.Hooks {
+				untrusted = untrusted || h.Untrusted
+			}
+		}
+	}
+	if !untrusted {
+		t.Error("the project hook reached the TUI without its untrusted mark")
+	}
+	servers := runner.MCPServers()
+	if len(servers) != 1 || len(servers[0].Tools) != 1 || servers[0].Tools[0].Parameters != `{"type":"object"}` {
+		t.Errorf("servers = %+v, want docs with its tool's schema", servers)
+	}
+}
+
 // Attaching a second window to a session parked on a plan must not answer it,
 // and once one answers, the other's pane is told to close. The replay arrives
 // before any turn event, so the window's own turn state cannot gate it.
@@ -314,7 +357,7 @@ func TestSecondAttachDoesNotAnswerAPendingPlan(t *testing.T) {
 	first := rig.runner(t, id)
 	ls := rig.server.get(id)
 
-	decided := make(chan tui.PlanDecision, 1)
+	decided := make(chan PlanDecision, 1)
 	go func() {
 		decision, err := ls.agent.approvePlan(t.Context(), "the plan", "/tmp/plan.md")
 		if err != nil {
@@ -366,7 +409,7 @@ func TestPlanApprovalWithClearKeepsPlanMode(t *testing.T) {
 	}
 	ls := rig.server.get(detail.Id)
 
-	decided := make(chan tui.PlanDecision, 1)
+	decided := make(chan PlanDecision, 1)
 	go func() {
 		decision, err := ls.agent.approvePlan(t.Context(), "plan body", "/tmp/p.md")
 		if err != nil {
@@ -405,7 +448,7 @@ func TestPlanApprovalAppliesModeDaemonSide(t *testing.T) {
 	id := detail.Id
 	ls := rig.server.get(id)
 
-	decisionCh := make(chan tui.PlanDecision, 1)
+	decisionCh := make(chan PlanDecision, 1)
 	go func() {
 		decision, err := ls.agent.approvePlan(t.Context(), "plan body", "/tmp/p.md")
 		if err != nil {

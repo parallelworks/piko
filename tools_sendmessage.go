@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // SendMessageTool lets a subagent surface an interim message to the main
@@ -21,8 +21,8 @@ type sendMessageArgs struct {
 
 func (t *SendMessageTool) Name() string { return "SendMessage" }
 
-func (t *SendMessageTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "SendMessage", Arg: "message"}
+func (t *SendMessageTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "SendMessage", Arg: "message"}
 }
 
 func (t *SendMessageTool) Description() string {

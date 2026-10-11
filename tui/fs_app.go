@@ -2283,7 +2283,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		return m.startShell(command)
 	}
 	m.cur().lastSent = text
-	if cmdName, cmdArgs, isSlash := SplitSlashInvocation(text); isSlash {
+	if cmdName, cmdArgs, isSlash := serverapi.SplitSlashInvocation(text); isSlash {
 		if model, cmd, ok := m.openOverlay(cmdName, cmdArgs); ok {
 			return model, cmd
 		}
@@ -2423,14 +2423,14 @@ func stillWorking(s *agentSession) string {
 }
 
 func slashPromptSpec(agent AgentRunner, text string) (promptSpec, string, bool) {
-	name, args, ok := SplitSlashInvocation(text)
+	name, args, ok := serverapi.SplitSlashInvocation(text)
 	if !ok || !agent.HasSlashPrompt(name) {
 		return promptSpec{}, "", false
 	}
 	if err := agent.ValidateSlashPrompt(name, args); err != nil {
 		return promptSpec{}, err.Error(), true
 	}
-	if next, _, stacked := SplitSlashInvocation(args); stacked && agent.HasSlashPrompt(next) {
+	if next, _, stacked := serverapi.SplitSlashInvocation(args); stacked && agent.HasSlashPrompt(next) {
 		problem := fmt.Sprintf("Stacking multiple skill or command invocations is not supported: /%s cannot be an argument to /%s; send them as separate messages.", next, name)
 		return promptSpec{}, problem, true
 	}
@@ -2531,9 +2531,9 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				out = append(out, &planItem{plan: it.PlanBody})
 			}
 		case "goal_progress":
-			if it.Goal != nil {
+			if p, ok := serverapi.DecodeGoalProgress(it.Text); ok {
 				open = false
-				out = append(out, &goalProgressItem{msg: *it.Goal})
+				out = append(out, &goalProgressItem{msg: GoalProgressFromWire(p)})
 			}
 		case "goal_view":
 			// The answer is the record: what /goal said when it ran, not a re-read like plan_view.
@@ -2592,7 +2592,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				pending = append(pending, blk)
 				continue
 			}
-			t := &toolItem{name: it.ToolName, args: it.ToolArgs, startLine: DiffStartLine(workspace, it.ToolName, it.ToolArgs), planFile: planFileEdit(it.ToolName, it.ToolArgs, isPlanFile)}
+			t := &toolItem{name: it.ToolName, args: it.ToolArgs, startLine: serverapi.DiffStartLine(workspace, it.ToolName, it.ToolArgs), planFile: planFileEdit(it.ToolName, it.ToolArgs, isPlanFile)}
 			out = appendToolBlock(out, t)
 			pending = append(pending, t)
 		case "tool_result":

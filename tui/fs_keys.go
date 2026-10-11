@@ -8,6 +8,8 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
 func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -262,7 +264,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.cur().phase() != phaseShell && m.cur().turnInFlight() {
 			// /goal is how the user stops a loop, so it must not queue behind that loop's turn.
 			// /rc only flips a session-wide switch, so it need not wait either.
-			if cmdName, cmdArgs, ok := SplitSlashInvocation(text); ok {
+			if cmdName, cmdArgs, ok := serverapi.SplitSlashInvocation(text); ok {
 				switch cmdName {
 				case "goal":
 					return m.handleGoalCommand(cmdArgs)
@@ -666,7 +668,7 @@ func (m *FSModel) confirmDecisionLabel(d confirmDecisionMsg) string {
 		label += " " + d.suffix
 	}
 	// A multi-line command would render its later lines flush-left, outside the gutter.
-	command := "    " + toolGutterStyle.Render("⎿") + " " + dimStyle.Render(clip(sanitizeLabel(d.command), 70))
+	command := "    " + toolGutterStyle.Render("⎿") + " " + dimStyle.Render(textutil.Clip(sanitizeLabel(d.command), 70))
 	return label + "\n" + command
 }
 

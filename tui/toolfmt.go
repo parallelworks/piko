@@ -12,6 +12,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
 // TodoWrite's plan pins above the composer instead; a block too would repeat it
@@ -21,12 +22,7 @@ var hiddenTranscriptTools = map[string]bool{"AskUserQuestion": true, "TodoWrite"
 
 func hiddenTranscriptTool(name string) bool { return hiddenTranscriptTools[name] }
 
-// ToolHeader is how a tool titles itself in the transcript: Label replaces the
-// wire name, Arg is the one argument shown bare instead of as key: "value".
-type ToolHeader struct {
-	Label string
-	Arg   string
-}
+type ToolHeader = serverapi.ToolHeader
 
 // toolHeaders is process-wide so a live transcript, a resumed one and the
 // picker's preview cannot name the same tool differently. The daemon refreshes
@@ -77,7 +73,7 @@ func taskCallFromArgs(argsJSON string) (description, agentType string) {
 	}
 	_ = json.Unmarshal([]byte(argsJSON), &a)
 	if a.Description == "" {
-		a.Description = clip(a.Prompt, 40)
+		a.Description = textutil.Clip(a.Prompt, 40)
 	}
 	return a.Description, a.SubagentType
 }
@@ -148,7 +144,7 @@ func parseSubagentNotice(text string) *subagentNotice {
 func firstNonEmptyLine(text string, max int) string {
 	for line := range strings.SplitSeq(text, "\n") {
 		if s := strings.TrimSpace(line); s != "" {
-			return clip(s, max)
+			return textutil.Clip(s, max)
 		}
 	}
 	return ""
@@ -292,7 +288,7 @@ func clipArg(s string, style argStyle) string {
 	if style.valueClip <= 0 {
 		return s
 	}
-	return clip(s, style.valueClip)
+	return textutil.Clip(s, style.valueClip)
 }
 
 // linkedArg targets the full URL: the terminal would otherwise linkify the
@@ -380,27 +376,10 @@ func sanitizePanelText(s string) string {
 	}, s)
 }
 
-// Clip truncates to max runes with an ellipsis, for label-length strings
-// anywhere in the CLI.
-func Clip(s string, max int) string { return clip(s, max) }
-
 // SummarizeToolArgs renders a compact one-line tool-argument summary, for the
 // non-interactive (-p) output to match the transcript's tool header.
 func SummarizeToolArgs(primary, argsJSON string) string {
 	return summarizeToolArgs(primary, argsJSON)
-}
-
-// clip shortens s to at most max runes, appending an ellipsis when truncated. It
-// is rune-aware so it never splits a multi-byte UTF-8 character mid-sequence.
-func clip(s string, max int) string {
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	if max <= 3 {
-		return string(r[:max])
-	}
-	return string(r[:max-3]) + "..."
 }
 
 // summarizeToolResult condenses a tool result to a single concise line, noting
@@ -411,7 +390,7 @@ func summarizeToolResult(result string) string {
 		return "(no output)"
 	}
 	lines := strings.Split(result, "\n")
-	first := clip(strings.TrimSpace(lines[0]), 100)
+	first := textutil.Clip(strings.TrimSpace(lines[0]), 100)
 	if len(lines) > 1 {
 		return fmt.Sprintf("%s  (+%d lines)", first, len(lines)-1)
 	}
@@ -719,7 +698,7 @@ func webFetchSummary(body string) string {
 	head, rest, ok := strings.Cut(body, "\n\n")
 	if !ok {
 		// The failure form is "HTTP 404: not found" with no body to count.
-		return clip(head, 100)
+		return textutil.Clip(head, 100)
 	}
 	return fmt.Sprintf("HTTP %d · %s", status, plural(len(strings.Split(rest, "\n")), "line"))
 }
@@ -785,11 +764,6 @@ func rollupSentence(names []string, active bool) string {
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
 }
-
-// AgentColorNames lists every renderable agent color, ordered for
-// auto-assignment (red last so it keeps its error connotation longest).
-// agentColorStyle must resolve each entry.
-var AgentColorNames = []string{"blue", "green", "yellow", "purple", "cyan", "orange", "pink", "red"}
 
 var agentColorCodes = map[string]string{
 	"red": "9", "blue": "12", "green": "10", "yellow": "11",

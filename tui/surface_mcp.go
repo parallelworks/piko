@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -13,37 +14,10 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-// MCPServerInfo is one MCP server's state for the /mcp browser.
-type MCPServerInfo struct {
-	Name       string
-	Connected  bool
-	Connecting bool // a connect/reconnect is in flight
-	Disabled   bool
-	Err        string   // failure reason, when not connected
-	Transport  string   // "stdio", "http", or "sse"
-	Command    string   // stdio command
-	Args       []string // stdio args
-	URL        string   // http/sse endpoint
-	ConfigPath string   // settings file this server is configured in
-	Tools      []MCPToolInfo
-	Prompts    []MCPPromptInfo
-}
-
-// MCPPromptInfo is a prompt an MCP server exposes, runnable as a slash command.
-type MCPPromptInfo struct {
-	Name        string // short name, e.g. "pr_review"
-	FullName    string // command name, e.g. "mcp__github__pr_review"
-	Description string
-	Args        []string // declared argument names, in order
-}
-
-// MCPToolInfo describes one tool exposed by an MCP server.
-type MCPToolInfo struct {
-	Name        string // short name, e.g. "list_services"
-	FullName    string // namespaced, e.g. "mcp__parallelworks-dev__list_services"
-	Description string
-	Parameters  map[string]any // JSON Schema
-}
+type (
+	MCPServerInfo = serverapi.MCPServer
+	MCPToolInfo   = serverapi.MCPTool
+)
 
 // mcpRefreshMsg re-reads MCP server state after an action (reconnect/disable).
 type mcpRefreshMsg struct{}
@@ -458,7 +432,10 @@ func (b *mcpSurface) toolDetailView(w int) string {
 }
 
 // mcpParamsView lists JSON-Schema parameters as "● name: type", truncating descriptions to width.
-func mcpParamsView(schema map[string]any, w int) string {
+func mcpParamsView(params string, w int) string {
+	// A tool with no schema arrives as "", which leaves schema nil.
+	var schema map[string]any
+	_ = json.Unmarshal([]byte(params), &schema)
 	props, _ := schema["properties"].(map[string]any)
 	if len(props) == 0 {
 		return "    " + dimStyle.Render("(none)") + "\n"

@@ -11,7 +11,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
 
 // loadHookConfig reads, gates, and parses the hook config from all settings
@@ -21,6 +20,9 @@ func loadHookConfig(workspace string) (hooks.Config, []hooks.Warning) {
 	cfg, warns := hooks.ParseConfig(layers)
 	return cfg, append(append(settingsParseWarnings(workspace), trustWarns...), warns...)
 }
+
+// hookStatusMsg names the hook dispatch running; empty Text means it finished.
+type hookStatusMsg struct{ Text string }
 
 // newHookEngine builds the session's hook engine from the settings snapshot.
 // Returned warnings should be shown once at startup.
@@ -45,13 +47,13 @@ func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.
 			} else if len(displays) == 1 {
 				label += ": " + truncateHookLabel(displays[0])
 			}
-			agent.uiSend(tui.HookStatusMsg{Text: label})
+			agent.uiSend(hookStatusMsg{Text: label})
 		},
 		OnHookEnd: func() {
 			if agent.uiSend == nil {
 				return
 			}
-			agent.uiSend(tui.HookStatusMsg{})
+			agent.uiSend(hookStatusMsg{})
 		},
 	})
 	return engine, warns
@@ -363,7 +365,25 @@ type hookAgentState struct {
 	pendingCommand     *pendingCommand
 	stopHookActive     bool
 	consecStopBlocks   int
-	// reviewedHooksFp is the project-hooks fingerprint /hooks last displayed;
-	// /hooks trust refuses to trust anything else (TUI thread only).
+	// reviewedHooksMu guards reviewedHooksFp: the /hooks route and the /hooks commands answer separate requests.
+	reviewedHooksMu sync.Mutex
+	// reviewedHooksFp is the project-hooks fingerprint /hooks last displayed, the only one /hooks trust accepts.
 	reviewedHooksFp string
+}
+
+func (a *Agent) noteReviewedHooks(fp string) {
+	a.reviewedHooksMu.Lock()
+	defer a.reviewedHooksMu.Unlock()
+	a.reviewedHooksFp = fp
+}
+
+// reviewedHooks reports whether /hooks last displayed fp, and forgets an outdated review.
+func (a *Agent) reviewedHooks(fp string) bool {
+	a.reviewedHooksMu.Lock()
+	defer a.reviewedHooksMu.Unlock()
+	if a.reviewedHooksFp != fp {
+		a.reviewedHooksFp = ""
+		return false
+	}
+	return true
 }

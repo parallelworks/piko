@@ -1,11 +1,14 @@
 package tui
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // goalModel is a sized full-screen model over a stub with the given goal state.
@@ -286,6 +289,36 @@ func TestFSGoalCheckFailureWarnsAndSaysTheGoalStands(t *testing.T) {
 	}
 	if !transcriptHas(m.cur().items, "still set") {
 		t.Error("the failure line does not say the goal stands")
+	}
+}
+
+// A resumed transcript rebuilds each goal step from its record alone.
+func TestFSGoalStepsRehydrateFromTheirRecords(t *testing.T) {
+	record := func(p serverapi.GoalProgress) HistoryItem {
+		body, err := json.Marshal(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return HistoryItem{Kind: "goal_progress", Text: string(body)}
+	}
+	items := buildTranscriptItems([]HistoryItem{
+		record(serverapi.GoalProgress{Turns: 2, Condition: "the tests pass", Reason: "one test still fails"}),
+		record(serverapi.GoalProgress{Turns: 5, Outcome: serverapi.GoalOutcomeAchieved, ElapsedMs: 52_000, Tokens: 2100}),
+		record(serverapi.GoalProgress{Outcome: serverapi.GoalOutcomeStopped, Err: "gateway timeout"}),
+	}, "me:test/model", "dev", 80, "", nil)
+
+	want := []GoalProgressMsg{
+		{Turns: 2, Condition: "the tests pass", Reason: "one test still fails"},
+		{Turns: 5, Achieved: true, Elapsed: 52 * time.Second, Tokens: 2100},
+		{Stopped: true, Err: "gateway timeout"},
+	}
+	if len(items) != len(want) {
+		t.Fatalf("rehydrated %d items, want a step per record: %#v", len(items), items)
+	}
+	for i, w := range want {
+		if step, ok := items[i].(*goalProgressItem); !ok || step.msg != w {
+			t.Errorf("item %d = %#v, want a step with %+v", i, items[i], w)
+		}
 	}
 }
 

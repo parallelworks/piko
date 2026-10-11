@@ -14,7 +14,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -26,12 +25,20 @@ type ToolImpl interface {
 	Execute(ctx context.Context, args json.RawMessage) (string, error)
 }
 
+// ImageAttachment is one image a prompt or tool result carries to the model.
+type ImageAttachment struct {
+	Placeholder string // "[Image #1]" when pasted, "@path" when referenced
+	Path        string
+	Mime        string
+	Data        []byte
+}
+
 // ToolResult is a tool's output: text the model reads, plus optional images it
 // can view. Text-only tools are wrapped by the registry via TextResult; image
 // content is populated by image-returning tools (see #16724).
 type ToolResult struct {
 	Text   string
-	Images []tui.ImageAttachment
+	Images []ImageAttachment
 	// EndTurn is set when a PreToolUse/PostToolUse hook returned continue:false;
 	// the turn ends with EndReason once the batch's calls finish.
 	EndTurn   bool
@@ -231,12 +238,11 @@ func (r *ToolRegistry) AddTools(tools []ToolImpl) {
 }
 
 // headerProvider is optional; a tool without it keeps its wire name.
-type headerProvider interface{ Header() tui.ToolHeader }
+type headerProvider interface{ Header() serverapi.ToolHeader }
 
-// ToolHeaders collects each tool's transcript header. The TUI cannot gather them
-// itself: this package already imports tui.
-func (r *ToolRegistry) ToolHeaders() map[string]tui.ToolHeader {
-	out := map[string]tui.ToolHeader{}
+// ToolHeaders collects each tool's transcript header; the daemon serves them with the palette.
+func (r *ToolRegistry) ToolHeaders() map[string]serverapi.ToolHeader {
+	out := map[string]serverapi.ToolHeader{}
 	for _, t := range r.snapshot() {
 		if h, ok := t.(headerProvider); ok {
 			out[t.Name()] = h.Header()

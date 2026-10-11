@@ -10,7 +10,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/foundation/problem"
 )
 
@@ -178,12 +177,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
-		checkpoints := ls.agent.RewindCheckpoints()
-		out := make([]serverapi.RewindCheckpoint, len(checkpoints))
-		for i, cp := range checkpoints {
-			out[i] = serverapi.RewindCheckpoint{Id: cp.ID, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: cp.HasChanges}
-		}
-		return &struct{ Body []serverapi.RewindCheckpoint }{Body: out}, nil
+		return &struct{ Body []serverapi.RewindCheckpoint }{Body: ls.agent.RewindCheckpoints()}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/rewind", func(ctx context.Context, input *rewindInput) (*rewindOutput, error) {
@@ -201,16 +195,14 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
 		}
 		defer ls.endFork()
-		result, err := ls.agent.Rewind(ctx, input.Body.CheckpointId, tui.RewindMode(input.Body.Mode))
+		result, err := ls.agent.Rewind(ctx, input.Body.CheckpointId, input.Body.Mode)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		if result.Mode == tui.RewindConversation || result.Mode == tui.RewindCodeAndConversation {
+		if result.Mode == serverapi.RewindConversation || result.Mode == serverapi.RewindCodeAndConversation {
 			ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "rewind"})
 		}
-		return &rewindOutput{Body: serverapi.RewindResponse{
-			Prompt: result.Prompt, FilesRestored: result.FilesRestored, Mode: string(result.Mode),
-		}}, nil
+		return &rewindOutput{Body: result}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/clear", func(ctx context.Context, input *clearSessionInput) (*clearOutput, error) {
@@ -284,7 +276,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		return &goalOutput{Body: serverapi.GoalResponse{Output: output, Status: goalStatusWire(ls.agent)}}, nil
+		return &goalOutput{Body: serverapi.GoalResponse{Output: output, Status: ls.agent.GoalStatus()}}, nil
 	})
 
 	// /plan has a route of its own rather than riding /commands because it moves
@@ -707,14 +699,4 @@ func (s *appServer) steeredSession(id string, remote bool) (*liveSession, error)
 		return nil, mapSessionErr(err)
 	}
 	return ls, nil
-}
-
-func goalStatusWire(agent *Agent) serverapi.GoalStatus {
-	status := agent.GoalStatus()
-	return serverapi.GoalStatus{
-		Active:    status.Active,
-		Paused:    status.Paused,
-		Checking:  status.Checking,
-		ElapsedMs: status.Elapsed.Milliseconds(),
-	}
 }

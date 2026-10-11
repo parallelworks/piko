@@ -25,7 +25,6 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/apierror"
 	"github.com/parallelworks/core/internal/testwait"
@@ -218,7 +217,7 @@ func TestRunTurnPersistsSlashSkillActivationProvenance(t *testing.T) {
 	if len(history) == 0 || history[0].Kind != "user" || history[0].Text != "/deploy" {
 		t.Fatalf("resumed history = %#v, want original /deploy invocation", history)
 	}
-	summaries, err := ListSessions()
+	summaries, _, err := ListSessionsAndLeases()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +399,7 @@ func TestProjectSkillRequiresTrustForAllowedTools(t *testing.T) {
 	workspace := t.TempDir()
 	writeSkill(t, filepath.Join(workspace, ".agents", "skills"), "deploy",
 		"---\nname: deploy\ndescription: deploy\nallowed-tools: Bash(git status:*)\n---\nDeploy")
-	skill := LoadSkills(workspace)["deploy"]
+	skill := loadSkills(workspace)["deploy"]
 	agent := NewAgent(AgentConfig{
 		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
 		Skills: map[string]Skill{"deploy": skill},
@@ -717,7 +716,7 @@ func TestMultimodalContent(t *testing.T) {
 	if got := multimodalContent("hi", nil); got != "hi" {
 		t.Errorf("no images should return the plain string, got %#v", got)
 	}
-	imgs := []tui.ImageAttachment{{Mime: "image/png", Data: []byte("x")}}
+	imgs := []ImageAttachment{{Mime: "image/png", Data: []byte("x")}}
 	parts, ok := multimodalContent("look", imgs).([]contentPart)
 	if !ok {
 		t.Fatalf("with images should return []contentPart, got %T", multimodalContent("look", imgs))
@@ -882,8 +881,8 @@ func TestStripFileRefContents(t *testing.T) {
 
 func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 	events := make(chan any, 1)
-	var remembered []tui.ConfirmResult
-	confirm := turnConfirmFunc(t.Context(), events, func(_ context.Context, _, _ string, r tui.ConfirmResult) {
+	var remembered []ConfirmResult
+	confirm := turnConfirmFunc(t.Context(), events, func(_ context.Context, _, _ string, r ConfirmResult) {
 		remembered = append(remembered, r)
 	})
 
@@ -894,11 +893,11 @@ func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 		allowed, _ = confirm("mkdir /tmp/x", "out-of-workspace")
 	}()
 
-	req := (<-events).(tui.ConfirmRequestMsg)
+	req := (<-events).(confirmRequestMsg)
 	if req.Command != "mkdir /tmp/x" || req.Reason != "out-of-workspace" {
 		t.Errorf("unexpected request: %+v", req)
 	}
-	req.Result <- tui.ConfirmResult{Allowed: true, AllowDir: true}
+	req.Result <- ConfirmResult{Allowed: true, AllowDir: true}
 	<-done
 
 	if !allowed {
@@ -918,8 +917,8 @@ func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 		defer close(done)
 		confirm("go test ./... && git status && git diff --stat", permissions.ShellConfirmReason)
 	}()
-	req := (<-events).(tui.ConfirmRequestMsg)
-	req.Result <- tui.ConfirmResult{Allowed: true, AllowRules: []string{"Bash(go test *)", "Bash(git status:*)", "Bash(git diff *)"}}
+	req := (<-events).(confirmRequestMsg)
+	req.Result <- ConfirmResult{Allowed: true, AllowRules: []string{"Bash(go test *)", "Bash(git status:*)", "Bash(git diff *)"}}
 	<-done
 
 	// git status:* is already held from --allowedTools, so it is skipped without error.
@@ -943,9 +942,9 @@ func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 		t.Errorf("an unrelated command must still prompt, got %+v", d)
 	}
 
-	agent.applyConfirmAnswer(t.Context(), "rm -rf build", "recursive/force delete", tui.ConfirmResult{Allowed: true, AllowRules: []string{"Bash(rm *)"}})
-	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, tui.ConfirmResult{Allowed: false, AllowRules: []string{"Bash(go vet *)"}})
-	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, tui.ConfirmResult{Allowed: true, AllowRules: []string{"Bash(pnpm *)"}})
+	agent.applyConfirmAnswer(t.Context(), "rm -rf build", "recursive/force delete", ConfirmResult{Allowed: true, AllowRules: []string{"Bash(rm *)"}})
+	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, ConfirmResult{Allowed: false, AllowRules: []string{"Bash(go vet *)"}})
+	agent.applyConfirmAnswer(t.Context(), "go vet ./...", permissions.ShellConfirmReason, ConfirmResult{Allowed: true, AllowRules: []string{"Bash(pnpm *)"}})
 	if got := fileAllowRules(t, localFile); len(got) != 2 {
 		t.Errorf("a destructive, denied or uncovering answer must not save a rule: %v", got)
 	}
@@ -954,7 +953,7 @@ func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 	}
 }
 
-func ignoreAnswer(context.Context, string, string, tui.ConfirmResult) {}
+func ignoreAnswer(context.Context, string, string, ConfirmResult) {}
 
 func TestTurnConfirmDeniesWhenCancelledBeforeSend(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
@@ -1128,7 +1127,7 @@ func TestEnsureSessionHeaderCreatesFileLazily(t *testing.T) {
 
 	a := &Agent{model: "test-model", workspace: home, sessionId: NewSessionId()}
 
-	if a.HasSavedSession() {
+	if exists, _ := sessionFileExists(a.sessionId); exists {
 		t.Fatal("session file should not exist before the first message")
 	}
 
@@ -1452,7 +1451,7 @@ func TestClearStartsUnpersistedSession(t *testing.T) {
 	if a.sessionId == oldId {
 		t.Fatal("clear should assign a new session id")
 	}
-	if a.HasSavedSession() {
+	if exists, _ := sessionFileExists(a.sessionId); exists {
 		t.Error("cleared session should not persist a file until the next message")
 	}
 	if got, want := a.usage.LiveContextTokens(), estimateTextTokens("system prompt"); got != want {
@@ -1505,7 +1504,7 @@ func TestRunTurnRejectsImageOnNonVisionModel(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", tui.ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -1537,7 +1536,7 @@ func TestRunTurnRejectsImageOnNonVisionModel(t *testing.T) {
 
 	// Switching to a vision model and sending an image works.
 	agent.SetModel("gpt-5-mini")
-	if _, err := agent.RunTurn(t.Context(), "now this [Image #2]", tui.ImageAttachment{
+	if _, err := agent.RunTurn(t.Context(), "now this [Image #2]", ImageAttachment{
 		Placeholder: "[Image #2]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng2"),
@@ -1575,7 +1574,7 @@ func TestRunTurnRejectsImageOnMidStreamError(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", tui.ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -1626,7 +1625,7 @@ func TestRunTurnRejectsImageOnForwardedBadRequest(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", tui.ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -1675,7 +1674,7 @@ func TestRunTurnUnrelatedErrorWithImageDoesNotDisableTools(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	if _, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", tui.ImageAttachment{
+	if _, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -1816,7 +1815,7 @@ func TestRunTurnCompactsAndRetriesContextLengthErrorWithImage(t *testing.T) {
 		{Role: "assistant", Content: "recent answer"},
 	}, nil)
 
-	content, err := agent.RunTurn(t.Context(), "continue [Image #1]", tui.ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "continue [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -2200,7 +2199,7 @@ func TestRunTurnEffortRejectedWithImageRecovers(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	content, err := agent.RunTurn(t.Context(), "whats this [Image #1]", tui.ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -2244,7 +2243,7 @@ func TestRunTurnImageRejectedWithEffortStillReports(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	content, err := agent.RunTurn(t.Context(), "whats this [Image #1]", tui.ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -2290,7 +2289,7 @@ func TestRunTurnBareErrorAfterAcceptedImageReportsRealCause(t *testing.T) {
 	})
 	agent.modelMetadataLoaded = true
 
-	if _, err := agent.RunTurn(t.Context(), "whats this [Image #1]", tui.ImageAttachment{
+	if _, err := agent.RunTurn(t.Context(), "whats this [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -2609,12 +2608,12 @@ func TestSubagentConfirmSurvivesTaskCompletion(t *testing.T) {
 	})
 	parent.modelMetadataLoaded = true
 	parent.uiSend = func(msg any) bool {
-		if cm, ok := msg.(tui.ConfirmRequestMsg); ok {
+		if cm, ok := msg.(confirmRequestMsg); ok {
 			// Reply asynchronously like the real TUI; a forwarder still holding
 			// the dead spawn context would deny before this arrives.
 			go func() {
 				time.Sleep(20 * time.Millisecond) //nolint:forbidigo // the fake TUI answers asynchronously, which is what a forwarder holding a dead context would race
-				cm.Result <- tui.ConfirmResult{Allowed: true}
+				cm.Result <- ConfirmResult{Allowed: true}
 			}()
 			return true
 		}
@@ -2661,7 +2660,7 @@ func TestSubagentTranscriptPersistsAndRevives(t *testing.T) {
 	if ids := ListSubagentSessionIds(parentId); len(ids) != 1 || ids[0] != "task-7" {
 		t.Fatalf("persisted child ids = %v, want [task-7]", ids)
 	}
-	sums, err := ListSessions()
+	sums, _, err := ListSessionsAndLeases()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2761,8 +2760,8 @@ func TestOnlyTheRootIsOfferedAskUserQuestion(t *testing.T) {
 	ws := t.TempDir()
 	parentId := NewSessionId()
 	deny := func(string, string) (bool, string) { return false, "" }
-	ask := func(context.Context, string, string, bool, []tui.AskOption) (tui.AskAnswer, error) {
-		return tui.AskAnswer{}, nil
+	ask := func(context.Context, string, string, bool, []serverapi.AskOption) (AskAnswer, error) {
+		return AskAnswer{}, nil
 	}
 
 	parent := NewAgent(AgentConfig{
@@ -2937,7 +2936,7 @@ func TestContinuationTurnDeliversQueuedWork(t *testing.T) {
 	})
 	a.modelMetadataLoaded = true
 	a.registerSubagent(t.Context(), "task-1", &Agent{}, func() {}, a.currentSubagentEpoch())
-	a.queueSubagentResult(subagentOutcome{id: "task-1", description: "bg", content: "answer A"})
+	a.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "bg", content: "answer A"}, a.currentSubagentEpoch())
 
 	out, err := a.RunTurn(t.Context(), "")
 	if err != nil || out != "synthesized" {
@@ -3154,7 +3153,7 @@ func TestToolStartCarriesTheEditHunkLine(t *testing.T) {
 		t.Errorf("tool_start StartLine = %d, want 4", startLine)
 	}
 	// The edit has landed, so this is all a TUI-side lookup would have found.
-	if got := tui.DiffStartLine(ws, "EditFile", string(editArgs)); got != 0 {
+	if got := serverapi.DiffStartLine(ws, "EditFile", string(editArgs)); got != 0 {
 		t.Errorf("post-edit file still resolved to %d; the test no longer proves the ordering", got)
 	}
 }
@@ -3390,7 +3389,7 @@ func TestHandleForkExplainsItself(t *testing.T) {
 	agent.modelMetadataLoaded = true
 	forkDone := make(chan struct{}, 1)
 	agent.uiSend = func(msg any) bool {
-		if _, ok := msg.(tui.SubagentWorkQueuedMsg); ok {
+		if _, ok := msg.(subagentWorkQueuedMsg); ok {
 			select {
 			case forkDone <- struct{}{}:
 			default:
@@ -4026,7 +4025,7 @@ func TestRunTurnSkipsImageOnKnownNonVisionModel(t *testing.T) {
 	})
 	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "glm-5", SupportsVision: new(false)}})
 
-	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", tui.ImageAttachment{
+	content, err := agent.RunTurn(t.Context(), "whats this picture of [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -4082,7 +4081,7 @@ func TestRunTurnBadRequestOnVisionModelIsNotAnImageRejection(t *testing.T) {
 	})
 	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "gpt-5-mini", SupportsVision: new(true)}})
 
-	_, err := agent.RunTurn(t.Context(), "whats this [Image #1]", tui.ImageAttachment{
+	_, err := agent.RunTurn(t.Context(), "whats this [Image #1]", ImageAttachment{
 		Placeholder: "[Image #1]",
 		Mime:        "image/png",
 		Data:        []byte("fakepng"),
@@ -4160,12 +4159,12 @@ func TestSteerDuringFinalAnswerIsDeliveredAndReported(t *testing.T) {
 	assert.Contains(t, bodies[1], "also check the tests")
 	assert.NotContains(t, bodies[1], directionFromMainMarker, "the main session's direction is the person's own message")
 	history := agent.ConversationHistory()
-	var users []tui.HistoryItem
+	var users []serverapi.HistoryItem
 	for _, item := range history {
 		if item.Kind == "user" {
 			users = append(users, item)
 		}
 	}
 	require.Len(t, users, 2)
-	assert.Equal(t, tui.HistoryItem{Kind: "user", Text: "also check the tests"}, users[1])
+	assert.Equal(t, serverapi.HistoryItem{Kind: "user", Text: "also check the tests"}, users[1])
 }

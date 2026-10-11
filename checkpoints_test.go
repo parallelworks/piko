@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -31,7 +32,7 @@ func TestCheckpointRewindsFilesAndConversation(t *testing.T) {
 	if len(checkpoints) != 1 || !checkpoints[0].HasChanges {
 		t.Fatalf("checkpoints = %+v", checkpoints)
 	}
-	rewound, _, prompt, restored, err := store.rewind(checkpoints[0].ID, RewindCodeAndConversation, messages)
+	rewound, _, prompt, restored, err := store.rewind(checkpoints[0].ID, serverapi.RewindCodeAndConversation, messages)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ func TestCheckpointRemovesCreatedFile(t *testing.T) {
 	store.end()
 
 	checkpoint := store.list()[0]
-	_, _, _, restored, err := store.rewind(checkpoint.ID, RewindCode, []parallelworks.ChatMessage{{Role: "system"}})
+	_, _, _, restored, err := store.rewind(checkpoint.ID, serverapi.RewindCode, []parallelworks.ChatMessage{{Role: "system"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +95,7 @@ func TestCheckpointPrunesUnreferencedBlobs(t *testing.T) {
 		t.Fatalf("blobs before rewind = %d, %v", len(blobs), err)
 	}
 	checkpoint := store.list()[0]
-	if _, _, _, _, err := store.rewind(checkpoint.ID, RewindCode, []parallelworks.ChatMessage{{Role: "system"}}); err != nil {
+	if _, _, _, _, err := store.rewind(checkpoint.ID, serverapi.RewindCode, []parallelworks.ChatMessage{{Role: "system"}}); err != nil {
 		t.Fatal(err)
 	}
 	blobs, err = os.ReadDir(filepath.Join(dir, "blobs"))

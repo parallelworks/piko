@@ -72,11 +72,7 @@ func TestMCPSurfaceNavigation(t *testing.T) {
 				Name:        "do_x",
 				FullName:    "mcp__alpha__do_x",
 				Description: "Does x by running a fairly long sentence of explanation that must wrap across multiple lines when the terminal is narrow.",
-				Parameters: map[string]any{
-					"type":       "object",
-					"properties": map[string]any{"q": map[string]any{"type": "string", "description": "the query"}},
-					"required":   []any{"q"},
-				},
+				Parameters:  `{"type": "object", "properties": {"q": {"type": "string", "description": "the query"}}, "required": ["q"]}`,
 			},
 		}},
 		{Name: "beta", Err: "boom"},

@@ -6,43 +6,17 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-// HooksStatus is the configured-hooks snapshot for the /hooks browser.
-type HooksStatus struct {
-	Available    bool // a hook engine is attached to the session
-	Disabled     bool // disableAllHooks is set; nothing fires
-	HasUntrusted bool // project hooks exist that /hooks trust would enable
-	Events       []HookEventInfo
-	Activity     []string // recent-dispatch log lines
-}
+type (
+	HooksStatus   = serverapi.HooksStatus
+	HookEventInfo = serverapi.HookEvent
+	HookInfo      = serverapi.HookInfo
+)
 
-// HookEventInfo is one lifecycle event and its configured hooks.
-type HookEventInfo struct {
-	Name         string
-	Description  string
-	MatcherField string // payload field matchers test; "" = matcher-less event
-	Dormant      bool
-	DormantNote  string
-	Matchers     []HookMatcherInfo
-}
-
-// HookMatcherInfo is one matcher group under an event.
-type HookMatcherInfo struct {
-	Matcher string // "*" for match-all
-	Hooks   []HookInfo
-}
-
-// HookInfo is one configured hook handler.
-type HookInfo struct {
-	Display   string  // the command / URL / prompt summary
-	Type      string  // command, http, mcp_tool, prompt, agent
-	Timeout   float64 // seconds; 0 = event default
-	Source    string  // settings file it came from
-	Untrusted bool    // project hook awaiting /hooks trust
-}
-
-func (e HookEventInfo) hookCount() (total, untrusted int) {
+func hookCount(e HookEventInfo) (total, untrusted int) {
 	for _, m := range e.Matchers {
 		for _, h := range m.Hooks {
 			total++
@@ -54,8 +28,7 @@ func (e HookEventInfo) hookCount() (total, untrusted int) {
 	return total, untrusted
 }
 
-// flatHooks flattens a matcher-less event's groups into one hook list.
-func (e HookEventInfo) flatHooks() []HookInfo {
+func flatHooks(e HookEventInfo) []HookInfo {
 	var out []HookInfo
 	for _, m := range e.Matchers {
 		out = append(out, m.Hooks...)
@@ -109,7 +82,7 @@ func (b *hooksSurface) currentHooks() []HookInfo {
 		return nil
 	}
 	if b.skipsMatchers() {
-		return e.flatHooks()
+		return flatHooks(*e)
 	}
 	if b.matcherCursor < 0 || b.matcherCursor >= len(e.Matchers) {
 		return nil
@@ -309,7 +282,7 @@ func (b *hooksSurface) eventRow(i int, selected bool) string {
 		name = boldStyle.Render(name)
 	}
 	line := name + dimStyle.Render(" - "+e.Description)
-	total, untrusted := e.hookCount()
+	total, untrusted := hookCount(e)
 	if total > 0 {
 		line += "  " + successStyle.Render(plural(total, "hook"))
 		if untrusted > 0 {

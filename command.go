@@ -366,7 +366,7 @@ func run(cmd *cobra.Command, args []string) error {
 	// defaults (settings, agent definition, resumed header) and re-validates,
 	// so nothing merged here is sent — only what the user explicitly asked for.
 	if flagEffort != "" {
-		level, ok := tui.ParseEffort(flagEffort)
+		level, ok := serverapi.ParseEffort(flagEffort)
 		if !ok {
 			return fmt.Errorf("invalid effort %q; expected one of: default, none, minimal, low, medium, high, xhigh, max", flagEffort)
 		}
@@ -582,7 +582,7 @@ func isReservedSlashName(name string) bool {
 
 // slashCommandInfos returns built-ins, skills, and custom commands as palette
 // entries, mirroring dispatch order so only the entry that actually runs is listed.
-func slashCommandInfos(custom map[string]CustomCommand, skills map[string]Skill) []tui.SlashCommandInfo {
+func slashCommandInfos(custom map[string]CustomCommand, skills map[string]Skill) []serverapi.SlashCommand {
 	shadowedBySkill := func(name string) bool {
 		_, ok := skills[name]
 		return ok
@@ -594,13 +594,13 @@ func slashCommandInfos(custom map[string]CustomCommand, skills map[string]Skill)
 		builtinNames = append(builtinNames, name)
 	}
 	sort.Strings(builtinNames)
-	infos := make([]tui.SlashCommandInfo, 0, len(cmds)+len(skills)+len(custom))
+	infos := make([]serverapi.SlashCommand, 0, len(cmds)+len(skills)+len(custom))
 	for _, name := range builtinNames {
 		c := cmds[name]
 		if !c.available() {
 			continue
 		}
-		infos = append(infos, tui.SlashCommandInfo{Name: c.Name, Usage: c.Usage, Description: c.Description})
+		infos = append(infos, serverapi.SlashCommand{Name: c.Name, Usage: c.Usage, Description: c.Description})
 	}
 
 	skillNames := make([]string, 0, len(skills))
@@ -616,7 +616,7 @@ func slashCommandInfos(custom map[string]CustomCommand, skills map[string]Skill)
 		if s.ArgumentHint != "" {
 			usage += " " + s.ArgumentHint
 		}
-		infos = append(infos, tui.SlashCommandInfo{Name: name, Usage: usage, Description: skillPaletteDescription(s)})
+		infos = append(infos, serverapi.SlashCommand{Name: name, Usage: usage, Description: skillPaletteDescription(s)})
 	}
 
 	customNames := make([]string, 0, len(custom))
@@ -633,7 +633,7 @@ func slashCommandInfos(custom map[string]CustomCommand, skills map[string]Skill)
 		if c.ArgumentHint != "" {
 			usage += " " + c.ArgumentHint
 		}
-		infos = append(infos, tui.SlashCommandInfo{Name: name, Usage: usage, Description: commandPaletteDescription(c)})
+		infos = append(infos, serverapi.SlashCommand{Name: name, Usage: usage, Description: commandPaletteDescription(c)})
 	}
 	return infos
 }
@@ -790,7 +790,7 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 			goalStanding = state.Goal.Active || (state.Goal.Paused && strings.TrimSpace(prompt) != "")
 		}
 	}
-	if name, args, isSlash := tui.SplitSlashInvocation(prompt); isSlash && name == "goal" {
+	if name, args, isSlash := serverapi.SplitSlashInvocation(prompt); isSlash && name == "goal" {
 		// The one built-in that belongs in automation: the daemon runs the goal to
 		// completion and this run follows every turn of it.
 		goal, err := conn.goalCommand(ctx, id, args, "")

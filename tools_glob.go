@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // GlobTool searches for files matching a glob pattern.
@@ -28,8 +28,8 @@ type globArgs struct {
 
 func (t *GlobTool) Name() string { return "GlobSearch" }
 
-func (t *GlobTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "Glob", Arg: "pattern"}
+func (t *GlobTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "Glob", Arg: "pattern"}
 }
 
 func (t *GlobTool) Description() string {

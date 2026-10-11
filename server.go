@@ -23,7 +23,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/paths"
@@ -512,7 +511,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	effort := ""
 	switch {
 	case req.Effort != "":
-		level, ok := tui.ParseEffort(req.Effort)
+		level, ok := serverapi.ParseEffort(req.Effort)
 		if !ok {
 			return nil, invalid(problems.EffortInvalid, "invalid effort %q; expected one of: default, none, minimal, low, medium, high, xhigh, max", req.Effort)
 		}
@@ -520,11 +519,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	case unloaded:
 		effort = prev.effort
 	case recorded:
-		if level, ok := tui.ParseEffort(resumeSession.Effort); ok {
+		if level, ok := serverapi.ParseEffort(resumeSession.Effort); ok {
 			effort = level
 		}
 	default:
-		if level, ok := tui.ParseEffort(cfgSettings.Effort); ok {
+		if level, ok := serverapi.ParseEffort(cfgSettings.Effort); ok {
 			effort = level
 		}
 	}
@@ -801,25 +800,25 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			agent.applyConfirmAnswer(s.ctx, command, reason, confirmResult(answer))
 			return answer.Allowed, answer.DenyMessage
 		},
-		func(ctx context.Context, question, header string, multiSelect bool, options []tui.AskOption) (tui.AskAnswer, error) {
+		func(ctx context.Context, question, header string, multiSelect bool, options []serverapi.AskOption) (AskAnswer, error) {
 			answer, ok := ls.requestApproval(ctx, serverapi.ApprovalRequest{
 				Kind:        serverapi.ApprovalKindAsk,
 				Question:    question,
 				Header:      header,
 				MultiSelect: multiSelect,
-				Options:     askOptionsToWire(options),
+				Options:     options,
 			}, ctx.Done())
 			if !ok {
 				// A nil ctx error here means the session was torn down, not that the
 				// user dismissed the prompt, which is what an empty answer reports.
 				if err := ctx.Err(); err != nil {
-					return tui.AskAnswer{}, err
+					return AskAnswer{}, err
 				}
-				return tui.AskAnswer{}, errSessionClosed
+				return AskAnswer{}, errSessionClosed
 			}
-			return tui.AskAnswer{Text: answer.Text, Chat: answer.Chat}, nil
+			return AskAnswer{Text: answer.Text, Chat: answer.Chat}, nil
 		},
-		func(ctx context.Context, plan, path string) (tui.PlanDecision, error) {
+		func(ctx context.Context, plan, path string) (PlanDecision, error) {
 			answer, ok := ls.requestApproval(ctx, serverapi.ApprovalRequest{
 				Kind:     serverapi.ApprovalKindPlan,
 				Plan:     plan,
@@ -828,11 +827,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			}, ctx.Done())
 			if !ok {
 				if err := ctx.Err(); err != nil {
-					return tui.PlanDecision{}, err
+					return PlanDecision{}, err
 				}
-				return tui.PlanDecision{}, errSessionClosed
+				return PlanDecision{}, errSessionClosed
 			}
-			decision := tui.PlanDecision{
+			decision := PlanDecision{
 				Approved: answer.Allowed,
 				Mode:     answer.Mode,
 				Clear:    answer.Clear,
@@ -852,7 +851,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			return decision, nil
 		},
 	)
-	// Out-of-band sends (detached subagents, MCP status) flow through the same
+	// Out-of-band sends (detached subagents, hook status) flow through the same
 	// fan-out as turn events; a full pipe drops rather than blocks, matching
 	// the interactive forwarder's deadlock stance.
 	agent.SetUISend(ls.handleAgentMessage)
@@ -1254,7 +1253,7 @@ type turnPrompt struct {
 	// several submissions can attribute the stream to the message that caused
 	// it. Auto-wake continuations mint their own.
 	turnId     string
-	images     []tui.ImageAttachment
+	images     []ImageAttachment
 	scheduleID string
 }
 
@@ -1332,7 +1331,7 @@ func (ls *liveSession) cancelScheduled(id string) {
 
 func (ls *liveSession) enqueueScheduled(id, text string, remote bool) bool {
 	p := turnPrompt{text: text, remote: remote, scheduleID: id}
-	if slashName, slashArgs, ok := tui.SplitSlashInvocation(text); ok && ls.agent != nil {
+	if slashName, slashArgs, ok := serverapi.SplitSlashInvocation(text); ok && ls.agent != nil {
 		p.resolve = func(ctx context.Context) string {
 			return ls.agent.ResolveScheduledPrompt(ctx, slashName, slashArgs, text)
 		}
@@ -1345,12 +1344,12 @@ func (ls *liveSession) enqueueScheduled(id, text string, remote bool) bool {
 // cache. Each ref must be exactly the path the upload route returned — the
 // cache file for this session and the ref's base name — so a message body can
 // never read an arbitrary file into the model.
-func (ls *liveSession) imageAttachments(refs []serverapi.ImageRef) ([]tui.ImageAttachment, error) {
+func (ls *liveSession) imageAttachments(refs []serverapi.ImageRef) ([]ImageAttachment, error) {
 	if len(refs) == 0 {
 		return nil, nil
 	}
 	session := ls.currentId()
-	out := make([]tui.ImageAttachment, 0, len(refs))
+	out := make([]ImageAttachment, 0, len(refs))
 	for _, ref := range refs {
 		expected, err := paths.CacheFile("code-images", session, filepath.Base(ref.Path))
 		if err != nil {
@@ -1363,7 +1362,7 @@ func (ls *liveSession) imageAttachments(refs []serverapi.ImageRef) ([]tui.ImageA
 		if err != nil {
 			return nil, problems.ImageInvalid.Newf("image %q could not be read", filepath.Base(ref.Path)).WithCause(errors.Join(errInvalidRequest, err))
 		}
-		out = append(out, tui.ImageAttachment{
+		out = append(out, ImageAttachment{
 			Placeholder: ref.Placeholder,
 			Path:        ref.Path,
 			Mime:        ref.Mime,
@@ -1380,7 +1379,7 @@ func (ls *liveSession) imageAttachments(refs []serverapi.ImageRef) ([]tui.ImageA
 // expansion itself is deferred into the returned prompt (see turnPrompt).
 // Slash-leading prose ("/etc/passwd is...") passes through untouched.
 func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remote bool) (turnPrompt, error) {
-	slashName, slashArgs, isSlash := tui.SplitSlashInvocation(text)
+	slashName, slashArgs, isSlash := serverapi.SplitSlashInvocation(text)
 	if !isSlash {
 		return turnPrompt{text: text, remote: remote}, nil
 	}
@@ -1390,7 +1389,7 @@ func (ls *liveSession) resolveUserPrompt(ctx context.Context, text string, remot
 		if err := agent.ValidateSlashPrompt(slashName, slashArgs); err != nil {
 			return turnPrompt{}, err
 		}
-		if next, _, ok := tui.SplitSlashInvocation(slashArgs); ok && agent.HasSlashPrompt(next) {
+		if next, _, ok := serverapi.SplitSlashInvocation(slashArgs); ok && agent.HasSlashPrompt(next) {
 			return turnPrompt{}, invalid(problems.CommandUnavailable, "stacking multiple skill or command invocations is not supported: /%s cannot be an argument to /%s; run them as separate prompts", next, slashName)
 		}
 		// A body with dynamic-context placeholders runs shell on this host at
@@ -1691,7 +1690,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelFunc, 
 // and nothing starts — or finds the turn registered and its settle wait covers
 // it. The unlock is deferred so a panic here leaves the lock released:
 // guardSession's report goes through emit, which waits on the same lock.
-func (ls *liveSession) beginTurnStream(ctx context.Context, text string, images []tui.ImageAttachment) <-chan any {
+func (ls *liveSession) beginTurnStream(ctx context.Context, text string, images []ImageAttachment) <-chan any {
 	ls.lockSettled()
 	defer ls.mu.Unlock()
 	if ls.closed || ctx.Err() != nil {
@@ -1794,29 +1793,23 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		if m.Type != "chunk" && m.Type != "reasoning" {
 			ls.maybeEmitState()
 		}
-	case tui.ConfirmRequestMsg:
+	case confirmRequestMsg:
 		go ls.bridgeConfirm(m)
-	case tui.SubagentEventMsg:
+	case subagentEventMsg:
 		ls.emit(serverapi.StreamEvent{
 			Type: m.Type, Id: m.ID, Name: m.Description, Content: m.Action,
 			Result: m.Summary, IsError: m.IsError, Background: m.Background,
 			Color: m.Color, AgentType: m.AgentType, Interim: m.Interim, TurnId: turnId,
 		})
-	case tui.SubagentWorkQueuedMsg:
+	case subagentWorkQueuedMsg:
 		ls.scheduleAutoWake()
-	case tui.SessionNameMsg:
+	case sessionNameMsg:
 		ls.maybeEmitState()
-	case tui.HookStatusMsg:
+	case hookStatusMsg:
 		// The TUI renders this as a status line; without it a web client watches
 		// the turn stall through a slow hook with no indication why. Empty text
 		// means the dispatch finished.
 		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHookStatus, Content: m.Text, TurnId: turnId})
-	case tui.MCPStatusMsg:
-		status := serverapi.MCPStatus{Server: m.Server, Tools: m.ToolCount, Prompts: m.PromptCount}
-		if m.Err != nil {
-			status.Err = m.Err.Error()
-		}
-		ls.emit(serverapi.StreamEvent{Type: serverapi.EventMCPStatus, Mcp: &status})
 	case commandRecordsDeliveredMsg:
 		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "command"})
 	}
@@ -1865,7 +1858,6 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		EffectiveEffort:        effective,
 		EffortActive:           active,
 		ToolCallingMode:        agent.ToolCallingMode(),
-		NoToolsMode:            agent.NoToolsMode(),
 		ToolsDisabled:          agent.ToolsEffectivelyDisabled(),
 		ProviderUsageAvailable: agent.ProviderUsageAvailable(),
 		UsageStatusLine:        agent.UsageStatusLine(),
@@ -1879,7 +1871,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		SessionRetentionDays:   agent.SessionRetentionDays(),
 		AutoCompactWindow:      agent.AutoCompactWindow(),
 		Attribution:            agent.AttributionEnabled(),
-		Goal:                   goalStatusWire(agent),
+		Goal:                   agent.GoalStatus(),
 	}
 }
 
@@ -1994,7 +1986,7 @@ func (ls *liveSession) pumpChildTurn(child *Agent, subId, turnId, text string) {
 				m.ID = subId
 			}
 			ls.handleTurnMessage(m, turnId)
-		case tui.ConfirmRequestMsg:
+		case confirmRequestMsg:
 			if m.Session == "" {
 				m.Session = subId
 			}
@@ -2005,9 +1997,8 @@ func (ls *liveSession) pumpChildTurn(child *Agent, subId, turnId, text string) {
 	}
 }
 
-// bridgeConfirm turns an in-band ConfirmRequestMsg (whose answer channel the
-// agent goroutine blocks on) into an approval envelope.
-func (ls *liveSession) bridgeConfirm(m tui.ConfirmRequestMsg) {
+// bridgeConfirm turns a confirmRequestMsg, whose Result the agent goroutine blocks on, into an approval envelope.
+func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 	defer ls.guardSession("an approval bridge")
 	// The main agent's in-turn confirms carry no mode (only child confirms name
 	// theirs), and a UI showing the authority a command would run with must not
@@ -2022,14 +2013,14 @@ func (ls *liveSession) bridgeConfirm(m tui.ConfirmRequestMsg) {
 		Mode:       mode,
 	}, m.Done)
 	if !ok {
-		m.Result <- tui.ConfirmResult{Allowed: false}
+		m.Result <- ConfirmResult{Allowed: false}
 		return
 	}
 	m.Result <- confirmResult(answer)
 }
 
-func confirmResult(answer serverapi.ApprovalAnswer) tui.ConfirmResult {
-	return tui.ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage}
+func confirmResult(answer serverapi.ApprovalAnswer) ConfirmResult {
+	return ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage}
 }
 
 // requestApproval broadcasts an approval envelope and blocks for the first
@@ -2848,12 +2839,4 @@ func (s *appServer) shutdownAll(reason string) {
 
 func newApprovalId() string {
 	return "ap-" + randomHex(8)
-}
-
-func askOptionsToWire(options []tui.AskOption) []serverapi.AskOption {
-	out := make([]serverapi.AskOption, len(options))
-	for i, o := range options {
-		out[i] = serverapi.AskOption{Label: o.Label, Description: o.Description}
-	}
-	return out
 }

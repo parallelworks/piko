@@ -277,7 +277,7 @@ func TestRegistrySkillToolRegistration(t *testing.T) {
 func TestSkillToolRegisteredForBuiltInSkills(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	skills := LoadSkills(ws)
+	skills := loadSkills(ws)
 	if len(discoveredSkills(skills)) != 0 {
 		t.Fatalf("workspace unexpectedly has disk skills: %+v", discoveredSkills(skills))
 	}

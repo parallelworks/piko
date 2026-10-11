@@ -8,6 +8,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 const (
@@ -241,7 +242,7 @@ func (c composer) argumentHint(r AgentRunner) (string, bool) {
 	if strings.ContainsAny(strings.TrimSpace(value), " \t") && !strings.HasSuffix(value, " ") {
 		return "", false
 	}
-	name, _, _ := SplitSlashInvocation(value)
+	name, _, _ := serverapi.SplitSlashInvocation(value)
 	cmd, ok := c.knownCommand(r, name)
 	if !ok {
 		return "", false

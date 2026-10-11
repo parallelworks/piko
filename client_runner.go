@@ -45,7 +45,7 @@ type ClientRunner struct {
 	// tick a goal's clock between the state events that refresh it.
 	goalAt    time.Time
 	palette   *serverapi.Palette
-	history   []tui.HistoryItem
+	history   []serverapi.HistoryItem
 	subagents []serverapi.Subagent
 	pump      *eventPump
 	username  string
@@ -229,7 +229,7 @@ func (r *ClientRunner) attach(id string, move bool) (*serverapi.SessionDetail, e
 	old := r.pump
 	r.sessionId = detail.Id
 	r.state = *state
-	r.history = historyFromWire(detail.History)
+	r.history = detail.History
 	r.palette = nil
 	r.subagents = nil
 	r.mu.Unlock()
@@ -307,11 +307,7 @@ func installToolHeaders(hs map[string]serverapi.ToolHeader) {
 	if len(hs) == 0 {
 		return
 	}
-	out := make(map[string]tui.ToolHeader, len(hs))
-	for name, h := range hs {
-		out[name] = tui.ToolHeader{Label: h.Label, Arg: h.Arg}
-	}
-	tui.SetToolHeaders(out)
+	tui.SetToolHeaders(hs)
 }
 
 // cachedPalette fetches the palette once and serves it until an mcp_status or
@@ -415,7 +411,6 @@ func (r *ClientRunner) SetModelCatalog([]parallelworks.ModelEntry) {
 }
 
 func (r *ClientRunner) ToolCallingMode() string { return r.snapshotState().ToolCallingMode }
-func (r *ClientRunner) NoToolsMode() bool       { return r.snapshotState().NoToolsMode }
 func (r *ClientRunner) ToolsEffectivelyDisabled() bool {
 	return r.snapshotState().ToolsDisabled
 }
@@ -654,8 +649,8 @@ func (r *ClientRunner) ValidateSlashPrompt(name, args string) error {
 	return nil
 }
 
-func (r *ClientRunner) PaletteCommands() []tui.SlashCommandInfo {
-	return commandsFromWire(r.cachedPalette().Commands)
+func (r *ClientRunner) PaletteCommands() []serverapi.SlashCommand {
+	return r.cachedPalette().Commands
 }
 
 // ResolveSkill returns the typed invocation unchanged: expansion — shell
@@ -693,15 +688,14 @@ func (r *ClientRunner) GoalCommand(args string) (string, error) {
 	return resp.Output, nil
 }
 
-func (r *ClientRunner) GoalStatus() tui.GoalStatus {
+func (r *ClientRunner) GoalStatus() serverapi.GoalStatus {
 	r.mu.Lock()
 	goal, at := r.state.Goal, r.goalAt
 	r.mu.Unlock()
-	elapsed := time.Duration(goal.ElapsedMs) * time.Millisecond
 	if goal.Active && !at.IsZero() {
-		elapsed += time.Since(at)
+		goal.ElapsedMs += time.Since(at).Milliseconds()
 	}
-	return tui.GoalStatus{Active: goal.Active, Paused: goal.Paused, Checking: goal.Checking, Elapsed: elapsed}
+	return goal
 }
 
 func slashInvocationText(name, args string) string {
@@ -990,32 +984,26 @@ func (r *ClientRunner) RenameSavedSession(id, name string) error {
 	return r.conn.rename(r.ctx, id, name)
 }
 
-func (r *ClientRunner) RewindCheckpoints() []tui.RewindCheckpoint {
+func (r *ClientRunner) RewindCheckpoints() []serverapi.RewindCheckpoint {
 	checkpoints, err := r.conn.rewindCheckpoints(r.ctx, r.currentSession())
 	if err != nil {
 		return nil
 	}
-	out := make([]tui.RewindCheckpoint, len(checkpoints))
-	for i, cp := range checkpoints {
-		out[i] = tui.RewindCheckpoint{ID: cp.Id, Prompt: cp.Prompt, CreatedAt: cp.CreatedAt, HasChanges: cp.HasChanges}
-	}
-	return out
+	return checkpoints
 }
 
-func (r *ClientRunner) Rewind(ctx context.Context, checkpointID string, mode tui.RewindMode) (tui.RewindResult, error) {
-	result, err := r.conn.rewind(ctx, r.currentSession(), checkpointID, string(mode))
+func (r *ClientRunner) Rewind(ctx context.Context, checkpointID string, mode serverapi.RewindMode) (serverapi.RewindResponse, error) {
+	result, err := r.conn.rewind(ctx, r.currentSession(), checkpointID, mode)
 	if err != nil {
-		return tui.RewindResult{}, err
+		return serverapi.RewindResponse{}, err
 	}
 	r.mu.Lock()
 	r.history = nil
 	r.mu.Unlock()
-	return tui.RewindResult{
-		Prompt: result.Prompt, FilesRestored: result.FilesRestored, Mode: tui.RewindMode(result.Mode),
-	}, nil
+	return *result, nil
 }
 
-func (r *ClientRunner) ConversationHistory() []tui.HistoryItem {
+func (r *ClientRunner) ConversationHistory() []serverapi.HistoryItem {
 	r.mu.Lock()
 	cached := r.history
 	r.mu.Unlock()
@@ -1026,19 +1014,19 @@ func (r *ClientRunner) ConversationHistory() []tui.HistoryItem {
 	if err != nil {
 		return nil
 	}
-	items := historyFromWire(detail.History)
+	items := detail.History
 	r.mu.Lock()
 	r.history = items
 	r.mu.Unlock()
 	return items
 }
 
-func (r *ClientRunner) SessionHistory(id string) ([]tui.HistoryItem, error) {
+func (r *ClientRunner) SessionHistory(id string) ([]serverapi.HistoryItem, error) {
 	detail, err := r.conn.sessionDetail(r.ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	return historyFromWire(detail.History), nil
+	return detail.History, nil
 }
 
 // SearchFiles asks the daemon: under attach the workspace lives on its host,
@@ -1061,20 +1049,20 @@ func (r *ClientRunner) AppendInputHistory(text string) {
 
 // --- Hooks / MCP ---
 
-func (r *ClientRunner) HookStatus() tui.HooksStatus {
+func (r *ClientRunner) HookStatus() serverapi.HooksStatus {
 	status, err := r.conn.hooksStatus(r.ctx, r.currentSession())
 	if err != nil {
-		return tui.HooksStatus{}
+		return serverapi.HooksStatus{}
 	}
-	return hooksStatusFromWire(*status)
+	return *status
 }
 
-func (r *ClientRunner) MCPServers() []tui.MCPServerInfo {
+func (r *ClientRunner) MCPServers() []serverapi.MCPServer {
 	servers, err := r.conn.mcpServers(r.ctx, r.currentSession())
 	if err != nil {
 		return nil
 	}
-	return mcpServersFromWire(servers)
+	return servers
 }
 
 func (r *ClientRunner) ReconnectMCPServer(ctx context.Context, name string) {
@@ -1085,8 +1073,8 @@ func (r *ClientRunner) SetMCPServerEnabled(ctx context.Context, name string, ena
 	_ = r.conn.mcpSetEnabled(ctx, r.currentSession(), name, enabled)
 }
 
-func (r *ClientRunner) MCPPromptCommands() []tui.SlashCommandInfo {
-	return commandsFromWire(r.cachedPalette().MCPPrompts)
+func (r *ClientRunner) MCPPromptCommands() []serverapi.SlashCommand {
+	return r.cachedPalette().MCPPrompts
 }
 
 func (r *ClientRunner) ResolveMCPPrompt(ctx context.Context, name, args string) (string, error) {
@@ -1127,22 +1115,11 @@ func (r *ClientRunner) Subagent(id string) tui.AgentRunner {
 }
 
 func hasSubagent(subs []serverapi.Subagent, id string) bool {
-	return slices.ContainsFunc(subs, func(sub serverapi.Subagent) bool { return sub.Id == id })
+	return slices.ContainsFunc(subs, func(sub serverapi.Subagent) bool { return sub.ID == id })
 }
 
-func (r *ClientRunner) Subagents() []tui.SubagentInfo {
-	subs := r.refreshSubagents()
-	out := make([]tui.SubagentInfo, 0, len(subs))
-	for _, sub := range subs {
-		out = append(out, tui.SubagentInfo{
-			ID:          sub.Id,
-			Description: sub.Description,
-			Background:  sub.Background,
-			Color:       sub.Color,
-			AgentType:   sub.AgentType,
-		})
-	}
-	return out
+func (r *ClientRunner) Subagents() []serverapi.Subagent {
+	return r.refreshSubagents()
 }
 
 func (r *ClientRunner) cachedSubagents() []serverapi.Subagent {
@@ -1257,91 +1234,4 @@ func (r *ClientRunner) Close() {
 	if pump != nil {
 		pump.stop()
 	}
-}
-
-// --- wire conversions ---
-
-func historyFromWire(items []serverapi.HistoryItem) []tui.HistoryItem {
-	out := make([]tui.HistoryItem, len(items))
-	for i, item := range items {
-		out[i] = tui.HistoryItem{
-			Kind: item.Kind, Text: item.Text,
-			ToolName: item.ToolName, ToolArgs: item.ToolArgs, FromMain: item.FromMain,
-			PlanBody: item.PlanBody,
-		}
-		if item.Kind == "goal_progress" {
-			if p, ok := decodeGoalProgress(item.Text); ok {
-				msg := goalProgressMsg(p)
-				out[i].Goal = &msg
-			}
-		}
-	}
-	return out
-}
-
-func commandsFromWire(cmds []serverapi.SlashCommand) []tui.SlashCommandInfo {
-	out := make([]tui.SlashCommandInfo, len(cmds))
-	for i, c := range cmds {
-		out[i] = tui.SlashCommandInfo{Name: c.Name, Usage: c.Usage, Description: c.Description, MCP: c.MCP}
-	}
-	return out
-}
-
-func hooksStatusFromWire(hs serverapi.HooksStatus) tui.HooksStatus {
-	out := tui.HooksStatus{
-		Available:    hs.Available,
-		Disabled:     hs.Disabled,
-		HasUntrusted: hs.HasUntrusted,
-		Activity:     hs.Activity,
-	}
-	for _, ev := range hs.Events {
-		tuiEv := tui.HookEventInfo{
-			Name:         ev.Name,
-			Description:  ev.Description,
-			MatcherField: ev.MatcherField,
-			Dormant:      ev.Dormant,
-			DormantNote:  ev.DormantNote,
-		}
-		for _, m := range ev.Matchers {
-			tuiM := tui.HookMatcherInfo{Matcher: m.Matcher}
-			for _, h := range m.Hooks {
-				tuiM.Hooks = append(tuiM.Hooks, tui.HookInfo{
-					Display: h.Display, Type: h.Type, Timeout: h.Timeout, Source: h.Source,
-				})
-			}
-			tuiEv.Matchers = append(tuiEv.Matchers, tuiM)
-		}
-		out.Events = append(out.Events, tuiEv)
-	}
-	return out
-}
-
-func mcpServersFromWire(servers []serverapi.MCPServer) []tui.MCPServerInfo {
-	out := make([]tui.MCPServerInfo, 0, len(servers))
-	for _, srv := range servers {
-		row := tui.MCPServerInfo{
-			Name:       srv.Name,
-			Connected:  srv.Connected,
-			Connecting: srv.Connecting,
-			Disabled:   srv.Disabled,
-			Err:        srv.Err,
-			Transport:  srv.Transport,
-			Command:    srv.Command,
-			Args:       srv.Args,
-			URL:        srv.URL,
-			ConfigPath: srv.ConfigPath,
-		}
-		for _, t := range srv.Tools {
-			row.Tools = append(row.Tools, tui.MCPToolInfo{
-				Name: t.Name, FullName: t.FullName, Description: t.Description,
-			})
-		}
-		for _, p := range srv.Prompts {
-			row.Prompts = append(row.Prompts, tui.MCPPromptInfo{
-				Name: p.Name, FullName: p.FullName, Description: p.Description, Args: p.Args,
-			})
-		}
-		out = append(out, row)
-	}
-	return out
 }

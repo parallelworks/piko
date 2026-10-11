@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 func headerRegistry(t *testing.T) *ToolRegistry {
@@ -45,7 +45,7 @@ func TestToolHeaderLabelsAreSet(t *testing.T) {
 // The TUI cannot import this package, so its tests stub the headers. Renaming a
 // label fails here; tui.testToolHeaders has to change with it.
 func TestToolHeadersMatchTUITestStub(t *testing.T) {
-	want := map[string]tui.ToolHeader{
+	want := map[string]serverapi.ToolHeader{
 		"EditFile":    {Label: "Update", Arg: "path"},
 		"WriteFile":   {Label: "Write", Arg: "path"},
 		"ReadFile":    {Label: "Read", Arg: "path"},

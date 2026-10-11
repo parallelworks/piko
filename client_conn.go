@@ -252,7 +252,7 @@ func (c *daemonConn) rewindCheckpoints(ctx context.Context, id string) ([]server
 	return out, nil
 }
 
-func (c *daemonConn) rewind(ctx context.Context, id, checkpointID, mode string) (*serverapi.RewindResponse, error) {
+func (c *daemonConn) rewind(ctx context.Context, id, checkpointID string, mode serverapi.RewindMode) (*serverapi.RewindResponse, error) {
 	var out serverapi.RewindResponse
 	request := serverapi.RewindRequest{CheckpointId: checkpointID, Mode: mode}
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/rewind", request, &out); err != nil {

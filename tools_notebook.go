@@ -15,7 +15,6 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -184,8 +183,8 @@ type notebookPathArgs struct {
 
 func (t *NotebookReadTool) Name() string { return "NotebookRead" }
 
-func (t *NotebookReadTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "Read notebook", Arg: "notebook_path"}
+func (t *NotebookReadTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "Read notebook", Arg: "notebook_path"}
 }
 
 func (t *NotebookReadTool) Description() string {
@@ -299,8 +298,8 @@ type notebookEditArgs struct {
 
 func (t *NotebookEditTool) Name() string { return "NotebookEdit" }
 
-func (t *NotebookEditTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "Update notebook", Arg: "notebook_path"}
+func (t *NotebookEditTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "Update notebook", Arg: "notebook_path"}
 }
 
 func (t *NotebookEditTool) Description() string {
@@ -432,8 +431,8 @@ const (
 
 func (t *NotebookRunTool) Name() string { return "NotebookRun" }
 
-func (t *NotebookRunTool) Header() tui.ToolHeader {
-	return tui.ToolHeader{Label: "Run in kernel", Arg: "code"}
+func (t *NotebookRunTool) Header() serverapi.ToolHeader {
+	return serverapi.ToolHeader{Label: "Run in kernel", Arg: "code"}
 }
 
 func (t *NotebookRunTool) Description() string {

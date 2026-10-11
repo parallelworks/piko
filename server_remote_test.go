@@ -139,7 +139,7 @@ func TestRemoteBridgeHidesAndRefusesClosedSessions(t *testing.T) {
 		if _, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", RemoteControl: new(open)}, false, false); err != nil {
 			t.Fatal(err)
 		}
-		if err := appendMessage(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, false); err != nil {
+		if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -92,9 +92,9 @@ func TestAutoWakeDeliveryReachesTheTUI(t *testing.T) {
 				t.Fatal("the wake turn never reached the UI")
 			}
 			var types []string
-			var d tui.StreamEvent
+			var d tui.AgentEvent
 			for evt := range started.Events {
-				ev := evt.(tui.StreamEvent)
+				ev := evt.(tui.AgentEvent)
 				if d == nil {
 					d = ev
 				}

@@ -12,6 +12,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // EffortLevel is one stop on the /effort slider.
@@ -20,48 +22,12 @@ type EffortLevel struct {
 	Label string
 }
 
-// effortVocabulary runs faster to smarter and must match the gateway's in cmd/ingress/internal/aiclient/effort.go.
-var effortVocabulary = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
-
-// EffortSliderLevels offers every level for a model the platform doesn't know, which the gateway passes through.
 func EffortSliderLevels(supported []string) []EffortLevel {
 	levels := []EffortLevel{{Value: "", Label: "default"}}
-	for _, v := range effortVocabulary {
-		if len(supported) == 0 || slices.Contains(supported, v) {
-			levels = append(levels, EffortLevel{Value: v, Label: v})
-		}
+	for _, v := range serverapi.EffortLevels(supported) {
+		levels = append(levels, EffortLevel{Value: v, Label: v})
 	}
 	return levels
-}
-
-// EffortChoices is the labels /effort accepts for a model, for usage and error text.
-func EffortChoices(supported []string) []string {
-	levels := EffortSliderLevels(supported)
-	choices := make([]string, len(levels))
-	for i, l := range levels {
-		choices[i] = l.Label
-	}
-	return choices
-}
-
-// ParseEffort checks against the full vocabulary; callers check what the model supports.
-func ParseEffort(s string) (string, bool) {
-	v := strings.ToLower(strings.TrimSpace(s))
-	if v == "default" {
-		return "", true
-	}
-	if slices.Contains(effortVocabulary, v) {
-		return v, true
-	}
-	return "", false
-}
-
-// EffortDisplay names an effort value for user-facing text.
-func EffortDisplay(value string) string {
-	if value == "" {
-		return "default"
-	}
-	return value
 }
 
 // effortLevelsFor keeps an active level the model doesn't offer, so a reflexive enter can't reset it.
@@ -70,13 +36,14 @@ func effortLevelsFor(current string, supported []string) []EffortLevel {
 	if current == "" || effortIndex(current, levels) != 0 {
 		return levels
 	}
-	ci := slices.Index(effortVocabulary, current)
+	vocabulary := serverapi.EffortLevels(nil)
+	ci := slices.Index(vocabulary, current)
 	if ci < 0 {
 		return levels
 	}
 	at := len(levels)
 	for i, l := range levels[1:] {
-		if slices.Index(effortVocabulary, l.Value) > ci {
+		if slices.Index(vocabulary, l.Value) > ci {
 			at = i + 1
 			break
 		}

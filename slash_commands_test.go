@@ -14,7 +14,7 @@ import (
 	"github.com/charmbracelet/x/exp/golden"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/builtinskills"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -741,7 +741,7 @@ func TestHandleSkillsListsSourceAndManagesTrust(t *testing.T) {
 	workspace := t.TempDir()
 	dir := writeSkill(t, filepath.Join(workspace, ".agents", "skills"), "deploy",
 		"---\nname: deploy\ndescription: Deploy the app.\nargument-hint: <env>\nallowed-tools: Bash(git status:*)\n---\nStatus: !`git status`")
-	skill := LoadSkills(workspace)["deploy"]
+	skill := loadSkills(workspace)["deploy"]
 	agent := NewAgent(AgentConfig{
 		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
 		Skills: map[string]Skill{"deploy": skill},
@@ -824,7 +824,7 @@ func TestHandleSkillsDisablePersistsAndClosesEveryInvocationPath(t *testing.T) {
 	ws := t.TempDir()
 	dir := writeSkill(t, filepath.Join(ws, ".agents", "skills"), "deploy",
 		"---\nname: deploy\ndescription: Deploy the app.\n---\nDeploy")
-	skill := LoadSkills(ws)["deploy"]
+	skill := loadSkills(ws)["deploy"]
 	agent := NewAgent(AgentConfig{
 		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
 		Skills: map[string]Skill{"deploy": skill},
@@ -845,7 +845,7 @@ func TestHandleSkillsDisablePersistsAndClosesEveryInvocationPath(t *testing.T) {
 	if slices.Contains(modelInvocableSkillNames(agent.skillsSnapshot()), "deploy") {
 		t.Error("disabled skill remained model-invocable")
 	}
-	if slices.ContainsFunc(agent.PaletteCommands(), func(c tui.SlashCommandInfo) bool { return c.Name == "deploy" }) {
+	if slices.ContainsFunc(agent.PaletteCommands(), func(c serverapi.SlashCommand) bool { return c.Name == "deploy" }) {
 		t.Error("disabled skill or its shadowed command remained in the palette")
 	}
 	if !agent.HasSlashPrompt("deploy") {
@@ -878,7 +878,7 @@ func TestHandleSkillsDisablePersistsAndClosesEveryInvocationPath(t *testing.T) {
 	if agent.skillsSnapshot()["deploy"].Disabled || len(settings.LoadCode().DisabledSkills) != 0 {
 		t.Error("enable did not clear runtime and persisted disabled state")
 	}
-	if !slices.ContainsFunc(agent.PaletteCommands(), func(c tui.SlashCommandInfo) bool { return c.Name == "deploy" }) {
+	if !slices.ContainsFunc(agent.PaletteCommands(), func(c serverapi.SlashCommand) bool { return c.Name == "deploy" }) {
 		t.Error("enabled skill did not return to the palette")
 	}
 }
@@ -897,7 +897,7 @@ func TestHandleSkillsCanDisableBuiltInNameCollision(t *testing.T) {
 	if !agent.skillsSnapshot()["clear"].Disabled {
 		t.Error("reserved-name skill was not disabled")
 	}
-	if !slices.ContainsFunc(agent.PaletteCommands(), func(c tui.SlashCommandInfo) bool {
+	if !slices.ContainsFunc(agent.PaletteCommands(), func(c serverapi.SlashCommand) bool {
 		return c.Name == "clear" && c.Description == SlashCommands()["clear"].Description
 	}) {
 		t.Error("disabling the colliding skill must leave the built-in /clear entry")
@@ -921,7 +921,7 @@ func TestSkillDisablePropagatesToLiveSubagents(t *testing.T) {
 	ws := t.TempDir()
 	writeSkill(t, filepath.Join(ws, ".agents", "skills"), "deploy",
 		"---\nname: deploy\ndescription: Deploy the app.\n---\nDeploy")
-	skill := LoadSkills(ws)["deploy"]
+	skill := loadSkills(ws)["deploy"]
 	root := NewAgent(AgentConfig{
 		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
 		Skills: map[string]Skill{skill.Name: skill},
@@ -949,7 +949,7 @@ func TestSkillDisablePropagatesToLiveSubagents(t *testing.T) {
 	if slices.Contains(modelInvocableSkillNames(child.skillsSnapshot()), skill.Name) {
 		t.Error("live child's model catalog retained the disabled skill")
 	}
-	if slices.ContainsFunc(child.PaletteCommands(), func(c tui.SlashCommandInfo) bool { return c.Name == skill.Name }) {
+	if slices.ContainsFunc(child.PaletteCommands(), func(c serverapi.SlashCommand) bool { return c.Name == skill.Name }) {
 		t.Error("live child's palette retained the disabled skill")
 	}
 }
@@ -1013,7 +1013,7 @@ func TestSkillTrustChangesPropagateToLiveSubagents(t *testing.T) {
 	ws := t.TempDir()
 	writeSkill(t, filepath.Join(ws, ".agents", "skills"), "deploy",
 		"---\nname: deploy\ndescription: Deploy the app.\nallowed-tools: Bash(git status:*)\n---\nDeploy")
-	skill := LoadSkills(ws)["deploy"]
+	skill := loadSkills(ws)["deploy"]
 	root := NewAgent(AgentConfig{
 		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
 		Skills: map[string]Skill{skill.Name: skill},
@@ -1128,7 +1128,7 @@ func TestPlanIsARegisteredCommand(t *testing.T) {
 		t.Error("/plan must be reserved so a skill cannot shadow it")
 	}
 	agent := NewAgent(AgentConfig{Workspace: t.TempDir()})
-	if !slices.ContainsFunc(agent.PaletteCommands(), func(c tui.SlashCommandInfo) bool {
+	if !slices.ContainsFunc(agent.PaletteCommands(), func(c serverapi.SlashCommand) bool {
 		return c.Name == "plan"
 	}) {
 		t.Error("/plan is missing from the command palette")

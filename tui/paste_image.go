@@ -36,10 +36,6 @@ type ImageAttachment struct {
 
 var imagePlaceholderRe = regexp.MustCompile(`\[Image #(\d+)\]`)
 
-var ImageFileExts = map[string]bool{
-	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
-}
-
 var promptTokenRe = regexp.MustCompile(`'[^'\n]+'|"[^"\n]+"|[^\s'"]+`)
 
 type clipboardImageMsg struct {
@@ -133,7 +129,7 @@ func (c *composer) absorbDroppedImages(r AgentRunner) {
 			token = strings.TrimRight(token, ",.;:!?)]}")
 			path = token
 		}
-		if !filepath.IsAbs(path) || !ImageFileExts[strings.ToLower(filepath.Ext(path))] {
+		if !filepath.IsAbs(path) || !clipimage.FileExts[strings.ToLower(filepath.Ext(path))] {
 			continue
 		}
 		data, mime, err := readImageFile(path)
