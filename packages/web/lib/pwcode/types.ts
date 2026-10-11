@@ -37,6 +37,7 @@ export interface PwCodeApprovalRequest {
   kind: 'confirm' | 'ask' | 'plan'
   createdAt: string
   agent?: string
+  tool?: string
   command?: string
   header?: string
   mode?: string

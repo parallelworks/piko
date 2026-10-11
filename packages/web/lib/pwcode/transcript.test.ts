@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { PwCodeHistoryItem, PwCodeStreamEvent } from './types'
+import type {
+  PwCodeApprovalRequest,
+  PwCodeHistoryItem,
+  PwCodeStreamEvent,
+} from './types'
 import {
   appendOwnMessage,
   appendShellRun,
@@ -592,6 +596,46 @@ describe('turn timing', () => {
 })
 
 describe('approval mapping', () => {
+  const confirm = (extra: Partial<PwCodeApprovalRequest>) =>
+    approvalToPart({
+      id: 'ap1',
+      kind: 'confirm',
+      createdAt: '2026-09-10T00:00:00Z',
+      ...extra,
+    })
+
+  it('names the tool and words the confirm for what it approves', () => {
+    expect(confirm({ tool: 'Bash', command: 'make' })).toMatchObject({
+      toolName: 'Bash',
+      subject: 'command',
+    })
+    expect(
+      confirm({ tool: 'NotebookRun', command: 'df.head()' })
+    ).toMatchObject({ toolName: 'NotebookRun', subject: 'code' })
+    expect(
+      confirm({
+        tool: 'ReadFile',
+        command: 'ReadFile /etc/hosts',
+        reason: 'file is outside the workspace',
+      })
+    ).toMatchObject({ toolName: 'ReadFile', subject: 'path' })
+    expect(
+      confirm({
+        tool: 'mcp__tickets__create',
+        command: 'mcp__tickets__create {}',
+      })
+    ).toMatchObject({ toolName: 'mcp__tickets__create', subject: 'call' })
+  })
+
+  it('infers the subject from the reason when the daemon does not name the tool', () => {
+    expect(
+      confirm({ command: 'df.head()', reason: 'code in the notebook kernel' })
+    ).toMatchObject({ subject: 'code' })
+    const part = confirm({ command: 'rm -rf build' })
+    expect(part.subject).toBe('command')
+    expect(part.toolName).toBeUndefined()
+  })
+
   it('never offers the directory grant, because the daemon strips it remotely', () => {
     const part = approvalToPart({
       id: 'ap1',

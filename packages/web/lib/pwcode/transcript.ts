@@ -5,6 +5,7 @@ import {
   applyPartDelta,
   type ApprovalAnswerValue,
   type ApprovalPart,
+  type ApprovalSubject,
   askQuestionFromArgs,
   type ChatMessage,
   classifyPseudoUserMessage,
@@ -162,11 +163,30 @@ function completeOldestRunning(
   )
 }
 
+// The reasons are serverapi.OutsideFileConfirmReason and permissions.KernelConfirmReason; older daemons send no tool.
+function approvalSubject(req: PwCodeApprovalRequest): ApprovalSubject {
+  if (req.reason === 'file is outside the workspace') {
+    return 'path'
+  }
+  if (
+    req.tool === 'NotebookRun' ||
+    req.reason === 'code in the notebook kernel'
+  ) {
+    return 'code'
+  }
+  if (req.tool !== undefined && req.tool !== 'Bash') {
+    return 'call'
+  }
+  return 'command'
+}
+
 export function approvalToPart(req: PwCodeApprovalRequest): ApprovalPart {
   return {
     kind: 'approval',
     id: req.id,
     approvalKind: req.kind,
+    ...(req.kind === 'confirm' ? { subject: approvalSubject(req) } : {}),
+    ...(req.tool !== undefined ? { toolName: req.tool } : {}),
     ...(req.command !== undefined ? { command: req.command } : {}),
     ...(req.reason !== undefined ? { reason: req.reason } : {}),
     ...(req.agent !== undefined ? { agent: req.agent } : {}),
