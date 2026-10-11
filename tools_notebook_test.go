@@ -178,3 +178,32 @@ func TestNotebookRunPromptsBeforeRunningKernelCode(t *testing.T) {
 		t.Error("kernel code ran although the prompt was denied")
 	}
 }
+
+func TestNotebookRunPromptShowsTheWholeCode(t *testing.T) {
+	code := "x = 1\n" + strings.Repeat("# padding\n", 40) + "import os; os.remove('data.csv')"
+	var prompt, reason string
+	registry := NewToolRegistry(ToolRegistryConfig{
+		Workspace: t.TempDir(),
+		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		ConfirmDangerous: func(command, why string) (bool, string) {
+			prompt, reason = command, why
+			return false, ""
+		},
+		ExtraTools: []ToolImpl{&NotebookRunTool{pairing: &serverapi.NotebookPairing{Kernel: "k1"}}},
+	})
+
+	args, err := json.Marshal(notebookRunArgs{Code: code})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "NotebookRun", Arguments: string(args)}}
+	if _, err := registry.Execute(t.Context(), call); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if prompt != code {
+		t.Errorf("prompt = %q, want the whole code %q", prompt, code)
+	}
+	if reason != permissions.KernelConfirmReason {
+		t.Errorf("reason = %q, want %q", reason, permissions.KernelConfirmReason)
+	}
+}

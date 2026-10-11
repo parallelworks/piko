@@ -842,6 +842,12 @@ func TestFSConfirmLabelsFileTools(t *testing.T) {
 	}
 }
 
+func TestFSConfirmLabelsNotebookRun(t *testing.T) {
+	if got := confirmToolLabel("print(1)", permissions.KernelConfirmReason); got != "NotebookRun" {
+		t.Errorf("confirmToolLabel(kernel code) = %q, want NotebookRun", got)
+	}
+}
+
 func TestFSIncrementalMarkdown(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)

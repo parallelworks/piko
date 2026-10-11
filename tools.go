@@ -65,6 +65,11 @@ type resultTool interface {
 	ExecuteResult(ctx context.Context, args json.RawMessage) (ToolResult, error)
 }
 
+// confirmPreviewer is a tool whose confirmation must show its whole input, not a truncated preview of the arguments.
+type confirmPreviewer interface {
+	ConfirmPreview(args json.RawMessage) string
+}
+
 // ToolRegistry holds all registered tools and dispatches execution. Tools may
 // be added concurrently (e.g. MCP servers connecting in the background), so the
 // tools map is guarded by mu.
@@ -403,8 +408,8 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	if name == "AskUser" && r.hooks.HasHooks(hooks.Notification) {
 		r.hooks.DispatchAsync(hooks.Notification, hooks.NotificationInput("user_input_request", "pw code is asking for your input"))
 	}
-	// Bash handles its own NeedsConfirm internally; MCP tools and NotebookRun
-	// confirm here unless a PreToolUse hook already approved the call.
+	// Bash confirms inside its own Execute; every other tool the engine flags
+	// confirms here unless a PreToolUse hook already approved the call.
 	if d.NeedsConfirm && permissions.CapabilityFor(name) != permissions.CapBash && !hooks.PreApproved(ctx) {
 		// A PermissionRequest hook can settle the dialog first, same as Bash.
 		if allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, r.hooks, name, args, d.Reason); resolved {
@@ -420,7 +425,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 				return attachNotices(TextResult(fmt.Sprintf("Error: %s requires confirmation but cannot prompt in this mode — re-run with --allowedTools %s or --permission-mode bypass-permissions.", name, name))), nil
 			}
 			notifyPermissionPrompt(r.hooks, name, d.Reason)
-			allowed, feedback := r.confirm(mcpConfirmPreview(name, args), d.Reason)
+			allowed, feedback := r.confirm(confirmPreview(t, name, args), d.Reason)
 			if !allowed {
 				return attachNotices(r.rejected(name, useID, args, feedback)), nil
 			}
@@ -533,15 +538,18 @@ func toolErrorText(ctx context.Context, name string, err error) string {
 	return fmt.Sprintf("Error executing %s: %s", name, err.Error())
 }
 
-// mcpConfirmPreview renders a short tool-name + truncated-args label for the confirmation prompt.
-func mcpConfirmPreview(name string, args json.RawMessage) string {
+// confirmPreview is what a call's confirmation prompt shows: the tool's own preview, or its name and truncated arguments.
+func confirmPreview(t ToolImpl, name string, args json.RawMessage) string {
+	if p, ok := t.(confirmPreviewer); ok {
+		return p.ConfirmPreview(args)
+	}
 	a := strings.TrimSpace(string(args))
 	if a == "" || a == "{}" {
 		return name
 	}
 	const max = 200
 	if len(a) > max {
-		a = a[:max] + "…"
+		a = string(textutil.TruncateUTF8([]byte(a), max)) + "…"
 	}
 	return name + " " + a
 }

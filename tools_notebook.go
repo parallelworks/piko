@@ -435,6 +435,14 @@ func (t *NotebookRunTool) Header() serverapi.ToolHeader {
 	return serverapi.ToolHeader{Label: "Run in kernel", Arg: "code"}
 }
 
+func (t *NotebookRunTool) ConfirmPreview(rawArgs json.RawMessage) string {
+	args, err := parseArgs[notebookRunArgs](rawArgs)
+	if err != nil {
+		return t.Name() + " " + string(rawArgs)
+	}
+	return args.Code
+}
+
 func (t *NotebookRunTool) Description() string {
 	return fmt.Sprintf("Run Python code in the kernel of the paired notebook (platform kernel %s) and return its output. The code shares the notebook's variables and imports, so use it to inspect data the notebook loaded or to try code before writing it into a cell. input() is not available.", t.pairing.Kernel)
 }

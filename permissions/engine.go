@@ -32,6 +32,9 @@ const (
 // MCPToolPrefix namespaces tools discovered from MCP servers: mcp__<server>__<tool>.
 const MCPToolPrefix = "mcp__"
 
+// KernelConfirmReason is the confirm reason for NotebookRun, whose prompt shows the code alone.
+const KernelConfirmReason = "code in the notebook kernel"
+
 func CapabilityFor(tool string) Capability {
 	switch {
 	case strings.HasPrefix(tool, MCPToolPrefix):
@@ -274,7 +277,7 @@ func (e *Engine) decide(tool string, args json.RawMessage, remote bool, ceiling 
 			// External MCP tools require confirmation unless allowlisted.
 			return Decision{Allow: true, NeedsConfirm: true, Reason: "MCP tool"}
 		case CapExec:
-			return Decision{Allow: true, NeedsConfirm: true, Reason: "code in the notebook kernel"}
+			return Decision{Allow: true, NeedsConfirm: true, Reason: KernelConfirmReason}
 		}
 	}
 	return Decision{Allow: false, Reason: "unknown permission mode"}
