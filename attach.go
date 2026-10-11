@@ -29,7 +29,7 @@ func newAttachCmd() *cobra.Command {
 		attachWorkspace  string
 	)
 	cmd := &cobra.Command{
-		Use:   "attach <resource>[/<session-id>]",
+		Use:   "attach [flags] <resource>[/<session-id>]",
 		Short: "Attach the TUI to pw code sessions on a remote resource",
 		Long: templates.LongDesc(`
 			Connect this terminal's TUI to the pw code daemon on a remote resource
@@ -39,6 +39,9 @@ func newAttachCmd() *cobra.Command {
 			With only a resource, the session picker lists the resource's sessions.
 			Append /<session-id> to attach to one directly, or pass -w with a remote
 			workspace path to start a new session there.
+
+			Needs SSH access to the resource (as for **pw ssh**) and a pw version
+			with the code daemon on it; the daemon starts there automatically.
 		`),
 		Example: templates.Examples(`
 			# Browse and resume the resource's sessions
@@ -102,11 +105,11 @@ func newAttachCmd() *cobra.Command {
 			return runInteractive(ctx, dial, sdkClient, spec)
 		},
 	}
-	cmd.Flags().StringVarP(&attachModel, "model", "m", "", "Model ID for a new session")
-	cmd.Flags().StringVar(&attachEffort, "effort", "", "Reasoning effort for a new session")
-	cmd.Flags().StringVar(&attachAllocation, "allocation", "", "Budget allocation for a new session")
+	cmd.Flags().StringVarP(&attachModel, "model", "m", "", "Model ID for a new session (run 'pw ai models ls' to list)")
+	cmd.Flags().StringVar(&attachEffort, "effort", "", "Reasoning effort for a new session: default, none, minimal, low, medium, high, xhigh, or max")
+	cmd.Flags().StringVar(&attachAllocation, "allocation", "", "Budget allocation for a new session (required for org provider models)")
 	cmd.Flags().StringVar(&attachMode, "permission-mode", "", "Permission mode: read-only, accept-edits, bypass-permissions, plan")
-	cmd.Flags().StringVarP(&attachWorkspace, "workspace", "w", "", "Remote workspace path for a new session")
+	cmd.Flags().StringVarP(&attachWorkspace, "workspace", "w", "", "Absolute workspace path on the resource for a new session")
 	return cmd
 }
 

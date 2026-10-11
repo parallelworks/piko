@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/parallelworks/core/cmd/cli/internal/templates"
+
 	"github.com/spf13/cobra"
 )
 
@@ -12,7 +14,14 @@ func newGetCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get [flags] <name>",
 		Short: "Show one MCP server's configuration",
-		Args:  cobra.ExactArgs(1),
+		Example: templates.Examples(`
+			# The active definition, as JSON
+			pw code mcp get context7
+
+			# As text
+			pw code mcp get -o text context7
+		`),
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runGet(cmd, args[0], scope, workspace, output)
 		},

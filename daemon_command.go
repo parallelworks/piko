@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/internal/templates"
+
 	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
@@ -31,7 +33,24 @@ func newDaemonCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Manage the pw code app-server daemon",
-		Long:  "The daemon hosts live pw code sessions on a local Unix socket so multiple clients (TUI, web, editors) can attach to them.",
+		Long: templates.LongDesc(`
+			The daemon hosts live pw code sessions on a local Unix socket, so a
+			session outlives the terminal that started it and can be reattached
+			from this machine, from **pw code attach** on another machine, or from
+			the web app when remote control is on.
+
+			**pw code** starts the daemon automatically and it keeps running until
+			stopped. After an upgrade, an outdated daemon is replaced once it is
+			idle. Its socket and log (**code-daemon-<host>.log**) live under
+			**~/.local/state/pw**.
+		`),
+		Example: templates.Examples(`
+			# Check whether the daemon is running and how many sessions it hosts
+			pw code daemon status
+
+			# Stop it, for example at the end of a CI job that ran pw code -p
+			pw code daemon stop
+		`),
 	}
 	cmd.AddCommand(newDaemonRunCmd(), newDaemonStartCmd(), newDaemonStopCmd(), newDaemonStatusCmd(), newDaemonProxyCmd())
 	return cmd
@@ -270,6 +289,10 @@ func newDaemonStopCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "stop",
 		Short: "Stop the daemon",
+		Long: templates.LongDesc(`
+			Stop the daemon. Running turns end and every hosted session closes;
+			the sessions stay saved and can be resumed with **pw code --resume**.
+		`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			stopped, err := shutdownDaemon(cmd.Context())
 			if err != nil {
@@ -376,6 +399,10 @@ func newDaemonStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
 		Short: "Show daemon status",
+		Long: templates.LongDesc(`
+			Show the daemon's pid, version, live session count, and whether remote
+			session start is allowed, with its permission ceiling.
+		`),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			status, err := DaemonStatus(cmd.Context())
 			if err != nil {

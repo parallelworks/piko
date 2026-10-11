@@ -103,6 +103,10 @@ func (m FSModel) workingHint(stopKey string) string {
 	if n := len(m.cur().queued); n > 0 {
 		return fmt.Sprintf("%s: stop · %d queued · ↑: edit", stopKey, n)
 	}
+	// Enter steers the main turn in flight but queues behind a child's delegated task.
+	if stopKey == "ctrl+c" {
+		return stopKey + ": stop · enter: steer"
+	}
 	return stopKey + ": stop · enter: queue a message"
 }
 

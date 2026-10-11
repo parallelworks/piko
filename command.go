@@ -65,7 +65,7 @@ var (
 
 // Cmd is the top-level `pw code` command.
 var Cmd = &cobra.Command{
-	Use:   "code [model]",
+	Use:   "code [flags] [model]",
 	Short: "AI coding agent",
 	Long: templates.LongDesc(`
 		Start an AI coding agent that can read, write, and edit files in your
@@ -81,8 +81,13 @@ var Cmd = &cobra.Command{
 		**pw code attach**.
 
 		Sessions are saved under **~/.local/state/pw/code-sessions** and can be
-		resumed with **--resume**. Settings such as trusted workspaces live in
-		**~/.config/pw/code.json**.
+		resumed with **--resume**. Browse every session on this machine with
+		**pw agents**. Settings such as trusted workspaces live in
+		**~/.config/pw/code.json**. Manage MCP servers with **pw code mcp**.
+
+		With **-p** the agent runs one prompt and exits, auto-denying anything that
+		needs approval. The daemon keeps running afterwards; scripts and CI jobs can
+		stop it with **pw code daemon stop**.
 	`),
 	Example: templates.Examples(`
 		# Pick a model interactively
@@ -97,14 +102,32 @@ var Cmd = &cobra.Command{
 		# JSON output for automation
 		pw code -p "list Go files" -o json alice:openai/gpt-5.2
 
-		# Resume a local session
-		pw code -r latest alice:openai/gpt-5.2
+		# Resume the most recent session on its own model
+		pw code -r latest
+
+		# Pick a session to resume from a list
+		pw code --resume
 
 		# Read-only mode
 		pw code --permission-mode read-only alice:openai/gpt-5.2
 
 		# Use an org provider with a budget allocation
 		pw code --allocation my-allocation org:openai/gpt-5.2
+
+		# Think harder on every turn
+		pw code --effort high alice:openai/gpt-5.2
+
+		# Let the agent edit a directory outside the workspace
+		pw code --add-dir /data/shared alice:openai/gpt-5.2
+
+		# Run a custom agent as the main session
+		pw code --agent reviewer
+
+		# Pair with a notebook in your platform workspace and run code in its kernel
+		pw code --notebook workspace:analysis/eda.ipynb --kernel my-kernel
+
+		# Make this session viewable and drivable from the web app
+		pw code --remote
 	`),
 	Args: cobra.MaximumNArgs(2),
 	RunE: run,
@@ -117,21 +140,21 @@ func init() {
 	Cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model ID, e.g. alice:openai/gpt-5.2 or org:openai/gpt-5.2 (run 'pw ai models ls' to list)")
 	Cmd.Flags().StringVar(&flagEffort, "effort", "", "Reasoning effort: default, none, minimal, low, medium, high, xhigh, or max (support varies by model)")
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
-	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "One-shot prompt (non-interactive)")
+	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Run one prompt non-interactively and exit; approvals are auto-denied, and the saved model and allocation apply when none is given")
 	Cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
-	Cmd.Flags().StringVar(&flagPermissionMode, "permission-mode", "", "Permission mode: read-only, accept-edits, bypass-permissions, plan")
-	Cmd.Flags().BoolVar(&flagRemote, "remote", false, "Start with remote control on (the same as /rc)")
-	Cmd.Flags().StringSliceVar(&flagAllowedTools, "allowedTools", nil, "Tools pre-approved without prompting, e.g. ReadFile, 'Bash(git status *)', or 'ReadFile(/data/**)' to allow reads outside the workspace")
+	Cmd.Flags().StringVar(&flagPermissionMode, "permission-mode", "", "Permission mode: read-only, accept-edits, bypass-permissions, plan (default: the saved mode, else accept-edits)")
+	Cmd.Flags().BoolVar(&flagRemote, "remote", false, "Let this session be viewed and driven from the web app's Agents page (the same as /rc); --remote=false overrides the remoteControl.newSessions setting")
+	Cmd.Flags().StringSliceVar(&flagAllowedTools, "allowedTools", nil, "Tools pre-approved without prompting, e.g. ReadFile, 'Bash(git status *)', or 'ReadFile(/data/**)' to allow reads outside the workspace (repeatable; quote rules that contain commas)")
 	Cmd.Flags().StringSliceVar(&flagAddDirs, "add-dir", nil, "Directories outside the workspace the agent may read, search, and edit without prompting (repeatable)")
 	Cmd.Flags().StringVar(&flagNotebook, "notebook", "", "Pair with this notebook (.ipynb), a local path or workspace:<path in your workspace> from any machine: the agent can read and edit its cells")
 	Cmd.Flags().StringVar(&flagKernel, "kernel", "", "The platform kernel the paired notebook runs on: the agent can run code in it (needs --notebook)")
-	Cmd.Flags().StringVarP(&flagOutputFormat, "output", "o", "text", "Output format: text, json")
-	Cmd.Flags().StringVarP(&flagResume, "resume", "r", "", "Resume a session on this machine: pass a session ID or 'latest', or use --resume alone to pick from a list")
+	Cmd.Flags().StringVarP(&flagOutputFormat, "output", "o", "text", "Output format for -p runs: text (the answer on stdout, progress on stderr) or json (one result object)")
+	Cmd.Flags().StringVarP(&flagResume, "resume", "r", "", "Resume a session on this machine: pass a session ID or 'latest', or use --resume alone to pick from a list. The session keeps its model unless one is given")
 	// Allow `--resume` with no value to open the interactive session picker.
 	Cmd.Flags().Lookup("resume").NoOptDefVal = resumePickSentinel
 	Cmd.Flags().BoolVar(&flagNoTools, "no-tools", false, "Disable tool calling (chat-only mode)")
-	Cmd.Flags().StringVar(&flagAgent, "agent", "", "Run a custom agent definition as the main session (a name from .agents/agents)")
-	Cmd.Flags().StringVar(&flagAgents, "agents", "", "Ad-hoc agent definitions as JSON keyed by name, merged over the definition files")
+	Cmd.Flags().StringVar(&flagAgent, "agent", "", "Run a custom agent definition as the main session (a name from .agents/agents, ~/.config/agents/agents, or --agents)")
+	Cmd.Flags().StringVar(&flagAgents, "agents", "", "Ad-hoc agent definitions as JSON keyed by name, merged over the definition files, e.g. '{\"reviewer\":{\"description\":\"Reviews diffs\",\"prompt\":\"...\",\"tools\":[\"ReadFile\",\"GrepSearch\"]}}'")
 }
 
 // resumePickSentinel is the value of --resume when given without an argument.

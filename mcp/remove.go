@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/internal/templates"
+
 	"github.com/charmbracelet/huh"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/spf13/cobra"
@@ -15,7 +17,14 @@ func newRemoveCmd() *cobra.Command {
 		Use:     "remove [flags] <name>",
 		Aliases: []string{"rm"},
 		Short:   "Remove an MCP server",
-		Args:    cobra.ExactArgs(1),
+		Example: templates.Examples(`
+			# Remove a server
+			pw code mcp rm context7
+
+			# Remove it from this project's .mcp.json only
+			pw code mcp rm --scope project context7
+		`),
+		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runRemove(cmd, args[0], scope, workspace)
 		},

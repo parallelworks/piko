@@ -7,6 +7,8 @@ import (
 	"sort"
 	"text/tabwriter"
 
+	"github.com/parallelworks/core/cmd/cli/internal/templates"
+
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/spf13/cobra"
 )
@@ -17,7 +19,20 @@ func newListCmd() *cobra.Command {
 		Use:     "list [flags]",
 		Aliases: []string{"ls"},
 		Short:   "List configured MCP servers across config files",
-		Args:    cobra.NoArgs,
+		Long: templates.LongDesc(`
+			List MCP servers from every config file. Only the highest-precedence
+			file that defines servers is active; the others are listed but not
+			loaded. A project's servers load only after you trust the workspace
+			when pw code starts.
+		`),
+		Example: templates.Examples(`
+			# Every server, with the file it comes from
+			pw code mcp list
+
+			# Only servers in this project's .mcp.json, as JSON
+			pw code mcp list --scope project -o json
+		`),
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runList(cmd, scope, workspace, output)
 		},
