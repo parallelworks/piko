@@ -403,9 +403,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 	if name == "AskUser" && r.hooks.HasHooks(hooks.Notification) {
 		r.hooks.DispatchAsync(hooks.Notification, hooks.NotificationInput("user_input_request", "pw code is asking for your input"))
 	}
-	// Bash handles its own NeedsConfirm internally; MCP tools confirm here unless
-	// a PreToolUse hook already approved the call.
-	if d.NeedsConfirm && strings.HasPrefix(name, permissions.MCPToolPrefix) && !hooks.PreApproved(ctx) {
+	// Bash handles its own NeedsConfirm internally; MCP tools and NotebookRun
+	// confirm here unless a PreToolUse hook already approved the call.
+	if d.NeedsConfirm && permissions.CapabilityFor(name) != permissions.CapBash && !hooks.PreApproved(ctx) {
 		// A PermissionRequest hook can settle the dialog first, same as Bash.
 		if allowed, feedback, resolved, notices := resolvePermissionRequest(ctx, r.hooks, name, args, d.Reason); resolved {
 			preNotices = append(preNotices, notices...)

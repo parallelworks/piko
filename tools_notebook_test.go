@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 const testNotebook = `{
@@ -139,5 +141,40 @@ func TestNotebookRunNeedsConfirmationAndIsDeniedReadOnly(t *testing.T) {
 	}
 	if got := permissions.NewEngine(permissions.ModePlan, nil).Decide("NotebookRead", json.RawMessage(`{}`)); !got.Allow || got.NeedsConfirm {
 		t.Errorf("plan: NotebookRead %+v, want allowed like ReadFile", got)
+	}
+}
+
+type recordingNotebookRun struct{ ran bool }
+
+func (t *recordingNotebookRun) Name() string               { return "NotebookRun" }
+func (t *recordingNotebookRun) Description() string        { return "" }
+func (t *recordingNotebookRun) Parameters() map[string]any { return nil }
+func (t *recordingNotebookRun) Execute(context.Context, json.RawMessage) (string, error) {
+	t.ran = true
+	return "ok", nil
+}
+
+func TestNotebookRunPromptsBeforeRunningKernelCode(t *testing.T) {
+	tool := &recordingNotebookRun{}
+	var prompts []string
+	registry := NewToolRegistry(ToolRegistryConfig{
+		Workspace: t.TempDir(),
+		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		ConfirmDangerous: func(command, _ string) (bool, string) {
+			prompts = append(prompts, command)
+			return false, ""
+		},
+		ExtraTools: []ToolImpl{tool},
+	})
+
+	call := parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "NotebookRun", Arguments: `{"code":"import os"}`}}
+	if _, err := registry.Execute(t.Context(), call); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if len(prompts) != 1 || !strings.Contains(prompts[0], "import os") {
+		t.Errorf("prompts = %q, want one showing the code", prompts)
+	}
+	if tool.ran {
+		t.Error("kernel code ran although the prompt was denied")
 	}
 }
