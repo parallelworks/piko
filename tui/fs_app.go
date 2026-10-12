@@ -2305,16 +2305,21 @@ var readOnlySlashCommands = map[string]bool{
 	"tasks":   true,
 }
 
-// midTurnSlashCommands change state a running turn tolerates: a label, a model,
-// effort or allocation the daemon holds for the turn boundary, hooks and allow
-// rules it reads afresh at each tool call.
+// midTurnSlashCommands change state a running turn tolerates: a label, and the
+// hooks and allow rules it reads afresh at each tool call.
 var midTurnSlashCommands = map[string]bool{
 	"rename":      true,
-	"model":       true,
-	"effort":      true,
-	"allocation":  true,
 	"hooks":       true,
 	"permissions": true,
+}
+
+// turnSettingSlashCommands set what each request of a turn reads. Only main's
+// turn holds them for its end; a child's task or a compaction would take them
+// at once, so there they wait like any other command.
+var turnSettingSlashCommands = map[string]bool{
+	"model":      true,
+	"effort":     true,
+	"allocation": true,
 }
 
 type skillsCommandResultMsg struct {

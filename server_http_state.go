@@ -259,7 +259,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		if !strings.Contains(*p.Model, "/") {
 			return invalid(problems.ModelInvalid, "invalid model format %q; expected 'owner:provider/model-name'", *p.Model)
 		}
-		allocation := ls.nextAllocation()
+		allocation := agent.nextAllocation()
 		if p.Allocation != nil {
 			allocation = *p.Allocation
 		}
@@ -328,13 +328,11 @@ func (ls *liveSession) holdForTurn(p serverapi.SessionSettingsPatch) bool {
 	return true
 }
 
-// nextAllocation is the allocation the next turn runs on, counting one held for it.
-func (ls *liveSession) nextAllocation() string {
+func (ls *liveSession) heldSettings() serverapi.SessionSettingsPatch {
 	ls.mu.Lock()
-	held := ls.held
-	ls.mu.Unlock()
-	if held != nil && held.Allocation != nil {
-		return *held.Allocation
+	defer ls.mu.Unlock()
+	if ls.held == nil {
+		return serverapi.SessionSettingsPatch{}
 	}
-	return ls.agent.Allocation()
+	return *ls.held
 }

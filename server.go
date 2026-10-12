@@ -774,7 +774,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	go ls.heartbeatLoop(sessionCtx)
 
 	agent.remoteLink = s.tunnel
-	agent.holdTurnSettings = ls.holdForTurn
+	agent.turnHold = ls
 	// A panic in the turn goroutine ends a `pw code` run's own process; here it
 	// would end every hosted session on the machine. Contained like
 	// guardSession: report, log the stack, drop this session only. The drop

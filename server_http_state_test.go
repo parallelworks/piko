@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 func newSettingsTestSession(t *testing.T) *liveSession {
@@ -139,7 +140,7 @@ func TestSlashCommandSettingsWaitForTheRunningTurnToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasSuffix(out, "(from the next turn)") {
+		if !strings.HasSuffix(out, "(applies to the next turn)") {
 			t.Errorf("/%s %s = %q, want it to say the change waits for the turn", c.name, c.args, out)
 		}
 	}
@@ -151,5 +152,51 @@ func TestSlashCommandSettingsWaitForTheRunningTurnToEnd(t *testing.T) {
 	want := turnSettings{model: "o:p/next", effort: "high", allocation: "research"}
 	if got := turnSettingsOf(ls); got != want {
 		t.Fatalf("after the turn = %+v, want %+v", got, want)
+	}
+}
+
+// Switching back mid-turn has to undo the model held for the turn's end, not
+// report the running one as already in use.
+func TestSlashModelBackToTheRunningModelReplacesTheHeldOne(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	running := ls.agent.Model()
+	startTestTurn(ls)
+
+	for _, model := range []string{"o:p/next", running} {
+		if _, err := ls.agent.HandleSlashCommand(t.Context(), "model", model); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ls.finishTurn()
+	if got := ls.agent.Model(); got != running {
+		t.Fatalf("model after the turn = %q, want %q switched back to", got, running)
+	}
+}
+
+// A mid-turn /effort is checked against the model it will run on, the one held
+// for the turn's end.
+func TestSlashEffortChecksTheHeldModel(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	ls.agent.SetModelCatalog([]parallelworks.ModelEntry{
+		{ID: ls.agent.Model(), ReasoningEfforts: []string{"low", "high"}},
+		{ID: "o:p/next", ReasoningEfforts: []string{"low", "high", "max"}},
+	})
+	startTestTurn(ls)
+
+	if _, err := ls.agent.HandleSlashCommand(t.Context(), "model", "o:p/next"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := ls.agent.HandleSlashCommand(t.Context(), "effort", "max")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out, "Effort set to") {
+		t.Fatalf("/effort max = %q, want it accepted for the held model", out)
+	}
+
+	ls.finishTurn()
+	if got := ls.agent.Effort(); got != "max" {
+		t.Fatalf("effort after the turn = %q, want max", got)
 	}
 }

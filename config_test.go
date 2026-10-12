@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -677,6 +678,36 @@ func TestAddAllowRuleMatchesSanitizedText(t *testing.T) {
 
 	if got := settings.LoadCode().AllowRules(); !slices.Equal(got, []string{"Bash(ls:*)\u200b"}) {
 		t.Errorf("the file must keep its one copy: %q", got)
+	}
+}
+
+// An "always allow" answer and a /permissions edit can land together mid-turn;
+// neither may drop the other's rule, in the session or in the file.
+func TestConcurrentAllowRuleAddsKeepEveryRule(t *testing.T) {
+	isolatedHome(t)
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+
+	var wg sync.WaitGroup
+	var want []string
+	for i := range 16 {
+		rule := fmt.Sprintf("Bash(cmd%d:*)", i)
+		want = append(want, rule)
+		wg.Go(func() {
+			if err := a.AddAllowedRule(t.Context(), rule, permissions.SourceUser); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+
+	saved := settings.LoadCode().AllowRules()
+	for _, rule := range want {
+		if !slices.Contains(a.AllowRules(), permissions.Rule{Raw: rule, Source: permissions.SourceUser}) {
+			t.Errorf("session lost %s", rule)
+		}
+		if !slices.Contains(saved, rule) {
+			t.Errorf("file lost %s", rule)
+		}
 	}
 }
 

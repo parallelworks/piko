@@ -73,11 +73,14 @@ type Agent struct {
 	// owner is the platform identity the session was created under; see Owner.
 	ownerMu sync.Mutex
 	owner   string
-	// holdTurnSettings, when set, keeps a model, effort or allocation change for
-	// the turn boundary, reporting false when no turn runs. Only the daemon
-	// installs it: a change landing mid-turn would switch models under the
-	// request in flight.
-	holdTurnSettings func(serverapi.SessionSettingsPatch) bool
+	// turnHold, when set, keeps a model, effort or allocation change for the
+	// turn boundary. Only the daemon installs it: a change landing mid-turn
+	// would switch models under the request in flight.
+	turnHold turnSettingsHold
+	// allowMu serializes allowlist edits: each reads the rules and swaps in a
+	// new list, so two at once, such as an "always allow" answer and a
+	// /permissions edit mid-turn, would drop one.
+	allowMu sync.Mutex
 
 	// onTurnPanic, when set, contains a panic in the turn goroutine to this
 	// agent instead of letting it end the process. Only the daemon installs
@@ -2635,7 +2638,10 @@ func (a *Agent) SetEffort(effort string) {
 // SupportedEfforts returns the effort levels the platform reports for the
 // current model; empty means unknown and the gateway passes requests through.
 func (a *Agent) SupportedEfforts() []string {
-	model := a.Model()
+	return a.effortsFor(a.Model())
+}
+
+func (a *Agent) effortsFor(model string) []string {
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
 	return a.reasoningEfforts[model]
@@ -2904,14 +2910,45 @@ func (a *Agent) applyTurnSettings(p serverapi.SessionSettingsPatch) {
 	}
 }
 
+// turnSettingsHold keeps a model, effort or allocation set mid-turn for the turn's end.
+type turnSettingsHold interface {
+	// holdForTurn keeps p for the running turn's end, reporting false when no turn runs.
+	holdForTurn(p serverapi.SessionSettingsPatch) bool
+	// heldSettings returns what waits for the running turn's end.
+	heldSettings() serverapi.SessionSettingsPatch
+}
+
 // changeTurnSettings applies a slash command's model, effort or allocation,
 // reporting whether it waits for the running turn to end.
 func (a *Agent) changeTurnSettings(p serverapi.SessionSettingsPatch) (held bool) {
-	if a.holdTurnSettings != nil && a.holdTurnSettings(p) {
+	if a.turnHold != nil && a.turnHold.holdForTurn(p) {
 		return true
 	}
 	a.applyTurnSettings(p)
 	return false
+}
+
+func (a *Agent) heldTurnSettings() serverapi.SessionSettingsPatch {
+	if a.turnHold == nil {
+		return serverapi.SessionSettingsPatch{}
+	}
+	return a.turnHold.heldSettings()
+}
+
+// nextModel is the model the next turn runs on, counting one held for it.
+func (a *Agent) nextModel() string {
+	if held := a.heldTurnSettings(); held.Model != nil {
+		return *held.Model
+	}
+	return a.Model()
+}
+
+// nextAllocation is the allocation the next turn runs on, counting one held for it.
+func (a *Agent) nextAllocation() string {
+	if held := a.heldTurnSettings(); held.Allocation != nil {
+		return *held.Allocation
+	}
+	return a.Allocation()
 }
 
 // modelSnapshot reads the model/allocation pair safely from hook goroutines.
@@ -3041,6 +3078,9 @@ func (a *Agent) ReloadAllowRules() {
 	if !settings.LoadCode().WorkspaceTrustDecided(a.workspace) {
 		return
 	}
+	root := a.subagentRoot()
+	root.allowMu.Lock()
+	defer root.allowMu.Unlock()
 	rules := LoadAllowRules(a.workspace)
 	for _, r := range a.AllowRules() {
 		if r.Source == permissions.SourceCLI {
@@ -3185,6 +3225,9 @@ func (a *Agent) AddAllowedRule(ctx context.Context, rule string, source permissi
 	if _, err := permissions.ParseEntry(rule); err != nil {
 		return err
 	}
+	root := a.subagentRoot()
+	root.allowMu.Lock()
+	defer root.allowMu.Unlock()
 	if a.depth == 0 {
 		if err := updateSavedAllowRules(ctx, a.workspace, source, func(saved []string) []string {
 			if slices.ContainsFunc(saved, sameAllowRule(rule)) {
@@ -3208,6 +3251,9 @@ func (a *Agent) AddAllowedRule(ctx context.Context, rule string, source permissi
 
 // RemoveAllowedRule returns the sources the rule left; a file that refuses the write keeps its session copy.
 func (a *Agent) RemoveAllowedRule(ctx context.Context, rule string) ([]permissions.RuleSource, error) {
+	root := a.subagentRoot()
+	root.allowMu.Lock()
+	defer root.allowMu.Unlock()
 	var sources []permissions.RuleSource
 	for _, r := range a.AllowRules() {
 		if r.Raw == rule && !slices.Contains(sources, r.Source) {
