@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -39,6 +40,11 @@ func LocalDaemonDialer() (DaemonDialer, error) {
 type daemonConn struct {
 	dial DaemonDialer
 	http *http.Client
+	// terminalEnv rides on create, attach, and message requests so the
+	// session's hooks see this terminal rather than the daemon's.
+	terminalEnv     map[string]string
+	terminalMu      sync.Mutex
+	terminalChecked bool
 }
 
 func newDaemonConn(dial DaemonDialer) *daemonConn {
@@ -180,8 +186,39 @@ func (c *daemonConn) listSessions(ctx context.Context) ([]serverapi.Session, err
 	return out, err
 }
 
+// reportTerminal sends this terminal's context unless the daemon is on another
+// host, where it would name a terminal that machine cannot reach.
+func (c *daemonConn) reportTerminal(remote bool) *daemonConn {
+	if !remote {
+		c.terminalEnv = localTerminalEnv()
+	}
+	return c
+}
+
+// terminalReport is the context to send, or nil for a daemon predating the
+// field: its request schemas refuse unknown properties, failing the request.
+func (c *daemonConn) terminalReport(ctx context.Context) map[string]string {
+	c.terminalMu.Lock()
+	defer c.terminalMu.Unlock()
+	if c.terminalEnv == nil || c.terminalChecked {
+		return c.terminalEnv
+	}
+	status, err := c.status(ctx)
+	if err != nil {
+		return nil
+	}
+	c.terminalChecked = true
+	if !status.TerminalEnv {
+		c.terminalEnv = nil
+	}
+	return c.terminalEnv
+}
+
 func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSessionRequest) (*serverapi.SessionDetail, error) {
 	var out serverapi.SessionDetail
+	if req.TerminalEnv == nil {
+		req.TerminalEnv = c.terminalReport(ctx)
+	}
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions", req, &out); err != nil {
 		return nil, err
 	}
@@ -191,9 +228,10 @@ func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSess
 func (c *daemonConn) attach(ctx context.Context, id, workspace string, move bool) (*serverapi.SessionDetail, error) {
 	var out serverapi.SessionDetail
 	in := struct {
-		Workspace     string `json:"workspace,omitempty"`
-		MoveWorkspace bool   `json:"moveWorkspace,omitempty"`
-	}{Workspace: workspace, MoveWorkspace: move}
+		Workspace     string            `json:"workspace,omitempty"`
+		MoveWorkspace bool              `json:"moveWorkspace,omitempty"`
+		TerminalEnv   map[string]string `json:"terminalEnv,omitzero"`
+	}{Workspace: workspace, MoveWorkspace: move, TerminalEnv: c.terminalReport(ctx)}
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/attach", in, &out); err != nil {
 		return nil, err
 	}
@@ -218,6 +256,9 @@ func (c *daemonConn) sessionState(ctx context.Context, id string) (*serverapi.Se
 
 func (c *daemonConn) sendMessage(ctx context.Context, id string, req serverapi.MessageRequest) (*serverapi.MessageResponse, error) {
 	var out serverapi.MessageResponse
+	if req.TerminalEnv == nil {
+		req.TerminalEnv = c.terminalReport(ctx)
+	}
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/messages", req, &out); err != nil {
 		return nil, err
 	}

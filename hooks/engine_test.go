@@ -565,3 +565,28 @@ func TestCappedWriterBoundsCapture(t *testing.T) {
 		t.Error("writes past the cap must be swallowed, not buffered")
 	}
 }
+
+func TestCommandHooksInheritDepsEnv(t *testing.T) {
+	skipNoShell(t)
+	ws := t.TempDir()
+	out := filepath.Join(ws, "env.txt")
+	script := writeScript(t, ws, "env.sh", `echo "term=$PEON_TEST_TERM" > `+out)
+	groups := []MatcherGroup{{Hooks: []HookDef{{Command: script}}}}
+	e := NewEngine(t.Context(), Config{Events: map[Event][]MatcherGroup{Stop: groups}}, Deps{
+		Workspace: ws,
+		SessionID: "test-session",
+		Env: func(base []string) []string {
+			return append(base, "PEON_TEST_TERM=client")
+		},
+	})
+	if _, err := e.Dispatch(t.Context(), Stop, StopInput(false, "")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "term=client" {
+		t.Fatalf("hook saw %q, want term=client", got)
+	}
+}

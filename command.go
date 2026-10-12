@@ -439,7 +439,7 @@ func run(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	conn := newDaemonConn(dial)
+	conn := newDaemonConn(dial).reportTerminal(false)
 
 	if resumeId == "latest" {
 		sessions, err := conn.listSessions(cmd.Context())
@@ -1077,7 +1077,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		// lands). Creating now would just be refused for the missing model.
 		runner = NewDeferredClientRunner(ctx, dial, sdkClient, spec.create, spec.workspace, spec.resource != "")
 	default:
-		created, createErr := spec.open(ctx, newDaemonConn(dial))
+		created, createErr := spec.open(ctx, newDaemonConn(dial).reportTerminal(spec.resource != ""))
 		if createErr != nil {
 			return createErr
 		}

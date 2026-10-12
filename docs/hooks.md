@@ -84,7 +84,7 @@ User-level hooks are always active and never need trusting.
 
 | `type` | Runs | Notes |
 |---|---|---|
-| `command` (default) | a shell command | Payload on stdin as JSON; exit code 2 blocks. Also gets `PW_PROJECT_DIR` / `CLAUDE_PROJECT_DIR` and runs with `cwd` = workspace. `"async": true` fires and forgets. |
+| `command` (default) | a shell command | Payload on stdin as JSON; exit code 2 blocks. Also gets `PW_PROJECT_DIR` / `CLAUDE_PROJECT_DIR` and runs with `cwd` = workspace. Terminal variables (`TERM_PROGRAM`, `ITERM_SESSION_ID`, `TMUX_PANE`, …) describe the terminal that last drove the session on this machine, not the daemon's. `"async": true` fires and forgets. |
 | `http` | an HTTP POST | Payload as the body; `headers` may interpolate allowlisted env vars. Cross-origin redirects are refused. |
 | `mcp_tool` | an MCP tool | `server` + `tool`, with `input` values interpolating `${payload.path}`. |
 | `prompt` | one LLM completion | `$ARGUMENTS` expands to the payload JSON; reply `{"ok": bool, "reason": "…"}`. |

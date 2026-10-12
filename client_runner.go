@@ -110,7 +110,7 @@ var _ tui.AgentRunner = (*ClientRunner)(nil)
 func NewClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.Client, sessionId, workspace string, remote bool) (*ClientRunner, *serverapi.SessionDetail, error) {
 	r := &ClientRunner{
 		ctx:       ctx,
-		conn:      newDaemonConn(dial),
+		conn:      newDaemonConn(dial).reportTerminal(remote),
 		remote:    remote,
 		workspace: workspace,
 		sdk:       sdk,
@@ -131,7 +131,7 @@ func NewClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.
 func NewDeferredClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.Client, create serverapi.CreateSessionRequest, workspace string, remote bool) *ClientRunner {
 	r := &ClientRunner{
 		ctx:           ctx,
-		conn:          newDaemonConn(dial),
+		conn:          newDaemonConn(dial).reportTerminal(remote),
 		remote:        remote,
 		workspace:     workspace,
 		sdk:           sdk,

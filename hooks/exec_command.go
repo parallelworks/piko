@@ -30,7 +30,11 @@ func runCommand(ctx context.Context, deps Deps, def HookDef, payload []byte) exe
 	}
 	cmd.Dir = deps.Workspace
 	cmd.Stdin = bytes.NewReader(payload)
-	cmd.Env = append(os.Environ(),
+	base := os.Environ()
+	if deps.Env != nil {
+		base = deps.Env(base)
+	}
+	cmd.Env = append(base,
 		"PW_PROJECT_DIR="+deps.Workspace,
 		// Drop-in compatibility for existing hook scripts.
 		"CLAUDE_PROJECT_DIR="+deps.Workspace,

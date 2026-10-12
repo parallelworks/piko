@@ -35,7 +35,8 @@ type attachInput struct {
 		Workspace string `json:"workspace,omitempty"`
 		// MoveWorkspace resumes the session in Workspace instead of the one it
 		// was started in, which only the hosting machine may ask for.
-		MoveWorkspace bool `json:"moveWorkspace,omitempty"`
+		MoveWorkspace bool              `json:"moveWorkspace,omitempty"`
+		TerminalEnv   map[string]string `json:"terminalEnv,omitzero"`
 	}
 }
 type stateOutput struct {
@@ -102,7 +103,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if restored {
 			s.lists.notify(input.Id)
 		}
-		ls, err := s.adopt(input.Id, serverapi.CreateSessionRequest{Workspace: input.Body.Workspace, MoveWorkspace: move}, remote)
+		ls, err := s.adopt(input.Id, serverapi.CreateSessionRequest{Workspace: input.Body.Workspace, MoveWorkspace: move, TerminalEnv: input.Body.TerminalEnv}, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}

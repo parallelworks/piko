@@ -37,6 +37,7 @@ func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.
 		Completer:      promptCompleter{agent},
 		Agent:          agentHookRunner{agent},
 		MCP:            mcpHookCaller{agent},
+		Env:            agent.terminalEnv.apply,
 		OnHookStart: func(event string, displays []string) {
 			if agent.uiSend == nil {
 				return
@@ -369,6 +370,8 @@ type hookAgentState struct {
 	reviewedHooksMu sync.Mutex
 	// reviewedHooksFp is the project-hooks fingerprint /hooks last displayed, the only one /hooks trust accepts.
 	reviewedHooksFp string
+	// terminalEnv is the terminal of the local client that last drove the session.
+	terminalEnv terminalEnvState
 }
 
 func (a *Agent) noteReviewedHooks(fp string) {

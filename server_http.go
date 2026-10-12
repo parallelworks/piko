@@ -169,6 +169,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			RemoteMaxPermissionMode: policy.ceiling.String(),
 			MachineId:               s.machineId(),
 			StoreId:                 s.storeId(),
+			TerminalEnv:             true,
 		}}, nil
 	})
 
@@ -294,7 +295,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		// instant. That session is re-adoptable immediately, so one retry turns a
 		// conflict the caller can do nothing about into the adoption it asked for.
 		for attempt := range 2 {
-			ls, err := s.ensureLive(input.Id, input.Body.Workspace, remote)
+			ls, err := s.adopt(input.Id, serverapi.CreateSessionRequest{Workspace: input.Body.Workspace, TerminalEnv: input.Body.TerminalEnv}, remote)
 			if err != nil {
 				return nil, mapSessionErr(err)
 			}

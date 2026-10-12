@@ -165,6 +165,9 @@ type unloadedSession struct {
 	effort        string
 	allocation    string
 	remoteControl bool
+	// terminalEnv is the local terminal that last drove it, so an adoption that
+	// reports none (a remote origin, pw code attach) keeps targeting it.
+	terminalEnv map[string]string
 	// sessionEnded records that SessionEnd fired at unload (a panic drop, not an
 	// idle eviction), so re-adoption runs SessionStart again instead of
 	// suppressing it as an idle gap.
@@ -387,6 +390,10 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	release := s.beginCreate(id)
 	defer release()
 	if existing := s.get(id); existing != nil {
+		// A concurrent adoption built it while this one waited for the claim.
+		if !remote {
+			existing.agent.terminalEnv.set(req.TerminalEnv)
+		}
 		return existing, nil
 	}
 
@@ -853,6 +860,12 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// the interactive forwarder's deadlock stance.
 	agent.SetUISend(ls.handleAgentMessage)
 
+	if unloaded {
+		agent.terminalEnv.set(prev.terminalEnv)
+	}
+	if !remote {
+		agent.terminalEnv.set(req.TerminalEnv)
+	}
 	hookEngine, hookWarns := newHookEngine(s.ctx, ws, agent)
 	agent.AttachHooks(hookEngine)
 	for _, w := range hookWarns {
@@ -964,9 +977,12 @@ func (s *appServer) ensureLive(id, workspace string, remote bool) (*liveSession,
 	return s.adopt(id, serverapi.CreateSessionRequest{Workspace: workspace}, remote)
 }
 
-// adopt is ensureLive with the whole adoption request; a hosted session ignores it.
+// adopt is ensureLive with the whole adoption request; a hosted session takes only its TerminalEnv.
 func (s *appServer) adopt(id string, req serverapi.CreateSessionRequest, remote bool) (*liveSession, error) {
 	if ls := s.get(id); ls != nil {
+		if !remote {
+			ls.agent.terminalEnv.set(req.TerminalEnv)
+		}
 		return ls, nil
 	}
 	if err := checkSessionId(id); err != nil {
@@ -2722,6 +2738,7 @@ func (ls *liveSession) teardown(reason string) {
 				effort:        ls.agent.Effort(),
 				allocation:    ls.agent.Allocation(),
 				remoteControl: ls.agent.RemoteControl(),
+				terminalEnv:   ls.agent.terminalEnv.get(),
 				sessionEnded:  !internalUnload(reason),
 			})
 			// The header carries the same state across a daemon restart, which the

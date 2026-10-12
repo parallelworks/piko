@@ -38,6 +38,7 @@ type Deps struct {
 	MCP       MCPCaller
 
 	LookupEnv  func(string) (string, bool)
+	Env        func([]string) []string // rewrites the environment command hooks inherit
 	HTTPClient *http.Client
 	Logf       func(format string, args ...any)
 
