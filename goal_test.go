@@ -191,7 +191,6 @@ func TestGoalPauseResume(t *testing.T) {
 		t.Error("goal is not active after resume")
 	}
 
-	// An ordinary prompt is the other way back, so a plain "continue" works.
 	a.PauseGoal()
 	if !a.ResumeGoal() {
 		t.Error("ResumeGoal did not report picking the goal back up")

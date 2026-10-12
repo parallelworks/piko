@@ -96,11 +96,12 @@ func emittedEvent(ls *liveSession, kind string) (serverapi.StreamEvent, bool) {
 	return serverapi.StreamEvent{}, false
 }
 
-// Interrupting stops the work without forgetting the condition, and any
-// ordinary message picks it back up — /goal resume is not the only way.
-func TestDaemonGoalPauseStopsTheLoopAndSubmitResumes(t *testing.T) {
+// Interrupting stops the work without forgetting the condition, and as in Codex
+// only /goal resume picks it back up: an ordinary message runs its own turn and
+// leaves the goal paused, with no check behind it.
+func TestDaemonGoalPauseStopsTheLoopAndAMessageLeavesItPaused(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		rig, _ := newGoalRig(t)
+		rig, bodies := newGoalRig(t)
 		id := rig.newSession(t)
 		ls := rig.server.get(id)
 
@@ -117,9 +118,22 @@ func TestDaemonGoalPauseStopsTheLoopAndSubmitResumes(t *testing.T) {
 			t.Fatalf("status after a pause = %+v, want paused", status)
 		}
 
-		ls.resumeGoalOnUserMessage("continue")
-		if status := ls.agent.GoalStatus(); !status.Active {
-			t.Fatalf("status after an ordinary message = %+v, want active", status)
+		if _, err := newDaemonConn(rig.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "continue"}); err != nil {
+			t.Fatal(err)
+		}
+		awaitTurnsSettled(t, ls)
+		if status := ls.agent.GoalStatus(); !status.Paused || status.Active {
+			t.Fatalf("status after an ordinary message = %+v, want still paused", status)
+		}
+		if checks, _ := countGoalRequests(*bodies); checks != 0 {
+			t.Errorf("an ordinary message led to %d goal checks on a paused goal", checks)
+		}
+
+		if _, err := ls.goalCommand("resume", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		if !ls.agent.GoalStatus().Active {
+			t.Fatal("/goal resume did not pick the goal back up")
 		}
 	})
 }

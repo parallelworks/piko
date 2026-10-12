@@ -809,9 +809,8 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 		// that cannot answer leaves the run following nothing, exactly as a session
 		// with no goal does.
 		if state, stateErr := conn.sessionState(ctx, id); stateErr == nil {
-			// A paused loop is only this run's to follow because the prompt below
-			// resumes it; with nothing to send, no turn is ever coming.
-			goalStanding = state.Goal.Active || (state.Goal.Paused && strings.TrimSpace(prompt) != "")
+			// A paused loop stays paused whatever this run sends, so only an active one is followed.
+			goalStanding = state.Goal.Active
 		}
 	}
 	if name, args, isSlash := serverapi.SplitSlashInvocation(prompt); isSlash && name == "goal" {

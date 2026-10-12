@@ -182,15 +182,3 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 	_ = ls.startGoalTurn(gen, prompt)
 	return output, nil
 }
-
-// resumeGoalOnUserMessage makes a plain "continue" work like /goal resume.
-// Guarded on the text: a promptless message continues the conversation as it stands,
-// and the goal's own continuations never come through a message route at all.
-func (ls *liveSession) resumeGoalOnUserMessage(text string) {
-	if strings.TrimSpace(text) == "" {
-		return
-	}
-	if ls.agent.ResumeGoal() {
-		ls.maybeEmitState()
-	}
-}

@@ -80,8 +80,9 @@ for the loop.
 
 Interrupting with ctrl+c stops the turn and **pauses** the goal rather than forgetting it,
 which is `/goal pause` sent on your behalf. The marker reads `◎ /goal paused`;
-`/goal resume` picks it back up, and so does sending any ordinary prompt, so a plain
-"continue" is enough. `/clear` drops the goal along with the conversation.
+only `/goal resume` picks it back up. A message you send while it is paused runs as an
+ordinary turn and leaves the goal paused, so you can ask about the work without restarting
+the loop. `/clear` drops the goal along with the conversation.
 
 Only an explicit pause stops a loop. Cancelling a turn does not: a client cancels the turn
 it is streaming whenever a turn ends, so a session that read a cancellation as "stop the

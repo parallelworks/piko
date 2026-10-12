@@ -312,7 +312,6 @@ func (s *appServer) registerRoutes(api huma.API) {
 				return nil, mapSessionErr(err)
 			}
 			prompt.turnId = newTurnId()
-			ls.resumeGoalOnUserMessage(input.Body.Text)
 			queued, err := ls.submit(prompt)
 			if errors.Is(err, errSessionClosed) && attempt == 0 {
 				continue
