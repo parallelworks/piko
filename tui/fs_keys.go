@@ -311,7 +311,7 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 	// A viewed child stays idle while its task runs; its input still waits for the turn.
 	if m.cur().phase() != phaseShell && m.cur().turnInFlight() {
 		// /goal is how the user stops a loop, so it must not queue behind that loop's turn.
-		// /remote-control only flips a session-wide switch, so it need not wait either.
+		// /remote-control only flips a session-wide switch and /rename only relabels, so neither waits.
 		if cmdName, cmdArgs, ok := serverapi.SplitSlashInvocation(text); ok {
 			cmdName = m.composer.canonicalCommand(m.agent, cmdName)
 			switch cmdName {
@@ -319,6 +319,8 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 				return m.handleGoalCommand(cmdArgs)
 			case "remote-control":
 				return m.handleRemoteCommand(cmdArgs)
+			case "rename":
+				return m.runReadOnlyCommand(cmdName, cmdArgs)
 			}
 			// /resume and /rewind replace the conversation, so they wait for the turn.
 			if model, cmd, ok := m.openOverlay(cmdName, cmdArgs); ok {

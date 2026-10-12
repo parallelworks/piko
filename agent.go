@@ -4899,14 +4899,19 @@ func listPathCompletions(query, workspace string) []string {
 	return out
 }
 
-// RenameSession assigns a user-facing label to the current session.
+// RenameSession assigns a user-facing label to the current session. It need
+// not wait for a turn: every header save stamps the labels under headerMu, so a
+// turn's own save carries the new name, as it does a generated one. A rename is
+// labelling, not activity, so it must not reorder the listing or move what
+// `--resume latest` picks.
 func (a *Agent) RenameSession(name string) error {
 	if a.sessionId == "" {
 		return errors.New("no active session to rename")
 	}
-	a.WaitForTurn()
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
 	a.setSessionName(name)
-	return a.saveHeader()
+	return a.saveHeaderPreservingUpdatedAtLocked()
 }
 
 // RenameSavedSession relabels a saved session by id. When the id is the active
@@ -4930,34 +4935,6 @@ func (a *Agent) RenameSavedSession(id, name string) error {
 
 // ErrTurnBusy reports that a turn did not settle within the caller's budget.
 var ErrTurnBusy = errors.New("session is mid-turn")
-
-// RenameSavedSessionTimeout is RenameSavedSession for a caller that cannot
-// block indefinitely, such as a request handler: the rename must not race a
-// turn's own header save, so it gives up rather than waiting one out.
-func (a *Agent) RenameSavedSessionTimeout(id, name string, d time.Duration) error {
-	if id != a.sessionId {
-		return a.RenameSavedSession(id, name)
-	}
-	if !a.WaitForTurnTimeout(d) {
-		return ErrTurnBusy
-	}
-	// As the on-disk branch above: a rename is labelling, not activity, so it
-	// must not reorder the listing or move what `--resume latest` picks. The
-	// timestamp is captured before sessionHeaderLocked stamps it and put back so
-	// the preserving save keeps the real one.
-	a.headerMu.Lock()
-	defer a.headerMu.Unlock()
-	var prev time.Time
-	if a.session != nil {
-		prev = a.session.UpdatedAt
-	}
-	a.setSessionName(name)
-	a.sessionHeaderLocked()
-	if !prev.IsZero() {
-		a.session.UpdatedAt = prev
-	}
-	return a.saveHeaderPreservingUpdatedAtLocked()
-}
 
 // contentText extracts the concatenated text parts of a message Content, which
 // may be a plain string, []contentPart, or the []any shape after JSONL reload.

@@ -1286,11 +1286,44 @@ func TestRenameLiveSessionUpdatesHostedAgent(t *testing.T) {
 	}
 }
 
-// Waiting the agent out is not enough on its own: the turn slot frees the
-// instant a turn ends, while the session may already have handed it to a queued
-// message. The rename would then race that turn's own header save over the
-// cached header, so the session lock, not the agent's turn wait, decides.
-func TestRenameRefusesWhileTheSessionHasATurn(t *testing.T) {
+// A rename mid-turn lands at once and survives the header save the turn ends
+// with, since that save stamps the agent's labels rather than a stale copy.
+func TestRenameWhileTheSessionHasATurn(t *testing.T) {
+	s, _ := newTestServer(t)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.agent.saveHeader(); err != nil {
+		t.Fatal(err)
+	}
+
+	ls.mu.Lock()
+	ls.turnActive = true
+	ls.mu.Unlock()
+	ls.agent.turnMu.Lock()
+	ls.agent.turnDone = make(chan struct{}) // never closed: the turn never settles
+	ls.agent.turnMu.Unlock()
+
+	if err := ls.rename("labeled"); err != nil {
+		t.Fatalf("rename with a turn in flight: %v", err)
+	}
+	if err := ls.agent.saveHeader(); err != nil {
+		t.Fatal(err)
+	}
+	session, _, _, err := LoadSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.Name != "labeled" {
+		t.Fatalf("session name after the turn's header write = %q, want %q", session.Name, "labeled")
+	}
+}
+
+// /clear and fork swap or copy the session under the fork window, so a rename
+// landing inside one could label the wrong conversation.
+func TestRenameRefusesDuringTheForkWindow(t *testing.T) {
 	s, _ := newTestServer(t)
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
 	if err != nil {
@@ -1298,11 +1331,11 @@ func TestRenameRefusesWhileTheSessionHasATurn(t *testing.T) {
 	}
 
 	ls.mu.Lock()
-	ls.turnActive = true
+	ls.forking = true
 	ls.mu.Unlock()
 
 	if err := ls.rename("labeled"); !errors.Is(err, ErrTurnBusy) {
-		t.Fatalf("rename with a turn in flight: err = %v, want ErrTurnBusy", err)
+		t.Fatalf("rename inside the fork window: err = %v, want ErrTurnBusy", err)
 	}
 }
 

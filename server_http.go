@@ -32,9 +32,9 @@ import (
 // bytes on macOS (108 on Linux) and must include the terminating NUL.
 const maxUnixSocketPath = 103
 
-// renameTurnWait bounds how long a rename waits for an in-flight turn to settle
+// quietWindowWait bounds how long clear and fork wait for an in-flight turn to settle
 // before reporting the session busy.
-const renameTurnWait = 2 * time.Second
+const quietWindowWait = 2 * time.Second
 
 // DaemonSocketPath returns the app-server's Unix socket path. Binding past the
 // kernel's sun_path limit fails as a bare "invalid argument", so refuse early
@@ -385,13 +385,11 @@ func (s *appServer) registerRoutes(api huma.API) {
 		}
 		// A session hosted here caches its header in memory and rewrites it at the
 		// end of every turn, so a direct on-disk rename is clobbered by the next
-		// one; the agent's own path renames in memory too. The wait is bounded
-		// because a turn parked on an unanswered approval would otherwise hang
-		// this request with no way for the caller to give up.
+		// one; the agent's own path renames in memory too.
 		if ls := s.get(input.Id); ls != nil {
 			if err := ls.rename(name); err != nil {
 				if errors.Is(err, ErrTurnBusy) {
-					return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
+					return nil, problems.SessionBusy.New("session is being compacted, cleared or forked; retry once it settles")
 				}
 				return nil, mapSessionErr(err)
 			}

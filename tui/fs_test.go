@@ -3207,6 +3207,29 @@ func TestFSReadOnlyCommandRunsDuringTurn(t *testing.T) {
 	}
 }
 
+// /rename only relabels the session, so it runs during a turn instead of
+// waiting the turn out behind it.
+func TestFSRenameRunsDuringTurn(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", slashResult: `Session renamed to "fix it"`}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	m = submitFS(t, m, "/rename fix it")
+
+	if len(m.cur().queued) != 0 {
+		t.Fatalf("expected /rename to run immediately, not queue; queued=%v", m.cur().queued)
+	}
+	requirePhase(t, m, phaseTurn)
+	if transcript := ansi.Strip(m.View().Content); !strings.Contains(transcript, `Session renamed to "fix it"`) {
+		t.Errorf("expected the rename result in the transcript, got:\n%s", transcript)
+	}
+}
+
 // TestFSClearCommandQueuedDuringTurn verifies that /clear — which mutates session
 // state — is queued during a turn, not executed immediately.
 func TestFSClearCommandQueuedDuringTurn(t *testing.T) {

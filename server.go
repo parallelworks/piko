@@ -1545,10 +1545,10 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 // a client reacting to the done event it just saw must not draw a spurious
 // conflict from bookkeeping still in flight. The caller endForks on nil.
 func (ls *liveSession) claimQuietWindow() error {
-	if !ls.agent.WaitForTurnTimeout(renameTurnWait) {
+	if !ls.agent.WaitForTurnTimeout(quietWindowWait) {
 		return ErrTurnBusy
 	}
-	deadline := time.Now().Add(renameTurnWait)
+	deadline := time.Now().Add(quietWindowWait)
 	for {
 		ls.mu.Lock()
 		switch {
@@ -1576,7 +1576,7 @@ func (ls *liveSession) claimQuietWindow() error {
 // the sample — so the verdict is taken under the session lock and new turns
 // are held off until endFork.
 func (ls *liveSession) beginFork() error {
-	if ls.agent != nil && !ls.agent.WaitTurnsSettled(renameTurnWait) {
+	if ls.agent != nil && !ls.agent.WaitTurnsSettled(quietWindowWait) {
 		return ErrTurnBusy
 	}
 	ls.mu.Lock()
@@ -1606,30 +1606,26 @@ func (ls *liveSession) endFork() {
 }
 
 // rename relabels a hosted session through its agent, which caches the header
-// and rewrites it at the end of every turn. Waiting for the turn is not enough
-// on its own: a queued message drained the instant it ends starts its own
-// header save, and the two goroutines would then race over the cached header —
-// losing the new name, or worse. The fork window is what excludes that next
-// turn: the header save below can wait on a slow disk, and holding the session
-// lock across it would let the idle sweep — which takes this lock under the
-// registry lock — wedge every route behind one hung write.
+// and rewrites it at the end of every turn; the agent stamps the new name into
+// that cached header, so a turn in flight keeps it. The fork window still
+// excludes /clear and fork, which swap or copy the session underneath. It is
+// taken without the session lock held across the save: the header save can
+// wait on a slow disk, and the idle sweep takes this lock under the registry
+// lock, so one hung write would wedge every route.
 func (ls *liveSession) rename(name string) error {
-	if !ls.agent.WaitForTurnTimeout(renameTurnWait) {
-		return ErrTurnBusy
-	}
 	ls.mu.Lock()
 	if ls.closed {
 		ls.mu.Unlock()
 		return errSessionClosed
 	}
-	if ls.turnActive || ls.forking {
+	if ls.forking {
 		ls.mu.Unlock()
 		return ErrTurnBusy
 	}
 	ls.forking = true
 	ls.mu.Unlock()
 	defer ls.endFork()
-	if err := ls.agent.RenameSavedSessionTimeout(ls.currentId(), name, renameTurnWait); err != nil {
+	if err := ls.agent.RenameSavedSession(ls.currentId(), name); err != nil {
 		return err
 	}
 	// Every other attached client is showing the old label until it hears this.

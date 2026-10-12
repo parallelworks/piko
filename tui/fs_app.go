@@ -2384,7 +2384,7 @@ func runCompactCommandCmd(ctx context.Context, agent AgentRunner, args, session 
 	}
 }
 
-// runReadOnlyCommand runs inline during a turn, so it must never get a command that mutates state.
+// runReadOnlyCommand runs inline during a turn, so it only gets commands that never wait on the turn.
 func (m FSModel) runReadOnlyCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd) {
 	result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 	if err != nil {

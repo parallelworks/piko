@@ -653,7 +653,7 @@ func TestRenameKeepsTheActivityTimestamp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := a.RenameSavedSessionTimeout(a.sessionId, "labelled", time.Second); err != nil {
+	if err := a.RenameSavedSession(a.sessionId, "labelled"); err != nil {
 		t.Fatal(err)
 	}
 	after, _, _, err := LoadSession(a.sessionId)
