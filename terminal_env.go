@@ -1,9 +1,10 @@
 package code
 
 import (
-	"os"
 	"strings"
 	"sync"
+
+	"github.com/parallelworks/core/cmd/cli/internal/env"
 )
 
 // terminalEnvNames identify the terminal a session is driven from; the daemon's
@@ -65,13 +66,7 @@ var terminalEnvAllowed = func() map[string]bool {
 const maxTerminalEnvValue = 1024
 
 func localTerminalEnv() map[string]string {
-	env := map[string]string{}
-	for _, name := range terminalEnvNames {
-		if v, ok := os.LookupEnv(name); ok {
-			env[name] = v
-		}
-	}
-	return sanitizeTerminalEnv(env)
+	return sanitizeTerminalEnv(env.Present(terminalEnvNames))
 }
 
 // sanitizeTerminalEnv drops rather than refuses bad entries: terminal context is
