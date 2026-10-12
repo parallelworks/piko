@@ -2,6 +2,7 @@ package code
 
 import (
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -273,5 +274,25 @@ func TestStaleEpochShellExitIsDropped(t *testing.T) {
 	agent.queueShellExit(task)
 	if agent.PendingSubagentWork() {
 		t.Error("an exit from an abandoned conversation was queued")
+	}
+}
+
+// A command that exited just as send now arrived has no exit notice coming, so it must not move.
+func TestAdoptRefusesACommandThatAlreadyExited(t *testing.T) {
+	reg := newShellTaskRegistry(nil, nil)
+	task := reg.newTask("true", "")
+	if err := task.launch(t.Context(), t.TempDir(), nil, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go reg.reapForeground(task, exited)
+	if err := <-exited; err != nil {
+		t.Fatal(err)
+	}
+	if reg.adopt(task) {
+		t.Error("adopted a command that had already exited")
+	}
+	if n := len(reg.List()); n != 0 {
+		t.Errorf("registry holds %d tasks, want none", n)
 	}
 }

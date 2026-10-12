@@ -28,6 +28,7 @@ func (e wireEvent) GetID() string        { return e.ev.Id }
 func (e wireEvent) GetBackground() bool  { return e.ev.Background }
 func (e wireEvent) GetColor() string     { return e.ev.Color }
 func (e wireEvent) GetAgentType() string { return e.ev.AgentType }
+func (e wireEvent) GetNoteID() string    { return e.ev.NoteId }
 func (e wireEvent) GetInterim() bool     { return e.ev.Interim }
 func (e wireEvent) GetStartLine() int    { return e.ev.StartLine }
 func (e wireEvent) GetInterrupted() bool { return e.ev.Interrupted }
@@ -288,7 +289,7 @@ func (p *eventPump) routeTurnEvent(ev serverapi.StreamEvent) {
 	if ev.TurnId == "" {
 		// Out-of-band traffic from detached children.
 		switch ev.Type {
-		case "subagent_start", "subagent_action", "subagent_end", "subagent_delivered":
+		case "subagent_start", "subagent_action", "subagent_end", "subagent_delivered", "subagent_user_note":
 			// Session and Chain stay zero, so an out-of-band event applies whatever turn is open.
 			r.sendUI(subagentEventFromWire(ev))
 		case "notice", "warning":
@@ -553,5 +554,6 @@ func subagentEventFromWire(ev serverapi.StreamEvent) tui.SubagentEventMsg {
 		Color:       ev.Color,
 		AgentType:   ev.AgentType,
 		Interim:     ev.Interim,
+		NoteID:      ev.NoteId,
 	}
 }

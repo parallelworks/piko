@@ -162,6 +162,18 @@ type sessionDirectionInput struct {
 	RemoteUser string `header:"X-PW-User"`
 	Body       serverapi.DirectionRequest
 }
+type directionWithdrawInput struct {
+	Id   string `path:"id"`
+	Body serverapi.DirectionWithdrawRequest
+}
+type directionWithdrawOutput struct {
+	Body serverapi.DirectionWithdrawResponse
+}
+type childDirectionWithdrawInput struct {
+	Id    string `path:"id"`
+	SubId string `path:"subId"`
+	Body  serverapi.DirectionWithdrawRequest
+}
 type directionOutput struct {
 	Body serverapi.DirectionResponse
 }
@@ -512,13 +524,31 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseForeignOwner(); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		delivered := ls.agent.Steer(input.Body.Text)
+		id, delivered := ls.agent.Steer(input.Body.Text)
 		// The turn steered may be one the terminal started; remote-authored
 		// direction must not ride its standing grants. Restrict, never widen.
 		if delivered && remote {
 			ls.agent.engine.SetRemoteTurn(true)
 		}
-		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered}}, nil
+		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered, Id: id}}, nil
+	})
+
+	// Outside the remote ceiling like withdrawing a queued message: it only ever keeps a note from the model.
+	huma.Post(api, "/v1/sessions/{id}/direction/withdraw", func(ctx context.Context, input *directionWithdrawInput) (*directionWithdrawOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		return withdrawnOutput(ls.agent.withdrawUserNotes(input.Body.Ids)), nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/direction/now", func(ctx context.Context, input *clearInput) (*struct{}, error) {
+		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
+		if err != nil {
+			return nil, err
+		}
+		ls.agent.SendNow()
+		return &struct{}{}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction", func(ctx context.Context, input *childDirectionInput) (*directionOutput, error) {
@@ -540,8 +570,33 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if remote {
 			child.engine.SetRemoteTurn(true)
 		}
-		delivered := ls.agent.DirectSubagent(input.SubId, input.Body.Text)
-		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered}}, nil
+		id, delivered := ls.agent.DirectSubagent(input.SubId, input.Body.Text)
+		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered, Id: id}}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction/withdraw", func(ctx context.Context, input *childDirectionWithdrawInput) (*directionWithdrawOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		child := ls.agent.subagentById(input.SubId)
+		if child == nil {
+			return nil, problem.Status(http.StatusNotFound, "no such subagent")
+		}
+		return withdrawnOutput(child.withdrawUserNotes(input.Body.Ids)), nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/direction/now", func(ctx context.Context, input *childStopInput) (*struct{}, error) {
+		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
+		if err != nil {
+			return nil, err
+		}
+		child := ls.agent.subagentById(input.SubId)
+		if child == nil {
+			return nil, problem.Status(http.StatusNotFound, "no such subagent")
+		}
+		child.SendNow()
+		return &struct{}{}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/commands", func(ctx context.Context, input *childCommandInput) (*commandOutput, error) {
@@ -688,6 +743,10 @@ func (ls *liveSession) emitMCPStatus(name string) {
 // A remote origin at or below the ceiling is accepted; the turns those commands
 // lead to carry that origin (see goalRemote), so authority is clamped per turn
 // rather than at the route.
+func withdrawnOutput(withdrawn []string) *directionWithdrawOutput {
+	return &directionWithdrawOutput{Body: serverapi.DirectionWithdrawResponse{Withdrawn: append([]string{}, withdrawn...)}}
+}
+
 func (s *appServer) steeredSession(id string, remote bool) (*liveSession, error) {
 	ls, err := s.liveOnly(id)
 	if err != nil {

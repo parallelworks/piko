@@ -35,19 +35,23 @@ func contentRow(t *testing.T, m FSModel, want string) int {
 
 const activityHint = "esc to interrupt"
 
-// The activity line is the boundary between what is running and what is waiting.
-func TestTailQueuedMessageRendersBelowTheActivityLine(t *testing.T) {
+// A waiting message sits in the conversation as the next one, above the line naming the work it waits on.
+func TestTailPendingMessageRendersAboveTheActivityLine(t *testing.T) {
 	m := tailFS(t, &stubAgent{mode: "accept-edits"})
 	m.cur().queued = []string{"also check the defaults"}
 	m.relayout()
 
 	activity := contentRow(t, m, activityHint)
 	queued := contentRow(t, m, "also check the defaults")
-	if queued < activity {
-		t.Errorf("queued message renders above the activity line (row %d vs %d):\n%s", queued, activity, strings.Join(m.plainFull, "\n"))
+	if queued > activity {
+		t.Errorf("pending message renders below the activity line (row %d vs %d):\n%s", queued, activity, strings.Join(m.plainFull, "\n"))
 	}
-	if !strings.HasPrefix(m.plainFull[queued], queuedIndent+"> ") {
-		t.Errorf("queued message is not indented under the activity line: %q", m.plainFull[queued])
+	if !strings.HasPrefix(m.plainFull[queued], "> ") {
+		t.Errorf("pending message is not drawn as a message: %q", m.plainFull[queued])
+	}
+	w := m.contentWidth()
+	if raw := m.tailRendered[queued-m.tailStart]; raw != pendingBandLines("also check the defaults", w)[0] || raw == messageBandLines("also check the defaults", w)[0] {
+		t.Errorf("pending message is not dimmed: %q", raw)
 	}
 	if strings.Contains(ansi.Strip(m.footerCache), "also check the defaults") {
 		t.Errorf("queued message still renders in the footer:\n%s", ansi.Strip(m.footerCache))
@@ -89,8 +93,8 @@ func TestTailPlanHangsFromTheActivityLine(t *testing.T) {
 	if !strings.HasPrefix(m.plainFull[plan], todoIndent+"⎿ ") {
 		t.Errorf("plan's first row does not hang from the line above: %q", m.plainFull[plan])
 	}
-	if queued < plan {
-		t.Errorf("queued message renders above the plan (row %d vs %d)", queued, plan)
+	if queued > activity {
+		t.Errorf("pending message renders between the activity line and its plan (row %d vs %d)", queued, activity)
 	}
 
 	// The whole block moves below the message once the agent picks it up.
@@ -126,11 +130,8 @@ func TestTailQueuedMessageIsCapped(t *testing.T) {
 	m.relayout()
 
 	first := contentRow(t, m, "line 0")
-	if rows := len(m.plainFull) - first; rows > queuedPreviewRows+1 {
-		t.Errorf("queued paste rendered %d rows, want at most %d:\n%s", rows, queuedPreviewRows+1, strings.Join(m.plainFull[first:], "\n"))
-	}
-	if last := m.plainFull[len(m.plainFull)-1]; !strings.Contains(last, "… +34 more lines") {
-		t.Errorf("elided rows are not accounted for: %q", last)
+	if note := m.plainFull[first+queuedPreviewRows]; !strings.Contains(note, "… +34 more lines") {
+		t.Errorf("queued paste is not cut at %d rows with the rest accounted for:\n%s", queuedPreviewRows, strings.Join(m.plainFull[first:], "\n"))
 	}
 }
 

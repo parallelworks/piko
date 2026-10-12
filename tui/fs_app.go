@@ -51,6 +51,8 @@ type FSModel struct {
 	mdCost         time.Duration // how long the last streaming repaint took, which paces the next tick
 	tickArmed      bool
 	reseedPending  bool // a viewed child acted; reseed its transcript on the next spinner tick
+	// ctrlEnterDistinct: the terminal reports ctrl+enter apart from enter, so the send-now line can name it.
+	ctrlEnterDistinct bool
 
 	hookStatus        string // "Running <event> hook…" while a sync hook dispatch is in flight
 	idleGen           int    // invalidates armed idle_prompt notifications once anything happens
@@ -111,6 +113,8 @@ type FSModel struct {
 	clearArmed  bool
 	rewindArmed bool
 	clearArmGen int
+	// sendNowArmed: ctrl+x came first, so ctrl+s sends now.
+	sendNowArmed bool
 
 	// idleEvictGen voids an eviction once work resumes; idleEvictArmed stops a re-arm per message.
 	idleEvictGen     int
@@ -279,7 +283,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 		return nil
 	case agentStartedMsg, TurnStartedMsg, HistoryChangedMsg, SessionClearedMsg, ForeignMessageMsg, PeerDraftMsg,
 		StateRefreshMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
-		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg,
+		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg, agentUserNoteMsg,
 		agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
 		SubagentEventMsg:
 		return nil
@@ -419,6 +423,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.refreshCompletions()
+		return m, nil
+
+	case tea.KeyboardEnhancementsMsg:
+		m.ctrlEnterDistinct = msg.SupportsKeyDisambiguation()
 		return m, nil
 
 	case tea.WindowSizeMsg:
@@ -677,6 +685,24 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, readNextAgentEvent(s.events, msg.Session)
 
+	case agentUserNoteMsg:
+		// Every window draws a steered message where the model read it; the one that sent it stops showing it pending.
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
+			return m, nil
+		}
+		m.finalizeStreamingFor(s)
+		text := msg.Content
+		if i := slices.IndexFunc(s.steered, func(n steeredNote) bool { return n.readAs(msg.NoteID, msg.Content) }); i >= 0 {
+			text = s.steered[i].text
+			s.steered = slices.Delete(s.steered, i, i+1)
+		}
+		s.items = append(s.items, &userItem{text: text, who: s.agent.Username()})
+		if m.isActive(msg.Session) {
+			m.rebuild()
+		}
+		return m, readNextAgentEvent(s.events, msg.Session)
+
 	case agentToolStartMsg:
 		s := m.session(msg.Session)
 		if s == nil || s.events == nil {
@@ -768,6 +794,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.lastTool = nil
 		s.endTurn()
 		s.activity = "idle"
+		// A note the turn ended without reading, past its step limit or behind a hook, runs next instead of waiting dimmed.
+		if len(s.steered) > 0 {
+			s.queued = m.takeBackPending(s)
+		}
 		if s.historyStale {
 			m.reseedFromHistory(s)
 		}
@@ -851,13 +881,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.failed = true
 			s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: true})
 		}
+		returned := m.returnPending(s)
 		if !m.isActive(msg.Session) {
 			return m, nil
 		}
-		if len(s.queued) > 0 {
-			s.queued = nil
-			m.addNotice("  (discarded queued messages)", dimStyle)
-		} else if failedBeforeReply(s) {
+		if !returned && failedBeforeReply(s) {
 			m.composer.restoreLastSent(s.lastSent)
 		}
 		m.rebuild()
@@ -1973,6 +2001,8 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	goalPausing := m.activeID() == rootSessionID && m.sessions[0].agent.GoalStatus().Active
 	m.dropPrompts(func(p prompt) bool { return m.stoppedByInterrupt(p.session()) })
 	s := m.cur()
+	// Ahead of the stop, whose batch boundary would otherwise hand the model what goes back to the composer.
+	returned := m.returnPending(s)
 	s.endTurn()
 	m.finalizeStreamingFor(s)
 	s.activity = ""
@@ -1980,10 +2010,9 @@ func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
 	}
-	// Only with nothing queued: restoring over queued text would revive a stale prompt. The queue
-	// survives, since Esc stops the turn in flight, not what waits behind it.
-	if len(m.cur().queued) == 0 {
-		m.composer.restoreLastSent(m.cur().lastSent)
+	// Only with nothing pending: restoring over it would revive a stale prompt.
+	if !returned {
+		m.composer.restoreLastSent(s.lastSent)
 	}
 	notice := "  (interrupted)"
 	if goalPausing {
@@ -2056,7 +2085,8 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 	m.idleGen++
 	s := m.cur()
-	delivered, err := m.agent.Steer(m.ctx, m.composer.expandPastes(text))
+	sent := m.composer.expandPastes(text)
+	id, delivered, err := m.agent.Steer(m.ctx, sent)
 	if err != nil {
 		// Queue it anyway: a failed delivery must not lose what was typed during a turn.
 		m.addNotice("Error: "+err.Error(), errorStyle)
@@ -2069,10 +2099,91 @@ func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	s.lastSent = text
-	s.items = append(s.items, &userItem{text: text, who: m.agent.Username()})
 	m.follow = true
+	s.steered = append(s.steered, steeredNote{text: text, sent: sent, id: id})
 	m.rebuild()
 	return m, nil
+}
+
+// sendNow sends what is typed, then has the viewed session's turn take its steered messages at once.
+func (m FSModel) sendNow() (tea.Model, tea.Cmd) {
+	var cmd tea.Cmd
+	if strings.TrimSpace(m.composer.textarea.Value()) != "" {
+		var model tea.Model
+		model, cmd = m.submitComposer()
+		next, ok := model.(FSModel)
+		if !ok {
+			return model, cmd
+		}
+		m = next
+	}
+	s := m.cur()
+	if !s.canSendNow() {
+		return m, cmd
+	}
+	if err := s.agent.SendNow(m.ctx); err != nil {
+		m.addNotice("Could not send now: "+err.Error(), errorStyle)
+		m.rebuild()
+	}
+	return m, cmd
+}
+
+// returnPending hands s's pending messages back to its draft, ahead of what is typed there.
+func (m *FSModel) returnPending(s *agentSession) bool {
+	return m.returnToDraft(s, m.takeBackPending(s))
+}
+
+func (m *FSModel) returnToDraft(s *agentSession, texts []string) bool {
+	if len(texts) == 0 {
+		return false
+	}
+	if s != m.cur() {
+		s.draft = joinDraft(texts, s.draft)
+		return true
+	}
+	m.composer.setInputCursorAtEnd(joinDraft(texts, m.composer.textarea.Value()))
+	return true
+}
+
+// takeBackPending empties s's pending messages; one the model already has shows as sent instead.
+func (m *FSModel) takeBackPending(s *agentSession) []string {
+	texts, read := m.withdrawPending(s)
+	for _, n := range read {
+		s.items = append(s.items, &userItem{text: n.text, who: s.agent.Username()})
+	}
+	return texts
+}
+
+// withdrawPending empties s's pending messages into the texts taken back and the steered notes the model already has.
+func (m *FSModel) withdrawPending(s *agentSession) (texts []string, read []steeredNote) {
+	var ids []string
+	for _, n := range s.steered {
+		if n.id != "" {
+			ids = append(ids, n.id)
+		}
+	}
+	var withdrawn []string
+	if len(ids) > 0 {
+		// A failed request takes nothing back; the daemon still holds them for the model.
+		withdrawn, _ = s.agent.WithdrawSteers(m.ctx, ids)
+	}
+	for _, n := range s.steered {
+		if n.id != "" && slices.Contains(withdrawn, n.id) {
+			texts = append(texts, n.text)
+			continue
+		}
+		read = append(read, n)
+	}
+	texts = append(texts, s.queued...)
+	s.steered, s.queued = nil, nil
+	return texts, read
+}
+
+func joinDraft(texts []string, draft string) string {
+	if strings.TrimSpace(draft) != "" {
+		texts = append(texts, draft)
+	}
+	return strings.Join(texts, "\n")
 }
 
 // startShell runs a `!` command; RunShellCommand records it and its output, and the result starts the turn that reacts to them.

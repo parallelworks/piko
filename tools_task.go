@@ -195,6 +195,9 @@ func (t *TaskTool) Parameters() map[string]any {
 	}
 }
 
+// canMoveToBackground: a foreground task moves where its spawner can; runSubagent decides.
+func (t *TaskTool) canMoveToBackground() bool { return t.spawn != nil }
+
 func (t *TaskTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string, error) {
 	args, err := parseArgs[taskArgs](rawArgs)
 	if err != nil {

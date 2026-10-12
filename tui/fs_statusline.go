@@ -26,7 +26,7 @@ func (m FSModel) activityView() string {
 			interruptKey = "ctrl+c"
 		}
 	}
-	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, len(s.queued), interruptKey)
+	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, s.pendingCount(), interruptKey)
 }
 
 func (m FSModel) shellActivityView() string {
@@ -100,7 +100,7 @@ func footerRow(left, right string, width int) string {
 
 // workingHint takes stopKey because a turn stops on ctrl+c and a child's delegated task on esc.
 func (m FSModel) workingHint(stopKey string) string {
-	if n := len(m.cur().queued); n > 0 {
+	if n := m.cur().pendingCount(); n > 0 {
 		return fmt.Sprintf("%s: stop · %d queued · ↑: edit", stopKey, n)
 	}
 	// Enter steers the main turn in flight but queues behind a child's delegated task.

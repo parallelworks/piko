@@ -4136,7 +4136,8 @@ func TestSteerDuringFinalAnswerIsDeliveredAndReported(t *testing.T) {
 		defer mu.Unlock()
 		return len(bodies) == 1
 	})
-	require.True(t, agent.Steer("also check the tests"), "a running turn takes direction")
+	_, delivered := agent.Steer("also check the tests")
+	require.True(t, delivered, "a running turn takes direction")
 	close(release)
 
 	var seen []string

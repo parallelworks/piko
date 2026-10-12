@@ -1211,12 +1211,28 @@ func (r *ClientRunner) SetAutoCompactWindow(n int64) {
 	r.patch(serverapi.SessionSettingsPatch{AutoCompactWindow: &n})
 }
 
-func (r *ClientRunner) Steer(ctx context.Context, text string) (bool, error) {
+func (r *ClientRunner) Steer(ctx context.Context, text string) (string, bool, error) {
 	return r.conn.sessionDirection(ctx, r.currentSession(), text)
 }
 
-func (r *ClientRunner) DirectSubagent(ctx context.Context, id, text string) (bool, error) {
+func (r *ClientRunner) WithdrawSteers(ctx context.Context, noteIDs []string) ([]string, error) {
+	return r.conn.withdrawDirection(ctx, r.currentSession(), noteIDs)
+}
+
+func (r *ClientRunner) SendNow(ctx context.Context) error {
+	return r.conn.sendNow(ctx, r.currentSession())
+}
+
+func (r *ClientRunner) DirectSubagent(ctx context.Context, id, text string) (string, bool, error) {
 	return r.conn.subagentDirection(ctx, r.currentSession(), id, text)
+}
+
+func (r *ClientRunner) WithdrawSubagentDirections(ctx context.Context, id string, noteIDs []string) ([]string, error) {
+	return r.conn.subagentWithdrawDirection(ctx, r.currentSession(), id, noteIDs)
+}
+
+func (r *ClientRunner) SubagentSendNow(ctx context.Context, id string) error {
+	return r.conn.subagentSendNow(ctx, r.currentSession(), id)
 }
 
 func (r *ClientRunner) StopSubagent(id string) {

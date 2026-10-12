@@ -1769,7 +1769,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Result: m.Result, IsError: m.IsError, Iters: m.Iters, Id: m.ID,
 			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
 			Interim: m.Interim, StartLine: m.StartLine, TurnId: turnId,
-			Interrupted: m.Interrupted,
+			Interrupted: m.Interrupted, NoteId: m.NoteID,
 		}
 		// The done event carries the turn's outcome summary so one-shot clients
 		// and status lines need no follow-up request to price the turn.
@@ -1796,6 +1796,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Type: m.Type, Id: m.ID, Name: m.Description, Content: m.Action,
 			Result: m.Summary, IsError: m.IsError, Background: m.Background,
 			Color: m.Color, AgentType: m.AgentType, Interim: m.Interim, TurnId: turnId,
+			NoteId: m.NoteID,
 		})
 	case subagentWorkQueuedMsg:
 		ls.scheduleAutoWake()

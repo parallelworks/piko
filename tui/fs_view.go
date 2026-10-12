@@ -249,9 +249,6 @@ func (m FSModel) searchBarView() string {
 	return slashCmdStyle.Render("search: ") + m.searchQuery + dimStyle.Render(pos+"  ↑/↓ next · esc close") + "\n"
 }
 
-// queuedIndent is all that marks a queued message as waiting; it is styled like the sent one.
-const queuedIndent = "  "
-
 // queuedPreviewRows stops a pasted wall of text pushing the turn off screen; ↑ recalls it whole.
 const queuedPreviewRows = 6
 
@@ -260,7 +257,7 @@ func (m FSModel) activityLineVisible() bool {
 }
 
 func (m FSModel) tailVisible() bool {
-	return m.activityLineVisible() || len(m.cur().queued) > 0 || m.todosVisible()
+	return m.activityLineVisible() || m.cur().pendingCount() > 0 || m.todosVisible()
 }
 
 // tailLines' rows have no owning item, so none can enter history, take an ordinal or pin.
@@ -280,28 +277,46 @@ func (m FSModel) tailLines(width, itemRows int) []string {
 	if len(s.items) > 0 {
 		out = append(out, "")
 	}
-	if activity != "" {
-		out = append(out, activity)
-	}
-	// No blank before the plan: its ⎿ hangs off the activity line.
-	out = append(out, m.todoPanelLines()...)
-	// No trailing blank: the row above the input box belongs to the footer.
-	for _, q := range s.queued {
+	for _, text := range s.pendingTexts() {
 		if len(out) > 0 && out[len(out)-1] != "" {
 			out = append(out, "")
 		}
-		block := messageBandLines(q, width, queuedIndent)
+		block := pendingBandLines(text, width)
 		if hidden := len(block) - queuedPreviewRows; hidden > 0 {
-			block = append(block[:queuedPreviewRows:queuedPreviewRows],
-				moreLinesNote(queuedIndent, hidden, ""))
+			block = append(block[:queuedPreviewRows:queuedPreviewRows], moreLinesNote("", hidden, ""))
 		}
 		out = append(out, block...)
 	}
+	if line := m.sendNowLine(); line != "" {
+		out = append(out, line)
+	}
+	if activity != "" {
+		if len(out) > 0 && out[len(out)-1] != "" {
+			out = append(out, "")
+		}
+		out = append(out, activity)
+	}
+	// No blank before the plan: its ⎿ hangs off the activity line. No trailing blank: the row
+	// above the input box belongs to the footer.
+	out = append(out, m.todoPanelLines()...)
 	// Hang from the viewport's bottom while the items leave room; otherwise follow the last item.
 	if gap := m.vp.Height() - itemRows - len(out); gap > 0 {
 		out = append(make([]string, gap), out...)
 	}
 	return out
+}
+
+// sendNowLine names the key that hands the viewed session's steered messages to the model while its turn runs.
+func (m FSModel) sendNowLine() string {
+	// Not while the agent list has the keys: there ctrl+x stops every session.
+	if !m.cur().canSendNow() || !m.composerFocused() {
+		return ""
+	}
+	keys := "ctrl+x ctrl+s"
+	if m.ctrlEnterDistinct {
+		keys = "ctrl+enter"
+	}
+	return dimStyle.Render("  " + keys + " to send now")
 }
 
 // switcherRow is a session's line, or the summary standing in for the idle rows folded behind it.
@@ -538,7 +553,7 @@ func (m FSModel) inputView() string {
 	if isShellPrefix(m.composer.textarea.Value()) {
 		m.composer.textarea.SetPromptFunc(2, shellPromptFunc)
 	}
-	if len(m.cur().queued) > 0 {
+	if m.cur().pendingCount() > 0 {
 		m.composer.textarea.Placeholder = queuedPlaceholder
 	}
 	body := m.composer.textarea.View()

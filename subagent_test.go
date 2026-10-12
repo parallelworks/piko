@@ -1963,13 +1963,13 @@ func TestDirectSubagentIdleChildLeavesNoNote(t *testing.T) {
 	if !parent.registerSubagent(t.Context(), "task-1", child, func() {}, parent.currentSubagentEpoch()) {
 		t.Fatal("child not registered")
 	}
-	if parent.DirectSubagent("task-1", "look again") {
+	if _, delivered := parent.DirectSubagent("task-1", "look again"); delivered {
 		t.Fatal("an idle child reported mid-turn delivery")
 	}
 	if child.hasPendingNotes() {
 		t.Fatal("direction was left queued on an idle child")
 	}
-	if parent.DirectSubagent("task-9", "look again") {
+	if _, delivered := parent.DirectSubagent("task-9", "look again"); delivered {
 		t.Fatal("an unknown child reported delivery")
 	}
 }
@@ -1982,7 +1982,8 @@ func TestDirectSubagentMidTurnQueuesDirection(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		once.Do(func() {
 			if parent := parentRef.Load(); parent != nil {
-				delivered.Store(parent.DirectSubagent("task-1", "focus on cmd/cli"))
+				_, ok := parent.DirectSubagent("task-1", "focus on cmd/cli")
+				delivered.Store(ok)
 			}
 		})
 		w.Header().Set("Content-Type", "text/event-stream")

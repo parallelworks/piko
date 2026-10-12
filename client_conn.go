@@ -418,26 +418,65 @@ func (c *daemonConn) subagentMessage(ctx context.Context, id, subId, text string
 	return &out, nil
 }
 
-func (c *daemonConn) sessionDirection(ctx context.Context, id, text string) (bool, error) {
-	var out serverapi.DirectionResponse
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/direction", serverapi.DirectionRequest{Text: text}, &out); err != nil {
-		// A daemon that predates this route keeps serving its live sessions
-		// after pw is updated, so this client meets one routinely; it took no
-		// direction, which is the same answer as a turn that ended.
-		if daemonErrStatus(err, http.StatusNotFound) {
-			return false, nil
-		}
-		return false, err
+func (c *daemonConn) sessionDirection(ctx context.Context, id, text string) (noteID string, delivered bool, err error) {
+	noteID, delivered, err = c.direct(ctx, "/v1/sessions/"+url.PathEscape(id)+"/direction", text)
+	// A daemon that predates this route keeps serving its live sessions
+	// after pw is updated, so this client meets one routinely; it took no
+	// direction, which is the same answer as a turn that ended.
+	if daemonErrStatus(err, http.StatusNotFound) {
+		return "", false, nil
 	}
-	return out.Delivered, nil
+	return noteID, delivered, err
 }
 
-func (c *daemonConn) subagentDirection(ctx context.Context, id, subId, text string) (bool, error) {
+// direct steers text into a running turn at path, returning the id the daemon gave it.
+func (c *daemonConn) direct(ctx context.Context, path, text string) (noteID string, delivered bool, err error) {
 	var out serverapi.DirectionResponse
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/direction", serverapi.DirectionRequest{Text: text}, &out); err != nil {
-		return false, err
+	if err := c.call(ctx, http.MethodPost, path, serverapi.DirectionRequest{Text: text}, &out); err != nil {
+		return "", false, err
 	}
-	return out.Delivered, nil
+	return out.Id, out.Delivered, nil
+}
+
+func (c *daemonConn) withdrawDirection(ctx context.Context, id string, noteIDs []string) ([]string, error) {
+	return c.withdraw(ctx, "/v1/sessions/"+url.PathEscape(id)+"/direction/withdraw", noteIDs)
+}
+
+// withdraw takes back steered messages at path, returning the ids taken back; the model already has the rest.
+func (c *daemonConn) withdraw(ctx context.Context, path string, noteIDs []string) ([]string, error) {
+	var out serverapi.DirectionWithdrawResponse
+	if err := c.call(ctx, http.MethodPost, path, serverapi.DirectionWithdrawRequest{Ids: noteIDs}, &out); err != nil {
+		// A daemon that predates this route can't take a message back; it reaches the model.
+		if daemonErrStatus(err, http.StatusNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return out.Withdrawn, nil
+}
+
+func (c *daemonConn) sendNow(ctx context.Context, id string) error {
+	return c.sendNowAt(ctx, "/v1/sessions/"+url.PathEscape(id)+"/direction/now")
+}
+
+// sendNowAt asks the turn at path to take its steered messages at once; a daemon that predates it delivers them at the next step.
+func (c *daemonConn) sendNowAt(ctx context.Context, path string) error {
+	if err := c.call(ctx, http.MethodPost, path, nil, nil); err != nil && !daemonErrStatus(err, http.StatusNotFound) {
+		return err
+	}
+	return nil
+}
+
+func (c *daemonConn) subagentDirection(ctx context.Context, id, subId, text string) (noteID string, delivered bool, err error) {
+	return c.direct(ctx, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/direction", text)
+}
+
+func (c *daemonConn) subagentWithdrawDirection(ctx context.Context, id, subId string, noteIDs []string) ([]string, error) {
+	return c.withdraw(ctx, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/direction/withdraw", noteIDs)
+}
+
+func (c *daemonConn) subagentSendNow(ctx context.Context, id, subId string) error {
+	return c.sendNowAt(ctx, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/direction/now")
 }
 
 func (c *daemonConn) subagentCommand(ctx context.Context, id, subId, name, args string) (string, error) {

@@ -210,7 +210,7 @@ func TestHooksUserPromptSubmitBlockingAContinuationEndsTheTurnCleanly(t *testing
 
 	events := env.agent.RunTurnStreaming(t.Context(), "hello")
 	testwait.Within(t, 5*time.Second, "the first model call to start", func() bool { return calls.Load() == 1 })
-	if !env.agent.Steer("also the docs") {
+	if _, delivered := env.agent.Steer("also the docs"); !delivered {
 		t.Fatal("a running turn should take direction")
 	}
 	releaseOnce.Do(func() { close(release) })

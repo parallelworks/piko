@@ -32,6 +32,8 @@ type BashTool struct {
 	queueNotices func(notices ...string)
 
 	shells *shellTaskRegistry
+	// mainShells is a child's way to the main session's background shells, where send now moves its running command.
+	mainShells func() *shellTaskRegistry
 }
 
 func (t *BashTool) notifyHookNotices(notices []string) {
@@ -245,6 +247,9 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		timeout = min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
 	}
 
+	if moved := moveSignal(ctx); moved != nil && t.canMoveToBackground() {
+		return t.runMovable(ctx, args, workdir, timeout, moved)
+	}
 	return runShellCommand(ctx, workdir, "bash", args.Command, timeout, args.Env)
 }
 
@@ -284,7 +289,10 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 
-	err := cmd.Run()
+	return shellResult(&stdout, &stderr, cmd.Run()), nil
+}
+
+func shellResult(stdout, stderr *boundedCommandOutput, err error) string {
 	// ErrWaitDelay: foreground process succeeded but a background child held the pipe open; not a failure.
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
@@ -322,9 +330,9 @@ func runShellCommand(ctx context.Context, workspace, shell, command string, time
 	}
 
 	if result.Len() == 0 {
-		return "(no output)", nil
+		return "(no output)"
 	}
-	return result.String(), nil
+	return result.String()
 }
 
 const maxOutputBytes = 100 * 1024 // 100KB

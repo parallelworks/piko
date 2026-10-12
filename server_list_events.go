@@ -76,7 +76,7 @@ func (sub *listSub) take() []string {
 // most of a turn: the row's age follows on the next change or resync.
 func listChangingEvent(eventType string) bool {
 	switch eventType {
-	case "chunk", "reasoning", "tool_update", "tool_start", "tool_end", "subagent_action", "notice", "warning":
+	case "chunk", "reasoning", "tool_update", "tool_start", "tool_end", "subagent_action", "subagent_user_note", "notice", "warning":
 		return false
 	}
 	return true

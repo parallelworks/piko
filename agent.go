@@ -203,11 +203,16 @@ type Agent struct {
 	shellTasks        *shellTaskRegistry
 	schedules         *scheduleManager
 
-	sendToMain func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
-	notesMu    sync.Mutex                // guards pendingNotes and pendingCommandRecords
+	sendToMain  func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
+	notesMu     sync.Mutex                // guards pendingNotes, pendingCommandRecords and send now
+	sendNowCuts map[int]func()            // cut the waits in progress on a reply or on calls that can move to the background
+	sendNowSeq  int
+	// sendNowAsked holds a send now until its direction reaches the model or is taken back, so one asked for between cuts isn't lost.
+	sendNowAsked bool
 	// pendingNotes holds direction sent to this agent mid-turn, injected as user
 	// messages at the next clean model-call boundary so tool pairing stays valid.
-	pendingNotes []string
+	pendingNotes []userNote
+	noteSeq      int
 	// pendingCommandRecords holds slash-command records taken mid-turn, delivered
 	// at the turn's own boundary.
 	pendingCommandRecords []parallelworks.ChatMessage
@@ -435,6 +440,8 @@ func NewAgent(cfg AgentConfig) *Agent {
 		SendToMain:        a.sendToMain,
 		Subagent:          a.depth > 0,
 		ShellTasks:        a.shellTasks,
+		MainShellTasks:    a.mainShellTasks,
+		Detach:            a.detachFunc(),
 		Checkpoints:       a.checkpoints,
 		Schedules:         a.schedules,
 		Goals:             a.goalTools(),
@@ -1509,8 +1516,8 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		countdown := max(time.Second, delay.Round(time.Second))
 		emit.notice(fmt.Sprintf("\n%s (%v).\n%s in about %s… (attempt %d/%d)\n\n", streamFailureHeadline(result.Err), result.Err, retryAction(partial), countdown, retryState.retries, maxStreamRetries))
 		if err := waitForStreamRetry(ctx, delay); err != nil {
-			result.Err = err
-			return result
+			// The partial was taken off the screen for the retry, so none of it stands.
+			return StreamResult{Err: err}
 		}
 	}
 }
@@ -1568,7 +1575,7 @@ type turnEmitter struct {
 	onRetract func(streamed string) bool
 	// onUserNote reports direction the moment it joins the conversation, so a
 	// watcher that did not send it can place it where the model read it.
-	onUserNote func(string)
+	onUserNote func(userNote)
 }
 
 func (e turnEmitter) notice(s string) {
@@ -1825,9 +1832,37 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		retryState := streamRetryState{onResult: func(result StreamResult) {
 			recorder.record(requestModel, result, outgoing, toolDefs)
 		}}
-		result := collectStreamWithRetry(ctx, func() <-chan streamEvent {
-			return startTurnStream(ctx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.turnTransport(ctx))
-		}, emit, &retryState)
+		replyCtx, cutReply := context.WithCancelCause(ctx)
+		var result StreamResult
+		unpark, sentNow := a.parkSendNow(func() { cutReply(errSentNow) })
+		if sentNow {
+			// No reply ran, so a stop that lands meanwhile ends the turn as interrupted, not as an empty reply.
+			result.Err = errSentNow
+		} else {
+			result = collectStreamWithRetry(replyCtx, func() <-chan streamEvent {
+				return startTurnStream(replyCtx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.turnTransport(replyCtx))
+			}, emit, &retryState)
+			unpark()
+			sentNow = result.Err != nil && errors.Is(context.Cause(replyCtx), errSentNow)
+		}
+		cutReply(nil)
+		if sentNow && ctx.Err() == nil {
+			notes := a.takePendingNotes()
+			// Every message was taken back before the model had it, so the reply is asked again as if never cut.
+			if len(notes) == 0 {
+				emit.retract(result.Content)
+				continue
+			}
+			// Keep the text the user saw, not tool calls that never ran.
+			acceptUserMessage()
+			if result.Content != "" {
+				partial := parallelworks.ChatMessage{Role: "assistant", Content: result.Content}
+				setReasoningContent(&partial, result.Reasoning)
+				a.appendMessage(partial)
+			}
+			a.deliverBetweenRequests(notes, emit)
+			continue
+		}
 
 		if result.Err != nil {
 			if ctx.Err() == nil && shouldRetryStreamError(result.Err) && (result.Content != "" || len(result.ToolCalls) > 0) {
@@ -2043,8 +2078,8 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 			if taskToolEmit && emit.onToolStart != nil {
 				emit.onToolStart(tc.Function.Name, tc.Function.Arguments)
 			}
-			if stop != nil {
-				outcomes[i] = toolCallOutcome{text: stop.text}
+			if skipped, skip := a.skipCall(stop); skip {
+				outcomes[i] = skipped
 				continue
 			}
 			wg.Add(1)
@@ -2057,17 +2092,17 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 						outcomes[i] = toolCallOutcome{text: fmt.Sprintf("Error: subagent panicked: %v", r), isError: true}
 					}
 				}()
-				outcomes[i] = a.executeToolCall(ctx, tc)
+				outcomes[i] = a.executeToolCall(withSendNowSlot(ctx, a), tc)
 			}(i, tc)
 			continue
 		}
 		if emit.onToolStart != nil {
 			emit.onToolStart(tc.Function.Name, tc.Function.Arguments)
 		}
-		if stop != nil {
-			outcomes[i] = toolCallOutcome{text: stop.text}
+		if skipped, skip := a.skipCall(stop); skip {
+			outcomes[i] = skipped
 		} else {
-			outcomes[i] = a.executeToolCall(ctx, tc)
+			outcomes[i] = a.executeToolCall(withSendNowSlot(ctx, a), tc)
 			if outcomes[i].stopsTurn {
 				stop = &outcomes[i]
 			}
@@ -2110,12 +2145,8 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 		emit.notice("\n*" + n + "*\n")
 	}
 
-	// A background task that finished mid-turn is delivered before the next
-	// request, right after the batch's tool results keep their pairing intact;
-	// mid-task direction injects at the same clean boundary.
-	a.deliverPendingSubagentResults()
-	notes := a.deliverPendingUserNotes(emit)
-	a.deliverPendingCommandRecords()
+	notes := a.takePendingNotes()
+	a.deliverBetweenRequests(notes, emit)
 	var pendingTokens int64
 	for _, outcome := range outcomes {
 		pendingTokens += estimateTextTokens(outcome.text)
@@ -2123,7 +2154,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 
 	// A note the user sent mid-turn still needs its answer, and an interrupt's bare
 	// denial of its pending prompt ends the turn as an interrupt.
-	if stop != nil && notes == 0 && ctx.Err() == nil {
+	if stop != nil && len(notes) == 0 && ctx.Err() == nil {
 		return "", true, pendingTokens
 	}
 	if endTurn {
@@ -3269,6 +3300,8 @@ func (a *Agent) rebuildTools() {
 		SendToMain:        a.sendToMain,
 		Subagent:          a.depth > 0,
 		ShellTasks:        a.shellTasks,
+		MainShellTasks:    a.mainShellTasks,
+		Detach:            a.detachFunc(),
 		Checkpoints:       a.checkpoints,
 		Schedules:         a.schedules,
 		Goals:             a.goalTools(),
@@ -3486,7 +3519,7 @@ func (a *Agent) providerUsageTarget(ctx context.Context) (providerUsageTarget, b
 }
 
 type AgentStreamEvent struct {
-	Type       string // "chunk", "reasoning", "notice", "warning", "tool_start", "tool_end", "done", "error", "subagent_start", "subagent_action", "subagent_end"
+	Type       string // "chunk", "reasoning", "notice", "warning", "tool_start", "tool_end", "done", "error", "subagent_start", "subagent_action", "subagent_end", "subagent_user_note"
 	Content    string
 	Name       string
 	Args       string
@@ -3498,6 +3531,7 @@ type AgentStreamEvent struct {
 	Color      string // agent-type display color for the child's dot
 	AgentType  string // custom agent type (subagent_type) the child runs as
 	Interim    bool   // a subagent_delivered event carries a mid-task message, not a completion
+	NoteID     string // on user_note and subagent_user_note: the id Steer gave the message
 	StartLine  int    // 1-based file line an EditFile hunk begins at; 0 = unknown
 	Blocked    string // on "done": the reason a UserPromptSubmit/Expansion hook rejected the prompt
 	// Interrupted marks the "error" ending a turn whose context was cancelled.
@@ -3602,40 +3636,52 @@ func (a *Agent) WaitTurnsSettled(d time.Duration) bool {
 }
 
 // Steer delivers direction into this agent's running turn, injected at the
-// next model-call boundary. Reports false when no turn was live to take it, so
-// the caller can run a follow-up turn instead.
-func (a *Agent) Steer(text string) bool {
+// next model-call boundary, and names it for taking back. Reports false when no
+// turn was live to take it, so the caller can run a follow-up turn instead.
+func (a *Agent) Steer(text string) (id string, delivered bool) {
 	if !a.turnActive() {
-		return false
+		return "", false
 	}
-	a.queueUserNote(text)
+	id = a.queueUserNote(text)
 	// The turn can end between the check and the queue; if the note is still
 	// unclaimed, pull it back so the caller runs a real follow-up turn rather
 	// than reporting a delivery that would never happen.
-	if !a.turnActive() && a.withdrawUserNote(text) {
-		return false
+	if !a.turnActive() && len(a.withdrawUserNotes([]string{id})) > 0 {
+		return "", false
 	}
-	return true
+	return id, true
 }
+
+// userNote is direction waiting for the model, named so a window takes back or matches its own message even when another window sent the same text.
+type userNote struct{ id, text string }
 
 // queueUserNote holds direction sent to this agent mid-turn until the next
 // clean model-call boundary; undelivered notes lead off the agent's next turn.
-func (a *Agent) queueUserNote(text string) {
-	a.notesMu.Lock()
-	a.pendingNotes = append(a.pendingNotes, text)
-	a.notesMu.Unlock()
-}
-
-// withdrawUserNote pulls back the trailing note when it matches text, for a
-// sender that discovers the turn it aimed at already ended.
-func (a *Agent) withdrawUserNote(text string) bool {
+func (a *Agent) queueUserNote(text string) string {
 	a.notesMu.Lock()
 	defer a.notesMu.Unlock()
-	if n := len(a.pendingNotes); n > 0 && a.pendingNotes[n-1] == text {
-		a.pendingNotes = a.pendingNotes[:n-1]
+	a.noteSeq++
+	id := "note-" + strconv.Itoa(a.noteSeq)
+	a.pendingNotes = append(a.pendingNotes, userNote{id: id, text: text})
+	return id
+}
+
+// withdrawUserNotes takes back the pending notes named, returning the ids of those the model didn't have yet.
+func (a *Agent) withdrawUserNotes(ids []string) []string {
+	a.notesMu.Lock()
+	defer a.notesMu.Unlock()
+	var withdrawn []string
+	a.pendingNotes = slices.DeleteFunc(a.pendingNotes, func(n userNote) bool {
+		if !slices.Contains(ids, n.id) {
+			return false
+		}
+		withdrawn = append(withdrawn, n.id)
 		return true
+	})
+	if len(a.pendingNotes) == 0 {
+		a.sendNowAsked = false
 	}
-	return false
+	return withdrawn
 }
 
 // hasPendingNotes reports whether direction queued for this agent is still
@@ -3646,24 +3692,54 @@ func (a *Agent) hasPendingNotes() bool {
 	return len(a.pendingNotes) > 0
 }
 
-func (a *Agent) deliverPendingUserNotes(emit turnEmitter) int {
+// skipCall is the outcome of a batch call that mustn't start, after a rejection that stopped the turn or a send now.
+func (a *Agent) skipCall(stop *toolCallOutcome) (toolCallOutcome, bool) {
+	switch {
+	case stop != nil:
+		return toolCallOutcome{text: stop.text}, true
+	case a.sendingNow():
+		return toolCallOutcome{text: notRunNote}, true
+	}
+	return toolCallOutcome{}, false
+}
+
+// deliverBetweenRequests hands over what arrived during a request or batch, after its tool results so their pairing holds.
+func (a *Agent) deliverBetweenRequests(notes []userNote, emit turnEmitter) {
+	a.deliverPendingSubagentResults()
+	a.deliverUserNotes(notes, emit)
+	a.deliverPendingCommandRecords()
+}
+
+// takePendingNotes claims the notes waiting for the model, so none can be taken back while they're handed over.
+func (a *Agent) takePendingNotes() []userNote {
 	a.notesMu.Lock()
+	defer a.notesMu.Unlock()
 	notes := a.pendingNotes
 	a.pendingNotes = nil
-	a.notesMu.Unlock()
+	a.sendNowAsked = false
+	return notes
+}
+
+func (a *Agent) deliverPendingUserNotes(emit turnEmitter) int {
+	notes := a.takePendingNotes()
+	a.deliverUserNotes(notes, emit)
+	return len(notes)
+}
+
+func (a *Agent) deliverUserNotes(notes []userNote, emit turnEmitter) {
 	for _, n := range notes {
 		// A child's direction comes from the main session; the main session's
 		// comes from the person, and reads (and replays) as their message.
 		if a.parentRoot != nil {
-			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: directionFromMainMarker + "\n" + n})
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: directionFromMainMarker + "\n" + n.text})
+			a.parentRoot.emitSubagent(AgentStreamEvent{Type: "subagent_user_note", ID: a.taskId, Content: n.text, NoteID: n.id})
 			continue
 		}
-		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: n})
+		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: n.text})
 		if emit.onUserNote != nil {
 			emit.onUserNote(n)
 		}
 	}
-	return len(notes)
 }
 
 // queueCommandRecord holds a slash-command record until the turn's next clean
@@ -3776,8 +3852,8 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			onChunk: func(chunk string) {
 				send(AgentStreamEvent{Type: "chunk", Content: chunk})
 			},
-			onUserNote: func(note string) {
-				send(AgentStreamEvent{Type: "user_note", Content: note})
+			onUserNote: func(note userNote) {
+				send(AgentStreamEvent{Type: "user_note", Content: note.text, NoteID: note.id})
 			},
 			onReasoning: func(chunk string) {
 				send(AgentStreamEvent{Type: "reasoning", Content: chunk})

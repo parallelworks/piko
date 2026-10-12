@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +145,9 @@ type stubAgent struct {
 	steered         []string
 	steerDelivered  bool
 	steerErr        error
+	notesTaken      []string // steered notes the model already has, so withdrawing them fails
+	withdrawn       []string
+	sentNow         int
 
 	goalCondition string   // the condition GoalCommand last set
 	goalState     string   // "", "active", "paused", "achieved", "cleared"
@@ -454,14 +458,31 @@ func (s *stubAgent) SetAutoCompactWindow(int64)           {}
 func (s *stubAgent) StopSubagent(id string)               { s.stopped = append(s.stopped, id) }
 func (s *stubAgent) StopAllSubagents()                    { s.stopAllCount++ }
 func (s *stubAgent) ClearSubagents(context.Context)       { s.clearedCount++ }
-func (s *stubAgent) DirectSubagent(_ context.Context, id, text string) (bool, error) {
+func (s *stubAgent) DirectSubagent(_ context.Context, id, text string) (string, bool, error) {
 	s.directed = append(s.directed, id+"|"+text)
-	return s.directDelivered, nil
+	return text, s.directDelivered, nil
 }
 
-func (s *stubAgent) Steer(_ context.Context, text string) (bool, error) {
+// Steer names each message by its text, so tests take back and match it by what was typed.
+func (s *stubAgent) Steer(_ context.Context, text string) (string, bool, error) {
 	s.steered = append(s.steered, text)
-	return s.steerDelivered, s.steerErr
+	return text, s.steerDelivered, s.steerErr
+}
+
+func (s *stubAgent) WithdrawSteers(_ context.Context, noteIDs []string) ([]string, error) {
+	var withdrawn []string
+	for _, id := range noteIDs {
+		if !slices.Contains(s.notesTaken, id) {
+			withdrawn = append(withdrawn, id)
+		}
+	}
+	s.withdrawn = append(s.withdrawn, withdrawn...)
+	return withdrawn, nil
+}
+
+func (s *stubAgent) SendNow(context.Context) error {
+	s.sentNow++
+	return nil
 }
 
 // stubModels records what the model, allocation and effort pickers ask of ModelService.

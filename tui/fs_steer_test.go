@@ -28,10 +28,15 @@ func TestSteerDeliversPlainMessageIntoTheRunningTurn(t *testing.T) {
 	if len(m.cur().queued) != 0 {
 		t.Errorf("delivered message also queued: %v", m.cur().queued)
 	}
+	if want := []string{"stop, wrong file"}; !slices.Equal(m.cur().pendingTexts(), want) {
+		t.Errorf("pending = %v, want the steered message waiting for the model", m.cur().pendingTexts())
+	}
+	u, _ := m.Update(agentUserNoteMsg{Content: "stop, wrong file", Session: rootSessionID})
+	m = u.(FSModel)
 	items := m.cur().items
 	sent, ok := items[len(items)-1].(*userItem)
-	if !ok || sent.text != "stop, wrong file" {
-		t.Errorf("steered message was not echoed as a sent message: %#v", items[len(items)-1])
+	if !ok || sent.text != "stop, wrong file" || m.cur().pendingCount() != 0 {
+		t.Errorf("steered message was not echoed as a sent message once read: %#v", items[len(items)-1])
 	}
 }
 

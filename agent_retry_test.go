@@ -142,6 +142,29 @@ func TestCollectStreamWithRetryReplaysRetractedPartialText(t *testing.T) {
 	assert.Equal(t, "the whole answer", completed[1].Content)
 }
 
+// A stop while waiting to retry hands back none of the partial reply the retry already took off the screen.
+func TestCollectStreamWithRetryStoppedWhileWaitingKeepsNoRetractedText(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	oldWait := waitForStreamRetry
+	waitForStreamRetry = func(ctx context.Context, _ time.Duration) error {
+		cancel()
+		return ctx.Err()
+	}
+	t.Cleanup(func() { waitForStreamRetry = oldWait })
+
+	retryState := streamRetryState{}
+	result := collectStreamWithRetry(ctx, func() <-chan streamEvent {
+		ch := make(chan streamEvent, 2)
+		ch <- streamEvent{Content: "partial"}
+		ch <- streamEvent{Err: markTransportError(io.ErrUnexpectedEOF)}
+		close(ch)
+		return ch
+	}, turnEmitter{onRetract: func(string) bool { return true }}, &retryState)
+
+	require.ErrorIs(t, result.Err, context.Canceled)
+	assert.Empty(t, result.Content)
+}
+
 func TestCollectStreamWithRetryReplaysRetractedPartialToolCall(t *testing.T) {
 	withoutRetryDelay(t)
 

@@ -511,7 +511,7 @@ func TestUserItemWraps(t *testing.T) {
 func TestMessageBandHighlightsSlashCommand(t *testing.T) {
 	command, args := "/reviewed", "high --fix https://github.com/parallelworks/core/pull/19630"
 	text := command + " " + args
-	body := strings.Join(messageBandLines(text, 120, ""), "\n")
+	body := strings.Join(messageBandLines(text, 120), "\n")
 	if !strings.Contains(body, slashCmdStyle.Render(command)) {
 		t.Errorf("slash command name is not highlighted: %q", body)
 	}
@@ -2252,33 +2252,53 @@ func TestFSSearchBackspaceMultibyte(t *testing.T) {
 	}
 }
 
-// Esc during a running turn interrupts it without touching the queue: the
-// queued messages submit as the next turn instead of being retracted into the
-// composer. Only ↑ unqueues.
-func TestEscInterruptSendsQueuedMessages(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	m.cur().beginTurn(func() {})
-	m.cur().queued = []string{"first queued", "second queued"}
-
-	u, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = u.(FSModel)
-
-	if got := m.composer.textarea.Value(); got != "" {
-		t.Errorf("esc retracted a queued message into the composer: %q", got)
+// A stop hands back what waited on the turn, ahead of the draft, so the user rethinks it instead of it
+// sending as the next turn; a steered message the model already has stays sent.
+func TestStoppedTurnHandsPendingMessagesBack(t *testing.T) {
+	stops := map[string]func(m FSModel) FSModel{
+		"esc": func(m FSModel) FSModel { return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape}) },
+		"stopped elsewhere": func(m FSModel) FSModel {
+			u, _ := m.Update(agentErrorMsg{Err: errors.New("interrupted"), Session: rootSessionID, Interrupted: true})
+			return u.(FSModel)
+		},
+		"failed": func(m FSModel) FSModel {
+			u, _ := m.Update(agentErrorMsg{Err: errors.New("gateway timeout"), Session: rootSessionID})
+			return u.(FSModel)
+		},
 	}
-	requirePhase(t, m, phaseTurn)
-	if got := m.cur().lastSent; got != "first queued" {
-		t.Errorf("sent %q, want the oldest queued message first", got)
-	}
-	if len(m.cur().queued) != 1 || m.cur().queued[0] != "second queued" {
-		t.Errorf("queue after interrupt = %v, want [second queued]", m.cur().queued)
+	for name, stop := range stops {
+		t.Run(name, func(t *testing.T) {
+			stub := &stubAgent{mode: "accept-edits", notesTaken: []string{"read already"}}
+			m := tailFS(t, stub)
+			s := m.cur()
+			s.steered = []steeredNote{{text: "read already", sent: "read already", id: "read already"}, {text: "also the tests", sent: "also the tests", id: "also the tests"}}
+			s.queued = []string{"/compact"}
+			m.composer.textarea.SetValue("and the docs")
+
+			m = stop(m)
+
+			requirePhase(t, m, phaseIdle)
+			if got, want := m.composer.textarea.Value(), "also the tests\n/compact\nand the docs"; got != want {
+				t.Errorf("composer = %q, want %q", got, want)
+			}
+			if !slices.Equal(stub.withdrawn, []string{"also the tests"}) {
+				t.Errorf("withdrawn = %v, want only the note the model had not read", stub.withdrawn)
+			}
+			if m.cur().pendingCount() != 0 {
+				t.Errorf("still pending: %v", m.cur().pendingTexts())
+			}
+			if !slices.ContainsFunc(m.cur().items, func(it transcriptItem) bool {
+				u, ok := it.(*userItem)
+				return ok && u.text == "read already"
+			}) {
+				t.Error("the note the model already had is not shown as sent")
+			}
+		})
 	}
 }
 
-// ↑ during a running turn recalls the most recent queued message to the
-// composer for editing — the unqueue gesture.
-func TestUpArrowRecallsQueuedMessage(t *testing.T) {
+// ↑ during a running turn pulls the queued messages back into the composer for editing — the unqueue gesture.
+func TestUpArrowRecallsQueuedMessages(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m.cur().beginTurn(func() {})
@@ -2288,11 +2308,11 @@ func TestUpArrowRecallsQueuedMessage(t *testing.T) {
 	m = u.(FSModel)
 
 	requirePhase(t, m, phaseTurn)
-	if got := m.composer.textarea.Value(); got != "second queued" {
-		t.Errorf("↑ recalled %q, want the most recent queued message", got)
+	if got := m.composer.textarea.Value(); got != "first queued\nsecond queued" {
+		t.Errorf("↑ recalled %q, want every queued message", got)
 	}
-	if len(m.cur().queued) != 1 || m.cur().queued[0] != "first queued" {
-		t.Errorf("queue after recall = %v, want [first queued]", m.cur().queued)
+	if m.cur().pendingCount() != 0 {
+		t.Errorf("queue after recall = %v, want it empty", m.cur().pendingTexts())
 	}
 }
 
@@ -7602,15 +7622,15 @@ func TestReadNextAgentEventMapsReasoning(t *testing.T) {
 	}
 }
 
-// Steering emits user_note, which the TUI draws itself; returning nil for it
-// would stop the pump and leave the turn showing as running for good.
+// Returning nil for an event the TUI has no case for would stop the pump and
+// leave the turn showing as running for good.
 func TestReadNextAgentEventSkipsEventsItDoesNotRender(t *testing.T) {
 	ch := make(chan any, 2)
-	ch <- testStreamEvent{typ: "user_note", content: "also the tests"}
+	ch <- testStreamEvent{typ: "not_rendered", content: "also the tests"}
 	ch <- testStreamEvent{typ: "chunk", content: "ok"}
 	msg, ok := readNextAgentEvent(ch, rootSessionID)().(agentStreamChunkMsg)
 	if !ok || msg.Content != "ok" {
-		t.Fatalf("the event after user_note mapped to %#v", msg)
+		t.Fatalf("the event after the unrendered one mapped to %#v", msg)
 	}
 }
 
@@ -7630,6 +7650,7 @@ func (e testStreamEvent) GetID() string        { return "" }
 func (e testStreamEvent) GetBackground() bool  { return false }
 func (e testStreamEvent) GetColor() string     { return "" }
 func (e testStreamEvent) GetAgentType() string { return "" }
+func (e testStreamEvent) GetNoteID() string    { return "" }
 func (e testStreamEvent) GetInterim() bool     { return false }
 func (e testStreamEvent) GetStartLine() int    { return 0 }
 func (e testStreamEvent) GetInterrupted() bool { return false }

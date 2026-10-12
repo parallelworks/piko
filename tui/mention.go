@@ -106,7 +106,7 @@ func (m FSModel) mentionedSession(text string) (*agentSession, string, bool) {
 
 func (m FSModel) sendToSubagent(s *agentSession, text string) (tea.Model, tea.Cmd) {
 	m.idleGen++
-	delivered, err := m.sessions[0].agent.DirectSubagent(m.ctx, s.id, m.composer.expandPastes(text))
+	_, delivered, err := m.sessions[0].agent.DirectSubagent(m.ctx, s.id, m.composer.expandPastes(text))
 	if err != nil {
 		m.addNotice("Error: "+err.Error(), errorStyle)
 		m.rebuild()

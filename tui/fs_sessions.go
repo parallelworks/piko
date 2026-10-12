@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -48,6 +49,35 @@ type agentSession struct {
 	dirty bool
 	// historyStale is a peer's rewrite deferred to the turn's end; nothing announces it twice.
 	historyStale bool
+	// steered went into the running turn ahead of queued; the daemon holds them until the model reads them.
+	steered []steeredNote
+}
+
+// steeredNote keeps the text as typed for this window and as sent, and the id the daemon named it by.
+type steeredNote struct{ text, sent, id string }
+
+// readAs reports whether a user_note names this message: by id, or by text from a daemon that names none.
+func (n steeredNote) readAs(noteID, content string) bool {
+	if noteID != "" {
+		return n.id == noteID
+	}
+	return n.sent == content
+}
+
+// pendingTexts is what waits on the turn, steered messages first, as the model reads them before the queue runs.
+func (s *agentSession) pendingTexts() []string {
+	texts := make([]string, 0, len(s.steered)+len(s.queued))
+	for _, n := range s.steered {
+		texts = append(texts, n.text)
+	}
+	return append(texts, s.queued...)
+}
+
+func (s *agentSession) pendingCount() int { return len(s.steered) + len(s.queued) }
+
+// canSendNow: a turn or a child's task runs with steered messages the model hasn't read.
+func (s *agentSession) canSendNow() bool {
+	return len(s.steered) > 0 && (s.phase() == phaseTurn || s.taskRunning)
 }
 
 // turnPhase is what a session's turn is doing; a delegated child stays idle while its task runs.
@@ -281,6 +311,8 @@ func (m *FSModel) applySubagentEvent(msg SubagentEventMsg) {
 		m.applySubagentEnd(msg.ID, msg.Summary, msg.IsError)
 	case "subagent_delivered":
 		m.applySubagentDelivered(msg.ID, msg.Description, msg.Summary, msg.Action, msg.Interim)
+	case "subagent_user_note":
+		m.applySubagentUserNote(msg.ID, msg.Action, msg.NoteID)
 	}
 }
 
@@ -289,6 +321,14 @@ func (m *FSModel) applySubagentStart(id, description string, background bool, co
 	desc := sanitizeLabel(description)
 	// Sanitized where stored: a repo-supplied type name must not smuggle control bytes.
 	agentType = agentTypeLabel(agentType)
+	if s, exists := m.sessionByID[id]; exists && s.taskRunning && background && !s.background {
+		// Send now moved a running foreground task to the background.
+		s.background = true
+		if block := m.subBlocks[id]; block != nil {
+			block.background = true
+		}
+		return
+	}
 	if s, exists := m.sessionByID[id]; exists {
 		// A resumed child runs again: reopen its session and block.
 		s.taskRunning = true
@@ -370,6 +410,21 @@ func (m *FSModel) applySubagentAction(id, action string) {
 	}
 }
 
+// applySubagentUserNote stops showing a child's steered message as waiting once the child reads it; its history draws it.
+func (m *FSModel) applySubagentUserNote(id, note, noteID string) {
+	child := m.session(id)
+	if child == nil {
+		return
+	}
+	if i := slices.IndexFunc(child.steered, func(n steeredNote) bool { return n.readAs(noteID, note) }); i >= 0 {
+		child.steered = slices.Delete(child.steered, i, i+1)
+	}
+	child.dirty = true
+	if child.id == m.activeID() {
+		m.reseedActiveFromHistory()
+	}
+}
+
 func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 	// A summary can carry a provider error's text, so strip its control bytes.
 	summary = sanitizeLabel(summary)
@@ -387,6 +442,10 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 		child.taskRunning = false
 		child.failed = isError
 		child.doneAt = time.Now()
+		// A message the task ended without reading runs next instead of waiting dimmed.
+		if len(child.steered) > 0 {
+			child.queued = m.takeBackPending(child)
+		}
 		status := "Done"
 		if isError {
 			status = "Failed"

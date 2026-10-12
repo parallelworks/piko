@@ -227,12 +227,20 @@ func (c *childRunner) SessionRetentionDays() int          { return c.root.Sessio
 func (c *childRunner) SetSessionRetentionDays(n int)      { c.root.SetSessionRetentionDays(n) }
 func (c *childRunner) AutoCompactWindow() int64           { return c.root.AutoCompactWindow() }
 func (c *childRunner) SetAutoCompactWindow(n int64)       { c.root.SetAutoCompactWindow(n) }
-func (c *childRunner) DirectSubagent(ctx context.Context, id, text string) (bool, error) {
+func (c *childRunner) DirectSubagent(ctx context.Context, id, text string) (string, bool, error) {
 	return c.root.DirectSubagent(ctx, id, text)
 }
 
-func (c *childRunner) Steer(ctx context.Context, text string) (bool, error) {
+func (c *childRunner) Steer(ctx context.Context, text string) (string, bool, error) {
 	return c.root.DirectSubagent(ctx, c.subId, text)
+}
+
+func (c *childRunner) WithdrawSteers(ctx context.Context, noteIDs []string) ([]string, error) {
+	return c.root.WithdrawSubagentDirections(ctx, c.subId, noteIDs)
+}
+
+func (c *childRunner) SendNow(ctx context.Context) error {
+	return c.root.SubagentSendNow(ctx, c.subId)
 }
 
 func (c *childRunner) StopSubagent(id string)             { c.root.StopSubagent(id) }

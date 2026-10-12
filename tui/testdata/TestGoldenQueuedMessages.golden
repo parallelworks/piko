@@ -1,7 +1,4 @@
 > add error handling to the config loader                                     
-                                                                                
-  ● Update(config.go)                                                           
-    ⎿ Added 4 lines, removed 1 line                                             
       - return cfg                                                              
       + if err != nil {                                                         
       +     return nil, err                                                     
@@ -11,14 +8,17 @@
 me:test/model                                                                   
 Looking at the loader                                                           
                                                                                 
-⣾ Thinking…  (2 queued · esc to interrupt)                                      
+> run hello world                                                               
                                                                                 
-  > run hello world                                                             
+> then summarize what changed                                                   
                                                                                 
-  > then summarize what changed                                                 
+> /compact                                                                      
+  ctrl+x ctrl+s to send now                                                     
+                                                                                
+⣾ Thinking…  (3 queued · esc to interrupt)                                      
 
 ────────────────────────────────────────────────────────────────────────────────
 > Press up to edit queued messages                                              
 ────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ accept edits on (shift+tab to cycle)     ctrl+c: stop · 2 queued · ↑: edit
+  ⏵⏵ accept edits on (shift+tab to cycle)     ctrl+c: stop · 3 queued · ↑: edit
   me:test/model

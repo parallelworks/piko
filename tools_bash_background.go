@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -71,6 +72,8 @@ type shellTask struct {
 	status   shellTaskStatus
 	exitCode int
 	readPos  int
+	// reaped: the foreground waiter saw the command exit, so send now can no longer move it.
+	reaped bool
 }
 
 func (t *shellTask) label() string {
@@ -112,6 +115,16 @@ func newShellTaskRegistry(epoch func() int, onExit func(*shellTask)) *shellTaskR
 }
 
 func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, description string, env map[string]string) (*shellTask, error) {
+	t := r.newTask(command, description)
+	if err := t.launch(ctx, workspace, env, &t.out, &t.out); err != nil {
+		return nil, err
+	}
+	r.add(t)
+	go r.reap(t)
+	return t, nil
+}
+
+func (r *shellTaskRegistry) newTask(command, description string) *shellTask {
 	t := &shellTask{
 		command:     command,
 		description: description,
@@ -121,38 +134,71 @@ func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, descr
 	if r.epoch != nil {
 		t.epoch = r.epoch()
 	}
+	return t
+}
+
+func (t *shellTask) launch(ctx context.Context, workspace string, env map[string]string, stdout, stderr io.Writer) error {
 	// The command outlives the turn that started it, so it hangs off a detached
 	// context that only Kill and session teardown cancel.
 	cmdCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	cmd := exec.CommandContext(cmdCtx, "bash", "-c", command)
+	cmd := exec.CommandContext(cmdCtx, "bash", "-c", t.command)
 	cmd.Dir = workspace
 	cmd.Env = commandEnv(env)
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the command.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
 	cmd.WaitDelay = 2 * time.Second
-	cmd.Stdout = &t.out
-	cmd.Stderr = &t.out
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		cancel()
-		return nil, err
+		return err
 	}
 	t.cmd = cmd
 	t.cancel = cancel
+	return nil
+}
 
+func (r *shellTaskRegistry) add(t *shellTask) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.seq++
 	t.id = fmt.Sprintf("bash-%d", r.seq)
 	r.tasks[t.id] = t
 	r.order = append(r.order, t.id)
-	r.mu.Unlock()
+}
 
-	go r.reap(t)
-	return t, nil
+// adopt moves a foreground command into the registry, reporting false once it has exited.
+func (r *shellTaskRegistry) adopt(t *shellTask) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.reaped {
+		return false
+	}
+	r.add(t)
+	return true
 }
 
 func (r *shellTaskRegistry) reap(t *shellTask) {
+	r.finish(t, t.cmd.Wait())
+}
+
+// reapForeground hands a foreground command's exit to its caller, or to the registry once it has moved there.
+func (r *shellTaskRegistry) reapForeground(t *shellTask, exited chan<- error) {
 	err := t.cmd.Wait()
+	t.mu.Lock()
+	t.reaped = true
+	moved := t.id != ""
+	t.mu.Unlock()
+	if moved {
+		r.finish(t, err)
+		return
+	}
+	t.cancel()
+	exited <- err
+}
+
+func (r *shellTaskRegistry) finish(t *shellTask, err error) {
 	t.cancel()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
@@ -232,6 +278,96 @@ func (a *Agent) queueShellExit(t *shellTask) {
 		return
 	}
 	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), shellExit: &exitCode}, t.epoch)
+}
+
+type moveSignalKey struct{}
+
+// withMoveSignal lets a running call hear send now: closing moved asks it to carry on in the background.
+func withMoveSignal(ctx context.Context, moved <-chan struct{}) context.Context {
+	return context.WithValue(ctx, moveSignalKey{}, moved)
+}
+
+func moveSignal(ctx context.Context) <-chan struct{} {
+	moved, _ := ctx.Value(moveSignalKey{}).(<-chan struct{})
+	return moved
+}
+
+// canMoveToBackground: a running command moves into the main session's background shells.
+func (t *BashTool) canMoveToBackground() bool { return t.movableShells() != nil }
+
+func (t *BashTool) movableShells() *shellTaskRegistry {
+	if t.shells != nil {
+		return t.shells
+	}
+	if t.mainShells == nil {
+		return nil
+	}
+	return t.mainShells()
+}
+
+// movableOutput holds a foreground command's output until it moves, then feeds its background buffer.
+type movableOutput struct {
+	mu sync.Mutex
+	fg boundedCommandOutput
+	bg io.Writer
+}
+
+func (o *movableOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.bg != nil {
+		return o.bg.Write(p)
+	}
+	return o.fg.Write(p)
+}
+
+// moveTo sends later output to w and returns what came before, which nothing writes to again.
+func (o *movableOutput) moveTo(w io.Writer) *boundedCommandOutput {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.bg = w
+	return &o.fg
+}
+
+// runMovable runs a foreground command that send now can move into the background registry.
+func (t *BashTool) runMovable(ctx context.Context, args bashArgs, workdir string, timeout time.Duration, moved <-chan struct{}) (string, error) {
+	description := ""
+	if args.Description != nil {
+		description = *args.Description
+	}
+	// A send now during the command's own prompt came before it ran.
+	select {
+	case <-moved:
+		return "", errNotRun
+	default:
+	}
+	shells := t.movableShells()
+	task := shells.newTask(args.Command, description)
+	var stdout, stderr movableOutput
+	if err := task.launch(ctx, workdir, args.Env, &stdout, &stderr); err != nil {
+		return shellResult(&stdout.fg, &stderr.fg, err), nil
+	}
+	exited := make(chan error, 1)
+	go shells.reapForeground(task, exited)
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-exited:
+		return shellResult(&stdout.fg, &stderr.fg, err), nil
+	case <-moved:
+		if !shells.adopt(task) {
+			return shellResult(&stdout.fg, &stderr.fg, <-exited), nil
+		}
+		before := shellResult(stdout.moveTo(&task.out), stderr.moveTo(&task.out), nil)
+		if t.shells == nil {
+			return fmt.Sprintf("The user sent a message while this command ran, so it moved to the main session's background commands with ID: %s and is still running. Its output so far:\n%s\nThe main session is told when it exits; do not run it again or wait for it.", task.id, before), nil
+		}
+		return fmt.Sprintf("The user sent a message while this command ran, so it moved to the background with ID: %s and is still running. Its output so far:\n%s\nRead the rest with BashOutput (bash_id %s); stop it with KillShell. You will be notified when it exits.", task.id, before, task.id), nil
+	case <-ctx.Done():
+	case <-timer.C:
+	}
+	task.cancel()
+	return shellResult(&stdout.fg, &stderr.fg, <-exited), nil
 }
 
 func shellStatusLine(t *shellTask) string {

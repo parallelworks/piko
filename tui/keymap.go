@@ -17,6 +17,7 @@ type globalKeyMap struct {
 	jumpBottom  key.Binding
 	jumpTop     key.Binding
 	shortcuts   key.Binding
+	submit      key.Binding
 }
 
 var globalKeys = globalKeyMap{
@@ -33,6 +34,20 @@ var globalKeys = globalKeyMap{
 	jumpBottom:  key.NewBinding(key.WithKeys("ctrl+end")),
 	jumpTop:     key.NewBinding(key.WithKeys("ctrl+home")),
 	shortcuts:   key.NewBinding(key.WithKeys("?")),
+	submit:      key.NewBinding(key.WithKeys("enter")),
+}
+
+// sendNowKeyMap hands steered messages to the model mid-turn; lead then chord stands in where ctrl+enter reads as enter.
+type sendNowKeyMap struct {
+	now   key.Binding
+	lead  key.Binding
+	chord key.Binding
+}
+
+var sendNowKeys = sendNowKeyMap{
+	now:   key.NewBinding(key.WithKeys("ctrl+enter")),
+	lead:  key.NewBinding(key.WithKeys("ctrl+x")),
+	chord: key.NewBinding(key.WithKeys("ctrl+s")),
 }
 
 // browserKeyMap holds the drill-down keys the /mcp and /hooks browsers share.

@@ -47,6 +47,13 @@ type agentReasoningMsg struct {
 	Session string
 }
 
+// agentUserNoteMsg is a steered message the model has just been handed.
+type agentUserNoteMsg struct {
+	Content string
+	NoteID  string
+	Session string
+}
+
 // agentNoticeMsg delivers authoritative turn feedback outside assistant text.
 // Warn renders it in the warning style instead of dim.
 type agentNoticeMsg struct {
@@ -94,6 +101,7 @@ type SubagentEventMsg struct {
 	Color       string
 	Interim     bool   // a subagent_delivered event carries a mid-task message, not a completion
 	AgentType   string // custom agent type the child runs as; empty for plain Task children
+	NoteID      string // on subagent_user_note: the id the child's Steer gave the message
 	Session     string // parent session whose channel carried a chained event
 	Chain       bool
 }

@@ -29,6 +29,8 @@ type webFetchArgs struct {
 
 func (t *WebFetchTool) Name() string { return "WebFetch" }
 
+func (t *WebFetchTool) detachesOnSendNow() bool { return true }
+
 func (t *WebFetchTool) Header() serverapi.ToolHeader {
 	return serverapi.ToolHeader{Label: "WebFetch", Arg: "url"}
 }

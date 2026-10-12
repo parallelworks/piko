@@ -16,6 +16,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	if !key.Matches(msg, globalKeys.interrupt) {
 		m.exitArmed = false
 	}
+	sendNowArmed := m.sendNowArmed
+	m.sendNowArmed = false
 	if !key.Matches(msg, globalKeys.escape) {
 		m.clearArmed = false
 		m.rewindArmed = false
@@ -237,61 +239,15 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
-	case msg.String() == "enter":
-		text := strings.TrimSpace(m.composer.textarea.Value())
-		if text == "" {
-			return m, nil
-		}
-		if ph, uploading := m.composer.uploadingPaste(text); uploading {
-			m.composer.pasteSendWaiting = true
-			m.addNotice("  (waiting for "+ph+" to upload)", dimStyle)
-			m.rebuild()
-			return m, nil
-		}
-		if target, body, ok := m.mentionedSession(text); ok {
-			if body == "" {
-				return m, nil
-			}
-			m.composer.recordHistory(m.agent, text)
-			m.composer.textarea.Reset()
-			return m.sendToSubagent(target, body)
-		}
-		if !isAuthSlashCommand(text) {
-			m.composer.recordHistory(m.agent, text)
-		}
-		m.composer.textarea.Reset()
-		// A viewed child stays idle while its task runs; its input still waits for the turn.
-		if m.cur().phase() != phaseShell && m.cur().turnInFlight() {
-			// /goal is how the user stops a loop, so it must not queue behind that loop's turn.
-			// /rc only flips a session-wide switch, so it need not wait either.
-			if cmdName, cmdArgs, ok := serverapi.SplitSlashInvocation(text); ok {
-				switch cmdName {
-				case "goal":
-					return m.handleGoalCommand(cmdArgs)
-				case "remote-control", "rc":
-					return m.handleRemoteCommand(cmdArgs)
-				}
-				// /resume and /rewind replace the conversation, so they wait for the turn.
-				if model, cmd, ok := m.openOverlay(cmdName, cmdArgs); ok {
-					return model, cmd
-				}
-				// A viewed child's read-only command still queues, so it records into that child.
-				if readOnlySlashCommands[cmdName] && m.cur().phase() != phaseIdle {
-					return m.runReadOnlyCommand(cmdName, cmdArgs)
-				}
-			}
-			// Plain text steers the turn in flight at its next boundary; other slash and `!`
-			// commands queue behind it.
-			if !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
-				return m.steerCurrent(text)
-			}
-			m.cur().queued = append(m.cur().queued, text)
-			return m, nil
-		}
-		if m.cur().phase() != phaseIdle {
-			return m, nil
-		}
-		return m.submitMessage(text)
+	case sendNowArmed && key.Matches(msg, sendNowKeys.chord), key.Matches(msg, sendNowKeys.now):
+		return m.sendNow()
+
+	case key.Matches(msg, sendNowKeys.lead):
+		m.sendNowArmed = true
+		return m, nil
+
+	case key.Matches(msg, globalKeys.submit):
+		return m.submitComposer()
 	}
 
 	if !m.composerActive() {
@@ -332,6 +288,64 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, cmd
 }
 
+// submitComposer sends what is typed: a turn when idle, else steered into the running turn or queued behind it.
+func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
+	text := strings.TrimSpace(m.composer.textarea.Value())
+	if text == "" {
+		return m, nil
+	}
+	if ph, uploading := m.composer.uploadingPaste(text); uploading {
+		m.composer.pasteSendWaiting = true
+		m.addNotice("  (waiting for "+ph+" to upload)", dimStyle)
+		m.rebuild()
+		return m, nil
+	}
+	if target, body, ok := m.mentionedSession(text); ok {
+		if body == "" {
+			return m, nil
+		}
+		m.composer.recordHistory(m.agent, text)
+		m.composer.textarea.Reset()
+		return m.sendToSubagent(target, body)
+	}
+	if !isAuthSlashCommand(text) {
+		m.composer.recordHistory(m.agent, text)
+	}
+	m.composer.textarea.Reset()
+	// A viewed child stays idle while its task runs; its input still waits for the turn.
+	if m.cur().phase() != phaseShell && m.cur().turnInFlight() {
+		// /goal is how the user stops a loop, so it must not queue behind that loop's turn.
+		// /rc only flips a session-wide switch, so it need not wait either.
+		if cmdName, cmdArgs, ok := serverapi.SplitSlashInvocation(text); ok {
+			switch cmdName {
+			case "goal":
+				return m.handleGoalCommand(cmdArgs)
+			case "remote-control", "rc":
+				return m.handleRemoteCommand(cmdArgs)
+			}
+			// /resume and /rewind replace the conversation, so they wait for the turn.
+			if model, cmd, ok := m.openOverlay(cmdName, cmdArgs); ok {
+				return model, cmd
+			}
+			// A viewed child's read-only command still queues, so it records into that child.
+			if readOnlySlashCommands[cmdName] && m.cur().phase() != phaseIdle {
+				return m.runReadOnlyCommand(cmdName, cmdArgs)
+			}
+		}
+		// Plain text steers the turn in flight at its next boundary; other slash and `!`
+		// commands queue behind it.
+		if !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
+			return m.steerCurrent(text)
+		}
+		m.cur().queued = append(m.cur().queued, text)
+		return m, nil
+	}
+	if m.cur().phase() != phaseIdle {
+		return m, nil
+	}
+	return m.submitMessage(text)
+}
+
 func (m FSModel) updateOwner(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	res, cmd := m.host.update(msg)
 	return m.applySurfaceResult(res, cmd)
@@ -358,15 +372,16 @@ func (m *FSModel) typeIntoComposer(msg tea.Msg) tea.Cmd {
 	return cmd
 }
 
-// recallQueuedToInput is the only unqueue: Esc leaves the queue, so an interrupt still sends it.
+// recallQueuedToInput takes back every pending message into an empty input; one the model already has shows as sent.
 func (m *FSModel) recallQueuedToInput() bool {
-	s := m.cur()
-	if strings.TrimSpace(m.composer.textarea.Value()) != "" || len(s.queued) == 0 {
+	if strings.TrimSpace(m.composer.textarea.Value()) != "" {
 		return false
 	}
-	m.composer.textarea.SetValue(s.queued[len(s.queued)-1])
-	s.queued = s.queued[:len(s.queued)-1]
-	return true
+	s := m.cur()
+	texts, read := m.withdrawPending(s)
+	// The turn runs on, so the user_note already on its way draws these; drawing them here too shows them twice.
+	s.steered = read
+	return m.returnToDraft(s, texts)
 }
 
 // escStopsViewedChild leaves Esc to a `!` shell and to a typed draft's clear.
@@ -446,6 +461,20 @@ func (m FSModel) handleAgentListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bo
 		m.stopSession(rows[m.switcherCursor].session)
 		return m, nil, true
 	case "ctrl+x":
+		// Ahead of the stop, as for one session. The children are dismissed below, so what waited on them
+		// or was typed into them comes back in main's input too.
+		m.switchSession(0)
+		texts := m.takeBackPending(m.sessions[0])
+		for _, s := range m.sessions[1:] {
+			texts = append(texts, m.takeBackPending(s)...)
+			if strings.TrimSpace(s.draft) != "" {
+				texts = append(texts, s.draft)
+				s.draft = ""
+			}
+		}
+		if len(texts) > 0 {
+			m.composer.setInputCursorAtEnd(joinDraft(texts, m.composer.textarea.Value()))
+		}
 		m.stopAllSessions(true)
 		m.leaveAgentList()
 		return m, nil, true
@@ -472,6 +501,9 @@ func (m *FSModel) stopSession(idx int) {
 		return
 	}
 	m.dropPrompts(func(p prompt) bool { return p.session() == s.id })
+	// Nothing drains a stopped session's queue, so what waited goes back to its draft, before the stop's
+	// batch boundary could hand a steered message to the model.
+	m.returnPending(s)
 	s.endTurn()
 	s.endShell()
 	if s.id == rootSessionID {
@@ -485,13 +517,6 @@ func (m *FSModel) stopSession(idx int) {
 	}
 	// Viewed or not: an open streaming item would splice the next reply onto the interrupted one.
 	m.finalizeStreamingFor(s)
-	// Nothing drains a stopped session's queue; it would sit under the composer and never send.
-	if len(s.queued) > 0 {
-		s.queued = nil
-		if idx == m.active {
-			m.addNotice("  (stopped — discarded queued messages)", dimStyle)
-		}
-	}
 	m.rebuild()
 }
 
@@ -527,7 +552,7 @@ func (m *FSModel) stopAllSessions(stopChildren bool) {
 		// Viewed or not: open streaming splices the next reply onto the interrupted one,
 		// and a stranded queue auto-submits out of order later.
 		m.finalizeStreamingFor(s)
-		s.queued = nil
+		s.queued, s.steered = nil, nil
 	}
 	if stopChildren {
 		m.sessions[0].agent.StopAllSubagents()

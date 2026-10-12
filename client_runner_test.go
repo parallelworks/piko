@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1000,7 +1001,7 @@ func TestClientRunnerSteer(t *testing.T) {
 	runner := rig.runner(t, id)
 	ls := rig.server.get(id)
 
-	delivered, err := runner.Steer(t.Context(), "look again")
+	_, delivered, err := runner.Steer(t.Context(), "look again")
 	if err != nil || delivered {
 		t.Fatalf("idle session: delivered=%v err=%v, want false and no error", delivered, err)
 	}
@@ -1011,7 +1012,7 @@ func TestClientRunnerSteer(t *testing.T) {
 	ls.agent.turnMu.Lock()
 	ls.agent.turnDone = make(chan struct{})
 	ls.agent.turnMu.Unlock()
-	delivered, err = runner.Steer(t.Context(), "stop, wrong file")
+	_, delivered, err = runner.Steer(t.Context(), "stop, wrong file")
 	if err != nil || !delivered {
 		t.Fatalf("mid-turn session: delivered=%v err=%v, want true and no error", delivered, err)
 	}
@@ -1019,6 +1020,52 @@ func TestClientRunnerSteer(t *testing.T) {
 		t.Fatal("direction was not queued on the mid-turn session")
 	}
 	close(ls.agent.turnDone)
+}
+
+// A window takes back its own note by id, even when another window steered the same text, and only until the model has it.
+func TestClientRunnerWithdrawSteers(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	ls := rig.server.get(id)
+	peers := ls.agent.queueUserNote("yes")
+	mine := ls.agent.queueUserNote("yes")
+
+	withdrawn, err := runner.WithdrawSteers(t.Context(), []string{mine})
+	if err != nil || !slices.Equal(withdrawn, []string{mine}) {
+		t.Fatalf("pending note: withdrawn=%v err=%v, want [%s] and no error", withdrawn, err, mine)
+	}
+	if want := []userNote{{id: peers, text: "yes"}}; !slices.Equal(ls.agent.pendingNotes, want) {
+		t.Errorf("pending = %v, want the peer's note left", ls.agent.pendingNotes)
+	}
+	withdrawn, err = runner.WithdrawSteers(t.Context(), []string{mine})
+	if err != nil || len(withdrawn) != 0 {
+		t.Fatalf("note already gone: withdrawn=%v err=%v, want none and no error", withdrawn, err)
+	}
+}
+
+// Send now reaches the running call only with a steered message waiting, or it would cut the call for nothing.
+func TestClientRunnerSendNowReachesTheRunningCall(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	agent := rig.server.get(id).agent
+	var fired atomic.Bool
+	agent.parkSendNow(func() { fired.Store(true) })
+
+	if err := runner.SendNow(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if fired.Load() {
+		t.Fatal("send now cut the running call with no message waiting")
+	}
+	agent.queueUserNote("also the tests")
+	if err := runner.SendNow(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !fired.Load() {
+		t.Error("send now did not reach the running call")
+	}
 }
 
 // pw updates while a daemon keeps hosting live sessions, so this client talks
@@ -1032,9 +1079,30 @@ func TestSessionDirectionTreatsAnUnknownRouteAsUndelivered(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	})
 
-	delivered, err := conn.sessionDirection(t.Context(), "20260831-163013-585b9ce5", "stop, wrong file")
+	_, delivered, err := conn.sessionDirection(t.Context(), "20260831-163013-585b9ce5", "stop, wrong file")
 	if err != nil || delivered {
 		t.Fatalf("delivered=%v err=%v, want false and no error", delivered, err)
+	}
+}
+
+// A daemon that predates taking back and send now leaves the message with the model, without an error mid-turn.
+func TestWithdrawAndSendNowToleratesAnOlderDaemon(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().String()
+	conn := newDaemonConn(func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
+	})
+	id := "20260831-163013-585b9ce5"
+
+	if withdrawn, err := conn.withdrawDirection(t.Context(), id, []string{"note-1"}); err != nil || len(withdrawn) != 0 {
+		t.Errorf("withdraw: withdrawn=%v err=%v, want none and no error", withdrawn, err)
+	}
+	if err := conn.sendNow(t.Context(), id); err != nil {
+		t.Errorf("send now: %v", err)
+	}
+	if err := conn.subagentSendNow(t.Context(), id, "task-1"); err != nil {
+		t.Errorf("subagent send now: %v", err)
 	}
 }
 
@@ -1048,7 +1116,7 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 		t.Fatal("child not registered")
 	}
 
-	delivered, err := runner.DirectSubagent(t.Context(), "task-1", "look again")
+	_, delivered, err := runner.DirectSubagent(t.Context(), "task-1", "look again")
 	if err != nil || delivered {
 		t.Fatalf("idle child: delivered=%v err=%v, want false and no error", delivered, err)
 	}
@@ -1059,7 +1127,7 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 	child.turnMu.Lock()
 	child.turnDone = make(chan struct{})
 	child.turnMu.Unlock()
-	delivered, err = runner.DirectSubagent(t.Context(), "task-1", "focus on cmd/cli")
+	_, delivered, err = runner.DirectSubagent(t.Context(), "task-1", "focus on cmd/cli")
 	if err != nil || !delivered {
 		t.Fatalf("mid-turn child: delivered=%v err=%v, want true and no error", delivered, err)
 	}
@@ -1068,7 +1136,7 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 	}
 	close(child.turnDone)
 
-	if _, err := runner.DirectSubagent(t.Context(), "task-9", "hello"); err == nil {
+	if _, _, err := runner.DirectSubagent(t.Context(), "task-9", "hello"); err == nil {
 		t.Fatal("direction to an unknown child must fail")
 	}
 }

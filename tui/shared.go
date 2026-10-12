@@ -185,11 +185,15 @@ type AgentRunner interface {
 	StopSubagent(id string)
 	// StopAllSubagents cancels every child subagent's in-flight turn.
 	StopAllSubagents()
-	DirectSubagent(ctx context.Context, id, text string) (bool, error)
+	DirectSubagent(ctx context.Context, id, text string) (noteID string, delivered bool, err error)
 	// Steer delivers a message into this session's running turn, injected at
-	// the next model-call boundary. Reports false when no turn was live to take
-	// it, so the caller submits a normal turn instead.
-	Steer(ctx context.Context, text string) (bool, error)
+	// the next model-call boundary, and returns the id naming it. Reports false
+	// when no turn was live to take it, so the caller submits a normal turn instead.
+	Steer(ctx context.Context, text string) (noteID string, delivered bool, err error)
+	// WithdrawSteers takes back steered messages by id, returning those taken back; the model already has the rest.
+	WithdrawSteers(ctx context.Context, noteIDs []string) ([]string, error)
+	// SendNow has the running turn take the steered messages at once.
+	SendNow(ctx context.Context) error
 	// ClearSubagents stops every child subagent and forgets it, releasing the
 	// retained histories (used by /clear).
 	ClearSubagents(ctx context.Context)
@@ -463,6 +467,7 @@ type AgentEvent interface {
 	GetBackground() bool
 	GetColor() string
 	GetAgentType() string
+	GetNoteID() string
 	GetInterim() bool
 	GetStartLine() int
 	GetInterrupted() bool
@@ -477,7 +482,7 @@ func readNextAgentEvent(ch <-chan any, session string) tea.Cmd {
 			return nil
 		}
 		// A nil message re-arms nothing and would end the pump mid-turn, so an
-		// event this TUI does not render (user_note) is skipped, not returned.
+		// event this TUI does not render is skipped, not returned.
 		for evt := range ch {
 			if msg := agentEventMsg(evt, session); msg != nil {
 				return msg
@@ -506,6 +511,8 @@ func agentEventMsg(evt any, session string) tea.Msg {
 			return agentReasoningMsg{Content: e.GetContent(), Session: session}
 		case "notice":
 			return agentNoticeMsg{Content: e.GetContent(), Session: session}
+		case "user_note":
+			return agentUserNoteMsg{Content: e.GetContent(), NoteID: e.GetNoteID(), Session: session}
 		case "warning":
 			return agentNoticeMsg{Content: e.GetContent(), Session: session, Warn: true}
 		case "retract":
@@ -526,6 +533,8 @@ func agentEventMsg(evt any, session string) tea.Msg {
 			return SubagentEventMsg{Type: "subagent_action", ID: e.GetID(), Action: e.GetContent(), Session: session, Chain: true}
 		case "subagent_end":
 			return SubagentEventMsg{Type: "subagent_end", ID: e.GetID(), Summary: e.GetResult(), IsError: e.GetIsError(), Session: session, Chain: true}
+		case "subagent_user_note":
+			return SubagentEventMsg{Type: "subagent_user_note", ID: e.GetID(), Action: e.GetContent(), NoteID: e.GetNoteID(), Session: session, Chain: true}
 		case "subagent_delivered":
 			return SubagentEventMsg{Type: "subagent_delivered", ID: e.GetID(), Description: e.GetName(), Summary: e.GetResult(), Action: e.GetContent(), Interim: e.GetInterim(), Session: session, Chain: true}
 		}

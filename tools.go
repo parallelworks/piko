@@ -92,6 +92,7 @@ type ToolRegistry struct {
 	toolOutputMu  sync.Mutex
 	toolOutputDir string
 	access        *workspaceAccess
+	detach        detachFunc
 }
 
 // ToolRegistryConfig holds options for creating a tool registry.
@@ -123,6 +124,8 @@ type ToolRegistryConfig struct {
 	SendToMain        func(message string) bool // child-only: enables the SendMessage tool targeting the root session; reports whether it was accepted
 	Subagent          bool                      // child-only: a declined call doesn't tell it to wait for the user
 	ShellTasks        *shellTaskRegistry
+	MainShellTasks    func() *shellTaskRegistry // child-only: where send now moves a running command
+	Detach            detachFunc                // root-only: send now leaves a detachable call running and this delivers its result
 	Checkpoints       *checkpointStore
 	Schedules         *scheduleManager
 	Goals             goalHost // root-only: the session goal /goal also drives
@@ -136,6 +139,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		engine:    cfg.Engine,
 		confirm:   cfg.ConfirmDangerous,
 		subagent:  cfg.Subagent,
+		detach:    cfg.Detach,
 	}
 	if len(cfg.OnlyTools) > 0 {
 		r.only = make(map[string]bool, len(cfg.OnlyTools))
@@ -163,6 +167,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		engine:           cfg.Engine,
 		ConfirmDangerous: cfg.ConfirmDangerous,
 		shells:           cfg.ShellTasks,
+		mainShells:       cfg.MainShellTasks,
 	})
 	if cfg.ShellTasks != nil {
 		r.register(&BashOutputTool{shells: cfg.ShellTasks})
@@ -440,14 +445,27 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 			}
 		}
 	}
+	callCtx, done, asked := movableCall(ctx, r.movesToBackground(t))
+	if asked {
+		return attachNotices(TextResult(notRunNote)), nil
+	}
 	var result ToolResult
 	var execErr error
-	if rt, ok := t.(resultTool); ok {
-		result, execErr = rt.ExecuteResult(ctx, args)
+	if r.detaches(t) && moveSignal(callCtx) != nil {
+		var detached bool
+		result, detached, execErr = r.runDetachable(callCtx, t, name, useID, args)
+		done()
+		if detached {
+			result.Text = prependContext(result.Text, preContext)
+			result.HookNotices = preNotices
+			return result, nil
+		}
 	} else {
-		var text string
-		text, execErr = t.Execute(ctx, args)
-		result = TextResult(text)
+		result, execErr = executeTool(callCtx, t, args)
+		done()
+	}
+	if errors.Is(execErr, errNotRun) {
+		return attachNotices(TextResult(notRunNote)), nil
 	}
 	if rej, ok := errors.AsType[*rejection](execErr); ok {
 		return attachNotices(r.rejected(name, useID, args, rej.feedback)), nil

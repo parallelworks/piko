@@ -177,6 +177,7 @@ type subagentOutcome struct {
 	err         error
 	interim     bool // a SendMessage from a still-running child, not a completion
 	shellExit   *int
+	detached    bool // the result of a tool call send now left running; id is the call's
 }
 
 type subagentWorkQueuedMsg struct{}
@@ -247,6 +248,11 @@ func (a *Agent) deliverPendingSubagentResults() int {
 			a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Name: r.description, Result: fmt.Sprintf("exited with code %d", *r.shellExit)})
 			continue
 		}
+		if r.detached {
+			// Untrusted tool output in a user-role message: escape its notice and tag imitations as a child's report's are.
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Result of detached call %s (%s), which kept running after the user's message]\n%s", r.id, desc, scanSubagentReport(r.content))})
+			continue
+		}
 		if errors.Is(r.err, context.Canceled) {
 			// The user stopped this child themselves: its task block already
 			// reads interrupted, and a "reported back" notice would surface
@@ -302,7 +308,7 @@ func previewLine(text string) string {
 
 // subagentNoticePrefixes open the user-role messages deliverPendingSubagentResults
 // writes: a child's queued report or interim message entering the conversation.
-var subagentNoticePrefixes = []string{"[Background subagent ", "[Message from subagent ", "[Background command "}
+var subagentNoticePrefixes = []string{"[Background subagent ", "[Message from subagent ", "[Background command ", "[Result of detached call "}
 
 // isSubagentNotice reports whether a user-role message is a delivered subagent
 // result rather than something a person typed.
@@ -481,8 +487,36 @@ func (a *Agent) runSubagent(ctx context.Context, req SubagentRequest) (string, b
 			return a.startBackgroundSubagent(ctx, req, run), true, nil
 		}
 	}
+	if moved := moveSignal(ctx); moved != nil && a.uiSend != nil && a.depth == 0 {
+		return a.runMovableSubagent(ctx, req, run, moved)
+	}
 	out, err := run(ctx, req)
 	return out, false, err
+}
+
+// runMovableSubagent runs a foreground task that send now can move to the background, where it reports like a background spawn.
+func (a *Agent) runMovableSubagent(ctx context.Context, req SubagentRequest, run func(context.Context, SubagentRequest) (string, error), moved <-chan struct{}) (string, bool, error) {
+	root := a.subagentRoot()
+	epoch := root.currentSubagentEpoch()
+	type outcome struct {
+		content string
+		err     error
+	}
+	task := startLetGo(ctx, func(childCtx context.Context) outcome {
+		content, err := run(childCtx, req)
+		return outcome{content, err}
+	}, func(p any) outcome { return outcome{err: fmt.Errorf("subagent panicked: %v", p)} })
+	o, letGo := task.wait(moved)
+	if !letGo {
+		return o.content, false, o.err
+	}
+	root.registerEagerCancel(req.ID, func() { task.cancel(context.Canceled) }, epoch)
+	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Background: true})
+	task.finish(func(o outcome) {
+		root.dropCancelIfUnregistered(req.ID)
+		a.queueSubagentOutcome(subagentOutcome{id: req.ID, description: req.Description, content: o.content, err: o.err}, epoch)
+	})
+	return fmt.Sprintf("The user sent a message while subagent %s (%s) ran, so it moved to the background and keeps working. Its result will be delivered to you when it completes; answer the message now, and do not wait or poll. Pass %s as task_id to send it follow-up work.", req.ID, req.Description, req.ID), true, nil
 }
 
 // availableSubagentTypes lists what subagent_type accepts. "fork" is always
@@ -671,7 +705,7 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	// A follow-up to a child that is mid-task is course correction, not a new
 	// turn: it injects at the child's next model-call boundary and this call
 	// returns immediately, so the sender isn't serialized behind the whole task.
-	if root.directSubagent(child, req.ID, req.Prompt) {
+	if _, delivered := root.directSubagent(child, req.ID, req.Prompt); delivered {
 		return fmt.Sprintf("Subagent %s is mid-task; your message was delivered as course correction at its next step (if its turn finishes first, it leads off the follow-up turn instead). Its result still arrives via the original call (or as a background completion).", req.ID), nil
 	}
 
@@ -1371,6 +1405,11 @@ func (a *Agent) registerSubagent(ctx context.Context, id string, child *Agent, c
 		a.subagentCancels = map[string]context.CancelFunc{}
 	}
 	a.subagents[id] = child
+	// A spawn's eager cancel, or one send now registered after moving it, must still reach the spawn's own context.
+	if prev := a.subagentCancels[id]; prev != nil {
+		own := cancel
+		cancel = func() { prev(); own() }
+	}
 	a.subagentCancels[id] = cancel
 	// Sync the client the child copied at construction: a mid-construction /auth
 	// re-auth may have swapped the root's client after this child read it, and
@@ -1503,21 +1542,22 @@ func (a *Agent) Subagent(id string) *Agent {
 	return a.subagentById(id)
 }
 
-func (a *Agent) DirectSubagent(id, text string) bool {
+func (a *Agent) DirectSubagent(id, text string) (noteID string, delivered bool) {
 	root := a.subagentRoot()
 	child := root.subagentById(id)
 	if child == nil {
-		return false
+		return "", false
 	}
 	return root.directSubagent(child, id, text)
 }
 
-func (a *Agent) directSubagent(child *Agent, id, text string) bool {
-	if !child.Steer(text) {
-		return false
+func (a *Agent) directSubagent(child *Agent, id, text string) (noteID string, delivered bool) {
+	noteID, delivered = child.Steer(text)
+	if !delivered {
+		return "", false
 	}
 	a.emitSubagent(AgentStreamEvent{Type: "subagent_action", ID: id, Content: "received direction"})
-	return true
+	return noteID, true
 }
 
 // subagentById returns the live child agent for id, or nil.
@@ -1685,6 +1725,7 @@ func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 			Color:       ev.Color,
 			Interim:     ev.Interim,
 			AgentType:   ev.AgentType,
+			NoteID:      ev.NoteID,
 		})
 	}
 }
@@ -1700,6 +1741,7 @@ type subagentEventMsg struct {
 	Color       string
 	Interim     bool
 	AgentType   string
+	NoteID      string
 }
 
 // hasSubagentEventSurface reports whether a streaming turn or the daemon would take an event this agent emits.

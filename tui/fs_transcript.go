@@ -158,7 +158,7 @@ func (u *userItem) render(width int) []string {
 	} else if header == "" {
 		header = "you"
 	}
-	return append([]string{userPrefixStyle.Render(header)}, messageBandLines(u.text, width, "")...)
+	return append([]string{userPrefixStyle.Render(header)}, messageBandLines(u.text, width)...)
 }
 
 // A command opens a word; matching a trailing slash lets paths like /usr/local be skipped.
@@ -175,16 +175,23 @@ func highlightSlashCommands(text string) string {
 	})
 }
 
-// messageBandLines wraps a message on a full-width "> " band, with the indent outside it.
-func messageBandLines(text string, width int, indent string) []string {
-	text = highlightSlashCommands(text)
-	w := max(width-ansi.StringWidth(indent), 4)
-	style := userBandStyle()
+// messageBandLines wraps a message on a full-width "> " band.
+func messageBandLines(text string, width int) []string {
+	return bandLines(highlightSlashCommands(text), width, userBandStyle())
+}
+
+// pendingBandLines dims a message the model has not read yet, on the same band.
+func pendingBandLines(text string, width int) []string {
+	return bandLines(text, width, userBandStyle().Foreground(dimStyle.GetForeground()))
+}
+
+func bandLines(text string, width int, style lipgloss.Style) []string {
+	w := max(width, 4)
 	band := func(s string) string {
 		if pad := w - ansi.StringWidth(s); pad > 0 {
 			s += strings.Repeat(" ", pad)
 		}
-		return indent + style.Render(s)
+		return style.Render(s)
 	}
 	var out []string
 	prefix := "> "
