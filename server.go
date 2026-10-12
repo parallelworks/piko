@@ -84,6 +84,9 @@ type appServer struct {
 	tunnel         *agentdTunnel
 	machineIdMu    sync.Mutex
 	machineIdValue string
+	storeIdMu      sync.Mutex
+	storeIdValue   string
+	storeIdTriedAt time.Time
 	// newClient re-resolves credentials so a key rotated after daemon start
 	// reaches every session built after it; nil (tests, in-process servers)
 	// pins the startup client.

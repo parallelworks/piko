@@ -168,6 +168,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			RemoteStart:             policy.remoteStart,
 			RemoteMaxPermissionMode: policy.ceiling.String(),
 			MachineId:               s.machineId(),
+			StoreId:                 s.storeId(),
 		}}, nil
 	})
 
