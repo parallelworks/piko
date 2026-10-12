@@ -2,6 +2,8 @@ package code
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -11,6 +13,17 @@ import (
 // goalCheckDebounce lets a finished turn settle — its last events, a hook, an
 // approval resolving — before the checker looks at the session.
 const goalCheckDebounce = 300 * time.Millisecond
+
+// goalCheckTimeout bounds one evaluation. A gateway that never answers would
+// otherwise hold the loop with the session idle, nothing left to start its next
+// turn, and nothing on screen to say so.
+const goalCheckTimeout = 3 * time.Minute
+
+// goalCheckAttempts is how many unanswered evaluations a check makes before it
+// fails like any other broken check.
+const goalCheckAttempts = 3
+
+var errGoalCheckTimedOut = fmt.Errorf("the goal check got no answer within %s", goalCheckTimeout)
 
 func (ls *liveSession) armGoalCheck() {
 	if !ls.agent.GoalStatus().Active {
@@ -64,7 +77,7 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		ls.agent.setGoalChecking(false)
 		ls.maybeEmitState()
 	}()
-	verdict, err := ls.agent.EvaluateGoal(ls.ctx)
+	verdict, err := ls.evaluateGoal(gen)
 	if err != nil {
 		// A failed check leaves the goal set and simply stops continuing, so a
 		// broken evaluator can never spin the session. The next turn's end arms
@@ -96,10 +109,33 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		ls.emitGoal(progress)
 	default:
 		ls.emitGoal(progress)
-		if !ls.startGoalTurn(gen, verdict.ContinuePrompt) {
-			// The slot went to another turn, whose end arms a fresh check; a client
-			// following the loop must not wait for a turn that is not coming.
+		switch {
+		case ls.startGoalTurn(gen, verdict.ContinuePrompt):
+		case ls.goalCheckArmed(gen):
+			// The slot was taken since the check. A turn that took it arms a fresh
+			// check at its end, superseding this one, but a fork window or a turn
+			// cancelled before it ran arms nothing, so this one waits for the slot.
+			ls.scheduleGoalCheck()
+		default:
+			// A client following the loop must not wait for a turn that is not coming.
 			ls.emitGoal(serverapi.GoalProgress{Turns: verdict.Turns, Outcome: serverapi.GoalOutcomeStopped})
+		}
+	}
+}
+
+// evaluateGoal retries only an evaluation that got no answer, and stops once
+// the check is stranded.
+func (ls *liveSession) evaluateGoal(gen int64) (goalVerdict, error) {
+	for attempt := 1; ; attempt++ {
+		ctx, cancel := context.WithTimeoutCause(ls.ctx, goalCheckTimeout, errGoalCheckTimedOut)
+		verdict, err := ls.agent.EvaluateGoal(ctx)
+		timedOut := errors.Is(context.Cause(ctx), errGoalCheckTimedOut)
+		cancel()
+		if err == nil || !timedOut {
+			return verdict, err
+		}
+		if attempt == goalCheckAttempts || !ls.goalCheckArmed(gen) {
+			return goalVerdict{}, errGoalCheckTimedOut
 		}
 	}
 }
@@ -138,8 +174,6 @@ func (ls *liveSession) startGoalTurn(gen int64, prompt string) bool {
 		return false
 	}
 	if ls.turnActive || ls.forking || len(ls.queued) > 0 {
-		// Busy again since the check: the turn that took the slot ends with its
-		// own arm, so this one is not owed twice.
 		return false
 	}
 	ls.lastActive = time.Now()

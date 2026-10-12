@@ -1676,8 +1676,10 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	ch := ls.beginTurnStream(ctx, text, p.images)
 	if ch == nil {
 		// Cancelled before the agent ran: watchers saw the turn start and need
-		// to see it end, or they show it running for good.
+		// to see it end, or they show it running for good. A goal turn cancelled
+		// this early still owes its loop the check every other turn end arms.
 		ls.emit(serverapi.StreamEvent{Type: "done", TurnId: p.turnId})
+		ls.armGoalCheck()
 		return
 	}
 	for msg := range ch {

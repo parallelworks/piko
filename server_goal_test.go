@@ -1,8 +1,11 @@
 package code
 
 import (
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,12 +19,35 @@ import (
 func newGoalRig(t *testing.T, verdicts ...string) (*clientTestRig, *[]string) {
 	t.Helper()
 	handler, bodies := verdictHandler(verdicts...)
+	return newGoalRigWithHandler(t, handler), bodies
+}
+
+func newGoalRigWithHandler(t *testing.T, handler http.Handler) *clientTestRig {
+	t.Helper()
 	srv := httptest.NewTestServer(t, handler)
 	client := srv.Client()
 	rig := newClientTestRigWithModel(t, srv.URL, parallelworks.WithHTTPClient(client))
 	// Drain final event handlers before removing their session files.
 	t.Cleanup(synctest.Wait)
-	return rig, bodies
+	return rig
+}
+
+// checkerHandler answers like verdictHandler, but first hands each completion
+// check's request to before, which may hold it.
+func checkerHandler(before func(r *http.Request), verdicts ...string) (http.Handler, *[]string) {
+	respond, bodies := verdictResponder(verdicts...)
+	answer := sseHandler(respond)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "completion checker") {
+			before(r)
+			if r.Context().Err() != nil {
+				return
+			}
+		}
+		r.Body = io.NopCloser(strings.NewReader(string(body)))
+		answer(w, r)
+	}), bodies
 }
 
 // awaitGoalSettled waits for the loop to stop running, so a test asserts on a
@@ -415,4 +441,69 @@ func TestDaemonGoalCheckFailureIsNamedOnTheEvent(t *testing.T) {
 func awaitTurnsSettled(t *testing.T, ls *liveSession) {
 	t.Helper()
 	testwait.Within(t, 20*time.Second, "the session to go idle between turns", func() bool { return !ls.goalBusy() })
+}
+
+// A check the gateway never answers must not hold the loop: the session sits
+// idle with the goal active and nothing left to start its next turn.
+func TestDaemonGoalCheckThatNeverAnswersIsRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var held atomic.Bool
+		handler, bodies := checkerHandler(func(r *http.Request) {
+			if held.CompareAndSwap(false, true) {
+				<-r.Context().Done()
+			}
+		},
+			`{"ok": false, "reason": "not yet"}`,
+			`{"ok": true, "reason": "done"}`,
+		)
+		rig := newGoalRigWithHandler(t, handler)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 2*goalCheckTimeout, "the goal loop to settle", func() bool {
+			status := ls.agent.GoalStatus()
+			return !status.Active && !status.Checking && !ls.goalBusy()
+		})
+
+		if checks, continuations := countGoalRequests(*bodies); checks != 2 || continuations != 1 {
+			t.Fatalf("loop made %d answered checks and %d continuation turns, want 2 and 1", checks, continuations)
+		}
+	})
+}
+
+// A check that ends while something else holds the slot cannot count on that
+// something arming the next check: a fork window ends without a turn.
+func TestDaemonGoalCheckThatLosesTheSlotToAForkStillContinues(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var ls *liveSession
+		var forked atomic.Bool
+		handler, bodies := checkerHandler(func(*http.Request) {
+			if forked.CompareAndSwap(false, true) {
+				ls.mu.Lock()
+				ls.forking = true
+				ls.mu.Unlock()
+			}
+		},
+			`{"ok": false, "reason": "not yet"}`,
+			`{"ok": true, "reason": "done"}`,
+		)
+		rig := newGoalRigWithHandler(t, handler)
+		id := rig.newSession(t)
+		ls = rig.server.get(id)
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 20*time.Second, "the first check to report", func() bool { return len(goalEvents(ls)) > 0 })
+		ls.endFork()
+		awaitGoalSettled(t, ls)
+
+		if status := ls.agent.GoalStatus(); status.Active {
+			t.Fatalf("goal left active with nothing armed after the fork: %+v", status)
+		}
+		if checks, _ := countGoalRequests(*bodies); checks != 2 {
+			t.Fatalf("loop made %d checks, want 2", checks)
+		}
+	})
 }
