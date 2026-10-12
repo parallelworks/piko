@@ -705,7 +705,7 @@ func (a *Agent) resumeSubagentBlocking(ctx context.Context, req SubagentRequest)
 	// A follow-up to a child that is mid-task is course correction, not a new
 	// turn: it injects at the child's next model-call boundary and this call
 	// returns immediately, so the sender isn't serialized behind the whole task.
-	if _, delivered := root.directSubagent(child, req.ID, req.Prompt); delivered {
+	if _, delivered := root.directSubagent(child, req.ID, mainAuthoredPrompt(directionFromMainMarker, req)); delivered {
 		return fmt.Sprintf("Subagent %s is mid-task; your message was delivered as course correction at its next step (if its turn finishes first, it leads off the follow-up turn instead). Its result still arrives via the original call (or as a background completion).", req.ID), nil
 	}
 

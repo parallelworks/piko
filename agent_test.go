@@ -3073,6 +3073,36 @@ func TestResumeMidTaskDeliversDirection(t *testing.T) {
 	}
 }
 
+// A person directing a running child is the child's user, so their message carries no main-session marker.
+func TestDirectSubagentReadsAsThePersonsMessage(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	parent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6",
+		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
+	})
+	parent.modelMetadataLoaded = true
+	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-1", Description: "probe", Prompt: "q"}); err != nil {
+		t.Fatal(err)
+	}
+	child := parent.subagents["task-1"]
+	_, release := child.beginTurn()
+	defer release()
+
+	if _, delivered := parent.DirectSubagent("task-1", "skip the vendored code"); !delivered {
+		t.Fatal("the running child did not take the direction")
+	}
+	child.deliverPendingUserNotes(turnEmitter{})
+
+	msgs := child.Messages()
+	if got := contentText(msgs[len(msgs)-1].Content); got != "skip the vendored code" {
+		t.Errorf("child read %q, want the person's message as typed", got)
+	}
+}
+
 func TestSpawnResultIsScannedForInjection(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

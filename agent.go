@@ -3782,10 +3782,9 @@ func (a *Agent) deliverPendingUserNotes(emit turnEmitter) int {
 
 func (a *Agent) deliverUserNotes(notes []userNote, emit turnEmitter) {
 	for _, n := range notes {
-		// A child's direction comes from the main session; the main session's
-		// comes from the person, and reads (and replays) as their message.
+		// The main session's model marks its own direction to a child; a person's reads (and replays) as their message.
 		if a.parentRoot != nil {
-			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: directionFromMainMarker + "\n" + n.text})
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: n.text})
 			a.parentRoot.emitSubagent(AgentStreamEvent{Type: "subagent_user_note", ID: a.taskId, Content: n.text, NoteID: n.id})
 			continue
 		}
