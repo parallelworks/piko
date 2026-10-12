@@ -278,7 +278,7 @@ func TestSlashCommandInfosSkills(t *testing.T) {
 		if byName[name] != 1 {
 			t.Errorf("%s listed %d times, want 1 (built-in only)", name, byName[name])
 		}
-		if strings.Contains(descByName[name], "(skill)") || strings.Contains(descByName[name], "loses") {
+		if descByName[name] != SlashCommands()[name].Description {
 			t.Errorf("reserved name %s should list only the built-in, got %q", name, descByName[name])
 		}
 	}
@@ -288,11 +288,11 @@ func TestSlashCommandInfosSkills(t *testing.T) {
 			if info.Usage != "/deploy <env>" {
 				t.Errorf("deploy usage = %q", info.Usage)
 			}
-			if info.Description != "Deploy it. (skill)" {
+			if info.Description != "Deploy it." {
 				t.Errorf("deploy description = %q", info.Description)
 			}
 		case "shadow":
-			if info.Description != "Skill wins. (skill)" {
+			if info.Description != "Skill wins." {
 				t.Errorf("shadow description = %q, want the skill's", info.Description)
 			}
 		}
@@ -301,20 +301,20 @@ func TestSlashCommandInfosSkills(t *testing.T) {
 
 func TestPaletteMarksShellDeclaringEntries(t *testing.T) {
 	shellSkill := Skill{Name: "s", Description: "Deploys.", Source: SkillSourceProject, Body: "x !`git status`"}
-	if got := skillPaletteDescription(shellSkill); !strings.Contains(got, "runs shell") {
+	if got := skillPaletteDescription(shellSkill); got != "Deploys. (runs shell)" {
 		t.Errorf("shell-declaring skill not marked: %q", got)
 	}
 	grantSkill := Skill{Name: "s", Description: "Deploys.", Source: SkillSourceUser, AllowedTools: []string{"Bash(git status:*)"}}
-	if got := skillPaletteDescription(grantSkill); !strings.Contains(got, "runs shell") {
+	if got := skillPaletteDescription(grantSkill); got != "Deploys. (runs shell)" {
 		t.Errorf("grant-declaring skill not marked: %q", got)
 	}
 	plainSkill := Skill{Name: "s", Description: "Prose only.", Source: SkillSourceUser}
-	if got := skillPaletteDescription(plainSkill); strings.Contains(got, "runs shell") {
+	if got := skillPaletteDescription(plainSkill); got != "Prose only." {
 		t.Errorf("plain skill wrongly marked: %q", got)
 	}
 
 	shellCmd := CustomCommand{Name: "c", Description: "Sets up.", Source: SkillSourceProject, Body: "x !`git status`"}
-	if got := commandPaletteDescription(shellCmd); !strings.Contains(got, "project command, runs shell") {
+	if got := commandPaletteDescription(shellCmd); got != "Sets up. (runs shell)" {
 		t.Errorf("shell-declaring command not marked: %q", got)
 	}
 	plainCmd := CustomCommand{Name: "c", Description: "Prose only.", Source: SkillSourceProject}

@@ -207,6 +207,9 @@ type ForeignMessageMsg struct {
 // since the runner's getters already serve the fresh values.
 type StateRefreshMsg struct{}
 
+// CommandsChangedMsg tells the palette to reload the session's commands from the runner.
+type CommandsChangedMsg struct{}
+
 // PeerDraftMsg mirrors another window's composer as it types; empty Text
 // clears the mirror (the peer submitted or erased the draft).
 type PeerDraftMsg struct{ Text string }

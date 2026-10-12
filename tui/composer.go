@@ -239,6 +239,18 @@ func (c composer) knownCommand(r AgentRunner, name string) (SlashCommandInfo, bo
 	return SlashCommandInfo{}, false
 }
 
+func (c *composer) reloadCommands(r AgentRunner) {
+	c.commands = mergeMCPPromptCommands(r.PaletteCommands(), r.MCPPromptCommands())
+}
+
+// canonicalCommand returns the command a typed name or alias runs.
+func (c composer) canonicalCommand(r AgentRunner, typed string) string {
+	if cmd, ok := c.knownCommand(r, typed); ok {
+		return cmd.Name
+	}
+	return typed
+}
+
 // argumentHint shows until an argument is typed, and again after a trailing space.
 func (c composer) argumentHint(r AgentRunner) (string, bool) {
 	value := c.textarea.Value()

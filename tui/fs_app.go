@@ -290,7 +290,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 		tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return nil
 	case agentStartedMsg, TurnStartedMsg, HistoryChangedMsg, SessionClearedMsg, ForeignMessageMsg, PeerDraftMsg,
-		StateRefreshMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
+		StateRefreshMsg, CommandsChangedMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
 		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg, agentUserNoteMsg,
 		agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
 		SubagentEventMsg:
@@ -963,6 +963,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.composer.commands = mergeMCPPromptCommands(m.composer.commands, m.agent.MCPPromptCommands())
 		return m, nil
 
+	case CommandsChangedMsg:
+		m.composer.reloadCommands(m.agent)
+		return m, nil
+
 	case mcpPromptResultMsg:
 		if !m.host.close(msg.from) {
 			return m, nil
@@ -1022,7 +1026,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.addNotice("Error: "+msg.err.Error(), errorStyle)
 		} else {
-			m.composer.commands = mergeMCPPromptCommands(m.agent.PaletteCommands(), m.agent.MCPPromptCommands())
+			m.composer.reloadCommands(m.agent)
 			m.agent.RecordCommandOutput("skills", msg.args, msg.result)
 			m.addNotice(msg.result, lipgloss.NewStyle())
 		}
@@ -1137,6 +1141,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.moved {
 			m.sessionWorkspace = m.workspace
 		}
+		// A session from another workspace brings that workspace's skills and custom commands.
+		m.composer.reloadCommands(m.agent)
 		// Keep the agent's children: ResumeSession settled the outgoing and rehydrated the resumed.
 		m.resetToRootSession(false)
 		hist := m.agent.ConversationHistory()
@@ -2403,6 +2409,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 	}
 	m.cur().lastSent = text
 	if cmdName, cmdArgs, isSlash := serverapi.SplitSlashInvocation(text); isSlash {
+		cmdName = m.composer.canonicalCommand(m.agent, cmdName)
 		if model, cmd, ok := m.openOverlay(cmdName, cmdArgs); ok {
 			return model, cmd
 		}
@@ -2422,7 +2429,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "auth":
 			return m.handleAuthCommand(cmdArgs)
-		case "remote-control", "rc":
+		case "remote-control":
 			return m.handleRemoteCommand(cmdArgs)
 		case "goal":
 			return m.handleGoalCommand(cmdArgs)

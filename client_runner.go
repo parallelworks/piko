@@ -178,8 +178,12 @@ func (r *ClientRunner) ensureSession() error {
 	r.mu.Lock()
 	r.pendingCreate = nil
 	r.mu.Unlock()
-	_, err = r.attach(detail.Id, false)
-	return err
+	if _, err := r.attach(detail.Id, false); err != nil {
+		return err
+	}
+	// The palette held only the built-ins until the session loaded skills and custom commands.
+	r.sendUI(tui.CommandsChangedMsg{})
+	return nil
 }
 
 // deferredPatch applies a settings change to the pending create request,
@@ -228,6 +232,8 @@ func (r *ClientRunner) attach(id string, move bool) (*serverapi.SessionDetail, e
 	r.mu.Lock()
 	old := r.pump
 	r.sessionId = detail.Id
+	// A session resumed before a model was chosen replaces the one still waiting to be created.
+	r.pendingCreate = nil
 	r.state = *state
 	r.history = detail.History
 	r.palette = nil
@@ -314,8 +320,12 @@ func installToolHeaders(hs map[string]serverapi.ToolHeader) {
 // skills change invalidates it.
 func (r *ClientRunner) cachedPalette() *serverapi.Palette {
 	r.mu.Lock()
-	p := r.palette
+	p, deferred := r.palette, r.pendingCreate != nil
 	r.mu.Unlock()
+	if deferred {
+		// Skills, custom commands and MCP prompts load with the session; the built-ins need none.
+		return &serverapi.Palette{Commands: slashCommandInfos(nil, nil)}
+	}
 	if p != nil {
 		return p
 	}

@@ -1517,6 +1517,69 @@ func TestDeferredRemotePolicyUsesDaemon(t *testing.T) {
 	}
 }
 
+func writeUserCommand(t *testing.T, name, body string) {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".claude", "commands")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name+".md"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func paletteLists(runner *ClientRunner, name string) bool {
+	return slices.ContainsFunc(runner.PaletteCommands(), func(c tui.SlashCommandInfo) bool { return c.Name == name })
+}
+
+// A launch that waits for a model lists the built-ins at once, and the user's
+// own commands once its session has loaded them.
+func TestDeferredLaunchPaletteFillsInWithItsSession(t *testing.T) {
+	rig := newClientTestRig(t)
+	writeUserCommand(t, "deploy", "Deploy the app.")
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
+	t.Cleanup(runner.Close)
+	if !paletteLists(runner, "remote-control") || paletteLists(runner, "deploy") {
+		t.Fatalf("before the session exists, the palette should hold the built-ins only: %v", runner.PaletteCommands())
+	}
+
+	runner.SetModel("o:p/m")
+	told := false
+	for !told {
+		select {
+		case msg := <-runner.UIEvents():
+			_, told = msg.(tui.CommandsChangedMsg)
+		default:
+			t.Fatal("creating the session did not tell the TUI its commands changed")
+		}
+	}
+	if !paletteLists(runner, "deploy") {
+		t.Fatalf("the palette lacks the user's command once the session exists: %v", runner.PaletteCommands())
+	}
+}
+
+func TestResumingBeforeAModelIsChosenDrivesTheResumedSession(t *testing.T) {
+	rig := newClientTestRig(t)
+	writeUserCommand(t, "deploy", "Deploy the app.")
+	id := rig.newSession(t)
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
+	t.Cleanup(runner.Close)
+	if err := runner.ResumeSession(t.Context(), id, false); err != nil {
+		t.Fatal(err)
+	}
+	if !paletteLists(runner, "deploy") {
+		t.Fatalf("the palette lacks the resumed session's command: %v", runner.PaletteCommands())
+	}
+	drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello"))
+	if got := runner.currentSession(); got != id {
+		t.Fatalf("the first prompt went to a new session %s, not the resumed %s", got, id)
+	}
+}
+
 // A window that switches sessions mid-turn lets go of the turn, and the TUI's
 // cancel of it then stops nothing: the session keeps running it.
 func TestSwitchingSessionsLeavesTheOutgoingTurnRunning(t *testing.T) {

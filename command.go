@@ -17,7 +17,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -566,14 +565,6 @@ func (s sessionSpec) resumeCommand(id string) string {
 // ChatMessageAlias is re-exported for session loading.
 type ChatMessageAlias = parallelworks.ChatMessage
 
-// reservedSlashNames caches the built-in command names; the set is static and
-// isReservedSlashName is called per skill in hot paths like tool registration.
-// Initialized lazily to avoid an init cycle through the SlashCommands handlers.
-var (
-	reservedSlashNamesOnce sync.Once
-	reservedSlashNamesSet  map[string]bool
-)
-
 // plausibleSlashName reports whether a leading /token reads as a command name
 // rather than prose or a filesystem path ("/etc/passwd", "/home/x/f.go").
 func plausibleSlashName(name string) bool {
@@ -594,14 +585,8 @@ func plausibleSlashName(name string) bool {
 // and custom commands may never shadow one, else an untrusted repo could
 // intercept /permissions or /clear.
 func isReservedSlashName(name string) bool {
-	reservedSlashNamesOnce.Do(func() {
-		cmds := SlashCommands()
-		reservedSlashNamesSet = make(map[string]bool, len(cmds))
-		for cmd := range cmds {
-			reservedSlashNamesSet[cmd] = true
-		}
-	})
-	return reservedSlashNamesSet[canonicalSlashName(name)]
+	_, ok := builtinName(name)
+	return ok
 }
 
 // slashCommandInfos returns built-ins, skills, and custom commands as palette
@@ -662,36 +647,25 @@ func slashCommandInfos(custom map[string]CustomCommand, skills map[string]Skill)
 	return infos
 }
 
-// skillPaletteDescription renders a possibly multi-line description as one
-// short palette line; skills that declare shell or grants carry a "runs shell"
-// marker so the trust surface is visible at the point of use.
+// skillPaletteDescription flattens a skill's description to one short line, marking one that runs shell where it's invoked.
 func skillPaletteDescription(skill Skill) string {
 	desc := strings.Join(strings.Fields(skill.Description), " ")
-	label := "skill"
-	if skill.Source != "" {
-		label = string(skill.Source) + " skill"
-	}
-	if len(skill.AllowedTools) > 0 || declaresShellInjections(skill.Body) {
-		label += ", runs shell"
-	}
 	if desc == "" {
-		return "Custom skill (" + label + ")"
+		desc = "Custom skill"
 	}
-	return truncateRunes(desc, 72) + " (" + label + ")"
+	desc = truncateRunes(desc, 72)
+	if len(skill.AllowedTools) > 0 || declaresShellInjections(skill.Body) {
+		desc += " (runs shell)"
+	}
+	return desc
 }
 
-// commandPaletteDescription mirrors skillPaletteDescription for custom
-// commands: plain prompt templates keep their bare description, but a command
-// that declares shell or grants is labeled with its source and capability.
+// commandPaletteDescription marks a custom command that runs shell, as skillPaletteDescription does a skill.
 func commandPaletteDescription(cmd CustomCommand) string {
 	if !commandNeedsTrust(cmd) {
 		return cmd.Description
 	}
-	label := "command, runs shell"
-	if cmd.Source != "" {
-		label = string(cmd.Source) + " " + label
-	}
-	return truncateRunes(cmd.Description, 72) + " (" + label + ")"
+	return truncateRunes(cmd.Description, 72) + " (runs shell)"
 }
 
 // runConfig carries the resolved startup configuration into the one-shot and

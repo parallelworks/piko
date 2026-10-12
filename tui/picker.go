@@ -598,13 +598,27 @@ func (p *picker) navKey(key string, count, maxRows int) bool {
 		p.moveUp()
 	case "down", "ctrl+n":
 		p.moveDown()
-	case "pgup", "pgdown":
-		return p.page(key, maxRows)
+	case "pgup":
+		p.cursor = max(p.cursor-p.pageItems(-1, maxRows), 0)
+	case "pgdown":
+		p.cursor = max(min(p.cursor+p.pageItems(1, maxRows), p.count-1), 0)
 	default:
 		return false
 	}
 	p.followCursor(maxRows)
 	return true
+}
+
+// pageItems counts the items from the cursor, going in dir, that fill maxVisible lines, so a page of wrapped rows skips none.
+func (p picker) pageItems(dir, maxVisible int) int {
+	n, lines := 0, 0
+	for i := p.cursor; i >= 0 && i < p.count; i += dir {
+		if lines += p.lineSpan(pickerRow{itemIdx: i}); lines > maxVisible {
+			break
+		}
+		n++
+	}
+	return max(n, 1)
 }
 
 func moreAboveLine(n int) string {

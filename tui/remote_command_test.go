@@ -11,7 +11,7 @@ import (
 // the composer; /rc off closes it again.
 func TestFSRemoteCommand(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", remoteURL: "https://example.parallel.works/agents?session=abc"}
-	m := NewFullscreenModel(Config{Agent: stub})
+	m := NewFullscreenModel(Config{Agent: stub, Commands: aliasedCommands})
 	m = sizedFS(t, m, 100, 40)
 
 	mm, _ := m.submitMessage("/rc")
@@ -49,7 +49,7 @@ func TestFSRemoteCommand(t *testing.T) {
 // about to step away, so /rc must not queue behind the turn in flight.
 func TestFSRemoteCommandRunsDuringATurn(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", remoteURL: "https://example.parallel.works/agents?session=abc"}
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 100, 40)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub, Commands: aliasedCommands}), 100, 40)
 	m.sessions[0].events = make(chan any, 1)
 	m.cur().events = m.sessions[0].events
 	m.cur().beginTurn(func() {})
