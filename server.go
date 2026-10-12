@@ -316,11 +316,6 @@ type liveSession struct {
 	// goalGen invalidates earlier pending goal checks so a cleared, replaced, or
 	// paused goal cannot have the check it armed start a turn for it.
 	goalGen int64
-	// goalRemote is the origin that set the standing goal, which every turn of
-	// its loop runs at. Unlike lastRemote it does not drift: another client
-	// sending a message must not hand a remotely-set goal local authority, and a
-	// locally-set goal keeps the grants its owner meant it to have.
-	goalRemote bool
 	// wakeGen invalidates earlier pending auto-wakes so a burst of background
 	// completions arms one continuation rather than one per result.
 	wakeGen int64
@@ -758,7 +753,6 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		approvals:     map[string]*pendingApproval{},
 		childTurns:    map[string]bool{},
 		lastActive:    time.Now(),
-		goalRemote:    remote,
 		untrustedDefs: untrustedDefs,
 		schedules:     schedules,
 	}
@@ -870,6 +864,8 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	if resumeSession != nil {
 		agent.ResumeLoadedSession(s.ctx, resumeSession, resumeMessages, resumeActivations)
+		// The transcript does not record who set a restored goal; before registration, no other client can have replaced it.
+		agent.setGoalOrigin(remote)
 		// Resuming restores the model recorded in the header, which would silently
 		// undo a model the caller asked for on this request. rebuildSystemPrompt
 		// replaces the message ResumeLoadedSession just wrote; SetSystemPrompt

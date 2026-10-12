@@ -1151,6 +1151,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case goalCommandResultMsg:
 		return m.applyGoalCommandResult(msg)
+	case goalConditionMsg:
+		return m.applyGoalCondition(msg)
 
 	case planCommandResultMsg:
 		return m.applyPlanCommandResult(msg)

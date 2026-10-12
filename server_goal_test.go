@@ -266,17 +266,19 @@ func TestDaemonGoalStatusReadKeepsTheArmedCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		ls.mu.Lock()
-		before := ls.goalGen
-		ls.mu.Unlock()
-		if _, err := ls.goalCommand("", false, ""); err != nil {
-			t.Fatal(err)
-		}
-		ls.mu.Lock()
-		after := ls.goalGen
-		ls.mu.Unlock()
-		if after != before {
-			t.Errorf("reading the status stranded the armed check: goalGen %d -> %d", before, after)
+		for _, args := range []string{"", "edit"} {
+			ls.mu.Lock()
+			before := ls.goalGen
+			ls.mu.Unlock()
+			if _, err := ls.goalCommand(args, false, ""); err != nil {
+				t.Fatal(err)
+			}
+			ls.mu.Lock()
+			after := ls.goalGen
+			ls.mu.Unlock()
+			if after != before {
+				t.Errorf("reading the goal with %q stranded the armed check: goalGen %d -> %d", args, before, after)
+			}
 		}
 	})
 }

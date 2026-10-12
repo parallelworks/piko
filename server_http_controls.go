@@ -276,7 +276,8 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		return &goalOutput{Body: serverapi.GoalResponse{Output: output, Status: ls.agent.GoalStatus()}}, nil
+		condition, _ := ls.agent.GoalCondition()
+		return &goalOutput{Body: serverapi.GoalResponse{Output: output, Status: ls.agent.GoalStatus(), Condition: condition}}, nil
 	})
 
 	// /plan has a route of its own rather than riding /commands because it moves

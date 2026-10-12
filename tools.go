@@ -125,6 +125,7 @@ type ToolRegistryConfig struct {
 	ShellTasks        *shellTaskRegistry
 	Checkpoints       *checkpointStore
 	Schedules         *scheduleManager
+	Goals             goalHost // root-only: the session goal /goal also drives
 }
 
 // NewToolRegistry creates a registry with all built-in tools.
@@ -186,6 +187,11 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 		r.register(&ExitPlanModeTool{engine: cfg.Engine, approve: cfg.ApprovePlan, savePlan: cfg.SavePlan})
 	}
 	r.register(&TodoWriteTool{})
+	if cfg.Goals != nil {
+		r.register(&GetGoalTool{host: cfg.Goals})
+		r.register(&CreateGoalTool{host: cfg.Goals})
+		r.register(&UpdateGoalTool{host: cfg.Goals})
+	}
 	r.register(&WebFetchTool{})
 	if cfg.Schedules != nil && !cronDisabled() {
 		r.register(&CronCreateTool{manager: cfg.Schedules})

@@ -168,6 +168,13 @@ func (s *stubAgent) GoalCommand(args string) (string, error) {
 	}
 }
 
+func (s *stubAgent) GoalCondition() (string, error) {
+	if s.goalState != "active" && s.goalState != "paused" {
+		return "", nil
+	}
+	return s.goalCondition, nil
+}
+
 func (s *stubAgent) GoalStatus() GoalStatus {
 	return GoalStatus{
 		Active:    s.goalState == "active",

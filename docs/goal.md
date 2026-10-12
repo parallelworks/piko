@@ -26,6 +26,29 @@ never off screen.
 A goal does not change permission mode. Goal turns still raise permission prompts unless
 the session runs in `accept-edits` or `bypass-permissions`.
 
+### Asking `pw code` to set the goal
+
+You can also ask in plain words, such as "set a goal to get the cmd/cli tests passing and keep
+going until they do". The model writes the condition itself with the `create_goal` tool, and
+it is the same goal `/goal` sets: the same marker, check and loop, and `/goal`, `/goal edit`,
+`/goal pause` and `/goal clear` all work on it. The model only sets a goal when you ask for
+one, and it cannot replace a goal that is still active or paused; only you can replace or
+clear one. It can read the goal (`get_goal`), and it can pause it (`update_goal`), but only
+when you ask it to stop. It never marks the goal achieved; the check after each turn decides
+that. In a `--prompt` run, a goal the model sets is followed to completion just like
+`/goal` in the prompt.
+
+### Editing a goal
+
+```text
+/goal edit                                   # load the condition into the prompt to rewrite
+/goal edit all tests pass, or stop after 30 turns
+```
+
+An edit rewrites the condition of the standing goal and keeps its timer, turn count and token
+spend. An active goal continues right away under the new condition. A paused goal stays
+paused until you resume it.
+
 ### Writing a condition that holds up
 
 The checker reads the conversation. It cannot run commands or read files, so write the

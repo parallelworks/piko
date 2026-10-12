@@ -437,6 +437,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		ShellTasks:        a.shellTasks,
 		Checkpoints:       a.checkpoints,
 		Schedules:         a.schedules,
+		Goals:             a.goalTools(),
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},
@@ -3270,6 +3271,7 @@ func (a *Agent) rebuildTools() {
 		ShellTasks:        a.shellTasks,
 		Checkpoints:       a.checkpoints,
 		Schedules:         a.schedules,
+		Goals:             a.goalTools(),
 		SpawnSubagent: func(ctx context.Context, req SubagentRequest) (string, bool, error) {
 			return a.runSubagent(ctx, req)
 		},

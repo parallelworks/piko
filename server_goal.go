@@ -129,8 +129,8 @@ func (ls *liveSession) goalBusy() bool {
 
 // startGoalTurn bypasses submit, which would resume a paused goal, and rides in
 // resolve rather than text so the directive is not echoed as something the user
-// typed. It carries the origin that set the goal: inheriting lastRemote would
-// decide this turn's authority by accident.
+// typed. It carries the goal's own origin: inheriting lastRemote would decide
+// this turn's authority by whoever last drove the session.
 func (ls *liveSession) startGoalTurn(gen int64, prompt string) bool {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
@@ -145,7 +145,7 @@ func (ls *liveSession) startGoalTurn(gen int64, prompt string) bool {
 	ls.lastActive = time.Now()
 	ls.startTurnLocked(turnPrompt{
 		resolve: func(context.Context) string { return prompt },
-		remote:  ls.goalRemote,
+		remote:  ls.agent.goalRemote(),
 		turnId:  newTurnId(),
 	})
 	return true
@@ -155,19 +155,21 @@ func (ls *liveSession) startGoalTurn(gen int64, prompt string) bool {
 // a route of its own rather than riding /commands. remote is the origin the whole
 // loop then runs at; client is the window that asked.
 func (ls *liveSession) goalCommand(args string, remote bool, client string) (string, error) {
-	output, prompt, err := ls.agent.setGoal(args)
+	output, prompt, err := ls.agent.setGoalFrom(args, remote)
 	if err != nil {
 		return "", err
 	}
 	// Filed here rather than by the caller: the invocation is the only record of
 	// what started the run, and a client that dies between this reply and its own
 	// follow-up call would leave the session with turns and nothing explaining
-	// them.
-	ls.recordCommandOutput("goal", args, output, client)
+	// them. A bare edit only fetches the condition for the asker to rewrite.
+	if !goalWord(strings.TrimSpace(args), "edit") {
+		ls.recordCommandOutput("goal", args, output, client)
+	}
 	// A replaced, cleared, or paused goal must not have the previous one's check
 	// start a turn for it. A bare read decides nothing, so it must not strand the
 	// check the running loop is waiting on.
-	if strings.TrimSpace(args) != "" {
+	if !goalReadOnly(args) {
 		ls.abandonGoalCheck()
 	}
 	ls.maybeEmitState()
@@ -175,7 +177,6 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 		return output, nil
 	}
 	ls.mu.Lock()
-	ls.goalRemote = remote
 	gen := ls.goalGen
 	ls.mu.Unlock()
 	_ = ls.startGoalTurn(gen, prompt)

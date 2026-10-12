@@ -139,6 +139,7 @@ func (c *childRunner) ValidateSlashPrompt(name, args string) error {
 }
 func (c *childRunner) GoalCommand(args string) (string, error)   { return c.root.GoalCommand(args) }
 func (c *childRunner) GoalStatus() serverapi.GoalStatus          { return c.root.GoalStatus() }
+func (c *childRunner) GoalCondition() (string, error)            { return c.root.GoalCondition() }
 func (c *childRunner) PaletteCommands() []serverapi.SlashCommand { return c.root.PaletteCommands() }
 func (c *childRunner) ResolveSkill(ctx context.Context, name, args string) (string, bool) {
 	return c.root.ResolveSkill(ctx, name, args)

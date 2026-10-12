@@ -343,3 +343,26 @@ func TestFSGoalViewRehydratesTheBlock(t *testing.T) {
 		t.Errorf("second item is not the answer: %#v", items[1])
 	}
 }
+
+// A bare /goal edit loads the standing condition into the input to rewrite,
+// fetched when asked rather than carried on every state snapshot.
+func TestFSGoalEditLoadsTheConditionIntoTheInput(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", goalCondition: "the tests pass", goalState: "paused"}
+	m := goalModel(t, stub)
+
+	m.composer.textarea.SetValue("/goal edit")
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	if cmd == nil {
+		t.Fatal("/goal edit returned no command")
+	}
+	next, _ = m.Update(cmd())
+	m = next.(FSModel)
+
+	if got := m.composer.textarea.Value(); got != "/goal edit the tests pass" {
+		t.Errorf("input = %q, want the condition loaded to rewrite", got)
+	}
+	if len(stub.goalCommands) != 0 {
+		t.Errorf("a bare edit ran /goal %v; it only reads the condition", stub.goalCommands)
+	}
+}

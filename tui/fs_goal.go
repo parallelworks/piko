@@ -18,11 +18,36 @@ type goalCommandResultMsg struct {
 // handleGoalCommand starts no turn: the session owns the loop, whose turns arrive as events.
 func (m FSModel) handleGoalCommand(args string) (tea.Model, tea.Cmd) {
 	agent := m.sessions[0].agent
+	if strings.EqualFold(strings.TrimSpace(args), "edit") {
+		return m, func() tea.Msg {
+			condition, err := agent.GoalCondition()
+			return goalConditionMsg{condition: condition, err: err}
+		}
+	}
 	m.follow = true
 	return m, func() tea.Msg {
 		output, err := agent.GoalCommand(args)
 		return goalCommandResultMsg{args: args, output: output, err: err}
 	}
+}
+
+type goalConditionMsg struct {
+	condition string
+	err       error
+}
+
+// applyGoalCondition loads a bare /goal edit's condition into the input to rewrite.
+func (m FSModel) applyGoalCondition(msg goalConditionMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case msg.err != nil:
+		m.addNotice("Error: "+msg.err.Error(), errorStyle)
+	case msg.condition == "":
+		m.addNotice("No goal set", lipgloss.NewStyle())
+	default:
+		m.composer.setInputCursorAtEnd("/goal edit " + msg.condition)
+	}
+	m.rebuild()
+	return m, nil
 }
 
 // applyGoalCommandResult files the invocation and answer on the root, whichever window typed it.

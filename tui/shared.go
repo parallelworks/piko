@@ -96,6 +96,8 @@ type AgentRunner interface {
 	// on the event feed. GoalStatus backs the marker above the composer.
 	GoalCommand(args string) (string, error)
 	GoalStatus() GoalStatus
+	// GoalCondition reads the unfinished goal's condition for /goal edit, empty with none.
+	GoalCondition() (string, error)
 
 	// Rewind support
 	RewindCheckpoints() []RewindCheckpoint

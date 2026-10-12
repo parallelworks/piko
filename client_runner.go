@@ -688,6 +688,15 @@ func (r *ClientRunner) GoalCommand(args string) (string, error) {
 	return resp.Output, nil
 }
 
+// GoalCondition asks the daemon, which holds the goal, through the /goal route's read-only edit form.
+func (r *ClientRunner) GoalCondition() (string, error) {
+	resp, err := r.conn.goalCommand(r.ctx, r.currentSession(), "edit", r.clientId)
+	if err != nil {
+		return "", err
+	}
+	return resp.Condition, nil
+}
+
 func (r *ClientRunner) GoalStatus() serverapi.GoalStatus {
 	r.mu.Lock()
 	goal, at := r.state.Goal, r.goalAt

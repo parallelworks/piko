@@ -41,10 +41,15 @@ func verdictServer(t *testing.T, verdicts ...string) (*httptest.Server, *[]strin
 }
 
 func verdictHandler(verdicts ...string) (http.Handler, *[]string) {
+	respond, bodies := verdictResponder(verdicts...)
+	return sseHandler(respond), bodies
+}
+
+func verdictResponder(verdicts ...string) (func(body string) (int, string), *[]string) {
 	var mu sync.Mutex
 	var bodies []string
 	next := 0
-	handler := sseHandler(func(body string) (int, string) {
+	respond := func(body string) (int, string) {
 		mu.Lock()
 		defer mu.Unlock()
 		bodies = append(bodies, body)
@@ -63,8 +68,8 @@ func verdictHandler(verdicts ...string) (http.Handler, *[]string) {
 			"choices": []map[string]any{{"delta": map[string]any{"content": content}}},
 		})
 		return http.StatusOK, "data: " + string(payload) + "\n\n" + usage + "data: [DONE]\n\n"
-	})
-	return handler, &bodies
+	}
+	return respond, &bodies
 }
 
 func TestGoalCommandLifecycle(t *testing.T) {

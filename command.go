@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -820,7 +821,7 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 		if err != nil {
 			return err
 		}
-		if !goal.Status.Active {
+		if !goal.Status.Active || goalReadOnly(args) {
 			// Reading or clearing a goal: the text is the whole result.
 			if flagOutputFormat == "json" {
 				printOneShotJSON(id, goal.Output, &serverapi.TurnResult{Model: detail.Model})
@@ -841,10 +842,12 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 	// interruption marker and turn end still land. Interrupting stops the turn
 	// and nothing else, so a loop this run is following is paused out loud —
 	// otherwise the daemon keeps starting turns for it once this process is gone.
+	goal := &goalFollower{}
+	goal.following.Store(goalStanding)
 	interruptOnce := context.AfterFunc(ctx, func() {
 		relayCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		if goalStanding {
+		if goal.following.Load() {
 			_, _ = conn.goalCommand(relayCtx, id, "pause", "")
 		}
 		_ = conn.interrupt(relayCtx, id, "")
@@ -860,22 +863,34 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 		turnId = resp.TurnId
 	}
 
-	done, err := drainOneShot(ctx, conn, ws, id, turnId, goalStanding)
+	done, err := drainOneShot(ctx, conn, ws, id, turnId, goal)
 	if err != nil {
 		return err
 	}
 	return finishOneShot(ctx, conn, id, done)
 }
 
+// goalFollower tracks from state events whether a -p run follows the goal loop, whoever stood the goal up.
+type goalFollower struct {
+	following atomic.Bool
+}
+
+// observe counts a check in flight as standing, since an achieved verdict clears
+// Active before its outcome event. Once interrupted the run follows nothing: like
+// Codex, ctrl+c pauses only the goal standing at that moment.
+func (f *goalFollower) observe(ctx context.Context, status serverapi.GoalStatus) {
+	f.following.Store(ctx.Err() == nil && (status.Active || status.Checking))
+}
+
 // drainOneShot maps the run's turns onto -p output: answer text to stdout,
 // diagnostics to stderr, approvals auto-denied (fail closed — nobody is at this
-// terminal to answer). followGoal keeps it going past the last turn while the
-// session's goal loop asks for another; the daemon starts those turns, so they
-// are adopted as they appear, and an EventGoal outcome rather than silence is
-// what ends the run.
-func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id, turnId string, followGoal bool) (serverapi.StreamEvent, error) {
+// terminal to answer). While the goal stands it keeps going past the last turn;
+// the daemon starts the loop's turns, so they are adopted as they appear, and an
+// EventGoal outcome or the goal no longer standing is what ends the run.
+func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id, turnId string, goal *goalFollower) (serverapi.StreamEvent, error) {
 	var done serverapi.StreamEvent
-	awaitingGoalTurn := followGoal && turnId == ""
+	awaitingGoalTurn := goal.following.Load() && turnId == ""
+	betweenTurns := false
 	for {
 		var ev serverapi.StreamEvent
 		if err := ws.ReadJSON(&ev); err != nil {
@@ -887,8 +902,16 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 		// Ctrl+C relayed an interrupt, which paused the goal session-side: no
 		// further goal event or turn is coming, so stop following and let this
 		// turn's end finish the run.
-		if followGoal && ctx.Err() != nil {
-			followGoal = false
+		if goal.following.Load() && ctx.Err() != nil {
+			goal.following.Store(false)
+		}
+		if ev.Type == serverapi.EventState && ev.State != nil {
+			goal.observe(ctx, ev.State.Goal)
+			// Paused or cleared between turns: no turn is coming to end the run.
+			if betweenTurns && !goal.following.Load() {
+				return done, nil
+			}
+			continue
 		}
 		if ev.Type == serverapi.EventApprovalRequest && ev.Approval != nil {
 			answer := serverapi.ApprovalAnswer{DenyMessage: "non-interactive run"}
@@ -906,7 +929,7 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 			_ = conn.answerApproval(ctx, id, ev.Approval.Id, answer)
 			continue
 		}
-		if ev.Type == serverapi.EventGoal && followGoal {
+		if ev.Type == serverapi.EventGoal && goal.following.Load() {
 			// The loop's own progress is a diagnostic, not the result.
 			if line := goalProgressLine(ev.Goal); line != "" && flagOutputFormat == "text" {
 				fmt.Fprintf(os.Stderr, "\n%s\n", line)
@@ -919,7 +942,7 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 		}
 		// A turn the goal started: adopt it, since nothing here submitted it.
 		if awaitingGoalTurn && ev.TurnId != "" && ev.Id == "" {
-			turnId, awaitingGoalTurn = ev.TurnId, false
+			turnId, awaitingGoalTurn, betweenTurns = ev.TurnId, false, false
 		}
 		// Only the followed turn's root events render; a subagent's own
 		// tool traffic never reached the in-process callbacks either.
@@ -953,9 +976,10 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 			done = ev
 			// A hook that rejected the prompt ends the run; the goal must not turn
 			// that refusal into a loop that keeps re-asking.
-			if !followGoal || (ev.Turn != nil && ev.Turn.BlockedByHook != "") {
+			if !goal.following.Load() || (ev.Turn != nil && ev.Turn.BlockedByHook != "") {
 				return done, nil
 			}
+			betweenTurns = true
 		}
 	}
 }
