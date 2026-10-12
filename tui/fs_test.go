@@ -3072,7 +3072,7 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 	}
 }
 
-// A typed /model <name> isn't an overlay, so it queues mid-turn and applies to the next turn.
+// A typed command the turn doesn't tolerate queues mid-turn and runs after it.
 func TestFSSlashCommandQueuesDuringTurn(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
@@ -3084,15 +3084,15 @@ func TestFSSlashCommandQueuesDuringTurn(t *testing.T) {
 	m = started.(FSModel)
 	requirePhase(t, m, phaseTurn)
 
-	for _, r := range "/model o:p/next" {
+	for _, r := range "/autocompact 200k" {
 		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = u.(FSModel)
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	requirePhase(t, m, phaseTurn)
-	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model o:p/next" {
-		t.Errorf("expected /model o:p/next queued, got %v", m.cur().queued)
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/autocompact 200k" {
+		t.Errorf("expected /autocompact 200k queued, got %v", m.cur().queued)
 	}
 }
 
@@ -3143,7 +3143,7 @@ func TestFSPasteDuringTurn(t *testing.T) {
 
 // A slash command queued mid-turn runs once the turn finishes.
 func TestFSTurnDoneDrainsQueuedSlashCommand(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", slashResult: "Model set to o:p/next"}
+	stub := &stubAgent{mode: "accept-edits", slashResult: "Auto-compact window set to 200k tokens"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 
@@ -3152,19 +3152,19 @@ func TestFSTurnDoneDrainsQueuedSlashCommand(t *testing.T) {
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 
-	for _, r := range "/model o:p/next" {
+	for _, r := range "/autocompact 200k" {
 		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = u.(FSModel)
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/model o:p/next" {
-		t.Fatalf("expected /model o:p/next queued, got %v", m.cur().queued)
+	if len(m.cur().queued) != 1 || m.cur().queued[0] != "/autocompact 200k" {
+		t.Fatalf("expected /autocompact 200k queued, got %v", m.cur().queued)
 	}
 
 	done, _ := m.Update(agentTurnDoneMsg{Content: "done", Iterations: 1})
 	m = done.(FSModel)
 
-	if !transcriptHas(m.cur().items, "Model set to o:p/next") {
+	if !transcriptHas(m.cur().items, "Auto-compact window set to 200k tokens") {
 		t.Error("the queued command did not run when the turn finished")
 	}
 	if len(m.cur().queued) != 0 {
@@ -3227,6 +3227,26 @@ func TestFSRenameRunsDuringTurn(t *testing.T) {
 	requirePhase(t, m, phaseTurn)
 	if transcript := ansi.Strip(m.View().Content); !strings.Contains(transcript, `Session renamed to "fix it"`) {
 		t.Errorf("expected the rename result in the transcript, got:\n%s", transcript)
+	}
+}
+
+// Commands a running turn tolerates run during it instead of queueing behind it.
+func TestFSMidTurnCommandsRunDuringTurn(t *testing.T) {
+	for _, text := range []string{"/model o:p/next", "/effort high", "/allocation research", "/hooks reload", "/permissions", "/usage", "/tasks"} {
+		stub := &stubAgent{mode: "accept-edits"}
+		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+		m = sizedFS(t, m, 80, 24)
+		ch := make(chan any)
+		m.cur().cancelTurn = func() {}
+		started, _ := m.Update(agentStartedMsg{events: ch})
+		m = started.(FSModel)
+
+		m = submitFS(t, m, text)
+
+		if len(m.cur().queued) != 0 {
+			t.Errorf("%s: queued %v, want it run during the turn", text, m.cur().queued)
+		}
+		requirePhase(t, m, phaseTurn)
 	}
 }
 

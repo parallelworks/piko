@@ -2301,6 +2301,20 @@ var readOnlySlashCommands = map[string]bool{
 	"help":    true,
 	"diff":    true,
 	"version": true,
+	"usage":   true,
+	"tasks":   true,
+}
+
+// midTurnSlashCommands change state a running turn tolerates: a label, a model,
+// effort or allocation the daemon holds for the turn boundary, hooks and allow
+// rules it reads afresh at each tool call.
+var midTurnSlashCommands = map[string]bool{
+	"rename":      true,
+	"model":       true,
+	"effort":      true,
+	"allocation":  true,
+	"hooks":       true,
+	"permissions": true,
 }
 
 type skillsCommandResultMsg struct {
@@ -2384,8 +2398,8 @@ func runCompactCommandCmd(ctx context.Context, agent AgentRunner, args, session 
 	}
 }
 
-// runReadOnlyCommand runs inline during a turn, so it only gets commands that never wait on the turn.
-func (m FSModel) runReadOnlyCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd) {
+// runInlineCommand runs during a turn, so it only gets commands that never wait on the turn.
+func (m FSModel) runInlineCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd) {
 	result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 	if err != nil {
 		m.addNotice("Error: "+err.Error(), errorStyle)
@@ -2414,11 +2428,6 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return model, cmd
 		}
 		switch cmdName {
-		case "resume":
-			// Sessions are the root's; a child adopting one would append its transcript to it.
-			root := m.sessions[0].agent
-			m.openSurface(newSessionPickerSurface(root, m.workspace, m.banner, root.Model(), scopeCwd))
-			return m, nil
 		case "rewind":
 			if m.activeID() != rootSessionID {
 				m.addNotice("Rewind is only available from the main session.", errorStyle)
@@ -2533,6 +2542,11 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 	case name == "agents" && args == "":
 		model, cmd := m.openAgentCenter()
 		return model, cmd, true
+	case name == "resume":
+		// Sessions are the root's; a child adopting one would append its transcript to it.
+		root := m.sessions[0].agent
+		m.openSurface(newSessionPickerSurface(root, m.workspace, m.banner, root.Model(), scopeCwd))
+		return m, nil, true
 	case name == "settings":
 		m.openSettings()
 		return m, nil, true

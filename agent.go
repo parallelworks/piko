@@ -73,6 +73,12 @@ type Agent struct {
 	// owner is the platform identity the session was created under; see Owner.
 	ownerMu sync.Mutex
 	owner   string
+	// holdTurnSettings, when set, keeps a model, effort or allocation change for
+	// the turn boundary, reporting false when no turn runs. Only the daemon
+	// installs it: a change landing mid-turn would switch models under the
+	// request in flight.
+	holdTurnSettings func(serverapi.SessionSettingsPatch) bool
+
 	// onTurnPanic, when set, contains a panic in the turn goroutine to this
 	// agent instead of letting it end the process. Only the daemon installs
 	// it: a `pw code` run dying with its own turn is one user's crash, while
@@ -2874,6 +2880,38 @@ func (a *Agent) SetAllocation(allocation string) {
 	a.modelMu.Lock()
 	defer a.modelMu.Unlock()
 	a.allocation = allocation
+}
+
+// applyTurnSettings sets what every request of a turn reads.
+func (a *Agent) applyTurnSettings(p serverapi.SessionSettingsPatch) {
+	if p.Model != nil {
+		a.SetModel(*p.Model)
+		if p.PersistModel {
+			a.SaveModelPreference(*p.Model)
+		}
+	}
+	if p.Effort != nil {
+		a.SetEffort(*p.Effort)
+		if p.PersistEffort {
+			a.SaveEffortPreference(*p.Effort)
+		}
+	}
+	if p.Allocation != nil {
+		a.SetAllocation(*p.Allocation)
+		if p.PersistAllocation {
+			a.SaveAllocationPreference(*p.Allocation)
+		}
+	}
+}
+
+// changeTurnSettings applies a slash command's model, effort or allocation,
+// reporting whether it waits for the running turn to end.
+func (a *Agent) changeTurnSettings(p serverapi.SessionSettingsPatch) (held bool) {
+	if a.holdTurnSettings != nil && a.holdTurnSettings(p) {
+		return true
+	}
+	a.applyTurnSettings(p)
+	return false
 }
 
 // modelSnapshot reads the model/allocation pair safely from hook goroutines.

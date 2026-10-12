@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -119,5 +120,36 @@ func TestHeldOrgModelCountsTheHeldAllocation(t *testing.T) {
 	ls.finishTurn()
 	if got := turnSettingsOf(ls); got.model != "org:p/m" || got.allocation != "research" {
 		t.Fatalf("after the turn = %+v, want the org model on the held allocation", got)
+	}
+}
+
+// /model, /effort and /allocation run mid-turn, so they ride the same hold as
+// the pickers instead of switching models under the request in flight.
+func TestSlashCommandSettingsWaitForTheRunningTurnToEnd(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	before := turnSettingsOf(ls)
+	startTestTurn(ls)
+
+	for _, c := range []struct{ name, args string }{
+		{"model", "o:p/next"},
+		{"effort", "high"},
+		{"allocation", "research"},
+	} {
+		out, err := ls.agent.HandleSlashCommand(t.Context(), c.name, c.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(out, "(from the next turn)") {
+			t.Errorf("/%s %s = %q, want it to say the change waits for the turn", c.name, c.args, out)
+		}
+	}
+	if got := turnSettingsOf(ls); got != before {
+		t.Fatalf("mid-turn commands reached the running turn: %+v, want %+v", got, before)
+	}
+
+	ls.finishTurn()
+	want := turnSettings{model: "o:p/next", effort: "high", allocation: "research"}
+	if got := turnSettingsOf(ls); got != want {
+		t.Fatalf("after the turn = %+v, want %+v", got, want)
 	}
 }

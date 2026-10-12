@@ -275,7 +275,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		p.Effort = &level
 	}
 	if !ls.holdForTurn(p) {
-		ls.applyTurnSettings(p)
+		agent.applyTurnSettings(p)
 	}
 	if p.SubagentModel != nil {
 		agent.SetSubagentModel(*p.SubagentModel)
@@ -299,29 +299,6 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		agent.SetAttribution(ctx, *p.Attribution)
 	}
 	return nil
-}
-
-// applyTurnSettings sets what every request of a turn reads.
-func (ls *liveSession) applyTurnSettings(p serverapi.SessionSettingsPatch) {
-	agent := ls.agent
-	if p.Model != nil {
-		agent.SetModel(*p.Model)
-		if p.PersistModel {
-			agent.SaveModelPreference(*p.Model)
-		}
-	}
-	if p.Effort != nil {
-		agent.SetEffort(*p.Effort)
-		if p.PersistEffort {
-			agent.SaveEffortPreference(*p.Effort)
-		}
-	}
-	if p.Allocation != nil {
-		agent.SetAllocation(*p.Allocation)
-		if p.PersistAllocation {
-			agent.SaveAllocationPreference(*p.Allocation)
-		}
-	}
 }
 
 // holdForTurn keeps p's model, effort and allocation for the next turn boundary while a turn runs.

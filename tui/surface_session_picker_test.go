@@ -970,14 +970,14 @@ func TestSessionInfoTitlePrefersNamesOverPreview(t *testing.T) {
 	}
 }
 
-// /resume typed in main's window mid-turn waits for the turn.
-func TestFSResumeWaitsForTheTurn(t *testing.T) {
+// /resume typed in main's window mid-turn opens the picker at once, as the
+// agent list does: a pick leaves the working session running its turn.
+func TestFSResumeOpensMidTurn(t *testing.T) {
 	m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits"}), "/resume")
-	if owner := m.host.owner(); owner != nil {
-		t.Fatalf("owner = %T mid-turn, want /resume queued", owner)
+	requireSurface[*sessionPickerSurface](t, m)
+	if len(m.cur().queued) != 0 {
+		t.Fatalf("queued = %v, want /resume run, not queued", m.cur().queued)
 	}
-	next, _ := m.Update(agentTurnDoneMsg{Session: rootSessionID, Content: "done", Iterations: 1})
-	requireSurface[*sessionPickerSurface](t, next.(FSModel))
 }
 
 // A pick while main works switches without stopping main's turn: its session
