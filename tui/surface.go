@@ -35,7 +35,7 @@ type settingMsg struct{ text string }
 // identified surfaces come to the front when opened again instead of stacking twice.
 type identified interface{ id() string }
 
-// interrupter surfaces take ctrl+c before the root, which otherwise stops the turn or arms exit.
+// interrupter surfaces take ctrl+c before the root, which otherwise asks about a running turn or arms exit.
 type interrupter interface {
 	interrupt() (surfaceResult, tea.Cmd)
 }

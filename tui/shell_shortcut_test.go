@@ -119,26 +119,6 @@ func TestShellResultStartsTurnOnOutput(t *testing.T) {
 	}
 }
 
-// Interrupting the turn a `!` started hands nothing back to the composer: the
-// prompt sent before the command is not what was stopped.
-func TestInterruptingShellTurnRestoresNothing(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits"}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-	m.cur().lastSent = "refactor the parser"
-	run := m.cur().beginShell("go test ./...", func() {})
-
-	updated, _ := m.Update(shellResultMsg{from: m.cur(), run: run, output: "FAIL\n"})
-	m = updated.(FSModel)
-	requirePhase(t, m, phaseTurn)
-	updated, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	m = updated.(FSModel)
-	requirePhase(t, m, phaseIdle)
-	if got := m.composer.textarea.Value(); got != "" {
-		t.Errorf("interrupt restored %q into the composer, want it left empty", got)
-	}
-}
-
 // Input queued while the command ran leads the turn: the queued message is the
 // prompt and the output sits just before it, one turn instead of two.
 func TestShellResultComposesQueuedInput(t *testing.T) {

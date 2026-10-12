@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -53,7 +52,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if key.Matches(msg, globalKeys.interrupt) {
 		if m.host.shownPrompt() == nil && m.cur().phase() == phaseTurn {
-			return m.interruptTurn()
+			return m.askAboutRunningTurn()
 		}
 		if m.host.shownPrompt() == nil && m.cur().phase() == phaseShell {
 			return m.interruptShell()
@@ -66,9 +65,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.host.shownPrompt() == nil && m.cur().phase() == phaseIdle {
 			// The composer is hidden under a surface, so keep its draft and arm exit.
 			if m.host.owner() == nil && strings.TrimSpace(m.composer.textarea.Value()) != "" {
-				m.composer.textarea.Reset()
-				m.composer.historyIdx = len(m.composer.inputHistory)
-				m.composer.historyDraft = ""
+				m.composer.clearDraft()
 				return m, nil
 			}
 			if !m.exitArmed {
@@ -182,9 +179,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					m.clearArmGen++
 					return m, disarmClearCmd(m.clearArmGen)
 				}
-				m.composer.textarea.Reset()
-				m.composer.historyIdx = len(m.composer.inputHistory)
-				m.composer.historyDraft = ""
+				m.composer.clearDraft()
 				m.clearArmed = false
 				return m, nil
 			}
@@ -501,10 +496,9 @@ func (m *FSModel) stopSession(idx int) {
 		return
 	}
 	m.dropPrompts(func(p prompt) bool { return p.session() == s.id })
-	// Nothing drains a stopped session's queue, so what waited goes back to its draft, before the stop's
-	// batch boundary could hand a steered message to the model.
-	m.returnPending(s)
-	s.endTurn()
+	// Ahead of the stop, whose batch boundary would otherwise hand the model what goes back to the composer.
+	pending := m.takeBackPending(s)
+	unread := s.stopTurn()
 	s.endShell()
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
@@ -517,6 +511,10 @@ func (m *FSModel) stopSession(idx int) {
 	}
 	// Viewed or not: an open streaming item would splice the next reply onto the interrupted one.
 	m.finalizeStreamingFor(s)
+	if unread != nil {
+		m.takeBackPrompt(s, unread)
+	}
+	m.returnToDraft(s, pending)
 	m.rebuild()
 }
 
@@ -787,16 +785,17 @@ func (m FSModel) allocationPicked(name string) (tea.Model, tea.Cmd) {
 		m.returnPendingPrompt()
 		m.addNotice(stillWorking(m.cur()), dimStyle)
 	}
-	prompt, images := m.pendingPrompt, m.pendingImages
+	prompt, images, echo := m.pendingPrompt, m.pendingImages, m.pendingEcho
 	m.pendingPrompt = promptSpec{}
 	m.pendingImages = nil
+	m.pendingEcho = nil
 	if prompt.text == "" {
 		return m.update(settingMsg{text: "Allocation: " + name})
 	}
 	m.addNotice("Allocation: "+name, dimStyle)
-	turnCtx, cancel := context.WithCancel(m.ctx)
 	s := m.cur()
-	s.beginTurn(cancel)
+	s.unread = echo
+	turnCtx := s.beginOwnTurn(m.ctx)
 	m.rebuild()
 	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images, s.id))
 }
@@ -809,6 +808,7 @@ func (m *FSModel) returnPendingPrompt() {
 	}
 	m.pendingPrompt = promptSpec{}
 	m.pendingImages = nil
+	m.pendingEcho = nil
 }
 
 // resumeSelected leaves the destructive reset to resumeSessionResultMsg, once the claim holds.

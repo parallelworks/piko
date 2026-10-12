@@ -27,3 +27,19 @@ func TestSplitSlashInvocation(t *testing.T) {
 		}
 	}
 }
+
+func TestCommandLabelShowsAliasesAfterTheName(t *testing.T) {
+	cases := []struct {
+		cmd  SlashCommand
+		want string
+	}{
+		{SlashCommand{Name: "remote-control", Usage: "/remote-control [on|off|status]", Aliases: []string{"rc"}}, "/remote-control (rc) [on|off|status]"},
+		{SlashCommand{Name: "remote-control", Aliases: []string{"rc"}}, "/remote-control (rc)"},
+		{SlashCommand{Name: "help"}, "/help"},
+	}
+	for _, c := range cases {
+		if got := c.cmd.Label(); got != c.want {
+			t.Errorf("Label() of %s = %q, want %q", c.cmd.Name, got, c.want)
+		}
+	}
+}

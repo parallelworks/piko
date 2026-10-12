@@ -517,6 +517,8 @@ func agentEventMsg(evt any, session string) tea.Msg {
 			return agentNoticeMsg{Content: e.GetContent(), Session: session, Warn: true}
 		case "retract":
 			return agentRetractMsg{Session: session}
+		case serverapi.EventPromptRead:
+			return agentPromptReadMsg{Session: session}
 		case "tool_start":
 			return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), StartLine: e.GetStartLine(), Session: session}
 		case "tool_update":

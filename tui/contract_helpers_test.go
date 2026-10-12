@@ -103,10 +103,10 @@ func requireConfirm(t *testing.T, m FSModel, command string) {
 	}
 }
 
-// requireWorking fails unless the viewed window's own turn runs; a working delegated child offers esc.
+// requireWorking fails unless the viewed window's own turn runs; enter queues behind a working delegated child instead.
 func requireWorking(t *testing.T, m FSModel) {
 	t.Helper()
-	if row := statusRow(m); !strings.HasPrefix(row, "ctrl+c: stop") {
+	if row := statusRow(m); !strings.HasPrefix(row, "esc: stop · enter: steer") {
 		t.Fatalf("status line = %q, want the viewed window's turn running", row)
 	}
 }

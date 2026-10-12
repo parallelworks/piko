@@ -334,7 +334,7 @@ func TestScheduledEarlyTurnExitReleasesPending(t *testing.T) {
 	m.pending["job00001"] = true
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	ls.pumpTurn(ctx, func() {}, turnPrompt{scheduleID: "job00001"})
+	ls.pumpTurn(ctx, func(error) {}, turnPrompt{scheduleID: "job00001"})
 	if m.pending["job00001"] {
 		t.Fatal("early turn exit left schedule pending")
 	}

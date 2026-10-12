@@ -58,6 +58,18 @@ func TestStopRacesASendIntoATurn(t *testing.T) {
 	wg.Wait()
 }
 
+// A TUI that quit mid-turn no longer reads the turn's channel when the runner closes.
+func TestStopReturnsWhileTheRunLoopSendsToAnUnreadTurn(t *testing.T) {
+	p := &eventPump{turns: map[string]*boundTurn{}, donech: make(chan struct{}), cancel: func() {}}
+	turn := newBoundTurn(make(chan any), "")
+	p.turns["turn-1"] = turn
+	go func() {
+		defer close(p.donech)
+		p.deliver("turn-1", turn, serverapi.StreamEvent{Type: "delta", TurnId: "turn-1"})
+	}()
+	p.stop()
+}
+
 func newTestPump(t *testing.T) (*eventPump, *ClientRunner) {
 	t.Helper()
 	r := &ClientRunner{ctx: t.Context(), ui: make(chan any, 16)}

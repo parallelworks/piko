@@ -283,7 +283,7 @@ type liveSession struct {
 	untrustedDefs bool
 
 	mu            sync.Mutex
-	turnCancel    context.CancelFunc
+	turnCancel    context.CancelCauseFunc
 	turnActive    bool
 	turnStartedAt time.Time
 	// turnId names the running turn, so an interrupt aimed at an earlier turn
@@ -1620,7 +1620,7 @@ func (ls *liveSession) rename(name string) error {
 
 func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.lastRemote = p.remote
-	turnCtx, cancel := context.WithCancel(ls.ctx)
+	turnCtx, cancel := context.WithCancelCause(ls.ctx)
 	ls.turnCancel = cancel
 	ls.turnActive = true
 	ls.turnStartedAt = time.Now()
@@ -1638,9 +1638,9 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 // shell, so it must neither hold the session lock nor block a request
 // handler), drains the turn's event channel into the watcher fan-out, bridging
 // in-turn confirm requests, then starts the next queued turn.
-func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelFunc, p turnPrompt) {
+func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseFunc, p turnPrompt) {
 	defer ls.guardSession("the turn pump")
-	defer cancel()
+	defer cancel(nil)
 	if p.scheduleID != "" && ls.schedules != nil {
 		defer ls.schedules.complete(p.scheduleID)
 	}
@@ -2402,14 +2402,17 @@ func (ls *liveSession) interrupt() {
 // interruptTurn is interrupt aimed at one turn. A client relays the end of a
 // turn it watched as an interrupt, and by then a queued turn can be running;
 // naming the turn keeps that relay from stopping the wrong one.
-func (ls *liveSession) interruptTurn(turnId string) {
-	if turnId != "" {
-		ls.mu.Lock()
-		stale := ls.turnId != turnId
-		ls.mu.Unlock()
-		if stale {
-			return
-		}
+func (ls *liveSession) interruptTurn(turnId string, retract bool) {
+	ls.mu.Lock()
+	stale := turnId != "" && ls.turnId != turnId
+	cancel := ls.turnCancel
+	ls.mu.Unlock()
+	if stale {
+		return
+	}
+	// The cause is set first, so the plain cancel that follows leaves it.
+	if retract && cancel != nil {
+		cancel(errPromptRetracted)
 	}
 	ls.interrupt()
 }
@@ -2433,7 +2436,7 @@ func (ls *liveSession) stopWork(all, quiet bool) {
 		}
 	}
 	if cancel != nil {
-		cancel()
+		cancel(nil)
 	}
 	if dropped > 0 {
 		ev := serverapi.StreamEvent{
@@ -2664,7 +2667,7 @@ func (ls *liveSession) claimClose() bool {
 func (ls *liveSession) teardown(reason string) {
 	// Deferred unlock so a panic here leaves the lock released: guardSession's
 	// report goes through emit, which would otherwise block on it forever.
-	var cancel context.CancelFunc
+	var cancel context.CancelCauseFunc
 	var watchers map[chan serverapi.StreamEvent]struct{}
 	func() {
 		ls.mu.Lock()
@@ -2676,7 +2679,7 @@ func (ls *liveSession) teardown(reason string) {
 	}()
 
 	if cancel != nil {
-		cancel()
+		cancel(nil)
 	}
 	// Stops the heartbeat and any scheduled MCP connect retry before the agent is
 	// closed, so a retry cannot start a subprocess onto an agent nobody holds.

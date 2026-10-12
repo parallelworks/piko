@@ -60,6 +60,9 @@ func renderActivity(spinner string, reduceMotion bool, start time.Time, word str
 	if interruptKey != "" {
 		meta = append(meta, interruptKey+" to interrupt")
 	}
+	if len(meta) == 0 {
+		return line
+	}
 	return line + dimStyle.Render("  ("+strings.Join(meta, " · ")+")")
 }
 

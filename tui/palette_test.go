@@ -123,3 +123,13 @@ func TestUsageCommandOnlyAppearsForSupportedModels(t *testing.T) {
 		t.Fatalf("supported model commands = %+v", got)
 	}
 }
+
+func TestPaletteFindsACommandByItsAlias(t *testing.T) {
+	cmds := []SlashCommandInfo{{Name: "remote-control", Aliases: []string{"rc"}}, {Name: "help"}}
+	for _, typed := range []string{"/rc", "/r", "/remote"} {
+		got := filterCommands(cmds, typed)
+		if len(got) != 1 || got[0].Name != "remote-control" {
+			t.Errorf("filterCommands(%q) = %v, want remote-control", typed, got)
+		}
+	}
+}

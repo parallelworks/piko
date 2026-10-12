@@ -20,5 +20,5 @@ Reconnecting in about 1s… (attempt 1/3)
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
-  ⏵⏵ accept edits on (shift+tab to cycle)           ctrl+c: stop · enter: steer
+  ⏵⏵ accept edits on (shift+tab to cycle)              esc: stop · enter: steer
   me:test/model

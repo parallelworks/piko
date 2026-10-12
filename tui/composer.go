@@ -150,6 +150,12 @@ func (c *composer) restoreLastSent(lastSent string) {
 	c.setInputCursorAtEnd(lastSent)
 }
 
+func (c *composer) clearDraft() {
+	c.textarea.Reset()
+	c.historyIdx = len(c.inputHistory)
+	c.historyDraft = ""
+}
+
 func (c *composer) setInputCursorAtEnd(text string) {
 	c.textarea.SetValue(text)
 	_ = c.textarea.View() // primes the viewport content MoveToEnd's scroll clamps against
@@ -215,7 +221,7 @@ func (c *composer) historyNext() bool {
 	return true
 }
 
-// filteredCommands returns the commands whose name prefix-matches the slash command being typed.
+// filteredCommands returns the commands whose name or an alias prefix-matches the slash command being typed.
 func (c composer) filteredCommands(r AgentRunner) []SlashCommandInfo {
 	return slices.DeleteFunc(filterCommands(c.commands, c.textarea.Value()), func(cmd SlashCommandInfo) bool { return commandHidden(r, cmd) })
 }
@@ -226,7 +232,7 @@ func commandHidden(r AgentRunner, cmd SlashCommandInfo) bool {
 
 func (c composer) knownCommand(r AgentRunner, name string) (SlashCommandInfo, bool) {
 	for _, cmd := range c.commands {
-		if cmd.Name == name && !commandHidden(r, cmd) {
+		if (cmd.Name == name || slices.Contains(cmd.Aliases, name)) && !commandHidden(r, cmd) {
 			return cmd, true
 		}
 	}
@@ -247,7 +253,7 @@ func (c composer) argumentHint(r AgentRunner) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	hint := strings.TrimSpace(strings.TrimPrefix(cmd.Usage, "/"+name))
+	hint := strings.TrimSpace(strings.TrimPrefix(cmd.Usage, "/"+cmd.Name))
 	return hint, hint != ""
 }
 

@@ -30,7 +30,12 @@ type agentSession struct {
 	turnWord      string // status word for the current turn, picked once at turn start
 	queued        []string
 	draft         string // composer text typed while this session was viewed
-	lastSent      string // this session's most recent submission, restored on interrupt
+	lastSent      string // this session's most recent submission, restored when its turn fails before a reply
+
+	// takeBack stops a turn this window started as cancelTurn does, and hands its prompt back.
+	takeBack context.CancelFunc
+	// unread is the turn's prompt until the model reads it; a stop until then takes it back.
+	unread *unreadPrompt
 
 	color        string    // agent-type display color for the switcher dot
 	agentType    string    // custom agent type the child runs as; empty for plain Task children
@@ -138,6 +143,14 @@ func (s *agentSession) beginTurn(cancel context.CancelFunc) {
 	s.cancelTurn = cancel
 }
 
+// beginOwnTurn arms a turn this window starts, whose stop can also take its prompt back.
+func (s *agentSession) beginOwnTurn(parent context.Context) context.Context {
+	ctx, cancel := context.WithCancelCause(parent)
+	s.beginTurn(func() { cancel(nil) })
+	s.takeBack = func() { cancel(ErrPromptUnread) }
+	return ctx
+}
+
 func (s *agentSession) openTurn(events <-chan any) {
 	s.events = events
 	s.turnStart = time.Now()
@@ -148,12 +161,30 @@ func (s *agentSession) openTurn(events <-chan any) {
 	s.turnWord = randomActivityWord()
 }
 
+type unreadPrompt struct {
+	item *userItem
+	// typed is what goes back to the input: a steer replaces lastSent, and a peer's prompt has none here.
+	typed string
+}
+
+// stopTurn ends a turn the user stopped and returns a prompt the model hasn't read, which takeBack has the daemon drop too.
+func (s *agentSession) stopTurn() *unreadPrompt {
+	unread := s.unread
+	if unread != nil && s.takeBack != nil {
+		s.takeBack()
+	}
+	s.endTurn()
+	return unread
+}
+
 // endTurn drops the stream too: handlers guard on events, so a stale one lets late events in.
 func (s *agentSession) endTurn() {
 	if s.cancelTurn != nil {
 		s.cancelTurn()
 		s.cancelTurn = nil
 	}
+	s.takeBack = nil
+	s.unread = nil
 	s.events = nil
 	s.turnStart = time.Time{}
 }

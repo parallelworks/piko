@@ -338,10 +338,11 @@ func (s *appServer) registerRoutes(api huma.API) {
 		// "the user wants the goal stopped" paused every goal after its first turn.
 		// Pausing is asked for through /goal.
 		var turnId string
+		var retract bool
 		if input.Body != nil {
-			turnId = input.Body.TurnId
+			turnId, retract = input.Body.TurnId, input.Body.Retract
 		}
-		ls.interruptTurn(turnId)
+		ls.interruptTurn(turnId, retract)
 		return &struct{}{}, nil
 	})
 

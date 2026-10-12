@@ -159,7 +159,7 @@ func TestDaemonGoalSurvivesTheInterruptATurnTeardownRelays(t *testing.T) {
 		// What a finished turn's teardown does: the client's turn context is done, so
 		// relayInterrupt posts to the interrupt route. Through the route, not
 		// ls.interrupt() — the goal semantics that broke this lived in the handler.
-		if err := newDaemonConn(rig.dial).interrupt(t.Context(), id, ""); err != nil {
+		if err := newDaemonConn(rig.dial).interrupt(t.Context(), id, "", false); err != nil {
 			t.Fatal(err)
 		}
 

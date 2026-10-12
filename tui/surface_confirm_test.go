@@ -239,6 +239,7 @@ func TestFSRootInterruptTakesItsInlineChildsPrompts(t *testing.T) {
 	next, _ := m.Update(ConfirmRequestMsg{Command: "a", Agent: "inline", Session: "task-1", Result: inline})
 	next, _ = next.(FSModel).Update(ConfirmRequestMsg{Command: "b", Agent: "bg", Session: "task-2", Result: background})
 	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	if len(inline) != 1 || (<-inline).Allowed {
 		t.Error("the inline child's prompt outlived the interrupt that stopped it")

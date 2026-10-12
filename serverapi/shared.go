@@ -20,5 +20,18 @@ func SplitSlashInvocation(text string) (name, args string, ok bool) {
 	return rest, "", true
 }
 
+// Label is the usage with any aliases after the name: "/remote-control (rc) [on|off|status]".
+func (c SlashCommand) Label() string {
+	usage := c.Usage
+	if usage == "" {
+		usage = "/" + c.Name
+	}
+	if len(c.Aliases) == 0 {
+		return usage
+	}
+	name, args, _ := strings.Cut(usage, " ")
+	return strings.TrimSpace(name + " (" + strings.Join(c.Aliases, ", ") + ") " + args)
+}
+
 // AgentColorNames is ordered for auto-assignment, red last so it keeps its error connotation longest; clients must render every name.
 var AgentColorNames = []string{"blue", "green", "yellow", "purple", "cyan", "orange", "pink", "red"}

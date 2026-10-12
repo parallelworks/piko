@@ -70,10 +70,12 @@ func (t *boundTurn) send(v any) bool {
 	}
 }
 
-// finish closes ch once. quit closes first, so a send blocked on a consumer
-// that stopped reading returns instead of holding mu for good.
+// abandon makes a send blocked on a consumer that stopped reading return.
+func (t *boundTurn) abandon() { t.quitOnce.Do(func() { close(t.quit) }) }
+
+// finish closes ch once. It abandons first, so a blocked send cannot hold mu for good.
 func (t *boundTurn) finish() {
-	t.quitOnce.Do(func() { close(t.quit) })
+	t.abandon()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.closed {
@@ -134,6 +136,13 @@ func newEventPump(r *ClientRunner, id string, after int64, replay []serverapi.Ap
 // stop ends the pump and closes every consumer it feeds.
 func (p *eventPump) stop() {
 	p.cancel()
+	// A TUI that left with a turn still streaming stops reading, and the run
+	// loop would block in send on that turn's full channel and never exit.
+	p.mu.Lock()
+	for _, t := range p.turns {
+		t.abandon()
+	}
+	p.mu.Unlock()
 	<-p.donech
 	p.mu.Lock()
 	p.closed = true
@@ -245,7 +254,7 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 		r.invalidateHistory()
 		// A change this window asked for is already in its transcript; reseeding
 		// over it would duplicate the block and drop the notices only this window
-		// holds (the interrupt line a ctrl+c pause writes).
+		// holds (the interrupt line a goal pause writes).
 		if ev.Client != r.clientId {
 			r.sendUI(tui.HistoryChangedMsg{Session: tui.RootSessionID})
 		}
@@ -333,11 +342,7 @@ func (p *eventPump) routeTurnEvent(ev serverapi.StreamEvent) {
 		p.turns[ev.TurnId] = turn
 		p.mu.Unlock()
 		turnId := ev.TurnId
-		r.sendUI(tui.TurnStartedMsg{
-			Session: tui.RootSessionID,
-			Events:  turn.ch,
-			Cancel:  func() { _ = r.conn.interrupt(r.ctx, r.currentSession(), ev.TurnId) },
-		})
+		r.sendUI(r.watchedTurnStarted(turnId, turn.ch))
 		p.deliver(turnId, turn, ev)
 		return
 	}
@@ -369,11 +374,21 @@ func (p *eventPump) echoForeignMessage(ev serverapi.StreamEvent) {
 	// Message before TurnStartedMsg, so the user block lands above the
 	// activity it started.
 	r.sendUI(tui.ForeignMessageMsg{Session: tui.RootSessionID, Text: ev.Content})
-	r.sendUI(tui.TurnStartedMsg{
-		Session: tui.RootSessionID,
-		Events:  turn.ch,
-		Cancel:  func() { _ = r.conn.interrupt(r.ctx, r.currentSession(), ev.TurnId) },
-	})
+	r.sendUI(r.watchedTurnStarted(ev.TurnId, turn.ch))
+}
+
+// watchedTurnStarted adopts another client's turn; its stop reaches the daemon once, as a take-back or not.
+func (r *ClientRunner) watchedTurnStarted(turnId string, events <-chan any) tui.TurnStartedMsg {
+	var once sync.Once
+	stop := func(retract bool) {
+		once.Do(func() { _ = r.conn.interrupt(r.ctx, r.currentSession(), turnId, retract) })
+	}
+	return tui.TurnStartedMsg{
+		Session:  tui.RootSessionID,
+		Events:   events,
+		Cancel:   func() { stop(false) },
+		TakeBack: func() { stop(true) },
+	}
 }
 
 func (p *eventPump) deliver(turnId string, turn *boundTurn, ev serverapi.StreamEvent) {

@@ -85,6 +85,9 @@ type Agent struct {
 	compactAt     int64    // auto-compaction token threshold (0 = use model context window)
 	maxTurnTokens int64    // per-turn token budget (0 = unlimited)
 
+	// promptRetracted reports the last turn was stopped before it kept its prompt, so it left nothing.
+	promptRetracted bool
+
 	disableTools      bool // set to true if model doesn't support tool calling
 	disableToolsCfg   bool // chat-only mode requested at startup; survives model switches
 	disableSkillShell bool // policy: skip dynamic-context shell placeholders in skills/commands
@@ -1576,6 +1579,14 @@ type turnEmitter struct {
 	// onUserNote reports direction the moment it joins the conversation, so a
 	// watcher that did not send it can place it where the model read it.
 	onUserNote func(userNote)
+	// onPromptRead reports the model has read the turn's prompt, so a stop no longer takes it back.
+	onPromptRead func()
+}
+
+func (e turnEmitter) promptRead() {
+	if e.onPromptRead != nil {
+		e.onPromptRead()
+	}
 }
 
 func (e turnEmitter) notice(s string) {
@@ -1614,8 +1625,13 @@ func withLimitSummaryInstruction(messages []parallelworks.ChatMessage) []paralle
 	return append([]parallelworks.ChatMessage{{Role: "system", Content: limitSummaryInstruction}}, messages...)
 }
 
+// errPromptRetracted stops a turn whose client handed its unread prompt back, so the turn keeps none of it.
+var errPromptRetracted = errors.New("the turn was stopped before the model read its prompt")
+
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter, images []ImageAttachment) (string, error) {
 	defer a.engine.ResetSkillAllowedTools()
+	hasPrompt, promptKept := userPrompt != "" || len(images) > 0, false
+	defer func() { a.promptRetracted = hasPrompt && !promptKept && ctx.Err() != nil }()
 	a.wake() // a resumed hibernated child needs its conversation back first
 	if a.parentRoot != nil {
 		if note, started := a.connectOwnMCP(ctx); started && note != "" {
@@ -1760,6 +1776,13 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		}
 		userMsgSaved = true
 	}
+	read := false
+	markRead := func() {
+		if !read {
+			read = true
+			emit.promptRead()
+		}
+	}
 	acceptUserMessage := func() {
 		if userMsgSaved {
 			return
@@ -1776,11 +1799,31 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		}
 		a.persistUserMessage(userMsg)
 		userMsgSaved = true
+		promptKept = true
+		markRead()
 		if feedback != "" {
 			emit.notice(feedback)
 		}
 	}
 	defer rollbackUnaccepted()
+	// The first output shows the model read the prompt, while a skill's invocation waits for
+	// acceptance. Notices fall back onto onChunk and aren't output.
+	streamEmit := emit
+	if !continuation && !isSkillInvocation {
+		streamEmit.onNotice = emit.notice
+		streamEmit.onChunk = func(chunk string) {
+			markRead()
+			if emit.onChunk != nil {
+				emit.onChunk(chunk)
+			}
+		}
+		streamEmit.onReasoning = func(chunk string) {
+			markRead()
+			if emit.onReasoning != nil {
+				emit.onReasoning(chunk)
+			}
+		}
+	}
 	if a.modelToolCallingMode() == "none" && !a.toolsDisabled() {
 		return "", fmt.Errorf("model %q does not support tool calling; relaunch with --no-tools to use it in chat-only mode, or use /model to pick a different model", a.Model())
 	}
@@ -1841,7 +1884,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		} else {
 			result = collectStreamWithRetry(replyCtx, func() <-chan streamEvent {
 				return startTurnStream(replyCtx, a.currentClient(), requestModel, outgoing, toolDefs, a.Allocation(), effort, a.turnTransport(replyCtx))
-			}, emit, &retryState)
+			}, streamEmit, &retryState)
 			unpark()
 			sentNow = result.Err != nil && errors.Is(context.Cause(replyCtx), errSentNow)
 		}
@@ -1908,7 +1951,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			// Preserve a real context overflow instead of misreporting an image capability error.
 			imageRejected := ctx.Err() == nil && sentImages && (!visionKnown || !visionSupported) && !isContextLengthError(result.Err) && imageTurnRejected(result.Err)
 			if ctx.Err() == nil && isBadRequestError(result.Err) && (!imageRejected || effort != "") {
-				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, emit, &retryState)
+				result = a.retryDowngrades(ctx, result, outgoing, toolDefs, streamEmit, &retryState)
 			}
 			if result.Err != nil && imageRejected && ctx.Err() == nil {
 				emit.notice(imageInputUnsupportedNotice)
@@ -1917,6 +1960,17 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			if result.Err != nil {
 				if ctx.Err() == nil {
 					a.fireStopFailure(result.Err)
+				} else {
+					// A read prompt stays, with the reply so far, unless the window that stopped the turn
+					// had shown no sign of the read and hands the prompt back.
+					if read && !errors.Is(context.Cause(ctx), errPromptRetracted) {
+						acceptUserMessage()
+					}
+					if userMsgSaved && result.Content != "" {
+						partial := parallelworks.ChatMessage{Role: "assistant", Content: result.Content}
+						setReasoningContent(&partial, result.Reasoning)
+						a.appendMessage(partial)
+					}
 				}
 				// The gateway reports an emulation failure only after its corrective
 				// retry also failed, so warn about the model instead of erroring.
@@ -3855,6 +3909,9 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			onUserNote: func(note userNote) {
 				send(AgentStreamEvent{Type: "user_note", Content: note.text, NoteID: note.id})
 			},
+			onPromptRead: func() {
+				send(AgentStreamEvent{Type: serverapi.EventPromptRead})
+			},
 			onReasoning: func(chunk string) {
 				send(AgentStreamEvent{Type: "reasoning", Content: chunk})
 			},
@@ -3914,9 +3971,9 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 		// subagent events out-of-band from here so none are lost in teardown.
 		a.setSubagentEmit(nil)
 		if err != nil {
-			// Record an interruption marker so the next prompt starts fresh.
+			// Record an interruption marker so the next prompt starts fresh; a prompt handed back left nothing to mark.
 			interrupted := ctx.Err() != nil
-			if interrupted {
+			if interrupted && !a.promptRetracted {
 				a.recordInterruption()
 			}
 			send(AgentStreamEvent{Type: "error", Content: err.Error(), Interrupted: interrupted})

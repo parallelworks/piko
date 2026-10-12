@@ -179,9 +179,9 @@ func TestFSGoalInterruptNoticeNamesTheWayBack(t *testing.T) {
 	m.sessions[0].events = make(chan any, 1)
 	m.cur().events = m.sessions[0].events
 
-	next, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = next.(FSModel)
-	if !hasNotice(m.cur().items, "/goal resume") {
+	if !hasNotice(m.cur().items, "goal paused; /goal resume to pick it back up") {
 		t.Error("the interrupt notice does not name the way back")
 	}
 }
@@ -197,8 +197,8 @@ func TestFSGoalInterruptOfAChildSaysNothingAboutTheGoal(t *testing.T) {
 	root.goalState, root.goalCondition = "active", "c"
 	m.cur().beginTurn(func() {})
 
-	next, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-	m = next.(FSModel)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if hasNotice(m.cur().items, "goal paused") {
 		t.Error("interrupting a child claimed to pause the root's goal")
 	}

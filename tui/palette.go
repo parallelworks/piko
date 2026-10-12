@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -48,17 +49,18 @@ func mergeMCPPromptCommands(cmds, prompts []SlashCommandInfo) []SlashCommandInfo
 	return out
 }
 
-// filterCommands returns the commands whose name prefix-matches the partial
-// slash command being typed in value.
+// filterCommands returns the commands whose name or an alias prefix-matches
+// the partial slash command being typed in value.
 func filterCommands(cmds []SlashCommandInfo, value string) []SlashCommandInfo {
 	query, ok := slashQuery(value)
 	if !ok {
 		return nil
 	}
 	q := strings.ToLower(query)
+	matches := func(name string) bool { return strings.HasPrefix(name, q) }
 	out := make([]SlashCommandInfo, 0, len(cmds))
 	for _, c := range cmds {
-		if q == "" || strings.HasPrefix(c.Name, q) {
+		if matches(c.Name) || slices.ContainsFunc(c.Aliases, matches) {
 			out = append(out, c)
 		}
 	}
@@ -70,12 +72,7 @@ func filterCommands(cmds []SlashCommandInfo, value string) []SlashCommandInfo {
 func renderPaletteList(cmds []SlashCommandInfo, p *picker, width int) string {
 	return typeaheadRows(len(cmds), p, maxPaletteRows, width, func(itemIdx int, selected bool) string {
 		c := cmds[itemIdx]
-		// Usage carries the argument hint ("/deploy <env>"); fall back to the name.
-		name := c.Usage
-		if name == "" {
-			name = "/" + c.Name
-		}
 		style := typeaheadStyle(selected, "12")
-		return typeaheadMarker(selected, style) + style.Render(name) + dimStyle.Render("  "+c.Description)
+		return typeaheadMarker(selected, style) + style.Render(c.Label()) + dimStyle.Render("  "+c.Description)
 	})
 }

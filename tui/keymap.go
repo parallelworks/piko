@@ -97,6 +97,15 @@ var modelPickerKeys = modelPickerKeyMap{
 	refresh: key.NewBinding(key.WithKeys("ctrl+r")),
 }
 
+// runningTaskKeyMap holds the ctrl+c prompt's keys on top of the shared picker's.
+type runningTaskKeyMap struct {
+	pick key.Binding
+}
+
+var runningTaskKeys = runningTaskKeyMap{
+	pick: key.NewBinding(key.WithKeys("1", "2", "3")),
+}
+
 // sessionPickerKeyMap holds the resume picker's keys on top of the shared picker's.
 type sessionPickerKeyMap struct {
 	density  key.Binding

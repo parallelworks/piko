@@ -619,17 +619,6 @@ func TestFSSettingPickedMidTurnSaysItWaits(t *testing.T) {
 	}
 }
 
-// ctrl+c under a surface stops the turn behind it and leaves the surface open.
-func TestFSCtrlCUnderASurfaceStopsTheTurnBehindIt(t *testing.T) {
-	m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits"}), "/mcp")
-	m = fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-	requireSurface[*mcpSurface](t, m)
-	requirePhase(t, m, phaseIdle)
-	if m.exitArmed {
-		t.Error("the ctrl+c that stopped the turn also armed exit")
-	}
-}
-
 func typeFS(t *testing.T, m FSModel, text string) FSModel {
 	t.Helper()
 	for _, r := range text {
@@ -646,8 +635,8 @@ func TestFSPaletteWorksMidTurn(t *testing.T) {
 	if footer := footerText(m); !strings.Contains(footer, "/model  pick a model") {
 		t.Fatalf("no palette mid-turn; footer:\n%s", footer)
 	}
-	if line := ansi.Strip(m.activityView()); !strings.Contains(line, "ctrl+c to interrupt") {
-		t.Errorf("activity line = %q, want ctrl+c, since the palette takes esc", line)
+	if line := ansi.Strip(m.activityView()); strings.Contains(line, "to interrupt") {
+		t.Errorf("activity line = %q, want no key: the palette takes esc, and ctrl+c clears what was typed", line)
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	requireSurface[*modelPickerSurface](t, m)

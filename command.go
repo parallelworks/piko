@@ -601,7 +601,7 @@ func isReservedSlashName(name string) bool {
 			reservedSlashNamesSet[cmd] = true
 		}
 	})
-	return reservedSlashNamesSet[name]
+	return reservedSlashNamesSet[canonicalSlashName(name)]
 }
 
 // slashCommandInfos returns built-ins, skills, and custom commands as palette
@@ -624,7 +624,7 @@ func slashCommandInfos(custom map[string]CustomCommand, skills map[string]Skill)
 		if !c.available() {
 			continue
 		}
-		infos = append(infos, serverapi.SlashCommand{Name: c.Name, Usage: c.Usage, Description: c.Description})
+		infos = append(infos, serverapi.SlashCommand{Name: c.Name, Usage: c.Usage, Description: c.Description, Aliases: c.Aliases})
 	}
 
 	skillNames := make([]string, 0, len(skills))
@@ -849,7 +849,7 @@ func runOneShot(ctx context.Context, conn *daemonConn, spec sessionSpec) error {
 		if goal.following.Load() {
 			_, _ = conn.goalCommand(relayCtx, id, "pause", "")
 		}
-		_ = conn.interrupt(relayCtx, id, "")
+		_ = conn.interrupt(relayCtx, id, "", false)
 	})
 	defer interruptOnce()
 
@@ -1146,8 +1146,19 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		}
 	}()
 
-	if _, err := prog.Run(); err != nil {
+	final, err := prog.Run()
+	if err != nil {
 		return err
+	}
+
+	conn := newDaemonConn(dial)
+	stopped := false
+	if fm, ok := final.(tui.FSModel); ok {
+		stopped = fm.ExitStoppedTurn()
+	}
+	if stopped {
+		// The interrupt lands after the TUI quits, and until then the session reads as in use.
+		awaitTurnEnd(context.WithoutCancel(ctx), conn, runner.SessionId())
 	}
 
 	// Exiting only detaches: the session — and any turn still running — stays
@@ -1157,20 +1168,24 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	if createdId != "" {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		discardUnusedSession(cleanupCtx, newDaemonConn(dial), createdId)
+		discardUnusedSession(cleanupCtx, conn, createdId)
 	}
 
 	hintCtx, cancelHint := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancelHint()
-	fmt.Print(exitHint(hintCtx, newDaemonConn(dial), runner.SessionId(), spec))
+	fmt.Print(exitHint(hintCtx, conn, runner.SessionId(), spec, stopped))
 	return nil
 }
 
 // exitHint tells the user how to get back to the session the TUI leaves, and
 // whether its work goes on without them; "" when nothing is left to resume.
-func exitHint(ctx context.Context, conn *daemonConn, id string, spec sessionSpec) string {
+func exitHint(ctx context.Context, conn *daemonConn, id string, spec sessionSpec, stoppedTurn bool) string {
 	if id == "" {
 		return ""
+	}
+	stopped := ""
+	if stoppedTurn {
+		stopped = "Stopped the current turn.\n"
 	}
 	resume := "Resume this conversation:  " + spec.resumeCommand(id) + "\n"
 	detail, err := conn.sessionDetail(ctx, id)
@@ -1179,20 +1194,39 @@ func exitHint(ctx context.Context, conn *daemonConn, id string, spec sessionSpec
 		return ""
 	case err != nil:
 		// A slow link or a down daemon doesn't end the session; only a 404 means it's gone.
-		return "\n" + resume
+		return "\n" + stopped + resume
 	case detail.Status == serverapi.SessionStatusRunning:
-		hint := "\nDisconnected from this session. The agent will continue to work in the background.\n" + resume
-		// Background subagents alone also read as running, and ctrl+c stops only a turn.
+		hint := "Disconnected from this session. The agent will continue to work in the background.\n" + resume
+		// Background subagents alone also read as running, and esc stops only a turn.
+		// A turn still running outlived any stop, so the hint doesn't claim one.
 		if detail.TurnStartedAt != nil {
-			hint += "To stop the current turn, resume it and press ctrl+c.\n"
+			return "\n" + hint + "To stop the current turn, resume it and press esc.\n"
 		}
-		return hint
+		return "\n" + stopped + hint
 	case detail.Status == serverapi.SessionStatusAwaitingApproval:
-		return "\nDisconnected from this session. It's waiting for your approval.\n" + resume
+		return "\n" + stopped + "Disconnected from this session. It's waiting for your approval.\n" + resume
 	case len(detail.History) > 0:
-		return "\n" + resume
+		return "\n" + stopped + resume
 	}
 	return ""
+}
+
+// awaitTurnEnd waits briefly for a turn stopped on the way out, whose interrupt may still be landing.
+func awaitTurnEnd(ctx context.Context, conn *daemonConn, id string) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if d, err := conn.sessionDetail(ctx, id); err != nil || d.TurnStartedAt == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }
 
 // discardUnusedSession deletes a session this launch created and nothing was
@@ -1200,7 +1234,8 @@ func exitHint(ctx context.Context, conn *daemonConn, id string, spec sessionSpec
 // session-side, so a client that submitted nothing may still be quitting a
 // finished run whose records are not user messages.
 func discardUnusedSession(ctx context.Context, conn *daemonConn, id string) {
-	if d, err := conn.sessionDetail(ctx, id); err != nil || len(d.History) > 0 {
+	// A turn records its prompt only after hooks run, so a working session may have no history yet.
+	if d, err := conn.sessionDetail(ctx, id); err != nil || len(d.History) > 0 || d.Status != serverapi.SessionStatusIdle {
 		return
 	}
 	_ = conn.deleteSession(ctx, id)

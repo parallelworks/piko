@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -65,6 +66,11 @@ type agentNoticeMsg struct {
 // agentRetractMsg withdraws the in-flight assistant message: the connection
 // dropped mid-response and the replacement will stream it again from the start.
 type agentRetractMsg struct {
+	Session string
+}
+
+// agentPromptReadMsg reports the model has read the turn's prompt, so a stop now keeps it.
+type agentPromptReadMsg struct {
 	Session string
 }
 
@@ -166,6 +172,9 @@ type agentErrorMsg struct {
 // the activity line can show what the turn is actually waiting on.
 type HookStatusMsg struct{ Text string }
 
+// ErrPromptUnread stops a turn whose window saw no sign the model read the prompt, which goes back to it.
+var ErrPromptUnread = errors.New("the turn was stopped before the model read its prompt")
+
 // TurnStartedMsg announces a turn another client started on a session this
 // TUI watches: the model adopts Events exactly as it does its own turn's
 // channel and streams it live. Cancel asks the daemon to interrupt the turn
@@ -174,6 +183,8 @@ type TurnStartedMsg struct {
 	Session string
 	Events  <-chan any
 	Cancel  func()
+	// TakeBack is Cancel for a stop made before this window saw the model read the prompt.
+	TakeBack func()
 }
 
 // HistoryChangedMsg reports the session's recorded conversation was rewritten

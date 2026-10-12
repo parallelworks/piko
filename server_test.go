@@ -2055,15 +2055,34 @@ func TestInterruptScopedToTurn(t *testing.T) {
 		approvals:  map[string]*pendingApproval{},
 		turnActive: true,
 		turnId:     "tn-now",
-		turnCancel: func() { cancelled = true },
+		turnCancel: func(error) { cancelled = true },
 	}
-	ls.interruptTurn("tn-earlier")
+	ls.interruptTurn("tn-earlier", false)
 	if cancelled {
 		t.Fatal("an interrupt naming an earlier turn must not stop the running one")
 	}
-	ls.interruptTurn("tn-now")
+	ls.interruptTurn("tn-now", false)
 	if !cancelled {
 		t.Fatal("an interrupt naming the running turn must stop it")
+	}
+}
+
+// The turn learns the prompt goes back from its context's cause, so the cause must come first.
+func TestInterruptHandsTheUnreadPromptBack(t *testing.T) {
+	s, _ := newTestServer(t)
+	var causes []error
+	ls := &liveSession{
+		id:         "20240101-000000-8889",
+		server:     s,
+		watchers:   map[chan serverapi.StreamEvent]struct{}{},
+		approvals:  map[string]*pendingApproval{},
+		turnActive: true,
+		turnId:     "tn-now",
+		turnCancel: func(cause error) { causes = append(causes, cause) },
+	}
+	ls.interruptTurn("tn-now", true)
+	if len(causes) == 0 || !errors.Is(causes[0], errPromptRetracted) {
+		t.Fatalf("the turn was stopped with causes %v, want the unread prompt's first", causes)
 	}
 }
 

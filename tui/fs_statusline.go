@@ -18,11 +18,12 @@ func (m FSModel) activityView() string {
 	if s.id == rootSessionID && m.sessions[0].agent.GoalStatus().Checking {
 		word = "Checking the goal"
 	}
-	// Under an overlay only ctrl+c reaches a turn, and nothing reaches a child's delegated task.
+	// Under a surface ctrl+c reaches the turn unless the surface takes it; a typeahead or a child's delegated task shows no key.
 	interruptKey := "esc"
 	if m.overlayOpen() {
 		interruptKey = ""
-		if m.cur().phase() == phaseTurn {
+		owner := m.host.owner()
+		if _, takesCtrlC := owner.(interrupter); owner != nil && !takesCtrlC && m.cur().phase() == phaseTurn {
 			interruptKey = "ctrl+c"
 		}
 	}
@@ -98,16 +99,12 @@ func footerRow(left, right string, width int) string {
 	return left + strings.Repeat(" ", width-lipgloss.Width(left)-rw) + right
 }
 
-// workingHint takes stopKey because a turn stops on ctrl+c and a child's delegated task on esc.
-func (m FSModel) workingHint(stopKey string) string {
+// workingHint takes enter's action because enter steers the main turn in flight but queues behind a child's delegated task.
+func (m FSModel) workingHint(enter string) string {
 	if n := m.cur().pendingCount(); n > 0 {
-		return fmt.Sprintf("%s: stop · %d queued · ↑: edit", stopKey, n)
+		return fmt.Sprintf("esc: stop · %d queued · ↑: edit", n)
 	}
-	// Enter steers the main turn in flight but queues behind a child's delegated task.
-	if stopKey == "ctrl+c" {
-		return stopKey + ": stop · enter: steer"
-	}
-	return stopKey + ": stop · enter: queue a message"
+	return "esc: stop · enter: " + enter
 }
 
 func (m FSModel) statusLine() string {
@@ -190,7 +187,7 @@ func (m FSModel) statusHint() string {
 	}
 	switch m.cur().phase() {
 	case phaseTurn:
-		return m.workingHint("ctrl+c")
+		return m.workingHint("steer")
 	case phaseShell:
 		return "esc: interrupt"
 	}
@@ -200,7 +197,7 @@ func (m FSModel) statusHint() string {
 		return exitArmedHint
 	// ctrl+c arms the exit and a draft owns esc, so only an empty box's esc stops the child.
 	case m.viewedChildWorking() && empty:
-		return m.workingHint("esc")
+		return m.workingHint("queue a message")
 	case empty:
 		return shortcutHint
 	}

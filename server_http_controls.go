@@ -258,7 +258,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseRemoteDrive(remote); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		name := strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/")
+		name := canonicalSlashName(strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/"))
 		switch name {
 		case "clear", "compact", "goal", "plan":
 			return nil, problems.CommandUnavailable.Newf("/%s has its own route; POST /v1/sessions/{id}/%s", name, name)
@@ -611,7 +611,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if child == nil {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
-		name := strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/")
+		name := canonicalSlashName(strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/"))
 		switch name {
 		case "clear", "compact", "goal", "plan":
 			return nil, problems.CommandUnavailable.Newf("/%s is not available on a subagent", name)
@@ -688,7 +688,7 @@ func mutatesStandingGrants(name, args string) bool {
 		return verb == "trust"
 	case "skills":
 		return verb == "trust" || verb == "untrust"
-	case "remote-control", "rc":
+	case "remote-control":
 		return verb != "status"
 	}
 	return false

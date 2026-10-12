@@ -4031,9 +4031,9 @@ func TestFSBackgroundSubagentLifecycle(t *testing.T) {
 	}
 
 	m = beginTurn(t, m, "keep scanning")
-	m = fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	if root.turnCtxs[0].Err() == nil {
-		t.Fatal("ctrl+c did not stop the root turn")
+		t.Fatal("esc did not stop the root turn")
 	}
 	if !s.taskRunning || s.activity == "interrupted" {
 		t.Error("root interrupt wrongly stopped the background child")
@@ -6068,22 +6068,6 @@ func TestFSTurnErrorKeepsOutOfBandConfirmOpen(t *testing.T) {
 	requireIdle(t, m)
 }
 
-// Interrupting a turn restores that session's own last message, not another
-// window's (lastSent is per-session, not composer-global).
-func TestInterruptRestoresOwnSessionsLastSent(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	root := m.session(rootSessionID)
-	root.lastSent = "refactor the parser"
-	root.events = make(chan any)
-
-	u, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
-	m = u.(FSModel)
-	if got := m.composer.textarea.Value(); got != "refactor the parser" {
-		t.Errorf("interrupt restored %q, want the interrupted session's own last message", got)
-	}
-}
-
 // A question surfacing while a permission dialog is up must be deferred, not
 // steal the footer: stealing it orphans the confirm's channel (wedging every
 // later prompt) and, for an in-band confirm, would race a second reader. The
@@ -6251,7 +6235,7 @@ func TestAgentStartedKeepsLiveConfirm(t *testing.T) {
 // Interrupting the root turn takes the question queued behind its prompt with it, unanswered.
 func TestInterruptTakesAQueuedQuestionWithIt(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
-	m = beginTurn(t, m, "refactor the parser")
+	m = readPrompt(t, beginTurn(t, m, "refactor the parser"))
 	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "make deploy", Session: rootSessionID})
 	resp := make(chan AskAnswer, 1)
 	next, _ := m.Update(AskUserRequestMsg{Question: "which?", Response: resp})
@@ -6262,8 +6246,8 @@ func TestInterruptTakesAQueuedQuestionWithIt(t *testing.T) {
 		t.Errorf("the interrupt left a prompt; footer:\n%s", footerText(m))
 	}
 	requireUnanswered(t, resp)
-	if got := m.composer.textarea.Value(); got != "refactor the parser" {
-		t.Errorf("composer = %q, want the interrupted message restored", got)
+	if got := m.composer.textarea.Value(); got != "" {
+		t.Errorf("composer = %q, want it left empty", got)
 	}
 }
 
@@ -6941,8 +6925,9 @@ func TestFSChildInterruptKeepsRootConfirm(t *testing.T) {
 	next, _ = m.Update(ConfirmRequestMsg{Command: "make deploy", Session: rootSessionID, Result: resp})
 	m = next.(FSModel)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !childStopped {
-		t.Fatal("ctrl+c did not interrupt the viewed child's turn")
+		t.Fatal("Cancel task did not interrupt the viewed child's turn")
 	}
 
 	select {

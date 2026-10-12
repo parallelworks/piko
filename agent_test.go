@@ -394,6 +394,177 @@ func TestRunTurnRetainsAcceptedSlashSkillWhenInterruptedDuringTool(t *testing.T)
 	assert.True(t, messageHasSkillActivation(messages[0], activations[0]))
 }
 
+// stopOnRequest serves a stream that sends chunks, then holds the request open until it is stopped.
+func stopOnRequest(t *testing.T, chunks ...string) (*httptest.Server, <-chan struct{}) {
+	t.Helper()
+	arrived, done := make(chan struct{}, 1), make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/openai/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, c := range chunks {
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q}}]}\n\n", c)
+		}
+		w.(http.Flusher).Flush()
+		select {
+		case arrived <- struct{}{}:
+		default:
+		}
+		// A background request, such as the session's naming, is held too; cleanup lets it go.
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(func() {
+		close(done)
+		srv.Close()
+	})
+	return srv, arrived
+}
+
+// sessionLines reads the session file back as "role: text" lines; none when nothing was saved.
+func sessionLines(t *testing.T, id string) []string {
+	t.Helper()
+	_, messages, _, err := LoadSession(id)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	require.NoError(t, err)
+	var lines []string
+	for _, m := range messages {
+		lines = append(lines, m.Role+": "+contentText(m.Content))
+	}
+	return lines
+}
+
+// A resume shows what the stopped turn was asked and what it had said, and the model can pick up from there.
+func TestRunTurnKeepsAnInterruptedPrompt(t *testing.T) {
+	setTestHome(t)
+	srv, _ := stopOnRequest(t, "Once upon")
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true})
+	agent.modelMetadataLoaded = true
+	suppressAutoName(agent)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	events := agent.RunTurnStreaming(ctx, "write a story")
+	for event := range events {
+		if e, ok := event.(AgentStreamEvent); ok && e.Type == "chunk" {
+			cancel()
+		}
+	}
+	assert.Equal(t, []string{"user: write a story", "assistant: Once upon", "assistant: [Request interrupted by the user.]"}, sessionLines(t, agent.sessionId))
+}
+
+// A stop during the retry a rejected effort sets off keeps the read prompt as any stop does.
+func TestRunTurnKeepsAPromptStoppedDuringADowngradeRetry(t *testing.T) {
+	setTestHome(t)
+	done := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if body, _ := io.ReadAll(r.Body); strings.Contains(string(body), "reasoning_effort") {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"message":"reasoning effort is not supported"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Once upon\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+		case <-done:
+		}
+	}))
+	t.Cleanup(func() {
+		close(done)
+		srv.Close()
+	})
+	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "glm-4.6", Effort: "high", SessionId: NewSessionId(), DisableTools: true})
+	agent.modelMetadataLoaded = true
+	suppressAutoName(agent)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	for event := range agent.RunTurnStreaming(ctx, "write a story") {
+		if e, ok := event.(AgentStreamEvent); ok && e.Type == "chunk" && e.Content == "Once upon" {
+			cancel()
+		}
+	}
+	assert.Equal(t, []string{"user: write a story", "assistant: Once upon", "assistant: [Request interrupted by the user.]"}, sessionLines(t, agent.sessionId))
+}
+
+// A prompt stopped before the model read it goes back to whoever sent it, so the turn leaves nothing,
+// no interruption marker either. That also keeps an image a model may still refuse out of every later turn.
+func TestRunTurnLeavesNothingForAPromptStoppedUnread(t *testing.T) {
+	image := ImageAttachment{Placeholder: "[Image #1]", Mime: "image/png", Data: []byte("fakepng")}
+	for name, tc := range map[string]struct {
+		images []ImageAttachment
+		reply  []string
+		cause  error
+	}{
+		"before any reply":            {},
+		"an image before any reply":   {images: []ImageAttachment{image}},
+		"handed back after the reply": {reply: []string{"Once upon"}, cause: errPromptRetracted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setTestHome(t)
+			srv, arrived := stopOnRequest(t, tc.reply...)
+			agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true})
+			agent.modelMetadataLoaded = true
+			suppressAutoName(agent)
+
+			ctx, cancel := context.WithCancelCause(t.Context())
+			events := agent.RunTurnStreaming(ctx, "whats this [Image #1]", tc.images...)
+			<-arrived
+			if len(tc.reply) > 0 {
+				// The reply has to reach the turn first, so the daemon has seen the read the stop overrides.
+				for event := range events {
+					if e, ok := event.(AgentStreamEvent); ok && e.Type == "chunk" {
+						break
+					}
+				}
+			}
+			cancel(tc.cause)
+			for range events {
+			}
+			assert.Empty(t, sessionLines(t, agent.sessionId))
+			assert.False(t, slices.ContainsFunc(agent.Messages(), func(m parallelworks.ChatMessage) bool { return m.Role == "user" }), "the conversation kept the stopped prompt")
+		})
+	}
+}
+
+// Clients learn the read from the turn's stream: at the first output, or once a skill's invocation is accepted.
+func TestRunTurnReportsWhenTheModelReadsThePrompt(t *testing.T) {
+	setTestHome(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	skill := Skill{Name: "deploy", UserInvocable: true, Body: "Deploy", Dir: t.TempDir(), ContentHash: "hash", Source: SkillSourceUser}
+	agent := NewAgent(AgentConfig{
+		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
+		Skills: map[string]Skill{"deploy": skill},
+	})
+	agent.modelMetadataLoaded = true
+	suppressAutoName(agent)
+	invocation, ok := agent.ResolveSkill(t.Context(), skill.Name, "")
+	require.True(t, ok)
+
+	for prompt, want := range map[string][]string{
+		"ship it":  {serverapi.EventPromptRead, "chunk", "done"},
+		invocation: {"chunk", serverapi.EventPromptRead, "done"},
+	} {
+		var got []string
+		for event := range agent.RunTurnStreaming(t.Context(), prompt) {
+			if e, ok := event.(AgentStreamEvent); ok && slices.Contains([]string{serverapi.EventPromptRead, "chunk", "done"}, e.Type) {
+				got = append(got, e.Type)
+			}
+		}
+		assert.Equal(t, want, got, "events for %.20q", prompt)
+	}
+}
+
 func TestProjectSkillRequiresTrustForAllowedTools(t *testing.T) {
 	setTestHome(t)
 	workspace := t.TempDir()

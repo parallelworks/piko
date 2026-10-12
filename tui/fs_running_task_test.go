@@ -1,0 +1,562 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+var ctrlC = tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+
+func quits(msgs []tea.Msg) bool {
+	return slices.ContainsFunc(msgs, func(msg tea.Msg) bool {
+		_, ok := msg.(tea.QuitMsg)
+		return ok
+	})
+}
+
+// askAboutTurn starts a turn and presses ctrl+c over it.
+func askAboutTurn(t *testing.T, stub *stubAgent) FSModel {
+	t.Helper()
+	m := fsKey(t, workingFS(t, stub), ctrlC)
+	requireSurface[*runningTaskSurface](t, m)
+	return m
+}
+
+// choose presses key on the running task prompt and returns what the choice's command produced.
+func choose(t *testing.T, m FSModel, key tea.KeyPressMsg) (FSModel, []tea.Msg) {
+	t.Helper()
+	next, cmd := m.Update(key)
+	return next.(FSModel), collectCmdMsgs(cmd)
+}
+
+// childWindowFS views an idle child while main is in the state setup leaves it.
+func childWindowFS(t *testing.T, cfg Config, setup func(FSModel) FSModel) (FSModel, *stubAgent) {
+	t.Helper()
+	child := &stubAgent{mode: "accept-edits"}
+	cfg.Agent.(*stubAgent).subagentsByID = map[string]AgentRunner{"task-1": child}
+	m := setup(sizedFS(t, NewFullscreenModel(cfg), 100, 30))
+	for _, ev := range []SubagentEventMsg{{Type: "subagent_start", ID: "task-1", Description: "scan"}, {Type: "subagent_end", ID: "task-1", Summary: "done"}} {
+		next, _ := m.Update(ev)
+		m = next.(FSModel)
+	}
+	m.switchSession(len(m.sessions) - 1)
+	return m, child
+}
+
+// readPrompt delivers the daemon's word that the model has read the viewed turn's prompt.
+func readPrompt(t *testing.T, m FSModel) FSModel {
+	t.Helper()
+	next, _ := m.Update(agentPromptReadMsg{Session: m.activeID()})
+	return next.(FSModel)
+}
+
+// stops are the ways a turn is stopped; only the window's own stops can tell the daemon what it showed.
+var stops = map[string]struct {
+	stop  func(*testing.T, FSModel) FSModel
+	local bool
+}{
+	"esc": {func(t *testing.T, m FSModel) FSModel { return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape}) }, true},
+	"Cancel task": {func(t *testing.T, m FSModel) FSModel {
+		return fsKey(t, fsKey(t, m, ctrlC), tea.KeyPressMsg{Code: tea.KeyEnter})
+	}, true},
+	"a stop from another view": {func(t *testing.T, m FSModel) FSModel {
+		next, _ := m.Update(agentErrorMsg{Err: context.Canceled, Session: rootSessionID, Interrupted: true})
+		return next.(FSModel)
+	}, false},
+}
+
+// A prompt the model never read goes back to the input to edit, as in Claude Code, and leaves the transcript.
+func TestAStopBeforeTheModelReadsThePromptHandsItBack(t *testing.T) {
+	for name, tc := range stops {
+		stub := &stubAgent{mode: "accept-edits"}
+		m := tc.stop(t, workingFS(t, stub))
+
+		requirePhase(t, m, phaseIdle)
+		if got := m.composer.textarea.Value(); got != "refactor the parser" {
+			t.Errorf("%s: composer = %q, want the prompt back", name, got)
+		}
+		if transcriptHas(m.cur().items, "refactor the parser") || hasNotice(m.cur().items, "(interrupted)") {
+			t.Errorf("%s: the transcript still shows the stopped prompt:\n%s", name, itemTexts(m, m.cur()))
+		}
+		if handedBack := errors.Is(context.Cause(stub.turnCtxs[0]), ErrPromptUnread); handedBack != tc.local {
+			t.Errorf("%s: told the daemon to hand the prompt back = %v, want %v", name, handedBack, tc.local)
+		}
+	}
+}
+
+// Once the model has read the prompt, a stop keeps it, marks the turn interrupted, and leaves the input alone.
+func TestAStopAfterTheModelReadThePromptKeepsIt(t *testing.T) {
+	for name, tc := range stops {
+		stub := &stubAgent{mode: "accept-edits"}
+		m := tc.stop(t, readPrompt(t, workingFS(t, stub)))
+
+		requirePhase(t, m, phaseIdle)
+		if got := m.composer.textarea.Value(); got != "" {
+			t.Errorf("%s: composer = %q, want it left empty", name, got)
+		}
+		if !transcriptHas(m.cur().items, "refactor the parser") || !hasNotice(m.cur().items, "(interrupted)") {
+			t.Errorf("%s: want the prompt kept and the turn marked interrupted:\n%s", name, itemTexts(m, m.cur()))
+		}
+		if errors.Is(context.Cause(stub.turnCtxs[0]), ErrPromptUnread) {
+			t.Errorf("%s: told the daemon to hand back a prompt the model read", name)
+		}
+	}
+}
+
+// A steer replaces lastSent, but the stop hands back the prompt the model never read, after the steer sent since.
+func TestAStopAfterASteerHandsBackThePromptAfterTheSteer(t *testing.T) {
+	m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits", steerDelivered: true}), "also check the tests")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	if got := m.composer.textarea.Value(); got != "also check the tests\nrefactor the parser" {
+		t.Errorf("composer = %q, want the steer and then the unread prompt back", got)
+	}
+}
+
+// What was typed while the turn ran stays, with the prompt handed back after it.
+func TestAPromptHandedBackKeepsTheDraft(t *testing.T) {
+	m := workingFS(t, &stubAgent{mode: "accept-edits"})
+	m.composer.textarea.SetValue("and the docs")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	if got := m.composer.textarea.Value(); got != "and the docs refactor the parser" {
+		t.Errorf("composer = %q, want the draft then the prompt", got)
+	}
+}
+
+// esc on a child's turn hands its unread prompt back, as a stop on main's does.
+func TestStoppingAChildsTurnHandsBackItsUnreadPrompt(t *testing.T) {
+	m, _ := childWindowFS(t, Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}, func(m FSModel) FSModel { return m })
+	m = fsKey(t, beginTurn(t, m, "check the config"), tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	if got := m.composer.textarea.Value(); got != "check the config" {
+		t.Errorf("composer = %q, want the child's unread prompt back", got)
+	}
+	if transcriptHas(m.cur().items, "check the config") {
+		t.Errorf("the child's transcript still shows the stopped prompt:\n%s", itemTexts(m, m.cur()))
+	}
+}
+
+// A prompt that waited on an allocation becomes the turn's own once the pick starts it.
+func TestAStopAfterAnAllocationPickHandsThePromptBack(t *testing.T) {
+	u, _ := deferredTurnFS(t, &stubAgent{mode: "accept-edits"}, "audit the config loader").Update(prodAllocation)
+	m := fsKey(t, fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter}), tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	if got := m.composer.textarea.Value(); got != "audit the config loader" {
+		t.Errorf("composer = %q, want the unread prompt back", got)
+	}
+	if transcriptHas(m.cur().items, "audit the config loader") {
+		t.Errorf("the stopped prompt stayed:\n%s", itemTexts(m, m.cur()))
+	}
+}
+
+// A dismissed pick runs no turn, so a daemon-started turn after it has no prompt of this window's to take back.
+func TestADismissedAllocationPickLeavesNothingForALaterStop(t *testing.T) {
+	tookBack := false
+	u, _ := deferredTurnFS(t, &stubAgent{mode: "accept-edits"}, "audit the config loader").Update(prodAllocation)
+	m := fsKey(t, u.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape})
+	m.composer.clearDraft()
+	next, _ := m.Update(TurnStartedMsg{Session: rootSessionID, Events: make(chan any), Cancel: func() {}, TakeBack: func() { tookBack = true }})
+	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	if tookBack || m.composer.textarea.Value() != "" {
+		t.Errorf("the stop took a prompt back: through the daemon %v, composer %q", tookBack, m.composer.textarea.Value())
+	}
+	if !transcriptHas(m.cur().items, "audit the config loader") || !hasNotice(m.cur().items, "(interrupted)") {
+		t.Errorf("want the earlier echo kept and the turn marked interrupted:\n%s", itemTexts(m, m.cur()))
+	}
+}
+
+// A turn no prompt started, here a `!` command's, has nothing to hand back, least of all an earlier prompt.
+func TestStoppingATurnWithNoPromptHandsNothingBack(t *testing.T) {
+	m := workingFS(t, &stubAgent{mode: "accept-edits"})
+	next, _ := m.Update(agentTurnDoneMsg{Content: "done", Session: rootSessionID})
+	m = next.(FSModel)
+	run := m.cur().beginShell("go test ./...", func() {})
+	next, cmd := m.Update(shellResultMsg{from: m.cur(), run: run, output: "FAIL\n"})
+	m = deliverStart(t, next.(FSModel), cmd)
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if got := m.composer.textarea.Value(); got != "" {
+		t.Errorf("composer = %q, want it left empty", got)
+	}
+	if !transcriptHas(m.cur().items, "refactor the parser") || !hasNotice(m.cur().items, "(interrupted)") {
+		t.Errorf("want the earlier prompt kept and the turn marked interrupted:\n%s", itemTexts(m, m.cur()))
+	}
+}
+
+// A prompt handed back to a window off screen waits in its draft, so nothing typed is lost.
+func TestAPromptHandedBackOffScreenWaitsInItsDraft(t *testing.T) {
+	m, _ := childWindowFS(t, Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}, func(m FSModel) FSModel {
+		m = readPrompt(t, beginTurn(t, m, "refactor the parser"))
+		m.cur().queued = []string{"also fix the docs"}
+		return m
+	})
+	next, cmd := m.Update(agentTurnDoneMsg{Content: "done", Session: rootSessionID})
+	m = deliverStart(t, next.(FSModel), cmd)
+	next, _ = m.Update(agentErrorMsg{Err: context.Canceled, Session: rootSessionID, Interrupted: true})
+	m = next.(FSModel)
+
+	root := m.session(rootSessionID)
+	if root.draft != "also fix the docs" || transcriptHas(root.items, "also fix the docs") {
+		t.Errorf("main's draft = %q; want the queued message back there and gone from the transcript:\n%s", root.draft, itemTexts(m, root))
+	}
+	if got := m.composer.textarea.Value(); got != "" {
+		t.Errorf("the viewed window's input = %q, want it left alone", got)
+	}
+}
+
+// A peer's prompt the model never read leaves this window's transcript too, and this window's input alone.
+// A stop from here tells the daemon so through the watched turn's take-back.
+func TestAStopTakesAPeersUnreadPromptOutOfTheTranscript(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stop         tea.Msg
+		wantTakeBack bool
+	}{
+		"esc here":                 {tea.KeyPressMsg{Code: tea.KeyEscape}, true},
+		"a stop from another view": {agentErrorMsg{Err: context.Canceled, Session: rootSessionID, Interrupted: true}, false},
+	} {
+		tookBack := false
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+		for _, msg := range []tea.Msg{
+			ForeignMessageMsg{Session: rootSessionID, Text: "audit the repo"},
+			TurnStartedMsg{Session: rootSessionID, Events: make(chan any), Cancel: func() {}, TakeBack: func() { tookBack = true }},
+			tc.stop,
+		} {
+			next, _ := m.Update(msg)
+			m = next.(FSModel)
+		}
+		if transcriptHas(m.cur().items, "audit the repo") {
+			t.Errorf("%s: the peer's unread prompt stayed:\n%s", name, itemTexts(m, m.cur()))
+		}
+		if got := m.composer.textarea.Value(); got != "" {
+			t.Errorf("%s: composer = %q, want it left alone", name, got)
+		}
+		if tookBack != tc.wantTakeBack {
+			t.Errorf("%s: took the prompt back through the daemon = %v, want %v", name, tookBack, tc.wantTakeBack)
+		}
+	}
+}
+
+// A peer's message echoed while this window still holds its own turn starts no turn here, so a stop leaves it.
+func TestAPeersPromptDuringThisWindowsTurnIsNotItsToTakeBack(t *testing.T) {
+	m := workingFS(t, &stubAgent{mode: "accept-edits"})
+	next, _ := m.Update(ForeignMessageMsg{Session: rootSessionID, Text: "audit the repo"})
+	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	if !transcriptHas(m.cur().items, "audit the repo") {
+		t.Errorf("the stop took the peer's message out:\n%s", itemTexts(m, m.cur()))
+	}
+	if got := m.composer.textarea.Value(); got != "refactor the parser" {
+		t.Errorf("composer = %q, want this window's own unread prompt back", got)
+	}
+}
+
+func requireTurnRunning(t *testing.T, stub *stubAgent, m FSModel) {
+	t.Helper()
+	if err := stub.turnCtxs[0].Err(); err != nil {
+		t.Fatalf("the turn stopped: %v", err)
+	}
+	requirePhase(t, m, phaseTurn)
+}
+
+func TestCtrlCDuringATurnAsksWhatHappensToIt(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := askAboutTurn(t, stub)
+
+	requireTurnRunning(t, stub, m)
+	// ctrl+c takes the prompt back, so the activity line must not offer it as the way to stop.
+	if line := ansi.Strip(m.activityView()); strings.Contains(line, "to interrupt") {
+		t.Errorf("activity line = %q, want no key under the prompt", line)
+	}
+	footer := footerText(m)
+	for _, want := range []string{
+		"Task is still running",
+		"Choose what happens to the current task.",
+		"1. Cancel task        Stop the current task and stay in pw code",
+		"2. Run in background  Exit pw code and leave the task running",
+		"3. Exit               Stop the current task and exit pw code",
+	} {
+		if !strings.Contains(footer, want) {
+			t.Errorf("the prompt is missing %q:\n%s", want, footer)
+		}
+	}
+}
+
+func TestCancelTaskStopsTheTurnAndStays(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := fsKey(t, readPrompt(t, workingFS(t, stub)), ctrlC)
+	m, msgs := choose(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if stub.turnCtxs[0].Err() == nil {
+		t.Fatal("Cancel task left the turn running")
+	}
+	if m.quitting || quits(msgs) {
+		t.Fatal("Cancel task left pw code")
+	}
+	requirePhase(t, m, phaseIdle)
+	if m.host.owner() != nil || !m.composer.textarea.Focused() || m.composer.textarea.Value() != "" {
+		t.Errorf("input did not come back as it was: owner %T, composer focused %v, holding %q", m.host.owner(), m.composer.textarea.Focused(), m.composer.textarea.Value())
+	}
+	if !hasNotice(m.cur().items, "(interrupted)") {
+		t.Error("the transcript does not say the turn was interrupted")
+	}
+}
+
+func TestRunInBackgroundLeavesTheTurnRunning(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := fsKey(t, askAboutTurn(t, stub), tea.KeyPressMsg{Code: tea.KeyDown})
+	m, msgs := choose(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	if !m.quitting || !quits(msgs) {
+		t.Fatal("Run in background did not leave")
+	}
+	requireTurnRunning(t, stub, m)
+	if m.ExitStoppedTurn() {
+		t.Error("the exit message would say the turn was stopped")
+	}
+}
+
+func TestExitStopsTheTurnThenLeaves(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m, msgs := choose(t, askAboutTurn(t, stub), tea.KeyPressMsg{Code: '3', Text: "3"})
+
+	if stub.turnCtxs[0].Err() == nil {
+		t.Fatal("Exit left the turn running")
+	}
+	if !m.quitting || !quits(msgs) || !m.ExitStoppedTurn() {
+		t.Fatalf("Exit did not leave saying the turn stopped: quitting %v, stopped %v", m.quitting, m.ExitStoppedTurn())
+	}
+}
+
+// stoppedForExit returns the message the goal's pause ends with.
+func stoppedForExit(t *testing.T, msgs []tea.Msg) stoppedForExitMsg {
+	t.Helper()
+	for _, msg := range msgs {
+		if stopped, ok := msg.(stoppedForExitMsg); ok {
+			return stopped
+		}
+	}
+	t.Fatalf("Exit never left: %v", msgs)
+	return stoppedForExitMsg{}
+}
+
+// A goal left active would start its next turn once pw code is gone.
+func TestExitPausesAnActiveGoal(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c"}
+	m, msgs := choose(t, askAboutTurn(t, stub), tea.KeyPressMsg{Code: '3', Text: "3"})
+
+	if !slices.Equal(stub.goalCommands, []string{"pause"}) {
+		t.Fatalf("goal commands %v; want the pause", stub.goalCommands)
+	}
+	next, cmd := m.Update(stoppedForExit(t, msgs))
+	if m = next.(FSModel); !m.quitting || !quits(collectCmdMsgs(cmd)) || !m.ExitStoppedTurn() {
+		t.Fatalf("Exit did not leave after the pause: quitting %v, stopped %v", m.quitting, m.ExitStoppedTurn())
+	}
+}
+
+// The pause is a round trip, and what lands meanwhile must not send the queue.
+func TestExitSendsNothingQueuedWhileTheGoalPauses(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c"}
+	m := fsKey(t, submitFS(t, workingFS(t, stub), "also fix the docs"), ctrlC)
+	m, msgs := choose(t, m, tea.KeyPressMsg{Code: '2', Text: "2"})
+
+	next, cmd := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	collectCmdMsgs(cmd)
+	next, _ = next.(FSModel).Update(stoppedForExit(t, msgs))
+	if !next.(FSModel).quitting {
+		t.Fatal("Exit did not leave after the pause")
+	}
+	if !slices.Equal(stub.turnPrompts, []string{"refactor the parser"}) {
+		t.Errorf("sent %q, want only the stopped turn's prompt", stub.turnPrompts)
+	}
+}
+
+// Staying, the turn is stopped as by Cancel task, so what waited behind it goes back to the composer.
+func TestExitStaysWhenTheGoalWontPause(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c", goalErr: errors.New("daemon unreachable")}
+	m := fsKey(t, submitFS(t, workingFS(t, stub), "also fix the docs"), ctrlC)
+	m, msgs := choose(t, m, tea.KeyPressMsg{Code: '2', Text: "2"})
+
+	for _, msg := range msgs {
+		next, cmd := m.Update(msg)
+		m = next.(FSModel)
+		collectCmdMsgs(cmd)
+	}
+	if m.quitting || m.host.owner() != nil || !m.composer.textarea.Focused() {
+		t.Fatalf("quitting %v, owner %T, composer focused %v; want to stay at the composer", m.quitting, m.host.owner(), m.composer.textarea.Focused())
+	}
+	if !transcriptHas(m.cur().items, "Could not pause the goal: daemon unreachable") {
+		t.Error("the transcript does not say the goal is still active")
+	}
+	if !slices.Equal(stub.turnPrompts, []string{"refactor the parser"}) {
+		t.Errorf("sent %q, want only the stopped turn's prompt", stub.turnPrompts)
+	}
+	if got := m.composer.textarea.Value(); got != "also fix the docs\nrefactor the parser" {
+		t.Errorf("composer = %q, want the queued message and the unread prompt back", got)
+	}
+}
+
+func TestCtrlCDuringATurnClearsADraftFirst(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := workingFS(t, stub)
+	m.composer.textarea.SetValue("also update the changelog")
+
+	m = fsKey(t, m, ctrlC)
+	if m.composer.textarea.Value() != "" || m.host.owner() != nil {
+		t.Fatalf("draft %q, owner %T; want the draft cleared and no prompt", m.composer.textarea.Value(), m.host.owner())
+	}
+	requireTurnRunning(t, stub, m)
+	requireSurface[*runningTaskSurface](t, fsKey(t, m, ctrlC))
+}
+
+func TestLeavingLosesWorkOnlyThisProcessHolds(t *testing.T) {
+	for name, c := range map[string]struct {
+		hold func(m *FSModel, child *agentSession)
+		want bool
+	}{
+		"nothing":                         {func(*FSModel, *agentSession) {}, false},
+		"a queued message":                {func(_ *FSModel, s *agentSession) { s.queued = []string{"also fix the docs"} }, true},
+		"a running ! command":             {func(_ *FSModel, s *agentSession) { s.beginShell("make test", func() {}) }, true},
+		"a compaction":                    {func(_ *FSModel, s *agentSession) { s.compaction = &compactItem{} }, true},
+		"a prompt waiting on allocations": {func(m *FSModel, _ *agentSession) { m.pendingPrompt = promptSpec{text: "deploy it"} }, true},
+	} {
+		m, _ := childWindowFS(t, Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}, func(m FSModel) FSModel { return m })
+		c.hold(&m, m.sessions[len(m.sessions)-1])
+		if got := m.leavingLosesWork(); got != c.want {
+			t.Errorf("%s in a child window: leavingLosesWork = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+func TestRunInBackgroundIsNotOfferedWhenLeavingLosesWork(t *testing.T) {
+	m := fsKey(t, submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits"}), "/compact"), ctrlC)
+
+	footer := footerText(m)
+	if strings.Contains(footer, "Run in background") || !strings.Contains(footer, "2. Exit") {
+		t.Fatalf("the prompt offers to leave the queue behind:\n%s", footer)
+	}
+	if m = fsKey(t, m, tea.KeyPressMsg{Code: '3', Text: "3"}); m.host.owner() == nil {
+		t.Fatal("3 chose an option the prompt doesn't have")
+	}
+}
+
+// What waited behind the turn would run with nobody there.
+func TestExitSendsNothingQueued(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := fsKey(t, submitFS(t, workingFS(t, stub), "also fix the docs"), ctrlC)
+
+	m, msgs := choose(t, m, tea.KeyPressMsg{Code: '2', Text: "2"})
+	if !m.quitting || !quits(msgs) {
+		t.Fatalf("Exit never left: %v", msgs)
+	}
+	next, cmd := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
+	collectCmdMsgs(cmd)
+	if !slices.Equal(stub.turnPrompts, []string{"refactor the parser"}) {
+		t.Errorf("sent %q, want only the stopped turn's prompt", stub.turnPrompts)
+	}
+	requirePhase(t, next.(FSModel), phaseIdle)
+}
+
+// The exit message speaks for main, which keeps working when a child's turn is the one stopped.
+func TestExitFromAChildWindowLeavesMainToTheExitMessage(t *testing.T) {
+	m, child := childWindowFS(t, Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}, func(m FSModel) FSModel { return m })
+	m = fsKey(t, beginTurn(t, m, "check the config"), ctrlC)
+
+	m, msgs := choose(t, m, tea.KeyPressMsg{Code: '3', Text: "3"})
+	if child.turnCtxs[0].Err() == nil {
+		t.Fatal("Exit left the child's turn running")
+	}
+	if !m.quitting || !quits(msgs) {
+		t.Fatalf("Exit never left: %v", msgs)
+	}
+	if m.ExitStoppedTurn() {
+		t.Error("the exit message would say main's turn was stopped")
+	}
+}
+
+func TestTheRunningTaskPromptClosesWithoutStopping(t *testing.T) {
+	for name, k := range map[string]tea.KeyPressMsg{"esc": {Code: tea.KeyEscape}, "ctrl+c": ctrlC} {
+		stub := &stubAgent{mode: "accept-edits"}
+		m, msgs := choose(t, askAboutTurn(t, stub), k)
+
+		if m.host.owner() != nil || m.quitting || quits(msgs) {
+			t.Errorf("%s: owner %T, quitting %v; want the prompt closed", name, m.host.owner(), m.quitting)
+		}
+		requireTurnRunning(t, stub, m)
+	}
+}
+
+func TestCancelTaskAfterTheTurnEndedStopsNothing(t *testing.T) {
+	m := askAboutTurn(t, &stubAgent{mode: "accept-edits"})
+	next, _ := m.Update(agentTurnDoneMsg{Content: "done", Session: rootSessionID})
+
+	m, _ = choose(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter})
+	if hasNotice(m.cur().items, "(interrupted)") {
+		t.Error("a finished turn was reported interrupted")
+	}
+	if m.host.owner() != nil || !m.composer.textarea.Focused() {
+		t.Errorf("input did not come back: owner %T, composer focused %v", m.host.owner(), m.composer.textarea.Focused())
+	}
+}
+
+func TestExitAfterTheTurnEndedJustLeaves(t *testing.T) {
+	m := askAboutTurn(t, &stubAgent{mode: "accept-edits"})
+	next, _ := m.Update(agentTurnDoneMsg{Content: "done", Session: rootSessionID})
+
+	m, msgs := choose(t, next.(FSModel), tea.KeyPressMsg{Code: '3', Text: "3"})
+	if !m.quitting || !quits(msgs) || m.ExitStoppedTurn() {
+		t.Fatalf("quitting %v, stopped %v; want a plain exit", m.quitting, m.ExitStoppedTurn())
+	}
+}
+
+// A goal checked between turns would start the next one once pw code is gone.
+func TestExitAfterTheTurnEndedPausesAnActiveGoal(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c"}
+	next, _ := askAboutTurn(t, stub).Update(agentTurnDoneMsg{Content: "done", Session: rootSessionID})
+
+	m, msgs := choose(t, next.(FSModel), tea.KeyPressMsg{Code: '3', Text: "3"})
+	if !slices.Equal(stub.goalCommands, []string{"pause"}) {
+		t.Fatalf("goal commands %v; want the pause", stub.goalCommands)
+	}
+	next, cmd := m.Update(stoppedForExit(t, msgs))
+	if m = next.(FSModel); !m.quitting || !quits(collectCmdMsgs(cmd)) || m.ExitStoppedTurn() {
+		t.Fatalf("quitting %v, stopped %v; want an exit that stopped no turn", m.quitting, m.ExitStoppedTurn())
+	}
+}
+
+func TestRunInBackgroundLeavesAWaitingApprovalUnanswered(t *testing.T) {
+	m := askAboutTurn(t, &stubAgent{mode: "accept-edits"})
+	ch := make(chan ConfirmResult, 1)
+	next, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Session: rootSessionID, Result: ch})
+
+	m, msgs := choose(t, next.(FSModel), tea.KeyPressMsg{Code: '2', Text: "2"})
+	if !m.quitting || !quits(msgs) {
+		t.Fatal("Run in background did not leave")
+	}
+	select {
+	case r := <-ch:
+		t.Fatalf("leaving answered the waiting approval: %+v", r)
+	default:
+	}
+}
+
+// Under a surface, ctrl+c is the only key that reaches the turn, and the surface stays.
+func TestCtrlCUnderASurfaceAsksOverIt(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := fsKey(t, submitFS(t, workingFS(t, stub), "/mcp"), ctrlC)
+	requireSurface[*runningTaskSurface](t, m)
+
+	m, _ = choose(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	requireSurface[*mcpSurface](t, m)
+	requirePhase(t, m, phaseIdle)
+	if m.exitArmed {
+		t.Error("the ctrl+c that stopped the turn also armed exit")
+	}
+}

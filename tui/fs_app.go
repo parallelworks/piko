@@ -77,6 +77,8 @@ type FSModel struct {
 
 	pendingPrompt promptSpec
 	pendingImages []ImageAttachment
+	// pendingEcho becomes the turn's unread prompt only once a pick starts the turn.
+	pendingEcho *unreadPrompt
 
 	searching     bool
 	searchQuery   string
@@ -115,6 +117,9 @@ type FSModel struct {
 	clearArmGen int
 	// sendNowArmed: ctrl+x came first, so ctrl+s sends now.
 	sendNowArmed bool
+
+	// exitStoppedTurn records that the user left by stopping main's turn, which the exit message says.
+	exitStoppedTurn bool
 
 	// idleEvictGen voids an eviction once work resumes; idleEvictArmed stops a re-arm per message.
 	idleEvictGen     int
@@ -213,6 +218,9 @@ func NewFullscreenModel(cfg Config) FSModel {
 	}
 	return m
 }
+
+// ExitStoppedTurn reports whether the user left by stopping main's turn.
+func (m FSModel) ExitStoppedTurn() bool { return m.exitStoppedTurn }
 
 func (m FSModel) Init() tea.Cmd {
 	cmds := []tea.Cmd{fetchUsernameCmd(m.ctx, m.agent), m.startup, tea.RequestBackgroundColor}
@@ -566,10 +574,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.Cancel != nil {
 			s.beginTurn(context.CancelFunc(msg.Cancel))
+			s.takeBack = msg.TakeBack
 		}
 		s.openTurn(msg.Events)
-		// This window typed nothing that started the turn, so an error or interrupt
-		// must not hand back its own earlier, already-answered message.
+		// This window typed nothing that started the turn, so an error must not hand
+		// back its own earlier, already-answered message.
 		s.lastSent = ""
 		if m.isActive(msg.Session) {
 			m.repaintedThisTurn = false
@@ -603,7 +612,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		root := m.sessions[0]
-		root.items = append(root.items, &userItem{text: msg.Text, who: m.agent.Username()})
+		prompt := &userItem{text: msg.Text, who: m.agent.Username()}
+		root.items = append(root.items, prompt)
+		// While this window holds its own turn it won't adopt the peer's, so this isn't its turn's prompt.
+		if root.events == nil && root.cancelTurn == nil {
+			root.unread = &unreadPrompt{item: prompt}
+		}
 		// A peer sent the shared draft; empty ours too, or it sits here ready to send twice.
 		m.peerDraft, m.peerDraftPending = "", false
 		if strings.TrimSpace(m.composer.textarea.Value()) == msg.Text {
@@ -668,6 +682,14 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.isActive(msg.Session) {
 			m.rebuild()
 		}
+		return m, readNextAgentEvent(s.events, msg.Session)
+
+	case agentPromptReadMsg:
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
+			return m, nil
+		}
+		s.unread = nil
 		return m, readNextAgentEvent(s.events, msg.Session)
 
 	case agentNoticeMsg:
@@ -869,13 +891,18 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil || s.events == nil {
 			return m, nil
 		}
+		unread := s.unread
 		m.finalizeStreamingFor(s)
 		s.endTurn()
 		if msg.Interrupted {
 			// Stopped elsewhere: a window that stops a turn ends it itself.
 			s.activity = "idle"
 			s.interruptTool()
-			m.addNoticeTo(s, "  (interrupted)", dimStyle)
+			if unread != nil {
+				m.takeBackPrompt(s, unread)
+			} else {
+				m.addNoticeTo(s, "  (interrupted)", dimStyle)
+			}
 		} else {
 			s.activity = "error"
 			s.failed = true
@@ -885,7 +912,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.isActive(msg.Session) {
 			return m, nil
 		}
-		if !returned && failedBeforeReply(s) {
+		if !returned && !msg.Interrupted && failedBeforeReply(s) {
 			m.composer.restoreLastSent(s.lastSent)
 		}
 		m.rebuild()
@@ -972,6 +999,21 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		model, cmd := m.drainQueue(nil)
 		return model, tea.Batch(clearStrayWrites(), cmd)
+
+	case runningTaskMsg:
+		return m.answerRunningTask(msg.choice)
+
+	case stoppedForExitMsg:
+		m.host.close(msg.from)
+		if msg.pauseFailed != nil {
+			// Staying, the stop stands as Cancel task's does, so what waited behind the turn goes ahead.
+			next, noticeCmd := m.update(msg.pauseFailed)
+			model, cmd := next.(FSModel).nextConfirm()
+			return model, tea.Batch(noticeCmd, cmd)
+		}
+		m.quitting = true
+		m.exitStoppedTurn = msg.main
+		return m, tea.Quit
 
 	case skillsCommandResultMsg:
 		if !m.host.close(msg.from) {
@@ -1388,10 +1430,11 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 			}
 			prompt = resolved
 		}
-		s.items = append(s.items, &userItem{text: text, who: s.agent.Username()})
+		item := &userItem{text: text, who: s.agent.Username()}
+		s.unread = &unreadPrompt{item: item, typed: text}
+		s.items = append(s.items, item)
 		s.lastSent = text
-		turnCtx, cancel := context.WithCancel(m.ctx)
-		s.beginTurn(cancel)
+		turnCtx := s.beginOwnTurn(m.ctx)
 		return tea.Batch(m.spinner.Tick, runAgentTurn(s.agent, turnCtx, prompt, nil, s.id))
 	}
 	return nil
@@ -1997,34 +2040,66 @@ func lineWidth(width int) int {
 }
 
 func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
-	// Only the root owns a goal; read before endTurn settles the status this reports on.
-	goalPausing := m.activeID() == rootSessionID && m.sessions[0].agent.GoalStatus().Active
+	goalPausing := m.pausesGoal()
+	m.stopTurn(goalPausing)
+	// A surviving background child's request may still be queued; show it.
+	model, cmd := m.nextConfirm()
+	// Explicit, not inferred from the cancel, as clients cancel on normal turn ends too. Not the
+	// typed-command path, whose echo would record an invocation nobody typed.
+	return model, tea.Batch(cmd, m.pauseGoalCmd(goalPausing))
+}
+
+// pausesGoal is read before the stop settles the status it reports; only the root owns a goal.
+func (m FSModel) pausesGoal() bool {
+	return m.activeID() == rootSessionID && m.sessions[0].agent.GoalStatus().Active
+}
+
+// stopTurn stops the viewed window's turn; goalPausing only words the notice.
+func (m *FSModel) stopTurn(goalPausing bool) {
 	m.dropPrompts(func(p prompt) bool { return m.stoppedByInterrupt(p.session()) })
 	s := m.cur()
 	// Ahead of the stop, whose batch boundary would otherwise hand the model what goes back to the composer.
-	returned := m.returnPending(s)
-	s.endTurn()
+	pending := m.takeBackPending(s)
+	unread := s.stopTurn()
 	m.finalizeStreamingFor(s)
 	s.activity = ""
 	s.interruptTool()
 	if s.id == rootSessionID {
 		m.markSubagentsInterrupted(false)
 	}
-	// Only with nothing pending: restoring over it would revive a stale prompt.
-	if !returned {
-		m.composer.restoreLastSent(s.lastSent)
+	if unread != nil {
+		m.takeBackPrompt(s, unread)
 	}
-	notice := "  (interrupted)"
-	if goalPausing {
-		notice += " — goal paused; /goal resume or send a prompt to continue"
+	m.returnToDraft(s, pending)
+	if unread == nil || goalPausing {
+		notice := "  (interrupted)"
+		if goalPausing {
+			notice += " — goal paused; /goal resume to pick it back up"
+		}
+		m.addNotice(notice, dimStyle)
 	}
-	m.addNotice(notice, dimStyle)
 	m.rebuild()
-	// A surviving background child's request may still be queued; show it.
-	model, cmd := m.nextConfirm()
-	// Explicit, not inferred from the cancel, as clients cancel on normal turn ends too. Not the
-	// typed-command path, whose echo would record an invocation nobody typed.
-	return model, tea.Batch(cmd, m.pauseGoalCmd(goalPausing))
+}
+
+// takeBackPrompt removes a prompt the model never read, which the window that sent it gets back to edit.
+func (m *FSModel) takeBackPrompt(s *agentSession, prompt *unreadPrompt) {
+	s.items = slices.DeleteFunc(s.items, func(it transcriptItem) bool { return it == transcriptItem(prompt.item) })
+	if prompt.typed == "" {
+		return
+	}
+	if m.isActive(s.id) {
+		m.composer.setInputCursorAtEnd(withDraft(m.composer.textarea.Value(), prompt.typed))
+		return
+	}
+	s.draft = withDraft(s.draft, prompt.typed)
+}
+
+// withDraft hands a prompt back after what was typed since, so neither is lost.
+func withDraft(draft, prompt string) string {
+	if strings.TrimSpace(draft) == "" {
+		return prompt
+	}
+	return draft + " " + prompt
 }
 
 // pauseGoalCmd reports only a failure; the interrupt notice already said what happened.
@@ -2064,19 +2139,22 @@ func (m FSModel) interruptShell() (tea.Model, tea.Cmd) {
 }
 
 func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAttachment) (tea.Model, tea.Cmd) {
+	s := m.cur()
+	var echo *unreadPrompt
 	if echoUser != "" {
-		m.cur().items = append(m.cur().items, &userItem{text: echoUser, who: m.agent.Username()})
+		echo = &unreadPrompt{item: &userItem{text: echoUser, who: m.agent.Username()}, typed: s.lastSent}
+		s.items = append(s.items, echo.item)
 	}
 	m.follow = true
 	if chats.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
 		m.pendingPrompt = prompt
 		m.pendingImages = images
+		m.pendingEcho = echo
 		m.rebuild()
 		return m.openAllocationPicker()
 	}
-	turnCtx, cancel := context.WithCancel(m.ctx)
-	s := m.cur()
-	s.beginTurn(cancel)
+	s.unread = echo
+	turnCtx := s.beginOwnTurn(m.ctx)
 	m.rebuild()
 	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images, s.id))
 }
@@ -2206,8 +2284,6 @@ func (m FSModel) continueOnShellOutput(s *agentSession) (tea.Model, tea.Cmd) {
 	if !ok || s != next.sessions[0] || next.cur() != s || next.host.shownPrompt() != nil || next.host.loading() || s.phase() != phaseIdle || s.turnInFlight() {
 		return model, cmd
 	}
-	// Nothing typed started this turn, so an interrupt must not restore the prompt before the `!`.
-	s.lastSent = ""
 	model, turn := next.startTurn("", promptSpec{}, nil)
 	return model, tea.Batch(cmd, turn)
 }
@@ -2498,7 +2574,8 @@ func (m FSModel) drainQueue(cmds []tea.Cmd) (tea.Model, tea.Cmd) {
 	var model tea.Model = m
 	for {
 		step, ok := model.(FSModel)
-		if !ok || step.cur().phase() != phaseIdle || step.host.owner() != nil || step.cur().turnInFlight() || len(step.cur().queued) == 0 {
+		// tea.Quit lands after the messages already in flight, and leaving must start nothing.
+		if !ok || step.quitting || step.cur().phase() != phaseIdle || step.host.owner() != nil || step.cur().turnInFlight() || len(step.cur().queued) == 0 {
 			break
 		}
 		next := step.cur().queued[0]

@@ -153,10 +153,14 @@ type stubAgent struct {
 	goalState     string   // "", "active", "paused", "achieved", "cleared"
 	goalChecking  bool     // an evaluation is in flight session-side
 	goalCommands  []string // captures GoalCommand args
+	goalErr       error    // fails every GoalCommand
 }
 
 func (s *stubAgent) GoalCommand(args string) (string, error) {
 	s.goalCommands = append(s.goalCommands, args)
+	if s.goalErr != nil {
+		return "", s.goalErr
+	}
 	switch arg := strings.TrimSpace(args); arg {
 	case "":
 		return "Goal " + s.goalState + ": " + s.goalCondition, nil

@@ -376,7 +376,7 @@ func (r *ClientRunner) relayInterrupt(ctx context.Context, session, subId, turnI
 			_ = r.conn.subagentStop(r.ctx, session, subId)
 			return
 		}
-		_ = r.conn.interrupt(r.ctx, session, turnId)
+		_ = r.conn.interrupt(r.ctx, session, turnId, errors.Is(context.Cause(ctx), tui.ErrPromptUnread))
 	case <-r.ctx.Done():
 	}
 }
@@ -888,7 +888,7 @@ func sessionInfoFromWire(s serverapi.Session, current string) tui.SessionInfo {
 
 // StopSession ignores a session that is not loaded: there is nothing to stop.
 func (r *ClientRunner) StopSession(id string) error {
-	if err := r.conn.interrupt(r.ctx, id, ""); err != nil && !daemonErrStatus(err, http.StatusNotFound) {
+	if err := r.conn.interrupt(r.ctx, id, "", false); err != nil && !daemonErrStatus(err, http.StatusNotFound) {
 		return err
 	}
 	return nil

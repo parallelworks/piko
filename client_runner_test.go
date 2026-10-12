@@ -1332,6 +1332,45 @@ func TestClientRunnerSubagentSeesChildrenSpawnedAfterListing(t *testing.T) {
 	}
 }
 
+// The window that stops the turn decides: a prompt it showed no reply to goes back, even once the daemon saw the read.
+func TestStopHandsBackThePromptTheWindowShowedNoReplyTo(t *testing.T) {
+	srv, _ := stopOnRequest(t, "Once upon")
+	rig := newClientTestRigWithModel(t, srv.URL)
+	id := rig.newSession(t)
+
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	for evt := range rig.runner(t, id).RunTurnStreaming(ctx, "write a story") {
+		if ev, ok := evt.(wireEvent); ok && ev.GetType() == "chunk" {
+			cancel(tui.ErrPromptUnread)
+		}
+	}
+	if lines := sessionLines(t, id); len(lines) != 0 {
+		t.Errorf("the session kept %q after the prompt was handed back", lines)
+	}
+}
+
+// A window watching another client's turn hands its prompt back the same way.
+func TestWatcherTakeBackHandsBackTheSendersPrompt(t *testing.T) {
+	srv, _ := stopOnRequest(t, "Once upon")
+	rig := newClientTestRigWithModel(t, srv.URL)
+	id := rig.newSession(t)
+	watcher := rig.runner(t, id)
+
+	if _, err := newDaemonConn(rig.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "write a story"}); err != nil {
+		t.Fatal(err)
+	}
+	started := awaitUI[tui.TurnStartedMsg](t, watcher)
+	for evt := range started.Events {
+		if ev, ok := evt.(wireEvent); ok && ev.GetType() == "chunk" {
+			started.TakeBack()
+		}
+	}
+	if lines := sessionLines(t, id); len(lines) != 0 {
+		t.Errorf("the session kept %q after the watcher handed the prompt back", lines)
+	}
+}
+
 // A turn cancelled before the agent runs must still end for its watchers,
 // and a turn cancelled while it runs must still deliver its terminal event.
 func TestCancelledTurnStillEndsForWatchers(t *testing.T) {
@@ -1339,8 +1378,8 @@ func TestCancelledTurnStillEndsForWatchers(t *testing.T) {
 	id := rig.newSession(t)
 	ls := rig.server.get(id)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
+	ctx, cancel := context.WithCancelCause(t.Context())
+	cancel(nil)
 	ls.mu.Lock()
 	ls.turnActive = true
 	ls.turnId = "tn-early"
