@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strings"
 	"time"
 
@@ -14,16 +15,16 @@ import (
 // approval resolving — before the checker looks at the session.
 const goalCheckDebounce = 300 * time.Millisecond
 
-// goalCheckTimeout bounds one evaluation. A gateway that never answers would
-// otherwise hold the loop with the session idle, nothing left to start its next
-// turn, and nothing on screen to say so.
-const goalCheckTimeout = 3 * time.Minute
+// goalCheckStallTimeout bounds how long an evaluation may go with the model
+// sending nothing. A gateway that never answers would otherwise hold the loop
+// with the session idle and nothing left to start its next turn.
+const goalCheckStallTimeout = 3 * time.Minute
 
-// goalCheckAttempts is how many unanswered evaluations a check makes before it
-// fails like any other broken check.
+// goalCheckAttempts is how many stalled or transiently failed evaluations a
+// check makes before it fails like any other broken check.
 const goalCheckAttempts = 3
 
-var errGoalCheckTimedOut = fmt.Errorf("the goal check got no answer within %s", goalCheckTimeout)
+var errGoalCheckStalled = fmt.Errorf("no answer from the model for %s", goalCheckStallTimeout)
 
 func (ls *liveSession) armGoalCheck() {
 	if !ls.agent.GoalStatus().Active {
@@ -81,8 +82,13 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 	if err != nil {
 		// A failed check leaves the goal set and simply stops continuing, so a
 		// broken evaluator can never spin the session. The next turn's end arms
-		// a fresh check.
-		ls.emitGoal(serverapi.GoalProgress{Outcome: serverapi.GoalOutcomeStopped, Err: err.Error()})
+		// a fresh check. A stranded one stops quietly: whatever stranded it owns
+		// the loop now, and a warning would land in the middle of its work.
+		progress := serverapi.GoalProgress{Outcome: serverapi.GoalOutcomeStopped}
+		if ls.goalCheckArmed(gen) {
+			progress.Err = err.Error()
+		}
+		ls.emitGoal(progress)
 		return
 	}
 	progress := serverapi.GoalProgress{
@@ -112,10 +118,7 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		switch {
 		case ls.startGoalTurn(gen, verdict.ContinuePrompt):
 		case ls.goalCheckArmed(gen):
-			// The slot was taken since the check. A turn that took it arms a fresh
-			// check at its end, superseding this one, but a fork window or a turn
-			// cancelled before it ran arms nothing, so this one waits for the slot.
-			ls.scheduleGoalCheck()
+			ls.awaitGoalSlot(gen, verdict.ContinuePrompt)
 		default:
 			// A client following the loop must not wait for a turn that is not coming.
 			ls.emitGoal(serverapi.GoalProgress{Turns: verdict.Turns, Outcome: serverapi.GoalOutcomeStopped})
@@ -123,19 +126,41 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 	}
 }
 
-// evaluateGoal retries only an evaluation that got no answer, and stops once
-// the check is stranded.
-func (ls *liveSession) evaluateGoal(gen int64) (goalVerdict, error) {
-	for attempt := 1; ; attempt++ {
-		ctx, cancel := context.WithTimeoutCause(ls.ctx, goalCheckTimeout, errGoalCheckTimedOut)
-		verdict, err := ls.agent.EvaluateGoal(ctx)
-		timedOut := errors.Is(context.Cause(ctx), errGoalCheckTimedOut)
-		cancel()
-		if err == nil || !timedOut {
-			return verdict, err
+// awaitGoalSlot starts the turn a check already decided on once the session
+// frees up. A turn that takes the slot meanwhile arms a fresh check at its end,
+// stranding this one, but a fork window arms nothing. Judging the goal again
+// instead would count a turn that never ran.
+func (ls *liveSession) awaitGoalSlot(gen int64, prompt string) {
+	time.AfterFunc(goalCheckDebounce, func() {
+		defer ls.guardSession("the goal check")
+		if !ls.goalCheckArmed(gen) || !ls.agent.GoalStatus().Active || ls.startGoalTurn(gen, prompt) {
+			return
 		}
-		if attempt == goalCheckAttempts || !ls.goalCheckArmed(gen) {
-			return goalVerdict{}, errGoalCheckTimedOut
+		ls.awaitGoalSlot(gen, prompt)
+	})
+}
+
+// evaluateGoal retries an evaluation that stalled or failed in a way a fresh
+// request can fix, and stops once the check is stranded.
+func (ls *liveSession) evaluateGoal(gen int64) (goalVerdict, error) {
+	for attempt := 0; ; attempt++ {
+		ctx, touch, stop := withStallTimeout(ls.ctx, goalCheckStallTimeout)
+		verdict, err := ls.agent.EvaluateGoal(ctx, touch)
+		stalled := errors.Is(context.Cause(ctx), context.DeadlineExceeded)
+		stop()
+		switch {
+		case err == nil:
+			return verdict, nil
+		case stalled:
+			err = errGoalCheckStalled
+		case !shouldRetryStreamError(err):
+			return goalVerdict{}, err
+		}
+		if attempt+1 == goalCheckAttempts || !ls.goalCheckArmed(gen) {
+			return goalVerdict{}, err
+		}
+		if waitForStreamRetry(ls.ctx, streamRetryDelay(attempt, rand.Float64())) != nil {
+			return goalVerdict{}, err
 		}
 	}
 }

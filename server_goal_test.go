@@ -1,6 +1,8 @@
 package code
 
 import (
+	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -462,7 +464,7 @@ func TestDaemonGoalCheckThatNeverAnswersIsRetried(t *testing.T) {
 		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
 			t.Fatal(err)
 		}
-		testwait.Within(t, 2*goalCheckTimeout, "the goal loop to settle", func() bool {
+		testwait.Within(t, 2*goalCheckStallTimeout, "the goal loop to settle", func() bool {
 			status := ls.agent.GoalStatus()
 			return !status.Active && !status.Checking && !ls.goalBusy()
 		})
@@ -502,8 +504,135 @@ func TestDaemonGoalCheckThatLosesTheSlotToAForkStillContinues(t *testing.T) {
 		if status := ls.agent.GoalStatus(); status.Active {
 			t.Fatalf("goal left active with nothing armed after the fork: %+v", status)
 		}
-		if checks, _ := countGoalRequests(*bodies); checks != 2 {
-			t.Fatalf("loop made %d checks, want 2", checks)
+		if checks, continuations := countGoalRequests(*bodies); checks != 2 || continuations != 1 {
+			t.Fatalf("loop made %d checks and %d continuation turns, want 2 and 1", checks, continuations)
+		}
+		if events := goalEvents(ls); len(events) != 2 || events[1].Turns != 2 {
+			t.Fatalf("loop reported %+v, want one continuing step and an achieved one at 2 turns", events)
+		}
+	})
+}
+
+// A check that never gets an answer gives up after its attempts and says so,
+// leaving the goal set rather than holding the loop.
+func TestDaemonGoalCheckThatNeverAnswersFailsAfterItsAttempts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int32
+		handler, _ := checkerHandler(func(r *http.Request) {
+			attempts.Add(1)
+			<-r.Context().Done()
+		})
+		rig := newGoalRigWithHandler(t, handler)
+		ls := rig.server.get(rig.newSession(t))
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		var last serverapi.GoalProgress
+		testwait.Within(t, 2*goalCheckAttempts*goalCheckStallTimeout, "the check to give up", func() bool {
+			events := goalEvents(ls)
+			if len(events) == 0 {
+				return false
+			}
+			last = events[len(events)-1]
+			return last.Outcome != ""
+		})
+
+		if last.Outcome != serverapi.GoalOutcomeStopped || last.Err != errGoalCheckStalled.Error() {
+			t.Fatalf("an unanswered check ended %+v, want a stopped outcome naming the stall", last)
+		}
+		if got := attempts.Load(); got != goalCheckAttempts {
+			t.Errorf("check made %d attempts, want %d", got, goalCheckAttempts)
+		}
+		if !ls.agent.GoalStatus().Active {
+			t.Error("an unanswered check cleared the goal; it must stay set for the next turn")
+		}
+	})
+}
+
+// Only silence counts against a check: a model still answering is not cut off
+// for taking long.
+func TestDaemonGoalCheckThatKeepsStreamingIsNotCutOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		handler, bodies := checkerHandler(func(*http.Request) {}, `{"ok": true, "reason": "done"}`)
+		rig := newGoalRigWithHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "completion checker") {
+				w.Header().Set("Content-Type", "text/event-stream")
+				for range 3 {
+					fmt.Fprint(w, `data: {"choices":[{"delta":{"content":" "}}]}`+"\n\n")
+					w.(http.Flusher).Flush()
+					time.Sleep(goalCheckStallTimeout / 2) //nolint:forbidigo // outlasting a production constant: each gap is under the stall timeout, the whole stream over it
+				}
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			handler.ServeHTTP(w, r)
+		}))
+		ls := rig.server.get(rig.newSession(t))
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 2*goalCheckStallTimeout, "the goal loop to settle", func() bool {
+			status := ls.agent.GoalStatus()
+			return !status.Active && !status.Checking && !ls.goalBusy()
+		})
+
+		if checks, _ := countGoalRequests(*bodies); checks != 1 {
+			t.Fatalf("a check still streaming made %d requests, want 1", checks)
+		}
+	})
+}
+
+// A check stranded while it waits on a silent gateway has nothing left to
+// report: the turn that stranded it armed the check that owns the loop now.
+func TestDaemonGoalCheckStrandedWhileUnansweredStopsQuietly(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var held atomic.Bool
+		handler, _ := checkerHandler(func(r *http.Request) {
+			if held.CompareAndSwap(false, true) {
+				<-r.Context().Done()
+			}
+		}, `{"ok": true, "reason": "done"}`)
+		rig := newGoalRigWithHandler(t, handler)
+		ls := rig.server.get(rig.newSession(t))
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 20*time.Second, "the first check to start", held.Load)
+		if _, err := ls.submit(turnPrompt{text: "hello", turnId: newTurnId()}); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 2*goalCheckStallTimeout, "the stranded check to stop", func() bool {
+			return len(goalEvents(ls)) == 2 && !ls.agent.GoalStatus().Checking
+		})
+
+		for _, ev := range goalEvents(ls) {
+			if ev.Err != "" {
+				t.Fatalf("a stranded check reported a failure over the loop that replaced it: %+v", goalEvents(ls))
+			}
+		}
+	})
+}
+
+// A gateway error a fresh request can fix must not stop an unattended loop on
+// its first blip.
+func TestDaemonGoalCheckRetriesATransientGatewayError(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var failed atomic.Bool
+		respond, _ := verdictResponder(`{"ok": true, "reason": "done"}`)
+		rig := newGoalRigWithHandler(t, sseHandler(func(body string) (int, string) {
+			if strings.Contains(body, "completion checker") && failed.CompareAndSwap(false, true) {
+				return http.StatusBadGateway, `{"error": {"message": "upstream connect error"}}`
+			}
+			return respond(body)
+		}))
+		ls := rig.server.get(rig.newSession(t))
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		events := awaitGoalReported(t, ls)
+
+		if got := events[len(events)-1]; got.Outcome != serverapi.GoalOutcomeAchieved {
+			t.Fatalf("a check that hit one gateway error ended %+v, want achieved on the retry", got)
 		}
 	})
 }

@@ -13,6 +13,11 @@ import (
 type promptCompleter struct{ agent *Agent }
 
 func (p promptCompleter) Complete(ctx context.Context, model, prompt string) (string, error) {
+	return p.complete(ctx, model, prompt, nil)
+}
+
+// complete is Complete for a caller watching for a stall: onProgress hears every streamed event.
+func (p promptCompleter) complete(ctx context.Context, model, prompt string, onProgress func()) (string, error) {
 	a := p.agent
 	a.ensureModelMetadata(ctx)
 	// Runs on hook goroutines; read shared model state only under the lock.
@@ -27,7 +32,7 @@ func (p promptCompleter) Complete(ctx context.Context, model, prompt string) (st
 	a.modelMetadataMu.RUnlock()
 	recorder := a.usageRecorder(ctx, "hook")
 	messages := []parallelworks.ChatMessage{{Role: "user", Content: prompt}}
-	result := collectStream(startTurnStream(ctx, a.currentClient(), model, messages, nil, allocation, "", turnTransport{responses: useResponses}), nil, nil, nil)
+	result := collectStream(startTurnStream(ctx, a.currentClient(), model, messages, nil, allocation, "", turnTransport{responses: useResponses}), nil, nil, onProgress)
 	recorder.record(model, result, messages, nil)
 	return result.Content, result.Err
 }

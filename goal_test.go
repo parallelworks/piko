@@ -239,7 +239,7 @@ func TestGoalElapsedExcludesPausesAndStopsWhenAchieved(t *testing.T) {
 		t.Error("resuming moved the goal's start time instead of discounting the pause")
 	}
 
-	if _, err := a.EvaluateGoal(t.Context()); err != nil {
+	if _, err := a.EvaluateGoal(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	nearly("achieved", time.Duration(a.GoalStatus().ElapsedMs)*time.Millisecond, 5*time.Minute)
@@ -261,7 +261,7 @@ func TestGoalEvaluatorPromptCarriesConditionAndTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	verdict, err := a.EvaluateGoal(t.Context())
+	verdict, err := a.EvaluateGoal(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,7 +417,7 @@ func TestGoalEvaluatorFailureLeavesGoalIntact(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := a.EvaluateGoal(t.Context()); err == nil {
+	if _, err := a.EvaluateGoal(t.Context(), nil); err == nil {
 		t.Fatal("an unparseable verdict was accepted")
 	}
 	if !a.GoalStatus().Active {
@@ -463,7 +463,7 @@ func TestGoalReplacedDuringACheckKeepsItsOwnVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	verdict, err := a.EvaluateGoal(t.Context())
+	verdict, err := a.EvaluateGoal(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -71,7 +71,7 @@ func TestGoalEditKeepsTheRun(t *testing.T) {
 	if _, _, err := a.setGoal("the tests pass"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.EvaluateGoal(t.Context()); err != nil {
+	if _, err := a.EvaluateGoal(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	a.PauseGoal()
@@ -153,7 +153,7 @@ func TestGoalEditedDuringACheckKeepsItsOwnVerdict(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	verdict, err := a.EvaluateGoal(t.Context())
+	verdict, err := a.EvaluateGoal(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestGetGoalReportsAnAchievedGoal(t *testing.T) {
 	if err := a.CreateGoal("the tests pass"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.EvaluateGoal(t.Context()); err != nil {
+	if _, err := a.EvaluateGoal(t.Context(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if out, _ := runGoalTool(t, &GetGoalTool{host: a}, `{}`); !strings.Contains(out, "Goal achieved") {
