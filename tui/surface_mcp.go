@@ -98,8 +98,6 @@ func newMCPSurface(ctx context.Context, svc MCPService) *mcpSurface {
 
 func (*mcpSurface) id() string { return "mcp" }
 
-func (*mcpSurface) bindings() []key.Binding { return browserKeys.all() }
-
 func (b *mcpSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:

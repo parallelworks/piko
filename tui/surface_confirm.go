@@ -90,7 +90,6 @@ func newConfirmPrompt(req ConfirmRequestMsg, away string, modes modeSource) *con
 func (c *confirmPrompt) resolved() <-chan struct{} { return c.req.Done }
 func (c *confirmPrompt) session() string           { return c.req.Session }
 func (c *confirmPrompt) keepsTranscriptLive()      {}
-func (c *confirmPrompt) bindings() []key.Binding   { return confirmKeys.all() }
 
 // chain is the session whose turn stream carried the request; out-of-band and replayed ones ride none.
 func (c *confirmPrompt) chain() string {

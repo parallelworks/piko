@@ -99,7 +99,6 @@ func (p *planPrompt) resolved() <-chan struct{} { return p.req.Done }
 func (p *planPrompt) session() string           { return rootSessionID }
 func (p *planPrompt) chain() string             { return "" }
 func (p *planPrompt) notesToRoot()              {}
-func (p *planPrompt) bindings() []key.Binding   { return planKeys.all() }
 
 // cancel sends nothing: the stopped turn resolves the plan.
 func (p *planPrompt) cancel() {}

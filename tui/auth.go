@@ -34,8 +34,8 @@ var (
 	signInKeys = struct {
 		copy, copyURL key.Binding
 	}{
-		copy:    key.NewBinding(key.WithKeys("c"), key.WithHelp("c", "copy")),
-		copyURL: key.NewBinding(key.WithKeys("u"), key.WithHelp("u", "copy URL")),
+		copy:    key.NewBinding(key.WithKeys("c")),
+		copyURL: key.NewBinding(key.WithKeys("u")),
 	}
 	signInCodeStyle = searchBoxStyle.Inherit(accentStyle).Bold(true).Padding(0, 2)
 )
@@ -194,10 +194,6 @@ func (s *signInSurface) fail(err error) {
 	s.failed = err
 	s.fetch.pending = false
 	s.cancel()
-}
-
-func (*signInSurface) bindings() []key.Binding {
-	return []key.Binding{signInKeys.copy, signInKeys.copyURL, globalKeys.escape}
 }
 
 func (s *signInSurface) loading() bool { return s.fetch.loading() }

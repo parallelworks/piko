@@ -174,7 +174,7 @@ type AgentRunner interface {
 	// switcher can rebuild its rows (e.g. children revived by a session resume).
 	Subagents() []SubagentInfo
 	// PendingSubagentWork reports whether queued background completions or
-	// interim child messages await delivery, gating the idle auto-continuation.
+	// interim child messages await delivery.
 	PendingSubagentWork() bool
 	Username() string
 	FetchUsername(ctx context.Context) string

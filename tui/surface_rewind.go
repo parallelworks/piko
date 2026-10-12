@@ -42,9 +42,6 @@ func newRewindSurface(checkpoints []RewindCheckpoint) *rewindSurface {
 }
 
 func (*rewindSurface) id() string { return "rewind" }
-func (*rewindSurface) bindings() []key.Binding {
-	return []key.Binding{rewindKeys.up, rewindKeys.down, rewindKeys.confirm, rewindKeys.cancel}
-}
 
 func (r *rewindSurface) actions() []struct {
 	label string

@@ -97,8 +97,6 @@ type (
 
 func (*settingsSurface) id() string { return "settings" }
 
-func (*settingsSurface) bindings() []key.Binding { return pickerKeys.all() }
-
 func (s *settingsSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	if msg, ok := msg.(tea.KeyPressMsg); ok {
 		return s.handleKey(msg)

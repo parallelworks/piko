@@ -15,8 +15,6 @@ func newSpinnerSurface(label string) *spinnerSurface {
 
 func (s *spinnerSurface) start(work tea.Cmd) tea.Cmd { return s.fetch.start(work) }
 
-func (*spinnerSurface) bindings() []key.Binding { return nil }
-
 func (s *spinnerSurface) loading() bool { return s.fetch.loading() }
 
 func (s *spinnerSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {

@@ -112,9 +112,6 @@ type FSModel struct {
 	rewindArmed bool
 	clearArmGen int
 
-	// autoWakeGen coalesces wake-ups: each result re-arms the debounce and only the newest fires.
-	autoWakeGen int
-
 	// idleEvictGen voids an eviction once work resumes; idleEvictArmed stops a re-arm per message.
 	idleEvictGen     int
 	idleEvictArmed   bool
@@ -139,12 +136,6 @@ type FSModel struct {
 }
 
 type initialPromptMsg struct{}
-
-// autoWakeMsg fires after the debounce window following queued subagent work.
-type autoWakeMsg struct{ gen int }
-
-// autoWakeDebounce folds completions landing close together into one continuation turn.
-const autoWakeDebounce = 600 * time.Millisecond
 
 // idleEvictMsg fires after the whole panel has sat idle for idleEvictDelay.
 type idleEvictMsg struct{ gen int }
@@ -290,7 +281,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 		StateRefreshMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
 		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg,
 		agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
-		SubagentEventMsg, SubagentWorkQueuedMsg:
+		SubagentEventMsg:
 		return nil
 	case ConfirmRequestMsg, AskUserRequestMsg, PlanRequestMsg, approvalResolvedMsg, planEditedMsg:
 		return nil
@@ -556,8 +547,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if s.events != nil || s.cancelTurn != nil {
-			// Ours is already consuming, and the pump blocks on an unread channel, so drain it;
-			// the transcript catches up at the next reseed.
+			// Ours is already consuming, and the pump blocks on an unread channel, so drain it
+			// and reseed when ours ends.
+			s.historyStale = true
 			go func() {
 				for range msg.Events {
 				}
@@ -785,14 +777,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if !active {
 			if start := m.startQueuedTurn(s); start != nil {
-				cmds := []tea.Cmd{start}
-				if msg.Session == rootSessionID && s.agent.PendingSubagentWork() {
-					cmds = append(cmds, m.scheduleAutoWake())
-				}
-				return m, tea.Batch(cmds...)
-			}
-			if msg.Session == rootSessionID && s.agent.PendingSubagentWork() {
-				return m, m.scheduleAutoWake()
+				return m, start
 			}
 			return m, nil
 		}
@@ -807,20 +792,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.rebuild()
-		// Work queued after the last delivery would wait for the user; re-arm the wake before
-		// drainQueue copies m, or the returned model keeps the old gen and drops the wake as stale.
-		if msg.Session == rootSessionID && s.agent.PendingSubagentWork() {
-			wake := m.scheduleAutoWake()
-			if promptShown {
-				return m, wake
-			}
-			model, cmd := m.drainQueue(nil)
-			return model, tea.Batch(cmd, wake)
-		}
 		if promptShown {
 			return m, nil
 		}
-		if msg.Session == rootSessionID {
+		// Background results still pending mean the daemon's continuation runs next, not a wait for input.
+		if msg.Session == rootSessionID && !s.agent.PendingSubagentWork() {
 			m.idleGen++
 			gen := m.idleGen
 			return m.drainQueue([]tea.Cmd{tea.Tick(time.Minute, func(time.Time) tea.Msg {
@@ -1173,15 +1149,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		return m, nil
 
-	case SubagentWorkQueuedMsg:
-		return m, m.scheduleAutoWake()
-
-	case autoWakeMsg:
-		if msg.gen != m.autoWakeGen {
-			return m, nil
-		}
-		return m.startRootContinuation()
-
 	case goalCommandResultMsg:
 		return m.applyGoalCommandResult(msg)
 
@@ -1438,43 +1405,6 @@ func (m *FSModel) refreshIdleEvict() tea.Cmd {
 	gen := m.idleEvictGen
 	// The spinner tick stops while idle, so the countdown needs a timer of its own.
 	return tea.Tick(idleEvictDelay, func(time.Time) tea.Msg { return idleEvictMsg{gen: gen} })
-}
-
-// scheduleAutoWake re-arms the debounced continuation, voiding pending fires so bursts coalesce.
-func (m *FSModel) scheduleAutoWake() tea.Cmd {
-	m.autoWakeGen++
-	gen := m.autoWakeGen
-	return tea.Tick(autoWakeDebounce, func(time.Time) tea.Msg { return autoWakeMsg{gen: gen} })
-}
-
-// startRootContinuation runs a promptless root turn delivering queued subagent completions.
-func (m FSModel) startRootContinuation() (tea.Model, tea.Cmd) {
-	root := m.sessions[0]
-	if !root.agent.PendingSubagentWork() {
-		return m, nil
-	}
-	rootActive := m.activeID() == rootSessionID
-	draft := root.draft
-	if rootActive {
-		draft = m.composer.textarea.Value()
-	}
-	// A surface blocks from any window: a session switch mutates the root's session id off the
-	// loop, and a continuation here would race it onto the abandoned transcript.
-	blocked := root.events != nil || root.cancelTurn != nil || strings.TrimSpace(draft) != "" ||
-		m.host.userSurface() != nil || (rootActive && (m.host.shownPrompt() != nil || m.cur().phase() != phaseIdle))
-	// Re-arm rather than drop, so a completion never strands behind a transient blocker.
-	if blocked {
-		return m, m.scheduleAutoWake()
-	}
-	m.follow = true
-	turnCtx, cancel := context.WithCancel(m.ctx)
-	root.beginTurn(cancel)
-	// No notice: the soon-arriving "↳ … reported back" line is the one marker for results.
-	if !rootActive {
-		root.activity = "continuing on subagent results"
-	}
-	m.rebuild()
-	return m, tea.Batch(m.spinner.Tick, runAgentTurn(root.agent, turnCtx, promptSpec{}, nil, rootSessionID))
 }
 
 // resetToRootSession stops all turns and collapses to the root; clearAgentChildren drops children.

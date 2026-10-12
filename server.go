@@ -64,8 +64,7 @@ const (
 	// disk, so the next message or watcher re-adopts it transparently.
 	sessionIdleTimeout = 30 * time.Minute
 	idleSweepInterval  = time.Minute
-	// autoWakeDebounce batches background completions that land close together
-	// into one continuation turn, mirroring the TUI's own wake.
+	// autoWakeDebounce batches background completions that land close together into one continuation turn.
 	autoWakeDebounce = 600 * time.Millisecond
 	// maxQueuedMessages caps steering messages waiting on a busy session. Far
 	// past anything a person types; it exists so a looping client cannot grow

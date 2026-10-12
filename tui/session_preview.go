@@ -137,10 +137,6 @@ func newSnapshotSurface(svc SessionService, sel SessionInfo, banner, model strin
 
 func (*snapshotSurface) fullScreen() {}
 
-func (*snapshotSurface) bindings() []key.Binding {
-	return []key.Binding{previewKeys.back, previewKeys.up, previewKeys.down, previewKeys.pageUp, previewKeys.pageDown, previewKeys.top, previewKeys.bottom, previewKeys.tools}
-}
-
 // budget leaves the three head lines, both scroll markers and the footer.
 func (s *snapshotSurface) budget() int { return max(s.height-6, 3) }
 

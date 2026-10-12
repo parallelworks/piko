@@ -61,11 +61,6 @@ func sameDir(a, b string) bool {
 
 func (*workspaceChoice) id() string { return "workspace-choice" }
 
-func (*workspaceChoice) bindings() []key.Binding {
-	k := workspaceChoiceKeys
-	return []key.Binding{k.up, k.down, k.choose, k.cancel}
-}
-
 func (c *workspaceChoice) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	keyMsg, ok := msg.(tea.KeyPressMsg)
 	if !ok {

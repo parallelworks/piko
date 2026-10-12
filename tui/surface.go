@@ -5,7 +5,6 @@ import (
 	"slices"
 	"time"
 
-	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 )
@@ -14,7 +13,6 @@ import (
 type surface interface {
 	update(msg tea.Msg) (surfaceResult, tea.Cmd)
 	view(width, maxHeight int) string
-	bindings() []key.Binding
 }
 
 // surfaceResult is what a surface asks for: the host applies close and push, the root the rest.

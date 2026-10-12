@@ -3911,6 +3911,32 @@ func TestBackgroundEventsMoveTheirOwnPhase(t *testing.T) {
 	requireIdle(t, m)
 }
 
+// Another client's turn that starts while this window's message is on its way is drained, so ours reseeds it in at its end.
+func TestFSForeignTurnBehindOurSubmitShowsWhenOursEnds(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	m.composer.textarea.SetValue("hello")
+	next, submit := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+
+	foreign := make(chan any)
+	next, _ = m.Update(TurnStartedMsg{Session: rootSessionID, Events: foreign})
+	m = next.(FSModel)
+	close(foreign)
+
+	stub.convHistory = []HistoryItem{
+		{Kind: "assistant", Text: "The build agent finished: all green."},
+		{Kind: "user", Text: "hello"},
+		{Kind: "assistant", Text: "hi"},
+	}
+	m = deliverStart(t, m, submit)
+	next, _ = m.Update(agentTurnDoneMsg{Content: "hi", Session: rootSessionID})
+	m = next.(FSModel)
+	if got := itemTexts(m, m.cur()); !strings.Contains(got, "The build agent finished: all green.") {
+		t.Fatalf("the drained turn never reached the transcript:\n%s", got)
+	}
+}
+
 // A subagent's out-of-band confirm (Agent set) must show its dialog — naming the
 // child — even when no turn channel is live.
 func TestFSSubagentConfirmShowsOutOfBand(t *testing.T) {
@@ -4370,64 +4396,6 @@ func TestFSResumePopulatesRevivedChildren(t *testing.T) {
 	}
 }
 
-func TestFSAutoWakeContinuesOnQueuedWork(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-
-	next, cmd := m.Update(SubagentWorkQueuedMsg{})
-	m = next.(FSModel)
-	if cmd == nil {
-		t.Fatal("queued work did not schedule the debounce timer")
-	}
-	next, cmd = m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	m = next.(FSModel)
-	requirePhase(t, m, phaseTurn)
-	execCmds(cmd)
-	if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != "" {
-		t.Errorf("continuation prompts = %v, want one empty prompt", stub.turnPrompts)
-	}
-}
-
-func TestFSAutoWakeSuppressedAndCoalesced(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-
-	next, _ := m.Update(SubagentWorkQueuedMsg{})
-	m = next.(FSModel)
-	next, _ = m.Update(SubagentWorkQueuedMsg{})
-	m = next.(FSModel)
-
-	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen - 1})
-	m = next.(FSModel)
-	if m.sessions[0].cancelTurn != nil {
-		t.Fatal("stale debounce generation fired")
-	}
-
-	m.composer.textarea.SetValue("half-typed prompt")
-	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	m = next.(FSModel)
-	if m.sessions[0].cancelTurn != nil {
-		t.Fatal("wake fired over the user's draft")
-	}
-	m.composer.textarea.SetValue("")
-
-	stub.pendingWork = false
-	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	m = next.(FSModel)
-	if m.sessions[0].cancelTurn != nil {
-		t.Fatal("wake fired with nothing pending")
-	}
-
-	stub.pendingWork = true
-	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	m = next.(FSModel)
-	if m.sessions[0].cancelTurn == nil {
-		t.Fatal("eligible wake did not fire")
-	}
-}
-
 func TestFSInitialPromptAutoSubmits(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub, InitialPrompt: "start by listing files"})
@@ -4571,111 +4539,6 @@ func TestFSOutOfBandConfirmResolveEndsSpinner(t *testing.T) {
 		t.Fatal("esc did not deny")
 	}
 	requireWorking(t, m)
-}
-
-// A wake that cannot run yet (modal open over the root's window) must re-arm
-// and fire once the blocker clears, not drop the queued result forever.
-func TestFSAutoWakeRearmsInsteadOfDropping(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-
-	resp := make(chan ConfirmResult, 1)
-	next, _ := m.Update(ConfirmRequestMsg{Command: "make deploy", Reason: "shell", Agent: "worker", Session: "task-1", Result: resp})
-	m = next.(FSModel)
-	next, cmd := m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	m = next.(FSModel)
-	if m.sessions[0].cancelTurn != nil {
-		t.Fatal("continuation started over an open modal")
-	}
-	if cmd == nil {
-		t.Fatal("blocked wake did not re-arm")
-	}
-
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	m = next.(FSModel)
-	if m.sessions[0].cancelTurn == nil {
-		t.Fatal("wake did not fire after the modal closed")
-	}
-}
-
-// Viewing a child must not block the root continuation: it runs as a background
-// root turn while the child window stays exactly as the user left it. Only a
-// draft typed into the ROOT composer defers it.
-func TestFSAutoWakeFiresWhileViewingChild(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
-	m.sessions = append(m.sessions, child)
-	m.sessionByID["task-1"] = child
-	m.switchSession(1)
-
-	m.composer.textarea.SetValue("half-typed note to the child")
-	next, cmd := m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	m = next.(FSModel)
-	root := m.sessions[0]
-	if root.cancelTurn == nil || root.activity != "continuing on subagent results" {
-		t.Fatalf("background continuation not started while viewing child: cancel=%v activity=%q", root.cancelTurn != nil, root.activity)
-	}
-	if m.activeID() != "task-1" || strings.Contains(statusRow(m), ": stop") || !strings.Contains(footerText(m), "half-typed note to the child") {
-		t.Fatalf("child view disturbed: active=%q footer:\n%s", m.activeID(), footerText(m))
-	}
-	m = deliverStart(t, m, cmd)
-	m.switchSession(0)
-	requireWorking(t, m)
-	m.switchSession(1)
-
-	// A draft on the root composer defers the wake until it clears.
-	next, _ = m.Update(agentTurnDoneMsg{Content: "folded in", Session: rootSessionID})
-	m = next.(FSModel)
-	m.switchSession(0)
-	m.composer.textarea.SetValue("root draft in progress")
-	m.switchSession(1)
-	next, cmd = m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	m = next.(FSModel)
-	if m.sessions[0].cancelTurn != nil {
-		t.Fatal("wake fired over the root's saved draft")
-	}
-	if cmd == nil {
-		t.Fatal("root-draft-blocked wake did not re-arm")
-	}
-}
-
-// A queued continuation must not start a root turn while a session switch is in
-// flight — even when a child window is active, the case the guard once missed:
-// the switch mutates the root agent's session on a background goroutine, and a
-// turn started here would race it onto an abandoned transcript.
-func TestFSAutoWakeBlockedDuringSessionSwitch(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", pendingWork: true, sessions: []SessionInfo{{Id: "saved-1", Preview: "earlier work"}}}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true}
-	m.sessions = append(m.sessions, child)
-	m.sessionByID["task-1"] = child
-	m.switchSession(1)
-
-	m = submitFS(t, m, "/resume")
-	next, switching := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = next.(FSModel)
-	next, cmd := m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	m = next.(FSModel)
-	if m.sessions[0].cancelTurn != nil {
-		t.Fatal("continuation started during a session switch")
-	}
-	if cmd == nil {
-		t.Fatal("switch-blocked wake did not re-arm")
-	}
-
-	// Once the switch completes and the state returns to ready, the re-armed wake
-	// fires.
-	m = completeSessionSwitch(t, m, switching)
-	next, _ = m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	m = next.(FSModel)
-	if m.sessions[0].cancelTurn == nil {
-		t.Fatal("wake did not fire after the switch completed")
-	}
 }
 
 // A switch lets go of the outgoing turns only once the resume has moved on, so
@@ -5041,25 +4904,6 @@ func TestFSUsernameIdentity(t *testing.T) {
 	}
 	if !strings.Contains(decision, dimStyle.Render(textutil.Clip("find . | wc -l", 70))) {
 		t.Errorf("command line is not dimmed: %q", decision)
-	}
-}
-
-// A continuation adds no notice of its own — the "↳ … reported back" delivery
-// line is the single marker, so results are never double-reported.
-func TestFSContinuationAddsNoDuplicateNotice(t *testing.T) {
-	stub := &stubAgent{mode: "accept-edits", pendingWork: true}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-
-	next, _ := m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	m = next.(FSModel)
-	if m.sessions[0].cancelTurn == nil {
-		t.Fatal("continuation did not start")
-	}
-	for _, it := range m.cur().items {
-		if n, ok := it.(*noticeItem); ok && strings.Contains(ansi.Strip(n.text), "continuing") {
-			t.Fatalf("continuation added a notice %q; the delivery line is the only marker", ansi.Strip(n.text))
-		}
 	}
 }
 

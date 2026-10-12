@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -45,8 +44,6 @@ func (f *fakeSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 func (f *fakeSurface) view(width, maxHeight int) string {
 	return fmt.Sprintf("%s %dx%d", f.name, width, maxHeight)
 }
-
-func (f *fakeSurface) bindings() []key.Binding { return nil }
 
 type namedSurface struct{ fakeSurface }
 
@@ -501,15 +498,6 @@ func TestFSQueueWaitsBehindASurfaceItOpens(t *testing.T) {
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	requirePhase(t, m, phaseShell)
-}
-
-func TestFSAutoWakeWaitsForAnOpenSurface(t *testing.T) {
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", pendingWork: true}}), 80, 24)
-	m.host.open(&fakeSurface{name: "fake"})
-	next, _ := m.Update(autoWakeMsg{gen: m.autoWakeGen})
-	if next.(FSModel).sessions[0].cancelTurn != nil {
-		t.Fatal("the wake started a turn behind a surface")
-	}
 }
 
 func TestFSIdleNotifyWaitsForAnOpenSurface(t *testing.T) {

@@ -54,10 +54,6 @@ func newModelPickerSurface(ctx context.Context, client *parallelworks.Client, sv
 
 func (*modelPickerSurface) id() string { return "model" }
 
-func (*modelPickerSurface) bindings() []key.Binding {
-	return slices.Concat(pickerKeys.all(), modelPickerKeys.all())
-}
-
 func (p *modelPickerSurface) loading() bool { return p.fetch.loading() }
 
 // refresh fetches the list again, and is how a picker opened without the catalog loads.

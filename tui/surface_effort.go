@@ -79,8 +79,6 @@ func newEffortSurface(svc ModelService, reduceMotion bool) *effortSurface {
 
 func (*effortSurface) id() string { return "effort" }
 
-func (*effortSurface) bindings() []key.Binding { return effortKeys.all() }
-
 func (e *effortSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:

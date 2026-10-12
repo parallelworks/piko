@@ -183,8 +183,8 @@ func (ls *liveSession) goalCommand(args string, remote bool, client string) (str
 }
 
 // resumeGoalOnUserMessage makes a plain "continue" work like /goal resume.
-// Guarded on the text: a promptless message is the background-work wake, and the
-// goal's own continuations never come through a message route at all.
+// Guarded on the text: a promptless message continues the conversation as it stands,
+// and the goal's own continuations never come through a message route at all.
 func (ls *liveSession) resumeGoalOnUserMessage(text string) {
 	if strings.TrimSpace(text) == "" {
 		return

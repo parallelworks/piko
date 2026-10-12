@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -194,6 +196,70 @@ func TestClientRunnerAdoptsForeignTurn(t *testing.T) {
 	chunks, done := drainTurn(t, started.Events)
 	if strings.Join(chunks, "") != "answer" || done == nil {
 		t.Fatalf("foreign turn stream = %q done=%v", strings.Join(chunks, ""), done)
+	}
+}
+
+// A result queued mid-turn waits the turn out, then reaches every window as one continuation.
+func TestBackgroundResultWakesEveryWindowAfterTheTurn(t *testing.T) {
+	inFlight := make(chan struct{})
+	held := make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	var requests atomic.Int32
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			close(inFlight)
+			select {
+			case <-held:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(modelSrv.Close)
+	t.Cleanup(release)
+	rig := newClientTestRigWithModel(t, modelSrv.URL)
+	id := rig.newSession(t)
+	windows := []*ClientRunner{rig.runner(t, id), rig.runner(t, id)}
+
+	if _, err := newDaemonConn(rig.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-inFlight:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the turn never reached the model")
+	}
+	ls := rig.server.get(id)
+	ls.agent.queueSubagentOutcome(subagentOutcome{id: "task-1", description: "build", content: "done"}, ls.agent.currentSubagentEpoch())
+	testwait.Within(t, 15*time.Second, "the wake to find the turn running and re-arm", func() bool {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		return ls.wakeGen >= 2
+	})
+	release()
+
+	for i, window := range windows {
+		hello := awaitUI[tui.TurnStartedMsg](t, window)
+		if chunks, done := drainTurn(t, hello.Events); strings.Join(chunks, "") != "answer" || done == nil {
+			t.Fatalf("window %d: the running turn streamed %q, done=%v", i, strings.Join(chunks, ""), done)
+		}
+		wake := awaitUI[tui.TurnStartedMsg](t, window)
+		select {
+		case evt := <-wake.Events:
+			if ev, ok := evt.(tui.AgentEvent); !ok || ev.GetType() != "subagent_delivered" || ev.GetID() != "task-1" {
+				t.Fatalf("window %d: the continuation opened with %#v, want task-1's delivery", i, evt)
+			}
+		case <-time.After(15 * time.Second):
+			t.Fatalf("window %d: the continuation never streamed", i)
+		}
+		if _, done := drainTurn(t, wake.Events); done == nil {
+			t.Fatalf("window %d: the continuation never finished", i)
+		}
+	}
+	if ls.agent.PendingSubagentWork() {
+		t.Error("the result is still pending after the continuation")
 	}
 }
 

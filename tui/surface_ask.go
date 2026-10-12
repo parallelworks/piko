@@ -33,7 +33,6 @@ func (a *askPrompt) session() string           { return rootSessionID }
 func (a *askPrompt) chain() string             { return "" }
 func (a *askPrompt) keepsTranscriptLive()      {}
 func (a *askPrompt) notesToRoot()              {}
-func (a *askPrompt) bindings() []key.Binding   { return askKeys.all() }
 
 func (a *askPrompt) answerKey(msg tea.KeyPressMsg) bool {
 	return key.Matches(msg, askKeys.choose, askKeys.cancel)

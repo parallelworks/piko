@@ -55,8 +55,6 @@ func newHooksSurface(svc HooksService) *hooksSurface {
 
 func (*hooksSurface) id() string { return "hooks" }
 
-func (*hooksSurface) bindings() []key.Binding { return browserKeys.all() }
-
 func (b *hooksSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	if msg, ok := msg.(tea.KeyPressMsg); ok {
 		return b.handleKey(msg), nil

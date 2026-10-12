@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -106,10 +105,6 @@ type sessionPickedMsg struct {
 }
 
 func (*sessionPickerSurface) id() string { return "resume" }
-
-func (*sessionPickerSurface) bindings() []key.Binding {
-	return slices.Concat(pickerKeys.all(), sessionPickerKeys.all())
-}
 
 func (p *sessionPickerSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	switch msg := msg.(type) {

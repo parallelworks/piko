@@ -7,7 +7,6 @@ import (
 
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 
-	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 )
@@ -38,8 +37,6 @@ func newAllocationPickerSurface(ctx context.Context, client *parallelworks.Clien
 type allocationPickedMsg struct{ name string }
 
 func (*allocationPickerSurface) id() string { return "allocation" }
-
-func (*allocationPickerSurface) bindings() []key.Binding { return pickerKeys.all() }
 
 func (p *allocationPickerSurface) loading() bool { return p.fetch.loading() }
 

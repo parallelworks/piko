@@ -54,10 +54,6 @@ var browserKeys = browserKeyMap{
 	page:  key.NewBinding(key.WithKeys("pgup", "pgdown")),
 }
 
-func (k browserKeyMap) all() []key.Binding {
-	return []key.Binding{k.up, k.down, k.open, k.back, k.close, k.page}
-}
-
 // pickerKeyMap holds the list-picker keys picker.navigate matches.
 type pickerKeyMap struct {
 	up      key.Binding
@@ -77,10 +73,6 @@ var pickerKeys = pickerKeyMap{
 	page:    key.NewBinding(key.WithKeys("pgup", "pgdown")),
 }
 
-func (k pickerKeyMap) all() []key.Binding {
-	return []key.Binding{k.up, k.down, k.toggle, k.confirm, k.dismiss, k.page}
-}
-
 // modelPickerKeyMap holds the model picker's keys on top of the shared picker's.
 type modelPickerKeyMap struct {
 	refresh key.Binding
@@ -88,10 +80,6 @@ type modelPickerKeyMap struct {
 
 var modelPickerKeys = modelPickerKeyMap{
 	refresh: key.NewBinding(key.WithKeys("ctrl+r")),
-}
-
-func (k modelPickerKeyMap) all() []key.Binding {
-	return []key.Binding{k.refresh}
 }
 
 // sessionPickerKeyMap holds the resume picker's keys on top of the shared picker's.
@@ -115,10 +103,6 @@ var sessionPickerKeys = sessionPickerKeyMap{
 	next:     key.NewBinding(key.WithKeys("ctrl+n")),
 	nextZone: key.NewBinding(key.WithKeys("tab")),
 	prevZone: key.NewBinding(key.WithKeys("shift+tab")),
-}
-
-func (k sessionPickerKeyMap) all() []key.Binding {
-	return []key.Binding{k.density, k.expand, k.preview, k.rename, k.prev, k.next, k.nextZone, k.prevZone}
 }
 
 // agentCenterKeyMap holds the agents list's keys on top of the shared picker's.
@@ -207,13 +191,6 @@ func keyLabel(b key.Binding) string {
 	return keys[0]
 }
 
-func (k agentCenterKeyMap) all() []key.Binding {
-	return []key.Binding{
-		k.help, k.open, k.nextFilter, k.prevFilter, k.group, k.search, k.newSession, k.newWorktree,
-		k.resume, k.fork, k.rename, k.pin, k.stop, k.archive, k.hide, k.remove,
-	}
-}
-
 // previewKeyMap holds the keys of the resume picker's session preview.
 type previewKeyMap struct {
 	back     key.Binding
@@ -253,10 +230,6 @@ var effortKeys = effortKeyMap{
 	cancel:  key.NewBinding(key.WithKeys("esc")),
 }
 
-func (k effortKeyMap) all() []key.Binding {
-	return []key.Binding{k.lower, k.raise, k.confirm, k.cancel}
-}
-
 // confirmKeyMap holds the permission prompt's keys; on the rule row j and k type instead of moving.
 type confirmKeyMap struct {
 	up     key.Binding
@@ -272,10 +245,6 @@ var confirmKeys = confirmKeyMap{
 	choose: key.NewBinding(key.WithKeys("enter")),
 	deny:   key.NewBinding(key.WithKeys("esc")),
 	page:   key.NewBinding(key.WithKeys("pgup", "pgdown")),
-}
-
-func (k confirmKeyMap) all() []key.Binding {
-	return []key.Binding{k.up, k.down, k.choose, k.deny, k.page}
 }
 
 // askKeyMap holds the question's keys; on its typed row digits, j, k and space type instead.
@@ -297,10 +266,6 @@ var askKeys = askKeyMap{
 	choose: key.NewBinding(key.WithKeys("enter")),
 	cancel: key.NewBinding(key.WithKeys("esc")),
 	page:   key.NewBinding(key.WithKeys("pgup", "pgdown")),
-}
-
-func (k askKeyMap) all() []key.Binding {
-	return []key.Binding{k.up, k.down, k.toggle, k.pick, k.choose, k.cancel, k.page}
 }
 
 // planKeyMap holds the plan review's keys; on its typed row digits, j, k, home and end type instead.
@@ -332,8 +297,4 @@ var planKeys = planKeyMap{
 	top:       key.NewBinding(key.WithKeys("home", "ctrl+home")),
 	bottom:    key.NewBinding(key.WithKeys("end", "ctrl+end")),
 	fieldEnds: key.NewBinding(key.WithKeys("home", "end")),
-}
-
-func (k planKeyMap) all() []key.Binding {
-	return []key.Binding{k.up, k.down, k.pick, k.choose, k.cancel, k.edit, k.withNote, k.pageUp, k.pageDown, k.top, k.bottom}
 }
