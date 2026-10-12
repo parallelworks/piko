@@ -978,6 +978,20 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.startTurn(msg.echo, promptSpec{text: msg.prompt}, nil)
 
+	case usageCommandResultMsg:
+		// The window that asked may have closed; what it held is not the next one's to show.
+		s := m.session(msg.session)
+		if s == nil {
+			return m, nil
+		}
+		if msg.err != nil {
+			m.addNoticeTo(s, "Error: "+msg.err.Error(), errorStyle)
+		} else {
+			m.addNoticeTo(s, msg.result, lipgloss.NewStyle())
+		}
+		m.rebuild()
+		return m, nil
+
 	case compactCommandResultMsg:
 		// A cancelled or superseded compaction's late result no longer matches the session's run.
 		compacted := m.session(msg.session)
@@ -2305,21 +2319,16 @@ var readOnlySlashCommands = map[string]bool{
 	"tasks":   true,
 }
 
-// midTurnSlashCommands change state a running turn tolerates: a label, and the
-// hooks and allow rules it reads afresh at each tool call.
+// midTurnSlashCommands change state a running turn tolerates: a label, the
+// hooks and allow rules it reads afresh at each tool call, and a model, effort
+// or allocation the agent holds until the turn ends.
 var midTurnSlashCommands = map[string]bool{
 	"rename":      true,
 	"hooks":       true,
 	"permissions": true,
-}
-
-// turnSettingSlashCommands set what each request of a turn reads. Only main's
-// turn holds them for its end; a child's task or a compaction would take them
-// at once, so there they wait like any other command.
-var turnSettingSlashCommands = map[string]bool{
-	"model":      true,
-	"effort":     true,
-	"allocation": true,
+	"model":       true,
+	"effort":      true,
+	"allocation":  true,
 }
 
 type skillsCommandResultMsg struct {
@@ -2388,6 +2397,21 @@ func (m *FSModel) cancelCompaction() {
 	m.rebuild()
 }
 
+type usageCommandResultMsg struct {
+	session string
+	result  string
+	err     error
+}
+
+// runUsageCommandCmd runs off the loop: /usage is a platform round trip, and a
+// slow one would freeze the transcript and any prompt the turn raises.
+func runUsageCommandCmd(ctx context.Context, agent AgentRunner, args, session string) tea.Cmd {
+	return func() tea.Msg {
+		result, err := agent.HandleSlashCommand(ctx, "usage", args)
+		return usageCommandResultMsg{session: session, result: result, err: err}
+	}
+}
+
 type compactCommandResultMsg struct {
 	item      *compactItem
 	session   string
@@ -2405,6 +2429,9 @@ func runCompactCommandCmd(ctx context.Context, agent AgentRunner, args, session 
 
 // runInlineCommand runs during a turn, so it only gets commands that never wait on the turn.
 func (m FSModel) runInlineCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd) {
+	if cmdName == "usage" {
+		return m, runUsageCommandCmd(m.ctx, m.agent, cmdArgs, m.cur().id)
+	}
 	result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 	if err != nil {
 		m.addNotice("Error: "+err.Error(), errorStyle)
@@ -2478,6 +2505,9 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.addNotice(stillWorking(target), dimStyle)
 			m.rebuild()
 			return m, nil
+		}
+		if cmdName == "usage" {
+			return m.runInlineCommand(cmdName, cmdArgs)
 		}
 		if cmdName == "skills" {
 			s := newSpinnerSurface("Updating skills...")

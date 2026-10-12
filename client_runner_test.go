@@ -1265,8 +1265,8 @@ func TestRecordedCommandReachesPeerWindows(t *testing.T) {
 	author := rig.runner(t, id)
 	watcher := rig.runner(t, id)
 
-	author.RecordCommandOutput("status", "", "Model: o:p/m")
-	awaitPeerLearned(t, watcher, "Model: o:p/m")
+	author.RecordCommandOutput("fork", "", "Forked into session 20240101-000000-abcd")
+	awaitPeerLearned(t, watcher, "Forked into session 20240101-000000-abcd")
 
 	// Stamped with the window that recorded it, which is how that window skips
 	// reseeding over the block it has already drawn.
@@ -1290,17 +1290,17 @@ func TestDeferredCommandRecordReachesPeerWindowsAtTheTurnBoundary(t *testing.T) 
 		t.Fatal("tryBeginTurn refused an idle session")
 	}
 
-	author.RecordCommandOutput("status", "", "Model: o:p/m")
+	author.RecordCommandOutput("fork", "", "Forked into session 20240101-000000-abcd")
 	// The POST has returned, so the record is queued and provably not in the
 	// conversation yet — announcing here would send every window to refetch a
 	// transcript the block is missing from.
-	if conversationCarries(ls.agent, "Model: o:p/m") {
+	if conversationCarries(ls.agent, "Forked into session 20240101-000000-abcd") {
 		t.Fatal("a mid-turn record joined the conversation before the turn's boundary")
 	}
 
 	ls.agent.deliverPendingCommandRecords()
 	release()
-	awaitPeerLearned(t, watcher, "Model: o:p/m")
+	awaitPeerLearned(t, watcher, "Forked into session 20240101-000000-abcd")
 }
 
 func conversationCarries(a *Agent, want string) bool {

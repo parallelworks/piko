@@ -186,6 +186,9 @@ type Agent struct {
 
 	turnMu   sync.Mutex
 	turnDone chan struct{} // closed when the active turn goroutine exits; gates the next turn
+	// held is a model, effort or allocation set while this agent's own turn runs,
+	// applied as the turn frees its slot; guarded by turnMu.
+	held *serverapi.SessionSettingsPatch
 
 	// messagesMu guards a.messages: the TUI goroutine reads it via
 	// ConversationHistory while a subagent's turn goroutine appends to it.
@@ -2918,10 +2921,78 @@ type turnSettingsHold interface {
 	heldSettings() serverapi.SessionSettingsPatch
 }
 
+// mergeHeld lays p's model, effort and allocation over what is already held.
+func mergeHeld(prev *serverapi.SessionSettingsPatch, p serverapi.SessionSettingsPatch) *serverapi.SessionSettingsPatch {
+	held := serverapi.SessionSettingsPatch{}
+	if prev != nil {
+		held = *prev
+	}
+	if p.Model != nil {
+		held.Model, held.PersistModel = p.Model, p.PersistModel
+	}
+	if p.Effort != nil {
+		held.Effort, held.PersistEffort = p.Effort, p.PersistEffort
+	}
+	if p.Allocation != nil {
+		held.Allocation, held.PersistAllocation = p.Allocation, p.PersistAllocation
+	}
+	return &held
+}
+
+// holdForTurn keeps p while this agent's own turn holds its slot: a subagent's
+// task, a compaction or a `!` command, none of which the daemon's hold sees.
+func (a *Agent) holdForTurn(p serverapi.SessionSettingsPatch) bool {
+	if p.Model == nil && p.Effort == nil && p.Allocation == nil {
+		return false
+	}
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	if a.turnDone == nil {
+		return false
+	}
+	select {
+	case <-a.turnDone:
+		return false
+	default:
+	}
+	a.held = mergeHeld(a.held, p)
+	return true
+}
+
+func (a *Agent) heldSettings() serverapi.SessionSettingsPatch {
+	a.turnMu.Lock()
+	defer a.turnMu.Unlock()
+	if a.held == nil {
+		return serverapi.SessionSettingsPatch{}
+	}
+	return *a.held
+}
+
+// releaseTurnSlot applies what was held for the turn before freeing its slot,
+// so a turn chained behind it starts on the new settings. The slot closes under
+// turnMu, so a hold either lands before the last drain or sees the turn over.
+func (a *Agent) releaseTurnSlot(done chan struct{}) {
+	for {
+		a.turnMu.Lock()
+		p := a.held
+		a.held = nil
+		if p == nil {
+			close(done)
+			a.turnMu.Unlock()
+			return
+		}
+		a.turnMu.Unlock()
+		a.applyTurnSettings(*p)
+	}
+}
+
 // changeTurnSettings applies a slash command's model, effort or allocation,
 // reporting whether it waits for the running turn to end.
 func (a *Agent) changeTurnSettings(p serverapi.SessionSettingsPatch) (held bool) {
 	if a.turnHold != nil && a.turnHold.holdForTurn(p) {
+		return true
+	}
+	if a.holdForTurn(p) {
 		return true
 	}
 	a.applyTurnSettings(p)
@@ -2929,10 +3000,11 @@ func (a *Agent) changeTurnSettings(p serverapi.SessionSettingsPatch) (held bool)
 }
 
 func (a *Agent) heldTurnSettings() serverapi.SessionSettingsPatch {
+	held := a.heldSettings()
 	if a.turnHold == nil {
-		return serverapi.SessionSettingsPatch{}
+		return held
 	}
-	return a.turnHold.heldSettings()
+	return *mergeHeld(&held, a.turnHold.heldSettings())
 }
 
 // nextModel is the model the next turn runs on, counting one held for it.
@@ -3687,7 +3759,7 @@ func (a *Agent) beginTurn() (prev <-chan struct{}, release func()) {
 	done := make(chan struct{})
 	a.turnDone = done
 	a.turnMu.Unlock()
-	return prev, func() { close(done) }
+	return prev, func() { a.releaseTurnSlot(done) }
 }
 
 // tryBeginTurn claims the turn slot only when no turn is currently running, for a
@@ -3709,7 +3781,7 @@ func (a *Agent) tryBeginTurn() (release func(), ok bool) {
 	}
 	done := make(chan struct{})
 	a.turnDone = done
-	return func() { close(done) }, true
+	return func() { a.releaseTurnSlot(done) }, true
 }
 
 // hasTool reports whether the agent's registry currently offers a tool.
@@ -4763,11 +4835,11 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 		case <-prevDone:
 		case <-expired:
 			// What queued behind this run still waits for the one ahead of it.
-			go func() { <-prevDone; close(done) }()
+			go func() { <-prevDone; a.releaseTurnSlot(done) }()
 			return "", false, ErrTurnBusy
 		}
 	}
-	defer close(done)
+	defer a.releaseTurnSlot(done)
 
 	limit := run.limit
 	if !run.by.IsZero() {

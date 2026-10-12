@@ -327,9 +327,6 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 			if midTurnSlashCommands[cmdName] {
 				return m.runInlineCommand(cmdName, cmdArgs)
 			}
-			if turnSettingSlashCommands[cmdName] && m.activeID() == rootSessionID && m.cur().phase() != phaseIdle {
-				return m.runInlineCommand(cmdName, cmdArgs)
-			}
 			// A viewed child's read-only command still queues, so it records into that child.
 			if readOnlySlashCommands[cmdName] && m.cur().phase() != phaseIdle {
 				return m.runInlineCommand(cmdName, cmdArgs)

@@ -3232,7 +3232,7 @@ func TestFSRenameRunsDuringTurn(t *testing.T) {
 
 // Commands a running turn tolerates run during it instead of queueing behind it.
 func TestFSMidTurnCommandsRunDuringTurn(t *testing.T) {
-	for _, text := range []string{"/model o:p/next", "/effort high", "/allocation research", "/hooks reload", "/permissions", "/usage", "/tasks"} {
+	for _, text := range []string{"/model o:p/next", "/effort high", "/allocation research", "/hooks reload", "/permissions", "/tasks"} {
 		stub := &stubAgent{mode: "accept-edits", slashResult: "ran " + text}
 		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 		m = sizedFS(t, m, 80, 24)
@@ -3253,11 +3253,43 @@ func TestFSMidTurnCommandsRunDuringTurn(t *testing.T) {
 	}
 }
 
-// Only main's turn holds a model, effort or allocation for its end, so in a
-// child's window, whose task would take them at once, they wait for the task.
-func TestFSTurnSettingCommandsQueueIntoRunningChild(t *testing.T) {
+// /usage is a platform round trip, so it runs off the update loop: a slow
+// answer must not freeze the transcript or a prompt the turn raises.
+func TestFSUsageRunsOffTheLoop(t *testing.T) {
+	release := make(chan struct{})
+	stub := &stubAgent{mode: "accept-edits", slashResult: "5h window: 40% used", slashWait: release}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
+
+	m.composer.textarea.SetValue("/usage")
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	if len(m.cur().queued) != 0 {
+		t.Fatalf("queued %v, want /usage run during the turn", m.cur().queued)
+	}
+
+	close(release)
+	for _, msg := range collectCmdMsgs(cmd) {
+		if _, ok := msg.(usageCommandResultMsg); ok {
+			next, _ = m.Update(msg)
+			m = next.(FSModel)
+		}
+	}
+	if !transcriptHas(m.cur().items, "5h window: 40% used") {
+		t.Error("the usage answer did not reach the window that asked")
+	}
+	requirePhase(t, m, phaseTurn)
+}
+
+// A child's agent holds a model, effort or allocation until its task ends, so
+// in a child's window they run during the task as they do in main's.
+func TestFSTurnSettingCommandsRunInRunningChild(t *testing.T) {
 	for _, text := range []string{"/model o:p/next", "/effort high", "/allocation research"} {
-		childAgent := &stubAgent{mode: "accept-edits"}
+		childAgent := &stubAgent{mode: "accept-edits", slashResult: "held"}
 		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": childAgent}}})
 		m = sizedFS(t, m, 80, 24)
 		next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
@@ -3266,8 +3298,11 @@ func TestFSTurnSettingCommandsQueueIntoRunningChild(t *testing.T) {
 
 		m = submitFS(t, m, text)
 
-		if q := m.cur().queued; len(q) != 1 || q[0] != text {
-			t.Errorf("%s: queued = %v, want it held until the task ends", text, q)
+		if q := m.cur().queued; len(q) != 0 {
+			t.Errorf("%s: queued = %v, want it run during the task", text, q)
+		}
+		if !transcriptHas(m.cur().items, "held") {
+			t.Errorf("%s: the child's answer did not reach its window", text)
 		}
 	}
 }

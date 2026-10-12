@@ -200,3 +200,40 @@ func TestSlashEffortChecksTheHeldModel(t *testing.T) {
 		t.Fatalf("effort after the turn = %q, want max", got)
 	}
 }
+
+// A subagent's task, a compaction and a `!` command hold the agent's turn slot
+// without a daemon turn, so the agent holds a change until that slot frees.
+func TestSlashCommandSettingsWaitForTheAgentsOwnTurn(t *testing.T) {
+	ls := newSettingsTestSession(t)
+	before := turnSettingsOf(ls)
+	prev, release := ls.agent.beginTurn()
+	if prev != nil {
+		<-prev
+	}
+
+	for _, c := range []struct{ name, args string }{
+		{"model", "o:p/next"},
+		{"effort", "high"},
+		{"allocation", "research"},
+	} {
+		out, err := ls.agent.HandleSlashCommand(t.Context(), c.name, c.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(out, "(applies to the next turn)") {
+			t.Errorf("/%s %s = %q, want it to say the change waits for the turn", c.name, c.args, out)
+		}
+	}
+	if got := turnSettingsOf(ls); got != before {
+		t.Fatalf("changes reached the running turn: %+v, want %+v", got, before)
+	}
+
+	release()
+	want := turnSettings{model: "o:p/next", effort: "high", allocation: "research"}
+	if got := turnSettingsOf(ls); got != want {
+		t.Fatalf("after the slot freed = %+v, want %+v", got, want)
+	}
+	if got := ls.agent.heldTurnSettings(); got.Model != nil || got.Effort != nil || got.Allocation != nil {
+		t.Errorf("held after release = %+v, want nothing", got)
+	}
+}

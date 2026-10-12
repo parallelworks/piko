@@ -274,9 +274,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		}
 		p.Effort = &level
 	}
-	if !ls.holdForTurn(p) {
-		agent.applyTurnSettings(p)
-	}
+	agent.changeTurnSettings(p)
 	if p.SubagentModel != nil {
 		agent.SetSubagentModel(*p.SubagentModel)
 	}
@@ -311,20 +309,7 @@ func (ls *liveSession) holdForTurn(p serverapi.SessionSettingsPatch) bool {
 	if !ls.turnActive {
 		return false
 	}
-	held := serverapi.SessionSettingsPatch{}
-	if ls.held != nil {
-		held = *ls.held
-	}
-	if p.Model != nil {
-		held.Model, held.PersistModel = p.Model, p.PersistModel
-	}
-	if p.Effort != nil {
-		held.Effort, held.PersistEffort = p.Effort, p.PersistEffort
-	}
-	if p.Allocation != nil {
-		held.Allocation, held.PersistAllocation = p.Allocation, p.PersistAllocation
-	}
-	ls.held = &held
+	ls.held = mergeHeld(ls.held, p)
 	return true
 }
 

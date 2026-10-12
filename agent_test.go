@@ -1167,7 +1167,7 @@ func TestRecordInterruptionAppendsMarker(t *testing.T) {
 
 func TestRecordCommandOutputRecordsInformationalCommand(t *testing.T) {
 	a := &Agent{}
-	a.RecordCommandOutput("cost", "", "Total: 1,234 tokens ($0.05)")
+	a.RecordCommandOutput("fork", "", "Forked into session 20240101-000000-abcd")
 
 	if len(a.messages) != 1 {
 		t.Fatalf("expected 1 recorded message, got %d", len(a.messages))
@@ -1177,10 +1177,10 @@ func TestRecordCommandOutputRecordsInformationalCommand(t *testing.T) {
 		t.Errorf("role = %q, want user", m.Role)
 	}
 	s, _ := m.Content.(string)
-	if !strings.Contains(s, "<command-input>/cost</command-input>") {
+	if !strings.Contains(s, "<command-input>/fork</command-input>") {
 		t.Errorf("content missing command-input tag: %q", s)
 	}
-	if !strings.Contains(s, "Total: 1,234 tokens") {
+	if !strings.Contains(s, "Forked into session 20240101-000000-abcd") {
 		t.Errorf("content missing command output: %q", s)
 	}
 }
@@ -1189,7 +1189,8 @@ func TestRecordCommandOutputSkipsControlAndEmpty(t *testing.T) {
 	a := &Agent{}
 	a.RecordCommandOutput("clear", "", "Conversation cleared") // not marked Record
 	a.RecordCommandOutput("help", "", "usage: ...")            // not marked Record
-	a.RecordCommandOutput("cost", "", "   ")                   // empty output
+	a.RecordCommandOutput("cost", "", "Total: 1,234 tokens")   // display only
+	a.RecordCommandOutput("fork", "", "   ")                   // empty output
 
 	if len(a.messages) != 0 {
 		t.Fatalf("expected no recorded messages, got %d", len(a.messages))
@@ -1211,7 +1212,7 @@ func TestRecordCommandOutputAdvancesTheSessionsUpdatedAt(t *testing.T) {
 		t.Fatalf("LoadSession: %v", err)
 	}
 
-	a.RecordCommandOutput("cost", "", "Total: 1,234 tokens ($0.05)")
+	a.RecordCommandOutput("fork", "", "Forked into session 20240101-000000-abcd")
 
 	after, messages, _, err := LoadSession(a.sessionId)
 	if err != nil {
@@ -1244,7 +1245,7 @@ func TestRecordCommandOutputWaitsOutARunningTurn(t *testing.T) {
 	}
 	defer release()
 
-	if a.RecordCommandOutput("cost", "", "Total: 1,234 tokens ($0.05)") {
+	if a.RecordCommandOutput("fork", "", "Forked into session 20240101-000000-abcd") {
 		t.Error("RecordCommandOutput claimed a mid-turn record joined the conversation")
 	}
 
