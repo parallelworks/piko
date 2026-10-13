@@ -167,6 +167,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			Health:                  s.daemonHealth(),
 			RemoteStart:             policy.remoteStart,
 			RemoteMaxPermissionMode: policy.ceiling.String(),
+			PermissionModes:         permissionModeNames(),
 			MachineId:               s.machineId(),
 			StoreId:                 s.storeId(),
 			TerminalEnv:             true,
@@ -796,6 +797,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 	var summary SessionSummary
 	var entries []SessionMessage
 	var compacted [][]SessionMessage
+	var decisions map[string]serverapi.ToolDecision
 	if ls != nil {
 		// A hosted session serves its history from memory, so parsing the
 		// transcript would buy only the summary — which the listing index
@@ -822,7 +824,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 			}
 			return nil, problem.Status(http.StatusNotFound, "session not found")
 		}
-		entries = parsed
+		entries, decisions = parsed, session.decisions
 		summary, _ = summarizeEntries(session, parsed, hasContent)
 	}
 	var lease *SessionLease
@@ -843,7 +845,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 			// Only now is the transcript worth parsing: it alone holds what
 			// compaction took out of the conversation.
 			if _, _, _, _, err := readSessionEntries(id, &compacted); err == nil {
-				history = append(compactedHistory(compacted), history...)
+				history = append(compactedHistory(compacted, ls.agent.decisions.snapshot()), history...)
 			}
 		}
 		detail.History = wireHistory(history)
@@ -851,16 +853,16 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 		detail.WorkspaceUntrusted = ls.untrustedDefs
 		return detail, nil
 	}
-	detail.History = wireHistory(append(compactedHistory(compacted), messagesToHistory(entriesToMessages(entries))...))
+	detail.History = wireHistory(append(compactedHistory(compacted, decisions), messagesToHistory(entriesToMessages(entries), decisions)...))
 	return detail, nil
 }
 
 // compactedHistory shows what each compaction took out of the conversation,
 // so a transcript still reads from the start.
-func compactedHistory(compacted [][]SessionMessage) []serverapi.HistoryItem {
+func compactedHistory(compacted [][]SessionMessage, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
 	var items []serverapi.HistoryItem
 	for _, entries := range compacted {
-		items = append(items, messagesToHistory(entriesToMessages(entries))...)
+		items = append(items, messagesToHistory(entriesToMessages(entries), decisions)...)
 		items = append(items, serverapi.HistoryItem{Kind: "notice", Text: "Compacted the conversation"})
 	}
 	return items
@@ -1210,4 +1212,12 @@ func DaemonClient() (*http.Client, error) {
 			},
 		},
 	}, nil
+}
+
+func permissionModeNames() []string {
+	names := make([]string, len(permissions.Modes))
+	for i, m := range permissions.Modes {
+		names[i] = m.String()
+	}
+	return names
 }

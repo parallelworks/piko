@@ -40,6 +40,8 @@ type sessionCheckpoint struct {
 	MessageCount int                       `json:"messageCount"`
 	Activations  []SessionSkillActivation  `json:"activations,omitempty"`
 	Files        map[string]checkpointFile `json:"files,omitempty"`
+	// RetainedOrder is the order the next retained record had when the turn began; a rewind rolls the records back to it.
+	RetainedOrder *int `json:"retainedOrder,omitempty"`
 }
 
 type checkpointStore struct {
@@ -128,7 +130,7 @@ func pruneCheckpointBlobs(dir string, checkpoints []sessionCheckpoint) error {
 	return nil
 }
 
-func (s *checkpointStore) begin(prompt string, messageCount int, activations []SessionSkillActivation) {
+func (s *checkpointStore) begin(prompt string, messageCount int, activations []SessionSkillActivation, retainedOrder int) {
 	if s == nil {
 		return
 	}
@@ -140,7 +142,7 @@ func (s *checkpointStore) begin(prompt string, messageCount int, activations []S
 	}
 	id := strconv.FormatInt(time.Now().UnixNano(), 10)
 	checkpoints = append(checkpoints, sessionCheckpoint{
-		ID: id, Prompt: prompt, CreatedAt: time.Now(), MessageCount: messageCount,
+		ID: id, Prompt: prompt, CreatedAt: time.Now(), MessageCount: messageCount, RetainedOrder: &retainedOrder,
 		Activations: append([]SessionSkillActivation(nil), activations...), Files: map[string]checkpointFile{},
 	})
 	if len(checkpoints) > maxCheckpoints {
@@ -305,6 +307,20 @@ func (s *checkpointStore) restoreFiles(checkpoints []sessionCheckpoint, start in
 		restored++
 	}
 	return restored, nil
+}
+
+// retainedOrder is where checkpoint id's turn began among the retained records; nil for one that predates them.
+func (s *checkpointStore) retainedOrder(id string) *int {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	checkpoints, idx, err := s.selected(id)
+	if err != nil {
+		return nil
+	}
+	return checkpoints[idx].RetainedOrder
 }
 
 func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages []parallelworks.ChatMessage) ([]parallelworks.ChatMessage, []SessionSkillActivation, string, int, error) {

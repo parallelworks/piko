@@ -312,9 +312,12 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 	if m.cur().phase() != phaseShell && m.cur().turnInFlight() {
 		// /goal is how the user stops a loop, so it must not queue behind that loop's turn.
 		// /remote-control only flips a session-wide switch, so it need not wait either.
+		// /approve answers a denial from the turn in flight, whose retry it is meant for.
 		if cmdName, cmdArgs, ok := serverapi.SplitSlashInvocation(text); ok {
 			cmdName = m.composer.canonicalCommand(m.agent, cmdName)
 			switch cmdName {
+			case "approve":
+				return m.handleApproveCommand()
 			case "goal":
 				return m.handleGoalCommand(cmdArgs)
 			case "remote-control":

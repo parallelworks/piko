@@ -25,6 +25,7 @@ type SignInPrompt interface {
 type (
 	RewindMode          = serverapi.RewindMode
 	RewindCheckpoint    = serverapi.RewindCheckpoint
+	ReviewDenial        = serverapi.ReviewDenial
 	RewindResult        = serverapi.RewindResponse
 	SubagentInfo        = serverapi.Subagent
 	HistoryItem         = serverapi.HistoryItem
@@ -102,6 +103,10 @@ type AgentRunner interface {
 	// Rewind support
 	RewindCheckpoints() []RewindCheckpoint
 	Rewind(ctx context.Context, checkpointID string, mode RewindMode) (RewindResult, error)
+
+	// ReviewDenials and ApproveReviewDenial back /approve.
+	ReviewDenials() []ReviewDenial
+	ApproveReviewDenial(ctx context.Context, id string) error
 
 	// Slash command support
 	HandleSlashCommand(ctx context.Context, name, args string) (string, error)
@@ -471,6 +476,7 @@ type AgentEvent interface {
 	GetInterim() bool
 	GetStartLine() int
 	GetInterrupted() bool
+	GetDecision() *serverapi.ToolDecision
 }
 
 // readNextAgentEvent pumps one event off a session's channel and tags the
@@ -523,6 +529,10 @@ func agentEventMsg(evt any, session string) tea.Msg {
 			return agentToolStartMsg{Name: e.GetName(), Args: e.GetArgs(), StartLine: e.GetStartLine(), Session: session}
 		case "tool_update":
 			return agentToolUpdateMsg{Name: e.GetName(), Args: e.GetArgs(), Session: session}
+		case "decision":
+			if d := e.GetDecision(); d != nil {
+				return agentDecisionMsg{Decision: *d, Session: session}
+			}
 		case "tool_end":
 			return agentToolEndMsg{Name: e.GetName(), Result: e.GetResult(), IsError: e.GetIsError(), Session: session}
 		case "done":

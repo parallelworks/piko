@@ -15,6 +15,9 @@ func (m FSModel) activityView() string {
 	if m.hookStatus != "" {
 		word = m.hookStatus
 	}
+	if n := len(s.reviewing); n > 0 {
+		word = reviewingWord(n)
+	}
 	if s.id == rootSessionID && m.sessions[0].agent.GoalStatus().Checking {
 		word = "Checking the goal"
 	}
@@ -46,6 +49,9 @@ func (m FSModel) permissionLine() string {
 	case "accept-edits":
 		indicator = "⏵⏵ accept edits on"
 		style = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	case "auto":
+		indicator = "⏵⏵ auto mode on"
+		style = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
 	case "bypass-permissions":
 		indicator = "⏵⏵⏵ bypass permissions"
 		style = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))

@@ -791,7 +791,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 
 	agent.SetInteractiveCallbacks(
-		func(tool, command, reason string) (bool, string) {
+		func(ctx context.Context, tool, command, reason string) (bool, string) {
 			answer, ok := ls.requestApproval(s.ctx, serverapi.ApprovalRequest{
 				Kind:    serverapi.ApprovalKindConfirm,
 				Tool:    tool,
@@ -802,7 +802,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			if !ok {
 				return false, ""
 			}
-			agent.applyConfirmAnswer(s.ctx, command, reason, confirmResult(answer))
+			agent.applyConfirmAnswer(ctx, command, reason, confirmResult(answer))
 			return answer.Allowed, answer.DenyMessage
 		},
 		func(ctx context.Context, question, header string, multiSelect bool, options []serverapi.AskOption) (AskAnswer, error) {
@@ -1787,7 +1787,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Result: m.Result, IsError: m.IsError, Iters: m.Iters, Id: m.ID,
 			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
 			Interim: m.Interim, StartLine: m.StartLine, TurnId: turnId,
-			Interrupted: m.Interrupted, NoteId: m.NoteID,
+			Interrupted: m.Interrupted, NoteId: m.NoteID, Decision: m.Decision,
 		}
 		// The done event carries the turn's outcome summary so one-shot clients
 		// and status lines need no follow-up request to price the turn.

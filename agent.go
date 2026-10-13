@@ -2,6 +2,7 @@ package code
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -205,6 +206,18 @@ type Agent struct {
 	// re-appended whenever the system prompt is rebuilt (e.g. a settings
 	// toggle) so a rebuild can't strip the child's framing.
 	systemPromptSuffix string
+	// fixedSystemPrompt replaces the built prompt for an agent with one job, such as the auto reviewer.
+	fixedSystemPrompt string
+	// reviewDenials counts this turn's auto-review denials.
+	reviewDenials reviewDenials
+	reviewers     reviewerPool
+	deniedActions deniedActions
+	// retained keeps what the person said and answered for the reviewer, past compaction.
+	retained retainedContext
+	// authorizationRevision moves with every new instruction or rewritten history, so a review can tell it was outrun.
+	authorizationRevision atomic.Int64
+	// maxRetries caps a failed request's retries; zero keeps maxStreamRetries.
+	maxRetries int
 
 	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, subagentsSpawned, pendingResults
 	skillMutationMu   sync.Mutex                    // serializes session-wide skill mutations with child registration
@@ -218,10 +231,18 @@ type Agent struct {
 	shellTasks        *shellTaskRegistry
 	schedules         *scheduleManager
 
-	sendToMain  func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
-	notesMu     sync.Mutex                // guards pendingNotes, pendingCommandRecords and send now
-	sendNowCuts map[int]func()            // cut the waits in progress on a reply or on calls that can move to the background
-	sendNowSeq  int
+	sendToMain func(message string) bool // child-only: queues an interim message for the root session, false = it was dropped
+	decisions  toolDecisions
+	// decisionSink streams each decision to the running turn's watchers.
+	decisionSink atomic.Pointer[func(serverapi.ToolDecision)]
+	// instructionSnapshots holds each workspace's AGENTS.md files as this session first read them;
+	// instructionsRecorded names those its session file already holds.
+	instructionSnapshots map[string]string
+	instructionsRecorded map[string]bool
+	instructionsMu       sync.Mutex
+	notesMu              sync.Mutex     // guards pendingNotes, pendingCommandRecords and send now
+	sendNowCuts          map[int]func() // cut the waits in progress on a reply or on calls that can move to the background
+	sendNowSeq           int
 	// sendNowAsked holds a send now until its direction reaches the model or is taken back, so one asked for between cuts isn't lost.
 	sendNowAsked bool
 	// pendingNotes holds direction sent to this agent mid-turn, injected as user
@@ -436,7 +457,9 @@ func NewAgent(cfg AgentConfig) *Agent {
 		Workspace:         cfg.Workspace,
 		Engine:            a.engine,
 		ConfirmDangerous:  cfg.ConfirmDangerous,
-		AskUser:           cfg.AskUser,
+		AutoReview:        a.autoReview,
+		RecordDecision:    a.recordDecision,
+		AskUser:           a.recordingAskUser(cfg.AskUser),
 		ApprovePlan:       approvePlan,
 		SavePlan:          savePlan,
 		Skills:            cfg.Skills,
@@ -850,11 +873,18 @@ func (a *Agent) SetSystemPrompt(prompt string) {
 // SetMessages replaces the message history (used for session resume);
 // activations are the session's structured skill activation records.
 func (a *Agent) SetMessages(messages []parallelworks.ChatMessage, activations []SessionSkillActivation) {
+	a.replaceMessages(messages, activations)
+	a.rebuildRetained(messages)
+	a.decisions.replace(nil)
+}
+
+func (a *Agent) replaceMessages(messages []parallelworks.ChatMessage, activations []SessionSkillActivation) {
 	skills := a.skillsSnapshot()
 	messages = sanitizeInactiveSkillMessages(messages, activations, skills)
 	a.messagesMu.Lock()
 	a.messages = messages
 	a.messagesMu.Unlock()
+	a.historyReplaced()
 	a.unsentShellRecord.Store(false)
 	a.refreshLiveContextEstimate()
 	// Defensive parity with ResumeLoadedSession: turn-scoped grants never carry
@@ -1386,7 +1416,9 @@ const (
 )
 
 type streamRetryState struct {
-	retries  int
+	retries int
+	// limit overrides maxStreamRetries when set.
+	limit    int
 	onResult func(StreamResult)
 }
 
@@ -1396,8 +1428,9 @@ func streamRetryDelay(attempt int, sample float64) time.Duration {
 	return base + jitter
 }
 
-var waitForStreamRetry = func(ctx context.Context, delay time.Duration) error {
-	timer := time.NewTimer(delay)
+// sleepCtx waits d, returning early with ctx's error when it ends first.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -1406,6 +1439,8 @@ var waitForStreamRetry = func(ctx context.Context, delay time.Duration) error {
 		return nil
 	}
 }
+
+var waitForStreamRetry = sleepCtx
 
 func isContextError(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -1517,7 +1552,7 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			result.Err = ctx.Err()
 			return result
 		}
-		if result.Err == nil || !shouldRetryStreamError(result.Err) || retryState.retries >= maxStreamRetries {
+		if result.Err == nil || !shouldRetryStreamError(result.Err) || retryState.retries >= cmp.Or(retryState.limit, maxStreamRetries) {
 			return result
 		}
 		partial := streamResultHasOutput(result)
@@ -1529,7 +1564,7 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		delay := streamRetryDelay(retryState.retries, rand.Float64())
 		retryState.retries++
 		countdown := max(time.Second, delay.Round(time.Second))
-		emit.notice(fmt.Sprintf("\n%s (%v).\n%s in about %s… (attempt %d/%d)\n\n", streamFailureHeadline(result.Err), result.Err, retryAction(partial), countdown, retryState.retries, maxStreamRetries))
+		emit.notice(fmt.Sprintf("\n%s (%v).\n%s in about %s… (attempt %d/%d)\n\n", streamFailureHeadline(result.Err), result.Err, retryAction(partial), countdown, retryState.retries, cmp.Or(retryState.limit, maxStreamRetries)))
 		if err := waitForStreamRetry(ctx, delay); err != nil {
 			// The partial was taken off the screen for the retry, so none of it stands.
 			return StreamResult{Err: err}
@@ -1663,7 +1698,10 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	a.stopHookActive = false
 	a.consecStopBlocks = 0
 	a.turnHitLimit = false
+	a.reviewDenials.reset()
 	a.ensureModelMetadata(ctx)
+	// After the metadata, which picks the reviewer's effort and so its key.
+	a.prewarmReviewer(ctx)
 	a.refreshUnknownContextWindow(ctx)
 	startIn, startOut := a.usage.ownSnapshot()
 	turnStartTokens := startIn + startOut
@@ -1738,7 +1776,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 	turnStart := len(a.messages)
 	a.messagesMu.Unlock()
 	if !continuation && a.depth == 0 {
-		a.checkpoints.begin(userPrompt, turnStart, a.skillRuntime.ActiveRecords())
+		a.checkpoints.begin(userPrompt, turnStart, a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
 		defer a.checkpoints.end()
 	}
 	stageUserMessage := func() {
@@ -1763,6 +1801,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		userMsg = parallelworks.ChatMessage{
 			Role:    "user",
 			Content: multimodalContent(expanded, images, injected...),
+		}
+		if a.parentRoot == nil {
+			markMessageId(&userMsg)
 		}
 		if isSkillInvocation {
 			markSkillActivationMessage(&userMsg, activation.Marker)
@@ -1810,6 +1851,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			feedback = a.skillRuntime.CommitActivation(activation.Marker)
 		}
 		a.persistUserMessage(userMsg)
+		a.noteUserWords(userMsg)
 		userMsgSaved = true
 		promptKept = true
 		markRead()
@@ -1884,7 +1926,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		effort := a.requestEffort()
 		requestModel := a.Model()
 		recorder := a.usageRecorder(ctx, "conversation")
-		retryState := streamRetryState{onResult: func(result StreamResult) {
+		retryState := streamRetryState{limit: a.maxRetries, onResult: func(result StreamResult) {
 			recorder.record(requestModel, result, outgoing, toolDefs)
 		}}
 		replyCtx, cutReply := context.WithCancelCause(ctx)
@@ -2101,6 +2143,7 @@ type toolCallOutcome struct {
 	endTurn         bool
 	endReason       string
 	hookNotices     []string
+	warnings        []string
 	stopsTurn       bool
 }
 
@@ -2118,6 +2161,7 @@ func (a *Agent) executeToolCall(ctx context.Context, tc parallelworks.ToolCall) 
 		endTurn:         toolResult.EndTurn,
 		endReason:       toolResult.EndReason,
 		hookNotices:     toolResult.HookNotices,
+		warnings:        toolResult.warnings,
 		stopsTurn:       toolResult.stopsTurn,
 	}
 }
@@ -2188,6 +2232,9 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 		}
 		for _, n := range outcomes[i].hookNotices {
 			emit.notice("\n*" + n + "*\n")
+		}
+		for _, w := range outcomes[i].warnings {
+			emit.warning(w)
 		}
 		message := parallelworks.ChatMessage{
 			Role:       "tool",
@@ -2450,6 +2497,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	a.messagesMu.Lock()
 	a.messages = compacted
 	a.messagesMu.Unlock()
+	a.historyReplaced()
 	a.usage.SetLiveContextEstimate(estimateMessagesTokens(compacted))
 	a.skillRuntime.Deactivate(omittedSkills...)
 	PersistCompaction(a.sessionId, compacted, summary, originalCount, a.skillRuntime.ActiveRecords())
@@ -3073,7 +3121,7 @@ func (a *Agent) SetRemoteStart(enabled bool) {
 }
 
 func (a *Agent) CycleRemoteCeiling() string {
-	next := remoteCeiling().Cycle().String()
+	next := remoteCeiling().Cycle(true).String()
 	a.persistGlobal(func() { settings.SaveCodeRemoteMaxPermissionMode(next) })
 	return next
 }
@@ -3086,7 +3134,7 @@ func (a *Agent) CycleRemoteCeiling() string {
 // instructions live in the prompt and have to appear and disappear with it.
 func (a *Agent) CyclePermissionMode(ctx context.Context) string {
 	oldMode := a.engine.Mode()
-	mode := a.engine.CycleMode()
+	mode := a.engine.CycleMode(false)
 	a.recordModeChange(ctx, oldMode, mode)
 	return mode.String()
 }
@@ -3113,7 +3161,10 @@ func (a *Agent) SetPermissionMode(ctx context.Context, mode permissions.Mode) {
 // persisted as the last chosen mode, system prompt rebuilt across a plan-mode
 // boundary, the model told where it landed, hooks told.
 func (a *Agent) recordModeChange(ctx context.Context, oldMode, mode permissions.Mode) {
-	a.persistGlobal(func() { SaveLastPermissionMode(mode.String()) })
+	// Bypass is chosen per launch, so a later launch never starts in it unasked.
+	if mode != permissions.ModeBypass {
+		a.persistGlobal(func() { SaveLastPermissionMode(mode.String()) })
+	}
 	if oldMode == permissions.ModePlan || mode == permissions.ModePlan {
 		a.rebuildSystemPrompt(ctx)
 	}
@@ -3399,7 +3450,10 @@ func (a *Agent) SetReduceMotion(enabled bool) {
 // rebuildSystemPrompt regenerates the system prompt from current settings,
 // replacing the existing system message in place (or prepending one if absent).
 func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
-	prompt := BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), a.skillsSnapshot(), a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix
+	prompt := a.fixedSystemPrompt
+	if prompt == "" {
+		prompt = buildSystemPrompt(ctx, a.projectInstructions(ctx, a.workspace), a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), a.skillsSnapshot(), a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix
+	}
 	a.messagesMu.Lock()
 	if len(a.messages) > 0 && a.messages[0].Role == "system" {
 		a.messages[0].Content = prompt
@@ -3490,7 +3544,9 @@ func (a *Agent) rebuildTools() {
 		Workspace:         a.workspace,
 		Engine:            a.engine,
 		ConfirmDangerous:  a.confirm,
-		AskUser:           a.askUser,
+		AutoReview:        a.autoReview,
+		RecordDecision:    a.recordDecision,
+		AskUser:           a.recordingAskUser(a.askUser),
 		ApprovePlan:       approvePlan,
 		SavePlan:          savePlan,
 		Skills:            skills,
@@ -3524,12 +3580,12 @@ func (a *Agent) rebuildTools() {
 
 // confirm dispatches a permission request to the active streaming turn's
 // confirm path when one is installed, falling back to the direct callback.
-func (a *Agent) confirm(tool, command, reason string) (bool, string) {
+func (a *Agent) confirm(ctx context.Context, tool, command, reason string) (bool, string) {
 	if a.turnConfirm != nil {
-		return a.turnConfirm(tool, command, reason)
+		return a.turnConfirm(ctx, tool, command, reason)
 	}
 	if a.confirmDangerous != nil {
-		return a.confirmDangerous(tool, command, reason)
+		return a.confirmDangerous(ctx, tool, command, reason)
 	}
 	return false, ""
 }
@@ -3746,6 +3802,7 @@ type AgentStreamEvent struct {
 	Blocked    string // on "done": the reason a UserPromptSubmit/Expansion hook rejected the prompt
 	// Interrupted marks the "error" ending a turn whose context was cancelled.
 	Interrupted bool
+	Decision    *serverapi.ToolDecision // on "decision": who answered an approval, or a review starting
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -3852,45 +3909,70 @@ func (a *Agent) Steer(text string) (id string, delivered bool) {
 	if !a.turnActive() {
 		return "", false
 	}
-	id = a.queueUserNote(text)
+	note := a.queueNote(text)
 	// The turn can end between the check and the queue; if the note is still
 	// unclaimed, pull it back so the caller runs a real follow-up turn rather
 	// than reporting a delivery that would never happen.
-	if !a.turnActive() && len(a.withdrawUserNotes([]string{id})) > 0 {
+	if !a.turnActive() && len(a.withdrawUserNotes([]string{note.id})) > 0 {
 		return "", false
 	}
-	return id, true
+	// Recorded now rather than at delivery, so an approval under review when the person speaks is retried with their words.
+	a.noteUserWords(note.message())
+	return note.id, true
 }
 
 // userNote is direction waiting for the model, named so a window takes back or matches its own message even when another window sent the same text.
-type userNote struct{ id, text string }
+// messageId is the id its message will carry, which the retained record of it points at.
+type userNote struct{ id, text, messageId string }
+
+func (n userNote) message() parallelworks.ChatMessage {
+	m := parallelworks.ChatMessage{Role: "user", Content: n.text}
+	if n.messageId != "" {
+		m.AdditionalProperties = map[string]any{messageIdProperty: n.messageId}
+	}
+	return m
+}
 
 // queueUserNote holds direction sent to this agent mid-turn until the next
 // clean model-call boundary; undelivered notes lead off the agent's next turn.
 func (a *Agent) queueUserNote(text string) string {
+	return a.queueNote(text).id
+}
+
+func (a *Agent) queueNote(text string) userNote {
+	note := userNote{text: text}
+	if a.parentRoot == nil {
+		m := parallelworks.ChatMessage{Role: "user", Content: text}
+		markMessageId(&m)
+		note.messageId = messageId(m)
+	}
 	a.notesMu.Lock()
 	defer a.notesMu.Unlock()
 	a.noteSeq++
-	id := "note-" + strconv.Itoa(a.noteSeq)
-	a.pendingNotes = append(a.pendingNotes, userNote{id: id, text: text})
-	return id
+	note.id = "note-" + strconv.Itoa(a.noteSeq)
+	a.pendingNotes = append(a.pendingNotes, note)
+	return note
 }
 
 // withdrawUserNotes takes back the pending notes named, returning the ids of those the model didn't have yet.
 func (a *Agent) withdrawUserNotes(ids []string) []string {
 	a.notesMu.Lock()
-	defer a.notesMu.Unlock()
-	var withdrawn []string
+	var withdrawn, messages []string
 	a.pendingNotes = slices.DeleteFunc(a.pendingNotes, func(n userNote) bool {
 		if !slices.Contains(ids, n.id) {
 			return false
 		}
 		withdrawn = append(withdrawn, n.id)
+		if n.messageId != "" {
+			messages = append(messages, n.messageId)
+		}
 		return true
 	})
 	if len(a.pendingNotes) == 0 {
 		a.sendNowAsked = false
 	}
+	a.notesMu.Unlock()
+	a.forgetRetained(messages)
 	return withdrawn
 }
 
@@ -3944,7 +4026,7 @@ func (a *Agent) deliverUserNotes(notes []userNote, emit turnEmitter) {
 			a.parentRoot.emitSubagent(AgentStreamEvent{Type: "subagent_user_note", ID: a.taskId, Content: n.text, NoteID: n.id})
 			continue
 		}
-		a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: n.text})
+		a.appendMessage(n.message())
 		if emit.onUserNote != nil {
 			emit.onUserNote(n)
 		}
@@ -4023,6 +4105,14 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			}
 		}
 		defer func() { a.tools.onToolUpdate = nil }()
+		sendDecision := func(d serverapi.ToolDecision) {
+			select {
+			case ch <- AgentStreamEvent{Type: "decision", Decision: &d}:
+			case <-sendCtx.Done():
+			}
+		}
+		a.decisionSink.Store(&sendDecision)
+		defer a.decisionSink.Store(nil)
 		send := func(ev AgentStreamEvent) bool {
 			// Room in the buffer means delivery, cancelled or not: a select
 			// with both cases ready picks at random, which dropped the terminal
@@ -4179,6 +4269,7 @@ func (a *Agent) appendMessage(msg parallelworks.ChatMessage) {
 func (a *Agent) persistUserMessage(msg parallelworks.ChatMessage) {
 	if a.sessionId != "" {
 		a.ensureSessionHeader()
+		a.recordProjectInstructions()
 		marker := skillActivationMessageMarker(msg)
 		if marker != "" {
 			_ = appendSkillMessageAs(
@@ -4255,7 +4346,7 @@ type confirmRequestMsg struct {
 
 // turnConfirmFunc routes confirm requests through the turn channel with cancellation on both send and reply.
 func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx context.Context, command, reason string, r ConfirmResult)) ConfirmFunc {
-	return func(tool, command, reason string) (bool, string) {
+	return func(callCtx context.Context, tool, command, reason string) (bool, string) {
 		resp := make(chan ConfirmResult, 1)
 		select {
 		case events <- confirmRequestMsg{Tool: tool, Command: command, Reason: reason, Result: resp}:
@@ -4264,7 +4355,7 @@ func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx c
 		}
 		select {
 		case r := <-resp:
-			remember(ctx, command, reason, r)
+			remember(callCtx, command, reason, r)
 			return r.Allowed, r.DenyMessage
 		case <-ctx.Done():
 			return false, "interrupted by user"
@@ -4276,18 +4367,20 @@ func (a *Agent) applyConfirmAnswer(ctx context.Context, command, reason string, 
 	if r.Allowed && r.AllowDir {
 		a.ApprovePathsFromCommand(command, reason)
 	}
-	a.approveRules(ctx, command, reason, r)
+	saved := a.approveRules(ctx, command, reason, r)
+	a.recordDecision(ctx, personDecision(command, r, saved))
 }
 
-func (a *Agent) approveRules(ctx context.Context, command, reason string, r ConfirmResult) {
+// approveRules saves the allow rules an approval carried, reporting whether they were.
+func (a *Agent) approveRules(ctx context.Context, command, reason string, r ConfirmResult) bool {
 	rules := r.AllowRules
 	if !r.Allowed || len(rules) == 0 || !permissions.RuleConfirmReason(reason) {
-		return
+		return false
 	}
 	root := a.subagentRoot()
 	if err := permissions.CheckRulesForCommand(rules, command); err != nil {
 		root.queueHookNotices("allow rules were not saved: " + err.Error())
-		return
+		return false
 	}
 	for _, rule := range rules {
 		if slices.ContainsFunc(root.AllowRules(), func(r permissions.Rule) bool { return r.Raw == rule }) {
@@ -4295,9 +4388,10 @@ func (a *Agent) approveRules(ctx context.Context, command, reason string, r Conf
 		}
 		if err := root.AddAllowedRule(ctx, rule, permissions.SourceLocal); err != nil {
 			root.queueHookNotices("allow rule " + rule + " was not saved: " + err.Error())
-			return
+			return false
 		}
 	}
+	return true
 }
 
 func (a *Agent) ApprovePathsFromCommand(command, reason string) {
@@ -4563,6 +4657,8 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	// background child would deliver its result into the resumed session.
 	a.ClearSubagents(ctx)
 	a.sessionId = session.Id
+	a.restoreDecisions(session)
+	a.restoreProjectInstructions(session)
 	a.grantSessionPastes()
 	// Restart the adopted session's retention clock: nothing else writes the
 	// file until the first new turn, and a sweep must not see a stale mtime.
@@ -4576,10 +4672,12 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 		a.SetModel(session.Model)
 	}
 	a.setToolsDisabled(a.disableToolsCfg)
-	sys := parallelworks.ChatMessage{Role: "system", Content: BuildSystemPrompt(ctx, a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix}
+	sys := parallelworks.ChatMessage{Role: "system", Content: buildSystemPrompt(ctx, a.projectInstructions(ctx, a.workspace), a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix}
 	a.messagesMu.Lock()
 	a.messages = append([]parallelworks.ChatMessage{sys}, messages...)
 	a.messagesMu.Unlock()
+	a.restoreRetained(messages)
+	a.historyReplaced()
 	a.unsentShellRecord.Store(false)
 	a.refreshLiveContextEstimate()
 	a.rehydrateSubagents(ctx)
@@ -4601,12 +4699,15 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.Re
 	messages := slices.Clone(a.messages)
 	a.messagesMu.Unlock()
 
+	retainedOrder := a.checkpoints.retainedOrder(checkpointID)
 	newMessages, activations, prompt, restored, err := a.checkpoints.rewind(checkpointID, mode, messages)
 	if err != nil {
 		return serverapi.RewindResponse{}, err
 	}
 	if mode == serverapi.RewindConversation || mode == serverapi.RewindCodeAndConversation {
-		a.SetMessages(newMessages, activations)
+		a.replaceMessages(newMessages, activations)
+		a.rollbackRetained(newMessages, messages[len(newMessages):], retainedOrder)
+		a.persistRetainedSet()
 		PersistCompaction(a.sessionId, dropLeadingSystem(newMessages), rewindCompaction, len(messages), activations)
 	}
 	return serverapi.RewindResponse{Prompt: prompt, FilesRestored: restored, Mode: mode}, nil
@@ -4619,7 +4720,7 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.Re
 func (a *Agent) ConversationHistory() []serverapi.HistoryItem {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
-	return messagesToHistory(a.conversationLocked())
+	return messagesToHistory(a.conversationLocked(), a.decisions.snapshot())
 }
 
 // Compacted reports whether the conversation opens with a compaction summary,
@@ -4642,7 +4743,7 @@ func (a *Agent) conversationLocked() []parallelworks.ChatMessage {
 
 // messagesToHistory maps chat messages to display items; the system message has
 // no case and is dropped.
-func messagesToHistory(messages []parallelworks.ChatMessage) []serverapi.HistoryItem {
+func messagesToHistory(messages []parallelworks.ChatMessage, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
 	var items []serverapi.HistoryItem
 	for _, msg := range messages {
 		switch msg.Role {
@@ -4688,7 +4789,11 @@ func messagesToHistory(messages []parallelworks.ChatMessage) []serverapi.History
 				items = append(items, serverapi.HistoryItem{Kind: "assistant", Text: text})
 			}
 			for _, tc := range msg.ToolCalls {
-				items = append(items, serverapi.HistoryItem{Kind: "tool_call", ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments})
+				item := serverapi.HistoryItem{Kind: "tool_call", ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments}
+				if dec, ok := decisions[toolUseID(tc)]; ok {
+					item.Decision = &dec
+				}
+				items = append(items, item)
 			}
 		case "tool":
 			items = append(items, serverapi.HistoryItem{Kind: "tool_result", Text: contentText(msg.Content)})

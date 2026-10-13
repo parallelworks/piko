@@ -160,7 +160,7 @@ func TestNotebookRunPromptsBeforeRunningKernelCode(t *testing.T) {
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(_, command, _ string) (bool, string) {
+		ConfirmDangerous: func(_ context.Context, _, command, _ string) (bool, string) {
 			prompts = append(prompts, command)
 			return false, ""
 		},
@@ -185,7 +185,7 @@ func TestNotebookRunPromptShowsTheWholeCode(t *testing.T) {
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(_, command, why string) (bool, string) {
+		ConfirmDangerous: func(_ context.Context, _, command, why string) (bool, string) {
 			prompt, reason = command, why
 			return false, ""
 		},
@@ -222,7 +222,7 @@ func TestMCPPromptNamesTheToolAndShowsEveryArgument(t *testing.T) {
 	registry := NewToolRegistry(ToolRegistryConfig{
 		Workspace: t.TempDir(),
 		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(name, command, _ string) (bool, string) {
+		ConfirmDangerous: func(_ context.Context, name, command, _ string) (bool, string) {
 			tool, prompt = name, command
 			return false, ""
 		},

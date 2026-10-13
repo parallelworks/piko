@@ -337,6 +337,20 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return rewindResultMsg{from: s, result: result, err: err}
 		})
 
+	case approveIntentMsg:
+		return m, func() tea.Msg {
+			return approveResultMsg{err: m.agent.ApproveReviewDenial(m.ctx, msg.denial.Id)}
+		}
+
+	case approveResultMsg:
+		if msg.err != nil {
+			m.addNotice("Could not approve: "+msg.err.Error(), errorStyle)
+		} else {
+			m.addNotice("Approved one retry of the selected denied action.\nThe model is told it was approved, and auto-review still checks the retry.", dimStyle)
+		}
+		m.rebuild()
+		return m, nil
+
 	case rewindResultMsg:
 		if !m.host.close(msg.from) {
 			return m, nil
@@ -1308,9 +1322,35 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, watchApproval(msg.Done)
 
 	case confirmDecisionMsg:
-		m.addNotice(m.confirmDecisionLabel(msg), plainStyle)
+		// The main session's history records its own calls' answers, so a reseed redraws those under the call.
+		m.cur().items = append(m.cur().items, &noticeItem{text: m.confirmDecisionLabel(msg), style: plainStyle, local: msg.agent != "" || m.cur().id != rootSessionID})
 		m.rebuild()
 		return m.nextConfirm()
+
+	case agentDecisionMsg:
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
+			return m, nil
+		}
+		d := msg.Decision
+		if d.Status == serverapi.DecisionReviewing {
+			if s.reviewing == nil {
+				s.reviewing = map[string]bool{}
+			}
+			s.reviewing[d.CallId] = true
+			return m, readNextAgentEvent(s.events, msg.Session)
+		}
+		delete(s.reviewing, d.CallId)
+		// The window that answered a person's prompt already says so, naming the agent it was for.
+		if d.By == serverapi.DecisionByUser {
+			return m, readNextAgentEvent(s.events, msg.Session)
+		}
+		// Not local: the session's history records the verdict, so a reseed draws it under its call instead.
+		s.items = append(s.items, &noticeItem{text: decisionLabel(d, false), style: plainStyle})
+		if m.isActive(msg.Session) {
+			m.rebuild()
+		}
+		return m, readNextAgentEvent(s.events, msg.Session)
 
 	case askAnsweredMsg:
 		// On the asker: the root can ask over a child, whose transcript reseeds from history.
@@ -2158,6 +2198,23 @@ func (m FSModel) interruptShell() (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// handleApproveCommand opens /approve's list of the main session's recent auto-review denials.
+func (m FSModel) handleApproveCommand() (tea.Model, tea.Cmd) {
+	if m.activeID() != rootSessionID {
+		m.addNotice("/approve is only available from the main session.", errorStyle)
+		m.rebuild()
+		return m, nil
+	}
+	denials := m.agent.ReviewDenials()
+	if len(denials) == 0 {
+		m.addNotice("No recent auto-review denials in this session.\nDenials are recorded after auto-review rejects an action.", dimStyle)
+		m.rebuild()
+		return m, nil
+	}
+	m.openSurface(newApproveSurface(denials))
+	return m, nil
+}
+
 func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAttachment) (tea.Model, tea.Cmd) {
 	s := m.cur()
 	var echo *unreadPrompt
@@ -2468,6 +2525,8 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			}
 			m.openSurface(newRewindSurface(m.agent.RewindCheckpoints()))
 			return m, nil
+		case "approve":
+			return m.handleApproveCommand()
 		case "auth":
 			return m.handleAuthCommand(cmdArgs)
 		case "remote-control":
@@ -2771,6 +2830,9 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			t := &toolItem{name: it.ToolName, args: it.ToolArgs, startLine: serverapi.DiffStartLine(workspace, it.ToolName, it.ToolArgs), planFile: planFileEdit(it.ToolName, it.ToolArgs, isPlanFile)}
 			out = appendToolBlock(out, t)
 			pending = append(pending, t)
+			if it.Decision != nil {
+				out = append(out, &noticeItem{text: decisionLabel(*it.Decision, true), style: plainStyle})
+			}
 		case "tool_result":
 			if len(pending) == 0 {
 				continue

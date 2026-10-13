@@ -176,7 +176,7 @@ func TestPlanBodySurvivesTheHistoryWire(t *testing.T) {
 	a.RecordCommandOutput("plan", "", path)
 	a.RecordCommandOutput("plan", serverapi.PlanOpenArg, path)
 
-	got := messagesToHistory(a.Messages())
+	got := messagesToHistory(a.Messages(), nil)
 	if len(got) != 2 {
 		t.Fatalf("rebuilt %d items, want 2: %+v", len(got), got)
 	}

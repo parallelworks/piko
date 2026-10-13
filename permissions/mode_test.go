@@ -12,6 +12,7 @@ func TestParseMode(t *testing.T) {
 		{"accept-edits", ModeAcceptEdits, true},
 		{"bypass-permissions", ModeBypass, true},
 		{"plan", ModePlan, true},
+		{"auto", ModeAuto, true},
 		{"workspace-write", 0, false}, // legacy not accepted by ParseMode
 		{"full-access", 0, false},
 		{"invalid", 0, false},
@@ -31,6 +32,7 @@ func TestModeString(t *testing.T) {
 		ModeAcceptEdits: "accept-edits",
 		ModeBypass:      "bypass-permissions",
 		ModePlan:        "plan",
+		ModeAuto:        "auto",
 		Mode(99):        "unknown",
 	}
 	for m, want := range cases {
@@ -41,12 +43,30 @@ func TestModeString(t *testing.T) {
 }
 
 func TestModeCycle(t *testing.T) {
-	order := []Mode{ModeReadOnly, ModeAcceptEdits, ModeBypass, ModePlan, ModeReadOnly}
-	m := ModeReadOnly
-	for i := 1; i < len(order); i++ {
-		m = m.Cycle()
-		if m != order[i] {
-			t.Fatalf("cycle step %d = %v, want %v", i, m, order[i])
+	cases := map[bool][]Mode{
+		false: {ModeReadOnly, ModeAcceptEdits, ModeAuto, ModePlan, ModeReadOnly},
+		true:  {ModeReadOnly, ModeAcceptEdits, ModeAuto, ModeBypass, ModePlan, ModeReadOnly},
+	}
+	for bypass, order := range cases {
+		m := ModeReadOnly
+		for i := 1; i < len(order); i++ {
+			m = m.Cycle(bypass)
+			if m != order[i] {
+				t.Fatalf("bypass=%v: cycle step %d = %v, want %v", bypass, i, m, order[i])
+			}
 		}
+	}
+	// A session already in bypass without it in the cycle still moves on.
+	if got := ModeBypass.Cycle(false); got != ModePlan {
+		t.Errorf("ModeBypass.Cycle(false) = %v, want plan", got)
+	}
+}
+
+func TestClampPlacesAutoBetweenAcceptEditsAndBypass(t *testing.T) {
+	if got := Clamp(ModeAuto, ModeAcceptEdits); got != ModeAcceptEdits {
+		t.Errorf("Clamp(auto, accept-edits) = %v", got)
+	}
+	if got := Clamp(ModeBypass, ModeAuto); got != ModeAuto {
+		t.Errorf("Clamp(bypass, auto) = %v", got)
 	}
 }

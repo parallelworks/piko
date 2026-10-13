@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -27,7 +28,7 @@ func TestWriteFileOutsideWorkspacePrompts(t *testing.T) {
 	var confirmed []string
 	allow := true
 	tool := &WriteFileTool{workspace: t.TempDir(),
-		access: testAccess(nil, func(_, command, reason string) (bool, string) {
+		access: testAccess(nil, func(_ context.Context, _, command, reason string) (bool, string) {
 			confirmed = append(confirmed, command+" | "+reason)
 			return allow, "keep it in the repo"
 		})}
@@ -218,7 +219,7 @@ func TestWriteFileDirApprovalDoesNotCoverBash(t *testing.T) {
 
 	bash, _ := a.currentTools().tool("Bash").(*BashTool)
 	var prompts []string
-	bash.ConfirmDangerous = func(_, command, reason string) (bool, string) {
+	bash.ConfirmDangerous = func(_ context.Context, _, command, reason string) (bool, string) {
 		prompts = append(prompts, reason)
 		return false, ""
 	}

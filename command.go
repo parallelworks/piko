@@ -41,22 +41,23 @@ import (
 )
 
 var (
-	flagModel          string
-	flagEffort         string
-	flagAllocation     string
-	flagPrompt         string
-	flagWorkspace      string
-	flagPermissionMode string
-	flagRemote         bool
-	flagAllowedTools   []string
-	flagAddDirs        []string
-	flagNotebook       string
-	flagKernel         string
-	flagOutputFormat   string
-	flagResume         string // local session resume
-	flagNoTools        bool
-	flagAgent          string
-	flagAgents         string
+	flagModel           string
+	flagEffort          string
+	flagAllocation      string
+	flagPrompt          string
+	flagWorkspace       string
+	flagPermissionMode  string
+	flagSkipPermissions bool
+	flagRemote          bool
+	flagAllowedTools    []string
+	flagAddDirs         []string
+	flagNotebook        string
+	flagKernel          string
+	flagOutputFormat    string
+	flagResume          string // local session resume
+	flagNoTools         bool
+	flagAgent           string
+	flagAgents          string
 
 	// Resolved per invocation from the definition files plus --agents/--agent.
 	agentTypes   map[string]AgentDef
@@ -142,7 +143,8 @@ func init() {
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
 	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Run one prompt non-interactively and exit; approvals are auto-denied, and the saved model and allocation apply when none is given")
 	Cmd.Flags().StringVarP(&flagWorkspace, "workspace", "w", "", "Workspace root directory (default: current directory)")
-	Cmd.Flags().StringVar(&flagPermissionMode, "permission-mode", "", "Permission mode: read-only, accept-edits, bypass-permissions, plan (default: the saved mode, else accept-edits)")
+	Cmd.Flags().StringVar(&flagPermissionMode, "permission-mode", "", "Permission mode: read-only, accept-edits, auto, bypass-permissions, plan (default: the saved mode, else accept-edits)")
+	Cmd.Flags().BoolVar(&flagSkipPermissions, "dangerously-skip-permissions", false, "Start in bypass-permissions mode and keep it in the shift+tab cycle; every tool call runs without asking")
 	Cmd.Flags().BoolVar(&flagRemote, "remote", false, "Let this session be viewed and driven from the web app's Agents page (the same as /rc); --remote=false overrides the remoteControl.newSessions setting")
 	Cmd.Flags().StringSliceVar(&flagAllowedTools, "allowedTools", nil, "Tools pre-approved without prompting, e.g. ReadFile, 'Bash(git status *)', or 'ReadFile(/data/**)' to allow reads outside the workspace (repeatable; quote rules that contain commas)")
 	Cmd.Flags().StringSliceVar(&flagAddDirs, "add-dir", nil, "Directories outside the workspace the agent may read, search, and edit without prompting (repeatable)")
@@ -400,8 +402,11 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 	if flagPermissionMode != "" {
 		if _, ok := permissions.ParseMode(flagPermissionMode); !ok {
-			return fmt.Errorf("invalid permission mode %q. Must be: read-only, accept-edits, bypass-permissions, plan", flagPermissionMode)
+			return fmt.Errorf("invalid permission mode %q. Must be: read-only, accept-edits, auto, bypass-permissions, plan", flagPermissionMode)
 		}
+	}
+	if flagSkipPermissions && flagPermissionMode == "" {
+		flagPermissionMode = permissions.ModeBypass.String()
 	}
 	if mainAgentDef != nil && mainAgentDef.Isolation != "" {
 		// The main session runs in the user's cwd; an isolated worktree would hide
@@ -455,6 +460,7 @@ func run(cmd *cobra.Command, args []string) error {
 		workspace:    ws,
 		resumeId:     resumeId,
 		resumePicker: resumePicker,
+		bypassCycle:  flagSkipPermissions,
 		create: serverapi.CreateSessionRequest{
 			Workspace:      ws,
 			Model:          flagModel,
@@ -551,7 +557,9 @@ type sessionSpec struct {
 	// resource is a `pw code attach` connection's target: the workspace, shell,
 	// and plan files live on its daemon's host, not this machine.
 	resource string
-	create   serverapi.CreateSessionRequest
+	// bypassCycle keeps bypass-permissions in the shift+tab cycle (--dangerously-skip-permissions).
+	bypassCycle bool
+	create      serverapi.CreateSessionRequest
 }
 
 // resumeCommand attaches a new TUI to session id where this one ran.
@@ -1064,6 +1072,12 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		return err
 	}
 	defer runner.Close()
+	// A session that starts in bypass, by flag, setting, or resume, keeps it reachable.
+	inBypass := runner.PermissionModeString() == permissions.ModeBypass.String()
+	runner.mu.Lock()
+	runner.bypassLaunch = spec.bypassCycle
+	runner.bypassCycle = runner.bypassCycle || spec.bypassCycle || inBypass
+	runner.mu.Unlock()
 
 	// Render the banner once, both to print at startup and to re-show on
 	// /clear. Hook startup notes and MCP connect results are transcript

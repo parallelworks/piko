@@ -69,6 +69,13 @@ func forkSavedSession(id string) (string, error) {
 	for _, act := range activations {
 		appendSkillActivation(forkId, act)
 	}
+	// Without them a resumed fork rebuilds from what compaction left and loses what the user said before it.
+	if records, found, err := LoadRetained(id); err == nil && found {
+		if err := AppendRetained(forkId, append([]SessionRetained{{Reset: true}}, records...)...); err != nil {
+			discardForkedSession(forkId)
+			return "", err
+		}
+	}
 	return forkId, nil
 }
 

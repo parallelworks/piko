@@ -34,6 +34,11 @@ type compactInput struct {
 type compactOutput struct {
 	Body serverapi.CompactResponse
 }
+type approveDenialInput struct {
+	Id         string `path:"id"`
+	DenialId   string `path:"denialId"`
+	RemoteUser string `header:"X-PW-User"`
+}
 type rewindInput struct {
 	Id         string `path:"id"`
 	RemoteUser string `header:"X-PW-User"`
@@ -192,6 +197,22 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{ Body []serverapi.RewindCheckpoint }{Body: ls.agent.RewindCheckpoints()}, nil
 	})
 
+	huma.Get(api, "/v1/sessions/{id}/review-denials", func(ctx context.Context, input *clearInput) (*struct{ Body []serverapi.ReviewDenial }, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		return &struct{ Body []serverapi.ReviewDenial }{Body: ls.agent.ReviewDenials()}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/review-denials/{denialId}/approve", func(ctx context.Context, input *approveDenialInput) (*struct{}, error) {
+		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
+		if err != nil {
+			return nil, err
+		}
+		return &struct{}{}, ls.agent.ApproveReviewDenial(input.DenialId)
+	})
+
 	huma.Post(api, "/v1/sessions/{id}/rewind", func(ctx context.Context, input *rewindInput) (*rewindOutput, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
@@ -310,6 +331,10 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
 			return nil, mapSessionErr(err)
+		}
+		// The auto reviewer trusts an /approve record as the person's, so only the approve route writes one.
+		if input.Body.Name == "approve" {
+			return nil, problems.CommandUnavailable.New("/approve has its own route; POST /v1/sessions/{id}/review-denials/{denialId}/approve")
 		}
 		ls.recordCommandOutput(input.Body.Name, input.Body.Args, input.Body.Output, input.Body.Client)
 		return &struct{}{}, nil

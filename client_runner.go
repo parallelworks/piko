@@ -34,6 +34,13 @@ type ClientRunner struct {
 	// files live on the daemon's host, not this machine.
 	remote    bool
 	workspace string
+	// bypassCycle puts bypass-permissions in the shift+tab cycle.
+	bypassCycle bool
+	// bypassLaunch is pw code started with --dangerously-skip-permissions, which keeps bypass in every session's cycle.
+	bypassLaunch bool
+	// modes caches the permission modes the daemon accepts, read on first use.
+	modesMu sync.Mutex
+	modes   []string
 
 	sdkMu sync.Mutex
 	sdk   *parallelworks.Client
@@ -231,6 +238,12 @@ func (r *ClientRunner) attach(id string, move bool) (*serverapi.SessionDetail, e
 	}
 	r.mu.Lock()
 	old := r.pump
+	// A session that was in bypass keeps it within reach, however it was reopened; the next one doesn't inherit it.
+	// The launch's own session, created at its first prompt, is not the next one.
+	if r.sessionId != "" && r.sessionId != detail.Id {
+		r.bypassCycle = r.bypassLaunch
+	}
+	r.bypassCycle = r.bypassCycle || state.PermissionMode == permissions.ModeBypass.String()
 	r.sessionId = detail.Id
 	// A session resumed before a model was chosen replaces the one still waiting to be created.
 	r.pendingCreate = nil
@@ -522,12 +535,49 @@ func (r *ClientRunner) SetRemoteControlNewSessions(enabled bool) {
 func (r *ClientRunner) SetRemoteStart(enabled bool) {
 	r.patchRemotePolicy(serverapi.RemotePolicyPatch{Start: &enabled})
 }
+
+// acceptsMode reports whether the daemon takes mode; one older than this client may not know them all.
+func (r *ClientRunner) acceptsMode(mode permissions.Mode) bool {
+	r.modesMu.Lock()
+	defer r.modesMu.Unlock()
+	if r.modes == nil {
+		status, err := r.conn.status(r.ctx)
+		if err != nil {
+			return mode != permissions.ModeAuto
+		}
+		r.modes = status.PermissionModes
+		if len(r.modes) == 0 {
+			r.modes = serverapi.LegacyPermissionModes
+		}
+	}
+	return slices.Contains(r.modes, mode.String())
+}
+
+// nextMode cycles past modes the daemon doesn't accept.
+func (r *ClientRunner) nextMode(mode permissions.Mode, bypass bool) permissions.Mode {
+	next := mode
+	for range permissions.Modes {
+		if next = next.Cycle(bypass); r.acceptsMode(next) {
+			return next
+		}
+	}
+	return mode
+}
+
+// approvalMode lands a plan approval in accept-edits on a daemon without auto mode.
+func (r *ClientRunner) approvalMode(mode string) string {
+	if m, ok := permissions.ParseMode(mode); ok && !r.acceptsMode(m) {
+		return permissions.ModeAcceptEdits.String()
+	}
+	return mode
+}
+
 func (r *ClientRunner) CycleRemoteCeiling() string {
 	mode, ok := permissions.ParseMode(r.RemoteControlStatus().Ceiling)
 	if !ok {
 		mode = permissions.DefaultRemoteCeiling
 	}
-	next := mode.Cycle().String()
+	next := r.nextMode(mode, true).String()
 	r.patchRemotePolicy(serverapi.RemotePolicyPatch{MaxPermissionMode: &next})
 	return r.RemoteControlStatus().Ceiling
 }
@@ -537,7 +587,10 @@ func (r *ClientRunner) CyclePermissionMode(ctx context.Context) string {
 	if !ok {
 		mode = permissions.ModeAcceptEdits
 	}
-	next := mode.Cycle().String()
+	r.mu.Lock()
+	bypass := r.bypassCycle
+	r.mu.Unlock()
+	next := r.nextMode(mode, bypass).String()
 	r.patch(serverapi.SessionSettingsPatch{PermissionMode: &next})
 	return r.snapshotState().PermissionMode
 }
@@ -1009,6 +1062,18 @@ func (r *ClientRunner) RewindCheckpoints() []serverapi.RewindCheckpoint {
 		return nil
 	}
 	return checkpoints
+}
+
+func (r *ClientRunner) ReviewDenials() []serverapi.ReviewDenial {
+	denials, err := r.conn.reviewDenials(r.ctx, r.currentSession())
+	if err != nil {
+		return nil
+	}
+	return denials
+}
+
+func (r *ClientRunner) ApproveReviewDenial(ctx context.Context, id string) error {
+	return r.conn.approveReviewDenial(ctx, r.currentSession(), id)
 }
 
 func (r *ClientRunner) Rewind(ctx context.Context, checkpointID string, mode serverapi.RewindMode) (serverapi.RewindResponse, error) {

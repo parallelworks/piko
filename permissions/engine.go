@@ -57,8 +57,10 @@ const DefaultRemoteCeiling = ModeAcceptEdits
 // mode and allow are atomic: written from the TUI goroutine, read during tool
 // decisions on the turn goroutine.
 type Engine struct {
-	mode  atomic.Int32
-	allow atomic.Pointer[Allowlist] // user-supplied (--allowedTools/settings/`/permissions`); swapped wholesale
+	mode atomic.Int32
+	// offline refuses the shell commands that reach the network, for an agent kept off it.
+	offline atomic.Bool
+	allow   atomic.Pointer[Allowlist] // user-supplied (--allowedTools/settings/`/permissions`); swapped wholesale
 	// A subagent's engine follows its parent's mode instead of holding its
 	// own, so changing the session's mode reaches running children in both
 	// directions; ceiling is the most authority this child may ever reach.
@@ -71,6 +73,18 @@ type Engine struct {
 	// remoteCeiling is the owner's cap on remote turns; a followed engine
 	// resolves its session's, so one setting reaches every child.
 	remoteCeiling atomic.Int32
+}
+
+// SetOffline keeps this engine's shell off the network.
+func (e *Engine) SetOffline(offline bool) { e.offline.Store(offline) }
+
+// AutoReview reports whether the automatic reviewer, not a person, answers this engine's confirmations now.
+func (e *Engine) AutoReview() bool {
+	mode := e.Mode()
+	if e.remoteTurn.Load() {
+		mode = Clamp(mode, e.RemoteCeiling())
+	}
+	return mode == ModeAuto
 }
 
 // SetRemoteCeiling caps what a remote turn on this engine may drive.
@@ -181,13 +195,13 @@ func (e *Engine) SkillAllowedTools() []string { return e.skillAllow.Entries() }
 // next value that changes the effective mode — cycling the raw ceiling can pass
 // through values the session clamp hides, leaving shift+tab dead — and leaves
 // it untouched when the session floor makes every value equivalent.
-func (e *Engine) CycleMode() Mode {
+func (e *Engine) CycleMode(bypass bool) Mode {
 	if p := e.parent.Load(); p != nil {
 		cur := e.Mode()
 		parentMode := p.Mode()
 		candidate := cur
-		for range 3 {
-			candidate = candidate.Cycle()
+		for range 4 {
+			candidate = candidate.Cycle(bypass)
 			if Clamp(parentMode, candidate) != cur {
 				e.ceiling.Store(int32(candidate))
 				return e.Mode()
@@ -195,7 +209,7 @@ func (e *Engine) CycleMode() Mode {
 		}
 		return cur
 	}
-	next := Mode(e.mode.Load()).Cycle()
+	next := Mode(e.mode.Load()).Cycle(bypass)
 	e.mode.Store(int32(next))
 	return next
 }
@@ -257,15 +271,32 @@ func (e *Engine) decide(tool string, args json.RawMessage, remote bool, ceiling 
 		case CapRead:
 			return Decision{Allow: true}
 		case CapBash:
-			return decideNonMutatingBash(extractCommand(args), ModeReadOnly)
+			command := extractCommand(args)
+			if e.offline.Load() {
+				if ReachesNetwork(command) {
+					return Decision{Allow: false, Reason: "this agent has no network access"}
+				}
+				// A test or build runs code nobody reviewed, with the network and writes read-only mode exists to deny.
+				if RunsWorkspaceCode(command) {
+					return Decision{Allow: false, Reason: "this agent can't run the workspace's code"}
+				}
+			}
+			return decideNonMutatingBash(command, ModeReadOnly)
 		}
 		return Decision{Allow: false, Reason: tool + " is not available in read-only mode"}
 
-	case ModeAcceptEdits:
+	case ModeAcceptEdits, ModeAuto:
 		switch CapabilityFor(tool) {
 		case CapRead, CapEdit:
 			return Decision{Allow: true}
 		case CapBash:
+			// Inspection runs unreviewed; anything else goes to the reviewer, including a test or build of code nobody reviewed, with no sandbox to contain it.
+			if mode == ModeAuto {
+				command := extractCommand(args)
+				if d := decideNonMutatingBash(command, ModeReadOnly); d.Allow && !d.NeedsConfirm && !RunsWorkspaceCode(command) {
+					return d
+				}
+			}
 			// Skill allowed-tools suppress the confirmation; otherwise Bash
 			// prompts. Not on a remote turn: a grant staged by a remote skill
 			// invocation must still round-trip an approval.

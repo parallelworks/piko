@@ -293,7 +293,7 @@ func TestSubagentConfirmFuncForwardsToUI(t *testing.T) {
 	}
 
 	confirm := parent.subagentConfirmFunc(t.Context(), req, child)
-	allowed, _ := confirm("Bash", "rm -rf build", "shell command")
+	allowed, _ := confirm(t.Context(), "Bash", "rm -rf build", "shell command")
 	if !allowed {
 		t.Fatal("approved confirm should be allowed")
 	}
@@ -308,7 +308,7 @@ func TestSubagentConfirmFuncForwardsToUI(t *testing.T) {
 		msg.(confirmRequestMsg).Result <- ConfirmResult{Allowed: false, DenyMessage: "not now"}
 		return true
 	}
-	allowed, feedback := confirm("Bash", "curl evil", "network")
+	allowed, feedback := confirm(t.Context(), "Bash", "curl evil", "network")
 	if allowed || feedback != "not now" {
 		t.Errorf("deny = %v %q, want false with the user's feedback", allowed, feedback)
 	}
@@ -318,7 +318,7 @@ func TestSubagentConfirmFuncFailsClosedWithoutUI(t *testing.T) {
 	parent := &Agent{}
 	child := &Agent{}
 	confirm := parent.subagentConfirmFunc(t.Context(), SubagentRequest{ID: "task-1"}, child)
-	allowed, feedback := confirm("Bash", "rm x", "shell")
+	allowed, feedback := confirm(t.Context(), "Bash", "rm x", "shell")
 	if allowed {
 		t.Fatal("must fail closed with no UI surface")
 	}
@@ -334,7 +334,7 @@ func TestSubagentConfirmFuncAbortsOnCancel(t *testing.T) {
 	parent.uiSend = func(any) bool { return true } // deliver but never answer
 	confirm := parent.subagentConfirmFunc(ctx, SubagentRequest{ID: "task-1"}, child)
 	cancel()
-	allowed, feedback := confirm("Bash", "rm x", "shell")
+	allowed, feedback := confirm(t.Context(), "Bash", "rm x", "shell")
 	if allowed || feedback != "interrupted by user" {
 		t.Errorf("cancelled confirm = %v %q, want denied as interrupted", allowed, feedback)
 	}

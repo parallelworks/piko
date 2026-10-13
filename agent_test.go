@@ -145,7 +145,7 @@ func TestCyclePermissionModeAnnouncesWithoutRewritingPrompt(t *testing.T) {
 	// The model reads the announcement; the person who typed "hi" never wrote it,
 	// so a transcript rebuilt from the same messages must not show it as theirs.
 	var typed []string
-	for _, it := range messagesToHistory(agent.Messages()) {
+	for _, it := range messagesToHistory(agent.Messages(), nil) {
 		if it.Kind == "user" {
 			typed = append(typed, it.Text)
 		}
@@ -213,7 +213,7 @@ func TestRunTurnPersistsSlashSkillActivationProvenance(t *testing.T) {
 	if !restored.IsActive(skill.Name) {
 		t.Error("accepted slash activation was not restored from the uncompacted session")
 	}
-	history := messagesToHistory(messages)
+	history := messagesToHistory(messages, nil)
 	if len(history) == 0 || history[0].Kind != "user" || history[0].Text != "/deploy" {
 		t.Fatalf("resumed history = %#v, want original /deploy invocation", history)
 	}
@@ -1061,7 +1061,7 @@ func TestTurnConfirmRoutesThroughEventChannel(t *testing.T) {
 	var allowed bool
 	go func() {
 		defer close(done)
-		allowed, _ = confirm("Bash", "mkdir /tmp/x", "out-of-workspace")
+		allowed, _ = confirm(t.Context(), "Bash", "mkdir /tmp/x", "out-of-workspace")
 	}()
 
 	req := (<-events).(confirmRequestMsg)
@@ -1086,7 +1086,7 @@ func TestConfirmAllowRulesSavesLocalRules(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		confirm("Bash", "go test ./... && git status && git diff --stat", permissions.ShellConfirmReason)
+		confirm(t.Context(), "Bash", "go test ./... && git status && git diff --stat", permissions.ShellConfirmReason)
 	}()
 	req := (<-events).(confirmRequestMsg)
 	req.Result <- ConfirmResult{Allowed: true, AllowRules: []string{"Bash(go test *)", "Bash(git status:*)", "Bash(git diff *)"}}
@@ -1130,7 +1130,7 @@ func TestTurnConfirmDeniesWhenCancelledBeforeSend(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	confirm := turnConfirmFunc(ctx, make(chan any), ignoreAnswer) // unbuffered: send would block forever
-	if allowed, _ := confirm("Bash", "ls", "shell command"); allowed {
+	if allowed, _ := confirm(t.Context(), "Bash", "ls", "shell command"); allowed {
 		t.Error("cancelled context must deny")
 	}
 }
@@ -1144,7 +1144,7 @@ func TestTurnConfirmDeniesWhenCancelledAwaitingAnswer(t *testing.T) {
 		<-events // prompt delivered but never answered
 		cancel() // e.g. the user pressed Esc
 	}()
-	if allowed, _ := confirm("Bash", "ls", "shell command"); allowed {
+	if allowed, _ := confirm(t.Context(), "Bash", "ls", "shell command"); allowed {
 		t.Error("cancellation while awaiting an answer must deny")
 	}
 }
@@ -2801,7 +2801,7 @@ func TestSubagentConfirmSurvivesTaskCompletion(t *testing.T) {
 	}
 	// The forwarder must be armed on a live context, not the spawn turn's
 	// cancelled one, or it denies instantly before the UI reply can count.
-	allowed, feedback := child.confirmDangerous("Bash", "rm -rf build", "shell")
+	allowed, feedback := child.confirmDangerous(t.Context(), "Bash", "rm -rf build", "shell")
 	if !allowed {
 		t.Fatalf("post-task confirm denied (%q); switcher prompts to a retained child must still be approvable", feedback)
 	}
@@ -2931,7 +2931,7 @@ func TestOnlyTheRootIsOfferedAskUserQuestion(t *testing.T) {
 	defer srv.Close()
 	ws := t.TempDir()
 	parentId := NewSessionId()
-	deny := func(string, string, string) (bool, string) { return false, "" }
+	deny := func(context.Context, string, string, string) (bool, string) { return false, "" }
 	ask := func(context.Context, string, string, bool, []serverapi.AskOption) (AskAnswer, error) {
 		return AskAnswer{}, nil
 	}
@@ -3976,7 +3976,7 @@ func TestMessagesToHistoryEmitsThinkingBeforeAssistantOutput(t *testing.T) {
 		{Role: "assistant", Content: "Because.", ReasoningContent: &reasoning},
 		{Role: "assistant", ReasoningContent: &reasoning, ToolCalls: []parallelworks.ToolCall{{Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: "{}"}}}},
 		{Role: "assistant", Content: "no thinking here"},
-	})
+	}, nil)
 	kinds := make([]string, len(items))
 	for i, it := range items {
 		kinds[i] = it.Kind
@@ -4161,7 +4161,7 @@ func TestCompactSummaryAndEmptyTurnNudgeRebuildOutsideTheUserBand(t *testing.T) 
 		{Role: "user", Content: "hi"},
 		{Role: "user", Content: compactSummaryMarker + "\n\nthey asked for hi\n\n[End of summary. The conversation continues below with the most recent messages.]"},
 		{Role: "user", Content: emptyTurnNudge},
-	})
+	}, nil)
 	var users []string
 	for _, it := range items {
 		if it.Kind == "user" {
@@ -4195,7 +4195,7 @@ func TestRebuiltUserMessageMatchesTheLiveEcho(t *testing.T) {
 	ls.mu.Unlock()
 
 	var rebuilt []string
-	for _, it := range messagesToHistory(ls.agent.Messages()) {
+	for _, it := range messagesToHistory(ls.agent.Messages(), nil) {
 		if it.Kind == "user" {
 			rebuilt = append(rebuilt, it.Text)
 		}

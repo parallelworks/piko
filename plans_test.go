@@ -251,7 +251,7 @@ func TestPlanViewRecordRoundTrip(t *testing.T) {
 	}
 	a.RecordCommandOutput("plan", "open", path)
 
-	items := messagesToHistory(a.Messages())
+	items := messagesToHistory(a.Messages(), nil)
 	var found bool
 	for _, it := range items {
 		if it.Kind == "user" && strings.Contains(it.Text, "command-input") {

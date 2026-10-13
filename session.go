@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -25,6 +26,9 @@ import (
 type Session struct {
 	UsageVersion int            `json:"usage_version,omitempty"`
 	usageRecords []SessionUsage `json:"-"`
+	// decisions and instructions are what the file's decision and instructions lines recorded.
+	decisions    map[string]serverapi.ToolDecision
+	instructions map[string]string
 
 	Id       string `json:"id"`
 	Name     string `json:"name,omitempty"`      // user-assigned label via /rename
@@ -77,11 +81,14 @@ type SessionGoal struct {
 // SessionMessage is a single message entry in the session JSONL file.
 type SessionMessage struct {
 	Usage           *SessionUsage              `json:"usage,omitempty"`
-	Type            string                     `json:"type"` // "session", "message", "compaction", "skill_activation", "usage"
+	Type            string                     `json:"type"` // "session", "message", "compaction", "skill_activation", "retained_context", "decision", "instructions", "usage"
 	Session         *Session                   `json:"session,omitempty"`
 	Message         *parallelworks.ChatMessage `json:"message,omitempty"`
 	Compaction      *SessionCompaction         `json:"compaction,omitempty"`
 	SkillActivation *SessionSkillActivation    `json:"skillActivation,omitempty"`
+	Retained        *SessionRetained           `json:"retained,omitempty"`
+	Decision        *serverapi.ToolDecision    `json:"decision,omitempty"`
+	Instructions    *SessionInstructions       `json:"instructions,omitempty"`
 	Timestamp       time.Time                  `json:"timestamp"`
 	// IsCompactSummary marks a synthetic summary injected by compaction; it has Role "user" but is not a message the user sent.
 	IsCompactSummary bool `json:"isCompactSummary,omitempty"`
@@ -101,6 +108,89 @@ type SessionMessage struct {
 	// harness- or model-authored ones, so future multi-user sessions can tell
 	// people apart.
 	Author string `json:"author,omitempty"`
+}
+
+// SessionRetained is one thing the user said or answered, kept for the automatic reviewer past compaction; Reset starts the set over, as after a rewind.
+type SessionRetained struct {
+	Reset    bool   `json:"reset,omitempty"`
+	Answer   bool   `json:"answer,omitempty"`
+	Order    int    `json:"order"`
+	Source   string `json:"source,omitempty"`
+	Text     string `json:"text,omitempty"`
+	Question string `json:"question,omitempty"`
+	Reply    string `json:"reply,omitempty"`
+	Complete bool   `json:"complete,omitempty"`
+}
+
+// AppendRetained records what the reviewer keeps of what the user said.
+func AppendRetained(sessionId string, records ...SessionRetained) error {
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	entries := make([]any, len(records))
+	for i := range records {
+		entries[i] = SessionMessage{Type: "retained_context", Retained: &records[i], Timestamp: now}
+	}
+	return appendJSONL(path, entries...)
+}
+
+// AppendDecision records who answered a tool call's approval.
+func AppendDecision(sessionId string, d serverapi.ToolDecision) error {
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return err
+	}
+	return appendJSONL(path, SessionMessage{Type: "decision", Decision: &d, Timestamp: d.At})
+}
+
+// SessionInstructions is a workspace's AGENTS.md files as the session first read them.
+type SessionInstructions struct {
+	Workspace string `json:"workspace"`
+	Text      string `json:"text"`
+}
+
+// AppendInstructions records the AGENTS.md files a session read, so a resume keeps that copy.
+func AppendInstructions(sessionId string, snapshots ...SessionInstructions) error {
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	entries := make([]any, len(snapshots))
+	for i := range snapshots {
+		entries[i] = SessionMessage{Type: "instructions", Instructions: &snapshots[i], Timestamp: now}
+	}
+	return appendJSONL(path, entries...)
+}
+
+// LoadRetained replays a session's retained records since its last reset; found is false for a transcript that never wrote one.
+func LoadRetained(sessionId string) (records []SessionRetained, found bool, err error) {
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return nil, false, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, err
+	}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if !strings.Contains(line, `"retained_context"`) {
+			continue
+		}
+		var entry SessionMessage
+		if json.Unmarshal([]byte(line), &entry) != nil || entry.Type != "retained_context" || entry.Retained == nil {
+			continue
+		}
+		found = true
+		if entry.Retained.Reset {
+			records = nil
+			continue
+		}
+		records = append(records, *entry.Retained)
+	}
+	return records, found, nil
 }
 
 // SessionCompaction records when a compaction occurred.
@@ -756,6 +846,8 @@ func readSessionEntries(sessionId string, compacted *[][]SessionMessage) (*Sessi
 	seenUsage := map[string]bool{}
 	var messages []SessionMessage
 	var activations []SessionSkillActivation
+	var decisions map[string]serverapi.ToolDecision
+	var instructions map[string]string
 	hasContent := false
 	// A compaction marker written before Kept was recorded: what it kept is
 	// only known once the messages written after it have been read.
@@ -814,6 +906,22 @@ func readSessionEntries(sessionId string, compacted *[][]SessionMessage) (*Sessi
 			if entry.SkillActivation != nil {
 				activations = append(activations, *entry.SkillActivation)
 			}
+		case "decision":
+			if entry.Decision != nil {
+				if decisions == nil {
+					decisions = map[string]serverapi.ToolDecision{}
+				}
+				decisions[entry.Decision.CallId] = *entry.Decision
+			}
+		case "instructions":
+			if in := entry.Instructions; in != nil {
+				if instructions == nil {
+					instructions = map[string]string{}
+				}
+				if _, ok := instructions[in.Workspace]; !ok {
+					instructions[in.Workspace] = in.Text
+				}
+			}
 		}
 	}
 	if compacted != nil {
@@ -836,6 +944,7 @@ func readSessionEntries(sessionId string, compacted *[][]SessionMessage) (*Sessi
 	}
 
 	session.usageRecords = usageRecords
+	session.decisions, session.instructions = decisions, instructions
 	return session, messages, activations, hasContent, nil
 }
 

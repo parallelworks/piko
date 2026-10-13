@@ -44,6 +44,11 @@ func (c *childRunner) Rewind(context.Context, string, serverapi.RewindMode) (ser
 	return serverapi.RewindResponse{}, errors.New("rewind is only available from the main session")
 }
 
+func (c *childRunner) ReviewDenials() []serverapi.ReviewDenial { return nil }
+func (c *childRunner) ApproveReviewDenial(context.Context, string) error {
+	return errors.New("/approve is only available from the main session")
+}
+
 func (c *childRunner) ConversationHistory() []serverapi.HistoryItem {
 	items, err := c.root.conn.subagentHistory(c.root.ctx, c.root.currentSession(), c.subId)
 	if err != nil {

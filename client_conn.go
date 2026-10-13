@@ -293,6 +293,18 @@ func (c *daemonConn) rewindCheckpoints(ctx context.Context, id string) ([]server
 	return out, nil
 }
 
+func (c *daemonConn) reviewDenials(ctx context.Context, id string) ([]serverapi.ReviewDenial, error) {
+	var out []serverapi.ReviewDenial
+	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/review-denials", nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *daemonConn) approveReviewDenial(ctx context.Context, id, denialID string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/review-denials/"+url.PathEscape(denialID)+"/approve", nil, nil)
+}
+
 func (c *daemonConn) rewind(ctx context.Context, id, checkpointID string, mode serverapi.RewindMode) (*serverapi.RewindResponse, error) {
 	var out serverapi.RewindResponse
 	request := serverapi.RewindRequest{CheckpointId: checkpointID, Mode: mode}

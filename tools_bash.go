@@ -27,6 +27,7 @@ type BashTool struct {
 	hooks     *hooks.Engine
 	// ConfirmDangerous is called for destructive or out-of-workspace commands; nil means fail closed.
 	ConfirmDangerous ConfirmFunc
+	review           *autoReviewer
 	// queueNotices surfaces hook notices from the confirm path (set by
 	// attachRegistryHooks; nil in tests).
 	queueNotices func(notices ...string)
@@ -156,6 +157,10 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 	}
 
 	mode := t.engine.Mode()
+	// A remote turn validates as the ceiling allows, as Engine.Decide does, or a bypass session would skip its prompts.
+	if t.engine.RemoteTurn() {
+		mode = permissions.Clamp(mode, t.engine.RemoteCeiling())
+	}
 
 	skipValidation := args.DangerouslyDisableSandbox != nil && *args.DangerouslyDisableSandbox && mode == permissions.ModeBypass
 
@@ -226,13 +231,20 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 			}
 		}
 
+		if needConfirm && t.review.applies(reason) {
+			if err := t.review.settle(ctx, "Bash", rawArgs, reason); err != nil {
+				return "", err
+			}
+			needConfirm = false
+		}
+
 		if needConfirm {
 			// Fail closed when there's no way to ask (e.g. one-shot mode).
 			if t.ConfirmDangerous == nil {
 				return fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s. Re-run with --permission-mode bypass-permissions to allow.", reason), nil
 			}
 			notifyPermissionPrompt(t.hooks, "Bash", reason)
-			if allowed, feedback := t.ConfirmDangerous("Bash", args.Command, reason); !allowed {
+			if allowed, feedback := t.ConfirmDangerous(ctx, "Bash", args.Command, reason); !allowed {
 				return "", &rejection{feedback: feedback}
 			}
 		}

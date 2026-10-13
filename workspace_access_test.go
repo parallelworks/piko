@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -15,7 +16,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-func testAccess(engine *permissions.Engine, confirm func(_, command, reason string) (bool, string), addDirs ...string) *workspaceAccess {
+func testAccess(engine *permissions.Engine, confirm func(_ context.Context, _, command, reason string) (bool, string), addDirs ...string) *workspaceAccess {
 	return &workspaceAccess{
 		engine:  engine,
 		confirm: confirm,
@@ -49,7 +50,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	outside := canonicalizePath(t.TempDir())
 	path := filepath.Join(outside, "notes.txt")
 	acceptEdits := func() *permissions.Engine { return permissions.NewEngine(permissions.ModeAcceptEdits, nil) }
-	noPrompt := func(_, command, reason string) (bool, string) {
+	noPrompt := func(_ context.Context, _, command, reason string) (bool, string) {
 		t.Errorf("unexpected prompt: %s | %s", command, reason)
 		return false, ""
 	}
@@ -64,7 +65,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 		e := permissions.NewEngine(permissions.ModeBypass, nil)
 		e.SetRemoteTurn(true)
 		prompts := 0
-		w := testAccess(e, func(string, string, string) (bool, string) {
+		w := testAccess(e, func(context.Context, string, string, string) (bool, string) {
 			prompts++
 			return true, ""
 		}, outside)
@@ -105,7 +106,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	})
 	t.Run("confirm names the tool and path and allow-once grants nothing", func(t *testing.T) {
 		var got string
-		w := testAccess(acceptEdits(), func(_, command, reason string) (bool, string) {
+		w := testAccess(acceptEdits(), func(_ context.Context, _, command, reason string) (bool, string) {
 			got = command + " | " + reason
 			return true, ""
 		})
@@ -130,6 +131,17 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 			t.Fatal("a bypass root widened its read-only child to outside writes")
 		}
 	})
+	t.Run("read-only child of an auto session reads but does not write", func(t *testing.T) {
+		child := permissions.NewEngine(permissions.ModeReadOnly, nil)
+		child.Follow(permissions.NewEngine(permissions.ModeAuto, nil), permissions.ModeReadOnly)
+		w := testAccess(child, nil)
+		if deny, ok := read(w); !ok {
+			t.Fatalf("read refused: %s", deny)
+		}
+		if _, ok := write(w); ok {
+			t.Fatal("an auto root widened its read-only child to outside writes")
+		}
+	})
 	t.Run("a read grant does not cover writes", func(t *testing.T) {
 		w := testAccess(nil, nil, outside)
 		if deny, ok := read(w); !ok {
@@ -152,7 +164,7 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	t.Run("a directory target prompts with a trailing separator and grants itself", func(t *testing.T) {
 		var got string
 		var w *workspaceAccess
-		w = testAccess(acceptEdits(), func(_, command, reason string) (bool, string) {
+		w = testAccess(acceptEdits(), func(_ context.Context, _, command, reason string) (bool, string) {
 			got = command
 			if target, kind, ok := parseFileConfirm(command, reason); ok {
 				w.grant(kind, target)
@@ -201,7 +213,7 @@ func sharePrompt(t *testing.T, first, second func(w *workspaceAccess) (string, b
 	release := make(chan struct{})
 	var prompts atomic.Int32
 	var w *workspaceAccess
-	w = testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_, command, reason string) (bool, string) {
+	w = testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) (bool, string) {
 		prompts.Add(1)
 		started <- struct{}{}
 		<-release
@@ -317,7 +329,7 @@ func TestApprovePathsFromCommandNeverGrantsBash(t *testing.T) {
 	}
 	moved := filepath.Join(canonicalizePath(t.TempDir()), "m.txt")
 	bash, _ := a.currentTools().tool("Bash").(*BashTool)
-	bash.ConfirmDangerous = func(_, command, reason string) (bool, string) {
+	bash.ConfirmDangerous = func(_ context.Context, _, command, reason string) (bool, string) {
 		a.ApprovePathsFromCommand(command, reason)
 		return false, ""
 	}
@@ -356,15 +368,15 @@ func TestProtectedConfigPath(t *testing.T) {
 		filepath.Join(home, ".agents", "skills", "a", "SKILL.md"):    true,
 		filepath.Join(home, "notes.txt"):                             false,
 	} {
-		if got := protectedConfigPath(ws, path); got != want {
-			t.Errorf("protectedConfigPath(%s) = %v, want %v", path, got, want)
+		if got := isProtectedConfig(ws, path); got != want {
+			t.Errorf("protected config (%s) = %v, want %v", path, got, want)
 		}
 	}
 	nested := filepath.Join(home, ".agents", "proj")
 	if err := os.MkdirAll(nested, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if protectedConfigPath(nested, filepath.Join(nested, "src", "main.go")) || !protectedConfigPath(nested, filepath.Join(nested, ".agents", "settings.json")) {
+	if isProtectedConfig(nested, filepath.Join(nested, "src", "main.go")) || !isProtectedConfig(nested, filepath.Join(nested, ".agents", "settings.json")) {
 		t.Fatal("a workspace under ~/.agents must protect only its own config")
 	}
 	for path, want := range map[string]bool{
@@ -379,8 +391,8 @@ func TestProtectedConfigPath(t *testing.T) {
 		"src/.agents/settings.json":      false,
 		"../other/.agents/settings.json": false,
 	} {
-		if got := protectedConfigPath(ws, filepath.Join(root, path)); got != want {
-			t.Errorf("protectedConfigPath(%s) = %v, want %v", path, got, want)
+		if got := isProtectedConfig(ws, filepath.Join(root, path)); got != want {
+			t.Errorf("protected config (%s) = %v, want %v", path, got, want)
 		}
 	}
 
@@ -400,8 +412,8 @@ func TestProtectedConfigPath(t *testing.T) {
 			".mcp.json":                       false,
 			"sub/.agents/settings.local.json": true,
 		} {
-			if got := protectedConfigPath(ws, filepath.Join(root, path)); got != want {
-				t.Errorf("protectedConfigPath(%s) = %v, want %v", path, got, want)
+			if got := isProtectedConfig(ws, filepath.Join(root, path)); got != want {
+				t.Errorf("protected config (%s) = %v, want %v", path, got, want)
 			}
 		}
 	})
@@ -419,7 +431,7 @@ func TestProtectedConfigPath(t *testing.T) {
 		}
 		for _, path := range []string{".agents/settings.local.json", "cfg/settings.local.json"} {
 			resolved, _ := ResolveSandboxedPath(ws, path)
-			if !protectedConfigPath(ws, resolved) {
+			if !isProtectedConfig(ws, resolved) {
 				t.Errorf("%s resolved to %s and was not protected", path, resolved)
 			}
 		}
@@ -427,8 +439,10 @@ func TestProtectedConfigPath(t *testing.T) {
 }
 
 func TestProtectedConfigReasonOffersNoGrantOrRule(t *testing.T) {
-	if serverapi.ConfirmGrantsDir(protectedConfigReason) || permissions.RuleConfirmReason(protectedConfigReason) {
-		t.Fatal("the config-file reason must show three plain rows")
+	for _, reason := range []string{protectedConfigReason, protectedMetadataReason} {
+		if serverapi.ConfirmGrantsDir(reason) || permissions.RuleConfirmReason(reason) {
+			t.Fatalf("%q must show three plain rows", reason)
+		}
 	}
 }
 
@@ -436,10 +450,10 @@ func TestAuthorizeProtectedLadder(t *testing.T) {
 	ws := canonicalizePath(t.TempDir())
 	target := filepath.Join(ws, ".agents", "settings.local.json")
 	protect := func(w *workspaceAccess) (string, bool) {
-		return authorized(w.authorizeProtected(t.Context(), "WriteFile", nil, target))
+		return authorized(w.authorizeProtected(t.Context(), "WriteFile", nil, target, protectedConfigReason, protectedConfigDenied))
 	}
 	prompts := 0
-	count := func(string, string, string) (bool, string) {
+	count := func(context.Context, string, string, string) (bool, string) {
 		prompts++
 		return true, ""
 	}
@@ -486,4 +500,65 @@ func TestAuthorizeProtectedLadder(t *testing.T) {
 			}
 		}
 	})
+}
+
+func isProtectedConfig(workspace, resolved string) bool {
+	reason, _ := protectedPathReason(workspace, resolved)
+	return reason == protectedConfigReason
+}
+
+func TestRepositoryMetadataIsProtected(t *testing.T) {
+	repo := canonicalizePath(t.TempDir())
+	if err := os.MkdirAll(filepath.Join(repo, ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws := filepath.Join(repo, "svc")
+	if err := os.MkdirAll(ws, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]string{
+		filepath.Join(repo, ".git", "config"):              protectedMetadataReason,
+		filepath.Join(repo, ".git", "hooks", "pre-commit"): protectedMetadataReason,
+		filepath.Join(ws, ".aws", "credentials"):           protectedMetadataReason,
+		filepath.Join(ws, "main.go"):                       "",
+		filepath.Join(ws, ".agents", "settings.json"):      protectedConfigReason,
+	} {
+		if got, _ := protectedPathReason(ws, path); got != want {
+			t.Errorf("protectedPathReason(%s) = %q, want %q", path, got, want)
+		}
+	}
+	if got := namesProtectedConfig("printf x > ../.git/hooks/pre-commit", ws, ws); got != protectedMetadataReason {
+		t.Errorf("a shell write into .git = %q, want %q", got, protectedMetadataReason)
+	}
+	if got := namesProtectedConfig("git commit -m wip", ws, ws); got != "" {
+		t.Errorf("git itself writing .git = %q, want nothing to confirm", got)
+	}
+}
+
+func TestLinkedWorktreeMetadataIsProtected(t *testing.T) {
+	main := canonicalizePath(t.TempDir())
+	gitDir := filepath.Join(main, ".git", "worktrees", "wt")
+	if err := os.MkdirAll(filepath.Join(main, ".git", "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(gitDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gitDir, "commondir"), []byte("../..\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws := canonicalizePath(t.TempDir())
+	if err := os.WriteFile(filepath.Join(ws, ".git"), []byte("gitdir: "+gitDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(ws, ".git"),
+		filepath.Join(gitDir, "config.worktree"),
+		filepath.Join(main, ".git", "hooks", "pre-commit"),
+		filepath.Join(main, ".git", "config"),
+	} {
+		if got, _ := protectedPathReason(ws, path); got != protectedMetadataReason {
+			t.Errorf("protectedPathReason(%s) = %q, want %q", path, got, protectedMetadataReason)
+		}
+	}
 }

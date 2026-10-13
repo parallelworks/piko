@@ -2,6 +2,7 @@ package code
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -224,7 +225,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		prompts := 0
 		tool := &ReadFileTool{
 			workspace: ws,
-			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_, command, reason string) (bool, string) {
+			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) (bool, string) {
 				prompts++
 				if !strings.Contains(command, target) && !strings.Contains(command, sibling) {
 					t.Errorf("unexpected prompt: command=%q reason=%q", command, reason)
@@ -255,7 +256,7 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		prompts := 0
 		tool := &ReadFileTool{
 			workspace: ws,
-			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_, command, reason string) (bool, string) {
+			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) (bool, string) {
 				prompts++
 				return true, ""
 			}),

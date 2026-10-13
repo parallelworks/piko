@@ -50,6 +50,13 @@ func TestEngineDecide(t *testing.T) {
 		{"ae/write", ModeAcceptEdits, "WriteFile", `{}`, true, false, ""},
 		{"ae/bash", ModeAcceptEdits, "Bash", `{"command":"ls"}`, true, true, ""},
 
+		{"auto/edit", ModeAuto, "EditFile", `{}`, true, false, ""},
+		{"auto/bash-inspect", ModeAuto, "Bash", `{"command":"git log"}`, true, false, ""},
+		{"auto/bash-mutating", ModeAuto, "Bash", `{"command":"git commit -am wip"}`, true, true, ShellConfirmReason},
+		{"auto/bash-unrecognized", ModeAuto, "Bash", `{"command":"make install"}`, true, true, ShellConfirmReason},
+		{"auto/bash-test-run", ModeAuto, "Bash", `{"command":"go test ./..."}`, true, true, ShellConfirmReason},
+		{"auto/mcp", ModeAuto, "mcp__x__t", `{}`, true, true, "MCP tool"},
+
 		{"bypass/edit", ModeBypass, "EditFile", `{}`, true, false, ""},
 		{"bypass/bash", ModeBypass, "Bash", `{"command":"rm -rf /"}`, true, false, ""},
 		{"bypass/write", ModeBypass, "WriteFile", `{}`, true, false, ""},
@@ -185,6 +192,27 @@ func TestRemoteTurnCeiling(t *testing.T) {
 	e.SetRemoteTurn(false)
 	if d := e.Decide("Bash", gitPush); !d.Allow || d.NeedsConfirm {
 		t.Errorf("local turn after a remote one keeps the saved allowlist, got %+v", d)
+	}
+}
+
+func TestAutoReviewFollowsTheClampedMode(t *testing.T) {
+	e := NewEngine(ModeAuto, nil)
+	if !e.AutoReview() {
+		t.Fatal("a local auto turn is reviewed automatically")
+	}
+	e.SetRemoteTurn(true)
+	if e.AutoReview() {
+		t.Error("a remote turn under the default accept-edits ceiling goes to a person")
+	}
+	e.SetRemoteCeiling(ModeBypass)
+	if !e.AutoReview() {
+		t.Error("a remote turn whose ceiling admits auto is reviewed automatically")
+	}
+
+	child := NewEngine(ModeAcceptEdits, nil)
+	child.Follow(NewEngine(ModeAuto, nil), ModeAcceptEdits)
+	if child.AutoReview() {
+		t.Error("a child capped at accept-edits goes to a person")
 	}
 }
 
@@ -346,14 +374,14 @@ func TestCycleModeNarrowsFollowedChild(t *testing.T) {
 
 	// From an effective accept-edits, cycling must change the effective mode
 	// rather than storing a hidden ceiling above the session clamp.
-	first := child.CycleMode()
+	first := child.CycleMode(false)
 	if first == ModeAcceptEdits {
 		t.Fatal("cycling a followed child did nothing; shift+tab must visibly narrow it")
 	}
 	// A few cycles must be able to reach read-only (a real lockdown).
 	reachedReadOnly := first == ModeReadOnly
 	for range 4 {
-		if child.CycleMode() == ModeReadOnly {
+		if child.CycleMode(false) == ModeReadOnly {
 			reachedReadOnly = true
 		}
 	}
@@ -390,7 +418,7 @@ func TestCycleModeEveryPressChangesEffectiveMode(t *testing.T) {
 		child.Follow(parent, ModeBypass)
 		cur := child.Mode()
 		for press := range 5 {
-			next := child.CycleMode()
+			next := child.CycleMode(false)
 			if next == cur {
 				t.Errorf("parent %v: press %d left effective mode at %v (dead press)", parentMode, press+1, cur)
 			}
@@ -403,7 +431,7 @@ func TestCycleModeEveryPressChangesEffectiveMode(t *testing.T) {
 	parent := NewEngine(ModeReadOnly, nil)
 	child := NewEngine(ModeReadOnly, nil)
 	child.Follow(parent, ModeBypass)
-	if got := child.CycleMode(); got != ModeReadOnly {
+	if got := child.CycleMode(false); got != ModeReadOnly {
 		t.Errorf("read-only session: CycleMode = %v, want read-only no-op", got)
 	}
 }

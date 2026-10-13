@@ -44,7 +44,7 @@ func TestDeclinedCallSkipsToolHooks(t *testing.T) {
 			}
 			agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 			agent.AttachHooks(hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: agent.workspace}))
-			agent.SetInteractiveCallbacks(func(string, string, string) (bool, string) {
+			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) (bool, string) {
 				return false, "keep the build dir"
 			}, nil, nil)
 
@@ -84,7 +84,7 @@ func TestBareRejectionStopsTheTurn(t *testing.T) {
 				})
 			}
 			var prompts atomic.Int32
-			agent.SetInteractiveCallbacks(func(string, string, string) (bool, string) {
+			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) (bool, string) {
 				prompts.Add(1)
 				if tc.note != "" {
 					agent.queueUserNote(tc.note)
@@ -122,7 +122,7 @@ func TestBareRejectionStopsTheTurn(t *testing.T) {
 func TestInterruptAtThePromptStaysAnInterrupt(t *testing.T) {
 	agent, requests := rejectionTurnAgent(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	agent.SetInteractiveCallbacks(func(string, string, string) (bool, string) {
+	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) (bool, string) {
 		cancel()
 		return false, ""
 	}, nil, nil)

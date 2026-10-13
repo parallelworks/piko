@@ -99,8 +99,9 @@ func TestPlanPromptApprovesIntoTheRowsMode(t *testing.T) {
 		mode    string
 		outcome string
 	}{
-		{'1', PlanDecision{Approved: true, Mode: planModeAccept, Clear: true, Plan: "# Plan"}, "plan", "  ✓ Plan approved; clearing the conversation to build it"},
-		{'2', PlanDecision{Approved: true, Mode: planModeAccept, Plan: "# Plan"}, planModeAccept, "  ✓ Plan approved; accept-edits mode"},
+		{'1', PlanDecision{Approved: true, Mode: planModeAuto, Clear: true, Plan: "# Plan"}, "plan", "  ✓ Plan approved; clearing the conversation to build it"},
+		{'2', PlanDecision{Approved: true, Mode: planModeAuto, Plan: "# Plan"}, planModeAuto, "  ✓ Plan approved; auto mode"},
+		{'3', PlanDecision{Approved: true, Mode: planModeAccept, Plan: "# Plan"}, planModeAccept, "  ✓ Plan approved; accept-edits mode"},
 	} {
 		t.Run(string(tc.row), func(t *testing.T) {
 			p, resp, agent := testPlan(t, PlanRequestMsg{Plan: "# Plan"})
@@ -121,7 +122,7 @@ func TestPlanPromptApprovesIntoTheRowsMode(t *testing.T) {
 // The note goes back on Enter or approves on shift+tab; an empty note decides nothing.
 func TestPlanPromptFeedback(t *testing.T) {
 	p, resp, _ := testPlan(t, PlanRequestMsg{Plan: "# Plan"})
-	if res := pressPlan(p, planDigit('3'), planEnter); res.close {
+	if res := pressPlan(p, planDigit('4'), planEnter); res.close {
 		t.Fatal("an empty note answered the plan")
 	}
 	if res := pressPlan(p, planNote); res.close {
@@ -137,12 +138,12 @@ func TestPlanPromptFeedback(t *testing.T) {
 	}
 
 	p, resp, agent := testPlan(t, PlanRequestMsg{Plan: "# Plan"})
-	pressPlan(p, planDigit('3'), planDigit('x'), planUp, planUp, planNote)
-	if d := planDecision(t, resp); d != (PlanDecision{Approved: true, Mode: planModeAccept, Plan: "# Plan", Feedback: "x"}) {
+	pressPlan(p, planDigit('4'), planDigit('x'), planUp, planUp, planNote)
+	if d := planDecision(t, resp); d != (PlanDecision{Approved: true, Mode: planModeAuto, Plan: "# Plan", Feedback: "x"}) {
 		t.Errorf("decision = %+v, want an approval that keeps the conversation, from row 1 too, carrying the note", d)
 	}
-	if got := agent.PermissionModeString(); got != planModeAccept {
-		t.Errorf("main session's mode = %q, want %q", got, planModeAccept)
+	if got := agent.PermissionModeString(); got != planModeAuto {
+		t.Errorf("main session's mode = %q, want %q", got, planModeAuto)
 	}
 }
 
@@ -268,7 +269,7 @@ func TestPlanEscKeepsPlanning(t *testing.T) {
 // The note is typed in place, so the plan it describes stays in view.
 func TestPlanFeedbackRowIsTypedInPlace(t *testing.T) {
 	m, ch, _ := planFS(t)
-	m = fsKey(t, m, planDigit('3'))
+	m = fsKey(t, m, planDigit('4'))
 
 	next := typePlan(t, m, "cover the resume path")
 	if planShown(next) == nil {
@@ -296,7 +297,7 @@ func TestPlanFeedbackRowIsTypedInPlace(t *testing.T) {
 
 func TestPlanFeedbackSurvivesLeavingTheRow(t *testing.T) {
 	m, _, _ := planFS(t)
-	m = fsKey(t, m, planDigit('3'))
+	m = fsKey(t, m, planDigit('4'))
 
 	next := typePlan(t, m, "narrow it")
 	model, _ := next.Update(tea.KeyPressMsg{Code: tea.KeyUp})
@@ -625,11 +626,11 @@ func TestPlanShiftTabApprovesWithTheNote(t *testing.T) {
 	if decision.Clear {
 		t.Error("approving with a note cleared the conversation")
 	}
-	if decision.Mode != planModeAccept {
-		t.Errorf("mode = %q, want %q", decision.Mode, planModeAccept)
+	if decision.Mode != planModeAuto {
+		t.Errorf("mode = %q, want %q", decision.Mode, planModeAuto)
 	}
-	if got := next.agent.PermissionModeString(); got != planModeAccept {
-		t.Errorf("permission mode = %q, want %q", got, planModeAccept)
+	if got := next.agent.PermissionModeString(); got != planModeAuto {
+		t.Errorf("permission mode = %q, want %q", got, planModeAuto)
 	}
 	if !strings.Contains(ansi.Strip(next.View().Content), "also cover Modulo") {
 		t.Error("the note is not in the transcript")
@@ -879,11 +880,11 @@ func TestPlanAnsweredOverAChildWindowActsOnTheRoot(t *testing.T) {
 	// The mode is the session's, which the main runner holds, not the child the pane covers.
 	m, ch, child = planOverChild()
 	m = fsKey(t, fsKey(t, m, planDigit('2')), planEnter)
-	if d := <-ch; d.Mode != planModeAccept {
+	if d := <-ch; d.Mode != planModeAuto {
 		t.Fatalf("decision = %+v, want row 2's approval", d)
 	}
-	if got := m.session(rootSessionID).agent.PermissionModeString(); got != planModeAccept {
-		t.Errorf("main session's mode = %q, want %q", got, planModeAccept)
+	if got := m.session(rootSessionID).agent.PermissionModeString(); got != planModeAuto {
+		t.Errorf("main session's mode = %q, want %q", got, planModeAuto)
 	}
 	if got := child.agent.PermissionModeString(); got != "plan" {
 		t.Errorf("the child the pane covered was moved to %q", got)
@@ -1137,7 +1138,7 @@ func TestPlanHoverLeavesTheTypedRowFocused(t *testing.T) {
 		t.Fatalf("cursor = %d after hovering the typed row, want it left on row 2", got)
 	}
 
-	m = fsKey(t, m, planDigit('3'))
+	m = fsKey(t, m, planDigit('4'))
 	next, _ = m.Update(tea.MouseMotionMsg{Y: planOptionY(t, m, planOptions[0])})
 	m = typePlan(t, next.(FSModel), "2fa")
 	fsKey(t, m, planEnter)
@@ -1150,7 +1151,7 @@ func TestPlanHoverLeavesTheTypedRowFocused(t *testing.T) {
 func TestPlanClickOnTheTypedRowKeepsItsNote(t *testing.T) {
 	m, ch, _ := planFS(t)
 	m.mouseClicks = true
-	m = fsKey(t, m, planDigit('3'))
+	m = fsKey(t, m, planDigit('4'))
 	m = typePlan(t, m, "narrow it")
 	m = fsKey(t, m, planUp)
 
@@ -1217,7 +1218,7 @@ func TestPlanPaneCoversTheTranscriptAsItGrows(t *testing.T) {
 		m = next.(FSModel)
 	}
 	m = planOnScreen(t, m, PlanRequestMsg{Plan: "# Plan\n\nDo it.", Path: "/plans/p.md"})
-	m = fsKey(t, m, planDigit('3'))
+	m = fsKey(t, m, planDigit('4'))
 	// The rows that stay above the pane once it has grown; the first is the pinned prompt.
 	above := func(m FSModel) []string { return strings.Split(ansi.Strip(m.View().Content), "\n")[1:12] }
 	before := above(m)

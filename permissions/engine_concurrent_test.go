@@ -17,7 +17,7 @@ func TestEngineModeConcurrentAccess(t *testing.T) {
 		defer wg.Done()
 		mode := ModeReadOnly
 		for range 10000 {
-			mode = mode.Cycle()
+			mode = mode.Cycle(true)
 			e.SetMode(mode)
 		}
 	}()

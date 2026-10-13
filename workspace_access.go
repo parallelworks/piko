@@ -29,8 +29,10 @@ import (
 const outsideFileConfirmReason = serverapi.OutsideFileConfirmReason
 
 const (
-	protectedConfigReason = "edits a pw code configuration file"
-	protectedConfigDenied = "editing a pw code configuration file"
+	protectedConfigReason   = "edits a pw code configuration file"
+	protectedConfigDenied   = "editing a pw code configuration file"
+	protectedMetadataReason = "edits repository metadata"
+	protectedMetadataDenied = "editing repository metadata"
 )
 
 type accessKind uint8
@@ -50,6 +52,7 @@ func (k accessKind) verb() string {
 type workspaceAccess struct {
 	engine  *permissions.Engine
 	confirm ConfirmFunc // nil fails closed
+	review  *autoReviewer
 	hooks   *hooks.Engine
 	notify  func(notices ...string)
 	// Children share the root's read set but own their write set, so none inherits the plan-directory write grant.
@@ -93,6 +96,10 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 		if mode == permissions.ModeBypass || (kind == accessRead && session == permissions.ModeBypass) {
 			return "", nil
 		}
+		// Auto mode reads anywhere unreviewed, its narrowed children too; where the data goes next is what the reviewer judges.
+		if kind == accessRead && session == permissions.ModeAuto {
+			return "", nil
+		}
 		// Only a path-scoped entry such as ReadFile(/data/**) widens the scope; a bare tool entry must not.
 		if !remote && mode != permissions.ModePlan && w.engine.Allowlist().MatchesResolvedPath(tool, path) {
 			return "", nil
@@ -102,12 +109,15 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 	if deny, settled := w.hookDecision(ctx, tool, rawArgs, outsideFileConfirmReason, outside); settled {
 		return deny, nil
 	}
+	if w.review.applies(outsideFileConfirmReason) {
+		return "", w.review.settle(ctx, tool, rawArgs, outsideFileConfirmReason)
+	}
 	if w.confirm == nil {
 		return failClosed(target), nil
 	}
 	// A remote turn never touches the grant set: coalescing on it would re-admit the local grants withheld above.
 	if remote {
-		return "", w.prompt(tool, target, outsideFileConfirmReason)
+		return "", w.prompt(ctx, tool, target, outsideFileConfirmReason)
 	}
 	set := w.set(kind)
 	root, _ := grantRoot(target)
@@ -127,7 +137,7 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 				return "Error: " + outside + " was interrupted by user", nil
 			}
 		}
-		err := w.prompt(tool, target, outsideFileConfirmReason)
+		err := w.prompt(ctx, tool, target, outsideFileConfirmReason)
 		// An AllowDir answer already reached the set through ApprovePathsFromCommand during the confirm.
 		set.finish(root, pending)
 		return "", err
@@ -149,9 +159,9 @@ func (w *workspaceAccess) hookDecision(ctx context.Context, tool string, rawArgs
 	return "", true
 }
 
-func (w *workspaceAccess) prompt(tool, target, reason string) error {
+func (w *workspaceAccess) prompt(ctx context.Context, tool, target, reason string) error {
 	notifyPermissionPrompt(w.hooks, tool, reason)
-	if allowed, feedback := w.confirm(tool, tool+" "+target, reason); !allowed {
+	if allowed, feedback := w.confirm(ctx, tool, tool+" "+target, reason); !allowed {
 		return &rejection{feedback: feedback}
 	}
 	return nil
@@ -159,8 +169,8 @@ func (w *workspaceAccess) prompt(tool, target, reason string) error {
 
 // The config check runs ahead of the outside-workspace ladder so a standing grant never reaches a settings file.
 func (w *workspaceAccess) authorizeFileWrite(ctx context.Context, tool string, rawArgs json.RawMessage, workspace, resolved string, escaped error) (string, error) {
-	if protectedConfigPath(workspace, resolved) {
-		return w.authorizeProtected(ctx, tool, rawArgs, resolved)
+	if reason, denied := protectedPathReason(workspace, resolved); reason != "" {
+		return w.authorizeProtected(ctx, tool, rawArgs, resolved, reason, denied)
 	}
 	if escaped != nil {
 		return w.authorize(ctx, tool, rawArgs, resolved, accessWrite)
@@ -169,29 +179,82 @@ func (w *workspaceAccess) authorizeFileWrite(ctx context.Context, tool string, r
 }
 
 // Grants and allow rules are what the workspace settings files decide, so nothing standing lifts a write into them.
-func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, rawArgs json.RawMessage, target string) (string, error) {
+func (w *workspaceAccess) authorizeProtected(ctx context.Context, tool string, rawArgs json.RawMessage, target, reason, denied string) (string, error) {
 	if w == nil {
-		return failClosedProtected(target), nil
+		return failClosedProtected(target, reason), nil
 	}
 	// Unlike authorize, no remote ceiling lifts this: a config write from a remote origin is approved in person.
 	if w.engine != nil && !w.engine.RemoteTurn() && w.engine.Mode() == permissions.ModeBypass {
 		return "", nil
 	}
-	if deny, settled := w.hookDecision(ctx, tool, rawArgs, protectedConfigReason, protectedConfigDenied); settled {
+	if deny, settled := w.hookDecision(ctx, tool, rawArgs, reason, denied); settled {
 		return deny, nil
 	}
-	if w.confirm == nil {
-		return failClosedProtected(target), nil
+	if w.review.applies(reason) {
+		return "", w.review.settle(ctx, tool, rawArgs, reason)
 	}
-	return "", w.prompt(tool, target, protectedConfigReason)
+	if w.confirm == nil {
+		return failClosedProtected(target, reason), nil
+	}
+	return "", w.prompt(ctx, tool, target, reason)
 }
 
-func failClosedProtected(target string) string {
-	return "Error: " + target + " is a pw code configuration file and requires confirmation but cannot prompt in this mode. Re-run with --permission-mode bypass-permissions to allow."
+func failClosedProtected(target, reason string) string {
+	return "Error: writing " + target + " " + reason + " and requires confirmation but cannot prompt in this mode. Re-run with --permission-mode bypass-permissions to allow."
 }
 
-func protectedConfigPath(workspace, resolved string) bool {
-	return underAnyRoot(resolved, protectedConfigRoots(workspace))
+// protectedPathReason says why a write to resolved needs confirmation ahead of any grant, with the denial wording; "" when it doesn't.
+func protectedPathReason(workspace, resolved string) (reason, denied string) {
+	switch {
+	case underAnyRoot(resolved, protectedConfigRoots(workspace)):
+		return protectedConfigReason, protectedConfigDenied
+	case underAnyRoot(resolved, protectedMetadataRoots(workspace)):
+		return protectedMetadataReason, protectedMetadataDenied
+	}
+	return "", ""
+}
+
+// protectedMetadataRoots are the repository's .git and the workspace's .aws: a hook, an fsmonitor or a credential written there runs or is used later without review.
+func protectedMetadataRoots(workspace string) []string {
+	workspace = canonicalizePath(workspace)
+	roots := []string{canonicalizeAncestor(filepath.Join(workspace, ".aws"))}
+	for dir := workspace; ; dir = filepath.Dir(dir) {
+		dotGit := filepath.Join(dir, ".git")
+		if _, err := os.Lstat(dotGit); err == nil {
+			roots = append(roots, gitMetadataRoots(dotGit)...)
+			break
+		}
+		if filepath.Dir(dir) == dir {
+			break
+		}
+	}
+	return roots
+}
+
+// gitMetadataRoots are .git and, when it is a file as in a linked worktree, the git directory it names and the common one holding the hooks and config.
+func gitMetadataRoots(dotGit string) []string {
+	roots := []string{canonicalizeAncestor(dotGit)}
+	data, err := os.ReadFile(dotGit)
+	if err != nil {
+		return roots
+	}
+	gitDir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
+	if !ok {
+		return roots
+	}
+	gitDir = strings.TrimSpace(gitDir)
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(filepath.Dir(dotGit), gitDir)
+	}
+	roots = append(roots, canonicalizeAncestor(gitDir))
+	if common, err := os.ReadFile(filepath.Join(gitDir, "commondir")); err == nil {
+		commonDir := strings.TrimSpace(string(common))
+		if !filepath.IsAbs(commonDir) {
+			commonDir = filepath.Join(gitDir, commonDir)
+		}
+		roots = append(roots, canonicalizeAncestor(commonDir))
+	}
+	return roots
 }
 
 // A workspace kept under a user root, such as ~/.agents/proj, keeps only its own roots; otherwise every file in it would confirm.
@@ -279,8 +342,22 @@ var (
 
 // namesProtectedConfig reads command as bash does and answers why it may touch pw code's configuration; "" when it doesn't.
 func namesProtectedConfig(command, workspace, workdir string) string {
-	roots := protectedConfigRoots(workspace)
 	read := shellPaths(command, workdir)
+	for _, protected := range []struct {
+		roots  []string
+		reason string
+	}{{protectedConfigRoots(workspace), protectedConfigReason}, {protectedMetadataRoots(workspace), protectedMetadataReason}} {
+		if namesRoot(read, workdir, protected.roots) {
+			return protected.reason
+		}
+	}
+	if !read.complete {
+		return uncheckedPathsReason
+	}
+	return ""
+}
+
+func namesRoot(read shellReading, workdir string, roots []string) bool {
 	seen := map[string]bool{}
 	for _, path := range read.named {
 		for _, value := range optionValues(path) {
@@ -290,20 +367,14 @@ func namesProtectedConfig(command, workspace, workdir string) string {
 				}
 				seen[candidate] = true
 				if resolved, _ := ResolveSandboxedPath(workdir, candidate); underAnyRoot(resolved, roots) {
-					return protectedConfigReason
+					return true
 				}
 			}
 		}
 	}
-	if slices.ContainsFunc(read.globs, func(p string) bool {
+	return slices.ContainsFunc(read.globs, func(p string) bool {
 		return slices.ContainsFunc(read.dirs, func(dir string) bool { return patternNamesRoot(dir, p, roots, read.dotGlob) })
-	}) {
-		return protectedConfigReason
-	}
-	if !read.complete {
-		return uncheckedPathsReason
-	}
-	return ""
+	})
 }
 
 // optionValues adds the path an option carries, as in `--output=.mcp.json`, `cp -t.agents` or `curl -sSo.mcp.json`.

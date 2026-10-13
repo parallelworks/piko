@@ -1,6 +1,7 @@
 package permissions
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -146,6 +147,7 @@ func TestValidateBashCommand(t *testing.T) {
 		{"sudo", "sudo apt update", ModeAcceptEdits, BashRiskSystem, true},
 		{"systemctl", "systemctl restart nginx", ModeAcceptEdits, BashRiskSystem, true},
 		{"sudo full access", "sudo apt update", ModeBypass, BashRiskSystem, false},
+		{"sudo auto", "sudo apt update", ModeAuto, BashRiskSystem, false},
 
 		// Sed in-place.
 		{"sed -i", "sed -i 's/foo/bar/' file.txt", ModeReadOnly, BashRiskWrite, true},
@@ -177,6 +179,7 @@ func TestValidateBashCommand(t *testing.T) {
 		// State-modifying commands.
 		{"docker run", "docker run -d nginx", ModeAcceptEdits, BashRiskSystem, true},
 		{"npm install -g", "npm install -g typescript", ModeAcceptEdits, BashRiskSystem, true},
+		{"docker run auto", "docker run -d nginx", ModeAuto, BashRiskSystem, false},
 		// State-modifying must not be masked by a redirect or a sibling write
 		// command (first-match classification ran the write/redirect checks first).
 		{"docker run with redirect", "docker run -d nginx > out.log", ModeAcceptEdits, BashRiskSystem, true},
@@ -232,5 +235,62 @@ func TestValidateBashCommand_WorkspaceBoundary(t *testing.T) {
 					tt.command, result.NeedsConfirm, tt.wantConfirm, result.ConfirmReason)
 			}
 		})
+	}
+}
+
+func TestAutoModeConfirmsSystemCommands(t *testing.T) {
+	for _, command := range []string{"sudo apt update", "systemctl restart nginx", "docker run -d nginx"} {
+		v := ValidateBashCommand(command, ModeAuto, "")
+		if v.Blocked || !v.NeedsConfirm || v.ConfirmReason != v.Reason {
+			t.Errorf("ValidateBashCommand(%q, auto) = %+v, want a confirm carrying its reason", command, v)
+		}
+	}
+}
+
+func TestRunsWorkspaceCode(t *testing.T) {
+	for command, want := range map[string]bool{
+		"go test ./...":            true,
+		"go build -o bin/x ./cmd":  true,
+		"ls && go test -run X ./a": true,
+		"go vet ./...":             false,
+		"go list ./...":            false,
+		"git status":               false,
+		"go -C svc test ./...":     true,
+	} {
+		if got := RunsWorkspaceCode(command); got != want {
+			t.Errorf("RunsWorkspaceCode(%q) = %v, want %v", command, got, want)
+		}
+	}
+}
+
+func TestReachesNetwork(t *testing.T) {
+	for command, want := range map[string]bool{
+		"gh pr view 1":             true,
+		"git fetch origin":         true,
+		"git -C repo ls-remote x":  true,
+		"go list -m all":           true,
+		"git log --oneline":        false,
+		"cat notes.txt | grep url": false,
+	} {
+		if got := ReachesNetwork(command); got != want {
+			t.Errorf("ReachesNetwork(%q) = %v, want %v", command, got, want)
+		}
+	}
+}
+
+func TestOfflineEngineRefusesNetworkInspections(t *testing.T) {
+	e := NewEngine(ModeReadOnly, nil)
+	e.SetOffline(true)
+	if d := e.Decide("Bash", []byte(`{"command":"gh pr view 1"}`)); d.Allow {
+		t.Errorf("an offline engine allowed gh: %+v", d)
+	}
+	if d := e.Decide("Bash", []byte(`{"command":"git log"}`)); !d.Allow || d.NeedsConfirm {
+		t.Errorf("an offline engine must still allow local inspection: %+v", d)
+	}
+	for _, command := range []string{"go test ./...", "go build ./cmd/x", "go list -m example.com/x@latest"} {
+		raw, _ := json.Marshal(map[string]string{"command": command})
+		if d := e.Decide("Bash", raw); d.Allow {
+			t.Errorf("an offline engine allowed %q: %+v", command, d)
+		}
 	}
 }

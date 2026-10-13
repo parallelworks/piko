@@ -59,7 +59,7 @@ func TestMessagesToHistorySplitsMainMarkers(t *testing.T) {
 	items := messagesToHistory([]parallelworks.ChatMessage{
 		{Role: "user", Content: taskFromMainMarker + "\ncount the files"},
 		{Role: "user", Content: "typed by the human"},
-	})
+	}, nil)
 	if len(items) != 2 {
 		t.Fatalf("got %d items", len(items))
 	}
@@ -495,7 +495,7 @@ func TestMessagesToHistoryMapsNoticesToNoticeKind(t *testing.T) {
 		{Role: "user", Content: "[Background subagent task-1 (probe) completed]\n439 files"},
 		{Role: "user", Content: "[Message from subagent task-1 (probe) — it is still working]\nblocker"},
 		{Role: "user", Content: "typed by the human"},
-	})
+	}, nil)
 	if len(items) != 3 {
 		t.Fatalf("got %d items", len(items))
 	}
@@ -931,7 +931,7 @@ func TestExploreInheritsBypassForOutsideReads(t *testing.T) {
 		t.Fatal("explore child has no ReadFile tool")
 	}
 	prompts := 0
-	read.access.confirm = func(string, string, string) (bool, string) {
+	read.access.confirm = func(context.Context, string, string, string) (bool, string) {
 		prompts++
 		return false, "unexpected prompt"
 	}
@@ -997,7 +997,7 @@ func TestDeniedCallWordingFollowsTheAgent(t *testing.T) {
 					}
 					return true
 				}
-				root.SetInteractiveCallbacks(func(_, _, reason string) (bool, string) {
+				root.SetInteractiveCallbacks(func(_ context.Context, _, _, reason string) (bool, string) {
 					reasons = append(reasons, reason)
 					return false, feedback
 				}, nil, nil)
@@ -1059,7 +1059,7 @@ func TestSubagentsShareSessionReadApprovals(t *testing.T) {
 		t.Fatal(err)
 	}
 	confirm := root.subagentConfirmFunc(t.Context(), SubagentRequest{ID: "task-1", Description: "first"}, first)
-	if allowed, feedback := confirm("ReadFile", "ReadFile "+target, outsideFileConfirmReason); !allowed {
+	if allowed, feedback := confirm(t.Context(), "ReadFile", "ReadFile "+target, outsideFileConfirmReason); !allowed {
 		t.Fatalf("read approval denied: %s", feedback)
 	}
 
@@ -1068,7 +1068,7 @@ func TestSubagentsShareSessionReadApprovals(t *testing.T) {
 		t.Fatal("second child has no ReadFile tool")
 	}
 	prompts := 0
-	read.access.confirm = func(string, string, string) (bool, string) {
+	read.access.confirm = func(context.Context, string, string, string) (bool, string) {
 		prompts++
 		return false, "unexpected prompt"
 	}

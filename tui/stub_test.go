@@ -118,6 +118,8 @@ type stubAgent struct {
 	slashResult        string
 	compactRefuses     bool // CompactConversation returns its message with compacted=false
 	rewindCheckpoints  []RewindCheckpoint
+	reviewDenials      []ReviewDenial
+	approvedDenial     string
 	rewindResult       RewindResult
 	rewindID           string
 	rewindMode         RewindMode
@@ -277,7 +279,7 @@ func (s *stubAgent) SetRemoteStart(bool)              {}
 func (s *stubAgent) CycleRemoteCeiling() string       { return "accept-edits" }
 func (s *stubAgent) CyclePermissionMode(context.Context) string {
 	m, _ := permissions.ParseMode(s.mode)
-	s.mode = m.Cycle().String()
+	s.mode = m.Cycle(false).String()
 	return s.mode
 }
 
@@ -300,6 +302,11 @@ func (s *stubAgent) SetMouseClicks(v bool)                 { s.mouseClicks = v }
 func (s *stubAgent) ReduceMotionEnabled() bool             { return s.reduceMotion }
 func (s *stubAgent) SetReduceMotion(v bool)                { s.reduceMotion = v }
 func (s *stubAgent) RewindCheckpoints() []RewindCheckpoint { return s.rewindCheckpoints }
+func (s *stubAgent) ReviewDenials() []ReviewDenial         { return s.reviewDenials }
+func (s *stubAgent) ApproveReviewDenial(_ context.Context, id string) error {
+	s.approvedDenial = id
+	return nil
+}
 func (s *stubAgent) Rewind(_ context.Context, id string, mode RewindMode) (RewindResult, error) {
 	s.rewindID = id
 	s.rewindMode = mode
@@ -536,7 +543,7 @@ func (s *stubSettings) SubagentModel() string        { return s.subagentModel }
 func (s *stubSettings) PermissionModeString() string { return s.mode }
 func (s *stubSettings) CyclePermissionMode(context.Context) string {
 	m, _ := permissions.ParseMode(s.mode)
-	s.mode = m.Cycle().String()
+	s.mode = m.Cycle(false).String()
 	return s.mode
 }
 func (s *stubSettings) AttributionEnabled() bool                 { return s.attribution }

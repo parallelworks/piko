@@ -2384,7 +2384,7 @@ func TestFSShiftTabCyclesPermissionMidTurn(t *testing.T) {
 		want    string
 	}{
 		{false, "accept-edits"},
-		{true, "bypass-permissions"},
+		{true, "auto"},
 		{true, "plan"},
 		{false, "read-only"},
 	} {
@@ -7724,21 +7724,22 @@ type testStreamEvent struct {
 	content string
 }
 
-func (e testStreamEvent) GetType() string      { return e.typ }
-func (e testStreamEvent) GetContent() string   { return e.content }
-func (e testStreamEvent) GetName() string      { return "" }
-func (e testStreamEvent) GetArgs() string      { return "" }
-func (e testStreamEvent) GetResult() string    { return "" }
-func (e testStreamEvent) GetIsError() bool     { return false }
-func (e testStreamEvent) GetIters() int        { return 0 }
-func (e testStreamEvent) GetID() string        { return "" }
-func (e testStreamEvent) GetBackground() bool  { return false }
-func (e testStreamEvent) GetColor() string     { return "" }
-func (e testStreamEvent) GetAgentType() string { return "" }
-func (e testStreamEvent) GetNoteID() string    { return "" }
-func (e testStreamEvent) GetInterim() bool     { return false }
-func (e testStreamEvent) GetStartLine() int    { return 0 }
-func (e testStreamEvent) GetInterrupted() bool { return false }
+func (e testStreamEvent) GetType() string                      { return e.typ }
+func (e testStreamEvent) GetContent() string                   { return e.content }
+func (e testStreamEvent) GetName() string                      { return "" }
+func (e testStreamEvent) GetArgs() string                      { return "" }
+func (e testStreamEvent) GetResult() string                    { return "" }
+func (e testStreamEvent) GetIsError() bool                     { return false }
+func (e testStreamEvent) GetIters() int                        { return 0 }
+func (e testStreamEvent) GetID() string                        { return "" }
+func (e testStreamEvent) GetBackground() bool                  { return false }
+func (e testStreamEvent) GetColor() string                     { return "" }
+func (e testStreamEvent) GetAgentType() string                 { return "" }
+func (e testStreamEvent) GetNoteID() string                    { return "" }
+func (e testStreamEvent) GetInterim() bool                     { return false }
+func (e testStreamEvent) GetStartLine() int                    { return 0 }
+func (e testStreamEvent) GetInterrupted() bool                 { return false }
+func (e testStreamEvent) GetDecision() *serverapi.ToolDecision { return nil }
 
 func TestFSThinkingDurationCountsFromRequestStart(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})

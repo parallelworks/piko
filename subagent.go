@@ -422,7 +422,7 @@ func (child *Agent) applyChildFraming(ctx context.Context, workspace string, mod
 	preload, skipped := child.preloadSkills(ctx, def.Skills)
 	suffix += preload
 	child.systemPromptSuffix = suffix
-	return BuildSystemPrompt(ctx, workspace, mode, "", child.Tools(), child.skillsSnapshot(), child.ToolsEffectivelyDisabled()) + suffix, skippedSkillsNote(skipped)
+	return buildSystemPrompt(ctx, child.projectInstructions(ctx, workspace), workspace, mode, "", child.Tools(), child.skillsSnapshot(), child.ToolsEffectivelyDisabled()) + suffix, skippedSkillsNote(skipped)
 }
 
 func (a *Agent) preloadSkills(ctx context.Context, names []string) (string, []string) {
@@ -1042,7 +1042,7 @@ func (a *Agent) runSubagentBlocking(ctx context.Context, req SubagentRequest) (s
 		// An unparseable mode must not silently fall back to the session's full
 		// authority: a definition written to restrict its child fails loudly.
 		if _, ok := permissions.ParseMode(def.PermissionMode); !ok && def.PermissionMode != "" {
-			return "", fmt.Errorf("agent type %q has invalid permissionMode %q; must be: read-only, accept-edits, bypass-permissions, plan", req.Type, def.PermissionMode)
+			return "", fmt.Errorf("agent type %q has invalid permissionMode %q; must be: read-only, accept-edits, auto, bypass-permissions, plan", req.Type, def.PermissionMode)
 		}
 		// Same for isolation: a typo'd value must not silently run the child
 		// in the shared tree its author believed was sandboxed.
@@ -1366,6 +1366,7 @@ func (a *Agent) rehydrateSubagents(ctx context.Context) {
 		child.messagesMu.Unlock()
 		child.usage.restoreUsage(hdr, true)
 		child.SeedSessionHeader(hdr)
+		child.restoreDecisions(hdr)
 		a.registerSubagent(ctx, taskId, child, func() {}, epoch)
 	}
 	// Restored agents are flattened for permissions; historical usage keeps its original ancestry.
@@ -1457,7 +1458,7 @@ func childModeCeiling(def AgentDef) permissions.Mode {
 
 // subagentConfirmFunc asks the daemon out-of-band; a read-directory approval goes to the session root so siblings share it, while write approvals stay with the child.
 func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentRequest, child *Agent) ConfirmFunc {
-	confirm := func(tool, command, reason string) (bool, string) {
+	confirm := func(ctx context.Context, tool, command, reason string) (bool, string) {
 		if a.uiSend == nil {
 			return false, "no interactive session to approve this command"
 		}
@@ -1484,7 +1485,8 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 				}
 				approver.ApprovePathsFromCommand(command, reason)
 			}
-			child.approveRules(childCtx, command, reason, r)
+			saved := child.approveRules(childCtx, command, reason, r)
+			child.recordDecision(ctx, personDecision(command, r, saved))
 			return r.Allowed, r.DenyMessage
 		case <-childCtx.Done():
 			return false, "interrupted by user"

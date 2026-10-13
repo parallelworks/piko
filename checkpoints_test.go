@@ -18,7 +18,7 @@ func TestCheckpointRewindsFilesAndConversation(t *testing.T) {
 	}
 	store := newCheckpointStore("20240101-000000-rewind", workspace)
 	messages := []parallelworks.ChatMessage{{Role: "system", Content: "system"}, {Role: "user", Content: "first"}}
-	store.begin("change config", len(messages), nil)
+	store.begin("change config", len(messages), nil, 0)
 	if err := store.beforeWrite(path); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestCheckpointRemovesCreatedFile(t *testing.T) {
 	workspace := t.TempDir()
 	path := filepath.Join(workspace, "new.txt")
 	store := newCheckpointStore("20240101-000000-created", workspace)
-	store.begin("create file", 1, nil)
+	store.begin("create file", 1, nil, 0)
 	if err := store.beforeWrite(path); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestCheckpointPrunesUnreferencedBlobs(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := newCheckpointStore("20240101-000000-prune", workspace)
-	store.begin("edit", 1, nil)
+	store.begin("edit", 1, nil, 0)
 	if err := store.beforeWrite(path); err != nil {
 		t.Fatal(err)
 	}

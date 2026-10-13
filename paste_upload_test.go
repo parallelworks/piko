@@ -1,6 +1,7 @@
 package code
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -137,7 +138,7 @@ func TestSavedPasteIsPrivateAndReadableWithoutPrompt(t *testing.T) {
 
 	access := &workspaceAccess{
 		engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		confirm: func(_, command, reason string) (bool, string) {
+		confirm: func(_ context.Context, _, command, reason string) (bool, string) {
 			t.Fatalf("reading the saved paste asked for approval: %s", command)
 			return false, ""
 		},

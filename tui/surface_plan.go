@@ -20,7 +20,10 @@ import (
 	"github.com/parallelworks/core/internal/env"
 )
 
-var planModeAccept = permissions.ModeAcceptEdits.String()
+var (
+	planModeAuto   = permissions.ModeAuto.String()
+	planModeAccept = permissions.ModeAcceptEdits.String()
+)
 
 const planTitle = "Ready to code?"
 
@@ -37,7 +40,8 @@ const planFeedbackPlaceholder = "Tell the agent what to change"
 const planEditingHint = "  ⋯ waiting for the editor · esc to stop waiting"
 
 var planOptions = []string{
-	"Yes, clear context and auto-accept edits",
+	"Yes, clear context and use auto mode",
+	"Yes, use auto mode",
 	"Yes, auto-accept edits",
 	planFeedbackPlaceholder,
 }
@@ -262,12 +266,16 @@ func (p *planPrompt) choose() (surfaceResult, tea.Cmd) {
 	}
 	if p.picker.cursor == 0 {
 		// The mode rides the restart: it belongs to the conversation the plan builds.
-		return p.decide(PlanDecision{Approved: true, Mode: planModeAccept, Clear: true, Plan: p.body},
+		return p.decide(PlanDecision{Approved: true, Mode: planModeAuto, Clear: true, Plan: p.body},
 			planDecidedMsg{outcome: "  ✓ Plan approved; clearing the conversation to build it", style: plainStyle})
 	}
-	p.modes.SetPermissionModeByName(p.ctx, planModeAccept)
-	return p.decide(PlanDecision{Approved: true, Mode: planModeAccept, Plan: p.body},
-		planDecidedMsg{outcome: "  ✓ Plan approved; " + planModeAccept + " mode", style: plainStyle})
+	mode := planModeAuto
+	if p.picker.cursor == 2 {
+		mode = planModeAccept
+	}
+	p.modes.SetPermissionModeByName(p.ctx, mode)
+	return p.decide(PlanDecision{Approved: true, Mode: mode, Plan: p.body},
+		planDecidedMsg{outcome: "  ✓ Plan approved; " + mode + " mode", style: plainStyle})
 }
 
 func (p *planPrompt) approveWithNote() (surfaceResult, tea.Cmd) {
@@ -276,9 +284,9 @@ func (p *planPrompt) approveWithNote() (surfaceResult, tea.Cmd) {
 		return surfaceResult{}, nil // nothing to approve with; the key is not a second Enter
 	}
 	// Never clears, even from row 1: a one-line amendment isn't worth the conversation.
-	p.modes.SetPermissionModeByName(p.ctx, planModeAccept)
-	return p.decide(PlanDecision{Approved: true, Mode: planModeAccept, Plan: p.body, Feedback: note},
-		planDecidedMsg{note: note, outcome: "  ✓ Plan approved with a note; " + planModeAccept + " mode", style: plainStyle})
+	p.modes.SetPermissionModeByName(p.ctx, planModeAuto)
+	return p.decide(PlanDecision{Approved: true, Mode: planModeAuto, Plan: p.body, Feedback: note},
+		planDecidedMsg{note: note, outcome: "  ✓ Plan approved with a note; " + planModeAuto + " mode", style: plainStyle})
 }
 
 func (p *planPrompt) keepPlanning(feedback string) (surfaceResult, tea.Cmd) {

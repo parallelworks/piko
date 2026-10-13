@@ -169,7 +169,7 @@ func TestGlobOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 		}
 	})
 	t.Run("--add-dir searches silently", func(t *testing.T) {
-		noPrompt := func(_, command, _ string) (bool, string) {
+		noPrompt := func(_ context.Context, _, command, _ string) (bool, string) {
 			t.Errorf("unexpected prompt: %s", command)
 			return false, ""
 		}
@@ -180,7 +180,7 @@ func TestGlobOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 	})
 	t.Run("prompts for the directory", func(t *testing.T) {
 		var got string
-		tool := &GlobTool{workspace: ws, access: testAccess(nil, func(_, command, _ string) (bool, string) {
+		tool := &GlobTool{workspace: ws, access: testAccess(nil, func(_ context.Context, _, command, _ string) (bool, string) {
 			got = command
 			return false, "stay home"
 		})}

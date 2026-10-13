@@ -108,7 +108,7 @@ func newAttachCmd() *cobra.Command {
 	cmd.Flags().StringVarP(&attachModel, "model", "m", "", "Model ID for a new session (run 'pw ai models ls' to list)")
 	cmd.Flags().StringVar(&attachEffort, "effort", "", "Reasoning effort for a new session: default, none, minimal, low, medium, high, xhigh, or max")
 	cmd.Flags().StringVar(&attachAllocation, "allocation", "", "Budget allocation for a new session (required for org provider models)")
-	cmd.Flags().StringVar(&attachMode, "permission-mode", "", "Permission mode: read-only, accept-edits, bypass-permissions, plan")
+	cmd.Flags().StringVar(&attachMode, "permission-mode", "", "Permission mode: read-only, accept-edits, auto, bypass-permissions, plan")
 	cmd.Flags().StringVarP(&attachWorkspace, "workspace", "w", "", "Absolute workspace path on the resource for a new session")
 	return cmd
 }

@@ -1035,7 +1035,7 @@ func TestClientRunnerWithdrawSteers(t *testing.T) {
 	if err != nil || !slices.Equal(withdrawn, []string{mine}) {
 		t.Fatalf("pending note: withdrawn=%v err=%v, want [%s] and no error", withdrawn, err, mine)
 	}
-	if want := []userNote{{id: peers, text: "yes"}}; !slices.Equal(ls.agent.pendingNotes, want) {
+	if pending := ls.agent.pendingNotes; len(pending) != 1 || pending[0].id != peers || pending[0].text != "yes" {
 		t.Errorf("pending = %v, want the peer's note left", ls.agent.pendingNotes)
 	}
 	withdrawn, err = runner.WithdrawSteers(t.Context(), []string{mine})
@@ -1460,7 +1460,7 @@ func TestClientRunnerRemotePolicyUsesDaemon(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := state.RemotePolicy
-	if !policy.NewSessions || !policy.Start || policy.MaxPermissionMode != "bypass-permissions" {
+	if !policy.NewSessions || !policy.Start || policy.MaxPermissionMode != "auto" {
 		t.Fatalf("daemon policy was not updated: %+v", policy)
 	}
 	// A different client machine's file must not replace the daemon's cached policy.
@@ -1625,4 +1625,81 @@ func TestSwitchingSessionsLeavesTheOutgoingTurnRunning(t *testing.T) {
 		detail, err := conn.sessionDetail(t.Context(), outgoing)
 		return err == nil && detail.Status != serverapi.SessionStatusRunning
 	})
+}
+
+func TestClientRunnerSkipsModesAnOlderDaemonLacks(t *testing.T) {
+	rig := newClientTestRig(t)
+	runner := rig.runner(t, rig.newSession(t))
+	if !runner.acceptsMode(permissions.ModeAuto) {
+		t.Fatal("this daemon reports auto mode")
+	}
+
+	runner.modes = serverapi.LegacyPermissionModes
+	if got := runner.nextMode(permissions.ModeAcceptEdits, false); got != permissions.ModePlan {
+		t.Errorf("accept-edits cycles to %v on a daemon without auto, want plan", got)
+	}
+	if got := runner.nextMode(permissions.ModeAcceptEdits, true); got != permissions.ModeBypass {
+		t.Errorf("the ceiling cycles to %v on a daemon without auto, want bypass-permissions", got)
+	}
+	if got := runner.approvalMode("auto"); got != "accept-edits" {
+		t.Errorf("a plan approved into auto answers %q on a daemon without it, want accept-edits", got)
+	}
+	if got := runner.approvalMode("accept-edits"); got != "accept-edits" {
+		t.Errorf("approvalMode(accept-edits) = %q", got)
+	}
+}
+
+func TestClientRunnerResumingBypassKeepsItInTheCycle(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	if runner.bypassCycle {
+		t.Fatal("a session that never ran in bypass keeps it out of the cycle")
+	}
+	runner.SetPermissionModeByName(t.Context(), permissions.ModeBypass.String())
+	if _, err := runner.attach(id, false); err != nil {
+		t.Fatal(err)
+	}
+	if !runner.bypassCycle {
+		t.Error("reopening a bypass session keeps bypass in the cycle")
+	}
+}
+
+func TestClientRunnerBypassStaysWithItsSession(t *testing.T) {
+	rig := newClientTestRig(t)
+	bypassed := rig.newSession(t)
+	runner := rig.runner(t, bypassed)
+	runner.SetPermissionModeByName(t.Context(), permissions.ModeBypass.String())
+	if _, err := runner.attach(bypassed, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.attach(rig.newSession(t), false); err != nil {
+		t.Fatal(err)
+	}
+	if runner.bypassCycle {
+		t.Error("a session opened after a bypass one keeps bypass out of its cycle")
+	}
+
+	runner.bypassLaunch = true
+	if _, err := runner.attach(rig.newSession(t), false); err != nil {
+		t.Fatal(err)
+	}
+	if !runner.bypassCycle {
+		t.Error("a launch with --dangerously-skip-permissions keeps bypass in every session's cycle")
+	}
+}
+
+func TestALaunchInBypassKeepsItOnceItsSessionExists(t *testing.T) {
+	rig := newClientTestRig(t)
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, PermissionMode: permissions.ModeBypass.String()}, rig.ws, false)
+	t.Cleanup(runner.Close)
+	runner.bypassCycle = true
+	runner.SetPermissionModeByName(t.Context(), permissions.ModeReadOnly.String())
+	runner.SetModel("o:p/m")
+	if runner.currentSession() == "" {
+		t.Fatal("choosing a model creates the launch's session")
+	}
+	if !runner.bypassCycle {
+		t.Error("a launch that started in bypass keeps it in the cycle of the session its first prompt creates")
+	}
 }

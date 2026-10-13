@@ -851,7 +851,7 @@ func TestResumedTranscriptDropsInjectedContextAfterAJSONLRoundTrip(t *testing.T)
 	}
 
 	var users []string
-	for _, it := range messagesToHistory(reloaded) {
+	for _, it := range messagesToHistory(reloaded, nil) {
 		if it.Kind == "user" {
 			users = append(users, it.Text)
 		}

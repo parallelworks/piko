@@ -18,6 +18,8 @@ type agentSession struct {
 	streaming *assistantItem
 	thinking  *thinkingItem
 	lastTool  *toolItem
+	// reviewing holds the tool calls the automatic reviewer is judging.
+	reviewing map[string]bool
 	collapse  collapseChoices // the user's expand/collapse choices, by tool-call ordinal
 
 	events        <-chan any
@@ -187,6 +189,8 @@ func (s *agentSession) endTurn() {
 	s.unread = nil
 	s.events = nil
 	s.turnStart = time.Time{}
+	// A review the turn's end cut short sends no verdict.
+	s.reviewing = nil
 }
 
 func (s *agentSession) beginShell(command string, cancel context.CancelFunc) *shellRun {

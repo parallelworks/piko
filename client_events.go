@@ -17,21 +17,22 @@ type wireEvent struct{ ev serverapi.StreamEvent }
 
 var _ tui.AgentEvent = wireEvent{}
 
-func (e wireEvent) GetType() string      { return e.ev.Type }
-func (e wireEvent) GetContent() string   { return e.ev.Content }
-func (e wireEvent) GetName() string      { return e.ev.Name }
-func (e wireEvent) GetArgs() string      { return e.ev.Args }
-func (e wireEvent) GetResult() string    { return e.ev.Result }
-func (e wireEvent) GetIsError() bool     { return e.ev.IsError }
-func (e wireEvent) GetIters() int        { return e.ev.Iters }
-func (e wireEvent) GetID() string        { return e.ev.Id }
-func (e wireEvent) GetBackground() bool  { return e.ev.Background }
-func (e wireEvent) GetColor() string     { return e.ev.Color }
-func (e wireEvent) GetAgentType() string { return e.ev.AgentType }
-func (e wireEvent) GetNoteID() string    { return e.ev.NoteId }
-func (e wireEvent) GetInterim() bool     { return e.ev.Interim }
-func (e wireEvent) GetStartLine() int    { return e.ev.StartLine }
-func (e wireEvent) GetInterrupted() bool { return e.ev.Interrupted }
+func (e wireEvent) GetType() string                      { return e.ev.Type }
+func (e wireEvent) GetContent() string                   { return e.ev.Content }
+func (e wireEvent) GetName() string                      { return e.ev.Name }
+func (e wireEvent) GetArgs() string                      { return e.ev.Args }
+func (e wireEvent) GetResult() string                    { return e.ev.Result }
+func (e wireEvent) GetIsError() bool                     { return e.ev.IsError }
+func (e wireEvent) GetIters() int                        { return e.ev.Iters }
+func (e wireEvent) GetID() string                        { return e.ev.Id }
+func (e wireEvent) GetBackground() bool                  { return e.ev.Background }
+func (e wireEvent) GetColor() string                     { return e.ev.Color }
+func (e wireEvent) GetAgentType() string                 { return e.ev.AgentType }
+func (e wireEvent) GetNoteID() string                    { return e.ev.NoteId }
+func (e wireEvent) GetInterim() bool                     { return e.ev.Interim }
+func (e wireEvent) GetStartLine() int                    { return e.ev.StartLine }
+func (e wireEvent) GetInterrupted() bool                 { return e.ev.Interrupted }
+func (e wireEvent) GetDecision() *serverapi.ToolDecision { return e.ev.Decision }
 
 // boundTurn is one turn whose events this client routes to a consumer: a turn
 // it submitted (root or subagent) or a foreign turn it adopted for live view.
@@ -520,7 +521,7 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest) {
 		go func() {
 			select {
 			case d := <-response:
-				answer(serverapi.ApprovalAnswer{Allowed: d.Approved, Mode: d.Mode, Clear: d.Clear, Feedback: d.Feedback, Plan: d.Plan})
+				answer(serverapi.ApprovalAnswer{Allowed: d.Approved, Mode: r.approvalMode(d.Mode), Clear: d.Clear, Feedback: d.Feedback, Plan: d.Plan})
 			case <-ca.done:
 			}
 		}()

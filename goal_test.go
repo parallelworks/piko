@@ -337,7 +337,7 @@ func TestGoalViewRecordRoundTrip(t *testing.T) {
 	a.RecordCommandOutput("goal", "the tests pass", output)
 
 	var found bool
-	for _, it := range messagesToHistory(a.Messages()) {
+	for _, it := range messagesToHistory(a.Messages(), nil) {
 		if it.Kind == "user" && strings.Contains(it.Text, "command-input") {
 			t.Error("the /goal record leaked through as a user message")
 		}
@@ -712,7 +712,7 @@ func TestGoalContinuationIsNotRebuiltAsAUserMessage(t *testing.T) {
 		Content: goalTurnPrompt("the tests pass", "one test still fails"),
 	})
 
-	items := messagesToHistory(a.Messages())
+	items := messagesToHistory(a.Messages(), nil)
 	for _, it := range items {
 		if it.Kind == "user" && strings.Contains(it.Text, "system-reminder") {
 			t.Fatalf("the goal's directive was rebuilt as the user's words: %q", it.Text)
@@ -782,7 +782,7 @@ func TestGoalRunRebuildsAsTheLiveTranscript(t *testing.T) {
 	})
 
 	var kinds []string
-	for _, it := range messagesToHistory(a.Messages()) {
+	for _, it := range messagesToHistory(a.Messages(), nil) {
 		kinds = append(kinds, it.Kind)
 		if it.Kind == "user" {
 			t.Errorf("a harness directive rebuilt as the user's words: %q", it.Text)
@@ -809,7 +809,7 @@ func TestGoalSilentStopIsNotRecorded(t *testing.T) {
 	a.recordGoalProgress(serverapi.GoalProgress{
 		Outcome: serverapi.GoalOutcomeStopped, Err: "gateway timeout",
 	})
-	items := messagesToHistory(a.Messages())
+	items := messagesToHistory(a.Messages(), nil)
 	if len(items) != 1 || items[0].Kind != "goal_progress" {
 		t.Fatalf("a failed check did not survive the round trip: %+v", items)
 	}
@@ -834,7 +834,7 @@ func TestGoalProgressSurvivesTheHistoryWire(t *testing.T) {
 		ElapsedMs: 52_000, Tokens: 2100,
 	})
 
-	got := messagesToHistory(a.Messages())
+	got := messagesToHistory(a.Messages(), nil)
 	if len(got) != 2 {
 		t.Fatalf("rebuilt %d items, want 2: %+v", len(got), got)
 	}
