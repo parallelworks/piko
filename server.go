@@ -1803,7 +1803,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		})
 	case subagentWorkQueuedMsg:
 		ls.scheduleAutoWake()
-	case sessionNameMsg:
+	case sessionNameMsg, shellsChangedMsg:
 		ls.maybeEmitState()
 	case hookStatusMsg:
 		// The TUI renders this as a status line; without it a web client watches
@@ -1870,6 +1870,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		SubagentModel:          agent.SubagentModel(),
 		SessionRetentionDays:   agent.SessionRetentionDays(),
 		AutoCompactWindow:      agent.AutoCompactWindow(),
+		BackgroundShells:       agent.shellTasks.Running(),
 		Attribution:            agent.AttributionEnabled(),
 		Goal:                   agent.GoalStatus(),
 	}

@@ -427,7 +427,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	a.usage.SetContextLimit(defaultContextWindow, true)
 	a.usage.SetContextCap(a.autoCompactWindow)
 	if cfg.SubagentDepth == 0 {
-		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit)
+		a.shellTasks = newShellTaskRegistry(a.currentSubagentEpoch, a.queueShellExit, a.shellsChanged)
 	}
 
 	// Servers connect later via ConnectMCP so startup never blocks; failures

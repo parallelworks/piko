@@ -401,24 +401,34 @@ func (m FSModel) escStopsViewedChild() bool {
 	return false
 }
 
-// switcherFocusable is false under a prompt or the viewed `!`, which take the keys, or once the list hides.
+// switcherFocusable is false under a prompt or the viewed `!`, which take the keys, or once neither the list nor the shells count shows.
 func (m FSModel) switcherFocusable() bool {
-	return m.host.shownPrompt() == nil && m.cur().phase() != phaseShell && m.switcherVisible()
+	return m.host.shownPrompt() == nil && m.cur().phase() != phaseShell && (m.switcherVisible() || m.shellsPillShown())
 }
 
 // enterAgentList keeps a draft so ↓ is never dead; a multi-row draft moves to its last row first.
 func (m *FSModel) enterAgentList() bool {
-	if !m.switcherVisible() || !m.composer.cursorOnLastRow() {
+	if !m.composer.cursorOnLastRow() {
+		return false
+	}
+	switch {
+	case m.switcherVisible():
+		m.switcherCursor = rowIndexOf(m.switcherRows(), m.active)
+		m.switcherAnchor = m.sessions[m.active].id
+	case m.shellsPillShown():
+		m.switcherAnchor = shellsAnchor
+	default:
 		return false
 	}
 	m.inAgentList = true
-	m.switcherCursor = rowIndexOf(m.switcherRows(), m.active)
-	m.switcherAnchor = m.sessions[m.active].id
 	return true
 }
 
 // handleAgentListKey returns handled=false for keys it does not own, so typing leaves the list.
 func (m FSModel) handleAgentListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
+	if m.switcherAnchor == shellsAnchor {
+		return m.handleShellsPillKey(msg)
+	}
 	rows := m.switcherRows()
 	// relayout's clamp hasn't seen this keystroke's fold yet, and a stale caret panics on rows.
 	m.switcherCursor = min(max(m.switcherCursor, 0), len(rows)-1)
@@ -427,6 +437,8 @@ func (m FSModel) handleAgentListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bo
 		if m.switcherCursor < len(rows)-1 {
 			m.switcherCursor++
 			m.setSwitcherAnchor(rows)
+		} else if m.shellsPillShown() {
+			m.switcherAnchor = shellsAnchor
 		}
 		return m, nil, true
 	case "up", "ctrl+p":
@@ -479,6 +491,21 @@ func (m FSModel) handleAgentListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bo
 			m.composer.setInputCursorAtEnd(joinDraft(texts, m.composer.textarea.Value()))
 		}
 		m.stopAllSessions(true)
+		m.leaveAgentList()
+		return m, nil, true
+	}
+	return m, nil, false
+}
+
+func (m FSModel) handleShellsPillKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
+	switch {
+	case key.Matches(msg, shellsPillKeys.open):
+		model, cmd, _ := m.openOverlay("tasks", "")
+		return model, cmd, true
+	case key.Matches(msg, shellsPillKeys.up):
+		m.leaveShellsPill()
+		return m, nil, true
+	case key.Matches(msg, shellsPillKeys.leave):
 		m.leaveAgentList()
 		return m, nil, true
 	}

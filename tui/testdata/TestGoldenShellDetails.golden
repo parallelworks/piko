@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Shell details
+
+  Status: running
+  Runtime: 1m 5s
+  Command: npm run dev
+
+  Output:
+  ╭─────────────────────────────────────────────────────────────────────────╮
+  │ > next dev                                                              │
+  │   ready on http://localhost:3000                                        │
+  │   compiled /api/health in 120ms                                         │
+  │                                                                         │
+  │                                                                         │
+  │                                                                         │
+  ╰─────────────────────────────────────────────────────────────────────────╯
+  Showing 3 lines of 20KB
+
+  ← back · x stop · esc close
+  me:test/model

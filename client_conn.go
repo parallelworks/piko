@@ -552,6 +552,22 @@ func (c *daemonConn) subagentStop(ctx context.Context, id, subId string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/stop", nil, nil)
 }
 
+func (c *daemonConn) shells(ctx context.Context, id string) ([]serverapi.Shell, error) {
+	var out []serverapi.Shell
+	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/shells", nil, &out)
+	return out, err
+}
+
+func (c *daemonConn) shellOutput(ctx context.Context, id, shellId string) (serverapi.ShellOutput, error) {
+	var out serverapi.ShellOutput
+	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/shells/"+url.PathEscape(shellId)+"/output", nil, &out)
+	return out, err
+}
+
+func (c *daemonConn) stopShell(ctx context.Context, id, shellId string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/shells/"+url.PathEscape(shellId)+"/stop", nil, nil)
+}
+
 func (c *daemonConn) subagentStopAll(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/stop-all", nil, nil)
 }

@@ -171,6 +171,7 @@ type AgentRunner interface {
 
 	HooksService
 	MCPService
+	ShellService
 	SkillsService
 	// MCPPromptCommands returns palette entries for connected servers' prompts.
 	MCPPromptCommands() []SlashCommandInfo
@@ -187,6 +188,8 @@ type AgentRunner interface {
 	// PendingSubagentWork reports whether queued background completions or
 	// interim child messages await delivery.
 	PendingSubagentWork() bool
+	// RunningShells counts the main session's background commands still running.
+	RunningShells() int
 	Username() string
 	FetchUsername(ctx context.Context) string
 
@@ -317,6 +320,13 @@ type SessionService interface {
 // HooksService is the part of AgentRunner the /hooks browser reads.
 type HooksService interface {
 	HookStatus() HooksStatus
+}
+
+// ShellService is the part of AgentRunner the /tasks panel drives.
+type ShellService interface {
+	Shells(ctx context.Context) ([]serverapi.Shell, error)
+	ShellOutput(ctx context.Context, id string) (serverapi.ShellOutput, error)
+	StopShell(ctx context.Context, id string) error
 }
 
 // SkillsService is the part of AgentRunner the /skills browser drives; its changes run as /skills subcommands.

@@ -65,8 +65,11 @@ func (m FSModel) permissionLine() string {
 	mode := "  " + style.Render(indicator)
 	cycle := dimStyle.Render(" (shift+tab to cycle)")
 	var extras string
+	if pill := m.shellsPill(); pill != "" {
+		extras = dimStyle.Render("  ·  ") + pill
+	}
 	if m.copyNote != "" {
-		extras = dimStyle.Render("  ·  " + m.copyNote)
+		extras += dimStyle.Render("  ·  " + m.copyNote)
 	}
 	// The key hint rides on the right; narrowing drops the cycle hint before it, then it.
 	hint := m.statusHint()
@@ -75,7 +78,22 @@ func (m FSModel) permissionLine() string {
 			return footerRow(left, statusBarStyle.Render(hint), m.lineW())
 		}
 	}
-	return truncateLine(mode+cycle+extras, m.lineW())
+	return truncateLine(mode+extras, m.lineW())
+}
+
+func (m FSModel) shellsPill() string {
+	n := m.sessions[0].agent.RunningShells()
+	if n == 0 {
+		return ""
+	}
+	label := plural(n, "shell")
+	switch {
+	case m.onShellsPill():
+		return shellsPillStyle.Reverse(true).Render(label) + dimStyle.Render(" (enter to view tasks)")
+	case strings.TrimSpace(m.composer.textarea.Value()) == "":
+		return shellsPillStyle.Render(label) + dimStyle.Render(" (↓ to manage)")
+	}
+	return shellsPillStyle.Render(label)
 }
 
 // footerMinLeft is the narrowest a cut left side is still worth showing beside the right.

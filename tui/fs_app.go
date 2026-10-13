@@ -1285,7 +1285,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.idleRowsExpanded = false
-		if m.inAgentList && !m.switcherVisible() {
+		if m.browsingAgents() && !m.switcherVisible() {
 			// The list emptied under the caret, which would keep the composer's cursor hidden.
 			m.leaveAgentList()
 		}
@@ -2386,7 +2386,6 @@ var readOnlySlashCommands = map[string]bool{
 	"diff":    true,
 	"version": true,
 	"usage":   true,
-	"tasks":   true,
 }
 
 // midTurnSlashCommands change state a running turn tolerates: a label, the
@@ -2654,6 +2653,10 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 	case name == "agents" && args == "":
 		model, cmd := m.openAgentCenter()
 		return model, cmd, true
+	case name == "tasks":
+		s := newShellsSurface(m.ctx, m.agent, args)
+		m.openSurface(s)
+		return m, s.open(), true
 	case name == "resume":
 		// Sessions are the root's; a child adopting one would append its transcript to it.
 		root := m.sessions[0].agent

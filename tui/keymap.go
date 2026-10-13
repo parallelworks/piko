@@ -50,6 +50,42 @@ var sendNowKeys = sendNowKeyMap{
 	chord: key.NewBinding(key.WithKeys("ctrl+s")),
 }
 
+// shellsKeyMap holds the /tasks panel's keys; in a command's details enter and space close it too.
+type shellsKeyMap struct {
+	up      key.Binding
+	down    key.Binding
+	view    key.Binding
+	stop    key.Binding
+	back    key.Binding
+	close   key.Binding
+	dismiss key.Binding
+	page    key.Binding
+}
+
+var shellsKeys = shellsKeyMap{
+	up:      key.NewBinding(key.WithKeys("up", "k")),
+	down:    key.NewBinding(key.WithKeys("down", "j")),
+	view:    key.NewBinding(key.WithKeys("enter")),
+	stop:    key.NewBinding(key.WithKeys("x")),
+	back:    key.NewBinding(key.WithKeys("left")),
+	close:   key.NewBinding(key.WithKeys("esc")),
+	dismiss: key.NewBinding(key.WithKeys("esc", "enter", "space", " ")),
+	page:    key.NewBinding(key.WithKeys("pgup", "pgdown")),
+}
+
+// shellsPillKeyMap holds the keys on the status line's shells count, the agent list's last stop.
+type shellsPillKeyMap struct {
+	open  key.Binding
+	up    key.Binding
+	leave key.Binding
+}
+
+var shellsPillKeys = shellsPillKeyMap{
+	open:  key.NewBinding(key.WithKeys("enter", "down", "ctrl+n")),
+	up:    key.NewBinding(key.WithKeys("up", "ctrl+p")),
+	leave: key.NewBinding(key.WithKeys("esc")),
+}
+
 // browserKeyMap holds the drill-down keys the /mcp and /hooks browsers share.
 type browserKeyMap struct {
 	up    key.Binding

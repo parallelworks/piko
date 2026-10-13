@@ -123,7 +123,8 @@ func parseSubagentNotice(text string) *subagentNotice {
 		id:          id,
 		description: rest[:end],
 		interim:     kind == "Message from",
-		silent:      strings.Contains(rest[end+1:], "was interrupted"),
+		// The user's own interrupt or stop draws nothing live, so it replays as nothing.
+		silent: strings.Contains(rest[end+1:], "was interrupted") || strings.Contains(rest[end+1:], "was stopped by the user"),
 	}
 	if shell {
 		n.preview = strings.TrimSpace(rest[end+1:])

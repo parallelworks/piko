@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/auth"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -130,6 +131,8 @@ type stubAgent struct {
 	rewindID           string
 	rewindMode         RewindMode
 
+	shells         []serverapi.Shell // returned by Shells
+	shellTail      serverapi.ShellOutput
 	mcpServers     []MCPServerInfo
 	reconnected    []string        // captures ReconnectMCPServer calls
 	enabled        map[string]bool // captures SetMCPServerEnabled calls
@@ -440,7 +443,12 @@ func (s *stubAgent) SearchFiles(query string) []string {
 	return out
 }
 
-func (s *stubAgent) HookStatus() HooksStatus { return s.hookStatus }
+func (s *stubAgent) HookStatus() HooksStatus                           { return s.hookStatus }
+func (s *stubAgent) Shells(context.Context) ([]serverapi.Shell, error) { return s.shells, nil }
+func (s *stubAgent) ShellOutput(context.Context, string) (serverapi.ShellOutput, error) {
+	return s.shellTail, nil
+}
+func (s *stubAgent) StopShell(context.Context, string) error { return nil }
 func (s *stubAgent) SkillsStatus() (SkillsStatus, error) {
 	return s.skillsStatus, s.skillsErr
 }
@@ -462,6 +470,7 @@ func (s *stubAgent) ResolveMCPPrompt(_ context.Context, name, args string) (stri
 func (s *stubAgent) Subagent(id string) AgentRunner       { return s.subagentsByID[id] }
 func (s *stubAgent) Subagents() []SubagentInfo            { return s.subagentInfos }
 func (s *stubAgent) PendingSubagentWork() bool            { return s.pendingWork }
+func (s *stubAgent) RunningShells() int                   { return len(s.shells) }
 func (s *stubAgent) Username() string                     { return s.username }
 func (s *stubAgent) FetchUsername(context.Context) string { return s.username }
 

@@ -1,0 +1,111 @@
+package code
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/testwait"
+)
+
+// newShellsTestSession is a live session whose background commands are killed when the test ends.
+func newShellsTestSession(t *testing.T) (ls *liveSession, base string) {
+	t.Helper()
+	s, srv := newTestServer(t)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ls.agent.shellTasks.KillAll)
+	return ls, srv.URL + "/v1/sessions/" + id
+}
+
+func startBackgroundShell(t *testing.T, ls *liveSession, command string) *shellTask {
+	t.Helper()
+	task, err := ls.agent.shellTasks.Start(t.Context(), ls.agent.workspace, command, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task
+}
+
+func TestShellsListsOnlyTheRunningCommands(t *testing.T) {
+	ls, base := newShellsTestSession(t)
+	server := startBackgroundShell(t, ls, "sleep 30")
+	stopped := startBackgroundShell(t, ls, "sleep 31")
+	ls.agent.StopShell(stopped.id)
+
+	got := getJSON[[]serverapi.Shell](t, base+"/shells")
+	if len(got) != 1 || got[0].ID != server.id || got[0].Command != "sleep 30" {
+		t.Fatalf("shells = %+v, want only %s running sleep 30", got, server.id)
+	}
+}
+
+// The panel shows a command's output without taking it from the model, which reads only what's new.
+func TestShellOutputLeavesBashOutputsNextRead(t *testing.T) {
+	ls, base := newShellsTestSession(t)
+	task := startBackgroundShell(t, ls, "printf 'one\\ntwo\\n'; sleep 30")
+	testwait.Within(t, 5*time.Second, "the command's output", func() bool {
+		_, written := task.out.tail(0)
+		return written == len("one\ntwo\n")
+	})
+
+	got := getJSON[serverapi.ShellOutput](t, base+"/shells/"+task.id+"/output")
+	if got.Content != "one\ntwo\n" || got.Bytes != len("one\ntwo\n") {
+		t.Fatalf("output = %+v, want both lines and their size", got)
+	}
+	read, err := (&BashOutputTool{shells: ls.agent.shellTasks}).Execute(t.Context(), json.RawMessage(`{"bash_id":"`+task.id+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(read, "New output:\none\ntwo\n") {
+		t.Errorf("BashOutput after the panel's read = %q, want both lines still new", read)
+	}
+}
+
+// A stop is the user's own decision, so it waits for the next turn rather than starting one, as a stopped subagent's does.
+func TestStoppingAShellTellsTheModelAtItsNextTurn(t *testing.T) {
+	ls, base := newShellsTestSession(t)
+	task := startBackgroundShell(t, ls, "sleep 30")
+
+	if status, body := postJSON(t, base+"/shells/"+task.id+"/stop", nil); status != http.StatusNoContent {
+		t.Fatalf("stop = %d %s, want 204", status, body)
+	}
+	if status, _ := task.snapshot(); status != shellKilled {
+		t.Fatalf("status after the stop = %s, want killed", status)
+	}
+	if ls.agent.PendingSubagentWork() {
+		t.Error("the user's stop would wake the session")
+	}
+	ls.agent.deliverPendingSubagentResults()
+	msgs := ls.agent.Messages()
+	want := "[Background command " + task.id + " (sleep 30) was stopped by the user]"
+	if got := contentText(msgs[len(msgs)-1].Content); !strings.HasPrefix(got, want) {
+		t.Errorf("model reads %q, want it to start %q", got, want)
+	}
+}
+
+// Every window's status line counts the running commands from the state the daemon pushes.
+func TestStateCountsTheRunningShells(t *testing.T) {
+	ls, _ := newShellsTestSession(t)
+	events, _, unwatch := ls.watch(0)
+	defer unwatch()
+
+	task := startBackgroundShell(t, ls, "sleep 30")
+	awaitShellCount(t, events, 1)
+	ls.agent.StopShell(task.id)
+	awaitShellCount(t, events, 0)
+}
+
+func awaitShellCount(t *testing.T, events <-chan serverapi.StreamEvent, want int) {
+	t.Helper()
+	for {
+		if awaitState(t, events).BackgroundShells == want {
+			return
+		}
+	}
+}

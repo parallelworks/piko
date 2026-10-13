@@ -26,7 +26,7 @@ func TestBashEnvOverridesArePerCommand(t *testing.T) {
 				t.Fatal(err)
 			}
 			exited := make(chan *shellTask, 1)
-			reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task })
+			reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
 			t.Cleanup(reg.KillAll)
 			tool := &BashTool{workspace: workspace, engine: permissions.NewEngine(permissions.ModeBypass, nil), shells: reg}
 			run := func(args bashArgs) string {

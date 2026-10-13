@@ -38,6 +38,7 @@ var (
 	linkStyle      = accentStyle.Underline(true)
 
 	remoteControlStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
+	shellsPillStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
 
 	centerSelectedStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("12"))
 	centerTabActiveStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("8"))

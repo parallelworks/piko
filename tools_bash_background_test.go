@@ -44,7 +44,7 @@ func TestShellBufferKeepsTail(t *testing.T) {
 
 func TestBackgroundShellRoundtrip(t *testing.T) {
 	exited := make(chan *shellTask, 1)
-	reg := newShellTaskRegistry(func() int { return 0 }, func(task *shellTask) { exited <- task })
+	reg := newShellTaskRegistry(func() int { return 0 }, func(task *shellTask) { exited <- task }, nil)
 	task, err := reg.Start(t.Context(), t.TempDir(), "printf out; printf err 1>&2; exit 3", "probe", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func TestBackgroundShellKillStaysSilent(t *testing.T) {
 	reg := newShellTaskRegistry(agent.currentSubagentEpoch, func(task *shellTask) {
 		agent.queueShellExit(task)
 		exited <- task
-	})
+	}, nil)
 	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func TestBashRunInBackgroundDeliversExitNotice(t *testing.T) {
 	reg := newShellTaskRegistry(agent.currentSubagentEpoch, func(task *shellTask) {
 		agent.queueShellExit(task)
 		exited <- task
-	})
+	}, nil)
 	tool := &BashTool{workspace: t.TempDir(), engine: permissions.NewEngine(permissions.ModeBypass, nil), shells: reg}
 	args, _ := json.Marshal(bashArgs{Command: "printf hello", RunInBackground: new(true), Description: new("say hello")})
 	result, err := tool.Execute(t.Context(), args)
@@ -155,7 +155,7 @@ func TestBashRunInBackgroundUnavailableToSubagents(t *testing.T) {
 
 func TestBashOutputFilterAndUnknownID(t *testing.T) {
 	exited := make(chan *shellTask, 1)
-	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task })
+	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
 	if _, err := reg.Start(t.Context(), t.TempDir(), "printf 'keep 1\\nskip 2\\nkeep 3\\n'", "emit lines", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestBashOutputFilterAndUnknownID(t *testing.T) {
 
 func TestKillShellTool(t *testing.T) {
 	exited := make(chan *shellTask, 2)
-	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task })
+	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
 	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "server", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestKillShellTool(t *testing.T) {
 
 func TestShellRegistryListAndKillAll(t *testing.T) {
 	exited := make(chan *shellTask, 2)
-	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task })
+	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
 	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestClearSubagentsKillsShells(t *testing.T) {
 	reg := newShellTaskRegistry(agent.currentSubagentEpoch, func(task *shellTask) {
 		agent.queueShellExit(task)
 		exited <- task
-	})
+	}, nil)
 	agent.shellTasks = reg
 	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
 	if err != nil {
@@ -277,9 +277,60 @@ func TestStaleEpochShellExitIsDropped(t *testing.T) {
 	}
 }
 
+// The running set changes on a start, a move into the registry, a stop and an exit, and each one reaches the windows.
+func TestRegistryReportsEveryChangeToTheRunningSet(t *testing.T) {
+	changes := make(chan struct{}, 8)
+	exited := make(chan *shellTask, 2)
+	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, func() { changes <- struct{}{} })
+	changed := func(what string) {
+		t.Helper()
+		select {
+		case <-changes:
+		default:
+			t.Fatalf("%s reported no change", what)
+		}
+		for len(changes) > 0 {
+			<-changes
+		}
+	}
+
+	started, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed("a start")
+	moved := reg.newTask("sleep 30", "")
+	if err := moved.launch(t.Context(), t.TempDir(), nil, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	go reg.reapForeground(moved, make(chan error, 1))
+	if !reg.adopt(moved) {
+		t.Fatal("a running command did not move")
+	}
+	changed("a move")
+	reg.Kill(started)
+	changed("a stop")
+	reg.Kill(moved)
+	waitShellExit(t, exited)
+	waitShellExit(t, exited)
+	for len(changes) > 0 {
+		<-changes
+	}
+	if _, err := reg.Start(t.Context(), t.TempDir(), "true", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, what := range []string{"the start", "the exit"} {
+		select {
+		case <-changes:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%s reported no change", what)
+		}
+	}
+}
+
 // A command that exited just as send now arrived has no exit notice coming, so it must not move.
 func TestAdoptRefusesACommandThatAlreadyExited(t *testing.T) {
-	reg := newShellTaskRegistry(nil, nil)
+	reg := newShellTaskRegistry(nil, nil, nil)
 	task := reg.newTask("true", "")
 	if err := task.launch(t.Context(), t.TempDir(), nil, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)

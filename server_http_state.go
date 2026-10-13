@@ -79,6 +79,16 @@ type subagentHistoryInput struct {
 type historyOutput struct {
 	Body []serverapi.HistoryItem
 }
+type backgroundShellsOutput struct {
+	Body []serverapi.Shell
+}
+type backgroundShellInput struct {
+	Id      string `path:"id"`
+	ShellId string `path:"shellId"`
+}
+type backgroundOutputOutput struct {
+	Body serverapi.ShellOutput
+}
 
 func (s *appServer) registerStateRoutes(api huma.API) {
 	// Attach makes a saved session live without sending it anything, so a
@@ -244,6 +254,26 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
 		return &historyOutput{Body: wireHistory(child.ConversationHistory())}, nil
+	})
+
+	huma.Get(api, "/v1/sessions/{id}/shells", func(ctx context.Context, input *sessionIdPath) (*backgroundShellsOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		return &backgroundShellsOutput{Body: ls.agent.Shells()}, nil
+	})
+
+	huma.Get(api, "/v1/sessions/{id}/shells/{shellId}/output", func(ctx context.Context, input *backgroundShellInput) (*backgroundOutputOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		out, ok := ls.agent.ShellOutput(input.ShellId)
+		if !ok {
+			return nil, problem.Status(http.StatusNotFound, "no such background command")
+		}
+		return &backgroundOutputOutput{Body: out}, nil
 	})
 }
 

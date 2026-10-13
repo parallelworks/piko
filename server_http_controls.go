@@ -675,6 +675,22 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
+	huma.Post(api, "/v1/sessions/{id}/shells/{shellId}/stop", func(ctx context.Context, input *backgroundShellInput) (*struct{}, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		// Outside the remote ceiling like a subagent's stop: it only ever ends work.
+		found, stopped := ls.agent.StopShell(input.ShellId)
+		if !found {
+			return nil, problem.Status(http.StatusNotFound, "no such background command")
+		}
+		if !stopped {
+			return nil, problem.Status(http.StatusConflict, "the command is no longer running")
+		}
+		return &struct{}{}, nil
+	})
+
 	huma.Post(api, "/v1/sessions/{id}/subagents/stop-all", func(ctx context.Context, input *clearInput) (*struct{}, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {

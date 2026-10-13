@@ -77,6 +77,10 @@ func TestParseSubagentNotice(t *testing.T) {
 			name: "background command label keeps its own parentheses", in: "[Background command bash-2 (run (all) tests) exited with code 2]\n(use BashOutput with bash_id bash-2 to read its output)",
 			want: &subagentNotice{id: "bash-2", description: "run (all) tests", preview: "exited with code 2"},
 		},
+		{
+			name: "a background command the user stopped is silent", in: "[Background command bash-4 (sleep 30) was stopped by the user]\n(use BashOutput with bash_id bash-4 to read its output)",
+			want: &subagentNotice{id: "bash-4", description: "sleep 30", preview: "was stopped by the user", silent: true},
+		},
 		{name: "bracketed command notice without a label", in: "[Background command bash-3 exited]\nbody"},
 		// Anything else is an ordinary notice and must keep its full text.
 		{name: "plain notice", in: "Connection interrupted. Reconnecting…"},

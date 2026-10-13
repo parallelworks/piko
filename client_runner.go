@@ -1153,6 +1153,18 @@ func (r *ClientRunner) HookStatus() serverapi.HooksStatus {
 	return *status
 }
 
+func (r *ClientRunner) Shells(ctx context.Context) ([]serverapi.Shell, error) {
+	return r.conn.shells(ctx, r.currentSession())
+}
+
+func (r *ClientRunner) ShellOutput(ctx context.Context, id string) (serverapi.ShellOutput, error) {
+	return r.conn.shellOutput(ctx, r.currentSession(), id)
+}
+
+func (r *ClientRunner) StopShell(ctx context.Context, id string) error {
+	return r.conn.stopShell(ctx, r.currentSession(), id)
+}
+
 func (r *ClientRunner) SkillsStatus() (serverapi.SkillsStatus, error) {
 	if r.deferred() {
 		return serverapi.SkillsStatus{}, errors.New("they load once a model is chosen")
@@ -1227,6 +1239,7 @@ func (r *ClientRunner) refreshSubagents() []serverapi.Subagent {
 }
 
 func (r *ClientRunner) PendingSubagentWork() bool { return r.snapshotState().PendingSubagentWork }
+func (r *ClientRunner) RunningShells() int        { return r.snapshotState().BackgroundShells }
 
 func (r *ClientRunner) Username() string {
 	r.mu.Lock()

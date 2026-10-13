@@ -394,6 +394,27 @@ func (m FSModel) switcherVisible() bool { return len(m.switcherRows()) > 1 }
 // summaryAnchor stands for the summary row; no session id can collide with it.
 const summaryAnchor = "\x00summary"
 
+// shellsAnchor stands for the status line's shells count, the agent list's stop after its last row.
+const shellsAnchor = "\x00shells"
+
+func (m FSModel) shellsPillShown() bool { return m.sessions[0].agent.RunningShells() > 0 }
+
+func (m FSModel) onShellsPill() bool { return m.inAgentList && m.switcherAnchor == shellsAnchor }
+
+// browsingAgents reports the caret on the agent list's rows rather than on the shells count.
+func (m FSModel) browsingAgents() bool { return m.inAgentList && m.switcherAnchor != shellsAnchor }
+
+// leaveShellsPill goes up to the list's last row, or back to the input when no list shows.
+func (m *FSModel) leaveShellsPill() {
+	if !m.switcherVisible() {
+		m.leaveAgentList()
+		return
+	}
+	rows := m.switcherRows()
+	m.switcherCursor = len(rows) - 1
+	m.setSwitcherAnchor(rows)
+}
+
 func (m *FSModel) setSwitcherAnchor(rows []switcherRow) {
 	if m.switcherCursor < 0 || m.switcherCursor >= len(rows) {
 		m.switcherAnchor = ""
@@ -408,6 +429,12 @@ func (m *FSModel) setSwitcherAnchor(rows []switcherRow) {
 
 // reanchorSwitcherCursor keeps the caret on its agent, or on the summary once it folds.
 func (m *FSModel) reanchorSwitcherCursor() {
+	if m.switcherAnchor == shellsAnchor {
+		if !m.shellsPillShown() {
+			m.leaveShellsPill()
+		}
+		return
+	}
 	rows := m.switcherRows()
 	if len(rows) == 0 {
 		m.switcherCursor = 0
@@ -456,7 +483,7 @@ func (m FSModel) switcherView() string {
 	rows := make([]string, 0, len(entries))
 	for i, r := range entries {
 		caret := " "
-		if m.inAgentList && i == m.switcherCursor {
+		if m.browsingAgents() && i == m.switcherCursor {
 			caret = boldStyle.Render("›")
 		}
 		if r.session < 0 {
@@ -472,7 +499,7 @@ func (m FSModel) switcherView() string {
 	start := 0
 	if len(rows) > maxRows {
 		anchor := rowIndexOf(entries, m.active)
-		if m.inAgentList {
+		if m.browsingAgents() {
 			anchor = m.switcherCursor
 		}
 		start = min(max(anchor-maxRows/2, 0), len(rows)-maxRows)
@@ -493,7 +520,7 @@ func (m FSModel) switcherView() string {
 
 // switcherHint variants must fit 80 columns with the indent (View truncates); the longest is 80.
 func (m FSModel) switcherHint(entries []switcherRow) string {
-	if !m.inAgentList {
+	if !m.browsingAgents() {
 		return "↓ for agents"
 	}
 	if m.switcherCursor < len(entries) && entries[m.switcherCursor].session < 0 {

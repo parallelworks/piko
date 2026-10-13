@@ -132,6 +132,10 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+		if e.Mouse().Button == tea.MouseLeft && m.mouseClicks && m.shellsPillAt(e.Mouse().X, e.Mouse().Y) {
+			model, cmd, _ := m.openOverlay("tasks", "")
+			return model, cmd
+		}
 		// inputView paints this selection: footer rows are outside the transcript overlay.
 		if e.Mouse().Button == tea.MouseLeft {
 			if c, ok := m.screenToInputCell(e.Mouse().X, e.Mouse().Y, false); ok {
@@ -225,6 +229,19 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	return m, nil
+}
+
+// shellsPillAt reports whether screen cell x, y falls on the status line's shells count.
+func (m FSModel) shellsPillAt(x, y int) bool {
+	pill := ansi.Strip(m.shellsPill())
+	lines := strings.Split(m.footerCache, "\n")
+	row := y - m.vp.Height()
+	if pill == "" || row < 0 || row >= len(lines) || lines[row] != m.permissionLine() {
+		return false
+	}
+	before, _, found := strings.Cut(ansi.Strip(lines[row]), pill)
+	start := ansi.StringWidth(before)
+	return found && x >= start && x < start+ansi.StringWidth(pill)
 }
 
 func (m *FSModel) copySelection(text string) tea.Cmd {

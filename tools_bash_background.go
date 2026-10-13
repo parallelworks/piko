@@ -27,6 +27,8 @@ const (
 	shellKilled    shellTaskStatus = "killed"
 )
 
+const shellTailBytes = 16 * 1024
+
 type shellBuffer struct {
 	mu  sync.Mutex
 	buf []byte
@@ -56,6 +58,13 @@ func (b *shellBuffer) readFrom(pos int) (chunk string, newPos, dropped int) {
 		return "", pos, dropped
 	}
 	return string(b.buf[i:]), b.off + len(b.buf), dropped
+}
+
+// tail returns up to n of the newest retained bytes, and how many were ever written.
+func (b *shellBuffer) tail(n int) (content string, written int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf[max(len(b.buf)-n, 0):]), b.off + len(b.buf)
 }
 
 type shellTask struct {
@@ -108,10 +117,18 @@ type shellTaskRegistry struct {
 
 	epoch  func() int
 	onExit func(*shellTask)
+	// onChange runs, outside every lock, once a command starts, moves in, ends or is stopped.
+	onChange func()
 }
 
-func newShellTaskRegistry(epoch func() int, onExit func(*shellTask)) *shellTaskRegistry {
-	return &shellTaskRegistry{tasks: map[string]*shellTask{}, epoch: epoch, onExit: onExit}
+func newShellTaskRegistry(epoch func() int, onExit func(*shellTask), onChange func()) *shellTaskRegistry {
+	return &shellTaskRegistry{tasks: map[string]*shellTask{}, epoch: epoch, onExit: onExit, onChange: onChange}
+}
+
+func (r *shellTaskRegistry) changed() {
+	if r.onChange != nil {
+		r.onChange()
+	}
 }
 
 func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, description string, env map[string]string) (*shellTask, error) {
@@ -121,6 +138,7 @@ func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, descr
 	}
 	r.add(t)
 	go r.reap(t)
+	r.changed()
 	return t, nil
 }
 
@@ -171,11 +189,13 @@ func (r *shellTaskRegistry) add(t *shellTask) {
 // adopt moves a foreground command into the registry, reporting false once it has exited.
 func (r *shellTaskRegistry) adopt(t *shellTask) bool {
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	if t.reaped {
+		t.mu.Unlock()
 		return false
 	}
 	r.add(t)
+	t.mu.Unlock()
+	r.changed()
 	return true
 }
 
@@ -219,6 +239,7 @@ func (r *shellTaskRegistry) finish(t *shellTask, err error) {
 	if r.onExit != nil {
 		r.onExit(t)
 	}
+	r.changed()
 }
 
 func (r *shellTaskRegistry) Kill(t *shellTask) bool {
@@ -231,6 +252,7 @@ func (r *shellTaskRegistry) Kill(t *shellTask) bool {
 	cancel := t.cancel
 	t.mu.Unlock()
 	cancel()
+	r.changed()
 	return true
 }
 
@@ -256,20 +278,63 @@ func (r *shellTaskRegistry) List() []*shellTask {
 	return out
 }
 
-func (r *shellTaskRegistry) Running() int {
-	n := 0
+func (r *shellTaskRegistry) Running() int { return len(r.running()) }
+
+func (r *shellTaskRegistry) running() []*shellTask {
+	var out []*shellTask
 	for _, t := range r.List() {
 		if status, _ := t.snapshot(); status == shellRunning {
-			n++
+			out = append(out, t)
 		}
 	}
-	return n
+	return out
 }
 
 func (r *shellTaskRegistry) KillAll() {
 	for _, t := range r.List() {
 		r.Kill(t)
 	}
+}
+
+// shellsChangedMsg reports the running background commands changed, so the daemon pushes the new count to every window.
+type shellsChangedMsg struct{}
+
+func (a *Agent) shellsChanged() {
+	if a.uiSend != nil {
+		a.uiSend(shellsChangedMsg{})
+	}
+}
+
+// Shells lists the background commands still running.
+func (a *Agent) Shells() []serverapi.Shell {
+	out := []serverapi.Shell{}
+	for _, t := range a.shellTasks.running() {
+		out = append(out, serverapi.Shell{ID: t.id, Command: t.command, Started: t.started})
+	}
+	return out
+}
+
+// ShellOutput reads the end of a background command's output without moving where BashOutput reads from.
+func (a *Agent) ShellOutput(id string) (serverapi.ShellOutput, bool) {
+	t := a.shellTasks.Get(id)
+	if t == nil {
+		return serverapi.ShellOutput{}, false
+	}
+	content, written := t.out.tail(shellTailBytes)
+	return serverapi.ShellOutput{Content: content, Bytes: written}, true
+}
+
+// StopShell stops a running background command for the user; the model is told at its next turn, which this doesn't start.
+func (a *Agent) StopShell(id string) (found, stopped bool) {
+	t := a.shellTasks.Get(id)
+	if t == nil {
+		return false, false
+	}
+	if !a.shellTasks.Kill(t) {
+		return true, false
+	}
+	a.queueSubagentOutcome(subagentOutcome{id: t.id, description: t.label(), shellStopped: true, err: context.Canceled}, t.epoch)
+	return true, true
 }
 
 func (a *Agent) queueShellExit(t *shellTask) {

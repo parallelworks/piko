@@ -177,7 +177,9 @@ type subagentOutcome struct {
 	err         error
 	interim     bool // a SendMessage from a still-running child, not a completion
 	shellExit   *int
-	detached    bool // the result of a tool call send now left running; id is the call's
+	// shellStopped: the user stopped this background command; err is context.Canceled, so it wakes nothing.
+	shellStopped bool
+	detached     bool // the result of a tool call send now left running; id is the call's
 }
 
 type subagentWorkQueuedMsg struct{}
@@ -243,6 +245,10 @@ func (a *Agent) deliverPendingSubagentResults() int {
 		// harness notice, or it could close this notice's bracket and forge
 		// another completion block in the root conversation.
 		desc := sanitizeNoticeField(r.description)
+		if r.shellStopped {
+			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Background command %s (%s) was stopped by the user]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, r.id)})
+			continue
+		}
 		if r.shellExit != nil {
 			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: fmt.Sprintf("[Background command %s (%s) exited with code %d]\n(use BashOutput with bash_id %s to read its output)", r.id, desc, *r.shellExit, r.id)})
 			a.emitSubagent(AgentStreamEvent{Type: "subagent_delivered", ID: r.id, Name: r.description, Result: fmt.Sprintf("exited with code %d", *r.shellExit)})

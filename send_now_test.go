@@ -564,7 +564,7 @@ func TestSendNowStopsACallThatHasNotStarted(t *testing.T) {
 				agent.SendNow()
 			}
 			agent = dispatchTestAgent(t, ToolRegistryConfig{
-				ShellTasks: newShellTaskRegistry(nil, nil),
+				ShellTasks: newShellTaskRegistry(nil, nil, nil),
 				ConfirmDangerous: func(context.Context, string, string, string) (bool, string) {
 					pressSendNow()
 					return true, ""

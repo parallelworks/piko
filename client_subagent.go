@@ -201,6 +201,17 @@ func (c *childRunner) SearchFiles(query string) []string { return c.root.SearchF
 func (c *childRunner) LoadInputHistory() []string        { return c.root.LoadInputHistory() }
 func (c *childRunner) AppendInputHistory(text string)    { c.root.AppendInputHistory(text) }
 func (c *childRunner) HookStatus() serverapi.HooksStatus { return c.root.HookStatus() }
+
+// A child's commands move into the main session's background shells, so its window manages those.
+func (c *childRunner) Shells(ctx context.Context) ([]serverapi.Shell, error) {
+	return c.root.Shells(ctx)
+}
+func (c *childRunner) ShellOutput(ctx context.Context, id string) (serverapi.ShellOutput, error) {
+	return c.root.ShellOutput(ctx, id)
+}
+func (c *childRunner) StopShell(ctx context.Context, id string) error {
+	return c.root.StopShell(ctx, id)
+}
 func (c *childRunner) MCPServers() []serverapi.MCPServer { return c.root.MCPServers() }
 func (c *childRunner) ReconnectMCPServer(ctx context.Context, name string) {
 	c.root.ReconnectMCPServer(ctx, name)
@@ -218,6 +229,7 @@ func (c *childRunner) ResolveMCPPrompt(ctx context.Context, name, args string) (
 func (c *childRunner) Subagent(id string) tui.AgentRunner { return c.root.Subagent(id) }
 func (c *childRunner) Subagents() []serverapi.Subagent    { return c.root.Subagents() }
 func (c *childRunner) PendingSubagentWork() bool          { return c.root.PendingSubagentWork() }
+func (c *childRunner) RunningShells() int                 { return c.root.RunningShells() }
 func (c *childRunner) Username() string                   { return c.root.Username() }
 func (c *childRunner) FetchUsername(ctx context.Context) string {
 	return c.root.FetchUsername(ctx)
