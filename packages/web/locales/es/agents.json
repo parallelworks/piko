@@ -117,7 +117,8 @@
     "savingSettings": "Guardando…",
     "goalAchieved": "✓ Objetivo cumplido ({elapsed} · {turns, plural, one {# turno} other {# turnos}} · {tokens} tokens)",
     "goalContinuing": "Objetivo aún no cumplido… continuando",
-    "goalCheckFailed": "Falló la comprobación del objetivo: {error}. El objetivo sigue definido y se vuelve a comprobar después del siguiente turno."
+    "goalCheckFailed": "Falló la comprobación del objetivo: {error}. El objetivo sigue definido y se vuelve a comprobar después del siguiente turno.",
+    "goalUsageLimit": "Se alcanzó el límite de uso. El objetivo se vuelve a comprobar a las {time}."
   },
   "permission": {
     "read-only": "Solo lectura",

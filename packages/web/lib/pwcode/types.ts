@@ -67,6 +67,8 @@ export interface PwCodeGoalProgress {
   reason?: string
   outcome?: string
   err?: string
+  /** Set when a usage limit stopped the check; the goal is checked again then. */
+  resumeAt?: string
   elapsedMs?: number
   tokens?: number
 }

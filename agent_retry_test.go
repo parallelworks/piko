@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -329,20 +330,97 @@ func TestCollectStreamWithRetryWaitsForProviderRetryAfter(t *testing.T) {
 	assert.Equal(t, []time.Duration{42 * time.Second}, waits)
 }
 
-func TestCollectStreamWithRetryStopsWhenProviderWaitIsTooLong(t *testing.T) {
-	withoutRetryDelay(t)
+func stubUsageLimitWait(t *testing.T) *[]time.Time {
+	t.Helper()
+	oldWait := waitForUsageLimit
+	var waits []time.Time
+	waitForUsageLimit = func(_ context.Context, at time.Time) error {
+		waits = append(waits, at)
+		return nil
+	}
+	t.Cleanup(func() { waitForUsageLimit = oldWait })
+	return &waits
+}
 
+func TestCollectStreamWithRetryWaitsOutAUsageLimit(t *testing.T) {
+	withoutRetryDelay(t)
+	waits := stubUsageLimitWait(t)
+
+	retryState := streamRetryState{}
 	attempts := 0
+	var warnings []string
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		attempts++
-		ch := make(chan streamEvent, 1)
-		ch <- streamEvent{Err: rateLimited(3600)}
+		ch := make(chan streamEvent, 2)
+		if attempts == 1 {
+			ch <- streamEvent{Err: rateLimited(3600)}
+		} else {
+			ch <- streamEvent{Content: "done"}
+			ch <- streamEvent{Done: true}
+		}
 		close(ch)
 		return ch
-	}, turnEmitter{}, &streamRetryState{})
+	}, turnEmitter{onWarning: func(s string) { warnings = append(warnings, s) }}, &retryState)
 
-	require.Error(t, result.Err)
-	assert.Equal(t, 1, attempts)
+	require.NoError(t, result.Err)
+	assert.Equal(t, 2, attempts)
+	require.Len(t, *waits, 1)
+	assert.WithinDuration(t, time.Now().Add(time.Hour), (*waits)[0], time.Minute)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], "Usage limit reached")
+	assert.Contains(t, warnings[0], "(in about 1h)")
+	assert.Zero(t, retryState.retries, "waiting out a limit spends none of the retry budget")
+}
+
+func TestCollectStreamWithRetryStopsAtAUsageLimitItCannotWaitOut(t *testing.T) {
+	tests := []struct {
+		name  string
+		err   error
+		state streamRetryState
+	}{
+		{name: "longer than a day", err: rateLimited(48 * 3600)},
+		{name: "caller caps its retries", err: rateLimited(3600), state: streamRetryState{limit: 1}},
+		{name: "waited out too often", err: rateLimited(3600), state: streamRetryState{limitWaits: maxUsageLimitWaits}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			withoutRetryDelay(t)
+			waits := stubUsageLimitWait(t)
+
+			attempts := 0
+			result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+				attempts++
+				ch := make(chan streamEvent, 1)
+				ch <- streamEvent{Err: tt.err}
+				close(ch)
+				return ch
+			}, turnEmitter{}, &tt.state)
+
+			require.Error(t, result.Err)
+			assert.Equal(t, 1, attempts)
+			assert.Empty(t, *waits)
+		})
+	}
+}
+
+func TestSleepUntil(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		require.NoError(t, sleepUntil(t.Context(), start.Add(95*time.Second)))
+		assert.Equal(t, 95*time.Second, time.Since(start))
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		require.ErrorIs(t, sleepUntil(ctx, time.Now().Add(time.Hour)), context.Canceled)
+		require.NoError(t, sleepUntil(t.Context(), time.Now().Add(-time.Minute)))
+	})
+}
+
+func TestFormatLimitWait(t *testing.T) {
+	assert.Equal(t, "1m", formatLimitWait(10*time.Second))
+	assert.Equal(t, "45m", formatLimitWait(45*time.Minute))
+	assert.Equal(t, "1h", formatLimitWait(time.Hour+20*time.Second))
+	assert.Equal(t, "1h20m", formatLimitWait(80*time.Minute))
 }
 
 func TestCollectStreamWithRetryDoesNotRetryNonTransientError(t *testing.T) {

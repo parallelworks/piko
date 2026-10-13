@@ -636,3 +636,41 @@ func TestDaemonGoalCheckRetriesATransientGatewayError(t *testing.T) {
 		}
 	})
 }
+
+// A check that hits a usage limit releases the session and checks again once
+// the provider's wait is up, so an unattended loop outlasts the limit.
+func TestDaemonGoalCheckResumesAfterAUsageLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var limited atomic.Bool
+		respond, _ := verdictResponder(`{"ok": true, "reason": "done"}`)
+		rig := newGoalRigWithHandler(t, sseHandler(func(body string) (int, string) {
+			if strings.Contains(body, "completion checker") && limited.CompareAndSwap(false, true) {
+				return http.StatusTooManyRequests, `{"error": {"message": "credit allowance reached", "code": "rate_limit_exceeded", "retry_after_seconds": 3600}}`
+			}
+			return respond(body)
+		}))
+		ls := rig.server.get(rig.newSession(t))
+		start := time.Now()
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		var events []serverapi.GoalProgress
+		testwait.Within(t, 2*time.Hour, "the loop to report an outcome", func() bool {
+			events = goalEvents(ls)
+			return len(events) > 0 && events[len(events)-1].Outcome != ""
+		})
+
+		if len(events) != 2 || events[0].ResumeAt == nil || events[0].Err != "" {
+			t.Fatalf("events = %+v, want a usage-limit pause then the verdict", events)
+		}
+		if got := events[0].ResumeAt.Sub(start); got < time.Hour {
+			t.Fatalf("resumes %s after the start, want the provider's hour", got)
+		}
+		if got := events[1].Outcome; got != serverapi.GoalOutcomeAchieved {
+			t.Fatalf("outcome after the limit = %q, want achieved", got)
+		}
+		if time.Since(start) < time.Hour {
+			t.Fatal("the check ran again before the limit was up")
+		}
+	})
+}

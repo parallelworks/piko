@@ -77,11 +77,15 @@ func (g *goalProgressItem) isCollapsed() bool   { return g.collapsed }
 
 // A fold that reveals nothing reads as a failed block, so only a continuing step offers one.
 func (g *goalProgressItem) canCollapse(int) bool {
-	return !g.msg.Achieved && g.msg.Err == "" && strings.TrimSpace(g.msg.Reason) != ""
+	return !g.msg.Achieved && g.msg.Err == "" && g.msg.ResumeAt.IsZero() && strings.TrimSpace(g.msg.Reason) != ""
 }
 
 func (g *goalProgressItem) render(width int) []string {
 	w := max(width, 1)
+	if !g.msg.ResumeAt.IsZero() {
+		text := "◎ Usage limit reached. The goal is checked again at " + g.msg.ResumeAt.Local().Format("Jan 2 15:04") + "."
+		return styledLines(warnStyle, "", ansi.Wrap(text, w, ""))
+	}
 	if g.msg.Err != "" {
 		text := "◎ Goal check failed: " + g.msg.Err +
 			"\n   The goal is still set and is checked again after the next turn."

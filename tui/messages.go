@@ -238,11 +238,17 @@ type GoalProgressMsg struct {
 	// slot the loop wanted.
 	Stopped bool
 	Err     string
-	Elapsed time.Duration
-	Tokens  int64
+	// ResumeAt is when a usage limit lets the loop check the goal again.
+	ResumeAt time.Time
+	Elapsed  time.Duration
+	Tokens   int64
 }
 
 func GoalProgressFromWire(p serverapi.GoalProgress) GoalProgressMsg {
+	var resumeAt time.Time
+	if p.ResumeAt != nil {
+		resumeAt = *p.ResumeAt
+	}
 	return GoalProgressMsg{
 		Turns:     p.Turns,
 		Condition: p.Condition,
@@ -250,6 +256,7 @@ func GoalProgressFromWire(p serverapi.GoalProgress) GoalProgressMsg {
 		Achieved:  p.Outcome == serverapi.GoalOutcomeAchieved,
 		Stopped:   p.Outcome == serverapi.GoalOutcomeStopped,
 		Err:       p.Err,
+		ResumeAt:  resumeAt,
 		Elapsed:   time.Duration(p.ElapsedMs) * time.Millisecond,
 		Tokens:    p.Tokens,
 	}

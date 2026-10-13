@@ -117,7 +117,8 @@
     "savingSettings": "保存中…",
     "goalAchieved": "✓ 目標を達成しました（{elapsed} · {turns, plural, other {# ターン}} · {tokens} トークン）",
     "goalContinuing": "目標はまだ達成されていません… 続行中",
-    "goalCheckFailed": "目標のチェックに失敗しました: {error}。目標は設定されたままで、次のターンの後に再度チェックされます。"
+    "goalCheckFailed": "目標のチェックに失敗しました: {error}。目標は設定されたままで、次のターンの後に再度チェックされます。",
+    "goalUsageLimit": "使用量の上限に達しました。目標は {time} に再度チェックされます。"
   },
   "permission": {
     "read-only": "読み取り専用",

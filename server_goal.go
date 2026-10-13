@@ -79,6 +79,13 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		ls.maybeEmitState()
 	}()
 	verdict, err := ls.evaluateGoal(gen)
+	if wait, ok := usageLimitWait(err, &streamRetryState{}); ok && ls.goalCheckArmed(gen) {
+		// Released rather than slept on, so the session takes messages while it waits.
+		resumeAt := time.Now().Add(wait)
+		ls.emitGoal(serverapi.GoalProgress{ResumeAt: &resumeAt})
+		go ls.resumeGoalCheckAt(gen, resumeAt)
+		return
+	}
 	if err != nil {
 		// A failed check leaves the goal set and simply stops continuing, so a
 		// broken evaluator can never spin the session. The next turn's end arms
@@ -156,13 +163,27 @@ func (ls *liveSession) evaluateGoal(gen int64) (goalVerdict, error) {
 		case !shouldRetryStreamError(err):
 			return goalVerdict{}, err
 		}
-		if attempt+1 == goalCheckAttempts || !ls.goalCheckArmed(gen) {
+		wait, rateLimited := providerRetryAfter(err)
+		if attempt+1 == goalCheckAttempts || !ls.goalCheckArmed(gen) || wait > maxProviderRetryAfter {
 			return goalVerdict{}, err
 		}
-		if waitForStreamRetry(ls.ctx, streamRetryDelay(attempt, rand.Float64())) != nil {
+		if !rateLimited {
+			wait = streamRetryDelay(attempt, rand.Float64())
+		}
+		if waitForStreamRetry(ls.ctx, wait) != nil {
 			return goalVerdict{}, err
 		}
 	}
+}
+
+// resumeGoalCheckAt runs the check a usage limit held back, unless a turn or a
+// goal change armed another meanwhile.
+func (ls *liveSession) resumeGoalCheckAt(gen int64, at time.Time) {
+	defer ls.guardSession("the goal check")
+	if waitForUsageLimit(ls.ctx, at) != nil {
+		return
+	}
+	ls.runGoalCheck(gen)
 }
 
 // emitGoal records as well as sends, and from one place so the two cannot

@@ -1414,14 +1414,20 @@ const (
 	maxStreamRetries    = 10
 	maxStreamRetryDelay = 30 * time.Second
 	// A provider asking for a longer wait has run out of a budget that resets
-	// on its own schedule, such as a daily credit allowance, so the error is
-	// shown instead of holding the turn.
+	// on its own schedule, such as a daily credit allowance. The turn sleeps
+	// until then, apart from the retry budget, and gives up past a day.
 	maxProviderRetryAfter = 2 * time.Minute
+	maxUsageLimitWait     = 25 * time.Hour
+	maxUsageLimitWaits    = 3
+	usageLimitPollPeriod  = 30 * time.Second
+	usageLimitTimeLayout  = "Jan 2 15:04"
 )
 
 type streamRetryState struct {
-	retries int
-	// limit overrides maxStreamRetries when set.
+	retries    int
+	limitWaits int
+	// limit overrides maxStreamRetries when set, and a caller that sets it
+	// fails at a usage limit rather than waiting it out.
 	limit    int
 	onResult func(StreamResult)
 }
@@ -1463,6 +1469,33 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 var waitForStreamRetry = sleepCtx
+
+// sleepUntil waits for a wall-clock time. A monotonic timer stops while the
+// machine sleeps, so a long wait polls the clock instead.
+func sleepUntil(ctx context.Context, at time.Time) error {
+	at = at.Round(0)
+	for {
+		remaining := at.Sub(time.Now().Round(0))
+		if remaining <= 0 {
+			return nil
+		}
+		if err := sleepCtx(ctx, min(remaining, usageLimitPollPeriod)); err != nil {
+			return err
+		}
+	}
+}
+
+var waitForUsageLimit = sleepUntil
+
+// usageLimitWait reports how long a usage limit holds the turn, or false when
+// the failure is not one this retry state waits out.
+func usageLimitWait(err error, state *streamRetryState) (time.Duration, bool) {
+	wait, ok := providerRetryAfter(err)
+	if !ok || wait <= maxProviderRetryAfter || state.limit != 0 {
+		return 0, false
+	}
+	return wait, wait <= maxUsageLimitWait && state.limitWaits < maxUsageLimitWaits
+}
 
 func isContextError(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -1574,7 +1607,14 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			result.Err = ctx.Err()
 			return result
 		}
-		if result.Err == nil || !shouldRetryStreamError(result.Err) || retryState.retries >= cmp.Or(retryState.limit, maxStreamRetries) {
+		if result.Err == nil || !shouldRetryStreamError(result.Err) {
+			return result
+		}
+		limitWait, waitOutLimit := usageLimitWait(result.Err, retryState)
+		if wait, ok := providerRetryAfter(result.Err); ok && wait > maxProviderRetryAfter && !waitOutLimit {
+			return result
+		}
+		if !waitOutLimit && retryState.retries >= cmp.Or(retryState.limit, maxStreamRetries) {
 			return result
 		}
 		partial := streamResultHasOutput(result)
@@ -1583,11 +1623,17 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 				return result
 			}
 		}
+		if waitOutLimit {
+			retryState.limitWaits++
+			resumeAt := time.Now().Add(limitWait)
+			emit.warning(fmt.Sprintf("\nUsage limit reached (%v).\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", result.Err, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(limitWait)))
+			if err := waitForUsageLimit(ctx, resumeAt); err != nil {
+				return StreamResult{Err: err}
+			}
+			continue
+		}
 		delay := streamRetryDelay(retryState.retries, rand.Float64())
 		if wait, ok := providerRetryAfter(result.Err); ok {
-			if wait > maxProviderRetryAfter {
-				return result
-			}
 			delay = wait
 		}
 		retryState.retries++
@@ -1597,6 +1643,20 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			// The partial was taken off the screen for the retry, so none of it stands.
 			return StreamResult{Err: err}
 		}
+	}
+}
+
+// formatLimitWait rounds a long wait to minutes: "45m", "1h", "1h20m".
+func formatLimitWait(d time.Duration) string {
+	d = max(time.Minute, d.Round(time.Minute))
+	hours, minutes := int(d/time.Hour), int(d%time.Hour/time.Minute)
+	switch {
+	case hours == 0:
+		return fmt.Sprintf("%dm", minutes)
+	case minutes == 0:
+		return fmt.Sprintf("%dh", hours)
+	default:
+		return fmt.Sprintf("%dh%dm", hours, minutes)
 	}
 }
 
