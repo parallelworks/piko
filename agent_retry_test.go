@@ -295,6 +295,56 @@ func TestCollectStreamWithRetryCancellationDuringBackoff(t *testing.T) {
 	assert.Equal(t, 1, attempts)
 }
 
+func rateLimited(retryAfterSeconds int) error {
+	return &parallelworks.APIError{
+		StatusCode: http.StatusTooManyRequests,
+		Body:       fmt.Appendf(nil, `{"error":{"message":"rate limited","code":"rate_limit_exceeded","retry_after_seconds":%d}}`, retryAfterSeconds),
+	}
+}
+
+func TestCollectStreamWithRetryWaitsForProviderRetryAfter(t *testing.T) {
+	oldWait := waitForStreamRetry
+	var waits []time.Duration
+	waitForStreamRetry = func(_ context.Context, d time.Duration) error {
+		waits = append(waits, d)
+		return nil
+	}
+	t.Cleanup(func() { waitForStreamRetry = oldWait })
+
+	attempts := 0
+	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+		attempts++
+		ch := make(chan streamEvent, 2)
+		if attempts == 1 {
+			ch <- streamEvent{Err: rateLimited(42)}
+		} else {
+			ch <- streamEvent{Content: "done"}
+			ch <- streamEvent{Done: true}
+		}
+		close(ch)
+		return ch
+	}, turnEmitter{onNotice: func(string) {}}, &streamRetryState{})
+
+	require.NoError(t, result.Err)
+	assert.Equal(t, []time.Duration{42 * time.Second}, waits)
+}
+
+func TestCollectStreamWithRetryStopsWhenProviderWaitIsTooLong(t *testing.T) {
+	withoutRetryDelay(t)
+
+	attempts := 0
+	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
+		attempts++
+		ch := make(chan streamEvent, 1)
+		ch <- streamEvent{Err: rateLimited(3600)}
+		close(ch)
+		return ch
+	}, turnEmitter{}, &streamRetryState{})
+
+	require.Error(t, result.Err)
+	assert.Equal(t, 1, attempts)
+}
+
 func TestCollectStreamWithRetryDoesNotRetryNonTransientError(t *testing.T) {
 	retryState := streamRetryState{}
 	attempts := 0

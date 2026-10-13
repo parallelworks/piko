@@ -1413,6 +1413,10 @@ func hasImagePart(c any) bool {
 const (
 	maxStreamRetries    = 10
 	maxStreamRetryDelay = 30 * time.Second
+	// A provider asking for a longer wait has run out of a budget that resets
+	// on its own schedule, such as a daily credit allowance, so the error is
+	// shown instead of holding the turn.
+	maxProviderRetryAfter = 2 * time.Minute
 )
 
 type streamRetryState struct {
@@ -1420,6 +1424,24 @@ type streamRetryState struct {
 	// limit overrides maxStreamRetries when set.
 	limit    int
 	onResult func(StreamResult)
+}
+
+// providerRetryAfter reads the wait the gateway relays from a rate-limited
+// provider; the SDK's error carries the body but not the Retry-After header.
+func providerRetryAfter(err error) (time.Duration, bool) {
+	apiErr, ok := errors.AsType[*parallelworks.APIError](err)
+	if !ok {
+		return 0, false
+	}
+	var body struct {
+		Error struct {
+			RetryAfterSeconds *float64 `json:"retry_after_seconds"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(apiErr.Body, &body) != nil || body.Error.RetryAfterSeconds == nil || *body.Error.RetryAfterSeconds < 0 {
+		return 0, false
+	}
+	return time.Duration(*body.Error.RetryAfterSeconds * float64(time.Second)), true
 }
 
 func streamRetryDelay(attempt int, sample float64) time.Duration {
@@ -1562,6 +1584,12 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 			}
 		}
 		delay := streamRetryDelay(retryState.retries, rand.Float64())
+		if wait, ok := providerRetryAfter(result.Err); ok {
+			if wait > maxProviderRetryAfter {
+				return result
+			}
+			delay = wait
+		}
 		retryState.retries++
 		countdown := max(time.Second, delay.Round(time.Second))
 		emit.notice(fmt.Sprintf("\n%s (%v).\n%s in about %s… (attempt %d/%d)\n\n", streamFailureHeadline(result.Err), result.Err, retryAction(partial), countdown, retryState.retries, cmp.Or(retryState.limit, maxStreamRetries)))
