@@ -290,7 +290,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 		tea.MouseWheelMsg, tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		return nil
 	case agentStartedMsg, TurnStartedMsg, HistoryChangedMsg, SessionClearedMsg, ForeignMessageMsg, PeerDraftMsg,
-		StateRefreshMsg, CommandsChangedMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
+		StateRefreshMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
 		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg, agentUserNoteMsg,
 		agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
 		SubagentEventMsg:
@@ -977,7 +977,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.composer.commands = mergeMCPPromptCommands(m.composer.commands, m.agent.MCPPromptCommands())
 		return m, nil
 
-	case CommandsChangedMsg:
+	case CommandsChangedMsg, skillsChangedMsg:
 		m.composer.reloadCommands(m.agent)
 		return m, nil
 
@@ -2632,6 +2632,9 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 	case name == "hooks" && args == "":
 		// Only bare /hooks browses; trust|reload mutate config and take the slash path.
 		m.openSurface(newHooksSurface(m.agent))
+		return m, nil, true
+	case name == "skills" && args == "":
+		m.openSurface(newSkillsSurface(m.ctx, m.agent))
 		return m, nil, true
 	case name == "agents" && args == "":
 		model, cmd := m.openAgentCenter()

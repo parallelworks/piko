@@ -69,6 +69,21 @@ var browserKeys = browserKeyMap{
 	page:  key.NewBinding(key.WithKeys("pgup", "pgdown")),
 }
 
+// skillsKeyMap holds the /skills browser's list keys on top of the shared picker's.
+type skillsKeyMap struct {
+	toggle  key.Binding
+	details key.Binding
+	sort    key.Binding
+	search  key.Binding
+}
+
+var skillsKeys = skillsKeyMap{
+	toggle:  key.NewBinding(key.WithKeys("enter", "space", " ")),
+	details: key.NewBinding(key.WithKeys("right")),
+	sort:    key.NewBinding(key.WithKeys("t")),
+	search:  key.NewBinding(key.WithKeys("/")),
+}
+
 // pickerKeyMap holds the list-picker keys picker.navigate matches.
 type pickerKeyMap struct {
 	up      key.Binding

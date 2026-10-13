@@ -59,6 +59,9 @@ type hooksOutput struct {
 type mcpOutput struct {
 	Body []serverapi.MCPServer
 }
+type skillsOutput struct {
+	Body serverapi.SkillsStatus
+}
 type filesInput struct {
 	Id    string `path:"id"`
 	Query string `query:"q"`
@@ -193,6 +196,14 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			return nil, err
 		}
 		return &hooksOutput{Body: ls.agent.HookStatus()}, nil
+	})
+
+	huma.Get(api, "/v1/sessions/{id}/skills", func(ctx context.Context, input *sessionIdPath) (*skillsOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		return &skillsOutput{Body: ls.agent.SkillsStatus()}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/mcp", func(ctx context.Context, input *sessionIdPath) (*mcpOutput, error) {

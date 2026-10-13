@@ -260,6 +260,10 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 			r.sendUI(tui.HistoryChangedMsg{Session: tui.RootSessionID})
 		}
 		return
+	case serverapi.EventSkillsChanged:
+		r.invalidatePalette()
+		r.sendUI(tui.CommandsChangedMsg{})
+		return
 	case serverapi.EventMCPStatus:
 		if ev.Mcp != nil {
 			r.invalidatePalette()

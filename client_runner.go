@@ -329,13 +329,20 @@ func installToolHeaders(hs map[string]serverapi.ToolHeader) {
 	tui.SetToolHeaders(hs)
 }
 
+// deferred reports the session still waits for a model, so nothing the session loads exists yet.
+func (r *ClientRunner) deferred() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.pendingCreate != nil
+}
+
 // cachedPalette fetches the palette once and serves it until an mcp_status or
 // skills change invalidates it.
 func (r *ClientRunner) cachedPalette() *serverapi.Palette {
 	r.mu.Lock()
-	p, deferred := r.palette, r.pendingCreate != nil
+	p := r.palette
 	r.mu.Unlock()
-	if deferred {
+	if r.deferred() {
 		// Skills, custom commands and MCP prompts load with the session; the built-ins need none.
 		return &serverapi.Palette{Commands: slashCommandInfos(nil, nil)}
 	}
@@ -1141,6 +1148,17 @@ func (r *ClientRunner) HookStatus() serverapi.HooksStatus {
 	return *status
 }
 
+func (r *ClientRunner) SkillsStatus() (serverapi.SkillsStatus, error) {
+	if r.deferred() {
+		return serverapi.SkillsStatus{}, errors.New("they load once a model is chosen")
+	}
+	status, err := r.conn.skillsStatus(r.ctx, r.currentSession())
+	if err != nil {
+		return serverapi.SkillsStatus{}, err
+	}
+	return *status, nil
+}
+
 func (r *ClientRunner) MCPServers() []serverapi.MCPServer {
 	servers, err := r.conn.mcpServers(r.ctx, r.currentSession())
 	if err != nil {
@@ -1163,30 +1181,6 @@ func (r *ClientRunner) MCPPromptCommands() []serverapi.SlashCommand {
 
 func (r *ClientRunner) ResolveMCPPrompt(ctx context.Context, name, args string) (string, error) {
 	return r.conn.mcpPrompt(ctx, r.currentSession(), name, args)
-}
-
-// --- Skills management ---
-
-func (r *ClientRunner) ReloadSkills(ctx context.Context) string {
-	output, err := r.conn.command(ctx, r.currentSession(), "skills", "reload")
-	if err != nil {
-		return err.Error()
-	}
-	r.invalidatePalette()
-	return output
-}
-
-func (r *ClientRunner) SetSkillDisabled(ctx context.Context, name string, disabled bool) string {
-	verb := "enable"
-	if disabled {
-		verb = "disable"
-	}
-	output, err := r.conn.command(ctx, r.currentSession(), "skills", verb+" "+name)
-	if err != nil {
-		return err.Error()
-	}
-	r.invalidatePalette()
-	return output
 }
 
 // --- Subagents ---

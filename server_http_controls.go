@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -294,6 +295,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
+		ls.announceSkillsChange(name, input.Body.Args)
 		ls.maybeEmitState()
 		return &commandOutput{Body: serverapi.CommandResponse{Output: output}}, nil
 	})
@@ -648,6 +650,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
+		ls.announceSkillsChange(name, input.Body.Args)
 		ls.maybeEmitState()
 		return &commandOutput{Body: serverapi.CommandResponse{Output: output}}, nil
 	})
@@ -738,6 +741,14 @@ func (ls *liveSession) compact(ctx context.Context, focus string) (string, bool,
 		ls.maybeEmitState()
 	}
 	return output, compacted, nil
+}
+
+// announceSkillsChange tells every window a /skills change may have moved its palette and skills list.
+func (ls *liveSession) announceSkillsChange(name, args string) {
+	verb, _, _ := strings.Cut(strings.TrimSpace(args), " ")
+	if name == "skills" && slices.Contains(skillsStateVerbs, verb) {
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventSkillsChanged})
+	}
 }
 
 // recordCommandOutput pairs the filing with the announcement, and only when the

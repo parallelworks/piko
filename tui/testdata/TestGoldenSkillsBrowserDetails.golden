@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+> add error handling to the config loader                                       
+                                                                                
+me:test/model                                                                   
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Skills › deploy
+
+  Usage:           /deploy <env>
+  Status:          on
+  Source:          project
+  Path:            /repo/.agents/skills/deploy
+  Allowed tools:   Bash(git status:*)
+  Dynamic shell:   declared
+  Trust:           needed before its shell and allowed tools run
+  ↓ 6 more
+
+  Disable
+  Trust
+
+  ↑/↓ move · ← back
+  me:test/model

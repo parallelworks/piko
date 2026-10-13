@@ -106,7 +106,9 @@ type stubAgent struct {
 	reduceMotion       bool
 	mouseClicks        bool
 
-	hookStatus HooksStatus // returned by HookStatus
+	hookStatus   HooksStatus  // returned by HookStatus
+	skillsStatus SkillsStatus // returned by SkillsStatus
+	skillsErr    error
 
 	// slashPrompts marks names HasSlashPrompt claims.
 	slashPrompts       map[string]string
@@ -116,7 +118,8 @@ type stubAgent struct {
 	slashWait          <-chan struct{}
 	slashStarted       chan<- struct{}
 	slashResult        string
-	compactRefuses     bool // CompactConversation returns its message with compacted=false
+	slashCalls         []string // captures HandleSlashCommand as "name args"
+	compactRefuses     bool     // CompactConversation returns its message with compacted=false
 	rewindCheckpoints  []RewindCheckpoint
 	reviewDenials      []ReviewDenial
 	approvedDenial     string
@@ -317,7 +320,8 @@ func (s *stubAgent) CompactConversation(ctx context.Context, args string) (strin
 	return result, err == nil && !s.compactRefuses, err
 }
 
-func (s *stubAgent) HandleSlashCommand(ctx context.Context, _, _ string) (string, error) {
+func (s *stubAgent) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
+	s.slashCalls = append(s.slashCalls, name+" "+args)
 	if s.slashStarted != nil {
 		s.slashStarted <- struct{}{}
 	}
@@ -429,7 +433,10 @@ func (s *stubAgent) SearchFiles(query string) []string {
 	return out
 }
 
-func (s *stubAgent) HookStatus() HooksStatus     { return s.hookStatus }
+func (s *stubAgent) HookStatus() HooksStatus { return s.hookStatus }
+func (s *stubAgent) SkillsStatus() (SkillsStatus, error) {
+	return s.skillsStatus, s.skillsErr
+}
 func (s *stubAgent) MCPServers() []MCPServerInfo { return s.mcpServers }
 func (s *stubAgent) ReconnectMCPServer(_ context.Context, name string) {
 	s.reconnected = append(s.reconnected, name)

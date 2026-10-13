@@ -773,6 +773,42 @@ func TestHandleSkillsListsSourceAndManagesTrust(t *testing.T) {
 	}
 }
 
+// A project skill or command that runs shell needs trust until /skills trust saves it; a personal one has it already.
+func TestSkillsStatusTracksTrust(t *testing.T) {
+	setTestHome(t)
+	workspace := t.TempDir()
+	writeSkill(t, filepath.Join(workspace, ".agents", "skills"), "deploy", "---\ndescription: Deploy.\n---\nStatus: !`git status`")
+	cmdPath := filepath.Join(workspace, ".agents", "commands", "setup.md")
+	agent := NewAgent(AgentConfig{
+		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
+		Skills: loadSkills(workspace),
+		CustomCommands: map[string]CustomCommand{
+			"setup": {Name: "setup", Body: "Run !`ls`", Path: cmdPath, Source: SkillSourceProject, ContentHash: "abc"},
+			"mine":  {Name: "mine", Body: "Run !`pwd`", Source: SkillSourceUser},
+		},
+	})
+	trust := func() map[string]serverapi.SkillTrust {
+		got := map[string]serverapi.SkillTrust{}
+		for _, s := range agent.SkillsStatus().Skills {
+			if s.Name == "deploy" || s.Command {
+				got[s.Name] = s.Trust
+			}
+		}
+		return got
+	}
+	if got := trust(); got["deploy"] != serverapi.SkillTrustRequired || got["setup"] != serverapi.SkillTrustRequired || got["mine"] != serverapi.SkillTrustImplicit {
+		t.Fatalf("before trusting: %v", got)
+	}
+	for _, name := range []string{"deploy", "setup"} {
+		if out, _ := handleSkills(t.Context(), agent, "trust "+name); !strings.Contains(out, "Trusted") {
+			t.Fatalf("trust %s: %q", name, out)
+		}
+	}
+	if got := trust(); got["deploy"] != serverapi.SkillTrustSaved || got["setup"] != serverapi.SkillTrustSaved {
+		t.Fatalf("after trusting: %v", got)
+	}
+}
+
 // /skills reload re-discovers from disk: new skills appear in the map, tool
 // enum, and system prompt; removed skills disappear.
 func TestHandleSkillsReload(t *testing.T) {

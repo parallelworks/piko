@@ -168,6 +168,7 @@ type AgentRunner interface {
 
 	HooksService
 	MCPService
+	SkillsService
 	// MCPPromptCommands returns palette entries for connected servers' prompts.
 	MCPPromptCommands() []SlashCommandInfo
 	// ResolveMCPPrompt renders the MCP prompt behind /mcp__<server>__<prompt>
@@ -313,6 +314,12 @@ type SessionService interface {
 // HooksService is the part of AgentRunner the /hooks browser reads.
 type HooksService interface {
 	HookStatus() HooksStatus
+}
+
+// SkillsService is the part of AgentRunner the /skills browser drives; its changes run as /skills subcommands.
+type SkillsService interface {
+	SkillsStatus() (SkillsStatus, error)
+	HandleSlashCommand(ctx context.Context, name, args string) (string, error)
 }
 
 // /plan's answer leaves one of five things for the window to do, crossing from

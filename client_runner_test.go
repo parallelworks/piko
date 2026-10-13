@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -412,6 +413,59 @@ func TestClientRunnerCarriesHookTrustAndMCPParameters(t *testing.T) {
 	servers := runner.MCPServers()
 	if len(servers) != 1 || len(servers[0].Tools) != 1 || servers[0].Tools[0].Parameters != `{"type":"object"}` {
 		t.Errorf("servers = %+v, want docs with its tool's schema", servers)
+	}
+}
+
+// /skills reaches the TUI as the daemon reports it, every fact intact.
+func TestClientRunnerCarriesSkillsStatus(t *testing.T) {
+	rig := newClientTestRig(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	skills := filepath.Join(home, ".agents", "skills")
+	writeSkill(t, skills, "deploy", "---\ndescription: Deploy the app.\nargument-hint: <env>\nallowed-tools: Bash(git status:*)\n---\nStatus: !`git status`")
+	writeSkill(t, skills, "broken", "---\nname: [unterminated\n---\nbody")
+	writeUserCommand(t, "setup", "Run !`ls`")
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+
+	got, err := runner.SkillsStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := rig.server.get(id).agent.SkillsStatus()
+	deploy := slices.IndexFunc(got.Skills, func(s serverapi.SkillInfo) bool { return s.Name == "deploy" })
+	setup := slices.IndexFunc(got.Skills, func(s serverapi.SkillInfo) bool { return s.Name == "setup" && s.Command })
+	if deploy < 0 || setup < 0 || len(got.Problems) == 0 || got.Skills[deploy].Trust != serverapi.SkillTrustImplicit {
+		t.Fatalf("the fixture is missing from the status: %+v", got)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the TUI got\n%+v\nthe daemon has\n%+v", got, want)
+	}
+}
+
+// Every window on the session hears of a /skills change from the daemon, the one that made it too.
+func TestSkillsChangeReachesEveryWindow(t *testing.T) {
+	rig := newClientTestRig(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSkill(t, filepath.Join(home, ".agents", "skills"), "deploy", "---\ndescription: Deploy the app.\n---\nbody")
+	id := rig.newSession(t)
+	typist, watcher := rig.runner(t, id), rig.runner(t, id)
+	if !paletteLists(typist, "deploy") || !paletteLists(watcher, "deploy") {
+		t.Fatal("the skill is missing from the palette before it is disabled")
+	}
+	if _, err := typist.HandleSlashCommand(t.Context(), "skills", "disable deploy"); err != nil {
+		t.Fatal(err)
+	}
+	for name, runner := range map[string]*ClientRunner{"the window that disabled it": typist, "another window": watcher} {
+		awaitUI[tui.CommandsChangedMsg](t, runner)
+		if paletteLists(runner, "deploy") {
+			t.Errorf("%s still lists the disabled skill", name)
+		}
 	}
 }
 
@@ -1559,6 +1613,20 @@ func TestDeferredLaunchPaletteFillsInWithItsSession(t *testing.T) {
 	}
 	if !paletteLists(runner, "deploy") {
 		t.Fatalf("the palette lacks the user's command once the session exists: %v", runner.PaletteCommands())
+	}
+}
+
+// Before a model is chosen there is no session to load skills, which /skills says rather than listing none.
+func TestDeferredLaunchSkillsWaitForAModel(t *testing.T) {
+	rig := newClientTestRig(t)
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
+	t.Cleanup(runner.Close)
+	if _, err := runner.SkillsStatus(); err == nil || !strings.Contains(err.Error(), "model is chosen") {
+		t.Fatalf("before the session exists, skills fail with %v, want a word on choosing a model", err)
+	}
+	runner.SetModel("o:p/m")
+	if _, err := runner.SkillsStatus(); err != nil {
+		t.Fatalf("skills still fail once the session exists: %v", err)
 	}
 }
 

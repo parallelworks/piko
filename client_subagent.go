@@ -205,13 +205,12 @@ func (c *childRunner) ReconnectMCPServer(ctx context.Context, name string) {
 func (c *childRunner) SetMCPServerEnabled(ctx context.Context, name string, enabled bool) {
 	c.root.SetMCPServerEnabled(ctx, name, enabled)
 }
+func (c *childRunner) SkillsStatus() (serverapi.SkillsStatus, error) {
+	return c.root.SkillsStatus()
+}
 func (c *childRunner) MCPPromptCommands() []serverapi.SlashCommand { return c.root.MCPPromptCommands() }
 func (c *childRunner) ResolveMCPPrompt(ctx context.Context, name, args string) (string, error) {
 	return c.root.ResolveMCPPrompt(ctx, name, args)
-}
-func (c *childRunner) ReloadSkills(ctx context.Context) string { return c.root.ReloadSkills(ctx) }
-func (c *childRunner) SetSkillDisabled(ctx context.Context, name string, disabled bool) string {
-	return c.root.SetSkillDisabled(ctx, name, disabled)
 }
 func (c *childRunner) Subagent(id string) tui.AgentRunner { return c.root.Subagent(id) }
 func (c *childRunner) Subagents() []serverapi.Subagent    { return c.root.Subagents() }

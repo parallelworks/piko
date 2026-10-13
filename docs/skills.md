@@ -367,10 +367,14 @@ trusted; commands in the workspace (`<workspace>/.agents/commands/`) are
 repository-controlled, so their `allowed-tools` and dynamic shell stay disabled until you
 run `/skills trust <name>` on them.
 
-Use `/skills` to see every skill's source scope and exact location, trust state,
-invocation modes, description, declared `allowed-tools`, dynamic-shell use, and exact
-lower-precedence collision locations, plus any custom commands whose `allowed-tools` or
-dynamic shell are trust-gated:
+`/skills` opens a browser listing every skill, plus any custom commands whose
+`allowed-tools` or dynamic shell are trust-gated. Each row shows whether the skill is on,
+who can run it, its source, its trust state and roughly what its catalog entry costs the
+model's context. Enter or space turns the selected skill on or off, typing or `/` searches, and `t`
+sorts by that cost. → opens the skill's details: its exact location, description,
+declared `allowed-tools`, dynamic-shell use, lower-precedence collision locations and
+problems, with Enable/Disable and Trust/Untrust. The changes are also commands, which
+clients without the browser print or run directly:
 
 ```text
 /skills
@@ -517,9 +521,10 @@ one mid-session, run `/skills reload` to re-scan (this also refreshes the palett
 only when that workspace was approved at launch; if you add the first repository
 definition to an unapproved session, restart `pw code` to review the workspace prompt.
 Edits invalidate the saved approval for the next launch, while the current approved
-session can reload them. `/skills` lists discovery
+session can reload them. `/skills` shows discovery
 problems — unreadable files, oversized `SKILL.md`s, invalid names, `name`/directory
-mismatches, and malformed YAML — under "Skill problems".
+mismatches, and malformed YAML — under its list, or in the details of the skill they
+belong to. Clients without the browser print them under "Skill problems".
 
 | Symptom | Likely cause |
 | --- | --- |
@@ -528,7 +533,7 @@ mismatches, and malformed YAML — under "Skill problems".
 | Skill not loaded at all | No `SKILL.md`, wrong skills directory, a non-portable directory name, or a frontmatter `name` that conflicts with the directory. Run `/skills` for diagnostics. |
 | Edited skill behaves stale | Skills load at startup; run `/skills reload`. |
 | Tool still prompts after invoking | The project skill is not trusted, the pattern is absent/unscoped, or its turn-scoped grant has already expired. Run `/skills` and `/permissions` to inspect both states. |
-| Skill is listed under "Skill problems" | Fix the exact YAML, required-field, type, size, name, symlink, or unsupported-field diagnostic shown there, then run `/skills reload`. |
+| `/skills` shows a skill problem | Fix the exact YAML, required-field, type, size, name, symlink, or unsupported-field diagnostic shown there, then run `/skills reload`. |
 | `` !`cmd` `` shows up literally / as a policy notice | The `` ! `` isn't at a line start or after whitespace, or `disableSkillShellExecution` is set. |
 | `` !`cmd` `` replaced with a "skipped" notice | The project skill is untrusted, the command is not covered by `allowed-tools`, it requires normal destructive/path confirmation, or the mode forbids shell. |
 | `$0` / `$1` grabs the wrong argument | Indices are 0-based (`$0` is the first argument); a quoted `"a b"` counts as one argument. |

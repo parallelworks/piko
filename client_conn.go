@@ -398,6 +398,14 @@ func (c *daemonConn) hooksStatus(ctx context.Context, id string) (*serverapi.Hoo
 	return &out, nil
 }
 
+func (c *daemonConn) skillsStatus(ctx context.Context, id string) (*serverapi.SkillsStatus, error) {
+	var out serverapi.SkillsStatus
+	if err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/skills", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *daemonConn) mcpServers(ctx context.Context, id string) ([]serverapi.MCPServer, error) {
 	var out []serverapi.MCPServer
 	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/mcp", nil, &out)
