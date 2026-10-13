@@ -246,6 +246,13 @@ func (h *surfaceHost) remove(id string) {
 
 func (h surfaceHost) isOpen(s surface) bool { return slices.Contains(h.stack, s) }
 
+func (h surfaceHost) opened(id string) bool {
+	return slices.ContainsFunc(h.stack, func(s surface) bool {
+		i, ok := s.(identified)
+		return ok && i.id() == id
+	})
+}
+
 // close removes s and reports whether it was open, so a result for a closed surface is dropped.
 func (h *surfaceHost) close(s surface) bool {
 	if !h.isOpen(s) {

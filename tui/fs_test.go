@@ -59,6 +59,27 @@ func TestFSViewWindowTitleNamesTheSession(t *testing.T) {
 	}
 }
 
+func TestFSViewWindowTitleNamesTheAgentsList(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", sessionLabel: "Session lease takeover"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 100, 30)
+	steps := []struct {
+		key  tea.KeyPressMsg
+		want string
+	}{
+		{tea.KeyPressMsg{Code: tea.KeyLeft}, "pw agents"},
+		{tea.KeyPressMsg{Code: 'o', Text: "o"}, "pw agents"},
+		{tea.KeyPressMsg{Code: tea.KeyEscape}, "pw agents"},
+		{tea.KeyPressMsg{Code: tea.KeyEscape}, "Session lease takeover"},
+	}
+	for i, s := range steps {
+		updated, _ := m.Update(s.key)
+		m = updated.(FSModel)
+		if got := m.View().WindowTitle; got != s.want {
+			t.Fatalf("step %d: window title = %q, want %q", i, got, s.want)
+		}
+	}
+}
+
 // The title goes into an OSC string the ansi helper does not escape, so a BEL
 // or ESC in the label would end the sequence and spill into the terminal.
 func TestFSViewWindowTitleStripsControlCharacters(t *testing.T) {

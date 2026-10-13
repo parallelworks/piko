@@ -54,6 +54,10 @@ func (m FSModel) View() tea.View {
 
 // windowTitle: a tab is too narrow for both, so a session label replaces the name.
 func (m FSModel) windowTitle() string {
+	// The resume picker and snapshots the agents list stacks over itself still belong to it.
+	if m.host.opened("agents") {
+		return "pw agents"
+	}
 	// SetWindowTitle does not escape, so a control byte would end the OSC early and leak the rest.
 	if label := sanitizeLabel(m.agent.SessionLabel()); label != "" {
 		return label
