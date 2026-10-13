@@ -303,7 +303,7 @@ func (p *eventPump) routeTurnEvent(ev serverapi.StreamEvent) {
 	if ev.TurnId == "" {
 		// Out-of-band traffic from detached children.
 		switch ev.Type {
-		case "subagent_start", "subagent_action", "subagent_end", "subagent_delivered", "subagent_user_note":
+		case "subagent_start", "subagent_action", "subagent_end", "subagent_delivered", "subagent_user_note", "subagent_decision":
 			// Session and Chain stay zero, so an out-of-band event applies whatever turn is open.
 			r.sendUI(subagentEventFromWire(ev))
 		case "notice", "warning":
@@ -575,5 +575,6 @@ func subagentEventFromWire(ev serverapi.StreamEvent) tui.SubagentEventMsg {
 		AgentType:   ev.AgentType,
 		Interim:     ev.Interim,
 		NoteID:      ev.NoteId,
+		Decision:    ev.Decision,
 	}
 }

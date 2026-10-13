@@ -108,8 +108,10 @@ type SubagentEventMsg struct {
 	Interim     bool   // a subagent_delivered event carries a mid-task message, not a completion
 	AgentType   string // custom agent type the child runs as; empty for plain Task children
 	NoteID      string // on subagent_user_note: the id the child's Steer gave the message
-	Session     string // parent session whose channel carried a chained event
-	Chain       bool
+	// Decision is on subagent_decision: who answered one of the child's approvals, or a review of one starting.
+	Decision *serverapi.ToolDecision
+	Session  string // parent session whose channel carried a chained event
+	Chain    bool
 }
 
 // usernameLoadedMsg delivers the authenticated username once resolved, so

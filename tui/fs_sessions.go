@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // agentSession is the root agent or a subagent, the sole owner of its transcript and turn state.
@@ -18,8 +20,9 @@ type agentSession struct {
 	streaming *assistantItem
 	thinking  *thinkingItem
 	lastTool  *toolItem
-	// reviewing holds the tool calls the automatic reviewer is judging.
+	// reviewing holds the tool calls the automatic reviewer is judging, and decided those it has finished.
 	reviewing map[string]bool
+	decided   map[string]bool
 	collapse  collapseChoices // the user's expand/collapse choices, by tool-call ordinal
 
 	events        <-chan any
@@ -348,6 +351,28 @@ func (m *FSModel) applySubagentEvent(msg SubagentEventMsg) {
 		m.applySubagentDelivered(msg.ID, msg.Description, msg.Summary, msg.Action, msg.Interim)
 	case "subagent_user_note":
 		m.applySubagentUserNote(msg.ID, msg.Action, msg.NoteID)
+	case "subagent_decision":
+		if msg.Decision != nil {
+			m.applySubagentDecision(msg.ID, *msg.Decision)
+		}
+	}
+}
+
+// applySubagentDecision shows a delegated task's running reviews on its activity line and its block's, and the verdict in its transcript.
+func (m *FSModel) applySubagentDecision(id string, d serverapi.ToolDecision) {
+	s := m.sessionByID[id]
+	if s == nil {
+		return
+	}
+	m.applyDecision(s, d)
+	if d.Status != serverapi.DecisionReviewing && d.Status != serverapi.DecisionAborted {
+		s.dirty = true
+	}
+	if block := m.subBlocks[id]; block != nil && block.reviewing != len(s.reviewing) {
+		block.reviewing = len(s.reviewing)
+		if m.activeID() == rootSessionID && !m.repaintItem(block) {
+			m.rebuild()
+		}
 	}
 }
 
@@ -471,6 +496,8 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 		desc = child.name
 		color = child.color
 		background = child.background
+		// A review the task's end cut short sends no verdict.
+		child.reviewing = nil
 		if !child.started.IsZero() {
 			elapsed = time.Since(child.started)
 		}
@@ -512,6 +539,7 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 	}
 	block.summary = summary
 	block.done = true
+	block.reviewing = 0
 	block.isError = isError
 	// Collapse is left alone: forcing it could only undo a deliberate expansion.
 	if m.activeID() == rootSessionID {
@@ -658,6 +686,7 @@ func (m *FSModel) markSubagentsInterrupted(includeBackground bool) {
 		// Detached background children survive a root interrupt but not a stop-all.
 		if s.id != rootSessionID && s.taskRunning && (includeBackground || !s.background) {
 			s.taskRunning = false
+			s.reviewing = nil
 			s.activity = "interrupted"
 			m.markSubagentBlockInterrupted(s)
 		}
@@ -682,6 +711,7 @@ func (m *FSModel) markSubagentBlockInterrupted(s *agentSession) {
 		return
 	}
 	block.done = true
+	block.reviewing = 0
 	block.isError = true
 	block.summary = "interrupted"
 }

@@ -569,6 +569,8 @@ func agentEventMsg(evt any, session string) tea.Msg {
 			return SubagentEventMsg{Type: "subagent_end", ID: e.GetID(), Summary: e.GetResult(), IsError: e.GetIsError(), Session: session, Chain: true}
 		case "subagent_user_note":
 			return SubagentEventMsg{Type: "subagent_user_note", ID: e.GetID(), Action: e.GetContent(), NoteID: e.GetNoteID(), Session: session, Chain: true}
+		case "subagent_decision":
+			return SubagentEventMsg{Type: "subagent_decision", ID: e.GetID(), Decision: e.GetDecision(), Session: session, Chain: true}
 		case "subagent_delivered":
 			return SubagentEventMsg{Type: "subagent_delivered", ID: e.GetID(), Description: e.GetName(), Summary: e.GetResult(), Action: e.GetContent(), Interim: e.GetInterim(), Session: session, Chain: true}
 		}

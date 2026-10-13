@@ -461,6 +461,7 @@ type subagentItem struct {
 	agentType    string // custom agent type; the block title when set
 	actions      []string
 	latestAction string
+	reviewing    int // the task's running reviews, which show after its actions until their verdicts land
 	summary      string
 	spinnerFrame string
 	done         bool
@@ -519,14 +520,17 @@ func (s *subagentItem) render(width int) []string {
 		}
 		for i, a := range s.actions {
 			marker := ""
-			if !s.done && i == len(s.actions)-1 {
+			if !s.done && s.reviewing == 0 && i == len(s.actions)-1 {
 				marker = s.spinner() + " "
 			}
 			out = append(out, prefixAt(i)+marker+toolResultStyle.Render(a))
 		}
-		if s.done {
+		switch {
+		case s.done:
 			out = append(out, prefixAt(len(s.actions))+s.doneStyle().Render(s.completionLabel()+" ("+s.summary+")"))
-		} else if len(s.actions) == 0 {
+		case s.reviewing > 0:
+			out = append(out, prefixAt(len(s.actions))+s.spinner()+" "+toolResultStyle.Render(reviewingWord(s.reviewing)))
+		case len(s.actions) == 0:
 			out = append(out, gutter+s.spinner()+" "+toolResultStyle.Render("working"))
 		}
 		return out
@@ -536,6 +540,9 @@ func (s *subagentItem) render(width int) []string {
 		return []string{header, gutter + s.doneStyle().Render(s.completionLabel()+" ("+s.summary+")")}
 	}
 	action := s.latestAction
+	if s.reviewing > 0 {
+		action = reviewingWord(s.reviewing)
+	}
 	if action == "" {
 		action = "working"
 	}

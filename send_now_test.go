@@ -54,7 +54,7 @@ func sendNowDuring(t *testing.T, agent *Agent, started, note string) {
 		_, err := os.Stat(started)
 		return err == nil
 	})
-	agent.queueUserNote(note)
+	agent.queueNote(note)
 	agent.SendNow()
 	select {
 	case err := <-done:
@@ -192,7 +192,7 @@ func TestSendNowCutsAReplyBeingWritten(t *testing.T) {
 		t.Fatal("the reply never started")
 	}
 
-	agent.queueUserNote("skip the slow tests")
+	agent.queueNote("skip the slow tests")
 	agent.SendNow()
 
 	select {
@@ -240,7 +240,7 @@ func TestSendNowTakenBackBeforeTheModelHasItAsksAgain(t *testing.T) {
 		// Runs on the turn's goroutine, so the take-back lands after the cut and before the hand-over.
 		if !pressed {
 			pressed = true
-			id := agent.queueUserNote("skip the slow tests")
+			id := agent.queueNote("skip the slow tests").id
 			agent.SendNow()
 			agent.withdrawUserNotes([]string{id})
 		}
@@ -285,7 +285,7 @@ func TestSendNowThenAStopEndsTheTurnInterrupted(t *testing.T) {
 	// The step-limit notice runs on the turn's goroutine between requests, where no reply or call is there to cut.
 	agent.onNotice = func(notice string) {
 		if strings.Contains(notice, "step limit") {
-			agent.queueUserNote("skip the slow tests")
+			agent.queueNote("skip the slow tests")
 			agent.SendNow()
 			stop()
 		}
@@ -322,7 +322,7 @@ func TestSendNowWaitsForTheCallThenSkipsTheRestOfTheBatch(t *testing.T) {
 	var agent *Agent
 	agent = dispatchTestAgent(t, ToolRegistryConfig{
 		ExtraTools: []ToolImpl{sendNowTool{press: func() {
-			agent.queueUserNote("stop there")
+			agent.queueNote("stop there")
 			agent.SendNow()
 		}}, echoTool{}},
 		SpawnSubagent: func(context.Context, SubagentRequest) (string, bool, error) {
@@ -367,7 +367,7 @@ func TestSendNowReachesARunningTask(t *testing.T) {
 	})
 	go func() {
 		<-spawned
-		agent.queueUserNote("check the logs too")
+		agent.queueNote("check the logs too")
 		agent.SendNow()
 	}()
 
@@ -452,7 +452,7 @@ func TestSendNowDetachesACallThatCanFinishLater(t *testing.T) {
 			}
 			go func() {
 				<-slow.started
-				agent.queueUserNote("one more thing")
+				agent.queueNote("one more thing")
 				agent.SendNow()
 				if !tc.detached {
 					close(slow.release)
@@ -507,7 +507,7 @@ func TestSendNowDetachedCallThatPanicsReportsIt(t *testing.T) {
 	})
 	go func() {
 		<-tool.started
-		agent.queueUserNote("one more thing")
+		agent.queueNote("one more thing")
 		agent.SendNow()
 	}()
 
@@ -560,7 +560,7 @@ func TestSendNowStopsACallThatHasNotStarted(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var agent *Agent
 			pressSendNow := func() {
-				agent.queueUserNote("wait")
+				agent.queueNote("wait")
 				agent.SendNow()
 			}
 			agent = dispatchTestAgent(t, ToolRegistryConfig{
@@ -633,7 +633,7 @@ func TestSendNowHoldsUntilItsMessageIsRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			setTestHome(t)
 			agent := NewAgent(AgentConfig{Model: "m", Workspace: t.TempDir()})
-			agent.queueUserNote("one")
+			agent.queueNote("one")
 			agent.SendNow()
 
 			tc.then(agent)

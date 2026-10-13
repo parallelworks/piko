@@ -558,12 +558,16 @@ func (m FSModel) switcherSessionRow(i int, caret string) string {
 	if s.agentType != "" {
 		row += dimStyle.Render(" · " + sanitizeLabel(s.agentType))
 	}
-	if s.activity != "" {
+	activity := s.activity
+	if n := len(s.reviewing); n > 0 {
+		activity = reviewingWord(n)
+	}
+	if activity != "" {
 		activityStyle := dimStyle
 		if s.failed {
 			activityStyle = errorStyle
 		}
-		row += activityStyle.Render("  " + textutil.Clip(sanitizeLabel(s.activity), 60))
+		row += activityStyle.Render("  " + textutil.Clip(sanitizeLabel(activity), 60))
 	}
 	return row
 }

@@ -1345,24 +1345,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil || s.events == nil {
 			return m, nil
 		}
-		d := msg.Decision
-		if d.Status == serverapi.DecisionReviewing {
-			if s.reviewing == nil {
-				s.reviewing = map[string]bool{}
-			}
-			s.reviewing[d.CallId] = true
-			return m, readNextAgentEvent(s.events, msg.Session)
-		}
-		delete(s.reviewing, d.CallId)
-		// The window that answered a person's prompt already says so, naming the agent it was for.
-		if d.By == serverapi.DecisionByUser {
-			return m, readNextAgentEvent(s.events, msg.Session)
-		}
-		// Not local: the session's history records the verdict, so a reseed draws it under its call instead.
-		s.items = append(s.items, &noticeItem{text: decisionLabel(d, false), style: plainStyle})
-		if m.isActive(msg.Session) {
-			m.rebuild()
-		}
+		m.applyDecision(s, msg.Decision)
 		return m, readNextAgentEvent(s.events, msg.Session)
 
 	case askAnsweredMsg:

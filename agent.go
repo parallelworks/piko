@@ -3785,7 +3785,7 @@ func (a *Agent) providerUsageTarget(ctx context.Context) (providerUsageTarget, b
 }
 
 type AgentStreamEvent struct {
-	Type       string // "chunk", "reasoning", "notice", "warning", "tool_start", "tool_end", "done", "error", "subagent_start", "subagent_action", "subagent_end", "subagent_user_note"
+	Type       string // "chunk", "reasoning", "notice", "warning", "tool_start", "tool_end", "decision", "done", "error", "subagent_start", "subagent_action", "subagent_end", "subagent_user_note", "subagent_decision"
 	Content    string
 	Name       string
 	Args       string
@@ -3802,7 +3802,7 @@ type AgentStreamEvent struct {
 	Blocked    string // on "done": the reason a UserPromptSubmit/Expansion hook rejected the prompt
 	// Interrupted marks the "error" ending a turn whose context was cancelled.
 	Interrupted bool
-	Decision    *serverapi.ToolDecision // on "decision": who answered an approval, or a review starting
+	Decision    *serverapi.ToolDecision // on "decision" and "subagent_decision": who answered an approval, or a review starting
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -3933,12 +3933,8 @@ func (n userNote) message() parallelworks.ChatMessage {
 	return m
 }
 
-// queueUserNote holds direction sent to this agent mid-turn until the next
+// queueNote holds direction sent to this agent mid-turn until the next
 // clean model-call boundary; undelivered notes lead off the agent's next turn.
-func (a *Agent) queueUserNote(text string) string {
-	return a.queueNote(text).id
-}
-
 func (a *Agent) queueNote(text string) userNote {
 	note := userNote{text: text}
 	if a.parentRoot == nil {

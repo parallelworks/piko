@@ -65,7 +65,7 @@ func (a *Agent) recordDecision(ctx context.Context, dec serverapi.ToolDecision) 
 	if dec.By == serverapi.DecisionByUser {
 		dec.Username = a.Username()
 	}
-	if dec.Status != serverapi.DecisionReviewing {
+	if dec.Status != serverapi.DecisionReviewing && dec.Status != serverapi.DecisionAborted {
 		a.decisions.set(dec)
 		if a.sessionId != "" {
 			a.ensureSessionHeader()
@@ -74,6 +74,11 @@ func (a *Agent) recordDecision(ctx context.Context, dec serverapi.ToolDecision) 
 	}
 	if send := a.decisionSink.Load(); send != nil {
 		(*send)(dec)
+		return
+	}
+	// A delegated task's turn has no stream of its own; the main session carries its events, as it does the task's progress.
+	if a.parentRoot != nil {
+		a.parentRoot.emitSubagent(AgentStreamEvent{Type: "subagent_decision", ID: a.taskId, Decision: &dec})
 	}
 }
 

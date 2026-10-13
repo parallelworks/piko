@@ -1799,7 +1799,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Type: m.Type, Id: m.ID, Name: m.Description, Content: m.Action,
 			Result: m.Summary, IsError: m.IsError, Background: m.Background,
 			Color: m.Color, AgentType: m.AgentType, Interim: m.Interim, TurnId: turnId,
-			NoteId: m.NoteID,
+			NoteId: m.NoteID, Decision: m.Decision,
 		})
 	case subagentWorkQueuedMsg:
 		ls.scheduleAutoWake()

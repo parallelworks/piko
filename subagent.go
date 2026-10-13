@@ -1734,6 +1734,7 @@ func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 			Interim:     ev.Interim,
 			AgentType:   ev.AgentType,
 			NoteID:      ev.NoteID,
+			Decision:    ev.Decision,
 		})
 	}
 }
@@ -1750,6 +1751,7 @@ type subagentEventMsg struct {
 	Interim     bool
 	AgentType   string
 	NoteID      string
+	Decision    *serverapi.ToolDecision
 }
 
 // hasSubagentEventSurface reports whether a streaming turn or the daemon would take an event this agent emits.

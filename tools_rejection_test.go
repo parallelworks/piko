@@ -87,7 +87,7 @@ func TestBareRejectionStopsTheTurn(t *testing.T) {
 			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) (bool, string) {
 				prompts.Add(1)
 				if tc.note != "" {
-					agent.queueUserNote(tc.note)
+					agent.queueNote(tc.note)
 				}
 				return false, tc.feedback
 			}, nil, nil)
