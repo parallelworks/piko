@@ -137,10 +137,11 @@ func TestForkCopiesSubagentTranscripts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	forkId, err := forkSavedSession(id)
+	fork, err := forkSavedSession(id, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	forkId := fork.Id
 	if got := ListSubagentSessionIds(forkId); len(got) != 1 || got[0] != "task-1" {
 		t.Fatalf("fork's subagent task ids = %v, want [task-1]", got)
 	}
@@ -178,6 +179,20 @@ func TestForkCopiesSubagentTranscripts(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestForkNameClipsThePrompt(t *testing.T) {
+	cases := []struct{ title, prompt, want string }{
+		{"Parser refactor", "write the changelog", "Parser refactor ⑂ write the changelog"},
+		{"", "write the changelog", "⑂ write the changelog"},
+		{"Parser refactor", "write\nthe   changelog", "Parser refactor ⑂ write the changelog"},
+		{"", strings.Repeat("a", 70), "⑂ " + strings.Repeat("a", 57) + "..."},
+	}
+	for _, c := range cases {
+		if got := forkName(c.title, c.prompt); got != c.want {
+			t.Errorf("forkName(%q, %q) = %q, want %q", c.title, c.prompt, got, c.want)
+		}
 	}
 }
 
@@ -1283,6 +1298,25 @@ func TestRenameLiveSessionUpdatesHostedAgent(t *testing.T) {
 	}
 	if session.Name != "labeled" {
 		t.Fatalf("session name after the next turn's header write = %q, want %q", session.Name, "labeled")
+	}
+}
+
+// A turn writes the transcript message by message, so a copy taken mid-turn would be torn.
+func TestServerForkRefusesASessionMidTurn(t *testing.T) {
+	prev := quietWindowWait
+	quietWindowWait = 50 * time.Millisecond
+	t.Cleanup(func() { quietWindowWait = prev })
+	s, srv := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls.mu.Lock()
+	ls.turnActive = true
+	ls.mu.Unlock()
+
+	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+ls.currentId()+"/fork", nil); status != http.StatusConflict {
+		t.Fatalf("fork mid-turn: status %d, body %s; want 409", status, body)
 	}
 }
 

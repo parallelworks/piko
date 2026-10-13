@@ -117,7 +117,7 @@ type SubagentRequest struct {
 	Model       string // per-invocation model; wins over the type's model and the session's
 	Background  bool   // detach from the calling turn; result queues for the next request
 	Resume      bool   // ID names an existing child; run a follow-up turn on its retained context
-	FromUser    bool   // Prompt is the user's own words (/fork), not the main model's
+	FromUser    bool   // Prompt is the user's own words (/subtask), not the main model's
 
 	// forkHistory seeds a fork with the conversation as it stood at the call,
 	// snapshotted by runSubagent before a detached spawn waits for a slot.
@@ -140,7 +140,7 @@ const (
 var mainAuthoredMarkers = []string{taskFromMainMarker, followUpFromMainMarker, directionFromMainMarker}
 
 // mainAuthoredPrompt labels a prompt composed by the main session's model;
-// prompts the user typed themselves (/fork) pass through unmarked.
+// prompts the user typed themselves (/subtask) pass through unmarked.
 func mainAuthoredPrompt(marker string, req SubagentRequest) string {
 	if req.FromUser {
 		return req.Prompt

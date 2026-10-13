@@ -1108,6 +1108,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		Banner:        bannerStr,
 		Workspace:     spec.workspace,
 		IsPlanFile:    permissions.IsPlanFile,
+		ResumeCommand: spec.resumeCommand,
 	}
 	if mainAgentDef != nil {
 		cfg.InitialPrompt = mainAgentDef.InitialPrompt

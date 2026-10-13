@@ -30,10 +30,11 @@ type FSModel struct {
 	// catalog is the last fetched model list, which the model pickers open on; emptied on re-auth.
 	catalog *modelCatalog
 
-	ctx        context.Context
-	banner     string
-	workspace  string
-	isPlanFile func(string) bool
+	ctx           context.Context
+	banner        string
+	workspace     string
+	isPlanFile    func(string) bool
+	resumeCommand func(id string) string
 
 	host surfaceHost
 
@@ -192,6 +193,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		hiddenSessions:   map[string]bool{},
 		openAgents:       openAgentsBinding(cfg.Agent.AgentsKeymap()),
 		sessionWorkspace: cfg.Workspace,
+		resumeCommand:    cfg.ResumeCommand,
 	}
 	root := &agentSession{id: rootSessionID, name: "main", agent: cfg.Agent}
 	m.sessions = []*agentSession{root}
@@ -1046,6 +1048,17 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.quitting = true
 		m.exitStoppedTurn = msg.main
 		return m, tea.Quit
+
+	case forkedMsg:
+		if !m.host.close(msg.from) {
+			return m, nil
+		}
+		if msg.err != nil {
+			return m.update(noticeMsg{text: "Error: " + msg.err.Error(), style: errorStyle})
+		}
+		notice := msg.res.Output + "\nOpen it: " + m.resumeCommand(msg.res.Id)
+		m.agent.RecordCommandOutput("fork", msg.prompt, notice)
+		return m.update(noticeMsg{text: notice, style: lipgloss.NewStyle()})
 
 	case skillsCommandResultMsg:
 		if !m.host.close(msg.from) {
@@ -2531,6 +2544,8 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m.handleAuthCommand(cmdArgs)
 		case "remote-control":
 			return m.handleRemoteCommand(cmdArgs)
+		case "fork":
+			return m.fork(cmdArgs)
 		case "goal":
 			return m.handleGoalCommand(cmdArgs)
 		case "plan":

@@ -115,6 +115,9 @@ type stubAgent struct {
 	resolvedSkills     []string
 	slashValidationErr error
 	paletteCommands    []SlashCommandInfo // returned by PaletteCommands
+	forks              []string           // captures ForkSession prompts
+	forkResult         ForkResult         // returned by ForkSession
+	forkErr            error              // returned by ForkSession
 	slashWait          <-chan struct{}
 	slashStarted       chan<- struct{}
 	slashResult        string
@@ -392,6 +395,10 @@ func (s *stubAgent) CanResumeSession(string) error { return s.canResumeErr }
 func (s *stubAgent) QueueMessage(text string) error {
 	s.handedOff = append(s.handedOff, text)
 	return nil
+}
+func (s *stubAgent) ForkSession(prompt string) (ForkResult, error) {
+	s.forks = append(s.forks, prompt)
+	return s.forkResult, s.forkErr
 }
 func (s *stubAgent) SessionLabel() string                         { return s.sessionLabel }
 func (s *stubAgent) RenameSavedSession(string, string) error      { return nil }

@@ -27,6 +27,7 @@ type (
 	RewindCheckpoint    = serverapi.RewindCheckpoint
 	ReviewDenial        = serverapi.ReviewDenial
 	RewindResult        = serverapi.RewindResponse
+	ForkResult          = serverapi.ForkResponse
 	SubagentInfo        = serverapi.Subagent
 	HistoryItem         = serverapi.HistoryItem
 	GoalStatus          = serverapi.GoalStatus
@@ -157,6 +158,8 @@ type AgentRunner interface {
 	// SessionLabel is the current session's display label, empty when it has
 	// neither a rename nor a generated name.
 	SessionLabel() string
+	// ForkSession runs /fork on the daemon; an error means no copy was made, and a refused prompt is told in Output.
+	ForkSession(prompt string) (ForkResult, error)
 	ConversationHistory() []HistoryItem
 	// SearchFiles returns workspace files matching query for the @ file picker.
 	SearchFiles(query string) []string
@@ -398,6 +401,8 @@ type Config struct {
 	// host: where this machine keeps its own plans says nothing about it. Nil
 	// (tests) folds nothing.
 	IsPlanFile func(path string) bool
+	// ResumeCommand is the shell command that opens session id where this TUI connected.
+	ResumeCommand func(id string) string
 	// OnDraft, when set, receives the composer's text as it changes so other
 	// windows attached to the same session can mirror it live; the receiver
 	// owns debouncing. Nil (in-process, tests) disables mirroring.

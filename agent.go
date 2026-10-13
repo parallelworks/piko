@@ -5197,6 +5197,16 @@ func (a *Agent) RenameSavedSession(id, name string) error {
 // ErrTurnBusy reports that a turn did not settle within the caller's budget.
 var ErrTurnBusy = errors.New("session is mid-turn")
 
+// syncHeader saves the live settings to a saved session's header without counting as activity.
+func (a *Agent) syncHeader() error {
+	a.headerMu.Lock()
+	defer a.headerMu.Unlock()
+	if !a.headerSaved {
+		return nil
+	}
+	return a.saveHeaderPreservingUpdatedAtLocked()
+}
+
 // contentText extracts the concatenated text parts of a message Content, which
 // may be a plain string, []contentPart, or the []any shape after JSONL reload.
 func contentText(c any) string {

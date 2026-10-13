@@ -703,21 +703,21 @@ func TestClientRunnerSettingsPatch(t *testing.T) {
 
 	// The remote ceiling holds on the settings route too.
 	ls.agent.SetRemoteControl(true)
-	status := patchSettingsRemote(t, rig, id, serverapi.SessionSettingsPatch{PermissionMode: new("bypass-permissions")})
+	status, _ := remoteRequest(t, rig, http.MethodPatch, "/v1/sessions/"+id+"/settings", serverapi.SessionSettingsPatch{PermissionMode: new("bypass-permissions")})
 	if status != http.StatusForbidden {
 		t.Fatalf("remote bypass patch = %d, want 403", status)
 	}
 }
 
-// patchSettingsRemote sends the PATCH as ingress would — with the verified
+// remoteRequest calls the daemon as ingress would — with the verified
 // remote-identity header the daemon's ceiling keys on.
-func patchSettingsRemote(t *testing.T, rig *clientTestRig, id string, patch serverapi.SessionSettingsPatch) int {
+func remoteRequest(t *testing.T, rig *clientTestRig, method, path string, in any) (int, []byte) {
 	t.Helper()
-	body, err := json.Marshal(patch)
+	body, err := json.Marshal(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPatch, "http://daemon/v1/sessions/"+id+"/settings", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(t.Context(), method, "http://daemon"+path, bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -731,7 +731,11 @@ func patchSettingsRemote(t *testing.T, rig *clientTestRig, id string, patch serv
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, out
 }
 
 // Resuming through the runner attaches to the picked session and reseeds the
@@ -1613,6 +1617,195 @@ func TestDeferredLaunchPaletteFillsInWithItsSession(t *testing.T) {
 	}
 	if !paletteLists(runner, "deploy") {
 		t.Fatalf("the palette lacks the user's command once the session exists: %v", runner.PaletteCommands())
+	}
+}
+
+func forkRig(t *testing.T) (*clientTestRig, string, *ClientRunner) {
+	t.Helper()
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	if err := runner.RenameSavedSession(id, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello")); done == nil {
+		t.Fatal("the first turn did not finish")
+	}
+	return rig, id, runner
+}
+
+func savedMessages(t *testing.T, id string) []string {
+	t.Helper()
+	_, messages, _, err := LoadSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := make([]string, len(messages))
+	for i, msg := range messages {
+		texts[i] = fmt.Sprintf("%s: %v", msg.Role, msg.Content)
+	}
+	return texts
+}
+
+// requireForkAnswered waits for the copy's turn on "go on", run with no client attached.
+func requireForkAnswered(t *testing.T, parent, copyID string) {
+	t.Helper()
+	want := append(savedMessages(t, parent), "user: go on", "assistant: answer")
+	testwait.Within(t, 15*time.Second, "the copy's turn to finish with no client attached", func() bool {
+		_, messages, _, err := LoadSession(copyID)
+		return err == nil && len(messages) == len(want)
+	})
+	if got := savedMessages(t, copyID); !slices.Equal(got, want) {
+		t.Fatalf("the copy holds %q, want %q", got, want)
+	}
+	if session, _, _, _ := LoadSession(copyID); session.Name != "hello ⑂ go on" {
+		t.Errorf("the copy is named %q", session.Name)
+	}
+}
+
+const forkedOnGoOn = `⑂ Forked this conversation into "hello ⑂ go on", which is working on your prompt in this same checkout.`
+
+func TestForkSessionStartsTheCopyOnItsPrompt(t *testing.T) {
+	_, id, runner := forkRig(t)
+	before := savedMessages(t, id)
+
+	res, err := runner.ForkSession("go on")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Output != forkedOnGoOn {
+		t.Errorf("output = %q, want %q", res.Output, forkedOnGoOn)
+	}
+	requireForkAnswered(t, id, res.Id)
+	if runner.SessionId() != id || !slices.Equal(savedMessages(t, id), before) {
+		t.Error("forking changed this window's session")
+	}
+}
+
+func TestForkSessionWithoutAPromptLeavesTheCopyIdle(t *testing.T) {
+	rig, id, runner := forkRig(t)
+
+	for _, prompt := range []string{"", " \n"} {
+		res, err := runner.ForkSession(prompt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "⑂ Forked this conversation into a new session in this same checkout."; res.Output != want {
+			t.Errorf("fork %q: output = %q, want %q", prompt, res.Output, want)
+		}
+		if rig.server.get(res.Id) != nil {
+			t.Errorf("fork %q: a copy with no prompt was started", prompt)
+		}
+		if got, want := savedMessages(t, res.Id), savedMessages(t, id); !slices.Equal(got, want) {
+			t.Errorf("fork %q: the copy holds %q, want %q", prompt, got, want)
+		}
+	}
+}
+
+// A session dropped for a lost lease may already be another holder's, so the
+// fork copies its header as saved rather than writing it first.
+func TestForkLeavesAClosedSessionsHeaderAlone(t *testing.T) {
+	rig, id, runner := forkRig(t)
+	runner.SetPermissionModeByName(t.Context(), "read-only")
+	ls := rig.server.get(id)
+	ls.mu.Lock()
+	ls.closed = true
+	ls.mu.Unlock()
+	t.Cleanup(func() {
+		ls.mu.Lock()
+		ls.closed = false
+		ls.mu.Unlock()
+	})
+
+	if _, err := runner.ForkSession(""); err != nil {
+		t.Fatal(err)
+	}
+	if session, _, _, _ := LoadSession(id); session.PermissionMode == "read-only" {
+		t.Error("the fork wrote a closed session's header")
+	}
+}
+
+// The web composer sends /fork through /commands, which runs the same fork.
+func TestForkCommandForksAsTheTUIDoes(t *testing.T) {
+	_, id, runner := forkRig(t)
+
+	out, err := runner.HandleSlashCommand(t.Context(), "fork", "go on")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != forkedOnGoOn {
+		t.Fatalf("output = %q, want %q", out, forkedOnGoOn)
+	}
+	sessions, err := runner.AgentSessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(sessions, func(s tui.SessionInfo) bool { return s.Name == "hello ⑂ go on" })
+	if i < 0 {
+		t.Fatalf("no copy listed: %+v", sessions)
+	}
+	requireForkAnswered(t, id, sessions[i].Id)
+}
+
+func TestForkCommandWithNothingSaidCopiesNothing(t *testing.T) {
+	rig := newClientTestRig(t)
+	runner := rig.runner(t, rig.newSession(t))
+	dir, err := SessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadDir(dir)
+
+	out, err := runner.HandleSlashCommand(t.Context(), "fork", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Nothing to fork yet. Send a message first."; out != want {
+		t.Errorf("output = %q, want %q", out, want)
+	}
+	if after, _ := os.ReadDir(dir); len(after) != len(before) {
+		t.Errorf("the store went from %d entries to %d", len(before), len(after))
+	}
+}
+
+// A remote origin's prompt reaches the copy as its message would: the copy
+// keeps the parent's remote control and mode, so it starts below the ceiling
+// and is refused above it.
+func TestRemoteForkPromptAnswersToTheCeiling(t *testing.T) {
+	for _, c := range []struct {
+		mode    string
+		started bool
+	}{
+		{"read-only", true},
+		{"bypass-permissions", false},
+	} {
+		t.Run(c.mode, func(t *testing.T) {
+			rig, id, runner := forkRig(t)
+			rig.server.get(id).agent.SetRemoteControl(true)
+			runner.SetPermissionModeByName(t.Context(), c.mode)
+
+			status, body := remoteRequest(t, rig, http.MethodPost, "/v1/sessions/"+id+"/fork", serverapi.ForkRequest{Prompt: "go on"})
+			if status != http.StatusOK {
+				t.Fatalf("remote fork = %d %s", status, body)
+			}
+			var res serverapi.ForkResponse
+			if err := json.Unmarshal(body, &res); err != nil {
+				t.Fatal(err)
+			}
+			if session, _, _, _ := LoadSession(res.Id); !session.RemoteControl || session.PermissionMode != c.mode {
+				t.Errorf("the copy is at %q with remote control %v, want its parent's %q and on", session.PermissionMode, session.RemoteControl, c.mode)
+			}
+			if c.started {
+				requireForkAnswered(t, id, res.Id)
+				return
+			}
+			if !strings.HasPrefix(res.Output, "⑂ Forked this conversation, but the copy didn't take your prompt: ") {
+				t.Errorf("output = %q, want the ceiling's refusal", res.Output)
+			}
+			if got, want := savedMessages(t, res.Id), savedMessages(t, id); !slices.Equal(got, want) {
+				t.Errorf("a copy above the ceiling ran: %q", got)
+			}
+		})
 	}
 }
 

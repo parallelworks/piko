@@ -1,42 +1,120 @@
 package code
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
+
+// fork runs /fork for every client; a copy whose prompt is refused is kept, and Output says why.
+func (s *appServer) fork(ctx context.Context, id string, req serverapi.ForkRequest, remote bool) (serverapi.ForkResponse, error) {
+	req.Prompt = strings.TrimSpace(req.Prompt)
+	copied, err := s.copySession(id, req.Prompt)
+	if err != nil {
+		return serverapi.ForkResponse{}, err
+	}
+	out := serverapi.ForkResponse{Id: copied.Id}
+	if req.Prompt == "" {
+		out.Output = "⑂ Forked this conversation into a new session in this same checkout."
+		return out, nil
+	}
+	// The remote gate let this request through on the parent's id, and the copy
+	// carries the parent's remote control, so the copy may take the same origin's prompt.
+	if _, err := s.sendMessage(ctx, copied.Id, serverapi.MessageRequest{Text: req.Prompt, TerminalEnv: req.TerminalEnv}, remote); err != nil {
+		out.Output = "⑂ Forked this conversation, but the copy didn't take your prompt: " + mapSessionErr(err).Error()
+		return out, nil
+	}
+	out.Output = fmt.Sprintf("⑂ Forked this conversation into %q, which is working on your prompt in this same checkout.", copied.Name)
+	return out, nil
+}
+
+// copySession copies session id once nothing is writing to it.
+func (s *appServer) copySession(id, prompt string) (*Session, error) {
+	if err := checkSessionId(id); err != nil {
+		return nil, err
+	}
+	// Held like rename and delete: a delete or eviction finishing mid-fork
+	// would otherwise interleave with the multi-step copy, producing a fork
+	// with messages but a missing or partial subagent tree.
+	release := s.beginCreate(id)
+	defer release()
+	// A live holder elsewhere is still appending to the transcript and
+	// subagent tree the copy walks, so the fork would tear against it.
+	if err := requireNotLiveElsewhere(id); err != nil {
+		return nil, err
+	}
+	// A session hosted here can be mid-turn for the same reason. Waiting the
+	// agent out is only a sample — the turn slot frees before the next queued
+	// message starts, and a fresh message can land mid-copy — so beginFork
+	// takes the verdict under the session lock and holds new turns off (they
+	// queue) until the copy is done.
+	if ls := s.get(id); ls != nil && ls.agent != nil {
+		switch err := ls.beginFork(); {
+		case errors.Is(err, errSessionClosed):
+			// A closed session has no writers left, and the create claim keeps
+			// re-adoption out for the copy's duration. Its header is left as saved:
+			// a session dropped for a lost lease must never write again.
+		case errors.Is(err, ErrTurnBusy):
+			return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
+		case err != nil:
+			return nil, err
+		default:
+			defer ls.endFork()
+			// The copy takes its settings from the header, which must not lag a
+			// /permissions or /rc since the last turn: a copy left at an older,
+			// lower mode is one a remote origin refused on the parent could drive.
+			if err := ls.agent.syncHeader(); err != nil {
+				return nil, err
+			}
+		}
+	}
+	copied, err := forkSavedSession(id, prompt)
+	if err != nil {
+		return nil, err
+	}
+	s.lists.notify(copied.Id)
+	return copied, nil
+}
 
 // forkSavedSession copies a session's surviving history into a fresh session
 // so the fork can diverge without touching the original transcript.
-func forkSavedSession(id string) (string, error) {
+func forkSavedSession(id, prompt string) (*Session, error) {
 	if err := checkSessionId(id); err != nil {
-		return "", err
+		return nil, err
 	}
 	if exists, err := sessionFileExists(id); err != nil {
-		return "", err
+		return nil, err
 	} else if !exists {
-		return "", errSessionNotFound
+		return nil, errSessionNotFound
 	}
 	session, messages, activations, err := LoadSession(id)
 	if err != nil {
 		// A transcript that vanished since the existence check is a gone
 		// session, not a store failure answering 500.
 		if errors.Is(err, os.ErrNotExist) {
-			return "", errSessionNotFound
+			return nil, errSessionNotFound
 		}
-		return "", err
+		return nil, err
 	}
 
-	forkId := NewSessionId()
 	now := time.Now()
-	// Suffix whichever label the fork will be listed under.
+	// Suffix whichever label the fork will be listed under; a copy started on
+	// a prompt is named for it instead.
 	name, autoName := session.Name, session.AutoName
 	switch {
+	case prompt != "":
+		name = forkName(cmp.Or(name, autoName), prompt)
 	case name != "":
 		name += " (fork)"
 	case autoName != "":
@@ -45,38 +123,50 @@ func forkSavedSession(id string) (string, error) {
 	// PermissionMode, Effort, and Allocation carry over: without them the fork
 	// of a read-only session adopts at the user's default (silently wider), an
 	// org-model fork loses its allocation and fails every turn, and a remote
-	// origin refused on the parent could drive the fork instead.
-	if err := SaveSession(&Session{
+	// origin refused on the parent could drive the fork instead. RemoteControl
+	// does too, so the fork is as reachable as its parent: one made from the
+	// web stays open to the web, and no more.
+	fork := &Session{
 		UsageVersion: 1,
-		Id:           forkId, Name: name, AutoName: autoName, Model: session.Model, Workspace: session.Workspace,
+		Id:           NewSessionId(), Name: name, AutoName: autoName, Model: session.Model, Workspace: session.Workspace,
 		PermissionMode: session.PermissionMode, Effort: session.Effort, Allocation: session.Allocation,
-		CreatedAt: now, UpdatedAt: now,
-	}); err != nil {
-		return "", err
+		RemoteControl: session.RemoteControl,
+		CreatedAt:     now, UpdatedAt: now,
 	}
-	if err := AppendMessagesBulk(forkId, messages); err != nil {
-		discardForkedSession(forkId)
-		return "", err
+	if err := SaveSession(fork); err != nil {
+		return nil, err
+	}
+	if err := AppendMessagesBulk(fork.Id, messages); err != nil {
+		discardForkedSession(fork.Id)
+		return nil, err
 	}
 	// The copied history names the parent's task ids, and a child's transcript
 	// lives under its parent's directory. Without them the fork revives no
 	// children, so a later spawn re-mints an id the conversation already refers
 	// to and a task_id follow-up resolves to an unrelated child.
-	if err := copySubagentTranscripts(id, forkId); err != nil {
-		discardForkedSession(forkId)
-		return "", err
+	if err := copySubagentTranscripts(id, fork.Id); err != nil {
+		discardForkedSession(fork.Id)
+		return nil, err
 	}
 	for _, act := range activations {
-		appendSkillActivation(forkId, act)
+		appendSkillActivation(fork.Id, act)
 	}
 	// Without them a resumed fork rebuilds from what compaction left and loses what the user said before it.
 	if records, found, err := LoadRetained(id); err == nil && found {
-		if err := AppendRetained(forkId, append([]SessionRetained{{Reset: true}}, records...)...); err != nil {
-			discardForkedSession(forkId)
-			return "", err
+		if err := AppendRetained(fork.Id, append([]SessionRetained{{Reset: true}}, records...)...); err != nil {
+			discardForkedSession(fork.Id)
+			return nil, err
 		}
 	}
-	return forkId, nil
+	return fork, nil
+}
+
+func forkName(title, prompt string) string {
+	name := "⑂ " + textutil.Clip(strings.Join(strings.Fields(prompt), " "), 60)
+	if title != "" {
+		name = title + " " + name
+	}
+	return name
 }
 
 // copySubagentTranscripts duplicates a session's subagent transcript tree onto

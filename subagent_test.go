@@ -26,7 +26,7 @@ import (
 )
 
 // Model-authored prompts to a child carry an authorship marker that the display
-// layer splits back off; user-typed prompts (/fork) pass through untouched.
+// layer splits back off; user-typed prompts (/subtask) pass through untouched.
 func TestMainAuthoredPromptRoundTrip(t *testing.T) {
 	req := SubagentRequest{Prompt: "count the files"}
 	marked := mainAuthoredPrompt(taskFromMainMarker, req)
@@ -73,7 +73,7 @@ func TestMessagesToHistorySplitsMainMarkers(t *testing.T) {
 
 // A child spawned through the real Task path receives the authorship marker on
 // its task prompt and on Task-resume follow-ups, and its history reports both
-// as FromMain; a user-authored (/fork-style) prompt stays unmarked. Guards the
+// as FromMain; a user-authored (/subtask-style) prompt stays unmarked. Guards the
 // wiring, not just the helpers: dropping mainAuthoredPrompt at a call site
 // would pass the unit tests but relabel the leader's messages "you".
 func TestSpawnedChildPromptsCarryAuthorship(t *testing.T) {

@@ -34,7 +34,7 @@ const maxUnixSocketPath = 103
 
 // quietWindowWait bounds how long clear and fork wait for an in-flight turn to settle
 // before reporting the session busy.
-const quietWindowWait = 2 * time.Second
+var quietWindowWait = 2 * time.Second
 
 // DaemonSocketPath returns the app-server's Unix socket path. Binding past the
 // kernel's sun_path limit fails as a bare "invalid argument", so refuse early
@@ -291,40 +291,11 @@ func (s *appServer) registerRoutes(api huma.API) {
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/messages", func(ctx context.Context, input *messageInput) (*messageOutput, error) {
-		remote := input.RemoteUser != ""
-		// A message can land on a session the idle sweep is unloading in the same
-		// instant. That session is re-adoptable immediately, so one retry turns a
-		// conflict the caller can do nothing about into the adoption it asked for.
-		for attempt := range 2 {
-			ls, err := s.adopt(input.Id, serverapi.CreateSessionRequest{Workspace: input.Body.Workspace, TerminalEnv: input.Body.TerminalEnv}, remote)
-			if err != nil {
-				return nil, mapSessionErr(err)
-			}
-			if err := ls.refuseRemoteDrive(remote); err != nil {
-				return nil, mapSessionErr(err)
-			}
-			if err := ls.refuseForeignOwner(); err != nil {
-				return nil, mapSessionErr(err)
-			}
-			prompt, err := ls.resolveUserPrompt(ctx, input.Body.Text, remote)
-			if err != nil {
-				return nil, mapSessionErr(err)
-			}
-			prompt.images, err = ls.imageAttachments(input.Body.Images)
-			if err != nil {
-				return nil, mapSessionErr(err)
-			}
-			prompt.turnId = newTurnId()
-			queued, err := ls.submit(prompt)
-			if errors.Is(err, errSessionClosed) && attempt == 0 {
-				continue
-			}
-			if err != nil {
-				return nil, mapSessionErr(err)
-			}
-			return &messageOutput{Body: serverapi.MessageResponse{Queued: queued, TurnId: prompt.turnId}}, nil
+		out, err := s.sendMessage(ctx, input.Id, input.Body, input.RemoteUser != "")
+		if err != nil {
+			return nil, mapSessionErr(err)
 		}
-		return nil, mapSessionErr(errSessionClosed)
+		return &messageOutput{Body: out}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/interrupt", func(ctx context.Context, input *interruptInput) (*struct{}, error) {
@@ -362,9 +333,10 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
-	// Rename and fork stay outside the remote ceiling on purpose: neither runs
-	// the agent nor destroys anything, so they are the verified owner labelling
-	// and copying their own store, which the web UI has to be able to do.
+	// Rename and a bare fork stay outside the remote ceiling on purpose: neither
+	// runs the agent nor destroys anything, so they are the verified owner
+	// labelling and copying their own store, which the web UI has to be able to
+	// do. A fork's prompt drives the copy, so it goes through sendMessage.
 	huma.Post(api, "/v1/sessions/{id}/rename", func(ctx context.Context, input *renameInput) (*struct{}, error) {
 		if err := checkSessionId(input.Id); err != nil {
 			return nil, mapSessionErr(err)
@@ -408,40 +380,16 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
-	huma.Post(api, "/v1/sessions/{id}/fork", func(ctx context.Context, input *sessionIdPath) (*forkOutput, error) {
-		if err := checkSessionId(input.Id); err != nil {
-			return nil, mapSessionErr(err)
+	huma.Post(api, "/v1/sessions/{id}/fork", func(ctx context.Context, input *forkInput) (*forkOutput, error) {
+		var req serverapi.ForkRequest
+		if input.Body != nil {
+			req = *input.Body
 		}
-		// Held like rename and delete: a delete or eviction finishing mid-fork
-		// would otherwise interleave with the multi-step copy, producing a fork
-		// with messages but a missing or partial subagent tree.
-		release := s.beginCreate(input.Id)
-		defer release()
-		// A live holder elsewhere is still appending to the transcript and
-		// subagent tree the copy walks, so the fork would tear against it.
-		if err := requireNotLiveElsewhere(input.Id); err != nil {
-			return nil, mapSessionErr(err)
-		}
-		// A session hosted here can be mid-turn for the same reason. Waiting the
-		// agent out is only a sample — the turn slot frees before the next queued
-		// message starts, and a fresh message can land mid-copy — so beginFork
-		// takes the verdict under the session lock and holds new turns off (they
-		// queue) until the copy is done.
-		if ls := s.get(input.Id); ls != nil && ls.agent != nil {
-			if err := ls.beginFork(); err != nil {
-				if errors.Is(err, ErrTurnBusy) {
-					return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
-				}
-				return nil, mapSessionErr(err)
-			}
-			defer ls.endFork()
-		}
-		id, err := forkSavedSession(input.Id)
+		out, err := s.fork(ctx, input.Id, req, input.RemoteUser != "")
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		s.lists.notify(id)
-		return &forkOutput{Body: serverapi.ForkResponse{Id: id}}, nil
+		return &forkOutput{Body: out}, nil
 	})
 
 	huma.Delete(api, "/v1/sessions/{id}", func(ctx context.Context, input *deleteInput) (*struct{}, error) {
@@ -667,6 +615,12 @@ type deleteInput struct {
 type shutdownInput struct {
 	RemoteUser string `header:"X-PW-User"`
 }
+type forkInput struct {
+	Id         string `path:"id"`
+	RemoteUser string `header:"X-PW-User"`
+	// A pointer: huma requires a value-typed body whatever its required tag says.
+	Body *serverapi.ForkRequest
+}
 type forkOutput struct {
 	Body serverapi.ForkResponse
 }
@@ -675,6 +629,42 @@ type approvalInput struct {
 	ApprovalId string `path:"approvalId"`
 	RemoteUser string `header:"X-PW-User"`
 	Body       serverapi.ApprovalAnswer
+}
+
+func (s *appServer) sendMessage(ctx context.Context, id string, msg serverapi.MessageRequest, remote bool) (serverapi.MessageResponse, error) {
+	// A message can land on a session the idle sweep is unloading in the same
+	// instant. That session is re-adoptable immediately, so one retry turns a
+	// conflict the caller can do nothing about into the adoption it asked for.
+	for attempt := range 2 {
+		ls, err := s.adopt(id, serverapi.CreateSessionRequest{Workspace: msg.Workspace, TerminalEnv: msg.TerminalEnv}, remote)
+		if err != nil {
+			return serverapi.MessageResponse{}, err
+		}
+		if err := ls.refuseRemoteDrive(remote); err != nil {
+			return serverapi.MessageResponse{}, err
+		}
+		if err := ls.refuseForeignOwner(); err != nil {
+			return serverapi.MessageResponse{}, err
+		}
+		prompt, err := ls.resolveUserPrompt(ctx, msg.Text, remote)
+		if err != nil {
+			return serverapi.MessageResponse{}, err
+		}
+		prompt.images, err = ls.imageAttachments(msg.Images)
+		if err != nil {
+			return serverapi.MessageResponse{}, err
+		}
+		prompt.turnId = newTurnId()
+		queued, err := ls.submit(prompt)
+		if errors.Is(err, errSessionClosed) && attempt == 0 {
+			continue
+		}
+		if err != nil {
+			return serverapi.MessageResponse{}, err
+		}
+		return serverapi.MessageResponse{Queued: queued, TurnId: prompt.turnId}, nil
+	}
+	return serverapi.MessageResponse{}, errSessionClosed
 }
 
 func mapSessionErr(err error) error {

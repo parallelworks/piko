@@ -1571,27 +1571,12 @@ func (ls *liveSession) claimQuietWindow() error {
 	}
 }
 
-// beginFork claims a quiet window for copying the session's files: the fork
-// route's turn wait is only a sample — pumpTurn frees the agent's turn slot
-// before it pops the next queued message, and a message can land right after
-// the sample — so the verdict is taken under the session lock and new turns
-// are held off until endFork.
+// beginFork claims the quiet window once main and every child settle, since the copy reads the children's transcripts too.
 func (ls *liveSession) beginFork() error {
-	if ls.agent != nil && !ls.agent.WaitTurnsSettled(quietWindowWait) {
+	if !ls.agent.WaitTurnsSettled(quietWindowWait) {
 		return ErrTurnBusy
 	}
-	ls.mu.Lock()
-	defer ls.mu.Unlock()
-	// A closed session has no writers left, and the caller's create claim keeps
-	// re-adoption out for the copy's duration.
-	if ls.closed {
-		return nil
-	}
-	if ls.turnActive || len(ls.queued) > 0 {
-		return ErrTurnBusy
-	}
-	ls.forking = true
-	return nil
+	return ls.claimQuietWindow()
 }
 
 // endFork lifts the fork window and starts a turn for anything queued behind it.

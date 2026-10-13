@@ -1013,7 +1013,8 @@ func (r *ClientRunner) PinSession(id string, pinned bool) error {
 func (r *ClientRunner) DeleteSavedSession(id string) error { return r.conn.deleteSession(r.ctx, id) }
 
 func (r *ClientRunner) ForkSavedSession(id string) (string, error) {
-	return r.conn.forkSession(r.ctx, id)
+	out, err := r.conn.forkSession(r.ctx, id, serverapi.ForkRequest{})
+	return out.Id, err
 }
 
 func (r *ClientRunner) AgentsGrouping() string { return settings.LoadCode().AgentsGrouping }
@@ -1061,6 +1062,10 @@ func (r *ClientRunner) SessionLabel() string {
 
 func (r *ClientRunner) RenameSavedSession(id, name string) error {
 	return r.conn.rename(r.ctx, id, name)
+}
+
+func (r *ClientRunner) ForkSession(prompt string) (tui.ForkResult, error) {
+	return r.conn.forkSession(r.ctx, r.currentSession(), serverapi.ForkRequest{Prompt: prompt})
 }
 
 func (r *ClientRunner) RewindCheckpoints() []serverapi.RewindCheckpoint {

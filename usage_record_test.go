@@ -204,8 +204,9 @@ func TestUsagePersistenceRestoresSubagentsWithoutDoubleCounting(t *testing.T) {
 	resumeUsageTestAgent(t, a, a.sessionId)
 	assert.Equal(t, int64(400), a.usage.TotalInputTokens)
 
-	forkID, err := forkSavedSession(a.sessionId)
+	fork, err := forkSavedSession(a.sessionId, "")
 	require.NoError(t, err)
+	forkID := fork.Id
 	resumeUsageTestAgent(t, a, forkID)
 	assert.Zero(t, a.usage.TotalInputTokens, "forks inherit history, not spend")
 	assert.NotContains(t, a.usage.Summary(), "unavailable")

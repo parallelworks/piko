@@ -284,6 +284,15 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		switch name {
 		case "clear", "compact", "goal", "plan":
 			return nil, problems.CommandUnavailable.Newf("/%s has its own route; POST /v1/sessions/{id}/%s", name, name)
+		case "fork":
+			if len(dropLeadingSystem(ls.agent.snapshotMessages())) == 0 {
+				return &commandOutput{Body: serverapi.CommandResponse{Output: "Nothing to fork yet. Send a message first."}}, nil
+			}
+			out, err := s.fork(ctx, input.Id, serverapi.ForkRequest{Prompt: input.Body.Args}, remote)
+			if err != nil {
+				return nil, mapSessionErr(err)
+			}
+			return &commandOutput{Body: serverapi.CommandResponse{Output: out.Output}}, nil
 		}
 		// Standing grants persist past this session (always-allow rules, hook and
 		// skill trust); a remote origin keeps one-shot approvals only, matching
@@ -640,7 +649,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		name := canonicalSlashName(strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/"))
 		switch name {
-		case "clear", "compact", "goal", "plan":
+		case "clear", "compact", "goal", "plan", "fork":
 			return nil, problems.CommandUnavailable.Newf("/%s is not available on a subagent", name)
 		}
 		if input.RemoteUser != "" && mutatesStandingGrants(name, input.Body.Args) {

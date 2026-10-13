@@ -564,10 +564,13 @@ func (c *daemonConn) deleteSession(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil, nil)
 }
 
-func (c *daemonConn) forkSession(ctx context.Context, id string) (string, error) {
+func (c *daemonConn) forkSession(ctx context.Context, id string, req serverapi.ForkRequest) (serverapi.ForkResponse, error) {
 	var out serverapi.ForkResponse
-	err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/fork", nil, &out)
-	return out.Id, err
+	if req.Prompt != "" && req.TerminalEnv == nil {
+		req.TerminalEnv = c.terminalReport(ctx)
+	}
+	err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/fork", req, &out)
+	return out, err
 }
 
 func (c *daemonConn) archiveSession(ctx context.Context, id string) error {

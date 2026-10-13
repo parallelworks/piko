@@ -3578,7 +3578,7 @@ func TestForkSubagentInheritsConversation(t *testing.T) {
 	}
 }
 
-func TestHandleForkExplainsItself(t *testing.T) {
+func TestHandleSubtaskExplainsItself(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"fork done\"}}]}\n\ndata: [DONE]\n\n")
@@ -3600,7 +3600,7 @@ func TestHandleForkExplainsItself(t *testing.T) {
 		return true
 	}
 
-	out, err := handleFork(t.Context(), agent, "fix 1 and 2 in a separate pass")
+	out, err := handleSubtask(t.Context(), agent, "fix 1 and 2 in a separate pass")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3623,19 +3623,19 @@ func TestHandleForkExplainsItself(t *testing.T) {
 		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
 	})
 	inline.modelMetadataLoaded = true
-	out, err = handleFork(t.Context(), inline, "quick job")
+	out, err = handleSubtask(t.Context(), inline, "quick job")
 	if err != nil || out != "fork done" {
 		t.Fatalf("inline fork = %q, %v", out, err)
 	}
 }
 
-// /fork from a child window is refused with guidance: it must neither fork the
+// /subtask from a child window is refused with guidance: it must neither fork the
 // child (depth would run it inline on the UI goroutine) nor silently fork a
 // conversation the user is not looking at.
-func TestHandleForkRefusedFromChildWindow(t *testing.T) {
+func TestHandleSubtaskRefusedFromChildWindow(t *testing.T) {
 	setTestHome(t)
 	child := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeBypass, SubagentDepth: 1})
-	out, err := handleFork(t.Context(), child, "side quest")
+	out, err := handleSubtask(t.Context(), child, "side quest")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3643,7 +3643,7 @@ func TestHandleForkRefusedFromChildWindow(t *testing.T) {
 		t.Fatalf("refusal does not point at the main session: %q", out)
 	}
 	if child.Subagent("task-1") != nil || len(child.subagentRoot().subagents) != 0 {
-		t.Fatal("refused /fork still spawned a child")
+		t.Fatal("refused /subtask still spawned a child")
 	}
 }
 
