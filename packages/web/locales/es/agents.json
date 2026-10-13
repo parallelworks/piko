@@ -122,11 +122,13 @@
   "permission": {
     "read-only": "Solo lectura",
     "accept-edits": "Aceptar ediciones",
+    "auto": "Automático",
     "bypass-permissions": "Omitir permisos",
     "plan": "Plan",
     "hint": {
       "read-only": "El espacio de trabajo se puede leer pero no modificar.",
       "accept-edits": "Las ediciones de archivos se aplican sin preguntar. El espacio de trabajo puede modificarse sin tu revisión.",
+      "auto": "Las ediciones de archivos se aplican sin preguntar. Un revisor automático aprueba o rechaza la mayoría de las acciones que te pedirían confirmación.",
       "bypass-permissions": "Todas las acciones se realizan sin preguntar, incluidos los comandos que modifican el sistema.",
       "plan": "El espacio de trabajo no se modifica mientras se elabora un plan."
     }

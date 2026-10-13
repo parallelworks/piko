@@ -122,11 +122,13 @@
   "permission": {
     "read-only": "Read only",
     "accept-edits": "Accept edits",
+    "auto": "Auto",
     "bypass-permissions": "Bypass permissions",
     "plan": "Plan",
     "hint": {
       "read-only": "The workspace can be read but not changed.",
       "accept-edits": "File edits are applied without asking. The workspace can be changed without your review.",
+      "auto": "File edits are applied without asking. An automatic reviewer approves or denies most actions that would ask you.",
       "bypass-permissions": "Every action is taken without asking, including commands that change the system.",
       "plan": "The workspace is left unchanged while a plan is drafted."
     }
