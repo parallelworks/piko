@@ -1420,7 +1420,8 @@ const (
 	maxUsageLimitWait     = 25 * time.Hour
 	maxUsageLimitWaits    = 3
 	usageLimitPollPeriod  = 30 * time.Second
-	usageLimitTimeLayout  = "Jan 2 15:04"
+	// Zoned because a remote daemon's clock zone is rarely the reader's.
+	usageLimitTimeLayout = "Jan 2 15:04 MST"
 )
 
 type streamRetryState struct {
@@ -1439,15 +1440,19 @@ func providerRetryAfter(err error) (time.Duration, bool) {
 	if !ok {
 		return 0, false
 	}
-	var body struct {
+	body := apiErr.Body
+	if payload, ok := sseEventPayload(body); ok {
+		body = payload
+	}
+	var parsed struct {
 		Error struct {
 			RetryAfterSeconds *float64 `json:"retry_after_seconds"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(apiErr.Body, &body) != nil || body.Error.RetryAfterSeconds == nil || *body.Error.RetryAfterSeconds < 0 {
+	if json.Unmarshal(body, &parsed) != nil || parsed.Error.RetryAfterSeconds == nil || *parsed.Error.RetryAfterSeconds < 0 {
 		return 0, false
 	}
-	return time.Duration(*body.Error.RetryAfterSeconds * float64(time.Second)), true
+	return time.Duration(*parsed.Error.RetryAfterSeconds * float64(time.Second)), true
 }
 
 func streamRetryDelay(attempt int, sample float64) time.Duration {
@@ -1471,8 +1476,9 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 var waitForStreamRetry = sleepCtx
 
 // sleepUntil waits for a wall-clock time. A monotonic timer stops while the
-// machine sleeps, so a long wait polls the clock instead.
-func sleepUntil(ctx context.Context, at time.Time) error {
+// machine sleeps, so a long wait polls the clock instead. keepWaiting, when
+// set, runs at each poll and ends the wait early by returning false.
+func sleepUntil(ctx context.Context, at time.Time, keepWaiting func() bool) error {
 	at = at.Round(0)
 	for {
 		remaining := at.Sub(time.Now().Round(0))
@@ -1482,19 +1488,18 @@ func sleepUntil(ctx context.Context, at time.Time) error {
 		if err := sleepCtx(ctx, min(remaining, usageLimitPollPeriod)); err != nil {
 			return err
 		}
+		if keepWaiting != nil && !keepWaiting() {
+			return nil
+		}
 	}
 }
 
 var waitForUsageLimit = sleepUntil
 
-// usageLimitWait reports how long a usage limit holds the turn, or false when
-// the failure is not one this retry state waits out.
-func usageLimitWait(err error, state *streamRetryState) (time.Duration, bool) {
-	wait, ok := providerRetryAfter(err)
-	if !ok || wait <= maxProviderRetryAfter || state.limit != 0 {
-		return 0, false
-	}
-	return wait, wait <= maxUsageLimitWait && state.limitWaits < maxUsageLimitWaits
+// waitsOutUsageLimit reports whether a provider's requested wait is a usage
+// limit, longer than any retry waits, that this retry state sleeps through.
+func waitsOutUsageLimit(wait time.Duration, state *streamRetryState) bool {
+	return wait > maxProviderRetryAfter && wait <= maxUsageLimitWait && state.limit == 0 && state.limitWaits < maxUsageLimitWaits
 }
 
 func isContextError(err error) bool {
@@ -1610,8 +1615,9 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		if result.Err == nil || !shouldRetryStreamError(result.Err) {
 			return result
 		}
-		limitWait, waitOutLimit := usageLimitWait(result.Err, retryState)
-		if wait, ok := providerRetryAfter(result.Err); ok && wait > maxProviderRetryAfter && !waitOutLimit {
+		retryAfter, hinted := providerRetryAfter(result.Err)
+		waitOutLimit := hinted && waitsOutUsageLimit(retryAfter, retryState)
+		if hinted && retryAfter > maxProviderRetryAfter && !waitOutLimit {
 			return result
 		}
 		if !waitOutLimit && retryState.retries >= cmp.Or(retryState.limit, maxStreamRetries) {
@@ -1625,16 +1631,23 @@ func collectStreamWithRetry(ctx context.Context, start func() <-chan streamEvent
 		}
 		if waitOutLimit {
 			retryState.limitWaits++
-			resumeAt := time.Now().Add(limitWait)
-			emit.warning(fmt.Sprintf("\nUsage limit reached (%v).\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", result.Err, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(limitWait)))
-			if err := waitForUsageLimit(ctx, resumeAt); err != nil {
+			resumeAt := time.Now().Add(retryAfter)
+			emit.warning(fmt.Sprintf("\nUsage limit reached (%v).\nResuming at %s (in about %s). Stop the turn to cancel.\n\n", result.Err, resumeAt.Format(usageLimitTimeLayout), formatLimitWait(retryAfter)))
+			// A delegated turn's stall watchdog would otherwise read the wait as a stall.
+			stillWaiting := func() bool {
+				if emit.onProgress != nil {
+					emit.onProgress()
+				}
+				return true
+			}
+			if err := waitForUsageLimit(ctx, resumeAt, stillWaiting); err != nil {
 				return StreamResult{Err: err}
 			}
 			continue
 		}
 		delay := streamRetryDelay(retryState.retries, rand.Float64())
-		if wait, ok := providerRetryAfter(result.Err); ok {
-			delay = wait
+		if hinted {
+			delay = retryAfter
 		}
 		retryState.retries++
 		countdown := max(time.Second, delay.Round(time.Second))

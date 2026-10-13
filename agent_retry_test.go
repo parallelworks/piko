@@ -330,16 +330,53 @@ func TestCollectStreamWithRetryWaitsForProviderRetryAfter(t *testing.T) {
 	assert.Equal(t, []time.Duration{42 * time.Second}, waits)
 }
 
-func stubUsageLimitWait(t *testing.T) *[]time.Time {
+func TestProviderRetryAfter(t *testing.T) {
+	tests := []struct {
+		name   string
+		err    error
+		want   time.Duration
+		wantOk bool
+	}{
+		{name: "json body", err: rateLimited(42), want: 42 * time.Second, wantOk: true},
+		{
+			// A streaming request the gateway rejects before its first chunk, as
+			// emulated tool calling does, carries the error as an SSE frame.
+			name: "sse-framed body",
+			err: &parallelworks.APIError{
+				StatusCode: http.StatusTooManyRequests,
+				Body:       []byte("event: error\ndata: {\"error\":{\"message\":\"rate limited\",\"code\":\"rate_limit_exceeded\",\"retry_after_seconds\":3600}}\n\n"),
+			},
+			want:   time.Hour,
+			wantOk: true,
+		},
+		{name: "no hint", err: &parallelworks.APIError{StatusCode: http.StatusTooManyRequests, Body: []byte(`{"error":{"message":"slow down"}}`)}},
+		{name: "not an api error", err: errors.New("boom")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := providerRetryAfter(tt.err)
+			assert.Equal(t, tt.wantOk, ok)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+type usageLimitWaits struct {
+	at          []time.Time
+	keepWaiting []func() bool
+}
+
+func stubUsageLimitWait(t *testing.T) *usageLimitWaits {
 	t.Helper()
 	oldWait := waitForUsageLimit
-	var waits []time.Time
-	waitForUsageLimit = func(_ context.Context, at time.Time) error {
-		waits = append(waits, at)
+	waits := &usageLimitWaits{}
+	waitForUsageLimit = func(_ context.Context, at time.Time, keepWaiting func() bool) error {
+		waits.at = append(waits.at, at)
+		waits.keepWaiting = append(waits.keepWaiting, keepWaiting)
 		return nil
 	}
 	t.Cleanup(func() { waitForUsageLimit = oldWait })
-	return &waits
+	return waits
 }
 
 func TestCollectStreamWithRetryWaitsOutAUsageLimit(t *testing.T) {
@@ -348,6 +385,7 @@ func TestCollectStreamWithRetryWaitsOutAUsageLimit(t *testing.T) {
 
 	retryState := streamRetryState{}
 	attempts := 0
+	progressed := 0
 	var warnings []string
 	result := collectStreamWithRetry(t.Context(), func() <-chan streamEvent {
 		attempts++
@@ -360,16 +398,23 @@ func TestCollectStreamWithRetryWaitsOutAUsageLimit(t *testing.T) {
 		}
 		close(ch)
 		return ch
-	}, turnEmitter{onWarning: func(s string) { warnings = append(warnings, s) }}, &retryState)
+	}, turnEmitter{
+		onWarning:  func(s string) { warnings = append(warnings, s) },
+		onProgress: func() { progressed++ },
+	}, &retryState)
 
 	require.NoError(t, result.Err)
 	assert.Equal(t, 2, attempts)
-	require.Len(t, *waits, 1)
-	assert.WithinDuration(t, time.Now().Add(time.Hour), (*waits)[0], time.Minute)
+	require.Len(t, waits.at, 1)
+	assert.WithinDuration(t, time.Now().Add(time.Hour), waits.at[0], time.Minute)
 	require.Len(t, warnings, 1)
 	assert.Contains(t, warnings[0], "Usage limit reached")
 	assert.Contains(t, warnings[0], "(in about 1h)")
 	assert.Zero(t, retryState.retries, "waiting out a limit spends none of the retry budget")
+
+	before := progressed
+	assert.True(t, waits.keepWaiting[0]())
+	assert.Equal(t, before+1, progressed, "the wait feeds a delegated turn's stall watchdog")
 }
 
 func TestCollectStreamWithRetryStopsAtAUsageLimitItCannotWaitOut(t *testing.T) {
@@ -398,7 +443,7 @@ func TestCollectStreamWithRetryStopsAtAUsageLimitItCannotWaitOut(t *testing.T) {
 
 			require.Error(t, result.Err)
 			assert.Equal(t, 1, attempts)
-			assert.Empty(t, *waits)
+			assert.Empty(t, waits.at)
 		})
 	}
 }
@@ -406,13 +451,22 @@ func TestCollectStreamWithRetryStopsAtAUsageLimitItCannotWaitOut(t *testing.T) {
 func TestSleepUntil(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
-		require.NoError(t, sleepUntil(t.Context(), start.Add(95*time.Second)))
+		require.NoError(t, sleepUntil(t.Context(), start.Add(95*time.Second), nil))
 		assert.Equal(t, 95*time.Second, time.Since(start))
 
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		require.ErrorIs(t, sleepUntil(ctx, time.Now().Add(time.Hour)), context.Canceled)
-		require.NoError(t, sleepUntil(t.Context(), time.Now().Add(-time.Minute)))
+		require.ErrorIs(t, sleepUntil(ctx, time.Now().Add(time.Hour), nil), context.Canceled)
+		require.NoError(t, sleepUntil(t.Context(), time.Now().Add(-time.Minute), nil))
+
+		polls := 0
+		start = time.Now()
+		require.NoError(t, sleepUntil(t.Context(), start.Add(time.Hour), func() bool {
+			polls++
+			return polls < 2
+		}))
+		assert.Equal(t, 2, polls)
+		assert.Equal(t, 2*usageLimitPollPeriod, time.Since(start), "a wait that is no longer wanted ends at the next poll")
 	})
 }
 

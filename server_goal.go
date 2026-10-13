@@ -79,7 +79,7 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		ls.maybeEmitState()
 	}()
 	verdict, err := ls.evaluateGoal(gen)
-	if wait, ok := usageLimitWait(err, &streamRetryState{}); ok && ls.goalCheckArmed(gen) {
+	if wait, ok := providerRetryAfter(err); ok && waitsOutUsageLimit(wait, &streamRetryState{}) && ls.goalCheckArmed(gen) {
 		// Released rather than slept on, so the session takes messages while it waits.
 		resumeAt := time.Now().Add(wait)
 		ls.emitGoal(serverapi.GoalProgress{ResumeAt: &resumeAt})
@@ -180,7 +180,7 @@ func (ls *liveSession) evaluateGoal(gen int64) (goalVerdict, error) {
 // goal change armed another meanwhile.
 func (ls *liveSession) resumeGoalCheckAt(gen int64, at time.Time) {
 	defer ls.guardSession("the goal check")
-	if waitForUsageLimit(ls.ctx, at) != nil {
+	if waitForUsageLimit(ls.ctx, at, func() bool { return ls.goalCheckArmed(gen) }) != nil {
 		return
 	}
 	ls.runGoalCheck(gen)
