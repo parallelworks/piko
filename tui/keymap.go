@@ -18,6 +18,7 @@ type globalKeyMap struct {
 	jumpTop     key.Binding
 	shortcuts   key.Binding
 	submit      key.Binding
+	background  key.Binding
 }
 
 var globalKeys = globalKeyMap{
@@ -35,6 +36,7 @@ var globalKeys = globalKeyMap{
 	jumpTop:     key.NewBinding(key.WithKeys("ctrl+home")),
 	shortcuts:   key.NewBinding(key.WithKeys("?")),
 	submit:      key.NewBinding(key.WithKeys("enter")),
+	background:  key.NewBinding(key.WithKeys("ctrl+b")),
 }
 
 // sendNowKeyMap hands steered messages to the model mid-turn; lead then chord stands in where ctrl+enter reads as enter.

@@ -30,6 +30,8 @@ type picker struct {
 	rows   []pickerRow
 	cursor int
 	scroll int
+	// moved notes a navigation key since the list opened, for a type-ahead whose enter is otherwise the input's.
+	moved bool
 	// search backs the type-ahead filter; palette/@ pickers leave it nil.
 	search *textinput.Model
 	count  int
@@ -358,6 +360,7 @@ func (p *picker) setQuery(s string) {
 func (p *picker) resetTop() {
 	p.cursor = 0
 	p.scroll = 0
+	p.moved = false
 }
 
 // pickerRowBudget caps how many screen lines a footer picker's list may occupy
@@ -605,6 +608,7 @@ func (p *picker) navKey(key string, count, maxRows int) bool {
 	default:
 		return false
 	}
+	p.moved = true
 	p.followCursor(maxRows)
 	return true
 }

@@ -111,7 +111,9 @@ type eventPump struct {
 	pendingSubmits int
 	parked         []serverapi.StreamEvent
 	approvals      map[string]*clientApproval
-	closed         bool
+	// shellWatchers hear this window's running `!` commands, by the reply each named.
+	shellWatchers map[string]func(serverapi.ShellProgress)
+	closed        bool
 }
 
 // newEventPump starts a session's feed. Replayed approvals register before it
@@ -218,6 +220,10 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 			// suppressed by the client id it stamped on the way up.
 			if ev.Client != r.clientId {
 				r.sendUI(tui.PeerDraftMsg{Text: ev.Content})
+			}
+		case serverapi.EventShellProgress:
+			if ev.ShellProgress != nil {
+				p.shellProgress(ev.TurnId, *ev.ShellProgress)
 			}
 		}
 		return
@@ -382,7 +388,7 @@ func (p *eventPump) echoForeignMessage(ev serverapi.StreamEvent) {
 	r.sendUI(r.watchedTurnStarted(ev.TurnId, turn.ch))
 }
 
-// watchedTurnStarted adopts another client's turn; its stop reaches the daemon once, as a take-back or not.
+// watchedTurnStarted adopts a turn this window didn't send; its stop reaches the daemon once, as a take-back or not.
 func (r *ClientRunner) watchedTurnStarted(turnId string, events <-chan any) tui.TurnStartedMsg {
 	var once sync.Once
 	stop := func(retract bool) {
@@ -453,6 +459,48 @@ func (p *eventPump) abortSubmit() {
 	p.mu.Unlock()
 	for _, ev := range parked {
 		p.routeTurnEvent(ev)
+	}
+}
+
+// expectTurn routes the events of a turn this window asked the daemon to start under turnId to ch, from its first.
+func (p *eventPump) expectTurn(turnId string, ch chan any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		close(ch)
+		return
+	}
+	p.turns[turnId] = newBoundTurn(ch, "")
+}
+
+// forgetTurn drops a turn expectTurn awaited that never started.
+func (p *eventPump) forgetTurn(turnId string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.turns, turnId)
+}
+
+// watchShell hands fn the progress of the `!` run that named replyId, until stop returns.
+func (p *eventPump) watchShell(replyId string, fn func(serverapi.ShellProgress)) (stop func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.shellWatchers == nil {
+		p.shellWatchers = map[string]func(serverapi.ShellProgress){}
+	}
+	p.shellWatchers[replyId] = fn
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		delete(p.shellWatchers, replyId)
+	}
+}
+
+// shellProgress calls its watcher under the lock, so one whose stop has returned never hears again.
+func (p *eventPump) shellProgress(replyId string, progress serverapi.ShellProgress) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if fn := p.shellWatchers[replyId]; fn != nil {
+		fn(progress)
 	}
 }
 

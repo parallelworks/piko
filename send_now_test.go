@@ -151,6 +151,93 @@ func TestSendNowMovesAChildsCommandToTheMainSession(t *testing.T) {
 	root.shellTasks.KillAll()
 }
 
+// moveDuringTurn runs a turn on agent and moves its command to the background once printed exists, returning the tool result.
+func moveDuringTurn(t *testing.T, agent, root *Agent, printed string) string {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := agent.RunTurn(t.Context(), "build it")
+		done <- err
+	}()
+	testwait.Within(t, 10*time.Second, "the command to print", func() bool {
+		_, err := os.Stat(printed)
+		return err == nil
+	})
+	root.MoveToBackground("")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the turn kept waiting on the command after it moved")
+	}
+	for _, m := range agent.Messages() {
+		if m.Role == "tool" {
+			return contentText(m.Content)
+		}
+	}
+	t.Fatal("no tool result")
+	return ""
+}
+
+// ctrl+b moves a turn's running command to the background, and the turn carries on with the model told the user moved it.
+func TestMovingACommandToTheBackgroundFreesTheTurn(t *testing.T) {
+	printed := filepath.Join(t.TempDir(), "printed")
+	agent, _, requests := sendNowAgent(t, fmt.Sprintf("printf before; touch %q; sleep 30", printed))
+	t.Cleanup(agent.shellTasks.KillAll)
+
+	result := moveDuringTurn(t, agent, agent, printed)
+
+	if !strings.HasPrefix(result, "Command was moved to the background by the user with ID: bash-1.") || !strings.HasSuffix(result, "Its output so far:\nbefore") {
+		t.Errorf("tool result = %q, want the user's move, the background id and the output so far", result)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Errorf("model requests = %d, want the turn to carry on past the command", got)
+	}
+	task := agent.shellTasks.Get("bash-1")
+	if task == nil {
+		t.Fatal("the command is not in the background registry")
+	}
+	if status, _ := task.snapshot(); status != shellRunning {
+		t.Errorf("status = %s, want running", status)
+	}
+}
+
+// ctrl+b reaches a child's running command too, which moves to the main session's background commands.
+func TestMovingAChildsCommandToTheBackground(t *testing.T) {
+	printed := filepath.Join(t.TempDir(), "printed")
+	root, _, _ := sendNowAgent(t, fmt.Sprintf("touch %q; sleep 30", printed))
+	t.Cleanup(root.shellTasks.KillAll)
+	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: "m", workspace: root.workspace, mode: permissions.ModeBypass, ceiling: permissions.ModeBypass})
+
+	result := moveDuringTurn(t, child, root, printed)
+
+	if want := "Command was moved to the main session's background commands by the user with ID: bash-1."; !strings.HasPrefix(result, want) {
+		t.Errorf("tool result = %q, want %q", result, want)
+	}
+	if root.shellTasks.Get("bash-1") == nil {
+		t.Fatal("the command is not in the main session's background commands")
+	}
+}
+
+// A ctrl+b moves the commands running when it came, not the next one.
+func TestBackgroundAskCoversOnlyRunningCommands(t *testing.T) {
+	r := newShellTaskRegistry(nil, nil, nil)
+	running := r.backgroundAsked()
+	r.askBackground()
+	select {
+	case <-running:
+	default:
+		t.Fatal("the running command was not asked to move")
+	}
+	select {
+	case <-r.backgroundAsked():
+		t.Fatal("the next command was asked to move too")
+	default:
+	}
+}
+
 // Send now cuts a reply the model is still writing: what showed stays, its tool call never runs, and the model is asked again with the message.
 func TestSendNowCutsAReplyBeingWritten(t *testing.T) {
 	if runtime.GOOS == "windows" {

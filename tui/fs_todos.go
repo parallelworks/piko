@@ -140,7 +140,7 @@ func (m FSModel) todoPanelLines() []string {
 
 	// Only drawn when there is an activity line above for the plan to hang from.
 	lead := todoRowIndent
-	if m.activityLineVisible() {
+	if m.activityVisible() {
 		lead = todoIndent + toolGutterStyle.Render("⎿") + " "
 	}
 

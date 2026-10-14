@@ -66,17 +66,6 @@ func renderActivity(spinner string, reduceMotion bool, start time.Time, word str
 	return line + dimStyle.Render("  ("+strings.Join(meta, " · ")+")")
 }
 
-// renderShellActivity is the spinner line shown while a `!` shell command runs.
-func renderShellActivity(spinner string, start time.Time, command string) string {
-	line := spinner + shellPrefixStyle.Render("!") + " " + command
-	var meta []string
-	if !start.IsZero() {
-		meta = append(meta, time.Since(start).Truncate(time.Second).String())
-	}
-	meta = append(meta, "esc to interrupt")
-	return line + dimStyle.Render("  ("+strings.Join(meta, " · ")+")")
-}
-
 // shellHintLine is the shell-mode hint shown below the input while a `!`
 // shortcut is being typed, in place of the permission indicator.
 func shellHintLine() string {

@@ -90,40 +90,34 @@ func (m FSModel) footerView() (string, int) {
 		return footer + m.statusLineView(), -1
 	}
 	var b strings.Builder
-	inputTop := -1
-
 	if m.scrolledUp() {
 		b.WriteString(m.jumpToBottomView() + "\n")
 	}
-	if m.cur().phase() != phaseShell {
-		if m.searching {
-			b.WriteString(m.searchBarView())
-		}
-		if m.paletteActive() {
-			b.WriteString(renderPaletteList(m.composer.filteredCommands(m.agent), &m.composer.palettePicker, m.width))
-		} else if m.atPickerActive() {
-			b.WriteString(renderAtPickerList(m.composer.mentionMatches, m.composer.fileMatches, &m.composer.atPicker, m.width))
-		} else if m.emojiPickerActive() {
-			b.WriteString(renderEmojiList(m.composer.emojiMatches, &m.composer.emojiPicker, m.width))
-		}
-		if m.clearArmed {
-			b.WriteString(escAgainHintView(m.width) + "\n")
-		}
-		// After the jump pill, which hit tests pin to footer line 0; before inputTop, for row math.
-		if row := m.goalIndicatorRow(m.width); row != "" {
-			b.WriteString(row + "\n")
-		}
-		// Only pad when nothing above ended in a blank of its own.
-		if b.Len() == 0 {
-			b.WriteString("\n")
-		}
-		inputTop = strings.Count(b.String(), "\n")
-		b.WriteString(m.inputView() + "\n")
-		if m.switcherVisible() {
-			b.WriteString(m.switcherView())
-		}
-	} else if b.Len() == 0 {
+	if m.searching {
+		b.WriteString(m.searchBarView())
+	}
+	if m.paletteActive() {
+		b.WriteString(renderPaletteList(m.composer.filteredCommands(m.agent), &m.composer.palettePicker, m.width))
+	} else if m.atPickerActive() {
+		b.WriteString(renderAtPickerList(m.composer.mentionMatches, m.composer.fileMatches, &m.composer.atPicker, m.width))
+	} else if m.emojiPickerActive() {
+		b.WriteString(renderEmojiList(m.composer.emojiMatches, &m.composer.emojiPicker, m.width))
+	}
+	if m.clearArmed {
+		b.WriteString(escAgainHintView(m.width) + "\n")
+	}
+	// After the jump pill, which hit tests pin to footer line 0; before inputTop, for row math.
+	if row := m.goalIndicatorRow(m.width); row != "" {
+		b.WriteString(row + "\n")
+	}
+	// Only pad when nothing above ended in a blank of its own.
+	if b.Len() == 0 {
 		b.WriteString("\n")
+	}
+	inputTop := strings.Count(b.String(), "\n")
+	b.WriteString(m.inputView() + "\n")
+	if m.switcherVisible() {
+		b.WriteString(m.switcherView())
 	}
 
 	if m.cur().phase() == phaseIdle && m.composer.showShortcuts {
@@ -132,7 +126,7 @@ func (m FSModel) footerView() (string, int) {
 	}
 
 	switch {
-	case m.cur().phase() == phaseIdle && isShellPrefix(m.composer.textarea.Value()):
+	case m.cur().phase() == phaseIdle && m.composer.shell:
 		b.WriteString(footerRow(shellHintLine(), statusBarStyle.Render(m.statusHint()), m.lineW()) + "\n")
 	case m.hintRowAbove():
 		b.WriteString(m.permissionLine() + "\n")
@@ -164,6 +158,10 @@ func (m FSModel) scrolledUp() bool {
 }
 
 func (m FSModel) activityVisible() bool {
+	// An open typeahead's list sits where the line was, rather than under it.
+	if m.typeaheadOpen() {
+		return false
+	}
 	return (m.host.shownPrompt() == nil && m.cur().phase() == phaseTurn) || m.viewedChildWorking()
 }
 
@@ -256,12 +254,8 @@ func (m FSModel) searchBarView() string {
 // queuedPreviewRows stops a pasted wall of text pushing the turn off screen; ↑ recalls it whole.
 const queuedPreviewRows = 6
 
-func (m FSModel) activityLineVisible() bool {
-	return m.activityVisible() || (m.host.shownPrompt() == nil && m.cur().phase() == phaseShell)
-}
-
 func (m FSModel) tailVisible() bool {
-	return m.activityLineVisible() || m.cur().pendingCount() > 0 || m.todosVisible()
+	return m.activityVisible() || m.cur().pendingCount() > 0 || m.todosVisible()
 }
 
 // tailLines' rows have no owning item, so none can enter history, take an ordinal or pin.
@@ -270,10 +264,7 @@ func (m FSModel) tailLines(width, itemRows int) []string {
 		return nil
 	}
 	var activity string
-	switch {
-	case m.host.shownPrompt() == nil && m.cur().phase() == phaseShell:
-		activity = m.shellActivityView()
-	case m.activityVisible():
+	if m.activityVisible() {
 		activity = m.activityView()
 	}
 	s := m.cur()
@@ -585,15 +576,16 @@ func (m FSModel) runningDot() string {
 }
 
 func (m FSModel) inputView() string {
-	if isShellPrefix(m.composer.textarea.Value()) {
-		m.composer.textarea.SetPromptFunc(2, shellPromptFunc)
-	}
 	if m.cur().pendingCount() > 0 {
 		m.composer.textarea.Placeholder = queuedPlaceholder
 	}
+	if m.composer.shell {
+		m.composer.textarea.SetPromptFunc(2, shellPromptFunc)
+		m.composer.textarea.Placeholder = ""
+	}
 	body := m.composer.textarea.View()
 	// Empty skips the placeholder, which mentions /help.
-	composing := m.composer.textarea.Value() != "" && !isShellPrefix(m.composer.textarea.Value())
+	composing := m.composer.textarea.Value() != "" && !m.composer.shell
 	if composing {
 		body = m.highlightInputCommands(body)
 	}
@@ -604,7 +596,7 @@ func (m FSModel) inputView() string {
 	if hint, ok := m.composer.argumentHint(m.agent); ok && composing {
 		body = m.appendArgumentHint(body, hint)
 	}
-	return inputBoxView(m.width, body, m.inputAgent(), m.agent.SessionLabel())
+	return inputBoxView(m.width, body, m.inputAgent(), m.agent.SessionLabel(), m.composer.shell)
 }
 
 func (m FSModel) highlightInputCommands(body string) string {
@@ -634,7 +626,7 @@ func (m FSModel) appendArgumentHint(body, hint string) string {
 }
 
 func (m FSModel) inputAgent() *agentSession {
-	if s, _, ok := m.mentionedSession(m.composer.textarea.Value()); ok {
+	if s, _, ok := m.mentionedSession(m.composer.value()); ok {
 		return s
 	}
 	if cur := m.cur(); cur.id != rootSessionID {

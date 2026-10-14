@@ -823,7 +823,7 @@ func TestHandleSkillsReload(t *testing.T) {
 		Workspace: ws, DefsWorkspace: ws, Mode: permissions.ModeAcceptEdits,
 		Skills: skills, SkillDiagnostics: diags,
 	})
-	agent.SetSystemPrompt(BuildSystemPrompt(t.Context(), ws, permissions.ModeAcceptEdits, "", agent.Tools(), agent.skillsSnapshot(), false))
+	agent.SetSystemPrompt(buildSystemPrompt(t.Context(), collectInstructionFiles(t.Context(), ws), ws, permissions.ModeAcceptEdits, "", agent.Tools(), agent.skillsSnapshot(), false))
 
 	writeSkill(t, root, "added", "---\ndescription: added later\n---\nbody")
 	if err := os.RemoveAll(filepath.Join(root, "original")); err != nil {

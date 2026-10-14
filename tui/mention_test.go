@@ -157,6 +157,17 @@ func TestAtPickerWithoutChildrenListsOnlyFiles(t *testing.T) {
 	}
 }
 
+// An @ inside the path, as in a directory named cache@2, is part of what the pick replaces.
+func TestAtPickerReplacesAPathHoldingAnAt(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", files: []string{"cache@2/a.go"}}}), 80, 24)
+	m.composer.textarea.SetValue("see @cache@2/a")
+	m.refreshCompletions()
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if got := m.composer.textarea.Value(); got != "see @cache@2/a.go " {
+		t.Errorf("tab inserted %q", got)
+	}
+}
+
 func TestMentionRunsFollowUpTurnOnIdleChild(t *testing.T) {
 	childAgent := &stubAgent{mode: "accept-edits", convHistory: []HistoryItem{{Kind: "user", Text: "task prompt"}}}
 	m, root := mentionModel(t, childAgent, "")

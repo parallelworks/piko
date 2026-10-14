@@ -1,11 +1,15 @@
 package code
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 )
@@ -63,6 +67,19 @@ func TestBackgroundShellRoundtrip(t *testing.T) {
 	}
 	if chunk, _ = task.consume(); chunk != "" {
 		t.Errorf("second consume = %q, want empty", chunk)
+	}
+}
+
+// The tail keeps the newest lines, the one still being written included, and a carriage return ends a line.
+func TestLineTailKeepsTheNewestLines(t *testing.T) {
+	var l lineTail
+	_, _ = io.WriteString(&l, "one\n\ntwo\nthree\r50%\r100%\nfour\nfive\nsix\nseve")
+	if tail, lines := l.newest(); !slices.Equal(tail, []string{"100%", "four", "five", "six", "seve"}) || lines != 9 {
+		t.Errorf("newest = %q, %d; want the last five of nine", tail, lines)
+	}
+	_, _ = io.WriteString(&l, "n\nstart"+strings.Repeat("é", 2*tailLineMax)+"end\n")
+	if tail, _ := l.newest(); tail[len(tail)-2] != "seven" || !strings.HasSuffix(tail[len(tail)-1], "éend") || strings.Contains(tail[len(tail)-1], "start") || len(tail[len(tail)-1]) > tailLineMax || strings.ContainsRune(tail[len(tail)-1], utf8.RuneError) {
+		t.Errorf("newest = %q, want the finished line and a long one cut to its end on a rune", tail)
 	}
 }
 
@@ -300,7 +317,7 @@ func TestRegistryReportsEveryChangeToTheRunningSet(t *testing.T) {
 	}
 	changed("a start")
 	moved := reg.newTask("sleep 30", "")
-	if err := moved.launch(t.Context(), t.TempDir(), nil, io.Discard, io.Discard); err != nil {
+	if err := moved.launch(t.Context(), t.TempDir(), "bash", nil, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	go reg.reapForeground(moved, make(chan error, 1))
@@ -332,7 +349,7 @@ func TestRegistryReportsEveryChangeToTheRunningSet(t *testing.T) {
 func TestAdoptRefusesACommandThatAlreadyExited(t *testing.T) {
 	reg := newShellTaskRegistry(nil, nil, nil)
 	task := reg.newTask("true", "")
-	if err := task.launch(t.Context(), t.TempDir(), nil, io.Discard, io.Discard); err != nil {
+	if err := task.launch(t.Context(), t.TempDir(), "bash", nil, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	exited := make(chan error, 1)
@@ -345,5 +362,15 @@ func TestAdoptRefusesACommandThatAlreadyExited(t *testing.T) {
 	}
 	if n := len(reg.List()); n != 0 {
 		t.Errorf("registry holds %d tasks, want none", n)
+	}
+}
+
+// A command stopped before it starts never runs, though a running one outlives its caller.
+func TestLaunchRefusesACommandAlreadyStopped(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	task := newShellTaskRegistry(nil, nil, nil).newTask("true", "")
+	if err := task.launch(ctx, t.TempDir(), "bash", nil, io.Discard, io.Discard); !errors.Is(err, context.Canceled) {
+		t.Errorf("launch = %v, want the stop", err)
 	}
 }

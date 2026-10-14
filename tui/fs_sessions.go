@@ -116,6 +116,7 @@ type shellRun struct {
 	cancel  context.CancelFunc
 	start   time.Time
 	echo    *shellEchoItem
+	leaving bool // the window exits once the run lands, moved to the background
 }
 
 // interruptTool closes a tool block whose end event never arrives, or it runs forever inside its rollup.
@@ -133,6 +134,11 @@ func (s *agentSession) turnInFlight() bool {
 	// A user message between tool calls and their results corrupts the provider's history.
 	// A compaction holds the turn slot too, so typing queues behind it.
 	return s.events != nil || s.cancelTurn != nil || s.taskRunning || s.compaction != nil
+}
+
+// runningCommand reports whether s runs a `!` or a Bash call, which ctrl+b moves to the background.
+func (s *agentSession) runningCommand() bool {
+	return s.shell != nil || (s.lastTool != nil && !s.lastTool.done && s.lastTool.name == "Bash")
 }
 
 // activityStart falls back to started, the only clock a delegated task sets.
@@ -204,6 +210,9 @@ func (s *agentSession) beginShell(command string, cancel context.CancelFunc) *sh
 func (s *agentSession) endShell() {
 	if s.shell != nil {
 		s.shell.cancel()
+		if s.shell.echo != nil {
+			s.shell.echo.running = false
+		}
 		s.shell = nil
 	}
 }
@@ -625,6 +634,33 @@ func (m *FSModel) animateRunningRollup() *toolGroupItem {
 	return g
 }
 
+// stampRunningShell ages the viewed session's running `!`, returning its echo to repaint.
+func (m *FSModel) stampRunningShell() *shellEchoItem {
+	run := m.cur().shell
+	if run == nil || run.echo == nil {
+		return nil
+	}
+	run.echo.elapsed = time.Since(run.start)
+	return run.echo
+}
+
+// offerBackgroundForRunningCall reports whether the viewed session's Bash call just became worth moving to the background.
+func (m *FSModel) offerBackgroundForRunningCall() bool {
+	t := m.cur().lastTool
+	if t == nil || t.done || t.name != "Bash" || t.offerBackground {
+		return false
+	}
+	if m.host.shownPrompt() != nil {
+		t.started = time.Now()
+		return false
+	}
+	if time.Since(t.started) < backgroundHintAfter {
+		return false
+	}
+	t.offerBackground = true
+	return true
+}
+
 // blockSpinnerFrame is empty under reduce motion, so the block falls back to its static dot.
 func (m *FSModel) blockSpinnerFrame() string {
 	if m.reduceMotion {
@@ -801,7 +837,7 @@ func (m *FSModel) isActive(id string) bool {
 
 // saveActive stows the window's draft; the session already holds the rest.
 func (m *FSModel) saveActive() {
-	m.sessions[m.active].draft = m.composer.textarea.Value()
+	m.sessions[m.active].draft = m.composer.value()
 }
 
 // loadActive rebuilds a child from its history, since its task runs outside the TUI event stream.
@@ -816,8 +852,8 @@ func (m *FSModel) loadActive() {
 		m.reflowMarkdown()
 	}
 	// Each session keeps its own draft, so a half-typed prompt stays with the agent it was meant for.
-	if m.composer.textarea.Value() != s.draft {
-		m.composer.textarea.SetValue(s.draft)
+	if m.composer.value() != s.draft {
+		m.composer.setValue(s.draft)
 	}
 	m.rebuild()
 }

@@ -144,16 +144,16 @@ func TestConfirmPromptChain(t *testing.T) {
 	}
 }
 
-// The viewed `!` keeps the screen until it ends, so a prompt waits for it.
-func TestFSConfirmWaitsForTheViewedShell(t *testing.T) {
+// A prompt shows while the viewed `!` runs, and the command runs on under it.
+func TestFSConfirmShowsWhileTheViewedShellRuns(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
-	run := m.cur().beginShell("make test", func() {})
+	m.cur().beginShell("make test", func() {})
 	next, _ := m.Update(ConfirmRequestMsg{Command: "rm -rf build", Agent: "bg", Session: "task-1", Result: make(chan ConfirmResult, 1)})
-	if m = next.(FSModel); m.host.owner() != nil {
-		t.Fatalf("%T took the screen from the running `!`", m.host.owner())
+	m = next.(FSModel)
+	requireSurface[*confirmPrompt](t, m)
+	if m.cur().phase() != phaseShell {
+		t.Errorf("phase = %d under the prompt, want the `!` still running", m.cur().phase())
 	}
-	next, _ = m.Update(shellResultMsg{from: m.cur(), run: run, output: "ok\n"})
-	requireSurface[*confirmPrompt](t, next.(FSModel))
 }
 
 // Stopping every session takes their prompts with it, on screen or waiting, and hands input back.

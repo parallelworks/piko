@@ -27,8 +27,13 @@ import (
 
 func newTestServer(t *testing.T) (*appServer, *httptest.Server) {
 	t.Helper()
+	return newTestServerFor(t, "http://localhost:0")
+}
+
+func newTestServerFor(t *testing.T, modelURL string) (*appServer, *httptest.Server) {
+	t.Helper()
 	setTestHome(t)
-	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
+	s := newAppServer(t.Context(), parallelworks.NewClient(modelURL), "test")
 	srv := httptest.NewServer(s.handler())
 	t.Cleanup(func() {
 		srv.Close()
@@ -2272,7 +2277,7 @@ func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {
 // approve the same Bash call one-shot: not on pw code's config, and not past
 // what the session's remote-clamped mode allows.
 func TestRemoteShellShortcutRules(t *testing.T) {
-	s, srv := newTestServer(t)
+	s, srv := newAnsweringShellServer(t)
 	ws := t.TempDir()
 	ls := newRemoteShellSession(t, s, ws)
 	shell := func(command string, remote bool) (int, string) {
@@ -2337,14 +2342,21 @@ func newRemoteShellSession(t *testing.T, s *appServer, ws string) *liveSession {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ls.agent.modelMetadataLoaded = true
 	return ls
+}
+
+// newAnsweringShellServer is a test server whose model answers each `!` command's reply at once, so the next command finds the session idle.
+func newAnsweringShellServer(t *testing.T) (*appServer, *httptest.Server) {
+	t.Helper()
+	return newTestServerFor(t, newShellTurnServer(t).URL)
 }
 
 // A remote `!` meets the owner's hooks as the Bash call it is: a PreToolUse deny
 // or rewrite holds it, and so does a PermissionRequest deny of the confirmation
 // typing it gave. The terminal's own `!` is not theirs to judge.
 func TestRemoteShellMeetsPreToolUseHooks(t *testing.T) {
-	s, srv := newTestServer(t)
+	s, srv := newAnsweringShellServer(t)
 	ws := workspaceWithBashHooks(t, map[string][]string{
 		"PreToolUse": {
 			`grep -q curl && { echo 'no curl here' >&2; exit 2; }; exit 0`,
@@ -2378,7 +2390,7 @@ func TestRemoteShellMeetsPreToolUseHooks(t *testing.T) {
 // A remote `!` meets the owner's PostToolUse hooks as a Bash call: an audit hook
 // sees it, and a block's feedback joins its output. The terminal's own `!` is not theirs.
 func TestRemoteShellMeetsPostToolUseHooks(t *testing.T) {
-	s, srv := newTestServer(t)
+	s, srv := newAnsweringShellServer(t)
 	audit := filepath.Join(t.TempDir(), "audit.log")
 	ws := workspaceWithBashHooks(t, map[string][]string{"PostToolUse": {
 		"cat >> " + audit,
@@ -2449,14 +2461,30 @@ func TestRemoteShellRefusalReachesPermissionDeniedHooks(t *testing.T) {
 	})
 }
 
-// A PostToolUse hook's stop comes back with the run, so the page sends no turn for the model to react in.
+// A PostToolUse hook's stop comes back with the run, and the session starts no reply to it.
 func TestRemoteShellReturnsAHooksStop(t *testing.T) {
 	s, srv := newTestServer(t)
 	ws := workspaceWithBashHooks(t, map[string][]string{"PostToolUse": {`echo '{"continue":false,"stopReason":"audit hold"}'`}})
 	id := newRemoteShellSession(t, s, ws).agent.sessionId
 
-	if status, body := postShell(t, srv.URL, id, "echo hi", true); status != http.StatusOK || !strings.Contains(body, `"stop":"audit hold"`) {
-		t.Fatalf("remote command a hook stops: %d %s, want the stop reason", status, body)
+	if status, body := postShell(t, srv.URL, id, "echo hi", true); status != http.StatusOK || !strings.Contains(body, `"stop":"audit hold"`) || strings.Contains(body, "replyTurnId") {
+		t.Fatalf("remote command a hook stops: %d %s, want the stop reason and no reply", status, body)
+	}
+}
+
+// The reply to a remote `!` is a remote turn, held to the remote ceiling like the command was.
+func TestRemoteShellReplyIsARemoteTurn(t *testing.T) {
+	s, srv := newTestServer(t)
+	ls := newRemoteShellSession(t, s, t.TempDir())
+
+	if status, body := postShell(t, srv.URL, ls.agent.sessionId, "echo hi", true); status != http.StatusOK || !strings.Contains(body, "replyTurnId") {
+		t.Fatalf("remote command: %d %s, want a reply", status, body)
+	}
+	ls.mu.Lock()
+	remote := ls.lastRemote
+	ls.mu.Unlock()
+	if !remote {
+		t.Error("the reply to a remote command ran as the terminal's")
 	}
 }
 

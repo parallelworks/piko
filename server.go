@@ -1146,11 +1146,11 @@ func (ls *liveSession) runRemoteShell(command string) (serverapi.ShellResponse, 
 	if time.Until(run.by) < minShortcutTime {
 		return serverapi.ShellResponse{}, false, shellRefused("its PreToolUse hooks used the time a remote ! command has")
 	}
-	output, recorded, err := ls.agent.runShortcut(ls.ctx, command, run)
+	res, err := ls.agent.runShortcut(ls.ctx, command, run)
 	if errors.Is(err, ErrTurnBusy) {
 		return serverapi.ShellResponse{}, false, problems.SessionBusy.New(msgShellBusy)
 	}
-	return serverapi.ShellResponse{Output: output, Stop: stop}, recorded, err
+	return serverapi.ShellResponse{Output: res.output, Stop: stop}, res.recorded, err
 }
 
 // shellRefused is a remote `!` command only the hosting machine may run; the reason reaches the web in its own language's sentence.
@@ -1932,12 +1932,41 @@ func (ls *liveSession) wakeNow(gen int64) (rearm bool) {
 	if ls.closed || gen != ls.wakeGen {
 		return false
 	}
+	return !ls.startIfIdleLocked(turnPrompt{remote: ls.lastRemote, turnId: newTurnId()})
+}
+
+// shellOutputWatcher sends a running `!`'s newest lines to the window that ran it, named by the reply it asked for, whenever they change.
+func (ls *liveSession) shellOutputWatcher(client, replyTurnId string) func(tail []string, lines int) {
+	var last serverapi.ShellProgress
+	return func(tail []string, lines int) {
+		if lines == last.Lines && slices.Equal(tail, last.Tail) {
+			return
+		}
+		next := serverapi.ShellProgress{Tail: tail, Lines: lines}
+		last = next
+		ls.emitEphemeral(serverapi.StreamEvent{Type: serverapi.EventShellProgress, Client: client, TurnId: replyTurnId, ShellProgress: &next})
+	}
+}
+
+// replyToShell starts the model's reply to a recorded `!` run under turnId, or a fresh id, returning it; a turn already running or waiting delivers the record instead.
+func (ls *liveSession) replyToShell(remote bool, turnId string) string {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	p := turnPrompt{remote: remote, turnId: cmp.Or(turnId, newTurnId())}
+	if ls.closed || !ls.startIfIdleLocked(p) {
+		return ""
+	}
+	return p.turnId
+}
+
+// startIfIdleLocked starts a turn unless one runs, waits in the queue, or a fork holds the slot.
+func (ls *liveSession) startIfIdleLocked(p turnPrompt) bool {
 	if ls.turnActive || len(ls.queued) > 0 || ls.forking {
-		return true
+		return false
 	}
 	ls.lastActive = time.Now()
-	ls.startTurnLocked(turnPrompt{remote: ls.lastRemote, turnId: newTurnId()})
-	return false
+	ls.startTurnLocked(p)
+	return true
 }
 
 // submitChildTurn starts a wire-driven turn on a live subagent, streaming its

@@ -8,9 +8,11 @@ import (
 	"io"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -119,10 +121,32 @@ type shellTaskRegistry struct {
 	onExit func(*shellTask)
 	// onChange runs, outside every lock, once a command starts, moves in, ends or is stopped.
 	onChange func()
+	// asked closes when the user moves the foreground commands to the background; later ones wait on a fresh one.
+	asked chan struct{}
 }
 
 func newShellTaskRegistry(epoch func() int, onExit func(*shellTask), onChange func()) *shellTaskRegistry {
 	return &shellTaskRegistry{tasks: map[string]*shellTask{}, epoch: epoch, onExit: onExit, onChange: onChange}
+}
+
+// backgroundAsked closes when the user next moves the foreground commands to the background.
+func (r *shellTaskRegistry) backgroundAsked() <-chan struct{} {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.asked == nil {
+		r.asked = make(chan struct{})
+	}
+	return r.asked
+}
+
+// askBackground moves every foreground Bash call running now to the background.
+func (r *shellTaskRegistry) askBackground() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.asked != nil {
+		close(r.asked)
+		r.asked = nil
+	}
 }
 
 func (r *shellTaskRegistry) changed() {
@@ -133,7 +157,7 @@ func (r *shellTaskRegistry) changed() {
 
 func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, description string, env map[string]string) (*shellTask, error) {
 	t := r.newTask(command, description)
-	if err := t.launch(ctx, workspace, env, &t.out, &t.out); err != nil {
+	if err := t.launch(ctx, workspace, "bash", env, &t.out, &t.out); err != nil {
 		return nil, err
 	}
 	r.add(t)
@@ -155,11 +179,15 @@ func (r *shellTaskRegistry) newTask(command, description string) *shellTask {
 	return t
 }
 
-func (t *shellTask) launch(ctx context.Context, workspace string, env map[string]string, stdout, stderr io.Writer) error {
+func (t *shellTask) launch(ctx context.Context, workspace, shell string, env map[string]string, stdout, stderr io.Writer) error {
+	// WithoutCancel below would start a command already stopped, as a `!` waiting for the turn ahead can be.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// The command outlives the turn that started it, so it hangs off a detached
 	// context that only Kill and session teardown cancel.
 	cmdCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	cmd := exec.CommandContext(cmdCtx, "bash", "-c", t.command)
+	cmd := exec.CommandContext(cmdCtx, shell, "-c", t.command)
 	cmd.Dir = workspace
 	cmd.Env = commandEnv(env)
 	procgroup.Set(cmd)
@@ -386,6 +414,68 @@ func (o *movableOutput) Write(p []byte) (int, error) {
 	return o.fg.Write(p)
 }
 
+const shellTailLines = 5
+
+// tailLineMax keeps the end of a longer line, which is what a window's last rows show of it.
+const tailLineMax = 1024
+
+// lineTail keeps and counts non-empty lines; a carriage return ends one too, as a progress bar redraws it.
+type lineTail struct {
+	mu      sync.Mutex
+	lines   []string
+	partial []byte
+	count   int
+}
+
+func (l *lineTail) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, b := range p {
+		if b != '\n' && b != '\r' {
+			l.partial = append(l.partial, b)
+			// Trimmed in batches, so a long line costs no copy per byte.
+			if len(l.partial) > 2*tailLineMax {
+				l.partial = append(l.partial[:0], l.partial[len(l.partial)-tailLineMax:]...)
+			}
+			continue
+		}
+		if len(l.partial) == 0 {
+			continue
+		}
+		l.count++
+		l.lines = append(l.lines, lineEnd(l.partial))
+		if len(l.lines) > shellTailLines {
+			l.lines = l.lines[1:]
+		}
+		l.partial = l.partial[:0]
+	}
+	return len(p), nil
+}
+
+func lineEnd(line []byte) string {
+	line = line[max(len(line)-tailLineMax, 0):]
+	// This cut, or Write's, can land inside a rune.
+	for len(line) > 0 && !utf8.RuneStart(line[0]) {
+		line = line[1:]
+	}
+	return strings.ToValidUTF8(string(line), "\uFFFD")
+}
+
+// newest returns the last shellTailLines lines, the one still being written included, and how many there are in all.
+func (l *lineTail) newest() (tail []string, lines int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	tail, lines = slices.Clone(l.lines), l.count
+	if len(l.partial) > 0 {
+		tail = append(tail, lineEnd(l.partial))
+		lines++
+	}
+	if len(tail) > shellTailLines {
+		tail = tail[1:]
+	}
+	return tail, lines
+}
+
 // moveTo sends later output to w and returns what came before, which nothing writes to again.
 func (o *movableOutput) moveTo(w io.Writer) *boundedCommandOutput {
 	o.mu.Lock()
@@ -394,45 +484,90 @@ func (o *movableOutput) moveTo(w io.Writer) *boundedCommandOutput {
 	return &o.fg
 }
 
-// runMovable runs a foreground command that send now can move into the background registry.
-func (t *BashTool) runMovable(ctx context.Context, args bashArgs, workdir string, timeout time.Duration, moved <-chan struct{}) (string, error) {
+// runMovable runs a foreground command that send now or the user can move into the background registry.
+func (t *BashTool) runMovable(ctx context.Context, args bashArgs, workdir string, timeout time.Duration, sendNow <-chan struct{}) (string, error) {
 	description := ""
 	if args.Description != nil {
 		description = *args.Description
 	}
 	// A send now during the command's own prompt came before it ran.
 	select {
-	case <-moved:
+	case <-sendNow:
 		return "", errNotRun
 	default:
 	}
 	shells := t.movableShells()
 	task := shells.newTask(args.Command, description)
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	before, cause := shells.foreground(runCtx, task, workdir, "bash", args.Env, foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
+	switch {
+	case cause == notMoved:
+		return before, nil
+	case cause == movedByUser && t.shells == nil:
+		return withOutputSoFar(fmt.Sprintf("Command was moved to the main session's background commands by the user with ID: %s. The main session is told when it exits; carry on without running it again or waiting for it.", task.id), before), nil
+	case cause == movedByUser:
+		return withOutputSoFar(fmt.Sprintf("Command was moved to the background by the user with ID: %[1]s. Read the rest of its output with BashOutput (bash_id %[1]s) and stop it with KillShell; you will be notified when it exits, so carry on without waiting for it.", task.id), before), nil
+	case t.shells == nil:
+		return fmt.Sprintf("The user sent a message while this command ran, so it moved to the main session's background commands with ID: %s and is still running. Its output so far:\n%s\nThe main session is told when it exits; do not run it again or wait for it.", task.id, before), nil
+	}
+	return fmt.Sprintf("The user sent a message while this command ran, so it moved to the background with ID: %s and is still running. Its output so far:\n%s\nRead the rest with BashOutput (bash_id %s); stop it with KillShell. You will be notified when it exits.", task.id, before, task.id), nil
+}
+
+type moveCause int
+
+const (
+	notMoved moveCause = iota
+	movedBySendNow
+	movedByUser
+)
+
+type foregroundHooks struct {
+	// sendNow and byUser move the command to the background once one closes.
+	sendNow, byUser <-chan struct{}
+	// watch hears the newest lines every foregroundWatchEvery.
+	watch func(tail []string, lines int)
+}
+
+const foregroundWatchEvery = 500 * time.Millisecond
+
+// foreground runs t until it exits or ctx ends, or moves it into the registry once a hook asks; it returns the output so far and what moved it.
+func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdir, shell string, env map[string]string, hooks foregroundHooks) (string, moveCause) {
 	var stdout, stderr movableOutput
-	if err := task.launch(ctx, workdir, args.Env, &stdout, &stderr); err != nil {
-		return shellResult(&stdout.fg, &stderr.fg, err), nil
+	var out, errOut io.Writer = &stdout, &stderr
+	var watching <-chan time.Time
+	var tail lineTail
+	if hooks.watch != nil {
+		out, errOut = io.MultiWriter(&stdout, &tail), io.MultiWriter(&stderr, &tail)
+		ticker := time.NewTicker(foregroundWatchEvery)
+		defer ticker.Stop()
+		watching = ticker.C
+	}
+	if err := t.launch(ctx, workdir, shell, env, out, errOut); err != nil {
+		return shellResult(&stdout.fg, &stderr.fg, err), notMoved
 	}
 	exited := make(chan error, 1)
-	go shells.reapForeground(task, exited)
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case err := <-exited:
-		return shellResult(&stdout.fg, &stderr.fg, err), nil
-	case <-moved:
-		if !shells.adopt(task) {
-			return shellResult(&stdout.fg, &stderr.fg, <-exited), nil
+	go r.reapForeground(t, exited)
+	var cause moveCause
+	for cause == notMoved {
+		select {
+		case err := <-exited:
+			return shellResult(&stdout.fg, &stderr.fg, err), notMoved
+		case <-watching:
+			hooks.watch(tail.newest())
+		case <-hooks.sendNow:
+			cause = movedBySendNow
+		case <-hooks.byUser:
+			cause = movedByUser
+		case <-ctx.Done():
+			t.cancel()
+			return shellResult(&stdout.fg, &stderr.fg, <-exited), notMoved
 		}
-		before := shellResult(stdout.moveTo(&task.out), stderr.moveTo(&task.out), nil)
-		if t.shells == nil {
-			return fmt.Sprintf("The user sent a message while this command ran, so it moved to the main session's background commands with ID: %s and is still running. Its output so far:\n%s\nThe main session is told when it exits; do not run it again or wait for it.", task.id, before), nil
-		}
-		return fmt.Sprintf("The user sent a message while this command ran, so it moved to the background with ID: %s and is still running. Its output so far:\n%s\nRead the rest with BashOutput (bash_id %s); stop it with KillShell. You will be notified when it exits.", task.id, before, task.id), nil
-	case <-ctx.Done():
-	case <-timer.C:
 	}
-	task.cancel()
-	return shellResult(&stdout.fg, &stderr.fg, <-exited), nil
+	if !r.adopt(t) {
+		return shellResult(&stdout.fg, &stderr.fg, <-exited), notMoved
+	}
+	return shellResult(stdout.moveTo(&t.out), stderr.moveTo(&t.out), nil), cause
 }
 
 func shellStatusLine(t *shellTask) string {

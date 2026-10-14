@@ -259,8 +259,8 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 		timeout = min(time.Duration(*args.Timeout)*time.Millisecond, 10*time.Minute)
 	}
 
-	if moved := moveSignal(ctx); moved != nil && t.canMoveToBackground() {
-		return t.runMovable(ctx, args, workdir, timeout, moved)
+	if t.canMoveToBackground() {
+		return t.runMovable(ctx, args, workdir, timeout, moveSignal(ctx))
 	}
 	return runShellCommand(ctx, workdir, "bash", args.Command, timeout, args.Env)
 }
@@ -342,9 +342,18 @@ func shellResult(stdout, stderr *boundedCommandOutput, err error) string {
 	}
 
 	if result.Len() == 0 {
-		return "(no output)"
+		return noOutput
 	}
 	return result.String()
+}
+
+const noOutput = "(no output)"
+
+func withOutputSoFar(note, output string) string {
+	if output == noOutput {
+		return note
+	}
+	return note + " Its output so far:\n" + output
 }
 
 const maxOutputBytes = 100 * 1024 // 100KB

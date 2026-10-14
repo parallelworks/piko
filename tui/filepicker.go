@@ -19,6 +19,24 @@ func atQuery(input string) (string, bool) {
 	return word[1:], true
 }
 
+// shellPathQuery returns a shell command's trailing word when it holds a /, as a path being typed does.
+func shellPathQuery(input string) (string, bool) {
+	word := input[strings.LastIndexAny(input, " \t\n")+1:]
+	return word, strings.Contains(word, "/")
+}
+
+// shellPathMatches lists what a shell path could name; a relative one asks as ./ so the daemon lists its directory rather than searching the workspace.
+func shellPathMatches(r AgentRunner, path string) []string {
+	if strings.HasPrefix(path, "/") || strings.HasPrefix(path, "~") {
+		return r.SearchFiles(path)
+	}
+	matches := r.SearchFiles("./" + path)
+	for i, m := range matches {
+		matches[i] = strings.TrimPrefix(m, "./")
+	}
+	return matches
+}
+
 // renderAtPickerList renders the @ picker: live subagents first, then file
 // matches, windowed and hinted via the shared picker.
 func renderAtPickerList(mentions []mentionTarget, files []string, p *picker, width int) string {

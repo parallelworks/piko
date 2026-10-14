@@ -10,7 +10,7 @@ import (
 
 func TestInputBoxViewAgentFrame(t *testing.T) {
 	child := &agentSession{id: "task-2", name: "Review auth changes", color: "green"}
-	got := inputBoxView(40, "> hi", child, "")
+	got := inputBoxView(40, "> hi", child, "", false)
 	lines := strings.Split(got, "\n")
 	if len(lines) != 3 {
 		t.Fatalf("lines = %d, want 3:\n%s", len(lines), got)
@@ -36,7 +36,7 @@ func TestInputBoxViewAgentFrame(t *testing.T) {
 
 func TestInputBoxViewAgentFrameFallbacks(t *testing.T) {
 	plain := &agentSession{id: "task-3", name: "task-3"}
-	top, _, _ := strings.Cut(inputBoxView(40, "> hi", plain, ""), "\n")
+	top, _, _ := strings.Cut(inputBoxView(40, "> hi", plain, "", false), "\n")
 	if stripped := ansi.Strip(top); !strings.HasPrefix(stripped, "─ @task-3 ─") {
 		t.Errorf("a name equal to the id repeats on the chip: %q", stripped)
 	}
@@ -45,25 +45,33 @@ func TestInputBoxViewAgentFrameFallbacks(t *testing.T) {
 	}
 
 	long := &agentSession{id: "task-4", name: strings.Repeat("x", 60) + "\nsecond line", color: "blue"}
-	top, _, _ = strings.Cut(inputBoxView(80, "> hi", long, ""), "\n")
+	top, _, _ = strings.Cut(inputBoxView(80, "> hi", long, "", false), "\n")
 	top = ansi.Strip(top)
 	if !strings.Contains(top, strings.Repeat("x", 37)+"... ─") || ansi.StringWidth(top) != 80 {
 		t.Errorf("a long name should clip and keep the rule full width: %q", top)
 	}
 
 	wide := &agentSession{id: "task-5", name: strings.Repeat("設", 60), color: "blue"}
-	top, _, _ = strings.Cut(inputBoxView(80, "> hi", wide, ""), "\n")
+	top, _, _ = strings.Cut(inputBoxView(80, "> hi", wide, "", false), "\n")
 	if ansi.StringWidth(top) != 80 {
 		t.Errorf("a wide-character name should clip by cell width: %q", ansi.Strip(top))
 	}
 
-	if got := inputBoxView(40, "> hi", nil, ""); got != ruleLine(40)+"\n> hi\n"+ruleLine(40) {
+	if got := inputBoxView(40, "> hi", nil, "", false); got != ruleLine(40)+"\n> hi\n"+ruleLine(40) {
 		t.Errorf("no agent should keep the plain frame: %q", got)
 	}
 }
 
+// Shell mode colors the input's rules as it does the prompt's !.
+func TestInputBoxViewShellModeRules(t *testing.T) {
+	rule := shellPrefixStyle.Render(strings.Repeat("─", 40))
+	if got := inputBoxView(40, "! hi", nil, "", true); got != rule+"\n! hi\n"+rule {
+		t.Errorf("shell-mode frame = %q, want rules in shell mode's color", got)
+	}
+}
+
 func TestInputBoxViewSessionNameChip(t *testing.T) {
-	top, _, _ := strings.Cut(inputBoxView(40, "> hi", nil, "Config loader errors"), "\n")
+	top, _, _ := strings.Cut(inputBoxView(40, "> hi", nil, "Config loader errors", false), "\n")
 	if stripped := ansi.Strip(top); stripped != strings.Repeat("─", 17)+" Config loader errors ─" {
 		t.Errorf("top rule = %q, want the label right-aligned", stripped)
 	}
@@ -74,7 +82,7 @@ func TestInputBoxViewSessionNameChip(t *testing.T) {
 
 func TestInputBoxViewSessionNameChipBesideAgent(t *testing.T) {
 	child := &agentSession{id: "task-2", name: "Review auth changes", color: "green"}
-	top, _, _ := strings.Cut(inputBoxView(80, "> hi", child, "Config loader errors"), "\n")
+	top, _, _ := strings.Cut(inputBoxView(80, "> hi", child, "Config loader errors", false), "\n")
 	stripped := ansi.Strip(top)
 	if !strings.HasPrefix(stripped, "─ @task-2 · Review auth changes ─") || !strings.HasSuffix(stripped, "─ Config loader errors ─") {
 		t.Errorf("top rule = %q, want the agent chip left and the label right", stripped)
@@ -89,34 +97,34 @@ func TestInputBoxViewSessionNameChipBesideAgent(t *testing.T) {
 
 func TestInputBoxViewSessionNameChipFits(t *testing.T) {
 	long := strings.Repeat("x", 60)
-	top, _, _ := strings.Cut(inputBoxView(80, "> hi", nil, long), "\n")
+	top, _, _ := strings.Cut(inputBoxView(80, "> hi", nil, long, false), "\n")
 	if stripped := ansi.Strip(top); !strings.HasSuffix(stripped, "─ "+strings.Repeat("x", 37)+"... ─") || ansi.StringWidth(top) != 80 {
 		t.Errorf("a long label should clip and keep the rule full width: %q", stripped)
 	}
 
-	top, _, _ = strings.Cut(inputBoxView(30, "> hi", nil, long), "\n")
+	top, _, _ = strings.Cut(inputBoxView(30, "> hi", nil, long, false), "\n")
 	if stripped := ansi.Strip(top); stripped != "─ "+strings.Repeat("x", 23)+"... ─" {
 		t.Errorf("a narrow rule should clip the label to what fits: %q", stripped)
 	}
 
 	child := &agentSession{id: "task-2", name: "Review auth changes", color: "green"}
-	top, _, _ = strings.Cut(inputBoxView(38, "> hi", child, "Config loader errors"), "\n")
+	top, _, _ = strings.Cut(inputBoxView(38, "> hi", child, "Config loader errors", false), "\n")
 	if stripped := ansi.Strip(top); stripped != "─ @task-2 · Review auth changes ──────" {
 		t.Errorf("no room beside the agent chip should drop the label: %q", stripped)
 	}
 
-	top, _, _ = strings.Cut(inputBoxView(39, "> hi", child, "Fix"), "\n")
+	top, _, _ = strings.Cut(inputBoxView(39, "> hi", child, "Fix", false), "\n")
 	if stripped := ansi.Strip(top); stripped != "─ @task-2 · Review auth changes ─ Fix ─" {
 		t.Errorf("a short label that fits should not be dropped: %q", stripped)
 	}
 
 	wide := strings.Repeat("設", 30)
-	top, _, _ = strings.Cut(inputBoxView(40, "> hi", nil, wide), "\n")
+	top, _, _ = strings.Cut(inputBoxView(40, "> hi", nil, wide, false), "\n")
 	if stripped := ansi.Strip(top); ansi.StringWidth(top) != 40 || !strings.HasSuffix(stripped, "設... ─") {
 		t.Errorf("a wide-character label should clip by cell width: %q", stripped)
 	}
 
-	top, _, _ = strings.Cut(inputBoxView(40, "> hi", nil, "Lease\x07\x1b[31m takeover"), "\n")
+	top, _, _ = strings.Cut(inputBoxView(40, "> hi", nil, "Lease\x07\x1b[31m takeover", false), "\n")
 	if stripped := ansi.Strip(top); !strings.HasSuffix(stripped, "─ Lease[31m takeover ─") {
 		t.Errorf("control characters should be stripped from the label: %q", stripped)
 	}
@@ -231,7 +239,7 @@ func TestInputArgumentHintTruncatesToWidth(t *testing.T) {
 
 func TestInputSlashHighlightSkipsNonCommands(t *testing.T) {
 	m := slashHighlightFS(t, false)
-	m.composer.textarea.SetValue("!ls /model")
+	m.composer.setValue("!ls /model")
 	if row := inputRows(m)[0]; strings.Contains(row, slashCmdOn) || strings.Contains(row, "[model-name]") {
 		t.Errorf("a shell command's /model argument was treated as a command:\n%q", row)
 	}

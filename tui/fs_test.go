@@ -6387,10 +6387,8 @@ func TestClearTakesTheQuestionWithIt(t *testing.T) {
 	requireUnanswered(t, resp)
 }
 
-// A question arriving while a non-confirm modal (a picker, shell, or in-flight
-// load) owns the footer must be deferred, not steal it and let the modal's own
-// async result clobber the question.
-func TestAskDefersBehindModal(t *testing.T) {
+// A question from main's turn shows at once in a child window running a `!`, which runs on under it.
+func TestAskShowsWhileTheViewedShellRuns(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
 	m = beginTurn(t, m, "pick an auth method") // live root turn
@@ -6398,20 +6396,17 @@ func TestAskDefersBehindModal(t *testing.T) {
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
 	m.switchSession(1)
-	m = submitFS(t, m, "!make test") // a modal owns the footer
+	m = submitFS(t, m, "!make test")
 
 	askResp := make(chan AskAnswer, 1)
 	u, _ := m.Update(AskUserRequestMsg{Question: "which?", Response: askResp})
 	m = u.(FSModel)
 
-	if row := statusRow(m); !strings.HasPrefix(row, "esc: interrupt") {
-		t.Fatalf("status line = %q, want the shell modal untouched", row)
-	}
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
-	u, _ = m.Update(m.spinner.Tick())
-	m = u.(FSModel)
 	if !strings.Contains(footerText(m), "which?") {
-		t.Fatalf("question was not deferred behind the modal; footer:\n%s", footerText(m))
+		t.Fatalf("the question waited for the `!`; footer:\n%s", footerText(m))
+	}
+	if m.cur().phase() != phaseShell {
+		t.Errorf("phase = %d under the question, want the `!` still running", m.cur().phase())
 	}
 }
 

@@ -105,20 +105,6 @@ func TestTailPlanHangsFromTheActivityLine(t *testing.T) {
 	}
 }
 
-// A `!` command heads the tail the same way a turn does, so the plan has a line
-// to hang from there too.
-func TestTailPlanHangsFromTheShellActivityLine(t *testing.T) {
-	m := tailFS(t, &stubAgent{mode: "accept-edits"})
-	m.cur().beginShell("ls -la", func() {})
-	m.cur().todos = firstTodos(threeTodos)
-	m.relayout()
-
-	plan := contentRow(t, m, "Inspect the failed job")
-	if !strings.HasPrefix(m.plainFull[plan], todoIndent+"⎿ ") {
-		t.Errorf("plan's first row does not hang from the shell activity line: %q", m.plainFull[plan])
-	}
-}
-
 // A pasted wall of text must not push the turn it is queued behind off screen.
 func TestTailQueuedMessageIsCapped(t *testing.T) {
 	m := tailFS(t, &stubAgent{mode: "accept-edits"})
@@ -286,6 +272,19 @@ func TestTailFollowsTheContentOnceItFills(t *testing.T) {
 	m = up.(FSModel)
 	if row, last := contentRow(t, m, activityHint), m.vp.YOffset()+m.vp.Height(); row < last {
 		t.Errorf("activity line still on screen at row %d after pgup (viewport ends at %d)", row, last)
+	}
+}
+
+// A list typed over a running turn takes the activity line's place, which comes back once the list closes.
+func TestATypeaheadTakesTheActivityLinesPlace(t *testing.T) {
+	m := tailFS(t, &stubAgent{mode: "accept-edits", files: []string{"cmd/main.go"}})
+	activity := func(m FSModel) bool { return strings.Contains(strings.Join(m.plainFull, "\n"), "…  (") }
+
+	if m = typeFS(t, m, "look at @cmd"); !m.atPickerActive() || activity(m) {
+		t.Fatalf("list open %v; want it in place of the activity line:\n%s", m.atPickerActive(), ansi.Strip(m.View().Content))
+	}
+	if m = typeFS(t, m, " "); !activity(m) {
+		t.Errorf("the activity line stayed hidden after the list closed:\n%s", ansi.Strip(m.View().Content))
 	}
 }
 

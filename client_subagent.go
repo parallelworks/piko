@@ -132,8 +132,15 @@ func (c *childRunner) ReduceMotionEnabled() bool    { return c.root.ReduceMotion
 func (c *childRunner) SetReduceMotion(enabled bool) { c.root.SetReduceMotion(enabled) }
 func (c *childRunner) MouseClicksEnabled() bool     { return c.root.MouseClicksEnabled() }
 func (c *childRunner) SetMouseClicks(enabled bool)  { c.root.SetMouseClicks(enabled) }
-func (c *childRunner) RunShellCommand(ctx context.Context, command string) (string, error) {
-	return c.root.RunShellCommand(ctx, command)
+func (c *childRunner) RunShellCommand(ctx context.Context, command string, progress func(serverapi.ShellProgress)) (tui.ShellResult, error) {
+	return c.root.RunShellCommand(ctx, command, progress)
+}
+func (c *childRunner) BackgroundCommands(ctx context.Context) error {
+	return c.root.BackgroundCommands(ctx)
+}
+
+func (c *childRunner) DetachShellCommand(ctx context.Context) (bool, error) {
+	return c.root.DetachShellCommand(ctx)
 }
 func (c *childRunner) CompactConversation(ctx context.Context, args string) (string, bool, error) {
 	return c.root.CompactConversation(ctx, args)

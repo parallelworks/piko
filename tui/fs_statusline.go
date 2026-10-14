@@ -33,11 +33,6 @@ func (m FSModel) activityView() string {
 	return renderActivity(m.spinner.View(), m.reduceMotion, s.activityStart(), word, in, out, s.pendingCount(), interruptKey)
 }
 
-func (m FSModel) shellActivityView() string {
-	run := m.cur().shell
-	return renderShellActivity(m.spinner.View(), run.start, run.command)
-}
-
 func (m FSModel) permissionLine() string {
 	perm := m.agent.PermissionModeString()
 	var indicator string
@@ -90,7 +85,7 @@ func (m FSModel) shellsPill() string {
 	switch {
 	case m.onShellsPill():
 		return shellsPillStyle.Reverse(true).Render(label) + dimStyle.Render(" (enter to view tasks)")
-	case strings.TrimSpace(m.composer.textarea.Value()) == "":
+	case strings.TrimSpace(m.composer.value()) == "":
 		return shellsPillStyle.Render(label) + dimStyle.Render(" (↓ to manage)")
 	}
 	return shellsPillStyle.Render(label)
@@ -213,9 +208,9 @@ func (m FSModel) statusHint() string {
 	case phaseTurn:
 		return m.workingHint("steer")
 	case phaseShell:
-		return "esc: interrupt"
+		return m.workingHint("queue a message")
 	}
-	empty := strings.TrimSpace(m.composer.textarea.Value()) == ""
+	empty := strings.TrimSpace(m.composer.value()) == ""
 	switch {
 	case m.exitArmed:
 		return exitArmedHint

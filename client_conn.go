@@ -366,12 +366,20 @@ func (c *daemonConn) uploadText(ctx context.Context, id string, seq int, text st
 	return out.Path, nil
 }
 
-func (c *daemonConn) shell(ctx context.Context, id, command, client string) (string, error) {
+func (c *daemonConn) shell(ctx context.Context, id string, req serverapi.ShellRequest) (serverapi.ShellResponse, error) {
 	var out serverapi.ShellResponse
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/shell", serverapi.ShellRequest{Command: command, Client: client}, &out); err != nil {
-		return "", err
-	}
-	return out.Output, nil
+	err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/shell", req, &out)
+	return out, err
+}
+
+func (c *daemonConn) backgroundCommands(ctx context.Context, id, client string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/shell/background", serverapi.ShellBackgroundRequest{Client: client}, nil)
+}
+
+func (c *daemonConn) detachShell(ctx context.Context, id, client string) (bool, error) {
+	var out serverapi.ShellDetachResponse
+	err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/shell/detach", serverapi.ShellBackgroundRequest{Client: client}, &out)
+	return out.Moved, err
 }
 
 func (c *daemonConn) promptCheck(ctx context.Context, id, name, args string) (*serverapi.PromptCheckResponse, error) {

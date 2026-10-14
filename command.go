@@ -31,6 +31,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/internal/templates"
 	"github.com/parallelworks/core/cmd/cli/settings"
@@ -1141,9 +1142,9 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	}
 
 	conn := newDaemonConn(dial)
-	stopped := false
+	stopped, moved := false, ""
 	if fm, ok := final.(tui.FSModel); ok {
-		stopped = fm.ExitStoppedTurn()
+		stopped, moved = fm.ExitStoppedTurn(), fm.ExitMovedShell()
 	}
 	if stopped {
 		// The interrupt lands after the TUI quits, and until then the session reads as in use.
@@ -1162,19 +1163,22 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 
 	hintCtx, cancelHint := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancelHint()
-	fmt.Print(exitHint(hintCtx, conn, runner.SessionId(), spec, stopped))
+	fmt.Print(exitHint(hintCtx, conn, runner.SessionId(), spec, stopped, moved))
 	return nil
 }
 
 // exitHint tells the user how to get back to the session the TUI leaves, and
 // whether its work goes on without them; "" when nothing is left to resume.
-func exitHint(ctx context.Context, conn *daemonConn, id string, spec sessionSpec, stoppedTurn bool) string {
+func exitHint(ctx context.Context, conn *daemonConn, id string, spec sessionSpec, stoppedTurn bool, movedShell string) string {
 	if id == "" {
 		return ""
 	}
 	stopped := ""
 	if stoppedTurn {
 		stopped = "Stopped the current turn.\n"
+	}
+	if movedShell != "" {
+		stopped += "Left \"" + textutil.Clip(strings.Join(strings.Fields(movedShell), " "), 60) + "\" running in the background. The agent will hear when it finishes.\n"
 	}
 	resume := "Resume this conversation:  " + spec.resumeCommand(id) + "\n"
 	detail, err := conn.sessionDetail(ctx, id)

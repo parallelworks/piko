@@ -98,6 +98,13 @@ type shellInput struct {
 	RemoteUser string `header:"X-PW-User"`
 	Body       serverapi.ShellRequest
 }
+type shellBackgroundInput struct {
+	Id   string `path:"id"`
+	Body serverapi.ShellBackgroundRequest
+}
+type shellDetachOutput struct {
+	Body serverapi.ShellDetachResponse
+}
 type shellOutput struct {
 	Body serverapi.ShellResponse
 }
@@ -400,20 +407,46 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		}
 		command := input.Body.Command
 		var resp serverapi.ShellResponse
-		var recorded bool
+		var recorded, moved bool
 		if input.RemoteUser == "" {
-			resp.Output, recorded, err = ls.agent.runShortcut(ctx, command, terminalShortcut())
+			run := terminalShortcut(input.Body.Client)
+			run.watch = ls.shellOutputWatcher(input.Body.Client, input.Body.ReplyTurnId)
+			var res shortcutResult
+			res, err = ls.agent.runShortcut(ctx, command, run)
+			resp.Output, recorded, moved = res.output, res.recorded, res.movedTo != ""
 		} else {
 			resp, recorded, err = ls.runRemoteShell(command)
 		}
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
+		if !recorded {
+			return &shellOutput{Body: resp}, nil
+		}
 		// Every other attached window learns of the run from the record it left.
-		if recorded {
-			ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "shell", Client: input.Body.Client})
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "shell", Client: input.Body.Client})
+		// A command moved to the background is still running; the model hears of it when it exits.
+		if resp.Stop == "" && !moved {
+			resp.ReplyTurnId = ls.replyToShell(input.RemoteUser != "", input.Body.ReplyTurnId)
 		}
 		return &shellOutput{Body: resp}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/shell/background", func(ctx context.Context, input *shellBackgroundInput) (*struct{}, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		ls.agent.MoveToBackground(input.Body.Client)
+		return &struct{}{}, nil
+	})
+
+	huma.Post(api, "/v1/sessions/{id}/shell/detach", func(ctx context.Context, input *shellBackgroundInput) (*shellDetachOutput, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		return &shellDetachOutput{Body: serverapi.ShellDetachResponse{Moved: ls.agent.moveShortcut(input.Body.Client)}}, nil
 	})
 
 	huma.Post(api, "/v1/sessions/{id}/prompt-check", func(ctx context.Context, input *promptCheckInput) (*promptCheckOutput, error) {

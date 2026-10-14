@@ -5,11 +5,10 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-// isShellPrefix reports whether the (whitespace-trimmed) input is a `!` shell
-// shortcut, gating the shell-mode prompt and hint. It trims so the UI agrees
-// with submitMessage, which runs the trimmed value.
+// isShellPrefix trims so shell mode agrees with submitMessage, which runs the trimmed value.
 func isShellPrefix(value string) bool {
 	return strings.HasPrefix(strings.TrimSpace(value), "!")
 }
@@ -48,12 +47,40 @@ type shellResultMsg struct {
 	run      *shellRun
 	output   string
 	recorded bool // a failed request may have left the run out of the conversation
+	reply    *TurnStartedMsg
 }
 
 func runShellCmd(s *agentSession, ctx context.Context, run *shellRun) tea.Cmd {
 	agent := s.agent
+	updates := make(chan serverapi.ShellProgress, 1)
+	result := func() tea.Msg {
+		defer close(updates)
+		res, err := agent.RunShellCommand(ctx, run.command, func(p serverapi.ShellProgress) {
+			// The newest replaces one not yet drawn; its one sender never finds the slot taken.
+			select {
+			case <-updates:
+			default:
+			}
+			updates <- p
+		})
+		return shellResultMsg{from: s, run: run, output: res.Output, recorded: err == nil, reply: res.Reply}
+	}
+	return tea.Batch(result, readShellProgress(run, updates))
+}
+
+// shellProgressMsg is a running `!` command's newest output; reading on from updates hears the next.
+type shellProgressMsg struct {
+	run      *shellRun
+	progress serverapi.ShellProgress
+	updates  <-chan serverapi.ShellProgress
+}
+
+func readShellProgress(run *shellRun, updates <-chan serverapi.ShellProgress) tea.Cmd {
 	return func() tea.Msg {
-		out, err := agent.RunShellCommand(ctx, run.command)
-		return shellResultMsg{from: s, run: run, output: out, recorded: err == nil}
+		p, ok := <-updates
+		if !ok {
+			return nil
+		}
+		return shellProgressMsg{run: run, progress: p, updates: updates}
 	}
 }

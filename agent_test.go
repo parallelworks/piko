@@ -119,7 +119,7 @@ func TestCyclePermissionModeAnnouncesWithoutRewritingPrompt(t *testing.T) {
 		Client: parallelworks.NewClient(srv.URL), Model: "test", SessionId: NewSessionId(), DisableTools: true,
 		Workspace: t.TempDir(), Mode: permissions.ModeReadOnly,
 	})
-	agent.SetSystemPrompt(BuildSystemPrompt(t.Context(), agent.workspace, agent.engine.Mode(), agent.planPathForPrompt(), agent.Tools(), nil, false))
+	agent.SetSystemPrompt(buildSystemPrompt(t.Context(), collectInstructionFiles(t.Context(), agent.workspace), agent.workspace, agent.engine.Mode(), agent.planPathForPrompt(), agent.Tools(), nil, false))
 	systemPrompt := contentText(agent.messages[0].Content)
 
 	mode := agent.CyclePermissionMode(t.Context())
@@ -855,6 +855,21 @@ func TestSearchFilesBrowsesParent(t *testing.T) {
 	}
 	if !slices.Contains(got, "../proj/") {
 		t.Errorf("@.. should list ../proj/ (the workspace itself), got %v", got)
+	}
+}
+
+// A ./ query lists that directory of the workspace, each entry in the form typed.
+func TestSearchFilesBrowsesARelativeDirectory(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(ws, "cmd", "cli"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "cmd", "main.go"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := &Agent{workspace: ws}
+	if got, want := a.SearchFiles("./cmd/"), []string{"./cmd/cli/", "./cmd/main.go"}; !slices.Equal(got, want) {
+		t.Errorf("./cmd/ listed %v, want %v", got, want)
 	}
 }
 

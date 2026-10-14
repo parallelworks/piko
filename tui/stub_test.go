@@ -72,14 +72,18 @@ type stubAgent struct {
 	centerActions    []string
 	agentsKeymap     map[string][]string
 	files            []string
-	history          []string          // returned by LoadInputHistory
-	appended         []string          // captures AppendInputHistory calls
-	savedImages      []ImageAttachment // captures SaveImageAttachment calls
-	savedTexts       []string          // captures SaveTextAttachment calls
-	saveTextErr      error             // returned by SaveTextAttachment
-	shellRan         []string          // captures RunShellCommand calls
-	shellOutput      string            // returned by RunShellCommand (default "stub-output")
-	recordedCommands []string          // captures RecordCommandOutput calls
+	history          []string                  // returned by LoadInputHistory
+	appended         []string                  // captures AppendInputHistory calls
+	savedImages      []ImageAttachment         // captures SaveImageAttachment calls
+	savedTexts       []string                  // captures SaveTextAttachment calls
+	saveTextErr      error                     // returned by SaveTextAttachment
+	shellRan         []string                  // captures RunShellCommand calls
+	shellOutput      string                    // returned by RunShellCommand (default "stub-output")
+	shellProgress    []serverapi.ShellProgress // what RunShellCommand reports, in order, before it returns
+	shellsMoved      int                       // BackgroundCommands calls
+	shellsDetached   int                       // DetachShellCommand calls
+	shellDetaches    bool                      // DetachShellCommand reports the `!` moved
+	recordedCommands []string                  // captures RecordCommandOutput calls
 	inTok            int64
 	outTok           int64
 	emptyModel       bool     // Model() returns "" (unselected)
@@ -203,12 +207,25 @@ func (s *stubAgent) GoalStatus() GoalStatus {
 	}
 }
 
-func (s *stubAgent) RunShellCommand(_ context.Context, command string) (string, error) {
+func (s *stubAgent) RunShellCommand(_ context.Context, command string, progress func(serverapi.ShellProgress)) (ShellResult, error) {
 	s.shellRan = append(s.shellRan, command)
-	if s.shellOutput != "" {
-		return s.shellOutput, nil
+	for _, p := range s.shellProgress {
+		progress(p)
 	}
-	return "stub-output", nil
+	if s.shellOutput != "" {
+		return ShellResult{Output: s.shellOutput}, nil
+	}
+	return ShellResult{Output: "stub-output"}, nil
+}
+
+func (s *stubAgent) BackgroundCommands(context.Context) error {
+	s.shellsMoved++
+	return nil
+}
+
+func (s *stubAgent) DetachShellCommand(context.Context) (bool, error) {
+	s.shellsDetached++
+	return s.shellDetaches, nil
 }
 
 func (s *stubAgent) RunTurnStreaming(ctx context.Context, prompt string, _ ...ImageAttachment) <-chan any {

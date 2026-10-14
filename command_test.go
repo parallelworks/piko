@@ -489,13 +489,13 @@ func TestTurnResultReportsActivatedSkills(t *testing.T) {
 func TestExitHintLeavesNothingToResumeUnsaid(t *testing.T) {
 	rig := newClientTestRig(t)
 	conn := newDaemonConn(rig.dial)
-	if got := exitHint(t.Context(), conn, rig.newSession(t), sessionSpec{}, false); got != "" {
+	if got := exitHint(t.Context(), conn, rig.newSession(t), sessionSpec{}, false, ""); got != "" {
 		t.Errorf("a session nothing was said in got a hint: %q", got)
 	}
-	if got := exitHint(t.Context(), conn, "20240101-000000-9999", sessionSpec{}, false); got != "" {
+	if got := exitHint(t.Context(), conn, "20240101-000000-9999", sessionSpec{}, false, ""); got != "" {
 		t.Errorf("a discarded session got a hint: %q", got)
 	}
-	if got := exitHint(t.Context(), conn, "", sessionSpec{}, false); got != "" {
+	if got := exitHint(t.Context(), conn, "", sessionSpec{}, false, ""); got != "" {
 		t.Errorf("a launch that never created a session got a hint: %q", got)
 	}
 }
@@ -512,7 +512,25 @@ func TestExitHintResumesAnIdleSession(t *testing.T) {
 	})
 
 	want := "\nResume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
-	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false); got != want {
+	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false, ""); got != want {
+		t.Errorf("hint = %q, want %q", got, want)
+	}
+}
+
+// Leaving a `!` running in the background names it, on one line however it was typed.
+func TestExitHintNamesTheCommandLeftRunning(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), "hello"))
+	conn := newDaemonConn(rig.dial)
+	testwait.Within(t, 5*time.Second, "the turn settles", func() bool {
+		d, err := conn.sessionDetail(t.Context(), id)
+		return err == nil && d.Status == serverapi.SessionStatusIdle
+	})
+
+	want := "\nLeft \"sleep 30 && make\" running in the background. The agent will hear when it finishes.\n" +
+		"Resume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
+	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false, "sleep 30 &&\n  make"); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
 }
@@ -530,10 +548,10 @@ func TestExitHintSaysRunningWorkContinues(t *testing.T) {
 		"Resume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n" +
 		"To stop the current turn, resume it and press esc.\n"
 	conn := newDaemonConn(rig.dial)
-	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false); got != want {
+	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
-	if got := exitHint(t.Context(), conn, id, sessionSpec{}, true); got != want {
+	if got := exitHint(t.Context(), conn, id, sessionSpec{}, true, ""); got != want {
 		t.Errorf("after a stop the turn outlived, hint = %q, want %q", got, want)
 	}
 }
@@ -573,7 +591,7 @@ func TestAwaitTurnEndWaitsForTheStoppedTurn(t *testing.T) {
 	<-done
 
 	want := "\nStopped the current turn.\nResume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
-	if got := exitHint(t.Context(), conn, id, sessionSpec{}, true); got != want {
+	if got := exitHint(t.Context(), conn, id, sessionSpec{}, true, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
 }
@@ -590,7 +608,7 @@ func TestExitHintOffersNoStopWhenOnlyAChildRuns(t *testing.T) {
 
 	want := "\nDisconnected from this session. The agent will continue to work in the background.\n" +
 		"Resume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
-	if got := exitHint(t.Context(), newDaemonConn(rig.dial), id, sessionSpec{}, false); got != want {
+	if got := exitHint(t.Context(), newDaemonConn(rig.dial), id, sessionSpec{}, false, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
 }
@@ -622,7 +640,7 @@ func TestExitHintAfterAStopSaysWhatKeepsRunning(t *testing.T) {
 
 	want := "\nStopped the current turn.\nDisconnected from this session. The agent will continue to work in the background.\n" +
 		"Resume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
-	if got := exitHint(t.Context(), newDaemonConn(rig.dial), id, sessionSpec{}, true); got != want {
+	if got := exitHint(t.Context(), newDaemonConn(rig.dial), id, sessionSpec{}, true, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
 }
@@ -631,7 +649,7 @@ func TestExitHintStillResumesWhenTheDaemonIsUnreachable(t *testing.T) {
 	down := newDaemonConn(func(context.Context) (net.Conn, error) { return nil, errors.New("connection refused") })
 	id := "20240101-000000-1234"
 	want := "\nResume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
-	if got := exitHint(t.Context(), down, id, sessionSpec{}, false); got != want {
+	if got := exitHint(t.Context(), down, id, sessionSpec{}, false, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
 }
@@ -651,10 +669,10 @@ func TestExitHintSaysAnApprovalWaits(t *testing.T) {
 
 	want := "\nDisconnected from this session. It's waiting for your approval.\n" +
 		"Resume this conversation:  " + auth.ProgramName() + " code -r " + id + "\n"
-	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false); got != want {
+	if got := exitHint(t.Context(), conn, id, sessionSpec{}, false, ""); got != want {
 		t.Errorf("hint = %q, want %q", got, want)
 	}
-	if got, want := exitHint(t.Context(), conn, id, sessionSpec{}, true), "\nStopped the current turn.\n"+want[1:]; got != want {
+	if got, want := exitHint(t.Context(), conn, id, sessionSpec{}, true, ""), "\nStopped the current turn.\n"+want[1:]; got != want {
 		t.Errorf("after a stop, hint = %q, want %q", got, want)
 	}
 }

@@ -121,6 +121,8 @@ type FSModel struct {
 
 	// exitStoppedTurn records that the user left by stopping main's turn, which the exit message says.
 	exitStoppedTurn bool
+	// exitMovedShell is the `!` command the user left running in the background, which the exit message names.
+	exitMovedShell string
 
 	// idleEvictGen voids an eviction once work resumes; idleEvictArmed stops a re-arm per message.
 	idleEvictGen     int
@@ -224,6 +226,9 @@ func NewFullscreenModel(cfg Config) FSModel {
 // ExitStoppedTurn reports whether the user left by stopping main's turn.
 func (m FSModel) ExitStoppedTurn() bool { return m.exitStoppedTurn }
 
+// ExitMovedShell is the `!` command the user left running in the background, if any.
+func (m FSModel) ExitMovedShell() string { return m.exitMovedShell }
+
 func (m FSModel) Init() tea.Cmd {
 	cmds := []tea.Cmd{fetchUsernameCmd(m.ctx, m.agent), m.startup, tea.RequestBackgroundColor}
 	if m.agent.Model() != "" {
@@ -268,14 +273,13 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// the applied text from echoing back to its author.
 	if fm.peerDraftPending && fm.composerActive() {
 		fm.peerDraftPending = false
-		if fm.composer.textarea.Value() != fm.peerDraft {
-			fm.composer.textarea.SetValue(fm.peerDraft)
-			fm.composer.textarea.MoveToEnd()
+		if fm.composer.value() != fm.peerDraft {
+			fm.composer.setValue(fm.peerDraft)
 			fm.lastDraft = fm.peerDraft
 		}
 	}
 	// Mirrors keystrokes to other windows; the sender debounces, so this is one compare per Update.
-	if draft := fm.composer.textarea.Value(); draft != fm.lastDraft {
+	if draft := fm.composer.value(); draft != fm.lastDraft {
 		fm.lastDraft = draft
 		if fm.onDraft != nil {
 			fm.onDraft(draft)
@@ -309,7 +313,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 }
 
 func (m FSModel) composerActive() bool {
-	return m.host.owner() == nil && m.cur().phase() != phaseShell
+	return m.host.owner() == nil
 }
 
 // composerFocused hides the composer's cursor while the agent list has the keys, to show where they land.
@@ -365,8 +369,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.result.Mode == RewindConversation || msg.result.Mode == RewindCodeAndConversation {
 			m.cur().items = nil
 			m.seedHistory(m.agent.ConversationHistory())
-			m.composer.textarea.SetValue(msg.result.Prompt)
-			m.composer.textarea.MoveToEnd()
+			m.composer.setValue(msg.result.Prompt)
 		}
 		notice := "Conversation restored"
 		switch msg.result.Mode {
@@ -437,6 +440,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m.pasteText(msg.text)
 			}
 			m.composer.textarea.InsertString(msg.text)
+			m.composer.enterShellMode()
 			m.composer.noteBufferEdited()
 			m.refreshCompletions()
 			return m, nil
@@ -512,6 +516,12 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			if g := m.animateRunningRollup(); g != nil && !m.repaintItem(g) {
+				m.rebuild()
+			}
+			if echo := m.stampRunningShell(); echo != nil && !m.repaintItem(echo) {
+				m.rebuild()
+			}
+			if m.offerBackgroundForRunningCall() {
 				m.rebuild()
 			}
 			if item := m.cur().compaction; item != nil {
@@ -636,8 +646,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// A peer sent the shared draft; empty ours too, or it sits here ready to send twice.
 		m.peerDraft, m.peerDraftPending = "", false
-		if strings.TrimSpace(m.composer.textarea.Value()) == msg.Text {
-			m.composer.textarea.Reset()
+		if strings.TrimSpace(m.composer.value()) == msg.Text {
+			m.composer.clearDraft()
 			m.lastDraft = ""
 		}
 		m.rebuild()
@@ -758,7 +768,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.lastTool = nil
 		} else {
 			s.openTurnHeader()
-			t := &toolItem{name: msg.Name, args: msg.Args, startLine: msg.StartLine, planFile: planFileEdit(msg.Name, msg.Args, m.isPlanFile)}
+			t := &toolItem{name: msg.Name, args: msg.Args, startLine: msg.StartLine, planFile: planFileEdit(msg.Name, msg.Args, m.isPlanFile), started: time.Now()}
 			s.items = appendToolBlock(s.items, t)
 			s.lastTool = t
 		}
@@ -874,27 +884,14 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.drainQueue(nil)
 
 	case shellResultMsg:
-		s := msg.from
-		// A stopped or interrupted run's late result finds no run to land on.
-		if s.shell != msg.run {
-			return m, nil
+		return m.landShellResult(msg)
+
+	case shellProgressMsg:
+		// The spinner's tick draws it.
+		if echo := msg.run.echo; echo != nil {
+			echo.tail, echo.lines = msg.progress.Tail, msg.progress.Lines
 		}
-		s.endShell()
-		// A child's run records into main's history, not the child's, so only main's rebuilds can draw it.
-		recorded := msg.recorded && s.id == rootSessionID
-		if recorded && msg.run.echo != nil {
-			msg.run.echo.local = false
-		}
-		if out := strings.TrimRight(msg.output, "\n"); out != "" {
-			s.items = append(s.items, &shellOutputItem{output: out, local: !recorded})
-		}
-		if s != m.cur() {
-			return m, clearStrayWrites()
-		}
-		m.follow = true
-		m.rebuild()
-		model, cmd := m.continueOnShellOutput(s)
-		return model, tea.Batch(clearStrayWrites(), cmd)
+		return m, readShellProgress(msg.run, msg.updates)
 
 	case authResultMsg:
 		return m.applyAuthResult(msg)
@@ -1427,11 +1424,11 @@ func (m FSModel) newConfirm(msg ConfirmRequestMsg) *confirmPrompt {
 	return newConfirmPrompt(msg, away, modes)
 }
 
-// showPrompt waits out an open surface and the viewed `!`, which keeps the screen until it ends.
+// showPrompt waits out an open surface.
 func (m *FSModel) showPrompt() tea.Cmd {
 	dropped := m.dropResolvedPrompts()
 	p := m.host.waitingPrompt()
-	if p == nil || m.host.userSurface() != nil || m.cur().phase() == phaseShell {
+	if p == nil || m.host.userSurface() != nil {
 		return dropped
 	}
 	m.closeSearch()
@@ -2144,7 +2141,7 @@ func (m *FSModel) takeBackPrompt(s *agentSession, prompt *unreadPrompt) {
 		return
 	}
 	if m.isActive(s.id) {
-		m.composer.setInputCursorAtEnd(withDraft(m.composer.textarea.Value(), prompt.typed))
+		m.composer.setValue(withDraft(m.composer.value(), prompt.typed))
 		return
 	}
 	s.draft = withDraft(s.draft, prompt.typed)
@@ -2188,7 +2185,9 @@ func (m *FSModel) stoppedByInterrupt(session string) bool {
 }
 
 func (m FSModel) interruptShell() (tea.Model, tea.Cmd) {
-	m.cur().endShell()
+	s := m.cur()
+	s.endShell()
+	m.returnPending(s)
 	m.addNotice("  (interrupted)", dimStyle)
 	m.rebuild()
 	return m, nil
@@ -2259,7 +2258,7 @@ func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 // sendNow sends what is typed, then has the viewed session's turn take its steered messages at once.
 func (m FSModel) sendNow() (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
-	if strings.TrimSpace(m.composer.textarea.Value()) != "" {
+	if strings.TrimSpace(m.composer.value()) != "" {
 		var model tea.Model
 		model, cmd = m.submitComposer()
 		next, ok := model.(FSModel)
@@ -2292,7 +2291,7 @@ func (m *FSModel) returnToDraft(s *agentSession, texts []string) bool {
 		s.draft = joinDraft(texts, s.draft)
 		return true
 	}
-	m.composer.setInputCursorAtEnd(joinDraft(texts, m.composer.textarea.Value()))
+	m.composer.setValue(joinDraft(texts, m.composer.value()))
 	return true
 }
 
@@ -2337,10 +2336,10 @@ func joinDraft(texts []string, draft string) string {
 	return strings.Join(texts, "\n")
 }
 
-// startShell runs a `!` command; RunShellCommand records it and its output, and the result starts the turn that reacts to them.
+// startShell runs a `!` command; RunShellCommand records it and its output, and the session starts a turn that replies to them.
 func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {
 	s := m.cur()
-	echo := &shellEchoItem{command: command, local: true}
+	echo := &shellEchoItem{command: command, local: true, running: true}
 	s.items = append(s.items, echo)
 	m.follow = true
 	shellCtx, cancel := context.WithCancel(m.ctx)
@@ -2350,15 +2349,55 @@ func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {
 	return m, tea.Batch(m.spinner.Tick, runShellCmd(s, shellCtx, run))
 }
 
-// continueOnShellOutput has the model react to main's `!` now; what queued meanwhile drains first and joins the output.
-func (m FSModel) continueOnShellOutput(s *agentSession) (tea.Model, tea.Cmd) {
-	model, cmd := m.drainQueue(nil)
-	next, ok := model.(FSModel)
-	if !ok || s != next.sessions[0] || next.cur() != s || next.host.shownPrompt() != nil || next.host.loading() || s.phase() != phaseIdle || s.turnInFlight() {
-		return model, cmd
+// landShellResult draws a `!` run's output where it ran, opens the session's reply, and runs what queued behind the run.
+func (m FSModel) landShellResult(msg shellResultMsg) (tea.Model, tea.Cmd) {
+	s := msg.from
+	// A stopped or interrupted run's late result finds no run to land on, but a reply the session started still streams.
+	landed := s.shell == msg.run
+	if landed && msg.run.leaving {
+		m.quitting, m.exitMovedShell = true, msg.run.command
+		return m, tea.Quit
 	}
-	model, turn := next.startTurn("", promptSpec{}, nil)
-	return model, tea.Batch(cmd, turn)
+	var cmds []tea.Cmd
+	if landed {
+		s.endShell()
+		// A child's run records into main's history, not the child's, so only main's rebuilds can draw it.
+		recorded := msg.recorded && s.id == rootSessionID
+		if recorded && msg.run.echo != nil {
+			msg.run.echo.local = false
+		}
+		if out := strings.TrimRight(msg.output, "\n"); out != "" {
+			// Under its own command, past whatever the window drew while it ran.
+			at := len(s.items)
+			if i := slices.Index(s.items, transcriptItem(msg.run.echo)); i >= 0 {
+				at = i + 1
+			}
+			s.items = slices.Insert(s.items, at, transcriptItem(&shellOutputItem{output: out, local: !recorded}))
+		}
+		cmds = append(cmds, clearStrayWrites())
+	}
+	var then []tea.Msg
+	// No window hears its own history change, so main draws a child's run before replying to it.
+	if msg.recorded && s.id != rootSessionID {
+		then = append(then, HistoryChangedMsg{Session: rootSessionID})
+	}
+	if msg.reply != nil {
+		then = append(then, *msg.reply)
+	}
+	for _, next := range then {
+		model, cmd := m.update(next)
+		if fm, ok := model.(FSModel); ok {
+			m = fm
+		}
+		cmds = append(cmds, cmd)
+	}
+	if !landed || s != m.cur() {
+		return m, tea.Batch(cmds...)
+	}
+	m.follow = true
+	m.rebuild()
+	// What queued meanwhile waits for a reply on this session, as for any turn.
+	return m.drainQueue(cmds)
 }
 
 // readOnlySlashCommands never mutate session state, so they run mid-turn instead of queueing.

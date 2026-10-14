@@ -88,10 +88,12 @@ type AgentRunner interface {
 	// ready with no input for a while.
 	NotifyIdle()
 
-	// RunShellCommand runs a `!` shell command locally in the workspace,
-	// records it and its output into the conversation, and returns the output
-	// for display.
-	RunShellCommand(ctx context.Context, command string) (string, error)
+	// RunShellCommand records the `!` run for the session to reply to; progress hears its newest lines until it returns.
+	RunShellCommand(ctx context.Context, command string, progress func(serverapi.ShellProgress)) (ShellResult, error)
+	// BackgroundCommands moves the running Bash calls, and the `!` command this window runs, to the background shells.
+	BackgroundCommands(ctx context.Context) error
+	// DetachShellCommand moves only the `!` command this window runs to the background shells, reporting whether one moved.
+	DetachShellCommand(ctx context.Context) (bool, error)
 
 	// Goal support. GoalCommand applies /goal's argument and returns the text to
 	// display; the session owns the loop, so any turn the command starts arrives
@@ -353,6 +355,12 @@ type PlanResult struct {
 	Output string
 	Body   string
 	Path   string
+}
+
+// ShellResult is a finished `!` command's output, and the turn the session started to reply to it, nil when none did.
+type ShellResult struct {
+	Output string
+	Reply  *TurnStartedMsg
 }
 
 // SessionInfo is the raw session metadata the picker filters and sorts client-side.

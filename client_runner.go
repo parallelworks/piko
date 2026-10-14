@@ -673,8 +673,38 @@ func (r *ClientRunner) SetMouseClicks(enabled bool) { SaveLastMouseClicks(enable
 
 // --- Shell + slash ---
 
-func (r *ClientRunner) RunShellCommand(ctx context.Context, command string) (string, error) {
-	return r.conn.shell(ctx, r.currentSession(), command, r.clientId)
+func (r *ClientRunner) RunShellCommand(ctx context.Context, command string, progress func(serverapi.ShellProgress)) (tui.ShellResult, error) {
+	if err := r.ensureSession(); err != nil {
+		return tui.ShellResult{}, err
+	}
+	r.mu.Lock()
+	pump := r.pump
+	r.mu.Unlock()
+	// The reply can stream before the response lands, so this window names it and routes it first.
+	replyId := newTurnId()
+	ch := make(chan any, 256)
+	pump.expectTurn(replyId, ch)
+	stopWatching := pump.watchShell(replyId, progress)
+	resp, err := r.conn.shell(ctx, r.currentSession(), serverapi.ShellRequest{Command: command, Client: r.clientId, ReplyTurnId: replyId})
+	stopWatching()
+	if err == nil {
+		// The run joined the conversation, and the event that says so can land after this response.
+		r.invalidateHistory()
+	}
+	if err != nil || resp.ReplyTurnId != replyId {
+		pump.forgetTurn(replyId)
+		return tui.ShellResult{Output: resp.Output}, err
+	}
+	reply := r.watchedTurnStarted(replyId, ch)
+	return tui.ShellResult{Output: resp.Output, Reply: &reply}, nil
+}
+
+func (r *ClientRunner) BackgroundCommands(ctx context.Context) error {
+	return r.conn.backgroundCommands(ctx, r.currentSession(), r.clientId)
+}
+
+func (r *ClientRunner) DetachShellCommand(ctx context.Context) (bool, error) {
+	return r.conn.detachShell(ctx, r.currentSession(), r.clientId)
 }
 
 func (r *ClientRunner) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {

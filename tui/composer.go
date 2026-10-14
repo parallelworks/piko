@@ -59,8 +59,8 @@ func ruleLine(width int) string {
 	return dimStyle.Render(strings.Repeat("─", max(width, 1)))
 }
 
-// inputBoxView wraps the input body in edge-to-edge rules.
-func inputBoxView(width int, body string, agent *agentSession, sessionLabel string) string {
+// inputBoxView wraps the input body in edge-to-edge rules, which take shell mode's color while a `!` command is typed.
+func inputBoxView(width int, body string, agent *agentSession, sessionLabel string, shell bool) string {
 	width = max(width, 1)
 	ruleStyle, chipStyle := dimStyle, boldStyle
 	left := ""
@@ -82,12 +82,15 @@ func inputBoxView(width int, body string, agent *agentSession, sessionLabel stri
 			right = ruleStyle.Render(" " + ansi.Truncate(label, min(inputChipNameMax, room), "...") + " ─")
 		}
 	}
+	if shell {
+		ruleStyle = shellPrefixStyle
+	}
 	fill := strings.Repeat("─", max(width-lipgloss.Width(left)-lipgloss.Width(right), 0))
 	top := left + ruleStyle.Render(fill) + right
 	return top + "\n" + body + "\n" + ruleStyle.Render(strings.Repeat("─", width))
 }
 
-// shellPromptFunc swaps the input's "> " for a magenta "! " so a `!` command being typed reads as shell mode.
+// shellPromptFunc swaps the input's "> " for a magenta "! " in shell mode, where the `!` is no part of the text.
 func shellPromptFunc(info textarea.PromptInfo) string {
 	if info.LineNumber == 0 {
 		return shellPrefixStyle.Render("!") + " "
@@ -115,9 +118,14 @@ type composer struct {
 	emojiQuery   string
 	emojiPicker  picker
 
+	// shell is shell mode: the input is a `!` command, its `!` shown by the prompt rather than typed in the text.
+	shell bool
+
 	inputHistory []string
 	historyIdx   int
 	historyDraft string
+	// historyShells limits a history walk begun in shell mode to shell commands.
+	historyShells bool
 
 	// images holds pasted images by placeholder until a submit takes them; imageSeq numbers them per session.
 	images   map[string]ImageAttachment
@@ -144,22 +152,64 @@ func (c *composer) setFocus(on bool) {
 
 // restoreLastSent refills an empty input with the session's own last message, never another agent's.
 func (c *composer) restoreLastSent(lastSent string) {
-	if strings.TrimSpace(c.textarea.Value()) != "" || lastSent == "" {
+	if strings.TrimSpace(c.value()) != "" || lastSent == "" {
 		return
 	}
-	c.setInputCursorAtEnd(lastSent)
+	c.setValue(lastSent)
 }
 
 func (c *composer) clearDraft() {
 	c.textarea.Reset()
+	c.shell = false
 	c.historyIdx = len(c.inputHistory)
 	c.historyDraft = ""
 }
 
+// value is the whole input as drafts, history and the queue hold it: a shell command keeps its leading `!`.
+func (c composer) value() string {
+	if c.shell {
+		return "!" + c.textarea.Value()
+	}
+	return c.textarea.Value()
+}
+
+// setValue fills the input with a whole value, cursor at the end; a leading `!` means shell mode.
+func (c *composer) setValue(text string) {
+	c.shell = false
+	c.setInputCursorAtEnd(text)
+	c.enterShellMode()
+}
+
+// setInputCursorAtEnd replaces the text and keeps the mode.
 func (c *composer) setInputCursorAtEnd(text string) {
 	c.textarea.SetValue(text)
 	_ = c.textarea.View() // primes the viewport content MoveToEnd's scroll clamps against
 	c.textarea.MoveToEnd()
+}
+
+// enterShellMode takes a `!` typed or pasted at the start of the input as shell mode, dropping it from the text.
+func (c *composer) enterShellMode() {
+	v := c.textarea.Value()
+	if c.shell || !isShellPrefix(v) {
+		return
+	}
+	cut := strings.Index(v, "!") + 1
+	// A `!` typed before the text leaves the cursor right after it, at the start of the command.
+	typedFirst := c.textarea.Line() == 0 && c.textarea.Column() == len([]rune(v[:cut]))
+	c.shell = true
+	c.setInputCursorAtEnd(v[cut:])
+	if typedFirst {
+		c.textarea.MoveToBegin()
+	}
+}
+
+// leaveShellMode answers a backspace at the very start of a shell command, keeping the text, as deleting a typed `!` would.
+func (c *composer) leaveShellMode() bool {
+	if !c.shell || c.textarea.Line() != 0 || c.textarea.Column() != 0 {
+		return false
+	}
+	c.shell = false
+	return true
 }
 
 // browsingHistory reports whether the input shows a recalled entry, not the live draft.
@@ -197,11 +247,15 @@ func (c *composer) historyPrev() bool {
 		return false
 	}
 	if c.historyIdx == len(c.inputHistory) {
-		c.historyDraft = c.textarea.Value()
+		c.historyDraft = c.value()
+		c.historyShells = c.shell
 	}
-	if c.historyIdx > 0 {
-		c.historyIdx--
-		c.setInputCursorAtEnd(c.inputHistory[c.historyIdx])
+	for i := c.historyIdx - 1; i >= 0; i-- {
+		if c.recallable(i) {
+			c.historyIdx = i
+			c.setValue(c.inputHistory[i])
+			break
+		}
 	}
 	return true
 }
@@ -212,13 +266,21 @@ func (c *composer) historyNext() bool {
 		return false
 	}
 	c.historyIdx++
+	for c.historyIdx < len(c.inputHistory) && !c.recallable(c.historyIdx) {
+		c.historyIdx++
+	}
 	if c.historyIdx == len(c.inputHistory) {
-		c.textarea.SetValue(c.historyDraft)
+		c.setValue(c.historyDraft)
 	} else {
-		c.textarea.SetValue(c.inputHistory[c.historyIdx])
+		c.setValue(c.inputHistory[c.historyIdx])
 	}
 	c.textarea.MoveToBegin()
 	return true
+}
+
+// recallable is false for a message in a walk begun in shell mode, which recalls only shell commands.
+func (c composer) recallable(i int) bool {
+	return !c.historyShells || isShellPrefix(c.inputHistory[i])
 }
 
 // filteredCommands returns the commands whose name or an alias prefix-matches the slash command being typed.
@@ -277,41 +339,56 @@ func (c *composer) insertPaletteSelection(name, suffix string) {
 
 // paletteTyping reports a slash command being typed with matches to show; callers add the composerActive gate.
 func (c composer) paletteTyping(r AgentRunner) bool {
-	return !c.browsingHistory() && isSlashTyping(c.textarea.Value()) &&
+	return !c.shell && !c.browsingHistory() && isSlashTyping(c.textarea.Value()) &&
 		c.textarea.Value() != c.paletteDismissedFor && len(c.filteredCommands(r)) > 0
+}
+
+// pathTyping returns the path the @ picker completes: an @ reference's, or in shell mode, where @ means nothing, a word holding a /.
+func (c composer) pathTyping() (string, bool) {
+	if c.shell {
+		return shellPathQuery(c.textarea.Value())
+	}
+	return atQuery(c.textarea.Value())
 }
 
 // refreshAtMatches matches live subagents on every call, but walks the files only when the query changes.
 func (c *composer) refreshAtMatches(r AgentRunner, targets []mentionTarget) {
-	q, ok := atQuery(c.textarea.Value())
+	q, ok := c.pathTyping()
 	if !ok {
 		c.closeAtPicker()
 		return
 	}
-	c.mentionMatches = matchMentions(targets, q)
+	c.mentionMatches = nil
+	if !c.shell {
+		c.mentionMatches = matchMentions(targets, q)
+	}
 	if q != c.fileQuery || c.fileMatches == nil {
 		c.fileQuery = q
-		c.fileMatches = r.SearchFiles(q)
+		if c.shell {
+			c.fileMatches = shellPathMatches(r, q)
+		} else {
+			c.fileMatches = r.SearchFiles(q)
+		}
 		c.atPicker.resetTop()
 	}
 }
 
-// atPickerTyping reports an @ reference being typed with matches; callers add the composerActive gate.
+// atPickerTyping reports a path being typed with matches; callers add the composerActive gate.
 func (c composer) atPickerTyping() bool {
-	_, ok := atQuery(c.textarea.Value())
+	_, ok := c.pathTyping()
 	return !c.browsingHistory() && ok && len(c.mentionMatches)+len(c.fileMatches) > 0
 }
 
 // insertAtSelection reports whether the picker should reopen on what it inserted, as it does on a directory.
 func (c *composer) insertAtSelection() bool {
 	val := c.textarea.Value()
-	before, _, ok := strings.CutLast(val, "@")
-	if !ok {
-		return false
+	before := val[:strings.LastIndexAny(val, " \t\n")+1]
+	if !c.shell {
+		before += "@"
 	}
 	idx := c.atPicker.cursor
 	if idx < len(c.mentionMatches) {
-		c.textarea.SetValue(before + "@" + c.mentionMatches[idx].id + " ")
+		c.textarea.SetValue(before + c.mentionMatches[idx].id + " ")
 		c.closeAtPicker()
 		return false
 	}
@@ -322,10 +399,10 @@ func (c *composer) insertAtSelection() bool {
 	sel := c.fileMatches[idx]
 	if strings.HasSuffix(sel, "/") {
 		// No trailing space on a directory: the picker reopens on its contents to keep browsing inward.
-		c.textarea.SetValue(before + "@" + sel)
+		c.textarea.SetValue(before + sel)
 		return true
 	}
-	c.textarea.SetValue(before + "@" + sel + " ")
+	c.textarea.SetValue(before + sel + " ")
 	c.closeAtPicker()
 	return false
 }
@@ -356,7 +433,7 @@ func (c *composer) refreshEmojiMatches() {
 // emojiPickerTyping reports a :shortcode being typed with matches; callers add the composerActive gate.
 func (c composer) emojiPickerTyping() bool {
 	_, ok := colonQuery(c.textarea.Value())
-	return !c.browsingHistory() && ok && len(c.emojiMatches) > 0
+	return !c.shell && !c.browsingHistory() && ok && len(c.emojiMatches) > 0
 }
 
 func (c *composer) insertEmojiSelection() {

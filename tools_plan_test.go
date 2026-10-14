@@ -76,7 +76,7 @@ func TestExitPlanModeNeedsAWayToAsk(t *testing.T) {
 	if a.Tools().tool("ExitPlanMode") != nil {
 		t.Error("a session that cannot prompt was given the ExitPlanMode tool")
 	}
-	prompt := BuildSystemPrompt(t.Context(), a.workspace, permissions.ModePlan, a.planPathForPrompt(), a.Tools(), nil, false)
+	prompt := buildSystemPrompt(t.Context(), collectInstructionFiles(t.Context(), a.workspace), a.workspace, permissions.ModePlan, a.planPathForPrompt(), a.Tools(), nil, false)
 	if !strings.Contains(prompt, "Deliver the plan in your reply") {
 		t.Error("the prompt does not tell a session that cannot prompt to answer in its reply")
 	}

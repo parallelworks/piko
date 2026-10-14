@@ -179,8 +179,8 @@ func TestStoppingATurnWithNoPromptHandsNothingBack(t *testing.T) {
 	next, _ := m.Update(agentTurnDoneMsg{Content: "done", Session: rootSessionID})
 	m = next.(FSModel)
 	run := m.cur().beginShell("go test ./...", func() {})
-	next, cmd := m.Update(shellResultMsg{from: m.cur(), run: run, output: "FAIL\n"})
-	m = deliverStart(t, next.(FSModel), cmd)
+	next, _ = m.Update(shellResultMsg{from: m.cur(), run: run, output: "FAIL\n", recorded: true, reply: shellReply()})
+	m = next.(FSModel)
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 	if got := m.composer.textarea.Value(); got != "" {
@@ -423,15 +423,68 @@ func TestLeavingLosesWorkOnlyThisProcessHolds(t *testing.T) {
 	}{
 		"nothing":                         {func(*FSModel, *agentSession) {}, false},
 		"a queued message":                {func(_ *FSModel, s *agentSession) { s.queued = []string{"also fix the docs"} }, true},
-		"a running ! command":             {func(_ *FSModel, s *agentSession) { s.beginShell("make test", func() {}) }, true},
+		"a running ! command":             {func(_ *FSModel, s *agentSession) { s.beginShell("make test", func() {}) }, false},
 		"a compaction":                    {func(_ *FSModel, s *agentSession) { s.compaction = &compactItem{} }, true},
 		"a prompt waiting on allocations": {func(m *FSModel, _ *agentSession) { m.pendingPrompt = promptSpec{text: "deploy it"} }, true},
+		"a ! command behind another": {func(m *FSModel, s *agentSession) {
+			m.sessions[0].beginShell("make", func() {})
+			s.beginShell("make test", func() {})
+		}, true},
 	} {
 		m, _ := childWindowFS(t, Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}, func(m FSModel) FSModel { return m })
 		c.hold(&m, m.sessions[len(m.sessions)-1])
 		if got := m.leavingLosesWork(); got != c.want {
 			t.Errorf("%s in a child window: leavingLosesWork = %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+// shellFS runs a `!` the test can see stopped.
+func shellFS(t *testing.T, stub *stubAgent) (FSModel, *bool) {
+	t.Helper()
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	stopped := new(bool)
+	m.cur().beginShell("sleep 30", func() { *stopped = true })
+	return m, stopped
+}
+
+// ctrl+c during a `!` asks what happens to it, as during a turn, and Cancel task stops the command.
+func TestCancelTaskStopsTheShellAndStays(t *testing.T) {
+	m, stopped := shellFS(t, &stubAgent{mode: "accept-edits"})
+	m, msgs := choose(t, fsKey(t, m, ctrlC), tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !*stopped || m.quitting || quits(msgs) {
+		t.Errorf("stopped %v, quitting %v; want the command stopped and the window kept", *stopped, m.quitting)
+	}
+	requirePhase(t, m, phaseIdle)
+}
+
+// Run in background moves a running `!` to the background shells and leaves once its run lands; one that hasn't started keeps the window.
+func TestRunInBackgroundMovesAShellBeforeLeaving(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits", shellDetaches: true}
+	m, stopped := shellFS(t, stub)
+	run := m.cur().shell
+	m, msgs := choose(t, fsKey(t, m, ctrlC), tea.KeyPressMsg{Code: '2', Text: "2"})
+	if stub.shellsDetached != 1 || m.quitting || quits(msgs) {
+		t.Fatalf("detached %d times, quitting %v; want the command moved and the window waiting for it", stub.shellsDetached, m.quitting)
+	}
+	next, cmd := m.Update(shellResultMsg{from: m.cur(), run: run, output: "Command was moved to the background", recorded: true})
+	if m = next.(FSModel); !m.quitting || !quits(collectCmdMsgs(cmd)) || m.ExitMovedShell() != "sleep 30" || *stopped {
+		t.Errorf("quitting %v, moved %q, stopped %v; want to leave naming the command, still running", m.quitting, m.ExitMovedShell(), *stopped)
+	}
+
+	m, _ = shellFS(t, &stubAgent{mode: "accept-edits"})
+	m, msgs = choose(t, fsKey(t, m, ctrlC), tea.KeyPressMsg{Code: '2', Text: "2"})
+	if m.quitting || quits(msgs) || !hasNotice(m.cur().items, "Could not move the command to the background: it is still waiting for the turn ahead of it") {
+		t.Errorf("with nothing moved: quitting %v; want the window kept, saying why:\n%s", m.quitting, itemTexts(m, m.cur()))
+	}
+}
+
+// Exit stops every running `!` before leaving, so none that finishes in the moment before gets a reply.
+func TestExitStopsAShellThenLeaves(t *testing.T) {
+	m, stopped := shellFS(t, &stubAgent{mode: "accept-edits"})
+	m, msgs := choose(t, fsKey(t, m, ctrlC), tea.KeyPressMsg{Code: '3', Text: "3"})
+	if !*stopped || !quits(msgs) || m.ExitMovedShell() != "" {
+		t.Errorf("stopped %v, quits %v, moved %q; want the command stopped and the window gone", *stopped, quits(msgs), m.ExitMovedShell())
 	}
 }
 

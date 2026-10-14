@@ -44,7 +44,7 @@ func (m FSModel) applyGoalCondition(msg goalConditionMsg) (tea.Model, tea.Cmd) {
 	case msg.condition == "":
 		m.addNotice("No goal set", lipgloss.NewStyle())
 	default:
-		m.composer.setInputCursorAtEnd("/goal edit " + msg.condition)
+		m.composer.setValue("/goal edit " + msg.condition)
 	}
 	m.rebuild()
 	return m, nil

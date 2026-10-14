@@ -275,24 +275,84 @@ func (p *planItem) render(width int) []string {
 	return p.lines
 }
 
-// shellEchoItem is the `! command` line echoed when a shell shortcut runs.
+// shellEchoItem is the `! command` line echoed when a shell shortcut runs, with its progress while it does.
 type shellEchoItem struct {
 	command string
 	local   bool // not in this session's history: running, interrupted, or a child's
+	running bool
+	elapsed time.Duration // stamped by the spinner tick, so a render never reads the clock
+	tail    []string
+	lines   int
 }
 
-func (b *shellEchoItem) render(int) []string {
-	return []string{shellPrefixStyle.Render("!") + " " + b.command}
+func (b *shellEchoItem) render(width int) []string {
+	out := []string{shellPrefixStyle.Render("!") + " " + b.command}
+	if !b.running {
+		return out
+	}
+	elapsed := "(" + b.elapsed.Truncate(time.Second).String() + ")"
+	rows, from := tailRows(b.tail, max(width-4, 1))
+	if len(rows) == 0 {
+		out = append(out, shellResultLead(0)+dimStyle.Render("Running… "+elapsed))
+	}
+	for i, row := range rows {
+		out = append(out, shellResultLead(i)+dimStyle.Render(row))
+	}
+	if len(rows) > 0 {
+		if hidden := b.lines - from; hidden > 0 {
+			elapsed = "+" + plural(hidden, "line") + " " + elapsed
+		}
+		out = append(out, "    "+dimStyle.Render(elapsed))
+	}
+	if b.elapsed >= backgroundHintAfter {
+		out = append(out, backgroundHint("    "))
+	}
+	return out
 }
 
-// shellOutputItem renders raw so the command's own ANSI, like colored git output, survives reflow.
+// shellTailRows is as many rows as the daemon sends lines, so short lines fill them.
+const shellTailRows = 5
+
+// tailRows wraps lines to width and keeps their last shellTailRows rows, with how many lines those rows come from.
+func tailRows(lines []string, width int) (rows []string, from int) {
+	for i := len(lines) - 1; i >= 0 && len(rows) < shellTailRows; i-- {
+		wrapped := strings.Split(ansi.Wrap(sanitizeLabel(ansi.Strip(lines[i])), width, ""), "\n")
+		rows = append(wrapped[max(len(wrapped)-(shellTailRows-len(rows)), 0):], rows...)
+		from++
+	}
+	return rows, from
+}
+
+// backgroundHintAfter keeps the ctrl+b hint off quick commands, which end before anyone could press it.
+const backgroundHintAfter = 2 * time.Second
+
+// backgroundHint offers ctrl+b under a running command, at its result's column.
+func backgroundHint(indent string) string {
+	return indent + dimStyle.Render("("+keyLabel(globalKeys.background)+" to run in background)")
+}
+
+// shellResultLead hangs a `!` run's rows off its command: the first under a ⎿, the rest in line with it.
+func shellResultLead(row int) string {
+	if row == 0 {
+		return "  " + toolGutterStyle.Render("⎿") + " "
+	}
+	return "    "
+}
+
+// shellOutputItem keeps the command's own ANSI, like colored git output, so it is wrapped but never restyled.
 type shellOutputItem struct {
 	output string
 	local  bool
 }
 
-func (b *shellOutputItem) render(int) []string {
-	return strings.Split(b.output, "\n")
+func (b *shellOutputItem) attachesUp() bool { return true }
+
+func (b *shellOutputItem) render(width int) []string {
+	rows := strings.Split(ansi.Wrap(b.output, max(width-4, 1), ""), "\n")
+	for i := range rows {
+		rows[i] = shellResultLead(i) + rows[i]
+	}
+	return rows
 }
 
 type assistantItem struct {
@@ -563,6 +623,9 @@ type toolItem struct {
 	isError   bool
 	done      bool
 	collapsed bool
+	started   time.Time // restarts while a prompt shows, which may be the one holding the call
+	// offerBackground is set by the spinner tick once a running Bash call is worth moving.
+	offerBackground bool
 	// hookModified flags args a PreToolUse hook rewrote, visibly not what the model sent.
 	hookModified bool
 	// planFile marks a write to the harness's plan file, whose diff the plan block below repeats.
@@ -613,6 +676,9 @@ func (t *toolItem) render(width int) []string {
 		default:
 			out = append(out, t.resultBody()...)
 		}
+	}
+	if !t.done && t.offerBackground {
+		out = append(out, backgroundHint("      "))
 	}
 	return out
 }

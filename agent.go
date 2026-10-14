@@ -255,6 +255,10 @@ type Agent struct {
 	// unsentShellRecord marks a `!` record appended since the last turn, so the
 	// promptless turn that follows it has input to send even with no queued work.
 	unsentShellRecord atomic.Bool
+	// shortcutMu guards the running `!`: the window that ran it, and the channel that moves it to the background.
+	shortcutMu     sync.Mutex
+	shortcutClient string
+	shortcutMove   chan struct{}
 
 	// goalMu guards goal: the TUI goroutine reads it to draw the marker while an
 	// evaluation goroutine advances it.
@@ -4989,17 +4993,6 @@ func userShell() string {
 	return "bash"
 }
 
-// RunShellCommand runs a user-invoked `!` shell command directly in the user's
-// login shell in the workspace, bypassing the model and the permission engine
-// (the user typed it, so there's nothing to approve). The command and its output
-// are recorded as a user message and marked unsent, so the promptless turn the
-// TUI runs next carries them to the model. It returns the output for the TUI to
-// display.
-func (a *Agent) RunShellCommand(ctx context.Context, command string) (string, error) {
-	output, _, err := a.runShortcut(ctx, command, terminalShortcut())
-	return output, err
-}
-
 // shortcutRun is how a `!` command runs: by, when set, ends both the wait for the run ahead and the command; stopped notes a run its time cut off; after sees the output before it is recorded.
 type shortcutRun struct {
 	shell   string
@@ -5007,17 +5000,59 @@ type shortcutRun struct {
 	by      time.Time
 	stopped string
 	after   func(output string) string
+	client  string // the window that may move it to the background; none for ""
+	watch   func(tail []string, lines int)
 }
 
-func terminalShortcut() shortcutRun {
-	return shortcutRun{shell: userShell(), limit: shellShortcutTimeout}
+// terminalShortcut is a `!` typed in client's terminal, which skips the permission engine: typing it is the approval.
+func terminalShortcut(client string) shortcutRun {
+	return shortcutRun{shell: userShell(), limit: shellShortcutTimeout, client: client}
 }
 
 // minShortcutTime is the least a run with a deadline starts with; one left less gives up instead.
 const minShortcutTime = time.Second
 
-// runShortcut reports whether the run was recorded; one whose caller went away is dropped.
-func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun) (output string, recorded bool, err error) {
+const shortcutMovedNote = "Command was moved to the background by the user with ID: %[1]s. Read its output with BashOutput (bash_id %[1]s); you will be notified when it exits."
+
+// shortcutResult is a finished `!` run: whether it joined the conversation, as one whose caller went away doesn't, and the background shell it moved to.
+type shortcutResult struct {
+	output   string
+	recorded bool
+	movedTo  string
+}
+
+// MoveToBackground moves every running Bash call to the background, and the running `!` when client is the window that ran it.
+func (a *Agent) MoveToBackground(client string) {
+	a.shellTasks.askBackground()
+	a.moveShortcut(client)
+}
+
+// moveShortcut moves the running `!` to the background when client is the window that ran it, reporting whether it did.
+func (a *Agent) moveShortcut(client string) bool {
+	a.shortcutMu.Lock()
+	defer a.shortcutMu.Unlock()
+	if client == "" || client != a.shortcutClient || a.shortcutMove == nil {
+		return false
+	}
+	close(a.shortcutMove)
+	a.shortcutMove = nil
+	return true
+}
+
+// shortcutMover lets client move the `!` about to run until done runs.
+func (a *Agent) shortcutMover(client string) (moved <-chan struct{}, done func()) {
+	ch := make(chan struct{})
+	a.shortcutMu.Lock()
+	a.shortcutClient, a.shortcutMove = client, ch
+	a.shortcutMu.Unlock()
+	return ch, func() {
+		a.shortcutMu.Lock()
+		a.shortcutClient, a.shortcutMove = "", nil
+		a.shortcutMu.Unlock()
+	}
+}
+
+func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun) (shortcutResult, error) {
 	// Join the turn-serialization protocol: appendMessage is not concurrency-safe,
 	// so a later turn or /clear must wait for this command's write, and this
 	// command must wait for any prior turn (it can outlive a UI interrupt).
@@ -5038,7 +5073,7 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 		case <-expired:
 			// What queued behind this run still waits for the one ahead of it.
 			go func() { <-prevDone; a.releaseTurnSlot(done) }()
-			return "", false, ErrTurnBusy
+			return shortcutResult{}, ErrTurnBusy
 		}
 	}
 	defer a.releaseTurnSlot(done)
@@ -5049,25 +5084,33 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 	}
 	runCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	output, err = runShellCommand(runCtx, a.workspace, run.shell, command, limit, nil)
+	task := a.shellTasks.newTask(command, "")
+	moved, stopMoving := a.shortcutMover(run.client)
+	output, cause := a.shellTasks.foreground(runCtx, task, a.workspace, run.shell, nil, foregroundHooks{byUser: moved, watch: run.watch})
+	stopMoving()
 
+	res := shortcutResult{output: output}
+	switch {
+	case cause != notMoved:
+		res.movedTo = task.id
+		res.output = withOutputSoFar(fmt.Sprintf(shortcutMovedNote, task.id), output)
 	// An interrupted command is dropped from the display; keep the transcript
 	// consistent by not recording it either.
-	if ctx.Err() != nil {
-		return output, false, err
-	}
-	if runCtx.Err() != nil && run.stopped != "" {
-		output += "\n" + run.stopped
+	case ctx.Err() != nil:
+		return res, nil
+	case runCtx.Err() != nil && run.stopped != "":
+		res.output += "\n" + run.stopped
 	}
 	if run.after != nil {
-		output = run.after(output)
+		res.output = run.after(res.output)
 	}
 	a.appendMessage(parallelworks.ChatMessage{
 		Role:    "user",
-		Content: fmt.Sprintf("<shell-input>%s</shell-input>\n<shell-stdout>%s</shell-stdout>", command, output),
+		Content: fmt.Sprintf("<shell-input>%s</shell-input>\n<shell-stdout>%s</shell-stdout>", command, res.output),
 	})
 	a.unsentShellRecord.Store(true)
-	return output, true, err
+	res.recorded = true
+	return res, nil
 }
 
 // RecordCommandOutput records an informational slash command and its output as a

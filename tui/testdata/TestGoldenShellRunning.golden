@@ -1,0 +1,24 @@
+> add error handling to the config loader                                     
+I'll guard the parse and return the error.                                      
+                                                                                
+  ● Update(config.go)                                                           
+    ⎿ Added 4 lines, removed 1 line                                             
+      - return cfg                                                              
+      + if err != nil {                                                         
+      +     return nil, err                                                     
+      + }                                                                       
+      + return cfg, nil                                                         
+                                                                                
+! go test ./...                                                                 
+  ⎿ ok   github.com/acme/app/cache 0.214s                                       
+    --- FAIL: TestLoad (0.00s)                                                  
+        config_test.go:41: missing key "port"                                   
+    +6 lines (0s)                                                               
+                                                                                
+> fix whatever fails                                                            
+
+────────────────────────────────────────────────────────────────────────────────
+> Press up to edit queued messages                                              
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)        esc: stop · 1 queued · ↑: edit
+  me:test/model

@@ -51,11 +51,8 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if key.Matches(msg, globalKeys.interrupt) {
-		if m.host.shownPrompt() == nil && m.cur().phase() == phaseTurn {
-			return m.askAboutRunningTurn()
-		}
-		if m.host.shownPrompt() == nil && m.cur().phase() == phaseShell {
-			return m.interruptShell()
+		if phase := m.cur().phase(); m.host.shownPrompt() == nil && (phase == phaseTurn || phase == phaseShell) {
+			return m.askAboutRunningTask()
 		}
 		// A compaction runs with the composer live, so ctrl+c stops it ahead of clearing the draft or arming exit.
 		if m.cur().compaction != nil {
@@ -64,7 +61,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		if m.host.shownPrompt() == nil && m.cur().phase() == phaseIdle {
 			// The composer is hidden under a surface, so keep its draft and arm exit.
-			if m.host.owner() == nil && strings.TrimSpace(m.composer.textarea.Value()) != "" {
+			if m.host.owner() == nil && strings.TrimSpace(m.composer.value()) != "" {
 				m.composer.clearDraft()
 				return m, nil
 			}
@@ -105,7 +102,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.atPickerActive() && typeaheadKey(msg.String(), &m.composer.atPicker, len(m.composer.mentionMatches)+len(m.composer.fileMatches), maxAtRows, func() {
+	// Shell paths list unasked, so enter runs the command unless the list was moved through.
+	runs := msg.String() == "enter" && m.composer.shell && !m.composer.atPicker.moved
+	if m.atPickerActive() && !runs && typeaheadKey(msg.String(), &m.composer.atPicker, len(m.composer.mentionMatches)+len(m.composer.fileMatches), maxAtRows, func() {
 		if m.composer.insertAtSelection() {
 			m.refreshCompletions()
 		}
@@ -162,6 +161,11 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.composer.showShortcuts = false
 			return m, nil
 		}
+		// An empty shell command leaves shell mode before esc reaches what runs.
+		if m.composer.shell && m.composer.textarea.Value() == "" {
+			m.composer.shell = false
+			return m, nil
+		}
 		if m.escStopsViewedChild() {
 			m.stopSession(m.active)
 			m.rebuild()
@@ -174,7 +178,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.cancelCompaction()
 				return m.drainQueue(nil)
 			}
-			if strings.TrimSpace(m.composer.textarea.Value()) != "" {
+			if strings.TrimSpace(m.composer.value()) != "" {
 				if !m.clearArmed {
 					m.clearArmed = true
 					m.clearArmGen++
@@ -203,7 +207,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if m.cur().phase() != phaseIdle {
 			return m, nil
 		}
-		if m.composer.textarea.Value() == "" {
+		if m.composer.value() == "" {
 			m.quitting = true
 			return m, tea.Quit
 		}
@@ -216,21 +220,16 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case key.Matches(msg, globalKeys.paste):
 		// Takes the textarea's paste binding for images; pasteImageCmd falls back to text itself.
-		if m.cur().phase() != phaseShell {
-			return m, pasteImageCmd(m.ctx)
-		}
-		return m, nil
+		return m, pasteImageCmd(m.ctx)
 
 	case key.Matches(msg, globalKeys.cycleMode):
 		// New mode applies to the next tool decision, not the in-flight tool.
-		if m.cur().phase() != phaseShell {
-			m.agent.CyclePermissionMode(m.ctx)
-		}
+		m.agent.CyclePermissionMode(m.ctx)
 		return m, nil
 
 	case key.Matches(msg, globalKeys.shortcuts):
 		// With text in the box, ? is a literal character and falls through to the textarea.
-		if m.cur().phase() == phaseIdle && strings.TrimSpace(m.composer.textarea.Value()) == "" {
+		if m.cur().phase() == phaseIdle && strings.TrimSpace(m.composer.value()) == "" {
 			m.composer.showShortcuts = !m.composer.showShortcuts
 			return m, nil
 		}
@@ -240,6 +239,14 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case key.Matches(msg, sendNowKeys.lead):
 		m.sendNowArmed = true
+		return m, nil
+
+	// Otherwise ctrl+b moves the input's cursor back.
+	case key.Matches(msg, globalKeys.background) && m.cur().runningCommand():
+		if err := m.cur().agent.BackgroundCommands(m.ctx); err != nil {
+			m.addNotice("Could not move the command to the background: "+err.Error(), errorStyle)
+			m.rebuild()
+		}
 		return m, nil
 
 	case key.Matches(msg, globalKeys.submit):
@@ -253,8 +260,12 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// historyPrev/Next gate on the cursor; gating on empty input jams ↓ after the first ↑.
 	switch msg.String() {
 	case "left":
-		if m.composer.textarea.Value() == "" {
+		if m.composer.value() == "" {
 			return m.openAgentCenter()
+		}
+	case "backspace":
+		if m.composer.leaveShellMode() {
+			return m, nil
 		}
 	case "up":
 		if m.recallQueuedToInput() || m.composer.historyPrev() {
@@ -269,10 +280,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	browsing := m.composer.browsingHistory()
 	before := ""
 	if browsing {
-		before = m.composer.textarea.Value()
+		before = m.composer.value()
 	}
 	cmd := m.typeIntoComposer(msg)
-	if browsing && m.composer.textarea.Value() != before {
+	if browsing && m.composer.value() != before {
 		m.composer.historyIdx = len(m.composer.inputHistory)
 		m.composer.historyDraft = ""
 	}
@@ -286,10 +297,10 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 // submitComposer sends what is typed: a turn when idle, else steered into the running turn or queued behind it.
 func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
-	text := strings.TrimSpace(m.composer.textarea.Value())
-	if text == "" {
+	if strings.TrimSpace(m.composer.textarea.Value()) == "" {
 		return m, nil
 	}
+	text := strings.TrimSpace(m.composer.value())
 	if ph, uploading := m.composer.uploadingPaste(text); uploading {
 		m.composer.pasteSendWaiting = true
 		m.addNotice("  (waiting for "+ph+" to upload)", dimStyle)
@@ -301,15 +312,15 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.composer.recordHistory(m.agent, text)
-		m.composer.textarea.Reset()
+		m.composer.clearDraft()
 		return m.sendToSubagent(target, body)
 	}
 	if !isAuthSlashCommand(text) {
 		m.composer.recordHistory(m.agent, text)
 	}
-	m.composer.textarea.Reset()
+	m.composer.clearDraft()
 	// A viewed child stays idle while its task runs; its input still waits for the turn.
-	if m.cur().phase() != phaseShell && m.cur().turnInFlight() {
+	if m.cur().phase() == phaseShell || m.cur().turnInFlight() {
 		// /goal is how the user stops a loop, so it must not queue behind that loop's turn.
 		// /remote-control only flips a session-wide switch, so it need not wait either.
 		// /approve answers a denial from the turn in flight, whose retry it is meant for.
@@ -336,8 +347,8 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 			}
 		}
 		// Plain text steers the turn in flight at its next boundary; other slash and `!`
-		// commands queue behind it.
-		if !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
+		// commands queue behind it, and everything queues behind a `!`, which no model reads.
+		if m.cur().phase() != phaseShell && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
 			return m.steerCurrent(text)
 		}
 		m.cur().queued = append(m.cur().queued, text)
@@ -372,12 +383,13 @@ func (m *FSModel) typeIntoComposer(msg tea.Msg) tea.Cmd {
 	m.composer.setFocus(m.composerFocused())
 	var cmd tea.Cmd
 	m.composer.textarea, cmd = m.composer.textarea.Update(msg)
+	m.composer.enterShellMode()
 	return cmd
 }
 
 // recallQueuedToInput takes back every pending message into an empty input; one the model already has shows as sent.
 func (m *FSModel) recallQueuedToInput() bool {
-	if strings.TrimSpace(m.composer.textarea.Value()) != "" {
+	if strings.TrimSpace(m.composer.value()) != "" {
 		return false
 	}
 	s := m.cur()
@@ -396,14 +408,14 @@ func (m FSModel) escStopsViewedChild() bool {
 	case phaseTurn:
 		return true
 	case phaseIdle:
-		return strings.TrimSpace(m.composer.textarea.Value()) == ""
+		return strings.TrimSpace(m.composer.value()) == ""
 	}
 	return false
 }
 
-// switcherFocusable is false under a prompt or the viewed `!`, which take the keys, or once neither the list nor the shells count shows.
+// switcherFocusable is false under a prompt, which takes the keys, or once neither the list nor the shells count shows.
 func (m FSModel) switcherFocusable() bool {
-	return m.host.shownPrompt() == nil && m.cur().phase() != phaseShell && (m.switcherVisible() || m.shellsPillShown())
+	return m.host.shownPrompt() == nil && (m.switcherVisible() || m.shellsPillShown())
 }
 
 // enterAgentList keeps a draft so ↓ is never dead; a multi-row draft moves to its last row first.
@@ -457,9 +469,6 @@ func (m FSModel) handleAgentListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bo
 			return m, nil, true
 		}
 		m.switchSession(rows[m.switcherCursor].session)
-		if m.cur().phase() == phaseShell {
-			m.leaveAgentList() // this window's `!` owns ↑/↓/enter now
-		}
 		return m, nil, true
 	case "esc":
 		// With nothing to refold, the first esc would silently do nothing.
@@ -488,7 +497,7 @@ func (m FSModel) handleAgentListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bo
 			}
 		}
 		if len(texts) > 0 {
-			m.composer.setInputCursorAtEnd(joinDraft(texts, m.composer.textarea.Value()))
+			m.composer.setValue(joinDraft(texts, m.composer.value()))
 		}
 		m.stopAllSessions(true)
 		m.leaveAgentList()
@@ -792,11 +801,11 @@ func (m FSModel) handleAuthCommand(args string) (tea.Model, tea.Cmd) {
 
 // maybeStartAuthPromptFromInput diverts typed or pasted "/auth " before a secret is sent or saved.
 func (m FSModel) maybeStartAuthPromptFromInput() (tea.Model, tea.Cmd) {
-	v := m.composer.textarea.Value()
+	v := m.composer.value()
 	if len(v) < 6 || v[:6] != "/auth " {
 		return m, nil
 	}
-	m.composer.textarea.Reset()
+	m.composer.clearDraft()
 	return m.startSignIn(strings.TrimSpace(v[6:]) != "")
 }
 
@@ -838,7 +847,7 @@ func (m FSModel) allocationPicked(name string) (tea.Model, tea.Cmd) {
 // returnPendingPrompt puts a prompt that waited on an allocation back in the input: its echo stays.
 func (m *FSModel) returnPendingPrompt() {
 	if m.pendingPrompt.text != "" {
-		m.composer.textarea.SetValue(m.pendingPrompt.text)
+		m.composer.setValue(m.pendingPrompt.text)
 		m.composer.restoreImages(m.pendingImages)
 	}
 	m.pendingPrompt = promptSpec{}
