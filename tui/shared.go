@@ -149,7 +149,7 @@ type AgentRunner interface {
 	// ResumeSession loads the given session into the agent (messages, model,
 	// conversation id) so the conversation continues where it left off;
 	// moveHere runs it in this window's workspace instead of its own.
-	ResumeSession(ctx context.Context, id string, moveHere bool) error
+	ResumeSession(ctx context.Context, id string, moveHere bool) (ResumedSession, error)
 	// CanResumeSession reports whether resuming id would be refused (the
 	// session is live in another process) without changing any state, so the
 	// picker can refuse before the current conversation's view is torn down.
@@ -402,15 +402,16 @@ const emptySessionTitle = "(empty session)"
 
 // Config holds parameters for creating a new agent TUI.
 type Config struct {
-	Ctx           context.Context // base context; turns derive cancellable children
-	Client        *parallelworks.Client
-	Agent         AgentRunner
-	Commands      []SlashCommandInfo // for the slash palette, pre-sorted by name
-	ResumePicker  bool               // start in the session-resume picker
-	ResumeHistory bool               // render the agent's loaded conversation on start
-	Banner        string             // re-shown on /clear
-	Workspace     string             // workspace root, for resolving edited-file paths to line numbers
-	InitialPrompt string             // auto-submitted as the first user turn (--agent initialPrompt)
+	Ctx              context.Context // base context; turns derive cancellable children
+	Client           *parallelworks.Client
+	Agent            AgentRunner
+	Commands         []SlashCommandInfo // for the slash palette, pre-sorted by name
+	ResumePicker     bool               // start in the session-resume picker
+	ResumeHistory    bool               // render the agent's loaded conversation on start
+	Banner           string             // re-shown on /clear
+	Workspace        string             // where this window starts new sessions and moves resumed ones
+	SessionWorkspace string             // where the launch's session runs, which `pw code -r` leaves in place
+	InitialPrompt    string             // auto-submitted as the first user turn (--agent initialPrompt)
 	// AgentCenter opens the agents list at launch (`pw agents`) in place of
 	// the resume picker.
 	AgentCenter bool
@@ -425,6 +426,14 @@ type Config struct {
 	// windows attached to the same session can mirror it live; the receiver
 	// owns debouncing. Nil (in-process, tests) disables mirroring.
 	OnDraft func(string)
+}
+
+// ResumedSession is what the window needs to show a session it resumed.
+type ResumedSession struct {
+	Workspace string
+	Banner    string
+	// StartFeed sends the session's waiting prompts and events, which the window takes once it shows the session.
+	StartFeed func()
 }
 
 type SlashCommandInfo = serverapi.SlashCommand

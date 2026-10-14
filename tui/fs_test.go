@@ -119,7 +119,7 @@ func TestFSStatusLineShowsEffectiveToolMode(t *testing.T) {
 func TestFSStatusLineFitsEveryWidth(t *testing.T) {
 	for w := 0; w <= 120; w++ {
 		agent := &stubAgent{mode: "accept-edits", effort: "high", toolCallingMode: "emulated", remoteControl: true}
-		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Workspace: "/ws/core"}), w, 24)
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, SessionWorkspace: "/ws/core"}), w, 24)
 
 		for name, line := range map[string]string{"status line": ansi.Strip(m.statusLine()), "permission row": ansi.Strip(m.permissionLine())} {
 			if strings.Contains(line, "\n") {
@@ -146,7 +146,7 @@ func TestStatusLineEndsWithRemoteControl(t *testing.T) {
 // Narrowing sheds the cycle hint, then the key hint, before the mode, which carries live
 // state; the model row cuts its tail and shows it was cut.
 func TestFSFooterShedsHintsThenTruncates(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}, Workspace: "/ws/core"})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}, SessionWorkspace: "/ws/core"})
 
 	m = sizedFS(t, m, 80, 24)
 	if row := ansi.Strip(m.permissionLine()); !strings.Contains(row, "(shift+tab to cycle)") || !strings.Contains(row, shortcutHint) {
@@ -4701,7 +4701,7 @@ func TestFSResumeLetsGoOfTurnsOnlyOnceItSucceeds(t *testing.T) {
 	if cancelled || !child.turnInFlight() {
 		t.Fatal("the switch let go of the child's turn before the resume moved on")
 	}
-	next, _ = m.Update(resumeSessionResultMsg{from: switching, sel: SessionInfo{Id: "20240101-000000-abcd"}})
+	next, _ = m.Update(resumeSessionResultMsg{from: switching, sel: SessionInfo{Id: "20240101-000000-abcd"}, resumed: ResumedSession{StartFeed: func() {}}})
 	m = next.(FSModel)
 	if !cancelled {
 		t.Fatal("the resumed window still holds the outgoing child's turn")
@@ -4727,6 +4727,57 @@ func TestFSRefusedResumeKeepsOutgoingTurns(t *testing.T) {
 
 	if cancelled || !child.turnInFlight() {
 		t.Fatal("a refused resume stopped the child's turn")
+	}
+}
+
+// A turn already running when the window opened the session counts from when it began.
+func TestAdoptedTurnCountsFromWhenItBegan(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	next, _ := m.Update(TurnStartedMsg{Session: RootSessionID, Events: make(chan any), Cancel: func() {}, StartedAt: time.Now().Add(-2 * time.Hour)})
+	m = next.(FSModel)
+	if view := m.activityView(); !strings.Contains(view, "2h0m") {
+		t.Fatalf("the activity line reads %q, want the turn's two hours", view)
+	}
+}
+
+// The resumed session's prompts and events wait on the window, which takes them
+// once it has reset onto the session.
+func TestResumeStartsTheResumedSessionsFeed(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	next, _ := m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd"}, false)
+	m = next.(FSModel)
+	switching := requireSurface[*switchSpinner](t, m)
+	started := 0
+	m.Update(resumeSessionResultMsg{from: switching, sel: SessionInfo{Id: "20240101-000000-abcd"}, resumed: ResumedSession{StartFeed: func() { started++ }}})
+	if started != 1 {
+		t.Fatalf("the resume started the session's feed %d times, want once", started)
+	}
+}
+
+// A session opened in another project shows that project: its banner and path,
+// its input history, and its settings.
+func TestResumeShowsTheResumedSessionsProject(t *testing.T) {
+	agent := &stubAgent{mode: "accept-edits", history: []string{"deploy here"}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Workspace: "/launch", Banner: "launch banner"}), 120, 24)
+	next, _ := m.resumeSelected(SessionInfo{Id: "20240101-000000-abcd", Workspace: "/elsewhere"}, false)
+	m = next.(FSModel)
+	switching := requireSurface[*switchSpinner](t, m)
+	agent.history, agent.reduceMotion, agent.mouseClicks = []string{"deploy elsewhere"}, true, true
+	next, _ = m.Update(resumeSessionResultMsg{from: switching, sel: SessionInfo{Id: "20240101-000000-abcd", Workspace: "/elsewhere"},
+		resumed: ResumedSession{Workspace: "/elsewhere", Banner: "elsewhere banner", StartFeed: func() {}}})
+	m = next.(FSModel)
+
+	if !transcriptHas(m.cur().items, "elsewhere banner") || transcriptHas(m.cur().items, "launch banner") {
+		t.Error("the transcript keeps the launch project's banner")
+	}
+	if place := ansi.Strip(m.footerPlace()); !strings.Contains(place, "/elsewhere") {
+		t.Errorf("the status line reads %q, want the resumed project's path", place)
+	}
+	if !slices.Contains(m.composer.inputHistory, "deploy elsewhere") || slices.Contains(m.composer.inputHistory, "deploy here") {
+		t.Errorf("input history = %v, want the resumed project's", m.composer.inputHistory)
+	}
+	if !m.reduceMotion || !m.mouseClicks {
+		t.Error("reduce motion and mouse clicks ignore the resumed project's settings")
 	}
 }
 

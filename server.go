@@ -2214,6 +2214,10 @@ func (ls *liveSession) emitEvent(ev serverapi.StreamEvent, touch bool) {
 		ls.lastActive = time.Now()
 	}
 	ev.Seq = ls.seq
+	if terminalTurnEvent(ev) && ev.Id == "" && ev.TurnId == ls.turnId {
+		// Cleared with the turn's last event, so no detail names a turn whose end its cursor skips.
+		ls.turnId = ""
+	}
 	if listChangingEvent(ev.Type) {
 		ls.notifyList()
 	}

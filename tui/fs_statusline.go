@@ -186,8 +186,8 @@ func (m FSModel) footerPlace() string {
 	if model != "" {
 		parts = append(parts, lipgloss.NewStyle().Foreground(modelInk).Render(model))
 	}
-	if m.workspace != "" {
-		parts = append(parts, lipgloss.NewStyle().Foreground(pathInk).Render(homePath(m.workspace)))
+	if m.sessionWorkspace != "" {
+		parts = append(parts, lipgloss.NewStyle().Foreground(pathInk).Render(homePath(m.sessionWorkspace)))
 	}
 	if len(parts) == 0 {
 		return ""

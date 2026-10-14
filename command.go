@@ -2,7 +2,6 @@ package code
 
 import (
 	"bufio"
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -1047,6 +1046,23 @@ func waitForMCPSettled(ctx context.Context, conn *daemonConn, id, workspace stri
 	}
 }
 
+// sessionBanner heads a session's transcript; hook and MCP startup output arrive as feed notices instead.
+func sessionBanner(workspace, host string, untrusted, remote bool) string {
+	var b strings.Builder
+	fmt.Fprintln(&b, tui.SessionHeader(build.ReleaseVersion, workspace, host))
+	if untrusted {
+		fmt.Fprintln(&b)
+		// The trust prompt only ever runs where pw code launches, so the remedy
+		// differs for attach: the store lives on the resource.
+		if remote {
+			fmt.Fprintln(&b, "Workspace configuration files are not yet approved and stay unloaded; run pw code interactively in this workspace on the resource to decide.")
+		} else {
+			fmt.Fprintln(&b, "Workspace configuration files are not yet approved and stay unloaded; restart pw code in this workspace to decide.")
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
 func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelworks.Client, spec sessionSpec) error {
 	var runner *ClientRunner
 	var detail *serverapi.SessionDetail
@@ -1080,36 +1096,25 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	runner.bypassCycle = runner.bypassCycle || spec.bypassCycle || inBypass
 	runner.mu.Unlock()
 
-	// Render the banner once, both to print at startup and to re-show on
-	// /clear. Hook startup notes and MCP connect results are transcript
-	// notices from the daemon's event feed now, not banner lines.
-	var bannerBuf bytes.Buffer
-	fmt.Fprintln(&bannerBuf, tui.SessionHeader(build.ReleaseVersion, spec.workspace, sdkClient.PlatformHost()))
-	if detail != nil && detail.WorkspaceUntrusted {
-		fmt.Fprintln(&bannerBuf)
-		// The trust prompt only ever runs where pw code launches, so the remedy
-		// differs for attach: the store lives on the resource.
-		if spec.resource != "" {
-			fmt.Fprintln(&bannerBuf, "Workspace configuration files are not yet approved and stay unloaded; run pw code interactively in this workspace on the resource to decide.")
-		} else {
-			fmt.Fprintln(&bannerBuf, "Workspace configuration files are not yet approved and stay unloaded; restart pw code in this workspace to decide.")
-		}
+	sessionWorkspace, untrusted := spec.workspace, false
+	if detail != nil {
+		sessionWorkspace, untrusted = detail.Workspace, detail.WorkspaceUntrusted
 	}
-	bannerStr := strings.TrimRight(bannerBuf.String(), "\n")
 
 	cfg := tui.Config{
-		Ctx:           ctx,
-		Client:        sdkClient,
-		Agent:         runner,
-		Commands:      runner.PaletteCommands(),
-		ResumePicker:  spec.resumePicker,
-		AgentCenter:   spec.agentCenter,
-		OnDraft:       runner.SetDraft,
-		ResumeHistory: spec.resumeId != "",
-		Banner:        bannerStr,
-		Workspace:     spec.workspace,
-		IsPlanFile:    permissions.IsPlanFile,
-		ResumeCommand: spec.resumeCommand,
+		Ctx:              ctx,
+		Client:           sdkClient,
+		Agent:            runner,
+		Commands:         runner.PaletteCommands(),
+		ResumePicker:     spec.resumePicker,
+		AgentCenter:      spec.agentCenter,
+		OnDraft:          runner.SetDraft,
+		ResumeHistory:    spec.resumeId != "",
+		Banner:           sessionBanner(sessionWorkspace, sdkClient.PlatformHost(), untrusted, spec.resource != ""),
+		Workspace:        spec.workspace,
+		SessionWorkspace: sessionWorkspace,
+		IsPlanFile:       permissions.IsPlanFile,
+		ResumeCommand:    spec.resumeCommand,
 	}
 	if mainAgentDef != nil {
 		cfg.InitialPrompt = mainAgentDef.InitialPrompt

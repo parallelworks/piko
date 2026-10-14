@@ -829,6 +829,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 		// replays past the cursor as a duplicate rather than vanishing from both.
 		ls.mu.Lock()
 		detail.LastSeq = ls.seq
+		detail.TurnId = ls.turnId
 		ls.mu.Unlock()
 		history := ls.agent.ConversationHistory()
 		if ls.agent.Compacted() {

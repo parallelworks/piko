@@ -172,7 +172,7 @@ func TestResumeListsTheResumedSessionsCommands(t *testing.T) {
 	m = next.(FSModel)
 	switching := requireSurface[*switchSpinner](t, m)
 	agent.paletteCommands = []SlashCommandInfo{{Name: "deploy"}}
-	next, _ = m.Update(resumeSessionResultMsg{from: switching, sel: SessionInfo{Id: "20240101-000000-abcd", Workspace: "/elsewhere"}})
+	next, _ = m.Update(resumeSessionResultMsg{from: switching, sel: SessionInfo{Id: "20240101-000000-abcd", Workspace: "/elsewhere"}, resumed: ResumedSession{StartFeed: func() {}}})
 	m = next.(FSModel)
 	if _, ok := m.composer.knownCommand(m.agent, "deploy"); !ok {
 		t.Fatalf("the palette lacks the resumed session's command: %v", m.composer.commands)

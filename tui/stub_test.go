@@ -58,6 +58,7 @@ type stubAgent struct {
 	remoteControl    bool
 	remoteURL        string
 	resumeErr        error      // returned by ResumeSession, e.g. a refused claim
+	resumeWorkspace  string     // where ResumeSession reports the session runs
 	canResumeErr     error      // returned by CanResumeSession, the cheap pre-check
 	handedOff        []string   // texts QueueMessage sent to the session's own queue
 	sessionLabel     string     // drives the window title
@@ -406,10 +407,10 @@ func (s *stubAgent) ReauthenticateWithCredential(_ context.Context, credential s
 }
 func (s *stubAgent) CurrentClient() *parallelworks.Client { return s.client }
 func (s *stubAgent) ResumableSessions() []SessionInfo     { return s.sessions }
-func (s *stubAgent) ResumeSession(_ context.Context, id string, moveHere bool) error {
+func (s *stubAgent) ResumeSession(_ context.Context, id string, moveHere bool) (ResumedSession, error) {
 	s.resumedMoved = moveHere
 	s.resumedSession = id
-	return s.resumeErr
+	return ResumedSession{Workspace: s.resumeWorkspace, StartFeed: func() {}}, s.resumeErr
 }
 func (s *stubAgent) CanResumeSession(string) error { return s.canResumeErr }
 func (s *stubAgent) QueueMessage(text string) error {

@@ -749,9 +749,11 @@ func TestClientRunnerResumeSwitchesSessions(t *testing.T) {
 	}
 
 	second := rig.newSession(t)
-	if err := runner.ResumeSession(t.Context(), second, false); err != nil {
+	resumed, err := runner.ResumeSession(t.Context(), second, false)
+	if err != nil {
 		t.Fatal(err)
 	}
+	resumed.StartFeed()
 	if runner.SessionId() != second {
 		t.Fatalf("runner session = %q, want %q", runner.SessionId(), second)
 	}
@@ -1302,16 +1304,133 @@ func TestEventPumpTracksReplayedApprovalsBeforeItsFeedOpens(t *testing.T) {
 	id := rig.newSession(t)
 	runner := rig.runner(t, id)
 
-	pump := newEventPump(runner, id, 0, []serverapi.ApprovalRequest{
-		{Id: "appr-1", Kind: serverapi.ApprovalKindConfirm, Command: "rm -rf build"},
-	})
+	pump := newEventPump(runner, id, 0)
 	t.Cleanup(pump.stop)
+	pump.start(&serverapi.SessionDetail{Approvals: []serverapi.ApprovalRequest{
+		{Id: "appr-1", Kind: serverapi.ApprovalKindConfirm, Command: "rm -rf build"},
+	}})
 
 	pump.mu.Lock()
 	_, tracked := pump.approvals["appr-1"]
 	pump.mu.Unlock()
 	if !tracked {
-		t.Fatal("newEventPump returned without tracking the approval it replayed")
+		t.Fatal("start opened the feed without tracking the approval it replayed")
+	}
+}
+
+// A session opened mid-turn shows its turn, timed from when it began, only after the window's reset, which would stop it.
+func TestOpeningASessionMidTurnShowsTheTurnBeforeItsNextEvent(t *testing.T) {
+	asked := make(chan struct{}, 1)
+	reply := make(chan struct{})
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case asked <- struct{}{}:
+		default:
+		}
+		select {
+		case <-reply:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(modelSrv.Close)
+	release := sync.OnceFunc(func() { close(reply) })
+	t.Cleanup(release)
+	rig := newClientTestRigWithModel(t, modelSrv.URL)
+	id := rig.newSession(t)
+	if _, err := newDaemonConn(rig.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{Text: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-asked:
+	case <-time.After(15 * time.Second):
+		t.Fatal("the turn never asked the model")
+	}
+	began, _ := rig.server.get(id).turnStarted()
+
+	runner := rig.runner(t, rig.newSession(t))
+	resumed, err := runner.ResumeSession(t.Context(), id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(runner.ui) > 0 {
+		if _, ok := (<-runner.ui).(tui.TurnStartedMsg); ok {
+			t.Fatal("the turn reached the window before it reset onto the session")
+		}
+	}
+	resumed.StartFeed()
+	started := awaitUI[tui.TurnStartedMsg](t, runner)
+	if !started.StartedAt.Equal(began) {
+		t.Fatalf("the turn reads as begun %v, want the daemon's %v", started.StartedAt, began)
+	}
+	release()
+	chunks, done := drainTurn(t, started.Events)
+	if done == nil || strings.Join(chunks, "") != "answer" {
+		t.Fatalf("the adopted turn streamed %q and ended with %v", chunks, done)
+	}
+}
+
+// A session opened in another project takes that project's input history,
+// settings and banner, not those of the project the window launched in.
+func TestResumingIntoAnotherProjectTakesItsHistoryAndSettings(t *testing.T) {
+	rig := newClientTestRig(t)
+	runner := rig.runner(t, rig.newSession(t))
+	elsewhere, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(elsewhere, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(elsewhere, ".agents", "settings.json"), []byte(`{"reduceMotion":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	settings.SaveWorkspaceSettingsTrust(elsewhere, true)
+	other, err := newDaemonConn(rig.dial).createSession(t.Context(), serverapi.CreateSessionRequest{Workspace: elsewhere, Model: "o:p/m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resumed, err := runner.ResumeSession(t.Context(), other.Id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.Workspace != elsewhere || !strings.Contains(resumed.Banner, elsewhere) {
+		t.Fatalf("resumed into %q with banner %q, want %s", resumed.Workspace, resumed.Banner, elsewhere)
+	}
+	if !runner.ReduceMotionEnabled() {
+		t.Error("reduce motion ignores the resumed project's settings")
+	}
+	runner.AppendInputHistory("deploy elsewhere")
+	if !slices.Contains(LoadInputHistory(elsewhere), "deploy elsewhere") || slices.Contains(LoadInputHistory(rig.ws), "deploy elsewhere") {
+		t.Error("the prompt was recorded for the launch project, not the resumed one")
+	}
+}
+
+// The banner of a session opened in a project whose configuration isn't approved says so.
+func TestResumingIntoAnUnapprovedProjectSaysSo(t *testing.T) {
+	rig := newClientTestRig(t)
+	runner := rig.runner(t, rig.newSession(t))
+	unapproved := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(unapproved, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(unapproved, ".agents", "settings.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other, err := newDaemonConn(rig.dial).createSession(t.Context(), serverapi.CreateSessionRequest{Workspace: unapproved, Model: "o:p/m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resumed, err := runner.ResumeSession(t.Context(), other.Id, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(resumed.Banner, "not yet approved") {
+		t.Fatalf("the banner leaves out the unapproved configuration: %q", resumed.Banner)
 	}
 }
 
@@ -1829,9 +1948,11 @@ func TestResumingBeforeAModelIsChosenDrivesTheResumedSession(t *testing.T) {
 	id := rig.newSession(t)
 	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
 	t.Cleanup(runner.Close)
-	if err := runner.ResumeSession(t.Context(), id, false); err != nil {
+	resumed, err := runner.ResumeSession(t.Context(), id, false)
+	if err != nil {
 		t.Fatal(err)
 	}
+	resumed.StartFeed()
 	if !paletteLists(runner, "deploy") {
 		t.Fatalf("the palette lacks the resumed session's command: %v", runner.PaletteCommands())
 	}
@@ -1873,9 +1994,11 @@ func TestSwitchingSessionsLeavesTheOutgoingTurnRunning(t *testing.T) {
 		detail, err := conn.sessionDetail(t.Context(), outgoing)
 		return err == nil && detail.Status == serverapi.SessionStatusRunning
 	})
-	if err := runner.ResumeSession(t.Context(), next, false); err != nil {
+	resumed, err := runner.ResumeSession(t.Context(), next, false)
+	if err != nil {
 		t.Fatal(err)
 	}
+	resumed.StartFeed()
 	cancel()
 	testwait.Never(t, 200*time.Millisecond, "the switch's cancel stops the outgoing turn", func() bool {
 		detail, err := conn.sessionDetail(t.Context(), outgoing)
@@ -1918,7 +2041,7 @@ func TestClientRunnerResumingBypassKeepsItInTheCycle(t *testing.T) {
 		t.Fatal("a session that never ran in bypass keeps it out of the cycle")
 	}
 	runner.SetPermissionModeByName(t.Context(), permissions.ModeBypass.String())
-	if _, err := runner.attach(id, false); err != nil {
+	if _, _, err := runner.attach(id, false); err != nil {
 		t.Fatal(err)
 	}
 	if !runner.bypassCycle {
@@ -1931,10 +2054,10 @@ func TestClientRunnerBypassStaysWithItsSession(t *testing.T) {
 	bypassed := rig.newSession(t)
 	runner := rig.runner(t, bypassed)
 	runner.SetPermissionModeByName(t.Context(), permissions.ModeBypass.String())
-	if _, err := runner.attach(bypassed, false); err != nil {
+	if _, _, err := runner.attach(bypassed, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runner.attach(rig.newSession(t), false); err != nil {
+	if _, _, err := runner.attach(rig.newSession(t), false); err != nil {
 		t.Fatal(err)
 	}
 	if runner.bypassCycle {
@@ -1942,7 +2065,7 @@ func TestClientRunnerBypassStaysWithItsSession(t *testing.T) {
 	}
 
 	runner.bypassLaunch = true
-	if _, err := runner.attach(rig.newSession(t), false); err != nil {
+	if _, _, err := runner.attach(rig.newSession(t), false); err != nil {
 		t.Fatal(err)
 	}
 	if !runner.bypassCycle {

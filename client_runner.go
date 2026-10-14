@@ -47,7 +47,9 @@ type ClientRunner struct {
 
 	mu        sync.Mutex
 	sessionId string
-	state     serverapi.SessionState
+	// sessionWorkspace is where the session runs, which a resume can move away from workspace.
+	sessionWorkspace string
+	state            serverapi.SessionState
 	// goalAt is when state's goal elapsed was measured here, so the marker can
 	// tick a goal's clock between the state events that refresh it.
 	goalAt    time.Time
@@ -125,10 +127,11 @@ func NewClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.
 		ui:        make(chan any, 8192),
 		clientId:  "win-" + randomHex(6),
 	}
-	detail, err := r.attach(sessionId, false)
+	detail, start, err := r.attach(sessionId, false)
 	if err != nil {
 		return nil, nil, err
 	}
+	start()
 	return r, detail, nil
 }
 
@@ -137,14 +140,15 @@ func NewClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.
 // prompt is sent, so quitting an untouched TUI creates nothing at all.
 func NewDeferredClientRunner(ctx context.Context, dial DaemonDialer, sdk *parallelworks.Client, create serverapi.CreateSessionRequest, workspace string, remote bool) *ClientRunner {
 	r := &ClientRunner{
-		ctx:           ctx,
-		conn:          newDaemonConn(dial).reportTerminal(remote),
-		remote:        remote,
-		workspace:     workspace,
-		sdk:           sdk,
-		ui:            make(chan any, 8192),
-		pendingCreate: &create,
-		clientId:      "win-" + randomHex(6),
+		ctx:              ctx,
+		conn:             newDaemonConn(dial).reportTerminal(remote),
+		remote:           remote,
+		workspace:        workspace,
+		sessionWorkspace: workspace,
+		sdk:              sdk,
+		ui:               make(chan any, 8192),
+		pendingCreate:    &create,
+		clientId:         "win-" + randomHex(6),
 	}
 	policy, err := r.conn.remotePolicy(ctx)
 	if err != nil {
@@ -185,9 +189,11 @@ func (r *ClientRunner) ensureSession() error {
 	r.mu.Lock()
 	r.pendingCreate = nil
 	r.mu.Unlock()
-	if _, err := r.attach(detail.Id, false); err != nil {
+	_, start, err := r.attach(detail.Id, false)
+	if err != nil {
 		return err
 	}
+	start()
 	// The palette held only the built-ins until the session loaded skills and custom commands.
 	r.sendUI(tui.CommandsChangedMsg{})
 	return nil
@@ -224,17 +230,15 @@ func (r *ClientRunner) deferredPatch(p serverapi.SessionSettingsPatch) bool {
 	return true
 }
 
-// attach makes the session live, seeds the caches, and (re)starts the pump
-// tailing from the detail read's high-water mark. move resumes it in this
-// window's workspace instead of its own.
-func (r *ClientRunner) attach(id string, move bool) (*serverapi.SessionDetail, error) {
+// attach makes the session live and installs its pump, which the returned start opens; move runs it in this window's workspace.
+func (r *ClientRunner) attach(id string, move bool) (*serverapi.SessionDetail, func(), error) {
 	detail, err := r.conn.attach(r.ctx, id, r.workspace, move)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	state, err := r.conn.sessionState(r.ctx, detail.Id)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	r.mu.Lock()
 	old := r.pump
@@ -245,6 +249,7 @@ func (r *ClientRunner) attach(id string, move bool) (*serverapi.SessionDetail, e
 	}
 	r.bypassCycle = r.bypassCycle || state.PermissionMode == permissions.ModeBypass.String()
 	r.sessionId = detail.Id
+	r.sessionWorkspace = detail.Workspace
 	// A session resumed before a model was chosen replaces the one still waiting to be created.
 	r.pendingCreate = nil
 	r.state = *state
@@ -257,11 +262,11 @@ func (r *ClientRunner) attach(id string, move bool) (*serverapi.SessionDetail, e
 	}
 	// Installs the tool headers the pump below will render tool calls against.
 	r.cachedPalette()
-	pump := newEventPump(r, detail.Id, detail.LastSeq, detail.Approvals)
+	pump := newEventPump(r, detail.Id, detail.LastSeq)
 	r.mu.Lock()
 	r.pump = pump
 	r.mu.Unlock()
-	return detail, nil
+	return detail, func() { pump.start(detail) }, nil
 }
 
 // UIEvents is the out-of-band message feed for the bubbletea forwarder.
@@ -278,6 +283,12 @@ func (r *ClientRunner) currentSession() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.sessionId
+}
+
+func (r *ClientRunner) currentWorkspace() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sessionWorkspace
 }
 
 // SessionId is the session this runner currently drives; /clear moves it.
@@ -654,19 +665,19 @@ func (r *ClientRunner) SetAttribution(ctx context.Context, enabled bool) {
 }
 
 func (r *ClientRunner) AutoScrollEnabled() bool {
-	return LoadSettings(r.workspace).AutoScrollEnabled()
+	return LoadSettings(r.currentWorkspace()).AutoScrollEnabled()
 }
 
 func (r *ClientRunner) SetAutoScroll(enabled bool) { SaveLastAutoScroll(enabled) }
 
 func (r *ClientRunner) ReduceMotionEnabled() bool {
-	return LoadSettings(r.workspace).ReduceMotionEnabled()
+	return LoadSettings(r.currentWorkspace()).ReduceMotionEnabled()
 }
 
 func (r *ClientRunner) SetReduceMotion(enabled bool) { SaveLastReduceMotion(enabled) }
 
 func (r *ClientRunner) MouseClicksEnabled() bool {
-	return LoadSettings(r.workspace).MouseClicksEnabled()
+	return LoadSettings(r.currentWorkspace()).MouseClicksEnabled()
 }
 
 func (r *ClientRunner) SetMouseClicks(enabled bool) { SaveLastMouseClicks(enabled) }
@@ -1063,9 +1074,16 @@ func (r *ClientRunner) NewSession(workspace string, worktree bool) (tui.SessionI
 	return sessionInfoFromWire(detail.Session, r.currentSession()), nil
 }
 
-func (r *ClientRunner) ResumeSession(ctx context.Context, id string, moveHere bool) error {
-	_, err := r.attach(id, moveHere)
-	return err
+func (r *ClientRunner) ResumeSession(ctx context.Context, id string, moveHere bool) (tui.ResumedSession, error) {
+	detail, start, err := r.attach(id, moveHere)
+	if err != nil {
+		return tui.ResumedSession{}, err
+	}
+	return tui.ResumedSession{
+		Workspace: detail.Workspace,
+		Banner:    sessionBanner(detail.Workspace, r.CurrentClient().PlatformHost(), detail.WorkspaceUntrusted, r.remote),
+		StartFeed: start,
+	}, nil
 }
 
 func (r *ClientRunner) QueueMessage(text string) error {
@@ -1167,10 +1185,10 @@ func (r *ClientRunner) SearchFiles(query string) []string {
 
 // Input recall history belongs to the human's machine: under attach you keep
 // your own, exactly like your shell history.
-func (r *ClientRunner) LoadInputHistory() []string { return LoadInputHistory(r.workspace) }
+func (r *ClientRunner) LoadInputHistory() []string { return LoadInputHistory(r.currentWorkspace()) }
 
 func (r *ClientRunner) AppendInputHistory(text string) {
-	_ = AppendInputHistory(r.workspace, text)
+	_ = AppendInputHistory(r.currentWorkspace(), text)
 }
 
 // --- Hooks / MCP ---

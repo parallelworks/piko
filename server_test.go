@@ -2190,6 +2190,39 @@ func TestListingReportsWhenTheRunningTurnBegan(t *testing.T) {
 	}
 }
 
+// A client adopts the detail's turn and waits on the feed after LastSeq for its
+// end, so a turn whose last event is behind that cursor is no longer named.
+func TestSessionDetailNamesTheRunningTurnUntilItsLastEvent(t *testing.T) {
+	s, _ := newTestServer(t)
+	id := NewSessionId()
+	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now().Add(-time.Minute)
+	ls.mu.Lock()
+	ls.turnActive = true
+	ls.turnId = "turn-1"
+	ls.turnStartedAt = began
+	ls.mu.Unlock()
+
+	detail, err := s.sessionDetail(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.TurnId != "turn-1" || detail.TurnStartedAt == nil || !detail.TurnStartedAt.Equal(began) {
+		t.Fatalf("detail names turn %q begun %v, want turn-1 begun %v", detail.TurnId, detail.TurnStartedAt, began)
+	}
+
+	ls.emit(serverapi.StreamEvent{Type: "done", TurnId: "turn-1"})
+	if detail, err = s.sessionDetail(id); err != nil {
+		t.Fatal(err)
+	}
+	if detail.TurnId != "" {
+		t.Fatalf("a detail read after the turn's done event still names %q", detail.TurnId)
+	}
+}
+
 // A resume inside the idle window reattaches to the hosted agent, whose rules
 // would otherwise predate any settings edit made since the session was built.
 func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {

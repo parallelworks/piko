@@ -101,6 +101,8 @@ type eventPump struct {
 	id     string
 	cancel context.CancelFunc
 	donech chan struct{}
+	// opened holds the feed until start, so a window can show the session before its traffic arrives.
+	opened chan struct{}
 
 	mu     sync.Mutex
 	cursor int64
@@ -116,24 +118,40 @@ type eventPump struct {
 	closed        bool
 }
 
-// newEventPump starts a session's feed. Replayed approvals register before it
-// opens, or a resolution racing the attach lands on one it does not track yet.
-func newEventPump(r *ClientRunner, id string, after int64, replay []serverapi.ApprovalRequest) *eventPump {
+// newEventPump sets up a session's feed, which start opens.
+func newEventPump(r *ClientRunner, id string, after int64) *eventPump {
 	ctx, cancel := context.WithCancel(r.ctx)
 	p := &eventPump{
 		runner:    r,
 		id:        id,
 		cancel:    cancel,
 		donech:    make(chan struct{}),
+		opened:    make(chan struct{}),
 		cursor:    after,
 		turns:     map[string]*boundTurn{},
 		approvals: map[string]*clientApproval{},
 	}
-	for _, req := range replay {
-		p.handleApproval(req)
-	}
 	go p.run(ctx)
 	return p
+}
+
+// start registers the running turn and waiting approvals before opening the feed, whose first events may end them.
+func (p *eventPump) start(detail *serverapi.SessionDetail) {
+	if detail.TurnId != "" {
+		turn := newBoundTurn(make(chan any, 256), "")
+		p.mu.Lock()
+		p.turns[detail.TurnId] = turn
+		p.mu.Unlock()
+		msg := p.runner.watchedTurnStarted(detail.TurnId, turn.ch)
+		if detail.TurnStartedAt != nil {
+			msg.StartedAt = *detail.TurnStartedAt
+		}
+		p.runner.sendUI(msg)
+	}
+	for _, req := range detail.Approvals {
+		p.handleApproval(req)
+	}
+	close(p.opened)
 }
 
 // stop ends the pump and closes every consumer it feeds.
@@ -167,6 +185,11 @@ func (p *eventPump) stop() {
 
 func (p *eventPump) run(ctx context.Context) {
 	defer close(p.donech)
+	select {
+	case <-p.opened:
+	case <-ctx.Done():
+		return
+	}
 	backoff := 500 * time.Millisecond
 	for ctx.Err() == nil {
 		p.mu.Lock()

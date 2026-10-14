@@ -42,7 +42,7 @@ func TestResumeInSameWorkspaceDoesNotAsk(t *testing.T) {
 
 func TestResumeFromAnotherWorkspaceAsksAndCanMoveHere(t *testing.T) {
 	current, other := t.TempDir(), t.TempDir()
-	agent := &stubAgent{mode: "accept-edits"}
+	agent := &stubAgent{mode: "accept-edits", resumeWorkspace: current}
 	m, _ := pickInWorkspace(t, agent, current, SessionInfo{Id: "saved-1", Workspace: other})
 	choice, ok := m.host.owner().(*workspaceChoice)
 	if !ok {

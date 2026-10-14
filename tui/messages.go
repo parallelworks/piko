@@ -187,6 +187,8 @@ type TurnStartedMsg struct {
 	Cancel  func()
 	// TakeBack is Cancel for a stop made before this window saw the model read the prompt.
 	TakeBack func()
+	// StartedAt dates a turn that was already running when the window opened the session.
+	StartedAt time.Time
 }
 
 // HistoryChangedMsg reports the session's recorded conversation was rewritten

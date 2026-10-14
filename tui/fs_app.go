@@ -194,7 +194,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		splash:           &splashState{},
 		hiddenSessions:   map[string]bool{},
 		openAgents:       openAgentsBinding(cfg.Agent.AgentsKeymap()),
-		sessionWorkspace: cfg.Workspace,
+		sessionWorkspace: cfg.SessionWorkspace,
 		resumeCommand:    cfg.ResumeCommand,
 	}
 	root := &agentSession{id: rootSessionID, name: "main", agent: cfg.Agent}
@@ -603,6 +603,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.takeBack = msg.TakeBack
 		}
 		s.openTurn(msg.Events)
+		if !msg.StartedAt.IsZero() {
+			s.turnStart = msg.StartedAt
+		}
 		// This window typed nothing that started the turn, so an error must not hand
 		// back its own earlier, already-answered message.
 		s.lastSent = ""
@@ -1175,16 +1178,14 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return model, tea.Batch(clearStrayWrites(), cmd)
 		}
 		m.worktree = ""
-		m.sessionWorkspace = cmp.Or(msg.sel.Workspace, m.sessionWorkspace)
-		if msg.moved {
-			m.sessionWorkspace = m.workspace
-		}
+		m.sessionWorkspace = msg.resumed.Workspace
+		m.banner = msg.resumed.Banner
 		// A session from another workspace brings that workspace's skills and custom commands.
 		m.composer.reloadCommands(m.agent)
-		// Keep the agent's children: ResumeSession settled the outgoing and rehydrated the resumed.
+		// Keep the agent's children: it drives the resumed session now, and clearing would end that session's.
 		m.resetToRootSession(false)
 		hist := m.agent.ConversationHistory()
-		m.composer.inputHistory = seedFromConversation(m.composer.inputHistory, hist)
+		m.composer.inputHistory = seedFromConversation(m.agent.LoadInputHistory(), hist)
 		m.composer.historyIdx = len(m.composer.inputHistory)
 		// Pending pastes are the previous session's; recalled prompts must not attach them here.
 		m.composer.resetImages()
@@ -1206,7 +1207,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.seedHistory(hist)
 		// After seedHistory, so the revived children can claim the task blocks it rebuilt.
 		m.populateSubagentRows()
+		// Only now: the reset above would deny the session's waiting prompts and stop its running turn.
+		msg.resumed.StartFeed()
 		m.follow = true
+		m.reduceMotion = m.agent.ReduceMotionEnabled()
+		m.mouseClicks = m.agent.MouseClicksEnabled()
 		if detach != nil {
 			return m.finishDetach(*detach)
 		}
@@ -2456,14 +2461,15 @@ type resumeSessionResultMsg struct {
 	sel      SessionInfo
 	moved    bool
 	prevMode string
+	resumed  ResumedSession
 	err      error
 }
 
-// runResumeSessionCmd runs off the update loop: the switch waits out the old turn and children.
+// runResumeSessionCmd runs off the update loop: attaching takes several round trips to the daemon.
 func runResumeSessionCmd(ctx context.Context, agent AgentRunner, sel SessionInfo, moveHere bool, prevMode string, from *switchSpinner) tea.Cmd {
 	return func() tea.Msg {
-		err := agent.ResumeSession(ctx, sel.Id, moveHere)
-		return resumeSessionResultMsg{from: from, sel: sel, moved: moveHere, prevMode: prevMode, err: err}
+		resumed, err := agent.ResumeSession(ctx, sel.Id, moveHere)
+		return resumeSessionResultMsg{from: from, sel: sel, moved: moveHere, prevMode: prevMode, resumed: resumed, err: err}
 	}
 }
 
@@ -2756,7 +2762,7 @@ func (m *FSModel) seedHistory(items []HistoryItem) {
 
 // seedHistoryInto seeds s, not the viewed session: a peer can rewrite main under a child's window.
 func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
-	seeded := buildTranscriptItems(items, s.agent.Model(), s.agent.Username(), m.contentWidth(), m.workspace, m.isPlanFile)
+	seeded := buildTranscriptItems(items, s.agent.Model(), s.agent.Username(), m.contentWidth(), m.sessionWorkspace, m.isPlanFile)
 	s.items = append(s.items, seeded...)
 	s.lastTool = nil
 	if todos, ok := todosFromHistory(items); ok {
