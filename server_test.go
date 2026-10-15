@@ -1341,9 +1341,12 @@ func TestRenameWhileTheSessionHasATurn(t *testing.T) {
 	ls.mu.Lock()
 	ls.turnActive = true
 	ls.mu.Unlock()
+	turnDone := make(chan struct{})
 	ls.agent.turnMu.Lock()
-	ls.agent.turnDone = make(chan struct{}) // never closed: the turn never settles
+	ls.agent.turnDone = turnDone
 	ls.agent.turnMu.Unlock()
+	// The turn settles only once the test is done, so teardown need not wait out dropSettleWait.
+	t.Cleanup(func() { close(turnDone) })
 
 	if err := ls.rename("labeled"); err != nil {
 		t.Fatalf("rename with a turn in flight: %v", err)

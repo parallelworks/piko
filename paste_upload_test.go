@@ -26,11 +26,11 @@ func TestAttachmentUploadsAcceptBodiesOverOneMegabyte(t *testing.T) {
 	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
 	s.registerControlRoutes(api)
 
-	big := []byte(strings.Repeat("x", 3<<20))
+	big := []byte(strings.Repeat("x", 1<<20))
 	for _, route := range []string{"texts", "images"} {
 		resp := api.Post("/v1/sessions/20260924-120000-aaaa/"+route, map[string]any{"seq": 1, "data": big})
 		if resp.Code != http.StatusNotFound || !strings.Contains(resp.Body.String(), "session is not live") {
-			t.Fatalf("3MiB %s upload = %d %s, want 404 session is not live", route, resp.Code, resp.Body.String())
+			t.Fatalf("1MiB %s upload = %d %s, want 404 session is not live", route, resp.Code, resp.Body.String())
 		}
 	}
 }

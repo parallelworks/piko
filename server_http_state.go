@@ -120,8 +120,10 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		if ws, err := resolveWorkspace(input.Body.Workspace); move && (err != nil || ws != ls.agent.workspace) {
-			return nil, invalid(problems.WorkspaceInvalid, "this session is running in %q; it can only move to another workspace once it is no longer running", ls.agent.workspace)
+		if move {
+			if ws, err := resolveWorkspace(input.Body.Workspace); err != nil || ws != ls.agent.workspace {
+				return nil, invalid(problems.WorkspaceInvalid, "this session is running in %q; it can only move to another workspace once it is no longer running", ls.agent.workspace)
+			}
 		}
 		if err := ls.refuseRemoteDrive(remote); err != nil {
 			return nil, mapSessionErr(err)

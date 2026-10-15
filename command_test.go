@@ -337,9 +337,12 @@ func TestResolveWorkspace(t *testing.T) {
 	})
 
 	t.Run("empty defaults to cwd", func(t *testing.T) {
+		// Resolving the package directory would stat the checkout up to its root,
+		// whose mtime CI derives from the root tree, so no cached result would survive a commit.
+		t.Chdir(dir)
 		got, err := resolveWorkspace("")
-		if err != nil || got == "" {
-			t.Fatalf("empty workspace should default to cwd, got %q err=%v", got, err)
+		if want := canonicalizePath(dir); err != nil || got != want {
+			t.Fatalf("empty workspace = %q err=%v, want the cwd %q", got, err, want)
 		}
 	})
 
