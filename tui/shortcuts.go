@@ -29,7 +29,6 @@ var fullscreenShortcuts = []shortcut{
 	{"↑/↓", "for history"},
 	{"←", "for agents"},
 	{"shift+tab", "to cycle mode"},
-	{"ctrl+l", "to clear screen"},
 	{"esc", "to clear input"},
 	{"esc esc", "to rewind"},
 	{"ctrl+o", "for verbose mode"},

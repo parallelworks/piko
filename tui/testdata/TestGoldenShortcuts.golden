@@ -11,14 +11,14 @@ pw code
                                                                                 
                                                                                 
                                                                                 
+                                                                                
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
 
-/ for commands            ← for agents              ctrl+t to toggle todos
-@ for files and agents    shift+tab to cycle mode   ctrl+r to follow output
-! for shell mode          ctrl+l to clear screen    ctrl+f to search
-: for emoji               esc to clear input        ctrl+v to paste images
-shift+enter for newline   esc esc to rewind
-↑/↓ for history           ctrl+o for verbose mode
+/ for commands            ↑/↓ for history           ctrl+o for verbose mode
+@ for files and agents    ← for agents              ctrl+t to toggle todos
+! for shell mode          shift+tab to cycle mode   ctrl+r to follow output
+: for emoji               esc to clear input        ctrl+f to search
+shift+enter for newline   esc esc to rewind         ctrl+v to paste images
