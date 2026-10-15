@@ -51,7 +51,6 @@
     "handoffCard": "채팅 “{title}”으로 시작합니다",
     "handoffUntitled": "제목 없음",
     "handoffLoading": "채팅을 불러오는 중…",
-    "handoffRemove": "채팅 없이 시작",
     "handoffPlaceholder": "이 채팅으로 에이전트가 무엇을 해야 하나요?",
     "handoffDefaultTask": "아래 대화에서 논의한 작업을 이어서 진행하세요.",
     "handoffIntro": "AI 채팅 “{title}”에서 이어지는 작업입니다. 지금까지의 대화:",

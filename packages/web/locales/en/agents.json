@@ -51,7 +51,6 @@
     "handoffCard": "Starts with the chat “{title}”",
     "handoffUntitled": "Untitled",
     "handoffLoading": "Loading the chat…",
-    "handoffRemove": "Start without the chat",
     "handoffPlaceholder": "What should the agent do with this chat?",
     "handoffDefaultTask": "Continue the work discussed in the conversation below.",
     "handoffIntro": "This continues the AI chat “{title}”. The conversation so far:",

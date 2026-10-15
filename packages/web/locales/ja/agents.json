@@ -51,7 +51,6 @@
     "handoffCard": "チャット「{title}」から開始します",
     "handoffUntitled": "無題",
     "handoffLoading": "チャットを読み込んでいます…",
-    "handoffRemove": "チャットなしで開始",
     "handoffPlaceholder": "このチャットでエージェントに何をさせますか？",
     "handoffDefaultTask": "以下の会話で話し合った作業を続けてください。",
     "handoffIntro": "これは AI チャット「{title}」の続きです。これまでの会話:",
