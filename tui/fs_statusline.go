@@ -83,7 +83,7 @@ func (m FSModel) shellsPill() string {
 	}
 	label := plural(n, "shell")
 	switch {
-	case m.onShellsPill():
+	case m.switcher.onShells():
 		return shellsPillStyle.Reverse(true).Render(label) + dimStyle.Render(" (enter to view tasks)")
 	case strings.TrimSpace(m.composer.value()) == "":
 		return shellsPillStyle.Render(label) + dimStyle.Render(" (↓ to manage)")

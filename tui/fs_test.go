@@ -3476,24 +3476,24 @@ func TestFSHistoryNavSurvivesSwitching(t *testing.T) {
 	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
 	switchViaList := func(target int) {
 		press(down)
-		if !m.inAgentList {
+		if !m.switcher.focused {
 			t.Fatalf("↓ from empty input did not enter the agent list (idx=%d)", m.composer.historyIdx)
 		}
-		for m.switcherCursor < target {
+		for m.switcher.cursor < target {
 			press(down)
 		}
-		for m.switcherCursor > target {
+		for m.switcher.cursor > target {
 			press(up)
 		}
 		press(enter)
 		if m.active != target {
 			t.Fatalf("switch to %d failed, active=%d", target, m.active)
 		}
-		if !m.inAgentList || m.switcherCursor != target {
-			t.Fatalf("enter left the agent list (in=%v cursor=%d); the caret must stay on the selected row", m.inAgentList, m.switcherCursor)
+		if !m.switcher.focused || m.switcher.cursor != target {
+			t.Fatalf("enter left the agent list (in=%v cursor=%d); the caret must stay on the selected row", m.switcher.focused, m.switcher.cursor)
 		}
 		press(esc)
-		if m.inAgentList {
+		if m.switcher.focused {
 			t.Fatal("esc did not return to the input")
 		}
 	}
@@ -3509,11 +3509,11 @@ func TestFSHistoryNavSurvivesSwitching(t *testing.T) {
 	// drops into the agent list (draft preserved), and ↑ from the top returns.
 	m.composer.textarea.SetValue("half-typed draft")
 	press(down)
-	if !m.inAgentList {
+	if !m.switcher.focused {
 		t.Fatalf("↓ with a draft did not enter the agent list (stuck): idx=%d", m.composer.historyIdx)
 	}
 	press(up) // at the top row → back to the input
-	if m.inAgentList {
+	if m.switcher.focused {
 		t.Fatal("↑ from the top row did not return to the input")
 	}
 	if m.composer.textarea.Value() != "half-typed draft" {
@@ -4582,8 +4582,7 @@ func TestFSSubagentColorFlowsToRowsAndBlocks(t *testing.T) {
 	}
 }
 
-// Selecting an agent with Enter must keep the caret in the list: an instinctive
-// ↑ right after should move the caret, never recall input history into the box.
+// enter keeps the caret in the list, so ↑ right after moves it rather than recalling history.
 func TestFSSwitcherCaretSurvivesEnter(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", history: []string{"previous prompt"}}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
@@ -4598,23 +4597,23 @@ func TestFSSwitcherCaretSurvivesEnter(t *testing.T) {
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
 
 	press(down) // into the list, caret on the active (main) row
-	if !m.inAgentList || m.switcherCursor != 0 {
-		t.Fatalf("↓ did not enter the list at the active row (in=%v cursor=%d)", m.inAgentList, m.switcherCursor)
+	if !m.switcher.focused || m.switcher.cursor != 0 {
+		t.Fatalf("↓ did not enter the list at the active row (in=%v cursor=%d)", m.switcher.focused, m.switcher.cursor)
 	}
 	press(down)
 	press(enter)
-	if m.active != 1 || !m.inAgentList || m.switcherCursor != 1 {
-		t.Fatalf("enter: active=%d in=%v cursor=%d, want caret kept on the selected child", m.active, m.inAgentList, m.switcherCursor)
+	if m.active != 1 || !m.switcher.focused || m.switcher.cursor != 1 {
+		t.Fatalf("enter: active=%d in=%v cursor=%d, want caret kept on the selected child", m.active, m.switcher.focused, m.switcher.cursor)
 	}
 	press(up)
-	if !m.inAgentList || m.switcherCursor != 0 {
-		t.Fatalf("↑ after enter: in=%v cursor=%d, want caret moved up the list", m.inAgentList, m.switcherCursor)
+	if !m.switcher.focused || m.switcher.cursor != 0 {
+		t.Fatalf("↑ after enter: in=%v cursor=%d, want caret moved up the list", m.switcher.focused, m.switcher.cursor)
 	}
 	if got := m.composer.textarea.Value(); got != "" {
 		t.Fatalf("↑ after enter recalled history into the input: %q", got)
 	}
 	press(up) // past the top row → back to the input
-	if m.inAgentList {
+	if m.switcher.focused {
 		t.Fatal("↑ past the top row did not return to the input")
 	}
 }
@@ -4630,8 +4629,8 @@ func TestFSSwitcherEntersAtActiveRow(t *testing.T) {
 
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m = next.(FSModel)
-	if !m.inAgentList || m.switcherCursor != 1 {
-		t.Fatalf("in=%v cursor=%d, want the caret on the viewed child's row", m.inAgentList, m.switcherCursor)
+	if !m.switcher.focused || m.switcher.cursor != 1 {
+		t.Fatalf("in=%v cursor=%d, want the caret on the viewed child's row", m.switcher.focused, m.switcher.cursor)
 	}
 }
 
@@ -4985,29 +4984,29 @@ func TestFSAgentListFocusFollowsCursor(t *testing.T) {
 	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
 
 	press(down)
-	if !m.inAgentList || m.composer.textarea.Focused() {
+	if !m.switcher.focused || m.composer.textarea.Focused() {
 		t.Fatalf("in list: focused=%v, want the composer cursor hidden", m.composer.textarea.Focused())
 	}
 	press(up) // past the top row → input
-	if m.inAgentList || !m.composer.textarea.Focused() {
-		t.Fatalf("↑ exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.composer.textarea.Focused())
+	if m.switcher.focused || !m.composer.textarea.Focused() {
+		t.Fatalf("↑ exit: in=%v focused=%v, want the cursor back", m.switcher.focused, m.composer.textarea.Focused())
 	}
 
 	press(down)
 	press(esc)
-	if m.inAgentList || !m.composer.textarea.Focused() {
-		t.Fatalf("esc exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.composer.textarea.Focused())
+	if m.switcher.focused || !m.composer.textarea.Focused() {
+		t.Fatalf("esc exit: in=%v focused=%v, want the cursor back", m.switcher.focused, m.composer.textarea.Focused())
 	}
 
 	press(down)
 	press(down)
 	press(enter) // view the child; the caret stays in the list
-	if !m.inAgentList || m.composer.textarea.Focused() {
-		t.Fatalf("after enter: in=%v focused=%v, want the cursor still hidden", m.inAgentList, m.composer.textarea.Focused())
+	if !m.switcher.focused || m.composer.textarea.Focused() {
+		t.Fatalf("after enter: in=%v focused=%v, want the cursor still hidden", m.switcher.focused, m.composer.textarea.Focused())
 	}
 	press(tea.KeyPressMsg{Code: 'h', Text: "h"}) // typing falls through to the input
-	if m.inAgentList || !m.composer.textarea.Focused() {
-		t.Fatalf("typing exit: in=%v focused=%v, want the cursor back", m.inAgentList, m.composer.textarea.Focused())
+	if m.switcher.focused || !m.composer.textarea.Focused() {
+		t.Fatalf("typing exit: in=%v focused=%v, want the cursor back", m.switcher.focused, m.composer.textarea.Focused())
 	}
 	if got := m.composer.textarea.Value(); got != "h" {
 		t.Fatalf("typed rune lost on the way out of the list: %q", got)
@@ -5024,8 +5023,8 @@ func TestFSTurnEndingInTheAgentListKeepsTheCaretThere(t *testing.T) {
 
 	next, _ := m.Update(agentTurnDoneMsg{Session: rootSessionID, Content: "done", Iterations: 1})
 	m = next.(FSModel)
-	if !m.inAgentList || m.composer.textarea.Focused() {
-		t.Fatalf("turn done: in=%v focused=%v, want the caret still in the list", m.inAgentList, m.composer.textarea.Focused())
+	if !m.switcher.focused || m.composer.textarea.Focused() {
+		t.Fatalf("turn done: in=%v focused=%v, want the caret still in the list", m.switcher.focused, m.composer.textarea.Focused())
 	}
 }
 
@@ -5036,14 +5035,14 @@ func TestFSPasteInTheAgentListLandsInTheComposer(t *testing.T) {
 	m.sessions = append(m.sessions, child)
 	m.sessionByID["task-1"] = child
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
-	if !m.inAgentList {
+	if !m.switcher.focused {
 		t.Fatal("↓ did not enter the agent list")
 	}
 
 	next, _ := m.Update(tea.PasteMsg{Content: "hello"})
 	m = next.(FSModel)
-	if m.inAgentList || !m.composer.textarea.Focused() || m.composer.textarea.Value() != "hello" {
-		t.Fatalf("in=%v focused=%v value=%q, want the paste in the composer with the caret back", m.inAgentList, m.composer.textarea.Focused(), m.composer.textarea.Value())
+	if m.switcher.focused || !m.composer.textarea.Focused() || m.composer.textarea.Value() != "hello" {
+		t.Fatalf("in=%v focused=%v value=%q, want the paste in the composer with the caret back", m.switcher.focused, m.composer.textarea.Focused(), m.composer.textarea.Value())
 	}
 }
 
@@ -5111,7 +5110,7 @@ func TestFSCtrlXStopsBackgroundChildren(t *testing.T) {
 
 	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
 	press(tea.KeyPressMsg{Code: tea.KeyDown})
-	if !m.inAgentList {
+	if !m.switcher.focused {
 		t.Fatal("↓ did not enter the agent list")
 	}
 	press(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
@@ -5124,7 +5123,7 @@ func TestFSCtrlXStopsBackgroundChildren(t *testing.T) {
 	if got := rootTranscriptText(m); !strings.Contains(got, `Agent "long scan" interrupted`) {
 		t.Fatalf("no interrupted line for the background child after stop-all:\n%s", got)
 	}
-	if m.inAgentList {
+	if m.switcher.focused {
 		t.Fatal("ctrl+x did not return to the input")
 	}
 }
@@ -5191,9 +5190,7 @@ func failureNotices(s *agentSession) int {
 	return count
 }
 
-// x on a finished child dismisses its row (it must not relabel a Done agent
-// "interrupted"); the child stays registered for task_id follow-ups and its
-// row returns if it runs again. x on a running child still stops it in place.
+// x dismisses a finished child's row without relabelling it interrupted, and stops a running child in place.
 func TestFSStopKeyDismissesFinishedChild(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
@@ -5214,7 +5211,7 @@ func TestFSStopKeyDismissesFinishedChild(t *testing.T) {
 	if len(stub.stopped) != 0 {
 		t.Errorf("dismiss wrongly called StopSubagent: %v", stub.stopped)
 	}
-	if m.inAgentList {
+	if m.switcher.focused {
 		t.Error("list still focused with only the root row left")
 	}
 	if got := rootTranscriptText(m); !strings.Contains(got, `Agent "scan" finished`) || strings.Contains(got, "interrupted") {
@@ -5276,42 +5273,25 @@ func idleChildrenFS(t *testing.T, n int) FSModel {
 
 func fireEvict(t *testing.T, m FSModel) FSModel {
 	t.Helper()
-	next, _ := m.Update(idleEvictMsg{gen: m.idleEvictGen})
+	next, _ := m.Update(idleEvictMsg{gen: m.switcher.evictGen})
 	return next.(FSModel)
 }
 
 func switcherText(m FSModel) string { return ansi.Strip(m.switcherView()) }
 
-// caretToSummaryRow enters the agent list and walks the caret onto the idle
-// summary row. The walk is bounded because ↓ clamps at the last row, so a
-// missing summary would otherwise spin forever.
-func caretToSummaryRow(t *testing.T, m FSModel) FSModel {
-	t.Helper()
-	return caretTo(t, m, "the idle summary row", func(m FSModel) bool {
-		return m.switcherRows()[m.switcherCursor].session < 0
-	})
-}
-
 func caretToAnchor(t *testing.T, m FSModel, id string) FSModel {
 	t.Helper()
-	return caretTo(t, m, id, func(m FSModel) bool { return m.switcherAnchor == id })
-}
-
-func caretTo(t *testing.T, m FSModel, want string, at func(FSModel) bool) FSModel {
-	t.Helper()
 	for range len(m.sessions) + 2 {
-		next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
-		m = next.(FSModel)
-		if m.inAgentList && at(m) {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+		if m.switcher.focused && m.switcher.anchor == id {
 			return m
 		}
 	}
-	t.Fatalf("caret never reached %s", want)
+	t.Fatalf("caret never reached %s", id)
 	return m
 }
 
-// Once every agent is idle, finished rows leave the switcher — but the sessions
-// stay registered and live, so this is a hide and not a dismissal.
+// Eviction hides the idle rows; their sessions stay registered.
 func TestFSIdleRowsEvictAfterDelay(t *testing.T) {
 	m := idleChildrenFS(t, 2)
 	if got := switcherText(m); !strings.Contains(got, "scout 1") {
@@ -5319,7 +5299,7 @@ func TestFSIdleRowsEvictAfterDelay(t *testing.T) {
 	}
 	m = fireEvict(t, m)
 
-	if m.switcherVisible() {
+	if m.switcher.visible(m.sessions, m.active) {
 		t.Fatalf("switcher still renders after eviction:\n%s", switcherText(m))
 	}
 	if len(m.sessions) != 3 {
@@ -5339,10 +5319,7 @@ func TestFSIdleRowsEvictAfterDelay(t *testing.T) {
 	}
 }
 
-// A resume rebuilds rows for children that already finished, and restores no
-// activity, failure or summary for them to show. They stay hidden rather than
-// flashing a bare nameplate for the idle window, and arm no timer at all — but
-// a rerun brings the row back with live state.
+// A resume restores no status for finished children, so their rows start hidden until they run again.
 func TestFSResumedChildrenStartHidden(t *testing.T) {
 	root := &stubAgent{
 		mode:          "accept-edits",
@@ -5359,50 +5336,47 @@ func TestFSResumedChildrenStartHidden(t *testing.T) {
 	if !s.hidden {
 		t.Fatal("resumed child listed a row with no status to show")
 	}
-	if m.switcherVisible() {
+	if m.switcher.visible(m.sessions, m.active) {
 		t.Fatalf("switcher renders after a resume:\n%s", switcherText(m))
 	}
-	if m.idleEvictArmed {
+	if m.switcher.evictArmed {
 		t.Fatal("armed the idle timer for rows that are already hidden")
 	}
 
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan repo"})
 	m = next.(FSModel)
-	if m.sessionByID["task-1"].hidden || !m.switcherVisible() {
+	if m.sessionByID["task-1"].hidden || !m.switcher.visible(m.sessions, m.active) {
 		t.Fatal("rerunning a resumed child did not bring its row back")
 	}
 }
 
-// The countdown is armed off the panel's own state after every message, since
-// the turn-ending paths that would otherwise have to arm it are void mutators.
-// A child starting again must disarm it, or its stale fire would evict rows
-// mid-run.
+// The countdown arms once every agent is idle, and a child starting again voids its pending tick.
 func TestFSIdleEvictArmsAndDisarms(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 
 	m = sizedFS(t, m, 80, 24)
-	if m.idleEvictArmed {
+	if m.switcher.evictArmed {
 		t.Fatal("armed with no children to evict")
 	}
 
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
 	m = next.(FSModel)
-	if m.idleEvictArmed {
+	if m.switcher.evictArmed {
 		t.Fatal("armed while the child was still running")
 	}
 
 	next, cmd := m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "2 tool uses"})
 	m = next.(FSModel)
-	if !m.idleEvictArmed || cmd == nil {
-		t.Fatalf("armed=%v cmd=%v, want the countdown started once the panel went idle", m.idleEvictArmed, cmd != nil)
+	if !m.switcher.evictArmed || cmd == nil {
+		t.Fatalf("armed=%v cmd=%v, want the countdown started once the panel went idle", m.switcher.evictArmed, cmd != nil)
 	}
-	gen := m.idleEvictGen
+	gen := m.switcher.evictGen
 
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan", Background: true})
 	m = next.(FSModel)
-	if m.idleEvictArmed || m.idleEvictGen == gen {
-		t.Fatalf("armed=%v gen=%d, want the pending fire invalidated by the rerun", m.idleEvictArmed, m.idleEvictGen)
+	if m.switcher.evictArmed || m.switcher.evictGen == gen {
+		t.Fatalf("armed=%v gen=%d, want the pending fire invalidated by the rerun", m.switcher.evictArmed, m.switcher.evictGen)
 	}
 	// The superseded fire must now be inert.
 	next, _ = m.Update(idleEvictMsg{gen: gen})
@@ -5411,19 +5385,7 @@ func TestFSIdleEvictArmsAndDisarms(t *testing.T) {
 	}
 }
 
-// A fire from a superseded generation must not evict: new work re-arms the
-// timer, and the stale one is still in flight behind it.
-func TestFSIdleEvictStaleGenerationIgnored(t *testing.T) {
-	m := idleChildrenFS(t, 1)
-	next, _ := m.Update(idleEvictMsg{gen: m.idleEvictGen - 1})
-	m = next.(FSModel)
-	if m.sessionByID["task-1"].hidden {
-		t.Fatal("a stale generation evicted the row")
-	}
-}
-
-// An idle row stays while any sibling is still working; that is the whole point
-// of gating on the panel rather than on each child's own completion.
+// Eviction waits on the whole panel, so an idle row stays while a sibling works.
 func TestFSWorkingSiblingBlocksEvict(t *testing.T) {
 	m := idleChildrenFS(t, 2)
 	m.sessionByID["task-2"].taskRunning = true
@@ -5449,8 +5411,7 @@ func TestFSPendingSubagentWorkBlocksEvict(t *testing.T) {
 	}
 }
 
-// A failed child's row is the only route to its "Task failed" notice, and the
-// viewed child owns the window; neither may be evicted.
+// A failed row is the only route to its notice and the viewed row holds the window, so neither is evicted.
 func TestFSEvictKeepsFailedAndViewedRows(t *testing.T) {
 	m := idleChildrenFS(t, 3)
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-2", Summary: "provider overloaded", IsError: true})
@@ -5473,155 +5434,12 @@ func TestFSEvictKeepsFailedAndViewedRows(t *testing.T) {
 	}
 }
 
-// The fold keeps the newest finishers — their Done summary is the one still
-// worth reading — and folds the rest behind one summary row, even while a
-// sibling is still working.
-func TestFSSurplusIdleRowsFold(t *testing.T) {
-	m := idleChildrenFS(t, 6)
-	m.sessionByID["task-6"].taskRunning = true // keeps the panel busy, so no eviction
-	// scout 1 finished first, scout 5 last.
-	for i := 1; i <= 5; i++ {
-		m.sessionByID[fmt.Sprintf("task-%d", i)].doneAt = time.Unix(int64(i), 0)
-	}
-
-	rows := m.switcherRows()
-	// root + the 3 newest idle + the working child + the trailing summary.
-	if len(rows) != 6 {
-		t.Fatalf("rows = %d, want 6:\n%s", len(rows), switcherText(m))
-	}
-	if last := rows[len(rows)-1]; last.session != -1 || last.folded != 2 {
-		t.Fatalf("summary row = %+v, want it last standing for 2", last)
-	}
-	for _, r := range rows[:len(rows)-1] {
-		if r.session < 0 {
-			t.Fatal("a summary row rendered above the agents it stands for")
-		}
-	}
-	got := switcherText(m)
-	if !strings.Contains(got, "2 more idle agents") {
-		t.Fatalf("no summary row rendered:\n%s", got)
-	}
-	for _, gone := range []string{"scout 1", "scout 2"} {
-		if strings.Contains(got, gone) {
-			t.Fatalf("%s is an older finisher and should have folded:\n%s", gone, got)
-		}
-	}
-	for _, want := range []string{"scout 3", "scout 4", "scout 5", "scout 6"} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("%s missing from the switcher:\n%s", want, got)
-		}
-	}
-}
-
-// Folding a single row behind a summary row trades one line for one line, so
-// the fold waits until it actually reclaims height.
-func TestFSFoldWaitsUntilItSavesALine(t *testing.T) {
-	m := idleChildrenFS(t, 5)
-	m.sessionByID["task-5"].taskRunning = true // 4 idle
-
-	for _, r := range m.switcherRows() {
-		if r.session < 0 {
-			t.Fatalf("folded 4 idle rows into a summary that saves nothing:\n%s", switcherText(m))
-		}
-	}
-	if m.foldable() {
-		t.Fatal("foldable() true when folding would reclaim no height")
-	}
-}
-
-// Expanding replaces the summary line with the rows it stands for, in place.
-// The fold picks by completion time while the list renders in spawn order, so
-// revealing them back in spawn order would shuffle every row above the line.
-func TestFSExpandRevealsFoldedRowsInPlace(t *testing.T) {
-	m := idleChildrenFS(t, 6)
-	m.sessionByID["task-6"].taskRunning = true
-	for i := 1; i <= 5; i++ {
-		m.sessionByID[fmt.Sprintf("task-%d", i)].doneAt = time.Unix(int64(i), 0)
-	}
-
-	before := m.switcherRows()
-	summary := len(before) - 1
-	if before[summary].session >= 0 {
-		t.Fatalf("expected a trailing summary row, got %+v", before[summary])
-	}
-
-	m.idleRowsExpanded = true
-	after := m.switcherRows()
-	for i := range summary {
-		if after[i].session != before[i].session {
-			t.Fatalf("row %d moved on expand: %+v → %+v", i, before[i], after[i])
-		}
-	}
-	// The revealed rows land where the summary line was, oldest finishers last.
-	revealed := []string{}
-	for _, r := range after[summary:] {
-		revealed = append(revealed, m.sessions[r.session].name)
-	}
-	if len(revealed) != 2 || revealed[0] != "scout 1" || revealed[1] != "scout 2" {
-		t.Fatalf("revealed %v, want the two oldest finishers where the summary stood", revealed)
-	}
-}
-
-// Enter on the summary row unfolds it; the first esc refolds and keeps the
-// caret in the list, and only a second esc leaves for the input.
-func TestFSSummaryRowExpandsAndCollapses(t *testing.T) {
-	m := idleChildrenFS(t, 6)
-	m.sessionByID["task-6"].taskRunning = true
-
-	m = caretToSummaryRow(t, m)
-	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
-	press(tea.KeyPressMsg{Code: tea.KeyEnter})
-
-	if !m.idleRowsExpanded {
-		t.Fatal("enter on the summary row did not expand it")
-	}
-	// The summary the anchor named is gone; it must re-take a real agent or the
-	// caret loses its protection until the next keypress.
-	row := m.switcherRows()[m.switcherCursor]
-	if row.session < 0 || m.switcherAnchor != m.sessions[row.session].id {
-		t.Fatalf("anchor %q does not name the row under the caret after expanding", m.switcherAnchor)
-	}
-	if got := switcherText(m); !strings.Contains(got, "scout 4") || strings.Contains(got, "idle agent") {
-		t.Fatalf("expanded switcher still folded:\n%s", got)
-	}
-
-	press(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.idleRowsExpanded {
-		t.Fatal("esc did not refold the summary row")
-	}
-	if !m.inAgentList {
-		t.Fatal("the refolding esc also left the list; it should take a second press")
-	}
-	press(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.inAgentList {
-		t.Fatal("second esc did not return to the input")
-	}
-}
-
-// x on the summary row has no session behind it to stop or dismiss.
-func TestFSStopKeyIgnoresSummaryRow(t *testing.T) {
-	m := idleChildrenFS(t, 6)
-	stub := m.sessions[0].agent.(*stubAgent)
-	m.sessionByID["task-6"].taskRunning = true
-
-	m = caretToSummaryRow(t, m)
-	next, _ := m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
-	m = next.(FSModel)
-
-	if len(m.sessions) != 7 {
-		t.Fatalf("x on the summary row changed the session list: %d", len(m.sessions))
-	}
-	if len(stub.stopped) != 0 {
-		t.Fatalf("x on the summary row called StopSubagent: %v", stub.stopped)
-	}
-}
-
-// Browsing doesn't hold off eviction: enter keeps the caret in the list, so waiting on inAgentList would stall it.
+// Browsing doesn't hold off eviction: enter keeps the caret in the list, so waiting on the list's focus would stall it.
 func TestFSIdleEvictProceedsWhileBrowsing(t *testing.T) {
 	m := idleChildrenFS(t, 2)
 	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
 	press(tea.KeyPressMsg{Code: tea.KeyDown})
-	if !m.inAgentList {
+	if !m.switcher.focused {
 		t.Fatal("↓ did not enter the agent list")
 	}
 	m = fireEvict(t, m)
@@ -5630,7 +5448,7 @@ func TestFSIdleEvictProceedsWhileBrowsing(t *testing.T) {
 		t.Fatal("browsing the list suspended eviction")
 	}
 	// Evicting empties the switcher under the caret, which must leave the list so the composer shows its cursor.
-	if m.inAgentList {
+	if m.switcher.focused {
 		t.Fatal("the agent list stayed focused after its last row was evicted")
 	}
 	if !m.composer.textarea.Focused() {
@@ -5642,37 +5460,7 @@ func TestFSIdleEvictProceedsWhileBrowsing(t *testing.T) {
 	}
 }
 
-// A fold landing between keystrokes reorders rows, so the caret has to follow
-// the agent it was on — otherwise x stops whichever agent slid into its slot.
-func TestFSCaretFollowsItsAgentAcrossAFold(t *testing.T) {
-	m := idleChildrenFS(t, 6)
-	stub := m.sessions[0].agent.(*stubAgent)
-	m.sessionByID["task-6"].taskRunning = true
-	for i := 1; i <= 5; i++ {
-		m.sessionByID[fmt.Sprintf("task-%d", i)].doneAt = time.Unix(int64(i), 0)
-	}
-
-	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
-	m = caretToAnchor(t, m, "task-6")
-
-	// The folded children run again, so the summary row dissolves and every row
-	// below it shifts — the caret must still be on task-6.
-	for _, id := range []string{"task-1", "task-2"} {
-		next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: id, Description: id, Background: true})
-		m = next.(FSModel)
-	}
-	if got := m.switcherRows()[m.switcherCursor]; got.session < 0 || m.sessions[got.session].id != "task-6" {
-		t.Fatalf("caret drifted off task-6 to %+v", got)
-	}
-
-	press(tea.KeyPressMsg{Code: 'x', Text: "x"})
-	if len(stub.stopped) != 1 || stub.stopped[0] != "task-6" {
-		t.Fatalf("x stopped %v, want only the agent under the caret", stub.stopped)
-	}
-}
-
-// A child holding text the user typed but never sent must keep its row: the row
-// is the only way back to that draft.
+// A child's row is the only way back to its unsent draft, so it stays.
 func TestFSEvictKeepsChildWithUnsentDraft(t *testing.T) {
 	m := idleChildrenFS(t, 2)
 	m.sessionByID["task-1"].draft = "also check go.mod before you finish"
@@ -5686,55 +5474,7 @@ func TestFSEvictKeepsChildWithUnsentDraft(t *testing.T) {
 	}
 }
 
-// Leaving the list by any route refolds it; an expansion is for browsing, not a
-// mode carried back to the composer.
-func TestFSLeavingListRefoldsIdleRows(t *testing.T) {
-	m := idleChildrenFS(t, 6)
-	m.sessionByID["task-6"].taskRunning = true
-	m = caretToSummaryRow(t, m)
-
-	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
-	press(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.idleRowsExpanded {
-		t.Fatal("enter did not expand the summary row")
-	}
-	for m.inAgentList {
-		press(tea.KeyPressMsg{Code: tea.KeyUp}) // walk off the top of the list
-	}
-	if m.idleRowsExpanded {
-		t.Fatal("expansion survived leaving the list")
-	}
-}
-
-// esc only refolds when something is folded; otherwise it must return to the
-// composer instead of silently consuming the keypress.
-func TestFSEscLeavesListWhenNothingFolded(t *testing.T) {
-	m := idleChildrenFS(t, 6)
-	m.sessionByID["task-6"].taskRunning = true
-	m = caretToSummaryRow(t, m)
-
-	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
-	press(tea.KeyPressMsg{Code: tea.KeyEnter}) // expand
-	// Dismiss two idle children, dropping the group below the fold threshold.
-	for _, id := range []string{"task-1", "task-2"} {
-		for i, s := range m.sessions {
-			if s.id == id {
-				m.dismissSession(i)
-				break
-			}
-		}
-	}
-	if m.foldable() {
-		t.Fatal("still foldable; the test no longer covers the nothing-folded case")
-	}
-	press(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.inAgentList {
-		t.Fatal("esc refolded nothing instead of returning to the composer")
-	}
-}
-
-// A child finishing can push the idle group past the fold and shorten the list
-// under the caret; the caret must stay addressable and enter must not panic.
+// Dismissing a row can dissolve the fold, and the caret must not land on an agent that was folded out of sight.
 func TestFSSwitcherCursorFallsBackWhenItsAgentGoes(t *testing.T) {
 	m := idleChildrenFS(t, 6)
 	stub := m.sessions[0].agent.(*stubAgent)
@@ -5747,10 +5487,10 @@ func TestFSSwitcherCursorFallsBackWhenItsAgentGoes(t *testing.T) {
 	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
 	press(tea.KeyPressMsg{Code: 'x', Text: "x"}) // dismissing drops idle to 4, dissolving the fold
 
-	if m.foldable() {
+	if foldable(m.sessions, m.active) {
 		t.Fatal("the fold survived; this no longer covers rows re-inserting above the caret")
 	}
-	row := m.switcherRows()[m.switcherCursor]
+	row := m.switcher.rows(m.sessions, m.active)[m.switcher.cursor]
 	if row.session < 0 {
 		t.Fatal("caret left on a summary row that no longer exists")
 	}
@@ -5763,8 +5503,7 @@ func TestFSSwitcherCursorFallsBackWhenItsAgentGoes(t *testing.T) {
 	}
 }
 
-// A dismissed or evicted agent must not keep the anchor: reusing its id later
-// would teleport the caret onto the restarted agent with no user input.
+// A dismissed agent's id coming back must not pull the caret onto the rerun.
 func TestFSAnchorDoesNotSurviveItsAgent(t *testing.T) {
 	m := idleChildrenFS(t, 3)
 	stub := m.sessions[0].agent.(*stubAgent)
@@ -5772,33 +5511,46 @@ func TestFSAnchorDoesNotSurviveItsAgent(t *testing.T) {
 
 	press := func(k tea.KeyPressMsg) { next, _ := m.Update(k); m = next.(FSModel) }
 	press(tea.KeyPressMsg{Code: 'x', Text: "x"}) // dismisses task-2
-	if m.switcherAnchor == "task-2" {
+	if m.switcher.anchor == "task-2" {
 		t.Fatal("anchor still names the dismissed agent")
 	}
-	held := m.switcherAnchor
+	held := m.switcher.anchor
 
 	next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-2", Description: "scout 2", Background: true})
 	m = next.(FSModel)
-	if m.switcherAnchor != held {
-		t.Fatalf("anchor moved to %q when task-2 came back; the caret teleported", m.switcherAnchor)
+	if m.switcher.anchor != held {
+		t.Fatalf("anchor moved to %q when task-2 came back; the caret teleported", m.switcher.anchor)
 	}
 	if len(stub.stopped) != 0 {
 		t.Fatalf("unexpected stops: %v", stub.stopped)
 	}
 }
 
-// /clear abandons the conversation's children, so its fold state must not carry
-// into the next one.
-func TestFSClearResetsIdleFold(t *testing.T) {
-	m := idleChildrenFS(t, 5)
-	m.idleRowsExpanded = true
-	m.resetToRootSession(true)
-
-	if m.idleRowsExpanded || m.switcherCursor != 0 {
-		t.Fatalf("expanded=%v cursor=%d after reset", m.idleRowsExpanded, m.switcherCursor)
-	}
-	if m.switcherVisible() {
-		t.Fatal("switcher still visible with only the root session left")
+// A clear from any window takes the caret out of the agent list, and no fold carries into the next conversation.
+func TestFSClearLeavesTheAgentList(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		window func(t *testing.T) FSModel
+	}{
+		{"on an expanded fold", func(t *testing.T) FSModel {
+			return fsKey(t, caretToAnchor(t, idleChildrenFS(t, 5), summaryAnchor), enterKey)
+		}},
+		{"on the shells count", func(t *testing.T) FSModel {
+			m, _ := pillFS(t, false)
+			return fsKey(t, m, downKey)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := tc.window(t)
+			if !m.switcher.focused {
+				t.Fatal("the caret never reached the agent list")
+			}
+			next, _ := m.Update(SessionClearedMsg{Text: "Conversation cleared. Starting fresh."})
+			m = next.(FSModel)
+			if m.switcher.focused || m.switcher.expanded || !m.composer.textarea.Focused() {
+				t.Fatalf("in list=%v expanded=%v composer focused=%v, want the caret back in the input", m.switcher.focused, m.switcher.expanded, m.composer.textarea.Focused())
+			}
+		})
 	}
 }
 
@@ -6371,8 +6123,8 @@ func TestFSPromptAnsweredFromTheAgentListRefocusesTheComposer(t *testing.T) {
 	m.sessionByID["task-1"] = child
 	m.cur().openTurn(make(chan any))
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
-	if !m.inAgentList || m.composer.textarea.Focused() {
-		t.Fatalf("in list: in=%v focused=%v, want the caret in the list", m.inAgentList, m.composer.textarea.Focused())
+	if !m.switcher.focused || m.composer.textarea.Focused() {
+		t.Fatalf("in list: in=%v focused=%v, want the caret in the list", m.switcher.focused, m.composer.textarea.Focused())
 	}
 
 	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "ls", Session: "task-1", Agent: "child"})
@@ -6380,6 +6132,9 @@ func TestFSPromptAnsweredFromTheAgentListRefocusesTheComposer(t *testing.T) {
 		t.Fatal("the composer is focused under the prompt")
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.switcher.focused || !m.composer.textarea.Focused() {
+		t.Fatalf("answered: in list=%v focused=%v, want the caret back in the composer", m.switcher.focused, m.composer.textarea.Focused())
+	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'h', Text: "h"})
 
 	if !m.composer.textarea.Focused() || m.composer.textarea.Value() != "h" {
@@ -7146,8 +6901,7 @@ func TestFSAllocationEscFromSettingsKeepsTheComposerBlurred(t *testing.T) {
 	}
 }
 
-// A modal opening while the agent list has the caret takes the keys back:
-// otherwise x reads as "kill the highlighted subagent" inside the menu.
+// A surface opening over the agent list takes its keys, or x would stop the highlighted agent.
 func TestFSAgentListYieldsKeysToModal(t *testing.T) {
 	childAgent := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": childAgent}}})
@@ -7156,15 +6910,15 @@ func TestFSAgentListYieldsKeysToModal(t *testing.T) {
 	m = next.(FSModel)
 	next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "done"})
 	m = next.(FSModel)
-	m.inAgentList = true
-	m.switcherCursor = 1
+	m.switcher.focused = true
+	m.switcher.cursor = 1
 	m.openSettings()
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'x', Text: "x"})
 	if len(m.sessions) != 2 {
 		t.Fatal("x killed a subagent while the settings menu was open")
 	}
-	if m.inAgentList {
+	if m.switcher.focused {
 		t.Error("the agent list kept the caret behind the modal")
 	}
 	if q := requireSurface[*settingsSurface](t, m).query(); q != "x" {
@@ -7948,13 +7702,13 @@ func TestFSArrowsWalkWrappedRowsBeforeHistory(t *testing.T) {
 			t.Fatalf("↓ never reached the last row, stuck at line=%d row=%d", m.composer.textarea.Line(), m.composer.textarea.LineInfo().RowOffset)
 		}
 		press(down)
-		if m.inAgentList || m.composer.textarea.Value() != draft {
-			t.Fatalf("↓ inside the draft left the input: inList=%v value=%q", m.inAgentList, m.composer.textarea.Value())
+		if m.switcher.focused || m.composer.textarea.Value() != draft {
+			t.Fatalf("↓ inside the draft left the input: inList=%v value=%q", m.switcher.focused, m.composer.textarea.Value())
 		}
 	}
 	press(down)
-	if !m.inAgentList || m.composer.textarea.Value() != draft {
-		t.Fatalf("↓ from the last row should enter the agent list with the draft kept, got inList=%v value=%q", m.inAgentList, m.composer.textarea.Value())
+	if !m.switcher.focused || m.composer.textarea.Value() != draft {
+		t.Fatalf("↓ from the last row should enter the agent list with the draft kept, got inList=%v value=%q", m.switcher.focused, m.composer.textarea.Value())
 	}
 }
 

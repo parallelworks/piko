@@ -237,13 +237,10 @@ func (m FSModel) anyAgentRunning() bool {
 	return false
 }
 
-const idleRowsShown = 3
-
 // evictable exempts every row that is the only route back to what it leads to.
-func (m FSModel) evictable(i int) bool {
-	s := m.sessions[i]
+func (s *agentSession) evictable(viewed bool) bool {
 	// The root leads to main, a failed row to its notice, and a draft would be stranded.
-	return s.id != rootSessionID && i != m.active && !s.failed &&
+	return s.id != rootSessionID && !viewed && !s.failed &&
 		strings.TrimSpace(s.draft) == "" && !s.turnInFlight() && s.shell == nil
 }
 

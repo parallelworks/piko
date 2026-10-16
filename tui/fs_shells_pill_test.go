@@ -51,12 +51,12 @@ func TestANarrowStatusLineKeepsTheShellsCount(t *testing.T) {
 func TestDownReachesTheShellsCount(t *testing.T) {
 	m, _ := pillFS(t, false)
 	m = pressKeys(t, m, downKey)
-	if !m.onShellsPill() || m.composer.textarea.Focused() {
-		t.Fatalf("after ↓: on the count=%v composer focused=%v", m.onShellsPill(), m.composer.textarea.Focused())
+	if !m.switcher.onShells() || m.composer.textarea.Focused() {
+		t.Fatalf("after ↓: on the count=%v composer focused=%v", m.switcher.onShells(), m.composer.textarea.Focused())
 	}
 	m = pressKeys(t, m, enterKey)
 	requireSurface[*shellsSurface](t, m)
-	if m.inAgentList {
+	if m.switcher.focused {
 		t.Error("the panel opened with the caret still in the footer")
 	}
 }
@@ -65,19 +65,19 @@ func TestDownReachesTheShellsCount(t *testing.T) {
 func TestTheShellsCountFollowsTheAgentList(t *testing.T) {
 	m, _ := pillFS(t, true)
 	m = pressKeys(t, m, downKey, downKey)
-	if !m.browsingAgents() || m.switcherCursor != 1 {
-		t.Fatalf("want the caret on the child's row, got browsing=%v cursor=%d", m.browsingAgents(), m.switcherCursor)
+	if !m.switcher.browsing() || m.switcher.cursor != 1 {
+		t.Fatalf("want the caret on the child's row, got browsing=%v cursor=%d", m.switcher.browsing(), m.switcher.cursor)
 	}
 	m = pressKeys(t, m, downKey)
-	if !m.onShellsPill() {
+	if !m.switcher.onShells() {
 		t.Fatal("↓ past the last row did not reach the count")
 	}
 	if footer := footerText(m); strings.Contains(footer, "›") {
 		t.Errorf("an agent row keeps the caret while the count has it:\n%s", footer)
 	}
 	m = pressKeys(t, m, upKey)
-	if !m.browsingAgents() || m.switcherCursor != 1 {
-		t.Fatalf("↑ from the count: browsing=%v cursor=%d, want the last row", m.browsingAgents(), m.switcherCursor)
+	if !m.switcher.browsing() || m.switcher.cursor != 1 {
+		t.Fatalf("↑ from the count: browsing=%v cursor=%d, want the last row", m.switcher.browsing(), m.switcher.cursor)
 	}
 	m = pressKeys(t, m, downKey, downKey)
 	requireSurface[*shellsSurface](t, m)
@@ -85,15 +85,15 @@ func TestTheShellsCountFollowsTheAgentList(t *testing.T) {
 
 func TestLeavingTheShellsCount(t *testing.T) {
 	m, _ := pillFS(t, false)
-	if m = pressKeys(t, m, downKey, escKey); m.inAgentList {
+	if m = pressKeys(t, m, downKey, escKey); m.switcher.focused {
 		t.Error("esc stayed on the count")
 	}
-	if m = pressKeys(t, m, downKey, upKey); m.inAgentList {
+	if m = pressKeys(t, m, downKey, upKey); m.switcher.focused {
 		t.Error("↑ with no agent list stayed on the count")
 	}
 	m = pressKeys(t, m, downKey, tea.KeyPressMsg{Code: 'l', Text: "l"})
-	if m.inAgentList || m.composer.textarea.Value() != "l" {
-		t.Errorf("typing on the count: in list=%v input=%q, want the key in the input", m.inAgentList, m.composer.textarea.Value())
+	if m.switcher.focused || m.composer.textarea.Value() != "l" {
+		t.Errorf("typing on the count: in list=%v input=%q, want the key in the input", m.switcher.focused, m.composer.textarea.Value())
 	}
 }
 
@@ -104,8 +104,8 @@ func TestTheShellsCountGoesWithTheLastCommand(t *testing.T) {
 	stub.shells = nil
 	next, _ := m.Update(StateRefreshMsg{})
 	m = next.(FSModel)
-	if !m.browsingAgents() || m.switcherCursor != 1 {
-		t.Errorf("after the count went: browsing=%v cursor=%d, want the last row", m.browsingAgents(), m.switcherCursor)
+	if !m.switcher.browsing() || m.switcher.cursor != 1 {
+		t.Errorf("after the count went: browsing=%v cursor=%d, want the last row", m.switcher.browsing(), m.switcher.cursor)
 	}
 }
 

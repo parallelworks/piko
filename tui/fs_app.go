@@ -39,19 +39,18 @@ type FSModel struct {
 	host surfaceHost
 
 	// Transcript and turn state live on agentSession, viewed or not; cur() is the viewed one.
-	sessions       []*agentSession // the root first, then subagents
-	sessionByID    map[string]*agentSession
-	active         int                      // index into sessions of the viewed session
-	switcherCursor int                      // caret row in the agent list
-	inAgentList    bool                     // cursor is in the agent list (↑/↓ move the caret, not the input)
-	subBlocks      map[string]*subagentItem // per-subagent Done block appended to the root transcript
-	follow         bool
-	verbose        bool // ctrl+o: every tool block and rollup renders expanded
-	reduceMotion   bool // cached, so the spinner line reads no preference per frame
-	mdDirty        bool
-	mdCost         time.Duration // how long the last streaming repaint took, which paces the next tick
-	tickArmed      bool
-	reseedPending  bool // a viewed child acted; reseed its transcript on the next spinner tick
+	sessions      []*agentSession // the root first, then subagents
+	sessionByID   map[string]*agentSession
+	active        int // index into sessions of the viewed session
+	switcher      switcher
+	subBlocks     map[string]*subagentItem // per-subagent Done block appended to the root transcript
+	follow        bool
+	verbose       bool // ctrl+o: every tool block and rollup renders expanded
+	reduceMotion  bool // cached, so the spinner line reads no preference per frame
+	mdDirty       bool
+	mdCost        time.Duration // how long the last streaming repaint took, which paces the next tick
+	tickArmed     bool
+	reseedPending bool // a viewed child acted; reseed its transcript on the next spinner tick
 	// ctrlEnterDistinct: the terminal reports ctrl+enter apart from enter, so the send-now line can name it.
 	ctrlEnterDistinct bool
 
@@ -124,14 +123,6 @@ type FSModel struct {
 	// exitMovedShell is the `!` command the user left running in the background, which the exit message names.
 	exitMovedShell string
 
-	// idleEvictGen voids an eviction once work resumes; idleEvictArmed stops a re-arm per message.
-	idleEvictGen     int
-	idleEvictArmed   bool
-	idleEvictRows    int  // evictable rows when the countdown armed; growth restarts it
-	idleRowsExpanded bool // the summary row is open, unfolding the idle rows behind it
-	// switcherAnchor is the session id under the caret, since a fold reorders rows under an index.
-	switcherAnchor string
-
 	// Every window shares the composer's text: onDraft sends local edits, lastDraft is the last
 	// sent, and peerDraft holds a peer's text until the composer can take it (peerDraftPending).
 	onDraft          func(string)
@@ -148,12 +139,6 @@ type FSModel struct {
 }
 
 type initialPromptMsg struct{}
-
-// idleEvictMsg fires after the whole panel has sat idle for idleEvictDelay.
-type idleEvictMsg struct{ gen int }
-
-// idleEvictDelay leaves a finished row up to read its Done summary, which the transcript lacks.
-const idleEvictDelay = 20 * time.Second
 
 func newSpinner() spinner.Model {
 	return spinner.New(spinner.WithSpinner(spinner.Dot), spinner.WithStyle(lipgloss.NewStyle().Foreground(lipgloss.Color("12"))))
@@ -266,7 +251,7 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	// Turn-ending paths that can't return a command rely on this refresh; it sits below the
 	// motion return to keep the agent's subagent lock off the hover path.
-	if evict := fm.refreshIdleEvict(); evict != nil {
+	if evict := fm.switcher.refreshEvict(fm.sessions, fm.active, fm.agentsIdle()); evict != nil {
 		cmd = tea.Batch(cmd, evict)
 	}
 	// A peer's keystrokes become the box's real value; stamping lastDraft keeps
@@ -318,7 +303,7 @@ func (m FSModel) composerActive() bool {
 
 // composerFocused hides the composer's cursor while the agent list has the keys, to show where they land.
 func (m FSModel) composerFocused() bool {
-	return m.composerActive() && !m.inAgentList
+	return m.composerActive() && !m.switcher.focused
 }
 
 func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -399,8 +384,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		// A paste lands in the composer, so like a typed key it takes the caret from the agent list.
-		if m.inAgentList {
-			m.leaveAgentList()
+		if m.switcher.focused {
+			m.switcher.leave()
 		}
 		if image {
 			if err := m.composer.attachImageFile(m.agent, path); err != nil {
@@ -1277,21 +1262,32 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.applyPlanCommandResult(msg)
 
 	case idleEvictMsg:
-		if msg.gen != m.idleEvictGen || !m.agentsIdle() {
+		if !m.switcher.evictDue(msg, m.agentsIdle()) {
 			return m, nil
 		}
-		m.idleEvictArmed = false
-		for i := range m.sessions {
-			if m.evictable(i) {
-				m.sessions[i].hidden = true
+		for i, s := range m.sessions {
+			if s.evictable(i == m.active) {
+				s.hidden = true
 			}
 		}
-		m.idleRowsExpanded = false
-		if m.browsingAgents() && !m.switcherVisible() {
-			// The list emptied under the caret, which would keep the composer's cursor hidden.
-			m.leaveAgentList()
-		}
+		m.switcher.evicted(m.sessions, m.active)
 		return m, nil
+
+	case viewAgentMsg:
+		m.switchSession(msg.session)
+		return m, nil
+
+	case stopAgentMsg:
+		m.stopSession(msg.session)
+		return m, nil
+
+	case stopAllAgentsMsg:
+		m.stopAllAgents()
+		return m, nil
+
+	case openTasksMsg:
+		model, cmd, _ := m.openOverlay("tasks", "")
+		return model, cmd
 
 	case PlanRequestMsg:
 		// The root's runner: over a child's window, setting the mode would narrow the subagent instead.
@@ -1437,8 +1433,8 @@ func (m *FSModel) showPrompt() tea.Cmd {
 		return dropped
 	}
 	m.closeSearch()
-	// Leave the agent list so ↑/↓/enter drive the prompt, not the switcher.
-	m.inAgentList = false
+	// ↑/↓/enter drive the prompt now, not the agent list.
+	m.switcher.blur()
 	m.host.show(graceNow())
 	res, cmd := m.host.update(promptShownMsg{viewed: m.activeID()})
 	next, shown := m.applySurfaceResult(res, cmd)
@@ -1513,31 +1509,6 @@ func (m *FSModel) drainChildQueue(id string) []tea.Cmd {
 	return nil
 }
 
-// refreshIdleEvict arms on idleness, not a busy→idle edge: a resume adds rows without going busy.
-func (m *FSModel) refreshIdleEvict() tea.Cmd {
-	if !m.agentsIdle() {
-		if m.idleEvictArmed {
-			m.idleEvictGen++
-			m.idleEvictArmed = false
-		}
-		return nil
-	}
-	n := len(m.idleRowIndexes())
-	if n == 0 {
-		return nil
-	}
-	// A row turning evictable mid-countdown restarts the clock, or it vanishes before it's read.
-	if m.idleEvictArmed && n <= m.idleEvictRows {
-		return nil
-	}
-	m.idleEvictArmed = true
-	m.idleEvictRows = n
-	m.idleEvictGen++
-	gen := m.idleEvictGen
-	// The spinner tick stops while idle, so the countdown needs a timer of its own.
-	return tea.Tick(idleEvictDelay, func(time.Time) tea.Msg { return idleEvictMsg{gen: gen} })
-}
-
 // resetToRootSession stops all turns and collapses to the root; clearAgentChildren drops children.
 func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 	// Every session, not just the root: a child prompted from the switcher runs on its own context.
@@ -1561,9 +1532,7 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 	m.sessionByID = map[string]*agentSession{rootSessionID: root}
 	m.active = 0
 	m.agent = root.agent
-	m.switcherCursor = 0
-	m.inAgentList = false
-	m.idleRowsExpanded = false
+	m.switcher.leave()
 	m.subBlocks = map[string]*subagentItem{}
 }
 
@@ -2031,7 +2000,7 @@ func (m *FSModel) relayout() {
 		return
 	}
 	// A finishing child folds the list between keys, so re-anchor here, not at every mutation site.
-	m.reanchorSwitcherCursor()
+	m.switcher.reanchor(m.sessions, m.active, func() bool { return m.shellsPillShown() })
 	// View reuses this render, so the footer builds once per frame, not for measure and draw.
 	footer, inputTop := m.footerView()
 	m.footerCache = footer

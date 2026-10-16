@@ -114,7 +114,7 @@ func TestDelegatedTaskReviewsShowLive(t *testing.T) {
 	if got := blockText(); strings.Count(got, "Reviewing approval request") != 2 {
 		t.Errorf("the task's block in the main transcript names the review, collapsed and open:\n%s", got)
 	}
-	if row := ansi.Strip(m.switcherSessionRow(m.active, " ")); !strings.Contains(row, "Reviewing approval request") {
+	if row := ansi.Strip(agentRow(m.cur(), true, " ", m.runningDot())); !strings.Contains(row, "Reviewing approval request") {
 		t.Errorf("the task's switcher row names the review: %q", row)
 	}
 
@@ -128,7 +128,7 @@ func TestDelegatedTaskReviewsShowLive(t *testing.T) {
 	if got := blockText(); strings.Contains(got, "Reviewing") || !strings.Contains(got, "Bash") {
 		t.Errorf("an approved call runs under its own name, not the finished review:\n%s", got)
 	}
-	if row := ansi.Strip(m.switcherSessionRow(m.active, " ")); strings.Contains(row, "Reviewing") {
+	if row := ansi.Strip(agentRow(m.cur(), true, " ", m.runningDot())); strings.Contains(row, "Reviewing") {
 		t.Errorf("a verdict ends the switcher row's review: %q", row)
 	}
 	if got := ansi.Strip(itemTexts(m, m.cur())); !strings.Contains(got, "✓ Auto-reviewer approved") {

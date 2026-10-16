@@ -75,6 +75,25 @@ var shellsKeys = shellsKeyMap{
 	page:    key.NewBinding(key.WithKeys("pgup", "pgdown")),
 }
 
+// switcherKeyMap holds the agent list's keys while its caret is on a row.
+type switcherKeyMap struct {
+	down    key.Binding
+	up      key.Binding
+	open    key.Binding
+	back    key.Binding
+	stop    key.Binding
+	stopAll key.Binding
+}
+
+var switcherKeys = switcherKeyMap{
+	down:    key.NewBinding(key.WithKeys("down", "ctrl+n")),
+	up:      key.NewBinding(key.WithKeys("up", "ctrl+p")),
+	open:    key.NewBinding(key.WithKeys("enter")),
+	back:    key.NewBinding(key.WithKeys("esc")),
+	stop:    key.NewBinding(key.WithKeys("x")),
+	stopAll: key.NewBinding(key.WithKeys("ctrl+x")),
+}
+
 // shellsPillKeyMap holds the keys on the status line's shells count, the agent list's last stop.
 type shellsPillKeyMap struct {
 	open  key.Binding

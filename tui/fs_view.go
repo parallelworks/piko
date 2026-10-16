@@ -2,13 +2,11 @@ package tui
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
 func (m FSModel) View() tea.View {
@@ -116,7 +114,7 @@ func (m FSModel) footerView() (string, int) {
 	}
 	inputTop := strings.Count(b.String(), "\n")
 	b.WriteString(m.inputView() + "\n")
-	if m.switcherVisible() {
+	if m.switcher.visible(m.sessions, m.active) {
 		b.WriteString(m.switcherView())
 	}
 
@@ -314,257 +312,10 @@ func (m FSModel) sendNowLine() string {
 	return dimStyle.Render("  " + keys + " to send now")
 }
 
-// switcherRow is a session's line, or the summary standing in for the idle rows folded behind it.
-type switcherRow struct {
-	session int // index into m.sessions; -1 for the summary row
-	folded  int // sessions the summary row stands for
-}
-
-// switcherCursor indexes switcherRows, not m.sessions, so no key can address an off-screen row.
-func (m FSModel) switcherRows() []switcherRow {
-	keep := m.idleRowsKept()
-	rows := make([]switcherRow, 0, len(m.sessions)+1)
-	var folded []int
-	for i, s := range m.sessions {
-		if s.hidden {
-			continue
-		}
-		if !m.evictable(i) || keep[i] {
-			rows = append(rows, switcherRow{session: i})
-			continue
-		}
-		folded = append(folded, i)
-	}
-	if len(folded) == 0 {
-		return rows
-	}
-	// Folded rows and their summary go last, not in spawn order where they would sit above it,
-	// so expanding swaps in place and moves no other row.
-	if !m.idleRowsExpanded {
-		return append(rows, switcherRow{session: -1, folded: len(folded)})
-	}
-	for _, i := range folded {
-		rows = append(rows, switcherRow{session: i})
-	}
-	return rows
-}
-
-// idleRowsKept keeps the newest finishers, whose Done summary is still worth reading.
-func (m FSModel) idleRowsKept() map[int]bool {
-	idle := m.idleRowIndexes()
-	keep := make(map[int]bool, len(idle))
-	if !foldSavesALine(len(idle)) {
-		for _, i := range idle {
-			keep[i] = true
-		}
-		return keep
-	}
-	slices.SortStableFunc(idle, func(a, b int) int {
-		return m.sessions[b].doneAt.Compare(m.sessions[a].doneAt)
-	})
-	for _, i := range idle[:idleRowsShown] {
-		keep[i] = true
-	}
-	return keep
-}
-
-func (m FSModel) idleRowIndexes() []int {
-	var idle []int
-	for i := range m.sessions {
-		if m.evictable(i) && !m.sessions[i].hidden {
-			idle = append(idle, i)
-		}
-	}
-	return idle
-}
-
-// foldSavesALine: folding one row behind a summary trades a line for a line, so it takes two.
-func foldSavesALine(idle int) bool { return idle > idleRowsShown+1 }
-
-func (m FSModel) foldable() bool { return foldSavesALine(len(m.idleRowIndexes())) }
-
-// switcherVisible hides a switcher that would show only the root row.
-func (m FSModel) switcherVisible() bool { return len(m.switcherRows()) > 1 }
-
-// summaryAnchor stands for the summary row; no session id can collide with it.
-const summaryAnchor = "\x00summary"
-
-// shellsAnchor stands for the status line's shells count, the agent list's stop after its last row.
-const shellsAnchor = "\x00shells"
-
 func (m FSModel) shellsPillShown() bool { return m.sessions[0].agent.RunningShells() > 0 }
 
-func (m FSModel) onShellsPill() bool { return m.inAgentList && m.switcherAnchor == shellsAnchor }
-
-// browsingAgents reports the caret on the agent list's rows rather than on the shells count.
-func (m FSModel) browsingAgents() bool { return m.inAgentList && m.switcherAnchor != shellsAnchor }
-
-// leaveShellsPill goes up to the list's last row, or back to the input when no list shows.
-func (m *FSModel) leaveShellsPill() {
-	if !m.switcherVisible() {
-		m.leaveAgentList()
-		return
-	}
-	rows := m.switcherRows()
-	m.switcherCursor = len(rows) - 1
-	m.setSwitcherAnchor(rows)
-}
-
-func (m *FSModel) setSwitcherAnchor(rows []switcherRow) {
-	if m.switcherCursor < 0 || m.switcherCursor >= len(rows) {
-		m.switcherAnchor = ""
-		return
-	}
-	if r := rows[m.switcherCursor]; r.session >= 0 {
-		m.switcherAnchor = m.sessions[r.session].id
-	} else {
-		m.switcherAnchor = summaryAnchor
-	}
-}
-
-// reanchorSwitcherCursor keeps the caret on its agent, or on the summary once it folds.
-func (m *FSModel) reanchorSwitcherCursor() {
-	if m.switcherAnchor == shellsAnchor {
-		if !m.shellsPillShown() {
-			m.leaveShellsPill()
-		}
-		return
-	}
-	rows := m.switcherRows()
-	if len(rows) == 0 {
-		m.switcherCursor = 0
-		return
-	}
-	summary := -1
-	for i, r := range rows {
-		switch {
-		case r.session < 0:
-			summary = i
-			if m.switcherAnchor == summaryAnchor {
-				m.switcherCursor = i
-				return
-			}
-		case m.switcherAnchor != "" && m.sessions[r.session].id == m.switcherAnchor:
-			m.switcherCursor = i
-			return
-		}
-	}
-	// An evicted agent stays in sessionByID with no row; only a folded one maps to the summary.
-	if s := m.sessionByID[m.switcherAnchor]; summary >= 0 && s != nil && !s.hidden {
-		m.switcherCursor = summary
-		return
-	}
-	// The agent is gone: re-anchor where the caret lands so a rerun of that id cannot teleport it
-	// back. Only while browsing; outside the list the anchor names nothing.
-	m.switcherCursor = min(m.switcherCursor, len(rows)-1)
-	if m.inAgentList {
-		m.setSwitcherAnchor(rows)
-	}
-}
-
-// rowIndexOf falls back to the root row, never for m.active: the viewed session is never evictable.
-func rowIndexOf(entries []switcherRow, session int) int {
-	for i, r := range entries {
-		if r.session == session {
-			return i
-		}
-	}
-	return 0
-}
-
-// switcherView: ● marks the viewed agent, and the › browse caret switches only on enter.
 func (m FSModel) switcherView() string {
-	entries := m.switcherRows()
-	rows := make([]string, 0, len(entries))
-	for i, r := range entries {
-		caret := " "
-		if m.browsingAgents() && i == m.switcherCursor {
-			caret = boldStyle.Render("›")
-		}
-		if r.session < 0 {
-			// "…" and a "more" count, not ○, so the summary cannot read as an agent row.
-			rows = append(rows, " "+caret+" "+dimStyle.Render("… "+plural(r.folded, "more idle agent")))
-			continue
-		}
-		rows = append(rows, m.switcherSessionRow(r.session, caret))
-	}
-	// Windowed like the pickers: an unbounded footer would push the status line off screen.
-	var b strings.Builder
-	maxRows := pickerRowBudget(m.height, 12)
-	start := 0
-	if len(rows) > maxRows {
-		anchor := rowIndexOf(entries, m.active)
-		if m.browsingAgents() {
-			anchor = m.switcherCursor
-		}
-		start = min(max(anchor-maxRows/2, 0), len(rows)-maxRows)
-	}
-	end := min(start+maxRows, len(rows))
-	if start > 0 {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("   ↑ %d more", start)) + "\n")
-	}
-	for _, row := range rows[start:end] {
-		b.WriteString(row + "\n")
-	}
-	if hidden := len(rows) - end; hidden > 0 {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("   ↓ %d more", hidden)) + "\n")
-	}
-	b.WriteString(dimStyle.Render("  "+m.switcherHint(entries)) + "\n")
-	return b.String()
-}
-
-// switcherHint variants must fit 80 columns with the indent (View truncates); the longest is 80.
-func (m FSModel) switcherHint(entries []switcherRow) string {
-	if !m.browsingAgents() {
-		return "↓ for agents"
-	}
-	if m.switcherCursor < len(entries) && entries[m.switcherCursor].session < 0 {
-		return "↑/↓ select · enter expand · esc input · ctrl+x stop & clear all"
-	}
-	if m.idleRowsExpanded && m.foldable() {
-		// Drops "↑/↓ select" to fit: a shared label must read the same in every variant.
-		return "enter view · esc collapse · x stop/dismiss · ctrl+x stop & clear all"
-	}
-	return "↑/↓ select · enter view · esc input · x stop/dismiss · ctrl+x stop & clear all"
-}
-
-func (m FSModel) switcherSessionRow(i int, caret string) string {
-	s := m.sessions[i]
-	dot := toolGutterStyle.Render("○")
-	if i == m.active {
-		dot = toolDotStyle.Render("●")
-	} else if s.taskRunning || s.events != nil {
-		dot = m.runningDot()
-	}
-	if st, ok := agentColorStyle(s.color); ok && !s.taskRunning && s.events == nil {
-		glyph := "○"
-		if i == m.active {
-			glyph = "●"
-		}
-		dot = st.Render(glyph)
-	}
-	name := s.name
-	if i == m.active {
-		name = boldStyle.Render(name)
-	} else {
-		name = toolNameStyle.Render(name)
-	}
-	row := " " + caret + " " + dot + " " + name
-	if s.agentType != "" {
-		row += dimStyle.Render(" · " + sanitizeLabel(s.agentType))
-	}
-	activity := s.activity
-	if n := len(s.reviewing); n > 0 {
-		activity = reviewingWord(n)
-	}
-	if activity != "" {
-		activityStyle := dimStyle
-		if s.failed {
-			activityStyle = errorStyle
-		}
-		row += activityStyle.Render("  " + textutil.Clip(sanitizeLabel(activity), 60))
-	}
-	return row
+	return m.switcher.view(m.sessions, m.active, m.height, m.runningDot())
 }
 
 // runningDot uses the activity line's static glyph under reduce motion.

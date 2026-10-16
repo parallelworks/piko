@@ -61,7 +61,7 @@ func TestSendNowLineHidesWhileTheAgentListHasTheKeys(t *testing.T) {
 	contentRow(t, m, "ctrl+x ctrl+s to send now")
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
-	if !m.inAgentList {
+	if !m.switcher.focused {
 		t.Fatal("↓ did not enter the agent list")
 	}
 	if slices.ContainsFunc(m.plainFull, func(ln string) bool { return strings.Contains(ln, "to send now") }) {
@@ -229,7 +229,7 @@ func TestStopAllHandsPendingMessagesBack(t *testing.T) {
 	m = u.(FSModel)
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
-	if !m.inAgentList {
+	if !m.switcher.focused {
 		t.Fatal("↓ did not enter the agent list")
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
@@ -325,7 +325,7 @@ func TestStopAllCarriesChildrensMessagesToMain(t *testing.T) {
 	m = submitFS(t, m, "skip the vendored code")
 	m.composer.textarea.SetValue("half typed")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
-	if !m.inAgentList {
+	if !m.switcher.focused {
 		t.Fatal("↓ did not enter the agent list")
 	}
 

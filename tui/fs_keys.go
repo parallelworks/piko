@@ -40,13 +40,12 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.openAgentCenter()
 	}
 
-	if m.inAgentList {
-		if !m.switcherFocusable() {
-			m.leaveAgentList()
-		} else if model, cmd, handled := m.handleAgentListKey(msg); handled {
-			return model, cmd
-		} else {
-			m.leaveAgentList() // any other key leaves the list and is handled normally
+	if m.switcher.focused {
+		if intent, handled := m.switcher.handleKey(msg, m.sessions, m.active, m.shellsPillShown()); handled {
+			if intent == nil {
+				return m, nil
+			}
+			return m.update(intent)
 		}
 	}
 
@@ -413,119 +412,27 @@ func (m FSModel) escStopsViewedChild() bool {
 	return false
 }
 
-// switcherFocusable is false under a prompt, which takes the keys, or once neither the list nor the shells count shows.
-func (m FSModel) switcherFocusable() bool {
-	return m.host.shownPrompt() == nil && (m.switcherVisible() || m.shellsPillShown())
-}
-
 // enterAgentList keeps a draft so ↓ is never dead; a multi-row draft moves to its last row first.
 func (m *FSModel) enterAgentList() bool {
-	if !m.composer.cursorOnLastRow() {
-		return false
-	}
-	switch {
-	case m.switcherVisible():
-		m.switcherCursor = rowIndexOf(m.switcherRows(), m.active)
-		m.switcherAnchor = m.sessions[m.active].id
-	case m.shellsPillShown():
-		m.switcherAnchor = shellsAnchor
-	default:
-		return false
-	}
-	m.inAgentList = true
-	return true
+	return m.composer.cursorOnLastRow() && m.switcher.enter(m.sessions, m.active, m.shellsPillShown())
 }
 
-// handleAgentListKey returns handled=false for keys it does not own, so typing leaves the list.
-func (m FSModel) handleAgentListKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	if m.switcherAnchor == shellsAnchor {
-		return m.handleShellsPillKey(msg)
+func (m *FSModel) stopAllAgents() {
+	// Ahead of the stop, as for one session. The children are dismissed below, so what waited on them
+	// or was typed into them comes back in main's input too.
+	m.switchSession(0)
+	texts := m.takeBackPending(m.sessions[0])
+	for _, s := range m.sessions[1:] {
+		texts = append(texts, m.takeBackPending(s)...)
+		if strings.TrimSpace(s.draft) != "" {
+			texts = append(texts, s.draft)
+			s.draft = ""
+		}
 	}
-	rows := m.switcherRows()
-	// relayout's clamp hasn't seen this keystroke's fold yet, and a stale caret panics on rows.
-	m.switcherCursor = min(max(m.switcherCursor, 0), len(rows)-1)
-	switch msg.String() {
-	case "down", "ctrl+n":
-		if m.switcherCursor < len(rows)-1 {
-			m.switcherCursor++
-			m.setSwitcherAnchor(rows)
-		} else if m.shellsPillShown() {
-			m.switcherAnchor = shellsAnchor
-		}
-		return m, nil, true
-	case "up", "ctrl+p":
-		if m.switcherCursor > 0 {
-			m.switcherCursor--
-			m.setSwitcherAnchor(rows)
-		} else {
-			m.leaveAgentList()
-		}
-		return m, nil, true
-	case "enter":
-		if rows[m.switcherCursor].session < 0 {
-			m.idleRowsExpanded = true
-			// The summary row the anchor named is gone; re-anchor on the agent now in its place.
-			m.setSwitcherAnchor(m.switcherRows())
-			return m, nil, true
-		}
-		m.switchSession(rows[m.switcherCursor].session)
-		return m, nil, true
-	case "esc":
-		// With nothing to refold, the first esc would silently do nothing.
-		if m.idleRowsExpanded && m.foldable() {
-			m.idleRowsExpanded = false // first esc refolds, second leaves the list
-			return m, nil, true
-		}
-		m.leaveAgentList()
-		return m, nil, true
-	case "x":
-		if rows[m.switcherCursor].session < 0 {
-			return m, nil, true // nothing behind the summary row to stop
-		}
-		m.stopSession(rows[m.switcherCursor].session)
-		return m, nil, true
-	case "ctrl+x":
-		// Ahead of the stop, as for one session. The children are dismissed below, so what waited on them
-		// or was typed into them comes back in main's input too.
-		m.switchSession(0)
-		texts := m.takeBackPending(m.sessions[0])
-		for _, s := range m.sessions[1:] {
-			texts = append(texts, m.takeBackPending(s)...)
-			if strings.TrimSpace(s.draft) != "" {
-				texts = append(texts, s.draft)
-				s.draft = ""
-			}
-		}
-		if len(texts) > 0 {
-			m.composer.setValue(joinDraft(texts, m.composer.value()))
-		}
-		m.stopAllSessions(true)
-		m.leaveAgentList()
-		return m, nil, true
+	if len(texts) > 0 {
+		m.composer.setValue(joinDraft(texts, m.composer.value()))
 	}
-	return m, nil, false
-}
-
-func (m FSModel) handleShellsPillKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd, bool) {
-	switch {
-	case key.Matches(msg, shellsPillKeys.open):
-		model, cmd, _ := m.openOverlay("tasks", "")
-		return model, cmd, true
-	case key.Matches(msg, shellsPillKeys.up):
-		m.leaveShellsPill()
-		return m, nil, true
-	case key.Matches(msg, shellsPillKeys.leave):
-		m.leaveAgentList()
-		return m, nil, true
-	}
-	return m, nil, false
-}
-
-// leaveAgentList refolds: an expansion is for browsing, not a mode carried back to the input.
-func (m *FSModel) leaveAgentList() {
-	m.inAgentList = false
-	m.idleRowsExpanded = false
-	m.switcherAnchor = ""
+	m.stopAllSessions(true)
 }
 
 // stopSession stops a turn and a child's initial task; a finished child's row is dismissed.
@@ -574,13 +481,7 @@ func (m *FSModel) dismissSession(idx int) {
 	if idx < m.active {
 		m.active--
 	}
-	// By identity: a dissolving fold re-inserts rows above, so an index lands on an unseen agent.
-	if len(m.sessions) > 1 {
-		m.switcherAnchor = m.sessions[min(idx, len(m.sessions)-1)].id
-	}
-	if !m.switcherVisible() {
-		m.leaveAgentList()
-	}
+	m.switcher.removed(m.sessions, m.active, idx)
 	m.rebuild()
 }
 
@@ -741,8 +642,8 @@ func (m *FSModel) confirmDecisionLabel(d confirmDecisionMsg) string {
 
 // openSurface gives a surface the footer, taking it from the composer and the agent list.
 func (m *FSModel) openSurface(s surface) {
-	if m.inAgentList {
-		m.leaveAgentList()
+	if m.switcher.focused {
+		m.switcher.leave()
 	}
 	m.host.open(s)
 }
