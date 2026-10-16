@@ -14,7 +14,11 @@ import {
   type TranscriptState,
   turnRunning,
 } from './transcript'
-import type { PwCodeSessionDetail, PwCodeStreamEvent } from './types'
+import type {
+  PwCodeImageRef,
+  PwCodeSessionDetail,
+  PwCodeStreamEvent,
+} from './types'
 
 export type PwCodeSendResult =
   | { turnId?: string | undefined; queued?: boolean | undefined }
@@ -92,7 +96,7 @@ export function usePwCodeTranscript({
   /** The session shown, so frames from the conversation it cleared are dropped. */
   sessionId?: string | undefined
   detail: PwCodeSessionDetail | undefined
-  send: (text: string) => Promise<PwCodeSendResult>
+  send: (text: string, images?: PwCodeImageRef[]) => Promise<PwCodeSendResult>
   /** Hands text to the running turn, as typing into a busy terminal does. */
   steer?: (text: string) => Promise<PwCodeSteerResult>
   /** Takes back a queued message, by the turn it was accepted as. */
@@ -106,7 +110,7 @@ export function usePwCodeTranscript({
   /** Resolves to the refusal, or null once accepted; `steer: false` queues it. */
   sendMessage: (
     text: string,
-    options?: { steer?: boolean }
+    options?: { steer?: boolean; images?: PwCodeImageRef[] }
   ) => Promise<string | null>
   resolveApproval: (approvalId: string) => void
   noteShellRun: (command: string, output: string) => void
@@ -252,9 +256,13 @@ export function usePwCodeTranscript({
   )
 
   const sendMessage = useCallback(
-    async (text: string, options: { steer?: boolean } = {}) => {
+    async (
+      text: string,
+      { steer, images }: { steer?: boolean; images?: PwCodeImageRef[] } = {}
+    ) => {
       setSending(true)
-      if (options.steer !== false && (await trySteer(text))) {
+      // Steering hands over text alone, so images wait for a turn of their own.
+      if (steer !== false && !images?.length && (await trySteer(text))) {
         setSending(false)
         return null
       }
@@ -263,7 +271,9 @@ export function usePwCodeTranscript({
       const localId = `own-${ownSeq.current}`
       unechoed.current.set(localId, { text })
       apply(state => appendOwnMessage(state, text, localId))
-      const result = await sendRef.current(text)
+      const result = await (images?.length
+        ? sendRef.current(text, images)
+        : sendRef.current(text))
       setSending(false)
       if ('error' in result) {
         // No echo is coming, and the text left in the set would swallow the

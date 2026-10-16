@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { act, renderHook } from '@testing-library/react'
 import type { StreamEffect, TranscriptState } from './transcript'
-import type { PwCodeHistoryItem, PwCodeSessionDetail } from './types'
+import type {
+  PwCodeHistoryItem,
+  PwCodeImageRef,
+  PwCodeSessionDetail,
+} from './types'
 import {
   type PwCodeSendResult,
   type PwCodeSteerResult,
@@ -238,6 +242,19 @@ describe('usePwCodeTranscript while a turn runs', () => {
     })
     expect(steer).not.toHaveBeenCalled()
     expect(send).toHaveBeenCalledTimes(3)
+  })
+
+  it('sends a message with images as a turn, since steering carries text only', async () => {
+    const steer = vi.fn(async () => ({ delivered: true }))
+    const { hook, send } = running(steer)
+    const images: PwCodeImageRef[] = [
+      { placeholder: '[Image #1]', path: '/c/image-1.png', mime: 'image/png' },
+    ]
+    await act(async () => {
+      await hook.result.current.sendMessage('this one [Image #1]', { images })
+    })
+    expect(steer).not.toHaveBeenCalled()
+    expect(send).toHaveBeenCalledWith('this one [Image #1]', images)
   })
 
   it('keeps a prompt a command resolved to out of the running turn', async () => {

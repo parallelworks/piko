@@ -27,6 +27,13 @@ export interface PwCodeHistoryItem {
   fromMain?: boolean
 }
 
+/** An image the session saved, sent with the message that names its placeholder. */
+export interface PwCodeImageRef {
+  placeholder: string
+  path: string
+  mime: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
+}
+
 export interface PwCodeAskOption {
   label: string
   description?: string

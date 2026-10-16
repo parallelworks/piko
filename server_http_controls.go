@@ -369,7 +369,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if len(input.Body.Data) == 0 {
 			return nil, problems.ImageInvalid.New("image data is required")
 		}
-		if len(input.Body.Data) > maxImageUploadBytes {
+		if len(input.Body.Data) > serverapi.MaxImageBytes {
 			return nil, problems.ImageTooLarge.New("image exceeds the 6MiB attachment limit")
 		}
 		path, err := ls.agent.SaveImageAttachment(input.Body.Seq, input.Body.Data, input.Body.Mime)
@@ -377,7 +377,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		return &imageOutput{Body: serverapi.ImageUploadResponse{Path: path}}, nil
-	}, withMaxBody(maxImageUploadBytes))
+	}, withMaxBody(serverapi.MaxImageBytes))
 
 	huma.Post(api, "/v1/sessions/{id}/texts", func(ctx context.Context, input *textInput) (*textOutput, error) {
 		ls, err := s.liveOnly(input.Id)
@@ -746,10 +746,6 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 }
-
-// maxImageUploadBytes caps one image attachment; the TUI's own paste cap is
-// 5MiB, so anything past this is not a paste the TUI produced.
-const maxImageUploadBytes = 6 << 20
 
 // withMaxBody lifts huma's 1MB default body cap to fit an upload of n raw bytes
 // sent base64 in JSON.
