@@ -148,10 +148,10 @@ func TestFSEmojiPickerFreezesTranscript(t *testing.T) {
 		m.addNotice("line", dimStyle)
 		_ = i
 	}
-	m.follow = true
+	m.transcript.follow = true
 	m.rebuild()
 	m.relayout()
-	before := m.vp.YOffset()
+	before := m.transcript.vp.YOffset()
 	if before == 0 {
 		t.Fatalf("test needs a scrolled transcript; YOffset is 0")
 	}
@@ -162,7 +162,7 @@ func TestFSEmojiPickerFreezesTranscript(t *testing.T) {
 		t.Fatal("typing :ey should open the emoji picker")
 	}
 	m.relayout()
-	if got := m.vp.YOffset(); got != before {
+	if got := m.transcript.vp.YOffset(); got != before {
 		t.Errorf("opening the emoji picker scrolled the transcript: YOffset %d → %d", before, got)
 	}
 }

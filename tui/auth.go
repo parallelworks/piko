@@ -406,7 +406,7 @@ func (m FSModel) handleSignIn(msg signInMsg) (tea.Model, tea.Cmd) {
 		m.host.close(s)
 		reason := msg.err.Error()
 		m.addNotice(strings.ToUpper(reason[:1])+reason[1:]+". Paste an API key or token instead.", dimStyle)
-		m.follow = true
+		m.transcript.setFollow(true)
 		m.rebuild()
 		return m, authPromptCmd(m.ctx, m.agent)
 	}
@@ -431,7 +431,7 @@ func (m FSModel) applyAuthResult(msg authResultMsg) (tea.Model, tea.Cmd) {
 		m.client = m.agent.CurrentClient()
 		m.catalog.models = nil
 	}
-	m.follow = true
+	m.transcript.setFollow(true)
 	m.rebuild()
 	return m.drainQueue(nil)
 }
@@ -454,7 +454,7 @@ func (m FSModel) startSignIn(inline bool) (tea.Model, tea.Cmd) {
 	}
 	s := newSignInSurface(m.ctx)
 	m.openSurface(s)
-	m.follow = true
+	m.transcript.setFollow(true)
 	m.rebuild()
 	return m, s.begin(m.agent)
 }

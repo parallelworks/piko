@@ -24,7 +24,7 @@ func (m FSModel) handleGoalCommand(args string) (tea.Model, tea.Cmd) {
 			return goalConditionMsg{condition: condition, err: err}
 		}
 	}
-	m.follow = true
+	m.transcript.setFollow(true)
 	return m, func() tea.Msg {
 		output, err := agent.GoalCommand(args)
 		return goalCommandResultMsg{args: args, output: output, err: err}
@@ -61,7 +61,7 @@ func (m FSModel) applyGoalCommandResult(msg goalCommandResultMsg) (tea.Model, te
 	} else {
 		root.items = append(root.items, &commandAnswerItem{text: msg.output, style: lipgloss.NewStyle()})
 	}
-	m.follow = true
+	m.transcript.setFollow(true)
 	m.rebuild()
 	return m, nil
 }
@@ -125,7 +125,7 @@ func (m FSModel) applyGoalProgress(msg GoalProgressMsg) (tea.Model, tea.Cmd) {
 	}
 	root := m.sessions[0]
 	m.finalizeStreamingFor(root)
-	root.items = append(root.items, &goalProgressItem{msg: msg, collapsed: !m.verbose})
+	root.items = append(root.items, &goalProgressItem{msg: msg, collapsed: !m.transcript.verbose})
 	m.rebuild()
 	return m, nil
 }

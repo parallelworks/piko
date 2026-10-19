@@ -41,6 +41,32 @@ func orderCells(a, b cell) (cell, cell) {
 	return a, b
 }
 
+// selection is a drag across display cells, kept painted after the release until the next click.
+type selection struct {
+	dragging bool
+	shown    bool
+	anchor   cell
+	cursor   cell
+	text     string // captured at the release; a mismatch later means the rows shifted
+}
+
+func (s *selection) press(c cell) {
+	s.dragging = true
+	s.shown = false
+	s.anchor = c
+	s.cursor = c
+}
+
+func (s *selection) drag(c cell) {
+	s.cursor = c
+	s.shown = s.anchor != s.cursor
+}
+
+func (s *selection) clear() {
+	s.dragging = false
+	s.shown = false
+}
+
 // linkSpan marks the display-column range of an OSC 8 hyperlink on one line.
 type linkSpan struct {
 	start int
@@ -86,22 +112,11 @@ func (m FSModel) mouseOwner(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if !isWheel && !m.mouseClicks {
 		return m, nil
 	}
-	res, cmd, took := m.host.mouse(msg, msg.Mouse().Y-m.vp.Height())
+	res, cmd, took := m.host.mouse(msg, msg.Mouse().Y-m.transcript.vp.Height())
 	if isWheel && !took {
-		m.wheelTranscript(wheel.Mouse().Button)
+		m.transcript.wheel(wheel.Mouse().Button)
 	}
 	return m.applySurfaceResult(res, cmd)
-}
-
-func (m *FSModel) wheelTranscript(button tea.MouseButton) {
-	switch button {
-	case tea.MouseWheelUp:
-		m.vp.ScrollUp(wheelStep)
-		m.follow = false
-	case tea.MouseWheelDown:
-		m.vp.ScrollDown(wheelStep)
-		m.follow = m.vp.AtBottom()
-	}
 }
 
 func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -112,7 +127,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.mouseOwner(msg.(tea.MouseMsg))
 	}
 	if e, ok := msg.(tea.MouseWheelMsg); ok {
-		m.wheelTranscript(e.Mouse().Button)
+		m.transcript.wheel(e.Mouse().Button)
 		return m, nil
 	}
 	// Select-to-copy ignores mouseClicks: it acts on nothing, and tracking took the native drag.
@@ -124,11 +139,10 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 		}
-		if e.Mouse().Button == tea.MouseLeft && m.scrolledUp() && e.Mouse().Y == m.vp.Height() {
+		if e.Mouse().Button == tea.MouseLeft && m.transcript.scrolledUp() && e.Mouse().Y == m.transcript.vp.Height() {
 			pad := m.jumpPillPad()
 			if x := e.Mouse().X; x >= pad && x < pad+lipgloss.Width(jumpPillLabel) {
-				m.follow = true
-				m.vp.GotoBottom()
+				m.transcript.jumpToBottom()
 				return m, nil
 			}
 		}
@@ -139,94 +153,59 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// inputView paints this selection: footer rows are outside the transcript overlay.
 		if e.Mouse().Button == tea.MouseLeft {
 			if c, ok := m.screenToInputCell(e.Mouse().X, e.Mouse().Y, false); ok {
-				m.selecting = true
-				m.selInput = true
-				m.selShown = false
-				m.selAnchor = c
-				m.selCursor = c
+				m.transcript.clearSelection()
+				m.composer.pressSelection(c)
 				return m, nil
 			}
 		}
-		// Only real transcript content: not the footer, nor the padding a short transcript leaves.
-		if e.Mouse().Button != tea.MouseLeft || e.Mouse().Y >= m.vp.Height() ||
-			m.vp.YOffset()+e.Mouse().Y >= len(m.plainLines) {
-			return m, nil
+		if e.Mouse().Button == tea.MouseLeft && m.transcript.press(e.Mouse().X, e.Mouse().Y) {
+			m.composer.clearSelection()
 		}
-		m.selecting = true
-		m.selInput = false
-		m.selShown = false
-		m.selAnchor = m.screenToCell(e.Mouse().X, e.Mouse().Y)
-		m.selCursor = m.selAnchor
-		m.applyOverlays()
 		return m, nil
 
 	case tea.MouseMotionMsg:
-		if m.selecting && m.selInput {
+		if m.composer.sel.dragging {
 			c, _ := m.screenToInputCell(e.Mouse().X, e.Mouse().Y, true)
-			m.selCursor = c
-			m.selShown = m.selAnchor != m.selCursor
-		} else if m.selecting {
-			m.selCursor = m.screenToCell(e.Mouse().X, e.Mouse().Y)
-			m.selShown = m.selAnchor != m.selCursor
-			m.applyOverlays()
+			m.composer.dragSelection(c)
+		} else if m.transcript.sel.dragging {
+			m.transcript.drag(e.Mouse().X, e.Mouse().Y)
 		}
 		return m, nil
 
 	case tea.MouseReleaseMsg:
-		if !m.selecting {
+		if m.composer.sel.dragging {
+			return m, m.copySelection(m.composer.releaseSelection())
+		}
+		if !m.transcript.sel.dragging {
 			return m, nil
 		}
-		m.selecting = false
-		anchor, cursor := m.selAnchor, m.selCursor
-		if m.selInput {
-			// A bare click places the caret; only a drag copies.
-			if anchor == cursor {
-				m.selShown = false
-				m.moveInputCaretTo(cursor)
+		click, clicked, text := m.transcript.release()
+		if !clicked {
+			return m, m.copySelection(text)
+		}
+		// The pinned-header jump is ungated by the mouse-clicks setting, like scroll itself.
+		if _, start := m.transcript.stickyHeader(m.cur().items, m.contentWidth()); start >= 0 && click.row == m.transcript.vp.YOffset() {
+			m.transcript.scrollTo(start)
+			return m, nil
+		}
+		// A WebFetch header row holds a link and a block; the link wins, behind the setting.
+		if m.mouseClicks {
+			if url := m.transcript.linkAt(click); url != "" {
+				_ = browser.Open(m.ctx, url)
 				return m, nil
 			}
-			m.selShown = true
-			return m, m.copySelection(selectionTextLines(m.inputContentLines(), anchor, cursor))
 		}
-		if anchor == cursor {
-			m.selShown = false
-			m.applyOverlays()
-			// The pinned-header jump is ungated by the mouse-clicks setting, like scroll itself.
-			if _, start := m.stickyHeader(); start >= 0 && cursor.row == m.vp.YOffset() {
-				m.follow = false
-				m.vp.SetYOffset(start)
-				return m, nil
+		// Expanding only changes how much transcript shows, so it is ungated too.
+		if b, ref, ok := m.transcript.collapsibleAt(click.row, m.cur().items, m.contentWidth()); ok && b.canCollapse(m.contentWidth()) {
+			opening := b.isCollapsed()
+			m.cur().collapse.set(ref, !opening)
+			if opening {
+				// Following would re-pin to the bottom and slide what just opened off screen.
+				m.transcript.setFollow(false)
 			}
-			// A WebFetch header row holds a link and a block; the link wins, behind the setting.
-			if m.mouseClicks {
-				if url := m.linkAt(cursor); url != "" {
-					_ = browser.Open(m.ctx, url)
-					return m, nil
-				}
-			}
-			// Expanding only changes how much transcript shows, so it is ungated too.
-			if b, ref, ok := m.collapsibleAt(cursor.row); ok && b.canCollapse(m.contentWidth()) {
-				opening := b.isCollapsed()
-				m.cur().collapse.set(ref, !opening)
-				if opening {
-					// Following would re-pin to the bottom and slide what just opened off screen.
-					m.follow = false
-				}
-				m.rebuild()
-			}
-			return m, nil
+			m.rebuild()
 		}
-		text := m.selectionText(anchor, cursor)
-		if strings.TrimSpace(text) == "" {
-			// A drag along blank rows grabs nothing, so drop the highlight.
-			m.selShown = false
-			m.applyOverlays()
-			return m, nil
-		}
-		m.selShown = true
-		cmd := m.copySelection(text)
-		m.applyOverlays()
-		return m, cmd
+		return m, nil
 	}
 	return m, nil
 }
@@ -235,7 +214,7 @@ func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m FSModel) shellsPillAt(x, y int) bool {
 	pill := ansi.Strip(m.shellsPill())
 	lines := strings.Split(m.footerCache, "\n")
-	row := y - m.vp.Height()
+	row := y - m.transcript.vp.Height()
 	if pill == "" || row < 0 || row >= len(lines) || lines[row] != m.permissionLine() {
 		return false
 	}
@@ -245,7 +224,6 @@ func (m FSModel) shellsPillAt(x, y int) bool {
 }
 
 func (m *FSModel) copySelection(text string) tea.Cmd {
-	m.selText = text
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
@@ -261,15 +239,6 @@ func (m *FSModel) copySelection(text string) tea.Cmd {
 
 // osc52Only reports whether this machine's clipboard is not the person's, so only an OSC 52 request can reach theirs.
 func osc52Only() bool { return overSSH() || overWebTerminal() }
-
-// screenToCell relies on the transcript filling the top rows, so only YOffset shifts a row.
-func (m FSModel) screenToCell(x, y int) cell {
-	row := max(m.vp.YOffset()+y, 0)
-	if n := len(m.plainLines); n > 0 && row >= n {
-		row = n - 1
-	}
-	return cell{row: row, col: max(x, 0)}
-}
 
 // inputPromptWidth is the width of the input box's "> ", "  " or "! " prefix.
 const inputPromptWidth = 2
@@ -288,39 +257,6 @@ func (m FSModel) screenToInputCell(x, y int, clamp bool) (cell, bool) {
 		row = min(max(row, 0), m.inputBoxLines-1)
 	}
 	return cell{row: row, col: max(x-inputPromptWidth, 0)}, true
-}
-
-// moveInputCaretTo walks rows from the top: the textarea has no absolute row seek.
-func (m *FSModel) moveInputCaretTo(c cell) {
-	lines := m.inputContentLines()
-	if c.row < 0 || c.row >= len(lines) {
-		return
-	}
-	target := m.composer.textarea.ScrollYOffset() + c.row
-	m.composer.textarea.MoveToBegin()
-	for range target {
-		m.composer.textarea.CursorDown()
-	}
-	info := m.composer.textarea.LineInfo()
-	m.composer.textarea.SetCursorColumn(info.StartColumn + len([]rune(sliceCols(lines[c.row], 0, c.col))))
-}
-
-// inputContentLines strips the prompt prefix and padding so selection columns hit typed text.
-func (m FSModel) inputContentLines() []string {
-	if strings.TrimSpace(m.composer.textarea.Value()) == "" {
-		return nil
-	}
-	raw := strings.Split(m.composer.textarea.View(), "\n")
-	out := make([]string, len(raw))
-	for i, ln := range raw {
-		out[i] = strings.TrimRight(sliceCols(ansi.Strip(ln), inputPromptWidth, -1), " ")
-	}
-	return out
-}
-
-// selectionText reads plainFull so a line wider than the terminal copies whole, not truncated.
-func (m FSModel) selectionText(a, b cell) string {
-	return selectionTextLines(m.plainFull, a, b)
 }
 
 func selectionTextLines(lines []string, a, b cell) string {
@@ -367,46 +303,6 @@ func sliceCols(s string, start, end int) string {
 		}
 	}
 	return b.String()
-}
-
-func (m FSModel) collapsibleAt(row int) (collapsibleBlock, blockRef, bool) {
-	if row < 0 || row >= len(m.lineOwner) {
-		return nil, blockRef{}, false
-	}
-	idx := m.lineOwner[row]
-	if idx < 0 || idx >= len(m.cur().items) {
-		return nil, blockRef{}, false
-	}
-	items := m.cur().items
-	base := callsBefore(items, idx)
-	// A run draws sub-blocks, so resolve the member under the row.
-	if g, ok := items[idx].(*toolGroupItem); ok {
-		start := row
-		for start > 0 && m.lineOwner[start-1] == idx {
-			start--
-		}
-		if k := g.memberAt(row - start); k >= 0 {
-			return g.tools[k], blockRef{ordinal: base + k}, true
-		}
-		return g, blockRef{ordinal: base, run: true}, true
-	}
-	// A block with nothing behind it, like a notice with no report, lets the click fall through.
-	if b, ok := items[idx].(collapsibleBlock); ok && b.canCollapse(m.contentWidth()) {
-		return b, blockRef{ordinal: base}, true
-	}
-	return nil, blockRef{}, false
-}
-
-func (m FSModel) linkAt(c cell) string {
-	if c.row < 0 || c.row >= len(m.lineLinks) {
-		return ""
-	}
-	for _, sp := range m.lineLinks[c.row] {
-		if c.col >= sp.start && c.col < sp.end {
-			return sp.url
-		}
-	}
-	return ""
 }
 
 // osc8Re matches an OSC 8 hyperlink: ESC ] 8 ; params ; URI (BEL|ST) TEXT ESC ] 8 ; ; (BEL|ST).

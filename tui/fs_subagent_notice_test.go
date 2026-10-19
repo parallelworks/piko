@@ -174,11 +174,11 @@ func TestSubagentMessageOpensWithCtrlO(t *testing.T) {
 	}}), 80, 24)
 
 	for name, m := range map[string]FSModel{"live": live, "resumed": resumed} {
-		if text := strings.Join(m.plainFull, "\n"); !strings.Contains(text, "message from audit: Halfway through.") || strings.Contains(text, "config loader") {
+		if text := strings.Join(m.transcript.plainFull, "\n"); !strings.Contains(text, "message from audit: Halfway through.") || strings.Contains(text, "config loader") {
 			t.Errorf("%s: the closed line is not the message's first line:\n%s", name, text)
 		}
 		m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
-		if text := strings.Join(m.plainFull, "\n"); !strings.Contains(text, "    The config loader has no tests.") {
+		if text := strings.Join(m.transcript.plainFull, "\n"); !strings.Contains(text, "    The config loader has no tests.") {
 			t.Errorf("%s: ctrl+o did not open the whole message:\n%s", name, text)
 		}
 	}

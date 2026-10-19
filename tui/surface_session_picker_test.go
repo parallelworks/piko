@@ -595,7 +595,7 @@ func TestFSSessionPickerHoverAndClick(t *testing.T) {
 		t.Fatalf("MouseMode = %v, want AllMotion so hover reaches the rows", got)
 	}
 	p := requireSurface[*sessionPickerSurface](t, m)
-	y := m.vp.Height() + p.firstRow() + 1 // second session (compact = one line each)
+	y := m.transcript.vp.Height() + p.firstRow() + 1 // second session (compact = one line each)
 	mv, _ := m.Update(tea.MouseMotionMsg{Y: y})
 	m = mv.(FSModel)
 	if p.cursor != 1 {
@@ -624,7 +624,7 @@ func TestFSSessionPickerWithClicksOff(t *testing.T) {
 		t.Fatalf("MouseMode = %v, want CellMotion", got)
 	}
 	p := requireSurface[*sessionPickerSurface](t, m)
-	y := m.vp.Height() + p.firstRow() + 1
+	y := m.transcript.vp.Height() + p.firstRow() + 1
 	for _, msg := range []tea.Msg{tea.MouseMotionMsg{Y: y}, tea.MouseClickMsg{Y: y, Button: tea.MouseLeft}} {
 		next, _ := m.Update(msg)
 		m = next.(FSModel)
@@ -695,7 +695,7 @@ func TestFSSessionPickerMultilineTitleRowMapping(t *testing.T) {
 	)
 
 	row := -1
-	for i, ln := range strings.Split(m.vp.View()+"\n"+m.footerCache, "\n") {
+	for i, ln := range strings.Split(m.transcript.vp.View()+"\n"+m.footerCache, "\n") {
 		if strings.Contains(ansi.Strip(ln), "TARGET") {
 			row = i
 			break
@@ -745,15 +745,15 @@ func TestFSSessionPreviewTakesTheWheelAnywhere(t *testing.T) {
 	p := openPreview(t, scrollableHistory(60))
 	m.host.open(p)
 	m.relayout()
-	behind := m.vp.YOffset()
+	behind := m.transcript.vp.YOffset()
 	scroll := p.preview.scroll
 	next, _ := m.Update(tea.MouseWheelMsg{Y: 0, Button: tea.MouseWheelUp})
 	m = next.(FSModel)
 	if p.preview.scroll == scroll {
 		t.Fatal("wheel up should scroll the preview panel content")
 	}
-	if m.vp.YOffset() != behind {
-		t.Errorf("wheel should not scroll the transcript behind the preview (%d → %d)", behind, m.vp.YOffset())
+	if m.transcript.vp.YOffset() != behind {
+		t.Errorf("wheel should not scroll the transcript behind the preview (%d → %d)", behind, m.transcript.vp.YOffset())
 	}
 }
 

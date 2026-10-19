@@ -296,11 +296,11 @@ func TestFSEffortConfirmHandsInputBack(t *testing.T) {
 	m := submitFS(t, goldenFS(t), "/effort")
 	requireSurface[*effortSurface](t, m)
 	m.cur().queued = []string{"!echo hi"}
-	m.follow = false
+	m.transcript.follow = false
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if m.host.owner() != nil || !m.follow {
-		t.Fatalf("owner %T, follow %v; want the slider gone and the transcript following", m.host.owner(), m.follow)
+	if m.host.owner() != nil || !m.transcript.follow {
+		t.Fatalf("owner %T, follow %v; want the slider gone and the transcript following", m.host.owner(), m.transcript.follow)
 	}
 	requirePhase(t, m, phaseShell)
 	noted := slices.ContainsFunc(m.cur().items, func(it transcriptItem) bool {

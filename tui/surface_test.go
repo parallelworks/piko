@@ -328,7 +328,7 @@ func TestFSSurfaceKeepsKeysTheRootBinds(t *testing.T) {
 	if len(s.got) != 1 {
 		t.Fatalf("surface got %d messages, want ctrl+o", len(s.got))
 	}
-	if next.(FSModel).verbose {
+	if next.(FSModel).transcript.verbose {
 		t.Error("the root toggled verbose under a surface")
 	}
 }
@@ -397,7 +397,7 @@ func withLongTranscript(m FSModel) FSModel {
 	for i := range 30 {
 		m.cur().items = append(m.cur().items, &noticeItem{text: fmt.Sprintf("log line %d", i+1), style: dimStyle})
 	}
-	m.follow = true
+	m.transcript.follow = true
 	m.rebuild()
 	return m
 }
@@ -405,8 +405,8 @@ func withLongTranscript(m FSModel) FSModel {
 func TestFSWheelScrollsTheTranscriptUnderASurface(t *testing.T) {
 	s := &fakeSurface{name: "fake"}
 	m := withLongTranscript(surfaceFS(t, s))
-	next, _ := m.Update(tea.MouseWheelMsg{Y: m.vp.Height() + 1, Button: tea.MouseWheelUp})
-	if next.(FSModel).follow {
+	next, _ := m.Update(tea.MouseWheelMsg{Y: m.transcript.vp.Height() + 1, Button: tea.MouseWheelUp})
+	if next.(FSModel).transcript.follow {
 		t.Error("the wheel under a surface did not scroll the transcript")
 	}
 	if len(s.got) != 0 {
@@ -422,7 +422,7 @@ func TestFSSurfaceLeavesClicksInert(t *testing.T) {
 		t.Errorf("mouse mode = %v, want cell motion under a surface", mode)
 	}
 	next, _ := m.Update(tea.MouseClickMsg{X: 2, Y: 1, Button: tea.MouseLeft})
-	if next.(FSModel).selecting {
+	if next.(FSModel).transcript.sel.dragging {
 		t.Error("a click under a surface started a transcript selection")
 	}
 }
@@ -459,7 +459,7 @@ func TestFSSurfacePageIntentScrollsTheTranscript(t *testing.T) {
 	m := withLongTranscript(surfaceFS(t, &fakeSurface{name: "fake", result: surfaceResult{page: "pgup"}}))
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	m = next.(FSModel)
-	if m.follow {
+	if m.transcript.follow {
 		t.Error("the page intent did not scroll the transcript")
 	}
 	requireSurface[*fakeSurface](t, m)
@@ -528,9 +528,9 @@ func TestFSSurfaceFreezesTheTranscript(t *testing.T) {
 // A surface never delivers the release that ends a drag, so a drag in progress is dropped.
 func TestFSSurfaceDropsADragInProgress(t *testing.T) {
 	m := surfaceFS(t, &fakeSurface{name: "fake"})
-	m.selecting, m.selShown = true, true
+	m.transcript.sel.dragging, m.transcript.sel.shown = true, true
 	next, _ := m.Update(asyncTickMsg{})
-	if m = next.(FSModel); m.selecting || m.selShown {
+	if m = next.(FSModel); m.transcript.sel.dragging || m.transcript.sel.shown {
 		t.Error("a transcript drag survived a surface taking the footer")
 	}
 }

@@ -29,7 +29,7 @@ func (m FSModel) runPlanCommand(args string) (tea.Model, tea.Cmd) {
 	if m.cur() != root {
 		m.echoPlan(m.cur(), args)
 		answerPlan(m.cur(), planFromChildHint, dimStyle)
-		m.follow = true
+		m.transcript.setFollow(true)
 		m.rebuild()
 		return m, nil
 	}
@@ -46,7 +46,7 @@ func (m FSModel) applyPlanCommandResult(msg planCommandResultMsg) (tea.Model, te
 	if msg.err != nil {
 		m.echoPlan(root, msg.args)
 		answerPlan(root, "Error: "+msg.err.Error(), errorStyle)
-		m.follow = true
+		m.transcript.setFollow(true)
 		m.rebuild()
 		return m, nil
 	}
@@ -82,7 +82,7 @@ func (m FSModel) applyPlanCommandResult(msg planCommandResultMsg) (tea.Model, te
 		// PlanAnswer, and whatever a session newer than this window answers with.
 		answerPlan(root, res.Output, dimStyle)
 	}
-	m.follow = true
+	m.transcript.setFollow(true)
 	m.rebuild()
 	return m, cmd
 }
@@ -101,7 +101,7 @@ func (m FSModel) planCommandEdited(msg planEditedMsg) (tea.Model, tea.Cmd) {
 		// Filed here, as the session can't know the editor exited; recorded, a resume keeps this block.
 		root.agent.RecordCommandOutput("plan", PlanOpenArg, path)
 	}
-	m.follow = true
+	m.transcript.setFollow(true)
 	m.rebuild()
 	return m, nil
 }

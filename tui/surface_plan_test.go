@@ -356,7 +356,7 @@ func TestPlanWheelScrollsThePlanNotTheOptions(t *testing.T) {
 	if planShown(next).picker.cursor != cursor {
 		t.Errorf("the wheel moved the option cursor to %d", planShown(next).picker.cursor)
 	}
-	if next.vp.YOffset() != m.vp.YOffset() {
+	if next.transcript.vp.YOffset() != m.transcript.vp.YOffset() {
 		t.Error("the wheel scrolled the transcript behind the pane")
 	}
 
@@ -531,7 +531,7 @@ func TestPlanRowAtYMatchesTheRenderedRows(t *testing.T) {
 				if wantY == 0 {
 					t.Fatalf("height %d: option %q is not on screen", height, label)
 				}
-				got, ok := planShown(m).rowAt(wantY - m.vp.Height())
+				got, ok := planShown(m).rowAt(wantY - m.transcript.vp.Height())
 				if !ok || got != want {
 					t.Errorf("height %d, plan %q: rowAt(%d) = %d,%v — row %d is drawn there", height, plan, wantY, got, ok, want)
 				}

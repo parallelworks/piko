@@ -3,7 +3,6 @@ package tui
 import (
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -32,8 +31,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	if m.searching {
-		return m.handleSearchKey(msg)
+	if m.transcript.searching {
+		m.transcript.handleSearchKey(msg)
+		return m, nil
 	}
 
 	if m.composerActive() && key.Matches(msg, m.openAgents) {
@@ -115,41 +115,36 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if m.pageTranscript(msg.String()) {
+	if m.transcript.page(msg.String()) {
 		return m, nil
 	}
 	switch {
 	case key.Matches(msg, globalKeys.follow):
-		m.follow = !m.follow
-		if m.follow {
-			m.vp.GotoBottom()
+		if m.transcript.follow {
+			m.transcript.setFollow(false)
+		} else {
+			m.transcript.jumpToBottom()
 		}
 		return m, nil
 	case key.Matches(msg, globalKeys.verbose):
-		m.setVerbose(!m.verbose)
+		m.setVerbose(!m.transcript.verbose)
 		m.rebuildAnchored()
 		return m, nil
 	case key.Matches(msg, globalKeys.todos):
 		m.todosHidden = !m.todosHidden
 		return m, nil
 	case key.Matches(msg, globalKeys.search):
-		m.searching = true
-		m.searchQuery = ""
-		m.searchMatches = nil
-		m.searchIdx = 0
+		m.transcript.openSearch()
 		return m, nil
 	case key.Matches(msg, globalKeys.jumpBottom):
 		// At the tail the textarea keeps its input-end binding.
-		if m.scrolledUp() {
-			m.follow = true
-			m.vp.GotoBottom()
+		if m.transcript.scrolledUp() {
+			m.transcript.jumpToBottom()
 			return m, nil
 		}
 	case key.Matches(msg, globalKeys.jumpTop):
 		// At the top the textarea keeps its input-begin binding.
-		if !m.vp.AtTop() {
-			m.follow = false
-			m.vp.GotoTop()
+		if m.transcript.jumpToTop() {
 			return m, nil
 		}
 	}
@@ -366,7 +361,7 @@ func (m FSModel) updateOwner(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 // applySurfaceResult applies what a surface left; closing the last one runs what queued behind it.
 func (m FSModel) applySurfaceResult(res surfaceResult, cmd tea.Cmd) (tea.Model, tea.Cmd) {
-	m.pageTranscript(res.page)
+	m.transcript.page(res.page)
 	if res.intent != nil {
 		next, intentCmd := m.update(res.intent)
 		return next, tea.Batch(cmd, intentCmd)
@@ -505,113 +500,6 @@ func (m *FSModel) stopAllSessions(stopChildren bool) {
 	for i := len(m.sessions) - 1; i > 0; i-- {
 		m.dismissSession(i)
 	}
-}
-
-func (m *FSModel) closeSearch() {
-	m.searching = false
-	m.searchQuery = ""
-	m.searchMatches = nil
-	m.searchIdx = 0
-	m.applyOverlays()
-}
-
-func (m FSModel) handleSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	switch msg.String() {
-	case "esc":
-		m.closeSearch()
-		return m, nil
-	case "enter", "down", "ctrl+n":
-		if len(m.searchMatches) > 0 {
-			m.searchIdx = (m.searchIdx + 1) % len(m.searchMatches)
-			m.applyOverlays() // repaint so the reverse "current match" moves
-			m.gotoSearchMatch()
-		}
-		return m, nil
-	case "up", "ctrl+p":
-		if len(m.searchMatches) > 0 {
-			m.searchIdx = (m.searchIdx - 1 + len(m.searchMatches)) % len(m.searchMatches)
-			m.applyOverlays()
-			m.gotoSearchMatch()
-		}
-		return m, nil
-	case "backspace":
-		if m.searchQuery != "" {
-			// Delete a whole rune, not a byte, so a multibyte query stays valid UTF-8.
-			_, size := utf8.DecodeLastRuneInString(m.searchQuery)
-			m.searchQuery = m.searchQuery[:len(m.searchQuery)-size]
-			m.refreshSearch()
-			m.applyOverlays()
-			m.gotoSearchMatch()
-		}
-		return m, nil
-	}
-	// Synthetic key events leave Text empty, so fall back to a single-rune key string.
-	typed := msg.Text
-	if typed == "" {
-		if s := msg.String(); utf8.RuneCountInString(s) == 1 {
-			typed = s
-		}
-	}
-	if typed != "" {
-		m.searchQuery += typed
-		m.refreshSearch()
-		m.applyOverlays()
-		m.gotoSearchMatch()
-	}
-	return m, nil
-}
-
-// refreshSearch collects match lines and highlight ranges in one pass so the two never diverge.
-func (m *FSModel) refreshSearch() {
-	if !m.searching || m.searchQuery == "" {
-		m.searchMatches = nil
-		m.searchRanges = nil
-		m.searchIdx = 0
-		return
-	}
-	lq := strings.ToLower(m.searchQuery)
-	matches := m.searchMatches[:0]
-	ranges := make([][][2]int, len(m.plainLines))
-	for i, ln := range m.plainLines {
-		if r := matchRanges(ln, lq); len(r) > 0 {
-			ranges[i] = r
-			matches = append(matches, i)
-		}
-	}
-	m.searchMatches = matches
-	m.searchRanges = ranges
-	if m.searchIdx >= len(m.searchMatches) {
-		m.searchIdx = 0
-	}
-}
-
-func (m *FSModel) gotoSearchMatch() {
-	if len(m.searchMatches) == 0 {
-		return
-	}
-	if m.searchIdx < 0 {
-		m.searchIdx = 0
-	}
-	if m.searchIdx >= len(m.searchMatches) {
-		m.searchIdx = len(m.searchMatches) - 1
-	}
-	m.follow = false
-	m.vp.SetYOffset(m.searchMatches[m.searchIdx])
-}
-
-// pageTranscript keeps the chat scrollable behind an overlay, whose arrows drive its own list.
-func (m *FSModel) pageTranscript(key string) bool {
-	switch key {
-	case "pgup":
-		m.vp.ScrollUp(max(m.vp.Height()/2, 1))
-		m.follow = false
-	case "pgdown":
-		m.vp.ScrollDown(max(m.vp.Height()/2, 1))
-		m.follow = m.vp.AtBottom()
-	default:
-		return false
-	}
-	return true
 }
 
 // confirmDecisionLabel says who decided what on a permission prompt; render it with plainStyle.

@@ -248,9 +248,9 @@ func TestInputSlashHighlightSkipsNonCommands(t *testing.T) {
 func TestInputArgumentHintStaysOutOfSelection(t *testing.T) {
 	m := slashHighlightFS(t, false)
 	m.composer.textarea.SetValue("/model")
-	m.selInput, m.selShown = true, true
-	m.selAnchor, m.selCursor = cell{}, cell{col: 40}
-	m.selText = selectionTextLines(m.inputContentLines(), m.selAnchor, m.selCursor)
+	m.composer.sel.shown = true
+	m.composer.sel.anchor, m.composer.sel.cursor = cell{}, cell{col: 40}
+	m.composer.sel.text = selectionTextLines(m.composer.contentLines(), m.composer.sel.anchor, m.composer.sel.cursor)
 	row := inputRows(m)[0]
 	if !strings.Contains(row, dimStyle.Render("[model-name]")) {
 		t.Errorf("hint was painted as selected text:\n%q", row)

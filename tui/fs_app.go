@@ -15,7 +15,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
-	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -44,20 +43,14 @@ type FSModel struct {
 	active        int // index into sessions of the viewed session
 	switcher      switcher
 	subBlocks     map[string]*subagentItem // per-subagent Done block appended to the root transcript
-	follow        bool
-	verbose       bool // ctrl+o: every tool block and rollup renders expanded
-	reduceMotion  bool // cached, so the spinner line reads no preference per frame
-	mdDirty       bool
-	mdCost        time.Duration // how long the last streaming repaint took, which paces the next tick
-	tickArmed     bool
-	reseedPending bool // a viewed child acted; reseed its transcript on the next spinner tick
+	reduceMotion  bool                     // cached, so the spinner line reads no preference per frame
+	reseedPending bool                     // a viewed child acted; reseed its transcript on the next spinner tick
 	// ctrlEnterDistinct: the terminal reports ctrl+enter apart from enter, so the send-now line can name it.
 	ctrlEnterDistinct bool
 
-	hookStatus        string // "Running <event> hook…" while a sync hook dispatch is in flight
-	idleGen           int    // invalidates armed idle_prompt notifications once anything happens
-	repaintedThisTurn bool   // whether this turn already forced a stray-write repaint
-	todosHidden       bool   // ctrl+t collapsed the pinned todo panel
+	hookStatus  string // "Running <event> hook…" while a sync hook dispatch is in flight
+	idleGen     int    // invalidates armed idle_prompt notifications once anything happens
+	todosHidden bool   // ctrl+t collapsed the pinned todo panel
 	// hiddenSessions are the sessions h hid from the agents list until opened again; nothing saves the set.
 	hiddenSessions map[string]bool
 	// detach is an archive or delete of the session this window was in, run once the switch to a blank session lands.
@@ -69,8 +62,8 @@ type FSModel struct {
 	// sessionWorkspace is where the root session runs, which a resume can move away from the launch workspace.
 	sessionWorkspace string
 
-	vp      viewport.Model
-	spinner spinner.Model
+	transcript transcriptView
+	spinner    spinner.Model
 
 	width  int
 	height int
@@ -80,31 +73,12 @@ type FSModel struct {
 	// pendingEcho becomes the turn's unread prompt only once a pick starts the turn.
 	pendingEcho *unreadPrompt
 
-	searching     bool
-	searchQuery   string
-	searchMatches []int      // content line indices containing the query (for jump nav)
-	searchRanges  [][][2]int // per-line display-column match ranges (for highlighting)
-	searchIdx     int
-
 	mouseOn     bool
 	mouseClicks bool // clicks/hover/drag act on the UI; off = wheel-only
-	selecting   bool
-	selShown    bool // a selection is rendered (during a drag, or until the next click)
-	selInput    bool // the active selection is in the input box, not the transcript
-	selAnchor   cell
-	selCursor   cell
-	selText     string // text captured at selection time; a mismatch means the rows shifted
 	copyNote    string
 	// Set by relayout for footer drags: inputBoxTop is the input's top-rule screen row, or -1.
 	inputBoxTop   int
 	inputBoxLines int
-	baseLines     []string     // rendered transcript lines before search/selection overlays
-	plainLines    []string     // ANSI-stripped visible (truncated) lines, for search/link mapping
-	plainFull     []string     // ANSI-stripped untruncated lines, for selection copy
-	lineLinks     [][]linkSpan // per-line OSC 8 hyperlink column spans
-	lineOwner     []int        // per content line → items index (-1 for blank separators)
-	tailStart     int          // first content line of the live tail, which follows the items
-	tailRendered  []string     // its last render, to skip the repaint when nothing changed
 
 	footerCache string // footer rendered once by relayout, reused by View
 	reflowGen   int    // guards debounced resize reflows against stale timers
@@ -169,8 +143,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		workspace:        cfg.Workspace,
 		isPlanFile:       cfg.IsPlanFile,
 		spinner:          newSpinner(),
-		vp:               vp,
-		follow:           cfg.Agent.AutoScrollEnabled(),
+		transcript:       transcriptView{vp: vp, follow: cfg.Agent.AutoScrollEnabled()},
 		mouseOn:          !mouseDisabled(),
 		mouseClicks:      cfg.Agent.MouseClicksEnabled(),
 		subBlocks:        map[string]*subagentItem{},
@@ -242,11 +215,10 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	fm.composer.setFocus(fm.composerFocused())
 	// A surface eats a drag's release; left set, the next hover grows a phantom selection.
 	if fm.host.owner() != nil {
-		fm.selecting = false
-		fm.selShown = false
+		fm.clearSelection()
 	}
 	// Hover fires constantly and can't change the layout, bar a surface's highlight.
-	if _, isMotion := msg.(tea.MouseMotionMsg); isMotion && !fm.selecting && fm.host.owner() == nil {
+	if _, isMotion := msg.(tea.MouseMotionMsg); isMotion && !fm.transcript.sel.dragging && !fm.composer.sel.dragging && fm.host.owner() == nil {
 		return fm, cmd
 	}
 	// Turn-ending paths that can't return a command rely on this refresh; it sits below the
@@ -301,9 +273,9 @@ func (m FSModel) composerActive() bool {
 	return m.host.owner() == nil
 }
 
-// composerFocused hides the composer's cursor while the agent list has the keys, to show where they land.
+// composerFocused hides the composer's cursor while the agent list or search has the keys, to show where they land.
 func (m FSModel) composerFocused() bool {
-	return m.composerActive() && !m.switcher.focused
+	return m.composerActive() && !m.switcher.focused && !m.transcript.searching
 }
 
 func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -364,7 +336,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			notice = fmt.Sprintf("Conversation and %d file(s) restored", msg.result.FilesRestored)
 		}
 		m.addNotice(notice, dimStyle)
-		m.follow = true
+		m.transcript.setFollow(true)
 		m.rebuild()
 		return m.drainQueue(nil)
 
@@ -377,6 +349,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if res, cmd, took := m.host.paste(msg.Content); took {
 				return m.applySurfaceResult(res, cmd)
+			}
+			return m, nil
+		}
+		// Search takes a paste as it takes typed keys; an image has nothing to search for.
+		if m.transcript.searching {
+			if !image {
+				m.transcript.pasteSearch(msg.Content)
 			}
 			return m, nil
 		}
@@ -521,9 +500,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case fsBatchTickMsg:
-		m.tickArmed = false
-		if m.mdDirty {
-			m.mdDirty = false
+		if m.transcript.tickDue() {
 			start := time.Now()
 			m.refreshStreaming()
 			var target transcriptItem
@@ -532,10 +509,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if m.cur().thinking != nil {
 				target = m.cur().thinking
 			}
-			if target == nil || !m.repaintResizedItem(target) {
+			if target == nil || !m.transcript.repaintResizedItem(m.cur().items, target, m.contentWidth(), m.lineW()) {
 				m.rebuild()
 			}
-			m.mdCost = time.Since(start)
+			m.transcript.renderTook(time.Since(start))
 		}
 		return m, nil
 
@@ -563,7 +540,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		s.openTurn(msg.events)
 		if m.isActive(msg.session) {
-			m.repaintedThisTurn = false
+			m.transcript.turnStarted()
 		}
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(msg.events, msg.session))
 
@@ -595,7 +572,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// back its own earlier, already-answered message.
 		s.lastSent = ""
 		if m.isActive(msg.Session) {
-			m.repaintedThisTurn = false
+			m.transcript.turnStarted()
 		}
 		return m, tea.Batch(m.spinner.Tick, readNextAgentEvent(msg.Events, msg.Session))
 
@@ -671,7 +648,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.activity = "responding"
 		m.appendStreamTo(s, msg.Content)
 		if m.isActive(msg.Session) {
-			return m, tea.Batch(m.armTick(), readNextAgentEvent(s.events, msg.Session))
+			return m, tea.Batch(m.transcript.armTick(), readNextAgentEvent(s.events, msg.Session))
 		}
 		return m, readNextAgentEvent(s.events, msg.Session)
 
@@ -683,7 +660,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.activity = "thinking"
 		m.appendReasoningTo(s, msg.Content)
 		if m.isActive(msg.Session) {
-			return m, tea.Batch(m.armTick(), readNextAgentEvent(s.events, msg.Session))
+			return m, tea.Batch(m.transcript.armTick(), readNextAgentEvent(s.events, msg.Session))
 		}
 		return m, readNextAgentEvent(s.events, msg.Session)
 
@@ -800,7 +777,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		s.requestStart = time.Now()
 		if m.isActive(msg.Session) {
 			m.rebuild()
-			return m, tea.Batch(m.repaintStrayWrites(), readNextAgentEvent(s.events, msg.Session))
+			return m, tea.Batch(m.transcript.repaintStrayWrites(), readNextAgentEvent(s.events, msg.Session))
 		}
 		return m, readNextAgentEvent(s.events, msg.Session)
 
@@ -1116,9 +1093,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.resumeSelected(info, false)
 
 	case followMsg:
-		m.follow = msg.on
-		if m.follow {
-			m.vp.GotoBottom()
+		if msg.on {
+			m.transcript.jumpToBottom()
+		} else {
+			m.transcript.setFollow(false)
 		}
 		return m, nil
 
@@ -1144,7 +1122,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		// The surface closed on it, so show it and run what queued behind the surface.
-		m.follow = true
+		m.transcript.setFollow(true)
 		m.rebuild()
 		return m.drainQueue(nil)
 
@@ -1194,7 +1172,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.populateSubagentRows()
 		// Only now: the reset above would deny the session's waiting prompts and stop its running turn.
 		msg.resumed.StartFeed()
-		m.follow = true
+		m.transcript.setFollow(true)
 		m.reduceMotion = m.agent.ReduceMotionEnabled()
 		m.mouseClicks = m.agent.MouseClicksEnabled()
 		if detach != nil {
@@ -1306,7 +1284,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case planShownMsg:
 		root := m.session(rootSessionID)
 		root.items = append(root.items, &planItem{plan: msg.plan})
-		m.follow = true
+		m.transcript.setFollow(true)
 		m.rebuild()
 		return m, nil
 
@@ -1432,7 +1410,7 @@ func (m *FSModel) showPrompt() tea.Cmd {
 	if p == nil || m.host.userSurface() != nil {
 		return dropped
 	}
-	m.closeSearch()
+	m.transcript.closeSearch()
 	// ↑/↓/enter drive the prompt now, not the agent list.
 	m.switcher.blur()
 	m.host.show(graceNow())
@@ -1543,7 +1521,7 @@ func (m *FSModel) redrawCleared(notice string) tea.Cmd {
 	m.clearSelection()
 	m.appendBanner(m.cur())
 	m.addNotice(notice, dimStyle)
-	m.follow = true
+	m.transcript.setFollow(true)
 	m.rebuild()
 	return clearStrayWrites()
 }
@@ -1586,11 +1564,10 @@ func (m FSModel) stopPromptOwner(owner string) (tea.Model, tea.Cmd) {
 	return m.nextConfirm()
 }
 
-// clearSelection drops the mouse selection, whose stored rows go wrong once the transcript changes.
+// clearSelection drops both drag selections, whose stored rows go wrong once the screen changes.
 func (m *FSModel) clearSelection() {
-	m.selecting = false
-	m.selShown = false
-	m.selInput = false
+	m.transcript.clearSelection()
+	m.composer.clearSelection()
 }
 
 // appendStreamTo grows the in-flight message; background text renders on finalize or switch-in.
@@ -1602,7 +1579,7 @@ func (m *FSModel) appendStreamTo(s *agentSession, chunk string) {
 	}
 	s.streaming.raw += chunk
 	if s == m.cur() {
-		m.mdDirty = true
+		m.transcript.markDirty()
 	}
 }
 
@@ -1628,7 +1605,7 @@ func (m *FSModel) appendReasoningTo(s *agentSession, chunk string) {
 	}
 	s.thinking.raw += chunk
 	if s == m.cur() {
-		m.mdDirty = true
+		m.transcript.markDirty()
 	}
 }
 
@@ -1690,7 +1667,7 @@ func (m *FSModel) discardStreamingFor(s *agentSession) {
 		s.items = dropItemFrom(s.items, s.thinking)
 		s.thinking = nil
 		if s == m.cur() {
-			m.mdDirty = true
+			m.transcript.markDirty()
 		}
 	}
 	if s.streaming == nil {
@@ -1699,7 +1676,7 @@ func (m *FSModel) discardStreamingFor(s *agentSession) {
 	s.items = dropItemFrom(s.items, s.streaming)
 	s.streaming = nil
 	if s == m.cur() {
-		m.mdDirty = true
+		m.transcript.markDirty()
 	}
 }
 
@@ -1752,14 +1729,6 @@ func dropItemFrom(items []transcriptItem, target transcriptItem) []transcriptIte
 // clearStrayWrites wipes subprocess terminal writes (e.g. malloc logs) the diff renderer keeps.
 func clearStrayWrites() tea.Cmd { return tea.ClearScreen }
 
-func (m *FSModel) repaintStrayWrites() tea.Cmd {
-	if m.repaintedThisTurn {
-		return nil
-	}
-	m.repaintedThisTurn = true
-	return clearStrayWrites()
-}
-
 func (m *FSModel) addNotice(text string, style lipgloss.Style) {
 	m.addNoticeTo(m.cur(), text, style)
 }
@@ -1768,27 +1737,9 @@ func (m *FSModel) addNoticeTo(s *agentSession, text string, style lipgloss.Style
 	s.items = append(s.items, &noticeItem{text: text, style: style, local: true})
 }
 
-func (m *FSModel) armTick() tea.Cmd {
-	if m.tickArmed {
-		return nil
-	}
-	m.tickArmed = true
-	return tea.Tick(m.mdTickInterval(), func(time.Time) tea.Msg { return fsBatchTickMsg{} })
-}
-
-const (
-	mdTickFloor   = 30 * time.Millisecond
-	mdTickCeiling = 250 * time.Millisecond
-)
-
-// mdTickInterval backs off when glamour can't re-render within a tick, or renders would pile up.
-func (m *FSModel) mdTickInterval() time.Duration {
-	return min(max(mdTickFloor, 3*m.mdCost), mdTickCeiling)
-}
-
 // setVerbose drops every session's per-block expansions: ctrl+o is a mode, not a per-block toggle.
 func (m *FSModel) setVerbose(v bool) {
-	m.verbose = v
+	m.transcript.setVerbose(v)
 	for _, s := range m.sessions {
 		s.collapse.clear()
 	}
@@ -1813,180 +1764,21 @@ func renderItemLines(items []transcriptItem, width int) (lines []string, owners 
 	return lines, owners
 }
 
-// repaintItem re-renders an item in place; false (rebuild) if its height changed or search is up.
 func (m *FSModel) repaintItem(target transcriptItem) bool {
-	if m.searching {
-		return false
-	}
-	idx := slices.Index(m.cur().items, target)
-	if idx < 0 {
-		return false
-	}
-	start, end := -1, -1
-	for i, o := range m.lineOwner {
-		if o == idx {
-			if start < 0 {
-				start = i
-			}
-			end = i + 1
-		} else if start >= 0 {
-			break
-		}
-	}
-	if start < 0 {
-		return false
-	}
-	rendered := target.render(m.contentWidth())
-	if len(rendered) != end-start {
-		return false
-	}
-	m.writeContentLines(start, rendered)
-	m.applyOverlays()
-	return true
-}
-
-func (m *FSModel) repaintResizedItem(target transcriptItem) bool {
-	if m.searching {
-		return false
-	}
-	idx := slices.Index(m.cur().items, target)
-	if idx < 0 {
-		return false
-	}
-	start, end := -1, -1
-	for i, owner := range m.lineOwner {
-		if owner == idx {
-			if start < 0 {
-				start = i
-			}
-			end = i + 1
-		} else if start >= 0 {
-			break
-		}
-	}
-	if start < 0 {
-		return false
-	}
-	rendered := target.render(m.contentWidth())
-	if len(rendered) == end-start {
-		return m.repaintItem(target)
-	}
-	m.clearSelection()
-	n := len(rendered)
-	m.baseLines = slices.Replace(m.baseLines, start, end, make([]string, n)...)
-	m.plainLines = slices.Replace(m.plainLines, start, end, make([]string, n)...)
-	m.plainFull = slices.Replace(m.plainFull, start, end, make([]string, n)...)
-	m.lineLinks = slices.Replace(m.lineLinks, start, end, make([][]linkSpan, n)...)
-	m.lineOwner = slices.Replace(m.lineOwner, start, end, slices.Repeat([]int{idx}, n)...)
-	m.tailStart += n - (end - start)
-	m.writeContentLines(start, rendered)
-	m.applyOverlays()
-	return true
-}
-
-func (m *FSModel) writeContentLines(start int, rendered []string) {
-	maxW := m.lineW()
-	for i, ln := range rendered {
-		m.plainFull[start+i] = ansi.Strip(ln)
-		ln = ansi.Truncate(ln, maxW, "…")
-		m.baseLines[start+i] = ln
-		m.plainLines[start+i] = ansi.Strip(ln)
-		m.lineLinks[start+i] = extractLinkSpans(ln)
-	}
-}
-
-// repaintTail re-renders the live tail in place; false (caller rebuilds) when its height changed.
-func (m *FSModel) repaintTail() bool {
-	tail := m.tailLines(m.contentWidth(), m.tailStart)
-	if len(tail) != len(m.tailRendered) || m.tailStart+len(tail) > len(m.baseLines) {
-		return false
-	}
-	// Under an open search a stale tail is cheaper than a rebuild.
-	if len(tail) == 0 || m.searching || slices.Equal(tail, m.tailRendered) {
-		return true
-	}
-	m.tailRendered = tail
-	m.writeContentLines(m.tailStart, tail)
-	m.applyOverlays()
-	return true
+	return m.transcript.repaintItem(m.cur().items, target, m.contentWidth(), m.lineW())
 }
 
 func (m *FSModel) rebuild() {
 	s := m.cur()
-	s.collapse.applyTo(s.items, !m.verbose)
-	w := m.contentWidth()
-	lines, owners := renderItemLines(m.cur().items, w)
-	m.tailStart = len(lines)
-	m.tailRendered = m.tailLines(w, m.tailStart)
-	for range m.tailRendered {
-		owners = append(owners, -1)
-	}
-	lines = append(lines, m.tailRendered...)
-	m.lineOwner = owners
-	m.baseLines = make([]string, len(lines))
-	m.plainLines = make([]string, len(lines))
-	m.plainFull = make([]string, len(lines))
-	m.lineLinks = make([][]linkSpan, len(lines))
-	m.writeContentLines(0, lines)
-	m.refreshSearch()
-	m.applyOverlays()
+	s.collapse.applyTo(s.items, !m.transcript.verbose)
+	m.transcript.rebuild(s.items, m.contentWidth(), m.lineW(), m.tailLines)
 }
 
 // rebuildAnchored keeps a scrolled-up reader's top item in place when every block changes height.
 func (m *FSModel) rebuildAnchored() {
-	anchor := -1
-	for r := m.vp.YOffset(); !m.follow && r < len(m.lineOwner); r++ {
-		if m.lineOwner[r] >= 0 {
-			anchor = m.lineOwner[r]
-			break
-		}
-	}
+	anchor := m.transcript.topItem()
 	m.rebuild()
-	if anchor < 0 {
-		return
-	}
-	if row := slices.Index(m.lineOwner, anchor); row >= 0 {
-		m.vp.SetYOffset(row)
-	}
-}
-
-// applyOverlays paints search and selection over baseLines, cheap enough for every drag motion.
-func (m *FSModel) applyOverlays() {
-	out := make([]string, len(m.baseLines))
-	copy(out, m.baseLines)
-
-	if m.searching && m.searchQuery != "" {
-		curLine := -1
-		if len(m.searchMatches) > 0 && m.searchIdx < len(m.searchMatches) {
-			curLine = m.searchMatches[m.searchIdx]
-		}
-		for i := range out {
-			if i < len(m.searchRanges) && len(m.searchRanges[i]) > 0 {
-				on := underlineOn
-				if i == curLine {
-					on = reverseOn
-				}
-				out[i] = highlightRanges(out[i], m.searchRanges[i], on, false)
-			}
-		}
-	}
-
-	// A finished selection whose text no longer matches its rows was rewrapped, so drop it.
-	// selText is unset mid-drag, and inputView paints input-box selections.
-	if m.selShown && !m.selInput && !m.selecting && m.selectionText(m.selAnchor, m.selCursor) != m.selText {
-		m.selShown = false
-	}
-
-	if m.selShown && !m.selInput {
-		paintSelection(out, m.selAnchor, m.selCursor, 0, func(row int) int {
-			return ansi.StringWidth(m.plainLines[row])
-		})
-	}
-
-	m.vp.SetContent(strings.Join(out, "\n"))
-	if m.follow {
-		m.vp.GotoBottom()
-	}
+	m.transcript.scrollToItem(anchor)
 }
 
 // busy reports a turn, `!` command or blocking fetch running, driving the spinner and progress bar.
@@ -2004,30 +1796,23 @@ func (m *FSModel) relayout() {
 	// View reuses this render, so the footer builds once per frame, not for measure and draw.
 	footer, inputTop := m.footerView()
 	m.footerCache = footer
-	m.vp.SetWidth(m.width)
-	m.vp.SetHeight(max(m.height-lipgloss.Height(m.footerCache), 1))
+	m.transcript.resize(m.width, max(m.height-lipgloss.Height(m.footerCache), 1))
 	// The footer's line 0 sits at screen row vp.Height(), directly below the viewport.
 	if inputTop < 0 {
 		m.inputBoxTop = -1
 		m.inputBoxLines = 0
 	} else {
-		m.inputBoxTop = m.vp.Height() + inputTop
+		m.inputBoxTop = m.transcript.vp.Height() + inputTop
 		m.inputBoxLines = lipgloss.Height(m.composer.textarea.View())
 	}
 	// After the height the tail hangs from; here so queue and spinner mutators needn't refresh it.
 	frozen := m.transcriptFrozen()
-	off := m.vp.YOffset()
-	if !m.repaintTail() {
+	off := m.transcript.vp.YOffset()
+	if !m.transcript.repaintTail(m.lineW(), m.tailLines) {
 		m.rebuild()
 	}
 	// Frozen, it skips the bottom-pin: a growing footer covers rows instead of scrolling the chat.
-	switch {
-	case frozen:
-		// applyOverlays pins the bottom itself; restore the offset so a tick can't unfreeze it.
-		m.vp.SetYOffset(off)
-	case m.follow:
-		m.vp.GotoBottom()
-	}
+	m.transcript.settle(frozen, off)
 }
 
 // overlayOpen reports a user surface or typeahead over the composer, which takes esc first.
@@ -2191,7 +1976,7 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 		echo = &unreadPrompt{item: &userItem{text: echoUser, who: m.agent.Username()}, typed: s.lastSent}
 		s.items = append(s.items, echo.item)
 	}
-	m.follow = true
+	m.transcript.setFollow(true)
 	if chats.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
 		m.pendingPrompt = prompt
 		m.pendingImages = images
@@ -2223,7 +2008,7 @@ func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	s.lastSent = text
-	m.follow = true
+	m.transcript.setFollow(true)
 	s.steered = append(s.steered, steeredNote{text: text, sent: sent, id: id})
 	m.rebuild()
 	return m, nil
@@ -2315,7 +2100,7 @@ func (m FSModel) startShell(command string) (tea.Model, tea.Cmd) {
 	s := m.cur()
 	echo := &shellEchoItem{command: command, local: true, running: true}
 	s.items = append(s.items, echo)
-	m.follow = true
+	m.transcript.setFollow(true)
 	shellCtx, cancel := context.WithCancel(m.ctx)
 	run := s.beginShell(command, cancel)
 	run.echo = echo
@@ -2368,7 +2153,7 @@ func (m FSModel) landShellResult(msg shellResultMsg) (tea.Model, tea.Cmd) {
 	if !landed || s != m.cur() {
 		return m, tea.Batch(cmds...)
 	}
-	m.follow = true
+	m.transcript.setFollow(true)
 	m.rebuild()
 	// What queued meanwhile waits for a reply on this session, as for any turn.
 	return m.drainQueue(cmds)
@@ -2593,7 +2378,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			target.items = append(target.items,
 				&userItem{text: slashInvocationText(cmdName, cmdArgs), who: m.agent.Username()},
 				target.compaction)
-			m.follow = true
+			m.transcript.setFollow(true)
 			m.rebuild()
 			return m, tea.Batch(m.spinner.Tick, runCompactCommandCmd(ctx, target.agent, cmdArgs, target.id, target.compaction))
 		}

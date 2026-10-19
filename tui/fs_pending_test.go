@@ -64,8 +64,8 @@ func TestSendNowLineHidesWhileTheAgentListHasTheKeys(t *testing.T) {
 	if !m.switcher.focused {
 		t.Fatal("↓ did not enter the agent list")
 	}
-	if slices.ContainsFunc(m.plainFull, func(ln string) bool { return strings.Contains(ln, "to send now") }) {
-		t.Errorf("send-now line shows while the agent list has the keys:\n%s", strings.Join(m.plainFull, "\n"))
+	if slices.ContainsFunc(m.transcript.plainFull, func(ln string) bool { return strings.Contains(ln, "to send now") }) {
+		t.Errorf("send-now line shows while the agent list has the keys:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 }
 
@@ -74,7 +74,7 @@ func TestTailSendNowLineNamesTheKeyTheTerminalSends(t *testing.T) {
 	m := pendingFS(t, &stubAgent{mode: "accept-edits"}, "also the tests")
 	line := contentRow(t, m, "ctrl+x ctrl+s to send now")
 	if line != contentRow(t, m, "also the tests")+1 || line > contentRow(t, m, activityHint) {
-		t.Errorf("send-now line is not under the pending message and above the activity line:\n%s", strings.Join(m.plainFull, "\n"))
+		t.Errorf("send-now line is not under the pending message and above the activity line:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 
 	u, _ := m.Update(tea.KeyboardEnhancementsMsg{Flags: 1})
@@ -85,8 +85,8 @@ func TestTailSendNowLineNamesTheKeyTheTerminalSends(t *testing.T) {
 	m.cur().steered = nil
 	m.cur().queued = []string{"/compact"}
 	m.relayout()
-	if slices.ContainsFunc(m.plainFull, func(ln string) bool { return strings.Contains(ln, "to send now") }) {
-		t.Errorf("send-now line shows with only a command waiting, which waits for the turn anyway:\n%s", strings.Join(m.plainFull, "\n"))
+	if slices.ContainsFunc(m.transcript.plainFull, func(ln string) bool { return strings.Contains(ln, "to send now") }) {
+		t.Errorf("send-now line shows with only a command waiting, which waits for the turn anyway:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 }
 

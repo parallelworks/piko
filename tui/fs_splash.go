@@ -92,12 +92,12 @@ func splashTimeline(elapsed time.Duration, startOpacity float64, still bool) (po
 // splashStage centers the logo in the blank rows between the banner and the composer, or reports it doesn't fit.
 func (m FSModel) splashStage() (splashStage, bool) {
 	if m.splash == nil || m.active != 0 || m.host.owner() != nil || m.cur().phase() != phaseIdle ||
-		m.composer.value() != "" || len(m.pendingImages) > 0 || m.composer.showShortcuts || m.searching || m.scrolledUp() ||
+		m.composer.value() != "" || len(m.pendingImages) > 0 || m.composer.showShortcuts || m.transcript.searching || m.transcript.scrolledUp() ||
 		len(m.cur().queued) > 0 || !onlyStartupItems(m.cur().items) {
 		return splashStage{}, false
 	}
-	top := m.vp.TotalLineCount() - m.vp.YOffset() + 1
-	bottom := m.vp.Height() - 1
+	top := m.transcript.vp.TotalLineCount() - m.transcript.vp.YOffset() + 1
+	bottom := m.transcript.vp.Height() - 1
 	rows := min(bottom-top, splashMaxRows, (m.width-4)/2)
 	if rows < splashMinRows {
 		return splashStage{}, false

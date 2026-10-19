@@ -94,6 +94,21 @@ var switcherKeys = switcherKeyMap{
 	stopAll: key.NewBinding(key.WithKeys("ctrl+x")),
 }
 
+// searchKeyMap holds the keys of ctrl+f's transcript search; any other key types into the query.
+type searchKeyMap struct {
+	close key.Binding
+	next  key.Binding
+	prev  key.Binding
+	back  key.Binding
+}
+
+var searchKeys = searchKeyMap{
+	close: key.NewBinding(key.WithKeys("esc")),
+	next:  key.NewBinding(key.WithKeys("enter", "down", "ctrl+n")),
+	prev:  key.NewBinding(key.WithKeys("up", "ctrl+p")),
+	back:  key.NewBinding(key.WithKeys("backspace")),
+}
+
 // shellsPillKeyMap holds the keys on the status line's shells count, the agent list's last stop.
 type shellsPillKeyMap struct {
 	open  key.Binding

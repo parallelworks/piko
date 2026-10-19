@@ -861,7 +861,7 @@ func (m *FSModel) switchSession(target int) {
 	}
 	m.saveActive()
 	m.active = target
-	m.follow = true
+	m.transcript.setFollow(true)
 	m.reseedPending = false // the switch-in reseed below supersedes any queued one
 	m.loadActive()
 }

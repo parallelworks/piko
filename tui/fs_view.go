@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -13,9 +12,9 @@ func (m FSModel) View() tea.View {
 	if m.quitting {
 		return tea.NewView("")
 	}
-	content := m.vp.View()
+	content := m.transcript.vp.View()
 	_, fullScreen := m.host.owner().(fullScreener)
-	if sticky, _ := m.stickyHeader(); sticky != "" && !fullScreen {
+	if sticky, _ := m.transcript.stickyHeader(m.cur().items, m.contentWidth()); sticky != "" && !fullScreen {
 		if nl := strings.IndexByte(content, '\n'); nl >= 0 {
 			content = sticky + content[nl:]
 		} else {
@@ -88,11 +87,11 @@ func (m FSModel) footerView() (string, int) {
 		return footer + m.statusLineView(), -1
 	}
 	var b strings.Builder
-	if m.scrolledUp() {
+	if m.transcript.scrolledUp() {
 		b.WriteString(m.jumpToBottomView() + "\n")
 	}
-	if m.searching {
-		b.WriteString(m.searchBarView())
+	if m.transcript.searching {
+		b.WriteString(m.transcript.searchBarView())
 	}
 	if m.paletteActive() {
 		b.WriteString(renderPaletteList(m.composer.filteredCommands(m.agent), &m.composer.palettePicker, m.width))
@@ -150,51 +149,12 @@ func (m FSModel) statusLineView() string {
 
 const jumpPillLabel = " Jump to bottom (ctrl+end) ↓ "
 
-// scrolledUp reports whether the view left the tail, which shows the jump-to-bottom pill.
-func (m FSModel) scrolledUp() bool {
-	return !m.follow && !m.vp.AtBottom()
-}
-
 func (m FSModel) activityVisible() bool {
 	// An open typeahead's list sits where the line was, rather than under it.
 	if m.typeaheadOpen() {
 		return false
 	}
 	return (m.host.shownPrompt() == nil && m.cur().phase() == phaseTurn) || m.viewedChildWorking()
-}
-
-// stickyHeader returns the user message to pin over the view and the content line it starts on.
-func (m FSModel) stickyHeader() (line string, anchor int) {
-	off := m.vp.YOffset()
-	owners := m.lineOwner
-	if off <= 0 || len(owners) == 0 {
-		return "", -1
-	}
-	items := m.cur().items
-	// No pin while any row of the anchoring message is still on screen.
-	for i := min(off, len(owners)-1); i >= 0; i-- {
-		owner := owners[i]
-		if owner < 0 || owner >= len(items) {
-			continue
-		}
-		sh, ok := items[owner].(stickyHeaderer)
-		if !ok {
-			continue
-		}
-		last := i
-		for last+1 < len(owners) && owners[last+1] == owner {
-			last++
-		}
-		if last >= off {
-			return "", -1
-		}
-		first := i
-		for first > 0 && owners[first-1] == owner {
-			first--
-		}
-		return sh.stickyLine(m.contentWidth()), first
-	}
-	return "", -1
 }
 
 func (m FSModel) jumpToBottomView() string {
@@ -239,16 +199,6 @@ func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, e
 	return b.String()
 }
 
-func (m FSModel) searchBarView() string {
-	pos := ""
-	if len(m.searchMatches) > 0 {
-		pos = fmt.Sprintf(" (%d/%d)", m.searchIdx+1, len(m.searchMatches))
-	} else if m.searchQuery != "" {
-		pos = " (no matches)"
-	}
-	return slashCmdStyle.Render("search: ") + m.searchQuery + dimStyle.Render(pos+"  ↑/↓ next · esc close") + "\n"
-}
-
 // queuedPreviewRows stops a pasted wall of text pushing the turn off screen; ↑ recalls it whole.
 const queuedPreviewRows = 6
 
@@ -257,10 +207,11 @@ func (m FSModel) tailVisible() bool {
 }
 
 // tailLines' rows have no owning item, so none can enter history, take an ordinal or pin.
-func (m FSModel) tailLines(width, itemRows int) []string {
+func (m *FSModel) tailLines(itemRows int) []string {
 	if !m.tailVisible() {
 		return nil
 	}
+	width := m.contentWidth()
 	var activity string
 	if m.activityVisible() {
 		activity = m.activityView()
@@ -293,7 +244,7 @@ func (m FSModel) tailLines(width, itemRows int) []string {
 	// above the input box belongs to the footer.
 	out = append(out, m.todoPanelLines()...)
 	// Hang from the viewport's bottom while the items leave room; otherwise follow the last item.
-	if gap := m.vp.Height() - itemRows - len(out); gap > 0 {
+	if gap := m.transcript.vp.Height() - itemRows - len(out); gap > 0 {
 		out = append(make([]string, gap), out...)
 	}
 	return out
@@ -340,8 +291,8 @@ func (m FSModel) inputView() string {
 	if composing {
 		body = m.highlightInputCommands(body)
 	}
-	if m.selInput && m.selShown {
-		body = m.highlightInputSelection(body)
+	if m.composer.sel.shown {
+		body = m.composer.highlightSelection(body)
 	}
 	// After the selection, so a drag never paints the hint as selected.
 	if hint, ok := m.composer.argumentHint(m.agent); ok && composing {
@@ -384,18 +335,4 @@ func (m FSModel) inputAgent() *agentSession {
 		return cur
 	}
 	return nil
-}
-
-// highlightInputSelection paints the selection onto the rendered textarea rows.
-func (m FSModel) highlightInputSelection(body string) string {
-	a, b := orderCells(m.selAnchor, m.selCursor)
-	// An edit since selecting makes the highlight stale; mid-drag selText is not set yet.
-	if !m.selecting && selectionTextLines(m.inputContentLines(), a, b) != m.selText {
-		return body
-	}
-	rows := strings.Split(body, "\n")
-	paintSelection(rows, a, b, inputPromptWidth, func(row int) int {
-		return ansi.StringWidth(ansi.Strip(rows[row]))
-	})
-	return strings.Join(rows, "\n")
 }

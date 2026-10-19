@@ -389,8 +389,8 @@ func TestRunningBashCallOffersTheBackgroundAfterTwoSeconds(t *testing.T) {
 	m.cur().lastTool.started = time.Now().Add(-time.Second)
 	updated, _ = m.Update(spinner.TickMsg{})
 	m = updated.(FSModel)
-	if strings.Contains(strings.Join(m.plainFull, "\n"), hint) {
-		t.Fatalf("a 1s call offers the background:\n%s", strings.Join(m.plainFull, "\n"))
+	if strings.Contains(strings.Join(m.transcript.plainFull, "\n"), hint) {
+		t.Fatalf("a 1s call offers the background:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 
 	updated, _ = m.Update(ConfirmRequestMsg{Command: "go test ./...", Session: rootSessionID, Result: make(chan ConfirmResult, 1)})
@@ -398,28 +398,28 @@ func TestRunningBashCallOffersTheBackgroundAfterTwoSeconds(t *testing.T) {
 	m.cur().lastTool.started = time.Now().Add(-3 * time.Second)
 	updated, _ = m.Update(spinner.TickMsg{})
 	m = updated.(FSModel)
-	if strings.Contains(strings.Join(m.plainFull, "\n"), hint) {
-		t.Fatalf("a call its prompt holds offers the background:\n%s", strings.Join(m.plainFull, "\n"))
+	if strings.Contains(strings.Join(m.transcript.plainFull, "\n"), hint) {
+		t.Fatalf("a call its prompt holds offers the background:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	updated, _ = m.Update(spinner.TickMsg{})
 	m = updated.(FSModel)
-	if strings.Contains(strings.Join(m.plainFull, "\n"), hint) {
-		t.Fatalf("a call just approved offers the background:\n%s", strings.Join(m.plainFull, "\n"))
+	if strings.Contains(strings.Join(m.transcript.plainFull, "\n"), hint) {
+		t.Fatalf("a call just approved offers the background:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 
 	m.cur().lastTool.started = time.Now().Add(-3 * time.Second)
 	updated, _ = m.Update(spinner.TickMsg{})
 	m = updated.(FSModel)
 	if row := contentRow(t, m, hint); row != contentRow(t, m, "go test ./...")+1 {
-		t.Errorf("the hint is not under the call:\n%s", strings.Join(m.plainFull, "\n"))
+		t.Errorf("the hint is not under the call:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 
 	updated, _ = m.Update(agentToolEndMsg{Name: "Bash", Result: "ok", Session: rootSessionID})
 	m = updated.(FSModel)
-	if strings.Contains(strings.Join(m.plainFull, "\n"), hint) {
-		t.Errorf("a finished call still offers the background:\n%s", strings.Join(m.plainFull, "\n"))
+	if strings.Contains(strings.Join(m.transcript.plainFull, "\n"), hint) {
+		t.Errorf("a finished call still offers the background:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 }
 
@@ -477,7 +477,7 @@ func TestShellOutputLandsUnderItsCommand(t *testing.T) {
 	m = updated.(FSModel)
 	command, output := contentRow(t, m, "! make"), contentRow(t, m, "⎿ built")
 	if output != command+1 || contentRow(t, m, "meanwhile") < output {
-		t.Errorf("want the output on the row under its command, above the notice:\n%s", strings.Join(m.plainFull, "\n"))
+		t.Errorf("want the output on the row under its command, above the notice:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 }
 
@@ -491,7 +491,7 @@ func TestRunningShellUpdatesUntilItEnds(t *testing.T) {
 	updated, _ := m.Update(spinner.TickMsg{})
 	m = updated.(FSModel)
 	if row := contentRow(t, m, hint); row != contentRow(t, m, "Running… (3s)")+1 {
-		t.Errorf("the tick did not age the run:\n%s", strings.Join(m.plainFull, "\n"))
+		t.Errorf("the tick did not age the run:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 	updates := make(chan serverapi.ShellProgress, 1)
 	updates <- serverapi.ShellProgress{Tail: []string{"linking"}, Lines: 2}
@@ -503,11 +503,11 @@ func TestRunningShellUpdatesUntilItEnds(t *testing.T) {
 	updated, _ = m.Update(spinner.TickMsg{})
 	m = updated.(FSModel)
 	if row := contentRow(t, m, "compiling"); row != contentRow(t, m, "! make")+1 {
-		t.Errorf("the run's output is not under it:\n%s", strings.Join(m.plainFull, "\n"))
+		t.Errorf("the run's output is not under it:\n%s", strings.Join(m.transcript.plainFull, "\n"))
 	}
 	m.cur().endShell()
 	m.rebuild()
-	if full := strings.Join(m.plainFull, "\n"); strings.Contains(full, "compiling") || strings.Contains(full, hint) {
+	if full := strings.Join(m.transcript.plainFull, "\n"); strings.Contains(full, "compiling") || strings.Contains(full, hint) {
 		t.Errorf("a finished run still shows as running:\n%s", full)
 	}
 }

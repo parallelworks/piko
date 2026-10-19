@@ -322,7 +322,7 @@ func TestCtrlOTogglesVerboseTranscriptWide(t *testing.T) {
 	collapsed := len(g.render(m.contentWidth()))
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
-	if !m.verbose {
+	if !m.transcript.verbose {
 		t.Fatal("ctrl+o did not turn verbose on")
 	}
 	if g.collapsed {
@@ -338,7 +338,7 @@ func TestCtrlOTogglesVerboseTranscriptWide(t *testing.T) {
 	}
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
-	if m.verbose || !g.collapsed {
+	if m.transcript.verbose || !g.collapsed {
 		t.Error("a second ctrl+o did not collapse everything again")
 	}
 }
@@ -424,7 +424,7 @@ func runWithRollup(t *testing.T, clicks bool) (FSModel, *toolGroupItem) {
 // clickRow sends a bare click at a content row and returns the updated model.
 func clickRow(t *testing.T, m FSModel, row int) FSModel {
 	t.Helper()
-	y := row - m.vp.YOffset()
+	y := row - m.transcript.vp.YOffset()
 	next, _ := m.Update(tea.MouseClickMsg{X: 3, Y: y, Button: tea.MouseLeft})
 	m = next.(FSModel)
 	next, _ = m.Update(tea.MouseReleaseMsg{X: 3, Y: y, Button: tea.MouseLeft})
@@ -447,7 +447,7 @@ func TestFSRunResolvesClickOnWrappedHeaderRow(t *testing.T) {
 	m = clickRow(t, m, rowOf(t, m, "Searched"))
 
 	// "step 5" can only be a wrapped continuation row of the Bash header.
-	b, ref, ok := m.collapsibleAt(rowOf(t, m, "step 5"))
+	b, ref, ok := m.transcript.collapsibleAt(rowOf(t, m, "step 5"), m.cur().items, m.contentWidth())
 	if !ok || ref.run {
 		t.Fatalf("click on a wrapped header row resolved to ok=%v run=%v, want the call itself", ok, ref.run)
 	}
@@ -467,14 +467,14 @@ func TestFSClickShowsWholeCommand(t *testing.T) {
 	m = runTools(t, m, [3]string{"Bash", args, "14"})
 	m.rebuild()
 
-	joined := strings.Join(m.plainLines, "\n")
+	joined := strings.Join(m.transcript.plainLines, "\n")
 	if strings.Contains(joined, "step 20") {
 		t.Fatalf("test setup: the collapsed header already showed the whole command:\n%s", joined)
 	}
 
 	m = clickRow(t, m, rowOf(t, m, "step 1"))
 
-	if joined := strings.Join(m.plainLines, "\n"); !strings.Contains(joined, "step 20") {
+	if joined := strings.Join(m.transcript.plainLines, "\n"); !strings.Contains(joined, "step 20") {
 		t.Errorf("clicking the block did not reveal the rest of the command:\n%s", joined)
 	}
 }
@@ -482,12 +482,12 @@ func TestFSClickShowsWholeCommand(t *testing.T) {
 // rowOf finds the content row whose text contains want.
 func rowOf(t *testing.T, m FSModel, want string) int {
 	t.Helper()
-	for i, l := range m.plainLines {
+	for i, l := range m.transcript.plainLines {
 		if strings.Contains(l, want) {
 			return i
 		}
 	}
-	t.Fatalf("no transcript row contains %q:\n%s", want, strings.Join(m.plainLines, "\n"))
+	t.Fatalf("no transcript row contains %q:\n%s", want, strings.Join(m.transcript.plainLines, "\n"))
 	return -1
 }
 
@@ -523,12 +523,12 @@ func TestClickRollupExpandsOnlyThatRun(t *testing.T) {
 	if !second.collapsed {
 		t.Error("clicking one rollup expanded the other run too")
 	}
-	if m.verbose {
+	if m.transcript.verbose {
 		t.Error("a click must not flip transcript-wide verbose mode")
 	}
 	// Opening a run reveals the calls it folded, each still on its own summary
 	// line; their full output is the next level down.
-	body := strings.Join(m.plainLines, "\n")
+	body := strings.Join(m.transcript.plainLines, "\n")
 	if !strings.Contains(body, `Read(a.go)`) {
 		t.Errorf("expanding the run did not reveal its calls:\n%s", body)
 	}
@@ -568,18 +568,18 @@ func TestClickRollupStopsFollowingOutput(t *testing.T) {
 		[3]string{"GrepSearch", `{"pattern":"x"}`, "a.go"},
 	)
 	m.cur().items = append(m.cur().items, &noticeItem{text: "assistant wraps up", style: dimStyle})
-	m.follow = true
+	m.transcript.follow = true
 	m.rebuild()
 
 	const sentence = "Searched for 1 pattern, read 1 file"
-	screenRow := func(m FSModel) int { return rowOf(t, m, sentence) - m.vp.YOffset() }
+	screenRow := func(m FSModel) int { return rowOf(t, m, sentence) - m.transcript.vp.YOffset() }
 	before := screenRow(m)
-	if before < 0 || before >= m.vp.Height() {
-		t.Fatalf("test needs the rollup on screen, got row %d of %d", before, m.vp.Height())
+	if before < 0 || before >= m.transcript.vp.Height() {
+		t.Fatalf("test needs the rollup on screen, got row %d of %d", before, m.transcript.vp.Height())
 	}
 
 	m = clickRow(t, m, rowOf(t, m, sentence))
-	if m.follow {
+	if m.transcript.follow {
 		t.Error("opening a run left auto-follow on")
 	}
 	if got := screenRow(m); got != before {
@@ -627,7 +627,7 @@ func TestClickMemberInsideExpandedRun(t *testing.T) {
 	if g.collapsed {
 		t.Error("clicking a call collapsed the whole run")
 	}
-	if !strings.Contains(strings.Join(m.plainLines, "\n"), "body") {
+	if !strings.Contains(strings.Join(m.transcript.plainLines, "\n"), "body") {
 		t.Error("the clicked call's output is still hidden")
 	}
 }
@@ -653,7 +653,7 @@ func TestCtrlOTogglesShortBlocks(t *testing.T) {
 	t.Fatal("no block reports itself collapsible, so ctrl+o would have nothing to act on")
 found:
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
-	if !m.verbose {
+	if !m.transcript.verbose {
 		t.Fatal("ctrl+o did not enter verbose mode")
 	}
 	for _, it := range m.cur().items {
@@ -901,7 +901,7 @@ func TestReseedKeepsExpansionAcrossPromotion(t *testing.T) {
 	loneToolIn(t, m)
 	openCall(m, 0)
 	m.rebuild()
-	if !strings.Contains(strings.Join(m.plainLines, "\n"), "UNIQUEBODY") {
+	if !strings.Contains(strings.Join(m.transcript.plainLines, "\n"), "UNIQUEBODY") {
 		t.Fatal("the opened call's body should be on screen to begin with")
 	}
 
@@ -924,7 +924,7 @@ func TestReseedKeepsExpansionAcrossPromotion(t *testing.T) {
 
 	openRun(m, 0)
 	m.rebuild()
-	if !strings.Contains(strings.Join(m.plainLines, "\n"), "UNIQUEBODY") {
+	if !strings.Contains(strings.Join(m.transcript.plainLines, "\n"), "UNIQUEBODY") {
 		t.Error("opening the run did not bring back the call the user had opened")
 	}
 }
@@ -1031,12 +1031,12 @@ func TestClickCollapsingKeepsFollowing(t *testing.T) {
 	if g.collapsed {
 		t.Fatal("first click should expand")
 	}
-	m.follow = true
+	m.transcript.follow = true
 	m = clickRow(t, m, rowOf(t, m, sentence))
 	if !g.collapsed {
 		t.Fatal("second click should collapse")
 	}
-	if !m.follow {
+	if !m.transcript.follow {
 		t.Error("collapsing a run stopped the transcript following the tail")
 	}
 }
@@ -1058,17 +1058,17 @@ func TestCtrlOKeepsTheScrolledPosition(t *testing.T) {
 		}
 		m.cur().items = append(m.cur().items, &noticeItem{text: text, style: dimStyle})
 	}
-	m.follow = false
+	m.transcript.follow = false
 	m.rebuild()
 	before := rowOf(t, m, "ANCHORLINE")
-	m.vp.SetYOffset(before)
+	m.transcript.vp.SetYOffset(before)
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
 
 	if after := rowOf(t, m, "ANCHORLINE"); after == before {
 		t.Fatalf("test needs ctrl+o to move the anchored line; it stayed at row %d", before)
-	} else if after != m.vp.YOffset() {
-		t.Errorf("ctrl+o scrolled off the anchored line: it sits at row %d, the viewport top is %d", after, m.vp.YOffset())
+	} else if after != m.transcript.vp.YOffset() {
+		t.Errorf("ctrl+o scrolled off the anchored line: it sits at row %d, the viewport top is %d", after, m.transcript.vp.YOffset())
 	}
 }
 
@@ -1147,7 +1147,7 @@ func TestClickRollupClosesAnOpenedMember(t *testing.T) {
 	if g.tools[0].collapsed {
 		t.Fatal("clicking a call inside the run should open it")
 	}
-	if !strings.Contains(strings.Join(m.plainLines, "\n"), "body") {
+	if !strings.Contains(strings.Join(m.transcript.plainLines, "\n"), "body") {
 		t.Fatal("the opened call's output should be on screen to begin with")
 	}
 
@@ -1156,8 +1156,8 @@ func TestClickRollupClosesAnOpenedMember(t *testing.T) {
 	if !g.collapsed {
 		t.Fatal("clicking the rollup again should close the run")
 	}
-	if strings.Contains(strings.Join(m.plainLines, "\n"), "body") {
-		t.Errorf("closing the run left the opened call on screen:\n%s", strings.Join(m.plainLines, "\n"))
+	if strings.Contains(strings.Join(m.transcript.plainLines, "\n"), "body") {
+		t.Errorf("closing the run left the opened call on screen:\n%s", strings.Join(m.transcript.plainLines, "\n"))
 	}
 	if g.tools[0].collapsed {
 		t.Error("the call's own choice should survive the run closing over it")

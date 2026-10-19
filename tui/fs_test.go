@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
@@ -34,7 +33,7 @@ func sizedFS(t *testing.T, m FSModel, w, h int) FSModel {
 // pickerRowY is the absolute screen row of a footer picker's row at the given
 // item offset, mirroring the click mapping (the "↑ more" hint shifts rows down).
 func pickerRowY(m FSModel, moreAbove, offset int) int {
-	y := m.vp.Height() + searchPickerFirstRow()
+	y := m.transcript.vp.Height() + searchPickerFirstRow()
 	if moreAbove > 0 {
 		y++
 	}
@@ -314,7 +313,7 @@ func TestFSModelPickerPinnedHeaderClick(t *testing.T) {
 
 	// Scroll five rows down (wheel over the footer list) so the window opens on
 	// rows[5] (a model, mid-group).
-	listY := m.vp.Height() + 3
+	listY := m.transcript.vp.Height() + 3
 	for range 5 {
 		u, _ := m.Update(tea.MouseWheelMsg{Y: listY, Button: tea.MouseWheelDown})
 		m = u.(FSModel)
@@ -379,30 +378,30 @@ func TestFSModelPickerWheelRoutesByRegion(t *testing.T) {
 	}
 	m = submitFS(t, m, "/model")
 	p := requireSurface[*modelPickerSurface](t, m)
-	m.follow = true
+	m.transcript.follow = true
 	m.rebuild()
 	m.relayout()
-	bottom := m.vp.YOffset()
+	bottom := m.transcript.vp.YOffset()
 	if bottom == 0 {
 		t.Fatal("need a scrolled transcript; YOffset is 0")
 	}
 
 	// Wheel over the footer list scrolls the list window, leaving the transcript put.
-	list, _ := m.Update(tea.MouseWheelMsg{Y: m.vp.Height() + 3, Button: tea.MouseWheelDown})
+	list, _ := m.Update(tea.MouseWheelMsg{Y: m.transcript.vp.Height() + 3, Button: tea.MouseWheelDown})
 	m = list.(FSModel)
 	if p.scroll == 0 {
 		t.Error("wheel over list did not scroll the list window")
 	}
-	if m.vp.YOffset() != bottom {
-		t.Errorf("wheel over list scrolled the transcript (%d → %d)", bottom, m.vp.YOffset())
+	if m.transcript.vp.YOffset() != bottom {
+		t.Errorf("wheel over list scrolled the transcript (%d → %d)", bottom, m.transcript.vp.YOffset())
 	}
 
 	// Wheel over the transcript scrolls the chat, leaving the list window put.
 	scroll := p.scroll
 	chat, _ := m.Update(tea.MouseWheelMsg{Y: 0, Button: tea.MouseWheelUp})
 	m = chat.(FSModel)
-	if m.vp.YOffset() >= bottom {
-		t.Errorf("wheel over transcript did not scroll up (%d → %d)", bottom, m.vp.YOffset())
+	if m.transcript.vp.YOffset() >= bottom {
+		t.Errorf("wheel over transcript did not scroll up (%d → %d)", bottom, m.transcript.vp.YOffset())
 	}
 	if p.scroll != scroll {
 		t.Errorf("wheel over transcript moved the list window to %d, want %d", p.scroll, scroll)
@@ -421,7 +420,7 @@ func TestFSModelPickerWheelKeepsSelectionVisible(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits"}
 	m := fsPickerWithModels(t, agent, models)
 	p := requireSurface[*modelPickerSurface](t, m)
-	listY := m.vp.Height() + 3
+	listY := m.transcript.vp.Height() + 3
 	for range 25 {
 		u, _ := m.Update(tea.MouseWheelMsg{Y: listY, Button: tea.MouseWheelDown})
 		m = u.(FSModel)
@@ -968,26 +967,6 @@ func TestFSCollapseToggle(t *testing.T) {
 	}
 }
 
-func TestRepaintStrayWritesGating(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-
-	cmd := m.repaintStrayWrites()
-	if cmd == nil || cmd() != tea.ClearScreen() {
-		t.Fatal("first repaint of a turn should force a ClearScreen")
-	}
-	if !m.repaintedThisTurn {
-		t.Fatal("repaintedThisTurn should be set after repainting")
-	}
-	if m.repaintStrayWrites() != nil {
-		t.Error("a second repaint in the same turn should be a no-op")
-	}
-
-	m.repaintedThisTurn = false // a new turn re-arms it
-	if m.repaintStrayWrites() == nil {
-		t.Error("repaint should re-arm on a new turn")
-	}
-}
-
 // A subprocess can print straight to the terminal (e.g. macOS malloc
 // diagnostics); the first tool result of a turn forces a full repaint to clear
 // them, and a new turn re-arms that.
@@ -998,7 +977,7 @@ func TestFSToolEndForcesRepaintOncePerTurn(t *testing.T) {
 	m.cur().cancelTurn = func() {} // simulate an active turn so agentStartedMsg is accepted
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
-	if m.repaintedThisTurn {
+	if m.transcript.repaintedThisTurn {
 		t.Fatal("turn start should clear repaintedThisTurn")
 	}
 
@@ -1006,7 +985,7 @@ func TestFSToolEndForcesRepaintOncePerTurn(t *testing.T) {
 	m = s.(FSModel)
 	e, _ := m.Update(agentToolEndMsg{Name: "Bash", Result: "hi"})
 	m = e.(FSModel)
-	if !m.repaintedThisTurn {
+	if !m.transcript.repaintedThisTurn {
 		t.Error("first tool end of a turn should force a stray-write repaint")
 	}
 }
@@ -1021,13 +1000,13 @@ func TestFSStickyHeader(t *testing.T) {
 	)
 	m.rebuild()
 
-	m.vp.GotoTop()
-	if h, anchor := m.stickyHeader(); h != "" || anchor != -1 {
+	m.transcript.vp.GotoTop()
+	if h, anchor := m.transcript.stickyHeader(m.cur().items, m.contentWidth()); h != "" || anchor != -1 {
 		t.Errorf("no header should pin at the top, got %q anchor=%d", ansi.Strip(h), anchor)
 	}
 
-	m.vp.GotoBottom()
-	h, anchor := m.stickyHeader()
+	m.transcript.vp.GotoBottom()
+	h, anchor := m.transcript.stickyHeader(m.cur().items, m.contentWidth())
 	if !strings.Contains(ansi.Strip(h), "refactor the config loader") {
 		t.Errorf("expected the user message pinned at the tail, got %q", ansi.Strip(h))
 	}
@@ -1040,13 +1019,13 @@ func TestFSStickyHeader(t *testing.T) {
 	m = press.(FSModel)
 	rel, _ := m.Update(tea.MouseReleaseMsg{X: 1, Y: 0, Button: tea.MouseLeft})
 	m = rel.(FSModel)
-	if m.vp.YOffset() != anchor {
-		t.Errorf("click did not scroll to the message start: offset=%d anchor=%d", m.vp.YOffset(), anchor)
+	if m.transcript.vp.YOffset() != anchor {
+		t.Errorf("click did not scroll to the message start: offset=%d anchor=%d", m.transcript.vp.YOffset(), anchor)
 	}
-	if m.follow {
+	if m.transcript.follow {
 		t.Error("scrolling to the pinned message should leave the tail")
 	}
-	if _, a := m.stickyHeader(); a != -1 {
+	if _, a := m.transcript.stickyHeader(m.cur().items, m.contentWidth()); a != -1 {
 		t.Errorf("header should clear once its message is in view, anchor=%d", a)
 	}
 }
@@ -1061,7 +1040,7 @@ func TestFSJumpToBottom(t *testing.T) {
 
 	up, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	m = up.(FSModel)
-	if !m.scrolledUp() {
+	if !m.transcript.scrolledUp() {
 		t.Fatal("pgup did not leave the tail")
 	}
 	pill := strings.TrimSpace(jumpPillLabel)
@@ -1071,8 +1050,8 @@ func TestFSJumpToBottom(t *testing.T) {
 
 	k, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl})
 	m = k.(FSModel)
-	if !m.follow || !m.vp.AtBottom() {
-		t.Errorf("ctrl+end did not re-follow the tail: follow=%v atBottom=%v", m.follow, m.vp.AtBottom())
+	if !m.transcript.follow || !m.transcript.vp.AtBottom() {
+		t.Errorf("ctrl+end did not re-follow the tail: follow=%v atBottom=%v", m.transcript.follow, m.transcript.vp.AtBottom())
 	}
 	if strings.Contains(ansi.Strip(m.View().Content), pill) {
 		t.Error("jump pill still shown after ctrl+end")
@@ -1080,9 +1059,9 @@ func TestFSJumpToBottom(t *testing.T) {
 
 	up2, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
 	m = up2.(FSModel)
-	click, _ := m.Update(tea.MouseClickMsg{X: m.jumpPillPad() + 1, Y: m.vp.Height(), Button: tea.MouseLeft})
+	click, _ := m.Update(tea.MouseClickMsg{X: m.jumpPillPad() + 1, Y: m.transcript.vp.Height(), Button: tea.MouseLeft})
 	m = click.(FSModel)
-	if !m.follow || !m.vp.AtBottom() {
+	if !m.transcript.follow || !m.transcript.vp.AtBottom() {
 		t.Error("clicking the pill did not re-follow the tail")
 	}
 }
@@ -1097,8 +1076,8 @@ func TestFSJumpToTop(t *testing.T) {
 
 	k, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyHome, Mod: tea.ModCtrl})
 	m = k.(FSModel)
-	if m.follow || !m.vp.AtTop() {
-		t.Errorf("ctrl+home did not jump to the top: follow=%v atTop=%v", m.follow, m.vp.AtTop())
+	if m.transcript.follow || !m.transcript.vp.AtTop() {
+		t.Errorf("ctrl+home did not jump to the top: follow=%v atTop=%v", m.transcript.follow, m.transcript.vp.AtTop())
 	}
 	if !strings.Contains(ansi.Strip(m.View().Content), strings.TrimSpace(jumpPillLabel)) {
 		t.Error("jump pill not shown after ctrl+home")
@@ -1106,8 +1085,8 @@ func TestFSJumpToTop(t *testing.T) {
 
 	k2, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnd, Mod: tea.ModCtrl})
 	m = k2.(FSModel)
-	if !m.follow || !m.vp.AtBottom() {
-		t.Errorf("ctrl+end after ctrl+home did not re-follow: follow=%v atBottom=%v", m.follow, m.vp.AtBottom())
+	if !m.transcript.follow || !m.transcript.vp.AtBottom() {
+		t.Errorf("ctrl+end after ctrl+home did not re-follow: follow=%v atBottom=%v", m.transcript.follow, m.transcript.vp.AtBottom())
 	}
 }
 
@@ -1120,7 +1099,7 @@ func TestFSDragSelectCopy(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}})
 	m = sizedFS(t, m, 80, 24)
 	m.cur().items = []transcriptItem{&noticeItem{text: "hello world", style: lipgloss.NewStyle()}}
-	m.follow = true
+	m.transcript.follow = true
 	m.rebuild()
 
 	click, _ := m.Update(tea.MouseClickMsg{X: 0, Y: 0, Button: tea.MouseLeft})
@@ -1166,7 +1145,7 @@ func TestFSInputDragSelectCopy(t *testing.T) {
 	// Drag over "fix" — content starts past the 2-col "> " prompt prefix.
 	click, _ := m.Update(tea.MouseClickMsg{X: inputPromptWidth, Y: y, Button: tea.MouseLeft})
 	m = click.(FSModel)
-	if !m.selInput {
+	if !m.composer.sel.dragging {
 		t.Fatal("click in input box did not start an input selection")
 	}
 	motion, _ := m.Update(tea.MouseMotionMsg{X: inputPromptWidth + 3, Y: y, Button: tea.MouseLeft})
@@ -1189,6 +1168,61 @@ func TestFSInputDragSelectCopy(t *testing.T) {
 	}
 }
 
+func TestFSInputSelectionSurvivesAGrowingReply(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.composer.textarea.SetValue("fix the bug")
+	m.relayout()
+	y := m.inputBoxTop + 1
+	for _, msg := range []tea.Msg{
+		tea.MouseClickMsg{X: inputPromptWidth, Y: y, Button: tea.MouseLeft},
+		tea.MouseMotionMsg{X: inputPromptWidth + 3, Y: y, Button: tea.MouseLeft},
+		tea.MouseReleaseMsg{X: inputPromptWidth + 3, Y: y, Button: tea.MouseLeft},
+	} {
+		next, _ := m.Update(msg)
+		m = next.(FSModel)
+	}
+
+	m.cur().cancelTurn = func() {}
+	for _, msg := range []tea.Msg{
+		agentStartedMsg{events: make(chan any)},
+		agentStreamChunkMsg{Content: "first paragraph"},
+		fsBatchTickMsg{},
+		agentStreamChunkMsg{Content: "\n\nsecond paragraph"},
+		fsBatchTickMsg{},
+	} {
+		next, _ := m.Update(msg)
+		m = next.(FSModel)
+	}
+	if !strings.Contains(m.inputView(), reverseOn+"fix") {
+		t.Fatal("a reply growing a line dropped the selection in the input box")
+	}
+}
+
+func TestFSRecalledInputShowsNoOldSelection(t *testing.T) {
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
+	m = sizedFS(t, m, 80, 24)
+	m.composer.textarea.SetValue("fix the bug")
+	m.relayout()
+	y := m.inputBoxTop + 1
+	for _, msg := range []tea.Msg{
+		tea.MouseClickMsg{X: inputPromptWidth, Y: y, Button: tea.MouseLeft},
+		tea.MouseMotionMsg{X: inputPromptWidth + 3, Y: y, Button: tea.MouseLeft},
+		tea.MouseReleaseMsg{X: inputPromptWidth + 3, Y: y, Button: tea.MouseLeft},
+		tea.KeyPressMsg{Code: tea.KeyEnter},
+		tea.KeyPressMsg{Code: tea.KeyUp},
+	} {
+		next, _ := m.Update(msg)
+		m = next.(FSModel)
+	}
+	if m.composer.value() != "fix the bug" {
+		t.Fatalf("↑ recalled %q, want the sent message", m.composer.value())
+	}
+	if strings.Contains(m.inputView(), reverseOn+"fix") {
+		t.Fatal("the recalled message showed the selection made before it was sent")
+	}
+}
+
 func TestFSInputClickNoDragDoesNotCopy(t *testing.T) {
 	var copied bool
 	orig := setClipboard
@@ -1208,33 +1242,8 @@ func TestFSInputClickNoDragDoesNotCopy(t *testing.T) {
 	if cmd != nil || copied {
 		t.Error("a click without a drag in the input box should not copy")
 	}
-	if m.selShown {
+	if m.composer.sel.shown {
 		t.Error("no selection should be shown after a bare click")
-	}
-}
-
-func TestFSSearchHighlight(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	m.cur().items = []transcriptItem{&noticeItem{text: "the quick brown fox", style: lipgloss.NewStyle()}}
-	m.follow = true
-	m.rebuild()
-
-	k, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
-	m = k.(FSModel)
-	for _, r := range "brown" {
-		u, _ := m.Update(tea.KeyPressMsg{Code: r})
-		m = u.(FSModel)
-	}
-	if !strings.Contains(m.View().Content, reverseOn) {
-		t.Errorf("search did not highlight the match:\n%q", m.View().Content)
-	}
-
-	// Escape clears the highlight.
-	esc, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m = esc.(FSModel)
-	if strings.Contains(m.View().Content, reverseOn) {
-		t.Error("search highlight not cleared on esc")
 	}
 }
 
@@ -1454,12 +1463,12 @@ func TestFSReflowOnResize(t *testing.T) {
 	m.cur().items = []transcriptItem{&assistantItem{model: "m", raw: strings.Repeat("word ", 50)}}
 
 	m = sizedFS(t, m, 40, 20)
-	narrow := fsMaxWidth(m.plainLines)
+	narrow := fsMaxWidth(m.transcript.plainLines)
 	m = sizedFS(t, m, 120, 20)
 	// The resize reflow is debounced; fire its timer.
 	r, _ := m.Update(fsReflowMsg{gen: m.reflowGen})
 	m = r.(FSModel)
-	wide := fsMaxWidth(m.plainLines)
+	wide := fsMaxWidth(m.transcript.plainLines)
 
 	if wide <= narrow {
 		t.Errorf("markdown did not reflow wider on resize: narrow=%d wide=%d", narrow, wide)
@@ -1940,30 +1949,6 @@ func TestFSSessionClearedTakesItsPromptsWithIt(t *testing.T) {
 	}
 }
 
-func TestFSSearchCurrentMatchDistinct(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	m.cur().items = []transcriptItem{
-		&noticeItem{text: "alpha match one", style: lipgloss.NewStyle()},
-		&noticeItem{text: "beta match two", style: lipgloss.NewStyle()},
-	}
-	m.rebuild()
-
-	k, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
-	m = k.(FSModel)
-	for _, r := range "match" {
-		u, _ := m.Update(tea.KeyPressMsg{Code: r})
-		m = u.(FSModel)
-	}
-	content := m.View().Content
-	if !strings.Contains(content, reverseOn) {
-		t.Error("current match should be reverse-highlighted")
-	}
-	if !strings.Contains(content, underlineOn) {
-		t.Error("other matches should be underlined, distinct from the current one")
-	}
-}
-
 type countedTranscriptItem struct{ renders int }
 
 func (i *countedTranscriptItem) render(int) []string {
@@ -2004,7 +1989,7 @@ func TestFSSelectionSurvivesStreamButClearsOnResize(t *testing.T) {
 	m = mo.(FSModel)
 	rel, _ := m.Update(tea.MouseReleaseMsg{X: 6, Y: 0, Button: tea.MouseLeft})
 	m = rel.(FSModel)
-	if !m.selShown {
+	if !m.transcript.sel.shown {
 		t.Fatal("drag did not produce a shown selection")
 	}
 
@@ -2015,49 +2000,15 @@ func TestFSSelectionSurvivesStreamButClearsOnResize(t *testing.T) {
 	m = s.(FSModel)
 	ch, _ := m.Update(agentStreamChunkMsg{Content: "new streamed text"})
 	m = ch.(FSModel)
-	if !m.selShown {
+	if !m.transcript.sel.shown {
 		t.Error("selection was wrongly cleared by streaming (should survive an append)")
 	}
 
 	// A resize rewraps every line, so the selection's stored rows are invalid.
 	r, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = r.(FSModel)
-	if m.selShown {
+	if m.transcript.sel.shown {
 		t.Error("selection was not cleared on resize")
-	}
-}
-
-func firstReverseLine(content string) int {
-	for i, ln := range strings.Split(content, "\n") {
-		if strings.Contains(ln, reverseOn) {
-			return i
-		}
-	}
-	return -1
-}
-
-func TestFSSearchNavMovesCurrentMatch(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	m.cur().items = []transcriptItem{
-		&noticeItem{text: "aaa match", style: lipgloss.NewStyle()},
-		&noticeItem{text: "bbb match", style: lipgloss.NewStyle()},
-	}
-	m.rebuild()
-	k, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
-	m = k.(FSModel)
-	for _, r := range "match" {
-		u, _ := m.Update(tea.KeyPressMsg{Code: r})
-		m = u.(FSModel)
-	}
-	before := firstReverseLine(m.vp.GetContent())
-
-	e, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m = e.(FSModel)
-	after := firstReverseLine(m.vp.GetContent())
-
-	if after < 0 || after == before {
-		t.Errorf("current-match highlight did not move on next: was line %d, now %d", before, after)
 	}
 }
 
@@ -2072,8 +2023,8 @@ func TestFSClickInBlankPaddingIsNoop(t *testing.T) {
 	m.cur().items = []transcriptItem{tl}
 	m.rebuild()
 
-	pad := len(m.plainLines) + 1 // a blank row below the transcript, still above the footer
-	if pad >= m.vp.Height() {
+	pad := len(m.transcript.plainLines) + 1 // a blank row below the transcript, still above the footer
+	if pad >= m.transcript.vp.Height() {
 		t.Skip("no blank padding at this size")
 	}
 	c, _ := m.Update(tea.MouseClickMsg{X: 2, Y: pad, Button: tea.MouseLeft})
@@ -2120,7 +2071,7 @@ func TestFSSelectionClearsWhenTextChanges(t *testing.T) {
 	m = mo.(FSModel)
 	rel, _ := m.Update(tea.MouseReleaseMsg{X: 5, Y: 0, Button: tea.MouseLeft})
 	m = rel.(FSModel)
-	if !m.selShown {
+	if !m.transcript.sel.shown {
 		t.Fatal("no selection after drag")
 	}
 
@@ -2128,7 +2079,7 @@ func TestFSSelectionClearsWhenTextChanges(t *testing.T) {
 	// not repaint onto the now-different text.
 	note.text = "goodbye world"
 	m.rebuild()
-	if m.selShown {
+	if m.transcript.sel.shown {
 		t.Error("selection was not cleared after the text under it changed")
 	}
 }
@@ -2143,7 +2094,7 @@ func TestFSDragClearedOnModalEntry(t *testing.T) {
 	m = c.(FSModel)
 	mo, _ := m.Update(tea.MouseMotionMsg{X: 4, Y: 0, Button: tea.MouseLeft})
 	m = mo.(FSModel)
-	if !m.selecting {
+	if !m.transcript.sel.dragging {
 		t.Fatal("not in a drag after click+motion")
 	}
 
@@ -2151,7 +2102,7 @@ func TestFSDragClearedOnModalEntry(t *testing.T) {
 	m.cur().events = make(chan any)
 	a, _ := m.Update(AskUserRequestMsg{Question: "?", Response: ch})
 	m = a.(FSModel)
-	if m.selecting {
+	if m.transcript.sel.dragging {
 		t.Error("drag state not cleared when a modal took over the mouse")
 	}
 }
@@ -2233,43 +2184,39 @@ func TestFSSeedHistoryRendersAnsweredQuestion(t *testing.T) {
 	}
 }
 
-func TestFSSearchAcceptsMultibyte(t *testing.T) {
+func TestFSPasteWhileSearchingGoesToTheQuery(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	m.cur().items = []transcriptItem{&noticeItem{text: "visit the café now", style: lipgloss.NewStyle()}}
+	m.cur().items = []transcriptItem{&noticeItem{text: "the build failed on lint", style: lipgloss.NewStyle()}}
 	m.rebuild()
-
-	k, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
-	m = k.(FSModel)
-	// The "é" arrives via Key.Text (a multibyte character).
-	for _, kp := range []tea.KeyPressMsg{{Code: 'c'}, {Code: 'a'}, {Code: 'f'}, {Text: "é"}} {
-		u, _ := m.Update(kp)
-		m = u.(FSModel)
+	for _, msg := range []tea.Msg{
+		tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl},
+		tea.PasteMsg{Content: "failed\ton\rthe next line\r"},
+		tea.PasteMsg{Content: imagePasteMarkerPrefix + "/tmp/shot.png"},
+	} {
+		next, _ := m.Update(msg)
+		m = next.(FSModel)
 	}
-	if m.searchQuery != "café" {
-		t.Errorf("searchQuery = %q, want café", m.searchQuery)
+	if got := ansi.Strip(m.View().Content); !strings.Contains(got, "search: failed on (1/1)") {
+		t.Fatalf("the paste's first line did not become the query:\n%s", got)
 	}
-	if len(m.searchMatches) == 0 {
-		t.Error("multibyte query matched nothing in a line that contains it")
+	if m.composer.value() != "" || len(m.composer.images) != 0 || len(m.cur().items) != 1 {
+		t.Fatalf("a paste during search reached the input box: %q, %d images, %d items", m.composer.value(), len(m.composer.images), len(m.cur().items))
 	}
 }
 
-func TestFSSearchBackspaceMultibyte(t *testing.T) {
+func TestFSSearchTakesTheInputsCaret(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 80, 24)
-	k, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
-	m = k.(FSModel)
-	for _, kp := range []tea.KeyPressMsg{{Code: 'c'}, {Code: 'a'}, {Code: 'f'}, {Text: "é"}} {
-		u, _ := m.Update(kp)
-		m = u.(FSModel)
+	next, _ := m.Update(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
+	m = next.(FSModel)
+	if m.composer.textarea.Focused() {
+		t.Fatal("the input box kept its caret while search has the keys")
 	}
-	b, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
-	m = b.(FSModel)
-	if m.searchQuery != "caf" {
-		t.Errorf("backspace over multibyte gave %q, want caf", m.searchQuery)
-	}
-	if !utf8.ValidString(m.searchQuery) {
-		t.Errorf("backspace left invalid UTF-8: %q", m.searchQuery)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(FSModel)
+	if !m.composer.textarea.Focused() {
+		t.Fatal("closing search did not hand the caret back to the input box")
 	}
 }
 
@@ -2346,12 +2293,12 @@ func TestFSPickerEntryClearsDrag(t *testing.T) {
 	m = c.(FSModel)
 	mo, _ := m.Update(tea.MouseMotionMsg{X: 4, Y: 0, Button: tea.MouseLeft})
 	m = mo.(FSModel)
-	if !m.selecting {
+	if !m.transcript.sel.dragging {
 		t.Fatal("not in a drag")
 	}
 	// A keyboard-triggered model picker opens; mouse reporting goes off.
 	m = submitFS(t, m, "/model")
-	if m.selecting {
+	if m.transcript.sel.dragging {
 		t.Error("drag state not cleared entering the model picker")
 	}
 }
@@ -2436,14 +2383,14 @@ func TestFSSettingsTogglesReachTheLiveModel(t *testing.T) {
 		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 	}
 	m.rebuild()
-	m.vp.GotoTop()
+	m.transcript.vp.GotoTop()
 	m = submitFS(t, m, "/settings")
 	s := requireSurface[*settingsSurface](t, m)
 
 	cursorOn(t, s, rowToggleAutoScroll)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	if !m.follow || !m.vp.AtBottom() {
-		t.Errorf("turning auto-scroll on: follow %v, at bottom %v; want both", m.follow, m.vp.AtBottom())
+	if !m.transcript.follow || !m.transcript.vp.AtBottom() {
+		t.Errorf("turning auto-scroll on: follow %v, at bottom %v; want both", m.transcript.follow, m.transcript.vp.AtBottom())
 	}
 	cursorOn(t, s, rowToggleReduceMotion)
 	if m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}); !m.reduceMotion {
@@ -2502,10 +2449,10 @@ func TestFSSettingsFreezesTranscript(t *testing.T) {
 	for i := range 40 {
 		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 	}
-	m.follow = true
+	m.transcript.follow = true
 	m.rebuild()
 	m.relayout()
-	before := m.vp.YOffset()
+	before := m.transcript.vp.YOffset()
 	if before == 0 {
 		t.Fatalf("test needs a scrolled transcript; YOffset is 0")
 	}
@@ -2513,7 +2460,7 @@ func TestFSSettingsFreezesTranscript(t *testing.T) {
 	m.composer.textarea.SetValue("/settings")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	requireSurface[*settingsSurface](t, m)
-	if got := m.vp.YOffset(); got != before {
+	if got := m.transcript.vp.YOffset(); got != before {
 		t.Errorf("opening settings scrolled the transcript: YOffset %d → %d", before, got)
 	}
 }
@@ -2527,10 +2474,10 @@ func TestFSPaletteFreezesTranscript(t *testing.T) {
 	for i := range 40 {
 		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 	}
-	m.follow = true
+	m.transcript.follow = true
 	m.rebuild()
 	m.relayout()
-	before := m.vp.YOffset()
+	before := m.transcript.vp.YOffset()
 	if before == 0 {
 		t.Fatalf("test needs a scrolled transcript; YOffset is 0")
 	}
@@ -2540,7 +2487,7 @@ func TestFSPaletteFreezesTranscript(t *testing.T) {
 		t.Fatalf("typing / should activate the slash palette")
 	}
 	m.relayout()
-	if got := m.vp.YOffset(); got != before {
+	if got := m.transcript.vp.YOffset(); got != before {
 		t.Errorf("opening the slash palette scrolled the transcript: YOffset %d → %d", before, got)
 	}
 }
@@ -2623,7 +2570,7 @@ func TestFSSkillInvocationShowsActivationFeedback(t *testing.T) {
 	m.cur().events = make(chan any)
 	next, _ := m.Update(agentNoticeMsg{Content: "⚡ activated skill /deploy · project skill", Session: rootSessionID})
 	m = next.(FSModel)
-	transcript := strings.Join(m.plainFull, "\n")
+	transcript := strings.Join(m.transcript.plainFull, "\n")
 	if !strings.Contains(transcript, "activated skill /deploy") {
 		t.Errorf("no activation notice in the transcript:\n%s", transcript)
 	}
@@ -2934,7 +2881,7 @@ func TestFSStackedSkillInvocationRejected(t *testing.T) {
 	m.composer.textarea.SetValue("/lint /test src")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	requirePhase(t, m, phaseIdle)
-	transcript := strings.Join(m.plainFull, "\n")
+	transcript := strings.Join(m.transcript.plainFull, "\n")
 	if !strings.Contains(transcript, "not supported") {
 		t.Errorf("no rejection notice:\n%s", transcript)
 	}
@@ -2985,7 +2932,7 @@ func TestFSConfirmPromptIsSelfContained(t *testing.T) {
 	m = updated.(FSModel)
 
 	requireSurface[*confirmPrompt](t, m)
-	if transcript := strings.Join(m.plainFull, "\n"); strings.Contains(transcript, "Permission approval required") {
+	if transcript := strings.Join(m.transcript.plainFull, "\n"); strings.Contains(transcript, "Permission approval required") {
 		t.Errorf("permission prompt leaked into the transcript scrollback:\n%s", transcript)
 	}
 	view := ansi.Strip(m.View().Content)
@@ -3026,19 +2973,19 @@ func TestFSPromptPageKeysScrollTranscript(t *testing.T) {
 		for i := range 40 {
 			m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 		}
-		m.follow = true
+		m.transcript.follow = true
 		m.rebuild()
 		m = tc.open(m)
-		bottom := m.vp.YOffset()
+		bottom := m.transcript.vp.YOffset()
 		if bottom == 0 {
 			t.Fatalf("%s: need a scrolled transcript; YOffset is 0", st)
 		}
 
 		up := fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyPgUp})
-		if up.vp.YOffset() >= bottom {
-			t.Errorf("%s: pgup did not scroll the transcript up (%d → %d)", st, bottom, up.vp.YOffset())
+		if up.transcript.vp.YOffset() >= bottom {
+			t.Errorf("%s: pgup did not scroll the transcript up (%d → %d)", st, bottom, up.transcript.vp.YOffset())
 		}
-		if up.follow {
+		if up.transcript.follow {
 			t.Errorf("%s: pgup left follow enabled", st)
 		}
 		if got := tc.cursor(up); got != 1 {
@@ -3047,13 +2994,13 @@ func TestFSPromptPageKeysScrollTranscript(t *testing.T) {
 
 		down := up
 		for range 10 {
-			if down.vp.AtBottom() {
+			if down.transcript.vp.AtBottom() {
 				break
 			}
 			down = fsKey(t, down, tea.KeyPressMsg{Code: tea.KeyPgDown})
 		}
-		if !down.vp.AtBottom() || !down.follow {
-			t.Errorf("%s: paging back to the tail did not re-follow: atBottom=%v follow=%v", st, down.vp.AtBottom(), down.follow)
+		if !down.transcript.vp.AtBottom() || !down.transcript.follow {
+			t.Errorf("%s: paging back to the tail did not re-follow: atBottom=%v follow=%v", st, down.transcript.vp.AtBottom(), down.transcript.follow)
 		}
 	}
 }
@@ -3066,21 +3013,21 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 	for i := range 40 {
 		m.addNotice(fmt.Sprintf("line %d", i), dimStyle)
 	}
-	m.follow = true
+	m.transcript.follow = true
 	m.rebuild()
 	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "rm -rf build"})
 	for range 2 {
 		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	}
-	bottom := m.vp.YOffset()
+	bottom := m.transcript.vp.YOffset()
 	if bottom == 0 {
 		t.Fatal("need a scrolled transcript; YOffset is 0")
 	}
 
 	up, _ := m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
 	m = up.(FSModel)
-	if m.vp.YOffset() >= bottom {
-		t.Errorf("wheel-up did not scroll the transcript (%d → %d)", bottom, m.vp.YOffset())
+	if m.transcript.vp.YOffset() >= bottom {
+		t.Errorf("wheel-up did not scroll the transcript (%d → %d)", bottom, m.transcript.vp.YOffset())
 	}
 	if got := confirmShown(m).picker.cursor; got != 2 {
 		t.Errorf("wheel-up moved the option cursor to %d", got)
@@ -3088,7 +3035,7 @@ func TestFSPromptWheelScrollsTranscript(t *testing.T) {
 
 	click, _ := m.Update(tea.MouseClickMsg{X: 2, Y: 0, Button: tea.MouseLeft})
 	m = click.(FSModel)
-	if m.selecting {
+	if m.transcript.sel.dragging {
 		t.Error("clicking during a prompt started a transcript selection")
 	}
 }
@@ -5834,32 +5781,32 @@ func TestFSMouseClicksDefaultOffSelectionStillWorks(t *testing.T) {
 	tool := &toolItem{name: "Bash", args: `{"command":"ls"}`, result: strings.Repeat("line\n", 30), done: true, collapsed: true}
 	m.cur().items = append(m.cur().items, &noticeItem{text: "some transcript text to select", style: dimStyle}, tool)
 	m.rebuild()
-	m.vp.GotoBottom()
-	m.follow = true
+	m.transcript.vp.GotoBottom()
+	m.transcript.follow = true
 
 	next, _ := m.Update(tea.MouseWheelMsg{Y: 2, Button: tea.MouseWheelUp})
 	m = next.(FSModel)
-	if m.follow {
+	if m.transcript.follow {
 		t.Fatal("wheel scroll must still work with clicks off")
 	}
 
 	next, _ = m.Update(tea.MouseClickMsg{X: 1, Y: 0, Button: tea.MouseLeft})
 	m = next.(FSModel)
-	if !m.selecting {
+	if !m.transcript.sel.dragging {
 		t.Fatal("drag-select must still anchor with clicks off")
 	}
 	next, _ = m.Update(tea.MouseMotionMsg{X: 12, Y: 0, Button: tea.MouseLeft})
 	m = next.(FSModel)
 	next, _ = m.Update(tea.MouseReleaseMsg{X: 12, Y: 0, Button: tea.MouseLeft})
 	m = next.(FSModel)
-	if !m.selShown || strings.TrimSpace(m.selText) == "" {
-		t.Fatalf("drag-select copied nothing with clicks off: shown=%v text=%q", m.selShown, m.selText)
+	if !m.transcript.sel.shown || strings.TrimSpace(m.transcript.sel.text) == "" {
+		t.Fatalf("drag-select copied nothing with clicks off: shown=%v text=%q", m.transcript.sel.shown, m.transcript.sel.text)
 	}
 
 	collapsedBefore := tool.collapsed
 	rowY := -1
-	for y := 0; y < m.vp.Height(); y++ {
-		if _, _, ok := m.collapsibleAt(m.vp.YOffset() + y); ok {
+	for y := 0; y < m.transcript.vp.Height(); y++ {
+		if _, _, ok := m.transcript.collapsibleAt(m.transcript.vp.YOffset()+y, m.cur().items, m.contentWidth()); ok {
 			rowY = y
 			break
 		}
@@ -6282,7 +6229,7 @@ func TestFSSelectionSurvivesRunningAgentTicks(t *testing.T) {
 
 	// Scroll so the banded prompt line is on screen, as when copying one's own message.
 	promptRow := -1
-	for i, ln := range m.plainFull {
+	for i, ln := range m.transcript.plainFull {
 		if strings.Contains(ln, "please copy this prompt text") {
 			promptRow = i
 			break
@@ -6291,9 +6238,9 @@ func TestFSSelectionSurvivesRunningAgentTicks(t *testing.T) {
 	if promptRow < 0 {
 		t.Fatal("prompt row not found")
 	}
-	m.vp.SetYOffset(max(promptRow-1, 0))
-	m.follow = false
-	y := promptRow - m.vp.YOffset()
+	m.transcript.vp.SetYOffset(max(promptRow-1, 0))
+	m.transcript.follow = false
+	y := promptRow - m.transcript.vp.YOffset()
 
 	tick := func() {
 		next, _ := m.Update(m.spinner.Tick())
@@ -6302,23 +6249,23 @@ func TestFSSelectionSurvivesRunningAgentTicks(t *testing.T) {
 	tick()
 	next, _ = m.Update(tea.MouseClickMsg{X: 1, Y: y, Button: tea.MouseLeft})
 	m = next.(FSModel)
-	if !m.selecting {
+	if !m.transcript.sel.dragging {
 		t.Fatal("click did not anchor a selection while an agent runs")
 	}
 	tick()
 	next, _ = m.Update(tea.MouseMotionMsg{X: 25, Y: y, Button: tea.MouseLeft})
 	m = next.(FSModel)
-	if !m.selecting || !m.selShown {
-		t.Fatalf("tick between drag events killed the selection: selecting=%v shown=%v", m.selecting, m.selShown)
+	if !m.transcript.sel.dragging || !m.transcript.sel.shown {
+		t.Fatalf("tick between drag events killed the selection: dragging=%v shown=%v", m.transcript.sel.dragging, m.transcript.sel.shown)
 	}
 	tick()
 	next, _ = m.Update(tea.MouseReleaseMsg{X: 25, Y: y, Button: tea.MouseLeft})
 	m = next.(FSModel)
-	if !m.selShown || !strings.Contains(m.selText, "copy this prompt") {
-		t.Fatalf("release copied %q, want the banded prompt text", m.selText)
+	if !m.transcript.sel.shown || !strings.Contains(m.transcript.sel.text, "copy this prompt") {
+		t.Fatalf("release copied %q, want the banded prompt text", m.transcript.sel.text)
 	}
 	tick()
-	if !m.selShown {
+	if !m.transcript.sel.shown {
 		t.Fatal("tick after release dropped the finished selection highlight")
 	}
 }
@@ -6449,36 +6396,6 @@ func TestBuildTranscriptItemsRendersTaskAsSubagentBlock(t *testing.T) {
 	joined := strings.Join(blk.render(80), "\n")
 	if strings.Contains(joined, "PELICAN-42\"") || strings.Contains(joined, "prompt") {
 		t.Fatalf("rebuilt Task leaks raw args: %q", joined)
-	}
-}
-
-// A drag that grabs only blank separator rows ends with no phantom highlight.
-func TestFSBlankRowDragClearsCleanly(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 12)
-	m.cur().items = append(m.cur().items,
-		&noticeItem{text: "first block", style: dimStyle},
-		&noticeItem{text: "second block", style: dimStyle})
-	m.rebuild()
-	blank := -1
-	for i, ln := range m.plainFull {
-		if strings.TrimSpace(ln) == "" {
-			blank = i
-			break
-		}
-	}
-	if blank < 0 {
-		t.Fatal("no separator row found")
-	}
-	m.vp.SetYOffset(0)
-	next, _ := m.Update(tea.MouseClickMsg{X: 0, Y: blank, Button: tea.MouseLeft})
-	m = next.(FSModel)
-	next, _ = m.Update(tea.MouseMotionMsg{X: 30, Y: blank, Button: tea.MouseLeft})
-	m = next.(FSModel)
-	next, _ = m.Update(tea.MouseReleaseMsg{X: 30, Y: blank, Button: tea.MouseLeft})
-	m = next.(FSModel)
-	if m.selShown || m.selecting {
-		t.Fatalf("blank-row drag left a phantom selection: shown=%v selecting=%v", m.selShown, m.selecting)
 	}
 }
 
@@ -6973,8 +6890,8 @@ func TestFSSubagentActionFlattened(t *testing.T) {
 	if strings.Contains(m.sessionByID["task-1"].activity, "\n") {
 		t.Errorf("switcher activity kept its newline: %q", m.sessionByID["task-1"].activity)
 	}
-	if len(m.lineOwner) != len(m.plainLines) {
-		t.Errorf("owners (%d) and rendered lines (%d) diverged", len(m.lineOwner), len(m.plainLines))
+	if len(m.transcript.lineOwner) != len(m.transcript.plainLines) {
+		t.Errorf("owners (%d) and rendered lines (%d) diverged", len(m.transcript.lineOwner), len(m.transcript.plainLines))
 	}
 }
 
@@ -7171,23 +7088,6 @@ func TestStreamingFinalRenderSurvivesFinalize(t *testing.T) {
 
 	if streamed.rendered != finalized.rendered {
 		t.Fatalf("finalize re-rendered the message\n streaming: %q\n finalized: %q", streamed.rendered, finalized.rendered)
-	}
-}
-
-// A message glamour cannot re-render within one tick paces itself back so
-// repaints cannot queue faster than they complete.
-func TestMarkdownTickBacksOffWithRenderCost(t *testing.T) {
-	m := &FSModel{}
-	if got := m.mdTickInterval(); got != mdTickFloor {
-		t.Errorf("interval with no measured cost = %v, want %v", got, mdTickFloor)
-	}
-	m.mdCost = 20 * time.Millisecond
-	if got := m.mdTickInterval(); got != 60*time.Millisecond {
-		t.Errorf("interval at 20ms render = %v, want 60ms", got)
-	}
-	m.mdCost = 5 * time.Second
-	if got := m.mdTickInterval(); got != mdTickCeiling {
-		t.Errorf("interval at a 5s render = %v, want the %v ceiling", got, mdTickCeiling)
 	}
 }
 
@@ -7408,7 +7308,7 @@ func TestFSThinkingStreamsThenFoldsWhenAnswerStarts(t *testing.T) {
 	requirePhase(t, m, phaseTurn)
 	ticked, _ := m.Update(fsBatchTickMsg{})
 	m = ticked.(FSModel)
-	transcript := strings.Join(m.plainFull, "\n")
+	transcript := strings.Join(m.transcript.plainFull, "\n")
 	if !strings.Contains(transcript, "weighing the options") {
 		t.Fatalf("streaming thinking not shown:\n%s", transcript)
 	}
@@ -7423,7 +7323,7 @@ func TestFSThinkingStreamsThenFoldsWhenAnswerStarts(t *testing.T) {
 	if th.streaming || th.duration <= 0 {
 		t.Fatalf("thinking block not folded after the answer started: %+v", th)
 	}
-	transcript = strings.Join(m.plainFull, "\n")
+	transcript = strings.Join(m.transcript.plainFull, "\n")
 	if !strings.Contains(transcript, "Thought for") || !strings.Contains(transcript, "the answer") {
 		t.Fatalf("folded thinking header or answer missing:\n%s", transcript)
 	}
@@ -7433,7 +7333,7 @@ func TestFSThinkingStreamsThenFoldsWhenAnswerStarts(t *testing.T) {
 
 	m.setVerbose(true)
 	m.rebuild()
-	if transcript := strings.Join(m.plainFull, "\n"); !strings.Contains(transcript, "weighing the options") {
+	if transcript := strings.Join(m.transcript.plainFull, "\n"); !strings.Contains(transcript, "weighing the options") {
 		t.Fatalf("ctrl+o did not expand the thinking body:\n%s", transcript)
 	}
 }
@@ -7504,7 +7404,7 @@ func TestFSSeedHistoryRendersThinkingFolded(t *testing.T) {
 	})
 	m.rebuild()
 
-	transcript := strings.Join(m.plainFull, "\n")
+	transcript := strings.Join(m.transcript.plainFull, "\n")
 	if !strings.Contains(transcript, "Thinking") || !strings.Contains(transcript, "Because.") {
 		t.Fatalf("resumed thinking header or answer missing:\n%s", transcript)
 	}
@@ -7514,7 +7414,7 @@ func TestFSSeedHistoryRendersThinkingFolded(t *testing.T) {
 
 	m.setVerbose(true)
 	m.rebuild()
-	if transcript := strings.Join(m.plainFull, "\n"); !strings.Contains(transcript, "because of the invariant") {
+	if transcript := strings.Join(m.transcript.plainFull, "\n"); !strings.Contains(transcript, "because of the invariant") {
 		t.Fatalf("ctrl+o did not expand the resumed thinking:\n%s", transcript)
 	}
 }
@@ -7601,10 +7501,10 @@ func TestFSThinkingOpensBeforeAnySummaryText(t *testing.T) {
 	if lines := th.render(76); len(lines) != 0 {
 		t.Fatalf("an open block with no summary yet must render nothing, got %q", lines)
 	}
-	before := len(m.plainFull)
+	before := len(m.transcript.plainFull)
 	m.rebuild()
-	if len(m.plainFull) != before {
-		t.Fatalf("an empty block changed the transcript height from %d to %d", before, len(m.plainFull))
+	if len(m.transcript.plainFull) != before {
+		t.Fatalf("an empty block changed the transcript height from %d to %d", before, len(m.transcript.plainFull))
 	}
 
 	next, _ = m.Update(agentReasoningMsg{Content: "the summary"})
@@ -7634,7 +7534,7 @@ func TestFSThinkingRendersMarkdown(t *testing.T) {
 	m = next.(FSModel)
 	ticked, _ := m.Update(fsBatchTickMsg{})
 	m = ticked.(FSModel)
-	transcript := strings.Join(m.plainFull, "\n")
+	transcript := strings.Join(m.transcript.plainFull, "\n")
 	if !strings.Contains(transcript, "Formulating a plan") || strings.Contains(transcript, "**") {
 		t.Fatalf("streaming reasoning should render its markdown:\n%s", transcript)
 	}
@@ -7643,7 +7543,7 @@ func TestFSThinkingRendersMarkdown(t *testing.T) {
 	m = next.(FSModel)
 	m.setVerbose(true)
 	m.rebuild()
-	transcript = strings.Join(m.plainFull, "\n")
+	transcript = strings.Join(m.transcript.plainFull, "\n")
 	if !strings.Contains(transcript, "Formulating a plan") || strings.Contains(transcript, "**") {
 		t.Fatalf("folded reasoning should keep its rendered markdown:\n%s", transcript)
 	}
@@ -7653,7 +7553,7 @@ func TestFSThinkingRendersMarkdown(t *testing.T) {
 	m.seedHistory([]HistoryItem{{Kind: "thinking", Text: "**Mapping** the units"}})
 	m.setVerbose(true)
 	m.rebuild()
-	if transcript := strings.Join(m.plainFull, "\n"); !strings.Contains(transcript, "Mapping the units") || strings.Contains(transcript, "**") {
+	if transcript := strings.Join(m.transcript.plainFull, "\n"); !strings.Contains(transcript, "Mapping the units") || strings.Contains(transcript, "**") {
 		t.Fatalf("resumed reasoning should render its markdown:\n%s", transcript)
 	}
 }

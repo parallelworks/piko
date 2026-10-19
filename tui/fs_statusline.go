@@ -143,7 +143,7 @@ func (m FSModel) statusLine() string {
 	case m.agent.ToolCallingMode() == "emulated":
 		rightParts = append(rightParts, "emulated tools")
 	}
-	if m.verbose {
+	if m.transcript.verbose {
 		rightParts = append(rightParts, "verbose")
 	}
 	// Only where no composer draws the goal row, keeping it visible while you approve a tool call.

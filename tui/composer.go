@@ -138,6 +138,8 @@ type composer struct {
 	pasteGen int
 	// pasteSendWaiting is set when Enter met a paste still uploading, so the upload's end says the message can go.
 	pasteSendWaiting bool
+
+	sel selection
 }
 
 // setFocus drops Focus's blink command: the composer's cursor never blinks.
@@ -160,6 +162,8 @@ func (c *composer) restoreLastSent(lastSent string) {
 
 func (c *composer) clearDraft() {
 	c.textarea.Reset()
+	// The selection goes with its text, or recalling that text would paint the old highlight again.
+	c.sel.clear()
 	c.shell = false
 	c.historyIdx = len(c.inputHistory)
 	c.historyDraft = ""
@@ -175,6 +179,7 @@ func (c composer) value() string {
 
 // setValue fills the input with a whole value, cursor at the end; a leading `!` means shell mode.
 func (c *composer) setValue(text string) {
+	c.sel.clear()
 	c.shell = false
 	c.setInputCursorAtEnd(text)
 	c.enterShellMode()
@@ -449,4 +454,64 @@ func (c *composer) insertEmojiSelection() {
 	c.emojiMatches = nil
 	c.emojiQuery = ""
 	c.emojiPicker.resetTop()
+}
+
+func (c *composer) pressSelection(at cell) { c.sel.press(at) }
+
+func (c *composer) dragSelection(at cell) { c.sel.drag(at) }
+
+func (c *composer) clearSelection() { c.sel.clear() }
+
+// releaseSelection ends a drag: a bare click places the caret, and a drag returns the text it copies.
+func (c *composer) releaseSelection() string {
+	c.sel.dragging = false
+	if c.sel.anchor == c.sel.cursor {
+		c.sel.shown = false
+		c.moveCaretTo(c.sel.cursor)
+		return ""
+	}
+	c.sel.shown = true
+	c.sel.text = selectionTextLines(c.contentLines(), c.sel.anchor, c.sel.cursor)
+	return c.sel.text
+}
+
+func (c composer) highlightSelection(body string) string {
+	a, b := orderCells(c.sel.anchor, c.sel.cursor)
+	// An edit since selecting makes the highlight stale; mid-drag its text is not set yet.
+	if !c.sel.dragging && selectionTextLines(c.contentLines(), a, b) != c.sel.text {
+		return body
+	}
+	rows := strings.Split(body, "\n")
+	paintSelection(rows, a, b, inputPromptWidth, func(row int) int {
+		return ansi.StringWidth(ansi.Strip(rows[row]))
+	})
+	return strings.Join(rows, "\n")
+}
+
+// moveCaretTo walks rows from the top: the textarea has no absolute row seek.
+func (c *composer) moveCaretTo(at cell) {
+	lines := c.contentLines()
+	if at.row < 0 || at.row >= len(lines) {
+		return
+	}
+	target := c.textarea.ScrollYOffset() + at.row
+	c.textarea.MoveToBegin()
+	for range target {
+		c.textarea.CursorDown()
+	}
+	info := c.textarea.LineInfo()
+	c.textarea.SetCursorColumn(info.StartColumn + len([]rune(sliceCols(lines[at.row], 0, at.col))))
+}
+
+// contentLines strips the prompt prefix and padding so selection columns hit typed text.
+func (c composer) contentLines() []string {
+	if strings.TrimSpace(c.textarea.Value()) == "" {
+		return nil
+	}
+	raw := strings.Split(c.textarea.View(), "\n")
+	out := make([]string, len(raw))
+	for i, ln := range raw {
+		out[i] = strings.TrimRight(sliceCols(ansi.Strip(ln), inputPromptWidth, -1), " ")
+	}
+	return out
 }
