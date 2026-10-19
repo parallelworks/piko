@@ -20,6 +20,7 @@ import {
   resultFailed,
   subagentDeliveryLine,
   taskCallFromArgs,
+  type ToolDecision,
 } from '@parallelworks/ui/ai'
 import { DateTime } from 'luxon'
 import type {
@@ -31,6 +32,7 @@ import type {
   PwCodeSessionStatus,
   PwCodeGoalProgress,
   PwCodeStreamEvent,
+  PwCodeToolDecision,
 } from './types'
 
 export interface TranscriptState {
@@ -227,6 +229,20 @@ export function approvalAnswerBody(
   }
 }
 
+/** A review still under way, or one the turn cut short, settled nothing. */
+export function toolDecision(d: PwCodeToolDecision): ToolDecision | null {
+  if (d.status === 'reviewing' || d.status === 'aborted') {
+    return null
+  }
+  return {
+    status: d.status,
+    by: d.by,
+    at: d.at,
+    ...(d.username ? { name: d.username } : {}),
+    ...(d.note ? { note: d.note } : {}),
+  }
+}
+
 /** Ids come from the item's position, so a refetch keeps message identity and
  *  React does not remount (and collapse) the whole transcript. */
 export function historyToMessages(
@@ -336,7 +352,18 @@ export function historyToMessages(
           pending.push({ kind: 'hidden' })
           return
         }
-        append({ kind: 'tool_call', id, name, args, status: 'running' }, index)
+        const decision = item.decision && toolDecision(item.decision)
+        append(
+          {
+            kind: 'tool_call',
+            id,
+            name,
+            args,
+            status: 'running',
+            ...(decision ? { decision } : {}),
+          },
+          index
+        )
         pending.push({ kind: 'tool' })
         return
       }
@@ -631,7 +658,7 @@ function applyPartEvent(
       }
       return applyPartDelta(parts, {
         type: 'tool_start',
-        id: String(ev.seq),
+        id: ev.callId || String(ev.seq),
         name: ev.name ?? '',
         args: ev.args ?? '',
         ...(ev.startLine !== undefined ? { startLine: ev.startLine } : {}),
@@ -693,6 +720,16 @@ function applyPartEvent(
           ? { kind: 'notice', text: INTERRUPTED_NOTICE }
           : { kind: 'error', text: ev.content ?? '' },
       ]
+    case 'decision': {
+      const decision = ev.decision && toolDecision(ev.decision)
+      return decision && ev.decision
+        ? applyPartDelta(parts, {
+            type: 'tool_decision',
+            id: ev.decision.callId,
+            decision,
+          })
+        : parts
+    }
     case 'approval_request':
       return ev.approval
         ? applyPartDelta(parts, {

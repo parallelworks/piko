@@ -18,11 +18,30 @@ export type PwCodeHistoryKind =
   | 'goal_view'
   | 'goal_progress'
 
+/** How a call that needed an answer was settled, as pw code records it. */
+export interface PwCodeToolDecision {
+  callId: string
+  by: 'user' | 'auto-reviewer'
+  username?: string
+  status:
+    | 'reviewing'
+    | 'approved'
+    | 'denied'
+    | 'timed_out'
+    | 'failed'
+    | 'aborted'
+  note?: string
+  rationale?: string
+  at: string
+}
+
 export interface PwCodeHistoryItem {
   kind: PwCodeHistoryKind
   text?: string
   toolName?: string
   toolArgs?: string
+  callId?: string
+  decision?: PwCodeToolDecision
   planBody?: string
   fromMain?: boolean
 }
@@ -88,6 +107,8 @@ export interface PwCodeStreamEvent {
   approval?: PwCodeApprovalRequest
   approvalId?: string
   args?: string
+  callId?: string
+  decision?: PwCodeToolDecision
   background?: boolean
   color?: string
   content?: string

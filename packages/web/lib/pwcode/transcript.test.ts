@@ -172,6 +172,36 @@ describe('historyToMessages', () => {
     ])
   })
 
+  it('shows who settled a recorded call', () => {
+    const at = '2026-10-19T12:00:00Z'
+    const messages = historyToMessages([
+      item('tool_call', {
+        toolName: 'Bash',
+        toolArgs: '{"command":"sbatch run.sh"}',
+        callId: 'c1',
+        decision: {
+          callId: 'c1',
+          by: 'user',
+          username: 'ana',
+          status: 'approved',
+          note: 'directory whitelisted for session',
+          at,
+        },
+      }),
+      item('tool_result', { text: 'Submitted batch job 42' }),
+    ])
+    expect(messages[0]?.parts?.[0]).toMatchObject({
+      kind: 'tool_call',
+      decision: {
+        status: 'approved',
+        by: 'user',
+        name: 'ana',
+        note: 'directory whitelisted for session',
+        at,
+      },
+    })
+  })
+
   it('closes open tool calls unless the turn is still live', () => {
     const history = [item('tool_call', { toolName: 'Bash', toolArgs: '{}' })]
     expect(historyToMessages(history)[0]?.parts?.[0]).toMatchObject({
@@ -292,6 +322,34 @@ describe('applyStreamEvent', () => {
       result: 'boom',
     })
     expect(read).toMatchObject({ id: '12', status: 'ok', result: 'text' })
+  })
+
+  it('puts a live decision on the call it names and skips one still under review', () => {
+    const decision = (status: 'reviewing' | 'denied') => ({
+      callId: 'c2',
+      by: 'auto-reviewer' as const,
+      status,
+      at: '2026-10-19T12:00:00Z',
+    })
+    let state = empty
+    for (const e of [
+      ev(11, 'tool_start', { name: 'Bash', args: '{}', callId: 'c1' }),
+      ev(12, 'tool_start', { name: 'Bash', args: '{}', callId: 'c2' }),
+      ev(13, 'decision', { decision: decision('reviewing') }),
+    ]) {
+      state = applyStreamEvent(state, e).state
+    }
+    expect(toolCalls(state).some(p => 'decision' in p)).toBe(false)
+    state = applyStreamEvent(
+      state,
+      ev(14, 'decision', { decision: decision('denied') })
+    ).state
+    const [first, second] = toolCalls(state)
+    expect(first).not.toHaveProperty('decision')
+    expect(second).toMatchObject({
+      id: 'c2',
+      decision: { status: 'denied', by: 'auto-reviewer' },
+    })
   })
 
   it('moves the streaming message into history on done', () => {
