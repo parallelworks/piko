@@ -1712,7 +1712,7 @@ func interruptedAssistantContent(result StreamResult) string {
 type turnEmitter struct {
 	onChunk     func(string)
 	onReasoning func(string)
-	onToolStart func(name, args string)
+	onToolStart func(name, args, callID string)
 	onToolEnd   func(name, args, result string, isError bool)
 	// onProgress fires for every stream event, including ones that render
 	// nothing. Only a delegated turn's stall watchdog uses it.
@@ -2291,7 +2291,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 	for i, tc := range calls {
 		if tc.Function.Name == "Task" {
 			if taskToolEmit && emit.onToolStart != nil {
-				emit.onToolStart(tc.Function.Name, tc.Function.Arguments)
+				emit.onToolStart(tc.Function.Name, tc.Function.Arguments, toolUseID(tc))
 			}
 			if skipped, skip := a.skipCall(stop); skip {
 				outcomes[i] = skipped
@@ -2312,7 +2312,7 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 			continue
 		}
 		if emit.onToolStart != nil {
-			emit.onToolStart(tc.Function.Name, tc.Function.Arguments)
+			emit.onToolStart(tc.Function.Name, tc.Function.Arguments, toolUseID(tc))
 		}
 		if skipped, skip := a.skipCall(stop); skip {
 			outcomes[i] = skipped
@@ -2615,13 +2615,20 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	return summary, true, nil
 }
 
+func (a *Agent) toolStartWithoutCall() func(name, args, callID string) {
+	if a.onToolStart == nil {
+		return nil
+	}
+	return func(name, args, _ string) { a.onToolStart(name, args) }
+}
+
 func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...ImageAttachment) (string, error) {
 	return a.runTurn(ctx, userPrompt, turnEmitter{
 		onChunk:     a.onContent,
 		onReasoning: a.onReasoning,
 		onNotice:    a.onNotice,
 		onRetract:   a.onRetract,
-		onToolStart: a.onToolStart,
+		onToolStart: a.toolStartWithoutCall(),
 		onToolEnd:   a.onToolEnd,
 		onProgress:  a.onStreamProgress,
 	}, images)
@@ -3904,6 +3911,7 @@ type AgentStreamEvent struct {
 	Interim    bool   // a subagent_delivered event carries a mid-task message, not a completion
 	NoteID     string // on user_note and subagent_user_note: the id Steer gave the message
 	StartLine  int    // 1-based file line an EditFile hunk begins at; 0 = unknown
+	CallID     string // on tool_start: the tool call's id
 	Blocked    string // on "done": the reason a UserPromptSubmit/Expansion hook rejected the prompt
 	// Interrupted marks the "error" ending a turn whose context was cancelled.
 	Interrupted bool
@@ -4272,11 +4280,11 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 			onWarning: func(warning string) {
 				send(AgentStreamEvent{Type: "warning", Content: warning})
 			},
-			onToolStart: func(name, args string) {
+			onToolStart: func(name, args, callID string) {
 				// Resolved here, not in the TUI: the event only has to reach a buffered
 				// channel, which this turn's own write outruns, and a deletion's hunk can
 				// only be found while the file is still pre-edit.
-				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args, StartLine: serverapi.DiffStartLine(a.workspace, name, args)})
+				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args, CallID: callID, StartLine: serverapi.DiffStartLine(a.workspace, name, args)})
 			},
 			onToolEnd: func(name, _, result string, isError bool) {
 				send(AgentStreamEvent{Type: "tool_end", Name: name, Result: result, IsError: isError})
@@ -4431,6 +4439,8 @@ type ConfirmResult struct {
 	AllowDir    bool // true = whitelist this directory for the session
 	AllowRules  []string
 	DenyMessage string
+	// AnsweredBy is the remote user who answered; empty when the session's owner did.
+	AnsweredBy string
 }
 
 // confirmRequestMsg asks the daemon to approve a command; a subagent's names itself in Session, Agent and Mode.
@@ -4442,6 +4452,7 @@ type confirmRequestMsg struct {
 	Session string
 	Agent   string
 	Mode    string
+	CallId  string
 	Done    <-chan struct{}
 }
 
@@ -4450,7 +4461,7 @@ func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx c
 	return func(callCtx context.Context, tool, command, reason string) (bool, string) {
 		resp := make(chan ConfirmResult, 1)
 		select {
-		case events <- confirmRequestMsg{Tool: tool, Command: command, Reason: reason, Result: resp}:
+		case events <- confirmRequestMsg{Tool: tool, Command: command, Reason: reason, CallId: toolCallID(callCtx), Result: resp}:
 		case <-ctx.Done():
 			return false, "interrupted by user"
 		}
@@ -4890,7 +4901,7 @@ func messagesToHistory(messages []parallelworks.ChatMessage, decisions map[strin
 				items = append(items, serverapi.HistoryItem{Kind: "assistant", Text: text})
 			}
 			for _, tc := range msg.ToolCalls {
-				item := serverapi.HistoryItem{Kind: "tool_call", ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments}
+				item := serverapi.HistoryItem{Kind: "tool_call", ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments, CallId: toolUseID(tc)}
 				if dec, ok := decisions[toolUseID(tc)]; ok {
 					item.Decision = &dec
 				}

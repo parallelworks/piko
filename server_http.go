@@ -527,6 +527,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		}
 		// AllowDir and AllowRules outlive this approval; a remote answer keeps the one-shot
 		// allow but neither, as the engine withholds the saved allowlist from remote turns.
+		input.Body.AnsweredBy = input.RemoteUser
 		if input.RemoteUser != "" {
 			input.Body.AllowDir = false
 			input.Body.AllowRules = nil

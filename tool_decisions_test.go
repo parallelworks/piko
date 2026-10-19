@@ -5,6 +5,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 // A delegated task's turn has no stream, so its reviews reach the windows through the main session.
@@ -37,5 +38,30 @@ func TestACutShortReviewIsNotRecorded(t *testing.T) {
 	agent.recordDecision(withToolCall(t.Context(), "call_1"), serverapi.ToolDecision{By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionAborted})
 	if got := agent.decisions.snapshot(); len(got) != 0 {
 		t.Errorf("nothing was decided, so nothing is kept: %+v", got)
+	}
+}
+
+func TestADecisionNamesWhoAnswered(t *testing.T) {
+	agent := NewAgent(AgentConfig{Model: "test-model", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
+	agent.username = "owner"
+	agent.recordDecision(withToolCall(t.Context(), "call_1"), personDecision("go test ./...", ConfirmResult{Allowed: true}, false))
+	agent.recordDecision(withToolCall(t.Context(), "call_2"), personDecision("go test ./...", ConfirmResult{Allowed: true, AnsweredBy: "ana"}, false))
+	got := agent.decisions.snapshot()
+	if got["call_1"].Username != "owner" {
+		t.Errorf("an answer from the session's own machine names its owner, got %q", got["call_1"].Username)
+	}
+	if got["call_2"].Username != "ana" {
+		t.Errorf("a remote answer names who gave it, got %q", got["call_2"].Username)
+	}
+}
+
+func TestHistoryToolCallsCarryTheirId(t *testing.T) {
+	msgs := []parallelworks.ChatMessage{{
+		Role:      "assistant",
+		ToolCalls: []parallelworks.ToolCall{{ID: new("call_1"), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: `{}`}}},
+	}}
+	items := messagesToHistory(msgs, nil)
+	if len(items) != 1 || items[0].CallId != "call_1" {
+		t.Errorf("a tool_call names its call, got %+v", items)
 	}
 }

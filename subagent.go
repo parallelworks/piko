@@ -1476,6 +1476,7 @@ func (a *Agent) subagentConfirmFunc(childCtx context.Context, req SubagentReques
 			Agent:   req.Description,
 			Session: req.ID,
 			Mode:    child.PermissionModeString(),
+			CallId:  toolCallID(ctx),
 			Result:  resp,
 			Done:    childCtx.Done(),
 		})

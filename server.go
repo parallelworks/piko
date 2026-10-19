@@ -1772,7 +1772,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Result: m.Result, IsError: m.IsError, Iters: m.Iters, Id: m.ID,
 			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
 			Interim: m.Interim, StartLine: m.StartLine, TurnId: turnId,
-			Interrupted: m.Interrupted, NoteId: m.NoteID, Decision: m.Decision,
+			Interrupted: m.Interrupted, NoteId: m.NoteID, Decision: m.Decision, CallId: m.CallID,
 		}
 		// The done event carries the turn's outcome summary so one-shot clients
 		// and status lines need no follow-up request to price the turn.
@@ -2041,6 +2041,7 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 		Reason:     m.Reason,
 		Agent:      m.Agent,
 		SubagentId: m.Session,
+		CallId:     m.CallId,
 		Mode:       mode,
 	}, m.Done)
 	if !ok {
@@ -2051,7 +2052,7 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 }
 
 func confirmResult(answer serverapi.ApprovalAnswer) ConfirmResult {
-	return ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage}
+	return ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage, AnsweredBy: answer.AnsweredBy}
 }
 
 // requestApproval broadcasts an approval envelope and blocks for the first

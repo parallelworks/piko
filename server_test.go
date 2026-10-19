@@ -320,6 +320,44 @@ func TestRemoteApprovalAnswerKeepsNoStandingGrant(t *testing.T) {
 	}
 }
 
+func TestRemoteConfirmNamesItsCallAndWhoAnswered(t *testing.T) {
+	s, srv := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: permissions.DefaultRemoteCeiling.String(), RemoteControl: new(true)}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result := make(chan ConfirmResult, 1)
+	go ls.bridgeConfirm(confirmRequestMsg{Tool: "Bash", Command: "go test ./...", Reason: permissions.ShellConfirmReason, CallId: "call_7", Result: result})
+	var pending []serverapi.ApprovalRequest
+	testwait.Within(t, 5*time.Second, "an approval to be pending", func() bool {
+		pending = ls.pendingApprovals()
+		return len(pending) > 0
+	})
+	if pending[0].CallId != "call_7" {
+		t.Fatalf("the approval names the tool call it guards, got %q", pending[0].CallId)
+	}
+
+	body, _ := json.Marshal(serverapi.ApprovalAnswer{Allowed: true})
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("%s/v1/sessions/%s/approvals/%s", srv.URL, ls.id, pending[0].Id), bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-PW-User", "ana")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		t.Fatalf("answer approval: %d", resp.StatusCode)
+	}
+	if r := <-result; !r.Allowed || r.AnsweredBy != "ana" {
+		t.Fatalf("the answer carries who gave it, got %+v", r)
+	}
+}
+
 func TestServerEventsWSReplayAndLive(t *testing.T) {
 	s, srv := newTestServer(t)
 	seedSession(t, "20240101-000000-eeee", "watch me")

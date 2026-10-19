@@ -1824,7 +1824,7 @@ func TestChildTaskCallsEmitToolEvents(t *testing.T) {
 
 	call := parallelworks.ToolCall{ID: new("call-1"), Function: parallelworks.FunctionCall{Name: "Task", Arguments: "{}"}}
 	var started []string
-	emit := turnEmitter{onToolStart: func(name, _ string) { started = append(started, name) }}
+	emit := turnEmitter{onToolStart: func(name, _, _ string) { started = append(started, name) }}
 
 	child.dispatchToolCalls(t.Context(), []parallelworks.ToolCall{call}, emit)
 	if len(started) != 1 {

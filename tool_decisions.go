@@ -62,7 +62,7 @@ func (a *Agent) recordDecision(ctx context.Context, dec serverapi.ToolDecision) 
 	dec.At = time.Now()
 	// The tool call keeps the whole input; a prompt's preview of a write or a heredoc needn't be stored twice.
 	dec.Action = textutil.Clip(dec.Action, decisionActionRunes)
-	if dec.By == serverapi.DecisionByUser {
+	if dec.By == serverapi.DecisionByUser && dec.Username == "" {
 		dec.Username = a.Username()
 	}
 	if dec.Status != serverapi.DecisionReviewing && dec.Status != serverapi.DecisionAborted {
@@ -89,7 +89,7 @@ func (a *Agent) restoreDecisions(session *Session) {
 
 // personDecision is a person's answer to a confirmation prompt; rulesSaved is whether the rules it carried were.
 func personDecision(command string, r ConfirmResult, rulesSaved bool) serverapi.ToolDecision {
-	dec := serverapi.ToolDecision{By: serverapi.DecisionByUser, Status: serverapi.DecisionDenied, Action: command}
+	dec := serverapi.ToolDecision{By: serverapi.DecisionByUser, Username: r.AnsweredBy, Status: serverapi.DecisionDenied, Action: command}
 	if r.Allowed {
 		dec.Status = serverapi.DecisionApproved
 		switch {

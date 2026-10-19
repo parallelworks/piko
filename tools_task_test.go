@@ -106,9 +106,9 @@ func TestDispatchParallelTaskCalls(t *testing.T) {
 func TestDispatchSequentialNonTask(t *testing.T) {
 	a := dispatchTestAgent(t, ToolRegistryConfig{ExtraTools: []ToolImpl{echoTool{}}})
 
-	var starts, ends []string
+	var starts, startIDs, ends []string
 	emit := turnEmitter{
-		onToolStart: func(name, _ string) { starts = append(starts, name) },
+		onToolStart: func(name, _, callID string) { starts, startIDs = append(starts, name), append(startIDs, callID) },
 		onToolEnd:   func(name, _, _ string, _ bool) { ends = append(ends, name) },
 	}
 	calls := []parallelworks.ToolCall{
@@ -119,6 +119,9 @@ func TestDispatchSequentialNonTask(t *testing.T) {
 
 	if len(starts) != 1 || starts[0] != "Echo" {
 		t.Errorf("onToolStart calls = %v, want [Echo]", starts)
+	}
+	if len(startIDs) != 1 || startIDs[0] != "call_e" {
+		t.Errorf("onToolStart call ids = %v, want [call_e]", startIDs)
 	}
 	if len(ends) != 1 || ends[0] != "Echo" {
 		t.Errorf("onToolEnd calls = %v, want [Echo]", ends)
@@ -228,7 +231,7 @@ func TestDispatchTaskEmitsToolEventsInOneShot(t *testing.T) {
 
 	var starts, ends []string
 	emit := turnEmitter{
-		onToolStart: func(name, _ string) { starts = append(starts, name) },
+		onToolStart: func(name, _, _ string) { starts = append(starts, name) },
 		onToolEnd:   func(name, _, _ string, _ bool) { ends = append(ends, name) },
 	}
 	calls := []parallelworks.ToolCall{
