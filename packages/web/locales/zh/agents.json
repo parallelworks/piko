@@ -9,8 +9,6 @@
     "open": "打开侧边栏",
     "close": "关闭侧边栏",
     "untitled": "未命名",
-    "rename": "重命名",
-    "delete": "删除",
     "deleteTitle": "删除会话",
     "deleteBody": "“{name}”及其记录将从 {machine} 中删除。此操作无法撤销。",
     "deleteAction": "删除",

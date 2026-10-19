@@ -9,8 +9,6 @@
     "open": "Open sidebar",
     "close": "Close sidebar",
     "untitled": "Untitled",
-    "rename": "Rename",
-    "delete": "Delete",
     "deleteTitle": "Delete session",
     "deleteBody": "“{name}” and its transcript will be removed from {machine}. This cannot be undone.",
     "deleteAction": "Delete",

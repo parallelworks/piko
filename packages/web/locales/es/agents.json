@@ -9,8 +9,6 @@
     "open": "Abrir barra lateral",
     "close": "Cerrar barra lateral",
     "untitled": "Sin título",
-    "rename": "Renombrar",
-    "delete": "Eliminar",
     "deleteTitle": "Eliminar sesión",
     "deleteBody": "“{name}” y su transcripción se eliminarán de {machine}. Esto no se puede deshacer.",
     "deleteAction": "Eliminar",

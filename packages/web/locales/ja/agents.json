@@ -9,8 +9,6 @@
     "open": "サイドバーを開く",
     "close": "サイドバーを閉じる",
     "untitled": "無題",
-    "rename": "名前を変更",
-    "delete": "削除",
     "deleteTitle": "セッションを削除",
     "deleteBody": "「{name}」とその記録が {machine} から削除されます。この操作は取り消せません。",
     "deleteAction": "削除",
