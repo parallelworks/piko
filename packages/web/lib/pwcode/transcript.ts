@@ -240,6 +240,7 @@ export function toolDecision(d: PwCodeToolDecision): ToolDecision | null {
     at: d.at,
     ...(d.username ? { name: d.username } : {}),
     ...(d.note ? { note: d.note } : {}),
+    ...(d.rationale ? { reason: d.rationale } : {}),
   }
 }
 

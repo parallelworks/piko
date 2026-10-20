@@ -202,6 +202,25 @@ describe('historyToMessages', () => {
     })
   })
 
+  it("carries the auto-reviewer's rationale as the reason", () => {
+    const [message] = historyToMessages([
+      item('tool_call', {
+        toolName: 'Bash',
+        toolArgs: '{"command":"scancel --user=ana"}',
+        decision: {
+          callId: 'c1',
+          by: 'auto-reviewer',
+          status: 'denied',
+          rationale: 'Cancels every job the user owns.',
+          at: '2026-10-19T12:00:00Z',
+        },
+      }),
+    ])
+    expect(message?.parts?.[0]).toMatchObject({
+      decision: { reason: 'Cancels every job the user owns.' },
+    })
+  })
+
   it('closes open tool calls unless the turn is still live', () => {
     const history = [item('tool_call', { toolName: 'Bash', toolArgs: '{}' })]
     expect(historyToMessages(history)[0]?.parts?.[0]).toMatchObject({
