@@ -28,6 +28,8 @@ var errGoalCheckStalled = fmt.Errorf("no answer from the model for %s", goalChec
 
 func (ls *liveSession) armGoalCheck() {
 	if !ls.agent.GoalStatus().Active {
+		// A goal the turn paused must not stay listed as working behind a check waiting out a usage limit.
+		ls.abandonGoalCheck()
 		return
 	}
 	ls.scheduleGoalCheck()
@@ -44,6 +46,10 @@ func (ls *liveSession) scheduleGoalCheck() {
 	}
 	ls.goalGen++
 	gen := ls.goalGen
+	if !ls.goalPending {
+		ls.goalPending = true
+		ls.notifyList()
+	}
 	ls.mu.Unlock()
 	time.AfterFunc(goalCheckDebounce, func() { ls.runGoalCheck(gen) })
 }
@@ -51,8 +57,22 @@ func (ls *liveSession) scheduleGoalCheck() {
 // abandonGoalCheck strands a check in flight without arming another.
 func (ls *liveSession) abandonGoalCheck() {
 	ls.mu.Lock()
+	defer ls.mu.Unlock()
 	ls.goalGen++
-	ls.mu.Unlock()
+	if ls.goalPending {
+		ls.goalPending = false
+		ls.notifyList()
+	}
+}
+
+// endGoalCheck records that this check ended the loop, unless a newer one owns it.
+func (ls *liveSession) endGoalCheck(gen int64) {
+	ls.mu.Lock()
+	defer ls.mu.Unlock()
+	if gen == ls.goalGen && ls.goalPending {
+		ls.goalPending = false
+		ls.notifyList()
+	}
 }
 
 // runGoalCheck evaluates outside the session lock, the check being a model call;
@@ -63,6 +83,7 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 	// Active as well as armed: nothing has judged the goal yet, so a check on one
 	// already stopped has nothing to report.
 	if !ls.goalCheckArmed(gen) || !ls.agent.GoalStatus().Active {
+		ls.endGoalCheck(gen)
 		return
 	}
 	if ls.goalBusy() {
@@ -95,6 +116,7 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		if ls.goalCheckArmed(gen) {
 			progress.Err = err.Error()
 		}
+		ls.endGoalCheck(gen)
 		ls.emitGoal(progress)
 		return
 	}
@@ -111,6 +133,7 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 		progress.Outcome = serverapi.GoalOutcomeAchieved
 		elapsed, _, in, out := ls.agent.goalRun()
 		progress.ElapsedMs, progress.Tokens = elapsed.Milliseconds(), in+out
+		ls.endGoalCheck(gen)
 		ls.emitGoal(progress)
 	case !ls.goalCheckArmed(gen):
 		// Stranded: the goal was replaced, or a turn started under this check and
@@ -119,6 +142,7 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 	case verdict.ContinuePrompt == "":
 		// Cleared or paused while the check ran; the loop is over, not advanced.
 		progress.Outcome = serverapi.GoalOutcomeStopped
+		ls.endGoalCheck(gen)
 		ls.emitGoal(progress)
 	default:
 		ls.emitGoal(progress)
@@ -140,7 +164,11 @@ func (ls *liveSession) runGoalCheck(gen int64) {
 func (ls *liveSession) awaitGoalSlot(gen int64, prompt string) {
 	time.AfterFunc(goalCheckDebounce, func() {
 		defer ls.guardSession("the goal check")
-		if !ls.goalCheckArmed(gen) || !ls.agent.GoalStatus().Active || ls.startGoalTurn(gen, prompt) {
+		if !ls.agent.GoalStatus().Active {
+			ls.endGoalCheck(gen)
+			return
+		}
+		if !ls.goalCheckArmed(gen) || ls.startGoalTurn(gen, prompt) {
 			return
 		}
 		ls.awaitGoalSlot(gen, prompt)
@@ -223,6 +251,7 @@ func (ls *liveSession) startGoalTurn(gen int64, prompt string) bool {
 		return false
 	}
 	ls.lastActive = time.Now()
+	ls.goalPending = false
 	ls.startTurnLocked(turnPrompt{
 		resolve: func(context.Context) string { return prompt },
 		remote:  ls.agent.goalRemote(),

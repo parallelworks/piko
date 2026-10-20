@@ -320,6 +320,19 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
+	// Outside the remote ceiling like interrupt. Unlike interrupt, nothing relays
+	// it for a turn that ended normally, so it can pause the goal too.
+	huma.Post(api, "/v1/sessions/{id}/stop", func(ctx context.Context, input *clearInput) (*struct{}, error) {
+		ls := s.get(input.Id)
+		if ls == nil {
+			return nil, problem.Status(http.StatusNotFound, "session is not live")
+		}
+		if err := ls.stop(input.RemoteUser != ""); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		return &struct{}{}, nil
+	})
+
 	// Outside the remote ceiling like interrupt: withdrawing a message only ever
 	// keeps work from starting.
 	huma.Delete(api, "/v1/sessions/{id}/queued/{turnId}", func(ctx context.Context, input *queuedTurnPath) (*struct{}, error) {

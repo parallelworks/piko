@@ -999,7 +999,7 @@ func sessionInfoFromWire(s serverapi.Session, current string) tui.SessionInfo {
 
 // StopSession ignores a session that is not loaded: there is nothing to stop.
 func (r *ClientRunner) StopSession(id string) error {
-	if err := r.conn.interrupt(r.ctx, id, "", false); err != nil && !daemonErrStatus(err, http.StatusNotFound) {
+	if err := r.conn.stop(r.ctx, id); err != nil && !daemonErrStatus(err, http.StatusNotFound) {
 		return err
 	}
 	return nil

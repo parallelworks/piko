@@ -47,7 +47,7 @@ func (ls *liveSession) claimEvictable() bool {
 }
 
 func (ls *liveSession) claimEvictableLocked() bool {
-	if ls.closed || ls.turnActive || len(ls.watchers) > 0 || len(ls.queued) > 0 {
+	if ls.closed || ls.turnActive || ls.goalPending || len(ls.watchers) > 0 || len(ls.queued) > 0 {
 		return false
 	}
 	for _, p := range ls.approvals {

@@ -322,6 +322,8 @@ type liveSession struct {
 	// goalGen invalidates earlier pending goal checks so a cleared, replaced, or
 	// paused goal cannot have the check it armed start a turn for it.
 	goalGen int64
+	// goalPending marks a goal between turns: from arming a check until it starts a turn or ends the loop.
+	goalPending bool
 	// wakeGen invalidates earlier pending auto-wakes so a burst of background
 	// completions arms one continuation rather than one per result.
 	wakeGen int64
@@ -1504,6 +1506,8 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 		newLease.Release()
 		return "", "", err
 	}
+	// The goal went with the conversation, so its pending check must not keep the new one working.
+	ls.abandonGoalCheck()
 
 	s := ls.server
 	s.mu.Lock()
@@ -2424,7 +2428,7 @@ func (ls *liveSession) status() string {
 			return serverapi.SessionStatusAwaitingApproval
 		}
 	}
-	if ls.turnActive || busy {
+	if ls.turnActive || ls.goalPending || busy {
 		return serverapi.SessionStatusRunning
 	}
 	return serverapi.SessionStatusIdle
@@ -2435,6 +2439,18 @@ func (ls *liveSession) interrupt() {
 		ls.schedules.cancelSelf()
 	}
 	ls.stopWork(false, false)
+}
+
+// stop leaves detached children running, as interrupt does.
+func (ls *liveSession) stop(remote bool) error {
+	if ls.agent.GoalStatus().Active {
+		// Through /goal so the transcript records the pause and a check in flight is stranded.
+		if _, err := ls.goalCommand("pause", remote, ""); err != nil {
+			return err
+		}
+	}
+	ls.interrupt()
+	return nil
 }
 
 // interruptTurn is interrupt aimed at one turn. A client relays the end of a

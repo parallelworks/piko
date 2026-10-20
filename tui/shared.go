@@ -298,8 +298,8 @@ type SessionService interface {
 	RenameSavedSession(id, name string) error
 	// SessionHistory reads a saved session for a preview, without adopting it.
 	SessionHistory(id string) ([]HistoryItem, error)
-	// StopSession interrupts a session's turn; an unloaded session has
-	// nothing to stop.
+	// StopSession interrupts a session's turn and pauses its goal; an unloaded
+	// session has nothing to stop.
 	StopSession(id string) error
 	// ArchiveSession stops a session's work and drops it from the agents
 	// list; opening it again restores it.

@@ -595,6 +595,28 @@ func TestInterruptSparesSelfCancellingApprovals(t *testing.T) {
 	}
 }
 
+// Stopping a session stops its turn, not the background subagents it started:
+// a detached child's confirm keeps waiting for its answer.
+func TestStopLeavesADetachedChildWaiting(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+
+	childCtx, cancelChild := context.WithCancel(t.Context())
+	defer cancelChild()
+	go ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+		Kind: serverapi.ApprovalKindConfirm, Command: "make -j8", Agent: "builder",
+	}, childCtx.Done())
+	testwait.Within(t, 5*time.Second, "len(ls.pendingApprovals()) != 0", func() bool { return len(ls.pendingApprovals()) != 0 })
+
+	if err := rig.runner(t, id).StopSession(id); err != nil {
+		t.Fatal(err)
+	}
+	if got := ls.status(); got != serverapi.SessionStatusAwaitingApproval {
+		t.Fatalf("status after a stop = %q, want awaiting_approval while the child still waits", got)
+	}
+}
+
 // Opening a viewer must not start a session: adoption runs SessionStart hooks
 // and MCP servers. The watcher waits, and is handed the stream on adoption.
 func TestWatchDoesNotAdoptAndIsHandedOver(t *testing.T) {

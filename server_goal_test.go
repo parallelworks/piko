@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -50,6 +51,17 @@ func checkerHandler(before func(r *http.Request), verdicts ...string) (http.Hand
 		r.Body = io.NopCloser(strings.NewReader(string(body)))
 		answer(w, r)
 	}), bodies
+}
+
+// holdFirstCheck answers like verdictHandler but holds the first completion check until release closes.
+func holdFirstCheck(release <-chan struct{}, verdicts ...string) (handler http.Handler, bodies *[]string, held func() bool) {
+	var holding atomic.Bool
+	handler, bodies = checkerHandler(func(*http.Request) {
+		if holding.CompareAndSwap(false, true) {
+			<-release
+		}
+	}, verdicts...)
+	return handler, bodies, holding.Load
 }
 
 // awaitGoalSettled waits for the loop to stop running, so a test asserts on a
@@ -197,6 +209,114 @@ func TestDaemonGoalSurvivesTheInterruptATurnTeardownRelays(t *testing.T) {
 		awaitGoalReported(t, ls)
 		if checks, continuations := countGoalRequests(*bodies); checks < 2 || continuations < 1 {
 			t.Fatalf("loop made %d checks and %d continuation turns; it stopped at the teardown", checks, continuations)
+		}
+	})
+}
+
+// A plain interrupt leaves a goal to start its next turn, so a stop pauses the
+// goal as well, and nothing the loop owed runs after it.
+func TestDaemonStopDuringAGoalTurnPausesTheGoal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		respond, bodies := verdictResponder(`{"ok": false, "reason": "not yet"}`)
+		answer := sseHandler(respond)
+		var held atomic.Bool
+		rig := newGoalRigWithHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "Work toward this goal") && held.CompareAndSwap(false, true) {
+				<-r.Context().Done()
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			answer(w, r)
+		}))
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 20*time.Second, "the goal's first turn to reach the model", held.Load)
+
+		if err := newDaemonConn(rig.dial).stop(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		awaitTurnsSettled(t, ls)
+		synctest.Wait()
+		if status := ls.agent.GoalStatus(); !status.Paused {
+			t.Fatalf("goal after a stop = %+v, want paused", status)
+		}
+		if got := ls.status(); got != serverapi.SessionStatusIdle {
+			t.Fatalf("status after a stop = %q, want idle", got)
+		}
+		if checks, continuations := countGoalRequests(*bodies); checks != 0 || continuations != 0 {
+			t.Fatalf("the loop made %d checks and %d continuation turns after the stop", checks, continuations)
+		}
+	})
+}
+
+// A stop that lands while the check runs strands it, so a verdict that would
+// have continued starts no turn.
+func TestDaemonStopDuringAGoalCheckPausesTheGoal(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		handler, bodies, held := holdFirstCheck(release, `{"ok": false, "reason": "not yet"}`)
+		rig := newGoalRigWithHandler(t, handler)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 20*time.Second, "the goal check to reach the model", held)
+
+		if err := newDaemonConn(rig.dial).stop(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		awaitGoalReported(t, ls)
+		synctest.Wait()
+		if status := ls.agent.GoalStatus(); !status.Paused {
+			t.Fatalf("goal after a stop = %+v, want paused", status)
+		}
+		if got := ls.status(); got != serverapi.SessionStatusIdle {
+			t.Fatalf("status after a stop = %q, want idle", got)
+		}
+		if _, continuations := countGoalRequests(*bodies); continuations != 0 {
+			t.Fatalf("the stranded check started %d continuation turns", continuations)
+		}
+	})
+}
+
+// A goal lists as running between its turns too, while its check waits to run
+// and while it runs, and as idle once the loop ends.
+func TestDaemonGoalListsAsRunningUntilItsLoopEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		handler, _, held := holdFirstCheck(release, `{"ok": true, "reason": "done"}`)
+		rig := newGoalRigWithHandler(t, handler)
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		// Armed by hand, so the check is all that keeps the session busy.
+		if _, _, err := ls.agent.setGoal("the tests pass"); err != nil {
+			t.Fatal(err)
+		}
+		ls.armGoalCheck()
+		if got := ls.status(); got != serverapi.SessionStatusRunning {
+			t.Fatalf("status while the check waits to run = %q, want running", got)
+		}
+
+		testwait.Within(t, 20*time.Second, "the goal check to reach the model", held)
+		rows, err := newDaemonConn(rig.dial).listSessions(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(rows, func(row serverapi.Session) bool { return row.Id == id })
+		if i < 0 || rows[i].Status != serverapi.SessionStatusRunning {
+			t.Fatalf("listing while the check runs = %+v, want the session running", rows)
+		}
+
+		close(release)
+		awaitGoalReported(t, ls)
+		if got := ls.status(); got != serverapi.SessionStatusIdle {
+			t.Fatalf("status once the goal is achieved = %q, want idle", got)
 		}
 	})
 }
@@ -436,6 +556,9 @@ func TestDaemonGoalCheckFailureIsNamedOnTheEvent(t *testing.T) {
 		if status := ls.agent.GoalStatus(); !status.Active {
 			t.Error("a failed check cleared the goal; it must stay set for the next turn")
 		}
+		if got := ls.status(); got != serverapi.SessionStatusIdle {
+			t.Errorf("status after a failed check = %q, want idle: nothing runs until the next turn", got)
+		}
 	})
 }
 
@@ -637,18 +760,24 @@ func TestDaemonGoalCheckRetriesATransientGatewayError(t *testing.T) {
 	})
 }
 
+// limitFirstCheck answers the first completion check with an hour's usage limit
+// and every other request as verdictHandler does.
+func limitFirstCheck(verdicts ...string) http.Handler {
+	var limited atomic.Bool
+	respond, _ := verdictResponder(verdicts...)
+	return sseHandler(func(body string) (int, string) {
+		if strings.Contains(body, "completion checker") && limited.CompareAndSwap(false, true) {
+			return http.StatusTooManyRequests, `{"error": {"message": "credit allowance reached", "code": "rate_limit_exceeded", "retry_after_seconds": 3600}}`
+		}
+		return respond(body)
+	})
+}
+
 // A check that hits a usage limit releases the session and checks again once
 // the provider's wait is up, so an unattended loop outlasts the limit.
 func TestDaemonGoalCheckResumesAfterAUsageLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		var limited atomic.Bool
-		respond, _ := verdictResponder(`{"ok": true, "reason": "done"}`)
-		rig := newGoalRigWithHandler(t, sseHandler(func(body string) (int, string) {
-			if strings.Contains(body, "completion checker") && limited.CompareAndSwap(false, true) {
-				return http.StatusTooManyRequests, `{"error": {"message": "credit allowance reached", "code": "rate_limit_exceeded", "retry_after_seconds": 3600}}`
-			}
-			return respond(body)
-		}))
+		rig := newGoalRigWithHandler(t, limitFirstCheck(`{"ok": true, "reason": "done"}`))
 		ls := rig.server.get(rig.newSession(t))
 		start := time.Now()
 		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
@@ -671,6 +800,92 @@ func TestDaemonGoalCheckResumesAfterAUsageLimit(t *testing.T) {
 		}
 		if time.Since(start) < time.Hour {
 			t.Fatal("the check ran again before the limit was up")
+		}
+	})
+}
+
+// A goal waiting out a usage limit is still working, so the idle sweep leaves
+// it hosted with no window open, and the loop carries on once the limit lifts.
+func TestDaemonGoalWaitingOutAUsageLimitIsNotSwept(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := newGoalRigWithHandler(t, limitFirstCheck(`{"ok": true, "reason": "done"}`))
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 20*time.Second, "the check to wait out the limit", func() bool {
+			events := goalEvents(ls)
+			return len(events) > 0 && events[len(events)-1].ResumeAt != nil
+		})
+
+		rig.server.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+		if rig.server.get(id) != ls {
+			t.Fatal("the idle sweep unloaded a goal waiting out a usage limit")
+		}
+		if got := ls.status(); got != serverapi.SessionStatusRunning {
+			t.Fatalf("status while the goal waits out the limit = %q, want running", got)
+		}
+		var events []serverapi.GoalProgress
+		testwait.Within(t, 2*time.Hour, "the loop to report an outcome", func() bool {
+			events = goalEvents(ls)
+			return len(events) > 0 && events[len(events)-1].Outcome != ""
+		})
+		if got := events[len(events)-1].Outcome; got != serverapi.GoalOutcomeAchieved {
+			t.Fatalf("outcome after the limit = %q, want achieved", got)
+		}
+	})
+}
+
+// A /clear drops the goal, so a check still waiting out a usage limit leaves the
+// fresh conversation idle and free to unload.
+func TestDaemonClearDuringAUsageLimitWaitEndsTheLoop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := newGoalRigWithHandler(t, limitFirstCheck(`{"ok": true, "reason": "done"}`))
+		id := rig.newSession(t)
+		ls := rig.server.get(id)
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 20*time.Second, "the check to wait out the limit", func() bool {
+			events := goalEvents(ls)
+			return len(events) > 0 && events[len(events)-1].ResumeAt != nil
+		})
+
+		newId, _, err := rig.server.clearSession(t.Context(), id, false, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ls.status(); got != serverapi.SessionStatusIdle {
+			t.Fatalf("status after a /clear = %q, want idle", got)
+		}
+		rig.server.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
+		if rig.server.get(newId) != nil {
+			t.Fatal("the idle sweep kept a cleared session whose goal check was waiting out a usage limit")
+		}
+	})
+}
+
+// A goal paused during a turn that took the slot from a check waiting out a
+// usage limit stops listing as running when that turn ends.
+func TestDaemonGoalPausedMidTurnStopsListingAsRunning(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rig := newGoalRigWithHandler(t, limitFirstCheck(`{"ok": true, "reason": "done"}`))
+		ls := rig.server.get(rig.newSession(t))
+		if _, err := ls.goalCommand("the tests pass", false, ""); err != nil {
+			t.Fatal(err)
+		}
+		testwait.Within(t, 20*time.Second, "the check to wait out the limit", func() bool {
+			events := goalEvents(ls)
+			return len(events) > 0 && events[len(events)-1].ResumeAt != nil
+		})
+
+		if _, err := ls.agent.PauseGoalForModel(); err != nil {
+			t.Fatal(err)
+		}
+		ls.armGoalCheck()
+		if got := ls.status(); got != serverapi.SessionStatusIdle {
+			t.Fatalf("status after the goal paused = %q, want idle", got)
 		}
 	})
 }
