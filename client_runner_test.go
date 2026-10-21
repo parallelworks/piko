@@ -79,11 +79,7 @@ func (rig *clientTestRig) newSession(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agent := rig.server.get(detail.Id).agent
-	agent.modelMetadataLoaded = true
-	// Naming runs off the turn path and can finish after the test does, writing
-	// its usage record into whichever HOME the next test set.
-	suppressAutoName(agent)
+	rig.server.get(detail.Id).agent.modelMetadataLoaded = true
 	return detail.Id
 }
 

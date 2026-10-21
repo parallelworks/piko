@@ -184,6 +184,11 @@ type Agent struct {
 	// autoNameAttempted latches one generation per conversation; a failed
 	// attempt clears it so the next turn tries again.
 	autoNameAttempted bool
+	// namingLife outlives turns but not the agent: Close cancels it and waits on
+	// naming, so no label or usage write lands after teardown releases the lease.
+	namingLife    context.Context
+	endNamingLife context.CancelFunc
+	naming        sync.WaitGroup
 
 	turnMu   sync.Mutex
 	turnDone chan struct{} // closed when the active turn goroutine exits; gates the next turn
@@ -855,6 +860,7 @@ func (a *Agent) closeOwnMCP() error {
 
 // Close releases resources held by the agent, including any MCP server sessions.
 func (a *Agent) Close(ctx context.Context) error {
+	a.stopNaming()
 	a.shellTasks.KillAll()
 	a.reapCleanSubagentWorktrees(ctx)
 	var errs []error
