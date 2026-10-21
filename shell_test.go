@@ -35,6 +35,12 @@ type shellTurnServer struct {
 func newShellTurnServer(t *testing.T) *shellTurnServer {
 	s := &shellTurnServer{}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A session loads the model catalog as it starts; only the turns themselves are counted here.
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":[]}`)
+			return
+		}
 		s.requests.Add(1)
 		body, _ := io.ReadAll(r.Body)
 		var req struct {
@@ -307,6 +313,12 @@ func TestAWindowWhoseShellWaitsStillShowsTheTurnAhead(t *testing.T) {
 	release := sync.OnceFunc(func() { close(held) })
 	var requests atomic.Int32
 	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A session loads the model catalog as it starts; only the turns themselves are served here.
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":[]}`)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		if requests.Add(1) == 1 {
 			close(inFlight)
@@ -432,6 +444,12 @@ func TestShellBehindAQueuedTurnLeavesItsRecordToThatTurn(t *testing.T) {
 	var mu sync.Mutex
 	var bodies []string
 	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A session loads the model catalog as it starts; only the turns themselves are served here.
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":[]}`)
+			return
+		}
 		body, _ := io.ReadAll(r.Body)
 		mu.Lock()
 		bodies = append(bodies, string(body))

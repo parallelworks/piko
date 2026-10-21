@@ -52,66 +52,46 @@ func TestShortPasteStaysInTheInput(t *testing.T) {
 	if got := m.composer.textarea.Value(); got != "just a few words" {
 		t.Fatalf("textarea = %q", got)
 	}
-	if len(m.composer.pastes) != 0 || len(stub.savedTexts) != 0 {
-		t.Fatalf("a short paste was collapsed: pastes=%v saved=%d", m.composer.pastes, len(stub.savedTexts))
+	if len(m.composer.uploads) != 0 || len(stub.savedTexts) != 0 {
+		t.Fatalf("a short paste was collapsed: uploads=%v saved=%d", m.composer.uploads, len(stub.savedTexts))
 	}
 }
 
-func TestTallPasteCollapsesAndSendsInFull(t *testing.T) {
-	m, stub := pasteModel(t)
-	content := numberedLines(200)
-	m = paste(t, m, content)
-	if got := m.composer.textarea.Value(); got != "[Pasted text #1 +200 lines] " {
-		t.Fatalf("textarea = %q, want the placeholder", got)
-	}
-	m.composer.textarea.InsertString("summarize this")
-	m = submit(t, m)
-
-	if len(stub.turnPrompts) != 1 {
-		t.Fatalf("prompts = %d, want 1", len(stub.turnPrompts))
-	}
-	if want := content + " summarize this"; stub.turnPrompts[0] != want {
-		t.Fatalf("the model did not get the paste inline:\n%q", stub.turnPrompts[0][:min(200, len(stub.turnPrompts[0]))])
-	}
-	if len(stub.savedTexts) != 0 {
-		t.Fatal("an inline-sized paste was saved to a file")
-	}
-}
-
-// Past the textarea's 10,000-line cap nothing may be dropped: the whole paste
-// goes to a file the model reads, and the message only carries its path.
-func TestHugePasteIsSavedToAFile(t *testing.T) {
-	m, stub := pasteModel(t)
-	content := numberedLines(12000)
-	m = paste(t, m, content)
-	if got := m.composer.textarea.Value(); got != "[Pasted text #1 +12000 lines] " {
-		t.Fatalf("textarea = %q", got)
-	}
-	if len(stub.savedTexts) != 1 || stub.savedTexts[0] != content {
-		t.Fatalf("the full paste was not saved: %d saves", len(stub.savedTexts))
-	}
-	m = submit(t, m)
-
-	prompt := stub.turnPrompts[0]
-	if !strings.Contains(prompt, "/tmp/stub/paste-1.txt") || !strings.Contains(prompt, "12000 lines") {
-		t.Fatalf("prompt does not point at the saved file: %q", prompt)
-	}
-	if len(prompt) > pasteInlineMaxBytes {
-		t.Fatalf("prompt carries %d bytes, want only the pointer", len(prompt))
+// The daemon saves every collapsed paste and expands it when the turn runs,
+// so the message carries only the placeholder it numbered.
+func TestCollapsedPasteIsSavedAndSentAsItsPlaceholder(t *testing.T) {
+	for _, lines := range []int{200, 12000} {
+		m, stub := pasteModel(t)
+		content := numberedLines(lines)
+		m = paste(t, m, content)
+		placeholder := fmt.Sprintf("[Pasted text #1 +%d lines]", lines)
+		if got := m.composer.textarea.Value(); got != placeholder+" " {
+			t.Fatalf("textarea = %q, want the placeholder", got)
+		}
+		if len(stub.savedTexts) != 1 || stub.savedTexts[0] != content {
+			t.Fatalf("the full %d-line paste was not saved: %d saves", lines, len(stub.savedTexts))
+		}
+		m.composer.textarea.InsertString("summarize this")
+		submit(t, m)
+		if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != placeholder+" summarize this" {
+			t.Fatalf("prompts = %q, want the placeholder only", stub.turnPrompts)
+		}
 	}
 }
 
 func TestSendWaitsForPasteUpload(t *testing.T) {
 	m, stub := pasteModel(t)
 	u, upload := m.Update(tea.PasteMsg{Content: numberedLines(12000)})
-	m = submit(t, u.(FSModel))
+	m = u.(FSModel)
+	m.composer.textarea.InsertString("summarize")
+	m = submit(t, m)
 	if len(stub.turnPrompts) != 0 {
 		t.Fatal("the message was sent before its paste finished uploading")
 	}
-	if got := m.composer.textarea.Value(); got != "[Pasted text #1 +12000 lines] " {
-		t.Fatalf("textarea = %q, want the message kept", got)
+	if got := m.composer.textarea.Value(); got != "[Uploading paste 1 +12000 lines] summarize" {
+		t.Fatalf("textarea = %q, want the message kept with the paste's stand-in", got)
 	}
-	if !strings.Contains(m.View().Content, "waiting for [Pasted text #1 +12000 lines] to upload") {
+	if !strings.Contains(m.View().Content, "waiting for [Uploading paste 1 +12000 lines] to finish") {
 		t.Fatal("no notice that the send is waiting on the upload")
 	}
 
@@ -119,12 +99,14 @@ func TestSendWaitsForPasteUpload(t *testing.T) {
 		u, _ = m.Update(msg)
 		m = u.(FSModel)
 	}
-	if !strings.Contains(m.View().Content, "uploaded; press Enter to send") {
+	if !strings.Contains(m.View().Content, "[Pasted text #1 +12000 lines] uploaded; press Enter to send") {
 		t.Fatal("no notice that the paste finished uploading")
 	}
+	// The swap leaves the cursor after the text typed while the paste uploaded.
+	m.composer.textarea.InsertString(" this")
 	m = submit(t, m)
-	if len(stub.turnPrompts) != 1 || !strings.Contains(stub.turnPrompts[0], "/tmp/stub/paste-1.txt") {
-		t.Fatalf("prompts after the upload = %q", stub.turnPrompts)
+	if want := "[Pasted text #1 +12000 lines] summarize this"; len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != want {
+		t.Fatalf("prompts after the upload = %q, want %q", stub.turnPrompts, want)
 	}
 }
 
@@ -136,8 +118,8 @@ func TestFailedPasteUploadLeavesTheInput(t *testing.T) {
 	if got := m.composer.textarea.Value(); got != "look at " {
 		t.Fatalf("textarea = %q, want the placeholder removed", got)
 	}
-	if len(m.composer.pastes) != 0 {
-		t.Fatalf("pastes = %v, want the failed paste dropped", m.composer.pastes)
+	if len(m.composer.uploads) != 0 {
+		t.Fatalf("uploads = %v, want the failed paste dropped", m.composer.uploads)
 	}
 	if !strings.Contains(m.View().Content, "Could not paste: connection reset") {
 		t.Fatal("no notice for the failed upload")
@@ -167,21 +149,6 @@ func finishTurn(t *testing.T, m FSModel) FSModel {
 	m.cur().events = make(chan any)
 	u, _ := m.Update(agentTurnDoneMsg{Session: rootSessionID})
 	return u.(FSModel)
-}
-
-func TestRecalledMessageStillSendsItsPaste(t *testing.T) {
-	m, stub := pasteModel(t)
-	m = paste(t, m, numberedLines(40))
-	m = finishTurn(t, submit(t, m))
-	m = paste(t, m, "a short follow-up")
-	m = finishTurn(t, submit(t, m))
-
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
-	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
-	submit(t, m)
-	if len(stub.turnPrompts) != 3 || stub.turnPrompts[2] != stub.turnPrompts[0] {
-		t.Fatalf("recalled message lost its paste: %d prompts", len(stub.turnPrompts))
-	}
 }
 
 func TestOversizedPasteIsRefused(t *testing.T) {

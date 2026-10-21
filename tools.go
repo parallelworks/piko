@@ -123,20 +123,23 @@ type ToolRegistryConfig struct {
 	// survive a registry rebuild; AddDirs is only consulted when the former is nil.
 	ApprovedReadDirs  *approvedDirectories
 	ApprovedWriteDirs *approvedDirectories
-	SpawnSubagent     SpawnSubagentFunc
-	DisableTask       bool                      // omit the Task tool so a subagent can't spawn nested subagents
-	ChildrenNestable  bool                      // children spawned here get their own Task tool (deep subagentDepth)
-	AgentTypes        map[string]AgentDef       // subagent types enumerated by the Task tool
-	OnlyTools         []string                  // restrict the registry to these tool names (agent-type scoping)
-	DenyTools         []string                  // remove these tool names from whatever would register (agent-type denylist)
-	SendToMain        func(message string) bool // child-only: enables the SendMessage tool targeting the root session; reports whether it was accepted
-	Subagent          bool                      // child-only: a declined call doesn't tell it to wait for the user
-	ShellTasks        *shellTaskRegistry
-	MainShellTasks    func() *shellTaskRegistry // child-only: where send now moves a running command
-	Detach            detachFunc                // root-only: send now leaves a detachable call running and this delivers its result
-	Checkpoints       *checkpointStore
-	Schedules         *scheduleManager
-	Goals             goalHost // root-only: the session goal /goal also drives
+	// SessionFiles reports files the session itself owns, which any origin may
+	// read without a prompt.
+	SessionFiles     func(path string) bool
+	SpawnSubagent    SpawnSubagentFunc
+	DisableTask      bool                      // omit the Task tool so a subagent can't spawn nested subagents
+	ChildrenNestable bool                      // children spawned here get their own Task tool (deep subagentDepth)
+	AgentTypes       map[string]AgentDef       // subagent types enumerated by the Task tool
+	OnlyTools        []string                  // restrict the registry to these tool names (agent-type scoping)
+	DenyTools        []string                  // remove these tool names from whatever would register (agent-type denylist)
+	SendToMain       func(message string) bool // child-only: enables the SendMessage tool targeting the root session; reports whether it was accepted
+	Subagent         bool                      // child-only: a declined call doesn't tell it to wait for the user
+	ShellTasks       *shellTaskRegistry
+	MainShellTasks   func() *shellTaskRegistry // child-only: where send now moves a running command
+	Detach           detachFunc                // root-only: send now leaves a detachable call running and this delivers its result
+	Checkpoints      *checkpointStore
+	Schedules        *scheduleManager
+	Goals            goalHost // root-only: the session goal /goal also drives
 }
 
 // NewToolRegistry creates a registry with all built-in tools.
@@ -170,7 +173,7 @@ func NewToolRegistry(cfg ToolRegistryConfig) *ToolRegistry {
 	if writeDirs == nil {
 		writeDirs = newApprovedDirectories(approvedDirSet(cfg.AddDirs))
 	}
-	r.access = &workspaceAccess{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, review: r.review, read: readDirs, write: writeDirs}
+	r.access = &workspaceAccess{engine: cfg.Engine, confirm: cfg.ConfirmDangerous, review: r.review, read: readDirs, write: writeDirs, sessionFiles: cfg.SessionFiles}
 	r.register(&BashTool{
 		workspace:        cfg.Workspace,
 		engine:           cfg.Engine,

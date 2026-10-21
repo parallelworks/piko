@@ -1153,6 +1153,32 @@ func (r *SkillRuntime) activatePending(rec SessionSkillActivation) (SessionSkill
 	return rec, true
 }
 
+// expandPendingEnvelope rewrites the pending activation whose envelope reads
+// from so that it reads to instead, keeping its marker suffix.
+func (r *SkillRuntime) expandPendingEnvelope(from, to string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for marker, pending := range r.pending {
+		if skillActivationEnvelope(pending.record) != from {
+			continue
+		}
+		prompt, ok := strings.CutSuffix(to, strings.TrimPrefix(from, pending.record.Prompt))
+		if !ok {
+			return
+		}
+		pending.record.Prompt = prompt
+		r.pending[marker] = pending
+		if active, ok := r.active[pending.record.Name]; ok && active.marker == marker {
+			active.prompt = prompt
+			r.active[pending.record.Name] = active
+		}
+		return
+	}
+}
+
 // CommitActivation persists a pending explicit activation after its request
 // has been accepted. The caller appends the authenticated user message next;
 // this ordering makes a crash leave only an inert orphan record. It returns
@@ -1565,6 +1591,8 @@ func sanitizeInactiveSkillMessages(messages []ChatMessageAlias, records []Sessio
 			if replaced {
 				delete(properties, skillActivationMessageProperty)
 				delete(properties, skillActivationNameProperty)
+				// The paste offsets index into the content just replaced.
+				delete(properties, pastesProperty)
 			}
 			if len(keptEmbedded) == 0 {
 				delete(properties, skillActivationRecordsProperty)

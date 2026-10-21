@@ -208,7 +208,10 @@ func TestBackgroundResultWakesEveryWindowAfterTheTurn(t *testing.T) {
 	release := sync.OnceFunc(func() { close(held) })
 	var requests atomic.Int32
 	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if requests.Add(1) == 1 {
+		// A session loads its model's context window when it goes live, so the
+		// turn is no longer the first request this stub sees: hold the first
+		// completion rather than the metadata fetch ahead of it.
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") && requests.Add(1) == 1 {
 			close(inFlight)
 			select {
 			case <-held:
@@ -1139,7 +1142,7 @@ func TestSessionDirectionTreatsAnUnknownRouteAsUndelivered(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	})
 
-	_, delivered, err := conn.sessionDirection(t.Context(), "20260831-163013-585b9ce5", "stop, wrong file")
+	_, delivered, err := conn.sessionDirection(t.Context(), "20260831-163013-585b9ce5", "stop, wrong file", nil)
 	if err != nil || delivered {
 		t.Fatalf("delivered=%v err=%v, want false and no error", delivered, err)
 	}

@@ -26,11 +26,14 @@ func TestAttachmentUploadsAcceptBodiesOverOneMegabyte(t *testing.T) {
 	s := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
 	s.registerControlRoutes(api)
 
-	big := []byte(strings.Repeat("x", 1<<20))
-	for _, route := range []string{"texts", "images"} {
-		resp := api.Post("/v1/sessions/20260924-120000-aaaa/"+route, map[string]any{"seq": 1, "data": big})
-		if resp.Code != http.StatusNotFound || !strings.Contains(resp.Body.String(), "session is not live") {
-			t.Fatalf("1MiB %s upload = %d %s, want 404 session is not live", route, resp.Code, resp.Body.String())
+	big := []byte(strings.Repeat("x", 3<<20))
+	for route, body := range map[string]map[string]any{
+		"texts":  {"data": big},
+		"images": {"seq": 1, "data": big},
+	} {
+		resp := api.Post("/v1/sessions/20260924-120000-aaaa/"+route, body)
+		if resp.Code != http.StatusNotFound {
+			t.Fatalf("3MiB %s upload = %d %s, want 404 for the unknown session", route, resp.Code, resp.Body.String())
 		}
 	}
 }
@@ -38,11 +41,11 @@ func TestAttachmentUploadsAcceptBodiesOverOneMegabyte(t *testing.T) {
 func saveAttachments(t *testing.T, id string) (paste, image string) {
 	t.Helper()
 	a := &Agent{sessionId: id, approvedReadDirs: newApprovedDirectories(nil)}
-	paste, err := a.SaveTextAttachment(1, "pasted")
+	saved, err := a.SaveTextAttachment("pasted")
 	require.NoError(t, err)
 	image, err = a.SaveImageAttachment(1, []byte("png"), "image/png")
 	require.NoError(t, err)
-	return paste, image
+	return saved.Path, image
 }
 
 func TestDeletingASessionRemovesItsAttachments(t *testing.T) {
@@ -95,20 +98,20 @@ func TestUnsavedAttachmentsAgeOut(t *testing.T) {
 	require.NoError(t, err, "fresh unsaved images were removed")
 }
 
-// A paste saved by an earlier process must stay readable without a prompt when
-// its session is resumed by a new one, since the in-memory grant is gone.
+// A paste saved by an earlier process stays readable without a prompt when its
+// session is resumed by a new one, and only by that session.
 func TestResumedSessionCanReadItsSavedPastes(t *testing.T) {
 	setTestHome(t)
 	session := &Session{Id: NewSessionId(), CreatedAt: time.Now()}
 	path, _ := saveAttachments(t, session.Id)
 
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
-	assert.False(t, a.approvedReadDirs.contains(path), "a fresh agent already trusts another session's pastes")
+	assert.False(t, a.ownsSavedPaste(path), "a fresh agent already trusts another session's pastes")
 	a.ResumeLoadedSession(t.Context(), session, []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}, nil)
-	assert.True(t, a.approvedReadDirs.contains(path), "resumed session cannot read its own paste without a prompt")
+	assert.True(t, a.ownsSavedPaste(path), "resumed session cannot read its own paste without a prompt")
 
 	started := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits, SessionId: session.Id})
-	assert.True(t, started.approvedReadDirs.contains(path), "agent started on the session cannot read its paste without a prompt")
+	assert.True(t, started.ownsSavedPaste(path), "agent started on the session cannot read its paste without a prompt")
 }
 
 func TestRemoveSessionAttachmentsRefusesDotIds(t *testing.T) {
@@ -121,28 +124,34 @@ func TestRemoveSessionAttachmentsRefusesDotIds(t *testing.T) {
 	require.NoError(t, err, "a dot id removed the attachment cache")
 }
 
+// The saved paste is readable without a prompt from a remote origin too: a web
+// turn must read the paste its own composer uploaded.
 func TestSavedPasteIsPrivateAndReadableWithoutPrompt(t *testing.T) {
 	setTestHome(t)
-	approved := newApprovedDirectories(nil)
-	a := &Agent{sessionId: NewSessionId(), approvedReadDirs: approved}
+	a := &Agent{sessionId: NewSessionId(), approvedReadDirs: newApprovedDirectories(nil)}
 	content := strings.Repeat("pasted line\n", 20000)
 
-	path, err := a.SaveTextAttachment(1, content)
+	saved, err := a.SaveTextAttachment(content)
 	require.NoError(t, err)
+	path := saved.Path
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	saved, err := os.ReadFile(path)
+	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	assert.Equal(t, content, string(saved))
+	assert.Equal(t, content, string(data))
 
+	engine := permissions.NewEngine(permissions.ModeAcceptEdits, nil)
+	engine.SetRemoteTurn(true)
 	access := &workspaceAccess{
-		engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		engine: engine,
 		confirm: func(_ context.Context, _, command, reason string) (bool, string) {
 			t.Fatalf("reading the saved paste asked for approval: %s", command)
 			return false, ""
 		},
-		read: approved,
+		read:         newApprovedDirectories(nil),
+		write:        newApprovedDirectories(nil),
+		sessionFiles: a.ownsSavedPaste,
 	}
 	workspace := t.TempDir()
 

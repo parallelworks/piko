@@ -516,6 +516,104 @@ describe('applyStreamEvent', () => {
   })
 })
 
+describe('pastes', () => {
+  const empty: TranscriptState = {
+    messages: [],
+    streaming: null,
+    cursor: 10,
+    turnEnded: false,
+    queued: [],
+    steered: [],
+    notes: [],
+    turnStartedAt: null,
+  }
+  const file = {
+    placeholder: '[Pasted text #1 +900 lines]',
+    id: 1,
+    lines: 900,
+    bytes: 90_000,
+  }
+
+  it('keeps the pastes a history item names', () => {
+    const [message] = historyToMessages([
+      item('user', { text: `read ${file.placeholder}`, pastes: [file] }),
+    ])
+    expect(message).toMatchObject({
+      content: `read ${file.placeholder}`,
+      pastes: [file],
+    })
+  })
+
+  // The composer showed a card, but the daemon had a bigger window by the
+  // time the turn ran and sent the paste inline.
+  it("takes the echo's word on how our own paste was sent", () => {
+    const text = `read ${file.placeholder}`
+    const sent = appendOwnMessage(empty, text, 'own-1', [file])
+    const inline = { ...file, inline: true, text: 'the paste' }
+    const after = applyStreamEvent(
+      sent,
+      ev(11, 'user_message', {
+        content: text,
+        turnId: 't-1',
+        pastes: [inline],
+      }),
+      { ownTurnIds: new Set(['t-1']) }
+    ).state
+    expect(after.messages).toHaveLength(1)
+    expect(after.messages[0]?.pastes).toEqual([inline])
+  })
+
+  // The daemon found no saved paste for the placeholder, so the model read it
+  // as text; the message must not keep showing a card for it.
+  it('drops our own paste when the echo names none', () => {
+    const text = `read ${file.placeholder}`
+    const sent = appendOwnMessage(empty, text, 'own-1', [file])
+    const after = applyStreamEvent(
+      sent,
+      ev(11, 'user_message', { content: text, turnId: 't-1' }),
+      { ownTurnIds: new Set(['t-1']) }
+    ).state
+    expect(after.messages).toHaveLength(1)
+    expect(after.messages[0]?.pastes ?? null).toBeNull()
+  })
+
+  it('shows the pastes of a message another window sent', () => {
+    const after = applyStreamEvent(
+      empty,
+      ev(11, 'user_message', { content: file.placeholder, pastes: [file] })
+    ).state
+    expect(after.messages[0]?.pastes).toEqual([file])
+  })
+
+  it("takes the note's word on how a paste steered into the turn was sent", () => {
+    const text = `also ${file.placeholder}`
+    const inline = { ...file, inline: true, text: 'the paste' }
+    let state = applyStreamEvent(
+      empty,
+      ev(11, 'chunk', { content: 'working' })
+    ).state
+    state = appendSteeredMessage(state, text, 'own-1', [file])
+    state = applyStreamEvent(
+      state,
+      ev(12, 'user_note', { content: text, pastes: [inline] }),
+      { echoOf: 'own-1' }
+    ).state
+    expect(state.notes).toMatchObject([{ id: 'own-1', pastes: [inline] }])
+  })
+
+  it('shows the pastes of a note another window steered in', () => {
+    const working = applyStreamEvent(
+      empty,
+      ev(11, 'chunk', { content: 'working' })
+    ).state
+    const after = applyStreamEvent(
+      working,
+      ev(12, 'user_note', { content: file.placeholder, pastes: [file] })
+    ).state
+    expect(after.notes[0]?.pastes).toEqual([file])
+  })
+})
+
 describe('live turn seeding', () => {
   type Detail = Parameters<typeof initialTranscript>[0]
   const runningDetail = (

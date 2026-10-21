@@ -136,13 +136,14 @@ func TestForkWaitsForARunningSubagent(t *testing.T) {
 	}
 }
 
-func TestForkSendsThePastedTextToTheCopy(t *testing.T) {
+// A paste is held by the daemon, so the copy is asked for with the placeholder
+// the composer shows rather than the text expanded into it.
+func TestForkSendsThePastePlaceholderToTheCopy(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", forkResult: ForkResult{Id: "20261008-fork"}}
-	content := numberedLines(200)
-	m := paste(t, forkFS(t, stub), content)
+	m := paste(t, forkFS(t, stub), numberedLines(200))
 
 	runFork(t, m, "/fork summarize [Pasted text #1 +200 lines]")
-	if !slices.Equal(stub.forks, []string{"summarize " + content}) {
-		t.Fatalf("the copy did not get the paste inline: %v", stub.forks)
+	if !slices.Equal(stub.forks, []string{"summarize [Pasted text #1 +200 lines]"}) {
+		t.Fatalf("the copy was not asked for with the placeholder: %v", stub.forks)
 	}
 }

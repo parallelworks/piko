@@ -951,6 +951,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	s.mu.Unlock()
 	s.lists.notify(id)
 	registered = true
+	// Loaded before the first snapshot so it reports the model's real window,
+	// which clients size their pastes against; a default the next state then
+	// corrects would flip the web's pastes between card and text. Every turn
+	// loads it anyway, so a session that goes on to run one waits no longer.
+	metaCtx, cancelMeta := context.WithTimeout(ls.ctx, unknownContextRefreshTimeout)
+	agent.ensureModelMetadata(metaCtx)
+	cancelMeta()
 	// `pw code --remote` is the owner turning remote control on, as /rc and a
 	// --remote resume (a settings patch) are.
 	s.tunnel.nudge(!remote && req.RemoteControl != nil && *req.RemoteControl)
@@ -1272,6 +1279,7 @@ type turnPrompt struct {
 	// it. Auto-wake continuations mint their own.
 	turnId     string
 	images     []ImageAttachment
+	pastes     []sessionPaste
 	scheduleID string
 }
 
@@ -1655,14 +1663,20 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	// copy at spawn and keeps it after the flag moves with the next turn.
 	ls.agent.engine.SetRemoteTurn(p.remote)
 	ls.agent.engine.SetRemoteCeiling(remoteCeiling())
+	// Sized now rather than at submit, so a queued message goes inline or as a
+	// file for the model its turn actually runs on, whose window must be known.
+	if len(p.pastes) > 0 {
+		ls.agent.ensureModelMetadata(ctx)
+	}
+	pastes := ls.agent.resolvePastes(p.pastes)
 	// Emitted before expansion (which can run skill shell) so watchers show the
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no text and echo nothing.
 	if p.text != "" {
-		ls.emit(serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: p.text})
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: p.text, Pastes: resolvedPasteViews(pastes)})
 	}
-	text := p.value(ctx)
-	ch := ls.beginTurnStream(ctx, text, p.images)
+	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
+	ch := ls.beginTurnStream(ctx, text, records, p.images)
 	if ch == nil {
 		// Cancelled before the agent ran: watchers saw the turn start and need
 		// to see it end, or they show it running for good. A goal turn cancelled
@@ -1693,7 +1707,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 // and nothing starts — or finds the turn registered and its settle wait covers
 // it. The unlock is deferred so a panic here leaves the lock released:
 // guardSession's report goes through emit, which waits on the same lock.
-func (ls *liveSession) beginTurnStream(ctx context.Context, text string, images []ImageAttachment) <-chan any {
+func (ls *liveSession) beginTurnStream(ctx context.Context, text string, pastes []pasteRecord, images []ImageAttachment) <-chan any {
 	ls.lockSettled()
 	defer ls.mu.Unlock()
 	if ls.closed || ctx.Err() != nil {
@@ -1709,7 +1723,7 @@ func (ls *liveSession) beginTurnStream(ctx context.Context, text string, images 
 		ls.turnStartedAt = time.Time{}
 		return nil
 	}
-	return ls.agent.RunTurnStreaming(ctx, text, images...)
+	return ls.agent.runTurnStreaming(ctx, text, pastes, images)
 }
 
 // finishTurn releases the turn slot and starts the next queued turn. The
@@ -1776,7 +1790,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Result: m.Result, IsError: m.IsError, Iters: m.Iters, Id: m.ID,
 			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
 			Interim: m.Interim, StartLine: m.StartLine, TurnId: turnId,
-			Interrupted: m.Interrupted, NoteId: m.NoteID, Decision: m.Decision, CallId: m.CallID,
+			Interrupted: m.Interrupted, Pastes: m.Pastes, NoteId: m.NoteID, Decision: m.Decision, CallId: m.CallID,
 		}
 		// The done event carries the turn's outcome summary so one-shot clients
 		// and status lines need no follow-up request to price the turn.
@@ -1877,6 +1891,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		BackgroundShells:       agent.shellTasks.Running(),
 		Attribution:            agent.AttributionEnabled(),
 		Goal:                   agent.GoalStatus(),
+		PasteInlineMaxBytes:    agent.pasteInlineMaxBytes(),
 	}
 }
 
@@ -1978,10 +1993,14 @@ func (ls *liveSession) startIfIdleLocked(p turnPrompt) bool {
 // at a time: the agent serializes overlapping turns internally, but a second
 // client's prompt silently queueing behind an invisible turn would be
 // indistinguishable from a hang.
-func (ls *liveSession) submitChildTurn(subId, text string, remote bool) (string, error) {
+func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.PasteRef, remote bool) (string, error) {
 	child := ls.agent.subagentById(subId)
 	if child == nil {
 		return "", errSessionNotFound
+	}
+	pastes := ls.agent.sessionPastes(refs, text)
+	if err := child.checkPasteSizes(pastes); err != nil {
+		return "", err
 	}
 	ls.mu.Lock()
 	if ls.closed {
@@ -1999,18 +2018,22 @@ func (ls *liveSession) submitChildTurn(subId, text string, remote bool) (string,
 	// The child pins its spawn origin, but a wire prompt is a new instruction
 	// whose own origin governs, exactly as the root's per-turn flag does.
 	child.engine.SetRemoteTurn(remote)
-	go ls.pumpChildTurn(child, subId, turnId, text)
+	go ls.pumpChildTurn(child, subId, turnId, text, pastes)
 	return turnId, nil
 }
 
-func (ls *liveSession) pumpChildTurn(child *Agent, subId, turnId, text string) {
+func (ls *liveSession) pumpChildTurn(child *Agent, subId, turnId, text string, pastes []sessionPaste) {
 	defer ls.guardSession("a subagent turn pump")
 	defer func() {
 		ls.mu.Lock()
 		delete(ls.childTurns, subId)
 		ls.mu.Unlock()
 	}()
-	for msg := range child.RunTurnStreaming(ls.ctx, text) {
+	if len(pastes) > 0 {
+		child.ensureModelMetadata(ls.ctx)
+	}
+	text, records := expandPastes(text, child.resolvePastes(pastes))
+	for msg := range child.runTurnStreaming(ls.ctx, text, records, nil) {
 		// The child's own events carry no subagent id (it is the root of its own
 		// stream); stamping it here is what lets watchers route them to the
 		// right transcript.

@@ -131,12 +131,13 @@ type composer struct {
 	images   map[string]ImageAttachment
 	imageSeq int
 
-	// pastes holds collapsed text pastes by placeholder; pasteSeq numbers them like imageSeq.
-	pastes   map[string]pastedText
-	pasteSeq int
-	// pasteGen drops an upload that finishes after its pastes were reset.
-	pasteGen int
-	// pasteSendWaiting is set when Enter met a paste still uploading, so the upload's end says the message can go.
+	// uploads holds the stand-ins of pastes still uploading, each replaced by
+	// the daemon's placeholder once it has saved the paste. uploadSeq is never
+	// reset, so a result arriving after a reset matches no stand-in.
+	uploads   map[string]bool
+	uploadSeq int
+	// pasteSendWaiting is set when Enter met a paste still uploading, so the
+	// upload finishing says the message can go.
 	pasteSendWaiting bool
 
 	sel selection

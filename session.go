@@ -108,6 +108,9 @@ type SessionMessage struct {
 	// harness- or model-authored ones, so future multi-user sessions can tell
 	// people apart.
 	Author string `json:"author,omitempty"`
+	// Pastes locate the saved pastes expanded into a user message, so it can be
+	// shown as typed; Message still holds what the model got.
+	Pastes []pasteRecord `json:"pastes,omitempty"`
 }
 
 // SessionRetained is one thing the user said or answered, kept for the automatic reviewer past compaction; Reset starts the set over, as after a rewind.
@@ -713,6 +716,7 @@ func AppendMessagesBulk(sessionId string, msgs []parallelworks.ChatMessage) erro
 			SkillActivationName:   skillActivationMessageName(msgs[i]),
 			SkillActivations:      skillActivationMessageRecords(msgs[i]),
 			SkillInvocation:       skillInvocationMessageText(msgs[i]),
+			Pastes:                messagePasteRecords(msgs[i]),
 		}
 	}
 	return appendJSONL(path, entries...)
@@ -746,6 +750,7 @@ func appendMessageEntry(sessionId string, msg parallelworks.ChatMessage, isCompa
 		SkillActivations:      skillActivationMessageRecords(msg),
 		SkillInvocation:       skillInvocation,
 		Author:                author,
+		Pastes:                messagePasteRecords(msg),
 	}
 
 	return appendJSONL(path, entry)
@@ -1033,6 +1038,7 @@ func entriesToMessages(entries []SessionMessage) []parallelworks.ChatMessage {
 		if entry.SkillInvocation != "" {
 			markSkillInvocationMessage(&message, entry.SkillInvocation)
 		}
+		markPasteRecords(&message, entry.Pastes)
 		messages = append(messages, message)
 	}
 	return repairToolCallPairing(messages)
@@ -1096,9 +1102,10 @@ func summarizeEntries(session *Session, entries []SessionMessage, hasContent boo
 		if msg.Role != "user" || entry.IsCompactSummary || isCompactSummaryMessage(msg) {
 			continue
 		}
+		markPasteRecords(&msg, entry.Pastes)
 		s := entry.SkillInvocation
 		if s == "" {
-			if isInjectedContext(contentText(msg.Content)) {
+			if isInjectedContext(contentText(displayMessage(msg).Content)) {
 				continue
 			}
 			s = userVisibleText(msg)

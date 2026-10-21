@@ -210,7 +210,7 @@ describe('usePwCodeTranscript while a turn runs', () => {
     await act(async () => {
       await hook.result.current.sendMessage('also the docs')
     })
-    expect(steer).toHaveBeenCalledWith('also the docs')
+    expect(steer).toHaveBeenCalledWith('also the docs', undefined)
     expect(send).not.toHaveBeenCalled()
     expect(hook.result.current.transcript?.steered.map(m => m.content)).toEqual(
       ['also the docs']
@@ -224,7 +224,7 @@ describe('usePwCodeTranscript while a turn runs', () => {
       await act(async () => {
         await hook.result.current.sendMessage('also the docs')
       })
-      expect(send).toHaveBeenCalledWith('also the docs')
+      expect(send).toHaveBeenCalledWith('also the docs', undefined, undefined)
       expect(hook.result.current.transcript?.steered).toEqual([])
       expect(
         hook.result.current.transcript?.queued.map(m => m.content)
@@ -254,7 +254,7 @@ describe('usePwCodeTranscript while a turn runs', () => {
       await hook.result.current.sendMessage('this one [Image #1]', { images })
     })
     expect(steer).not.toHaveBeenCalled()
-    expect(send).toHaveBeenCalledWith('this one [Image #1]', images)
+    expect(send).toHaveBeenCalledWith('this one [Image #1]', undefined, images)
   })
 
   it('keeps a prompt a command resolved to out of the running turn', async () => {
@@ -264,7 +264,25 @@ describe('usePwCodeTranscript while a turn runs', () => {
       await hook.result.current.sendMessage('draft the plan', { steer: false })
     })
     expect(steer).not.toHaveBeenCalled()
-    expect(send).toHaveBeenCalledWith('draft the plan')
+    expect(send).toHaveBeenCalledWith('draft the plan', undefined, undefined)
+  })
+
+  it('steers the pastes a message names along with its text', async () => {
+    const steer = vi.fn(async () => ({ delivered: true }))
+    const { hook } = running(steer)
+    const paste = {
+      placeholder: '[Pasted text #1 +900 lines]',
+      id: 1,
+      lines: 900,
+      bytes: 90_000,
+    }
+    await act(async () => {
+      await hook.result.current.sendMessage(`also ${paste.placeholder}`, {
+        pastes: [paste],
+      })
+    })
+    expect(steer).toHaveBeenCalledWith(`also ${paste.placeholder}`, [paste])
+    expect(hook.result.current.transcript?.steered[0]?.pastes).toEqual([paste])
   })
 
   it('does not bring back queued messages an interrupt discarded when the page refetches', async () => {

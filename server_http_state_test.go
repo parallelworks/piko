@@ -66,7 +66,7 @@ func TestHeldTurnSettingsApplyBeforeTheNextTurnRuns(t *testing.T) {
 
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if ch := ls.beginTurnStream(cancelled, "hi", nil); ch != nil {
+	if ch := ls.beginTurnStream(cancelled, "hi", nil, nil); ch != nil {
 		t.Fatal("a cancelled turn must not start")
 	}
 	if got := ls.agent.Model(); got != "o:p/next" {

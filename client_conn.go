@@ -74,6 +74,17 @@ func daemonErrStatus(err error, status int) bool {
 	return errors.As(err, &apiErr) && apiErr.Status == status
 }
 
+// daemonRouteMissing reports the router's 404 for a path the daemon does not
+// serve, whose plain body sets it apart from a handler's problem-detail 404.
+func daemonRouteMissing(err error) bool {
+	var apiErr *daemonAPIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound && apiErr.Message == "404 page not found"
+}
+
+// errPasteUploadUnsupported is a daemon older than paste uploads. After pw is
+// updated such a daemon keeps serving its live sessions, so a client meets one.
+var errPasteUploadUnsupported = errors.New("the running pw code daemon is older than this pw and cannot save pastes; it restarts on the new version once its sessions end")
+
 // call runs one JSON round-trip. out may be nil for empty responses.
 func (c *daemonConn) call(ctx context.Context, method, path string, in, out any) error {
 	var body io.Reader
@@ -362,12 +373,15 @@ func (c *daemonConn) uploadImage(ctx context.Context, id string, seq int, data [
 	return out.Path, nil
 }
 
-func (c *daemonConn) uploadText(ctx context.Context, id string, seq int, text string) (string, error) {
+func (c *daemonConn) uploadText(ctx context.Context, id, text string) (*serverapi.TextUploadResponse, error) {
 	var out serverapi.TextUploadResponse
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/texts", serverapi.TextUploadRequest{Seq: seq, Data: []byte(text)}, &out); err != nil {
-		return "", err
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/texts", serverapi.TextUploadRequest{Data: []byte(text)}, &out); err != nil {
+		if daemonRouteMissing(err) {
+			return nil, errPasteUploadUnsupported
+		}
+		return nil, err
 	}
-	return out.Path, nil
+	return &out, nil
 }
 
 func (c *daemonConn) shell(ctx context.Context, id string, req serverapi.ShellRequest) (serverapi.ShellResponse, error) {
@@ -483,16 +497,16 @@ func (c *daemonConn) subagentHistory(ctx context.Context, id, subId string) ([]s
 	return out, err
 }
 
-func (c *daemonConn) subagentMessage(ctx context.Context, id, subId, text string) (*serverapi.MessageResponse, error) {
+func (c *daemonConn) subagentMessage(ctx context.Context, id, subId, text string, pastes []serverapi.PasteRef) (*serverapi.MessageResponse, error) {
 	var out serverapi.MessageResponse
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/messages", serverapi.MessageRequest{Text: text}, &out); err != nil {
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/messages", serverapi.MessageRequest{Text: text, Pastes: pastes}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
 }
 
-func (c *daemonConn) sessionDirection(ctx context.Context, id, text string) (noteID string, delivered bool, err error) {
-	noteID, delivered, err = c.direct(ctx, "/v1/sessions/"+url.PathEscape(id)+"/direction", text)
+func (c *daemonConn) sessionDirection(ctx context.Context, id, text string, pastes []serverapi.PasteRef) (noteID string, delivered bool, err error) {
+	noteID, delivered, err = c.direct(ctx, "/v1/sessions/"+url.PathEscape(id)+"/direction", text, pastes)
 	// A daemon that predates this route keeps serving its live sessions
 	// after pw is updated, so this client meets one routinely; it took no
 	// direction, which is the same answer as a turn that ended.
@@ -503,9 +517,9 @@ func (c *daemonConn) sessionDirection(ctx context.Context, id, text string) (not
 }
 
 // direct steers text into a running turn at path, returning the id the daemon gave it.
-func (c *daemonConn) direct(ctx context.Context, path, text string) (noteID string, delivered bool, err error) {
+func (c *daemonConn) direct(ctx context.Context, path, text string, pastes []serverapi.PasteRef) (noteID string, delivered bool, err error) {
 	var out serverapi.DirectionResponse
-	if err := c.call(ctx, http.MethodPost, path, serverapi.DirectionRequest{Text: text}, &out); err != nil {
+	if err := c.call(ctx, http.MethodPost, path, serverapi.DirectionRequest{Text: text, Pastes: pastes}, &out); err != nil {
 		return "", false, err
 	}
 	return out.Id, out.Delivered, nil
@@ -540,8 +554,8 @@ func (c *daemonConn) sendNowAt(ctx context.Context, path string) error {
 	return nil
 }
 
-func (c *daemonConn) subagentDirection(ctx context.Context, id, subId, text string) (noteID string, delivered bool, err error) {
-	return c.direct(ctx, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/direction", text)
+func (c *daemonConn) subagentDirection(ctx context.Context, id, subId, text string, pastes []serverapi.PasteRef) (noteID string, delivered bool, err error) {
+	return c.direct(ctx, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/direction", text, pastes)
 }
 
 func (c *daemonConn) subagentWithdrawDirection(ctx context.Context, id, subId string, noteIDs []string) ([]string, error) {

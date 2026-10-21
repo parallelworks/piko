@@ -28,11 +28,10 @@ func (m FSModel) fork(prompt string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	root := m.sessions[0]
-	text := m.composer.expandPastes(prompt)
 	s := newSpinnerSurface("Forking this conversation...")
 	m.openSurface(s)
 	return m, s.start(func() tea.Msg {
-		res, err := root.agent.ForkSession(text)
+		res, err := root.agent.ForkSession(prompt)
 		return forkedMsg{from: s, prompt: prompt, res: res, err: err}
 	})
 }

@@ -187,6 +187,9 @@ type Agent struct {
 
 	turnMu   sync.Mutex
 	turnDone chan struct{} // closed when the active turn goroutine exits; gates the next turn
+	// pasteMu serializes paste numbering, so two windows pasting at once never
+	// claim the same number.
+	pasteMu sync.Mutex
 	// held is a model, effort or allocation set while this agent's own turn runs,
 	// applied as the turn frees its slot; guarded by turnMu.
 	held *serverapi.SessionSettingsPatch
@@ -415,7 +418,6 @@ func NewAgent(cfg AgentConfig) *Agent {
 			a.approvedReadDirs.add(dir, true)
 		}
 	}
-	a.grantSessionPastes()
 	// The plan directory sits outside the workspace, so without this every plan
 	// write would raise an out-of-workspace confirmation the user never asked for.
 	if dir, err := PlanDir(); err == nil {
@@ -474,6 +476,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		Client:            a.currentClient,
 		ApprovedReadDirs:  a.approvedReadDirs,
 		ApprovedWriteDirs: a.approvedWriteDirs,
+		SessionFiles:      a.ownsSavedPaste,
 		DisableTask:       a.disableTask,
 		ChildrenNestable:  a.childrenCanNest(),
 		AgentTypes:        agentDefs,
@@ -1780,7 +1783,9 @@ func withLimitSummaryInstruction(messages []parallelworks.ChatMessage) []paralle
 // errPromptRetracted stops a turn whose client handed its unread prompt back, so the turn keeps none of it.
 var errPromptRetracted = errors.New("the turn was stopped before the model read its prompt")
 
-func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter, images []ImageAttachment) (string, error) {
+// pastes locates the saved pastes expanded into userPrompt, so the transcript
+// can show the message as typed.
+func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
 	defer a.engine.ResetSkillAllowedTools()
 	hasPrompt, promptKept := userPrompt != "" || len(images) > 0, false
 	defer func() { a.promptRetracted = hasPrompt && !promptKept && ctx.Err() != nil }()
@@ -1797,8 +1802,10 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		// task_id or prompted from the switcher) sees the root's current tools.
 		a.rebuildTools()
 	}
-	a.namePlanFile(ctx, userPrompt)
-	a.nameSession(ctx, userPrompt)
+	typed := displayText(userPrompt, pastes)
+	a.namePlanFile(ctx, typed)
+	a.nameSession(ctx, typed)
+	beforeHooks := userPrompt
 	a.iterations = 0
 	a.stopHookActive = false
 	a.consecStopBlocks = 0
@@ -1892,9 +1899,13 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 		turnStart = userMsgIndex
 		userMsgSaved = false
 	}
+	if userPrompt != beforeHooks {
+		// A hook rewrote the prompt, so the recorded offsets no longer apply.
+		pastes = nil
+	}
 	if !continuation {
 		activation, isSkillInvocation = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
-		expanded, refImages := a.resolveTurnFileRefs(userPrompt, activation, isSkillInvocation)
+		expanded, refImages := a.resolveTurnFileRefs(userPrompt, displayText(userPrompt, pastes), activation, isSkillInvocation)
 		images = append(images, refImages...)
 		var injected []string
 		for _, c := range a.drainHookContext() {
@@ -1915,6 +1926,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, emit turnEmitter
 			markSkillActivationName(&userMsg, activation.Name)
 			markSkillInvocationMessage(&userMsg, activation.Invocation)
 		}
+		markPasteRecords(&userMsg, pastes)
 		// Held in memory but not written to the session file until the model accepts
 		// it, so a model that rejects the image leaves no orphaned message behind.
 		stageUserMessage()
@@ -2623,7 +2635,7 @@ func (a *Agent) toolStartWithoutCall() func(name, args, callID string) {
 }
 
 func (a *Agent) RunTurn(ctx context.Context, userPrompt string, images ...ImageAttachment) (string, error) {
-	return a.runTurn(ctx, userPrompt, turnEmitter{
+	return a.runTurn(ctx, userPrompt, nil, turnEmitter{
 		onChunk:     a.onContent,
 		onReasoning: a.onReasoning,
 		onNotice:    a.onNotice,
@@ -2669,39 +2681,6 @@ func (a *Agent) SaveImageAttachment(seq int, data []byte, mime string) (string, 
 	if err := os.Chmod(path, 0o600); err != nil {
 		return "", err
 	}
-	return path, nil
-}
-
-// grantSessionPastes lets the file tools read this session's saved pastes
-// without a prompt. Grants live in memory, so a session resumed in a new
-// process must re-grant the folder its transcript's paste paths point into.
-func (a *Agent) grantSessionPastes() {
-	if a.sessionId == "" {
-		return
-	}
-	if dir, err := paths.CachePath("code-pastes", a.sessionId); err == nil {
-		a.approvedReadDirs.add(dir, true)
-	}
-}
-
-// SaveTextAttachment writes a large pasted text into the session's cache folder
-// and lets the file tools read it without an out-of-workspace prompt.
-func (a *Agent) SaveTextAttachment(seq int, text string) (string, error) {
-	session := a.sessionId
-	if session == "" {
-		session = "unsaved"
-	}
-	path, err := paths.CacheFile("code-pastes", session, fmt.Sprintf("paste-%d.txt", seq))
-	if err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
-		return "", err
-	}
-	if err := os.Chmod(path, 0o600); err != nil {
-		return "", err
-	}
-	a.approvedReadDirs.add(path, false)
 	return path, nil
 }
 
@@ -3670,6 +3649,7 @@ func (a *Agent) rebuildTools() {
 		Client:            a.currentClient,
 		ApprovedReadDirs:  a.approvedReadDirs,
 		ApprovedWriteDirs: a.approvedWriteDirs,
+		SessionFiles:      a.ownsSavedPaste,
 		DisableTask:       a.taskDisabled(),
 		ChildrenNestable:  a.childrenCanNest(),
 		AgentTypes:        a.agentDefs,
@@ -3915,7 +3895,9 @@ type AgentStreamEvent struct {
 	Blocked    string // on "done": the reason a UserPromptSubmit/Expansion hook rejected the prompt
 	// Interrupted marks the "error" ending a turn whose context was cancelled.
 	Interrupted bool
-	Decision    *serverapi.ToolDecision // on "decision" and "subagent_decision": who answered an approval, or a review starting
+	// Pastes describe the placeholders in a "user_note" event's Content.
+	Pastes   []serverapi.PasteView
+	Decision *serverapi.ToolDecision // on "decision" and "subagent_decision": who answered an approval, or a review starting
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -4019,10 +4001,15 @@ func (a *Agent) WaitTurnsSettled(d time.Duration) bool {
 // next model-call boundary, and names it for taking back. Reports false when no
 // turn was live to take it, so the caller can run a follow-up turn instead.
 func (a *Agent) Steer(text string) (id string, delivered bool) {
+	return a.steer(userNote{text: text})
+}
+
+// steer is Steer for direction whose text already expands the session's saved pastes.
+func (a *Agent) steer(note userNote) (id string, delivered bool) {
 	if !a.turnActive() {
 		return "", false
 	}
-	note := a.queueNote(text)
+	note = a.queueUserNote(note)
 	// The turn can end between the check and the queue; if the note is still
 	// unclaimed, pull it back so the caller runs a real follow-up turn rather
 	// than reporting a delivery that would never happen.
@@ -4036,22 +4023,31 @@ func (a *Agent) Steer(text string) (id string, delivered bool) {
 
 // userNote is direction waiting for the model, named so a window takes back or matches its own message even when another window sent the same text.
 // messageId is the id its message will carry, which the retained record of it points at.
-type userNote struct{ id, text, messageId string }
+// pastes locate the saved pastes already expanded into text.
+type userNote struct {
+	id, text, messageId string
+	pastes              []pasteRecord
+}
 
 func (n userNote) message() parallelworks.ChatMessage {
 	m := parallelworks.ChatMessage{Role: "user", Content: n.text}
 	if n.messageId != "" {
 		m.AdditionalProperties = map[string]any{messageIdProperty: n.messageId}
 	}
+	markPasteRecords(&m, n.pastes)
 	return m
 }
 
 // queueNote holds direction sent to this agent mid-turn until the next
 // clean model-call boundary; undelivered notes lead off the agent's next turn.
 func (a *Agent) queueNote(text string) userNote {
-	note := userNote{text: text}
+	return a.queueUserNote(userNote{text: text})
+}
+
+// queueUserNote is queueNote for direction whose text already expands saved pastes.
+func (a *Agent) queueUserNote(note userNote) userNote {
 	if a.parentRoot == nil {
-		m := parallelworks.ChatMessage{Role: "user", Content: text}
+		m := note.message()
 		markMessageId(&m)
 		note.messageId = messageId(m)
 	}
@@ -4131,7 +4127,7 @@ func (a *Agent) deliverUserNotes(notes []userNote, emit turnEmitter) {
 	for _, n := range notes {
 		// The main session's model marks its own direction to a child; a person's reads (and replays) as their message.
 		if a.parentRoot != nil {
-			a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: n.text})
+			a.appendMessage(n.message())
 			a.parentRoot.emitSubagent(AgentStreamEvent{Type: "subagent_user_note", ID: a.taskId, Content: n.text, NoteID: n.id})
 			continue
 		}
@@ -4168,6 +4164,12 @@ func (a *Agent) deliverPendingCommandRecords() {
 }
 
 func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images ...ImageAttachment) <-chan any {
+	return a.runTurnStreaming(ctx, userPrompt, nil, images)
+}
+
+// runTurnStreaming is RunTurnStreaming for a prompt with saved pastes
+// expanded into it.
+func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes []pasteRecord, images []ImageAttachment) <-chan any {
 	ch := make(chan any, 64)
 
 	prevDone, release := a.beginTurn()
@@ -4261,7 +4263,7 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 				send(AgentStreamEvent{Type: "chunk", Content: chunk})
 			},
 			onUserNote: func(note userNote) {
-				send(AgentStreamEvent{Type: "user_note", Content: note.text, NoteID: note.id})
+				send(userNoteEvent(note))
 			},
 			onPromptRead: func() {
 				send(AgentStreamEvent{Type: serverapi.EventPromptRead})
@@ -4290,7 +4292,7 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 				send(AgentStreamEvent{Type: "tool_end", Name: name, Result: result, IsError: isError})
 			},
 		}
-		content, err := a.runTurn(ctx, userPrompt, emit, images)
+		content, err := a.runTurn(ctx, userPrompt, pastes, emit, images)
 		// A hook-blocked prompt ends the turn cleanly interactively (the notice
 		// already fired); the reason rides the done event so a wire client's
 		// one-shot mode can still exit non-zero on it.
@@ -4306,7 +4308,7 @@ func (a *Agent) RunTurnStreaming(ctx context.Context, userPrompt string, images 
 		// prompt. Mirrors runChildTurn's continuation loop.
 		for err == nil && !a.turnHitLimit && a.hasPendingNotes() {
 			var more string
-			more, err = a.runTurn(ctx, "", emit, nil)
+			more, err = a.runTurn(ctx, "", nil, emit, nil)
 			// The main session's UserPromptSubmit hook sees this promptless
 			// continuation too; a block there does not fail the answered turn.
 			if _, blocked := errors.AsType[promptBlockedError](err); blocked {
@@ -4771,7 +4773,6 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	a.sessionId = session.Id
 	a.restoreDecisions(session)
 	a.restoreProjectInstructions(session)
-	a.grantSessionPastes()
 	// Restart the adopted session's retention clock: nothing else writes the
 	// file until the first new turn, and a sweep must not see a stale mtime.
 	TouchSession(session.Id)
@@ -4860,7 +4861,7 @@ func messagesToHistory(messages []parallelworks.ChatMessage, decisions map[strin
 	for _, msg := range messages {
 		switch msg.Role {
 		case "user":
-			raw := contentText(msg.Content)
+			raw := contentText(displayMessage(msg).Content)
 			if isCompactSummaryMessage(msg) || strings.TrimSpace(raw) == emptyTurnNudge || isInjectedContext(raw) {
 				// The loop's own messages and the harness's added context. A live
 				// watcher is shown none of it, so a rebuilt transcript must not put
@@ -4892,7 +4893,7 @@ func messagesToHistory(messages []parallelworks.ChatMessage, decisions map[strin
 				continue
 			}
 			text, fromMain := splitMainMarker(text)
-			items = append(items, serverapi.HistoryItem{Kind: "user", Text: text, FromMain: fromMain})
+			items = append(items, serverapi.HistoryItem{Kind: "user", Text: text, FromMain: fromMain, Pastes: userMessagePastes(msg)})
 		case "assistant":
 			if msg.ReasoningContent != nil && strings.TrimSpace(*msg.ReasoningContent) != "" {
 				items = append(items, serverapi.HistoryItem{Kind: "thinking", Text: *msg.ReasoningContent})
@@ -4964,7 +4965,7 @@ func isInjectedContext(text string) bool {
 // them onto the prompt, so every part is cut rather than dropped whole.
 func userVisibleText(msg parallelworks.ChatMessage) string {
 	var b strings.Builder
-	for _, p := range textParts(msg.Content) {
+	for _, p := range textParts(displayMessage(msg).Content) {
 		b.WriteString(cutTrailingInjectedBlocks(p))
 	}
 	return strings.TrimSpace(b.String())
@@ -5479,9 +5480,12 @@ func droppedImagePaths(prompt string) []string {
 	return paths
 }
 
-func (a *Agent) resolveTurnFileRefs(prompt string, activation SessionSkillActivation, isSkillInvocation bool) (string, []ImageAttachment) {
+// typed is the prompt as the person wrote it, pastes collapsed, so a pasted
+// "@name" never pulls a file into the turn.
+func (a *Agent) resolveTurnFileRefs(prompt, typed string, activation SessionSkillActivation, isSkillInvocation bool) (string, []ImageAttachment) {
 	if !isSkillInvocation {
-		return a.resolveFileRefs(prompt)
+		resolved, images := a.resolveFileRefs(typed)
+		return prompt + strings.TrimPrefix(resolved, typed), images
 	}
 	resolvedInvocation, images := a.resolveFileRefs(activation.Invocation)
 	suffix := strings.TrimPrefix(resolvedInvocation, activation.Invocation)

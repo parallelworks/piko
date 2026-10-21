@@ -15,6 +15,7 @@ import {
   INTERRUPTED_NOTICE,
   interruptionNotice,
   type MessagePart,
+  type MessagePaste,
   parseSubagentNotice,
   planFromArgs,
   resultFailed,
@@ -75,7 +76,8 @@ function synthId(prefix: string): string {
 function userMessage(
   text: string,
   fromMain: boolean,
-  id?: string
+  id?: string,
+  pastes?: MessagePaste[] | null
 ): ChatMessage {
   const pseudo = classifyPseudoUserMessage('user', text)
   return {
@@ -84,6 +86,7 @@ function userMessage(
     content: text,
     ...(pseudo ? { pseudo } : {}),
     ...(fromMain ? { author: MAIN_SESSION_AUTHOR } : {}),
+    ...(pastes?.length ? { pastes } : {}),
   }
 }
 
@@ -294,7 +297,12 @@ export function historyToMessages(
           return
         }
         messages.push(
-          userMessage(item.text ?? '', item.fromMain ?? false, `h-u-${index}`)
+          userMessage(
+            item.text ?? '',
+            item.fromMain ?? false,
+            `h-u-${index}`,
+            item.pastes
+          )
         )
         return
       }
@@ -565,9 +573,10 @@ export function resolveApprovalEverywhere(
 export function appendOwnMessage(
   state: TranscriptState,
   text: string,
-  id?: string
+  id?: string,
+  pastes?: MessagePaste[]
 ): TranscriptState {
-  const message = userMessage(text, false, id)
+  const message = userMessage(text, false, id, pastes)
   if (turnRunning(state)) {
     return { ...state, queued: [...state.queued, message] }
   }
@@ -578,13 +587,35 @@ export function appendOwnMessage(
   }
 }
 
+/** The daemon decides inline or file when the turn starts, so our own copy
+ *  takes the echo's word on how each paste was sent, and an echo naming none
+ *  means the model got the placeholder as text. */
+function withSentPastes(
+  messages: ChatMessage[],
+  ev: PwCodeStreamEvent,
+  id: string | undefined
+): ChatMessage[] {
+  const pastes = ev.pastes?.length ? ev.pastes : null
+  const idx = messages.findLastIndex(m =>
+    id ? m.id === id : m.role === 'user' && m.content === ev.content
+  )
+  if (idx === -1 || (!pastes && !messages[idx]?.pastes?.length)) {
+    return messages
+  }
+  return messages.map((m, i) => (i === idx ? { ...m, pastes } : m))
+}
+
 /** Held apart until the daemon reports the model was handed it. */
 export function appendSteeredMessage(
   state: TranscriptState,
   text: string,
-  id?: string
+  id?: string,
+  pastes?: MessagePaste[]
 ): TranscriptState {
-  return { ...state, steered: [...state.steered, userMessage(text, false, id)] }
+  return {
+    ...state,
+    steered: [...state.steered, userMessage(text, false, id, pastes)],
+  }
 }
 
 /** The daemon queued a message this page had shown as sent, because the turn
@@ -849,17 +880,30 @@ function takeQueued(
     : state
 }
 
+/** The echo also says how each of the message's pastes was sent. */
+function takeEcho(
+  state: TranscriptState,
+  id: string | undefined,
+  ev: PwCodeStreamEvent
+): TranscriptState {
+  const placed = takeQueued(state, id, ev.content ?? '')
+  return { ...placed, messages: withSentPastes(placed.messages, ev, id) }
+}
+
 /** A handed-over note leaves the steered list, or arrives from another window. */
 function noteHandedOver(
   state: TranscriptState,
   id: string | undefined,
-  text: string
+  ev: PwCodeStreamEvent
 ): TranscriptState {
+  const text = ev.content ?? ''
   const [note, steered] = takeOwn(state.steered, id, text)
   return {
     ...state,
     steered,
-    notes: [...state.notes, note ?? userMessage(text, false)],
+    notes: note
+      ? withSentPastes([...state.notes, note], ev, note.id)
+      : [...state.notes, userMessage(text, false, undefined, ev.pastes)],
   }
 }
 
@@ -976,16 +1020,19 @@ export function applyStreamEvent(
         (!!ev.content && !!options.ownTexts?.has(ev.content))
       next = finishTurn(next)
       next = ownEcho
-        ? takeQueued(next, options.echoOf, ev.content ?? '')
+        ? takeEcho(next, options.echoOf, ev)
         : {
             ...next,
-            messages: [...next.messages, userMessage(ev.content ?? '', false)],
+            messages: [
+              ...next.messages,
+              userMessage(ev.content ?? '', false, undefined, ev.pastes),
+            ],
           }
       next = { ...next, turnEnded: false, turnStartedAt: now() }
       break
     }
     case 'user_note':
-      next = noteHandedOver(next, options.echoOf, ev.content ?? '')
+      next = noteHandedOver(next, options.echoOf, ev)
       break
     case 'approval_resolved':
       if (ev.approvalId) {

@@ -243,12 +243,16 @@ func (s *stubAgent) SaveImageAttachment(seq int, data []byte, mime string) (stri
 	return path, nil
 }
 
-func (s *stubAgent) SaveTextAttachment(seq int, text string) (string, error) {
+func (s *stubAgent) SaveTextAttachment(text string) (TextAttachment, error) {
 	if s.saveTextErr != nil {
-		return "", s.saveTextErr
+		return TextAttachment{}, s.saveTextErr
 	}
 	s.savedTexts = append(s.savedTexts, text)
-	return fmt.Sprintf("/tmp/stub/paste-%d.txt", seq), nil
+	id := len(s.savedTexts)
+	return TextAttachment{
+		Id: id, Placeholder: serverapi.PastePlaceholder(id, text), Path: fmt.Sprintf("/tmp/stub/paste-%d.txt", id),
+		Lines: serverapi.PasteLines(text), Bytes: len(text),
+	}, nil
 }
 func (s *stubAgent) Model() string {
 	if s.emptyModel {

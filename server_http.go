@@ -296,7 +296,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		return &messageOutput{Body: out}, nil
-	})
+	}, func(op *huma.Operation) { op.MaxBodyBytes = serverapi.MaxMessageBodyBytes })
 
 	huma.Post(api, "/v1/sessions/{id}/interrupt", func(ctx context.Context, input *interruptInput) (*struct{}, error) {
 		ls := s.get(input.Id)
@@ -666,6 +666,10 @@ func (s *appServer) sendMessage(ctx context.Context, id string, msg serverapi.Me
 		}
 		prompt.images, err = ls.imageAttachments(msg.Images)
 		if err != nil {
+			return serverapi.MessageResponse{}, err
+		}
+		prompt.pastes = ls.agent.sessionPastes(msg.Pastes, msg.Text)
+		if err := ls.agent.checkPasteSizes(prompt.pastes); err != nil {
 			return serverapi.MessageResponse{}, err
 		}
 		prompt.turnId = newTurnId()

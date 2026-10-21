@@ -2,11 +2,8 @@ package tui
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -15,144 +12,114 @@ import (
 const (
 	// A paste taller than the input box, or this long, collapses to a placeholder.
 	pasteCollapseMinBytes = 1000
-	// Larger pastes go to a session file the model reads, keeping the message small for the daemon and context.
-	pasteInlineMaxBytes = 64 << 10
-	MaxPasteTextBytes   = serverapi.MaxPasteBytes
+	MaxPasteTextBytes     = serverapi.MaxPasteBytes
 )
 
-// pastedText carries an inline paste's text, or the session file a saved one went to.
-type pastedText struct {
-	text      string
-	path      string
-	uploading bool
-	lines     int
-	chars     int
-	bytes     int
-}
+// TextAttachment is a paste the daemon saved for the session. The daemon
+// numbers pastes, so windows sharing a session never reuse a placeholder.
+type TextAttachment = serverapi.TextUploadResponse
 
-// pasteSavedMsg ends an upload run off the loop, as a 16MiB paste takes over a minute over the attach relay.
+// PasteView is one placeholder in a user message and how the model received
+// it: inline (Text is what it got) or as a pointer to the saved file.
+type PasteView = serverapi.PasteView
+
+// pasteSavedMsg delivers a paste's upload, which runs off the UI thread: over
+// the attach relay a 16MiB paste takes more than a minute.
 type pasteSavedMsg struct {
-	gen         int
-	placeholder string
-	path        string
-	err         error
+	standIn string
+	saved   TextAttachment
+	err     error
 }
-
-var pastePlaceholderRe = regexp.MustCompile(`\[Pasted text #(\d+)[^\]]*\]`)
 
 func shouldCollapsePaste(content string) bool {
-	return len(content) >= pasteCollapseMinBytes || strings.Count(normalizeNewlines(content), "\n") >= maxInputHeight
+	return len(content) >= pasteCollapseMinBytes || strings.Count(serverapi.NormalizeNewlines(content), "\n") >= maxInputHeight
 }
 
-// normalizeNewlines turns the CR line endings terminals such as iTerm2 send in a bracketed paste into LF.
-func normalizeNewlines(s string) string {
-	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
-}
-
-// attachPastedText inserts a placeholder the textarea can't truncate; a large paste uploads in the returned command.
+// attachPastedText inserts a stand-in for a large paste at the cursor, so the
+// textarea never holds (or truncates) the pasted text itself, and returns the
+// command uploading it.
 func (c *composer) attachPastedText(r AgentRunner, content string) (tea.Cmd, error) {
-	content = normalizeNewlines(content)
+	content = serverapi.NormalizeNewlines(content)
 	if len(content) > MaxPasteTextBytes {
 		return nil, fmt.Errorf("paste is larger than %d MiB", MaxPasteTextBytes>>20)
 	}
-	c.pasteSeq++
-	paste := pastedText{
-		lines: strings.Count(strings.TrimSuffix(content, "\n"), "\n") + 1,
-		chars: utf8.RuneCountInString(content),
-		bytes: len(content),
+	c.uploadSeq++
+	standIn := uploadingPlaceholder(c.uploadSeq, content)
+	if c.uploads == nil {
+		c.uploads = map[string]bool{}
 	}
-	placeholder := pastePlaceholder(c.pasteSeq, paste)
-	var upload tea.Cmd
-	if len(content) > pasteInlineMaxBytes {
-		paste.uploading = true
-		upload = saveTextCmd(r, c.pasteGen, c.pasteSeq, placeholder, content)
-	} else {
-		paste.text = content
-	}
-	if c.pastes == nil {
-		c.pastes = map[string]pastedText{}
-	}
-	c.pastes[placeholder] = paste
-	c.textarea.InsertString(placeholder + " ")
+	c.uploads[standIn] = true
+	c.textarea.InsertString(standIn + " ")
 	c.noteBufferEdited()
-	return upload, nil
-}
-
-func saveTextCmd(agent AgentRunner, gen, seq int, placeholder, text string) tea.Cmd {
 	return func() tea.Msg {
-		path, err := agent.SaveTextAttachment(seq, text)
-		return pasteSavedMsg{gen: gen, placeholder: placeholder, path: path, err: err}
-	}
+		saved, err := r.SaveTextAttachment(content)
+		return pasteSavedMsg{standIn: standIn, saved: saved, err: err}
+	}, nil
 }
 
-// uploadingPaste returns a placeholder in text whose paste is still uploading, which blocks the send.
+// uploadingPlaceholder stands in for a paste until the daemon numbers it. It
+// never matches PastePlaceholderRe, so it is never sent as a paste reference.
+func uploadingPlaceholder(n int, text string) string {
+	return strings.Replace(serverapi.PastePlaceholder(n, text), "[Pasted text #", "[Uploading paste ", 1)
+}
+
+// uploadingPaste returns a stand-in in text for a paste still uploading, which
+// the message cannot be sent without.
 func (c *composer) uploadingPaste(text string) (string, bool) {
-	for _, ph := range pastePlaceholderRe.FindAllString(text, -1) {
-		if c.pastes[ph].uploading {
-			return ph, true
+	for standIn := range c.uploads {
+		if strings.Contains(text, standIn) {
+			return standIn, true
 		}
 	}
 	return "", false
 }
 
-func pastePlaceholder(seq int, p pastedText) string {
-	if p.lines > 1 {
-		return fmt.Sprintf("[Pasted text #%d +%d lines]", seq, p.lines)
+// replaceInInput swaps the first old in the draft for new, keeping the cursor
+// beside the same text.
+func (c *composer) replaceInInput(old, new string) bool {
+	if c.browsingHistory() {
+		next := strings.Replace(c.historyDraft, old, new, 1)
+		changed := next != c.historyDraft
+		c.historyDraft = next
+		return changed
 	}
-	return fmt.Sprintf("[Pasted text #%d %d chars]", seq, p.chars)
+	value := c.textarea.Value()
+	at := strings.Index(value, old)
+	if at < 0 {
+		return false
+	}
+	cursor := c.cursorOffset()
+	before, after := value[:cursor], value[cursor:]
+	switch {
+	case at+len(old) <= cursor:
+		before = value[:at] + new + value[at+len(old):cursor]
+	case at >= cursor:
+		after = value[cursor:at] + new + value[at+len(old):]
+	default:
+		before, after = value[:at]+new, value[at+len(old):]
+	}
+	// Inserting before at the start leaves the cursor right after it.
+	c.textarea.SetValue(after)
+	c.textarea.MoveToBegin()
+	c.textarea.InsertString(before)
+	return true
 }
 
-// expandPastes swaps each placeholder for its text, or for a pointer to the file a large paste was saved to.
-func (c *composer) expandPastes(text string) string {
-	if len(c.pastes) == 0 {
-		return text
+// cursorOffset is the cursor's byte offset into the input's value.
+func (c *composer) cursorOffset() int {
+	lines := strings.Split(c.textarea.Value(), "\n")
+	row := min(c.textarea.Line(), len(lines)-1)
+	offset := 0
+	for _, line := range lines[:row] {
+		offset += len(line) + 1
 	}
-	return pastePlaceholderRe.ReplaceAllStringFunc(text, func(ph string) string {
-		p, ok := c.pastes[ph]
-		if !ok {
-			return ph
-		}
-		if p.path == "" {
-			return p.text
-		}
-		return fmt.Sprintf("%s (too large to include inline: %d lines, %d bytes; saved to %s — use ReadFile with offset/limit or GrepSearch on that path, which need no approval, rather than shell commands)", ph, p.lines, p.bytes, p.path)
-	})
-}
-
-// prunePastes drops pastes no text in keep references; callers keep the last sent so a failed send can restore it.
-func (c *composer) prunePastes(keep ...string) {
-	if len(c.pastes) == 0 {
-		return
-	}
-	live := map[string]bool{}
-	for _, text := range keep {
-		for _, ph := range pastePlaceholderRe.FindAllString(text, -1) {
-			live[ph] = true
-		}
-	}
-	for ph := range c.pastes {
-		if !live[ph] {
-			delete(c.pastes, ph)
-		}
-	}
+	runes := []rune(lines[row])
+	return offset + len(string(runes[:min(c.textarea.Column(), len(runes))]))
 }
 
 func (c *composer) resetPastes() {
-	c.pastes = nil
-	c.pasteSeq = 0
-	c.pasteGen++
+	c.uploads = nil
 	c.pasteSendWaiting = false
-}
-
-// seedPasteCounter numbers past resumed history's placeholders, so a new paste never reuses a shown one.
-func (c *composer) seedPasteCounter(items []HistoryItem) {
-	for _, it := range items {
-		for _, match := range pastePlaceholderRe.FindAllStringSubmatch(it.Text, -1) {
-			if n, err := strconv.Atoi(match[1]); err == nil && n > c.pasteSeq {
-				c.pasteSeq = n
-			}
-		}
-	}
 }
 
 func (m FSModel) pasteText(content string) (tea.Model, tea.Cmd) {
@@ -166,31 +133,26 @@ func (m FSModel) pasteText(content string) (tea.Model, tea.Cmd) {
 	return m, upload
 }
 
-// pasteSaved records where an upload saved its paste, or takes a failed paste's placeholder back out of the input.
+// pasteSaved swaps a finished upload's stand-in for the placeholder the daemon
+// numbered; a failed upload's stand-in leaves the input.
 func (m FSModel) pasteSaved(msg pasteSavedMsg) (tea.Model, tea.Cmd) {
-	p, ok := m.composer.pastes[msg.placeholder]
-	if msg.gen != m.composer.pasteGen || !ok || !p.uploading {
+	if !m.composer.uploads[msg.standIn] {
 		return m, nil
 	}
+	delete(m.composer.uploads, msg.standIn)
+	placeholder := msg.saved.Placeholder
 	if msg.err != nil {
-		delete(m.composer.pastes, msg.placeholder)
-		value := m.composer.textarea.Value()
-		next := strings.Replace(value, msg.placeholder+" ", "", 1)
-		if next == value {
-			next = strings.Replace(value, msg.placeholder, "", 1)
-		}
-		if next != value {
-			m.composer.setInputCursorAtEnd(next)
+		if !m.composer.replaceInInput(msg.standIn+" ", "") {
+			m.composer.replaceInInput(msg.standIn, "")
 		}
 		m.addNotice("Could not paste: "+msg.err.Error(), errorStyle)
 		m.rebuild()
 		return m, nil
 	}
-	p.path, p.uploading = msg.path, false
-	m.composer.pastes[msg.placeholder] = p
+	m.composer.replaceInInput(msg.standIn, placeholder)
 	if _, waiting := m.composer.uploadingPaste(m.composer.textarea.Value()); m.composer.pasteSendWaiting && !waiting {
 		m.composer.pasteSendWaiting = false
-		m.addNotice("  ("+msg.placeholder+" uploaded; press Enter to send)", dimStyle)
+		m.addNotice("  ("+placeholder+" uploaded; press Enter to send)", dimStyle)
 		m.rebuild()
 	}
 	return m, nil

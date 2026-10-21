@@ -175,7 +175,6 @@ func NewFullscreenModel(cfg Config) FSModel {
 	if cfg.ResumeHistory {
 		m.seedHistory(resumeHist)
 		m.composer.seedImageCounter(resumeHist)
-		m.composer.seedPasteCounter(resumeHist)
 		m.populateSubagentRows()
 	}
 	return m
@@ -1154,7 +1153,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.composer.resetImages()
 		m.composer.resetPastes()
 		m.composer.seedImageCounter(hist)
-		m.composer.seedPasteCounter(hist)
 		m.clearSelection()
 		m.cur().items = nil
 		m.appendBanner(m.cur())
@@ -1454,8 +1452,8 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 	for len(s.queued) > 0 {
 		text := s.queued[0]
 		s.queued = s.queued[1:]
-		prompt := promptSpec{text: m.composer.expandPastes(text)}
-		if resolved, problem, ok := slashPromptSpec(s.agent, prompt.text); ok {
+		prompt := promptSpec{text: text}
+		if resolved, problem, ok := slashPromptSpec(s.agent, text); ok {
 			if problem != "" {
 				s.items = append(s.items, &noticeItem{text: problem, style: errorStyle, local: true})
 				continue
@@ -1994,8 +1992,7 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 	m.idleGen++
 	s := m.cur()
-	sent := m.composer.expandPastes(text)
-	id, delivered, err := m.agent.Steer(m.ctx, sent)
+	id, delivered, err := m.agent.Steer(m.ctx, text)
 	if err != nil {
 		// Queue it anyway: a failed delivery must not lose what was typed during a turn.
 		m.addNotice("Error: "+err.Error(), errorStyle)
@@ -2009,7 +2006,7 @@ func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 	}
 	s.lastSent = text
 	m.transcript.setFollow(true)
-	s.steered = append(s.steered, steeredNote{text: text, sent: sent, id: id})
+	s.steered = append(s.steered, steeredNote{text: text, sent: text, id: id})
 	m.rebuild()
 	return m, nil
 }
@@ -2334,7 +2331,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		}
 
 		// Checked before MCP prompts so an mcp__-named user command stays reachable.
-		if prompt, problem, ok := slashPromptSpec(m.agent, m.composer.expandPastes(text)); ok {
+		if prompt, problem, ok := slashPromptSpec(m.agent, text); ok {
 			if problem != "" {
 				m.addNotice(problem, errorStyle)
 				m.rebuild()
@@ -2407,10 +2404,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 		keep = append(keep, s.queued...)
 	}
 	m.composer.pruneImages(keep...)
-	// The sent text and input history stay live too, so a rejected send can be
-	// restored and ↑ can recall a message with its paste.
-	m.composer.prunePastes(append(append(keep, text), m.composer.inputHistory...)...)
-	return m.startTurn(linkifyImagePlaceholders(text, images), promptSpec{text: m.composer.expandPastes(text)}, images)
+	return m.startTurn(linkifyImagePlaceholders(text, images), promptSpec{text: text}, images)
 }
 
 // openOverlay opens the surface a bare overlay command names, if that overlay may open mid-turn.

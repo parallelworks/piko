@@ -18,6 +18,15 @@ export type PwCodeHistoryKind =
   | 'goal_view'
   | 'goal_progress'
 
+export interface PwCodePasteView {
+  placeholder: string
+  id: number
+  lines: number
+  bytes: number
+  inline?: boolean
+  text?: string
+}
+
 /** How a call that needed an answer was settled, as pw code records it. */
 export interface PwCodeToolDecision {
   callId: string
@@ -44,6 +53,7 @@ export interface PwCodeHistoryItem {
   decision?: PwCodeToolDecision
   planBody?: string
   fromMain?: boolean
+  pastes?: PwCodePasteView[] | null
 }
 
 /** An image the session saved, sent with the message that names its placeholder. */
@@ -84,6 +94,9 @@ export interface PwCodeSessionState {
   permissionMode?: string
   inputTokens?: number
   outputTokens?: number
+  /** Pastes up to this size reach the model inline; unset from a daemon that
+   *  cannot store pastes. */
+  pasteInlineMaxBytes?: number
 }
 
 /** One step of a /goal loop, as the daemon files and announces it. */
@@ -122,6 +135,7 @@ export interface PwCodeStreamEvent {
   startLine?: number
   state?: PwCodeSessionState
   turnId?: string
+  pastes?: PwCodePasteView[] | null
 }
 
 export interface PwCodeSessionDetail {

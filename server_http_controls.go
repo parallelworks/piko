@@ -379,12 +379,18 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &imageOutput{Body: serverapi.ImageUploadResponse{Path: path}}, nil
 	}, withMaxBody(serverapi.MaxImageBytes))
 
+	// Saving a paste is the first half of sending it, so it adopts the session
+	// and faces the same checks a message does.
 	huma.Post(api, "/v1/sessions/{id}/texts", func(ctx context.Context, input *textInput) (*textOutput, error) {
-		ls, err := s.liveOnly(input.Id)
+		remote := input.RemoteUser != ""
+		ls, err := s.ensureLive(input.Id, "", remote)
 		if err != nil {
-			return nil, err
+			return nil, mapSessionErr(err)
 		}
-		if err := ls.refuseRemoteDrive(input.RemoteUser != ""); err != nil {
+		if err := ls.refuseRemoteDrive(remote); err != nil {
+			return nil, mapSessionErr(err)
+		}
+		if err := ls.refuseForeignOwner(); err != nil {
 			return nil, mapSessionErr(err)
 		}
 		if len(input.Body.Data) == 0 {
@@ -393,12 +399,15 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if len(input.Body.Data) > serverapi.MaxPasteBytes {
 			return nil, problem.Status(http.StatusUnprocessableEntity, "text exceeds the 16MiB paste limit")
 		}
-		path, err := ls.agent.SaveTextAttachment(input.Body.Seq, string(input.Body.Data))
+		saved, err := ls.agent.SaveTextAttachment(string(input.Body.Data))
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
-		return &textOutput{Body: serverapi.TextUploadResponse{Path: path}}, nil
-	}, withMaxBody(serverapi.MaxPasteBytes), func(op *huma.Operation) { op.BodyReadTimeout = serverapi.PasteUploadTimeout })
+		return &textOutput{Body: saved}, nil
+	}, func(op *huma.Operation) {
+		op.MaxBodyBytes = serverapi.MaxPasteBodyBytes
+		op.BodyReadTimeout = serverapi.PasteUploadTimeout
+	})
 
 	huma.Post(api, "/v1/sessions/{id}/shell", func(ctx context.Context, input *shellInput) (*shellOutput, error) {
 		ls, err := s.liveOnly(input.Id)
@@ -568,7 +577,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseForeignOwner(); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		turnId, err := ls.submitChildTurn(input.SubId, input.Body.Text, remote)
+		turnId, err := ls.submitChildTurn(input.SubId, input.Body.Text, input.Body.Pastes, remote)
 		if err != nil {
 			if errors.Is(err, ErrTurnBusy) {
 				return nil, problems.SessionBusy.New("subagent is mid-turn; interrupt it or wait")
@@ -593,14 +602,17 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseForeignOwner(); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		id, delivered := ls.agent.Steer(input.Body.Text)
+		id, delivered, err := ls.agent.steerWithPastes(input.Body.Text, input.Body.Pastes)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
 		// The turn steered may be one the terminal started; remote-authored
 		// direction must not ride its standing grants. Restrict, never widen.
 		if delivered && remote {
 			ls.agent.engine.SetRemoteTurn(true)
 		}
 		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered, Id: id}}, nil
-	})
+	}, func(op *huma.Operation) { op.MaxBodyBytes = serverapi.MaxMessageBodyBytes })
 
 	// Outside the remote ceiling like withdrawing a queued message: it only ever keeps a note from the model.
 	huma.Post(api, "/v1/sessions/{id}/direction/withdraw", func(ctx context.Context, input *directionWithdrawInput) (*directionWithdrawOutput, error) {
@@ -639,7 +651,10 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if remote {
 			child.engine.SetRemoteTurn(true)
 		}
-		id, delivered := ls.agent.DirectSubagent(input.SubId, input.Body.Text)
+		id, delivered, err := ls.agent.directSubagentWithPastes(child, input.SubId, input.Body.Text, input.Body.Pastes)
+		if err != nil {
+			return nil, mapSessionErr(err)
+		}
 		return &directionOutput{Body: serverapi.DirectionResponse{Delivered: delivered, Id: id}}, nil
 	})
 

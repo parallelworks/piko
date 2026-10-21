@@ -56,8 +56,9 @@ type workspaceAccess struct {
 	hooks   *hooks.Engine
 	notify  func(notices ...string)
 	// Children share the root's read set but own their write set, so none inherits the plan-directory write grant.
-	read  *approvedDirectories
-	write *approvedDirectories
+	read         *approvedDirectories
+	write        *approvedDirectories
+	sessionFiles func(path string) bool
 }
 
 func (w *workspaceAccess) set(kind accessKind) *approvedDirectories {
@@ -80,6 +81,9 @@ func (w *workspaceAccess) authorize(ctx context.Context, tool string, rawArgs js
 	path := filepath.Clean(target)
 	if w == nil {
 		return failClosed(target), nil
+	}
+	if kind == accessRead && w.sessionFiles != nil && w.sessionFiles(path) {
+		return "", nil
 	}
 	// Standing grants and the allowlist are the local owner's authority and never pre-approve a remote origin; bypass does only up to the remote ceiling, as in Engine.Decide.
 	remote := w.engine != nil && w.engine.RemoteTurn()

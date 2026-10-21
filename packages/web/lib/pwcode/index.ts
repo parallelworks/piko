@@ -9,6 +9,7 @@ export type {
   PwCodeHistoryItem,
   PwCodeHistoryKind,
   PwCodeImageRef,
+  PwCodePasteView,
   PwCodeSessionDetail,
   PwCodeSessionState,
   PwCodeSessionStatus,

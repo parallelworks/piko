@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -389,7 +390,7 @@ func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, imag
 	}
 	pump.beginSubmit()
 	session := r.currentSession()
-	resp, err := r.conn.sendMessage(ctx, session, serverapi.MessageRequest{Text: prompt, Images: refs})
+	resp, err := r.conn.sendMessage(ctx, session, serverapi.MessageRequest{Text: prompt, Images: refs, Pastes: r.pasteRefs(prompt)})
 	if err != nil {
 		pump.abortSubmit()
 		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error()}}
@@ -426,8 +427,30 @@ func (r *ClientRunner) SaveImageAttachment(seq int, data []byte, mime string) (s
 	return r.conn.uploadImage(r.ctx, r.currentSession(), seq, data, mime)
 }
 
-func (r *ClientRunner) SaveTextAttachment(seq int, text string) (string, error) {
-	return r.conn.uploadText(r.ctx, r.currentSession(), seq, text)
+func (r *ClientRunner) SaveTextAttachment(text string) (tui.TextAttachment, error) {
+	if err := r.ensureSession(); err != nil {
+		return tui.TextAttachment{}, err
+	}
+	out, err := r.conn.uploadText(r.ctx, r.currentSession(), text)
+	if err != nil {
+		return tui.TextAttachment{}, err
+	}
+	return *out, nil
+}
+
+// pasteRefs names the saved pastes whose placeholders text carries. The
+// daemon ignores any that are not its own, so a typed look-alike stays text.
+func (r *ClientRunner) pasteRefs(text string) []serverapi.PasteRef {
+	var refs []serverapi.PasteRef
+	for _, m := range serverapi.PastePlaceholderRe.FindAllStringSubmatch(text, -1) {
+		id, err := strconv.Atoi(m[1])
+		// The daemon validates ids as positive, so a typed "#0" would fail the whole message.
+		if err != nil || id < 1 || slices.ContainsFunc(refs, func(p serverapi.PasteRef) bool { return p.Placeholder == m[0] }) {
+			continue
+		}
+		refs = append(refs, serverapi.PasteRef{Placeholder: m[0], Id: id})
+	}
+	return refs
 }
 
 // --- Model / effort / allocation / usage ---
@@ -1347,7 +1370,7 @@ func (r *ClientRunner) SetAutoCompactWindow(n int64) {
 }
 
 func (r *ClientRunner) Steer(ctx context.Context, text string) (string, bool, error) {
-	return r.conn.sessionDirection(ctx, r.currentSession(), text)
+	return r.conn.sessionDirection(ctx, r.currentSession(), text, r.pasteRefs(text))
 }
 
 func (r *ClientRunner) WithdrawSteers(ctx context.Context, noteIDs []string) ([]string, error) {
@@ -1359,7 +1382,7 @@ func (r *ClientRunner) SendNow(ctx context.Context) error {
 }
 
 func (r *ClientRunner) DirectSubagent(ctx context.Context, id, text string) (string, bool, error) {
-	return r.conn.subagentDirection(ctx, r.currentSession(), id, text)
+	return r.conn.subagentDirection(ctx, r.currentSession(), id, text, r.pasteRefs(text))
 }
 
 func (r *ClientRunner) WithdrawSubagentDirections(ctx context.Context, id string, noteIDs []string) ([]string, error) {

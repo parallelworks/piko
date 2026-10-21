@@ -19,6 +19,7 @@ import type {
   PwCodeSessionDetail,
   PwCodeStreamEvent,
 } from './types'
+import type { MessagePaste } from '@parallelworks/ui/ai'
 
 export type PwCodeSendResult =
   | { turnId?: string | undefined; queued?: boolean | undefined }
@@ -30,6 +31,7 @@ export type PwCodeWithdrawResult = { error?: string }
 
 interface Unechoed {
   text: string
+  pastes?: MessagePaste[] | undefined
   turnId?: string
   /** Steered into the running turn; its echo is the user_note, not a turn. */
   steered?: boolean
@@ -82,6 +84,12 @@ function forgetSettled(
   }
 }
 
+interface SendOptions {
+  steer?: boolean
+  pastes?: MessagePaste[] | undefined
+  images?: PwCodeImageRef[] | undefined
+}
+
 /** Holds the live transcript for one session. The host still owns the socket
  *  and the fetch: it feeds events to `onEvent` and posts through `send`. */
 export function usePwCodeTranscript({
@@ -96,9 +104,13 @@ export function usePwCodeTranscript({
   /** The session shown, so frames from the conversation it cleared are dropped. */
   sessionId?: string | undefined
   detail: PwCodeSessionDetail | undefined
-  send: (text: string, images?: PwCodeImageRef[]) => Promise<PwCodeSendResult>
+  send: (
+    text: string,
+    pastes?: MessagePaste[],
+    images?: PwCodeImageRef[]
+  ) => Promise<PwCodeSendResult>
   /** Hands text to the running turn, as typing into a busy terminal does. */
-  steer?: (text: string) => Promise<PwCodeSteerResult>
+  steer?: (text: string, pastes?: MessagePaste[]) => Promise<PwCodeSteerResult>
   /** Takes back a queued message, by the turn it was accepted as. */
   withdraw?: (turnId: string) => Promise<PwCodeWithdrawResult>
   onEffect: (effect: StreamEffect) => void
@@ -108,10 +120,7 @@ export function usePwCodeTranscript({
   sending: boolean
   onEvent: (ev: PwCodeStreamEvent) => void
   /** Resolves to the refusal, or null once accepted; `steer: false` queues it. */
-  sendMessage: (
-    text: string,
-    options?: { steer?: boolean; images?: PwCodeImageRef[] }
-  ) => Promise<string | null>
+  sendMessage: (text: string, options?: SendOptions) => Promise<string | null>
   resolveApproval: (approvalId: string) => void
   noteShellRun: (command: string, output: string) => void
   /** Queued messages the daemon has named a turn for can be taken back. */
@@ -166,10 +175,10 @@ export function usePwCodeTranscript({
         goalNotice: goalNoticeRef.current,
       }).state
     }
-    for (const [localId, { text, steered }] of unechoed.current) {
+    for (const [localId, { text, pastes, steered }] of unechoed.current) {
       next = steered
-        ? appendSteeredMessage(next, text, localId)
-        : appendOwnMessage(next, text, localId)
+        ? appendSteeredMessage(next, text, localId, pastes)
+        : appendOwnMessage(next, text, localId, pastes)
     }
     // A refetch can report a lastSeq behind frames already applied; resuming
     // from it would replay them.
@@ -229,7 +238,7 @@ export function usePwCodeTranscript({
   /** True once the running turn took the text. Commands and shell escapes
    *  change what the next turn runs, so like the TUI they wait for it. */
   const trySteer = useCallback(
-    async (text: string) => {
+    async (text: string, pastes: MessagePaste[] | undefined) => {
       const steerTo = steerRef.current
       if (
         !steerTo ||
@@ -240,9 +249,9 @@ export function usePwCodeTranscript({
       }
       ownSeq.current += 1
       const localId = `own-${ownSeq.current}`
-      unechoed.current.set(localId, { text, steered: true })
-      apply(state => appendSteeredMessage(state, text, localId))
-      const result = await steerTo(text)
+      unechoed.current.set(localId, { text, pastes, steered: true })
+      apply(state => appendSteeredMessage(state, text, localId, pastes))
+      const result = await steerTo(text, pastes)
       if ('delivered' in result && result.delivered) {
         return true
       }
@@ -256,24 +265,24 @@ export function usePwCodeTranscript({
   )
 
   const sendMessage = useCallback(
-    async (
-      text: string,
-      { steer, images }: { steer?: boolean; images?: PwCodeImageRef[] } = {}
-    ) => {
+    async (text: string, options: SendOptions = {}) => {
+      const { pastes, images } = options
       setSending(true)
       // Steering hands over text alone, so images wait for a turn of their own.
-      if (steer !== false && !images?.length && (await trySteer(text))) {
+      if (
+        options.steer !== false &&
+        !images?.length &&
+        (await trySteer(text, pastes))
+      ) {
         setSending(false)
         return null
       }
       ownTexts.current.add(text)
       ownSeq.current += 1
       const localId = `own-${ownSeq.current}`
-      unechoed.current.set(localId, { text })
-      apply(state => appendOwnMessage(state, text, localId))
-      const result = await (images?.length
-        ? sendRef.current(text, images)
-        : sendRef.current(text))
+      unechoed.current.set(localId, { text, pastes })
+      apply(state => appendOwnMessage(state, text, localId, pastes))
+      const result = await sendRef.current(text, pastes, images)
       setSending(false)
       if ('error' in result) {
         // No echo is coming, and the text left in the set would swallow the

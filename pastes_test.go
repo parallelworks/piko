@@ -1,0 +1,499 @@
+package code
+
+import (
+	"context"
+	"encoding/base64"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/internal/paths"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// pasteRig is a daemon whose fake model records every chat request body.
+type pasteRig struct {
+	*clientTestRig
+	mu     sync.Mutex
+	bodies []string
+}
+
+func newPasteRig(t *testing.T) *pasteRig {
+	t.Helper()
+	rig := &pasteRig{}
+	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/openai/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"object":"list","data":[{"id":"o:p/m","object":"model","owned_by":"o","tool_calling_mode":"native","context_window":1000000}]}`)
+			return
+		}
+		if strings.Contains(r.URL.Path, "chat/completions") {
+			body, _ := io.ReadAll(r.Body)
+			rig.mu.Lock()
+			rig.bodies = append(rig.bodies, string(body))
+			rig.mu.Unlock()
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(modelSrv.Close)
+	rig.clientTestRig = newClientTestRigWithModel(t, modelSrv.URL)
+	return rig
+}
+
+// lastBody is the latest turn request, skipping the tool-less side requests
+// (session naming) that race it.
+func (rig *pasteRig) lastBody(t *testing.T) string {
+	t.Helper()
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	for _, body := range slices.Backward(rig.bodies) {
+		if strings.Contains(body, `"tools":[`) {
+			return body
+		}
+	}
+	t.Fatal("the model was never asked for a turn")
+	return ""
+}
+
+func setContextWindow(a *Agent, tokens int64) {
+	a.modelMetadataMu.Lock()
+	a.apiContextWindow = tokens
+	a.modelMetadataMu.Unlock()
+}
+
+func numberedPaste(lines int) string {
+	var b strings.Builder
+	for i := 1; i <= lines; i++ {
+		fmt.Fprintf(&b, "pasted line %05d\n", i)
+	}
+	return b.String()
+}
+
+func userItems(items []tui.HistoryItem) []tui.HistoryItem {
+	var out []tui.HistoryItem
+	for _, it := range items {
+		if it.Kind == "user" {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// Two windows on one session paste at the same time; the daemon numbers the
+// pastes, so neither overwrites the other's file.
+func TestPasteNumbersAreSharedAcrossWindows(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	first, err := rig.runner(t, id).SaveTextAttachment("one\ntwo\n")
+	require.NoError(t, err)
+	second, err := rig.runner(t, id).SaveTextAttachment("three")
+	require.NoError(t, err)
+
+	assert.Equal(t, "[Pasted text #1 +2 lines]", first.Placeholder)
+	assert.Equal(t, "[Pasted text #2 5 chars]", second.Placeholder)
+	data, err := os.ReadFile(first.Path)
+	require.NoError(t, err)
+	assert.Equal(t, "one\ntwo\n", string(data))
+}
+
+func TestInlinePasteReachesTheModelAndShowsAsItsPlaceholder(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	runner := rig.runner(t, id)
+	content := numberedPaste(200)
+	saved, err := runner.SaveTextAttachment(content)
+	require.NoError(t, err)
+	typed := saved.Placeholder + " summarize this"
+
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), typed))
+	require.NotNil(t, done)
+	assert.Contains(t, rig.lastBody(t), "pasted line 00200", "the model did not get the paste inline")
+	assert.NotContains(t, rig.lastBody(t), "[Pasted text #1", "the model got the placeholder")
+
+	ls.mu.Lock()
+	var echo serverapi.StreamEvent
+	for _, ev := range ls.events {
+		if ev.Type == serverapi.EventUserMessage {
+			echo = ev
+		}
+	}
+	ls.mu.Unlock()
+	assert.Equal(t, typed, echo.Content)
+	require.Len(t, echo.Pastes, 1)
+	assert.True(t, echo.Pastes[0].Inline)
+	assert.Equal(t, content, echo.Pastes[0].Text)
+
+	// The live agent and a fresh read of the transcript both rebuild the
+	// message as typed, with the paste's text available to the web.
+	_, stored, _, err := LoadSession(id)
+	require.NoError(t, err)
+	for _, msgs := range [][]parallelworks.ChatMessage{ls.agent.Messages(), stored} {
+		users := userItems(messagesToHistory(msgs, nil))
+		require.Len(t, users, 1)
+		assert.Equal(t, typed, users[0].Text)
+		require.Len(t, users[0].Pastes, 1)
+		assert.Equal(t, tui.PasteView{Placeholder: saved.Placeholder, Id: 1, Lines: 200, Bytes: len(content), Inline: true, Text: content}, users[0].Pastes[0])
+	}
+
+	summaries, _, err := ListSessionsAndLeases()
+	require.NoError(t, err)
+	require.Len(t, summaries, 1)
+	assert.Equal(t, typed, summaries[0].Preview)
+}
+
+// A paste over a tenth of the model's window goes to the model as a pointer to
+// its saved file, and the transcript says so.
+func TestLargePasteIsSentAsItsFile(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	setContextWindow(ls.agent, 10_000)
+	runner := rig.runner(t, id)
+	content := numberedPaste(400)
+	require.Greater(t, int64(len(content)), ls.agent.pasteInlineMaxBytes())
+	saved, err := runner.SaveTextAttachment(content)
+	require.NoError(t, err)
+
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "read "+saved.Placeholder))
+	require.NotNil(t, done)
+	body := rig.lastBody(t)
+	assert.NotContains(t, body, "pasted line 00400")
+	assert.Contains(t, body, "too large to include inline: 400 lines")
+	assert.Contains(t, body, filepath.Base(saved.Path))
+
+	users := userItems(messagesToHistory(ls.agent.Messages(), nil))
+	require.Len(t, users, 1)
+	assert.Equal(t, "read "+saved.Placeholder, users[0].Text)
+	require.Len(t, users[0].Pastes, 1)
+	assert.False(t, users[0].Pastes[0].Inline)
+	assert.Empty(t, users[0].Pastes[0].Text)
+}
+
+func TestPasteInlineLimitFollowsTheModelWindow(t *testing.T) {
+	a := &Agent{}
+	for window, want := range map[int64]int64{0: 51_200, 200_000: 80_000, 1_000_000: 400_000, 10_000_000: pasteInlineCap} {
+		setContextWindow(a, window)
+		assert.Equal(t, want, a.pasteInlineMaxBytes(), "window %d", window)
+	}
+	// Without tools the model cannot read a saved paste, so it takes more inline.
+	a.disableToolsCfg = true
+	for window, want := range map[int64]int64{0: 256_000, 200_000: 400_000, 1_000_000: pasteInlineCap} {
+		setContextWindow(a, window)
+		assert.Equal(t, want, a.pasteInlineMaxBytes(), "window %d with tools off", window)
+	}
+}
+
+// sawInRequest reports whether any chat request carried text.
+func (rig *pasteRig) sawInRequest(text string) bool {
+	rig.mu.Lock()
+	defer rig.mu.Unlock()
+	return slices.ContainsFunc(rig.bodies, func(body string) bool { return strings.Contains(body, text) })
+}
+
+// Without tools a pointer to the saved file is useless: a paste past the usual
+// inline limit still goes inline, and one too big for that is refused when
+// pasted rather than sent where the model can never read it.
+func TestPasteWithToolsOffGoesInlineOrIsRefused(t *testing.T) {
+	rig := newPasteRig(t)
+	detail, err := newDaemonConn(rig.dial).createSession(t.Context(), serverapi.CreateSessionRequest{
+		Workspace: rig.ws, Model: "o:p/m", NoTools: true,
+	})
+	require.NoError(t, err)
+	ls := rig.server.get(detail.Id)
+	ls.agent.modelMetadataLoaded = true
+	setContextWindow(ls.agent, 10_000)
+	require.Equal(t, int64(20_000), ls.agent.pasteInlineMaxBytes())
+	runner := rig.runner(t, detail.Id)
+
+	fits := numberedPaste(400) // 7,200 bytes: past the 4,000 a tools session inlines
+	saved, err := runner.SaveTextAttachment(fits)
+	require.NoError(t, err)
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), saved.Placeholder))
+	require.NotNil(t, done)
+	assert.True(t, rig.sawInRequest("pasted line 00400"), "the paste did not reach the model inline")
+	assert.False(t, rig.sawInRequest("too large to include inline"))
+
+	_, err = runner.SaveTextAttachment(numberedPaste(2000))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "with tools off this model takes pastes up to 19 KB")
+}
+
+// A paste saved while tools were on can outgrow what the session takes once
+// they go off; the message is refused rather than sent unreadable.
+func TestMessageWithAPasteTooBigOnceToolsGoOffIsRefused(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	setContextWindow(ls.agent, 10_000)
+	saved, err := rig.runner(t, id).SaveTextAttachment(numberedPaste(2000))
+	require.NoError(t, err)
+
+	ls.agent.setToolsDisabled(true)
+	_, err = newDaemonConn(rig.dial).sendMessage(t.Context(), id, serverapi.MessageRequest{
+		Text: saved.Placeholder, Pastes: []serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id}},
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "with tools off")
+}
+
+// Direction naming a paste faces the same check a message does.
+func TestDirectionWithAPasteTooBigOnceToolsGoOffIsRefused(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	setContextWindow(ls.agent, 10_000)
+	saved, err := rig.runner(t, id).SaveTextAttachment(numberedPaste(2000))
+	require.NoError(t, err)
+
+	ls.agent.setToolsDisabled(true)
+	refs := []serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id}}
+	_, _, err = newDaemonConn(rig.dial).sessionDirection(t.Context(), id, saved.Placeholder, refs)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "with tools off")
+}
+
+func TestSessionStateReportsThePasteLimit(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	setContextWindow(ls.agent, 200_000)
+	assert.Equal(t, int64(80_000), ls.stateSnapshot().PasteInlineMaxBytes)
+}
+
+// A placeholder the session never saved, typed or left over from before
+// /clear, reaches the model as the text it is.
+func TestPasteRefWithoutASavedPasteStaysAsTyped(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	typed := "what is [Pasted text #7 +3 lines]?"
+	_, done := drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), typed))
+	require.NotNil(t, done)
+	assert.Contains(t, rig.lastBody(t), typed)
+}
+
+// An @name inside pasted text is the paste's content, not a file reference.
+func TestPastedAtReferenceDoesNotPullInAFile(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	require.NoError(t, os.WriteFile(filepath.Join(rig.ws, "secret.txt"), []byte("do not inline"), 0o600))
+	runner := rig.runner(t, id)
+	saved, err := runner.SaveTextAttachment(numberedPaste(20) + "see @secret.txt\n")
+	require.NoError(t, err)
+
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), saved.Placeholder))
+	require.NotNil(t, done)
+	body := rig.lastBody(t)
+	assert.Contains(t, body, "see @secret.txt")
+	assert.NotContains(t, body, "do not inline")
+}
+
+// Tools can go off while a message waits in the queue; a paste over the limit
+// its turn runs with goes as its file rather than overflowing the window.
+func TestPasteOverTheLimitAtTurnTimeIsNotInlined(t *testing.T) {
+	setTestHome(t)
+	a := &Agent{sessionId: NewSessionId(), approvedReadDirs: newApprovedDirectories(nil)}
+	setContextWindow(a, 10_000)
+	saved, err := a.SaveTextAttachment(numberedPaste(2000))
+	require.NoError(t, err)
+
+	a.setToolsDisabled(true)
+	refs := []serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id}}
+	pastes := a.resolvePastes(a.sessionPastes(refs, saved.Placeholder))
+	require.Len(t, pastes, 1)
+	assert.False(t, pastes[0].inline)
+	assert.Empty(t, pastes[0].text)
+}
+
+// A daemon from before paste uploads answers the route with the router's 404,
+// which becomes a clear reason; a 404 from the handler keeps its own message.
+func TestPasteUploadToADaemonWithoutTheRoute(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	err := newDaemonConn(rig.dial).call(t.Context(), http.MethodPost, "/v1/sessions/"+id+"/no-such-route", nil, nil)
+	require.True(t, daemonRouteMissing(err), "the daemon router's 404 was not recognized: %v", err)
+
+	old := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(old.Close)
+	conn := newDaemonConn(func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", old.Listener.Addr().String())
+	})
+	_, err = conn.uploadText(t.Context(), id, "pasted")
+	require.ErrorIs(t, err, errPasteUploadUnsupported)
+
+	_, err = newDaemonConn(rig.dial).uploadText(t.Context(), NewSessionId(), "pasted")
+	require.True(t, daemonErrStatus(err, http.StatusNotFound), "want the handler's 404, got %v", err)
+	assert.NotErrorIs(t, err, errPasteUploadUnsupported)
+}
+
+func TestPasteRefsSkipIdsTheDaemonRejects(t *testing.T) {
+	refs := (&ClientRunner{}).pasteRefs("[Pasted text #0 +2 lines] and [Pasted text #3 +2 lines]")
+	assert.Equal(t, []serverapi.PasteRef{{Placeholder: "[Pasted text #3 +2 lines]", Id: 3}}, refs)
+}
+
+func TestSessionPasteQuota(t *testing.T) {
+	setTestHome(t)
+	a := &Agent{sessionId: NewSessionId(), approvedReadDirs: newApprovedDirectories(nil)}
+	path, err := paths.CacheFile("code-pastes", a.sessionId, "paste-1.txt")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	require.NoError(t, os.Truncate(path, maxSessionPasteBytes))
+
+	_, err = a.SaveTextAttachment("one more")
+	require.ErrorIs(t, err, errPasteQuota)
+}
+
+func TestDisplayTextRestoresPlaceholders(t *testing.T) {
+	pastes := []resolvedPaste{
+		{placeholder: "[Pasted text #1 +2 lines]", id: 1, path: "/p/paste-1.txt", lines: 2, bytes: 4, inline: true, text: "a\nb\n"},
+		{placeholder: "[Pasted text #2 +9 lines]", id: 2, path: "/p/paste-2.txt", lines: 9, bytes: 900},
+	}
+	typed := "[Pasted text #1 +2 lines] and [Pasted text #2 +9 lines] then [Pasted text #1 +2 lines] [Pasted text #3 5 chars]"
+	expanded, records := expandPastes(typed, pastes)
+
+	assert.Equal(t, "a\nb\n and "+pastePointer(pastes[1])+" then a\nb\n [Pasted text #3 5 chars]", expanded)
+	assert.Equal(t, typed, displayText(expanded, records))
+	assert.Len(t, pasteViews(expanded, records), 2)
+	assert.Equal(t, "garbled", displayText("garbled", records), "records that do not fit leave the text alone")
+}
+
+// steeredPasteFromMain is steeredPaste as the main session sends it: the marker
+// leads the text, so the paste records sit past it.
+func steeredPasteFromMain() userNote {
+	n := steeredPaste()
+	prefix := directionFromMainMarker + "\n"
+	n.text = prefix + n.text
+	n.pastes = shiftPasteRecords(n.pastes, len(prefix))
+	return n
+}
+
+func steeredPaste() userNote {
+	pastes := []resolvedPaste{{placeholder: "[Pasted text #1 +2 lines]", id: 1, lines: 2, bytes: 4, inline: true, text: "a\nb\n"}}
+	expanded, records := expandPastes("also [Pasted text #1 +2 lines]", pastes)
+	return userNote{text: expanded, pastes: records}
+}
+
+// Direction a child is sent mid-turn keeps its placeholders through the note's marker.
+func TestSteeringNoteShowsItsPlaceholder(t *testing.T) {
+	a := &Agent{parentRoot: &Agent{}}
+	a.queueUserNote(steeredPasteFromMain())
+	a.deliverPendingUserNotes(turnEmitter{})
+
+	users := userItems(messagesToHistory(a.messages, nil))
+	require.Len(t, users, 1)
+	assert.Equal(t, "also [Pasted text #1 +2 lines]", users[0].Text)
+	assert.True(t, users[0].FromMain)
+	require.Len(t, users[0].Pastes, 1)
+	assert.Equal(t, "a\nb\n", users[0].Pastes[0].Text)
+}
+
+// The person steering the main session reads it back as their own message, and
+// watchers are told of it as typed rather than with the paste expanded.
+func TestSteeredPasteReachesWatchersAsTyped(t *testing.T) {
+	a := &Agent{}
+	a.queueUserNote(steeredPaste())
+	var handed []AgentStreamEvent
+	a.deliverPendingUserNotes(turnEmitter{onUserNote: func(n userNote) { handed = append(handed, userNoteEvent(n)) }})
+
+	users := userItems(messagesToHistory(a.messages, nil))
+	require.Len(t, users, 1)
+	assert.Equal(t, "also [Pasted text #1 +2 lines]", users[0].Text)
+	assert.False(t, users[0].FromMain)
+	require.Len(t, handed, 1)
+	assert.Equal(t, "user_note", handed[0].Type)
+	assert.Equal(t, "also [Pasted text #1 +2 lines]", handed[0].Content)
+	assert.Equal(t, []tui.PasteView{{Placeholder: "[Pasted text #1 +2 lines]", Id: 1, Lines: 2, Bytes: 4, Inline: true, Text: "a\nb\n"}}, handed[0].Pastes)
+}
+
+// A web paste is held to the same checks as a web message: a session running
+// above the remote ceiling takes pastes only from the machine hosting it.
+func TestRemotePasteUploadIsHeldToTheRemoteCeiling(t *testing.T) {
+	s, srv := newTestServer(t)
+	on := true
+	id := NewSessionId()
+	_, err := s.createSession(id, serverapi.CreateSessionRequest{
+		Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: "bypass-permissions", RemoteControl: &on,
+	}, false, false)
+	require.NoError(t, err)
+
+	upload := func(remoteUser string) int {
+		body := strings.NewReader(`{"data":"` + base64.StdEncoding.EncodeToString([]byte("pasted")) + `"}`)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/sessions/"+id+"/texts", body)
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		if remoteUser != "" {
+			req.Header.Set("X-PW-User", remoteUser)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	assert.Equal(t, http.StatusForbidden, upload("web-user"))
+	assert.Equal(t, http.StatusOK, upload(""))
+}
+
+// A skill resolves to an activation envelope its record must keep matching;
+// a paste in its arguments expands into both, so the turn stays a skill turn.
+func TestPasteInASkillInvocationKeepsTheActivation(t *testing.T) {
+	rig := newPasteRig(t)
+	home, err := os.UserHomeDir()
+	require.NoError(t, err)
+	writeSkill(t, filepath.Join(home, ".agents", "skills"), "review", "Review this: $ARGUMENTS")
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	runner := rig.runner(t, id)
+	content := numberedPaste(50)
+	saved, err := runner.SaveTextAttachment(content)
+	require.NoError(t, err)
+	typed := "/review " + saved.Placeholder
+
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), typed))
+	require.NotNil(t, done)
+	assert.Contains(t, rig.lastBody(t), "pasted line 00050")
+
+	var skillTurn *parallelworks.ChatMessage
+	for _, msg := range ls.agent.Messages() {
+		if msg.Role == "user" && skillActivationMessageMarker(msg) != "" {
+			skillTurn = &msg
+		}
+	}
+	require.NotNil(t, skillTurn, "the pasted skill invocation lost its activation")
+	users := userItems(messagesToHistory(ls.agent.Messages(), nil))
+	require.Len(t, users, 1)
+	assert.Equal(t, typed, users[0].Text)
+	require.Len(t, users[0].Pastes, 1)
+	assert.Equal(t, content, users[0].Pastes[0].Text)
+}
+
+// A session adopted from the web has run no turn, so its model's window comes
+// from the catalog it loads on adoption: its first state and its first
+// paste are sized against the real window, not the default.
+func TestAdoptedSessionSizesPastesAgainstTheModelsWindow(t *testing.T) {
+	rig := newPasteRig(t)
+	detail, err := newDaemonConn(rig.dial).createSession(t.Context(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "o:p/m"})
+	require.NoError(t, err)
+	ls := rig.server.get(detail.Id)
+	assert.Equal(t, int64(400_000), ls.stateSnapshot().PasteInlineMaxBytes)
+
+	runner := rig.runner(t, detail.Id)
+	content := numberedPaste(10_000) // 180,000 bytes: past the default's 51,200
+	saved, err := runner.SaveTextAttachment(content)
+	require.NoError(t, err)
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), saved.Placeholder))
+	require.NotNil(t, done)
+	assert.Contains(t, rig.lastBody(t), "pasted line 10000", "the paste went as a file against the default window")
+}

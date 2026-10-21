@@ -27,7 +27,7 @@ func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, _ ...
 	r.mu.Unlock()
 	pump.beginSubmit()
 	session := r.currentSession()
-	resp, err := r.conn.subagentMessage(ctx, session, c.subId, prompt)
+	resp, err := r.conn.subagentMessage(ctx, session, c.subId, prompt, r.pasteRefs(prompt))
 	if err != nil {
 		pump.abortSubmit()
 		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error(), Id: c.subId}}
@@ -76,8 +76,8 @@ func (c *childRunner) Model() string {
 func (c *childRunner) SaveImageAttachment(seq int, data []byte, mime string) (string, error) {
 	return c.root.SaveImageAttachment(seq, data, mime)
 }
-func (c *childRunner) SaveTextAttachment(seq int, text string) (string, error) {
-	return c.root.SaveTextAttachment(seq, text)
+func (c *childRunner) SaveTextAttachment(text string) (tui.TextAttachment, error) {
+	return c.root.SaveTextAttachment(text)
 }
 func (c *childRunner) SetModel(model string) { c.root.SetModel(model) }
 func (c *childRunner) SetModelCatalog(models []parallelworks.ModelEntry) {

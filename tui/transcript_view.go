@@ -11,6 +11,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // transcriptView is the viewed session's transcript on screen; it takes the session's items as arguments and never stores them.
@@ -493,7 +494,7 @@ func (t *transcriptView) handleSearchKey(msg tea.KeyPressMsg) {
 
 // pasteSearch takes a paste's first line, since a match never spans two, made safe to draw in the footer.
 func (t *transcriptView) pasteSearch(text string) {
-	line, _, _ := strings.Cut(strings.Trim(normalizeNewlines(text), "\n"), "\n")
+	line, _, _ := strings.Cut(strings.Trim(serverapi.NormalizeNewlines(text), "\n"), "\n")
 	t.typeSearch(sanitizeLabel(line))
 }
 
