@@ -652,9 +652,9 @@ func TestSendNowStopsACallThatHasNotStarted(t *testing.T) {
 			}
 			agent = dispatchTestAgent(t, ToolRegistryConfig{
 				ShellTasks: newShellTaskRegistry(nil, nil, nil),
-				ConfirmDangerous: func(context.Context, string, string, string) (bool, string) {
+				ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
 					pressSendNow()
-					return true, ""
+					return ConfirmResult{Allowed: true}
 				},
 			})
 			agent.engine.SetMode(tc.mode)

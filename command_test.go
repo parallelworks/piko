@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -677,6 +678,47 @@ func TestExitHintSaysAnApprovalWaits(t *testing.T) {
 	}
 	if got, want := exitHint(t.Context(), conn, id, sessionSpec{}, true, ""), "\nStopped the current turn.\n"+want[1:]; got != want {
 		t.Errorf("after a stop, hint = %q, want %q", got, want)
+	}
+}
+
+// A plan turned down with feedback would send -p back to replan until the context is spent.
+func TestOneShotAnswerDismissesAsksAndPlans(t *testing.T) {
+	for _, kind := range []string{serverapi.ApprovalKindAsk, serverapi.ApprovalKindPlan} {
+		if got := oneShotAnswer(kind); !reflect.DeepEqual(got, serverapi.ApprovalAnswer{}) {
+			t.Errorf("oneShotAnswer(%q) = %+v, want an empty answer", kind, got)
+		}
+	}
+}
+
+func TestOneShotConfirmReachesTheAgentUnattended(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	conn := newDaemonConn(rig.dial)
+	cases := []struct {
+		name       string
+		answer     serverapi.ApprovalAnswer
+		unattended bool
+	}{
+		{"-p's answer", oneShotAnswer(serverapi.ApprovalKindConfirm), true},
+		{"a person's denial", serverapi.ApprovalAnswer{DenyMessage: "not now"}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := make(chan ConfirmResult, 1)
+			go ls.bridgeConfirm(confirmRequestMsg{Tool: "Bash", Command: "touch hello.txt", Reason: permissions.ShellConfirmReason, Result: result})
+			var pending []serverapi.ApprovalRequest
+			testwait.Within(t, 5*time.Second, "an approval to be pending", func() bool {
+				pending = ls.pendingApprovals()
+				return len(pending) > 0
+			})
+			if err := conn.answerApproval(t.Context(), id, pending[0].Id, tc.answer); err != nil {
+				t.Fatal(err)
+			}
+			if r := <-result; r.Allowed || r.Unattended != tc.unattended || r.DenyMessage != tc.answer.DenyMessage {
+				t.Errorf("the agent got %+v, want denied with unattended %v", r, tc.unattended)
+			}
+		})
 	}
 }
 

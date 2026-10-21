@@ -28,9 +28,9 @@ func TestWriteFileOutsideWorkspacePrompts(t *testing.T) {
 	var confirmed []string
 	allow := true
 	tool := &WriteFileTool{workspace: t.TempDir(),
-		access: testAccess(nil, func(_ context.Context, _, command, reason string) (bool, string) {
+		access: testAccess(nil, func(_ context.Context, _, command, reason string) ConfirmResult {
 			confirmed = append(confirmed, command+" | "+reason)
-			return allow, "keep it in the repo"
+			return ConfirmResult{Allowed: allow, DenyMessage: "keep it in the repo"}
 		})}
 
 	out, err := tool.Execute(t.Context(), outsideWriteArgs(t, outside, "hi"))
@@ -219,9 +219,9 @@ func TestWriteFileDirApprovalDoesNotCoverBash(t *testing.T) {
 
 	bash, _ := a.currentTools().tool("Bash").(*BashTool)
 	var prompts []string
-	bash.ConfirmDangerous = func(_ context.Context, _, command, reason string) (bool, string) {
+	bash.ConfirmDangerous = func(_ context.Context, _, command, reason string) ConfirmResult {
 		prompts = append(prompts, reason)
-		return false, ""
+		return ConfirmResult{}
 	}
 	raw, _ := json.Marshal(bashArgs{Command: "cp src.txt " + target})
 	_, err := bash.Execute(t.Context(), raw)

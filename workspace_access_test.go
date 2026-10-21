@@ -16,7 +16,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
-func testAccess(engine *permissions.Engine, confirm func(_ context.Context, _, command, reason string) (bool, string), addDirs ...string) *workspaceAccess {
+func testAccess(engine *permissions.Engine, confirm ConfirmFunc, addDirs ...string) *workspaceAccess {
 	return &workspaceAccess{
 		engine:  engine,
 		confirm: confirm,
@@ -50,9 +50,9 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	outside := canonicalizePath(t.TempDir())
 	path := filepath.Join(outside, "notes.txt")
 	acceptEdits := func() *permissions.Engine { return permissions.NewEngine(permissions.ModeAcceptEdits, nil) }
-	noPrompt := func(_ context.Context, _, command, reason string) (bool, string) {
+	noPrompt := func(_ context.Context, _, command, reason string) ConfirmResult {
 		t.Errorf("unexpected prompt: %s | %s", command, reason)
-		return false, ""
+		return ConfirmResult{}
 	}
 	read := func(w *workspaceAccess) (string, bool) {
 		return authorized(w.authorize(t.Context(), "ReadFile", nil, path, accessRead))
@@ -65,9 +65,9 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 		e := permissions.NewEngine(permissions.ModeBypass, nil)
 		e.SetRemoteTurn(true)
 		prompts := 0
-		w := testAccess(e, func(context.Context, string, string, string) (bool, string) {
+		w := testAccess(e, func(context.Context, string, string, string) ConfirmResult {
 			prompts++
-			return true, ""
+			return ConfirmResult{Allowed: true}
 		}, outside)
 		w.write.add(outside, true)
 		if deny, ok := read(w); !ok || prompts != 1 {
@@ -106,9 +106,9 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	})
 	t.Run("confirm names the tool and path and allow-once grants nothing", func(t *testing.T) {
 		var got string
-		w := testAccess(acceptEdits(), func(_ context.Context, _, command, reason string) (bool, string) {
+		w := testAccess(acceptEdits(), func(_ context.Context, _, command, reason string) ConfirmResult {
 			got = command + " | " + reason
-			return true, ""
+			return ConfirmResult{Allowed: true}
 		})
 		if deny, ok := write(w); !ok {
 			t.Fatalf("confirm allow refused: %s", deny)
@@ -164,12 +164,12 @@ func TestWorkspaceAccessLadder(t *testing.T) {
 	t.Run("a directory target prompts with a trailing separator and grants itself", func(t *testing.T) {
 		var got string
 		var w *workspaceAccess
-		w = testAccess(acceptEdits(), func(_ context.Context, _, command, reason string) (bool, string) {
+		w = testAccess(acceptEdits(), func(_ context.Context, _, command, reason string) ConfirmResult {
 			got = command
 			if target, kind, ok := parseFileConfirm(command, reason); ok {
 				w.grant(kind, target)
 			}
-			return true, ""
+			return ConfirmResult{Allowed: true}
 		})
 		dirTarget := outside + string(filepath.Separator)
 		if deny, ok := authorized(w.authorize(t.Context(), "GlobSearch", nil, dirTarget, accessRead)); !ok {
@@ -213,14 +213,14 @@ func sharePrompt(t *testing.T, first, second func(w *workspaceAccess) (string, b
 	release := make(chan struct{})
 	var prompts atomic.Int32
 	var w *workspaceAccess
-	w = testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) (bool, string) {
+	w = testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) ConfirmResult {
 		prompts.Add(1)
 		started <- struct{}{}
 		<-release
 		if target, kind, ok := parseFileConfirm(command, reason); ok {
 			w.grant(kind, target)
 		}
-		return true, ""
+		return ConfirmResult{Allowed: true}
 	})
 	results := make(chan bool, 2)
 	go func() { _, ok := first(w); results <- ok }()
@@ -329,9 +329,9 @@ func TestApprovePathsFromCommandNeverGrantsBash(t *testing.T) {
 	}
 	moved := filepath.Join(canonicalizePath(t.TempDir()), "m.txt")
 	bash, _ := a.currentTools().tool("Bash").(*BashTool)
-	bash.ConfirmDangerous = func(_ context.Context, _, command, reason string) (bool, string) {
+	bash.ConfirmDangerous = func(_ context.Context, _, command, reason string) ConfirmResult {
 		a.ApprovePathsFromCommand(command, reason)
-		return false, ""
+		return ConfirmResult{}
 	}
 	raw, _ := json.Marshal(bashArgs{Command: "cp a.txt " + moved, Workdir: sub})
 	_, err := bash.Execute(t.Context(), raw)
@@ -453,9 +453,9 @@ func TestAuthorizeProtectedLadder(t *testing.T) {
 		return authorized(w.authorizeProtected(t.Context(), "WriteFile", nil, target, protectedConfigReason, protectedConfigDenied))
 	}
 	prompts := 0
-	count := func(context.Context, string, string, string) (bool, string) {
+	count := func(context.Context, string, string, string) ConfirmResult {
 		prompts++
-		return true, ""
+		return ConfirmResult{Allowed: true}
 	}
 
 	t.Run("bypass runs unprompted, a remote bypass turn does not", func(t *testing.T) {

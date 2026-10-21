@@ -296,8 +296,7 @@ func TestSubagentConfirmFuncForwardsToUI(t *testing.T) {
 	}
 
 	confirm := parent.subagentConfirmFunc(t.Context(), req, child)
-	allowed, _ := confirm(t.Context(), "Bash", "rm -rf build", "shell command")
-	if !allowed {
+	if !confirm(t.Context(), "Bash", "rm -rf build", "shell command").Allowed {
 		t.Fatal("approved confirm should be allowed")
 	}
 	if sent.Agent != "audit configs" || sent.Session != "task-7" {
@@ -311,9 +310,8 @@ func TestSubagentConfirmFuncForwardsToUI(t *testing.T) {
 		msg.(confirmRequestMsg).Result <- ConfirmResult{Allowed: false, DenyMessage: "not now"}
 		return true
 	}
-	allowed, feedback := confirm(t.Context(), "Bash", "curl evil", "network")
-	if allowed || feedback != "not now" {
-		t.Errorf("deny = %v %q, want false with the user's feedback", allowed, feedback)
+	if r := confirm(t.Context(), "Bash", "curl evil", "network"); r.Allowed || r.DenyMessage != "not now" {
+		t.Errorf("deny = %+v, want denied with the user's feedback", r)
 	}
 }
 
@@ -321,12 +319,8 @@ func TestSubagentConfirmFuncFailsClosedWithoutUI(t *testing.T) {
 	parent := &Agent{}
 	child := &Agent{}
 	confirm := parent.subagentConfirmFunc(t.Context(), SubagentRequest{ID: "task-1"}, child)
-	allowed, feedback := confirm(t.Context(), "Bash", "rm x", "shell")
-	if allowed {
-		t.Fatal("must fail closed with no UI surface")
-	}
-	if !strings.Contains(feedback, "no interactive session") {
-		t.Errorf("feedback = %q, want an explanatory fail-closed message", feedback)
+	if r := confirm(t.Context(), "Bash", "rm x", "shell"); r.Allowed || !r.Unattended {
+		t.Errorf("confirm with no UI surface = %+v, want denied as unattended", r)
 	}
 }
 
@@ -337,9 +331,8 @@ func TestSubagentConfirmFuncAbortsOnCancel(t *testing.T) {
 	parent.uiSend = func(any) bool { return true } // deliver but never answer
 	confirm := parent.subagentConfirmFunc(ctx, SubagentRequest{ID: "task-1"}, child)
 	cancel()
-	allowed, feedback := confirm(t.Context(), "Bash", "rm x", "shell")
-	if allowed || feedback != "interrupted by user" {
-		t.Errorf("cancelled confirm = %v %q, want denied as interrupted", allowed, feedback)
+	if r := confirm(t.Context(), "Bash", "rm x", "shell"); r.Allowed || r.DenyMessage != "" || r.Unattended {
+		t.Errorf("cancelled confirm = %+v, want denied with no feedback", r)
 	}
 }
 

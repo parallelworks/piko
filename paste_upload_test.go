@@ -145,9 +145,9 @@ func TestSavedPasteIsPrivateAndReadableWithoutPrompt(t *testing.T) {
 	engine.SetRemoteTurn(true)
 	access := &workspaceAccess{
 		engine: engine,
-		confirm: func(_ context.Context, _, command, reason string) (bool, string) {
+		confirm: func(_ context.Context, _, command, reason string) ConfirmResult {
 			t.Fatalf("reading the saved paste asked for approval: %s", command)
-			return false, ""
+			return ConfirmResult{}
 		},
 		read:         newApprovedDirectories(nil),
 		write:        newApprovedDirectories(nil),

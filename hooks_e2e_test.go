@@ -292,9 +292,9 @@ func TestHooksPreToolUseAllowSkipsConfirm(t *testing.T) {
 
 	// In accept-edits mode a shell command normally prompts; the hook allow
 	// must skip the prompt entirely.
-	env.agent.SetInteractiveCallbacks(func(_ context.Context, _, command, reason string) (bool, string) {
+	env.agent.SetInteractiveCallbacks(func(_ context.Context, _, command, reason string) ConfirmResult {
 		t.Errorf("confirm prompt shown despite hook allow: %s (%s)", command, reason)
-		return false, ""
+		return ConfirmResult{}
 	}, nil, nil)
 	env.agent.AttachHooks(env.agent.hooks) // registry was rebuilt by SetInteractiveCallbacks
 
@@ -617,9 +617,9 @@ func TestHooksPreToolUseAskShowsTheBashCommand(t *testing.T) {
 		sseText("done"))
 
 	var tool, command string
-	env.agent.SetInteractiveCallbacks(func(_ context.Context, name, c, _ string) (bool, string) {
+	env.agent.SetInteractiveCallbacks(func(_ context.Context, name, c, _ string) ConfirmResult {
 		tool, command = name, c
-		return false, ""
+		return ConfirmResult{}
 	}, nil, nil)
 	env.agent.AttachHooks(env.agent.hooks)
 

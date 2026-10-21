@@ -432,6 +432,9 @@ func toolSummary(name, args, result string, isError bool) string {
 	if feedback, ok := parseRejection(result); ok {
 		return summarizeToolResult(rejectionText(name, args, feedback))
 	}
+	if serverapi.IsUnattendedToolUse(result) {
+		return unattendedText
+	}
 	body, spilled := trimToolOutputNotice(strings.TrimRight(result, "\n"))
 	if isError || strings.TrimSpace(body) == "" || isErrorResult(body) {
 		return summarizeToolResult(result)
@@ -494,6 +497,9 @@ func parseRejection(result string) (feedback string, ok bool) {
 	return feedback, true
 }
 
+// unattendedText stands in for the model's account of a call nobody could approve.
+const unattendedText = "Denied: nobody could approve it here"
+
 // rejectionText is the dim verdict under a declined call, followed by the user's reason.
 func rejectionText(name, args, feedback string) string {
 	verdict := "Tool use rejected"
@@ -523,6 +529,9 @@ func resultFailed(name, result string) bool {
 	body := strings.TrimSpace(result)
 	if _, ok := parseRejection(body); ok {
 		return false
+	}
+	if serverapi.IsUnattendedToolUse(body) {
+		return true
 	}
 	switch name {
 	case "Bash":

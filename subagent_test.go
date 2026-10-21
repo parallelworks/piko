@@ -931,9 +931,9 @@ func TestExploreInheritsBypassForOutsideReads(t *testing.T) {
 		t.Fatal("explore child has no ReadFile tool")
 	}
 	prompts := 0
-	read.access.confirm = func(context.Context, string, string, string) (bool, string) {
+	read.access.confirm = func(context.Context, string, string, string) ConfirmResult {
 		prompts++
-		return false, "unexpected prompt"
+		return ConfirmResult{DenyMessage: "unexpected prompt"}
 	}
 	res, err := read.ExecuteResult(t.Context(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, outside)))
 	if err != nil {
@@ -997,9 +997,9 @@ func TestDeniedCallWordingFollowsTheAgent(t *testing.T) {
 					}
 					return true
 				}
-				root.SetInteractiveCallbacks(func(_ context.Context, _, _, reason string) (bool, string) {
+				root.SetInteractiveCallbacks(func(_ context.Context, _, _, reason string) ConfirmResult {
 					reasons = append(reasons, reason)
-					return false, feedback
+					return ConfirmResult{DenyMessage: feedback}
 				}, nil, nil)
 				child := root.newChildAgent(root, childSpec{
 					taskId: "task-1", model: "m", workspace: root.workspace,
@@ -1059,8 +1059,8 @@ func TestSubagentsShareSessionReadApprovals(t *testing.T) {
 		t.Fatal(err)
 	}
 	confirm := root.subagentConfirmFunc(t.Context(), SubagentRequest{ID: "task-1", Description: "first"}, first)
-	if allowed, feedback := confirm(t.Context(), "ReadFile", "ReadFile "+target, outsideFileConfirmReason); !allowed {
-		t.Fatalf("read approval denied: %s", feedback)
+	if r := confirm(t.Context(), "ReadFile", "ReadFile "+target, outsideFileConfirmReason); !r.Allowed {
+		t.Fatalf("read approval denied: %s", r.DenyMessage)
 	}
 
 	read, ok := second.tools.tool("ReadFile").(*ReadFileTool)
@@ -1068,9 +1068,9 @@ func TestSubagentsShareSessionReadApprovals(t *testing.T) {
 		t.Fatal("second child has no ReadFile tool")
 	}
 	prompts := 0
-	read.access.confirm = func(context.Context, string, string, string) (bool, string) {
+	read.access.confirm = func(context.Context, string, string, string) ConfirmResult {
 		prompts++
-		return false, "unexpected prompt"
+		return ConfirmResult{DenyMessage: "unexpected prompt"}
 	}
 	res, err := read.ExecuteResult(t.Context(), json.RawMessage(fmt.Sprintf(`{"path":%q}`, target)))
 	if err != nil {

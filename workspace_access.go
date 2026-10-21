@@ -165,8 +165,9 @@ func (w *workspaceAccess) hookDecision(ctx context.Context, tool string, rawArgs
 
 func (w *workspaceAccess) prompt(ctx context.Context, tool, target, reason string) error {
 	notifyPermissionPrompt(w.hooks, tool, reason)
-	if allowed, feedback := w.confirm(ctx, tool, tool+" "+target, reason); !allowed {
-		return &rejection{feedback: feedback}
+	command := tool + " " + target
+	if rej := refusal(w.confirm(ctx, tool, command, reason), command, reason); rej != nil {
+		return rej
 	}
 	return nil
 }

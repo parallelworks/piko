@@ -1790,18 +1790,59 @@ func TestFSFailedEditShowsItsError(t *testing.T) {
 	}
 }
 
-// A rejected edit was never written, so its diff keeps its text but draws dim, not in an applied edit's colors.
+// A rejected edit, or one nobody could approve, was never written, so its diff keeps its text but draws dim, not in an applied edit's colors.
 func TestFSRejectedEditDiffIsDim(t *testing.T) {
 	args := `{"path":"a.go","old_string":"old","new_string":"new"}`
 	diff := strings.Split(renderEditDiff("EditFile", args, 80, 0), "\n")
-	rendered := (&toolItem{name: "EditFile", args: args, result: serverapi.RejectedToolUse(""), done: true}).render(80)
-	if len(rendered) < len(diff) {
-		t.Fatalf("rendered %d lines, fewer than the %d-line diff", len(rendered), len(diff))
-	}
-	for i, line := range rendered[len(rendered)-len(diff):] {
-		if want := dimStyle.Render(ansi.Strip(diff[i])); line != want {
-			t.Errorf("diff line %d = %q, want %q", i, line, want)
+	for _, result := range []string{serverapi.RejectedToolUse(""), serverapi.UnattendedToolUse("EditFile a.go (file is outside the workspace)")} {
+		rendered := (&toolItem{name: "EditFile", args: args, result: result, done: true}).render(80)
+		if len(rendered) < len(diff) {
+			t.Fatalf("rendered %d lines, fewer than the %d-line diff", len(rendered), len(diff))
 		}
+		for i, line := range rendered[len(rendered)-len(diff):] {
+			if want := dimStyle.Render(ansi.Strip(diff[i])); line != want {
+				t.Errorf("diff line %d = %q, want %q", i, line, want)
+			}
+		}
+	}
+}
+
+// A call nobody could approve draws as a failure, live and resumed, never as the user's answer or a result it didn't produce.
+func TestFSUnattendedDenialReadsAsAFailure(t *testing.T) {
+	cases := []struct {
+		name, tool, args, what string
+	}{
+		{"a read", "ReadFile", `{"path":"/etc/hosts"}`, "ReadFile /etc/hosts (file is outside the workspace)"},
+		{"an edit", "EditFile", `{"path":"/etc/hosts","old_string":"a","new_string":"b"}`, "EditFile /etc/hosts (file is outside the workspace)"},
+		{"a command", "Bash", `{"command":"touch hello.txt"}`, "touch hello.txt (shell command)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := serverapi.UnattendedToolUse(tc.what)
+			agent := &stubAgent{mode: "accept-edits", username: "bob"}
+			live := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+			live.cur().items = append(live.cur().items, &userItem{text: "clean up", who: "bob"})
+			live = runTools(t, live, [3]string{tc.tool, tc.args, result})
+			resumed := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+			resumed.seedHistory([]HistoryItem{
+				{Kind: "user", Text: "clean up"},
+				{Kind: "tool_call", ToolName: tc.tool, ToolArgs: tc.args},
+				{Kind: "tool_result", Text: result},
+			})
+			resumed.rebuild()
+
+			got := itemTexts(live, live.cur())
+			if want := itemTexts(resumed, resumed.cur()); got != want {
+				t.Errorf("live transcript:\n%s\nresumed transcript:\n%s", got, want)
+			}
+			blk, _ := live.cur().items[len(live.cur().items)-1].(*toolItem)
+			if blk == nil {
+				t.Fatalf("no tool block last in the transcript:\n%s", got)
+			}
+			if line := resultGutter() + errorStyle.Render(unattendedText); !slices.Contains(blk.render(live.contentWidth()), line) {
+				t.Errorf("block does not end in the failure %q:\n%s", unattendedText, got)
+			}
+		})
 	}
 }
 

@@ -793,7 +793,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	}
 
 	agent.SetInteractiveCallbacks(
-		func(ctx context.Context, tool, command, reason string) (bool, string) {
+		func(ctx context.Context, tool, command, reason string) ConfirmResult {
 			answer, ok := ls.requestApproval(s.ctx, serverapi.ApprovalRequest{
 				Kind:    serverapi.ApprovalKindConfirm,
 				Tool:    tool,
@@ -802,10 +802,11 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 				Mode:    agent.PermissionModeString(),
 			}, nil)
 			if !ok {
-				return false, ""
+				return ConfirmResult{}
 			}
-			agent.applyConfirmAnswer(ctx, command, reason, confirmResult(answer))
-			return answer.Allowed, answer.DenyMessage
+			r := confirmResult(answer)
+			agent.applyConfirmAnswer(ctx, command, reason, r)
+			return r
 		},
 		func(ctx context.Context, question, header string, multiSelect bool, options []serverapi.AskOption) (AskAnswer, error) {
 			answer, ok := ls.requestApproval(ctx, serverapi.ApprovalRequest{
@@ -2079,7 +2080,7 @@ func (ls *liveSession) bridgeConfirm(m confirmRequestMsg) {
 }
 
 func confirmResult(answer serverapi.ApprovalAnswer) ConfirmResult {
-	return ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage, AnsweredBy: answer.AnsweredBy}
+	return ConfirmResult{Allowed: answer.Allowed, AllowDir: answer.AllowDir, AllowRules: answer.AllowRules, DenyMessage: answer.DenyMessage, AnsweredBy: answer.AnsweredBy, Unattended: answer.Unattended}
 }
 
 // requestApproval broadcasts an approval envelope and blocks for the first

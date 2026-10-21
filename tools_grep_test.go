@@ -86,9 +86,9 @@ func TestGrepOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 		}
 	})
 	t.Run("--add-dir searches silently", func(t *testing.T) {
-		noPrompt := func(_ context.Context, _, command, _ string) (bool, string) {
+		noPrompt := func(_ context.Context, _, command, _ string) ConfirmResult {
 			t.Errorf("unexpected prompt: %s", command)
-			return false, ""
+			return ConfirmResult{}
 		}
 		out, err := (&GrepTool{workspace: ws, access: testAccess(nil, noPrompt, outside)}).Execute(t.Context(), dirArgs)
 		if err != nil || !strings.Contains(out, "a.txt") {
@@ -97,9 +97,9 @@ func TestGrepOutsideWorkspaceUsesWorkspaceAccess(t *testing.T) {
 	})
 	t.Run("a directory target prompts with a trailing separator and a file with its path", func(t *testing.T) {
 		var got []string
-		tool := &GrepTool{workspace: ws, access: testAccess(nil, func(_ context.Context, _, command, _ string) (bool, string) {
+		tool := &GrepTool{workspace: ws, access: testAccess(nil, func(_ context.Context, _, command, _ string) ConfirmResult {
 			got = append(got, command)
-			return false, "no"
+			return ConfirmResult{DenyMessage: "no"}
 		})}
 		for _, raw := range []json.RawMessage{dirArgs, fileArgs} {
 			_, err := tool.Execute(t.Context(), raw)

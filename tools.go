@@ -55,10 +55,12 @@ type ToolResult struct {
 // TextResult wraps a plain-text tool result.
 func TextResult(text string) ToolResult { return ToolResult{Text: text} }
 
-// rejection is a gated call that was declined, by the user or the auto reviewer; the registry words it for the model.
+// rejection is a gated call that was declined, by the user, the auto reviewer, or automatically when nobody could answer; the registry words it for the model.
 type rejection struct {
-	feedback string
-	review   *reviewVerdict
+	feedback   string
+	review     *reviewVerdict
+	unattended bool
+	what       string // what required approval, for an unattended denial
 }
 
 func (r *rejection) Error() string { return "tool use rejected" }
@@ -70,7 +72,16 @@ type resultTool interface {
 }
 
 // ConfirmFunc asks a person to approve a call to tool; command is what the prompt shows.
-type ConfirmFunc func(ctx context.Context, tool, command, reason string) (allowed bool, feedback string)
+type ConfirmFunc func(ctx context.Context, tool, command, reason string) ConfirmResult
+
+// refusal is the rejection a confirm answer makes, or nil when it allowed the call.
+func refusal(r ConfirmResult, command, reason string) *rejection {
+	if r.Allowed {
+		return nil
+	}
+	// The call already holds its whole input; a write or a heredoc needn't reach the model twice.
+	return &rejection{feedback: r.DenyMessage, unattended: r.Unattended, what: textutil.Clip(command, decisionActionRunes) + " (" + reason + ")"}
+}
 
 // confirmPreviewer is a tool whose confirmation must show its whole input, not a truncated preview of the arguments.
 type confirmPreviewer interface {
@@ -420,9 +431,8 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 			// Skip interactive confirmation only; engine denials still stand.
 			ctx = hooks.WithPreApproved(ctx)
 		case hooks.PermissionAsk:
-			allowed, feedback := r.askConfirm(ctx, t, name, args, out.PermissionReason)
-			if !allowed {
-				return attachNotices(r.rejected(name, useID, args, feedback)), nil
+			if rej := r.askConfirm(ctx, t, name, args, out.PermissionReason); rej != nil {
+				return attachNotices(r.rejected(name, useID, args, rej)), nil
 			}
 			ctx = hooks.WithPreApproved(ctx)
 		}
@@ -459,9 +469,9 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 				return attachNotices(TextResult(fmt.Sprintf("Error: %s requires confirmation but cannot prompt in this mode — re-run with --allowedTools %s or --permission-mode bypass-permissions.", name, name))), nil
 			}
 			notifyPermissionPrompt(r.hooks, name, d.Reason)
-			allowed, feedback := r.confirm(ctx, name, confirmPreview(t, name, args), d.Reason)
-			if !allowed {
-				return attachNotices(r.rejected(name, useID, args, feedback)), nil
+			command := confirmPreview(t, name, args)
+			if rej := refusal(r.confirm(ctx, name, command, d.Reason), command, d.Reason); rej != nil {
+				return attachNotices(r.rejected(name, useID, args, rej)), nil
 			}
 		}
 	}
@@ -491,7 +501,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		if rej.review != nil {
 			return attachNotices(r.reviewDenied(name, useID, args, rej.review)), nil
 		}
-		return attachNotices(r.rejected(name, useID, args, rej.feedback)), nil
+		return attachNotices(r.rejected(name, useID, args, rej)), nil
 	}
 	if execErr != nil {
 		r.hooks.DispatchAsync(hooks.PostToolUseFailure, hooks.PostToolUseFailureInput(name, useID, args, execErr.Error()))
@@ -530,26 +540,32 @@ func (r *ToolRegistry) postToolUse(ctx context.Context, name, useID string, args
 	return result
 }
 
-// askConfirm routes a hook "ask" decision through the interactive confirm
-// callback; with no way to prompt (one-shot) it fails closed.
-func (r *ToolRegistry) askConfirm(ctx context.Context, t ToolImpl, name string, args json.RawMessage, reason string) (bool, string) {
+// askConfirm routes a hook "ask" decision through the interactive confirm callback, returning the rejection when refused.
+func (r *ToolRegistry) askConfirm(ctx context.Context, t ToolImpl, name string, args json.RawMessage, reason string) *rejection {
 	if reason == "" {
 		reason = "requested by PreToolUse hook"
 	}
+	command := confirmPreview(t, name, args)
 	if r.confirm == nil {
-		return false, "confirmation required by hook but no prompt available in this mode"
+		return refusal(ConfirmResult{Unattended: true}, command, reason)
 	}
-	return r.confirm(ctx, name, confirmPreview(t, name, args), reason)
+	return refusal(r.confirm(ctx, name, command, reason), command, reason)
 }
 
+const unattendedDenialReason = "no approval surface in this session; permission request denied automatically"
+
 // rejected is a declined call's result; the call never ran, so no PostToolUse hook sees it.
-func (r *ToolRegistry) rejected(name, useID string, args json.RawMessage, feedback string) ToolResult {
-	r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, feedback, "user"))
-	if r.subagent {
-		return TextResult(serverapi.SubagentRejectedToolUse(feedback))
+func (r *ToolRegistry) rejected(name, useID string, args json.RawMessage, rej *rejection) ToolResult {
+	if rej.unattended {
+		r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, unattendedDenialReason, "unattended"))
+		return TextResult(serverapi.UnattendedToolUse(rej.what))
 	}
-	result := TextResult(serverapi.RejectedToolUse(feedback))
-	result.stopsTurn = strings.TrimSpace(feedback) == ""
+	r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, rej.feedback, "user"))
+	if r.subagent {
+		return TextResult(serverapi.SubagentRejectedToolUse(rej.feedback))
+	}
+	result := TextResult(serverapi.RejectedToolUse(rej.feedback))
+	result.stopsTurn = strings.TrimSpace(rej.feedback) == ""
 	return result
 }
 

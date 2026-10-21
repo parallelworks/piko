@@ -19,9 +19,9 @@ func TestConfigFileWritesConfirm(t *testing.T) {
 	ws := t.TempDir()
 	var prompts []string
 	allow := true
-	access := testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) (bool, string) {
+	access := testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) ConfirmResult {
 		prompts = append(prompts, command+" | "+reason)
-		return allow, "hands off"
+		return ConfirmResult{Allowed: allow, DenyMessage: "hands off"}
 	})
 	wt := &WriteFileTool{workspace: ws, access: access}
 	et := &EditFileTool{workspace: ws, access: access}
@@ -86,10 +86,10 @@ func TestBashConfigFileWritesConfirm(t *testing.T) {
 	tool := &BashTool{
 		workspace: ws,
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(echo:*)", "Bash(cat:*)", "Bash(yq:*)", "Bash(perl:*)"})),
-		ConfirmDangerous: func(_ context.Context, _, command, reason string) (bool, string) {
+		ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
 			reason, _, _ = strings.Cut(reason, " (workdir:")
 			reasons = append(reasons, reason)
-			return false, ""
+			return ConfirmResult{}
 		},
 	}
 	run := func(command, workdir string) (string, error) {

@@ -3678,14 +3678,14 @@ func (a *Agent) rebuildTools() {
 
 // confirm dispatches a permission request to the active streaming turn's
 // confirm path when one is installed, falling back to the direct callback.
-func (a *Agent) confirm(ctx context.Context, tool, command, reason string) (bool, string) {
+func (a *Agent) confirm(ctx context.Context, tool, command, reason string) ConfirmResult {
 	if a.turnConfirm != nil {
 		return a.turnConfirm(ctx, tool, command, reason)
 	}
 	if a.confirmDangerous != nil {
 		return a.confirmDangerous(ctx, tool, command, reason)
 	}
-	return false, ""
+	return ConfirmResult{Unattended: true}
 }
 
 // UsageStatusLine returns a compact usage summary for the status bar.
@@ -4449,6 +4449,8 @@ type ConfirmResult struct {
 	DenyMessage string
 	// AnsweredBy is the remote user who answered; empty when the session's owner did.
 	AnsweredBy string
+	// Unattended is a denial nobody made: the session has no one to answer prompts.
+	Unattended bool
 }
 
 // confirmRequestMsg asks the daemon to approve a command; a subagent's names itself in Session, Agent and Mode.
@@ -4466,24 +4468,27 @@ type confirmRequestMsg struct {
 
 // turnConfirmFunc routes confirm requests through the turn channel with cancellation on both send and reply.
 func turnConfirmFunc(ctx context.Context, events chan<- any, remember func(ctx context.Context, command, reason string, r ConfirmResult)) ConfirmFunc {
-	return func(callCtx context.Context, tool, command, reason string) (bool, string) {
+	return func(callCtx context.Context, tool, command, reason string) ConfirmResult {
 		resp := make(chan ConfirmResult, 1)
 		select {
 		case events <- confirmRequestMsg{Tool: tool, Command: command, Reason: reason, CallId: toolCallID(callCtx), Result: resp}:
 		case <-ctx.Done():
-			return false, "interrupted by user"
+			return ConfirmResult{}
 		}
 		select {
 		case r := <-resp:
 			remember(callCtx, command, reason, r)
-			return r.Allowed, r.DenyMessage
+			return r
 		case <-ctx.Done():
-			return false, "interrupted by user"
+			return ConfirmResult{}
 		}
 	}
 }
 
 func (a *Agent) applyConfirmAnswer(ctx context.Context, command, reason string, r ConfirmResult) {
+	if r.Unattended {
+		return
+	}
 	if r.Allowed && r.AllowDir {
 		a.ApprovePathsFromCommand(command, reason)
 	}

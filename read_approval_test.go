@@ -38,12 +38,12 @@ func TestReadApprovalCoalescesDirectoryAcrossTools(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var prompts atomic.Int32
-	confirm := func(_ context.Context, _, command, reason string) (bool, string) {
+	confirm := func(_ context.Context, _, command, reason string) ConfirmResult {
 		prompts.Add(1)
 		started <- struct{}{}
 		<-release
 		approved.add(grantRoot(strings.TrimPrefix(command, "ReadFile ")))
-		return true, ""
+		return ConfirmResult{Allowed: true}
 	}
 	newTool := func() *ReadFileTool {
 		return &ReadFileTool{
@@ -91,11 +91,11 @@ func TestReadApprovalDenialWakesWaiters(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var prompts atomic.Int32
-	confirm := func(context.Context, string, string, string) (bool, string) {
+	confirm := func(context.Context, string, string, string) ConfirmResult {
 		prompts.Add(1)
 		started <- struct{}{}
 		<-release
-		return false, "denied"
+		return ConfirmResult{DenyMessage: "denied"}
 	}
 	newTool := func() *ReadFileTool {
 		return &ReadFileTool{
@@ -149,10 +149,10 @@ func TestReadApprovalCancellationWakesWaiters(t *testing.T) {
 	approved := newApprovedDirectories(nil)
 	ctx, cancel := context.WithCancel(t.Context())
 	started := make(chan struct{}, 1)
-	confirm := func(context.Context, string, string, string) (bool, string) {
+	confirm := func(context.Context, string, string, string) ConfirmResult {
 		started <- struct{}{}
 		<-ctx.Done()
-		return false, "interrupted by user"
+		return ConfirmResult{}
 	}
 	newTool := func() *ReadFileTool {
 		return &ReadFileTool{

@@ -541,6 +541,8 @@ func (s *appServer) registerRoutes(api huma.API) {
 		// AllowDir and AllowRules outlive this approval; a remote answer keeps the one-shot
 		// allow but neither, as the engine withholds the saved allowlist from remote turns.
 		input.Body.AnsweredBy = input.RemoteUser
+		// An unattended answer records no decision, so only a local client may give one.
+		input.Body.Unattended = input.Unattended && input.RemoteUser == ""
 		if input.RemoteUser != "" {
 			input.Body.AllowDir = false
 			input.Body.AllowRules = nil
@@ -642,6 +644,7 @@ type approvalInput struct {
 	Id         string `path:"id"`
 	ApprovalId string `path:"approvalId"`
 	RemoteUser string `header:"X-PW-User"`
+	Unattended bool   `header:"X-PW-Unattended"`
 	Body       serverapi.ApprovalAnswer
 }
 

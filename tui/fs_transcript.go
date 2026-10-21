@@ -10,6 +10,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
@@ -661,7 +662,7 @@ func (t *toolItem) render(width int) []string {
 	if t.done && edited {
 		out = append(out, resultGutter()+t.editOutcome())
 	}
-	if _, rejected := parseRejection(t.result); rejected {
+	if _, rejected := parseRejection(t.result); rejected || serverapi.IsUnattendedToolUse(t.result) {
 		// Dimmed, so an edit that was never written doesn't read as applied.
 		for i, line := range diff {
 			diff[i] = dimStyle.Render(ansi.Strip(line))
@@ -1051,6 +1052,9 @@ func (t *toolItem) resultBody() []string {
 func (t *toolItem) shownResult() string {
 	if feedback, ok := parseRejection(t.result); ok {
 		return rejectionText(t.name, t.args, feedback)
+	}
+	if serverapi.IsUnattendedToolUse(t.result) {
+		return unattendedText
 	}
 	return t.result
 }

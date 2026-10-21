@@ -55,6 +55,33 @@ func TestADecisionNamesWhoAnswered(t *testing.T) {
 	}
 }
 
+func TestAnAutomaticDenialIsNobodysDecision(t *testing.T) {
+	t.Run("the session's", func(t *testing.T) {
+		agent := NewAgent(AgentConfig{Model: "test-model", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+		agent.username = "owner"
+		agent.applyConfirmAnswer(withToolCall(t.Context(), "call_1"), "rm -rf build", permissions.ShellConfirmReason, ConfirmResult{Unattended: true})
+		if got := agent.decisions.snapshot(); len(got) != 0 {
+			t.Errorf("an automatic denial was recorded as a decision: %+v", got)
+		}
+	})
+	t.Run("a subagent's", func(t *testing.T) {
+		parent := &Agent{}
+		parent.uiSend = func(msg any) bool {
+			msg.(confirmRequestMsg).Result <- ConfirmResult{Unattended: true}
+			return true
+		}
+		child := NewAgent(AgentConfig{Model: "test-model", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+		child.username = "owner"
+		confirm := parent.subagentConfirmFunc(t.Context(), SubagentRequest{ID: "task-1"}, child)
+		if r := confirm(withToolCall(t.Context(), "call_1"), "Bash", "rm -rf build", permissions.ShellConfirmReason); r.Allowed || !r.Unattended {
+			t.Errorf("confirm = %+v, want denied as unattended", r)
+		}
+		if got := child.decisions.snapshot(); len(got) != 0 {
+			t.Errorf("an automatic denial was recorded as a decision: %+v", got)
+		}
+	})
+}
+
 func TestHistoryToolCallsCarryTheirId(t *testing.T) {
 	msgs := []parallelworks.ChatMessage{{
 		Role:      "assistant",

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -87,6 +88,10 @@ var errPasteUploadUnsupported = errors.New("the running pw code daemon is older 
 
 // call runs one JSON round-trip. out may be nil for empty responses.
 func (c *daemonConn) call(ctx context.Context, method, path string, in, out any) error {
+	return c.callWithHeader(ctx, method, path, nil, in, out)
+}
+
+func (c *daemonConn) callWithHeader(ctx context.Context, method, path string, header http.Header, in, out any) error {
 	var body io.Reader
 	if in != nil {
 		data, err := json.Marshal(in)
@@ -99,6 +104,7 @@ func (c *daemonConn) call(ctx context.Context, method, path string, in, out any)
 	if err != nil {
 		return err
 	}
+	maps.Copy(req.Header, header)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -289,7 +295,12 @@ func (c *daemonConn) rename(ctx context.Context, id, name string) error {
 }
 
 func (c *daemonConn) answerApproval(ctx context.Context, id, approvalId string, answer serverapi.ApprovalAnswer) error {
-	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/approvals/"+url.PathEscape(approvalId), answer, nil)
+	var header http.Header
+	if answer.Unattended {
+		header = http.Header{}
+		header.Set(serverapi.UnattendedHeader, "true")
+	}
+	return c.callWithHeader(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/approvals/"+url.PathEscape(approvalId), header, answer, nil)
 }
 
 func (c *daemonConn) clear(ctx context.Context, id, client string) (string, error) {

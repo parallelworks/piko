@@ -10,8 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
@@ -44,8 +47,8 @@ func TestDeclinedCallSkipsToolHooks(t *testing.T) {
 			}
 			agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 			agent.AttachHooks(hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: agent.workspace}))
-			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) (bool, string) {
-				return false, "keep the build dir"
+			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
+				return ConfirmResult{DenyMessage: "keep the build dir"}
 			}, nil, nil)
 
 			result, err := agent.currentTools().Execute(t.Context(), parallelworks.ToolCall{Function: call})
@@ -84,12 +87,12 @@ func TestBareRejectionStopsTheTurn(t *testing.T) {
 				})
 			}
 			var prompts atomic.Int32
-			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) (bool, string) {
+			agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
 				prompts.Add(1)
 				if tc.note != "" {
 					agent.queueNote(tc.note)
 				}
-				return false, tc.feedback
+				return ConfirmResult{DenyMessage: tc.feedback}
 			}, nil, nil)
 
 			if _, err := agent.RunTurn(t.Context(), "clean up"); err != nil {
@@ -122,9 +125,9 @@ func TestBareRejectionStopsTheTurn(t *testing.T) {
 func TestInterruptAtThePromptStaysAnInterrupt(t *testing.T) {
 	agent, requests := rejectionTurnAgent(t)
 	ctx, cancel := context.WithCancel(t.Context())
-	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) (bool, string) {
+	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
 		cancel()
-		return false, ""
+		return ConfirmResult{}
 	}, nil, nil)
 
 	if _, err := agent.RunTurn(ctx, "clean up"); !errors.Is(err, context.Canceled) {
@@ -150,4 +153,180 @@ func rejectionTurnAgent(t *testing.T) (*Agent, *atomic.Int32) {
 	agent := NewAgent(AgentConfig{Client: parallelworks.NewClient(srv.URL), Model: "m", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 	agent.modelMetadataLoaded = true
 	return agent, requests
+}
+
+func TestUnattendedDenialIsNotTheUsers(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hook tests need a shell")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(dir, "notes.txt")
+	if err := os.WriteFile(outside, []byte("outside\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		call       parallelworks.FunctionCall
+		preToolUse string
+		what       string
+	}{
+		{name: "a shell command", call: parallelworks.FunctionCall{Name: "Bash", Arguments: `{"command":"rm -rf build"}`}, what: "rm -rf build (recursive/force delete)"},
+		{name: "a read outside the workspace", call: parallelworks.FunctionCall{Name: "ReadFile", Arguments: fmt.Sprintf(`{"path":%q}`, outside)}, what: "ReadFile " + outside + " (" + outsideFileConfirmReason + ")"},
+		{
+			name:       "a hook's ask",
+			call:       parallelworks.FunctionCall{Name: "Bash", Arguments: `{"command":"ls"}`},
+			preToolUse: `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"check with the team"}}'`,
+			what:       "ls (check with the team)",
+		},
+	}
+	for _, tc := range cases {
+		for _, subagent := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, subagent %v", tc.name, subagent), func(t *testing.T) {
+				setTestHome(t)
+				denied := filepath.Join(t.TempDir(), "denied.json")
+				layer := map[string][]json.RawMessage{"PermissionDenied": {commandHook(t, "cat > "+denied)}}
+				if tc.preToolUse != "" {
+					layer["PreToolUse"] = []json.RawMessage{commandHook(t, tc.preToolUse)}
+				}
+				cfg, warns := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: layer}})
+				if len(warns) > 0 {
+					t.Fatalf("hook config warnings: %v", warns)
+				}
+				agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+				engine := hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: agent.workspace})
+				agent.AttachHooks(engine)
+				if subagent {
+					agent = agent.newChildAgent(agent, childSpec{
+						taskId: "task-1", model: "m", workspace: agent.workspace,
+						mode: permissions.ModeAcceptEdits, ceiling: permissions.ModeBypass,
+					})
+				}
+				agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
+					return ConfirmResult{Unattended: true}
+				}, nil, nil)
+
+				result, err := agent.currentTools().Execute(t.Context(), parallelworks.ToolCall{Function: tc.call})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := serverapi.UnattendedToolUse(tc.what); result.Text != want {
+					t.Errorf("result = %q, want %q", result.Text, want)
+				}
+				engine.Shutdown(10 * time.Second)
+				var payload struct {
+					Reason       string `json:"reason"`
+					DenialSource string `json:"denial_source"`
+				}
+				data, err := os.ReadFile(denied)
+				if err != nil {
+					t.Fatalf("PermissionDenied never fired: %v", err)
+				}
+				if err := json.Unmarshal(data, &payload); err != nil {
+					t.Fatal(err)
+				}
+				if payload.DenialSource != "unattended" || payload.Reason != unattendedDenialReason {
+					t.Errorf("PermissionDenied = %+v, want an automatic denial", payload)
+				}
+			})
+		}
+	}
+}
+
+func commandHook(t *testing.T, command string) json.RawMessage {
+	t.Helper()
+	hook, err := json.Marshal(map[string]any{"hooks": []map[string]string{{"command": command}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hook
+}
+
+// An automatic denial isn't the user's answer, so the turn goes on and every call that needs approval is denied the same way.
+func TestUnattendedDenialKeepsTheTurnGoing(t *testing.T) {
+	agent, requests := rejectionTurnAgent(t)
+	var prompts atomic.Int32
+	agent.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
+		prompts.Add(1)
+		return ConfirmResult{Unattended: true}
+	}, nil, nil)
+
+	if _, err := agent.RunTurn(t.Context(), "clean up"); err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Errorf("model requests = %d, want 2", got)
+	}
+	if got := prompts.Load(); got != 2 {
+		t.Errorf("prompts = %d, want 2", got)
+	}
+	var results []string
+	for _, m := range agent.messages {
+		if m.Role == "tool" {
+			results = append(results, contentText(m.Content))
+		}
+	}
+	want := []string{serverapi.UnattendedToolUse("rm -rf build (recursive/force delete)"), serverapi.UnattendedToolUse("rm -rf dist (recursive/force delete)")}
+	if !slices.Equal(results, want) {
+		t.Errorf("tool results = %q, want %q", results, want)
+	}
+}
+
+func TestNoOneToAskDeniesAutomatically(t *testing.T) {
+	t.Run("an agent with no prompt", func(t *testing.T) {
+		setTestHome(t)
+		agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+		agent.SetInteractiveCallbacks(nil, nil, nil)
+		result, err := agent.currentTools().Execute(t.Context(), parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "Bash", Arguments: `{"command":"rm -rf build"}`}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := serverapi.UnattendedToolUse("rm -rf build (recursive/force delete)"); result.Text != want {
+			t.Errorf("result = %q, want %q", result.Text, want)
+		}
+	})
+	t.Run("a hook's ask with no prompt", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("hook tests need a shell")
+		}
+		cfg, warns := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{
+			"PreToolUse": {commandHook(t, `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask"}}'`)},
+		}}})
+		if len(warns) > 0 {
+			t.Fatalf("hook config warnings: %v", warns)
+		}
+		ws := t.TempDir()
+		registry := NewToolRegistry(ToolRegistryConfig{Workspace: ws, Engine: permissions.NewEngine(permissions.ModeAcceptEdits, nil)})
+		registry.hooks = hooks.NewEngine(t.Context(), cfg, hooks.Deps{Workspace: ws})
+		result, err := registry.Execute(t.Context(), parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "Bash", Arguments: `{"command":"ls"}`}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := serverapi.UnattendedToolUse("ls (requested by PreToolUse hook)"); result.Text != want {
+			t.Errorf("result = %q, want %q", result.Text, want)
+		}
+	})
+}
+
+// The call already holds its input, so an automatic denial names it without repeating all of it.
+func TestUnattendedDenialClipsALongCall(t *testing.T) {
+	registry := NewToolRegistry(ToolRegistryConfig{
+		Workspace: t.TempDir(),
+		Engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
+		ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
+			return ConfirmResult{Unattended: true}
+		},
+		ExtraTools: []ToolImpl{recordingMCPTool{}},
+	})
+	body := strings.Repeat("x", 2*decisionActionRunes)
+	call := parallelworks.ToolCall{Function: parallelworks.FunctionCall{Name: "mcp__srv__write", Arguments: `{"body":"` + body + `"}`}}
+	result, err := registry.Execute(t.Context(), call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(result.Text, body) || !strings.HasSuffix(result.Text, "... (MCP tool)") {
+		t.Errorf("the denial repeats the whole call (%d bytes)", len(result.Text))
+	}
 }

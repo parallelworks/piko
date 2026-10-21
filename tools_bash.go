@@ -244,8 +244,8 @@ func (t *BashTool) Execute(ctx context.Context, rawArgs json.RawMessage) (string
 				return fmt.Sprintf("Error: command requires confirmation but cannot prompt in this mode — %s. Re-run with --permission-mode bypass-permissions to allow.", reason), nil
 			}
 			notifyPermissionPrompt(t.hooks, "Bash", reason)
-			if allowed, feedback := t.ConfirmDangerous(ctx, "Bash", args.Command, reason); !allowed {
-				return "", &rejection{feedback: feedback}
+			if rej := refusal(t.ConfirmDangerous(ctx, "Bash", args.Command, reason), args.Command, reason); rej != nil {
+				return "", rej
 			}
 		}
 	}

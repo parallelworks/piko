@@ -863,6 +863,17 @@ func (f *goalFollower) observe(ctx context.Context, status serverapi.GoalStatus)
 	f.following.Store(ctx.Err() == nil && (status.Active || status.Checking))
 }
 
+// oneShotAnswer answers an approval with nobody at the terminal to answer it.
+func oneShotAnswer(kind string) serverapi.ApprovalAnswer {
+	if kind == serverapi.ApprovalKindConfirm {
+		return serverapi.ApprovalAnswer{Unattended: true}
+	}
+	// A plan gets no feedback: that lands ExitPlanMode on revise-and-call-again,
+	// which nothing out here can approve, so the run would replan until the
+	// context is spent. The plan file is what it leaves.
+	return serverapi.ApprovalAnswer{}
+}
+
 // drainOneShot maps the run's turns onto -p output: answer text to stdout,
 // diagnostics to stderr, approvals auto-denied (fail closed — nobody is at this
 // terminal to answer). While the goal stands it keeps going past the last turn;
@@ -895,19 +906,10 @@ func drainOneShot(ctx context.Context, conn *daemonConn, ws *websocket.Conn, id,
 			continue
 		}
 		if ev.Type == serverapi.EventApprovalRequest && ev.Approval != nil {
-			answer := serverapi.ApprovalAnswer{DenyMessage: "non-interactive run"}
-			switch ev.Approval.Kind {
-			case serverapi.ApprovalKindAsk:
-				answer = serverapi.ApprovalAnswer{}
-			case serverapi.ApprovalKindPlan:
-				// No feedback branch: it lands ExitPlanMode on revise-and-call-
-				// again, which nothing out here can approve, so the run would
-				// replan until the context is spent. The file is what it leaves.
-				if ev.Approval.PlanPath != "" && flagOutputFormat == "text" {
-					fmt.Fprintf(os.Stderr, "\nPlan saved to %s\n", ev.Approval.PlanPath)
-				}
+			if ev.Approval.Kind == serverapi.ApprovalKindPlan && ev.Approval.PlanPath != "" && flagOutputFormat == "text" {
+				fmt.Fprintf(os.Stderr, "\nPlan saved to %s\n", ev.Approval.PlanPath)
 			}
-			_ = conn.answerApproval(ctx, id, ev.Approval.Id, answer)
+			_ = conn.answerApproval(ctx, id, ev.Approval.Id, oneShotAnswer(ev.Approval.Kind))
 			continue
 		}
 		if ev.Type == serverapi.EventGoal && goal.following.Load() {

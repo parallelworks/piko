@@ -40,9 +40,9 @@ func TestBashAcceptEditsPromptsForBenignCommand(t *testing.T) {
 	tool := &BashTool{
 		workspace: t.TempDir(),
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
-		ConfirmDangerous: func(_ context.Context, _, command, reason string) (bool, string) {
+		ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
 			prompted = true
-			return false, ""
+			return ConfirmResult{}
 		},
 	}
 	args, _ := json.Marshal(bashArgs{Command: "echo hello"})
@@ -59,9 +59,9 @@ func TestBashHookDenialNamesTheHook(t *testing.T) {
 		workspace: t.TempDir(),
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, nil),
 		hooks:     decisionHooks(t, "PermissionRequest", "deny"),
-		ConfirmDangerous: func(_ context.Context, _, command, reason string) (bool, string) {
+		ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
 			t.Errorf("the hook settled the prompt, yet the user was asked: %s", command)
-			return false, ""
+			return ConfirmResult{}
 		},
 	}
 	if got, want := runBash(t, tool, "echo hello"), "Error: PermissionRequest hook denied Bash: denied by PermissionRequest hook"; got != want {
@@ -77,9 +77,9 @@ func TestBashPlanModeTiers(t *testing.T) {
 		return &BashTool{
 			workspace: t.TempDir(),
 			engine:    permissions.NewEngine(permissions.ModePlan, nil),
-			ConfirmDangerous: func(_ context.Context, _, command, reason string) (bool, string) {
+			ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
 				*prompted = true
-				return false, ""
+				return ConfirmResult{}
 			},
 		}
 	}
@@ -131,9 +131,9 @@ func TestBashBypassNeverPrompts(t *testing.T) {
 	tool := &BashTool{
 		workspace: t.TempDir(),
 		engine:    permissions.NewEngine(permissions.ModeBypass, nil),
-		ConfirmDangerous: func(_ context.Context, _, command, reason string) (bool, string) {
+		ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
 			prompted = true
-			return false, ""
+			return ConfirmResult{}
 		},
 	}
 	args, _ := json.Marshal(bashArgs{Command: "echo hello"})
@@ -159,9 +159,9 @@ func TestBashReadOnlyChildInheritsBypassPrompts(t *testing.T) {
 	tool := &BashTool{
 		workspace: t.TempDir(),
 		engine:    child,
-		ConfirmDangerous: func(_ context.Context, _, command, reason string) (bool, string) {
+		ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
 			prompted = true
-			return false, ""
+			return ConfirmResult{}
 		},
 	}
 
@@ -191,9 +191,9 @@ func TestBashReadOnlyChildInheritsBypassPrompts(t *testing.T) {
 func TestBashRemoteTurnValidatesAtTheCeiling(t *testing.T) {
 	ws := t.TempDir()
 	prompts := 0
-	tool := &BashTool{workspace: ws, ConfirmDangerous: func(context.Context, string, string, string) (bool, string) {
+	tool := &BashTool{workspace: ws, ConfirmDangerous: func(context.Context, string, string, string) ConfirmResult {
 		prompts++
-		return false, ""
+		return ConfirmResult{}
 	}}
 
 	tool.engine = permissions.NewEngine(permissions.ModeBypass, nil)
@@ -223,9 +223,9 @@ func TestBashAcceptEditsChildStillPromptsUnderBypass(t *testing.T) {
 	tool := &BashTool{
 		workspace: t.TempDir(),
 		engine:    child,
-		ConfirmDangerous: func(_ context.Context, _, command, reason string) (bool, string) {
+		ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
 			prompted = true
-			return false, ""
+			return ConfirmResult{}
 		},
 	}
 
@@ -243,9 +243,9 @@ func TestBashAcceptEditsAllowlistSkipsPrompt(t *testing.T) {
 	tool := &BashTool{
 		workspace: t.TempDir(),
 		engine:    permissions.NewEngine(permissions.ModeAcceptEdits, permissions.NewAllowlist([]string{"Bash(echo:*)"})),
-		ConfirmDangerous: func(_ context.Context, _, command, reason string) (bool, string) {
+		ConfirmDangerous: func(_ context.Context, _, command, reason string) ConfirmResult {
 			prompted = true
-			return false, ""
+			return ConfirmResult{}
 		},
 	}
 	args, _ := json.Marshal(bashArgs{Command: "echo hello"})
@@ -321,7 +321,7 @@ func TestRunShellCommandBoundsCapturedOutput(t *testing.T) {
 	}
 }
 
-func outsideWriteBash(t *testing.T, ws string, confirm func(_ context.Context, _, command, reason string) (bool, string)) *BashTool {
+func outsideWriteBash(t *testing.T, ws string, confirm ConfirmFunc) *BashTool {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(ws, "src.txt"), []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
@@ -359,9 +359,9 @@ func TestBashIgnoresAddDirForOutsideWrite(t *testing.T) {
 	a := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModeAcceptEdits, AddDirs: []string{outside}})
 	bash, _ := a.currentTools().tool("Bash").(*BashTool)
 	var prompts []string
-	bash.ConfirmDangerous = func(_ context.Context, _, command, reason string) (bool, string) {
+	bash.ConfirmDangerous = func(_ context.Context, _, command, reason string) ConfirmResult {
 		prompts = append(prompts, reason)
-		return false, ""
+		return ConfirmResult{}
 	}
 
 	raw, _ := json.Marshal(bashArgs{Command: "cp src.txt " + filepath.Join(outside, "out.txt")})
@@ -374,9 +374,9 @@ func TestBashIgnoresAddDirForOutsideWrite(t *testing.T) {
 
 func TestBashOutsideWriteWithoutGrantPrompts(t *testing.T) {
 	var prompts []string
-	tool := outsideWriteBash(t, t.TempDir(), func(_ context.Context, _, command, reason string) (bool, string) {
+	tool := outsideWriteBash(t, t.TempDir(), func(_ context.Context, _, command, reason string) ConfirmResult {
 		prompts = append(prompts, command+" | "+reason)
-		return false, "stay put"
+		return ConfirmResult{DenyMessage: "stay put"}
 	})
 	target := filepath.Join(t.TempDir(), "out.txt")
 	raw, _ := json.Marshal(bashArgs{Command: "cp src.txt " + target})
@@ -393,9 +393,9 @@ func TestBashOutsideWriteWithoutGrantPrompts(t *testing.T) {
 // A plain allow approves one command only: the next outside write confirms again.
 func TestBashOutsideWritePromptsEveryTime(t *testing.T) {
 	prompts := 0
-	tool := outsideWriteBash(t, t.TempDir(), func(_ context.Context, _, command, reason string) (bool, string) {
+	tool := outsideWriteBash(t, t.TempDir(), func(_ context.Context, _, command, reason string) ConfirmResult {
 		prompts++
-		return true, ""
+		return ConfirmResult{Allowed: true}
 	})
 	target := filepath.Join(t.TempDir(), "out.txt")
 	for range 2 {

@@ -320,6 +320,47 @@ func TestRemoteApprovalAnswerKeepsNoStandingGrant(t *testing.T) {
 	}
 }
 
+// An automatic denial is recorded as nobody's, so a remote answer can't claim to be one.
+func TestRemoteApprovalAnswerIsNeverUnattended(t *testing.T) {
+	s, srv := newTestServer(t)
+	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: permissions.DefaultRemoteCeiling.String(), RemoteControl: new(true)}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := make(chan serverapi.ApprovalAnswer, 1)
+	go func() {
+		answer, _ := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
+			Kind: serverapi.ApprovalKindConfirm, Command: "go test ./...", Reason: permissions.ShellConfirmReason,
+		}, nil)
+		got <- answer
+	}()
+	var pending []serverapi.ApprovalRequest
+	testwait.Within(t, 5*time.Second, "an approval to be pending", func() bool {
+		pending = ls.pendingApprovals()
+		return len(pending) > 0
+	})
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("%s/v1/sessions/%s/approvals/%s", srv.URL, ls.id, pending[0].Id), strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-PW-User", "someone@example.com")
+	req.Header.Set(serverapi.UnattendedHeader, "true")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		t.Fatalf("answer approval: %d", resp.StatusCode)
+	}
+	if answer := <-got; answer.Unattended || answer.AnsweredBy != "someone@example.com" {
+		t.Fatalf("a remote denial is the remote user's, got %+v", answer)
+	}
+}
+
 func TestRemoteConfirmNamesItsCallAndWhoAnswered(t *testing.T) {
 	s, srv := newTestServer(t)
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: permissions.DefaultRemoteCeiling.String(), RemoteControl: new(true)}, false, false)

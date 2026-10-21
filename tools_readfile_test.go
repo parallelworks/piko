@@ -225,12 +225,12 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		prompts := 0
 		tool := &ReadFileTool{
 			workspace: ws,
-			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) (bool, string) {
+			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) ConfirmResult {
 				prompts++
 				if !strings.Contains(command, target) && !strings.Contains(command, sibling) {
 					t.Errorf("unexpected prompt: command=%q reason=%q", command, reason)
 				}
-				return true, ""
+				return ConfirmResult{Allowed: true}
 			}),
 		}
 		res, err := tool.ExecuteResult(t.Context(), rawArgs(target))
@@ -256,9 +256,9 @@ func TestReadFileOutsideWorkspace(t *testing.T) {
 		prompts := 0
 		tool := &ReadFileTool{
 			workspace: ws,
-			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) (bool, string) {
+			access: testAccess(permissions.NewEngine(permissions.ModeAcceptEdits, nil), func(_ context.Context, _, command, reason string) ConfirmResult {
 				prompts++
-				return true, ""
+				return ConfirmResult{Allowed: true}
 			}),
 		}
 		tool.access.read.add(outside, true)
