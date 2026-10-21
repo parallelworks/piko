@@ -109,9 +109,10 @@ type SubagentEventMsg struct {
 	AgentType   string // custom agent type the child runs as; empty for plain Task children
 	NoteID      string // on subagent_user_note: the id the child's Steer gave the message
 	// Decision is on subagent_decision: who answered one of the child's approvals, or a review of one starting.
-	Decision *serverapi.ToolDecision
-	Session  string // parent session whose channel carried a chained event
-	Chain    bool
+	Decision    *serverapi.ToolDecision
+	Interrupted bool   // a subagent_end ends a task someone stopped
+	Session     string // parent session whose channel carried a chained event
+	Chain       bool
 }
 
 // usernameLoadedMsg delivers the authenticated username once resolved, so
@@ -160,6 +161,7 @@ type agentTurnDoneMsg struct {
 	Content    string
 	Iterations int
 	Session    string
+	TurnEnd    *serverapi.TurnEnd
 }
 
 // agentErrorMsg signals an error in the agent loop.
@@ -168,6 +170,7 @@ type agentErrorMsg struct {
 	Session string
 	// Interrupted marks the error ending a turn someone stopped: not a failure.
 	Interrupted bool
+	TurnEnd     *serverapi.TurnEnd
 }
 
 // HookStatusMsg names the hook dispatch currently running (empty = done) so

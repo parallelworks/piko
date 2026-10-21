@@ -81,7 +81,7 @@ type SessionGoal struct {
 // SessionMessage is a single message entry in the session JSONL file.
 type SessionMessage struct {
 	Usage           *SessionUsage              `json:"usage,omitempty"`
-	Type            string                     `json:"type"` // "session", "message", "compaction", "skill_activation", "retained_context", "decision", "instructions", "usage"
+	Type            string                     `json:"type"` // "session", "message", "compaction", "skill_activation", "retained_context", "decision", "instructions", "usage", "turn"
 	Session         *Session                   `json:"session,omitempty"`
 	Message         *parallelworks.ChatMessage `json:"message,omitempty"`
 	Compaction      *SessionCompaction         `json:"compaction,omitempty"`
@@ -89,7 +89,9 @@ type SessionMessage struct {
 	Retained        *SessionRetained           `json:"retained,omitempty"`
 	Decision        *serverapi.ToolDecision    `json:"decision,omitempty"`
 	Instructions    *SessionInstructions       `json:"instructions,omitempty"`
-	Timestamp       time.Time                  `json:"timestamp"`
+	// TurnEnd is the line of the turn this message ended.
+	TurnEnd   *serverapi.TurnEnd `json:"turnEnd,omitempty"`
+	Timestamp time.Time          `json:"timestamp"`
 	// IsCompactSummary marks a synthetic summary injected by compaction; it has Role "user" but is not a message the user sent.
 	IsCompactSummary bool `json:"isCompactSummary,omitempty"`
 	// SkillActivationMarker authenticates a slash-expanded user message against
@@ -146,6 +148,14 @@ func AppendDecision(sessionId string, d serverapi.ToolDecision) error {
 		return err
 	}
 	return appendJSONL(path, SessionMessage{Type: "decision", Decision: &d, Timestamp: d.At})
+}
+
+func appendTurnEnd(sessionId string, te serverapi.TurnEnd) error {
+	path, err := sessionFilePath(sessionId)
+	if err != nil {
+		return err
+	}
+	return appendJSONL(path, SessionMessage{Type: "turn", TurnEnd: &te, Timestamp: te.EndedAt})
 }
 
 // SessionInstructions is a workspace's AGENTS.md files as the session first read them.
@@ -716,6 +726,7 @@ func AppendMessagesBulk(sessionId string, msgs []parallelworks.ChatMessage) erro
 			SkillActivationName:   skillActivationMessageName(msgs[i]),
 			SkillActivations:      skillActivationMessageRecords(msgs[i]),
 			SkillInvocation:       skillInvocationMessageText(msgs[i]),
+			TurnEnd:               messageTurnEnd(msgs[i]),
 			Pastes:                messagePasteRecords(msgs[i]),
 		}
 	}
@@ -750,6 +761,7 @@ func appendMessageEntry(sessionId string, msg parallelworks.ChatMessage, isCompa
 		SkillActivations:      skillActivationMessageRecords(msg),
 		SkillInvocation:       skillInvocation,
 		Author:                author,
+		TurnEnd:               messageTurnEnd(msg),
 		Pastes:                messagePasteRecords(msg),
 	}
 
@@ -911,6 +923,10 @@ func readSessionEntries(sessionId string, compacted *[][]SessionMessage) (*Sessi
 			if entry.SkillActivation != nil {
 				activations = append(activations, *entry.SkillActivation)
 			}
+		case "turn":
+			if entry.TurnEnd != nil && len(messages) > 0 {
+				messages[len(messages)-1].TurnEnd = entry.TurnEnd
+			}
 		case "decision":
 			if entry.Decision != nil {
 				if decisions == nil {
@@ -1037,6 +1053,9 @@ func entriesToMessages(entries []SessionMessage) []parallelworks.ChatMessage {
 		}
 		if entry.SkillInvocation != "" {
 			markSkillInvocationMessage(&message, entry.SkillInvocation)
+		}
+		if entry.TurnEnd != nil {
+			markTurnEnd(&message, *entry.TurnEnd)
 		}
 		markPasteRecords(&message, entry.Pastes)
 		messages = append(messages, message)

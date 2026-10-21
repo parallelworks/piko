@@ -292,6 +292,7 @@ type liveSession struct {
 	turnCancel    context.CancelCauseFunc
 	turnActive    bool
 	turnStartedAt time.Time
+	timing        turnTiming
 	// turnId names the running turn, so an interrupt aimed at an earlier turn
 	// can be told apart from one aimed at this one.
 	turnId string
@@ -791,6 +792,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			ls.dropSelf(reasonPanic)
 		}()
 	}
+	agent.onTurnEnd = ls.turnEnd
 
 	agent.SetInteractiveCallbacks(
 		func(ctx context.Context, tool, command, reason string) ConfirmResult {
@@ -1282,6 +1284,7 @@ type turnPrompt struct {
 	images     []ImageAttachment
 	pastes     []sessionPaste
 	scheduleID string
+	wake       bool // the daemon started the turn to deliver background results
 }
 
 func newTurnId() string {
@@ -1536,6 +1539,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	ls.lease = newLease
 	// The failure was the outgoing conversation's; the fresh one has run no turn.
 	ls.lastError = ""
+	ls.timing = turnTiming{}
 	s.sessions[newId] = ls
 	ls.mu.Unlock()
 	s.mu.Unlock()
@@ -1638,6 +1642,7 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.turnCancel = cancel
 	ls.turnActive = true
 	ls.turnStartedAt = time.Now()
+	ls.timing.begin(ls.turnStartedAt, ls.agent.pendingBackgroundAgents(), p.wake)
 	ls.turnId = p.turnId
 	ls.lastError = ""
 	ls.notifyList()
@@ -1792,6 +1797,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
 			Interim: m.Interim, StartLine: m.StartLine, TurnId: turnId,
 			Interrupted: m.Interrupted, Pastes: m.Pastes, NoteId: m.NoteID, Decision: m.Decision, CallId: m.CallID,
+			TurnEnd: m.TurnEnd,
 		}
 		// The done event carries the turn's outcome summary so one-shot clients
 		// and status lines need no follow-up request to price the turn.
@@ -1818,7 +1824,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 			Type: m.Type, Id: m.ID, Name: m.Description, Content: m.Action,
 			Result: m.Summary, IsError: m.IsError, Background: m.Background,
 			Color: m.Color, AgentType: m.AgentType, Interim: m.Interim, TurnId: turnId,
-			NoteId: m.NoteID, Decision: m.Decision,
+			NoteId: m.NoteID, Decision: m.Decision, Interrupted: m.Interrupted,
 		})
 	case subagentWorkQueuedMsg:
 		ls.scheduleAutoWake()
@@ -1833,6 +1839,34 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "command"})
 	}
 	return true
+}
+
+// turnEnd is the line the running turn ends with, if it gets one; a line the conversation can't keep isn't sent either.
+func (ls *liveSession) turnEnd(end AgentStreamEvent) *serverapi.TurnEnd {
+	if end.Blocked != "" || end.Interrupted {
+		return nil
+	}
+	pending := ls.agent.pendingBackgroundAgents()
+	ls.mu.Lock()
+	var te *serverapi.TurnEnd
+	if !ls.turnStartedAt.IsZero() {
+		te = ls.timing.end(ls.turnStartedAt, time.Now(), pending)
+	}
+	ls.mu.Unlock()
+	if te == nil || !ls.agent.recordTurnEnd(*te) {
+		return nil
+	}
+	return te
+}
+
+// mainApprovalWaitingLocked reports an approval the main conversation's own turn waits on; a subagent's carries its id.
+func (ls *liveSession) mainApprovalWaitingLocked() bool {
+	for _, p := range ls.approvals {
+		if p.req.SubagentId == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // turnResult summarizes a finished root turn from the agent's own counters.
@@ -1952,7 +1986,7 @@ func (ls *liveSession) wakeNow(gen int64) (rearm bool) {
 	if ls.closed || gen != ls.wakeGen {
 		return false
 	}
-	return !ls.startIfIdleLocked(turnPrompt{remote: ls.lastRemote, turnId: newTurnId()})
+	return !ls.startIfIdleLocked(turnPrompt{remote: ls.lastRemote, turnId: newTurnId(), wake: true})
 }
 
 // shellOutputWatcher sends a running `!`'s newest lines to the window that ran it, named by the reply it asked for, whenever they change.
@@ -2102,6 +2136,7 @@ func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.Approv
 		return serverapi.ApprovalAnswer{}, false
 	}
 	ls.approvals[req.Id] = pending
+	ls.timing.approvalsWaiting(ls.mainApprovalWaitingLocked(), req.CreatedAt)
 	ls.mu.Unlock()
 	ls.emit(serverapi.StreamEvent{Type: serverapi.EventApprovalRequest, Approval: &req})
 
@@ -2109,6 +2144,7 @@ func (ls *liveSession) requestApproval(ctx context.Context, req serverapi.Approv
 	defer func() {
 		ls.mu.Lock()
 		delete(ls.approvals, req.Id)
+		ls.timing.approvalsWaiting(ls.mainApprovalWaitingLocked(), time.Now())
 		ls.mu.Unlock()
 		resolved := serverapi.StreamEvent{Type: serverapi.EventApprovalResolved, ApprovalId: req.Id}
 		if viaAnswer {

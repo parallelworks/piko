@@ -17,6 +17,7 @@ export type PwCodeHistoryKind =
   | 'plan_view'
   | 'goal_view'
   | 'goal_progress'
+  | 'turn_end'
 
 export interface PwCodePasteView {
   placeholder: string

@@ -810,8 +810,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if len(s.steered) > 0 {
 			s.queued = m.takeBackPending(s)
 		}
+		// The daemon records the line before sending it, so a reseed already has it.
 		if s.historyStale {
 			m.reseedFromHistory(s)
+		} else if msg.TurnEnd != nil {
+			s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells()))
 		}
 		if s.id != rootSessionID {
 			// A prompted turn makes this the freshest child, or the fold hides the one just used.
@@ -824,15 +827,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		promptShown := m.host.shownPrompt() != nil
-		if !s.producedText {
-			if n := m.runningBackgroundCount(); n > 0 {
-				m.addNotice("  ✻ Waiting for "+plural(n, "background agent")+" to finish", dimStyle)
-			} else if s.agent.PendingSubagentWork() || m.anyAgentRunning() {
-				m.addNotice("  (waiting on background subagents)", dimStyle)
-			} else {
-				m.addNotice("  (empty response from model)", dimStyle)
-			}
-		}
 		m.rebuild()
 		if promptShown {
 			return m, nil
@@ -884,6 +878,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.activity = "error"
 			s.failed = true
 			s.items = append(s.items, &noticeItem{text: "Agent error: " + msg.Err.Error(), style: errorStyle, local: true})
+			if msg.TurnEnd != nil {
+				s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells()))
+			}
 		}
 		returned := m.returnPending(s)
 		if !m.isActive(msg.Session) {
@@ -1691,7 +1688,6 @@ func (m *FSModel) finalizeStreamingFor(s *agentSession) {
 	}
 	s.streaming.streaming = false
 	renderAssistant(s.streaming, m.contentWidth())
-	s.producedText = true
 	s.streaming = nil
 }
 
@@ -2511,6 +2507,12 @@ func (m *FSModel) seedHistory(items []HistoryItem) {
 // seedHistoryInto seeds s, not the viewed session: a peer can rewrite main under a child's window.
 func (m *FSModel) seedHistoryInto(s *agentSession, items []HistoryItem) {
 	seeded := buildTranscriptItems(items, s.agent.Model(), s.agent.Username(), m.contentWidth(), m.sessionWorkspace, m.isPlanFile)
+	if s.id == rootSessionID {
+		noteRunningShells(seeded, s.agent.RunningShells())
+		if m.backgroundAgentsPending() {
+			waitOnBackgroundAgents(seeded)
+		}
+	}
 	s.items = append(s.items, seeded...)
 	s.lastTool = nil
 	if todos, ok := todosFromHistory(items); ok {
@@ -2554,6 +2556,10 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			}
 			open = false
 			out = append(out, &userItem{text: it.Text, who: who, fromMain: it.FromMain})
+		case "turn_end":
+			if it.TurnEnd != nil {
+				out = append(out, newTurnEndItem(*it.TurnEnd, time.Now()))
+			}
 		case "plan_view":
 			// The record names the file, so this shows the plan as it is now, or its path if gone.
 			open = false

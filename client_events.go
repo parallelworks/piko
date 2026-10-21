@@ -33,6 +33,7 @@ func (e wireEvent) GetInterim() bool                     { return e.ev.Interim }
 func (e wireEvent) GetStartLine() int                    { return e.ev.StartLine }
 func (e wireEvent) GetInterrupted() bool                 { return e.ev.Interrupted }
 func (e wireEvent) GetDecision() *serverapi.ToolDecision { return e.ev.Decision }
+func (e wireEvent) GetTurnEnd() *serverapi.TurnEnd       { return e.ev.TurnEnd }
 
 // boundTurn is one turn whose events this client routes to a consumer: a turn
 // it submitted (root or subagent) or a foreign turn it adopted for live view.
@@ -647,5 +648,6 @@ func subagentEventFromWire(ev serverapi.StreamEvent) tui.SubagentEventMsg {
 		Interim:     ev.Interim,
 		NoteID:      ev.NoteId,
 		Decision:    ev.Decision,
+		Interrupted: ev.Interrupted,
 	}
 }

@@ -42,17 +42,16 @@ type agentSession struct {
 	// unread is the turn's prompt until the model reads it; a stop until then takes it back.
 	unread *unreadPrompt
 
-	color        string    // agent-type display color for the switcher dot
-	agentType    string    // custom agent type the child runs as; empty for plain Task children
-	started      time.Time // when the child's current delegated task began, for the finished line's duration
-	doneAt       time.Time // when its last task ended, so the fold keeps the newest finishers listed
-	activity     string    // switcher activity line ("reading foo.go", "idle", "Done (...)")
-	todos        []todoRow // this agent's working plan, pinned above the composer
-	taskRunning  bool      // a subagent's initial Task is still running
-	failed       bool      // the last run ended in error; the switcher paints the activity in errorStyle
-	background   bool      // task detached from the spawning turn; a root interrupt does not stop it
-	producedText bool      // the running turn committed assistant text (else the empty-response notice)
-	fromHistory  bool      // child transcript is rebuilt from ConversationHistory on switch-in
+	color       string    // agent-type display color for the switcher dot
+	agentType   string    // custom agent type the child runs as; empty for plain Task children
+	started     time.Time // when the child's current delegated task began, for the finished line's duration
+	doneAt      time.Time // when its last task ended, so the fold keeps the newest finishers listed
+	activity    string    // switcher activity line ("reading foo.go", "idle", "Done (...)")
+	todos       []todoRow // this agent's working plan, pinned above the composer
+	taskRunning bool      // a subagent's initial Task is still running
+	failed      bool      // the last run ended in error; the switcher paints the activity in errorStyle
+	background  bool      // task detached from the spawning turn; a root interrupt does not stop it
+	fromHistory bool      // child transcript is rebuilt from ConversationHistory on switch-in
 	// hidden only hides the row; the session stays registered, and a rerun shows it again.
 	hidden bool
 	// dirty: history changed outside the event stream; reseeding only then keeps local items.
@@ -167,7 +166,6 @@ func (s *agentSession) openTurn(events <-chan any) {
 	s.turnStart = time.Now()
 	s.taskRunning = false
 	s.failed = false
-	s.producedText = false
 	s.requestStart = time.Now()
 	s.turnWord = randomActivityWord()
 }
@@ -255,14 +253,14 @@ func (m FSModel) agentsIdle() bool {
 	return !m.sessions[0].agent.PendingSubagentWork()
 }
 
-func (m FSModel) runningBackgroundCount() int {
-	n := 0
-	for _, s := range m.sessions {
-		if s.id != rootSessionID && s.background && s.taskRunning {
-			n++
-		}
+// backgroundAgentsPending reports a background child still running, or a result main hasn't read.
+func (m FSModel) backgroundAgentsPending() bool {
+	if m.sessions[0].agent.PendingSubagentWork() {
+		return true
 	}
-	return n
+	return slices.ContainsFunc(m.sessions, func(s *agentSession) bool {
+		return s.id != rootSessionID && s.background && s.taskRunning
+	})
 }
 
 // reseedFromHistory renders at the current width, so no reflow is needed after.
@@ -352,7 +350,7 @@ func (m *FSModel) applySubagentEvent(msg SubagentEventMsg) {
 	case "subagent_action":
 		m.applySubagentAction(msg.ID, msg.Action)
 	case "subagent_end":
-		m.applySubagentEnd(msg.ID, msg.Summary, msg.IsError)
+		m.applySubagentEnd(msg.ID, msg.Summary, msg.IsError, msg.Interrupted)
 	case "subagent_delivered":
 		m.applySubagentDelivered(msg.ID, msg.Description, msg.Summary, msg.Action, msg.Interim)
 	case "subagent_user_note":
@@ -491,7 +489,11 @@ func (m *FSModel) applySubagentUserNote(id, note, noteID string) {
 	}
 }
 
-func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
+func (m *FSModel) applySubagentEnd(id, summary string, isError, interrupted bool) {
+	if interrupted {
+		m.applySubagentStop(id)
+		return
+	}
 	// A summary can carry a provider error's text, so strip its control bytes.
 	summary = sanitizeLabel(summary)
 	desc := id
@@ -509,17 +511,12 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 		}
 		child.taskRunning = false
 		child.failed = isError
-		child.doneAt = time.Now()
-		// A message the task ended without reading runs next instead of waiting dimmed.
-		if len(child.steered) > 0 {
-			child.queued = m.takeBackPending(child)
-		}
+		m.endSubagentTask(child)
 		status := "Done"
 		if isError {
 			status = "Failed"
 		}
 		child.activity = status + " (" + summary + ")"
-		child.dirty = true
 		if isError {
 			// History lacks the error; without this local notice a failed view just stops.
 			m.addNoticeTo(child, "Task failed: "+summary, errorStyle)
@@ -551,6 +548,37 @@ func (m *FSModel) applySubagentEnd(id, summary string, isError bool) {
 	if m.activeID() == rootSessionID {
 		m.rebuild()
 	}
+}
+
+// applySubagentStop ends a task someone stopped: the window that stopped it drew its end then, and the others draw it now.
+func (m *FSModel) applySubagentStop(id string) {
+	child := m.session(id)
+	if child != nil && child.taskRunning {
+		m.markSubagentInterrupted(child)
+	}
+	// Done or not: a block rebuilt from history reads done while its task runs, and one drawn before /clear has no session.
+	if block := m.subBlocks[id]; block != nil {
+		interruptBlock(block)
+	}
+	if child != nil {
+		m.endSubagentTask(child)
+		if child.id == m.activeID() {
+			m.reseedActiveFromHistory()
+			return
+		}
+	}
+	if m.activeID() == rootSessionID {
+		m.rebuild()
+	}
+}
+
+func (m *FSModel) endSubagentTask(child *agentSession) {
+	child.doneAt = time.Now()
+	// A message the task ended without reading runs next instead of waiting dimmed.
+	if len(child.steered) > 0 {
+		child.queued = m.takeBackPending(child)
+	}
+	child.dirty = true
 }
 
 // appendBackgroundLaunch groups back-to-back launches, so a batch of Task calls reads as one tree.
@@ -718,12 +746,16 @@ func (m *FSModel) markSubagentsInterrupted(includeBackground bool) {
 	for _, s := range m.sessions {
 		// Detached background children survive a root interrupt but not a stop-all.
 		if s.id != rootSessionID && s.taskRunning && (includeBackground || !s.background) {
-			s.taskRunning = false
-			s.reviewing = nil
-			s.activity = "interrupted"
-			m.markSubagentBlockInterrupted(s)
+			m.markSubagentInterrupted(s)
 		}
 	}
+}
+
+func (m *FSModel) markSubagentInterrupted(s *agentSession) {
+	s.taskRunning = false
+	s.reviewing = nil
+	s.activity = "interrupted"
+	m.markSubagentBlockInterrupted(s)
 }
 
 // markSubagentBlockInterrupted marks the block done; left open it would freeze on a spinner frame.
@@ -740,9 +772,12 @@ func (m *FSModel) markSubagentBlockInterrupted(s *agentSession) {
 		}
 		return
 	}
-	if block.done {
-		return
+	if !block.done {
+		interruptBlock(block)
 	}
+}
+
+func interruptBlock(block *subagentItem) {
 	block.done = true
 	block.reviewing = 0
 	block.isError = true

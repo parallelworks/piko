@@ -491,6 +491,9 @@ func TestMovedSubagentReportsLikeABackgroundTask(t *testing.T) {
 	if childCtx.Err() != nil {
 		t.Fatal("ending the spawning turn stopped the moved task")
 	}
+	if got := agent.pendingBackgroundAgents(); got != 1 {
+		t.Fatalf("pending = %d while the moved task runs, want the main conversation waiting on it", got)
+	}
 	close(release)
 	testwait.Within(t, 10*time.Second, "the moved task's result", agent.PendingSubagentWork)
 	agent.deliverPendingSubagentResults()
@@ -693,7 +696,7 @@ func TestRegisteringAChildKeepsTheSpawnsCancel(t *testing.T) {
 	parent := NewAgent(AgentConfig{Model: "m", Workspace: t.TempDir()})
 	epoch := parent.currentSubagentEpoch()
 	var spawnStopped, childStopped atomic.Bool
-	parent.registerEagerCancel("task-1", func() { spawnStopped.Store(true) }, epoch)
+	parent.registerBackgroundRun("task-1", func() { spawnStopped.Store(true) }, epoch)
 	child := parent.newChildAgent(parent, childSpec{taskId: "task-1", model: "m", workspace: parent.workspace})
 	if !parent.registerSubagent(t.Context(), "task-1", child, func() { childStopped.Store(true) }, epoch) {
 		t.Fatal("child not registered")

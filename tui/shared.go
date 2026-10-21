@@ -516,6 +516,7 @@ type AgentEvent interface {
 	GetStartLine() int
 	GetInterrupted() bool
 	GetDecision() *serverapi.ToolDecision
+	GetTurnEnd() *serverapi.TurnEnd
 }
 
 // readNextAgentEvent pumps one event off a session's channel and tags the
@@ -575,15 +576,15 @@ func agentEventMsg(evt any, session string) tea.Msg {
 		case "tool_end":
 			return agentToolEndMsg{Name: e.GetName(), Result: e.GetResult(), IsError: e.GetIsError(), Session: session}
 		case "done":
-			return agentTurnDoneMsg{Content: e.GetContent(), Iterations: e.GetIters(), Session: session}
+			return agentTurnDoneMsg{Content: e.GetContent(), Iterations: e.GetIters(), Session: session, TurnEnd: e.GetTurnEnd()}
 		case "error":
-			return agentErrorMsg{Err: fmt.Errorf("%s", e.GetContent()), Session: session, Interrupted: e.GetInterrupted()}
+			return agentErrorMsg{Err: fmt.Errorf("%s", e.GetContent()), Session: session, Interrupted: e.GetInterrupted(), TurnEnd: e.GetTurnEnd()}
 		case "subagent_start":
 			return SubagentEventMsg{Type: "subagent_start", ID: e.GetID(), Description: e.GetName(), Background: e.GetBackground(), Color: e.GetColor(), AgentType: e.GetAgentType(), Session: session, Chain: true}
 		case "subagent_action":
 			return SubagentEventMsg{Type: "subagent_action", ID: e.GetID(), Action: e.GetContent(), Session: session, Chain: true}
 		case "subagent_end":
-			return SubagentEventMsg{Type: "subagent_end", ID: e.GetID(), Summary: e.GetResult(), IsError: e.GetIsError(), Session: session, Chain: true}
+			return SubagentEventMsg{Type: "subagent_end", ID: e.GetID(), Summary: e.GetResult(), IsError: e.GetIsError(), Interrupted: e.GetInterrupted(), Session: session, Chain: true}
 		case "subagent_user_note":
 			return SubagentEventMsg{Type: "subagent_user_note", ID: e.GetID(), Action: e.GetContent(), NoteID: e.GetNoteID(), Session: session, Chain: true}
 		case "subagent_decision":

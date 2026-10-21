@@ -1887,20 +1887,6 @@ func TestFSRejectedToolReadsAsARejection(t *testing.T) {
 	}
 }
 
-func TestFSEmptyResponseNotice(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	ch := make(chan any)
-	m.cur().cancelTurn = func() {}
-	started, _ := m.Update(agentStartedMsg{events: ch})
-	m = started.(FSModel)
-	done, _ := m.Update(agentTurnDoneMsg{Content: "", Iterations: 1})
-	m = done.(FSModel)
-	if !strings.Contains(m.View().Content, "empty response") {
-		t.Errorf("turn with no output showed no empty-response notice:\n%s", ansi.Strip(m.View().Content))
-	}
-}
-
 // A window that did not ask for the stop learns of it through the turn's closing
 // error, which must read as the stop it was rather than as an agent failure.
 func TestFSInterruptedTurnErrorIsNotAFailure(t *testing.T) {
@@ -4768,31 +4754,6 @@ func TestResumeShowsTheResumedSessionsProject(t *testing.T) {
 	}
 }
 
-// A turn that ends with no text while children are still working reads as
-// waiting, not as a model failure.
-func TestFSTurnDoneEmptyNoticeWhileChildWorks(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	child := &agentSession{id: "task-1", name: "child", agent: &stubAgent{mode: "accept-edits"}, fromHistory: true, taskRunning: true, background: true}
-	m.sessions = append(m.sessions, child)
-	m.sessionByID["task-1"] = child
-
-	events := make(chan any, 1)
-	m.cur().events = events
-	m.sessions[0].events = events
-	m.sessions[0].producedText = false
-	next, _ := m.Update(agentTurnDoneMsg{Session: rootSessionID, Iterations: 2})
-	m = next.(FSModel)
-
-	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "Waiting for 1 background agent to finish") {
-		t.Error("empty turn with a running child does not read as waiting")
-	}
-	if strings.Contains(view, "empty response from model") {
-		t.Error("empty turn with a running child still blames the model")
-	}
-}
-
 // A child transcript labels the main session's messages "main"; only messages
 // the human typed render as "you".
 func TestFSUserItemFromMainHeader(t *testing.T) {
@@ -5113,6 +5074,68 @@ func TestFSCtrlXStopsBackgroundChildren(t *testing.T) {
 	}
 	if m.switcher.focused {
 		t.Fatal("ctrl+x did not return to the input")
+	}
+}
+
+func TestFSStoppedTaskEndsOnOneInterruptedLine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop func(m *FSModel)
+	}{
+		{name: "stopped here", stop: func(m *FSModel) { m.stopSession(1) }},
+		{name: "stopped from another window"},
+		{name: "every agent stopped here", stop: (*FSModel).stopAllAgents},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &stubAgent{mode: "accept-edits", subagentsByID: map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}}
+			m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+			next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "long scan", Background: true})
+			m = next.(FSModel)
+			if tc.stop != nil {
+				tc.stop(&m)
+				if s := m.sessionByID["task-1"]; s != nil && s.taskRunning {
+					t.Fatal("the stop left the task running")
+				}
+			}
+			next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "3 tool uses", IsError: true, Interrupted: true})
+			m = next.(FSModel)
+			got := rootTranscriptText(m)
+			if strings.Count(got, `Agent "long scan" interrupted`) != 1 || strings.Contains(strings.ToLower(got), "failed") {
+				t.Fatalf("want one interrupted line and no failure:\n%s", got)
+			}
+			if s := m.sessionByID["task-1"]; s != nil && (s.activity != "interrupted" || s.failed) {
+				t.Fatalf("agent row reads %q, failed %v", s.activity, s.failed)
+			}
+		})
+	}
+}
+
+func TestFSStoppedTaskBlockReadsInterrupted(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		child   bool
+		history []HistoryItem
+	}{
+		{name: "a block drawn before /clear, with no session"},
+		{name: "a block rebuilt from history while its task runs", child: true, history: []HistoryItem{{Kind: "user", Text: "scan it"}, {Kind: "tool_call", ToolName: "Task", ToolArgs: `{"description":"long scan"}`}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &stubAgent{mode: "accept-edits", convHistory: tc.history}
+			if tc.child {
+				stub.subagentsByID = map[string]AgentRunner{"task-1": &stubAgent{mode: "accept-edits"}}
+			}
+			m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+			next, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "long scan"})
+			m = next.(FSModel)
+			if tc.history != nil {
+				m.reseedFromHistory(m.sessions[0])
+			}
+			next, _ = m.Update(SubagentEventMsg{Type: "subagent_end", ID: "task-1", Summary: "3 tool uses", IsError: true, Interrupted: true})
+			m = next.(FSModel)
+			if got := rootTranscriptText(m); strings.Contains(got, "working") || strings.Contains(got, "Done") || !strings.Contains(got, "interrupted") {
+				t.Fatalf("the stopped task doesn't read as stopped:\n%s", got)
+			}
+		})
 	}
 }
 
@@ -6936,31 +6959,6 @@ func TestFSSubagentActionFlattened(t *testing.T) {
 	}
 }
 
-// Text committed while another window was viewed still counts as the turn's
-// output: the empty-response notice is about the model, not the view.
-func TestFSEmptyResponseNoticeTracksTheSession(t *testing.T) {
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 80, 24)
-	child := &agentSession{id: "task-1", name: "scan", agent: &stubAgent{mode: "accept-edits"}}
-	m.sessions = append(m.sessions, child)
-	m.sessionByID["task-1"] = child
-
-	events := make(chan any, 1)
-	m.sessions[0].events = events
-	m.switchSession(1)
-	next, _ := m.Update(agentStreamChunkMsg{Content: "the answer", Session: rootSessionID})
-	m = next.(FSModel)
-	next, _ = m.Update(agentToolStartMsg{Name: "ReadFile", Session: rootSessionID})
-	m = next.(FSModel)
-	m.switchSession(0)
-	next, _ = m.Update(agentTurnDoneMsg{Session: rootSessionID})
-	m = next.(FSModel)
-
-	if hasNotice(m.cur().items, "empty response from model") {
-		t.Error("a turn whose text landed while another window was viewed reads as empty")
-	}
-}
-
 // A resumed child's rerun updates the task block its transcript was rebuilt
 // with, instead of leaving it on Done and appending a second one.
 func TestFSResumedSubagentReusesHistoryBlock(t *testing.T) {
@@ -7502,6 +7500,7 @@ func (e testStreamEvent) GetInterim() bool                     { return false }
 func (e testStreamEvent) GetStartLine() int                    { return 0 }
 func (e testStreamEvent) GetInterrupted() bool                 { return false }
 func (e testStreamEvent) GetDecision() *serverapi.ToolDecision { return nil }
+func (e testStreamEvent) GetTurnEnd() *serverapi.TurnEnd       { return nil }
 
 func TestFSThinkingDurationCountsFromRequestStart(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})

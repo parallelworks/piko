@@ -408,8 +408,8 @@ func TestEmitSubagentFallsBackToUISend(t *testing.T) {
 		got = msg.(subagentEventMsg)
 		return true
 	}
-	a.emitSubagent(AgentStreamEvent{Type: "subagent_end", ID: "task-4", Result: "2 tool uses", IsError: true, Background: true})
-	if got.Type != "subagent_end" || got.ID != "task-4" || got.Summary != "2 tool uses" || !got.IsError || !got.Background {
+	a.emitSubagent(AgentStreamEvent{Type: "subagent_end", ID: "task-4", Result: "2 tool uses", IsError: true, Background: true, Interrupted: true})
+	if got.Type != "subagent_end" || got.ID != "task-4" || got.Summary != "2 tool uses" || !got.IsError || !got.Background || !got.Interrupted {
 		t.Errorf("uiSend fallback message = %+v", got)
 	}
 

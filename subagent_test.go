@@ -256,7 +256,7 @@ func TestSubagentEndEventCarriesFailureReason(t *testing.T) {
 			end = &events[i]
 		}
 	}
-	if end == nil || !end.IsError {
+	if end == nil || !end.IsError || end.Interrupted {
 		t.Fatalf("no failing subagent_end event in %+v", events)
 	}
 	if !strings.Contains(end.Summary, "does not support tool calling") {
@@ -1701,7 +1701,8 @@ func TestChildTurnDeliversNoteQueuedMidTurn(t *testing.T) {
 
 // Stopping one foreground child is the user's decision, not a transient
 // failure: the delegating model must be told the work was stopped (with
-// whatever the child produced), not handed a raw cancellation to retry.
+// whatever the child produced), not handed a raw cancellation to retry, and
+// watchers must see a stop rather than a failure.
 func TestStoppedForegroundChildReportsStopNotError(t *testing.T) {
 	setTestHome(t)
 	started := make(chan struct{})
@@ -1736,6 +1737,13 @@ func TestStoppedForegroundChildReportsStopNotError(t *testing.T) {
 		Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits,
 	})
 	parent.modelMetadataLoaded = true
+	var end subagentEventMsg
+	parent.uiSend = func(msg any) bool {
+		if ev, ok := msg.(subagentEventMsg); ok && ev.Type == "subagent_end" {
+			end = ev
+		}
+		return true
+	}
 	go func() {
 		<-started
 		parent.StopSubagent("task-1")
@@ -1750,6 +1758,9 @@ func TestStoppedForegroundChildReportsStopNotError(t *testing.T) {
 	}
 	if !strings.Contains(out, "partial finding") {
 		t.Errorf("result = %q, want the stopped child's streamed output preserved", out)
+	}
+	if !end.Interrupted {
+		t.Errorf("subagent_end = %+v, want it marked as a stop", end)
 	}
 }
 

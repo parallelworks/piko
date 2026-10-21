@@ -198,6 +198,9 @@ func (a *Agent) queueSubagentOutcome(r subagentOutcome, epoch int) bool {
 		return false
 	}
 	a.pendingResults = append(a.pendingResults, r)
+	if !r.interim {
+		delete(a.backgroundRuns, r.id)
+	}
 	uiSend := a.uiSend
 	a.subagentsMu.Unlock()
 	// Nudge the daemon so an idle session can continue on this result instead of
@@ -223,6 +226,20 @@ func (a *Agent) PendingSubagentWork() bool {
 		}
 	}
 	return false
+}
+
+// pendingBackgroundAgents counts the background tasks still running or holding a result the model hasn't read; background commands aren't agents.
+func (a *Agent) pendingBackgroundAgents() int {
+	a.subagentsMu.Lock()
+	defer a.subagentsMu.Unlock()
+	pending := map[string]bool{}
+	maps.Copy(pending, a.backgroundRuns)
+	for _, r := range a.pendingResults {
+		if r.shellExit == nil && !r.detached && !errors.Is(r.err, context.Canceled) {
+			pending[r.id] = true
+		}
+	}
+	return len(pending)
 }
 
 func (a *Agent) takePendingSubagentResults() []subagentOutcome {
@@ -516,7 +533,7 @@ func (a *Agent) runMovableSubagent(ctx context.Context, req SubagentRequest, run
 	if !letGo {
 		return o.content, false, o.err
 	}
-	root.registerEagerCancel(req.ID, func() { task.cancel(context.Canceled) }, epoch)
+	root.registerBackgroundRun(req.ID, func() { task.cancel(context.Canceled) }, epoch)
 	root.emitSubagent(AgentStreamEvent{Type: "subagent_start", ID: req.ID, Name: req.Description, Background: true})
 	task.finish(func(o outcome) {
 		root.dropCancelIfUnregistered(req.ID)
@@ -666,7 +683,7 @@ func (a *Agent) startBackgroundSubagent(parentCtx context.Context, req SubagentR
 	// Registered before the goroutine starts: the spawn may wait behind the
 	// concurrency cap or worktree setup, and x / ctrl+x must reach it there
 	// too — not let it start running after the user stopped everything.
-	root.registerEagerCancel(req.ID, cancel, epoch)
+	root.registerBackgroundRun(req.ID, cancel, epoch)
 	go func() {
 		defer cancel()
 		defer root.dropCancelIfUnregistered(req.ID)
@@ -868,10 +885,11 @@ func runChildTurn(root, child *Agent, childCtx context.Context, req SubagentRequ
 			summary = reason + " · " + summary
 		}
 		root.emitSubagent(AgentStreamEvent{
-			Type:    "subagent_end",
-			ID:      req.ID,
-			Result:  summary,
-			IsError: isError,
+			Type:        "subagent_end",
+			ID:          req.ID,
+			Result:      summary,
+			IsError:     isError,
+			Interrupted: errors.Is(failure, context.Canceled),
 		})
 	}
 	defer func() { emitEnd(true, nil) }()
@@ -984,18 +1002,21 @@ func (a *Agent) replaceSubagentCancel(id string, cancel context.CancelFunc) {
 	a.subagentCancels[id] = cancel
 }
 
-// registerEagerCancel makes a background spawn stoppable before its child
-// registers. A resumed child may still hold its running turn's cancel; chain
-// rather than replace so a stop reaches both the turn and the queued work.
-func (a *Agent) registerEagerCancel(id string, cancel context.CancelFunc, epoch int) {
+// registerBackgroundRun counts a background task until its outcome queues, and makes it stoppable before its child registers.
+func (a *Agent) registerBackgroundRun(id string, cancel context.CancelFunc, epoch int) {
 	a.subagentsMu.Lock()
 	defer a.subagentsMu.Unlock()
 	if epoch != a.subagentEpoch {
 		return
 	}
+	if a.backgroundRuns == nil {
+		a.backgroundRuns = map[string]bool{}
+	}
+	a.backgroundRuns[id] = true
 	if a.subagentCancels == nil {
 		a.subagentCancels = map[string]context.CancelFunc{}
 	}
+	// A resumed child may still hold its running turn's cancel; chain rather than replace so a stop reaches both.
 	if prev := a.subagentCancels[id]; prev != nil {
 		a.subagentCancels[id] = func() { prev(); cancel() }
 		return
@@ -1645,6 +1666,7 @@ func (a *Agent) ClearSubagents(ctx context.Context) {
 	a.subagentCancels = nil
 	a.subagentsSpawned = 0
 	a.pendingResults = nil
+	a.backgroundRuns = nil
 	a.subagentWorktrees = nil
 	a.subagentEpoch++
 	a.subagentsMu.Unlock()
@@ -1739,6 +1761,7 @@ func (a *Agent) emitSubagent(ev AgentStreamEvent) {
 			AgentType:   ev.AgentType,
 			NoteID:      ev.NoteID,
 			Decision:    ev.Decision,
+			Interrupted: ev.Interrupted,
 		})
 	}
 }
@@ -1756,6 +1779,7 @@ type subagentEventMsg struct {
 	AgentType   string
 	NoteID      string
 	Decision    *serverapi.ToolDecision
+	Interrupted bool
 }
 
 // hasSubagentEventSurface reports whether a streaming turn or the daemon would take an event this agent emits.

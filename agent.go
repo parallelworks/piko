@@ -95,8 +95,10 @@ type Agent struct {
 	compactAt     int64    // auto-compaction token threshold (0 = use model context window)
 	maxTurnTokens int64    // per-turn token budget (0 = unlimited)
 
-	// promptRetracted reports the last turn was stopped before it kept its prompt, so it left nothing.
-	promptRetracted bool
+	// promptDropped reports the last turn ended before it kept its prompt, so it left nothing.
+	promptDropped bool
+	// onTurnEnd, which the daemon installs on the main conversation, records the line a turn ends with.
+	onTurnEnd func(end AgentStreamEvent) *serverapi.TurnEnd
 
 	disableTools      bool // set to true if model doesn't support tool calling
 	disableToolsCfg   bool // chat-only mode requested at startup; survives model switches
@@ -227,13 +229,14 @@ type Agent struct {
 	// maxRetries caps a failed request's retries; zero keeps maxStreamRetries.
 	maxRetries int
 
-	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, subagentsSpawned, pendingResults
+	subagentsMu       sync.Mutex                    // guards subagents, subagentCancels, subagentsSpawned, pendingResults, backgroundRuns
 	skillMutationMu   sync.Mutex                    // serializes session-wide skill mutations with child registration
 	subagents         map[string]*Agent             // live child agents, kept alive for the switcher (id → child)
 	subagentCancels   map[string]context.CancelFunc // per-child turn cancel, for stop controls
 	subagentsSpawned  int                           // total spawned this session, against maxSubagentsPerSession
 	subagentSlots     chan struct{}                 // semaphore bounding concurrent subagent tasks
 	pendingResults    []subagentOutcome             // finished background tasks awaiting delivery to the model
+	backgroundRuns    map[string]bool               // background tasks whose outcome is still to queue
 	subagentWorktrees map[string]subagentWorktree   // isolated children's worktrees, reaped when clean on /clear
 	subagentEpoch     int                           // bumped by ClearSubagents; a stale spawn may not register into the new conversation
 	shellTasks        *shellTaskRegistry
@@ -1794,7 +1797,7 @@ var errPromptRetracted = errors.New("the turn was stopped before the model read 
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
 	defer a.engine.ResetSkillAllowedTools()
 	hasPrompt, promptKept := userPrompt != "" || len(images) > 0, false
-	defer func() { a.promptRetracted = hasPrompt && !promptKept && ctx.Err() != nil }()
+	defer func() { a.promptDropped = hasPrompt && !promptKept }()
 	a.wake() // a resumed hibernated child needs its conversation back first
 	if a.parentRoot != nil {
 		if note, started := a.connectOwnMCP(ctx); started && note != "" {
@@ -3904,6 +3907,7 @@ type AgentStreamEvent struct {
 	// Pastes describe the placeholders in a "user_note" event's Content.
 	Pastes   []serverapi.PasteView
 	Decision *serverapi.ToolDecision // on "decision" and "subagent_decision": who answered an approval, or a review starting
+	TurnEnd  *serverapi.TurnEnd      // on the "done" or "error" ending a main-conversation turn: the line it ends with
 }
 
 // beginTurn chains this turn onto the per-agent turn queue so turns on the same
@@ -4335,13 +4339,13 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 		if err != nil {
 			// Record an interruption marker so the next prompt starts fresh; a prompt handed back left nothing to mark.
 			interrupted := ctx.Err() != nil
-			if interrupted && !a.promptRetracted {
+			if interrupted && !a.promptDropped {
 				a.recordInterruption()
 			}
-			send(AgentStreamEvent{Type: "error", Content: err.Error(), Interrupted: interrupted})
+			send(a.withTurnEnd(AgentStreamEvent{Type: "error", Content: err.Error(), Interrupted: interrupted}))
 			return
 		}
-		send(AgentStreamEvent{Type: "done", Content: content, Iters: a.iterations, Blocked: blockedReason})
+		send(a.withTurnEnd(AgentStreamEvent{Type: "done", Content: content, Iters: a.iterations, Blocked: blockedReason}))
 	}()
 
 	return ch
@@ -4870,60 +4874,62 @@ func (a *Agent) conversationLocked() []parallelworks.ChatMessage {
 func messagesToHistory(messages []parallelworks.ChatMessage, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
 	var items []serverapi.HistoryItem
 	for _, msg := range messages {
-		switch msg.Role {
-		case "user":
-			raw := contentText(displayMessage(msg).Content)
-			if isCompactSummaryMessage(msg) || strings.TrimSpace(raw) == emptyTurnNudge || isInjectedContext(raw) {
-				// The loop's own messages and the harness's added context. A live
-				// watcher is shown none of it, so a rebuilt transcript must not put
-				// it in the user's band either.
-				continue
-			}
-			text := skillInvocationMessageText(msg)
-			if text == "" {
-				text = stripFileRefContents(userVisibleText(msg))
-			}
-			if isSubagentNotice(text) {
-				// Delivered subagent results and interim messages are
-				// harness-authored; rendering them as the person's own words
-				// misattributes them. (Recorded ! blocks are skipped later.)
-				items = append(items, serverapi.HistoryItem{Kind: "notice", Text: text})
-				continue
-			}
-			if item, ok := planViewRecord(text); ok {
-				item.PlanBody = planBodyForRecord(item.ToolName, item.Text)
-				items = append(items, item)
-				continue
-			}
-			if item, ok := goalViewRecord(text); ok {
-				items = append(items, item)
-				continue
-			}
-			if item, ok := goalProgressViewRecord(text); ok {
-				items = append(items, item)
-				continue
-			}
-			text, fromMain := splitMainMarker(text)
-			items = append(items, serverapi.HistoryItem{Kind: "user", Text: text, FromMain: fromMain, Pastes: userMessagePastes(msg)})
-		case "assistant":
-			if msg.ReasoningContent != nil && strings.TrimSpace(*msg.ReasoningContent) != "" {
-				items = append(items, serverapi.HistoryItem{Kind: "thinking", Text: *msg.ReasoningContent})
-			}
-			if text := contentText(msg.Content); strings.TrimSpace(text) != "" {
-				items = append(items, serverapi.HistoryItem{Kind: "assistant", Text: text})
-			}
-			for _, tc := range msg.ToolCalls {
-				item := serverapi.HistoryItem{Kind: "tool_call", ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments, CallId: toolUseID(tc)}
-				if dec, ok := decisions[toolUseID(tc)]; ok {
-					item.Decision = &dec
-				}
-				items = append(items, item)
-			}
-		case "tool":
-			items = append(items, serverapi.HistoryItem{Kind: "tool_result", Text: contentText(msg.Content)})
+		items = append(items, messageHistory(msg, decisions)...)
+		if te := messageTurnEnd(msg); te != nil {
+			items = append(items, serverapi.HistoryItem{Kind: "turn_end", TurnEnd: te})
 		}
 	}
 	return items
+}
+
+func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
+	switch msg.Role {
+	case "user":
+		raw := contentText(displayMessage(msg).Content)
+		if isCompactSummaryMessage(msg) || strings.TrimSpace(raw) == emptyTurnNudge || isInjectedContext(raw) {
+			// The loop's own messages and added context, which a live watcher never sees either.
+			return nil
+		}
+		text := skillInvocationMessageText(msg)
+		if text == "" {
+			text = stripFileRefContents(userVisibleText(msg))
+		}
+		if isSubagentNotice(text) {
+			// Delivered subagent results and interim messages aren't the person's words; recorded ! blocks are skipped later.
+			return []serverapi.HistoryItem{{Kind: "notice", Text: text}}
+		}
+		if item, ok := planViewRecord(text); ok {
+			item.PlanBody = planBodyForRecord(item.ToolName, item.Text)
+			return []serverapi.HistoryItem{item}
+		}
+		if item, ok := goalViewRecord(text); ok {
+			return []serverapi.HistoryItem{item}
+		}
+		if item, ok := goalProgressViewRecord(text); ok {
+			return []serverapi.HistoryItem{item}
+		}
+		text, fromMain := splitMainMarker(text)
+		return []serverapi.HistoryItem{{Kind: "user", Text: text, FromMain: fromMain, Pastes: userMessagePastes(msg)}}
+	case "assistant":
+		var items []serverapi.HistoryItem
+		if msg.ReasoningContent != nil && strings.TrimSpace(*msg.ReasoningContent) != "" {
+			items = append(items, serverapi.HistoryItem{Kind: "thinking", Text: *msg.ReasoningContent})
+		}
+		if text := contentText(msg.Content); strings.TrimSpace(text) != "" {
+			items = append(items, serverapi.HistoryItem{Kind: "assistant", Text: text})
+		}
+		for _, tc := range msg.ToolCalls {
+			item := serverapi.HistoryItem{Kind: "tool_call", ToolName: tc.Function.Name, ToolArgs: tc.Function.Arguments, CallId: toolUseID(tc)}
+			if dec, ok := decisions[toolUseID(tc)]; ok {
+				item.Decision = &dec
+			}
+			items = append(items, item)
+		}
+		return items
+	case "tool":
+		return []serverapi.HistoryItem{{Kind: "tool_result", Text: contentText(msg.Content)}}
+	}
+	return nil
 }
 
 // stripFileRefContents collapses the @file bodies that resolveFileRefs inlines

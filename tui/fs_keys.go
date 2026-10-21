@@ -451,9 +451,7 @@ func (m *FSModel) stopSession(idx int) {
 	} else {
 		// A child's initial task cancels apart from a user-prompted turn, so stop it regardless.
 		m.sessions[0].agent.StopSubagent(s.id)
-		s.taskRunning = false
-		s.activity = "interrupted"
-		m.markSubagentBlockInterrupted(s)
+		m.markSubagentInterrupted(s)
 	}
 	// Viewed or not: an open streaming item would splice the next reply onto the interrupted one.
 	m.finalizeStreamingFor(s)
