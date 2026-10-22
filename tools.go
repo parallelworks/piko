@@ -443,7 +443,7 @@ func (r *ToolRegistry) Execute(ctx context.Context, call parallelworks.ToolCall)
 		r.hooks.DispatchAsync(hooks.PermissionDenied, hooks.PermissionDeniedInput(name, useID, args, d.Reason, "mode"))
 		return attachNotices(TextResult(fmt.Sprintf("Error: %s", d.Reason))), nil
 	}
-	if name == "AskUser" && r.hooks.HasHooks(hooks.Notification) {
+	if name == "AskUserQuestion" && r.hooks.HasHooks(hooks.Notification) {
 		r.hooks.DispatchAsync(hooks.Notification, hooks.NotificationInput("user_input_request", "pw code is asking for your input"))
 	}
 	// Bash confirms inside its own Execute; every other tool the engine flags
