@@ -170,6 +170,16 @@ func TestClientRunnerSignInFallsBackToPaste(t *testing.T) {
 		}
 	})
 
+	t.Run("host that is not a platform", func(t *testing.T) {
+		withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
+			return "", &auth.NotAPlatformError{Host: "example.com"}
+		})
+		_, err := rig.runner(t, id).SignIn(t.Context(), &signInRecorder{})
+		if !errors.Is(err, tui.ErrPasteSignIn) || !strings.Contains(err.Error(), "example.com is not an ACTIVATE platform") {
+			t.Fatalf("err = %v, want ErrPasteSignIn saying example.com is not a platform", err)
+		}
+	})
+
 	t.Run("attached to a remote resource", func(t *testing.T) {
 		withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
 			t.Error("signed in on this machine for a session whose resource keeps its own sign-in")
