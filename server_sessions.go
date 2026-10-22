@@ -158,6 +158,13 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 			return nil, err
 		}
 	}
+	// Without them the fork's calls lose who approved or denied them.
+	for _, dec := range session.decisions {
+		if err := AppendDecision(fork.Id, dec); err != nil {
+			discardForkedSession(fork.Id)
+			return nil, err
+		}
+	}
 	return fork, nil
 }
 

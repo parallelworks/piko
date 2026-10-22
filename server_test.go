@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -184,6 +185,33 @@ func TestForkCopiesSubagentTranscripts(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestForkKeepsWhoDecidedEachCall(t *testing.T) {
+	setTestHome(t)
+	id := "20240101-000000-9a9b"
+	seedSession(t, id, "parent")
+	want := map[string]serverapi.ToolDecision{
+		"call-1": {CallId: "call-1", By: serverapi.DecisionByUser, Status: serverapi.DecisionApproved, At: time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)},
+		"call-2": {CallId: "call-2", By: serverapi.DecisionByAutoReviewer, Status: serverapi.DecisionDenied, At: time.Date(2026, 10, 21, 12, 1, 0, 0, time.UTC)},
+	}
+	for _, dec := range want {
+		if err := AppendDecision(id, dec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	fork, err := forkSavedSession(id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	forked, _, _, err := LoadSession(fork.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(forked.decisions, want) {
+		t.Errorf("fork's decisions = %+v, want %+v", forked.decisions, want)
 	}
 }
 
