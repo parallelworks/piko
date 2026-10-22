@@ -110,7 +110,8 @@
   },
   "allocationPicker": {
     "choose": "Allocation",
-    "placeholder": "Select allocation"
+    "placeholder": "Select allocation",
+    "search": "Search allocations…"
   },
   "providerIssue": {
     "keyRejected": "API key rejected",

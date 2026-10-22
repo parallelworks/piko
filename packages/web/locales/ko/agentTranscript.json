@@ -110,7 +110,8 @@
   },
   "allocationPicker": {
     "choose": "할당",
-    "placeholder": "할당 선택"
+    "placeholder": "할당 선택",
+    "search": "할당 검색…"
   },
   "providerIssue": {
     "keyRejected": "API 키가 거부됨",

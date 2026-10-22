@@ -110,7 +110,8 @@
   },
   "allocationPicker": {
     "choose": "配额",
-    "placeholder": "选择配额"
+    "placeholder": "选择配额",
+    "search": "搜索配额…"
   },
   "providerIssue": {
     "keyRejected": "API 密钥被拒绝",

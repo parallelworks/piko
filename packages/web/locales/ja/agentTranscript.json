@@ -110,7 +110,8 @@
   },
   "allocationPicker": {
     "choose": "割り当て",
-    "placeholder": "割り当てを選択"
+    "placeholder": "割り当てを選択",
+    "search": "割り当てを検索…"
   },
   "providerIssue": {
     "keyRejected": "API キーが拒否されました",

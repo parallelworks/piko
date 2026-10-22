@@ -110,7 +110,8 @@
   },
   "allocationPicker": {
     "choose": "Asignación",
-    "placeholder": "Selecciona una asignación"
+    "placeholder": "Selecciona una asignación",
+    "search": "Buscar asignaciones…"
   },
   "providerIssue": {
     "keyRejected": "Clave de API rechazada",
