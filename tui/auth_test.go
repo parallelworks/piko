@@ -434,10 +434,9 @@ func TestFSAuthFailurePointsAtAuthAgain(t *testing.T) {
 	}
 }
 
-// FIXME(#21215): remove once every deployment ships the built-in pw-cli client.
 func TestFSAuthFallsBackToPasteWithoutBrowserSignIn(t *testing.T) {
 	withInlineAuthPrompt(t)
-	agent := &stubAgent{mode: "accept-edits", signInErr: fmt.Errorf("%w: this platform does not support it yet", ErrPasteSignIn)}
+	agent := &stubAgent{mode: "accept-edits", signInErr: fmt.Errorf("%w: no platform host is known", ErrPasteSignIn)}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
 
 	mm, cmd := m.submitMessage("/auth")
@@ -445,7 +444,7 @@ func TestFSAuthFallsBackToPasteWithoutBrowserSignIn(t *testing.T) {
 	if m.host.owner() != nil {
 		t.Error("the panel stayed open over the paste prompt")
 	}
-	if !transcriptHas(m.cur().items, "Browser sign-in is unavailable: this platform does not support it yet.") {
+	if !transcriptHas(m.cur().items, "Browser sign-in is unavailable: no platform host is known.") {
 		t.Error("the fallback did not say why it asks for a credential")
 	}
 	if paste == nil {

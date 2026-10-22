@@ -153,22 +153,12 @@ func TestClientRunnerSignInSwitchesTheSessionToTheNewLogin(t *testing.T) {
 	}
 }
 
-// FIXME(#21215): remove once every deployment ships the built-in pw-cli client.
 func TestClientRunnerSignInFallsBackToPaste(t *testing.T) {
 	rig := newClientTestRig(t)
 	signInTestEnv(t)
 	platform := newSignInPlatform(t)
 	platform.saveSignIn(t, "ada", "pwoa_ada")
 	id := rig.newSession(t)
-
-	t.Run("platform without browser sign-in", func(t *testing.T) {
-		withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
-			return "", auth.ErrOAuthUnsupported
-		})
-		if _, err := rig.runner(t, id).SignIn(t.Context(), &signInRecorder{}); !errors.Is(err, tui.ErrPasteSignIn) {
-			t.Fatalf("err = %v, want ErrPasteSignIn", err)
-		}
-	})
 
 	t.Run("platform that turned the pw CLI off", func(t *testing.T) {
 		withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {

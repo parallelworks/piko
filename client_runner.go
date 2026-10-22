@@ -868,10 +868,6 @@ func (r *ClientRunner) SignIn(ctx context.Context, prompt tui.SignInPrompt) (str
 	opts.OnBrowserURL = prompt.BrowserURL
 	opts.OnDeviceCode = prompt.DeviceCode
 	subject, err := platformLogin(authLogContext(ctx, prompt), opts)
-	// FIXME(#21215): remove once every deployment ships the built-in pw-cli client.
-	if errors.Is(err, auth.ErrOAuthUnsupported) {
-		return "", fmt.Errorf("%w: this platform does not support it yet", tui.ErrPasteSignIn)
-	}
 	if errors.Is(err, auth.ErrSignInDisabled) {
 		return "", fmt.Errorf("%w: a platform administrator turned off signing in through the pw CLI", tui.ErrPasteSignIn)
 	}
