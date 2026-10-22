@@ -20,7 +20,7 @@ func newShellsTestSession(t *testing.T) (ls *liveSession, base string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(ls.agent.shellTasks.KillAll)
+	t.Cleanup(ls.agent.shellTasks.KillAllAndWait)
 	return ls, srv.URL + "/v1/sessions/" + id
 }
 

@@ -85,6 +85,8 @@ type shellTask struct {
 	readPos  int
 	// reaped: the foreground waiter saw the command exit, so send now can no longer move it.
 	reaped bool
+	// done closes once finish has handled the exit.
+	done chan struct{}
 }
 
 func (t *shellTask) label() string {
@@ -116,6 +118,8 @@ type shellTaskRegistry struct {
 	tasks map[string]*shellTask
 	order []string
 	seq   int
+	// closed: KillAllAndWait ran, so no command may start or move in.
+	closed bool
 
 	epoch  func() int
 	onExit func(*shellTask)
@@ -155,12 +159,21 @@ func (r *shellTaskRegistry) changed() {
 	}
 }
 
+var errShellsClosed = errors.New("the session is closing")
+
 func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, description string, env map[string]string) (*shellTask, error) {
+	if r.isClosed() {
+		return nil, errShellsClosed
+	}
 	t := r.newTask(command, description)
 	if err := t.launch(ctx, workspace, "bash", env, &t.out, &t.out); err != nil {
 		return nil, err
 	}
-	r.add(t)
+	if !r.add(t) {
+		t.cancel()
+		_ = t.cmd.Wait()
+		return nil, errShellsClosed
+	}
 	go r.reap(t)
 	r.changed()
 	return t, nil
@@ -172,6 +185,7 @@ func (r *shellTaskRegistry) newTask(command, description string) *shellTask {
 		description: description,
 		started:     time.Now(),
 		status:      shellRunning,
+		done:        make(chan struct{}),
 	}
 	if r.epoch != nil {
 		t.epoch = r.epoch()
@@ -193,7 +207,7 @@ func (t *shellTask) launch(ctx context.Context, workspace, shell string, env map
 	procgroup.Set(cmd)
 	// Kill the whole process group on cancel so backgrounded children don't outlive the command.
 	cmd.Cancel = func() error { return procgroup.Kill(cmd) }
-	cmd.WaitDelay = 2 * time.Second
+	cmd.WaitDelay = shellWaitDelay
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
@@ -205,23 +219,39 @@ func (t *shellTask) launch(ctx context.Context, workspace, shell string, env map
 	return nil
 }
 
-func (r *shellTaskRegistry) add(t *shellTask) {
+func (r *shellTaskRegistry) isClosed() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.closed
+}
+
+// add registers t, reporting false once the registry is closed.
+func (r *shellTaskRegistry) add(t *shellTask) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return false
+	}
 	r.seq++
 	t.id = fmt.Sprintf("bash-%d", r.seq)
 	r.tasks[t.id] = t
 	r.order = append(r.order, t.id)
+	return true
 }
 
-// adopt moves a foreground command into the registry, reporting false once it has exited.
+// adopt moves a foreground command into the registry, reporting false once it
+// has exited or, after killing it, once the registry is closed.
 func (r *shellTaskRegistry) adopt(t *shellTask) bool {
 	t.mu.Lock()
 	if t.reaped {
 		t.mu.Unlock()
 		return false
 	}
-	r.add(t)
+	if !r.add(t) {
+		t.mu.Unlock()
+		t.cancel()
+		return false
+	}
 	t.mu.Unlock()
 	r.changed()
 	return true
@@ -247,6 +277,7 @@ func (r *shellTaskRegistry) reapForeground(t *shellTask, exited chan<- error) {
 }
 
 func (r *shellTaskRegistry) finish(t *shellTask, err error) {
+	defer close(t.done)
 	t.cancel()
 	if errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
@@ -321,6 +352,34 @@ func (r *shellTaskRegistry) running() []*shellTask {
 func (r *shellTaskRegistry) KillAll() {
 	for _, t := range r.List() {
 		r.Kill(t)
+	}
+}
+
+const shellWaitDelay = 2 * time.Second
+
+// shellExitWait bounds KillAllAndWait; a killed command's Wait returns within shellWaitDelay.
+const shellExitWait = shellWaitDelay + 3*time.Second
+
+// KillAllAndWait closes the registry, kills every command and waits for each exit to be handled; that takes session locks, so hold none.
+func (r *shellTaskRegistry) KillAllAndWait() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.closed = true
+	r.mu.Unlock()
+	tasks := r.List()
+	for _, t := range tasks {
+		r.Kill(t)
+	}
+	deadline := time.NewTimer(shellExitWait)
+	defer deadline.Stop()
+	for _, t := range tasks {
+		select {
+		case <-t.done:
+		case <-deadline.C:
+			return
+		}
 	}
 }
 

@@ -235,6 +235,58 @@ func TestKillShellTool(t *testing.T) {
 	}
 }
 
+// KillAllAndWait returns only once each killed command's exit has been handled, so no reaper outlives it.
+func TestKillAllAndWaitReturnsAfterEachExitIsHandled(t *testing.T) {
+	exited := make(chan *shellTask, 2)
+	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
+	var tasks []*shellTask
+	for range 2 {
+		task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tasks = append(tasks, task)
+	}
+	reg.KillAllAndWait()
+	if got := len(exited); got != 2 {
+		t.Errorf("exits handled when KillAllAndWait returned = %d, want 2", got)
+	}
+	for _, task := range tasks {
+		select {
+		case <-task.done:
+		default:
+			t.Errorf("KillAllAndWait gave up on %s instead of seeing its exit handled", task.id)
+		}
+	}
+}
+
+// Once closed, the registry starts nothing and kills a foreground command instead of adopting it.
+func TestClosedRegistryRefusesNewCommands(t *testing.T) {
+	reg := newShellTaskRegistry(nil, nil, nil)
+	moving := reg.newTask("sleep 30", "")
+	if err := moving.launch(t.Context(), t.TempDir(), "bash", nil, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan error, 1)
+	go reg.reapForeground(moving, exited)
+	reg.KillAllAndWait()
+
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil); !errors.Is(err, errShellsClosed) {
+		t.Errorf("Start after close = %v, want %v", err, errShellsClosed)
+	}
+	if reg.adopt(moving) {
+		t.Error("a closed registry adopted a foreground command")
+	}
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the command a closed registry refused was left running")
+	}
+	if got := len(reg.List()); got != 0 {
+		t.Errorf("registered commands = %d, want 0", got)
+	}
+}
+
 func TestShellRegistryListAndKillAll(t *testing.T) {
 	exited := make(chan *shellTask, 2)
 	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)

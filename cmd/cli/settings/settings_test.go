@@ -72,6 +72,23 @@ func xdgHome(t *testing.T) string {
 	return home
 }
 
+// Reading settings creates nothing; only a save makes the config directory.
+func TestLoadingSettingsCreatesNoDirectory(t *testing.T) {
+	home := xdgHome(t)
+	LoadCode()
+	LoadWorkflowSettings()
+	if _, err := ReadPath(); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Errorf("loading settings created %s", entries[0].Name())
+	}
+	SaveCodeModel("o:p/m")
+	if got := LoadCode().Model; got != "o:p/m" {
+		t.Errorf("model after a save into a missing directory = %q, want o:p/m", got)
+	}
+}
+
 func writeJSON(t *testing.T, path string, v any) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

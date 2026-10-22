@@ -258,9 +258,18 @@ func (c CodeSettings) ReduceMotionEnabled() bool {
 }
 
 // FilePath returns the global code-agent settings file, ~/.config/pw/code.json,
-// migrating from either older location on first access.
+// creating its directory for a writer and migrating from either older location
+// on first access.
 func FilePath() (string, error) {
-	newPath, err := paths.ConfigFile(codeSettingsFileName)
+	if _, err := paths.ConfigFile(codeSettingsFileName); err != nil {
+		return "", err
+	}
+	return ReadPath()
+}
+
+// ReadPath is FilePath for readers: it creates a directory only to migrate settings into it.
+func ReadPath() (string, error) {
+	newPath, err := paths.ConfigPath(codeSettingsFileName)
 	if err != nil {
 		return "", err
 	}
@@ -283,11 +292,11 @@ func migrateLegacyCode(newPath string) {
 // migrateFromAgentsDir copies the settings out of the vendor-neutral agents
 // dir. The agent and command definitions beside it are portable and stay put.
 func migrateFromAgentsDir(newPath string) bool {
-	oldPath, err := paths.ConfigFileFor(agentsDirName, settingsFileName)
+	base, err := paths.ConfigBase()
 	if err != nil {
 		return false
 	}
-	data, err := os.ReadFile(oldPath)
+	data, err := os.ReadFile(filepath.Join(base, agentsDirName, settingsFileName))
 	if err != nil {
 		return false
 	}
@@ -296,6 +305,9 @@ func migrateFromAgentsDir(newPath string) bool {
 	// migration and permanently strand the real settings in the shared pw file.
 	var parsed CodeSettings
 	if json.Unmarshal(data, &parsed) != nil || reflect.DeepEqual(parsed, CodeSettings{}) {
+		return false
+	}
+	if _, err := paths.ConfigFile(codeSettingsFileName); err != nil {
 		return false
 	}
 	if writeFileAtomic(newPath, data, privateFileMode(newPath)) != nil {
@@ -310,7 +322,7 @@ func migrateFromAgentsDir(newPath string) bool {
 // migrateFromSharedPWSettings lifts the `code` section out of the shared pw
 // settings file into its own file, stripping it from the shared one.
 func migrateFromSharedPWSettings(newPath string) {
-	oldPath, err := paths.ConfigFile(settingsFileName)
+	oldPath, err := paths.ConfigPath(settingsFileName)
 	if err != nil {
 		return
 	}
@@ -344,7 +356,7 @@ func migrateFromSharedPWSettings(newPath string) {
 
 // LoadCode reads the global code settings; a missing or invalid file yields zero settings.
 func LoadCode() CodeSettings {
-	path, err := FilePath()
+	path, err := ReadPath()
 	if err != nil {
 		return CodeSettings{}
 	}

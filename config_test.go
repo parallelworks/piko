@@ -14,6 +14,17 @@ import (
 	"github.com/parallelworks/core/cmd/cli/settings"
 )
 
+// Loading settings, agent definitions and command dirs creates no directory, so a reader never races a removal of the config tree.
+func TestLoadSettingsCreatesNoDirectory(t *testing.T) {
+	home := setTestHome(t)
+	LoadSettings(t.TempDir())
+	LoadAgentDefs("")
+	commandDirs(t.Context(), "")
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Errorf("loading settings created %s", entries[0].Name())
+	}
+}
+
 func writeJSON(t *testing.T, path string, v any) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

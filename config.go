@@ -32,7 +32,7 @@ type settingsLayer struct {
 
 // Names code.json, the file LoadCode reads, rather than its migration seed.
 func userSettingsLabel() string {
-	if p, err := settings.FilePath(); err == nil {
+	if p, err := settings.ReadPath(); err == nil {
 		return p
 	}
 	return "~/.config/pw/code.json"
@@ -200,7 +200,7 @@ func MCPConfigPath(workspace string) string {
 		}
 	}
 	if len(base.MCPServers) > 0 {
-		if p, err := settings.FilePath(); err == nil {
+		if p, err := settings.ReadPath(); err == nil {
 			return p
 		}
 	}

@@ -864,7 +864,7 @@ func (a *Agent) closeOwnMCP() error {
 // Close releases resources held by the agent, including any MCP server sessions.
 func (a *Agent) Close(ctx context.Context) error {
 	a.stopNaming(ctx)
-	a.shellTasks.KillAll()
+	a.shellTasks.KillAllAndWait()
 	a.reapCleanSubagentWorktrees(ctx)
 	var errs []error
 	for _, child := range a.liveSubagents() {

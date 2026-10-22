@@ -369,7 +369,7 @@ func TestShellMovedToTheBackgroundRunsOnWithNoReply(t *testing.T) {
 	id := rig.newSession(t)
 	ran, peer := rig.runner(t, id), rig.runner(t, id)
 	ls := rig.server.get(id)
-	t.Cleanup(ls.agent.shellTasks.KillAll)
+	t.Cleanup(ls.agent.shellTasks.KillAllAndWait)
 	armed := func() bool {
 		ls.agent.shortcutMu.Lock()
 		defer ls.agent.shortcutMu.Unlock()
@@ -407,7 +407,7 @@ func TestDetachingMovesOnlyTheWindowsShell(t *testing.T) {
 	id := rig.newSession(t)
 	ran, peer := rig.runner(t, id), rig.runner(t, id)
 	ls := rig.server.get(id)
-	t.Cleanup(ls.agent.shellTasks.KillAll)
+	t.Cleanup(ls.agent.shellTasks.KillAllAndWait)
 	bashAsked := ls.agent.shellTasks.backgroundAsked()
 
 	results := make(chan tui.ShellResult, 1)

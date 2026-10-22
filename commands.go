@@ -43,8 +43,8 @@ func commandDirs(ctx context.Context, workspace string) []commandLocation {
 		dirs = append(dirs, commandLocation{filepath.Join(workspace, ".pw", "code", "commands"), SkillSourceProject})
 	}
 	home, homeErr := os.UserHomeDir()
-	if newDir, err := paths.ConfigFileFor("agents", "commands"); err == nil {
-		if oldDir, derr := paths.ConfigFile("code", "commands"); derr == nil {
+	if newDir, err := paths.ConfigPathFor("agents", "commands"); err == nil {
+		if oldDir, derr := paths.ConfigPath("code", "commands"); derr == nil {
 			_, _ = paths.MigrateDirContext(ctx, oldDir, newDir)
 		}
 		dirs = append(dirs, commandLocation{newDir, SkillSourceUser})

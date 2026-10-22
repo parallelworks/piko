@@ -85,7 +85,7 @@ func agentDefDirs(workspace string) []string {
 	if workspace != "" {
 		dirs = append(dirs, filepath.Join(workspace, ".agents", "agents"))
 	}
-	if newDir, err := paths.ConfigFileFor("agents", "agents"); err == nil {
+	if newDir, err := paths.ConfigPathFor("agents", "agents"); err == nil {
 		dirs = append(dirs, newDir)
 	}
 	return dirs
