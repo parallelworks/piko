@@ -63,7 +63,7 @@ func newAttachCmd() *cobra.Command {
 				return errors.New("the remote workspace must be an absolute path")
 			}
 
-			sdkClient, err := auth.GetSDKClient()
+			sdkClient, err := auth.GetSDKClient(cmd.Context())
 			if err != nil {
 				return err
 			}

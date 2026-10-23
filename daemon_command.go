@@ -192,7 +192,7 @@ func newDaemonRunCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			client, err := auth.GetSDKClient()
+			client, err := auth.GetSDKClient(ctx)
 			if err != nil {
 				return err
 			}
@@ -226,7 +226,7 @@ func newDaemonRunCmd() *cobra.Command {
 			// session built after the rotation runs on the dead token.
 			server.newClient = func() (*parallelworks.Client, error) {
 				auth.ResetSDKClient()
-				return auth.GetSDKClient()
+				return auth.GetSDKClient(ctx)
 			}
 			return server.serve(ctx)
 		},

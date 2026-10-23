@@ -1239,18 +1239,18 @@ func (a *Agent) CurrentClient() *parallelworks.Client {
 // path, preserving normal Ctrl-C behavior during password entry.
 func (a *Agent) ReauthenticateWithCredential(ctx context.Context, credential string) (string, error) {
 	subject, err := auth.AuthenticateWithCredential(ctx, credential, "")
-	return a.finishReauthentication(subject, err)
+	return a.finishReauthentication(ctx, subject, err)
 }
 
 // ReauthenticateFromStore rebuilds the SDK client from the credential store and
 // swaps it across the session, for a daemon told the store just changed; the
 // daemon has no stdin to prompt on.
-func (a *Agent) ReauthenticateFromStore(context.Context) (string, error) {
+func (a *Agent) ReauthenticateFromStore(ctx context.Context) (string, error) {
 	auth.ResetSDKClient()
-	return a.finishReauthentication("", nil)
+	return a.finishReauthentication(ctx, "", nil)
 }
 
-func (a *Agent) finishReauthentication(subject string, err error) (string, error) {
+func (a *Agent) finishReauthentication(ctx context.Context, subject string, err error) (string, error) {
 	if errors.Is(err, auth.ErrNoCredentialProvided) {
 		return "Re-authentication cancelled.", nil
 	}
@@ -1258,7 +1258,7 @@ func (a *Agent) finishReauthentication(subject string, err error) (string, error
 		return "", err
 	}
 
-	newClient, err := auth.GetSDKClient()
+	newClient, err := auth.GetSDKClient(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to rebuild client after re-authentication: %w", err)
 	}

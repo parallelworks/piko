@@ -900,7 +900,7 @@ func (r *ClientRunner) ReauthenticateWithCredential(ctx context.Context, credent
 		if _, remoteErr := r.conn.reauthenticate(ctx, r.currentSession(), credential); remoteErr != nil {
 			return "", remoteErr
 		}
-		return r.finishLocalClientSwap(subject)
+		return r.finishLocalClientSwap(ctx, subject)
 	}
 	return r.finishReauthentication(ctx, subject, err)
 }
@@ -942,11 +942,11 @@ func (r *ClientRunner) finishReauthentication(ctx context.Context, subject strin
 			return "", err
 		}
 	}
-	return r.finishLocalClientSwap(subject)
+	return r.finishLocalClientSwap(ctx, subject)
 }
 
-func (r *ClientRunner) finishLocalClientSwap(subject string) (string, error) {
-	client, err := auth.GetSDKClient()
+func (r *ClientRunner) finishLocalClientSwap(ctx context.Context, subject string) (string, error) {
+	client, err := auth.GetSDKClient(ctx)
 	if err != nil {
 		return "", fmt.Errorf("failed to rebuild client after re-authentication: %w", err)
 	}

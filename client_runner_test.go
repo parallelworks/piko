@@ -836,7 +836,7 @@ func TestClientRunnerReauthCancelled(t *testing.T) {
 func TestReauthFailureIsNotPrefixed(t *testing.T) {
 	denied := errors.New("the sign-in was denied")
 	_, runnerErr := (&ClientRunner{}).finishReauthentication(t.Context(), "", denied)
-	_, agentErr := (&Agent{}).finishReauthentication("", denied)
+	_, agentErr := (&Agent{}).finishReauthentication(t.Context(), "", denied)
 	for _, err := range []error{runnerErr, agentErr} {
 		if !errors.Is(err, denied) || err.Error() != denied.Error() {
 			t.Errorf("err = %v, want the sign-in's own error", err)

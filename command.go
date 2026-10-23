@@ -419,7 +419,7 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 
 	// Get authenticated SDK client.
-	sdkClient, err := auth.GetSDKClient()
+	sdkClient, err := auth.GetSDKClient(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -522,7 +522,7 @@ func RunAgentsInteractive(ctx context.Context) error {
 	promptWorkspaceSettingsTrust(ws)
 	agentTypes = withBuiltInAgentDefs(LoadAgentDefs(definitionWorkspace(ws)))
 	mainAgentDef = nil
-	sdkClient, err := auth.GetSDKClient()
+	sdkClient, err := auth.GetSDKClient(ctx)
 	if err != nil {
 		return err
 	}
