@@ -884,6 +884,9 @@ func (r *ClientRunner) SignIn(ctx context.Context, prompt tui.SignInPrompt) (str
 	if notAPlatform, ok := errors.AsType[*auth.NotAPlatformError](err); ok {
 		return "", fmt.Errorf("%w: %s is not an ACTIVATE platform", tui.ErrPasteSignIn, notAPlatform.Host)
 	}
+	if _, ok := errors.AsType[*auth.SignInBlockedError](err); ok || errors.Is(err, auth.ErrUnusableSignIn) {
+		return "", fmt.Errorf("%w: %w", tui.ErrPasteSignIn, err)
+	}
 	// Once the sign-in is saved, a cancel must not leave the daemon and this client on the old one.
 	return r.finishReauthentication(context.WithoutCancel(ctx), subject, err)
 }

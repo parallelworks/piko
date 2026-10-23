@@ -19,6 +19,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
+	"github.com/parallelworks/core/internal/auth/authtest"
 	"github.com/parallelworks/core/internal/client"
 	"github.com/parallelworks/core/internal/httpheaders"
 	sshwslib "github.com/parallelworks/core/internal/sshws"
@@ -300,6 +301,8 @@ func TestAgentdTunnelRedialsWithARenewedSignIn(t *testing.T) {
 	upgrader := websocket.Upgrader{}
 	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case authtest.OpenIDConfigurationPath:
+			authtest.ServeOpenIDConfiguration(w, r)
 		case "/api/oidc/token":
 			if r.PostFormValue("grant_type") != "refresh_token" || r.PostFormValue("refresh_token") != "pwor_first" {
 				w.WriteHeader(http.StatusBadRequest)
@@ -369,6 +372,10 @@ func TestAgentdTunnelRedialsAtOnceAfterSigningInAgain(t *testing.T) {
 
 	var dials atomic.Int32
 	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == authtest.OpenIDConfigurationPath {
+			authtest.ServeOpenIDConfiguration(w, r)
+			return
+		}
 		if r.URL.Path == "/api/oidc/token" {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"access_token":"pwoa_renewed","refresh_token":"pwor_second","expires_in":3600}`)

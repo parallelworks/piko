@@ -180,6 +180,21 @@ func TestClientRunnerSignInFallsBackToPaste(t *testing.T) {
 		}
 	})
 
+	for name, loginErr := range map[string]error{
+		"proxy blocking sign-in": &auth.SignInBlockedError{Host: "example.com", StatusCode: http.StatusForbidden},
+		"unusable sign-in":       auth.ErrUnusableSignIn,
+	} {
+		t.Run(name, func(t *testing.T) {
+			withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
+				return "", loginErr
+			})
+			_, err := rig.runner(t, id).SignIn(t.Context(), &signInRecorder{})
+			if !errors.Is(err, tui.ErrPasteSignIn) {
+				t.Fatalf("err = %v, want ErrPasteSignIn", err)
+			}
+		})
+	}
+
 	t.Run("attached to a remote resource", func(t *testing.T) {
 		withPlatformLogin(t, func(context.Context, auth.LoginOptions) (string, error) {
 			t.Error("signed in on this machine for a session whose resource keeps its own sign-in")
