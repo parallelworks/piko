@@ -87,6 +87,8 @@ type AgentRunner interface {
 	// NotifyIdle fires the idle_prompt notification hook after the UI has sat
 	// ready with no input for a while.
 	NotifyIdle()
+	// RequestRecap has the session recapped while the user is away; cancelling ctx stops it.
+	RequestRecap(ctx context.Context)
 
 	// RunShellCommand records the `!` run for the session to reply to; progress hears its newest lines until it returns.
 	RunShellCommand(ctx context.Context, command string, progress func(serverapi.ShellProgress)) (ShellResult, error)
@@ -246,6 +248,8 @@ type SettingsService interface {
 	SetReduceMotion(enabled bool)
 	MouseClicksEnabled() bool
 	SetMouseClicks(enabled bool)
+	RecapEnabled() bool
+	SetRecap(enabled bool)
 	// The subagent setters apply at the session root and persist the choice.
 	SubagentsDisabled() bool
 	SetSubagentsDisabled(disabled bool)

@@ -53,14 +53,8 @@ func (m FSModel) applyGoalCondition(msg goalConditionMsg) (tea.Model, tea.Cmd) {
 // applyGoalCommandResult files the invocation and answer on the root, whichever window typed it.
 func (m FSModel) applyGoalCommandResult(msg goalCommandResultMsg) (tea.Model, tea.Cmd) {
 	root := m.sessions[0]
-	// /goal runs mid-turn, and an echo behind open streaming draws above the rest of the reply.
-	m.finalizeStreamingFor(root)
-	root.items = append(root.items, &userItem{text: slashInvocationText("goal", msg.args), who: m.agent.Username()})
-	if msg.err != nil {
-		root.items = append(root.items, &commandAnswerItem{text: "Error: " + msg.err.Error(), style: errorStyle})
-	} else {
-		root.items = append(root.items, &commandAnswerItem{text: msg.output, style: lipgloss.NewStyle()})
-	}
+	m.echoCommand(root, "goal", msg.args)
+	root.items = append(root.items, commandAnswer(msg.output, msg.err))
 	m.transcript.setFollow(true)
 	m.rebuild()
 	return m, nil

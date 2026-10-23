@@ -569,6 +569,20 @@ func TestExitAfterTheTurnEndedJustLeaves(t *testing.T) {
 	}
 }
 
+func TestExitDuringARoundTripCommandStopsNoTurn(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release}}), 80, 24)
+	m.composer.textarea.SetValue("/usage")
+	m = fsKey(t, fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}), ctrlC)
+	requireSurface[*runningTaskSurface](t, m)
+
+	m, msgs := choose(t, m, tea.KeyPressMsg{Code: '3', Text: "3"})
+	if !m.quitting || !quits(msgs) || m.ExitStoppedTurn() {
+		t.Fatalf("quitting %v, stopped %v; want an exit that stopped no turn", m.quitting, m.ExitStoppedTurn())
+	}
+}
+
 // A goal checked between turns would start the next one once pw code is gone.
 func TestExitAfterTheTurnEndedPausesAnActiveGoal(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c"}

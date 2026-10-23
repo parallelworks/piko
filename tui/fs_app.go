@@ -47,6 +47,8 @@ type FSModel struct {
 	reseedPending bool                     // a viewed child acted; reseed its transcript on the next spinner tick
 	// ctrlEnterDistinct: the terminal reports ctrl+enter apart from enter, so the send-now line can name it.
 	ctrlEnterDistinct bool
+	// recap follows terminal focus and the main conversation's turns, which no one session or surface sees whole.
+	recap awayRecap
 
 	hookStatus  string // "Running <event> hook…" while a sync hook dispatch is in flight
 	idleGen     int    // invalidates armed idle_prompt notifications once anything happens
@@ -146,6 +148,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 		transcript:       transcriptView{vp: vp, follow: cfg.Agent.AutoScrollEnabled()},
 		mouseOn:          !mouseDisabled(),
 		mouseClicks:      cfg.Agent.MouseClicksEnabled(),
+		recap:            awayRecap{enabled: cfg.Agent.RecapEnabled()},
 		subBlocks:        map[string]*subagentItem{},
 		initialPrompt:    cfg.InitialPrompt,
 		onDraft:          cfg.OnDraft,
@@ -255,7 +258,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 		StateRefreshMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
 		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg, agentUserNoteMsg,
 		agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
-		SubagentEventMsg:
+		SubagentEventMsg, tea.FocusMsg, tea.BlurMsg, recapDueMsg, RecapMsg:
 		return nil
 	case ConfirmRequestMsg, AskUserRequestMsg, PlanRequestMsg, approvalResolvedMsg, planEditedMsg:
 		return nil
@@ -280,7 +283,28 @@ func (m FSModel) composerFocused() bool {
 func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
+		// A key typed into a terminal that never reported focus coming back still means the user is here.
+		m.recap.back()
 		return m.handleKey(msg)
+
+	case tea.FocusMsg:
+		m.recap.back()
+		return m, nil
+
+	case tea.BlurMsg:
+		cmd := m.recap.blur(time.Now())
+		return m, cmd
+
+	case recapDueMsg:
+		return m.startRecap(msg)
+
+	case RecapMsg:
+		root := m.session(rootSessionID)
+		root.items = append(root.items, m.recap.item(msg.Text))
+		if m.isActive(rootSessionID) {
+			m.rebuild()
+		}
+		return m, nil
 
 	case clipboardCopyMsg:
 		if msg.err == nil {
@@ -549,6 +573,9 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if s == nil {
 			return m, nil
 		}
+		if s.command != nil && s.events == nil {
+			s.releaseCommand()
+		}
 		if s.events != nil || s.cancelTurn != nil {
 			// Ours is already consuming, and the pump blocks on an unread channel, so drain it
 			// and reseed when ours ends.
@@ -816,30 +843,28 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		} else if msg.TurnEnd != nil {
 			s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells()))
 		}
+		recap := m.recapAfter(msg.Session, msg.TurnEnd)
 		if s.id != rootSessionID {
 			// A prompted turn makes this the freshest child, or the fold hides the one just used.
 			s.doneAt = time.Now()
 		}
 		if !active {
-			if start := m.startQueuedTurn(s); start != nil {
-				return m, start
-			}
-			return m, nil
+			return m, tea.Batch(m.startQueuedTurn(s), recap)
 		}
 		promptShown := m.host.shownPrompt() != nil
 		m.rebuild()
 		if promptShown {
-			return m, nil
+			return m, recap
 		}
 		// Background results still pending mean the daemon's continuation runs next, not a wait for input.
 		if msg.Session == rootSessionID && !s.agent.PendingSubagentWork() {
 			m.idleGen++
 			gen := m.idleGen
-			return m.drainQueue([]tea.Cmd{tea.Tick(time.Minute, func(time.Time) tea.Msg {
+			return m.drainQueue([]tea.Cmd{recap, tea.Tick(time.Minute, func(time.Time) tea.Msg {
 				return idleNotifyMsg{Gen: gen}
 			})})
 		}
-		return m.drainQueue(nil)
+		return m.drainQueue([]tea.Cmd{recap})
 
 	case shellResultMsg:
 		return m.landShellResult(msg)
@@ -882,15 +907,16 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				s.items = append(s.items, liveTurnEndItem(*msg.TurnEnd, s.agent.RunningShells()))
 			}
 		}
+		recap := m.recapAfter(msg.Session, msg.TurnEnd)
 		returned := m.returnPending(s)
 		if !m.isActive(msg.Session) {
-			return m, nil
+			return m, recap
 		}
 		if !returned && !msg.Interrupted && failedBeforeReply(s) {
 			m.composer.restoreLastSent(s.lastSent)
 		}
 		m.rebuild()
-		return m, nil
+		return m, recap
 
 	case modelsLoadedMsg:
 		m.agent.SetModelCatalog(msg.Models)
@@ -952,19 +978,8 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.startTurn(msg.echo, promptSpec{text: msg.prompt}, nil)
 
-	case usageCommandResultMsg:
-		// The window that asked may have closed; what it held is not the next one's to show.
-		s := m.session(msg.session)
-		if s == nil {
-			return m, nil
-		}
-		if msg.err != nil {
-			m.addNoticeTo(s, "Error: "+msg.err.Error(), errorStyle)
-		} else {
-			m.addNoticeTo(s, msg.result, lipgloss.NewStyle())
-		}
-		m.rebuild()
-		return m, nil
+	case offLoopCommandResultMsg:
+		return m.landOffLoopCommand(msg)
 
 	case compactCommandResultMsg:
 		// A cancelled or superseded compaction's late result no longer matches the session's run.
@@ -1100,6 +1115,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mouseClicks = msg.on
 		return m, nil
 
+	case recapSettingMsg:
+		m.recap.setEnabled(msg.on)
+		return m, nil
+
 	case reduceMotionMsg:
 		m.reduceMotion = msg.on
 		return m, nil
@@ -1170,6 +1189,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.transcript.setFollow(true)
 		m.reduceMotion = m.agent.ReduceMotionEnabled()
 		m.mouseClicks = m.agent.MouseClicksEnabled()
+		m.recap.setEnabled(m.agent.RecapEnabled())
 		if detach != nil {
 			return m.finishDetach(*detach)
 		}
@@ -1846,7 +1866,8 @@ func lineWidth(width int) int {
 }
 
 func (m FSModel) interruptTurn() (tea.Model, tea.Cmd) {
-	goalPausing := m.pausesGoal()
+	// A command's round trip holding the slot is no goal turn, so stopping it leaves the goal running.
+	goalPausing := m.cur().command == nil && m.pausesGoal()
 	m.stopTurn(goalPausing)
 	// A surviving background child's request may still be queued; show it.
 	model, cmd := m.nextConfirm()
@@ -2160,6 +2181,7 @@ var readOnlySlashCommands = map[string]bool{
 	"diff":    true,
 	"version": true,
 	"usage":   true,
+	"recap":   true,
 }
 
 // midTurnSlashCommands change state a running turn tolerates: a label, the
@@ -2241,19 +2263,82 @@ func (m *FSModel) cancelCompaction() {
 	m.rebuild()
 }
 
-type usageCommandResultMsg struct {
+type offLoopCommandResultMsg struct {
 	session string
+	echo    *userItem
+	stopped bool
 	result  string
 	err     error
 }
 
-// runUsageCommandCmd runs off the loop: /usage is a platform round trip, and a
-// slow one would freeze the transcript and any prompt the turn raises.
-func runUsageCommandCmd(ctx context.Context, agent AgentRunner, args, session string) tea.Cmd {
+// offLoopSlashCommands are round trips, to the platform or the model, and a slow one would freeze the transcript and any prompt the turn raises.
+var offLoopSlashCommands = map[string]bool{
+	"usage": true,
+	"recap": true,
+}
+
+func runOffLoopCommandCmd(ctx context.Context, cancel context.CancelFunc, agent AgentRunner, name, args, session string, echo *userItem) tea.Cmd {
 	return func() tea.Msg {
-		result, err := agent.HandleSlashCommand(ctx, "usage", args)
-		return usageCommandResultMsg{session: session, result: result, err: err}
+		defer cancel()
+		result, err := agent.HandleSlashCommand(ctx, name, args)
+		return offLoopCommandResultMsg{session: session, echo: echo, stopped: ctx.Err() != nil, result: result, err: err}
 	}
+}
+
+// echoCommand finalizes a streaming block first: a command answered mid-turn would otherwise echo above the rest of the reply.
+func (m *FSModel) echoCommand(s *agentSession, name, args string) *userItem {
+	m.finalizeStreamingFor(s)
+	echo := &userItem{text: slashInvocationText(name, args), who: s.agent.Username()}
+	s.items = append(s.items, echo)
+	return echo
+}
+
+// runOffLoopCommand echoes the command at once; an idle window's round trip counts as a turn until the answer hangs off the echo.
+func (m FSModel) runOffLoopCommand(name, args string) (tea.Model, tea.Cmd) {
+	s := m.cur()
+	echo := m.echoCommand(s, name, args)
+	ctx, cancel := context.WithCancel(m.ctx)
+	var spin tea.Cmd
+	if !s.turnInFlight() && s.shell == nil {
+		s.beginCommand(cancel, echo)
+		spin = m.spinner.Tick
+	}
+	m.transcript.setFollow(true)
+	m.rebuild()
+	return m, tea.Batch(spin, runOffLoopCommandCmd(ctx, cancel, m.agent, name, args, s.id, echo))
+}
+
+// landOffLoopCommand hangs the answer off its echo, wherever later items put it.
+func (m FSModel) landOffLoopCommand(msg offLoopCommandResultMsg) (tea.Model, tea.Cmd) {
+	// The window that asked may have closed; what it held is not the next one's to show.
+	s := m.session(msg.session)
+	if s == nil {
+		return m, nil
+	}
+	// Stopped: the interrupt notice under the echo is its answer.
+	if msg.stopped {
+		return m, nil
+	}
+	// Only a command still holding the turn slot ends a turn; one that ran during a turn, or whose slot a turn took, just answers.
+	held := s.command == msg.echo
+	if held {
+		s.endTurn()
+	}
+	answer := commandAnswer(msg.result, msg.err)
+	if i := slices.Index(s.items, transcriptItem(msg.echo)); i >= 0 {
+		s.items = slices.Insert(s.items, i+1, transcriptItem(answer))
+	} else {
+		s.items = append(s.items, msg.echo, answer)
+	}
+	if !held {
+		m.rebuild()
+		return m, nil
+	}
+	if !m.isActive(s.id) {
+		return m, m.startQueuedTurn(s)
+	}
+	m.rebuild()
+	return m.drainQueue(nil)
 }
 
 type compactCommandResultMsg struct {
@@ -2273,8 +2358,8 @@ func runCompactCommandCmd(ctx context.Context, agent AgentRunner, args, session 
 
 // runInlineCommand runs during a turn, so it only gets commands that never wait on the turn.
 func (m FSModel) runInlineCommand(cmdName, cmdArgs string) (tea.Model, tea.Cmd) {
-	if cmdName == "usage" {
-		return m, runUsageCommandCmd(m.ctx, m.agent, cmdArgs, m.cur().id)
+	if offLoopSlashCommands[cmdName] {
+		return m.runOffLoopCommand(cmdName, cmdArgs)
 	}
 	result, err := m.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 	if err != nil {
@@ -2354,8 +2439,8 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			m.rebuild()
 			return m, nil
 		}
-		if cmdName == "usage" {
-			return m.runInlineCommand(cmdName, cmdArgs)
+		if offLoopSlashCommands[cmdName] {
+			return m.runOffLoopCommand(cmdName, cmdArgs)
 		}
 		if cmdName == "skills" {
 			s := newSpinnerSurface("Updating skills...")
@@ -2560,6 +2645,8 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			if it.TurnEnd != nil {
 				out = append(out, newTurnEndItem(*it.TurnEnd, time.Now()))
 			}
+		case "recap":
+			out = append(out, &recapItem{text: it.Text})
 		case "plan_view":
 			// The record names the file, so this shows the plan as it is now, or its path if gone.
 			open = false

@@ -13,11 +13,11 @@ Settings
   Auto-scroll                     on
   Reduce motion                   off
   Mouse clicks                    off
+  Session recap                   on
   Subagents                       on
   Subagent concurrency            10
   Subagent nesting depth          1
-  Subagent model                  inherit session  →
-  ↓ 7 more
+  ↓ 8 more
 
   type to filter · ↑/↓ move · enter change · esc close
   2 requests waiting while this panel is open

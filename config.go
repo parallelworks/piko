@@ -451,6 +451,9 @@ func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSetti
 	if override.MouseClicks != nil {
 		base.MouseClicks = override.MouseClicks
 	}
+	if override.AwaySummaryEnabled != nil {
+		base.AwaySummaryEnabled = override.AwaySummaryEnabled
+	}
 	if override.ReduceMotion != nil {
 		base.ReduceMotion = override.ReduceMotion
 	}

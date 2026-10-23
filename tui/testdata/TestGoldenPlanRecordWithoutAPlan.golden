@@ -15,7 +15,7 @@ I'll guard the parse and return the error.
                                                                                 
 dev                                                                             
 > /plan                                                                         
-    ⎿ Already in plan mode. No plan written yet.                                
+  ⎿ Already in plan mode. No plan written yet.                                  
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

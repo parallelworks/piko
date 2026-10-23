@@ -565,6 +565,15 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{}{}, nil
 	})
 
+	huma.Post(api, "/v1/sessions/{id}/recap", func(ctx context.Context, input *clearInput) (*struct{}, error) {
+		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
+		if err != nil {
+			return nil, err
+		}
+		ls.recap(ctx)
+		return &struct{}{}, nil
+	})
+
 	huma.Post(api, "/v1/sessions/{id}/subagents/{subId}/messages", func(ctx context.Context, input *childMessageInput) (*messageOutput, error) {
 		remote := input.RemoteUser != ""
 		ls, err := s.liveOnly(input.Id)

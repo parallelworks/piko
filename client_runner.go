@@ -677,6 +677,10 @@ func (r *ClientRunner) NotifyIdle() {
 	_ = r.conn.notifyIdle(r.ctx, r.currentSession())
 }
 
+func (r *ClientRunner) RequestRecap(ctx context.Context) {
+	_ = r.conn.recap(ctx, r.currentSession())
+}
+
 // --- UI-local preferences (the human's terminal, not the session) ---
 
 // Attribution shapes the commits the agent authors, so unlike the rendering
@@ -704,6 +708,12 @@ func (r *ClientRunner) MouseClicksEnabled() bool {
 }
 
 func (r *ClientRunner) SetMouseClicks(enabled bool) { SaveLastMouseClicks(enabled) }
+
+func (r *ClientRunner) RecapEnabled() bool {
+	return LoadSettings(r.currentWorkspace()).RecapEnabled()
+}
+
+func (r *ClientRunner) SetRecap(enabled bool) { settings.SaveCodeRecap(enabled) }
 
 // --- Shell + slash ---
 

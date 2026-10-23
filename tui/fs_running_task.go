@@ -68,7 +68,7 @@ func (m FSModel) stopTurnAndExit() (tea.Model, tea.Cmd) {
 	}
 	// The turn can end while the prompt is up, leaving only the goal to pause.
 	stopped := m.cur().phase() == phaseTurn
-	main := stopped && m.activeID() == rootSessionID
+	main := stopped && m.activeID() == rootSessionID && m.cur().command == nil
 	if stopped {
 		m.stopTurn(pausing)
 	}

@@ -206,6 +206,9 @@ func (m FSModel) statusHint() string {
 	}
 	switch m.cur().phase() {
 	case phaseTurn:
+		if m.cur().command != nil {
+			return m.workingHint("queue a message")
+		}
 		return m.workingHint("steer")
 	case phaseShell:
 		return m.workingHint("queue a message")

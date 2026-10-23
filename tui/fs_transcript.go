@@ -233,9 +233,9 @@ func (a *askAnswerItem) render(int) []string {
 }
 
 // commandAnswerIndent is commandAnswerItem's gutter width, for fitting text to the columns left.
-const commandAnswerIndent = 6
+const commandAnswerIndent = 4
 
-// commandAnswerItem hangs a command's answer off its invocation, as a result off its tool.
+// commandAnswerItem hangs a command's answer off its invocation, as a `!` run's output hangs off its command.
 type commandAnswerItem struct {
 	text  string
 	style lipgloss.Style
@@ -243,15 +243,18 @@ type commandAnswerItem struct {
 
 func (c *commandAnswerItem) attachesUp() bool { return true }
 
+func commandAnswer(output string, err error) *commandAnswerItem {
+	if err != nil {
+		return &commandAnswerItem{text: "Error: " + err.Error(), style: errorStyle}
+	}
+	return &commandAnswerItem{text: output, style: lipgloss.NewStyle()}
+}
+
 func (c *commandAnswerItem) render(width int) []string {
 	body := ansi.Wrap(c.text, max(width-commandAnswerIndent, 4), "")
 	var out []string
 	for i, line := range strings.Split(body, "\n") {
-		prefix := strings.Repeat(" ", commandAnswerIndent)
-		if i == 0 {
-			prefix = resultGutter()
-		}
-		out = append(out, prefix+c.style.Render(line))
+		out = append(out, shellResultLead(i)+c.style.Render(line))
 	}
 	return out
 }
@@ -332,7 +335,7 @@ func backgroundHint(indent string) string {
 	return indent + dimStyle.Render("("+keyLabel(globalKeys.background)+" to run in background)")
 }
 
-// shellResultLead hangs a `!` run's rows off its command: the first under a ⎿, the rest in line with it.
+// shellResultLead hangs a command's rows off its echo, a `!` run's or a slash command's: the first under a ⎿, the rest in line with it.
 func shellResultLead(row int) string {
 	if row == 0 {
 		return "  " + toolGutterStyle.Render("⎿") + " "
@@ -1014,7 +1017,7 @@ func (t *toolItem) resultStyle() lipgloss.Style {
 	return toolResultStyle
 }
 
-// resultGutter is the ⎿ lead-in shared by tool results and slash-command answers.
+// resultGutter is the ⎿ lead-in of a tool's result, under its name.
 func resultGutter() string {
 	return "    " + toolGutterStyle.Render("⎿") + " "
 }

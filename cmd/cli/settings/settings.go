@@ -108,6 +108,8 @@ type CodeSettings struct {
 	// toggle blocks, drag-select); the wheel always scrolls. nil defaults to
 	// off: keystrokes only.
 	MouseClicks *bool `json:"mouseClicks,omitempty"`
+	// AwaySummaryEnabled recaps the session while the terminal is out of focus. nil defaults to on.
+	AwaySummaryEnabled *bool `json:"awaySummaryEnabled,omitempty"`
 	// AgentsGrouping is how the agents list groups sessions: "project" (the
 	// default), "status" or "model".
 	AgentsGrouping string `json:"agentsGrouping,omitempty"`
@@ -249,6 +251,11 @@ func (c CodeSettings) SubagentsDisabled() bool {
 // keyboard-driven.
 func (c CodeSettings) MouseClicksEnabled() bool {
 	return c.MouseClicks != nil && *c.MouseClicks
+}
+
+// RecapEnabled reports whether the session is recapped while the user is away. It defaults to true when unset.
+func (c CodeSettings) RecapEnabled() bool {
+	return c.AwaySummaryEnabled == nil || *c.AwaySummaryEnabled
 }
 
 // ReduceMotionEnabled reports whether spinner animation should be suppressed. It
@@ -686,6 +693,11 @@ func SaveCodeAutoScroll(enabled bool) {
 // SaveCodeMouseClicks persists whether mouse clicks act on the full-screen UI.
 func SaveCodeMouseClicks(enabled bool) {
 	updateCode(func(c *CodeSettings) { c.MouseClicks = &enabled })
+}
+
+// SaveCodeRecap persists whether the session is recapped while the user is away.
+func SaveCodeRecap(enabled bool) {
+	updateCode(func(c *CodeSettings) { c.AwaySummaryEnabled = &enabled })
 }
 
 func SaveCodeAgentsGrouping(grouping string) {

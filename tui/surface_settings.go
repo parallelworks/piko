@@ -23,6 +23,7 @@ const (
 	rowToggleAutoScroll
 	rowToggleReduceMotion
 	rowToggleMouseClicks
+	rowToggleRecap
 	rowToggleSubagents
 	rowNumberSubagentConcurrency
 	rowNumberSubagentDepth
@@ -61,8 +62,8 @@ type settingsSurface struct {
 	mouseOn bool
 	editRow settingKind // the numeric row in the type-in box
 	edit    textinput.Model
-	// Read once: the runner loads these three from the settings file on every call.
-	autoScroll, reduceMotion, mouseClicks bool
+	// Read once: the runner loads these from the settings file on every call.
+	autoScroll, reduceMotion, mouseClicks, recap bool
 	// The widest of all the labels, not just the filtered ones, so the value column holds still while filtering.
 	labelWidth int
 	// From the last render, which keys and clicks measure against.
@@ -80,6 +81,7 @@ func newSettingsSurface(ctx context.Context, client *parallelworks.Client, svc S
 		autoScroll:   svc.AutoScrollEnabled(),
 		reduceMotion: svc.ReduceMotionEnabled(),
 		mouseClicks:  svc.MouseClicksEnabled(),
+		recap:        svc.RecapEnabled(),
 	}
 	for _, r := range s.items() {
 		s.labelWidth = max(s.labelWidth, lipgloss.Width(r.label))
@@ -92,6 +94,7 @@ func newSettingsSurface(ctx context.Context, client *parallelworks.Client, svc S
 type (
 	followMsg       struct{ on bool }
 	mouseClicksMsg  struct{ on bool }
+	recapSettingMsg struct{ on bool }
 	reduceMotionMsg struct{ on bool }
 )
 
@@ -142,6 +145,7 @@ func (s *settingsSurface) items() []settingRow {
 		{kind: rowToggleAutoScroll, label: "Auto-scroll", value: boolOnOff(s.autoScroll)},
 		{kind: rowToggleReduceMotion, label: "Reduce motion", value: boolOnOff(s.reduceMotion)},
 		{kind: rowToggleMouseClicks, label: "Mouse clicks", value: boolOnOff(s.mouseClicks)},
+		{kind: rowToggleRecap, label: "Session recap", value: boolOnOff(s.recap)},
 		{kind: rowToggleSubagents, label: "Subagents", value: boolOnOff(!s.svc.SubagentsDisabled())},
 		{kind: rowNumberSubagentConcurrency, label: "Subagent concurrency", value: strconv.Itoa(s.svc.SubagentConcurrency())},
 		{kind: rowNumberSubagentDepth, label: "Subagent nesting depth", value: strconv.Itoa(s.svc.SubagentDepthLimit())},
@@ -220,6 +224,10 @@ func (s *settingsSurface) change(kind settingKind) tea.Msg {
 		s.mouseClicks = !s.mouseClicks
 		s.svc.SetMouseClicks(s.mouseClicks)
 		return mouseClicksMsg{on: s.mouseClicks}
+	case rowToggleRecap:
+		s.recap = !s.recap
+		s.svc.SetRecap(s.recap)
+		return recapSettingMsg{on: s.recap}
 	case rowToggleSubagents:
 		s.svc.SetSubagentsDisabled(!s.svc.SubagentsDisabled())
 	case rowToggleRemoteNewSessions:

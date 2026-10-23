@@ -1,0 +1,24 @@
+> add error handling to the config loader                                     
+      + }                                                                       
+      + return cfg, nil                                                         
+                                                                                
+you                                                                             
+> add a session recap                                                           
+                                                                                
+me:test/model                                                                   
+Done: the daemon writes it and the TUI draws it.                                
+                                                                                
+※ recap: Adding a session recap to pw code; next, run the tests.                
+                                                                                
+you                                                                             
+> now the setting                                                               
+                                                                                
+※ recap: Adding a session recap and its /settings row to pw code, so a          
+  returning user sees where things stand; next, add the row and run the TUI     
+  tests. (disable recaps in /settings)                                          
+
+────────────────────────────────────────────────────────────────────────────────
+> Type a message (or /help for commands)...                                     
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)                       ? for shortcuts
+  me:test/model

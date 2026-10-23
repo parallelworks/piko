@@ -96,6 +96,7 @@ func TestSettingsTogglesReturnTheTUIStateTheyMove(t *testing.T) {
 		"auto-scroll":   {rowToggleAutoScroll, followMsg{on: false}, func(s *stubSettings) bool { return s.autoScrollOff }},
 		"mouse clicks":  {rowToggleMouseClicks, mouseClicksMsg{on: true}, func(s *stubSettings) bool { return s.mouseClicks }},
 		"reduce motion": {rowToggleReduceMotion, reduceMotionMsg{on: true}, func(s *stubSettings) bool { return s.reduceMotion }},
+		"session recap": {rowToggleRecap, recapSettingMsg{on: false}, func(s *stubSettings) bool { return s.recapOff }},
 	} {
 		svc := &stubSettings{}
 		s := loadedSettings(t, svc, 80, 24)

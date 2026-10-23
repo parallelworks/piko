@@ -27,6 +27,7 @@ type agentSession struct {
 
 	events        <-chan any
 	cancelTurn    context.CancelFunc
+	command       *userItem // the echo of a command holding the turn slot while its round trip runs
 	compaction    *compactItem
 	compactCancel context.CancelFunc
 	shell         *shellRun
@@ -153,6 +154,20 @@ func (s *agentSession) beginTurn(cancel context.CancelFunc) {
 	s.cancelTurn = cancel
 }
 
+// beginCommand holds the turn slot for a command's round trip, so the window shows it working, esc stops it and typing queues behind it.
+func (s *agentSession) beginCommand(cancel context.CancelFunc, echo *userItem) {
+	s.beginTurn(cancel)
+	s.command = echo
+	s.turnStart = time.Now()
+	s.turnWord = randomActivityWord()
+}
+
+// releaseCommand hands a command's hold on the turn slot to a turn that starts meanwhile, leaving its round trip running.
+func (s *agentSession) releaseCommand() {
+	s.command = nil
+	s.cancelTurn = nil
+}
+
 // beginOwnTurn arms a turn this window starts, whose stop can also take its prompt back.
 func (s *agentSession) beginOwnTurn(parent context.Context) context.Context {
 	ctx, cancel := context.WithCancelCause(parent)
@@ -195,6 +210,7 @@ func (s *agentSession) endTurn() {
 	s.takeBack = nil
 	s.unread = nil
 	s.events = nil
+	s.command = nil
 	s.turnStart = time.Time{}
 	// A review the turn's end cut short sends no verdict.
 	s.reviewing = nil
@@ -228,7 +244,7 @@ func (m FSModel) anyAgentRunning() bool {
 		return true
 	}
 	for _, s := range m.sessions {
-		if s.events != nil || s.taskRunning || s.compaction != nil {
+		if s.events != nil || s.taskRunning || s.compaction != nil || s.command != nil {
 			return true
 		}
 	}

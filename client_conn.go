@@ -484,6 +484,10 @@ func (c *daemonConn) notifyIdle(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/idle", nil, nil)
 }
 
+func (c *daemonConn) recap(ctx context.Context, id string) error {
+	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/recap", nil, nil)
+}
+
 func (c *daemonConn) putDraft(ctx context.Context, id string, draft serverapi.DraftRequest) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/draft", draft, nil)
 }

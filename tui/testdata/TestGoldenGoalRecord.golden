@@ -15,7 +15,7 @@ I'll guard the parse and return the error.
                                                                                 
 dev                                                                             
 > /goal every test in cmd/cli passes and go vet is clean                        
-    ⎿ Goal set: every test in cmd/cli passes and go vet is clean                
+  ⎿ Goal set: every test in cmd/cli passes and go vet is clean                  
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

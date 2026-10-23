@@ -149,6 +149,8 @@ type stubAgent struct {
 	subagentInfos   []SubagentInfo         // returned by Subagents
 	pendingWork     bool                   // returned by PendingSubagentWork
 	idleNotified    int                    // NotifyIdle calls
+	recapCtx        context.Context        // the last RequestRecap's
+	recapOff        bool                   // RecapEnabled returns its opposite, so the zero value is on
 	username        string                 // returned by Username/FetchUsername
 	turnPrompts     []string               // captures RunTurnStreaming prompts
 	turnCtxs        []context.Context      // captures RunTurnStreaming contexts
@@ -326,10 +328,13 @@ func (s *stubAgent) PlanCommand(args string) (PlanResult, error) {
 	return s.planResult, s.planErr
 }
 func (s *stubAgent) NotifyIdle()                           { s.idleNotified++ }
+func (s *stubAgent) RequestRecap(ctx context.Context)      { s.recapCtx = ctx }
 func (s *stubAgent) AutoScrollEnabled() bool               { return !s.autoScrollDisabled }
 func (s *stubAgent) SetAutoScroll(v bool)                  { s.autoScrollDisabled = !v }
 func (s *stubAgent) MouseClicksEnabled() bool              { return s.mouseClicks }
 func (s *stubAgent) SetMouseClicks(v bool)                 { s.mouseClicks = v }
+func (s *stubAgent) RecapEnabled() bool                    { return !s.recapOff }
+func (s *stubAgent) SetRecap(v bool)                       { s.recapOff = !v }
 func (s *stubAgent) ReduceMotionEnabled() bool             { return s.reduceMotion }
 func (s *stubAgent) SetReduceMotion(v bool)                { s.reduceMotion = v }
 func (s *stubAgent) RewindCheckpoints() []RewindCheckpoint { return s.rewindCheckpoints }
@@ -574,6 +579,7 @@ type stubSettings struct {
 	autoScrollOff  bool
 	reduceMotion   bool
 	mouseClicks    bool
+	recapOff       bool
 	subDisabled    bool
 	subConcurrency int
 	subDepth       int
@@ -599,6 +605,8 @@ func (s *stubSettings) ReduceMotionEnabled() bool                { return s.redu
 func (s *stubSettings) SetReduceMotion(v bool)                   { s.reduceMotion = v }
 func (s *stubSettings) MouseClicksEnabled() bool                 { return s.mouseClicks }
 func (s *stubSettings) SetMouseClicks(v bool)                    { s.mouseClicks = v }
+func (s *stubSettings) RecapEnabled() bool                       { return !s.recapOff }
+func (s *stubSettings) SetRecap(v bool)                          { s.recapOff = !v }
 func (s *stubSettings) SubagentsDisabled() bool                  { return s.subDisabled }
 func (s *stubSettings) SetSubagentsDisabled(v bool)              { s.subDisabled = v }
 func (s *stubSettings) SubagentConcurrency() int                 { return s.subConcurrency }

@@ -3248,36 +3248,162 @@ func TestFSMidTurnCommandsRunDuringTurn(t *testing.T) {
 	}
 }
 
-// /usage is a platform round trip, so it runs off the update loop: a slow
-// answer must not freeze the transcript or a prompt the turn raises.
-func TestFSUsageRunsOffTheLoop(t *testing.T) {
-	release := make(chan struct{})
-	stub := &stubAgent{mode: "accept-edits", slashResult: "5h window: 40% used", slashWait: release}
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-	m = sizedFS(t, m, 80, 24)
-	ch := make(chan any)
-	m.cur().cancelTurn = func() {}
-	started, _ := m.Update(agentStartedMsg{events: ch})
-	m = started.(FSModel)
+// In an idle window a round-trip command counts as a turn: the activity line shows it, typing queues behind it, and esc stops it.
+func TestFSRoundTripCommandHoldsAnIdleWindowsTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop bool
+		want string
+	}{
+		{name: "the answer arrives", want: "⎿ the answer"},
+		{name: "esc stops it", stop: true, want: "(interrupted)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			release := make(chan struct{})
+			stub := &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release}
+			m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+			m.composer.textarea.SetValue("/recap")
+			next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			m = next.(FSModel)
+			// busy keeps the spinner ticking and the elapsed time counting.
+			if !m.activityVisible() || !m.busy() || !strings.Contains(m.statusHint(), "queue a message") {
+				t.Fatalf("the window doesn't show /recap working, with typing queued: %q", m.statusHint())
+			}
+			m.composer.textarea.SetValue("next")
+			next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			m = next.(FSModel)
+			if len(stub.steered) != 0 || !slices.Equal(m.cur().queued, []string{"next"}) {
+				t.Fatalf("steered %q and queued %q, want the message queued behind /recap", stub.steered, m.cur().queued)
+			}
+			if tc.stop {
+				next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+				m = next.(FSModel)
+			} else {
+				close(release)
+			}
+			for _, msg := range collectCmdMsgs(cmd) {
+				if _, ok := msg.(offLoopCommandResultMsg); ok {
+					next, _ = m.Update(msg)
+					m = next.(FSModel)
+				}
+			}
+			text := rootTranscriptText(m)
+			echo, answer := strings.Index(text, "> /recap"), strings.Index(text, tc.want)
+			if echo < 0 || answer < echo || tc.stop && strings.Contains(text, "⎿") {
+				t.Fatalf("want /recap echoed with %q under it:\n%s", tc.want, text)
+			}
+			// What queued runs once the answer lands, or goes back to the input when the stop takes the slot.
+			if tc.stop && m.composer.value() != "next" || !tc.stop && (len(m.cur().queued) != 0 || m.cur().phase() != phaseTurn) {
+				t.Fatalf("input %q, queued %q, phase %v", m.composer.value(), m.cur().queued, m.cur().phase())
+			}
+		})
+	}
+}
 
+func TestFSStoppingARoundTripCommandLeavesTheGoalRunning(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	stub := &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release, goalState: "active", goalCondition: "tests pass"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
 	m.composer.textarea.SetValue("/usage")
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(FSModel)
+	collectCmdMsgs(cmd)
+	if len(stub.goalCommands) != 0 || strings.Contains(rootTranscriptText(m), "goal paused") {
+		t.Fatalf("esc on /usage sent goal commands %q:\n%s", stub.goalCommands, rootTranscriptText(m))
+	}
+}
+
+// A `!` reply streams in the window, so a command typed while the `!` runs must not take the turn slot from it.
+func TestFSRoundTripCommandDuringAShellLeavesItsReplyLive(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	stub := &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	m.cur().beginShell("make", func() {})
+	m.composer.textarea.SetValue("/usage")
+	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	reply := make(chan any)
+	next, _ = m.Update(TurnStartedMsg{Session: rootSessionID, Events: reply})
+	m = next.(FSModel)
+	if m.cur().events == nil || m.cur().historyStale {
+		t.Fatal("the `!` reply was drained behind /usage instead of streaming")
+	}
+}
+
+// A turn that starts while a command holds the slot streams in the window, and the command's answer still lands under its echo.
+func TestFSTurnThatStartsDuringACommandStreamsInTheWindow(t *testing.T) {
+	release := make(chan struct{})
+	stub := &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
+	m.composer.textarea.SetValue("/recap")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
-	if len(m.cur().queued) != 0 {
-		t.Fatalf("queued %v, want /usage run during the turn", m.cur().queued)
+	next, _ = m.Update(TurnStartedMsg{Session: rootSessionID, Events: make(chan any)})
+	m = next.(FSModel)
+	if m.cur().events == nil || m.cur().historyStale {
+		t.Fatal("the turn was drained behind /recap instead of streaming")
 	}
 
 	close(release)
 	for _, msg := range collectCmdMsgs(cmd) {
-		if _, ok := msg.(usageCommandResultMsg); ok {
+		if _, ok := msg.(offLoopCommandResultMsg); ok {
 			next, _ = m.Update(msg)
 			m = next.(FSModel)
 		}
 	}
-	if !transcriptHas(m.cur().items, "5h window: 40% used") {
-		t.Error("the usage answer did not reach the window that asked")
+	requireWorking(t, m)
+	text := rootTranscriptText(m)
+	if echo, answer := strings.Index(text, "> /recap"), strings.Index(text, "⎿ the answer"); echo < 0 || answer < echo {
+		t.Fatalf("want /recap with its answer under it:\n%s", text)
 	}
-	requirePhase(t, m, phaseTurn)
+}
+
+// /usage and /recap are round trips, so they run off the update loop: a slow
+// answer must not freeze the transcript or a prompt the turn raises.
+func TestFSRoundTripCommandsRunOffTheLoop(t *testing.T) {
+	for _, command := range []string{"/usage", "/recap"} {
+		t.Run(command, func(t *testing.T) {
+			release := make(chan struct{})
+			stub := &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release}
+			m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+			m = sizedFS(t, m, 80, 24)
+			ch := make(chan any)
+			m.cur().cancelTurn = func() {}
+			started, _ := m.Update(agentStartedMsg{events: ch})
+			m = started.(FSModel)
+
+			m.composer.textarea.SetValue(command)
+			next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+			m = next.(FSModel)
+			if len(m.cur().queued) != 0 {
+				t.Fatalf("queued %v, want %s run during the turn", m.cur().queued, command)
+			}
+			if !strings.Contains(rootTranscriptText(m), "> "+command) {
+				t.Fatalf("%s is not echoed while it runs:\n%s", command, rootTranscriptText(m))
+			}
+			// The reply streams on below the echo while the command runs.
+			next, _ = m.Update(agentStreamChunkMsg{Content: "The reply goes on.", Session: rootSessionID})
+			m = next.(FSModel)
+
+			close(release)
+			for _, msg := range collectCmdMsgs(cmd) {
+				if _, ok := msg.(offLoopCommandResultMsg); ok {
+					next, _ = m.Update(msg)
+					m = next.(FSModel)
+				}
+			}
+			text := rootTranscriptText(m)
+			echo, answer, reply := strings.Index(text, "> "+command), strings.Index(text, "⎿ the answer"), strings.Index(text, "The reply goes on.")
+			if echo < 0 || answer < echo || reply < answer {
+				t.Errorf("want %s echoed with its answer under it, above the rest of the reply:\n%s", command, text)
+			}
+			requirePhase(t, m, phaseTurn)
+		})
+	}
 }
 
 // A child's agent holds a model, effort or allocation until its task ends, so

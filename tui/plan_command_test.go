@@ -467,7 +467,7 @@ func TestCommandAnswerItemReturnsOneEntryPerLine(t *testing.T) {
 	if !strings.Contains(joined, "usage: code [options]") {
 		t.Errorf("wrapping dropped the message: %q", joined)
 	}
-	if !strings.HasPrefix(ansi.Strip(lines[0]), "    ⎿ ") {
+	if !strings.HasPrefix(ansi.Strip(lines[0]), "  ⎿ ") {
 		t.Errorf("the answer is not gutter-marked: %q", ansi.Strip(lines[0]))
 	}
 }

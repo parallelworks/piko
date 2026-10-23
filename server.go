@@ -293,6 +293,10 @@ type liveSession struct {
 	turnActive    bool
 	turnStartedAt time.Time
 	timing        turnTiming
+	// recapCancel stops the recap being written, and recapGen tells whose it is; recapFailures counts the failed ones since the last turn.
+	recapCancel   context.CancelFunc
+	recapGen      int64
+	recapFailures int
 	// turnId names the running turn, so an interrupt aimed at an earlier turn
 	// can be told apart from one aimed at this one.
 	turnId string
@@ -1575,6 +1579,7 @@ func (ls *liveSession) claimQuietWindow() error {
 			return errSessionClosed
 		case !ls.turnActive && !ls.forking:
 			ls.forking = true
+			ls.stopRecapLocked()
 			ls.mu.Unlock()
 			return nil
 		case len(ls.queued) > 0 || time.Now().After(deadline):
@@ -1643,6 +1648,8 @@ func (ls *liveSession) startTurnLocked(p turnPrompt) {
 	ls.turnActive = true
 	ls.turnStartedAt = time.Now()
 	ls.timing.begin(ls.turnStartedAt, ls.agent.pendingBackgroundAgents(), p.wake)
+	ls.stopRecapLocked()
+	ls.recapFailures = 0
 	ls.turnId = p.turnId
 	ls.lastError = ""
 	ls.notifyList()
@@ -2274,6 +2281,10 @@ func (ls *liveSession) emitQuiet(ev serverapi.StreamEvent) {
 func (ls *liveSession) emitEvent(ev serverapi.StreamEvent, touch bool) {
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
+	ls.emitEventLocked(ev, touch)
+}
+
+func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 	ls.seq++
 	if touch {
 		ls.lastActive = time.Now()
@@ -2790,6 +2801,7 @@ func (ls *liveSession) teardown(reason string) {
 		watchers = ls.watchers
 		ls.watchers = map[chan serverapi.StreamEvent]struct{}{}
 		ls.cancelApprovalsLocked(true)
+		ls.stopRecapLocked()
 	}()
 
 	if cancel != nil {

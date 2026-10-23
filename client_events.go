@@ -307,6 +307,11 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 	case serverapi.EventHookStatus:
 		r.sendUI(tui.HookStatusMsg{Text: ev.Content})
 		return
+	case serverapi.EventRecap:
+		// The recap rides on the conversation's last message, so a reseed must fetch it.
+		r.invalidateHistory()
+		r.sendUI(tui.RecapMsg{Text: ev.Content})
+		return
 	case serverapi.EventGoal:
 		// A step of the loop the session drives; the TUI renders it from the facts.
 		if g := ev.Goal; g != nil {

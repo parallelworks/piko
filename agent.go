@@ -4878,6 +4878,9 @@ func messagesToHistory(messages []parallelworks.ChatMessage, decisions map[strin
 		if te := messageTurnEnd(msg); te != nil {
 			items = append(items, serverapi.HistoryItem{Kind: "turn_end", TurnEnd: te})
 		}
+		if text := messageRecap(msg); text != "" {
+			items = append(items, serverapi.HistoryItem{Kind: "recap", Text: text})
+		}
 	}
 	return items
 }
@@ -5380,6 +5383,16 @@ func (a *Agent) syncHeader() error {
 // may be a plain string, []contentPart, or the []any shape after JSONL reload.
 func contentText(c any) string {
 	return strings.Join(textParts(c), "")
+}
+
+// setMessageProperty copies the properties before it writes: a snapshot of the conversation shares the map.
+func setMessageProperty(m *parallelworks.ChatMessage, key string, value any) {
+	properties := maps.Clone(m.AdditionalProperties)
+	if properties == nil {
+		properties = map[string]any{}
+	}
+	properties[key] = value
+	m.AdditionalProperties = properties
 }
 
 // textParts returns a message Content's text segments, one per part, in either

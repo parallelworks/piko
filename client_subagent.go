@@ -126,6 +126,11 @@ func (c *childRunner) AttributionEnabled() bool { return c.root.AttributionEnabl
 func (c *childRunner) SetAttribution(ctx context.Context, enabled bool) {
 	c.root.SetAttribution(ctx, enabled)
 }
+
+func (c *childRunner) RequestRecap(ctx context.Context) { c.root.RequestRecap(ctx) }
+func (c *childRunner) RecapEnabled() bool               { return c.root.RecapEnabled() }
+func (c *childRunner) SetRecap(enabled bool)            { c.root.SetRecap(enabled) }
+
 func (c *childRunner) AutoScrollEnabled() bool      { return c.root.AutoScrollEnabled() }
 func (c *childRunner) SetAutoScroll(enabled bool)   { c.root.SetAutoScroll(enabled) }
 func (c *childRunner) ReduceMotionEnabled() bool    { return c.root.ReduceMotionEnabled() }

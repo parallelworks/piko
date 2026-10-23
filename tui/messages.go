@@ -228,6 +228,11 @@ type AmbientNoticeMsg struct {
 	Warn bool
 }
 
+// RecapMsg is the main conversation's recap, written while the user was away.
+type RecapMsg struct {
+	Text string
+}
+
 // GoalProgressMsg is one step of the session's /goal loop. It mirrors the wire's
 // goal payload so the TUI renders the step itself rather than printing a line
 // the daemon formatted for it.

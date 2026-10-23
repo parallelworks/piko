@@ -1,7 +1,6 @@
 package code
 
 import (
-	"maps"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -98,12 +97,7 @@ func (a *Agent) recordTurnEnd(te serverapi.TurnEnd) bool {
 }
 
 func markTurnEnd(m *parallelworks.ChatMessage, te serverapi.TurnEnd) {
-	properties := maps.Clone(m.AdditionalProperties)
-	if properties == nil {
-		properties = map[string]any{}
-	}
-	properties[turnEndProperty] = te
-	m.AdditionalProperties = properties
+	setMessageProperty(m, turnEndProperty, te)
 }
 
 func messageTurnEnd(m parallelworks.ChatMessage) *serverapi.TurnEnd {

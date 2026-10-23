@@ -267,6 +267,8 @@ func TestCodeSettingsToggleDefaults(t *testing.T) {
 			func(c *CodeSettings, v *bool) { c.AutoScroll = v }, true},
 		{"reduce motion", CodeSettings.ReduceMotionEnabled,
 			func(c *CodeSettings, v *bool) { c.ReduceMotion = v }, false},
+		{"session recap", CodeSettings.RecapEnabled,
+			func(c *CodeSettings, v *bool) { c.AwaySummaryEnabled = v }, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -297,11 +299,12 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	SaveCodeAutoCompactWindow(200_000)
 	SaveCodeMouseClicks(true)
 	SaveCodeReduceMotion(true)
+	SaveCodeRecap(false)
 	SaveCodeAllowRules([]string{"ReadFile", "GrepSearch"})
 	SaveCodeDisabledSkills([]DisabledSkill{{Name: "deploy", Source: "project", Directory: "/repo/.agents/skills/deploy"}})
 
 	got := LoadCode()
-	if !got.SubagentsDisabled() || !got.MouseClicksEnabled() || !got.ReduceMotionEnabled() {
+	if !got.SubagentsDisabled() || !got.MouseClicksEnabled() || !got.ReduceMotionEnabled() || got.RecapEnabled() {
 		t.Errorf("toggles not persisted: %+v", got)
 	}
 	if got.SubagentModel != "me:openai/gpt-5.2" || got.SubagentConcurrency != 4 || got.SubagentDepth != 3 || got.SessionRetentionDays != 7 {
