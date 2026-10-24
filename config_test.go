@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -44,7 +45,7 @@ func writeJSON(t *testing.T, path string, v any) {
 // Workspace rules apply only once approved, and never from .mcp.json.
 func TestLoadAllowRulesFromWorkspaceSettings(t *testing.T) {
 	isolatedHome(t)
-	noSaveErr(t, settings.SaveCodeAllowRules([]string{"Bash(ls:*)"}))
+	noSaveErr(t, settings.UpdateCodeAllowRules(func([]string) []string { return []string{"Bash(ls:*)"} }))
 	ws := t.TempDir()
 	write := func(rel, content string) {
 		t.Helper()
@@ -671,7 +672,7 @@ func TestUnenforcedPermissionKeysAreReported(t *testing.T) {
 // The session holds sanitized rule text, so a remove must still reach the file.
 func TestRemoveAllowRuleMatchesSanitizedText(t *testing.T) {
 	isolatedHome(t)
-	noSaveErr(t, settings.SaveCodeAllowRules([]string{"Bash(ls:*)\u200b", "Bash(cat:*)"}))
+	noSaveErr(t, settings.UpdateCodeAllowRules(func([]string) []string { return []string{"Bash(ls:*)\u200b", "Bash(cat:*)"} }))
 
 	if err := updateSavedAllowRules(t.Context(), t.TempDir(), permissions.SourceUser, removeAllowRule("Bash(ls:*)")); err != nil {
 		t.Fatal(err)
@@ -685,7 +686,7 @@ func TestRemoveAllowRuleMatchesSanitizedText(t *testing.T) {
 // A file copy that differs only by a stripped character is the same rule, not a second one.
 func TestAddAllowRuleMatchesSanitizedText(t *testing.T) {
 	isolatedHome(t)
-	noSaveErr(t, settings.SaveCodeAllowRules([]string{"Bash(ls:*)\u200b"}))
+	noSaveErr(t, settings.UpdateCodeAllowRules(func([]string) []string { return []string{"Bash(ls:*)\u200b"} }))
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 
 	if err := a.AddAllowedRule(t.Context(), "Bash(ls:*)", permissions.SourceUser); err != nil {
@@ -859,5 +860,75 @@ func noSaveErr(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Error(err)
+	}
+}
+
+// Skill trust and opt-out decisions that land together keep each other's entry in the file.
+func TestConcurrentSkillDecisionsKeepEveryEntry(t *testing.T) {
+	isolatedHome(t)
+	var wg sync.WaitGroup
+	for i := range 16 {
+		dir := filepath.Join(string(filepath.Separator), "skills", fmt.Sprintf("s%d", i))
+		wg.Go(func() { noSaveErr(t, AddSavedTrustedSkill(dir, "hash")) })
+		wg.Go(func() {
+			noSaveErr(t, setSavedSkillDisabled(Skill{Name: fmt.Sprintf("s%d", i), Source: "user", ResourceDir: dir}, true))
+		})
+	}
+	wg.Wait()
+
+	saved := settings.LoadCode()
+	if n := len(saved.TrustedSkills); n != 16 {
+		t.Errorf("trusted skills = %d, want 16", n)
+	}
+	if n := len(saved.DisabledSkills); n != 16 {
+		t.Errorf("disabled skills = %d, want 16", n)
+	}
+	var wgRemove sync.WaitGroup
+	for i := range 8 {
+		dir := filepath.Join(string(filepath.Separator), "skills", fmt.Sprintf("s%d", i))
+		wgRemove.Go(func() { noSaveErr(t, RemoveSavedTrustedSkillDir(dir)) })
+	}
+	wgRemove.Wait()
+	if n := len(settings.LoadCode().TrustedSkills); n != 8 {
+		t.Errorf("trusted skills after removing half = %d, want 8", n)
+	}
+}
+
+// A local rule that was never written leaves the user's git excludes file alone.
+func TestAnUnwrittenLocalRuleIgnoresNothing(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not on PATH")
+	}
+	home := isolatedHome(t)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	ws := t.TempDir()
+	if out, err := exec.CommandContext(t.Context(), "git", "-C", ws, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.local.json"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := updateSavedAllowRules(t.Context(), ws, permissions.SourceLocal, func(rules []string) []string {
+		return append(rules, "Bash(ls:*)")
+	}); err == nil {
+		t.Fatal("a rule saved over a local settings file that does not parse went through")
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "git", "ignore")); !os.IsNotExist(err) {
+		t.Errorf("a failed write added the local settings file to the git excludes file (stat: %v)", err)
+	}
+}
+
+// A stale code key in the shared file supplies no servers once code.json exists, so no file is named for them.
+func TestMCPConfigPathIgnoresAStaleSharedKey(t *testing.T) {
+	home := setTestHome(t)
+	writeJSON(t, filepath.Join(home, ".config", "pw", "settings.json"), map[string]any{"code": map[string]any{"mcpServers": map[string]any{"s": map[string]any{"command": "x"}}}})
+	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"model": "o:p/m"})
+	if got := MCPConfigPath(t.TempDir()); got != "" {
+		t.Errorf("MCPConfigPath = %q, want none", got)
 	}
 }

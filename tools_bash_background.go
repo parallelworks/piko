@@ -125,6 +125,10 @@ type shellTaskRegistry struct {
 	closing chan struct{}
 	// foregrounds maps each running foreground command to a channel closed once its caller has it back.
 	foregrounds map[*shellTask]chan struct{}
+	// exitWait bounds KillAllAndWait's wait.
+	exitWait time.Duration
+	// drain runs KillAllAndWait's wait once, so a later call returns with the first one's outcome.
+	drain sync.Once
 
 	epoch  func() int
 	onExit func(*shellTask)
@@ -134,12 +138,14 @@ type shellTaskRegistry struct {
 	asked chan struct{}
 	// launched runs between a command's launch and its registration, for tests.
 	launched func(*shellTask)
+	// entered runs between a foreground command's count and its launch, for tests.
+	entered func(*shellTask)
 }
 
 func newShellTaskRegistry(epoch func() int, onExit func(*shellTask), onChange func()) *shellTaskRegistry {
 	return &shellTaskRegistry{
 		tasks: map[string]*shellTask{}, closing: make(chan struct{}), foregrounds: map[*shellTask]chan struct{}{},
-		epoch: epoch, onExit: onExit, onChange: onChange,
+		epoch: epoch, onExit: onExit, onChange: onChange, exitWait: shellExitWait,
 	}
 }
 
@@ -272,6 +278,14 @@ func (r *shellTaskRegistry) adopt(t *shellTask) error {
 	return nil
 }
 
+// launchForeground launches t unless the registry closed, outside r.mu so a launch hung on a dead mount cannot stall KillAllAndWait; foreground stops one a close lands during.
+func (r *shellTaskRegistry) launchForeground(ctx context.Context, t *shellTask, workdir, shell string, env map[string]string, stdout, stderr io.Writer) error {
+	if r.isClosed() {
+		return errShellsClosed
+	}
+	return t.launch(ctx, workdir, shell, env, stdout, stderr)
+}
+
 // enterForeground counts t among the commands KillAllAndWait stops, refusing it once the registry is closed.
 func (r *shellTaskRegistry) enterForeground(t *shellTask) (left func(), err error) {
 	r.mu.Lock()
@@ -397,18 +411,20 @@ func (r *shellTaskRegistry) KillAllAndWait(ctx context.Context) {
 	if r == nil {
 		return
 	}
+	r.drain.Do(func() { r.killAllAndWait(ctx) })
+}
+
+func (r *shellTaskRegistry) killAllAndWait(ctx context.Context) {
 	r.mu.Lock()
-	if !r.closed {
-		r.closed = true
-		close(r.closing)
-	}
+	r.closed = true
+	close(r.closing)
 	waits := maps.Clone(r.foregrounds)
 	r.mu.Unlock()
 	for _, t := range r.List() {
 		r.Kill(t)
 		waits[t] = t.done
 	}
-	deadline := time.NewTimer(shellExitWait)
+	deadline := time.NewTimer(r.exitWait)
 	defer deadline.Stop()
 	for _, done := range waits {
 		select {
@@ -423,7 +439,7 @@ func (r *shellTaskRegistry) KillAllAndWait(ctx context.Context) {
 				}
 			}
 			log := logger.Ctx(ctx)
-			log.Warn().Strs("commands", left).Dur("waited", shellExitWait).Msg("Closed a session before its shell commands exited")
+			log.Warn().Strs("commands", left).Dur("waited", r.exitWait).Msg("Closed a session before its shell commands exited")
 			return
 		}
 	}
@@ -656,7 +672,12 @@ func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdi
 		return "", notMoved, err
 	}
 	defer left()
-	if err := t.launch(ctx, workdir, shell, env, out, errOut); err != nil {
+	if r.entered != nil {
+		r.entered(t)
+	}
+	if err := r.launchForeground(ctx, t, workdir, shell, env, out, errOut); errors.Is(err, errShellsClosed) {
+		return "", notMoved, err
+	} else if err != nil {
 		return shellResult(&stdout.fg, &stderr.fg, err), notMoved, nil
 	}
 	exited := make(chan error, 1)

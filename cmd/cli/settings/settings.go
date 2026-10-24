@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -269,57 +270,52 @@ func (c CodeSettings) ReduceMotionEnabled() bool {
 
 // FilePath returns ~/.config/pw/code.json for a writer, creating its directory and migrating older settings into it.
 func FilePath() (string, error) {
-	codeMu.Lock()
-	defer codeMu.Unlock()
-	unlock, err := lockSettings()
+	path, unlock, err := lockCode()
 	if err != nil {
 		return "", err
 	}
 	defer unlock()
-	return writePath()
+	if _, err := foldLegacyCode(path); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
-// lockSettings takes the lock every process holds while it rewrites code.json or the shared pw settings file.
-func lockSettings() (func(), error) {
-	path, err := paths.ConfigFile(codeSettingsFileName)
+// lockSettings takes the lock every process holds while it rewrites code.json or the shared pw settings file, and returns code.json's path.
+func lockSettings() (path string, unlock func(), err error) {
+	path, err = paths.ConfigFile(codeSettingsFileName)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	unlock, err := paths.AcquireFileLock(path)
+	unlock, err = paths.AcquireFileLock(path)
 	// An NFS home with no lock manager has no flock at all; saving unlocked beats never saving.
 	if errors.Is(err, syscall.ENOLCK) || errors.Is(err, errors.ErrUnsupported) {
-		return func() {}, nil
+		return path, func() {}, nil
 	}
-	return unlock, err
+	return path, unlock, err
 }
 
-// lockCodeSettingsWrite holds codeMu and lockSettings while a raw edit rewrites code.json; other paths need neither.
-func lockCodeSettingsWrite(path string) (func(), error) {
-	if codePath, err := ReadPath(); err != nil || filepath.Clean(path) != codePath {
-		return func() {}, nil //nolint:nilerr // with no config dir resolved, path cannot be code.json
-	}
+// lockCode holds codeMu and lockSettings, which a rewrite of code.json needs.
+func lockCode() (path string, unlock func(), err error) {
 	codeMu.Lock()
-	unlock, err := lockSettings()
+	path, unlockFile, err := lockSettings()
 	if err != nil {
 		codeMu.Unlock()
-		return nil, err
+		return "", nil, fmt.Errorf("lock the pw code settings: %w", err)
 	}
-	return func() {
-		unlock()
+	return path, func() {
+		unlockFile()
 		codeMu.Unlock()
 	}, nil
 }
 
-// writePath is FilePath for a caller holding codeMu and lockSettings.
-func writePath() (string, error) {
-	path, err := paths.ConfigFile(codeSettingsFileName)
-	if err != nil {
-		return "", err
+// lockCodeSettingsWrite is lockCode for a raw edit that rewrites code.json; other paths need neither lock.
+func lockCodeSettingsWrite(path string) (func(), error) {
+	if codePath, err := ReadPath(); err != nil || filepath.Clean(path) != codePath {
+		return func() {}, nil //nolint:nilerr // with no config dir resolved, path cannot be code.json
 	}
-	if err := migrateLegacyCode(path); err != nil {
-		return "", err
-	}
-	return path, nil
+	_, unlock, err := lockCode()
+	return unlock, err
 }
 
 // ReadPath resolves code.json without creating or migrating anything.
@@ -336,54 +332,43 @@ func ReadSource() (string, error) {
 	return source, nil
 }
 
-// betweenCodeReads runs between ReadCode's two reads, for tests.
+// betweenCodeReads runs between ReadCode's read of code.json and of the older files, for tests.
 var betweenCodeReads func()
 
-// ReadCode returns the code settings as migrateLegacyCode would leave them, and the file they come from, writing nothing.
+// ReadCode returns code.json, or the settings a fold would create it from while it does not exist, and the file they come from, writing nothing.
 func ReadCode() (data []byte, source string, err error) {
 	path, err := ReadPath()
 	if err != nil {
 		return nil, "", err
 	}
-	// The shared file first: a migration writes code.json before it strips the shared key, so one landing between the reads loses nothing.
-	shared, _, sharedFrom := sharedPWCodeNow()
+	data, err = os.ReadFile(path)
+	if !os.IsNotExist(err) {
+		return codeData(data, err), path, err
+	}
 	if betweenCodeReads != nil {
 		betweenCodeReads()
 	}
+	legacy, legacyErr := readLegacyCode()
+	// A fold that landed after the first read wrote code.json before it stripped the shared file, but left the agents dir's.
 	data, err = os.ReadFile(path)
-	switch {
-	case err == nil:
-		data, source = emptyAsObject(data), path
-		if legacyFolded(data) {
-			return data, source, nil
-		}
-	case !os.IsNotExist(err):
-		return data, path, err
-	default:
-		seed, from := agentsDirSettings()
-		if seed == nil {
-			if shared == nil {
-				return nil, path, err
-			}
-			return shared, sharedFrom, nil
-		}
-		data, source = seed, from
+	if !os.IsNotExist(err) || (legacyErr == nil && legacy.data == nil) {
+		return codeData(data, err), path, err
 	}
-	if shared != nil {
-		if merged, ok := layerCode(data, shared); ok {
-			data = merged
-		}
+	if legacyErr != nil {
+		return nil, legacy.source, legacyErr
 	}
-	return data, source, nil
+	return legacy.data, legacy.source, nil
 }
 
-// legacyFoldedKey marks a code.json the shared file's `code` key was folded into, so readers stop layering that key even when it could not be stripped.
+func codeData(data []byte, err error) []byte {
+	if err != nil {
+		return nil
+	}
+	return emptyAsObject(data)
+}
+
+// legacyFoldedKey marks a code.json the shared file's `code` key must not be layered under; older pw versions sharing the home read it.
 const legacyFoldedKey = "legacySettingsFolded"
-
-func legacyFolded(data []byte) bool {
-	var raw map[string]json.RawMessage
-	return json.Unmarshal(data, &raw) == nil && string(raw[legacyFoldedKey]) == "true"
-}
 
 func emptyAsObject(data []byte) []byte {
 	if len(bytes.TrimSpace(data)) == 0 {
@@ -392,62 +377,104 @@ func emptyAsObject(data []byte) []byte {
 	return data
 }
 
-// migrateLegacyCode folds older settings into code.json: the agents dir's seed a missing file, and the shared pw
-// settings file's `code` key lies under the result, marked folded, and is stripped where the file allows it.
-func migrateLegacyCode(path string) error {
+// legacyCode is what a missing code.json is created from: the agents dir's settings over the shared pw settings file's `code` key.
+type legacyCode struct {
+	data   []byte
+	source string
+	// shared is the file the `code` key came from, and rest its other keys.
+	shared string
+	rest   map[string]json.RawMessage
+}
+
+func readLegacyCode() (legacyCode, error) {
+	seed, seedFrom := agentsDirSettings()
+	code, rest, sharedFrom := sharedPWCodeNow()
+	if code != nil {
+		if err := json.Unmarshal(code, &CodeSettings{}); err != nil {
+			return legacyCode{source: sharedFrom}, fmt.Errorf("the code settings in %s are not valid pw code settings, so pw will not move them; fix or remove them: %w", sharedFrom, err)
+		}
+	}
+	switch {
+	case seed == nil && code == nil:
+		return legacyCode{}, nil
+	case seed == nil:
+		return legacyCode{data: code, source: sharedFrom, shared: sharedFrom, rest: rest}, nil
+	case code == nil:
+		return legacyCode{data: seed, source: seedFrom}, nil
+	}
+	var top, base map[string]json.RawMessage
+	if err := json.Unmarshal(seed, &top); err != nil {
+		return legacyCode{source: seedFrom}, err
+	}
+	if err := json.Unmarshal(code, &base); err != nil {
+		return legacyCode{source: sharedFrom}, err
+	}
+	// A `"code": null` key unmarshals to a nil map.
+	if base == nil {
+		base = map[string]json.RawMessage{}
+	}
+	for key, value := range top {
+		base[key] = layerEntries(value, base[key])
+	}
+	merged, err := json.MarshalIndent(base, "", "  ")
+	if err != nil {
+		return legacyCode{source: seedFrom}, err
+	}
+	return legacyCode{data: merged, source: seedFrom, shared: sharedFrom, rest: rest}, nil
+}
+
+// layerEntries merges two objects entry by entry, so a fold that strips the shared file keeps its other MCP servers; anything else is over's.
+func layerEntries(over, under json.RawMessage) json.RawMessage {
+	var top, base map[string]json.RawMessage
+	if json.Unmarshal(over, &top) != nil || top == nil || json.Unmarshal(under, &base) != nil || base == nil {
+		return over
+	}
+	maps.Copy(base, top)
+	merged, err := json.Marshal(base)
+	if err != nil {
+		return over
+	}
+	return merged
+}
+
+// foldLegacyCode creates a missing code.json from the older settings, stripping the shared file's `code` key where the file allows it, and returns code.json's content, nil when there is none.
+func foldLegacyCode(path string) ([]byte, error) {
 	if current, legacy, err := sharedPWSettingsPaths(); err == nil && legacy != "" {
 		_, _ = paths.MigrateOnce(legacy, current)
 	}
 	data, err := os.ReadFile(path)
-	seeded := false
 	switch {
-	case os.IsNotExist(err):
-		data, _ = agentsDirSettings()
-		seeded = data != nil
-	case err != nil:
-		return err
-	default:
+	case err == nil:
 		data = emptyAsObject(data)
 		var raw map[string]json.RawMessage
 		if err := json.Unmarshal(data, &raw); err != nil {
-			return fmt.Errorf("%s is not valid JSON, so pw will not save over it; fix or remove it: %w", path, err)
+			return nil, fmt.Errorf("%s is not valid JSON, so pw will not save over it; fix or remove it: %w", path, err)
 		}
-		if legacyFolded(data) {
-			return nil
-		}
+		return data, nil
+	case !os.IsNotExist(err):
+		return nil, err
 	}
-	shared, rest, from := sharedPWCodeNow()
-	if shared != nil {
-		if data == nil {
-			data = shared
-		} else if data, err = layerCodeOrErr(data, shared); err != nil {
-			return err
-		}
+	legacy, err := readLegacyCode()
+	if err != nil || legacy.data == nil {
+		return nil, err
+	}
+	data = legacy.data
+	if legacy.shared != "" {
 		if data, err = markLegacyFolded(data); err != nil {
-			return err
+			return nil, err
 		}
-	} else if !seeded {
-		return nil
 	}
 	if err := writeFileAtomic(path, data, privateFileMode(path)); err != nil {
-		return err
+		return nil, err
 	}
-	if shared == nil {
-		return nil
+	if legacy.shared == "" {
+		return data, nil
 	}
-	// Best effort: a shared file pw cannot write (root's, after a sudo pw) keeps the key, which the mark tells readers to ignore.
-	if stripped, err := json.MarshalIndent(rest, "", "  "); err == nil {
-		_ = writeFileAtomic(from, stripped, privateFileMode(from))
+	// Best effort: a shared file pw cannot write (root's, after a sudo pw) keeps the key, and code.json now shadows it.
+	if stripped, err := json.MarshalIndent(legacy.rest, "", "  "); err == nil {
+		_ = writeFileAtomic(legacy.shared, stripped, privateFileMode(legacy.shared))
 	}
-	return nil
-}
-
-func layerCodeOrErr(over, under []byte) ([]byte, error) {
-	merged, ok := layerCode(over, under)
-	if !ok {
-		return nil, errors.New("code settings do not parse")
-	}
-	return merged, nil
+	return data, nil
 }
 
 func markLegacyFolded(data []byte) ([]byte, error) {
@@ -534,39 +561,6 @@ func sharedPWCodeNow() (code []byte, rest map[string]json.RawMessage, from strin
 	return sharedPWCode(current, legacy, current)
 }
 
-// layerCode lays the keys of over on under, reporting false when over does not parse.
-func layerCode(over, under []byte) ([]byte, bool) {
-	var top, base map[string]json.RawMessage
-	if json.Unmarshal(over, &top) != nil {
-		return nil, false
-	}
-	if json.Unmarshal(under, &base) != nil || base == nil {
-		return over, true
-	}
-	for key, value := range top {
-		base[key] = layerEntries(value, base[key])
-	}
-	merged, err := json.MarshalIndent(base, "", "  ")
-	if err != nil {
-		return nil, false
-	}
-	return merged, true
-}
-
-// layerEntries merges two objects entry by entry, so a migration that strips the shared file keeps its other MCP servers; anything else is over's.
-func layerEntries(over, under json.RawMessage) json.RawMessage {
-	var top, base map[string]json.RawMessage
-	if json.Unmarshal(over, &top) != nil || top == nil || json.Unmarshal(under, &base) != nil || base == nil {
-		return over
-	}
-	maps.Copy(base, top)
-	merged, err := json.Marshal(base)
-	if err != nil {
-		return over
-	}
-	return merged
-}
-
 // LoadCode reads the global code settings; a missing or invalid file yields zero settings.
 func LoadCode() CodeSettings {
 	c, _ := loadCode()
@@ -582,7 +576,14 @@ func loadCode() (CodeSettings, error) {
 	if err != nil {
 		return CodeSettings{}, err
 	}
+	return decodeCode(data, source)
+}
+
+func decodeCode(data []byte, source string) (CodeSettings, error) {
 	var c CodeSettings
+	if data == nil {
+		return c, nil
+	}
 	if err := json.Unmarshal(data, &c); err != nil {
 		return CodeSettings{}, fmt.Errorf("%s does not hold valid pw code settings, so pw will not save over it; fix or remove it: %w", source, err)
 	}
@@ -606,34 +607,40 @@ var codeMu sync.Mutex
 
 // updateCode applies mutate to the persisted code settings (load, modify, save), returning why a save failed.
 func updateCode(mutate func(*CodeSettings)) error {
-	codeMu.Lock()
-	defer codeMu.Unlock()
-	unlock, err := lockSettings()
-	if err != nil {
-		return fmt.Errorf("lock the pw code settings: %w", err)
-	}
-	defer unlock()
-	path, err := writePath()
-	if err != nil {
-		return err
-	}
-	c, err := loadCode()
-	if err != nil {
-		return err
-	}
-	mutate(&c)
-	return saveCode(path, c)
+	return updateCodeIf(func(c *CodeSettings) bool {
+		mutate(c)
+		return true
+	})
 }
 
-// saveCode overlays only modeled keys so any unknown keys in the file survive.
-func saveCode(path string, c CodeSettings) error {
+// updateCodeIf is updateCode for a mutate that reports whether it changed anything, saving nothing when it did not.
+func updateCodeIf(mutate func(*CodeSettings) bool) error {
+	path, unlock, err := lockCode()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	data, err := foldLegacyCode(path)
+	if err != nil {
+		return err
+	}
+	c, err := decodeCode(data, path)
+	if err != nil {
+		return err
+	}
+	if !mutate(&c) {
+		return nil
+	}
+	return saveCode(path, data, c)
+}
+
+// saveCode overlays only modeled keys on data, code.json's current content, so any unknown keys in the file survive.
+func saveCode(path string, data []byte, c CodeSettings) error {
 	raw := map[string]json.RawMessage{}
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &raw)
-		// A file containing JSON `null` unmarshals the map to nil.
-		if raw == nil {
-			raw = map[string]json.RawMessage{}
-		}
+	_ = json.Unmarshal(data, &raw)
+	// A file containing JSON `null` unmarshals the map to nil.
+	if raw == nil {
+		raw = map[string]json.RawMessage{}
 	}
 
 	modeled, err := json.Marshal(c)
@@ -660,16 +667,20 @@ func saveCode(path string, c CodeSettings) error {
 		}
 	}
 	maps.Copy(raw, modeledMap)
+	// Older pw versions layer a stale shared `code` key under an unmarked code.json and fold it in on their next save.
+	if code, _, _ := sharedPWCodeNow(); code != nil {
+		raw[legacyFoldedKey] = json.RawMessage("true")
+	}
 
-	data, err := json.MarshalIndent(raw, "", "  ")
+	out, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
 		return err
 	}
 
 	// Write-and-rename: subagent spawns read this file mid-session, and a
 	// truncating in-place write would hand them a partial file that parses to
-	// zero settings. writePath created the parent dir.
-	return writeFileAtomic(path, data, privateFileMode(path))
+	// zero settings. lockSettings created the parent dir.
+	return writeFileAtomic(path, out, privateFileMode(path))
 }
 
 func mergePermissions(raw, modeled map[string]json.RawMessage) {
@@ -898,8 +909,14 @@ func (c *CodeSettings) setAllowRules(rules []string) {
 	c.Permissions.Allow = rules
 }
 
-func SaveCodeAllowRules(rules []string) error {
-	return updateCode(func(c *CodeSettings) { c.setAllowRules(rules) })
+// UpdateCodeAllowRules applies mutate to the saved allow rules under the settings lock, saving only a change.
+func UpdateCodeAllowRules(mutate func([]string) []string) error {
+	return updateCodeList(func(c *CodeSettings) *[]string {
+		if c.Permissions == nil {
+			c.Permissions = &PermissionSettings{}
+		}
+		return &c.Permissions.Allow
+	}, mutate)
 }
 
 // SaveCodeIncludeCoAuthoredBy persists whether pw code appends its co-authored-by
@@ -932,12 +949,24 @@ func SaveCodeReduceMotion(enabled bool) error {
 	return updateCode(func(c *CodeSettings) { c.ReduceMotion = &enabled })
 }
 
-// SaveCodeTrustedSkills persists project-skill trust decisions.
-func SaveCodeTrustedSkills(skills []TrustedSkill) error {
-	return updateCode(func(c *CodeSettings) { c.TrustedSkills = skills })
+// UpdateCodeTrustedSkills applies mutate to the saved project-skill trust decisions under the settings lock, saving only a change.
+func UpdateCodeTrustedSkills(mutate func([]TrustedSkill) []TrustedSkill) error {
+	return updateCodeList(func(c *CodeSettings) *[]TrustedSkill { return &c.TrustedSkills }, mutate)
 }
 
-// SaveCodeDisabledSkills persists explicit per-skill opt-outs.
-func SaveCodeDisabledSkills(skills []DisabledSkill) error {
-	return updateCode(func(c *CodeSettings) { c.DisabledSkills = skills })
+// UpdateCodeDisabledSkills applies mutate to the saved per-skill opt-outs under the settings lock, saving only a change.
+func UpdateCodeDisabledSkills(mutate func([]DisabledSkill) []DisabledSkill) error {
+	return updateCodeList(func(c *CodeSettings) *[]DisabledSkill { return &c.DisabledSkills }, mutate)
+}
+
+func updateCodeList[T comparable](list func(*CodeSettings) *[]T, mutate func([]T) []T) error {
+	return updateCodeIf(func(c *CodeSettings) bool {
+		saved := list(c)
+		updated := mutate(slices.Clone(*saved))
+		if slices.Equal(*saved, updated) {
+			return false
+		}
+		*saved = updated
+		return true
+	})
 }

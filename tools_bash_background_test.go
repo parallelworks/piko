@@ -516,3 +516,39 @@ func TestAClosedRegistryReportsNoChange(t *testing.T) {
 		t.Errorf("a closed registry reported %d changes", n)
 	}
 }
+
+// A registry that closes after a foreground command is counted but before it launches never starts it.
+func TestARegistryClosingBeforeLaunchRunsNoForegroundCommand(t *testing.T) {
+	reg := newShellTaskRegistry(nil, nil, nil)
+	closed := make(chan struct{})
+	reg.entered = func(*shellTask) {
+		go func() {
+			reg.KillAllAndWait(t.Context())
+			close(closed)
+		}()
+		testwait.Within(t, 10*time.Second, "the registry to close", reg.isClosed)
+	}
+	task := reg.newTask("sleep 30", "")
+	_, cause, err := reg.foreground(t.Context(), task, t.TempDir(), "bash", nil, foregroundHooks{})
+	if !errors.Is(err, errShellsClosed) || cause != notMoved {
+		t.Errorf("foreground = %v, %v; want %v", cause, err, errShellsClosed)
+	}
+	if task.cmd != nil {
+		t.Error("a closed registry launched a foreground command")
+	}
+	<-closed
+}
+
+// A second close after one that gave up on a command returns at once instead of waiting again.
+func TestASecondKillAllAndWaitDoesNotWaitAgain(t *testing.T) {
+	reg := newShellTaskRegistry(nil, nil, nil)
+	reg.exitWait = 200 * time.Millisecond
+	reg.foregrounds[reg.newTask("stuck", "")] = make(chan struct{})
+
+	reg.KillAllAndWait(t.Context())
+	start := time.Now()
+	reg.KillAllAndWait(t.Context())
+	if waited := time.Since(start); waited >= reg.exitWait {
+		t.Errorf("the second KillAllAndWait waited %v", waited)
+	}
+}

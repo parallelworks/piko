@@ -116,9 +116,10 @@ func RemoveMCPServerAt(path, name string) (removed bool, err error) {
 	return removed, err
 }
 
-func updateAllowRulesAt(workspace, path string, mutate func(rules []string) []string) error {
+func updateAllowRulesAt(workspace, path string, mutate func(rules []string) []string) (written bool, err error) {
 	read := func(p string) ([]byte, error) { return ReadWorkspaceSettingsFile(workspace, p) }
-	return updateRawSettings(path, read, func(raw map[string]json.RawMessage) (bool, error) {
+	changed := false
+	err = updateRawSettings(path, read, func(raw map[string]json.RawMessage) (bool, error) {
 		var perms map[string]json.RawMessage
 		var rules []string
 		if err := rawKey(path, raw, "permissions", &perms); err != nil {
@@ -131,6 +132,7 @@ func updateAllowRulesAt(workspace, path string, mutate func(rules []string) []st
 		if slices.Equal(rules, updated) {
 			return false, nil
 		}
+		changed = true
 		if perms == nil {
 			perms = map[string]json.RawMessage{}
 		}
@@ -145,6 +147,7 @@ func updateAllowRulesAt(workspace, path string, mutate func(rules []string) []st
 		}
 		return true, setRawKey(raw, "permissions", perms)
 	})
+	return changed && err == nil, err
 }
 
 func rawKey(path string, raw map[string]json.RawMessage, key string, v any) error {
@@ -247,20 +250,20 @@ func resolveWithinWorkspace(workspace, path string) (string, error) {
 }
 
 // Trust carries forward only when the user had approved the workspace or nothing was there to approve.
-func SaveWorkspaceAllowRules(workspace, name string, mutate func(rules []string) []string) error {
+func SaveWorkspaceAllowRules(workspace, name string, mutate func(rules []string) []string) (written bool, err error) {
 	path, err := ProjectSettingsWritePath(workspace, name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	files := WorkspaceSettingsPaths(workspace)
 	trusted := len(files) == 0 || LoadCode().WorkspaceSettingsTrust[workspaceSettingsDigest(workspace, files)]
-	if err := updateAllowRulesAt(workspace, path, mutate); err != nil {
-		return err
+	if written, err = updateAllowRulesAt(workspace, path, mutate); err != nil {
+		return written, err
 	}
 	if trusted {
-		return SaveWorkspaceSettingsTrust(workspace, true)
+		return written, SaveWorkspaceSettingsTrust(workspace, true)
 	}
-	return nil
+	return written, nil
 }
 
 // WorkspaceSettingsPaths returns the workspace-authored files that configure

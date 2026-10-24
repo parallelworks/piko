@@ -104,30 +104,15 @@ func TestCheckpointPrunesUnreferencedBlobs(t *testing.T) {
 	}
 }
 
-// A store whose directory exists is left alone, and one deleted under it is made again.
-func TestCheckpointDirIsEnsuredOnlyWhenMissing(t *testing.T) {
+// A store whose directory was deleted under it makes it again, owner-only.
+func TestCheckpointDirIsMadeAgainOnceDeleted(t *testing.T) {
 	setTestHome(t)
 	store := newCheckpointStore(NewSessionId(), t.TempDir())
 	dir, err := store.dir()
 	if err != nil {
 		t.Fatal(err)
 	}
-	session := filepath.Dir(dir)
-	if err := os.Chmod(session, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.dir(); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o750 {
-		t.Errorf("an existing store dir was re-chmodded to %v", info.Mode().Perm())
-	}
-
-	if err := os.RemoveAll(session); err != nil {
+	if err := os.RemoveAll(filepath.Dir(dir)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.dir(); err != nil {
@@ -135,5 +120,25 @@ func TestCheckpointDirIsEnsuredOnlyWhenMissing(t *testing.T) {
 	}
 	if info, err := os.Stat(filepath.Join(dir, "blobs")); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
 		t.Errorf("a deleted store dir was not made again owner-only: %v", err)
+	}
+}
+
+// A store whose directory was loosened is tightened back to owner-only.
+func TestCheckpointDirIsTightenedOnceLoosened(t *testing.T) {
+	setTestHome(t)
+	store := newCheckpointStore(NewSessionId(), t.TempDir())
+	dir, err := store.dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobs := filepath.Join(dir, "blobs")
+	if err := os.Chmod(blobs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.dir(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(blobs); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("a loosened store dir was left loose: %v", err)
 	}
 }

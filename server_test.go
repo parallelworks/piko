@@ -1913,7 +1913,7 @@ func TestMessageAdoptsWorkspacelessSessionWithSuppliedWorkspace(t *testing.T) {
 // remote ceiling, not of the build.
 func TestRemoteDriveWithholdsSavedAllowlist(t *testing.T) {
 	s, _ := newTestServer(t)
-	noSaveErr(t, settings.SaveCodeAllowRules([]string{"Bash(git push:*)"}))
+	noSaveErr(t, settings.UpdateCodeAllowRules(func([]string) []string { return []string{"Bash(git push:*)"} }))
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
 		t.Fatal(err)

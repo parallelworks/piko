@@ -264,16 +264,16 @@ func SaveLastReduceMotion(enabled bool) error {
 func updateSavedAllowRules(ctx context.Context, workspace string, source permissions.RuleSource, mutate func(rules []string) []string) error {
 	switch source {
 	case permissions.SourceUser:
-		saved := settings.LoadCode().AllowRules()
-		if updated := mutate(slices.Clone(saved)); !slices.Equal(saved, updated) {
-			return settings.SaveCodeAllowRules(updated)
-		}
+		return settings.UpdateCodeAllowRules(mutate)
 	case permissions.SourceProject:
-		return settings.SaveWorkspaceAllowRules(workspace, "settings.json", mutate)
+		_, err := settings.SaveWorkspaceAllowRules(workspace, "settings.json", mutate)
+		return err
 	case permissions.SourceLocal:
 		// Ignored even on an error: one from carrying the workspace's trust forward comes after the file was written.
-		err := settings.SaveWorkspaceAllowRules(workspace, "settings.local.json", mutate)
-		settings.IgnoreLocalSettings(ctx, workspace)
+		written, err := settings.SaveWorkspaceAllowRules(workspace, "settings.local.json", mutate)
+		if written {
+			settings.IgnoreLocalSettings(ctx, workspace)
+		}
 		return err
 	}
 	return nil
@@ -307,22 +307,22 @@ func AddSavedTrustedSkill(dir, hash string) error {
 		return nil
 	}
 	dir = canonicalSkillDir(dir)
-	saved := slices.DeleteFunc(slices.Clone(settings.LoadCode().TrustedSkills), func(s settings.TrustedSkill) bool {
-		return canonicalSkillDir(s.Directory) == dir
+	return settings.UpdateCodeTrustedSkills(func(saved []settings.TrustedSkill) []settings.TrustedSkill {
+		return append(withoutTrustedSkillDir(saved, dir), settings.TrustedSkill{Directory: dir, SHA256: hash})
 	})
-	return settings.SaveCodeTrustedSkills(append(saved, settings.TrustedSkill{Directory: dir, SHA256: hash}))
 }
 
 func RemoveSavedTrustedSkillDir(dir string) error {
 	dir = canonicalSkillDir(dir)
-	saved := settings.LoadCode().TrustedSkills
-	filtered := slices.DeleteFunc(slices.Clone(saved), func(s settings.TrustedSkill) bool {
+	return settings.UpdateCodeTrustedSkills(func(saved []settings.TrustedSkill) []settings.TrustedSkill {
+		return withoutTrustedSkillDir(saved, dir)
+	})
+}
+
+func withoutTrustedSkillDir(saved []settings.TrustedSkill, dir string) []settings.TrustedSkill {
+	return slices.DeleteFunc(saved, func(s settings.TrustedSkill) bool {
 		return canonicalSkillDir(s.Directory) == dir
 	})
-	if len(filtered) != len(saved) {
-		return settings.SaveCodeTrustedSkills(filtered)
-	}
-	return nil
 }
 
 func applySavedDisabledSkills(skills map[string]Skill) {
@@ -339,26 +339,28 @@ func applySavedDisabledSkills(skills map[string]Skill) {
 
 func setSavedSkillDisabled(skill Skill, disabled bool) error {
 	dir := skill.resourceDir()
-	saved := slices.DeleteFunc(slices.Clone(settings.LoadCode().DisabledSkills), func(entry settings.DisabledSkill) bool {
-		return entry.Name == skill.Name &&
-			entry.Source == string(skill.Source) &&
-			canonicalSkillDir(entry.Directory) == dir
-	})
-	if disabled {
-		saved = append(saved, settings.DisabledSkill{
-			Name: skill.Name, Source: string(skill.Source), Directory: dir,
+	return settings.UpdateCodeDisabledSkills(func(saved []settings.DisabledSkill) []settings.DisabledSkill {
+		saved = slices.DeleteFunc(saved, func(entry settings.DisabledSkill) bool {
+			return entry.Name == skill.Name &&
+				entry.Source == string(skill.Source) &&
+				canonicalSkillDir(entry.Directory) == dir
 		})
-	}
-	slices.SortFunc(saved, func(a, b settings.DisabledSkill) int {
-		if n := strings.Compare(a.Source, b.Source); n != 0 {
-			return n
+		if disabled {
+			saved = append(saved, settings.DisabledSkill{
+				Name: skill.Name, Source: string(skill.Source), Directory: dir,
+			})
 		}
-		if n := strings.Compare(a.Name, b.Name); n != 0 {
-			return n
-		}
-		return strings.Compare(a.Directory, b.Directory)
+		slices.SortFunc(saved, func(a, b settings.DisabledSkill) int {
+			if n := strings.Compare(a.Source, b.Source); n != 0 {
+				return n
+			}
+			if n := strings.Compare(a.Name, b.Name); n != 0 {
+				return n
+			}
+			return strings.Compare(a.Directory, b.Directory)
+		})
+		return saved
 	})
-	return settings.SaveCodeDisabledSkills(saved)
 }
 
 // The user's own file: symlinked dotfiles are fine and no digest covers it.

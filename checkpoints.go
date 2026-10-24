@@ -66,8 +66,8 @@ func (s *checkpointStore) dir() (string, error) {
 		return "", err
 	}
 	blobs := filepath.Join(path, "blobs")
-	// Every Write and Edit lands here, and EnsureDir chmods the whole chain, which is slow on a network home.
-	if info, err := os.Stat(blobs); err == nil && info.IsDir() {
+	// Every Write and Edit lands here, so one stat stands in for walking the tree while the store is intact.
+	if paths.Ensured(blobs) {
 		return path, nil
 	}
 	if err := paths.EnsureDir(blobs); err != nil {
