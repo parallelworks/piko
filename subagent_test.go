@@ -816,7 +816,7 @@ func TestSubagentModelResolutionOrder(t *testing.T) {
 	}
 
 	// Default set: an untyped child takes it over the session's.
-	SaveLastSubagentModel("default/model")
+	noSaveErr(t, SaveLastSubagentModel("default/model"))
 	parent = newParent()
 	if _, _, err := parent.runSubagent(t.Context(), SubagentRequest{ID: "task-2", Description: "d", Prompt: "p"}); err != nil {
 		t.Fatal(err)

@@ -149,7 +149,7 @@ func TestBashWorkdirBackground(t *testing.T) {
 	}
 	exited := make(chan *shellTask, 1)
 	reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
-	t.Cleanup(reg.KillAll)
+	t.Cleanup(func() { reg.KillAllAndWait(t.Context()) })
 	tool := &BashTool{workspace: workspace, engine: permissions.NewEngine(permissions.ModeBypass, nil), shells: reg}
 	for _, workdir := range []string{"sub", ""} {
 		out := executeBash(t, tool, bashArgs{Command: "pwd -P", Workdir: workdir, RunInBackground: new(true)})

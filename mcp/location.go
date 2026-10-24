@@ -28,7 +28,7 @@ type location struct {
 // locations returns every config file in load-precedence order (lowest first;
 // the last nonempty mcpServers map wins at load time).
 func locations(workspace string) ([]location, error) {
-	global, err := settings.FilePath()
+	global, err := settings.ReadSource()
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +65,11 @@ func scopePath(scope, workspace string) (string, error) {
 func loadAll(locs []location) []map[string]settings.MCPServerConfig {
 	out := make([]map[string]settings.MCPServerConfig, len(locs))
 	for i, loc := range locs {
+		if loc.Scope == scopeUser {
+			// Read like the session reads it, so settings not yet moved into code.json still list.
+			out[i] = settings.LoadCode().MCPServers
+			continue
+		}
 		servers, err := settings.LoadMCPServersFrom(loc.Path)
 		if err != nil {
 			continue

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -83,7 +84,7 @@ func TestLoadingSettingsCreatesNoDirectory(t *testing.T) {
 	if entries, _ := os.ReadDir(home); len(entries) != 0 {
 		t.Errorf("loading settings created %s", entries[0].Name())
 	}
-	SaveCodeModel("o:p/m")
+	noSaveErr(t, SaveCodeModel("o:p/m"))
 	if got := LoadCode().Model; got != "o:p/m" {
 		t.Errorf("model after a save into a missing directory = %q, want o:p/m", got)
 	}
@@ -124,9 +125,13 @@ func TestMigratesLegacyCodeKey(t *testing.T) {
 
 	got := LoadCode()
 	if got.Model != "claude-opus-4-8" || got.PermissionMode != "accept-edits" {
-		t.Fatalf("legacy code settings not migrated: %+v", got)
+		t.Fatalf("legacy code settings not read: %+v", got)
 	}
+	noSaveErr(t, SaveCodeAllocation("alloc-1"))
 
+	if got := LoadCode(); got.Model != "claude-opus-4-8" || got.Allocation != "alloc-1" {
+		t.Fatalf("settings after the first save = %+v, want the legacy ones and the save", got)
+	}
 	if _, err := os.Stat(filepath.Join(home, ".config", "pw", "code.json")); err != nil {
 		t.Fatalf("pw code settings not created on migration: %v", err)
 	}
@@ -148,6 +153,47 @@ func TestMigratesLegacyCodeKey(t *testing.T) {
 	}
 }
 
+// Reading leaves legacy settings where they are and creates nothing; only a save moves them.
+func TestReadingLegacySettingsWritesNothing(t *testing.T) {
+	cases := map[string]string{
+		"pre-XDG pw file": filepath.Join("pw", settingsFileName),
+		"agents dir":      filepath.Join(".config", agentsDirName, settingsFileName),
+	}
+	for name, rel := range cases {
+		t.Run(name, func(t *testing.T) {
+			home := xdgHome(t)
+			legacy := filepath.Join(home, rel)
+			contents := map[string]any{"allocation": "legacy-alloc"}
+			if filepath.Base(filepath.Dir(rel)) == "pw" {
+				contents = map[string]any{"code": contents}
+			}
+			writeJSON(t, legacy, contents)
+			before, err := os.ReadFile(legacy)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := LoadCode().Allocation; got != "legacy-alloc" {
+				t.Fatalf("allocation = %q, want the legacy one", got)
+			}
+			if _, err := ReadPath(); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(home, ".config", "pw")); !os.IsNotExist(err) {
+				t.Errorf("reading legacy settings created ~/.config/pw (stat: %v)", err)
+			}
+			if after, _ := os.ReadFile(legacy); string(after) != string(before) {
+				t.Errorf("reading rewrote the legacy file: %s", after)
+			}
+
+			noSaveErr(t, SaveCodeModel("o:p/m"))
+			if got := LoadCode(); got.Allocation != "legacy-alloc" || got.Model != "o:p/m" {
+				t.Errorf("settings after the first save = %+v, want the legacy allocation and the saved model", got)
+			}
+		})
+	}
+}
+
 func TestLoadFromXDG(t *testing.T) {
 	home := xdgHome(t)
 	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"),
@@ -163,7 +209,7 @@ func TestSaveWritesXDGAndPreservesUnmodeled(t *testing.T) {
 	path := filepath.Join(home, ".config", "pw", "code.json")
 	writeJSON(t, path, map[string]any{"future": 1})
 
-	SaveCodeModel("claude-sonnet-4-6")
+	noSaveErr(t, SaveCodeModel("claude-sonnet-4-6"))
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -191,7 +237,7 @@ func TestSaveCodeModelAtNullFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	SaveCodeModel("claude-sonnet-4-6")
+	noSaveErr(t, SaveCodeModel("claude-sonnet-4-6"))
 
 	if got := LoadCode(); got.Model != "claude-sonnet-4-6" {
 		t.Fatalf("model not saved over a null settings file: %+v", got)
@@ -208,7 +254,7 @@ func TestSaveCodePreservesFileMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	SaveCodeAllocation("alloc-1")
+	noSaveErr(t, SaveCodeAllocation("alloc-1"))
 
 	info, err := os.Stat(path)
 	if err != nil {
@@ -228,8 +274,8 @@ func TestConcurrentSavesLeaveValidSettings(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range 8 {
 		wg.Go(func() {
-			SaveCodeModel(fmt.Sprintf("model-%d", i))
-			SaveCodeSubagentDepth(i + 1)
+			noSaveErr(t, SaveCodeModel(fmt.Sprintf("model-%d", i)))
+			noSaveErr(t, SaveCodeSubagentDepth(i+1))
 		})
 	}
 	wg.Wait()
@@ -243,7 +289,8 @@ func TestConcurrentSavesLeaveValidSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if e.Name() != "code.json" {
+		// The lock file stays: removing it would let a waiter and a fresh acquirer each hold "the" lock.
+		if e.Name() != "code.json" && e.Name() != "code.json.lock" {
 			t.Errorf("temp file left behind: %s", e.Name())
 		}
 	}
@@ -291,17 +338,17 @@ func TestCodeSettingsToggleDefaults(t *testing.T) {
 func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	xdgHome(t)
 
-	SaveCodeDisableSubagents(true)
-	SaveCodeSubagentModel("me:openai/gpt-5.2")
-	SaveCodeSubagentConcurrency(4)
-	SaveCodeSubagentDepth(3)
-	SaveCodeSessionRetentionDays(7)
-	SaveCodeAutoCompactWindow(200_000)
-	SaveCodeMouseClicks(true)
-	SaveCodeReduceMotion(true)
-	SaveCodeRecap(false)
-	SaveCodeAllowRules([]string{"ReadFile", "GrepSearch"})
-	SaveCodeDisabledSkills([]DisabledSkill{{Name: "deploy", Source: "project", Directory: "/repo/.agents/skills/deploy"}})
+	noSaveErr(t, SaveCodeDisableSubagents(true))
+	noSaveErr(t, SaveCodeSubagentModel("me:openai/gpt-5.2"))
+	noSaveErr(t, SaveCodeSubagentConcurrency(4))
+	noSaveErr(t, SaveCodeSubagentDepth(3))
+	noSaveErr(t, SaveCodeSessionRetentionDays(7))
+	noSaveErr(t, SaveCodeAutoCompactWindow(200_000))
+	noSaveErr(t, SaveCodeMouseClicks(true))
+	noSaveErr(t, SaveCodeReduceMotion(true))
+	noSaveErr(t, SaveCodeRecap(false))
+	noSaveErr(t, SaveCodeAllowRules([]string{"ReadFile", "GrepSearch"}))
+	noSaveErr(t, SaveCodeDisabledSkills([]DisabledSkill{{Name: "deploy", Source: "project", Directory: "/repo/.agents/skills/deploy"}}))
 
 	got := LoadCode()
 	if !got.SubagentsDisabled() || !got.MouseClicksEnabled() || !got.ReduceMotionEnabled() || got.RecapEnabled() {
@@ -321,12 +368,12 @@ func TestSaveCodeSettersRoundTrip(t *testing.T) {
 	}
 
 	// Clearing the last rule must drop the key, not leave the old list behind.
-	SaveCodeAllowRules(nil)
+	noSaveErr(t, SaveCodeAllowRules(nil))
 	if rules := LoadCode().AllowRules(); len(rules) != 0 {
 		t.Errorf("cleared allow list lingered: %v", rules)
 	}
 
-	SaveCodeDisableSubagents(false)
+	noSaveErr(t, SaveCodeDisableSubagents(false))
 	if LoadCode().SubagentsDisabled() {
 		t.Error("re-enabling subagents did not persist")
 	}
@@ -369,18 +416,18 @@ func TestLoadCodeFoldsLegacyAllowedTools(t *testing.T) {
 	}
 
 	deny := []string{"Bash(rm:*)"}
-	SaveCodeAllowRules([]string{"ReadFile"})
+	noSaveErr(t, SaveCodeAllowRules([]string{"ReadFile"}))
 	if perms := permissionsBlock(); !slices.Equal(perms["allow"], []string{"ReadFile"}) || !slices.Equal(perms["deny"], deny) {
 		t.Errorf("save must write allow and keep deny: %v", perms)
 	}
 
-	SaveCodeAllowRules(nil)
+	noSaveErr(t, SaveCodeAllowRules(nil))
 	if perms := permissionsBlock(); perms["allow"] != nil || !slices.Equal(perms["deny"], deny) {
 		t.Errorf("clearing allow must leave deny alone: %v", perms)
 	}
 
 	write(`{"permissions":{"allow":["ReadFile"]}}`)
-	SaveCodeAllowRules(nil)
+	noSaveErr(t, SaveCodeAllowRules(nil))
 	if perms := permissionsBlock(); perms != nil {
 		t.Errorf("an emptied permissions block must be dropped: %v", perms)
 	}
@@ -486,6 +533,10 @@ func TestMigrateFromSharedPWSettings(t *testing.T) {
 	})
 
 	if got := LoadCode(); got.Allocation != "legacy-alloc" {
+		t.Fatalf("legacy code key not read: %+v", got)
+	}
+	noSaveErr(t, SaveCodeModel("o:p/m"))
+	if got := LoadCode(); got.Allocation != "legacy-alloc" || got.Model != "o:p/m" {
 		t.Fatalf("legacy code key not migrated: %+v", got)
 	}
 	data, err := os.ReadFile(shared)
@@ -501,5 +552,280 @@ func TestMigrateFromSharedPWSettings(t *testing.T) {
 	}
 	if raw["context"] != "keep-me" {
 		t.Error("migration must not disturb other pw settings")
+	}
+}
+
+// A code.json made by hand before any save lies over the shared file's settings instead of hiding them; reading writes nothing, and the next save folds them in.
+func TestHandMadeCodeJSONLiesOverUnmigratedSettings(t *testing.T) {
+	home := xdgHome(t)
+	shared := filepath.Join(home, ".config", "pw", settingsFileName)
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	writeJSON(t, shared, map[string]any{
+		"code":  map[string]any{"model": "legacy-model", "allocation": "legacy-alloc", "mcpServers": map[string]any{"s": map[string]any{"command": "x"}}},
+		"other": true,
+	})
+	writeJSON(t, codePath, map[string]any{"model": "hand-model"})
+	sharedBefore, _ := os.ReadFile(shared)
+	codeBefore, _ := os.ReadFile(codePath)
+
+	got := LoadCode()
+	if got.Model != "hand-model" || got.Allocation != "legacy-alloc" || got.MCPServers["s"].Command != "x" {
+		t.Fatalf("settings = %+v, want code.json's model over the shared file's allocation and servers", got)
+	}
+	if after, _ := os.ReadFile(shared); string(after) != string(sharedBefore) {
+		t.Errorf("reading rewrote the shared file: %s", after)
+	}
+	if after, _ := os.ReadFile(codePath); string(after) != string(codeBefore) {
+		t.Errorf("reading rewrote code.json: %s", after)
+	}
+
+	noSaveErr(t, SaveCodeEffort("high"))
+	got = LoadCode()
+	if got.Model != "hand-model" || got.Allocation != "legacy-alloc" || got.MCPServers["s"].Command != "x" || got.Effort != "high" {
+		t.Fatalf("settings after a save = %+v, want the merged ones and the save", got)
+	}
+	var raw map[string]json.RawMessage
+	data, _ := os.ReadFile(shared)
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, still := raw["code"]; still {
+		t.Error("the save left the code key in the shared file")
+	}
+	if _, kept := raw["other"]; !kept {
+		t.Error("the save dropped the shared file's other keys")
+	}
+	data, _ = os.ReadFile(codePath)
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["mcpServers"]; !ok {
+		t.Errorf("code.json after the save = %s, want the shared file's servers", data)
+	}
+}
+
+// A hand-made code.json that has its own servers still keeps the shared file's other servers, before a save and after it strips the key.
+func TestHandMadeCodeJSONKeepsTheSharedFilesOtherServers(t *testing.T) {
+	home := xdgHome(t)
+	shared := filepath.Join(home, ".config", "pw", settingsFileName)
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	writeJSON(t, shared, map[string]any{"code": map[string]any{
+		"mcpServers":  map[string]any{"legacy": map[string]any{"command": "x"}, "both": map[string]any{"command": "old"}},
+		"permissions": map[string]any{"allow": []string{"Bash(ls)"}, "deny": []string{"Bash(rm)"}},
+	}})
+	writeJSON(t, codePath, map[string]any{
+		"mcpServers":  map[string]any{"hand": map[string]any{"url": "https://hand"}, "both": map[string]any{"url": "https://new"}},
+		"permissions": map[string]any{"allow": []string{"Read"}},
+	})
+
+	check := func(when string) {
+		t.Helper()
+		got := LoadCode()
+		if got.MCPServers["legacy"].Command != "x" || got.MCPServers["hand"].URL != "https://hand" {
+			t.Errorf("%s: servers = %+v, want both files' servers", when, got.MCPServers)
+		}
+		if both := got.MCPServers["both"]; both.URL != "https://new" || both.Command != "" {
+			t.Errorf("%s: a server in both files = %+v, want code.json's whole entry", when, both)
+		}
+		if got.Permissions == nil || !slices.Equal(got.Permissions.Allow, []string{"Read"}) || !rawListSet(got.Permissions.Deny) {
+			t.Errorf("%s: permissions = %+v, want code.json's allow and the shared file's deny", when, got.Permissions)
+		}
+	}
+	check("before a save")
+	noSaveErr(t, SaveCodeEffort("high"))
+	check("after a save")
+	var raw map[string]json.RawMessage
+	if data, _ := os.ReadFile(shared); json.Unmarshal(data, &raw) != nil || raw["code"] != nil {
+		t.Errorf("the save left the code key in the shared file: %s", data)
+	}
+}
+
+// A user coming from the agents dir, with a code key still in the shared file, keeps the same settings across the first save, which strips that key.
+func TestAgentsDirUserKeepsTheirSettingsAcrossTheFirstSave(t *testing.T) {
+	home := xdgHome(t)
+	agents := filepath.Join(home, ".config", agentsDirName, settingsFileName)
+	shared := filepath.Join(home, ".config", "pw", settingsFileName)
+	writeJSON(t, agents, map[string]any{"model": "agents-model", "allocation": "agents-alloc"})
+	writeJSON(t, shared, map[string]any{"code": map[string]any{"model": "shared-model", "effort": "low"}, "other": true})
+
+	before := LoadCode()
+	if before.Model != "agents-model" || before.Allocation != "agents-alloc" || before.Effort != "low" {
+		t.Fatalf("settings before a save = %+v, want the agents dir's over the shared file's", before)
+	}
+	noSaveErr(t, SaveCodeReduceMotion(true))
+	after := LoadCode()
+	if after.Model != before.Model || after.Allocation != before.Allocation || after.Effort != before.Effort || !after.ReduceMotionEnabled() {
+		t.Fatalf("settings after the first save = %+v, want %+v and the save", after, before)
+	}
+	var raw map[string]json.RawMessage
+	if data, _ := os.ReadFile(shared); json.Unmarshal(data, &raw) != nil || raw["code"] != nil || raw["other"] == nil {
+		t.Errorf("the shared file after the first save = %s, want only its other keys", data)
+	}
+	if _, err := os.Stat(agents); err != nil {
+		t.Errorf("the agents dir's file must stay for the other tools that share it: %v", err)
+	}
+}
+
+// A shared file pw cannot write keeps its code key after the fold, and code.json's mark makes readers ignore it: saves go through and a cleared key stays cleared.
+func TestUnwritableSharedSettingsStillFoldAndStayFolded(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the read-only directory this test relies on")
+	}
+	home := xdgHome(t)
+	legacyDir := filepath.Join(home, "pw")
+	legacy := filepath.Join(legacyDir, settingsFileName)
+	writeJSON(t, legacy, map[string]any{"code": map[string]any{"model": "legacy-model", "allocation": "legacy-alloc"}})
+	if err := os.Chmod(legacyDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(legacyDir, 0o700) })
+
+	if got := LoadCode(); got.Allocation != "legacy-alloc" {
+		t.Fatalf("allocation = %q, want the pre-XDG one, found where a writer looks too", got.Allocation)
+	}
+	if err := SaveCodeModel("new-model"); err != nil {
+		t.Fatalf("a save with the shared file read-only = %v, want it to go through", err)
+	}
+	if got := LoadCode(); got.Model != "new-model" || got.Allocation != "legacy-alloc" {
+		t.Fatalf("settings after the save = %+v, want the save over the folded allocation", got)
+	}
+	if code, _, from := sharedPWCodeNow(); code == nil || from != legacy {
+		t.Fatalf("the read-only shared file lost its code key (%s), so this test proves nothing", from)
+	}
+	if err := SaveCodeAllocation(""); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadCode(); got.Allocation != "" {
+		t.Errorf("a cleared allocation came back from the shared file: %q", got.Allocation)
+	}
+}
+
+// A code.json that does not parse is refused rather than saved over, and an empty one reads as no settings.
+func TestSavesRefuseACodeFileThatDoesNotParse(t *testing.T) {
+	home := xdgHome(t)
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName), map[string]any{"code": map[string]any{"allocation": "legacy-alloc"}})
+	writeText(t, codePath, "{not json")
+
+	err := SaveCodeModel("o:p/m")
+	if err == nil || !strings.Contains(err.Error(), codePath) {
+		t.Errorf("a save over a code.json that does not parse = %v, want an error naming it", err)
+	}
+	if data, _ := os.ReadFile(codePath); string(data) != "{not json" {
+		t.Errorf("the refused save rewrote code.json: %s", data)
+	}
+
+	writeText(t, codePath, "")
+	if err := SaveCodeModel("o:p/m"); err != nil {
+		t.Fatalf("a save over an empty code.json = %v, want it treated as no settings", err)
+	}
+	if got := LoadCode(); got.Model != "o:p/m" || got.Allocation != "legacy-alloc" {
+		t.Errorf("settings after a save over an empty code.json = %+v, want the save and the folded allocation", got)
+	}
+}
+
+// JSON that parses but holds a mistyped setting reads as no settings, so a save over it would erase every other one.
+func TestSavesRefuseCodeSettingsOfTheWrongType(t *testing.T) {
+	home := xdgHome(t)
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	const mistyped = `{"model":"keep-me","subagentDepth":"3","permissions":{"allow":["ReadFile"]}}`
+	writeText(t, codePath, mistyped)
+
+	err := SaveCodeEffort("high")
+	if err == nil || !strings.Contains(err.Error(), codePath) {
+		t.Errorf("a save over mistyped settings = %v, want an error naming %s", err, codePath)
+	}
+	if data, _ := os.ReadFile(codePath); string(data) != mistyped {
+		t.Errorf("the refused save rewrote code.json: %s", data)
+	}
+}
+
+// A shared file whose code key is not an object has nothing to fold and must not block saves.
+func TestSharedCodeKeyThatIsNotAnObjectIsIgnored(t *testing.T) {
+	home := xdgHome(t)
+	writeText(t, filepath.Join(home, ".config", "pw", settingsFileName), `{"code":"x","other":1}`)
+
+	if err := SaveCodeEffort("high"); err != nil {
+		t.Fatalf("a save beside a shared code key that is not an object = %v", err)
+	}
+	if got := LoadCode().Effort; got != "high" {
+		t.Errorf("effort = %q, want high", got)
+	}
+}
+
+// Every writer of code.json or the shared pw settings file waits for the settings lock, whichever process holds it.
+func TestSettingsWritersWaitForTheSettingsLock(t *testing.T) {
+	xdgHome(t)
+	unlock, err := lockSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	codePath, err := ReadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := make(chan string, 4)
+	go func() { noSaveErr(t, SaveCodeModel("o:p/m")); saved <- "code save" }()
+	go func() {
+		if err := UpsertMCPServerAt(codePath, "srv", MCPServerConfig{Command: "srv"}); err != nil {
+			t.Error(err)
+		}
+		saved <- "MCP server add"
+	}()
+	go func() {
+		if _, err := TrustRepo("o/r", []string{"V"}, nil); err != nil {
+			t.Error(err)
+		}
+		saved <- "workflow trust"
+	}()
+	go func() {
+		if _, err := FilePath(); err != nil {
+			t.Error(err)
+		}
+		saved <- "migration"
+	}()
+	select {
+	case who := <-saved:
+		t.Fatalf("the %s finished while another holder had the settings lock", who)
+	case <-time.After(300 * time.Millisecond):
+	}
+	unlock()
+	for range 4 {
+		select {
+		case <-saved:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a writer never got the lock")
+		}
+	}
+	if got := LoadCode(); got.Model != "o:p/m" || got.MCPServers["srv"].Command != "srv" {
+		t.Errorf("the code save and the MCP server add did not both land: %+v", got)
+	}
+	if _, ok := TrustedRepo("o/r"); !ok {
+		t.Error("the workflow trust did not land")
+	}
+}
+
+// A fold that lands between ReadCode's two reads loses nothing: the shared file is read first, and the fold writes code.json before stripping it.
+func TestAFoldBetweenReadCodesReadsLosesNothing(t *testing.T) {
+	home := xdgHome(t)
+	writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName), map[string]any{"code": map[string]any{"allocation": "legacy-alloc"}})
+	writeJSON(t, filepath.Join(home, ".config", "pw", codeSettingsFileName), map[string]any{"model": "hand-model"})
+	betweenCodeReads = func() {
+		betweenCodeReads = nil
+		if _, err := FilePath(); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { betweenCodeReads = nil })
+
+	if got := LoadCode(); got.Allocation != "legacy-alloc" || got.Model != "hand-model" {
+		t.Errorf("settings read across a fold = %+v, want code.json's and the folded allocation", got)
+	}
+}
+
+func noSaveErr(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Error(err)
 	}
 }

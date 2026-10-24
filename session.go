@@ -265,35 +265,38 @@ type SessionSummary struct {
 	View SessionView `json:"-"`
 }
 
-// SessionDir returns the sessions directory.
+// SessionDir returns the sessions directory, creating it for a writer.
 func SessionDir() (string, error) {
-	base, err := paths.StateDir()
+	dir, err := sessionDirPath()
 	if err != nil {
 		return "", fmt.Errorf("get state dir: %w", err)
 	}
-	dir := filepath.Join(base, "code-sessions")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := paths.EnsureDir(dir); err != nil {
 		return "", fmt.Errorf("create session dir: %w", err)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return "", fmt.Errorf("restrict session dir: %w", err)
 	}
 	return dir, nil
 }
 
+const sessionDirName = "code-sessions"
+
+// sessionDirPath resolves the sessions directory without creating it, for readers and removals.
+func sessionDirPath() (string, error) {
+	return paths.StatePath(sessionDirName)
+}
+
 func migrateSessionDir(ctx context.Context) {
-	base, err := paths.StateDir()
+	dir, err := sessionDirPath()
 	if err != nil {
 		return
 	}
-	dir := filepath.Join(base, "code-sessions")
 	if home, herr := os.UserHomeDir(); herr == nil {
-		_, _ = paths.MigrateDirContext(ctx, filepath.Join(home, "pw", "code-sessions"), dir)
+		_, _ = paths.MigrateDirContext(ctx, filepath.Join(home, "pw", sessionDirName), dir)
 	}
 }
 
+// sessionFilePath resolves a transcript without creating its directory, which appendJSONL makes on the first write.
 func sessionFilePath(sessionId string) (string, error) {
-	dir, err := SessionDir()
+	dir, err := sessionDirPath()
 	if err != nil {
 		return "", err
 	}
@@ -314,7 +317,7 @@ func ListSubagentSessionIds(parentId string) []string {
 	if parentId == "" {
 		return nil
 	}
-	dir, err := SessionDir()
+	dir, err := sessionDirPath()
 	if err != nil {
 		return nil
 	}
@@ -371,11 +374,7 @@ func NewSessionId() string {
 // everything forever — the default; the sweep is opt-in via /settings. keepId
 // — the session being resumed — is never swept.
 func CleanupOldSessions(retentionDays int, keepId string) {
-	dir, err := SessionDir()
-	if err != nil {
-		return
-	}
-	entries, err := os.ReadDir(dir)
+	dir, entries, err := readSessionDir()
 	if err != nil {
 		return
 	}
@@ -540,7 +539,7 @@ func reclaimOrphanLeases(dir string, entries []os.DirEntry, leases map[string]*S
 // sweepStateDirTemps reclaims writeFileAtomic scratch files in the state dir
 // root (hook-trust records land there), which no session-store sweep visits.
 func sweepStateDirTemps() {
-	dir, err := paths.StateDir()
+	dir, err := paths.StatePath()
 	if err != nil {
 		return
 	}
@@ -1197,10 +1196,7 @@ func summarizeEntries(session *Session, entries []SessionMessage, hasContent boo
 	}, !hasContent && session.Name == "" && session.AutoName == ""
 }
 
-// ListSessionsAndLeases returns the listing and every lease in the store from a
-// single directory scan. The daemon's listing needs both, and SessionDir mkdirs
-// and chmods on each call, so reading them separately doubles the syscall cost
-// of its hottest route on exactly the network homes leases exist for.
+// ListSessionsAndLeases reads the listing and every lease from one scan, halving the syscalls of the daemon's hottest route on network homes.
 func ListSessionsAndLeases() ([]SessionSummary, map[string]*SessionLease, error) {
 	dir, entries, err := readSessionDir()
 	if err != nil {
@@ -1229,11 +1225,14 @@ func ListSessionsAndLeases() ([]SessionSummary, map[string]*SessionLease, error)
 }
 
 func readSessionDir() (string, []os.DirEntry, error) {
-	dir, err := SessionDir()
+	dir, err := sessionDirPath()
 	if err != nil {
 		return "", nil, err
 	}
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return dir, nil, nil
+	}
 	if err != nil {
 		return "", nil, fmt.Errorf("read session dir: %w", err)
 	}

@@ -16,7 +16,7 @@ const maxInputHistory = 500
 // historyFilePath returns the per-workspace history file, keyed by a hash of the workspace path.
 func historyFilePath(workspace string) (string, error) {
 	sum := sha256.Sum256([]byte(workspace))
-	return paths.StateFile("code-history", hex.EncodeToString(sum[:8])+".jsonl")
+	return paths.StatePath("code-history", hex.EncodeToString(sum[:8])+".jsonl")
 }
 
 // LoadInputHistory returns the workspace's prompts oldest-first, capped to the last maxInputHistory.
@@ -56,6 +56,9 @@ func LoadInputHistory(workspace string) []string {
 func AppendInputHistory(workspace, text string) error {
 	path, err := historyFilePath(workspace)
 	if err != nil {
+		return err
+	}
+	if err := paths.EnsureParent(path); err != nil {
 		return err
 	}
 	return appendJSONL(path, text)

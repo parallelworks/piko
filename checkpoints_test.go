@@ -103,3 +103,37 @@ func TestCheckpointPrunesUnreferencedBlobs(t *testing.T) {
 		t.Fatalf("blobs after rewind = %d, %v", len(blobs), err)
 	}
 }
+
+// A store whose directory exists is left alone, and one deleted under it is made again.
+func TestCheckpointDirIsEnsuredOnlyWhenMissing(t *testing.T) {
+	setTestHome(t)
+	store := newCheckpointStore(NewSessionId(), t.TempDir())
+	dir, err := store.dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := filepath.Dir(dir)
+	if err := os.Chmod(session, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.dir(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o750 {
+		t.Errorf("an existing store dir was re-chmodded to %v", info.Mode().Perm())
+	}
+
+	if err := os.RemoveAll(session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.dir(); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(dir, "blobs")); err != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Errorf("a deleted store dir was not made again owner-only: %v", err)
+	}
+}

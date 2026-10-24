@@ -125,14 +125,21 @@ func (s *appServer) registerRemotePolicyRoutes(api huma.API) {
 				return nil, invalid(problems.PermissionModeInvalid, "invalid remote permission ceiling %q", *p.MaxPermissionMode)
 			}
 		}
-		if p.NewSessions != nil {
-			settings.SaveCodeRemoteNewSessions(*p.NewSessions)
+		if p.NewSessions == nil && p.Start == nil && p.MaxPermissionMode == nil {
+			return &remotePolicyOutput{Body: s.refreshRemotePolicy()}, nil
 		}
-		if p.Start != nil {
-			settings.SaveCodeRemoteStart(*p.Start)
-		}
-		if p.MaxPermissionMode != nil {
-			settings.SaveCodeRemoteMaxPermissionMode(*p.MaxPermissionMode)
+		if err := settings.SaveCodeRemoteControl(func(rc *settings.RemoteControlSettings) {
+			if p.NewSessions != nil {
+				rc.NewSessions = p.NewSessions
+			}
+			if p.Start != nil {
+				rc.Start = p.Start
+			}
+			if p.MaxPermissionMode != nil {
+				rc.MaxPermissionMode = *p.MaxPermissionMode
+			}
+		}); err != nil {
+			return nil, err
 		}
 		policy := s.refreshRemotePolicy()
 		s.emitStateAll()

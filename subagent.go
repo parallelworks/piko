@@ -862,6 +862,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 	// registry.
 	child.spawnedBy = a
 	child.uiSend = root.uiSend
+	child.logCtx = root.logCtx
 	child.usage.SetRollup(a.usage)
 	a.shareModelMetadata(child)
 	return child

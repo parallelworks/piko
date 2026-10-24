@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/core/internal/paths"
 )
 
 // Session stores can be shared across hosts (cluster home directories), so a
@@ -104,7 +105,7 @@ func (l *SessionLease) heldBy(h *HeldSessionLease) bool {
 }
 
 func leaseFilePath(sessionId string) (string, error) {
-	dir, err := SessionDir()
+	dir, err := sessionDirPath()
 	if err != nil {
 		return "", err
 	}
@@ -193,6 +194,9 @@ func AcquireSessionLease(sessionId string) (*HeldSessionLease, error) {
 	pid := os.Getpid()
 
 	if err := refuseIfLiveHolder(path, host); err != nil {
+		return nil, err
+	}
+	if err := paths.EnsureParent(path); err != nil {
 		return nil, err
 	}
 

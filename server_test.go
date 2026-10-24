@@ -518,7 +518,7 @@ func TestCreateSessionRemoteCeiling(t *testing.T) {
 		t.Fatalf("explicit remote bypass: err = %v, want errRemoteAboveCeiling", err)
 	}
 
-	settings.SaveCodePermissionMode("bypass-permissions")
+	noSaveErr(t, settings.SaveCodePermissionMode("bypass-permissions"))
 	inherited, err := s.createSession(NewSessionId(), req, false, true)
 	if err != nil {
 		t.Fatalf("a remote caller that never asked for bypass must not be refused: %v", err)
@@ -536,7 +536,7 @@ func TestCreateSessionRemoteCeiling(t *testing.T) {
 		t.Fatalf("local mode = %q, want bypass-permissions", got)
 	}
 
-	settings.SaveCodePermissionMode("plan")
+	noSaveErr(t, settings.SaveCodePermissionMode("plan"))
 	planId := NewSessionId()
 	planned, err := s.createSession(planId, req, false, true)
 	if err != nil {
@@ -792,7 +792,7 @@ func TestReadoptionAfterEvictionKeepsEffortAndAllocation(t *testing.T) {
 	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	settings.SaveCodeAllocation("some-other-budget")
+	noSaveErr(t, settings.SaveCodeAllocation("some-other-budget"))
 
 	s.sweepIdle(time.Now().Add(2 * sessionIdleTimeout))
 	if s.get(id) != nil {
@@ -1171,7 +1171,7 @@ func TestResumeHonorsRequestedModel(t *testing.T) {
 	// over the user's saved default. Adoption happens on every message to a
 	// session that is not live here, so a default that outranked the header would
 	// silently move the conversation onto another model.
-	settings.SaveCodeModel("default:p/m")
+	noSaveErr(t, settings.SaveCodeModel("default:p/m"))
 	s.drop(id, "other")
 	ls, err = s.createSession(id, serverapi.CreateSessionRequest{}, true, false)
 	if err != nil {
@@ -1226,7 +1226,7 @@ func TestReadoptionAfterEvictionKeepsMode(t *testing.T) {
 	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	settings.SaveCodePermissionMode("accept-edits")
+	noSaveErr(t, settings.SaveCodePermissionMode("accept-edits"))
 
 	ls, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", PermissionMode: "plan"}, true, false)
 	if err != nil {
@@ -1263,7 +1263,7 @@ func TestRefusedAdoptionKeepsRememberedMode(t *testing.T) {
 	if err := AppendMessageAs(id, parallelworks.ChatMessage{Role: "user", Content: "hi"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	settings.SaveCodePermissionMode("bypass-permissions")
+	noSaveErr(t, settings.SaveCodePermissionMode("bypass-permissions"))
 
 	if _, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", PermissionMode: "read-only"}, true, false); err != nil {
 		t.Fatal(err)
@@ -1719,9 +1719,9 @@ func TestModeSurvivesDaemonRestart(t *testing.T) {
 	}, false, false); err != nil {
 		t.Fatal(err)
 	}
-	settings.SaveCodePermissionMode("bypass-permissions")
-	settings.SaveCodeAllocation("other-budget")
-	settings.SaveCodeEffort("low")
+	noSaveErr(t, settings.SaveCodePermissionMode("bypass-permissions"))
+	noSaveErr(t, settings.SaveCodeAllocation("other-budget"))
+	noSaveErr(t, settings.SaveCodeEffort("low"))
 
 	s.shutdownAll("other")
 	restarted := newAppServer(t.Context(), parallelworks.NewClient("http://localhost:0"), "test")
@@ -1913,7 +1913,7 @@ func TestMessageAdoptsWorkspacelessSessionWithSuppliedWorkspace(t *testing.T) {
 // remote ceiling, not of the build.
 func TestRemoteDriveWithholdsSavedAllowlist(t *testing.T) {
 	s, _ := newTestServer(t)
-	settings.SaveCodeAllowRules([]string{"Bash(git push:*)"})
+	noSaveErr(t, settings.SaveCodeAllowRules([]string{"Bash(git push:*)"}))
 	ws := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
 		t.Fatal(err)
@@ -1921,7 +1921,7 @@ func TestRemoteDriveWithholdsSavedAllowlist(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.local.json"), []byte(`{"permissions":{"allow":["Bash(git fetch:*)"]}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
 		Workspace: ws, Model: "o:p/m",
@@ -2066,7 +2066,7 @@ func TestRemoteDirectionRestrictsTheRunningTurn(t *testing.T) {
 // it drives runs shell without prompting.
 func TestRemoteCeilingSettingRaisesTheCeiling(t *testing.T) {
 	s, _ := newTestServer(t)
-	settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions")
+	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions"))
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
 		Workspace: t.TempDir(), Model: "o:p/m", PermissionMode: "bypass-permissions",
 	}, false, true)
@@ -2099,7 +2099,7 @@ func TestRemoteCeilingSettingRaisesTheCeiling(t *testing.T) {
 	waitTurnFlagCleared(t, ls)
 
 	// Lowered again, the next remote check sees the new value without a restart.
-	settings.SaveCodeRemoteMaxPermissionMode("read-only")
+	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("read-only"))
 	if err := ls.refuseRemoteDrive(true); !errors.Is(err, errRemoteAboveCeiling) {
 		t.Fatalf("after lowering the ceiling: err = %v, want errRemoteAboveCeiling", err)
 	}
@@ -2360,7 +2360,7 @@ func TestSessionDetailNamesTheRunningTurnUntilItsLastEvent(t *testing.T) {
 func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {
 	s, srv := newTestServer(t)
 	ws := t.TempDir()
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	ls, err := s.createSession(NewSessionId(), serverapi.CreateSessionRequest{
 		Workspace: ws, Model: "o:p/m", AllowedTools: []string{"Bash(git status:*)"}, RemoteControl: new(true),
 	}, false, false)
@@ -2378,7 +2378,7 @@ func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.local.json"), []byte(`{"permissions":{"allow":["Bash(make:*)"]}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	attach := func(remoteUser string) int {
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+"/v1/sessions/"+ls.id+"/attach", strings.NewReader(`{}`))
@@ -2429,7 +2429,7 @@ func TestAttachReloadsAllowRulesFromSettings(t *testing.T) {
 	if got := ls.agent.AllowRules(); !slices.Equal(got, want) {
 		t.Fatalf("an attach before the launch prompt answered for the edit changed the rules: %v, want %v", got, want)
 	}
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	if status := attach(""); status != http.StatusOK {
 		t.Fatalf("attach: %d", status)
 	}

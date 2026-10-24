@@ -45,11 +45,10 @@ var quietWindowWait = 2 * time.Second
 // bound it, so with one shared name a second node reads the first's live socket
 // as stale, unlinks it, and both daemons end up writing one session store.
 func DaemonSocketPath() (string, error) {
-	base, err := paths.StateDir()
+	path, err := paths.StatePath("code-" + stateHostname() + ".sock")
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(base, "code-"+stateHostname()+".sock")
 	if len(path) > maxUnixSocketPath {
 		return "", fmt.Errorf("socket path %q exceeds the unix socket path limit; set XDG_STATE_HOME to a shorter path", path)
 	}
@@ -1099,6 +1098,9 @@ func acquireSocketLock(ctx context.Context, socketPath string) (func(), error) {
 func (s *appServer) serve(ctx context.Context) error {
 	socketPath, err := DaemonSocketPath()
 	if err != nil {
+		return err
+	}
+	if err := paths.EnsureParent(socketPath); err != nil {
 		return err
 	}
 	// The lock serializes the stale-socket probe and the bind that follows (two

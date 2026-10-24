@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -369,7 +370,7 @@ func TestShellMovedToTheBackgroundRunsOnWithNoReply(t *testing.T) {
 	id := rig.newSession(t)
 	ran, peer := rig.runner(t, id), rig.runner(t, id)
 	ls := rig.server.get(id)
-	t.Cleanup(ls.agent.shellTasks.KillAllAndWait)
+	t.Cleanup(func() { ls.agent.shellTasks.KillAllAndWait(t.Context()) })
 	armed := func() bool {
 		ls.agent.shortcutMu.Lock()
 		defer ls.agent.shortcutMu.Unlock()
@@ -407,7 +408,7 @@ func TestDetachingMovesOnlyTheWindowsShell(t *testing.T) {
 	id := rig.newSession(t)
 	ran, peer := rig.runner(t, id), rig.runner(t, id)
 	ls := rig.server.get(id)
-	t.Cleanup(ls.agent.shellTasks.KillAllAndWait)
+	t.Cleanup(func() { ls.agent.shellTasks.KillAllAndWait(t.Context()) })
 	bashAsked := ls.agent.shellTasks.backgroundAsked()
 
 	results := make(chan tui.ShellResult, 1)
@@ -509,5 +510,32 @@ func TestShellBehindAQueuedTurnLeavesItsRecordToThatTurn(t *testing.T) {
 	defer mu.Unlock()
 	if !strings.Contains(bodies[1], "echo hello-shell") || !strings.Contains(bodies[1], "second") {
 		t.Errorf("the queued turn's request = %s, want the record and its message", bodies[1])
+	}
+}
+
+// Deleting a session stops its running `!`, which then records nothing in the closed conversation.
+func TestClosingTheSessionStopsARunningShortcut(t *testing.T) {
+	dir := t.TempDir()
+	a := &Agent{workspace: dir, shellTasks: newShellTaskRegistry(nil, nil, nil)}
+	done := make(chan error, 1)
+	go func() {
+		_, err := a.runShortcut(t.Context(), "touch started; sleep 30", terminalShortcut(""))
+		done <- err
+	}()
+	testwait.Within(t, 10*time.Second, "the command to start", func() bool {
+		_, err := os.Stat(filepath.Join(dir, "started"))
+		return err == nil
+	})
+	a.shellTasks.KillAllAndWait(t.Context())
+	select {
+	case err := <-done:
+		if !errors.Is(err, errShellsClosed) {
+			t.Errorf("runShortcut = %v, want %v", err, errShellsClosed)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the `!` outlived its session")
+	}
+	if n := len(a.Messages()); n != 0 {
+		t.Errorf("the closed session recorded %d messages", n)
 	}
 }

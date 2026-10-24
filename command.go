@@ -298,7 +298,10 @@ func promptWorkspaceSettingsTrust(ws string) {
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	answer := strings.ToLower(strings.TrimSpace(line))
 	allow := answer == "y" || answer == "yes"
-	settings.SaveWorkspaceSettingsTrust(ws, allow)
+	if err := settings.SaveWorkspaceSettingsTrust(ws, allow); err != nil {
+		fmt.Fprintf(os.Stderr, "Warning: your answer was not saved, so the files are ignored and you will be asked again: %v\n", err)
+		return
+	}
 	if !allow {
 		fmt.Println("Ignoring them; the answer is saved and asked again if the files change.")
 	}

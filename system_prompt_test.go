@@ -121,7 +121,7 @@ func TestBuildSystemPromptOmitsAttributionWhenDisabled(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "settings.json"), []byte(`{"includeCoAuthoredBy": false}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	prompt := buildSystemPrompt(t.Context(), collectInstructionFiles(t.Context(), ws), ws, permissions.ModeReadOnly, "", newTestRegistry(ws), nil, false)
 	if !strings.Contains(prompt, "You are a coding agent") {

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/parallelworks/core/internal/paths"
 )
 
 // SessionView is how the agents list shows a session. It lives in its own
@@ -25,7 +27,7 @@ func (v SessionView) empty() bool { return v.ArchivedAt == nil && v.PinnedAt == 
 const sessionViewSuffix = ".view"
 
 func sessionViewPath(id string) (string, error) {
-	dir, err := SessionDir()
+	dir, err := sessionDirPath()
 	if err != nil {
 		return "", err
 	}
@@ -93,6 +95,9 @@ func updateSessionView(id string, change func(*SessionView)) (bool, error) {
 	}
 	data, err = json.Marshal(v)
 	if err != nil {
+		return false, err
+	}
+	if err := paths.EnsureParent(path); err != nil {
 		return false, err
 	}
 	return true, writeFileAtomic(path, data, 0o600)

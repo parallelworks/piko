@@ -18,7 +18,7 @@ const storeIdRetry = time.Minute
 
 // No hostname, unlike machineIdPath: login nodes sharing a home share the store it names.
 func storeIdPath() (string, error) {
-	return paths.StateFile("code-sessions.store-id")
+	return paths.StatePath("code-sessions.store-id")
 }
 
 // The hard link fails for every daemon but the first to mint, so nodes starting at once agree.
@@ -32,6 +32,9 @@ func loadStoreId() (string, error) {
 	}
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	if err := paths.EnsureParent(path); err != nil {
 		return "", err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+writeTempMarker+"*")

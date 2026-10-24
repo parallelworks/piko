@@ -167,6 +167,11 @@ func setRawKey(raw map[string]json.RawMessage, key string, v any) error {
 
 // updateRawSettings writes only when mutate reports a change; keys mutate leaves alone survive byte for byte.
 func updateRawSettings(path string, read func(string) ([]byte, error), mutate func(raw map[string]json.RawMessage) (bool, error)) error {
+	unlock, err := lockCodeSettingsWrite(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	raw := map[string]json.RawMessage{}
 	if data, err := read(path); err == nil {
 		if err := json.Unmarshal(data, &raw); err != nil {
@@ -253,7 +258,7 @@ func SaveWorkspaceAllowRules(workspace, name string, mutate func(rules []string)
 		return err
 	}
 	if trusted {
-		SaveWorkspaceSettingsTrust(workspace, true)
+		return SaveWorkspaceSettingsTrust(workspace, true)
 	}
 	return nil
 }
@@ -562,13 +567,13 @@ func (c CodeSettings) WorkspaceTrustDecided(workspace string) bool {
 
 // SaveWorkspaceSettingsTrust records the user's answer for the workspace
 // settings files' current content.
-func SaveWorkspaceSettingsTrust(workspace string, allow bool) {
+func SaveWorkspaceSettingsTrust(workspace string, allow bool) error {
 	files := WorkspaceSettingsPaths(workspace)
 	if len(files) == 0 {
-		return
+		return nil
 	}
 	digest := workspaceSettingsDigest(workspace, files)
-	updateCode(func(c *CodeSettings) {
+	return updateCode(func(c *CodeSettings) {
 		if c.WorkspaceSettingsTrust == nil {
 			c.WorkspaceSettingsTrust = map[string]bool{}
 		}

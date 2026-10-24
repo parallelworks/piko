@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -17,6 +18,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
+	"github.com/parallelworks/core/internal/logger"
 )
 
 const maxShellBufferBytes = 200 * 1024
@@ -118,8 +120,11 @@ type shellTaskRegistry struct {
 	tasks map[string]*shellTask
 	order []string
 	seq   int
-	// closed: KillAllAndWait ran, so no command may start or move in.
-	closed bool
+	// closed: KillAllAndWait ran, so no command may start or move in; closing closes with it.
+	closed  bool
+	closing chan struct{}
+	// foregrounds maps each running foreground command to a channel closed once its caller has it back.
+	foregrounds map[*shellTask]chan struct{}
 
 	epoch  func() int
 	onExit func(*shellTask)
@@ -127,10 +132,15 @@ type shellTaskRegistry struct {
 	onChange func()
 	// asked closes when the user moves the foreground commands to the background; later ones wait on a fresh one.
 	asked chan struct{}
+	// launched runs between a command's launch and its registration, for tests.
+	launched func(*shellTask)
 }
 
 func newShellTaskRegistry(epoch func() int, onExit func(*shellTask), onChange func()) *shellTaskRegistry {
-	return &shellTaskRegistry{tasks: map[string]*shellTask{}, epoch: epoch, onExit: onExit, onChange: onChange}
+	return &shellTaskRegistry{
+		tasks: map[string]*shellTask{}, closing: make(chan struct{}), foregrounds: map[*shellTask]chan struct{}{},
+		epoch: epoch, onExit: onExit, onChange: onChange,
+	}
 }
 
 // backgroundAsked closes when the user next moves the foreground commands to the background.
@@ -154,12 +164,15 @@ func (r *shellTaskRegistry) askBackground() {
 }
 
 func (r *shellTaskRegistry) changed() {
-	if r.onChange != nil {
+	if r.onChange != nil && !r.isClosed() {
 		r.onChange()
 	}
 }
 
-var errShellsClosed = errors.New("the session is closing")
+var (
+	errShellsClosed = errors.New("the session is closing")
+	errShellExited  = errors.New("the command already exited")
+)
 
 func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, description string, env map[string]string) (*shellTask, error) {
 	if r.isClosed() {
@@ -168,6 +181,9 @@ func (r *shellTaskRegistry) Start(ctx context.Context, workspace, command, descr
 	t := r.newTask(command, description)
 	if err := t.launch(ctx, workspace, "bash", env, &t.out, &t.out); err != nil {
 		return nil, err
+	}
+	if r.launched != nil {
+		r.launched(t)
 	}
 	if !r.add(t) {
 		t.cancel()
@@ -239,22 +255,38 @@ func (r *shellTaskRegistry) add(t *shellTask) bool {
 	return true
 }
 
-// adopt moves a foreground command into the registry, reporting false once it
-// has exited or, after killing it, once the registry is closed.
-func (r *shellTaskRegistry) adopt(t *shellTask) bool {
+// adopt moves a foreground command into the registry, refusing one that exited and killing one a closed registry refuses.
+func (r *shellTaskRegistry) adopt(t *shellTask) error {
 	t.mu.Lock()
 	if t.reaped {
 		t.mu.Unlock()
-		return false
+		return errShellExited
 	}
 	if !r.add(t) {
 		t.mu.Unlock()
 		t.cancel()
-		return false
+		return errShellsClosed
 	}
 	t.mu.Unlock()
 	r.changed()
-	return true
+	return nil
+}
+
+// enterForeground counts t among the commands KillAllAndWait stops, refusing it once the registry is closed.
+func (r *shellTaskRegistry) enterForeground(t *shellTask) (left func(), err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil, errShellsClosed
+	}
+	done := make(chan struct{})
+	r.foregrounds[t] = done
+	return func() {
+		r.mu.Lock()
+		delete(r.foregrounds, t)
+		r.mu.Unlock()
+		close(done)
+	}, nil
 }
 
 func (r *shellTaskRegistry) reap(t *shellTask) {
@@ -360,24 +392,38 @@ const shellWaitDelay = 2 * time.Second
 // shellExitWait bounds KillAllAndWait; a killed command's Wait returns within shellWaitDelay.
 const shellExitWait = shellWaitDelay + 3*time.Second
 
-// KillAllAndWait closes the registry, kills every command and waits for each exit to be handled; that takes session locks, so hold none.
-func (r *shellTaskRegistry) KillAllAndWait() {
+// KillAllAndWait closes the registry, kills every command, foreground ones included, and waits for each exit to be handled; that takes session locks, so hold none.
+func (r *shellTaskRegistry) KillAllAndWait(ctx context.Context) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	r.closed = true
+	if !r.closed {
+		r.closed = true
+		close(r.closing)
+	}
+	waits := maps.Clone(r.foregrounds)
 	r.mu.Unlock()
-	tasks := r.List()
-	for _, t := range tasks {
+	for _, t := range r.List() {
 		r.Kill(t)
+		waits[t] = t.done
 	}
 	deadline := time.NewTimer(shellExitWait)
 	defer deadline.Stop()
-	for _, t := range tasks {
+	for _, done := range waits {
 		select {
-		case <-t.done:
+		case <-done:
 		case <-deadline.C:
+			var left []string
+			for t, done := range waits {
+				select {
+				case <-done:
+				default:
+					left = append(left, t.label())
+				}
+			}
+			log := logger.Ctx(ctx)
+			log.Warn().Strs("commands", left).Dur("waited", shellExitWait).Msg("Closed a session before its shell commands exited")
 			return
 		}
 	}
@@ -559,7 +605,10 @@ func (t *BashTool) runMovable(ctx context.Context, args bashArgs, workdir string
 	task := shells.newTask(args.Command, description)
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	before, cause := shells.foreground(runCtx, task, workdir, "bash", args.Env, foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
+	before, cause, err := shells.foreground(runCtx, task, workdir, "bash", args.Env, foregroundHooks{sendNow: sendNow, byUser: shells.backgroundAsked()})
+	if err != nil {
+		return before, err
+	}
 	switch {
 	case cause == notMoved:
 		return before, nil
@@ -590,8 +639,8 @@ type foregroundHooks struct {
 
 const foregroundWatchEvery = 500 * time.Millisecond
 
-// foreground runs t until it exits or ctx ends, or moves it into the registry once a hook asks; it returns the output so far and what moved it.
-func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdir, shell string, env map[string]string, hooks foregroundHooks) (string, moveCause) {
+// foreground runs t until it exits, ctx ends or the registry closes, or moves it into the registry once a hook asks; it returns the output so far, what moved it, and errShellsClosed once the registry closed on it.
+func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdir, shell string, env map[string]string, hooks foregroundHooks) (string, moveCause, error) {
 	var stdout, stderr movableOutput
 	var out, errOut io.Writer = &stdout, &stderr
 	var watching <-chan time.Time
@@ -602,8 +651,13 @@ func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdi
 		defer ticker.Stop()
 		watching = ticker.C
 	}
+	left, err := r.enterForeground(t)
+	if err != nil {
+		return "", notMoved, err
+	}
+	defer left()
 	if err := t.launch(ctx, workdir, shell, env, out, errOut); err != nil {
-		return shellResult(&stdout.fg, &stderr.fg, err), notMoved
+		return shellResult(&stdout.fg, &stderr.fg, err), notMoved, nil
 	}
 	exited := make(chan error, 1)
 	go r.reapForeground(t, exited)
@@ -611,7 +665,7 @@ func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdi
 	for cause == notMoved {
 		select {
 		case err := <-exited:
-			return shellResult(&stdout.fg, &stderr.fg, err), notMoved
+			return shellResult(&stdout.fg, &stderr.fg, err), notMoved, nil
 		case <-watching:
 			hooks.watch(tail.newest())
 		case <-hooks.sendNow:
@@ -620,13 +674,19 @@ func (r *shellTaskRegistry) foreground(ctx context.Context, t *shellTask, workdi
 			cause = movedByUser
 		case <-ctx.Done():
 			t.cancel()
-			return shellResult(&stdout.fg, &stderr.fg, <-exited), notMoved
+			return shellResult(&stdout.fg, &stderr.fg, <-exited), notMoved, nil
+		case <-r.closing:
+			t.cancel()
+			return shellResult(&stdout.fg, &stderr.fg, <-exited), notMoved, errShellsClosed
 		}
 	}
-	if !r.adopt(t) {
-		return shellResult(&stdout.fg, &stderr.fg, <-exited), notMoved
+	if err := r.adopt(t); err != nil {
+		if errors.Is(err, errShellExited) {
+			err = nil
+		}
+		return shellResult(&stdout.fg, &stderr.fg, <-exited), notMoved, err
 	}
-	return shellResult(stdout.moveTo(&t.out), stderr.moveTo(&t.out), nil), cause
+	return shellResult(stdout.moveTo(&t.out), stderr.moveTo(&t.out), nil), cause, nil
 }
 
 func shellStatusLine(t *shellTask) string {

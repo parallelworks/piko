@@ -22,11 +22,7 @@ type sessionWorktree struct {
 }
 
 func sessionWorktreesDir() (string, error) {
-	state, err := paths.StateDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(state, "code-worktrees"), nil
+	return paths.StatePath("code-worktrees")
 }
 
 // addSessionWorktree checks out the default branch of the workspace's
@@ -45,7 +41,7 @@ func addSessionWorktree(ctx context.Context, workspace string) (sessionWorktree,
 	if err != nil {
 		return sessionWorktree{}, err
 	}
-	if err := os.MkdirAll(worktrees, 0o700); err != nil {
+	if err := paths.EnsureDir(worktrees); err != nil {
 		return sessionWorktree{}, err
 	}
 	suffix := make([]byte, 4)

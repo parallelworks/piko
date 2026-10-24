@@ -123,7 +123,7 @@ func TestSendNowMovesARunningCommandToTheBackground(t *testing.T) {
 // A child's running command moves to the main session's background commands, whose exit notice reaches the main session; the hooks around the call still run.
 func TestSendNowMovesAChildsCommandToTheMainSession(t *testing.T) {
 	root, started, _ := sendNowAgent(t, "sleep 30")
-	t.Cleanup(root.shellTasks.KillAllAndWait)
+	t.Cleanup(func() { root.shellTasks.KillAllAndWait(t.Context()) })
 	ran := filepath.Join(t.TempDir(), "post-tool-use-ran")
 	cfg, warns := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{
 		"PostToolUse": {json.RawMessage(`{"hooks":[{"command":"touch ` + ran + `"}]}`)},
@@ -185,7 +185,7 @@ func moveDuringTurn(t *testing.T, agent, root *Agent, printed string) string {
 func TestMovingACommandToTheBackgroundFreesTheTurn(t *testing.T) {
 	printed := filepath.Join(t.TempDir(), "printed")
 	agent, _, requests := sendNowAgent(t, fmt.Sprintf("printf before; touch %q; sleep 30", printed))
-	t.Cleanup(agent.shellTasks.KillAllAndWait)
+	t.Cleanup(func() { agent.shellTasks.KillAllAndWait(t.Context()) })
 
 	result := moveDuringTurn(t, agent, agent, printed)
 
@@ -208,7 +208,7 @@ func TestMovingACommandToTheBackgroundFreesTheTurn(t *testing.T) {
 func TestMovingAChildsCommandToTheBackground(t *testing.T) {
 	printed := filepath.Join(t.TempDir(), "printed")
 	root, _, _ := sendNowAgent(t, fmt.Sprintf("touch %q; sleep 30", printed))
-	t.Cleanup(root.shellTasks.KillAllAndWait)
+	t.Cleanup(func() { root.shellTasks.KillAllAndWait(t.Context()) })
 	child := root.newChildAgent(root, childSpec{taskId: "task-1", model: "m", workspace: root.workspace, mode: permissions.ModeBypass, ceiling: permissions.ModeBypass})
 
 	result := moveDuringTurn(t, child, root, printed)

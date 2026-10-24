@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -105,6 +106,9 @@ func TestAwaitDaemonExitWaitsForTeardown(t *testing.T) {
 	t.Cleanup(func() { daemonExitWait = old })
 
 	// Socket gone, lock held: a daemon mid-teardown.
+	if err := paths.EnsureParent(socketPath); err != nil {
+		t.Fatal(err)
+	}
 	unlock, err := paths.AcquireFileLock(socketPath)
 	if err != nil {
 		t.Fatal(err)
@@ -116,5 +120,18 @@ func TestAwaitDaemonExitWaitsForTeardown(t *testing.T) {
 	unlock()
 	if err := awaitDaemonExit(t.Context()); err != nil {
 		t.Fatalf("stop should succeed once the lock is released: %v", err)
+	}
+}
+
+// A state dir removed under a running daemon leaves no lock a successor could contend for, so stop is done.
+func TestAwaitDaemonExitWithTheStateDirGone(t *testing.T) {
+	setTestHome(t)
+	setShortStateDir(t)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(os.Getenv("XDG_STATE_HOME"), "gone"))
+	old := daemonExitWait
+	daemonExitWait = 500 * time.Millisecond
+	t.Cleanup(func() { daemonExitWait = old })
+	if err := awaitDaemonExit(t.Context()); err != nil {
+		t.Fatalf("stop with the state dir gone = %v, want done", err)
 	}
 }

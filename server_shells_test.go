@@ -3,11 +3,13 @@ package code
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/testwait"
 )
 
@@ -20,7 +22,7 @@ func newShellsTestSession(t *testing.T) (ls *liveSession, base string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(ls.agent.shellTasks.KillAllAndWait)
+	t.Cleanup(func() { ls.agent.shellTasks.KillAllAndWait(t.Context()) })
 	return ls, srv.URL + "/v1/sessions/" + id
 }
 
@@ -107,5 +109,60 @@ func awaitShellCount(t *testing.T, events <-chan serverapi.StreamEvent, want int
 		if awaitState(t, events).BackgroundShells == want {
 			return
 		}
+	}
+}
+
+// A shell starting pushes its count without rebuilding the settings in the state.
+func TestAShellChangeRereadsNoSettings(t *testing.T) {
+	ls, _ := newShellsTestSession(t)
+	events, _, unwatch := ls.watch(0)
+	defer unwatch()
+	ls.maybeEmitState()
+	path, err := settings.FilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"subagentModel":"o:p/changed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	startBackgroundShell(t, ls, "sleep 30")
+	for {
+		state := awaitState(t, events)
+		if state.BackgroundShells != 1 {
+			continue
+		}
+		if state.SubagentModel != "" {
+			t.Errorf("a shell change re-read the settings: subagent model = %q", state.SubagentModel)
+		}
+		return
+	}
+}
+
+// A shell change patches the snapshot a reader last fetched, so it never pushes state older than what GET returned.
+func TestAShellChangeBuildsOnTheStateLastRead(t *testing.T) {
+	ls, base := newShellsTestSession(t)
+	events, _, unwatch := ls.watch(0)
+	defer unwatch()
+	ls.maybeEmitState()
+	path, err := settings.FilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"subagentModel":"o:p/changed"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := getJSON[serverapi.SessionState](t, base+"/state"); got.SubagentModel != "o:p/changed" {
+		t.Fatalf("GET state subagent model = %q, want the changed one", got.SubagentModel)
+	}
+	startBackgroundShell(t, ls, "sleep 30")
+	for {
+		state := awaitState(t, events)
+		if state.BackgroundShells != 1 {
+			continue
+		}
+		if state.SubagentModel != "o:p/changed" {
+			t.Errorf("a shell change pushed subagent model %q, older than GET returned", state.SubagentModel)
+		}
+		return
 	}
 }

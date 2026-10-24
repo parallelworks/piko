@@ -82,20 +82,20 @@ func TestPlanDirIsPreApprovedForWrites(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanDir: %v", err)
 	}
-	if !a.approvedWriteDirs.contains(canonicalizePath(dir)) {
+	if !a.approvedWriteDirs.contains(canonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
 		t.Error("plan directory is not pre-approved for writes")
 	}
-	if !a.approvedReadDirs.contains(canonicalizePath(dir)) {
+	if !a.approvedReadDirs.contains(canonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
 		t.Error("plan directory is not pre-approved for reads")
 	}
 
 	// A child cannot leave plan mode, so it has no business writing the plan the
 	// user is reviewing; pre-approving it would let one do that with no prompt.
 	child := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModePlan, SubagentDepth: 1})
-	if child.approvedWriteDirs.contains(canonicalizePath(dir)) {
+	if child.approvedWriteDirs.contains(canonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
 		t.Error("a subagent may write the session's plan file without a prompt")
 	}
-	if !child.approvedReadDirs.contains(canonicalizePath(dir)) {
+	if !child.approvedReadDirs.contains(canonicalizeAncestor(filepath.Join(dir, "plan.md"))) {
 		t.Error("a subagent cannot read the plan it is researching for")
 	}
 
@@ -410,6 +410,37 @@ func TestResumeAdoptsTheSessionsPlanFile(t *testing.T) {
 			names[i] = e.Name()
 		}
 		t.Errorf("the plan directory holds %v, want only the file the session planned into", names)
+	}
+}
+
+// A resumed session whose plan sits under an earlier state dir still saves it there.
+func TestResumedPlanUnderAnEarlierStateDirStillSaves(t *testing.T) {
+	setTestHome(t)
+	ws := t.TempDir()
+	planned := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModePlan, SessionId: NewSessionId()})
+	original, err := planned.WritePlanFile("# Plan\n\nFirst.")
+	if err != nil {
+		t.Fatalf("WritePlanFile: %v", err)
+	}
+
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	resumed := NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModePlan, SessionId: NewSessionId()})
+	resumed.ResumeLoadedSession(t.Context(), headerCopy(planned), nil, nil)
+	if _, err := resumed.WritePlanFile("# Plan\n\nRevised."); err != nil {
+		t.Fatalf("WritePlanFile for a plan under an earlier state dir: %v", err)
+	}
+	if body, _ := os.ReadFile(original); !strings.Contains(string(body), "Revised.") {
+		t.Errorf("the plan file holds %q, want the revision", body)
+	}
+
+	if err := os.RemoveAll(filepath.Dir(original)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resumed.WritePlanFile("# Plan\n\nAgain."); err != nil {
+		t.Fatalf("WritePlanFile once the earlier plan dir is gone: %v", err)
+	}
+	if body, _ := os.ReadFile(original); !strings.Contains(string(body), "Again.") {
+		t.Errorf("the plan file holds %q, want the second revision", body)
 	}
 }
 

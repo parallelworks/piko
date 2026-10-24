@@ -15,7 +15,7 @@ import (
 // machineIdPath carries the hostname for the same reason the socket does: a
 // shared cluster home must not give every login node one identity.
 func machineIdPath() (string, error) {
-	return paths.StateFile("code-" + stateHostname() + ".machine-id")
+	return paths.StatePath("code-" + stateHostname() + ".machine-id")
 }
 
 // loadMachineId returns this machine's stable id, minting it on first use. The
@@ -41,6 +41,9 @@ func loadMachineId() (string, error) {
 		return "", err
 	}
 	id := hex.EncodeToString(buf)
+	if err := paths.EnsureParent(path); err != nil {
+		return "", err
+	}
 	if err := writeFileAtomic(path, []byte(id+"\n"), 0o600); err != nil {
 		return "", err
 	}

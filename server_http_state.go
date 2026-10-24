@@ -145,7 +145,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		}
 		s.refreshRemotePolicy()
 		if ls := s.get(input.Id); ls != nil {
-			return &stateOutput{Body: ls.stateSnapshot()}, nil
+			return &stateOutput{Body: ls.maybeEmitState()}, nil
 		}
 		// A session nobody hosts still answers with what its header records, so
 		// an inspecting client needs no adoption just to render a status line.
@@ -175,8 +175,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err := ls.applySettings(ctx, input.Body, remote); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		ls.maybeEmitState()
-		return &stateOutput{Body: ls.stateSnapshot()}, nil
+		return &stateOutput{Body: ls.maybeEmitState()}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/palette", func(ctx context.Context, input *sessionIdPath) (*paletteOutput, error) {

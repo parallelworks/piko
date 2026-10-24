@@ -94,7 +94,7 @@ func cachedSummary(id string) (SessionSummary, error) {
 
 // cachedListing is cachedSummary plus whether the listing hides the session.
 func cachedListing(id string) (SessionSummary, bool, error) {
-	dir, err := SessionDir()
+	dir, err := sessionDirPath()
 	if err != nil {
 		return SessionSummary{}, false, err
 	}

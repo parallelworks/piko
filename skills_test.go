@@ -1342,13 +1342,13 @@ func TestBuiltInSkillTrustAndDisable(t *testing.T) {
 		t.Error("built-in skill must be implicitly trusted")
 	}
 
-	setSavedSkillDisabled(skill, true)
+	noSaveErr(t, setSavedSkillDisabled(skill, true))
 	applySavedDisabledSkills(skills)
 	if !skills["activate"].Disabled {
 		t.Fatal("disabling a built-in skill did not persist")
 	}
 
-	setSavedSkillDisabled(skill, false)
+	noSaveErr(t, setSavedSkillDisabled(skill, false))
 	skills = loadSkills(t.TempDir())
 	if skills["activate"].Disabled {
 		t.Error("re-enabling a built-in skill did not persist")

@@ -14,12 +14,12 @@ func TestLoadRemotePolicyDefaultsClosed(t *testing.T) {
 	if got := loadRemotePolicy(); got.newSessionsOn || got.remoteStart || got.ceiling != permissions.DefaultRemoteCeiling {
 		t.Fatalf("default policy = %+v, want closed at the default ceiling", got)
 	}
-	settings.SaveCodeRemoteMaxPermissionMode("not-a-mode")
+	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("not-a-mode"))
 	if got := loadRemotePolicy().ceiling; got != permissions.DefaultRemoteCeiling {
 		t.Fatalf("an unparsable ceiling must fall back to the default, got %s", got)
 	}
-	settings.SaveCodeRemoteNewSessions(true)
-	settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions")
+	noSaveErr(t, settings.SaveCodeRemoteNewSessions(true))
+	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions"))
 	if got := loadRemotePolicy(); !got.newSessionsOn || got.ceiling != permissions.ModeBypass {
 		t.Fatalf("saved policy = %+v, want always on at bypass", got)
 	}
@@ -37,7 +37,7 @@ func TestWorkspaceSettingsCannotSetRemotePolicy(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"remoteControl":{"newSessions":true,"start":true,"maxPermissionMode":"bypass-permissions"},"permissionMode":"read-only"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	if got := LoadSettings(ws); got.PermissionMode != "read-only" {
 		t.Fatalf("the trusted workspace file should apply: %+v", got)
 	} else if got.RemoteControl != nil {

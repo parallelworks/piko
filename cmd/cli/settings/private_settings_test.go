@@ -140,7 +140,7 @@ func TestUpsertMCPServerTightensWorldReadableUserSettings(t *testing.T) {
 func TestSaveCodeCreatesPrivateSettingsFile(t *testing.T) {
 	home := xdgHome(t)
 
-	SaveCodeModel("claude-opus-5")
+	noSaveErr(t, SaveCodeModel("claude-opus-5"))
 
 	path := filepath.Join(home, ".config", "pw", codeSettingsFileName)
 	assertPerm(t, path, 0o600)
@@ -153,7 +153,7 @@ func TestSaveCodeTightensWorldReadableSettingsFile(t *testing.T) {
 	writeJSON(t, path, map[string]any{"model": "m"})
 	chmodExact(t, path, 0o644)
 
-	SaveCodeAllocation("alloc-1")
+	noSaveErr(t, SaveCodeAllocation("alloc-1"))
 
 	assertPerm(t, path, 0o600)
 	if got := LoadCode(); got.Allocation != "alloc-1" || got.Model != "m" {
@@ -168,7 +168,7 @@ func TestSaveCodeKeepsAStricterMode(t *testing.T) {
 	writeJSON(t, path, map[string]any{"model": "m"})
 	chmodExact(t, path, 0o400)
 
-	SaveCodeAllocation("alloc-1")
+	noSaveErr(t, SaveCodeAllocation("alloc-1"))
 
 	assertPerm(t, path, 0o400)
 }
@@ -184,6 +184,9 @@ func TestMigrateLegacyCodeKeyWritesPrivateFiles(t *testing.T) {
 	})
 	chmodExact(t, shared, 0o644)
 
+	if _, err := FilePath(); err != nil {
+		t.Fatal(err)
+	}
 	if got := LoadCode(); got.Model != "claude-opus-4-8" {
 		t.Fatalf("legacy code settings not migrated: %+v", got)
 	}
@@ -197,6 +200,9 @@ func TestMigrateFromAgentsDirWritesPrivateFile(t *testing.T) {
 	writeJSON(t, filepath.Join(home, ".config", agentsDirName, settingsFileName),
 		map[string]any{"allocation": "team-alloc"})
 
+	if _, err := FilePath(); err != nil {
+		t.Fatal(err)
+	}
 	if got := LoadCode(); got.Allocation != "team-alloc" {
 		t.Fatalf("settings not migrated: %+v", got)
 	}

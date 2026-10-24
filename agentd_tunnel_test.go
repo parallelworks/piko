@@ -79,11 +79,11 @@ func TestAgentdTunnelWantedOnlyWhileSomethingIsShared(t *testing.T) {
 		t.Fatal("nothing is shared on a fresh machine")
 	}
 
-	settings.SaveCodeRemoteStart(true)
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
 	if want, _, _ := s.tunnel.wanted(); !want {
 		t.Fatal("allowing remote session start needs the tunnel")
 	}
-	settings.SaveCodeRemoteStart(false)
+	noSaveErr(t, settings.SaveCodeRemoteStart(false))
 
 	id := NewSessionId()
 	if _, err := s.createSession(id, serverapi.CreateSessionRequest{
@@ -106,7 +106,7 @@ func TestAgentdTunnelWantedOnlyWhileSomethingIsShared(t *testing.T) {
 		t.Fatal("an evicted session with remote control on is still shared")
 	}
 
-	settings.SaveCodeRemoteSelfConnect(false)
+	noSaveErr(t, settings.SaveCodeRemoteSelfConnect(false))
 	want, detail, _ := s.tunnel.wanted()
 	if want || detail == "" {
 		t.Fatalf("self-connect off must keep the tunnel down and say why: want %v, detail %q", want, detail)
@@ -134,7 +134,7 @@ func TestForceRemoteMarksTunnelRequests(t *testing.T) {
 // treats what arrives there as remote.
 func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
 	s, _ := newTestServer(t)
-	settings.SaveCodeRemoteStart(true)
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
 
 	sessions := make(chan *yamux.Session, 1)
 	upgrader := websocket.Upgrader{}
@@ -236,7 +236,7 @@ var _ net.Listener = (*streamListener)(nil)
 // credential is dialed without waiting out the delay.
 func TestAgentdTunnelRetriesARefusal(t *testing.T) {
 	s, _ := newTestServer(t)
-	settings.SaveCodeRemoteStart(true)
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
 	prevDelay := agentdRetryDelay
 	agentdRetryDelay = 2 * time.Second
 	t.Cleanup(func() { agentdRetryDelay = prevDelay })
@@ -292,7 +292,7 @@ func staticLink(host, token string) agentdLink {
 // it expires must dial with a renewed token, not the one it started with.
 func TestAgentdTunnelRedialsWithARenewedSignIn(t *testing.T) {
 	s, _ := newTestServer(t)
-	settings.SaveCodeRemoteStart(true)
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
 	keyring.MockInit()
 	t.Setenv("PW_API_KEY", "")
 	t.Setenv("PW_CONTEXT", "")
@@ -362,7 +362,7 @@ func TestAgentdTunnelRedialsWithARenewedSignIn(t *testing.T) {
 // renewal, which is the same sign-in, but signing in again dials at once.
 func TestAgentdTunnelRedialsAtOnceAfterSigningInAgain(t *testing.T) {
 	s, _ := newTestServer(t)
-	settings.SaveCodeRemoteStart(true)
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
 	keyring.MockInit()
 	t.Setenv("PW_API_KEY", "")
 	t.Setenv("PW_CONTEXT", "")

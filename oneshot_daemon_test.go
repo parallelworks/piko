@@ -16,6 +16,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
+	"github.com/parallelworks/core/internal/paths"
 )
 
 // capturePipe runs fn with one of the process's standard streams redirected to
@@ -231,6 +232,9 @@ func TestEnsureDaemonRefusesStaleBusyDaemon(t *testing.T) {
 	socketPath, err := DaemonSocketPath()
 	if err != nil {
 		t.Skipf("socket path unusable: %v", err)
+	}
+	if err := paths.EnsureParent(socketPath); err != nil {
+		t.Fatal(err)
 	}
 	var lc net.ListenConfig
 	ln, err := lc.Listen(t.Context(), "unix", socketPath)

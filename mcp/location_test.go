@@ -83,3 +83,34 @@ func TestEffectiveIndex(t *testing.T) {
 		}
 	}
 }
+
+// Listing where MCP servers live is a read, so it creates no config directory.
+func TestLocationsCreatesNoDirectory(t *testing.T) {
+	config := filepath.Join(t.TempDir(), "config")
+	t.Setenv("XDG_CONFIG_HOME", config)
+	if _, err := locations(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(config); !os.IsNotExist(err) {
+		t.Errorf("listing locations created %s (stat: %v)", config, err)
+	}
+}
+
+func TestUserLocationNamesTheLegacyFileItReads(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	shared := filepath.Join(config, "pw", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shared, []byte(`{"code":{"mcpServers":{"s":{"command":"x"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	locs, err := locations(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if locs[0].Scope != scopeUser || locs[0].Path != shared {
+		t.Errorf("user location = %+v, want %s", locs[0], shared)
+	}
+}

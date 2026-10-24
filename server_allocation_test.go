@@ -13,7 +13,7 @@ import (
 // A remote client has no such prompt, so it is still refused.
 func TestCreateSessionOrgModelWithoutAllocation(t *testing.T) {
 	s, _ := newTestServer(t)
-	settings.SaveCodeModel("org:provider/model")
+	noSaveErr(t, settings.SaveCodeModel("org:provider/model"))
 	req := serverapi.CreateSessionRequest{Workspace: t.TempDir()}
 
 	if _, err := s.createSession(NewSessionId(), req, false, false); err != nil {

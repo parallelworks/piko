@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/internal/testwait"
 )
 
 func waitShellExit(t *testing.T, exited chan *shellTask) *shellTask {
@@ -247,7 +250,7 @@ func TestKillAllAndWaitReturnsAfterEachExitIsHandled(t *testing.T) {
 		}
 		tasks = append(tasks, task)
 	}
-	reg.KillAllAndWait()
+	reg.KillAllAndWait(t.Context())
 	if got := len(exited); got != 2 {
 		t.Errorf("exits handled when KillAllAndWait returned = %d, want 2", got)
 	}
@@ -269,13 +272,13 @@ func TestClosedRegistryRefusesNewCommands(t *testing.T) {
 	}
 	exited := make(chan error, 1)
 	go reg.reapForeground(moving, exited)
-	reg.KillAllAndWait()
+	reg.KillAllAndWait(t.Context())
 
 	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil); !errors.Is(err, errShellsClosed) {
 		t.Errorf("Start after close = %v, want %v", err, errShellsClosed)
 	}
-	if reg.adopt(moving) {
-		t.Error("a closed registry adopted a foreground command")
+	if err := reg.adopt(moving); !errors.Is(err, errShellsClosed) {
+		t.Errorf("adopt on a closed registry = %v, want %v", err, errShellsClosed)
 	}
 	select {
 	case <-exited:
@@ -373,7 +376,7 @@ func TestRegistryReportsEveryChangeToTheRunningSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	go reg.reapForeground(moved, make(chan error, 1))
-	if !reg.adopt(moved) {
+	if err := reg.adopt(moved); err != nil {
 		t.Fatal("a running command did not move")
 	}
 	changed("a move")
@@ -409,7 +412,7 @@ func TestAdoptRefusesACommandThatAlreadyExited(t *testing.T) {
 	if err := <-exited; err != nil {
 		t.Fatal(err)
 	}
-	if reg.adopt(task) {
+	if reg.adopt(task) == nil {
 		t.Error("adopted a command that had already exited")
 	}
 	if n := len(reg.List()); n != 0 {
@@ -424,5 +427,92 @@ func TestLaunchRefusesACommandAlreadyStopped(t *testing.T) {
 	task := newShellTaskRegistry(nil, nil, nil).newTask("true", "")
 	if err := task.launch(ctx, t.TempDir(), "bash", nil, io.Discard, io.Discard); !errors.Is(err, context.Canceled) {
 		t.Errorf("launch = %v, want the stop", err)
+	}
+}
+
+// Closing the registry stops a foreground command and waits for it, so none outlives its session.
+func TestClosingTheRegistryStopsAForegroundCommand(t *testing.T) {
+	reg := newShellTaskRegistry(nil, nil, nil)
+	dir := t.TempDir()
+	type result struct {
+		out string
+		err error
+	}
+	done := make(chan result, 1)
+	task := reg.newTask("touch started; sleep 30", "")
+	go func() {
+		out, _, err := reg.foreground(t.Context(), task, dir, "bash", nil, foregroundHooks{})
+		done <- result{out, err}
+	}()
+	testwait.Within(t, 10*time.Second, "the command to start", func() bool {
+		_, err := os.Stat(filepath.Join(dir, "started"))
+		return err == nil
+	})
+	reg.KillAllAndWait(t.Context())
+	if task.cmd.ProcessState == nil {
+		t.Fatal("KillAllAndWait returned while a foreground command still ran")
+	}
+	select {
+	case r := <-done:
+		if !errors.Is(r.err, errShellsClosed) {
+			t.Errorf("foreground = %q, %v; want %v", r.out, r.err, errShellsClosed)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("foreground never returned")
+	}
+}
+
+func TestAClosedRegistryRunsNoForegroundCommand(t *testing.T) {
+	reg := newShellTaskRegistry(nil, nil, nil)
+	reg.KillAllAndWait(t.Context())
+	dir := t.TempDir()
+	_, cause, err := reg.foreground(t.Context(), reg.newTask("touch ran", ""), dir, "bash", nil, foregroundHooks{})
+	if !errors.Is(err, errShellsClosed) || cause != notMoved {
+		t.Errorf("foreground on a closed registry = %v, %v; want %v", cause, err, errShellsClosed)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Error("a closed registry ran a foreground command")
+	}
+}
+
+// A command launched just as the registry closes is killed and waited for instead of registered.
+func TestStartKillsACommandLaunchedAsTheRegistryCloses(t *testing.T) {
+	reg := newShellTaskRegistry(nil, nil, nil)
+	var launched *shellTask
+	reg.launched = func(task *shellTask) {
+		launched = task
+		reg.KillAllAndWait(t.Context())
+	}
+	if _, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil); !errors.Is(err, errShellsClosed) {
+		t.Fatalf("Start = %v, want %v", err, errShellsClosed)
+	}
+	if launched == nil {
+		t.Fatal("the hook between launch and registration never ran")
+	}
+	state := launched.cmd.ProcessState
+	if state == nil {
+		t.Fatal("the command was not waited for")
+	}
+	if state.Exited() {
+		t.Errorf("the command exited on its own (%v), want it killed", state)
+	}
+	if n := len(reg.List()); n != 0 {
+		t.Errorf("registry holds %d tasks, want none", n)
+	}
+}
+
+// Once closed, an exit the reaper handles late reports no change to the closed session.
+func TestAClosedRegistryReportsNoChange(t *testing.T) {
+	changes := make(chan struct{}, 8)
+	reg := newShellTaskRegistry(nil, nil, func() { changes <- struct{}{} })
+	task, err := reg.Start(t.Context(), t.TempDir(), "sleep 30", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-changes
+	reg.KillAllAndWait(t.Context())
+	<-task.done
+	if n := len(changes); n != 0 {
+		t.Errorf("a closed registry reported %d changes", n)
 	}
 }

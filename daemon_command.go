@@ -527,6 +527,10 @@ func daemonFullyStopped(ctx context.Context) bool {
 		return false
 	}
 	held, err := paths.ProbeFileLock(path)
+	// With the state dir gone there is no lock left for a successor to contend for.
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
 	return err == nil && !held
 }
 

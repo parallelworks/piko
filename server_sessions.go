@@ -228,7 +228,7 @@ func copySubagentTranscripts(from, to string) error {
 // discardForkedSession removes a half-built fork, whose id the caller never
 // learns: left behind it is a session nothing can reach and nothing deletes.
 func discardForkedSession(id string) {
-	if dir, err := SessionDir(); err == nil {
+	if dir, err := sessionDirPath(); err == nil {
 		_ = removeSessionFiles(dir, id)
 	}
 }
@@ -245,12 +245,12 @@ func deleteSession(id string) error {
 		// Still reap a leftover subagent tree and lease: the transcript write is
 		// lazy and best-effort, so a live session's children can exist without
 		// one, and nothing else reclaims them while retention is off.
-		if dir, dirErr := SessionDir(); dirErr == nil {
+		if dir, dirErr := sessionDirPath(); dirErr == nil {
 			_ = removeSessionFiles(dir, id)
 		}
 		return errSessionNotFound
 	}
-	dir, err := SessionDir()
+	dir, err := sessionDirPath()
 	if err != nil {
 		return err
 	}

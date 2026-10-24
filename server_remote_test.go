@@ -25,6 +25,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/httpheaders"
+	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -112,8 +113,8 @@ func TestSharedSocketAnswersToTheOwnersSettings(t *testing.T) {
 		t.Fatalf("local bypass create: status %d, body %s; want 200 in bypass mode", status, body)
 	}
 
-	settings.SaveCodeRemoteStart(true)
-	settings.SaveCodeRemoteNewSessions(true)
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
+	noSaveErr(t, settings.SaveCodeRemoteNewSessions(true))
 	if status, body := postSessions(t, client, req, true); status != http.StatusForbidden || !strings.Contains(body, `"code":"`+string(problems.AboveRemoteCeiling.Code)+`"`) {
 		t.Fatalf("remote bypass create under the default ceiling: status %d, body %s; want 403", status, body)
 	}
@@ -122,7 +123,7 @@ func TestSharedSocketAnswersToTheOwnersSettings(t *testing.T) {
 		t.Fatalf("remote create with remoteStart on: status %d, body %s; want 200 with remote control on", status, body)
 	}
 
-	settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions")
+	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("bypass-permissions"))
 	if status, body := postSessions(t, client, req, true); status != http.StatusOK || !strings.Contains(body, `"permissionMode":"bypass-permissions"`) {
 		t.Fatalf("remote bypass create under a bypass ceiling: status %d, body %s; want 200 in bypass mode", status, body)
 	}
@@ -221,6 +222,9 @@ func TestRunTrustedBridgeStatusLines(t *testing.T) {
 	mainPath, err := DaemonSocketPath()
 	if err != nil {
 		t.Skipf("socket path unusable in this environment: %v", err)
+	}
+	if err := paths.EnsureParent(mainPath); err != nil {
+		t.Fatal(err)
 	}
 
 	firstLine := func(out string) string {
@@ -328,7 +332,7 @@ func TestRunTrustedBridgeStatusLines(t *testing.T) {
 func TestRemoteStartDoesNotRequireNewSessionsDefault(t *testing.T) {
 	s, srv := newTestServer(t)
 	remote := newTestRemoteBridge(t, srv)
-	settings.SaveCodeRemoteStart(true)
+	noSaveErr(t, settings.SaveCodeRemoteStart(true))
 	status, body := postJSON(t, remote.URL+"/v1/sessions", serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "o:p/m"})
 	if status != http.StatusOK {
 		t.Fatalf("create: %d %s", status, body)

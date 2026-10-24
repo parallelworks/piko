@@ -27,6 +27,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
+	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/core/internal/testwait"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -1390,7 +1391,7 @@ func TestResumingIntoAnotherProjectTakesItsHistoryAndSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(elsewhere, ".agents", "settings.json"), []byte(`{"reduceMotion":true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings.SaveWorkspaceSettingsTrust(elsewhere, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(elsewhere, true))
 	other, err := newDaemonConn(rig.dial).createSession(t.Context(), serverapi.CreateSessionRequest{Workspace: elsewhere, Model: "o:p/m"})
 	if err != nil {
 		t.Fatal(err)
@@ -1594,7 +1595,7 @@ func TestDeferredRemoteControlChoice(t *testing.T) {
 	for _, defaultOn := range []bool{false, true} {
 		t.Run(fmt.Sprintf("default=%v", defaultOn), func(t *testing.T) {
 			rig := newClientTestRig(t)
-			settings.SaveCodeRemoteNewSessions(defaultOn)
+			noSaveErr(t, settings.SaveCodeRemoteNewSessions(defaultOn))
 			runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
 			t.Cleanup(runner.Close)
 			if runner.RemoteControl() != defaultOn {
@@ -1644,9 +1645,9 @@ func TestClientRunnerRemotePolicyUsesDaemon(t *testing.T) {
 		t.Fatalf("daemon policy was not updated: %+v", policy)
 	}
 	// A different client machine's file must not replace the daemon's cached policy.
-	settings.SaveCodeRemoteStart(false)
-	settings.SaveCodeRemoteNewSessions(false)
-	settings.SaveCodeRemoteMaxPermissionMode("read-only")
+	noSaveErr(t, settings.SaveCodeRemoteStart(false))
+	noSaveErr(t, settings.SaveCodeRemoteNewSessions(false))
+	noSaveErr(t, settings.SaveCodeRemoteMaxPermissionMode("read-only"))
 	if got := runner.RemoteControlStatus(); !got.NewSessions || !got.RemoteStart || got.Ceiling != policy.MaxPermissionMode {
 		t.Fatalf("remote policy read the client's file: %+v", got)
 	}
@@ -1670,6 +1671,20 @@ func TestRemotePolicyPatchesRequireLocalOrigin(t *testing.T) {
 	}
 	if policy := loadRemotePolicy(); policy.newSessionsOn || policy.remoteStart || policy.ceiling != permissions.DefaultRemoteCeiling {
 		t.Fatalf("rejected request changed policy: %+v", policy)
+	}
+}
+
+func TestEmptyRemotePolicyPatchWritesNothing(t *testing.T) {
+	_, local := newTestServer(t)
+	if status, body := do(t, http.MethodPatch, local.URL+"/v1/remote-policy", strings.NewReader("{}")); status != http.StatusOK {
+		t.Fatalf("empty patch: %d %s", status, body)
+	}
+	codePath, err := paths.ConfigPath("code.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(codePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("an empty patch wrote %s: %v", codePath, err)
 	}
 }
 

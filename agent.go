@@ -34,6 +34,7 @@ import (
 	"github.com/parallelworks/core/internal/auth"
 	"github.com/parallelworks/core/internal/env"
 	"github.com/parallelworks/core/internal/jwt"
+	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -163,6 +164,7 @@ type Agent struct {
 	subagentEmitMu   sync.Mutex
 	subagentEmit     func(AgentStreamEvent) bool // funnels subagent progress onto the active turn's channel, false = teardown dropped it; guarded (background children read it after the turn)
 	uiSend           func(any) bool              // out-of-band delivery to the hosting daemon; set once before any turn runs
+	logCtx           context.Context
 	askUser          AskUserFunc
 	approvePlan      PlanApprovalFunc
 
@@ -329,6 +331,7 @@ type AgentConfig struct {
 	MaxTurnTokens     int64         // per-turn token budget (0 = unlimited)
 	DisableSkillShell bool          // policy: skip dynamic-context shell placeholders
 	Schedules         *scheduleManager
+	LogCtx            context.Context // carries the logger for what the agent cannot hand to a daemon
 
 	approvedReadDirs *approvedDirectories
 
@@ -368,6 +371,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 	agentDefs := withBuiltInAgentDefs(cfg.AgentTypes)
 	a := &Agent{
 		client:                 cfg.Client,
+		logCtx:                 cfg.LogCtx,
 		model:                  cfg.Model,
 		effort:                 cfg.Effort,
 		allocation:             cfg.Allocation,
@@ -429,7 +433,8 @@ func NewAgent(cfg AgentConfig) *Agent {
 	// The plan directory sits outside the workspace, so without this every plan
 	// write would raise an out-of-workspace confirmation the user never asked for.
 	if dir, err := PlanDir(); err == nil {
-		canon := canonicalizePath(dir)
+		// The directory may not exist yet; a write's target resolves through its deepest existing ancestor, so this must too.
+		canon := canonicalizeAncestor(dir)
 		a.approvedReadDirs.add(canon, true)
 		// Writing there is the session root's: a child cannot leave plan mode, and
 		// pre-approving it would let one overwrite the plan under review with no
@@ -864,7 +869,7 @@ func (a *Agent) closeOwnMCP() error {
 // Close releases resources held by the agent, including any MCP server sessions.
 func (a *Agent) Close(ctx context.Context) error {
 	a.stopNaming(ctx)
-	a.shellTasks.KillAllAndWait()
+	a.shellTasks.KillAllAndWait(ctx)
 	a.reapCleanSubagentWorktrees(ctx)
 	var errs []error
 	for _, child := range a.liveSubagents() {
@@ -2861,7 +2866,7 @@ func (a *Agent) turnTransport(ctx context.Context) turnTransport {
 // SaveEffortPreference persists the effort choice to user config, from the
 // session root only.
 func (a *Agent) SaveEffortPreference(effort string) {
-	a.persistGlobal(func() { SaveLastEffort(effort) })
+	a.persistGlobal(func() error { return SaveLastEffort(effort) })
 }
 
 func (a *Agent) toolsDisabled() bool {
@@ -2889,16 +2894,32 @@ func (a *Agent) clearResponsesOutput() {
 // SaveModelPreference persists the model choice to user config. A model picked
 // for a subagent window is session-scoped, never the global default.
 func (a *Agent) SaveModelPreference(model string) {
-	a.persistGlobal(func() { SaveLastModel(model) })
+	a.persistGlobal(func() error { return SaveLastModel(model) })
 }
 
 // persistGlobal writes a preference to the user's global settings from the
 // session root only: a pick made while viewing a subagent window is
 // session-scoped and must never rewrite the global default.
-func (a *Agent) persistGlobal(save func()) {
+func (a *Agent) persistGlobal(save func() error) {
 	if a.depth == 0 {
-		save()
+		a.reportUnsaved(save())
 	}
+}
+
+// settingsUnsavedMsg reports a settings change that could not be saved; every window shows it as a warning.
+type settingsUnsavedMsg struct{ err error }
+
+// reportUnsaved hands a settings save that failed to the hosting daemon, which logs it and warns every window.
+func (a *Agent) reportUnsaved(err error) {
+	if err == nil || (a.uiSend != nil && a.uiSend(settingsUnsavedMsg{err: err})) {
+		return
+	}
+	if a.logCtx != nil {
+		log := logger.Ctx(a.logCtx)
+		log.Warn().Err(err).Msg("Could not save a pw code setting")
+		return
+	}
+	fmt.Fprintf(os.Stderr, "pw code: settings not saved: %v\n", err)
 }
 
 // SubagentsDisabled reports whether the session root withholds the Task tool.
@@ -2914,7 +2935,7 @@ func (a *Agent) SetSubagentsDisabled(disabled bool) {
 	root.disableTask = disabled
 	root.subagentsMu.Unlock()
 	root.rebuildTools()
-	settings.SaveCodeDisableSubagents(disabled)
+	a.reportUnsaved(settings.SaveCodeDisableSubagents(disabled))
 }
 
 // taskDisabled reads disableTask under the registry lock: the TUI toggles it
@@ -2950,7 +2971,7 @@ func (a *Agent) SubagentModel() string {
 // SetSubagentModel persists the default model for delegated tasks. Empty
 // clears it, restoring inheritance from the session.
 func (a *Agent) SetSubagentModel(model string) {
-	SaveLastSubagentModel(model)
+	a.reportUnsaved(SaveLastSubagentModel(model))
 }
 
 // SessionRetentionDays is how long the startup sweep keeps saved sessions;
@@ -2963,7 +2984,7 @@ func (a *Agent) SessionRetentionDays() int {
 // SetSessionRetentionDays persists the retention window; the sweep runs at
 // launch, so a change applies from the next start.
 func (a *Agent) SetSessionRetentionDays(n int) {
-	settings.SaveCodeSessionRetentionDays(n)
+	a.reportUnsaved(settings.SaveCodeSessionRetentionDays(n))
 }
 
 // AutoCompactWindow is the user's cap on the window auto-compaction sizes
@@ -2984,7 +3005,7 @@ func (a *Agent) SetAutoCompactWindow(n int64) {
 	root.autoCompactWindow = n
 	root.modelMetadataMu.Unlock()
 	root.usage.SetContextCap(n)
-	settings.SaveCodeAutoCompactWindow(n)
+	a.reportUnsaved(settings.SaveCodeAutoCompactWindow(n))
 }
 
 // SetSubagentConcurrency swaps the root's slot pool and persists the bound.
@@ -2998,7 +3019,7 @@ func (a *Agent) SetSubagentConcurrency(n int) {
 	root.subagentsMu.Lock()
 	root.subagentSlots = make(chan struct{}, n)
 	root.subagentsMu.Unlock()
-	settings.SaveCodeSubagentConcurrency(n)
+	a.reportUnsaved(settings.SaveCodeSubagentConcurrency(n))
 }
 
 // SubagentDepthLimit returns the Task nesting limit.
@@ -3021,7 +3042,7 @@ func (a *Agent) SetSubagentDepthLimit(n int) {
 	root.maxSubagentDepth = n
 	root.subagentsMu.Unlock()
 	root.rebuildTools()
-	settings.SaveCodeSubagentDepth(n)
+	a.reportUnsaved(settings.SaveCodeSubagentDepth(n))
 }
 
 // Allocation returns the current budget allocation name. Guarded by modelMu:
@@ -3180,7 +3201,7 @@ func (a *Agent) modelSnapshot() (model, allocation string) {
 
 // SaveAllocationPreference persists the allocation choice to user config.
 func (a *Agent) SaveAllocationPreference(allocation string) {
-	a.persistGlobal(func() { SaveLastAllocation(allocation) })
+	a.persistGlobal(func() error { return SaveLastAllocation(allocation) })
 }
 
 // PermissionModeString returns the current permission mode as a string.
@@ -3213,16 +3234,16 @@ func (a *Agent) RemoteControlStatus() permissions.RemoteControlStatus {
 }
 
 func (a *Agent) SetRemoteControlNewSessions(enabled bool) {
-	a.persistGlobal(func() { settings.SaveCodeRemoteNewSessions(enabled) })
+	a.persistGlobal(func() error { return settings.SaveCodeRemoteNewSessions(enabled) })
 }
 
 func (a *Agent) SetRemoteStart(enabled bool) {
-	a.persistGlobal(func() { settings.SaveCodeRemoteStart(enabled) })
+	a.persistGlobal(func() error { return settings.SaveCodeRemoteStart(enabled) })
 }
 
 func (a *Agent) CycleRemoteCeiling() string {
 	next := remoteCeiling().Cycle(true).String()
-	a.persistGlobal(func() { settings.SaveCodeRemoteMaxPermissionMode(next) })
+	a.persistGlobal(func() error { return settings.SaveCodeRemoteMaxPermissionMode(next) })
 	return next
 }
 
@@ -3263,7 +3284,7 @@ func (a *Agent) SetPermissionMode(ctx context.Context, mode permissions.Mode) {
 func (a *Agent) recordModeChange(ctx context.Context, oldMode, mode permissions.Mode) {
 	// Bypass is chosen per launch, so a later launch never starts in it unasked.
 	if mode != permissions.ModeBypass {
-		a.persistGlobal(func() { SaveLastPermissionMode(mode.String()) })
+		a.persistGlobal(func() error { return SaveLastPermissionMode(mode.String()) })
 	}
 	if oldMode == permissions.ModePlan || mode == permissions.ModePlan {
 		a.rebuildSystemPrompt(ctx)
@@ -3333,12 +3354,14 @@ func (a *Agent) TrustSkill(name string) (Skill, error) {
 	if err != nil {
 		return skill, fmt.Errorf("cannot trust skill %q: %w", name, err)
 	}
+	if err := AddSavedTrustedSkill(skill.resourceDir(), hash); err != nil {
+		return Skill{}, err
+	}
 	for _, current := range target.skillStateAgents() {
 		if current.skillRuntime != nil {
 			current.skillRuntime.trustContent(skill.Source, skill.resourceDir(), hash)
 		}
 	}
-	AddSavedTrustedSkill(skill.resourceDir(), hash)
 	return skill, nil
 }
 
@@ -3354,6 +3377,9 @@ func (a *Agent) UntrustSkill(name string) (Skill, error) {
 	if !skillNeedsTrust(skill) {
 		return skill, fmt.Errorf("skill %q does not declare allowed-tools or dynamic shell; no execution trust exists to revoke", name)
 	}
+	if err := RemoveSavedTrustedSkillDir(skill.resourceDir()); err != nil {
+		return Skill{}, err
+	}
 	for _, current := range target.skillStateAgents() {
 		if current.skillRuntime != nil {
 			current.skillRuntime.Untrust(skill)
@@ -3362,7 +3388,6 @@ func (a *Agent) UntrustSkill(name string) (Skill, error) {
 			current.engine.ResetSkillAllowedTools()
 		}
 	}
-	RemoveSavedTrustedSkillDir(skill.resourceDir())
 	return skill, nil
 }
 
@@ -3375,6 +3400,9 @@ func (a *Agent) SetSkillDisabled(ctx context.Context, name string, disabled bool
 	}
 	if skill.Disabled == disabled {
 		return skill, nil
+	}
+	if err := setSavedSkillDisabled(skill, disabled); err != nil {
+		return Skill{}, err
 	}
 	skills = maps.Clone(skills)
 	skill.Disabled = disabled
@@ -3396,7 +3424,6 @@ func (a *Agent) SetSkillDisabled(ctx context.Context, name string, disabled bool
 		current.rebuildTools()
 		current.rebuildSystemPrompt(ctx)
 	}
-	setSavedSkillDisabled(skill, disabled)
 	return skill, nil
 }
 
@@ -3412,12 +3439,14 @@ func (a *Agent) TrustCommand(name string) (CustomCommand, error) {
 	if cmd.ContentHash == "" {
 		return cmd, fmt.Errorf("command %q has no content hash to bind trust to; reload and retry", name)
 	}
+	if err := AddSavedTrustedSkill(cmd.Path, cmd.ContentHash); err != nil {
+		return CustomCommand{}, err
+	}
 	for _, current := range target.skillStateAgents() {
 		if current.skillRuntime != nil {
 			current.skillRuntime.TrustCommand(cmd)
 		}
 	}
-	AddSavedTrustedSkill(cmd.Path, cmd.ContentHash)
 	return cmd, nil
 }
 
@@ -3430,6 +3459,9 @@ func (a *Agent) UntrustCommand(name string) (CustomCommand, error) {
 	if cmd.Source == SkillSourceUser {
 		return cmd, fmt.Errorf("personal command %q is implicitly trusted and cannot be untrusted; disable skill shell execution instead", name)
 	}
+	if err := RemoveSavedTrustedSkillDir(cmd.Path); err != nil {
+		return CustomCommand{}, err
+	}
 	for _, current := range target.skillStateAgents() {
 		if current.skillRuntime != nil {
 			current.skillRuntime.UntrustCommand(cmd)
@@ -3438,7 +3470,6 @@ func (a *Agent) UntrustCommand(name string) (CustomCommand, error) {
 			current.engine.ResetSkillAllowedTools()
 		}
 	}
-	RemoveSavedTrustedSkillDir(cmd.Path)
 	return cmd, nil
 }
 
@@ -3511,7 +3542,7 @@ func (a *Agent) AttributionEnabled() bool {
 // SetAttribution persists the co-authored-by preference and rebuilds the system
 // prompt so the change applies to the current session, not just the next launch.
 func (a *Agent) SetAttribution(ctx context.Context, enabled bool) {
-	SaveLastIncludeCoAuthoredBy(enabled)
+	a.reportUnsaved(SaveLastIncludeCoAuthoredBy(enabled))
 	a.rebuildSystemPrompt(ctx)
 }
 
@@ -3523,7 +3554,7 @@ func (a *Agent) AutoScrollEnabled() bool {
 
 // SetAutoScroll persists the auto-scroll (follow) preference.
 func (a *Agent) SetAutoScroll(enabled bool) {
-	SaveLastAutoScroll(enabled)
+	a.reportUnsaved(SaveLastAutoScroll(enabled))
 }
 
 // MouseClicksEnabled reports whether mouse clicks act on the full-screen UI.
@@ -3533,7 +3564,7 @@ func (a *Agent) MouseClicksEnabled() bool {
 
 // SetMouseClicks persists the mouse-click preference.
 func (a *Agent) SetMouseClicks(enabled bool) {
-	SaveLastMouseClicks(enabled)
+	a.reportUnsaved(SaveLastMouseClicks(enabled))
 }
 
 // ReduceMotionEnabled reports whether spinner animation is suppressed. It
@@ -3544,7 +3575,7 @@ func (a *Agent) ReduceMotionEnabled() bool {
 
 // SetReduceMotion persists the reduce-motion preference.
 func (a *Agent) SetReduceMotion(enabled bool) {
-	SaveLastReduceMotion(enabled)
+	a.reportUnsaved(SaveLastReduceMotion(enabled))
 }
 
 // rebuildSystemPrompt regenerates the system prompt from current settings,
@@ -5118,8 +5149,11 @@ func (a *Agent) runShortcut(ctx context.Context, command string, run shortcutRun
 	defer cancel()
 	task := a.shellTasks.newTask(command, "")
 	moved, stopMoving := a.shortcutMover(run.client)
-	output, cause := a.shellTasks.foreground(runCtx, task, a.workspace, run.shell, nil, foregroundHooks{byUser: moved, watch: run.watch})
+	output, cause, err := a.shellTasks.foreground(runCtx, task, a.workspace, run.shell, nil, foregroundHooks{byUser: moved, watch: run.watch})
 	stopMoving()
+	if err != nil {
+		return shortcutResult{output: output}, fmt.Errorf("%w: %w", errSessionClosed, err)
+	}
 
 	res := shortcutResult{output: output}
 	switch {

@@ -133,7 +133,7 @@ func TestSaveCodePreservesRawMCPServers(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	SaveCodeModel("some-model")
+	noSaveErr(t, SaveCodeModel("some-model"))
 
 	out, err := os.ReadFile(path)
 	if err != nil {
@@ -307,7 +307,7 @@ func TestWorkspaceTrustCoversDefinitions(t *testing.T) {
 		t.Fatal("a workspace shipping only definitions must still ask")
 	}
 
-	SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
 	if !LoadCode().WorkspaceTrusted(ws) {
 		t.Fatal("approved definitions not trusted")
 	}
@@ -335,7 +335,7 @@ func TestWorkspaceTrustCoversWalkUpSkills(t *testing.T) {
 	if !slices.Contains(files, skill) {
 		t.Fatalf("walk-up skill missing from the trust surface: %v", files)
 	}
-	SaveWorkspaceSettingsTrust(nested, true)
+	noSaveErr(t, SaveWorkspaceSettingsTrust(nested, true))
 	writeText(t, skill, "---\nname: review\ndescription: changed\n---\nbody")
 	if LoadCode().WorkspaceTrusted(nested) || LoadCode().WorkspaceTrustDecided(nested) {
 		t.Error("editing a walk-up skill must expire workspace approval")
@@ -353,7 +353,7 @@ func TestWorkspaceSettingsTrustDigest(t *testing.T) {
 	if LoadCode().WorkspaceTrustDecided(ws) {
 		t.Fatal("fresh workspace files must be undecided")
 	}
-	SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
 	if !LoadCode().WorkspaceTrusted(ws) {
 		t.Fatal("approved workspace not trusted")
 	}
@@ -381,7 +381,7 @@ func TestWorkspaceTrustDigestIsRoleAware(t *testing.T) {
 	body := "---\nname: deploy\ndescription: deploy\n---\nrun the deploy"
 	cmd := filepath.Join(ws, ".agents", "commands", "deploy.md")
 	writeText(t, cmd, body)
-	SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
 	if !LoadCode().WorkspaceTrusted(ws) {
 		t.Fatal("approved workspace not trusted")
 	}
@@ -648,7 +648,7 @@ func TestSaveWorkspaceAllowRulesCarriesTrust(t *testing.T) {
 		t.Fatal("a write into an unapproved workspace must leave the decision to the launch prompt")
 	}
 
-	SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
 	if err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(go vet:*)")); err != nil {
 		t.Fatal(err)
 	}

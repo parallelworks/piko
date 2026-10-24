@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -58,20 +59,33 @@ func newCheckpointStore(sessionID, workspace string) *checkpointStore {
 	return &checkpointStore{sessionID: sessionID, workspace: workspace}
 }
 
+// dir returns the store's directory, creating it for a writer.
 func (s *checkpointStore) dir() (string, error) {
-	dir, err := SessionDir()
+	path, err := s.dirPath()
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, s.sessionID, "checkpoints")
-	if err := os.MkdirAll(filepath.Join(path, "blobs"), 0o700); err != nil {
+	blobs := filepath.Join(path, "blobs")
+	// Every Write and Edit lands here, and EnsureDir chmods the whole chain, which is slow on a network home.
+	if info, err := os.Stat(blobs); err == nil && info.IsDir() {
+		return path, nil
+	}
+	if err := paths.EnsureDir(blobs); err != nil {
 		return "", err
 	}
 	return path, nil
 }
 
+func (s *checkpointStore) dirPath() (string, error) {
+	dir, err := sessionDirPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, s.sessionID, "checkpoints"), nil
+}
+
 func (s *checkpointStore) load() ([]sessionCheckpoint, error) {
-	dir, err := s.dir()
+	dir, err := s.dirPath()
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +288,7 @@ func (s *checkpointStore) restoreFiles(checkpoints []sessionCheckpoint, start in
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
-	dir, err := s.dir()
+	dir, err := s.dirPath()
 	if err != nil {
 		return 0, err
 	}

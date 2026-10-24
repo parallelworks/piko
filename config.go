@@ -30,16 +30,22 @@ type settingsLayer struct {
 	load      func() (*settings.CodeSettings, error)
 }
 
-// Names code.json, the file LoadCode reads, rather than its migration seed.
+const defaultUserSettingsLabel = "~/.config/pw/code.json"
+
+// Names the file LoadCode reads: code.json, or the older file standing in until a save migrates it.
 func userSettingsLabel() string {
-	if p, err := settings.ReadPath(); err == nil {
+	if p, err := settings.ReadSource(); err == nil {
 		return p
 	}
-	return "~/.config/pw/code.json"
+	return defaultUserSettingsLabel
 }
 
 func settingsLayers(workspace string) []settingsLayer {
-	userSource := userSettingsLabel()
+	// One read, so the label and the settings come from the same file.
+	userData, userSource, userErr := settings.ReadCode()
+	if userSource == "" {
+		userSource = defaultUserSettingsLabel
+	}
 	var layers []settingsLayer
 	if p, err := configdirs.UserSettings(); err == nil {
 		layers = append(layers, settingsLayer{source: p, userLevel: true, hooksOnly: true, load: func() (*settings.CodeSettings, error) {
@@ -49,7 +55,7 @@ func settingsLayers(workspace string) []settingsLayer {
 	layers = append(layers, settingsLayer{
 		source: userSource, userLevel: true, rules: permissions.SourceUser, load: func() (*settings.CodeSettings, error) {
 			// Not LoadCode: it returns empty settings for a malformed file, and every layer reports why.
-			return loadUserSettings(userSource)
+			return parseUserSettings(userData, userErr)
 		}},
 	)
 	mcpPath := filepath.Join(workspace, ".mcp.json")
@@ -76,8 +82,9 @@ func LoadSettings(workspace string) settings.CodeSettings {
 	// WorkspaceSettingsTrust is user-level and deliberately dropped by the
 	// workspace merge, so read trust from the full user settings, not from the
 	// accumulating base.
-	globalDisableShell := settings.LoadCode().DisableSkillShellExecution
-	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
+	user := settings.LoadCode()
+	globalDisableShell := user.DisableSkillShellExecution
+	trusted := user.WorkspaceTrusted(workspace)
 	var base settings.CodeSettings
 	for _, layer := range settingsLayers(workspace) {
 		if layer.hooksOnly {
@@ -200,7 +207,7 @@ func MCPConfigPath(workspace string) string {
 		}
 	}
 	if len(base.MCPServers) > 0 {
-		if p, err := settings.ReadPath(); err == nil {
+		if p, err := settings.ReadSource(); err == nil {
 			return p
 		}
 	}
@@ -208,49 +215,49 @@ func MCPConfigPath(workspace string) string {
 }
 
 // SaveLastModel persists the last-used model via the shared settings package.
-func SaveLastModel(model string) {
-	settings.SaveCodeModel(model)
+func SaveLastModel(model string) error {
+	return settings.SaveCodeModel(model)
 }
 
 // SaveLastAllocation persists the last-used allocation via the shared settings package.
-func SaveLastAllocation(allocation string) {
-	settings.SaveCodeAllocation(allocation)
+func SaveLastAllocation(allocation string) error {
+	return settings.SaveCodeAllocation(allocation)
 }
 
 // SaveLastEffort persists the last-chosen reasoning effort via the shared settings package.
-func SaveLastEffort(effort string) {
-	settings.SaveCodeEffort(effort)
+func SaveLastEffort(effort string) error {
+	return settings.SaveCodeEffort(effort)
 }
 
 // SaveLastPermissionMode persists the last-chosen permission mode via the shared
 // settings package.
-func SaveLastPermissionMode(mode string) {
-	settings.SaveCodePermissionMode(mode)
+func SaveLastPermissionMode(mode string) error {
+	return settings.SaveCodePermissionMode(mode)
 }
 
 // SaveLastIncludeCoAuthoredBy persists the co-authored-by trailer preference.
-func SaveLastIncludeCoAuthoredBy(enabled bool) {
-	settings.SaveCodeIncludeCoAuthoredBy(enabled)
+func SaveLastIncludeCoAuthoredBy(enabled bool) error {
+	return settings.SaveCodeIncludeCoAuthoredBy(enabled)
 }
 
 // SaveLastAutoScroll persists the full-screen auto-scroll preference.
-func SaveLastAutoScroll(enabled bool) {
-	settings.SaveCodeAutoScroll(enabled)
+func SaveLastAutoScroll(enabled bool) error {
+	return settings.SaveCodeAutoScroll(enabled)
 }
 
 // SaveLastSubagentModel persists the default model for delegated tasks.
-func SaveLastSubagentModel(model string) {
-	settings.SaveCodeSubagentModel(model)
+func SaveLastSubagentModel(model string) error {
+	return settings.SaveCodeSubagentModel(model)
 }
 
 // SaveLastMouseClicks persists the mouse-click preference.
-func SaveLastMouseClicks(enabled bool) {
-	settings.SaveCodeMouseClicks(enabled)
+func SaveLastMouseClicks(enabled bool) error {
+	return settings.SaveCodeMouseClicks(enabled)
 }
 
 // SaveLastReduceMotion persists the reduce-motion preference.
-func SaveLastReduceMotion(enabled bool) {
-	settings.SaveCodeReduceMotion(enabled)
+func SaveLastReduceMotion(enabled bool) error {
+	return settings.SaveCodeReduceMotion(enabled)
 }
 
 // A --allowedTools rule has no file, so a cli source is a no-op here.
@@ -259,15 +266,15 @@ func updateSavedAllowRules(ctx context.Context, workspace string, source permiss
 	case permissions.SourceUser:
 		saved := settings.LoadCode().AllowRules()
 		if updated := mutate(slices.Clone(saved)); !slices.Equal(saved, updated) {
-			settings.SaveCodeAllowRules(updated)
+			return settings.SaveCodeAllowRules(updated)
 		}
 	case permissions.SourceProject:
 		return settings.SaveWorkspaceAllowRules(workspace, "settings.json", mutate)
 	case permissions.SourceLocal:
-		if err := settings.SaveWorkspaceAllowRules(workspace, "settings.local.json", mutate); err != nil {
-			return err
-		}
+		// Ignored even on an error: one from carrying the workspace's trust forward comes after the file was written.
+		err := settings.SaveWorkspaceAllowRules(workspace, "settings.local.json", mutate)
 		settings.IgnoreLocalSettings(ctx, workspace)
+		return err
 	}
 	return nil
 }
@@ -295,26 +302,27 @@ func SavedTrustedSkills() map[string]string {
 
 // AddSavedTrustedSkill records trust for a skill directory at a specific
 // complete-bundle hash; re-trusting an edited skill replaces the old hash.
-func AddSavedTrustedSkill(dir, hash string) {
+func AddSavedTrustedSkill(dir, hash string) error {
 	if hash == "" {
-		return
+		return nil
 	}
 	dir = canonicalSkillDir(dir)
 	saved := slices.DeleteFunc(slices.Clone(settings.LoadCode().TrustedSkills), func(s settings.TrustedSkill) bool {
 		return canonicalSkillDir(s.Directory) == dir
 	})
-	settings.SaveCodeTrustedSkills(append(saved, settings.TrustedSkill{Directory: dir, SHA256: hash}))
+	return settings.SaveCodeTrustedSkills(append(saved, settings.TrustedSkill{Directory: dir, SHA256: hash}))
 }
 
-func RemoveSavedTrustedSkillDir(dir string) {
+func RemoveSavedTrustedSkillDir(dir string) error {
 	dir = canonicalSkillDir(dir)
 	saved := settings.LoadCode().TrustedSkills
 	filtered := slices.DeleteFunc(slices.Clone(saved), func(s settings.TrustedSkill) bool {
 		return canonicalSkillDir(s.Directory) == dir
 	})
 	if len(filtered) != len(saved) {
-		settings.SaveCodeTrustedSkills(filtered)
+		return settings.SaveCodeTrustedSkills(filtered)
 	}
+	return nil
 }
 
 func applySavedDisabledSkills(skills map[string]Skill) {
@@ -329,7 +337,7 @@ func applySavedDisabledSkills(skills map[string]Skill) {
 	}
 }
 
-func setSavedSkillDisabled(skill Skill, disabled bool) {
+func setSavedSkillDisabled(skill Skill, disabled bool) error {
 	dir := skill.resourceDir()
 	saved := slices.DeleteFunc(slices.Clone(settings.LoadCode().DisabledSkills), func(entry settings.DisabledSkill) bool {
 		return entry.Name == skill.Name &&
@@ -350,12 +358,15 @@ func setSavedSkillDisabled(skill Skill, disabled bool) {
 		}
 		return strings.Compare(a.Directory, b.Directory)
 	})
-	settings.SaveCodeDisabledSkills(saved)
+	return settings.SaveCodeDisabledSkills(saved)
 }
 
 // The user's own file: symlinked dotfiles are fine and no digest covers it.
 func loadUserSettings(path string) (*settings.CodeSettings, error) {
-	data, err := os.ReadFile(path)
+	return parseUserSettings(os.ReadFile(path))
+}
+
+func parseUserSettings(data []byte, err error) (*settings.CodeSettings, error) {
 	if err != nil {
 		return nil, err
 	}

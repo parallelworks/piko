@@ -695,25 +695,32 @@ func (r *ClientRunner) AutoScrollEnabled() bool {
 	return LoadSettings(r.currentWorkspace()).AutoScrollEnabled()
 }
 
-func (r *ClientRunner) SetAutoScroll(enabled bool) { SaveLastAutoScroll(enabled) }
+func (r *ClientRunner) SetAutoScroll(enabled bool) { r.warnUnsaved(SaveLastAutoScroll(enabled)) }
 
 func (r *ClientRunner) ReduceMotionEnabled() bool {
 	return LoadSettings(r.currentWorkspace()).ReduceMotionEnabled()
 }
 
-func (r *ClientRunner) SetReduceMotion(enabled bool) { SaveLastReduceMotion(enabled) }
+func (r *ClientRunner) SetReduceMotion(enabled bool) { r.warnUnsaved(SaveLastReduceMotion(enabled)) }
 
 func (r *ClientRunner) MouseClicksEnabled() bool {
 	return LoadSettings(r.currentWorkspace()).MouseClicksEnabled()
 }
 
-func (r *ClientRunner) SetMouseClicks(enabled bool) { SaveLastMouseClicks(enabled) }
+func (r *ClientRunner) SetMouseClicks(enabled bool) { r.warnUnsaved(SaveLastMouseClicks(enabled)) }
 
 func (r *ClientRunner) RecapEnabled() bool {
 	return LoadSettings(r.currentWorkspace()).RecapEnabled()
 }
 
-func (r *ClientRunner) SetRecap(enabled bool) { settings.SaveCodeRecap(enabled) }
+func (r *ClientRunner) SetRecap(enabled bool) { r.warnUnsaved(settings.SaveCodeRecap(enabled)) }
+
+// warnUnsaved shows a failed save in the TUI; a log line would write over the full-screen display.
+func (r *ClientRunner) warnUnsaved(err error) {
+	if err != nil {
+		r.sendUI(tui.AmbientNoticeMsg{Text: "settings not saved: " + err.Error(), Warn: true})
+	}
+}
 
 // --- Shell + slash ---
 
@@ -1095,7 +1102,9 @@ func (r *ClientRunner) ForkSavedSession(id string) (string, error) {
 
 func (r *ClientRunner) AgentsGrouping() string { return settings.LoadCode().AgentsGrouping }
 
-func (r *ClientRunner) SetAgentsGrouping(grouping string) { settings.SaveCodeAgentsGrouping(grouping) }
+func (r *ClientRunner) SetAgentsGrouping(grouping string) {
+	r.warnUnsaved(settings.SaveCodeAgentsGrouping(grouping))
+}
 
 func (r *ClientRunner) AgentsKeymap() map[string][]string {
 	return settings.LoadCode().AgentsKeymap

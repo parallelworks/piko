@@ -635,6 +635,39 @@ func TestProjectCommandRequiresTrustForAllowedTools(t *testing.T) {
 	}
 }
 
+// A trust that cannot be saved grants nothing in the session either, so the error the user sees is the whole story.
+func TestUnsavedCommandTrustGrantsNothing(t *testing.T) {
+	home := setTestHome(t)
+	workspace := t.TempDir()
+	cmd := CustomCommand{
+		Name: "setup", Source: SkillSourceProject, Body: "Env: !`git status`",
+		Path:         filepath.Join(workspace, ".agents", "commands", "setup.md"),
+		AllowedTools: []string{"Bash(git status:*)"}, ContentHash: "hash-1",
+	}
+	agent := NewAgent(AgentConfig{
+		Workspace: workspace, Mode: permissions.ModeAcceptEdits,
+		CustomCommands: map[string]CustomCommand{"setup": cmd},
+	})
+	codePath := filepath.Join(home, ".config", "pw", "code.json")
+	if err := os.MkdirAll(filepath.Dir(codePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codePath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.TrustCommand("setup"); err == nil {
+		t.Fatal("a trust that could not be saved reported success")
+	}
+	args := json.RawMessage(`{"command":"git status"}`)
+	if decision := agent.engine.Decide("Bash", args); !decision.NeedsConfirm {
+		t.Errorf("an unsaved trust granted the command's allowed-tools: %+v", decision)
+	}
+	prompt, _ := agent.ResolveCustomCommand(t.Context(), "setup", "")
+	if !strings.Contains(prompt, shellUntrustedNotice) {
+		t.Errorf("an unsaved trust ran the command's shell placeholder: %q", prompt)
+	}
+}
+
 func TestUserCommandImplicitlyTrusted(t *testing.T) {
 	setTestHome(t)
 	workspace := t.TempDir()

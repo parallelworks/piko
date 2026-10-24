@@ -69,6 +69,7 @@ func TestSessionTranscriptTightensWorldReadableFile(t *testing.T) {
 	id := NewSessionId()
 	path, err := sessionFilePath(id)
 	require.NoError(t, err)
+	require.NoError(t, paths.EnsureParent(path))
 	require.NoError(t, os.WriteFile(path, nil, 0o644))
 	require.NoError(t, os.Chmod(path, 0o644))
 
@@ -119,6 +120,7 @@ func TestInputHistoryTightensWorldReadableFile(t *testing.T) {
 	ws := t.TempDir()
 	path, err := historyFilePath(ws)
 	require.NoError(t, err)
+	require.NoError(t, paths.EnsureParent(path))
 	require.NoError(t, os.WriteFile(path, []byte("\"old prompt\"\n"), 0o644))
 	require.NoError(t, os.Chmod(path, 0o644))
 
@@ -134,6 +136,7 @@ func TestRewriteHistoryStaysPrivateOverStaleTmpFile(t *testing.T) {
 	ws := t.TempDir()
 	path, err := historyFilePath(ws)
 	require.NoError(t, err)
+	require.NoError(t, paths.EnsureParent(path))
 	require.NoError(t, os.WriteFile(path, []byte("\"old prompt\"\n"), 0o644))
 	require.NoError(t, os.Chmod(path, 0o644))
 	require.NoError(t, os.WriteFile(path+".tmp", nil, 0o644))
@@ -152,6 +155,7 @@ func TestSessionTranscriptAppendPersistsWithoutRechmod(t *testing.T) {
 	id := NewSessionId()
 	path, err := sessionFilePath(id)
 	require.NoError(t, err)
+	require.NoError(t, paths.EnsureParent(path))
 	require.NoError(t, os.WriteFile(path, nil, 0o600))
 	require.NoError(t, os.Chmod(path, 0o600))
 

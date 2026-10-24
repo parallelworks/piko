@@ -25,6 +25,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/parallelworks/core/internal/auth"
+	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/parallelworks/foundation/problem"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
@@ -716,6 +717,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		MaxConcurrentSubagents: cfgSettings.SubagentConcurrency,
 		SubagentMaxTurns:       cfgSettings.SubagentMaxTurns,
 		SubagentTimeoutMinutes: cfgSettings.SubagentTimeoutMinutes,
+		LogCtx:                 s.ctx,
 	}
 	var mainMCPNote string
 	if mainDef != nil {
@@ -1385,7 +1387,7 @@ func (ls *liveSession) imageAttachments(refs []serverapi.ImageRef) ([]ImageAttac
 	session := ls.currentId()
 	out := make([]ImageAttachment, 0, len(refs))
 	for _, ref := range refs {
-		expected, err := paths.CacheFile("code-images", session, filepath.Base(ref.Path))
+		expected, err := paths.CachePath("code-images", session, filepath.Base(ref.Path))
 		if err != nil {
 			return nil, err
 		}
@@ -1835,8 +1837,14 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 		})
 	case subagentWorkQueuedMsg:
 		ls.scheduleAutoWake()
-	case sessionNameMsg, shellsChangedMsg:
+	case sessionNameMsg:
 		ls.maybeEmitState()
+	case shellsChangedMsg:
+		ls.emitShellsState()
+	case settingsUnsavedMsg:
+		log := logger.Ctx(ls.server.ctx)
+		log.Warn().Err(m.err).Msg("Could not save a pw code setting")
+		ls.emit(serverapi.StreamEvent{Type: "warning", Content: "settings could not be saved; the pw code daemon log has the details"})
 	case hookStatusMsg:
 		// The TUI renders this as a status line; without it a web client watches
 		// the turn stall through a slow hook with no indication why. Empty text
@@ -1937,20 +1945,35 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 	}
 }
 
-// maybeEmitState pushes a fresh state snapshot when anything in it changed
-// since the last one a watcher saw. Quiet: state diffs are bookkeeping and must
-// not pin the session against idle eviction. Snapshot, compare, and emit run
-// under one lock (its own, not ls.mu — emit takes that itself) so two racing
-// callers cannot publish an older snapshot after a newer one.
-func (ls *liveSession) maybeEmitState() {
+// maybeEmitState takes a fresh snapshot, pushes it quietly (no idle-eviction pin) when it changed, and returns it; a reader's answer thus becomes the state a shell change patches.
+func (ls *liveSession) maybeEmitState() serverapi.SessionState { return ls.emitState(nil) }
+
+// emitShellsState updates only what a shell starting, stopping or exiting moves, so it re-reads no settings.
+func (ls *liveSession) emitShellsState() {
+	ls.emitState(func(state serverapi.SessionState) serverapi.SessionState {
+		state.BackgroundShells = ls.agent.shellTasks.Running()
+		state.PendingSubagentWork = ls.agent.PendingSubagentWork()
+		return state
+	})
+}
+
+// emitState applies patch to the last snapshot a watcher saw, or takes a fresh one when there is none or no patch, and returns it.
+func (ls *liveSession) emitState(patch func(serverapi.SessionState) serverapi.SessionState) serverapi.SessionState {
+	// Its own lock, not ls.mu (emit takes that), held across snapshot and emit so racing callers never publish an older snapshot after a newer one.
 	ls.stateMu.Lock()
 	defer ls.stateMu.Unlock()
-	state := ls.stateSnapshot()
+	var state serverapi.SessionState
+	if patch != nil && ls.lastState != nil {
+		state = patch(*ls.lastState)
+	} else {
+		state = ls.stateSnapshot()
+	}
 	if ls.lastState != nil && ls.lastState.Equal(state) {
-		return
+		return state
 	}
 	ls.lastState = &state
 	ls.emitQuiet(serverapi.StreamEvent{Type: serverapi.EventState, State: &state})
+	return state
 }
 
 // scheduleAutoWake arms the debounced continuation that delivers a detached
@@ -2856,6 +2879,8 @@ func (ls *liveSession) teardown(reason string) {
 				_ = ls.agent.saveHeaderPreservingUpdatedAt()
 			}
 		}
+		// A `!` runs on its request's context, which the cancels above miss, and holds the turn slot waited on below.
+		ls.agent.shellTasks.KillAllAndWait(context.WithoutCancel(ls.server.ctx))
 		// The cancels above only ask the turn and any detached children to
 		// unwind, and their trailing appends still target this transcript. Wait
 		// for them before Close reaps their worktrees and MCP subprocesses and

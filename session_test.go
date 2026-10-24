@@ -861,3 +861,40 @@ func TestResumedTranscriptDropsInjectedContextAfterAJSONLRoundTrip(t *testing.T)
 		t.Errorf("rebuilt user band = %q, want %q", users, want)
 	}
 }
+
+// Reading the session store creates no directory; the first write still makes it.
+func TestReadingSessionsCreatesNoDirectory(t *testing.T) {
+	home := setTestHome(t)
+	id := NewSessionId()
+	ReadSessionLease(id)
+	readSessionView(id)
+	statSessionFile(id)
+	TouchSession(id)
+	_, _, _ = LoadRetained(id)
+	if _, err := sessionFileExists(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ListSessionsAndLeases(); err != nil {
+		t.Fatal(err)
+	}
+	if err := requireNotLiveElsewhere(id); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Fatalf("reading sessions created %s", entries[0].Name())
+	}
+	lease, err := AcquireSessionLease(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Release()
+	if err := SaveSession(&Session{Id: id, Workspace: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := archiveSessionView(id); err != nil {
+		t.Fatal(err)
+	}
+	if readSessionView(id).ArchivedAt == nil {
+		t.Error("the view write did not land")
+	}
+}

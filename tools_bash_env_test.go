@@ -27,7 +27,7 @@ func TestBashEnvOverridesArePerCommand(t *testing.T) {
 			}
 			exited := make(chan *shellTask, 1)
 			reg := newShellTaskRegistry(nil, func(task *shellTask) { exited <- task }, nil)
-			t.Cleanup(reg.KillAll)
+			t.Cleanup(func() { reg.KillAllAndWait(t.Context()) })
 			tool := &BashTool{workspace: workspace, engine: permissions.NewEngine(permissions.ModeBypass, nil), shells: reg}
 			run := func(args bashArgs) string {
 				args.RunInBackground = new(background)

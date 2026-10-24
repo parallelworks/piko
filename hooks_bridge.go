@@ -49,6 +49,7 @@ func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool,
 	model, allocation := a.modelSnapshot()
 	verifier := NewAgent(AgentConfig{
 		Client:        a.currentClient(),
+		LogCtx:        a.logCtx,
 		Model:         model,
 		Allocation:    allocation,
 		Workspace:     a.workspace,

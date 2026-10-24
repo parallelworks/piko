@@ -20,7 +20,7 @@ type hooksTrustStore struct {
 }
 
 func hooksTrustPath() (string, error) {
-	return paths.StateFile("code-hooks-trust.json")
+	return paths.StatePath("code-hooks-trust.json")
 }
 
 func loadHooksTrust() hooksTrustStore {
@@ -49,6 +49,9 @@ func saveTrustedHooksFingerprint(workspace, fingerprint string) error {
 	}
 	path, err := hooksTrustPath()
 	if err != nil {
+		return err
+	}
+	if err := paths.EnsureParent(path); err != nil {
 		return err
 	}
 	// Atomic replace so a concurrent reader never sees a torn write. Two

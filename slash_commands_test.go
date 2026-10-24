@@ -412,7 +412,7 @@ func newScopedPermissionsAgent(t *testing.T, project, local []string) *Agent {
 			t.Fatal(err)
 		}
 	}
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	return NewAgent(AgentConfig{
 		Mode:       permissions.ModeAcceptEdits,
 		Workspace:  ws,

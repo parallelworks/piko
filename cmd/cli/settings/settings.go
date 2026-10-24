@@ -8,6 +8,8 @@ package settings
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/parallelworks/core/internal/paths"
@@ -264,119 +267,327 @@ func (c CodeSettings) ReduceMotionEnabled() bool {
 	return c.ReduceMotion != nil && *c.ReduceMotion
 }
 
-// FilePath returns the global code-agent settings file, ~/.config/pw/code.json,
-// creating its directory for a writer and migrating from either older location
-// on first access.
+// FilePath returns ~/.config/pw/code.json for a writer, creating its directory and migrating older settings into it.
 func FilePath() (string, error) {
-	if _, err := paths.ConfigFile(codeSettingsFileName); err != nil {
+	codeMu.Lock()
+	defer codeMu.Unlock()
+	unlock, err := lockSettings()
+	if err != nil {
 		return "", err
 	}
-	return ReadPath()
+	defer unlock()
+	return writePath()
 }
 
-// ReadPath is FilePath for readers: it creates a directory only to migrate settings into it.
+// lockSettings takes the lock every process holds while it rewrites code.json or the shared pw settings file.
+func lockSettings() (func(), error) {
+	path, err := paths.ConfigFile(codeSettingsFileName)
+	if err != nil {
+		return nil, err
+	}
+	unlock, err := paths.AcquireFileLock(path)
+	// An NFS home with no lock manager has no flock at all; saving unlocked beats never saving.
+	if errors.Is(err, syscall.ENOLCK) || errors.Is(err, errors.ErrUnsupported) {
+		return func() {}, nil
+	}
+	return unlock, err
+}
+
+// lockCodeSettingsWrite holds codeMu and lockSettings while a raw edit rewrites code.json; other paths need neither.
+func lockCodeSettingsWrite(path string) (func(), error) {
+	if codePath, err := ReadPath(); err != nil || filepath.Clean(path) != codePath {
+		return func() {}, nil //nolint:nilerr // with no config dir resolved, path cannot be code.json
+	}
+	codeMu.Lock()
+	unlock, err := lockSettings()
+	if err != nil {
+		codeMu.Unlock()
+		return nil, err
+	}
+	return func() {
+		unlock()
+		codeMu.Unlock()
+	}, nil
+}
+
+// writePath is FilePath for a caller holding codeMu and lockSettings.
+func writePath() (string, error) {
+	path, err := paths.ConfigFile(codeSettingsFileName)
+	if err != nil {
+		return "", err
+	}
+	if err := migrateLegacyCode(path); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// ReadPath resolves code.json without creating or migrating anything.
 func ReadPath() (string, error) {
-	newPath, err := paths.ConfigPath(codeSettingsFileName)
-	if err != nil {
+	return paths.ConfigPath(codeSettingsFileName)
+}
+
+// ReadSource names the file ReadCode reads: code.json, or the older file standing in for it.
+func ReadSource() (string, error) {
+	_, source, err := ReadCode()
+	if source == "" {
 		return "", err
 	}
-	if _, err := os.Stat(newPath); os.IsNotExist(err) {
-		migrateLegacyCode(newPath)
-	}
-	return newPath, nil
+	return source, nil
 }
 
-// migrateLegacyCode seeds ~/.config/pw/code.json from whichever earlier
-// location holds the settings: the vendor-neutral ~/.config/agents/settings.json
-// they briefly lived in, else the `code` key of the shared ~/.config/pw/settings.json.
-func migrateLegacyCode(newPath string) {
-	if migrateFromAgentsDir(newPath) {
-		return
+// betweenCodeReads runs between ReadCode's two reads, for tests.
+var betweenCodeReads func()
+
+// ReadCode returns the code settings as migrateLegacyCode would leave them, and the file they come from, writing nothing.
+func ReadCode() (data []byte, source string, err error) {
+	path, err := ReadPath()
+	if err != nil {
+		return nil, "", err
 	}
-	migrateFromSharedPWSettings(newPath)
+	// The shared file first: a migration writes code.json before it strips the shared key, so one landing between the reads loses nothing.
+	shared, _, sharedFrom := sharedPWCodeNow()
+	if betweenCodeReads != nil {
+		betweenCodeReads()
+	}
+	data, err = os.ReadFile(path)
+	switch {
+	case err == nil:
+		data, source = emptyAsObject(data), path
+		if legacyFolded(data) {
+			return data, source, nil
+		}
+	case !os.IsNotExist(err):
+		return data, path, err
+	default:
+		seed, from := agentsDirSettings()
+		if seed == nil {
+			if shared == nil {
+				return nil, path, err
+			}
+			return shared, sharedFrom, nil
+		}
+		data, source = seed, from
+	}
+	if shared != nil {
+		if merged, ok := layerCode(data, shared); ok {
+			data = merged
+		}
+	}
+	return data, source, nil
 }
 
-// migrateFromAgentsDir copies the settings out of the vendor-neutral agents
-// dir. The agent and command definitions beside it are portable and stay put.
-func migrateFromAgentsDir(newPath string) bool {
-	base, err := paths.ConfigBase()
-	if err != nil {
-		return false
+// legacyFoldedKey marks a code.json the shared file's `code` key was folded into, so readers stop layering that key even when it could not be stripped.
+const legacyFoldedKey = "legacySettingsFolded"
+
+func legacyFolded(data []byte) bool {
+	var raw map[string]json.RawMessage
+	return json.Unmarshal(data, &raw) == nil && string(raw[legacyFoldedKey]) == "true"
+}
+
+func emptyAsObject(data []byte) []byte {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return []byte("{}")
 	}
-	data, err := os.ReadFile(filepath.Join(base, agentsDirName, settingsFileName))
-	if err != nil {
-		return false
+	return data
+}
+
+// migrateLegacyCode folds older settings into code.json: the agents dir's seed a missing file, and the shared pw
+// settings file's `code` key lies under the result, marked folded, and is stripped where the file allows it.
+func migrateLegacyCode(path string) error {
+	if current, legacy, err := sharedPWSettingsPaths(); err == nil && legacy != "" {
+		_, _ = paths.MigrateOnce(legacy, current)
 	}
-	// The dir is a shared convention, so the file may be empty or belong to
-	// another tool entirely. Adopting it regardless would report a successful
-	// migration and permanently strand the real settings in the shared pw file.
+	data, err := os.ReadFile(path)
+	seeded := false
+	switch {
+	case os.IsNotExist(err):
+		data, _ = agentsDirSettings()
+		seeded = data != nil
+	case err != nil:
+		return err
+	default:
+		data = emptyAsObject(data)
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return fmt.Errorf("%s is not valid JSON, so pw will not save over it; fix or remove it: %w", path, err)
+		}
+		if legacyFolded(data) {
+			return nil
+		}
+	}
+	shared, rest, from := sharedPWCodeNow()
+	if shared != nil {
+		if data == nil {
+			data = shared
+		} else if data, err = layerCodeOrErr(data, shared); err != nil {
+			return err
+		}
+		if data, err = markLegacyFolded(data); err != nil {
+			return err
+		}
+	} else if !seeded {
+		return nil
+	}
+	if err := writeFileAtomic(path, data, privateFileMode(path)); err != nil {
+		return err
+	}
+	if shared == nil {
+		return nil
+	}
+	// Best effort: a shared file pw cannot write (root's, after a sudo pw) keeps the key, which the mark tells readers to ignore.
+	if stripped, err := json.MarshalIndent(rest, "", "  "); err == nil {
+		_ = writeFileAtomic(from, stripped, privateFileMode(from))
+	}
+	return nil
+}
+
+func layerCodeOrErr(over, under []byte) ([]byte, error) {
+	merged, ok := layerCode(over, under)
+	if !ok {
+		return nil, errors.New("code settings do not parse")
+	}
+	return merged, nil
+}
+
+func markLegacyFolded(data []byte) ([]byte, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	if raw == nil {
+		raw = map[string]json.RawMessage{}
+	}
+	raw[legacyFoldedKey] = json.RawMessage("true")
+	return json.MarshalIndent(raw, "", "  ")
+}
+
+// agentsDirSettings reads the vendor-neutral agents dir's settings, nil when that shared file is empty or another tool's, so it never shadows the pw file's.
+func agentsDirSettings() (data []byte, path string) {
+	path, err := paths.ConfigPathFor(agentsDirName, settingsFileName)
+	if err != nil {
+		return nil, ""
+	}
+	data, err = os.ReadFile(path)
+	if err != nil {
+		return nil, ""
+	}
 	var parsed CodeSettings
 	if json.Unmarshal(data, &parsed) != nil || reflect.DeepEqual(parsed, CodeSettings{}) {
-		return false
+		return nil, ""
 	}
-	if _, err := paths.ConfigFile(codeSettingsFileName); err != nil {
-		return false
-	}
-	if writeFileAtomic(newPath, data, privateFileMode(newPath)) != nil {
-		return false
-	}
-	// The old file is left in place: the dir is a shared convention, and
-	// another tool adopting it may own this file on a machine where pw code
-	// never ran. pw stops reading it once the new path exists.
-	return true
+	return data, path
 }
 
-// migrateFromSharedPWSettings lifts the `code` section out of the shared pw
-// settings file into its own file, stripping it from the shared one.
-func migrateFromSharedPWSettings(newPath string) {
-	oldPath, err := paths.ConfigPath(settingsFileName)
+// sharedPWSettingsPaths returns the shared pw settings file and its pre-XDG ~/pw location.
+func sharedPWSettingsPaths() (current, legacy string, err error) {
+	current, err = paths.ConfigPath(settingsFileName)
 	if err != nil {
-		return
+		return "", "", err
 	}
 	if home, herr := os.UserHomeDir(); herr == nil {
-		_, _ = paths.MigrateOnce(filepath.Join(home, "pw", settingsFileName), oldPath)
+		legacy = filepath.Join(home, "pw", settingsFileName)
 	}
-	data, err := os.ReadFile(oldPath)
+	return current, legacy, nil
+}
+
+// sharedPWCode reads the `code` section of the first shared pw settings file that exists, the file's other keys, and which file it was.
+func sharedPWCode(candidates ...string) (code []byte, rest map[string]json.RawMessage, from string) {
+	var data []byte
+	err := os.ErrNotExist
+	for _, from = range candidates {
+		if from == "" {
+			continue
+		}
+		if data, err = os.ReadFile(from); !os.IsNotExist(err) {
+			break
+		}
+	}
 	if err != nil {
-		return
+		return nil, nil, ""
 	}
 	var raw map[string]json.RawMessage
 	if json.Unmarshal(data, &raw) != nil {
-		return
+		return nil, nil, ""
 	}
 	codeRaw, ok := raw["code"]
-	if !ok {
-		return
+	var object map[string]json.RawMessage
+	// A fold marks the result as an object, so a key that is not one would fail every save.
+	if !ok || json.Unmarshal(codeRaw, &object) != nil {
+		return nil, nil, ""
 	}
 	var pretty bytes.Buffer
 	if json.Indent(&pretty, codeRaw, "", "  ") != nil {
-		return
-	}
-	if writeFileAtomic(newPath, pretty.Bytes(), privateFileMode(newPath)) != nil {
-		return
+		return nil, nil, ""
 	}
 	delete(raw, "code")
-	if rest, err := json.MarshalIndent(raw, "", "  "); err == nil {
-		_ = writeFileAtomic(oldPath, rest, privateFileMode(oldPath))
+	return pretty.Bytes(), raw, from
+}
+
+// sharedPWCodeNow reads the shared pw settings file's `code` section, which migration strips, wherever it is now; readers and writers both resolve it here.
+func sharedPWCodeNow() (code []byte, rest map[string]json.RawMessage, from string) {
+	current, legacy, err := sharedPWSettingsPaths()
+	if err != nil {
+		return nil, nil, ""
 	}
+	// current again: a writer's move of the pre-XDG file can land between the first two reads.
+	return sharedPWCode(current, legacy, current)
+}
+
+// layerCode lays the keys of over on under, reporting false when over does not parse.
+func layerCode(over, under []byte) ([]byte, bool) {
+	var top, base map[string]json.RawMessage
+	if json.Unmarshal(over, &top) != nil {
+		return nil, false
+	}
+	if json.Unmarshal(under, &base) != nil || base == nil {
+		return over, true
+	}
+	for key, value := range top {
+		base[key] = layerEntries(value, base[key])
+	}
+	merged, err := json.MarshalIndent(base, "", "  ")
+	if err != nil {
+		return nil, false
+	}
+	return merged, true
+}
+
+// layerEntries merges two objects entry by entry, so a migration that strips the shared file keeps its other MCP servers; anything else is over's.
+func layerEntries(over, under json.RawMessage) json.RawMessage {
+	var top, base map[string]json.RawMessage
+	if json.Unmarshal(over, &top) != nil || top == nil || json.Unmarshal(under, &base) != nil || base == nil {
+		return over
+	}
+	maps.Copy(base, top)
+	merged, err := json.Marshal(base)
+	if err != nil {
+		return over
+	}
+	return merged
 }
 
 // LoadCode reads the global code settings; a missing or invalid file yields zero settings.
 func LoadCode() CodeSettings {
-	path, err := ReadPath()
-	if err != nil {
-		return CodeSettings{}
+	c, _ := loadCode()
+	return c
+}
+
+// loadCode is LoadCode reporting a file it could not read, which a save must not write over.
+func loadCode() (CodeSettings, error) {
+	data, source, err := ReadCode()
+	if errors.Is(err, os.ErrNotExist) {
+		return CodeSettings{}, nil
 	}
-	data, err := os.ReadFile(path)
 	if err != nil {
-		return CodeSettings{}
+		return CodeSettings{}, err
 	}
 	var c CodeSettings
 	if err := json.Unmarshal(data, &c); err != nil {
-		return CodeSettings{}
+		return CodeSettings{}, fmt.Errorf("%s does not hold valid pw code settings, so pw will not save over it; fix or remove it: %w", source, err)
 	}
 	c.FoldLegacyAllowedTools()
-	return c
+	return c, nil
 }
 
 func modeledKeys(t reflect.Type) []string {
@@ -393,22 +604,29 @@ func modeledKeys(t reflect.Type) []string {
 // concurrent saves cannot drop each other's field.
 var codeMu sync.Mutex
 
-// updateCode applies mutate to the persisted code settings (load, modify, save).
-func updateCode(mutate func(*CodeSettings)) {
+// updateCode applies mutate to the persisted code settings (load, modify, save), returning why a save failed.
+func updateCode(mutate func(*CodeSettings)) error {
 	codeMu.Lock()
 	defer codeMu.Unlock()
-	c := LoadCode()
-	mutate(&c)
-	_ = saveCode(c)
-}
-
-// saveCode overlays only modeled keys so any unknown keys in the file survive.
-func saveCode(c CodeSettings) error {
-	path, err := FilePath()
+	unlock, err := lockSettings()
+	if err != nil {
+		return fmt.Errorf("lock the pw code settings: %w", err)
+	}
+	defer unlock()
+	path, err := writePath()
 	if err != nil {
 		return err
 	}
+	c, err := loadCode()
+	if err != nil {
+		return err
+	}
+	mutate(&c)
+	return saveCode(path, c)
+}
 
+// saveCode overlays only modeled keys so any unknown keys in the file survive.
+func saveCode(path string, c CodeSettings) error {
 	raw := map[string]json.RawMessage{}
 	if data, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(data, &raw)
@@ -450,7 +668,7 @@ func saveCode(c CodeSettings) error {
 
 	// Write-and-rename: subagent spawns read this file mid-session, and a
 	// truncating in-place write would hand them a partial file that parses to
-	// zero settings. FilePath created the parent dir.
+	// zero settings. writePath created the parent dir.
 	return writeFileAtomic(path, data, privateFileMode(path))
 }
 
@@ -533,23 +751,23 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 }
 
 // SaveCodeModel persists the last-used model for pw code.
-func SaveCodeModel(model string) {
-	updateCode(func(c *CodeSettings) { c.Model = model })
+func SaveCodeModel(model string) error {
+	return updateCode(func(c *CodeSettings) { c.Model = model })
 }
 
 // SaveCodeAllocation persists the last-used allocation for pw code.
-func SaveCodeAllocation(allocation string) {
-	updateCode(func(c *CodeSettings) { c.Allocation = allocation })
+func SaveCodeAllocation(allocation string) error {
+	return updateCode(func(c *CodeSettings) { c.Allocation = allocation })
 }
 
 // SaveCodeEffort persists the last-chosen reasoning effort for pw code.
-func SaveCodeEffort(effort string) {
-	updateCode(func(c *CodeSettings) { c.Effort = effort })
+func SaveCodeEffort(effort string) error {
+	return updateCode(func(c *CodeSettings) { c.Effort = effort })
 }
 
 // SaveCodePermissionMode persists the last-chosen permission mode for pw code.
-func SaveCodePermissionMode(mode string) {
-	updateCode(func(c *CodeSettings) { c.PermissionMode = mode })
+func SaveCodePermissionMode(mode string) error {
+	return updateCode(func(c *CodeSettings) { c.PermissionMode = mode })
 }
 
 // RemoteControlSettings is the owner's word on remote drive. nil fields keep
@@ -576,53 +794,58 @@ func (c *CodeSettings) remoteControl() *RemoteControlSettings {
 }
 
 // SaveCodeRemoteNewSessions persists whether new sessions start with remote control on.
-func SaveCodeRemoteNewSessions(enabled bool) {
-	updateCode(func(c *CodeSettings) { c.remoteControl().NewSessions = &enabled })
+func SaveCodeRemoteNewSessions(enabled bool) error {
+	return updateCode(func(c *CodeSettings) { c.remoteControl().NewSessions = &enabled })
 }
 
 // SaveCodeRemoteStart persists whether the web app may start sessions here.
-func SaveCodeRemoteStart(enabled bool) {
-	updateCode(func(c *CodeSettings) { c.remoteControl().Start = &enabled })
+func SaveCodeRemoteStart(enabled bool) error {
+	return updateCode(func(c *CodeSettings) { c.remoteControl().Start = &enabled })
 }
 
 // SaveCodeRemoteMaxPermissionMode persists the remote permission ceiling.
-func SaveCodeRemoteMaxPermissionMode(mode string) {
-	updateCode(func(c *CodeSettings) { c.remoteControl().MaxPermissionMode = mode })
+func SaveCodeRemoteMaxPermissionMode(mode string) error {
+	return updateCode(func(c *CodeSettings) { c.remoteControl().MaxPermissionMode = mode })
+}
+
+// SaveCodeRemoteControl applies edit to the remote control settings in one save.
+func SaveCodeRemoteControl(edit func(*RemoteControlSettings)) error {
+	return updateCode(func(c *CodeSettings) { edit(c.remoteControl()) })
 }
 
 // SaveCodeRemoteSelfConnect persists whether the daemon dials the platform itself.
-func SaveCodeRemoteSelfConnect(enabled bool) {
-	updateCode(func(c *CodeSettings) { c.remoteControl().SelfConnect = &enabled })
+func SaveCodeRemoteSelfConnect(enabled bool) error {
+	return updateCode(func(c *CodeSettings) { c.remoteControl().SelfConnect = &enabled })
 }
 
 // SaveCodeDisableSubagents persists whether the Task tool is withheld.
-func SaveCodeDisableSubagents(disabled bool) {
-	updateCode(func(c *CodeSettings) { c.DisableSubagents = &disabled })
+func SaveCodeDisableSubagents(disabled bool) error {
+	return updateCode(func(c *CodeSettings) { c.DisableSubagents = &disabled })
 }
 
 // SaveCodeSubagentModel persists the default model for delegated tasks.
-func SaveCodeSubagentModel(model string) {
-	updateCode(func(c *CodeSettings) { c.SubagentModel = model })
+func SaveCodeSubagentModel(model string) error {
+	return updateCode(func(c *CodeSettings) { c.SubagentModel = model })
 }
 
 // SaveCodeSubagentConcurrency persists the concurrent-subagent bound.
-func SaveCodeSubagentConcurrency(n int) {
-	updateCode(func(c *CodeSettings) { c.SubagentConcurrency = n })
+func SaveCodeSubagentConcurrency(n int) error {
+	return updateCode(func(c *CodeSettings) { c.SubagentConcurrency = n })
 }
 
 // SaveCodeSubagentDepth persists the Task nesting depth limit.
-func SaveCodeSubagentDepth(n int) {
-	updateCode(func(c *CodeSettings) { c.SubagentDepth = n })
+func SaveCodeSubagentDepth(n int) error {
+	return updateCode(func(c *CodeSettings) { c.SubagentDepth = n })
 }
 
 // SaveCodeSessionRetentionDays persists the session retention window.
-func SaveCodeSessionRetentionDays(n int) {
-	updateCode(func(c *CodeSettings) { c.SessionRetentionDays = n })
+func SaveCodeSessionRetentionDays(n int) error {
+	return updateCode(func(c *CodeSettings) { c.SessionRetentionDays = n })
 }
 
 // SaveCodeAutoCompactWindow persists the auto-compaction context window cap.
-func SaveCodeAutoCompactWindow(n int64) {
-	updateCode(func(c *CodeSettings) { c.AutoCompactWindow = n })
+func SaveCodeAutoCompactWindow(n int64) error {
+	return updateCode(func(c *CodeSettings) { c.AutoCompactWindow = n })
 }
 
 type PermissionSettings struct {
@@ -675,46 +898,46 @@ func (c *CodeSettings) setAllowRules(rules []string) {
 	c.Permissions.Allow = rules
 }
 
-func SaveCodeAllowRules(rules []string) {
-	updateCode(func(c *CodeSettings) { c.setAllowRules(rules) })
+func SaveCodeAllowRules(rules []string) error {
+	return updateCode(func(c *CodeSettings) { c.setAllowRules(rules) })
 }
 
 // SaveCodeIncludeCoAuthoredBy persists whether pw code appends its co-authored-by
 // trailer to commits and pull requests.
-func SaveCodeIncludeCoAuthoredBy(enabled bool) {
-	updateCode(func(c *CodeSettings) { c.IncludeCoAuthoredBy = &enabled })
+func SaveCodeIncludeCoAuthoredBy(enabled bool) error {
+	return updateCode(func(c *CodeSettings) { c.IncludeCoAuthoredBy = &enabled })
 }
 
 // SaveCodeAutoScroll persists the full-screen auto-scroll (follow) preference.
-func SaveCodeAutoScroll(enabled bool) {
-	updateCode(func(c *CodeSettings) { c.AutoScroll = &enabled })
+func SaveCodeAutoScroll(enabled bool) error {
+	return updateCode(func(c *CodeSettings) { c.AutoScroll = &enabled })
 }
 
 // SaveCodeMouseClicks persists whether mouse clicks act on the full-screen UI.
-func SaveCodeMouseClicks(enabled bool) {
-	updateCode(func(c *CodeSettings) { c.MouseClicks = &enabled })
+func SaveCodeMouseClicks(enabled bool) error {
+	return updateCode(func(c *CodeSettings) { c.MouseClicks = &enabled })
 }
 
 // SaveCodeRecap persists whether the session is recapped while the user is away.
-func SaveCodeRecap(enabled bool) {
-	updateCode(func(c *CodeSettings) { c.AwaySummaryEnabled = &enabled })
+func SaveCodeRecap(enabled bool) error {
+	return updateCode(func(c *CodeSettings) { c.AwaySummaryEnabled = &enabled })
 }
 
-func SaveCodeAgentsGrouping(grouping string) {
-	updateCode(func(c *CodeSettings) { c.AgentsGrouping = grouping })
+func SaveCodeAgentsGrouping(grouping string) error {
+	return updateCode(func(c *CodeSettings) { c.AgentsGrouping = grouping })
 }
 
 // SaveCodeReduceMotion persists the reduce-motion (spinner animation) preference.
-func SaveCodeReduceMotion(enabled bool) {
-	updateCode(func(c *CodeSettings) { c.ReduceMotion = &enabled })
+func SaveCodeReduceMotion(enabled bool) error {
+	return updateCode(func(c *CodeSettings) { c.ReduceMotion = &enabled })
 }
 
 // SaveCodeTrustedSkills persists project-skill trust decisions.
-func SaveCodeTrustedSkills(skills []TrustedSkill) {
-	updateCode(func(c *CodeSettings) { c.TrustedSkills = skills })
+func SaveCodeTrustedSkills(skills []TrustedSkill) error {
+	return updateCode(func(c *CodeSettings) { c.TrustedSkills = skills })
 }
 
 // SaveCodeDisabledSkills persists explicit per-skill opt-outs.
-func SaveCodeDisabledSkills(skills []DisabledSkill) {
-	updateCode(func(c *CodeSettings) { c.DisabledSkills = skills })
+func SaveCodeDisabledSkills(skills []DisabledSkill) error {
+	return updateCode(func(c *CodeSettings) { c.DisabledSkills = skills })
 }

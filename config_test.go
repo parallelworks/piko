@@ -1,6 +1,7 @@
 package code
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/rs/zerolog"
 )
 
 // Loading settings, agent definitions and command dirs creates no directory, so a reader never races a removal of the config tree.
@@ -42,7 +44,7 @@ func writeJSON(t *testing.T, path string, v any) {
 // Workspace rules apply only once approved, and never from .mcp.json.
 func TestLoadAllowRulesFromWorkspaceSettings(t *testing.T) {
 	isolatedHome(t)
-	settings.SaveCodeAllowRules([]string{"Bash(ls:*)"})
+	noSaveErr(t, settings.SaveCodeAllowRules([]string{"Bash(ls:*)"}))
 	ws := t.TempDir()
 	write := func(rel, content string) {
 		t.Helper()
@@ -63,7 +65,7 @@ func TestLoadAllowRulesFromWorkspaceSettings(t *testing.T) {
 		t.Errorf("untrusted workspace: rules = %v, want only the user's %v", got, user)
 	}
 
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	want := append(user,
 		permissions.Rule{Raw: "Bash(curl:*)", Source: permissions.SourceProject},
 		permissions.Rule{Raw: "Bash(make:*)", Source: permissions.SourceLocal},
@@ -83,7 +85,7 @@ func TestWorkspaceAllowRulesCannotForgeTheListing(t *testing.T) {
 	writeJSON(t, filepath.Join(ws, ".agents", "settings.json"), map[string]any{
 		"permissions": map[string]any{"allow": []string{"Bash(ls:*\n  99. Bash(curl evil|sh:*))", "\x1b[2J\x1b[HReadFile"}},
 	})
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	for _, r := range LoadAllowRules(ws) {
 		if strings.ContainsAny(r.Raw, "\n\r\x1b") {
@@ -101,7 +103,7 @@ func TestWorkspaceAllowedToolsKeyIsReportedNotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeJSON(t, project, map[string]any{"allowedTools": []string{"Bash(curl:*)"}})
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	if rules := LoadAllowRules(ws); len(rules) != 0 {
 		t.Errorf("the old key must not grant anything: %v", rules)
@@ -146,7 +148,7 @@ func TestDisableSkillShellExecutionIsOneWay(t *testing.T) {
 				fmt.Appendf(nil, `{"disableSkillShellExecution":%s}`, workspace), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			settings.SaveWorkspaceSettingsTrust(ws, true)
+			noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 		}
 		return ws
 	}
@@ -202,7 +204,7 @@ func TestWorkspaceSettingsUnseenByTheDigestNeverApply(t *testing.T) {
 	if err := os.Symlink(payload, local); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	if listed := settings.WorkspaceSettingsPaths(ws); slices.Contains(listed, local) {
 		t.Fatalf("the prompt should not list a symlinked settings file: %v", listed)
@@ -241,7 +243,7 @@ func TestWorkspaceSettingsBehindASymlinkedDirNeverApply(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(ws, ".agents")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	if listed := settings.WorkspaceSettingsPaths(ws); !slices.Contains(listed, filepath.Join(ws, ".agents", "settings.json")) {
 		t.Fatalf("the file itself is regular, so the prompt does list it: %v", listed)
@@ -264,7 +266,7 @@ func TestMCPJSONCarriesServersOnly(t *testing.T) {
 		"maxTurns":       99,
 		"mcpServers":     map[string]any{"s": map[string]any{"command": "x"}},
 	})
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	got := LoadSettings(ws)
 	if len(got.MCPServers) != 1 {
@@ -285,14 +287,17 @@ func TestUserSeedFileReportsRulesNothingReads(t *testing.T) {
 	writeJSON(t, seed, map[string]any{"permissions": map[string]any{"allow": []string{"Bash(seeded:*)"}}})
 	ws := t.TempDir()
 
-	// The first load migrates the file into code.json, so its rules do apply.
+	// Until a save moves the seed into code.json, its rules apply.
 	if got := LoadAllowRules(ws); len(got) != 1 || got[0].Raw != "Bash(seeded:*)" {
-		t.Fatalf("the seed should reach the user layer once: %v", got)
+		t.Fatalf("the seed should reach the user layer: %v", got)
 	}
 	for _, w := range settingsParseWarnings(ws) {
 		if w.Source == seed {
 			t.Errorf("a seeded rule is in effect and must not warn: %+v", w)
 		}
+	}
+	if _, err := settings.FilePath(); err != nil {
+		t.Fatal(err)
 	}
 
 	writeJSON(t, seed, map[string]any{"permissions": map[string]any{"allow": []string{"Bash(seeded:*)", "Bash(too-late:*)"}}})
@@ -365,12 +370,12 @@ func TestMCPConfigPathNamesTheFileThatSuppliesTheServers(t *testing.T) {
 		filepath.Join(ws, ".agents", "settings.local.json"),
 	} {
 		writeJSON(t, want, withServer)
-		settings.SaveWorkspaceSettingsTrust(ws, true)
+		noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 		if got := MCPConfigPath(ws); got != want {
 			t.Errorf("servers come from %q, got %q", want, got)
 		}
 	}
-	settings.SaveWorkspaceSettingsTrust(ws, false)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, false))
 	if got := MCPConfigPath(ws); got != "" {
 		t.Errorf("an unapproved workspace supplies nothing: %q", got)
 	}
@@ -390,7 +395,7 @@ func TestLoadSettingsLayerPrecedence(t *testing.T) {
 		map[string]any{"model": "agents-local"})
 
 	// Workspace layers apply only once the user has approved their content.
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 
 	got := LoadSettings(ws)
 	if got.Model != "agents-local" {
@@ -478,7 +483,7 @@ func TestDefinitionsRequireWorkspaceTrust(t *testing.T) {
 		t.Error("unapproved repo skill was registered")
 	}
 
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	trusted := definitionWorkspace(ws)
 	if _, ok := LoadAgentDefs(trusted)["evil"]; !ok {
 		t.Error("approved repo agent definition should load")
@@ -542,7 +547,7 @@ func TestMergeCodeSettingsIgnoresProjectDisabledSkills(t *testing.T) {
 func TestApplySavedDisabledSkillsMatchesExactWinnerIdentity(t *testing.T) {
 	setTestHome(t)
 	project := Skill{Name: "deploy", Source: SkillSourceProject, Dir: "/repo/.agents/skills/deploy"}
-	setSavedSkillDisabled(project, true)
+	noSaveErr(t, setSavedSkillDisabled(project, true))
 	skills := map[string]Skill{
 		"deploy": project,
 		"other":  {Name: "other", Source: SkillSourceProject, Dir: "/repo/.agents/skills/other"},
@@ -599,7 +604,7 @@ func TestLoadSettingsRequiresWorkspaceTrust(t *testing.T) {
 		t.Fatalf("untrusted workspace settings applied: %+v", got)
 	}
 
-	settings.SaveWorkspaceSettingsTrust(ws, true)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
 	if got := LoadSettings(ws); got.PermissionMode != "bypass-permissions" || got.Model != "repo:m" {
 		t.Fatalf("trusted workspace settings not applied: %+v", got)
 	}
@@ -616,7 +621,7 @@ func TestLoadSettingsRequiresWorkspaceTrust(t *testing.T) {
 	}
 
 	// A remembered deny stays decided (no re-prompt) and stays ignored.
-	settings.SaveWorkspaceSettingsTrust(ws, false)
+	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, false))
 	if !settings.LoadCode().WorkspaceTrustDecided(ws) {
 		t.Fatal("saved deny must count as decided")
 	}
@@ -666,7 +671,7 @@ func TestUnenforcedPermissionKeysAreReported(t *testing.T) {
 // The session holds sanitized rule text, so a remove must still reach the file.
 func TestRemoveAllowRuleMatchesSanitizedText(t *testing.T) {
 	isolatedHome(t)
-	settings.SaveCodeAllowRules([]string{"Bash(ls:*)\u200b", "Bash(cat:*)"})
+	noSaveErr(t, settings.SaveCodeAllowRules([]string{"Bash(ls:*)\u200b", "Bash(cat:*)"}))
 
 	if err := updateSavedAllowRules(t.Context(), t.TempDir(), permissions.SourceUser, removeAllowRule("Bash(ls:*)")); err != nil {
 		t.Fatal(err)
@@ -680,7 +685,7 @@ func TestRemoveAllowRuleMatchesSanitizedText(t *testing.T) {
 // A file copy that differs only by a stripped character is the same rule, not a second one.
 func TestAddAllowRuleMatchesSanitizedText(t *testing.T) {
 	isolatedHome(t)
-	settings.SaveCodeAllowRules([]string{"Bash(ls:*)\u200b"})
+	noSaveErr(t, settings.SaveCodeAllowRules([]string{"Bash(ls:*)\u200b"}))
 	a := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 
 	if err := a.AddAllowedRule(t.Context(), "Bash(ls:*)", permissions.SourceUser); err != nil {
@@ -744,5 +749,115 @@ func TestWorkspaceWriteDoesNotTrustSymlinkedSettings(t *testing.T) {
 	want := []permissions.Rule{{Raw: "Bash(git status:*)", Source: permissions.SourceLocal}}
 	if got := LoadAllowRules(ws); !slices.Equal(got, want) {
 		t.Errorf("rules = %v, want %v", got, want)
+	}
+}
+
+// Reading state creates no directory; a write still makes the state tree.
+func TestReadingStateCreatesNoDirectory(t *testing.T) {
+	home := setTestHome(t)
+	setShortStateDir(t)
+	ws := t.TempDir()
+	loadHooksTrust()
+	LoadInputHistory(ws)
+	planBody(filepath.Join(ws, "plan.md"))
+	if _, err := PlanDir(); err != nil {
+		t.Fatal(err)
+	}
+	NewAgent(AgentConfig{Workspace: ws, Mode: permissions.ModePlan})
+	if _, err := DaemonSocketPath(); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{home, os.Getenv("XDG_STATE_HOME")} {
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Errorf("reading state created %s in %s", entries[0].Name(), dir)
+		}
+	}
+	if err := saveTrustedHooksFingerprint(ws, "fingerprint"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AppendInputHistory(ws, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadHooksTrust().Workspaces[ws]; got != "fingerprint" {
+		t.Errorf("trusted fingerprint after a save = %q, want fingerprint", got)
+	}
+	if got := LoadInputHistory(ws); !slices.Equal(got, []string{"hello"}) {
+		t.Errorf("history after an append = %q, want hello", got)
+	}
+}
+
+// Settings that have not moved into code.json yet still apply, read where they are.
+func TestLoadSettingsReadsLegacyUserSettings(t *testing.T) {
+	home := setTestHome(t)
+	writeJSON(t, filepath.Join(home, ".config", "pw", "settings.json"), map[string]any{"code": map[string]any{"subagentModel": "o:p/legacy"}})
+	if got := LoadSettings(t.TempDir()).SubagentModel; got != "o:p/legacy" {
+		t.Errorf("subagent model = %q, want the legacy one", got)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "pw", "code.json")); !os.IsNotExist(err) {
+		t.Errorf("loading settings wrote code.json (stat: %v)", err)
+	}
+}
+
+// Until a save moves them, settings are named by the file they are read from.
+func TestUserSettingsNameTheFileTheyComeFrom(t *testing.T) {
+	home := setTestHome(t)
+	shared := filepath.Join(home, ".config", "pw", "settings.json")
+	writeJSON(t, shared, map[string]any{"code": map[string]any{"mcpServers": map[string]any{"s": map[string]any{"command": "x"}}}})
+	if got := MCPConfigPath(t.TempDir()); got != shared {
+		t.Errorf("MCPConfigPath = %q, want %q", got, shared)
+	}
+	if got := userSettingsLabel(); got != shared {
+		t.Errorf("user settings label = %q, want %q", got, shared)
+	}
+	noSaveErr(t, settings.SaveCodeModel("o:p/m"))
+	want := filepath.Join(home, ".config", "pw", "code.json")
+	if got := MCPConfigPath(t.TempDir()); got != want {
+		t.Errorf("MCPConfigPath after a save = %q, want %q", got, want)
+	}
+}
+
+// A setting the agent cannot save reaches the windows as a warning rather than dropping silently.
+func TestAnUnsavedSettingIsReported(t *testing.T) {
+	home := setTestHome(t)
+	codePath := filepath.Join(home, ".config", "pw", "code.json")
+	if err := os.MkdirAll(filepath.Dir(codePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codePath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var sent []any
+	a := &Agent{workspace: t.TempDir(), uiSend: func(msg any) bool { sent = append(sent, msg); return true }}
+	a.SetAutoScroll(false)
+	if len(sent) != 1 {
+		t.Fatalf("messages sent = %v, want one unsaved-setting warning", sent)
+	}
+	if msg, ok := sent[0].(settingsUnsavedMsg); !ok || !strings.Contains(msg.err.Error(), codePath) {
+		t.Errorf("message = %#v, want the save error naming %s", sent[0], codePath)
+	}
+}
+
+// Without a daemon to hand it to, a failed save still reaches the log.
+func TestAnUnsavedSettingIsLoggedWithoutADaemon(t *testing.T) {
+	home := setTestHome(t)
+	codePath := filepath.Join(home, ".config", "pw", "code.json")
+	if err := os.MkdirAll(filepath.Dir(codePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codePath, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	a := NewAgent(AgentConfig{Workspace: t.TempDir(), LogCtx: zerolog.New(&buf).WithContext(t.Context())})
+	a.SetAutoScroll(false)
+	if !strings.Contains(buf.String(), codePath) {
+		t.Errorf("log = %q, want the save error naming %s", buf.String(), codePath)
+	}
+}
+
+func noSaveErr(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Error(err)
 	}
 }

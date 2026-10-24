@@ -31,11 +31,7 @@ const (
 // permissions.IsPlanFile recognizes a plan file by that path segment, which is
 // what lets plan mode write here without an allow rule.
 func PlanDir() (string, error) {
-	base, err := paths.StateDir()
-	if err != nil {
-		return "", fmt.Errorf("get state dir: %w", err)
-	}
-	return filepath.Join(base, "plans"), nil
+	return paths.StatePath("plans")
 }
 
 // PlanFilePath returns this session's plan file, assigning one on first call.
@@ -275,8 +271,11 @@ func (a *Agent) WritePlanFile(plan string) (string, error) {
 	if path == "" {
 		return "", errors.New("no plan directory available")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", fmt.Errorf("create plan dir: %w", err)
+	// A resumed header can name a plan under an older state dir, which EnsureParent refuses.
+	if err := paths.EnsureParent(path); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return "", fmt.Errorf("create plan dir: %w", err)
+		}
 	}
 	body := strings.TrimSpace(plan)
 	if body != "" {
