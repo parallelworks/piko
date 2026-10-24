@@ -5,11 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/parallelworks/core/internal/auth/authtest"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
@@ -30,13 +31,12 @@ type signInPlatform struct {
 func newSignInPlatform(t *testing.T) *signInPlatform {
 	t.Helper()
 	p := &signInPlatform{}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		p.seen = append(p.seen, r.Header.Get("Authorization"))
 		p.mu.Unlock()
 		http.NotFound(w, r)
 	}))
-	t.Cleanup(srv.Close)
 	prevHTTP := auth.HTTPClientOverride
 	auth.HTTPClientOverride = srv.Client()
 	t.Cleanup(func() { auth.HTTPClientOverride = prevHTTP })

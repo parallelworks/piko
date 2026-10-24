@@ -138,7 +138,7 @@ func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
 
 	sessions := make(chan *yamux.Session, 1)
 	upgrader := websocket.Upgrader{}
-	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	platform := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != sshwslib.AgentdTunnelPath || r.Header.Get("Authorization") != "Bearer test-token" {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
@@ -161,7 +161,6 @@ func TestAgentdTunnelServesTheDaemonAPIAsRemote(t *testing.T) {
 		sessions <- sess
 		t.Cleanup(func() { sess.Close() })
 	}))
-	t.Cleanup(platform.Close)
 
 	prevLink := resolveAgentdLink
 	resolveAgentdLink = func() (agentdLink, error) {
@@ -242,11 +241,10 @@ func TestAgentdTunnelRetriesARefusal(t *testing.T) {
 	t.Cleanup(func() { agentdRetryDelay = prevDelay })
 
 	var dials atomic.Int32
-	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	platform := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		dials.Add(1)
 		http.Error(w, "no", http.StatusUnauthorized)
 	}))
-	t.Cleanup(platform.Close)
 	prevLink := resolveAgentdLink
 	var token atomic.Pointer[string]
 	token.Store(new("revoked"))
@@ -299,7 +297,7 @@ func TestAgentdTunnelRedialsWithARenewedSignIn(t *testing.T) {
 
 	dials := make(chan string, 4)
 	upgrader := websocket.Upgrader{}
-	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	platform := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case authtest.OpenIDConfigurationPath:
 			authtest.ServeOpenIDConfiguration(w, r)
@@ -326,7 +324,6 @@ func TestAgentdTunnelRedialsWithARenewedSignIn(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(platform.Close)
 	prevHTTP := auth.HTTPClientOverride
 	auth.HTTPClientOverride = platform.Client()
 	t.Cleanup(func() { auth.HTTPClientOverride = prevHTTP })
@@ -371,7 +368,7 @@ func TestAgentdTunnelRedialsAtOnceAfterSigningInAgain(t *testing.T) {
 	t.Cleanup(func() { agentdRetryDelay = prevDelay })
 
 	var dials atomic.Int32
-	platform := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	platform := authtest.NewTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == authtest.OpenIDConfigurationPath {
 			authtest.ServeOpenIDConfiguration(w, r)
 			return
@@ -384,7 +381,6 @@ func TestAgentdTunnelRedialsAtOnceAfterSigningInAgain(t *testing.T) {
 		dials.Add(1)
 		http.Error(w, "no", http.StatusUnauthorized)
 	}))
-	t.Cleanup(platform.Close)
 	prevHTTP := auth.HTTPClientOverride
 	auth.HTTPClientOverride = platform.Client()
 	t.Cleanup(func() { auth.HTTPClientOverride = prevHTTP })
