@@ -168,11 +168,14 @@ func setRawKey(raw map[string]json.RawMessage, key string, v any) error {
 
 // updateRawSettings writes only when mutate reports a change; keys mutate leaves alone survive byte for byte.
 func updateRawSettings(path string, read func(string) ([]byte, error), mutate func(raw map[string]json.RawMessage) (bool, error)) error {
-	unlock, err := lockCodeSettingsWrite(path)
+	folded, isCode, unlock, err := lockCodeSettingsWrite(path)
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if isCode {
+		read = func(string) ([]byte, error) { return folded, nil }
+	}
 	raw := map[string]json.RawMessage{}
 	data, err := read(path)
 	switch {
@@ -197,6 +200,9 @@ func updateRawSettings(path string, read func(string) ([]byte, error), mutate fu
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
+	}
+	if isCode {
+		return writeCode(path, out)
 	}
 	if privateSettingsFile(path) {
 		return writeFileAtomic(path, out, privateFileMode(path))

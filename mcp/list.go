@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"text/tabwriter"
@@ -72,24 +73,15 @@ func collectServers(workspace, scope string) ([]serverEntry, error) {
 		if scope != "" && loc.Scope != scope {
 			continue
 		}
-		names := make([]string, 0, len(all[i]))
-		files := make(map[string]string, len(all[i]))
-		for n := range all[i] {
-			names = append(names, n)
-			files[n] = loc.Path
+		for _, n := range slices.Sorted(maps.Keys(all[i])) {
+			file := loc.Path
 			if loc.fileOf != nil {
-				files[n] = loc.fileOf(n)
+				file = loc.fileOf(n)
 			}
-		}
-		// Grouped by file, since the text listing heads each run of one file's servers.
-		slices.SortFunc(names, func(a, b string) int {
-			return cmp.Or(strings.Compare(files[a], files[b]), strings.Compare(a, b))
-		})
-		for _, n := range names {
 			out = append(out, serverEntry{
 				Name:   n,
 				Scope:  loc.Scope,
-				File:   files[n],
+				File:   file,
 				Active: i == eff,
 				Config: all[i][n],
 			})
@@ -123,6 +115,17 @@ func runList(cmd *cobra.Command, scope, workspaceFlag, output string) error {
 	if len(entries) == 0 {
 		fmt.Fprintln(cmd.OutOrStdout(), "No MCP servers configured. Add one with: pw code mcp add")
 		return nil
+	}
+	// Each scope's servers grouped by file, since the listing heads each run of one file's servers.
+	for start := 0; start < len(entries); {
+		end := start + 1
+		for end < len(entries) && entries[end].Scope == entries[start].Scope {
+			end++
+		}
+		slices.SortFunc(entries[start:end], func(a, b serverEntry) int {
+			return cmp.Or(strings.Compare(a.File, b.File), strings.Compare(a.Name, b.Name))
+		})
+		start = end
 	}
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 	lastFile := ""

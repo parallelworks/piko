@@ -187,11 +187,44 @@ func TestCollectServersNamesTheFileEachUserServerComesFrom(t *testing.T) {
 	}
 }
 
-// isolatedConfig points HOME at a fresh dir too, so a write never moves or strips a real pre-XDG ~/pw/settings.json.
+// isolatedConfig points HOME at a fresh dir too, so a write never moves a real pre-XDG ~/pw/settings.json.
 func isolatedConfig(t *testing.T, config string) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", config)
+}
+
+// JSON, get and remove see servers by name; only the text listing groups a scope's servers by file.
+func TestServersAreOrderedByNameOutsideTheTextListing(t *testing.T) {
+	config := t.TempDir()
+	isolatedConfig(t, config)
+	for path, contents := range map[string]string{
+		filepath.Join(config, "agents", "settings.json"): `{"mcpServers":{"a":{"command":"a"},"c":{"command":"c"}}}`,
+		filepath.Join(config, "pw", "settings.json"):     `{"code":{"mcpServers":{"b":{"command":"b"}}}}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws := t.TempDir()
+	var out bytes.Buffer
+	if err := execMCP(&out, "list", "-w", ws, "--scope", scopeUser, "-o", "json"); err != nil {
+		t.Fatal(err)
+	}
+	var entries []serverEntry
+	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name)
+	}
+	if strings.Join(names, ",") != "a,b,c" {
+		t.Errorf("JSON listing order = %v, want a, b, c", names)
+	}
 }

@@ -118,3 +118,27 @@ func TestUserLocationNamesTheFileItWrites(t *testing.T) {
 		t.Errorf("file of a server read from the shared file = %q, want %s", got, shared)
 	}
 }
+
+// The user location's servers come from the same read as the files it names for them.
+func TestUserServersAndTheirFilesComeFromOneRead(t *testing.T) {
+	config := t.TempDir()
+	isolatedConfig(t, config)
+	shared := filepath.Join(config, "pw", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shared, []byte(`{"code":{"mcpServers":{"s":{"command":"x"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	locs, err := locations(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config, "pw", "code.json"), []byte(`{"mcpServers":{"n":{"command":"y"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	user := loadAll(locs)[0]
+	if _, ok := user["s"]; !ok || len(user) != 1 {
+		t.Errorf("user servers = %v, want only s, which %s names", user, locs[0].fileOf("s"))
+	}
+}

@@ -27,8 +27,9 @@ type settingsLayer struct {
 	// the vendor-neutral user file is only seeded into code.json once, so its
 	// hooks would otherwise be silently ignored after that first launch.
 	hooksOnly bool
-	// rulesSource names the file the rules come from when that is not source.
+	// rulesSource and mcpSource name the file the rules and MCP servers come from when that is not source.
 	rulesSource string
+	mcpSource   string
 	load        func() (*settings.CodeSettings, error)
 }
 
@@ -46,8 +47,9 @@ func settingsLayers(workspace string) []settingsLayer {
 	// One read, so the label and the settings come from the same file.
 	userData, source, userErr := settings.ReadCode()
 	userSource, userRules := source.File, source.AllowRulesFile()
+	userMCP, _ := source.Of("mcpServers")
 	if userSource == "" {
-		userSource, userRules = defaultUserSettingsLabel, defaultUserSettingsLabel
+		userSource, userRules, userMCP = defaultUserSettingsLabel, defaultUserSettingsLabel, defaultUserSettingsLabel
 	}
 	var layers []settingsLayer
 	if p, err := configdirs.UserSettings(); err == nil {
@@ -56,7 +58,7 @@ func settingsLayers(workspace string) []settingsLayer {
 		}})
 	}
 	layers = append(layers, settingsLayer{
-		source: userSource, userLevel: true, rules: permissions.SourceUser, rulesSource: userRules, load: func() (*settings.CodeSettings, error) {
+		source: userSource, userLevel: true, rules: permissions.SourceUser, rulesSource: userRules, mcpSource: userMCP, load: func() (*settings.CodeSettings, error) {
 			// Not LoadCode: it returns empty settings for a malformed file, and every layer reports why.
 			return parseUserSettings(userData, userErr)
 		}},
@@ -142,10 +144,6 @@ func ruleSourceLabel(workspace string, source permissions.RuleSource) string {
 // Without this a broken layer, hooks included, would drop with no signal.
 func settingsParseWarnings(workspace string) []hooks.Warning {
 	var warns []hooks.Warning
-	if stale := settings.StaleSharedCode(); stale != "" {
-		warns = append(warns, hooks.Warning{Source: stale,
-			Message: "the code settings here are ignored, since code.json overrides them; remove the code key"})
-	}
 	for _, layer := range settingsLayers(workspace) {
 		s, err := layer.load()
 		switch {
@@ -200,25 +198,17 @@ func LoadHookLayers(workspace string) []hooks.Layer {
 // (local > project > .mcp.json > user > global precedence), or "" when none
 // configure any. Used for /mcp display, so it resolves to a real file path.
 func MCPConfigPath(workspace string) string {
-	base := settings.LoadCode()
-	if base.WorkspaceTrusted(workspace) {
-		for _, layer := range slices.Backward(settingsLayers(workspace)) {
-			if layer.userLevel {
-				continue
-			}
-			if s, _ := layer.load(); s != nil && len(s.MCPServers) > 0 {
-				return layer.source
-			}
+	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
+	for _, layer := range slices.Backward(settingsLayers(workspace)) {
+		// The agents dir's user file feeds only hooks.
+		if layer.hooksOnly || (!layer.userLevel && !trusted) {
+			continue
 		}
-	}
-	if userPath, err := configdirs.UserSettings(); err == nil {
-		if s, _ := loadUserSettings(userPath); s != nil && len(s.MCPServers) > 0 {
-			return userPath
-		}
-	}
-	if len(base.MCPServers) > 0 {
-		if p, err := settings.ReadSource(); err == nil {
-			return p.Of("mcpServers")
+		if s, _ := layer.load(); s != nil && len(s.MCPServers) > 0 {
+			if layer.mcpSource != "" {
+				return layer.mcpSource
+			}
+			return layer.source
 		}
 	}
 	return ""
@@ -278,9 +268,11 @@ func updateSavedAllowRules(ctx context.Context, workspace string, source permiss
 	case permissions.SourceProject:
 		return settings.SaveWorkspaceAllowRules(workspace, "settings.json", mutate)
 	case permissions.SourceLocal:
+		local := settings.ProjectSettingsPath(workspace, "settings.local.json")
+		before, _ := os.Stat(local)
 		err := settings.SaveWorkspaceAllowRules(workspace, "settings.local.json", mutate)
-		// Even after an error, or with the rule already saved: the file exists, so git must not pick it up.
-		if _, statErr := os.Stat(settings.ProjectSettingsPath(workspace, "settings.local.json")); statErr == nil {
+		// Even with the rule already saved, or written before carrying the trust forward failed: the file exists, so git must not pick it up.
+		if after, statErr := os.Stat(local); statErr == nil && (err == nil || before == nil || !os.SameFile(before, after)) {
 			settings.IgnoreLocalSettings(ctx, workspace)
 		}
 		return err
@@ -340,7 +332,7 @@ func withoutTrustedSkillDir(saved []settings.TrustedSkill, dir string, canonical
 	})
 }
 
-// canonicalSkillDirs canonicalizes saved directories before the settings lock is taken, since a hung mount would hold every save behind it.
+// canonicalSkillDirs runs before the settings lock, so a hung mount cannot hold every save.
 func canonicalSkillDirs[T any](saved []T, dir func(T) string) map[string]string {
 	canonical := make(map[string]string, len(saved))
 	for _, s := range saved {
@@ -349,7 +341,7 @@ func canonicalSkillDirs[T any](saved []T, dir func(T) string) map[string]string 
 	return canonical
 }
 
-// sameSkillDir reports whether a saved directory is dir; one saved since canonical was taken is compared as written, which pw saves canonical.
+// sameSkillDir reports whether saved is dir, comparing an entry newer than canonical as written.
 func sameSkillDir(canonical map[string]string, saved, dir string) bool {
 	c, ok := canonical[saved]
 	return saved == dir || (ok && c == dir)

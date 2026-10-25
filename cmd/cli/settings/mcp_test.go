@@ -119,8 +119,7 @@ func TestMCPDurationEdgeValues(t *testing.T) {
 }
 
 func TestSaveCodePreservesRawMCPServers(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	xdgHome(t)
 	path, err := FilePath()
 	if err != nil {
 		t.Fatal(err)

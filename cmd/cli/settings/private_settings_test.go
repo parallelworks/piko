@@ -173,8 +173,7 @@ func TestSaveCodeKeepsAStricterMode(t *testing.T) {
 	assertPerm(t, path, 0o400)
 }
 
-// Migrating the `code` key out of the shared pw settings file writes both files,
-// and a world-readable settings file from an older pw is tightened as it goes.
+// Folding the shared pw settings file's `code` key writes code.json and its marker owner-only.
 func TestMigrateLegacyCodeKeyWritesPrivateFiles(t *testing.T) {
 	home := xdgHome(t)
 	shared := filepath.Join(home, ".config", "pw", settingsFileName)
@@ -184,15 +183,15 @@ func TestMigrateLegacyCodeKeyWritesPrivateFiles(t *testing.T) {
 	})
 	chmodExact(t, shared, 0o644)
 
-	if _, err := FilePath(); err != nil {
-		t.Fatal(err)
-	}
+	noSaveErr(t, SaveCodeEffort("high"))
 	if got := LoadCode(); got.Model != "claude-opus-4-8" {
 		t.Fatalf("legacy code settings not migrated: %+v", got)
 	}
 
 	assertPerm(t, filepath.Join(home, ".config", "pw", codeSettingsFileName), 0o600)
-	assertPerm(t, shared, 0o600)
+	assertPerm(t, filepath.Join(home, ".config", "pw", foldedMarkerFileName), 0o600)
+	// Older pw versions sharing the home still use it, so the fold leaves it as it was.
+	assertPerm(t, shared, 0o644)
 }
 
 func TestMigrateFromAgentsDirWritesPrivateFile(t *testing.T) {
@@ -200,9 +199,7 @@ func TestMigrateFromAgentsDirWritesPrivateFile(t *testing.T) {
 	writeJSON(t, filepath.Join(home, ".config", agentsDirName, settingsFileName),
 		map[string]any{"allocation": "team-alloc"})
 
-	if _, err := FilePath(); err != nil {
-		t.Fatal(err)
-	}
+	noSaveErr(t, SaveCodeEffort("high"))
 	if got := LoadCode(); got.Allocation != "team-alloc" {
 		t.Fatalf("settings not migrated: %+v", got)
 	}

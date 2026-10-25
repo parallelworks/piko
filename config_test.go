@@ -183,6 +183,7 @@ func isolatedHome(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	for _, v := range []string{"XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"} {
 		t.Setenv(v, "")
 	}
@@ -298,9 +299,7 @@ func TestUserSeedFileReportsRulesNothingReads(t *testing.T) {
 			t.Errorf("a seeded rule is in effect and must not warn: %+v", w)
 		}
 	}
-	if _, err := settings.FilePath(); err != nil {
-		t.Fatal(err)
-	}
+	noSaveErr(t, settings.SaveCodeEffort("high"))
 
 	writeJSON(t, seed, map[string]any{"permissions": map[string]any{"allow": []string{"Bash(seeded:*)", "Bash(too-late:*)"}}})
 	var warned bool
@@ -913,20 +912,69 @@ func gitWorkspace(t *testing.T) (home, ws string) {
 	return home, ws
 }
 
-// A local rule whose save leaves no local settings file behind leaves the user's git excludes file alone.
+// A local rule whose save is refused or fails leaves the user's git excludes file alone, even with a local settings file there.
 func TestAnUnwrittenLocalRuleIgnoresNothing(t *testing.T) {
+	cases := map[string]func(t *testing.T, ws string){
+		"no local settings file can be written": func(t *testing.T, ws string) {
+			if err := os.WriteFile(filepath.Join(ws, ".agents"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"symlinked .agents": func(t *testing.T, ws string) {
+			outside := t.TempDir()
+			if err := os.WriteFile(filepath.Join(outside, "settings.local.json"), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(ws, ".agents")); err != nil {
+				t.Skipf("symlinks unavailable: %v", err)
+			}
+		},
+		"local settings file that does not parse": func(t *testing.T, ws string) {
+			if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.local.json"), []byte("{not json"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+	for name, setup := range cases {
+		t.Run(name, func(t *testing.T) {
+			home, ws := gitWorkspace(t)
+			setup(t, ws)
+			if err := updateSavedAllowRules(t.Context(), ws, permissions.SourceLocal, func(rules []string) []string {
+				return append(rules, "Bash(ls:*)")
+			}); err == nil {
+				t.Fatal("the save went through")
+			}
+			if _, err := os.Stat(filepath.Join(home, ".config", "git", "ignore")); !os.IsNotExist(err) {
+				t.Errorf("a failed save added the local settings file to the git excludes file (stat: %v)", err)
+			}
+		})
+	}
+}
+
+// A local rule written before carrying the workspace's trust forward failed is still kept out of git.
+func TestALocalRuleWrittenBeforeAFailedTrustSaveIsIgnored(t *testing.T) {
 	home, ws := gitWorkspace(t)
-	if err := os.WriteFile(filepath.Join(ws, ".agents"), nil, 0o600); err != nil {
+	codePath := filepath.Join(home, ".config", "pw", "code.json")
+	if err := os.MkdirAll(filepath.Dir(codePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codePath, []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := updateSavedAllowRules(t.Context(), ws, permissions.SourceLocal, func(rules []string) []string {
 		return append(rules, "Bash(ls:*)")
 	}); err == nil {
-		t.Fatal("a rule saved where no local settings file can be written went through")
+		t.Fatal("the trust save over a code.json that does not parse went through")
 	}
-	if _, err := os.Stat(filepath.Join(home, ".config", "git", "ignore")); !os.IsNotExist(err) {
-		t.Errorf("a failed write added the local settings file to the git excludes file (stat: %v)", err)
+	if _, err := os.Stat(settings.ProjectSettingsPath(ws, "settings.local.json")); err != nil {
+		t.Fatalf("the local rule was not written, so this test proves nothing: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(home, ".config", "git", "ignore")); err != nil || !strings.Contains(string(data), "settings.local.json") {
+		t.Errorf("git excludes file after a written local rule = %q, %v; want the local settings file in it", data, err)
 	}
 }
 
@@ -1019,24 +1067,14 @@ func TestMCPConfigPathIgnoresAStaleSharedKey(t *testing.T) {
 	}
 }
 
-// A stale code key pw cannot strip from the shared file is reported, since code.json silently overrides it.
-func TestAStaleSharedCodeKeyIsReported(t *testing.T) {
+// /mcp names code.json for its servers, not the agents dir's file, whose servers pw code does not load once code.json exists.
+func TestMCPConfigPathNamesCodeJSONOverTheAgentsDir(t *testing.T) {
 	home := setTestHome(t)
-	shared := filepath.Join(home, ".config", "pw", "settings.json")
-	writeJSON(t, shared, map[string]any{"code": map[string]any{"allocation": "legacy-alloc"}})
-	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"model": "o:p/m"})
+	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"), map[string]any{"mcpServers": map[string]any{"a": map[string]any{"command": "a"}}})
+	codePath := filepath.Join(home, ".config", "pw", "code.json")
+	writeJSON(t, codePath, map[string]any{"mcpServers": map[string]any{"c": map[string]any{"command": "c"}}})
 
-	var warned bool
-	for _, w := range settingsParseWarnings(t.TempDir()) {
-		warned = warned || (w.Source == shared && strings.Contains(w.Message, "code.json overrides them"))
-	}
-	if !warned {
-		t.Errorf("a stale shared code key beside code.json went unreported: %+v", settingsParseWarnings(t.TempDir()))
-	}
-	noSaveErr(t, settings.SaveCodeEffort("high"))
-	for _, w := range settingsParseWarnings(t.TempDir()) {
-		if w.Source == shared {
-			t.Errorf("the stripped shared file is still reported: %+v", w)
-		}
+	if got := MCPConfigPath(t.TempDir()); got != codePath {
+		t.Errorf("MCPConfigPath = %q, want %q", got, codePath)
 	}
 }

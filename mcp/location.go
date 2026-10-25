@@ -25,12 +25,14 @@ type location struct {
 	Path  string
 	// fileOf names the file a server comes from, when that is not always Path.
 	fileOf func(name string) string
+	// servers are the user location's, from the same read as fileOf.
+	servers map[string]settings.MCPServerConfig
 }
 
 // locations returns every config file in load-precedence order (lowest first;
 // the last nonempty mcpServers map wins at load time).
 func locations(workspace string) ([]location, error) {
-	source, err := settings.ReadSource()
+	user, source, err := settings.LoadCodeSource()
 	if err != nil {
 		return nil, err
 	}
@@ -40,7 +42,10 @@ func locations(workspace string) ([]location, error) {
 		return nil, err
 	}
 	return []location{
-		{Scope: scopeUser, Path: global, fileOf: func(name string) string { return source.Of("mcpServers", name) }},
+		{Scope: scopeUser, Path: global, servers: user.MCPServers, fileOf: func(name string) string {
+			file, _ := source.Of("mcpServers", name)
+			return file
+		}},
 		{Scope: scopeProject, Path: filepath.Join(workspace, ".mcp.json")},
 		{Scope: scopeAgents, Path: settings.ProjectSettingsPath(workspace, "settings.json")},
 		{Scope: scopeLocal, Path: settings.ProjectSettingsPath(workspace, "settings.local.json")},
@@ -73,8 +78,7 @@ func loadAll(locs []location) []map[string]settings.MCPServerConfig {
 	out := make([]map[string]settings.MCPServerConfig, len(locs))
 	for i, loc := range locs {
 		if loc.Scope == scopeUser {
-			// Read like the session reads it, so settings not yet moved into code.json still list.
-			out[i] = settings.LoadCode().MCPServers
+			out[i] = loc.servers
 			continue
 		}
 		servers, err := settings.LoadMCPServersFrom(loc.Path)
