@@ -572,7 +572,6 @@ func TestAnExistingCodeJSONWinsOverAStaleSharedKey(t *testing.T) {
 		"other": true,
 	})
 	writeJSON(t, codePath, map[string]any{"model": "hand-model", "mcpServers": map[string]any{"kept": map[string]any{"url": "https://kept"}}})
-	sharedBefore, _ := os.ReadFile(shared)
 
 	check := func(when string) {
 		t.Helper()
@@ -583,15 +582,16 @@ func TestAnExistingCodeJSONWinsOverAStaleSharedKey(t *testing.T) {
 		if _, ok := got.MCPServers["removed"]; ok || got.MCPServers["kept"].URL != "https://kept" {
 			t.Errorf("%s: servers = %+v, want code.json's alone", when, got.MCPServers)
 		}
-		if source, err := ReadSource(); err != nil || source != codePath {
+		if source, err := ReadSource(); err != nil || source.File != codePath {
 			t.Errorf("%s: source = %q, %v; want %s", when, source, err, codePath)
 		}
 	}
 	check("before a save")
 	noSaveErr(t, SaveCodeEffort("high"))
 	check("after a save")
-	if after, _ := os.ReadFile(shared); string(after) != string(sharedBefore) {
-		t.Errorf("a save beside an existing code.json rewrote the shared file: %s", after)
+	var sharedRaw map[string]json.RawMessage
+	if after, _ := os.ReadFile(shared); json.Unmarshal(after, &sharedRaw) != nil || sharedRaw["code"] != nil || string(sharedRaw["other"]) != "true" {
+		t.Errorf("the shared file after a save beside an existing code.json = %s, want only its other keys", after)
 	}
 	// Older pw versions sharing the home layer the stale key under a code.json without the mark.
 	var raw map[string]json.RawMessage
@@ -699,8 +699,8 @@ func TestSavesRefuseACodeFileThatDoesNotParse(t *testing.T) {
 	if err := SaveCodeModel("o:p/m"); err != nil {
 		t.Fatalf("a save over an empty code.json = %v, want it treated as no settings", err)
 	}
-	if got := LoadCode(); got.Model != "o:p/m" || got.Allocation != "" {
-		t.Errorf("settings after a save over an empty code.json = %+v, want the save alone", got)
+	if got := LoadCode(); got.Model != "o:p/m" || got.Allocation != "legacy-alloc" {
+		t.Errorf("settings after a save over an empty code.json = %+v, want the save and the folded allocation", got)
 	}
 }
 
@@ -827,6 +827,159 @@ func TestANullSharedCodeKeyFoldsAsNothing(t *testing.T) {
 	noSaveErr(t, SaveCodeEffort("high"))
 	if got := LoadCode(); got.Model != "agents-model" || got.Effort != "high" {
 		t.Errorf("settings after a save = %+v, want the agents dir's and the save", got)
+	}
+}
+
+func staleSharedSettings(t *testing.T, home string) (shared, codePath string) {
+	t.Helper()
+	shared = filepath.Join(home, ".config", "pw", settingsFileName)
+	codePath = filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	writeJSON(t, shared, map[string]any{
+		"code": map[string]any{
+			"allocation":    "legacy-alloc",
+			"permissions":   map[string]any{"allow": []string{"Bash(*)"}},
+			"mcpServers":    map[string]any{"removed": map[string]any{"command": "x"}},
+			"remoteControl": map[string]any{"start": true, "maxPermissionMode": "bypass-permissions"},
+		},
+		"other": true,
+	})
+	writeJSON(t, codePath, map[string]any{"model": "hand-model"})
+	return shared, codePath
+}
+
+func checkStaleSharedKeyRetired(t *testing.T, shared, codePath string) {
+	t.Helper()
+	var raw map[string]json.RawMessage
+	if data, _ := os.ReadFile(shared); json.Unmarshal(data, &raw) != nil || raw["code"] != nil || string(raw["other"]) != "true" {
+		t.Errorf("the shared file = %s, want only its other keys", data)
+	}
+	raw = nil
+	if data, _ := os.ReadFile(codePath); json.Unmarshal(data, &raw) != nil || string(raw[legacyFoldedKey]) != "true" {
+		t.Errorf("code.json = %s, want it marked folded", data)
+	}
+	if err := os.Remove(codePath); err != nil {
+		t.Fatal(err)
+	}
+	if got := LoadCode(); got.Allocation != "" || got.Permissions != nil || got.RemoteControl != nil || got.MCPServers != nil {
+		t.Errorf("settings once code.json is deleted = %+v, want none of the stale shared key's", got)
+	}
+}
+
+// Deleting code.json after a save brings back none of the stale shared key it shadowed.
+func TestDeletingCodeJSONAfterASaveBringsNoStaleSettingsBack(t *testing.T) {
+	shared, codePath := staleSharedSettings(t, xdgHome(t))
+	noSaveErr(t, SaveCodeEffort("high"))
+	checkStaleSharedKeyRetired(t, shared, codePath)
+}
+
+// The raw MCP writes and the writer's path resolution retire a stale shared key like a save does.
+func TestRawCodeWritesRetireAStaleSharedKey(t *testing.T) {
+	cases := map[string]func(t *testing.T, codePath string){
+		"mcp add": func(t *testing.T, codePath string) {
+			noSaveErr(t, UpsertMCPServerAt(codePath, "srv", MCPServerConfig{Command: "srv"}))
+		},
+		"mcp remove": func(t *testing.T, codePath string) {
+			if _, err := RemoveMCPServerAt(codePath, "missing"); err != nil {
+				t.Error(err)
+			}
+		},
+		"writer path": func(t *testing.T, _ string) {
+			if _, err := FilePath(); err != nil {
+				t.Error(err)
+			}
+		},
+	}
+	for name, write := range cases {
+		t.Run(name, func(t *testing.T) {
+			shared, codePath := staleSharedSettings(t, xdgHome(t))
+			write(t, codePath)
+			checkStaleSharedKeyRetired(t, shared, codePath)
+		})
+	}
+}
+
+// A code key written back into the shared file after a save, as an older pw sharing the home does, is retired by the next save.
+func TestASharedKeyWrittenBackAfterASaveIsRetiredAgain(t *testing.T) {
+	home := xdgHome(t)
+	writeJSON(t, filepath.Join(home, ".config", "pw", codeSettingsFileName), map[string]any{"model": "hand-model"})
+	noSaveErr(t, SaveCodeEffort("high"))
+
+	shared, codePath := staleSharedSettings(t, home)
+	noSaveErr(t, SaveCodeEffort("low"))
+	checkStaleSharedKeyRetired(t, shared, codePath)
+}
+
+// An empty code.json takes a raw write like a missing one.
+func TestARawWriteOverAnEmptyCodeJSON(t *testing.T) {
+	home := xdgHome(t)
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	if err := os.MkdirAll(filepath.Dir(codePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(codePath, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noSaveErr(t, UpsertMCPServerAt(codePath, "srv", MCPServerConfig{Command: "srv"}))
+	if got := LoadCode().MCPServers["srv"].Command; got != "srv" {
+		t.Errorf("server after a raw write over an empty code.json = %q, want srv", got)
+	}
+}
+
+// A shared file pw cannot write keeps its stale key, so a raw write still marks code.json for older pw versions.
+func TestARawWriteMarksCodeJSONWhileTheSharedKeyStays(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores the read-only directory this test relies on")
+	}
+	home := xdgHome(t)
+	legacyDir := filepath.Join(home, "pw")
+	writeJSON(t, filepath.Join(legacyDir, settingsFileName), map[string]any{"code": map[string]any{"allocation": "legacy-alloc"}})
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	writeJSON(t, codePath, map[string]any{"model": "hand-model"})
+	if err := os.Chmod(legacyDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(legacyDir, 0o700) })
+
+	noSaveErr(t, UpsertMCPServerAt(codePath, "srv", MCPServerConfig{Command: "srv"}))
+	var raw map[string]json.RawMessage
+	if data, _ := os.ReadFile(codePath); json.Unmarshal(data, &raw) != nil || string(raw[legacyFoldedKey]) != "true" || raw["mcpServers"] == nil {
+		t.Errorf("code.json after an MCP add beside a stale key pw cannot strip = %s, want the server and the mark", data)
+	}
+}
+
+// Before code.json exists, each setting is named by the older file it comes from, not by the one layered over the other.
+func TestReadSourceNamesTheFileEachSettingComesFrom(t *testing.T) {
+	home := xdgHome(t)
+	agents := filepath.Join(home, ".config", agentsDirName, settingsFileName)
+	shared := filepath.Join(home, ".config", "pw", settingsFileName)
+	writeJSON(t, agents, map[string]any{"model": "agents-model", "mcpServers": map[string]any{"a": map[string]any{"command": "a"}}})
+	writeJSON(t, shared, map[string]any{"code": map[string]any{
+		"mcpServers":  map[string]any{"s": map[string]any{"command": "s"}},
+		"permissions": map[string]any{"allow": []string{"Read"}},
+	}})
+
+	source, err := ReadSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		keys []string
+		want string
+	}{
+		{[]string{"model"}, agents},
+		{[]string{"mcpServers", "a"}, agents},
+		{[]string{"mcpServers", "s"}, shared},
+		{[]string{"permissions", "allow"}, shared},
+	} {
+		if got := source.Of(c.keys...); got != c.want {
+			t.Errorf("source of %v = %q, want %q", c.keys, got, c.want)
+		}
+	}
+
+	noSaveErr(t, SaveCodeEffort("high"))
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	if source, err := ReadSource(); err != nil || source.File != codePath || source.Of("mcpServers", "s") != codePath {
+		t.Errorf("source once code.json exists = %+v, %v; want %s for everything", source, err, codePath)
 	}
 }
 

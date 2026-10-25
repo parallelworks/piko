@@ -529,7 +529,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 		return f
 	}
 
-	if _, err := updateAllowRulesAt(ws, path, addRule("Bash(git status:*)")); err != nil {
+	if err := updateAllowRulesAt(ws, path, addRule("Bash(git status:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions == nil || !slices.Equal(f.Permissions.Allow, []string{"Bash(git status:*)"}) {
@@ -548,7 +548,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := updateAllowRulesAt(ws, path, addRule("Bash(go test:*)")); err != nil {
+	if err := updateAllowRulesAt(ws, path, addRule("Bash(go test:*)")); err != nil {
 		t.Fatal(err)
 	}
 	f := readFile()
@@ -560,7 +560,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 	}
 
 	// An emptied list drops allow but keeps the block's other keys.
-	if _, err := updateAllowRulesAt(ws, path, func([]string) []string { return nil }); err != nil {
+	if err := updateAllowRulesAt(ws, path, func([]string) []string { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions == nil || f.Permissions.Allow != nil || len(f.Permissions.Deny) != 1 {
@@ -571,14 +571,14 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"future":1,"permissions":{"allow":["Bash(x:*)"]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := updateAllowRulesAt(ws, path, func([]string) []string { return nil }); err != nil {
+	if err := updateAllowRulesAt(ws, path, func([]string) []string { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions != nil || f.Future == nil {
 		t.Errorf("emptied block should be dropped: %+v", f)
 	}
 	before, _ := os.ReadFile(path)
-	if _, err := updateAllowRulesAt(ws, path, func(rules []string) []string { return rules }); err != nil {
+	if err := updateAllowRulesAt(ws, path, func(rules []string) []string { return rules }); err != nil {
 		t.Fatal(err)
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
@@ -589,7 +589,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{nope"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := updateAllowRulesAt(ws, path, addRule("x")); err == nil {
+	if err := updateAllowRulesAt(ws, path, addRule("x")); err == nil {
 		t.Error("expected parse error for malformed file")
 	}
 	if data, _ := os.ReadFile(path); string(data) != "{nope" {
@@ -611,7 +611,7 @@ func TestUpdateAllowRulesAtRefusesSymlinkedFile(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if _, err := updateAllowRulesAt(ws, link, addRule("Bash(y:*)")); err == nil {
+	if err := updateAllowRulesAt(ws, link, addRule("Bash(y:*)")); err == nil {
 		t.Error("rewrote through a symlink")
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -627,7 +627,7 @@ func TestSaveWorkspaceAllowRulesCarriesTrust(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()
 
-	if _, err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(git status:*)")); err != nil {
+	if err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(git status:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if !LoadCode().WorkspaceTrusted(ws) {
@@ -641,7 +641,7 @@ func TestSaveWorkspaceAllowRulesCarriesTrust(t *testing.T) {
 	if LoadCode().WorkspaceTrusted(ws) {
 		t.Fatal("an edited settings file must expire trust")
 	}
-	if _, err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(go test:*)")); err != nil {
+	if err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(go test:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if LoadCode().WorkspaceTrustDecided(ws) {
@@ -649,7 +649,7 @@ func TestSaveWorkspaceAllowRulesCarriesTrust(t *testing.T) {
 	}
 
 	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
-	if _, err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(go vet:*)")); err != nil {
+	if err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(go vet:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if !LoadCode().WorkspaceTrusted(ws) {

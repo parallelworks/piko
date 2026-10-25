@@ -23,20 +23,27 @@ const (
 type location struct {
 	Scope string
 	Path  string
+	// fileOf names the file a server comes from, when that is not always Path.
+	fileOf func(name string) string
 }
 
 // locations returns every config file in load-precedence order (lowest first;
 // the last nonempty mcpServers map wins at load time).
 func locations(workspace string) ([]location, error) {
-	global, err := settings.ReadSource()
+	source, err := settings.ReadSource()
+	if err != nil {
+		return nil, err
+	}
+	// Writes go to code.json even while an older file still supplies the servers read here.
+	global, err := settings.ReadPath()
 	if err != nil {
 		return nil, err
 	}
 	return []location{
-		{scopeUser, global},
-		{scopeProject, filepath.Join(workspace, ".mcp.json")},
-		{scopeAgents, settings.ProjectSettingsPath(workspace, "settings.json")},
-		{scopeLocal, settings.ProjectSettingsPath(workspace, "settings.local.json")},
+		{Scope: scopeUser, Path: global, fileOf: func(name string) string { return source.Of("mcpServers", name) }},
+		{Scope: scopeProject, Path: filepath.Join(workspace, ".mcp.json")},
+		{Scope: scopeAgents, Path: settings.ProjectSettingsPath(workspace, "settings.json")},
+		{Scope: scopeLocal, Path: settings.ProjectSettingsPath(workspace, "settings.local.json")},
 	}, nil
 }
 

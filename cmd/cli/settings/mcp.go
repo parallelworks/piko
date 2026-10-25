@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -116,10 +117,9 @@ func RemoveMCPServerAt(path, name string) (removed bool, err error) {
 	return removed, err
 }
 
-func updateAllowRulesAt(workspace, path string, mutate func(rules []string) []string) (written bool, err error) {
+func updateAllowRulesAt(workspace, path string, mutate func(rules []string) []string) error {
 	read := func(p string) ([]byte, error) { return ReadWorkspaceSettingsFile(workspace, p) }
-	changed := false
-	err = updateRawSettings(path, read, func(raw map[string]json.RawMessage) (bool, error) {
+	return updateRawSettings(path, read, func(raw map[string]json.RawMessage) (bool, error) {
 		var perms map[string]json.RawMessage
 		var rules []string
 		if err := rawKey(path, raw, "permissions", &perms); err != nil {
@@ -132,7 +132,6 @@ func updateAllowRulesAt(workspace, path string, mutate func(rules []string) []st
 		if slices.Equal(rules, updated) {
 			return false, nil
 		}
-		changed = true
 		if perms == nil {
 			perms = map[string]json.RawMessage{}
 		}
@@ -147,7 +146,6 @@ func updateAllowRulesAt(workspace, path string, mutate func(rules []string) []st
 		}
 		return true, setRawKey(raw, "permissions", perms)
 	})
-	return changed && err == nil, err
 }
 
 func rawKey(path string, raw map[string]json.RawMessage, key string, v any) error {
@@ -176,7 +174,9 @@ func updateRawSettings(path string, read func(string) ([]byte, error), mutate fu
 	}
 	defer unlock()
 	raw := map[string]json.RawMessage{}
-	if data, err := read(path); err == nil {
+	data, err := read(path)
+	switch {
+	case err == nil && len(bytes.TrimSpace(data)) > 0:
 		if err := json.Unmarshal(data, &raw); err != nil {
 			return fmt.Errorf("parsing %s: %w", path, err)
 		}
@@ -184,14 +184,14 @@ func updateRawSettings(path string, read func(string) ([]byte, error), mutate fu
 		if raw == nil {
 			raw = map[string]json.RawMessage{}
 		}
-	} else if !os.IsNotExist(err) {
+	case err != nil && !os.IsNotExist(err):
 		return err
 	}
 	changed, err := mutate(raw)
 	if err != nil || !changed {
 		return err
 	}
-	data, err := json.MarshalIndent(raw, "", "  ")
+	out, err := json.MarshalIndent(raw, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -199,9 +199,9 @@ func updateRawSettings(path string, read func(string) ([]byte, error), mutate fu
 		return err
 	}
 	if privateSettingsFile(path) {
-		return writeFileAtomic(path, data, privateFileMode(path))
+		return writeFileAtomic(path, out, privateFileMode(path))
 	}
-	return writeFileAtomic(path, data, sharedFileMode(path))
+	return writeFileAtomic(path, out, sharedFileMode(path))
 }
 
 // privateSettingsFile reports whether path is a settings file that can hold
@@ -250,20 +250,20 @@ func resolveWithinWorkspace(workspace, path string) (string, error) {
 }
 
 // Trust carries forward only when the user had approved the workspace or nothing was there to approve.
-func SaveWorkspaceAllowRules(workspace, name string, mutate func(rules []string) []string) (written bool, err error) {
+func SaveWorkspaceAllowRules(workspace, name string, mutate func(rules []string) []string) error {
 	path, err := ProjectSettingsWritePath(workspace, name)
 	if err != nil {
-		return false, err
+		return err
 	}
 	files := WorkspaceSettingsPaths(workspace)
 	trusted := len(files) == 0 || LoadCode().WorkspaceSettingsTrust[workspaceSettingsDigest(workspace, files)]
-	if written, err = updateAllowRulesAt(workspace, path, mutate); err != nil {
-		return written, err
+	if err := updateAllowRulesAt(workspace, path, mutate); err != nil {
+		return err
 	}
 	if trusted {
-		return written, SaveWorkspaceSettingsTrust(workspace, true)
+		return SaveWorkspaceSettingsTrust(workspace, true)
 	}
-	return written, nil
+	return nil
 }
 
 // WorkspaceSettingsPaths returns the workspace-authored files that configure

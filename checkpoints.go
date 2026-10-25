@@ -65,12 +65,8 @@ func (s *checkpointStore) dir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	blobs := filepath.Join(path, "blobs")
-	// Every Write and Edit lands here, so one stat stands in for walking the tree while the store is intact.
-	if paths.Ensured(blobs) {
-		return path, nil
-	}
-	if err := paths.EnsureDir(blobs); err != nil {
+	// Every Write and Edit lands here, and walking the tree each time is slow on a network home.
+	if err := paths.EnsureDirOnce(filepath.Join(path, "blobs")); err != nil {
 		return "", err
 	}
 	return path, nil

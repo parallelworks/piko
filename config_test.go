@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/gofrs/flock"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/rs/zerolog"
@@ -654,7 +655,10 @@ func TestLoadSettingsHonorsExplicitHistoricalCompactAt(t *testing.T) {
 // Only permissions.allow is enforced, so a copied deny block must not look applied.
 func TestUnenforcedPermissionKeysAreReported(t *testing.T) {
 	isolatedHome(t)
-	user := userSettingsLabel()
+	user, err := settings.ReadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
 	writeJSON(t, user, map[string]any{"permissions": map[string]any{
 		"allow": []string{"Bash(ls:*)"},
 		"deny":  []string{"Bash(rm:*)"},
@@ -807,8 +811,8 @@ func TestUserSettingsNameTheFileTheyComeFrom(t *testing.T) {
 	if got := MCPConfigPath(t.TempDir()); got != shared {
 		t.Errorf("MCPConfigPath = %q, want %q", got, shared)
 	}
-	if got := userSettingsLabel(); got != shared {
-		t.Errorf("user settings label = %q, want %q", got, shared)
+	if got := userRulesLabel(); got != shared {
+		t.Errorf("user rules label = %q, want %q", got, shared)
 	}
 	noSaveErr(t, settings.SaveCodeModel("o:p/m"))
 	want := filepath.Join(home, ".config", "pw", "code.json")
@@ -894,32 +898,114 @@ func TestConcurrentSkillDecisionsKeepEveryEntry(t *testing.T) {
 	}
 }
 
-// A local rule that was never written leaves the user's git excludes file alone.
-func TestAnUnwrittenLocalRuleIgnoresNothing(t *testing.T) {
+func gitWorkspace(t *testing.T) (home, ws string) {
+	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not on PATH")
 	}
-	home := isolatedHome(t)
+	home = isolatedHome(t)
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	ws := t.TempDir()
+	ws = t.TempDir()
 	if out, err := exec.CommandContext(t.Context(), "git", "-C", ws, "init", "-q").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.local.json"), []byte("{not json"), 0o600); err != nil {
+	return home, ws
+}
+
+// A local rule whose save leaves no local settings file behind leaves the user's git excludes file alone.
+func TestAnUnwrittenLocalRuleIgnoresNothing(t *testing.T) {
+	home, ws := gitWorkspace(t)
+	if err := os.WriteFile(filepath.Join(ws, ".agents"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	if err := updateSavedAllowRules(t.Context(), ws, permissions.SourceLocal, func(rules []string) []string {
 		return append(rules, "Bash(ls:*)")
 	}); err == nil {
-		t.Fatal("a rule saved over a local settings file that does not parse went through")
+		t.Fatal("a rule saved where no local settings file can be written went through")
 	}
 	if _, err := os.Stat(filepath.Join(home, ".config", "git", "ignore")); !os.IsNotExist(err) {
 		t.Errorf("a failed write added the local settings file to the git excludes file (stat: %v)", err)
+	}
+}
+
+// A local settings file that already held the approved rule is still kept out of git.
+func TestALocalRuleAlreadySavedIsStillIgnored(t *testing.T) {
+	home, ws := gitWorkspace(t)
+	writeJSON(t, filepath.Join(ws, ".agents", "settings.local.json"), map[string]any{"permissions": map[string]any{"allow": []string{"Bash(ls:*)"}}})
+
+	if err := updateSavedAllowRules(t.Context(), ws, permissions.SourceLocal, func(rules []string) []string {
+		if !slices.Contains(rules, "Bash(ls:*)") {
+			rules = append(rules, "Bash(ls:*)")
+		}
+		return rules
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(home, ".config", "git", "ignore")); err != nil || !strings.Contains(string(data), "settings.local.json") {
+		t.Errorf("git excludes file after approving a rule already saved = %q, %v; want the local settings file in it", data, err)
+	}
+}
+
+// Trusting a skill or opting out of one canonicalizes every directory before the settings lock, so a hung mount holds up no other save.
+func TestSkillDirsAreCanonicalizedOutsideTheSettingsLock(t *testing.T) {
+	isolatedHome(t)
+	stored := t.TempDir()
+	skill := Skill{Name: "s", Source: SkillSourceUser, Dir: stored}
+	noSaveErr(t, AddSavedTrustedSkill(stored, "old"))
+	noSaveErr(t, setSavedSkillDisabled(skill, true))
+
+	codePath, err := settings.ReadPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var underLock []string
+	prev := evalSymlinks
+	evalSymlinks = func(path string) (string, error) {
+		lock := flock.New(codePath + ".lock")
+		if locked, err := lock.TryLock(); err != nil || !locked {
+			underLock = append(underLock, path)
+		} else {
+			_ = lock.Unlock()
+		}
+		return prev(path)
+	}
+	t.Cleanup(func() { evalSymlinks = prev })
+
+	noSaveErr(t, AddSavedTrustedSkill(stored, "new"))
+	noSaveErr(t, setSavedSkillDisabled(skill, false))
+	noSaveErr(t, RemoveSavedTrustedSkillDir(stored))
+	evalSymlinks = prev
+	if len(underLock) != 0 {
+		t.Errorf("canonicalized %v while holding the settings lock", underLock)
+	}
+	if got := settings.LoadCode(); len(got.TrustedSkills) != 0 || len(got.DisabledSkills) != 0 {
+		t.Errorf("skills after removing them = %+v, %+v; want none", got.TrustedSkills, got.DisabledSkills)
+	}
+}
+
+// Before code.json exists, /permissions names the older file the user's allow rules really come from.
+func TestRuleSourceLabelNamesTheFileTheRulesComeFrom(t *testing.T) {
+	home := setTestHome(t)
+	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"), map[string]any{"model": "agents-model"})
+	shared := filepath.Join(home, ".config", "pw", "settings.json")
+	writeJSON(t, shared, map[string]any{"code": map[string]any{"permissions": map[string]any{"allow": []string{"Read"}}}})
+
+	if got, want := ruleSourceLabel(t.TempDir(), permissions.SourceUser), "user ("+shared+")"; got != want {
+		t.Errorf("label = %q, want %q", got, want)
+	}
+}
+
+// Allow rules an older pw saved under the shared key's allowedTools are named by that file, not by the agents dir's laid over it.
+func TestRuleSourceLabelNamesTheFileOfLegacyAllowedTools(t *testing.T) {
+	home := setTestHome(t)
+	writeJSON(t, filepath.Join(home, ".config", "agents", "settings.json"), map[string]any{"model": "agents-model"})
+	shared := filepath.Join(home, ".config", "pw", "settings.json")
+	writeJSON(t, shared, map[string]any{"code": map[string]any{"allowedTools": []string{"Read"}}})
+
+	if got, want := ruleSourceLabel(t.TempDir(), permissions.SourceUser), "user ("+shared+")"; got != want {
+		t.Errorf("label = %q, want %q", got, want)
 	}
 }
 
@@ -930,5 +1016,27 @@ func TestMCPConfigPathIgnoresAStaleSharedKey(t *testing.T) {
 	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"model": "o:p/m"})
 	if got := MCPConfigPath(t.TempDir()); got != "" {
 		t.Errorf("MCPConfigPath = %q, want none", got)
+	}
+}
+
+// A stale code key pw cannot strip from the shared file is reported, since code.json silently overrides it.
+func TestAStaleSharedCodeKeyIsReported(t *testing.T) {
+	home := setTestHome(t)
+	shared := filepath.Join(home, ".config", "pw", "settings.json")
+	writeJSON(t, shared, map[string]any{"code": map[string]any{"allocation": "legacy-alloc"}})
+	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"model": "o:p/m"})
+
+	var warned bool
+	for _, w := range settingsParseWarnings(t.TempDir()) {
+		warned = warned || (w.Source == shared && strings.Contains(w.Message, "code.json overrides them"))
+	}
+	if !warned {
+		t.Errorf("a stale shared code key beside code.json went unreported: %+v", settingsParseWarnings(t.TempDir()))
+	}
+	noSaveErr(t, settings.SaveCodeEffort("high"))
+	for _, w := range settingsParseWarnings(t.TempDir()) {
+		if w.Source == shared {
+			t.Errorf("the stripped shared file is still reported: %+v", w)
+		}
 	}
 }

@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,8 +16,7 @@ import (
 func fixtureWorkspace(t *testing.T) string {
 	t.Helper()
 	ws := t.TempDir()
-	home := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	isolatedConfig(t, t.TempDir())
 	global, err := settings.FilePath()
 	if err != nil {
 		t.Fatal(err)
@@ -144,4 +144,54 @@ func TestRemoveCommand(t *testing.T) {
 	if _, err := run("-w", ws, "projsrv"); err == nil {
 		t.Error("removing a gone server should error")
 	}
+}
+
+// Before code.json exists, each user server lists the older file it really comes from, and the listing heads each file once.
+func TestCollectServersNamesTheFileEachUserServerComesFrom(t *testing.T) {
+	config := t.TempDir()
+	isolatedConfig(t, config)
+	agents := filepath.Join(config, "agents", "settings.json")
+	shared := filepath.Join(config, "pw", "settings.json")
+	for path, contents := range map[string]string{
+		agents: `{"mcpServers":{"a":{"command":"a"},"c":{"command":"c"}}}`,
+		shared: `{"code":{"mcpServers":{"b":{"command":"b"}}}}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ws := t.TempDir()
+	entries, err := collectServers(ws, scopeUser)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{}
+	for _, e := range entries {
+		files[e.Name] = e.File
+	}
+	if files["a"] != agents || files["c"] != agents || files["b"] != shared {
+		t.Errorf("files = %v, want a and c from %s and b from %s", files, agents, shared)
+	}
+	var out bytes.Buffer
+	if err := execMCP(&out, "list", "-w", ws, "--scope", scopeUser); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{agents, shared} {
+		if n := strings.Count(out.String(), file); n != 1 {
+			t.Errorf("the listing names %s %d times, want once:\n%s", file, n, out.String())
+		}
+	}
+}
+
+// isolatedConfig points HOME at a fresh dir too, so a write never moves or strips a real pre-XDG ~/pw/settings.json.
+func isolatedConfig(t *testing.T, config string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", config)
 }

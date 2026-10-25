@@ -27,24 +27,27 @@ type settingsLayer struct {
 	// the vendor-neutral user file is only seeded into code.json once, so its
 	// hooks would otherwise be silently ignored after that first launch.
 	hooksOnly bool
-	load      func() (*settings.CodeSettings, error)
+	// rulesSource names the file the rules come from when that is not source.
+	rulesSource string
+	load        func() (*settings.CodeSettings, error)
 }
 
 const defaultUserSettingsLabel = "~/.config/pw/code.json"
 
-// Names the file LoadCode reads: code.json, or the older file standing in until a save migrates it.
-func userSettingsLabel() string {
+// Names the file pw code reads the user's allow rules from: code.json, or the older file standing in until a save migrates it.
+func userRulesLabel() string {
 	if p, err := settings.ReadSource(); err == nil {
-		return p
+		return p.AllowRulesFile()
 	}
 	return defaultUserSettingsLabel
 }
 
 func settingsLayers(workspace string) []settingsLayer {
 	// One read, so the label and the settings come from the same file.
-	userData, userSource, userErr := settings.ReadCode()
+	userData, source, userErr := settings.ReadCode()
+	userSource, userRules := source.File, source.AllowRulesFile()
 	if userSource == "" {
-		userSource = defaultUserSettingsLabel
+		userSource, userRules = defaultUserSettingsLabel, defaultUserSettingsLabel
 	}
 	var layers []settingsLayer
 	if p, err := configdirs.UserSettings(); err == nil {
@@ -53,7 +56,7 @@ func settingsLayers(workspace string) []settingsLayer {
 		}})
 	}
 	layers = append(layers, settingsLayer{
-		source: userSource, userLevel: true, rules: permissions.SourceUser, load: func() (*settings.CodeSettings, error) {
+		source: userSource, userLevel: true, rules: permissions.SourceUser, rulesSource: userRules, load: func() (*settings.CodeSettings, error) {
 			// Not LoadCode: it returns empty settings for a malformed file, and every layer reports why.
 			return parseUserSettings(userData, userErr)
 		}},
@@ -127,6 +130,9 @@ func LoadAllowRules(workspace string) []permissions.Rule {
 func ruleSourceLabel(workspace string, source permissions.RuleSource) string {
 	for _, layer := range settingsLayers(workspace) {
 		if layer.rules != "" && layer.rules == source {
+			if layer.rulesSource != "" {
+				return string(source) + " (" + layer.rulesSource + ")"
+			}
 			return string(source) + " (" + layer.source + ")"
 		}
 	}
@@ -136,6 +142,10 @@ func ruleSourceLabel(workspace string, source permissions.RuleSource) string {
 // Without this a broken layer, hooks included, would drop with no signal.
 func settingsParseWarnings(workspace string) []hooks.Warning {
 	var warns []hooks.Warning
+	if stale := settings.StaleSharedCode(); stale != "" {
+		warns = append(warns, hooks.Warning{Source: stale,
+			Message: "the code settings here are ignored, since code.json overrides them; remove the code key"})
+	}
 	for _, layer := range settingsLayers(workspace) {
 		s, err := layer.load()
 		switch {
@@ -149,7 +159,7 @@ func settingsParseWarnings(workspace string) []hooks.Warning {
 				return slices.Contains(effective, r)
 			}); len(missing) > 0 {
 				warns = append(warns, hooks.Warning{Source: layer.source,
-					Message: fmt.Sprintf("the allow rules %v here are read by nothing; pw code reads allow rules from %s", missing, userSettingsLabel())})
+					Message: fmt.Sprintf("the allow rules %v here are read by nothing; pw code reads allow rules from %s", missing, userRulesLabel())})
 			}
 		case s != nil && len(s.LegacyAllowedTools) > 0:
 			warns = append(warns, hooks.Warning{Source: layer.source,
@@ -208,7 +218,7 @@ func MCPConfigPath(workspace string) string {
 	}
 	if len(base.MCPServers) > 0 {
 		if p, err := settings.ReadSource(); err == nil {
-			return p
+			return p.Of("mcpServers")
 		}
 	}
 	return ""
@@ -266,12 +276,11 @@ func updateSavedAllowRules(ctx context.Context, workspace string, source permiss
 	case permissions.SourceUser:
 		return settings.UpdateCodeAllowRules(mutate)
 	case permissions.SourceProject:
-		_, err := settings.SaveWorkspaceAllowRules(workspace, "settings.json", mutate)
-		return err
+		return settings.SaveWorkspaceAllowRules(workspace, "settings.json", mutate)
 	case permissions.SourceLocal:
-		// Ignored even on an error: one from carrying the workspace's trust forward comes after the file was written.
-		written, err := settings.SaveWorkspaceAllowRules(workspace, "settings.local.json", mutate)
-		if written {
+		err := settings.SaveWorkspaceAllowRules(workspace, "settings.local.json", mutate)
+		// Even after an error, or with the rule already saved: the file exists, so git must not pick it up.
+		if _, statErr := os.Stat(settings.ProjectSettingsPath(workspace, "settings.local.json")); statErr == nil {
 			settings.IgnoreLocalSettings(ctx, workspace)
 		}
 		return err
@@ -307,22 +316,43 @@ func AddSavedTrustedSkill(dir, hash string) error {
 		return nil
 	}
 	dir = canonicalSkillDir(dir)
+	canonical := canonicalTrustedSkillDirs()
 	return settings.UpdateCodeTrustedSkills(func(saved []settings.TrustedSkill) []settings.TrustedSkill {
-		return append(withoutTrustedSkillDir(saved, dir), settings.TrustedSkill{Directory: dir, SHA256: hash})
+		return append(withoutTrustedSkillDir(saved, dir, canonical), settings.TrustedSkill{Directory: dir, SHA256: hash})
 	})
 }
 
 func RemoveSavedTrustedSkillDir(dir string) error {
 	dir = canonicalSkillDir(dir)
+	canonical := canonicalTrustedSkillDirs()
 	return settings.UpdateCodeTrustedSkills(func(saved []settings.TrustedSkill) []settings.TrustedSkill {
-		return withoutTrustedSkillDir(saved, dir)
+		return withoutTrustedSkillDir(saved, dir, canonical)
 	})
 }
 
-func withoutTrustedSkillDir(saved []settings.TrustedSkill, dir string) []settings.TrustedSkill {
+func canonicalTrustedSkillDirs() map[string]string {
+	return canonicalSkillDirs(settings.LoadCode().TrustedSkills, func(s settings.TrustedSkill) string { return s.Directory })
+}
+
+func withoutTrustedSkillDir(saved []settings.TrustedSkill, dir string, canonical map[string]string) []settings.TrustedSkill {
 	return slices.DeleteFunc(saved, func(s settings.TrustedSkill) bool {
-		return canonicalSkillDir(s.Directory) == dir
+		return sameSkillDir(canonical, s.Directory, dir)
 	})
+}
+
+// canonicalSkillDirs canonicalizes saved directories before the settings lock is taken, since a hung mount would hold every save behind it.
+func canonicalSkillDirs[T any](saved []T, dir func(T) string) map[string]string {
+	canonical := make(map[string]string, len(saved))
+	for _, s := range saved {
+		canonical[dir(s)] = canonicalSkillDir(dir(s))
+	}
+	return canonical
+}
+
+// sameSkillDir reports whether a saved directory is dir; one saved since canonical was taken is compared as written, which pw saves canonical.
+func sameSkillDir(canonical map[string]string, saved, dir string) bool {
+	c, ok := canonical[saved]
+	return saved == dir || (ok && c == dir)
 }
 
 func applySavedDisabledSkills(skills map[string]Skill) {
@@ -339,11 +369,12 @@ func applySavedDisabledSkills(skills map[string]Skill) {
 
 func setSavedSkillDisabled(skill Skill, disabled bool) error {
 	dir := skill.resourceDir()
+	canonical := canonicalSkillDirs(settings.LoadCode().DisabledSkills, func(s settings.DisabledSkill) string { return s.Directory })
 	return settings.UpdateCodeDisabledSkills(func(saved []settings.DisabledSkill) []settings.DisabledSkill {
 		saved = slices.DeleteFunc(saved, func(entry settings.DisabledSkill) bool {
 			return entry.Name == skill.Name &&
 				entry.Source == string(skill.Source) &&
-				canonicalSkillDir(entry.Directory) == dir
+				sameSkillDir(canonical, entry.Directory, dir)
 		})
 		if disabled {
 			saved = append(saved, settings.DisabledSkill{

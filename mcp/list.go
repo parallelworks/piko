@@ -1,10 +1,11 @@
 package mcp
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/parallelworks/core/cmd/cli/internal/templates"
@@ -72,15 +73,23 @@ func collectServers(workspace, scope string) ([]serverEntry, error) {
 			continue
 		}
 		names := make([]string, 0, len(all[i]))
+		files := make(map[string]string, len(all[i]))
 		for n := range all[i] {
 			names = append(names, n)
+			files[n] = loc.Path
+			if loc.fileOf != nil {
+				files[n] = loc.fileOf(n)
+			}
 		}
-		sort.Strings(names)
+		// Grouped by file, since the text listing heads each run of one file's servers.
+		slices.SortFunc(names, func(a, b string) int {
+			return cmp.Or(strings.Compare(files[a], files[b]), strings.Compare(a, b))
+		})
 		for _, n := range names {
 			out = append(out, serverEntry{
 				Name:   n,
 				Scope:  loc.Scope,
-				File:   loc.Path,
+				File:   files[n],
 				Active: i == eff,
 				Config: all[i][n],
 			})

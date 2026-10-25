@@ -10,7 +10,7 @@ import (
 
 func TestScopePath(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolatedConfig(t, t.TempDir())
 
 	cases := map[string]string{
 		scopeProject: filepath.Join(ws, ".mcp.json"),
@@ -36,7 +36,7 @@ func TestScopePath(t *testing.T) {
 func TestSymlinkedAgentsDirIsReadableButNotWritable(t *testing.T) {
 	ws := t.TempDir()
 	outside := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolatedConfig(t, t.TempDir())
 	if err := os.Symlink(outside, filepath.Join(ws, ".agents")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
@@ -87,7 +87,7 @@ func TestEffectiveIndex(t *testing.T) {
 // Listing where MCP servers live is a read, so it creates no config directory.
 func TestLocationsCreatesNoDirectory(t *testing.T) {
 	config := filepath.Join(t.TempDir(), "config")
-	t.Setenv("XDG_CONFIG_HOME", config)
+	isolatedConfig(t, config)
 	if _, err := locations(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
@@ -96,9 +96,10 @@ func TestLocationsCreatesNoDirectory(t *testing.T) {
 	}
 }
 
-func TestUserLocationNamesTheLegacyFileItReads(t *testing.T) {
+// The user location names code.json, which every write goes to, and each server still names the older file it is read from.
+func TestUserLocationNamesTheFileItWrites(t *testing.T) {
 	config := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", config)
+	isolatedConfig(t, config)
 	shared := filepath.Join(config, "pw", "settings.json")
 	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
 		t.Fatal(err)
@@ -110,7 +111,10 @@ func TestUserLocationNamesTheLegacyFileItReads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if locs[0].Scope != scopeUser || locs[0].Path != shared {
-		t.Errorf("user location = %+v, want %s", locs[0], shared)
+	if want := filepath.Join(config, "pw", "code.json"); locs[0].Scope != scopeUser || locs[0].Path != want {
+		t.Errorf("user location = %+v, want %s", locs[0], want)
+	}
+	if got := locs[0].fileOf("s"); got != shared {
+		t.Errorf("file of a server read from the shared file = %q, want %s", got, shared)
 	}
 }

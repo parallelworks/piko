@@ -836,11 +836,13 @@ func canonicalSkillDir(dir string) string {
 	if err != nil {
 		return filepath.Clean(dir)
 	}
-	if real, err := filepath.EvalSymlinks(abs); err == nil {
+	if real, err := evalSymlinks(abs); err == nil {
 		return real
 	}
 	return filepath.Clean(abs)
 }
+
+var evalSymlinks = filepath.EvalSymlinks
 
 func (s Skill) resourceDir() string {
 	if s.ResourceDir != "" {

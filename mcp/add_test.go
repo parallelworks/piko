@@ -139,7 +139,7 @@ func TestMissingValues(t *testing.T) {
 // test stdin/stdout are not TTYs, so the wizard never triggers.
 func TestAddCommandNonInteractive(t *testing.T) {
 	ws := t.TempDir()
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	isolatedConfig(t, t.TempDir())
 
 	run := func(args ...string) error {
 		return execMCP(nil, append([]string{"add"}, args...)...)

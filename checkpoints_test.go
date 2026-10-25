@@ -142,3 +142,28 @@ func TestCheckpointDirIsTightenedOnceLoosened(t *testing.T) {
 		t.Errorf("a loosened store dir was left loose: %v", err)
 	}
 }
+
+// A store whose session directory was left loose is tightened to owner-only, though the store itself already is.
+func TestCheckpointDirTightensItsLooseParents(t *testing.T) {
+	setTestHome(t)
+	store := newCheckpointStore(NewSessionId(), t.TempDir())
+	path, err := store.dirPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := filepath.Dir(path)
+	if err := os.MkdirAll(filepath.Join(path, "blobs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(session, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.dir(); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{session, path, filepath.Join(path, "blobs")} {
+		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+			t.Errorf("%s is not owner-only after the store was made (%v)", dir, err)
+		}
+	}
+}
