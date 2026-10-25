@@ -344,7 +344,7 @@ type AgentConfig struct {
 	SkillDiagnostics       []SkillDiagnostic
 	DefsWorkspace          string // workspace for trust-gated definition scans; "" = untrusted
 	MCPServers             map[string]settings.MCPServerConfig
-	MCPConfigPath          string // settings file the MCP servers came from (for /mcp display)
+	MCPConfigPaths         map[string]string // settings file each MCP server came from (for /mcp display)
 
 	OnContent        func(string)
 	OnReasoning      func(string)
@@ -466,7 +466,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 				Command:    sc.Command,
 				Args:       sc.Args,
 				URL:        sc.URL,
-				ConfigPath: cfg.MCPConfigPath,
+				ConfigPath: cfg.MCPConfigPaths[name],
 			}
 		}
 	}

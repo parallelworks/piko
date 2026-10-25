@@ -108,7 +108,7 @@ func (s *checkpointStore) save(checkpoints []sessionCheckpoint) error {
 	if err != nil {
 		return err
 	}
-	if err := atomicWrite(filepath.Join(dir, "index.json"), data); err != nil {
+	if err := atomicWriteMode(filepath.Join(dir, "index.json"), data, 0o600); err != nil {
 		return err
 	}
 	return pruneCheckpointBlobs(filepath.Join(dir, "blobs"), checkpoints)
@@ -227,10 +227,16 @@ func (s *checkpointStore) beforeWrite(path string) error {
 		return err
 	}
 	blobPath := filepath.Join(dir, "blobs", blob)
-	if _, err := os.Stat(blobPath); errors.Is(err, os.ErrNotExist) {
-		if err := atomicWrite(blobPath, data); err != nil {
+	switch blobInfo, err := os.Lstat(blobPath); {
+	case errors.Is(err, os.ErrNotExist) || (err == nil && !blobInfo.Mode().IsRegular()):
+		if err := atomicWriteMode(blobPath, data, 0o600); err != nil {
 			return err
 		}
+	case err != nil:
+		return err
+	case blobInfo.Mode().Perm() != 0o600:
+		// An older pw wrote blobs 0644.
+		_ = os.Chmod(blobPath, 0o600)
 	}
 	checkpoints[idx].Files[path] = checkpointFile{Exists: true, Mode: info.Mode().Perm(), Blob: blob}
 	return s.save(checkpoints)

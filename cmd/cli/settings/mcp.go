@@ -2,6 +2,7 @@ package settings
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -74,18 +75,33 @@ func LoadMCPServersFrom(path string) (map[string]MCPServerConfig, error) {
 	return s.MCPServers, nil
 }
 
+// ErrMCPServerExists is AddMCPServerAt's refusal of a server the file already defines.
+var ErrMCPServerExists = errors.New("MCP server already exists")
+
 // UpsertMCPServerAt sets mcpServers[name] in the file at path, creating the
 // file and parent directory as needed. Unknown top-level keys and sibling
 // server entries are preserved byte-for-byte via a raw-JSON overlay.
-func UpsertMCPServerAt(path, name string, cfg MCPServerConfig) error {
+func UpsertMCPServerAt(ctx context.Context, path, name string, cfg MCPServerConfig) error {
+	return putMCPServerAt(ctx, path, name, cfg, true)
+}
+
+// AddMCPServerAt is UpsertMCPServerAt returning ErrMCPServerExists rather than replacing a server, checked under the settings lock.
+func AddMCPServerAt(ctx context.Context, path, name string, cfg MCPServerConfig) error {
+	return putMCPServerAt(ctx, path, name, cfg, false)
+}
+
+func putMCPServerAt(ctx context.Context, path, name string, cfg MCPServerConfig, replace bool) error {
 	entry, err := json.Marshal(cfg)
 	if err != nil {
 		return err
 	}
-	return updateRawSettings(path, os.ReadFile, func(raw map[string]json.RawMessage) (bool, error) {
+	return updateRawSettings(ctx, path, os.ReadFile, func(raw map[string]json.RawMessage) (bool, error) {
 		var servers map[string]json.RawMessage
 		if err := rawKey(path, raw, "mcpServers", &servers); err != nil {
 			return false, err
+		}
+		if _, ok := servers[name]; ok && !replace {
+			return false, ErrMCPServerExists
 		}
 		if servers == nil {
 			servers = map[string]json.RawMessage{}
@@ -97,8 +113,8 @@ func UpsertMCPServerAt(path, name string, cfg MCPServerConfig) error {
 
 // RemoveMCPServerAt deletes mcpServers[name] from the file at path; removed is
 // false when the name isn't defined there. An emptied mcpServers key is dropped.
-func RemoveMCPServerAt(path, name string) (removed bool, err error) {
-	err = updateRawSettings(path, os.ReadFile, func(raw map[string]json.RawMessage) (bool, error) {
+func RemoveMCPServerAt(ctx context.Context, path, name string) (removed bool, err error) {
+	err = updateRawSettings(ctx, path, os.ReadFile, func(raw map[string]json.RawMessage) (bool, error) {
 		var servers map[string]json.RawMessage
 		if err := rawKey(path, raw, "mcpServers", &servers); err != nil {
 			return false, err
@@ -117,9 +133,9 @@ func RemoveMCPServerAt(path, name string) (removed bool, err error) {
 	return removed, err
 }
 
-func updateAllowRulesAt(workspace, path string, mutate func(rules []string) []string) error {
+func updateAllowRulesAt(ctx context.Context, workspace, path string, mutate func(rules []string) []string) error {
 	read := func(p string) ([]byte, error) { return ReadWorkspaceSettingsFile(workspace, p) }
-	return updateRawSettings(path, read, func(raw map[string]json.RawMessage) (bool, error) {
+	return updateRawSettings(ctx, path, read, func(raw map[string]json.RawMessage) (bool, error) {
 		var perms map[string]json.RawMessage
 		var rules []string
 		if err := rawKey(path, raw, "permissions", &perms); err != nil {
@@ -167,8 +183,11 @@ func setRawKey(raw map[string]json.RawMessage, key string, v any) error {
 }
 
 // updateRawSettings writes only when mutate reports a change; keys mutate leaves alone survive byte for byte.
-func updateRawSettings(path string, read func(string) ([]byte, error), mutate func(raw map[string]json.RawMessage) (bool, error)) error {
-	folded, isCode, unlock, err := lockCodeSettingsWrite(path)
+func updateRawSettings(ctx context.Context, path string, read func(string) ([]byte, error), mutate func(raw map[string]json.RawMessage) (bool, error)) error {
+	if filepath.Base(path) == localSettingsFileName {
+		defer keepLocalSettingsOutOfGit(ctx, path)
+	}
+	folded, isCode, unlock, err := lockSettingsWrite(path)
 	if err != nil {
 		return err
 	}
@@ -256,14 +275,14 @@ func resolveWithinWorkspace(workspace, path string) (string, error) {
 }
 
 // Trust carries forward only when the user had approved the workspace or nothing was there to approve.
-func SaveWorkspaceAllowRules(workspace, name string, mutate func(rules []string) []string) error {
+func SaveWorkspaceAllowRules(ctx context.Context, workspace, name string, mutate func(rules []string) []string) error {
 	path, err := ProjectSettingsWritePath(workspace, name)
 	if err != nil {
 		return err
 	}
 	files := WorkspaceSettingsPaths(workspace)
 	trusted := len(files) == 0 || LoadCode().WorkspaceSettingsTrust[workspaceSettingsDigest(workspace, files)]
-	if err := updateAllowRulesAt(workspace, path, mutate); err != nil {
+	if err := updateAllowRulesAt(ctx, workspace, path, mutate); err != nil {
 		return err
 	}
 	if trusted {

@@ -1,8 +1,13 @@
 package mcp
 
 import (
+	"bytes"
+	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"strings"
 
 	"github.com/charmbracelet/huh"
@@ -110,32 +115,68 @@ func runAdd(cmd *cobra.Command, args []string, opts addOptions) error {
 		return err
 	}
 
-	if existing, err := settings.LoadMCPServersFrom(target); err != nil {
+	write := settings.AddMCPServerAt
+	if opts.force {
+		write = settings.UpsertMCPServerAt
+	} else if file, exists, err := existingServer(opts.scope, target, name); err != nil {
 		return err
-	} else if _, ok := existing[name]; ok && !opts.force {
+	} else if exists {
 		if !usedWizard {
-			return fmt.Errorf("server %q already exists in %s (use --force to overwrite)", name, target)
+			return existsError(name, file)
 		}
 		overwrite := false
 		if err := promptErr(huh.NewConfirm().
-			Title(fmt.Sprintf("Server %q already exists in %s. Overwrite?", name, target)).
+			Title(fmt.Sprintf("Server %q already exists in %s. Overwrite?", name, file)).
 			Value(&overwrite).Run()); err != nil {
 			return err
 		}
 		if !overwrite {
 			return errors.New("aborted")
 		}
+		write = settings.UpsertMCPServerAt
 	}
 
-	if err := settings.UpsertMCPServerAt(target, name, cfg); err != nil {
+	// AddMCPServerAt checks again under the settings lock, for a server added since the check above.
+	if err := write(cmd.Context(), target, name, cfg); errors.Is(err, settings.ErrMCPServerExists) {
+		file, _, _ := existingServer(opts.scope, target, name)
+		return existsError(name, cmp.Or(file, target))
+	} else if err != nil {
 		return err
-	}
-	if opts.scope == scopeLocal {
-		settings.IgnoreLocalSettings(cmd.Context(), workspace)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Added MCP server %q (%s: %s) to %s\n", name, cfg.EffectiveType(), serverTarget(cfg), target)
 	warnShadowing(cmd, workspace, target, name)
 	return nil
+}
+
+func existsError(name, file string) error {
+	return fmt.Errorf("server %q already exists in %s (use --force to overwrite)", name, file)
+}
+
+// existingServer names the file already defining name in scope; the user scope reads what the write folds, so servers code.json has not taken in yet count.
+func existingServer(scope, target, name string) (file string, exists bool, err error) {
+	var data []byte
+	source := settings.CodeSource{File: target}
+	if scope == scopeUser {
+		data, source, err = settings.ReadCode()
+	} else {
+		data, err = os.ReadFile(target)
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", false, err
+	}
+	// Only the servers, as the write reads them: a mistyped setting elsewhere must neither hide this server nor block the add.
+	var current struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if len(bytes.TrimSpace(data)) > 0 {
+		if err := json.Unmarshal(data, &current); err != nil {
+			return "", false, fmt.Errorf("parsing %s: %w", source.File, err)
+		}
+	}
+	if _, exists = current.MCPServers[name]; !exists {
+		return "", false, nil
+	}
+	return source.Of("mcpServers", name), true, nil
 }
 
 // missingValues lists what a non-wizard invocation still needs: the name, and

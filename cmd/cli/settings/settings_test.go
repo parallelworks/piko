@@ -635,37 +635,39 @@ func TestAgentsDirUserKeepsTheirSettingsAcrossTheFirstSave(t *testing.T) {
 	}
 }
 
-// A shared file pw cannot write keeps its code key after the fold, and code.json shadows it: saves go through and a cleared key stays cleared.
-func TestUnwritableSharedSettingsStillFoldAndStayFolded(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores the read-only directory this test relies on")
-	}
-	home := xdgHome(t)
-	legacyDir := filepath.Join(home, "pw")
-	legacy := filepath.Join(legacyDir, settingsFileName)
-	writeJSON(t, legacy, map[string]any{"code": map[string]any{"model": "legacy-model", "allocation": "legacy-alloc"}})
-	if err := os.Chmod(legacyDir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(legacyDir, 0o700) })
+// Code settings an older pw kept in the pre-XDG ~/pw/settings.json are read, folded by a save, and stay folded once cleared, whether or not pw can move that file.
+func TestPreXDGSharedSettingsFoldAndStayFolded(t *testing.T) {
+	for name, movable := range map[string]bool{"movable": true, "unmovable": false} {
+		t.Run(name, func(t *testing.T) {
+			if !movable && os.Geteuid() == 0 {
+				t.Skip("root ignores the read-only directory this case relies on")
+			}
+			home := xdgHome(t)
+			legacyDir := filepath.Join(home, "pw")
+			legacy := filepath.Join(legacyDir, settingsFileName)
+			writeJSON(t, legacy, map[string]any{"code": map[string]any{"model": "legacy-model", "allocation": "legacy-alloc"}})
+			if !movable {
+				if err := os.Chmod(legacyDir, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(legacyDir, 0o700) })
+			}
 
-	if got := LoadCode(); got.Allocation != "legacy-alloc" {
-		t.Fatalf("allocation = %q, want the pre-XDG one, found where a writer looks too", got.Allocation)
-	}
-	if err := SaveCodeModel("new-model"); err != nil {
-		t.Fatalf("a save with the shared file read-only = %v, want it to go through", err)
-	}
-	if got := LoadCode(); got.Model != "new-model" || got.Allocation != "legacy-alloc" {
-		t.Fatalf("settings after the save = %+v, want the save over the folded allocation", got)
-	}
-	if code, from := sharedPWCodeNow(); code == nil || from != legacy {
-		t.Fatalf("the read-only shared file lost its code key (%s), so this test proves nothing", from)
-	}
-	if err := SaveCodeAllocation(""); err != nil {
-		t.Fatal(err)
-	}
-	if got := LoadCode(); got.Allocation != "" {
-		t.Errorf("a cleared allocation came back from the shared file: %q", got.Allocation)
+			if got := LoadCode(); got.Allocation != "legacy-alloc" {
+				t.Fatalf("allocation = %q, want the pre-XDG one", got.Allocation)
+			}
+			noSaveErr(t, SaveCodeModel("new-model"))
+			if got := LoadCode(); got.Model != "new-model" || got.Allocation != "legacy-alloc" {
+				t.Fatalf("settings after the save = %+v, want the save over the folded allocation", got)
+			}
+			if _, err := os.Stat(legacy); movable == (err == nil) {
+				t.Fatalf("pre-XDG file after the save: stat %v, want it moved only when pw can move it", err)
+			}
+			noSaveErr(t, SaveCodeAllocation(""))
+			if got := LoadCode(); got.Allocation != "" {
+				t.Errorf("a cleared allocation came back from the shared file: %q", got.Allocation)
+			}
+		})
 	}
 }
 
@@ -721,6 +723,19 @@ func TestSavesRefuseCodeSettingsOfTheWrongType(t *testing.T) {
 	if data, _ := os.ReadFile(codePath); string(data) != mistyped {
 		t.Errorf("the refused save rewrote code.json: %s", data)
 	}
+	checkMarker(t, codePath, false)
+}
+
+// A raw write that changes nothing in an existing code.json writes no fold marker either.
+func TestANoOpRawWriteMarksNothingFolded(t *testing.T) {
+	home := xdgHome(t)
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	writeJSON(t, codePath, map[string]any{"model": "keep-me"})
+
+	if removed, err := RemoveMCPServerAt(t.Context(), codePath, "missing"); err != nil || removed {
+		t.Fatalf("remove of a missing server = %v, %v; want nothing removed", removed, err)
+	}
+	checkMarker(t, codePath, false)
 }
 
 // A shared file whose code key is not an object has nothing to fold and must not block saves.
@@ -750,7 +765,7 @@ func TestSettingsWritersWaitForTheSettingsLock(t *testing.T) {
 	saved := make(chan string, 3)
 	go func() { noSaveErr(t, SaveCodeModel("o:p/m")); saved <- "code save" }()
 	go func() {
-		if err := UpsertMCPServerAt(codePath, "srv", MCPServerConfig{Command: "srv"}); err != nil {
+		if err := UpsertMCPServerAt(t.Context(), codePath, "srv", MCPServerConfig{Command: "srv"}); err != nil {
 			t.Error(err)
 		}
 		saved <- "MCP server add"
@@ -896,11 +911,11 @@ func TestDeletingAFoldedCodeJSONBringsNoStaleSettingsBack(t *testing.T) {
 func TestRawCodeWritesIgnoreAStaleSharedKey(t *testing.T) {
 	cases := map[string]func(t *testing.T, codePath string){
 		"mcp add": func(t *testing.T, codePath string) {
-			noSaveErr(t, UpsertMCPServerAt(codePath, "srv", MCPServerConfig{Command: "srv"}))
+			noSaveErr(t, UpsertMCPServerAt(t.Context(), codePath, "srv", MCPServerConfig{Command: "srv"}))
 		},
 		"mcp remove": func(t *testing.T, codePath string) {
-			noSaveErr(t, UpsertMCPServerAt(codePath, "srv", MCPServerConfig{Command: "srv"}))
-			if removed, err := RemoveMCPServerAt(codePath, "srv"); err != nil || !removed {
+			noSaveErr(t, UpsertMCPServerAt(t.Context(), codePath, "srv", MCPServerConfig{Command: "srv"}))
+			if removed, err := RemoveMCPServerAt(t.Context(), codePath, "srv"); err != nil || !removed {
 				t.Errorf("remove = %v, %v", removed, err)
 			}
 		},
@@ -927,7 +942,7 @@ func TestAnOlderPWsSharedKeySurvivesASave(t *testing.T) {
 			}
 			before, _ := os.ReadFile(shared)
 			noSaveErr(t, SaveCodeEffort("high"))
-			noSaveErr(t, UpsertMCPServerAt(filepath.Join(home, ".config", "pw", codeSettingsFileName), "srv", MCPServerConfig{Command: "srv"}))
+			noSaveErr(t, UpsertMCPServerAt(t.Context(), filepath.Join(home, ".config", "pw", codeSettingsFileName), "srv", MCPServerConfig{Command: "srv"}))
 			if after, _ := os.ReadFile(shared); string(after) != string(before) {
 				t.Errorf("the shared file after new-pw saves = %q, want %q", after, before)
 			}
@@ -968,7 +983,7 @@ func TestARawWriteOverAnEmptyCodeJSON(t *testing.T) {
 	if err := os.WriteFile(codePath, []byte("\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	noSaveErr(t, UpsertMCPServerAt(codePath, "srv", MCPServerConfig{Command: "srv"}))
+	noSaveErr(t, UpsertMCPServerAt(t.Context(), codePath, "srv", MCPServerConfig{Command: "srv"}))
 	if got := LoadCode().MCPServers["srv"].Command; got != "srv" {
 		t.Errorf("server after a raw write over an empty code.json = %q, want srv", got)
 	}
@@ -990,18 +1005,17 @@ func TestReadSourceNamesTheFileEachSettingComesFrom(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {
-		keys  []string
-		want  string
-		found bool
+		keys []string
+		want string
 	}{
-		{[]string{"model"}, agents, true},
-		{[]string{"mcpServers", "a"}, agents, true},
-		{[]string{"mcpServers", "s"}, shared, true},
-		{[]string{"permissions", "allow"}, shared, true},
-		{[]string{"effort"}, agents, false},
+		{[]string{"model"}, agents},
+		{[]string{"mcpServers", "a"}, agents},
+		{[]string{"mcpServers", "s"}, shared},
+		{[]string{"permissions", "allow"}, shared},
+		{[]string{"effort"}, agents},
 	} {
-		if got, found := source.Of(c.keys...); got != c.want || found != c.found {
-			t.Errorf("source of %v = %q, %v; want %q, %v", c.keys, got, found, c.want, c.found)
+		if got := source.Of(c.keys...); got != c.want {
+			t.Errorf("source of %v = %q, want %q", c.keys, got, c.want)
 		}
 	}
 
@@ -1011,11 +1025,8 @@ func TestReadSourceNamesTheFileEachSettingComesFrom(t *testing.T) {
 	if err != nil || source.File != codePath {
 		t.Fatalf("source once code.json exists = %+v, %v; want %s", source, err, codePath)
 	}
-	if file, found := source.Of("mcpServers", "s"); file != codePath || !found {
-		t.Errorf("source of a folded server = %q, %v; want %s", file, found, codePath)
-	}
-	if _, found := source.Of("model", "missing"); found {
-		t.Error("a setting code.json does not hold was found in it")
+	if file := source.Of("mcpServers", "s"); file != codePath {
+		t.Errorf("source of a folded server = %q, want %s", file, codePath)
 	}
 }
 

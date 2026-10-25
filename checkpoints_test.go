@@ -1,6 +1,8 @@
 package code
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"testing"
@@ -165,5 +167,95 @@ func TestCheckpointDirTightensItsLooseParents(t *testing.T) {
 		if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
 			t.Errorf("%s is not owner-only after the store was made (%v)", dir, err)
 		}
+	}
+}
+
+// A checkpoint's copies of the user's files are owner-only themselves, so a store directory whose mode a filesystem keeps loose exposes nothing.
+func TestCheckpointFilesAreOwnerOnly(t *testing.T) {
+	setTestHome(t)
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "secret.txt")
+	if err := os.WriteFile(path, []byte("token"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := newCheckpointStore(NewSessionId(), workspace)
+	store.begin("edit", 1, nil, 0)
+	if err := store.beforeWrite(path); err != nil {
+		t.Fatal(err)
+	}
+	store.end()
+
+	dir, err := store.dirPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobs, err := os.ReadDir(filepath.Join(dir, "blobs"))
+	if err != nil || len(blobs) != 1 {
+		t.Fatalf("blobs = %v, %v; want one", blobs, err)
+	}
+	for _, file := range []string{filepath.Join(dir, "blobs", blobs[0].Name()), filepath.Join(dir, "index.json")} {
+		if info, err := os.Stat(file); err != nil {
+			t.Error(err)
+		} else if info.Mode().Perm() != 0o600 {
+			t.Errorf("%s mode = %v, want 0600", file, info.Mode().Perm())
+		}
+	}
+
+	// A blob an older pw left 0644 is tightened when the same content is checkpointed again.
+	blob := filepath.Join(dir, "blobs", blobs[0].Name())
+	if err := os.Chmod(blob, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store.begin("edit again", 2, nil, 0)
+	if err := store.beforeWrite(path); err != nil {
+		t.Fatal(err)
+	}
+	store.end()
+	if info, err := os.Stat(blob); err != nil {
+		t.Error(err)
+	} else if info.Mode().Perm() != 0o600 {
+		t.Errorf("reused blob mode = %v, want 0600", info.Mode().Perm())
+	}
+}
+
+// A symlink where a blob belongs is replaced by the file's own copy, and what it points at is left alone.
+func TestCheckpointReplacesASymlinkedBlob(t *testing.T) {
+	setTestHome(t)
+	workspace := t.TempDir()
+	path := filepath.Join(workspace, "notes.txt")
+	content := []byte("notes")
+	if err := os.WriteFile(path, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := newCheckpointStore(NewSessionId(), workspace)
+	dir, err := store.dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
+	blob := filepath.Join(dir, "blobs", hex.EncodeToString(sum[:]))
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("other"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victim, blob); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	store.begin("edit", 1, nil, 0)
+	if err := store.beforeWrite(path); err != nil {
+		t.Fatal(err)
+	}
+	store.end()
+	if info, err := os.Lstat(blob); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("blob = %v (%v), want a regular file", info, err)
+	}
+	if data, _ := os.ReadFile(blob); string(data) != string(content) {
+		t.Errorf("blob holds %q, want %q", data, content)
+	}
+	if info, err := os.Stat(victim); err != nil {
+		t.Error(err)
+	} else if info.Mode().Perm() != 0o644 {
+		t.Errorf("the symlink's target mode = %v, want it left at 0644", info.Mode().Perm())
 	}
 }

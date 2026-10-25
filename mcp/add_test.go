@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -173,5 +175,75 @@ func TestAddCommandNonInteractive(t *testing.T) {
 	servers, _ = settings.LoadMCPServersFrom(ws + "/.mcp.json")
 	if servers["ctx"].URL != "https://x.test/mcp" {
 		t.Fatalf(".mcp.json not written: %+v", servers)
+	}
+}
+
+// A user server an older pw saved in the shared settings file blocks an add of the same name without --force, as one in code.json does.
+func TestAddRefusesAUserServerStillInTheSharedSettings(t *testing.T) {
+	config := t.TempDir()
+	isolatedConfig(t, config)
+	shared := filepath.Join(config, "pw", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(shared), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(shared, []byte(`{"code":{"mcpServers":{"ctx":{"command":"old","env":{"K":"V"}}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := execMCP(nil, "add", "-w", t.TempDir(), "--scope", "user", "ctx", "--", "new")
+	if err == nil || !strings.Contains(err.Error(), "already exists") || !strings.Contains(err.Error(), shared) {
+		t.Fatalf("add over a server in the shared settings = %v, want an already-exists error naming %s", err, shared)
+	}
+	for _, name := range []string{"code.json", ".code-legacy-folded"} {
+		if _, err := os.Stat(filepath.Join(config, "pw", name)); !os.IsNotExist(err) {
+			t.Errorf("the refused add wrote %s (stat: %v)", name, err)
+		}
+	}
+}
+
+// A mistyped setting elsewhere in code.json does not hide a server of the same name from the add.
+func TestAddRefusesAUserServerBesideAMistypedSetting(t *testing.T) {
+	config := t.TempDir()
+	isolatedConfig(t, config)
+	code := filepath.Join(config, "pw", "code.json")
+	if err := os.MkdirAll(filepath.Dir(code), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const before = `{"subagentDepth":"3","mcpServers":{"ctx":{"command":"old","env":{"K":"V"}}}}`
+	if err := os.WriteFile(code, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := execMCP(nil, "add", "-w", t.TempDir(), "--scope", "user", "ctx", "--", "new")
+	if err == nil || !strings.Contains(err.Error(), "already exists") || !strings.Contains(err.Error(), code) {
+		t.Fatalf("add over a server in a code.json with a mistyped setting = %v, want an already-exists error naming %s", err, code)
+	}
+	if data, _ := os.ReadFile(code); string(data) != before {
+		t.Errorf("the refused add rewrote code.json: %s", data)
+	}
+}
+
+// A mistyped setting elsewhere in a workspace file neither hides a server of the same name from the add nor blocks adding another.
+func TestAddReadsOnlyTheServersOfAWorkspaceFile(t *testing.T) {
+	isolatedConfig(t, t.TempDir())
+	ws := t.TempDir()
+	local := settings.ProjectSettingsPath(ws, "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const before = `{"subagentDepth":"3","mcpServers":{"ctx":{"command":"old"}}}`
+	if err := os.WriteFile(local, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := execMCP(nil, "add", "-w", ws, "ctx", "--", "new")
+	if err == nil || !strings.Contains(err.Error(), "already exists") || !strings.Contains(err.Error(), local) {
+		t.Fatalf("add over a server beside a mistyped setting = %v, want an already-exists error naming %s", err, local)
+	}
+	if data, _ := os.ReadFile(local); string(data) != before {
+		t.Errorf("the refused add rewrote %s: %s", local, data)
+	}
+	if err := execMCP(nil, "add", "-w", ws, "other", "--", "o"); err != nil {
+		t.Fatalf("add of a new server beside a mistyped setting = %v", err)
 	}
 }

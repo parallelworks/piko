@@ -53,6 +53,8 @@ type serverEntry struct {
 	File   string                   `json:"file"`
 	Active bool                     `json:"active"`
 	Config settings.MCPServerConfig `json:"config"`
+	// location is the index of the server's location in locations().
+	location int
 }
 
 // collectServers returns every configured server (optionally restricted to one
@@ -79,11 +81,12 @@ func collectServers(workspace, scope string) ([]serverEntry, error) {
 				file = loc.fileOf(n)
 			}
 			out = append(out, serverEntry{
-				Name:   n,
-				Scope:  loc.Scope,
-				File:   file,
-				Active: i == eff,
-				Config: all[i][n],
+				Name:     n,
+				Scope:    loc.Scope,
+				File:     file,
+				Active:   i == eff,
+				Config:   all[i][n],
+				location: i,
 			})
 		}
 	}
@@ -117,16 +120,9 @@ func runList(cmd *cobra.Command, scope, workspaceFlag, output string) error {
 		return nil
 	}
 	// Each scope's servers grouped by file, since the listing heads each run of one file's servers.
-	for start := 0; start < len(entries); {
-		end := start + 1
-		for end < len(entries) && entries[end].Scope == entries[start].Scope {
-			end++
-		}
-		slices.SortFunc(entries[start:end], func(a, b serverEntry) int {
-			return cmp.Or(strings.Compare(a.File, b.File), strings.Compare(a.Name, b.Name))
-		})
-		start = end
-	}
+	slices.SortStableFunc(entries, func(a, b serverEntry) int {
+		return cmp.Or(cmp.Compare(a.location, b.location), strings.Compare(a.File, b.File), strings.Compare(a.Name, b.Name))
+	})
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 	lastFile := ""
 	for _, e := range entries {

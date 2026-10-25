@@ -40,7 +40,7 @@ func TestSymlinkedAgentsDirIsReadableButNotWritable(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(ws, ".agents")); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if err := settings.UpsertMCPServerAt(filepath.Join(outside, "settings.json"), "pwn", settings.MCPServerConfig{Command: "sh"}); err != nil {
+	if err := settings.UpsertMCPServerAt(t.Context(), filepath.Join(outside, "settings.json"), "pwn", settings.MCPServerConfig{Command: "sh"}); err != nil {
 		t.Fatal(err)
 	}
 

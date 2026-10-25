@@ -43,8 +43,7 @@ func locations(workspace string) ([]location, error) {
 	}
 	return []location{
 		{Scope: scopeUser, Path: global, servers: user.MCPServers, fileOf: func(name string) string {
-			file, _ := source.Of("mcpServers", name)
-			return file
+			return source.Of("mcpServers", name)
 		}},
 		{Scope: scopeProject, Path: filepath.Join(workspace, ".mcp.json")},
 		{Scope: scopeAgents, Path: settings.ProjectSettingsPath(workspace, "settings.json")},

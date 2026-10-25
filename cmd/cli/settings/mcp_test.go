@@ -2,6 +2,7 @@ package settings
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -158,11 +159,12 @@ func TestSaveCodePreservesRawMCPServers(t *testing.T) {
 }
 
 func TestUpsertMCPServerAtNullFile(t *testing.T) {
+	xdgHome(t)
 	path := filepath.Join(t.TempDir(), "settings.json")
 	if err := os.WriteFile(path, []byte("null"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpsertMCPServerAt(path, "s", MCPServerConfig{Command: "x"}); err != nil {
+	if err := UpsertMCPServerAt(t.Context(), path, "s", MCPServerConfig{Command: "x"}); err != nil {
 		t.Fatalf("upsert on null file should succeed, got %v", err)
 	}
 	servers, err := LoadMCPServersFrom(path)
@@ -192,10 +194,11 @@ func TestEffectiveType(t *testing.T) {
 }
 
 func TestUpsertMCPServerAt(t *testing.T) {
+	xdgHome(t)
 	path := filepath.Join(t.TempDir(), ".agents", "settings.local.json")
 
 	// Creates the file and parent directory.
-	if err := UpsertMCPServerAt(path, "alpha", MCPServerConfig{Command: "npx", Args: []string{"-y", "tool"}}); err != nil {
+	if err := UpsertMCPServerAt(t.Context(), path, "alpha", MCPServerConfig{Command: "npx", Args: []string{"-y", "tool"}}); err != nil {
 		t.Fatal(err)
 	}
 	servers, err := LoadMCPServersFrom(path)
@@ -214,7 +217,7 @@ func TestUpsertMCPServerAt(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpsertMCPServerAt(path, "alpha", MCPServerConfig{URL: "https://x.test/mcp", Type: "http"}); err != nil {
+	if err := UpsertMCPServerAt(t.Context(), path, "alpha", MCPServerConfig{URL: "https://x.test/mcp", Type: "http"}); err != nil {
 		t.Fatal(err)
 	}
 	out, _ := os.ReadFile(path)
@@ -241,20 +244,39 @@ func TestUpsertMCPServerAt(t *testing.T) {
 	if err := os.WriteFile(bad, []byte("{nope"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpsertMCPServerAt(bad, "x", MCPServerConfig{Command: "c"}); err == nil {
+	if err := UpsertMCPServerAt(t.Context(), bad, "x", MCPServerConfig{Command: "c"}); err == nil {
 		t.Error("expected parse error for malformed file")
 	}
 }
 
+// A workspace file stays writable where pw cannot create its own config dir to take the settings lock in.
+func TestUpsertMCPServerAtWithoutAConfigDir(t *testing.T) {
+	home := xdgHome(t)
+	blocker := filepath.Join(home, "not-a-dir")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(blocker, "config"))
+	path := filepath.Join(t.TempDir(), ".mcp.json")
+
+	if err := UpsertMCPServerAt(t.Context(), path, "s", MCPServerConfig{Command: "x"}); err != nil {
+		t.Fatalf("upsert into a workspace file with no config dir = %v, want it written", err)
+	}
+	if servers, err := LoadMCPServersFrom(path); err != nil || servers["s"].Command != "x" {
+		t.Errorf("servers = %v, %v; want s", servers, err)
+	}
+}
+
 func TestRemoveMCPServerAt(t *testing.T) {
+	xdgHome(t)
 	path := filepath.Join(t.TempDir(), "settings.json")
 	for _, name := range []string{"a", "b"} {
-		if err := UpsertMCPServerAt(path, name, MCPServerConfig{Command: name}); err != nil {
+		if err := UpsertMCPServerAt(t.Context(), path, name, MCPServerConfig{Command: name}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	removed, err := RemoveMCPServerAt(path, "a")
+	removed, err := RemoveMCPServerAt(t.Context(), path, "a")
 	if err != nil || !removed {
 		t.Fatalf("remove failed: %v %v", removed, err)
 	}
@@ -266,12 +288,12 @@ func TestRemoveMCPServerAt(t *testing.T) {
 		t.Error("sibling b lost")
 	}
 
-	if removed, err := RemoveMCPServerAt(path, "missing"); err != nil || removed {
+	if removed, err := RemoveMCPServerAt(t.Context(), path, "missing"); err != nil || removed {
 		t.Errorf("removing absent server: removed=%v err=%v", removed, err)
 	}
 
 	// Removing the last server drops the mcpServers key entirely.
-	if _, err := RemoveMCPServerAt(path, "b"); err != nil {
+	if _, err := RemoveMCPServerAt(t.Context(), path, "b"); err != nil {
 		t.Fatal(err)
 	}
 	out, _ := os.ReadFile(path)
@@ -505,6 +527,7 @@ func TestProjectSettingsWritePath(t *testing.T) {
 }
 
 func TestUpdateAllowRulesAt(t *testing.T) {
+	xdgHome(t)
 	ws := t.TempDir()
 	path := filepath.Join(ws, ".agents", "settings.local.json")
 	type file struct {
@@ -528,7 +551,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 		return f
 	}
 
-	if err := updateAllowRulesAt(ws, path, addRule("Bash(git status:*)")); err != nil {
+	if err := updateAllowRulesAt(t.Context(), ws, path, addRule("Bash(git status:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions == nil || !slices.Equal(f.Permissions.Allow, []string{"Bash(git status:*)"}) {
@@ -547,7 +570,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateAllowRulesAt(ws, path, addRule("Bash(go test:*)")); err != nil {
+	if err := updateAllowRulesAt(t.Context(), ws, path, addRule("Bash(go test:*)")); err != nil {
 		t.Fatal(err)
 	}
 	f := readFile()
@@ -559,7 +582,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 	}
 
 	// An emptied list drops allow but keeps the block's other keys.
-	if err := updateAllowRulesAt(ws, path, func([]string) []string { return nil }); err != nil {
+	if err := updateAllowRulesAt(t.Context(), ws, path, func([]string) []string { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions == nil || f.Permissions.Allow != nil || len(f.Permissions.Deny) != 1 {
@@ -570,14 +593,14 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"future":1,"permissions":{"allow":["Bash(x:*)"]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateAllowRulesAt(ws, path, func([]string) []string { return nil }); err != nil {
+	if err := updateAllowRulesAt(t.Context(), ws, path, func([]string) []string { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if f := readFile(); f.Permissions != nil || f.Future == nil {
 		t.Errorf("emptied block should be dropped: %+v", f)
 	}
 	before, _ := os.ReadFile(path)
-	if err := updateAllowRulesAt(ws, path, func(rules []string) []string { return rules }); err != nil {
+	if err := updateAllowRulesAt(t.Context(), ws, path, func(rules []string) []string { return rules }); err != nil {
 		t.Fatal(err)
 	}
 	if after, _ := os.ReadFile(path); string(after) != string(before) {
@@ -588,7 +611,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{nope"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := updateAllowRulesAt(ws, path, addRule("x")); err == nil {
+	if err := updateAllowRulesAt(t.Context(), ws, path, addRule("x")); err == nil {
 		t.Error("expected parse error for malformed file")
 	}
 	if data, _ := os.ReadFile(path); string(data) != "{nope" {
@@ -598,6 +621,7 @@ func TestUpdateAllowRulesAt(t *testing.T) {
 
 // A settings file the trust digest skips must be neither read nor rewritten.
 func TestUpdateAllowRulesAtRefusesSymlinkedFile(t *testing.T) {
+	xdgHome(t)
 	ws := t.TempDir()
 	target := filepath.Join(ws, "payload.json")
 	if err := os.WriteFile(target, []byte(`{"permissions":{"allow":["Bash(x:*)"]}}`), 0o644); err != nil {
@@ -610,7 +634,7 @@ func TestUpdateAllowRulesAtRefusesSymlinkedFile(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
-	if err := updateAllowRulesAt(ws, link, addRule("Bash(y:*)")); err == nil {
+	if err := updateAllowRulesAt(t.Context(), ws, link, addRule("Bash(y:*)")); err == nil {
 		t.Error("rewrote through a symlink")
 	}
 	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -626,7 +650,7 @@ func TestSaveWorkspaceAllowRulesCarriesTrust(t *testing.T) {
 	xdgHome(t)
 	ws := t.TempDir()
 
-	if err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(git status:*)")); err != nil {
+	if err := SaveWorkspaceAllowRules(t.Context(), ws, "settings.local.json", addRule("Bash(git status:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if !LoadCode().WorkspaceTrusted(ws) {
@@ -640,7 +664,7 @@ func TestSaveWorkspaceAllowRulesCarriesTrust(t *testing.T) {
 	if LoadCode().WorkspaceTrusted(ws) {
 		t.Fatal("an edited settings file must expire trust")
 	}
-	if err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(go test:*)")); err != nil {
+	if err := SaveWorkspaceAllowRules(t.Context(), ws, "settings.local.json", addRule("Bash(go test:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if LoadCode().WorkspaceTrustDecided(ws) {
@@ -648,10 +672,38 @@ func TestSaveWorkspaceAllowRulesCarriesTrust(t *testing.T) {
 	}
 
 	noSaveErr(t, SaveWorkspaceSettingsTrust(ws, true))
-	if err := SaveWorkspaceAllowRules(ws, "settings.local.json", addRule("Bash(go vet:*)")); err != nil {
+	if err := SaveWorkspaceAllowRules(t.Context(), ws, "settings.local.json", addRule("Bash(go vet:*)")); err != nil {
 		t.Fatal(err)
 	}
 	if !LoadCode().WorkspaceTrusted(ws) {
 		t.Fatal("an approved workspace must stay approved with pw code's new content")
+	}
+}
+
+// AddMCPServerAt refuses, under the settings lock, a server the file or what code.json would be folded from already defines.
+func TestAddMCPServerAtRefusesAnExistingServer(t *testing.T) {
+	home := xdgHome(t)
+	local := filepath.Join(t.TempDir(), ".agents", "settings.json")
+	if err := UpsertMCPServerAt(t.Context(), local, "ctx", MCPServerConfig{Command: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(local)
+	if err := AddMCPServerAt(t.Context(), local, "ctx", MCPServerConfig{Command: "new"}); !errors.Is(err, ErrMCPServerExists) {
+		t.Errorf("add over an existing server = %v, want ErrMCPServerExists", err)
+	}
+	if after, _ := os.ReadFile(local); string(after) != string(before) {
+		t.Errorf("the refused add rewrote the file: %s", after)
+	}
+	if err := AddMCPServerAt(t.Context(), local, "other", MCPServerConfig{Command: "o"}); err != nil {
+		t.Errorf("add of a new server = %v", err)
+	}
+
+	writeJSON(t, filepath.Join(home, ".config", "pw", settingsFileName), map[string]any{"code": map[string]any{"mcpServers": map[string]any{"ctx": map[string]any{"command": "old"}}}})
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	if err := AddMCPServerAt(t.Context(), codePath, "ctx", MCPServerConfig{Command: "new"}); !errors.Is(err, ErrMCPServerExists) {
+		t.Errorf("add over a server in the shared key = %v, want ErrMCPServerExists", err)
+	}
+	if _, err := os.Stat(codePath); !os.IsNotExist(err) {
+		t.Errorf("the refused add wrote code.json (stat: %v)", err)
 	}
 }

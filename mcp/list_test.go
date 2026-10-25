@@ -21,10 +21,10 @@ func fixtureWorkspace(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.UpsertMCPServerAt(global, "globalsrv", settings.MCPServerConfig{Command: "gcmd"}); err != nil {
+	if err := settings.UpsertMCPServerAt(t.Context(), global, "globalsrv", settings.MCPServerConfig{Command: "gcmd"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.UpsertMCPServerAt(filepath.Join(ws, ".mcp.json"), "projsrv", settings.MCPServerConfig{URL: "https://p.test/mcp", Type: "http"}); err != nil {
+	if err := settings.UpsertMCPServerAt(t.Context(), filepath.Join(ws, ".mcp.json"), "projsrv", settings.MCPServerConfig{URL: "https://p.test/mcp", Type: "http"}); err != nil {
 		t.Fatal(err)
 	}
 	return ws
@@ -113,7 +113,7 @@ func TestGetCommand(t *testing.T) {
 func TestRemoveCommand(t *testing.T) {
 	ws := fixtureWorkspace(t)
 	// Define the same name at two scopes to exercise disambiguation.
-	if err := settings.UpsertMCPServerAt(filepath.Join(ws, ".agents", "settings.json"), "projsrv", settings.MCPServerConfig{Command: "dup"}); err != nil {
+	if err := settings.UpsertMCPServerAt(t.Context(), filepath.Join(ws, ".agents", "settings.json"), "projsrv", settings.MCPServerConfig{Command: "dup"}); err != nil {
 		t.Fatal(err)
 	}
 

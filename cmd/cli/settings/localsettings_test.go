@@ -56,7 +56,7 @@ func TestWorktreeSavesAndTrustsTheMainCheckoutLocalSettings(t *testing.T) {
 	isolatedGitHome(t)
 	main, worktree := linkedWorktree(t)
 	add := func(rules []string) []string { return append(rules, "Bash(go test *)") }
-	if err := SaveWorkspaceAllowRules(worktree, "settings.local.json", add); err != nil {
+	if err := SaveWorkspaceAllowRules(t.Context(), worktree, "settings.local.json", add); err != nil {
 		t.Fatal(err)
 	}
 	local := filepath.Join(main, ".agents", "settings.local.json")

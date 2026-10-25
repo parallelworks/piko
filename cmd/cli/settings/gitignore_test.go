@@ -45,8 +45,8 @@ func TestIgnoreLocalSettingsWritesTheDefaultExcludesFile(t *testing.T) {
 	home := isolatedGitHome(t)
 	workspace := gitRepo(t)
 
-	IgnoreLocalSettings(t.Context(), workspace)
-	IgnoreLocalSettings(t.Context(), workspace)
+	ignoreLocalSettings(t.Context(), workspace)
+	ignoreLocalSettings(t.Context(), workspace)
 
 	excludes := filepath.Join(home, "xdg", "git", "ignore")
 	data, err := os.ReadFile(excludes)
@@ -70,7 +70,7 @@ func TestIgnoreLocalSettingsAppendsToCoreExcludesfile(t *testing.T) {
 	}
 	git(t, workspace, "config", "--global", "core.excludesfile", "~/ignore")
 
-	IgnoreLocalSettings(t.Context(), workspace)
+	ignoreLocalSettings(t.Context(), workspace)
 
 	data, err := os.ReadFile(excludes)
 	if err != nil {
@@ -103,11 +103,24 @@ func TestIgnoreLocalSettingsWritesNothingWhenNotNeeded(t *testing.T) {
 			home := isolatedGitHome(t)
 			workspace := tt.setup(t)
 
-			IgnoreLocalSettings(t.Context(), workspace)
+			ignoreLocalSettings(t.Context(), workspace)
 
 			if _, err := os.Stat(filepath.Join(home, "xdg", "git", "ignore")); !os.IsNotExist(err) {
 				t.Fatalf("excludes file: stat err = %v, want not exist", err)
 			}
 		})
+	}
+}
+
+// An MCP server written to the local settings file keeps that file out of git, as an allow rule saved there does.
+func TestAnMCPServerWrittenLocallyIsIgnored(t *testing.T) {
+	isolatedGitHome(t)
+	workspace := gitRepo(t)
+
+	if err := UpsertMCPServerAt(t.Context(), ProjectSettingsPath(workspace, localSettingsFileName), "srv", MCPServerConfig{Command: "srv"}); err != nil {
+		t.Fatal(err)
+	}
+	if !localSettingsIgnored(t, workspace) {
+		t.Error("git does not ignore the local settings file an MCP server was written to")
 	}
 }

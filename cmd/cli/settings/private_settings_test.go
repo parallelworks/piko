@@ -38,10 +38,11 @@ func chmodExact(t *testing.T, path string, mode os.FileMode) {
 // literal API key, so neither it nor a directory created for it may be readable
 // by other accounts on the host.
 func TestUpsertMCPServerCreatesPrivateLocalSettings(t *testing.T) {
+	xdgHome(t)
 	ws := t.TempDir()
 	path := ProjectSettingsPath(ws, "settings.local.json")
 
-	if err := UpsertMCPServerAt(path, "vendor", credentialServer()); err != nil {
+	if err := UpsertMCPServerAt(t.Context(), path, "vendor", credentialServer()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -52,13 +53,14 @@ func TestUpsertMCPServerCreatesPrivateLocalSettings(t *testing.T) {
 }
 
 func TestUpsertMCPServerRewriteKeepsPrivateLocalSettings(t *testing.T) {
+	xdgHome(t)
 	ws := t.TempDir()
 	path := ProjectSettingsPath(ws, "settings.local.json")
 
-	if err := UpsertMCPServerAt(path, "vendor", credentialServer()); err != nil {
+	if err := UpsertMCPServerAt(t.Context(), path, "vendor", credentialServer()); err != nil {
 		t.Fatal(err)
 	}
-	if err := UpsertMCPServerAt(path, "other", credentialServer()); err != nil {
+	if err := UpsertMCPServerAt(t.Context(), path, "other", credentialServer()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -68,6 +70,7 @@ func TestUpsertMCPServerRewriteKeepsPrivateLocalSettings(t *testing.T) {
 // A file written by an older pw keeps its mode through a write, so the mode has
 // to be repaired on the next one.
 func TestUpsertMCPServerTightensWorldReadableLocalSettings(t *testing.T) {
+	xdgHome(t)
 	ws := t.TempDir()
 	dir := filepath.Join(ws, ".agents")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -80,7 +83,7 @@ func TestUpsertMCPServerTightensWorldReadableLocalSettings(t *testing.T) {
 	}
 	chmodExact(t, path, 0o644)
 
-	if err := UpsertMCPServerAt(ProjectSettingsPath(ws, "settings.local.json"), "vendor", credentialServer()); err != nil {
+	if err := UpsertMCPServerAt(t.Context(), ProjectSettingsPath(ws, "settings.local.json"), "vendor", credentialServer()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -101,6 +104,7 @@ func TestUpsertMCPServerTightensWorldReadableLocalSettings(t *testing.T) {
 // The project and agents scopes are meant to be committed and read by everyone
 // working in the repo, so their modes must not be touched.
 func TestUpsertMCPServerLeavesSharedScopesAlone(t *testing.T) {
+	xdgHome(t)
 	ws := t.TempDir()
 	agents := ProjectSettingsPath(ws, settingsFileName)
 	if err := os.MkdirAll(filepath.Dir(agents), 0o755); err != nil {
@@ -116,7 +120,7 @@ func TestUpsertMCPServerLeavesSharedScopesAlone(t *testing.T) {
 	}
 
 	for _, path := range []string{agents, project} {
-		if err := UpsertMCPServerAt(path, "vendor", MCPServerConfig{Command: "npx"}); err != nil {
+		if err := UpsertMCPServerAt(t.Context(), path, "vendor", MCPServerConfig{Command: "npx"}); err != nil {
 			t.Fatal(err)
 		}
 		assertPerm(t, path, 0o644)
@@ -130,7 +134,7 @@ func TestUpsertMCPServerTightensWorldReadableUserSettings(t *testing.T) {
 	writeJSON(t, path, map[string]any{"model": "m"})
 	chmodExact(t, path, 0o644)
 
-	if err := UpsertMCPServerAt(path, "vendor", credentialServer()); err != nil {
+	if err := UpsertMCPServerAt(t.Context(), path, "vendor", credentialServer()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -210,6 +214,7 @@ func TestMigrateFromAgentsDirWritesPrivateFile(t *testing.T) {
 // A shared settings file is replaced by rename, so a symlink committed at its
 // path is swapped out instead of followed and the link target stays untouched.
 func TestUpsertMCPServerDoesNotFollowSymlinkedSharedSettings(t *testing.T) {
+	xdgHome(t)
 	ws := t.TempDir()
 	target := filepath.Join(ws, "victim")
 	if err := os.WriteFile(target, []byte("{}"), 0o644); err != nil {
@@ -220,7 +225,7 @@ func TestUpsertMCPServerDoesNotFollowSymlinkedSharedSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := UpsertMCPServerAt(project, "vendor", MCPServerConfig{Command: "npx"}); err != nil {
+	if err := UpsertMCPServerAt(t.Context(), project, "vendor", MCPServerConfig{Command: "npx"}); err != nil {
 		t.Fatal(err)
 	}
 

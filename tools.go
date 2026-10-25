@@ -649,6 +649,11 @@ func atomicWrite(path string, data []byte) error {
 	if info, err := os.Stat(path); err == nil {
 		perm = info.Mode().Perm()
 	}
+	return atomicWriteMode(path, data, perm)
+}
+
+// atomicWriteMode is atomicWrite leaving path at perm whatever mode it had.
+func atomicWriteMode(path string, data []byte, perm os.FileMode) error {
 	reclaimStaleSiblingTemps(path)
 	return writeFileAtomic(path, data, perm)
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -362,7 +363,7 @@ func TestMCPConfigPathNamesTheFileThatSuppliesTheServers(t *testing.T) {
 	ws := t.TempDir()
 	withServer := map[string]any{"mcpServers": map[string]any{"s": map[string]any{"command": "x"}}}
 
-	if got := MCPConfigPath(ws); got != "" {
+	if got := soleMCPConfigPath(t, ws); got != "" {
 		t.Errorf("no servers configured anywhere: %q", got)
 	}
 	for _, want := range []string{
@@ -372,12 +373,12 @@ func TestMCPConfigPathNamesTheFileThatSuppliesTheServers(t *testing.T) {
 	} {
 		writeJSON(t, want, withServer)
 		noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, true))
-		if got := MCPConfigPath(ws); got != want {
+		if got := soleMCPConfigPath(t, ws); got != want {
 			t.Errorf("servers come from %q, got %q", want, got)
 		}
 	}
 	noSaveErr(t, settings.SaveWorkspaceSettingsTrust(ws, false))
-	if got := MCPConfigPath(ws); got != "" {
+	if got := soleMCPConfigPath(t, ws); got != "" {
 		t.Errorf("an unapproved workspace supplies nothing: %q", got)
 	}
 }
@@ -807,7 +808,7 @@ func TestUserSettingsNameTheFileTheyComeFrom(t *testing.T) {
 	home := setTestHome(t)
 	shared := filepath.Join(home, ".config", "pw", "settings.json")
 	writeJSON(t, shared, map[string]any{"code": map[string]any{"mcpServers": map[string]any{"s": map[string]any{"command": "x"}}}})
-	if got := MCPConfigPath(t.TempDir()); got != shared {
+	if got := soleMCPConfigPath(t, t.TempDir()); got != shared {
 		t.Errorf("MCPConfigPath = %q, want %q", got, shared)
 	}
 	if got := userRulesLabel(); got != shared {
@@ -815,7 +816,7 @@ func TestUserSettingsNameTheFileTheyComeFrom(t *testing.T) {
 	}
 	noSaveErr(t, settings.SaveCodeModel("o:p/m"))
 	want := filepath.Join(home, ".config", "pw", "code.json")
-	if got := MCPConfigPath(t.TempDir()); got != want {
+	if got := soleMCPConfigPath(t, t.TempDir()); got != want {
 		t.Errorf("MCPConfigPath after a save = %q, want %q", got, want)
 	}
 }
@@ -912,7 +913,7 @@ func gitWorkspace(t *testing.T) (home, ws string) {
 	return home, ws
 }
 
-// A local rule whose save is refused or fails leaves the user's git excludes file alone, even with a local settings file there.
+// A local rule whose save never reaches a local settings file leaves the user's git excludes file alone.
 func TestAnUnwrittenLocalRuleIgnoresNothing(t *testing.T) {
 	cases := map[string]func(t *testing.T, ws string){
 		"no local settings file can be written": func(t *testing.T, ws string) {
@@ -929,14 +930,6 @@ func TestAnUnwrittenLocalRuleIgnoresNothing(t *testing.T) {
 				t.Skipf("symlinks unavailable: %v", err)
 			}
 		},
-		"local settings file that does not parse": func(t *testing.T, ws string) {
-			if err := os.MkdirAll(filepath.Join(ws, ".agents"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(ws, ".agents", "settings.local.json"), []byte("{not json"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		},
 	}
 	for name, setup := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -951,6 +944,27 @@ func TestAnUnwrittenLocalRuleIgnoresNothing(t *testing.T) {
 				t.Errorf("a failed save added the local settings file to the git excludes file (stat: %v)", err)
 			}
 		})
+	}
+}
+
+// A local settings file already there is kept out of git even when the save into it fails.
+func TestALocalSettingsFileIsIgnoredWhenTheSaveFails(t *testing.T) {
+	home, ws := gitWorkspace(t)
+	local := settings.ProjectSettingsPath(ws, "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(local, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := updateSavedAllowRules(t.Context(), ws, permissions.SourceLocal, func(rules []string) []string {
+		return append(rules, "Bash(ls:*)")
+	}); err == nil {
+		t.Fatal("a rule saved into a local settings file that does not parse went through")
+	}
+	if data, err := os.ReadFile(filepath.Join(home, ".config", "git", "ignore")); err != nil || !strings.Contains(string(data), "settings.local.json") {
+		t.Errorf("git excludes file after a failed save into an existing local settings file = %q, %v; want the local settings file in it", data, err)
 	}
 }
 
@@ -1062,7 +1076,7 @@ func TestMCPConfigPathIgnoresAStaleSharedKey(t *testing.T) {
 	home := setTestHome(t)
 	writeJSON(t, filepath.Join(home, ".config", "pw", "settings.json"), map[string]any{"code": map[string]any{"mcpServers": map[string]any{"s": map[string]any{"command": "x"}}}})
 	writeJSON(t, filepath.Join(home, ".config", "pw", "code.json"), map[string]any{"model": "o:p/m"})
-	if got := MCPConfigPath(t.TempDir()); got != "" {
+	if got := soleMCPConfigPath(t, t.TempDir()); got != "" {
 		t.Errorf("MCPConfigPath = %q, want none", got)
 	}
 }
@@ -1074,7 +1088,38 @@ func TestMCPConfigPathNamesCodeJSONOverTheAgentsDir(t *testing.T) {
 	codePath := filepath.Join(home, ".config", "pw", "code.json")
 	writeJSON(t, codePath, map[string]any{"mcpServers": map[string]any{"c": map[string]any{"command": "c"}}})
 
-	if got := MCPConfigPath(t.TempDir()); got != codePath {
+	if got := soleMCPConfigPath(t, t.TempDir()); got != codePath {
 		t.Errorf("MCPConfigPath = %q, want %q", got, codePath)
 	}
+}
+
+// Before code.json exists, /mcp names each server's own file, as pw code mcp list does, and never an agents dir's file whose mcpServers is empty.
+func TestMCPConfigPathsNameTheFileEachServerComesFrom(t *testing.T) {
+	home := setTestHome(t)
+	agents := filepath.Join(home, ".config", "agents", "settings.json")
+	writeJSON(t, agents, map[string]any{"model": "agents-model", "mcpServers": map[string]any{"a": map[string]any{"command": "a"}}})
+	shared := filepath.Join(home, ".config", "pw", "settings.json")
+	writeJSON(t, shared, map[string]any{"code": map[string]any{"mcpServers": map[string]any{"ctx": map[string]any{"command": "c"}}}})
+
+	if got, want := MCPConfigPaths(t.TempDir()), map[string]string{"a": agents, "ctx": shared}; !maps.Equal(got, want) {
+		t.Errorf("MCPConfigPaths = %v, want %v", got, want)
+	}
+
+	writeJSON(t, agents, map[string]any{"model": "agents-model", "mcpServers": map[string]any{}})
+	if got, want := MCPConfigPaths(t.TempDir()), map[string]string{"ctx": shared}; !maps.Equal(got, want) {
+		t.Errorf("MCPConfigPaths beside an empty agents mcpServers = %v, want %v", got, want)
+	}
+}
+
+// soleMCPConfigPath is the one file /mcp names for every server, "" for none.
+func soleMCPConfigPath(t *testing.T, workspace string) string {
+	t.Helper()
+	files := slices.Compact(slices.Sorted(maps.Values(MCPConfigPaths(workspace))))
+	if len(files) > 1 {
+		t.Fatalf("servers come from %v, want one file", files)
+	}
+	if len(files) == 0 {
+		return ""
+	}
+	return files[0]
 }

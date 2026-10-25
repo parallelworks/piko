@@ -27,18 +27,17 @@ type settingsLayer struct {
 	// the vendor-neutral user file is only seeded into code.json once, so its
 	// hooks would otherwise be silently ignored after that first launch.
 	hooksOnly bool
-	// rulesSource and mcpSource name the file the rules and MCP servers come from when that is not source.
-	rulesSource string
-	mcpSource   string
-	load        func() (*settings.CodeSettings, error)
+	// code names the files the user layer's settings come from, from the same read as load.
+	code settings.CodeSource
+	load func() (*settings.CodeSettings, error)
 }
 
 const defaultUserSettingsLabel = "~/.config/pw/code.json"
 
 // Names the file pw code reads the user's allow rules from: code.json, or the older file standing in until a save migrates it.
 func userRulesLabel() string {
-	if p, err := settings.ReadSource(); err == nil {
-		return p.AllowRulesFile()
+	if source, _ := settings.ReadSource(); source.File != "" {
+		return source.AllowRulesFile()
 	}
 	return defaultUserSettingsLabel
 }
@@ -46,10 +45,9 @@ func userRulesLabel() string {
 func settingsLayers(workspace string) []settingsLayer {
 	// One read, so the label and the settings come from the same file.
 	userData, source, userErr := settings.ReadCode()
-	userSource, userRules := source.File, source.AllowRulesFile()
-	userMCP, _ := source.Of("mcpServers")
+	userSource := source.File
 	if userSource == "" {
-		userSource, userRules, userMCP = defaultUserSettingsLabel, defaultUserSettingsLabel, defaultUserSettingsLabel
+		userSource = defaultUserSettingsLabel
 	}
 	var layers []settingsLayer
 	if p, err := configdirs.UserSettings(); err == nil {
@@ -58,7 +56,7 @@ func settingsLayers(workspace string) []settingsLayer {
 		}})
 	}
 	layers = append(layers, settingsLayer{
-		source: userSource, userLevel: true, rules: permissions.SourceUser, rulesSource: userRules, mcpSource: userMCP, load: func() (*settings.CodeSettings, error) {
+		source: userSource, userLevel: true, rules: permissions.SourceUser, code: source, load: func() (*settings.CodeSettings, error) {
 			// Not LoadCode: it returns empty settings for a malformed file, and every layer reports why.
 			return parseUserSettings(userData, userErr)
 		}},
@@ -130,11 +128,11 @@ func LoadAllowRules(workspace string) []permissions.Rule {
 }
 
 func ruleSourceLabel(workspace string, source permissions.RuleSource) string {
+	if source == permissions.SourceUser {
+		return string(source) + " (" + userRulesLabel() + ")"
+	}
 	for _, layer := range settingsLayers(workspace) {
 		if layer.rules != "" && layer.rules == source {
-			if layer.rulesSource != "" {
-				return string(source) + " (" + layer.rulesSource + ")"
-			}
 			return string(source) + " (" + layer.source + ")"
 		}
 	}
@@ -194,24 +192,31 @@ func LoadHookLayers(workspace string) []hooks.Layer {
 	return out
 }
 
-// MCPConfigPath returns the file that supplies the effective mcpServers map
-// (local > project > .mcp.json > user > global precedence), or "" when none
-// configure any. Used for /mcp display, so it resolves to a real file path.
-func MCPConfigPath(workspace string) string {
+// MCPConfigPaths maps each effective MCP server to the file it comes from
+// (local > project > .mcp.json > user precedence), or nil when none configure
+// any. Used for /mcp display, so it resolves to real file paths.
+func MCPConfigPaths(workspace string) map[string]string {
 	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
 	for _, layer := range slices.Backward(settingsLayers(workspace)) {
 		// The agents dir's user file feeds only hooks.
 		if layer.hooksOnly || (!layer.userLevel && !trusted) {
 			continue
 		}
-		if s, _ := layer.load(); s != nil && len(s.MCPServers) > 0 {
-			if layer.mcpSource != "" {
-				return layer.mcpSource
-			}
-			return layer.source
+		s, _ := layer.load()
+		if s == nil || len(s.MCPServers) == 0 {
+			continue
 		}
+		files := make(map[string]string, len(s.MCPServers))
+		for name := range s.MCPServers {
+			files[name] = layer.source
+			// Named as pw code mcp list names the user's servers, since older files stand in until code.json exists.
+			if layer.code.File != "" {
+				files[name] = layer.code.Of("mcpServers", name)
+			}
+		}
+		return files
 	}
-	return ""
+	return nil
 }
 
 // SaveLastModel persists the last-used model via the shared settings package.
@@ -266,16 +271,9 @@ func updateSavedAllowRules(ctx context.Context, workspace string, source permiss
 	case permissions.SourceUser:
 		return settings.UpdateCodeAllowRules(mutate)
 	case permissions.SourceProject:
-		return settings.SaveWorkspaceAllowRules(workspace, "settings.json", mutate)
+		return settings.SaveWorkspaceAllowRules(ctx, workspace, "settings.json", mutate)
 	case permissions.SourceLocal:
-		local := settings.ProjectSettingsPath(workspace, "settings.local.json")
-		before, _ := os.Stat(local)
-		err := settings.SaveWorkspaceAllowRules(workspace, "settings.local.json", mutate)
-		// Even with the rule already saved, or written before carrying the trust forward failed: the file exists, so git must not pick it up.
-		if after, statErr := os.Stat(local); statErr == nil && (err == nil || before == nil || !os.SameFile(before, after)) {
-			settings.IgnoreLocalSettings(ctx, workspace)
-		}
-		return err
+		return settings.SaveWorkspaceAllowRules(ctx, workspace, "settings.local.json", mutate)
 	}
 	return nil
 }

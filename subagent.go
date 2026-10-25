@@ -799,6 +799,15 @@ type childSpec struct {
 	mcpSource    string
 }
 
+// mcpConfigPaths names mcpSource, the agent definition, for each of its servers.
+func (spec childSpec) mcpConfigPaths() map[string]string {
+	files := make(map[string]string, len(spec.mcpServers))
+	for name := range spec.mcpServers {
+		files[name] = spec.mcpSource
+	}
+	return files
+}
+
 // newChildAgent builds a subagent wired to report to the session root. Shared
 // MCP tool adapters are safe across parallel children: the SDK's jsonrpc2
 // connection multiplexes concurrent calls.
@@ -834,7 +843,7 @@ func (a *Agent) newChildAgent(root *Agent, spec childSpec) *Agent {
 		DisableSkillShell:      a.disableSkillShell,
 		SessionId:              spec.sessionId,
 		MCPServers:             spec.mcpServers,
-		MCPConfigPath:          spec.mcpSource,
+		MCPConfigPaths:         spec.mcpConfigPaths(),
 		SendToMain: func(msg string) bool {
 			return root.queueSubagentMessage(spec.taskId, spec.description, msg, spec.epoch)
 		},

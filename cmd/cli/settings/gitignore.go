@@ -15,11 +15,19 @@ import (
 
 const localSettingsIgnoreRule = "**/.agents/settings.local.json"
 
-// IgnoreLocalSettings adds settings.local.json to the user's global git excludes file; best effort.
-func IgnoreLocalSettings(ctx context.Context, workspace string) {
+// keepLocalSettingsOutOfGit adds settings.local.json to the user's global git excludes file whenever local, the file, exists, even after a failed save; best effort.
+func keepLocalSettingsOutOfGit(ctx context.Context, local string) {
+	if _, err := os.Stat(local); err != nil {
+		return
+	}
+	ignoreLocalSettings(ctx, filepath.Dir(filepath.Dir(local)))
+}
+
+// ignoreLocalSettings adds settings.local.json to the user's global git excludes file; best effort.
+func ignoreLocalSettings(ctx context.Context, root string) {
 	// check-ignore exits 1 only for a path a repository does not ignore.
 	var exit *exec.ExitError
-	err := exec.CommandContext(ctx, "git", "-C", localSettingsRoot(workspace), "check-ignore", "-q", "--", ".agents/"+localSettingsFileName).Run()
+	err := exec.CommandContext(ctx, "git", "-C", root, "check-ignore", "-q", "--", ".agents/"+localSettingsFileName).Run()
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 		return
 	}

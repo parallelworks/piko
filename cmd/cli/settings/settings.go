@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/parallelworks/core/internal/fsutil"
 	"github.com/parallelworks/core/internal/paths"
 )
 
@@ -305,13 +306,28 @@ func lockCode() (path string, unlock func(), err error) {
 	}, nil
 }
 
-// lockCodeSettingsWrite locks a raw edit of code.json and returns what it starts from; other paths need neither.
-func lockCodeSettingsWrite(path string) (data []byte, isCode bool, unlock func(), err error) {
-	if codePath, err := ReadPath(); err != nil || filepath.Clean(path) != codePath {
-		return nil, false, func() {}, nil //nolint:nilerr // with no config dir resolved, path cannot be code.json
+// lockWorkspaceSettings is lockCode for a workspace file, which stays writable where pw cannot create its config dir or lock file, as on a home over quota.
+func lockWorkspaceSettings() (unlock func()) {
+	codeMu.Lock()
+	if _, unlockFile, err := lockSettings(); err == nil {
+		return func() {
+			unlockFile()
+			codeMu.Unlock()
+		}
 	}
-	codePath, unlock, err := lockCode()
+	return codeMu.Unlock
+}
+
+// lockSettingsWrite locks a raw settings edit, since workspace files have no lock of their own, and returns what an edit of code.json starts from.
+func lockSettingsWrite(path string) (data []byte, isCode bool, unlock func(), err error) {
+	codePath, err := ReadPath()
 	if err != nil {
+		return nil, false, func() {}, nil //nolint:nilerr // with no config dir resolved, path cannot be code.json and there is no lock to take
+	}
+	if filepath.Clean(path) != codePath {
+		return nil, false, lockWorkspaceSettings(), nil
+	}
+	if codePath, unlock, err = lockCode(); err != nil {
 		return nil, false, nil, err
 	}
 	if data, err = foldLegacyCode(codePath); err != nil {
@@ -328,7 +344,7 @@ func ReadPath() (string, error) {
 
 // ReadSource names the files ReadCode reads.
 func ReadSource() (CodeSource, error) {
-	_, source, err := LoadCodeSource()
+	_, source, err := ReadCode()
 	return source, err
 }
 
@@ -347,30 +363,32 @@ func LoadCodeSource() (CodeSettings, CodeSource, error) {
 type CodeSource struct {
 	// File is code.json, or the older file standing in for it while code.json does not exist.
 	File   string
-	data   []byte
 	legacy legacyCode
 }
 
-// Of names the file the setting at keys, such as ("mcpServers", name), comes from, and whether any holds it.
-func (s CodeSource) Of(keys ...string) (file string, found bool) {
+// Of names the file the setting at keys, such as ("mcpServers", name), comes from.
+func (s CodeSource) Of(keys ...string) string {
+	file, _ := s.olderFileOf(keys...)
+	return file
+}
+
+// olderFileOf names the older file holding the setting at keys, File when none does.
+func (s CodeSource) olderFileOf(keys ...string) (file string, found bool) {
 	switch {
 	case s.legacy.seedFrom != "" && hasKeys(s.legacy.seed, keys):
 		return s.legacy.seedFrom, true
 	case s.legacy.shared != "" && hasKeys(s.legacy.code, keys):
 		return s.legacy.shared, true
 	}
-	return s.File, hasKeys(s.data, keys)
+	return s.File, false
 }
 
 // AllowRulesFile names the file the allow rules come from, the pre-permissions allowedTools key included.
 func (s CodeSource) AllowRulesFile() string {
-	if file, ok := s.Of("permissions", "allow"); ok {
+	if file, ok := s.olderFileOf("permissions", "allow"); ok {
 		return file
 	}
-	if file, ok := s.Of("allowedTools"); ok {
-		return file
-	}
-	return s.File
+	return s.Of("allowedTools")
 }
 
 func hasKeys(data []byte, keys []string) bool {
@@ -398,7 +416,7 @@ func ReadCode() (data []byte, source CodeSource, err error) {
 	}
 	data, err = readCodeFile(path)
 	if !os.IsNotExist(err) {
-		return data, CodeSource{File: path, data: data}, err
+		return data, CodeSource{File: path}, err
 	}
 	if betweenCodeReads != nil {
 		betweenCodeReads()
@@ -407,12 +425,12 @@ func ReadCode() (data []byte, source CodeSource, err error) {
 	// A fold that landed after the first read wrote code.json before its marker hid the shared key.
 	data, err = readCodeFile(path)
 	if !os.IsNotExist(err) || (legacyErr == nil && legacy.data == nil) {
-		return data, CodeSource{File: path, data: data}, err
+		return data, CodeSource{File: path}, err
 	}
 	if legacyErr != nil {
 		return nil, CodeSource{File: legacy.source}, legacyErr
 	}
-	return legacy.data, CodeSource{File: legacy.source, data: legacy.data, legacy: legacy}, nil
+	return legacy.data, CodeSource{File: legacy.source, legacy: legacy}, nil
 }
 
 // readCodeFile reads code.json, taking an empty one for a missing one so it never shadows the older settings.
@@ -446,7 +464,7 @@ func legacyFolded() (bool, error) {
 	return err == nil, err
 }
 
-// markLegacyFoldedOnce writes the marker once code.json exists.
+// markLegacyFoldedOnce writes the marker unless it is there already.
 func markLegacyFoldedOnce() error {
 	if folded, err := legacyFolded(); folded || err != nil {
 		return err
@@ -544,7 +562,7 @@ func foldLegacyCode(path string) ([]byte, error) {
 			}
 			return nil, fmt.Errorf("%s is not valid JSON, so pw will not save over it; fix or remove it: %w", path, err)
 		}
-		return data, markLegacyFoldedOnce()
+		return data, nil
 	case !os.IsNotExist(err):
 		return nil, err
 	}
@@ -787,10 +805,10 @@ func sharedFileMode(path string) os.FileMode {
 	return 0o644
 }
 
-// setFileMode applies perm to a freshly created file whose mode CreateTemp or
-// the umask set differently. A failed chmod is ignored: network homes (NFS,
-// SMB, some FUSE mounts) can reject it outright, and losing the settings there
-// is worse than keeping the owner-only mode CreateTemp made.
+// setFileMode applies perm to a freshly created file whose mode the umask
+// narrowed. A failed chmod is ignored: network homes (NFS, SMB, some FUSE
+// mounts) can reject it outright, and losing the settings there is worse than
+// keeping the narrower mode the umask made.
 func setFileMode(path string, perm os.FileMode) {
 	if info, err := os.Stat(path); err == nil && info.Mode().Perm() != perm {
 		_ = os.Chmod(path, perm)
@@ -801,11 +819,11 @@ func setFileMode(path string, perm os.FileMode) {
 // file in the same directory: codeMu only serializes one process, and a unique
 // temp name lets concurrent pw code processes interleave writes and rename the
 // result into place. The rename installs a new inode, so it never follows a
-// symlink or FIFO sitting at path, and the data only ever exists in the
-// owner-only temp file, so a loose mode already on path never covers the new
+// symlink or FIFO sitting at path, and the data only ever exists in a temp
+// file created at perm, so a loose mode already on path never covers the new
 // content.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	tmp, err := fsutil.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".", perm)
 	if err != nil {
 		return err
 	}

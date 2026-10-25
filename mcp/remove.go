@@ -98,7 +98,7 @@ func runRemove(cmd *cobra.Command, name, scope, workspaceFlag string) error {
 		}
 	}
 	for _, path := range paths {
-		removed, err := settings.RemoveMCPServerAt(path, name)
+		removed, err := settings.RemoveMCPServerAt(cmd.Context(), path, name)
 		if err != nil {
 			return err
 		}

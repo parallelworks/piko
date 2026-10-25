@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/fsutil"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -625,11 +626,13 @@ func removeSessionFiles(dir, id string) error {
 	return nil
 }
 
+var chmodTemp = (*os.File).Chmod
+
 // writeFileAtomic publishes data through a temp file in the same directory, so
 // a reader (possibly on another host over a shared filesystem) never sees a
 // torn record.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+writeTempMarker+"*")
+	tmp, err := fsutil.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+writeTempMarker, perm)
 	if err != nil {
 		return err
 	}
@@ -642,8 +645,11 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	if _, err := tmp.Write(data); err != nil {
 		return cleanup(err)
 	}
-	if err := tmp.Chmod(perm); err != nil {
-		return cleanup(err)
+	// Only a mode the umask narrowed needs a chmod; where it is refused, as GPFS and some FUSE mounts do, that narrower mode stands.
+	if info, err := tmp.Stat(); err != nil || info.Mode().Perm() != perm {
+		if err := chmodTemp(tmp, perm); err != nil && (info == nil || info.Mode().Perm()&^perm != 0) {
+			return cleanup(err)
+		}
 	}
 	// Rename is ordered against the data only after a flush; without this a
 	// crash can publish an empty lease, which reads as "no lease" and lets
