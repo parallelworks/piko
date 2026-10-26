@@ -116,6 +116,8 @@ type appServer struct {
 	// value is each watcher's ?after cursor, so the handover replays what it
 	// asked for rather than the whole buffer.
 	pending map[string]map[chan serverapi.StreamEvent]int64
+	// clearedTo maps each id a /clear moved a live session off to that session, so a feed that dials the old id late still reaches it and its cleared event.
+	clearedTo map[string]*liveSession
 	// creating serializes builds per session id; two concurrent adoptions would
 	// otherwise both acquire the lease, and the one that wrote its token last
 	// would leave the surviving session heartbeating a lease it no longer owns.
@@ -206,14 +208,15 @@ func (s *appServer) forgetUnload(id string) {
 func newAppServer(ctx context.Context, client *parallelworks.Client, version string) *appServer {
 	hostname, _ := os.Hostname()
 	s := &appServer{
-		ctx:      ctx,
-		client:   client,
-		version:  version,
-		hostname: hostname,
-		sessions: map[string]*liveSession{},
-		pending:  map[string]map[chan serverapi.StreamEvent]int64{},
-		creating: map[string]chan struct{}{},
-		unloaded: map[string]unloadedSession{},
+		ctx:       ctx,
+		client:    client,
+		version:   version,
+		hostname:  hostname,
+		sessions:  map[string]*liveSession{},
+		pending:   map[string]map[chan serverapi.StreamEvent]int64{},
+		clearedTo: map[string]*liveSession{},
+		creating:  map[string]chan struct{}{},
+		unloaded:  map[string]unloadedSession{},
 	}
 	s.refreshRemotePolicy()
 	s.tunnel = newAgentdTunnel(s)
@@ -320,11 +323,13 @@ type liveSession struct {
 	// cursor from an earlier generation then lands below the window and is
 	// answered with a truncation marker instead of a silently re-numbered
 	// continuation.
-	seqBase    int64
-	watchers   map[chan serverapi.StreamEvent]struct{}
-	approvals  map[string]*pendingApproval
-	lastActive time.Time
-	closed     bool
+	seqBase int64
+	// lastCleared is the latest /clear's event, kept past the buffer for a feed followed off a cleared id.
+	lastCleared serverapi.StreamEvent
+	watchers    map[chan serverapi.StreamEvent]struct{}
+	approvals   map[string]*pendingApproval
+	lastActive  time.Time
+	closed      bool
 	// goalGen invalidates earlier pending goal checks so a cleared, replaced, or
 	// paused goal cannot have the check it armed start a turn for it.
 	goalGen int64
@@ -368,6 +373,34 @@ func (s *appServer) get(id string) *liveSession {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.sessions[id]
+}
+
+// hosting is get for a feed resuming from cursor after.
+func (s *appServer) hosting(id string, after int64) *liveSession {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.hostingLocked(id, after)
+}
+
+// hostingLocked also follows a /clear off id, but only for a cursor taken from a live session: a feed from 0 opens id's own transcript, whose viewer must not be moved to the conversation that replaced it.
+func (s *appServer) hostingLocked(id string, after int64) *liveSession {
+	if ls, ok := s.sessions[id]; ok {
+		return ls
+	}
+	if ls := s.clearedTo[id]; after > 0 && ls != nil && s.sessions[ls.id] == ls {
+		return ls
+	}
+	return nil
+}
+
+// unregisterLocked takes ls out of the registry, with the ids a /clear moved it off.
+func (s *appServer) unregisterLocked(ls *liveSession) {
+	delete(s.sessions, ls.id)
+	for old, held := range s.clearedTo {
+		if held == ls {
+			delete(s.clearedTo, old)
+		}
+	}
 }
 
 // currentId is the session's id for readers holding neither lock; /clear can
@@ -955,6 +988,8 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	// only spent on an adoption that actually happens — a panic in the hook or
 	// MCP wiring above must leave it for the retry.
 	delete(s.unloaded, id)
+	// A cleared conversation resumed under its own id is no longer the way to the session that replaced it.
+	delete(s.clearedTo, id)
 	s.sessions[id] = ls
 	s.adoptPendingLocked(ls)
 	s.mu.Unlock()
@@ -1541,6 +1576,7 @@ func (ls *liveSession) clear(ctx context.Context, client string, fresh func() er
 	oldLease := ls.lease
 	oldId := ls.id
 	delete(s.sessions, ls.id)
+	s.clearedTo[oldId] = ls
 	ls.id = newId
 	ls.lease = newLease
 	// The failure was the outgoing conversation's; the fresh one has run no turn.
@@ -2337,6 +2373,9 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 	if listChangingEvent(ev.Type) {
 		ls.notifyList()
 	}
+	if ev.Type == serverapi.EventCleared {
+		ls.lastCleared = ev
+	}
 	ls.events = append(ls.events, ev)
 	ls.eventBytes += eventPayloadBytes(ev)
 	for len(ls.events) > 1 && (len(ls.events) > eventBufferCap || ls.eventBytes > eventBufferBytes) {
@@ -2366,9 +2405,9 @@ func (ls *liveSession) emitEventLocked(ev serverapi.StreamEvent, touch bool) {
 // concurrent adoption cannot strand the watcher between them.
 func (s *appServer) watchSession(id string, after int64) (<-chan serverapi.StreamEvent, []serverapi.StreamEvent, func()) {
 	s.mu.Lock()
-	if ls, ok := s.sessions[id]; ok {
+	if ls := s.hostingLocked(id, after); ls != nil {
 		defer s.mu.Unlock()
-		return ls.watch(after)
+		return ls.watchFrom(after, id != ls.id)
 	}
 	// shutdownAll has already drained the pending set it swapped out; a watcher
 	// registered after that would sit in the fresh map with nothing left to
@@ -2395,10 +2434,12 @@ func (s *appServer) watchSession(id string, after int64) (<-chan serverapi.Strea
 		}
 		// A handover moved this channel onto the session and emptied the pending
 		// set, so the lookup above finds nothing; without this the watcher stays
-		// registered forever and pins the session against idle eviction.
-		ls := s.sessions[id]
+		// registered forever and pins the session against idle eviction. That
+		// session need not be under id any more: a /clear moves it off, and a
+		// resume can register another under it.
+		hosted := slices.Collect(maps.Values(s.sessions))
 		s.mu.Unlock()
-		if ls != nil {
+		for _, ls := range hosted {
 			ls.mu.Lock()
 			delete(ls.watchers, ch)
 			ls.mu.Unlock()
@@ -2489,7 +2530,25 @@ func (ls *liveSession) replayFromLocked(after int64) []serverapi.StreamEvent {
 	return replay
 }
 
+// withLastClearedLocked puts the latest clear back into a replay it aged out of, after the truncation marker: its seq lies between the cursor and the first event kept, so a client takes it in order.
+func (ls *liveSession) withLastClearedLocked(replay []serverapi.StreamEvent, after int64) []serverapi.StreamEvent {
+	cleared := ls.lastCleared
+	if cleared.Seq <= after || len(ls.events) == 0 || ls.events[0].Seq <= cleared.Seq {
+		return replay
+	}
+	at := 0
+	if len(replay) > 0 && replay[0].Type == serverapi.EventReplayTruncated {
+		at = 1
+	}
+	return slices.Insert(replay, at, cleared)
+}
+
 func (ls *liveSession) watch(after int64) (<-chan serverapi.StreamEvent, []serverapi.StreamEvent, func()) {
+	return ls.watchFrom(after, false)
+}
+
+// watchFrom is watch for a feed that may have been followed off an id a /clear moved this session from.
+func (ls *liveSession) watchFrom(after int64, followed bool) (<-chan serverapi.StreamEvent, []serverapi.StreamEvent, func()) {
 	ch := make(chan serverapi.StreamEvent, 256)
 	ls.mu.Lock()
 	if ls.closed {
@@ -2501,6 +2560,9 @@ func (ls *liveSession) watch(after int64) (<-chan serverapi.StreamEvent, []serve
 	}
 	ls.lastActive = time.Now()
 	replay := ls.replayFromLocked(after)
+	if followed {
+		replay = ls.withLastClearedLocked(replay, after)
+	}
 	ls.watchers[ch] = struct{}{}
 	ls.mu.Unlock()
 	return ch, replay, func() {
@@ -2777,7 +2839,7 @@ func (ls *liveSession) dropSelfHoldingClaim(reason string) {
 	s.mu.Lock()
 	id, registered := ls.id, s.sessions[ls.id] == ls
 	if registered {
-		delete(s.sessions, id)
+		s.unregisterLocked(ls)
 	}
 	claimed := ls.claimClose()
 	if claimed {
@@ -2981,6 +3043,7 @@ func (s *appServer) shutdownAll(reason string) {
 		}
 	}
 	s.sessions = map[string]*liveSession{}
+	clear(s.clearedTo)
 	// Watchers parked on a session this daemon never adopted belong to no
 	// session, so nothing else would ever close them; their connections would
 	// outlive an in-process server.

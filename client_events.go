@@ -99,13 +99,14 @@ type clientApproval struct {
 // is consuming that turn.
 type eventPump struct {
 	runner *ClientRunner
-	id     string
 	cancel context.CancelFunc
 	donech chan struct{}
 	// opened holds the feed until start, so a window can show the session before its traffic arrives.
 	opened chan struct{}
 
-	mu     sync.Mutex
+	mu sync.Mutex
+	// id is the session the feed redials, which a /clear moves.
+	id     string
 	cursor int64
 	turns  map[string]*boundTurn
 	// pendingSubmits counts message POSTs whose turn id is not yet known;
@@ -194,9 +195,9 @@ func (p *eventPump) run(ctx context.Context) {
 	backoff := 500 * time.Millisecond
 	for ctx.Err() == nil {
 		p.mu.Lock()
-		cursor := p.cursor
+		id, cursor := p.id, p.cursor
 		p.mu.Unlock()
-		conn, err := p.runner.conn.dialEvents(ctx, p.id, cursor)
+		conn, err := p.runner.conn.dialEvents(ctx, id, cursor)
 		if err != nil {
 			// A deleted session (or one whose transcript is gone) will never
 			// produce events again; anything else is worth retrying.
@@ -273,8 +274,15 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 		return
 	case serverapi.EventCleared:
 		// The live session moved to a fresh id; this feed continues unbroken,
-		// but REST calls must re-target and the transcript restarts.
-		r.adoptCleared(ev.NewId)
+		// but REST calls and its own redials must re-target and the transcript restarts.
+		p.mu.Lock()
+		from := p.id
+		p.id = ev.NewId
+		p.mu.Unlock()
+		// A window that opened another session, or whose own /clear already moved it, has nothing to re-target.
+		if !r.adoptCleared(from, ev.NewId) {
+			return
+		}
 		// The asker reset its own panes; a peer would keep drawing a
 		// conversation the daemon has thrown away.
 		if ev.Client != r.clientId {

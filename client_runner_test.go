@@ -2105,3 +2105,194 @@ func TestALaunchInBypassKeepsItOnceItsSessionExists(t *testing.T) {
 		t.Error("a launch that started in bypass keeps it in the cycle of the session its first prompt creates")
 	}
 }
+
+// A feed that dials a session's id after a /clear moved it, as a window does when its first dial or a reconnect lands late, still reaches the session and learns its new id.
+func TestAFeedDialedAfterAClearStillReachesTheSession(t *testing.T) {
+	rig := newClientTestRig(t)
+	oldId := rig.newSession(t)
+	ls := rig.server.get(oldId)
+	ls.mu.Lock()
+	cursor := ls.seq
+	ls.mu.Unlock()
+	newId, _, err := rig.server.clearLive(t.Context(), ls, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if rig.server.hosting(oldId, 0) != nil {
+		t.Error("a viewer opening the cleared conversation from its transcript is moved to the session that replaced it")
+	}
+	conn, err := newDaemonConn(rig.dial).dialEvents(t.Context(), oldId, cursor)
+	if err != nil {
+		t.Fatalf("dialing the cleared id: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		var ev serverapi.StreamEvent
+		if err := conn.ReadJSON(&ev); err != nil {
+			t.Fatalf("the feed on the cleared id ended before its cleared event: %v", err)
+		}
+		if ev.Type == serverapi.EventCleared {
+			if ev.NewId != newId {
+				t.Errorf("cleared event names %q, want %q", ev.NewId, newId)
+			}
+			break
+		}
+	}
+
+	ls.dropSelfHoldingClaim("test")
+	if rig.server.hosting(oldId, cursor) != nil {
+		t.Error("the cleared id still leads to a session that is no longer hosted")
+	}
+	rig.server.mu.Lock()
+	_, remembered := rig.server.clearedTo[oldId]
+	rig.server.mu.Unlock()
+	if remembered {
+		t.Error("the cleared id still holds a session that is no longer hosted")
+	}
+}
+
+// A cleared conversation resumed under its own id no longer leads to the session that replaced it, even once it stops being hosted.
+func TestAResumedClearedIdNoLongerLeadsToItsReplacement(t *testing.T) {
+	rig := newClientTestRig(t)
+	oldId := rig.newSession(t)
+	if _, _, err := rig.server.clearLive(t.Context(), rig.server.get(oldId), "", nil); err != nil {
+		t.Fatal(err)
+	}
+	resumed, err := rig.server.ensureLive(oldId, rig.ws, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resumed.dropSelfHoldingClaim("test")
+	if rig.server.hosting(oldId, 1) != nil {
+		t.Error("a feed on the resumed conversation's id reaches the session its earlier clear moved to")
+	}
+}
+
+// A watcher handed over to a session that a /clear then moved lets go of it on leaving, even once the cleared id is resumed.
+func TestAHandedOverWatcherLeavesTheSessionAClearMovedOffItsId(t *testing.T) {
+	rig := newClientTestRig(t)
+	oldId := rig.newSession(t)
+	rig.server.get(oldId).dropSelf("test")
+	_, _, unwatch := rig.server.watchSession(oldId, 0)
+	ls, err := rig.server.ensureLive(oldId, rig.ws, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rig.server.clearLive(t.Context(), ls, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.server.ensureLive(oldId, rig.ws, false); err != nil {
+		t.Fatal(err)
+	}
+
+	unwatch()
+	ls.mu.Lock()
+	watchers := len(ls.watchers)
+	ls.mu.Unlock()
+	if watchers != 0 {
+		t.Errorf("the cleared session still holds %d watchers that left, which keep it from ever going idle", watchers)
+	}
+}
+
+// A clear a window's previous feed was still delivering when the window opened another session leaves that session in place.
+func TestAClearOfASessionTheWindowLeftDoesNotMoveIt(t *testing.T) {
+	rig := newClientTestRig(t)
+	runner := rig.runner(t, rig.newSession(t))
+	runner.mu.Lock()
+	superseded := runner.pump
+	runner.mu.Unlock()
+	opened := rig.newSession(t)
+	if _, _, err := runner.attach(opened, false); err != nil {
+		t.Fatal(err)
+	}
+
+	superseded.dispatch(serverapi.StreamEvent{Type: serverapi.EventCleared, Seq: 1 << 62, NewId: NewSessionId()})
+	if got := runner.SessionId(); got != opened {
+		t.Errorf("the window moved to %q, the conversation that replaced the session it left, instead of staying on %q", got, opened)
+	}
+}
+
+// A window's feed follows its session across a /clear, so a reconnect after the mapping on the daemon is gone still reaches it.
+func TestAWindowsFeedRedialsTheIdAClearMovedItTo(t *testing.T) {
+	rig := newClientTestRig(t)
+	runner := rig.runner(t, rig.newSession(t))
+	if _, err := runner.HandleSlashCommand(t.Context(), "clear", ""); err != nil {
+		t.Fatal(err)
+	}
+	newId := runner.SessionId()
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello")); done == nil {
+		t.Fatal("the cleared session's first turn never finished")
+	}
+
+	rig.server.get(newId).dropSelf("test")
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "again")); done == nil {
+		t.Error("a turn on the cleared session never reached the window whose feed reconnected once the daemon stopped hosting it")
+	}
+}
+
+// A window that redials a cleared id after the clear's event aged out of the buffer is handed the latest clear behind the truncation marker, so it follows every clear since to the session's current id.
+func TestAWindowRedialingPastAnAgedOutClearMovesToTheNewId(t *testing.T) {
+	for name, clears := range map[string]int{"one clear": 1, "two clears": 2} {
+		t.Run(name, func(t *testing.T) {
+			rig := newClientTestRig(t)
+			oldId := rig.newSession(t)
+			ls := rig.server.get(oldId)
+			runner := rig.runner(t, oldId)
+			runner.mu.Lock()
+			pump := runner.pump
+			runner.mu.Unlock()
+			pump.stop()
+			pump.mu.Lock()
+			cursor := pump.cursor
+			pump.mu.Unlock()
+
+			var newId string
+			for range clears {
+				id, _, err := rig.server.clearLive(t.Context(), ls, "", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				newId = id
+			}
+			for range eventBufferCap + 1 {
+				ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged})
+			}
+
+			redial := newEventPump(runner, oldId, cursor)
+			runner.mu.Lock()
+			runner.pump = redial
+			runner.mu.Unlock()
+			redial.start(&serverapi.SessionDetail{})
+			testwait.Within(t, 10*time.Second, "the redialed window to adopt the new id", func() bool {
+				return runner.SessionId() == newId
+			})
+		})
+	}
+}
+
+// The latest clear is replayed once: a feed whose cursor the buffer still covers gets it in sequence and no copy.
+func TestAFollowedFeedGetsAClearStillBufferedOnce(t *testing.T) {
+	rig := newClientTestRig(t)
+	oldId := rig.newSession(t)
+	ls := rig.server.get(oldId)
+	ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged})
+	ls.mu.Lock()
+	cursor := ls.seq
+	ls.mu.Unlock()
+	if _, _, err := rig.server.clearLive(t.Context(), ls, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, replay, unwatch := rig.server.watchSession(oldId, cursor)
+	defer unwatch()
+	cleared := 0
+	for _, ev := range replay {
+		if ev.Type == serverapi.EventCleared {
+			cleared++
+		}
+	}
+	if cleared != 1 {
+		t.Errorf("replay = %+v, want the clear exactly once", replay)
+	}
+}

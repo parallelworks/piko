@@ -315,12 +315,16 @@ func (r *ClientRunner) snapshotState() serverapi.SessionState {
 	return r.state
 }
 
-// adoptCleared re-targets a clear's fresh id and drops every cache the clear made stale.
-func (r *ClientRunner) adoptCleared(newId string) {
+// adoptCleared re-targets a clear of from to its fresh id and drops every cache the clear made stale, unless the window has since left from.
+func (r *ClientRunner) adoptCleared(from, newId string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.sessionId != from {
+		return false
+	}
 	r.sessionId = newId
 	r.history, r.palette, r.subagents = nil, nil, nil
+	return true
 }
 
 func (r *ClientRunner) invalidateHistory() {
@@ -772,11 +776,12 @@ func (r *ClientRunner) DetachShellCommand(ctx context.Context) (bool, error) {
 func (r *ClientRunner) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
 	switch name {
 	case "clear":
-		newId, err := r.conn.clear(ctx, r.currentSession(), r.clientId)
+		id := r.currentSession()
+		newId, err := r.conn.clear(ctx, id, r.clientId)
 		if err != nil {
 			return "", err
 		}
-		r.adoptCleared(newId)
+		r.adoptCleared(id, newId)
 		return clearedNotice, nil
 	case "compact":
 		output, _, err := r.CompactConversation(ctx, args)

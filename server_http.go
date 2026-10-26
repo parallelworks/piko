@@ -931,17 +931,6 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 		writeStatusError(w, err)
 		return
 	}
-	if s.get(id) == nil {
-		exists, err := sessionFileExists(id)
-		if err != nil {
-			writeStatusError(w, err)
-			return
-		}
-		if !exists {
-			writeStatusError(w, errSessionNotFound)
-			return
-		}
-	}
 	var after int64
 	if v := r.URL.Query().Get("after"); v != "" {
 		// Swallowing a bad cursor as 0 replays the whole buffer, which a client
@@ -952,6 +941,17 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		after = parsed
+	}
+	if s.hosting(id, after) == nil {
+		exists, err := sessionFileExists(id)
+		if err != nil {
+			writeStatusError(w, err)
+			return
+		}
+		if !exists {
+			writeStatusError(w, errSessionNotFound)
+			return
+		}
 	}
 
 	conn, err := wsUpgrader.Upgrade(w, r, nil)
@@ -966,19 +966,19 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	// above and the registration, and its closePending pass cannot see a watcher
 	// that was not yet parked — which would leave this feed open on an id nothing
 	// will ever adopt, for as long as the client keeps the tab open.
-	if s.get(id) == nil {
+	if s.hosting(id, after) == nil {
 		if exists, err := sessionFileExists(id); err != nil || !exists {
 			return
 		}
 	}
 	remote := r.Header.Get(httpheaders.UserHeader) != ""
-	watchedSession := s.get(id)
+	watchedSession := s.hosting(id, after)
 	canWatch := func() bool {
 		if !remote {
 			return true
 		}
 		if watchedSession == nil {
-			watchedSession = s.get(id)
+			watchedSession = s.hosting(id, after)
 		}
 		// Keep the agent across /clear, which moves the feed onto a new session ID.
 		if watchedSession != nil {
@@ -1006,7 +1006,7 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 	// until that holder exits and something adopts it here, so the parked
 	// watcher is told once instead of left to read silence as idleness. Written
 	// straight to the conn, not the buffer, so it never perturbs the Seq cursor.
-	if s.get(id) == nil {
+	if s.hosting(id, after) == nil {
 		if lease, ok := ReadSessionLease(id); ok && !lease.staleFor(s.hostname) && !lease.sameProcess() {
 			if !writeEvent(serverapi.StreamEvent{
 				Type:    "notice",
@@ -1062,7 +1062,7 @@ func (s *appServer) handleEventsWS(w http.ResponseWriter, r *http.Request) {
 			// A session deleted by another process never triggers this daemon's
 			// closePending, so a parked watcher re-checks the store itself
 			// rather than holding its feed open on an id nothing can ever adopt.
-			if s.get(id) == nil {
+			if s.hosting(id, after) == nil {
 				if exists, err := sessionFileExists(id); err == nil && !exists {
 					return
 				}
