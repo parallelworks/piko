@@ -87,35 +87,91 @@ func (e MCPServerErrors) Error() string {
 	return strings.Join(msgs, "; ")
 }
 
-// ParseMCPServers decodes only mcpServers, as the locked write does, so a mistyped setting elsewhere hides no server.
-// With MCPServerErrors it still returns the entries that decoded.
+// ParseMCPServers returns the servers in a settings file; with MCPServerErrors, the ones that decoded.
 func ParseMCPServers(data []byte) (map[string]MCPServerConfig, error) {
-	var s struct {
-		MCPServers map[string]json.RawMessage `json:"mcpServers"`
-	}
-	if len(bytes.TrimSpace(data)) == 0 {
-		return nil, nil
-	}
-	if err := json.Unmarshal(data, &s); err != nil {
+	decoded, err := DecodeSettings(data)
+	if err != nil {
 		return nil, err
 	}
-	if s.MCPServers == nil {
-		return nil, nil
+	if len(decoded.Skipped) > 0 {
+		return decoded.Settings.MCPServers, decoded.Skipped
 	}
-	servers := make(map[string]MCPServerConfig, len(s.MCPServers))
-	bad := MCPServerErrors{}
-	for name, raw := range s.MCPServers {
+	return decoded.Settings.MCPServers, nil
+}
+
+// DecodedSettings is one settings file decoded.
+type DecodedSettings struct {
+	// Settings holds every setting that decoded; with Err set, only its MCP servers.
+	Settings CodeSettings
+	// Err is why the settings other than mcpServers did not decode.
+	Err error
+	// Skipped names each MCP server that did not decode.
+	Skipped MCPServerErrors
+}
+
+// settingsFile shadows CodeSettings.MCPServers, which DecodeSettings decodes one server at a time.
+type settingsFile struct {
+	CodeSettings
+	MCPServers rawServers `json:"mcpServers"`
+}
+
+// rawServers gathers every spelling of mcpServers in file order, as a plain decode into a map does: later names win, null clears.
+type rawServers struct {
+	entries map[string]json.RawMessage
+	err     error
+}
+
+func (r *rawServers) UnmarshalJSON(data []byte) error {
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(data, &entries); err != nil {
+		if r.err == nil {
+			r.err = err
+		}
+		return nil
+	}
+	if entries == nil || r.entries == nil {
+		r.entries = entries
+		return nil
+	}
+	maps.Copy(r.entries, entries)
+	return nil
+}
+
+// DecodeSettings decodes data once, each MCP server apart, failing only where no server is readable: data or its mcpServers is not an object.
+func DecodeSettings(data []byte) (DecodedSettings, error) {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return DecodedSettings{}, nil
+	}
+	var file settingsFile
+	err := json.Unmarshal(data, &file)
+	if _, invalid := errors.AsType[*json.SyntaxError](err); invalid || (err != nil && data[0] != '{') {
+		return DecodedSettings{}, err
+	}
+	if file.MCPServers.err != nil {
+		return DecodedSettings{}, fmt.Errorf("mcpServers: %w", file.MCPServers.err)
+	}
+	raw := file.MCPServers.entries
+	decoded := DecodedSettings{Settings: file.CodeSettings, Err: err}
+	if err != nil {
+		decoded.Settings = CodeSettings{}
+	}
+	decoded.Settings.MCPServers = nil
+	for name, entry := range raw {
 		var cfg MCPServerConfig
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			bad[name] = err
+		if err := json.Unmarshal(entry, &cfg); err != nil {
+			if decoded.Skipped == nil {
+				decoded.Skipped = MCPServerErrors{}
+			}
+			decoded.Skipped[name] = err
 			continue
 		}
-		servers[name] = cfg
+		if decoded.Settings.MCPServers == nil {
+			decoded.Settings.MCPServers = map[string]MCPServerConfig{}
+		}
+		decoded.Settings.MCPServers[name] = cfg
 	}
-	if len(bad) > 0 {
-		return servers, bad
-	}
-	return servers, nil
+	return decoded, nil
 }
 
 // ErrMCPServerExists is AddMCPServerAt's refusal of a server the file already defines.
@@ -139,8 +195,8 @@ func putMCPServerAt(ctx context.Context, path, name string, cfg MCPServerConfig,
 		return err
 	}
 	return updateRawSettings(ctx, path, os.ReadFile, func(raw map[string]json.RawMessage) (bool, error) {
-		var servers map[string]json.RawMessage
-		if err := rawKey(path, raw, "mcpServers", &servers); err != nil {
+		key, servers, err := mcpServersMember(path, raw)
+		if err != nil {
 			return false, err
 		}
 		if _, ok := servers[name]; ok && !replace {
@@ -150,7 +206,7 @@ func putMCPServerAt(ctx context.Context, path, name string, cfg MCPServerConfig,
 			servers = map[string]json.RawMessage{}
 		}
 		servers[name] = entry
-		return true, setRawKey(raw, "mcpServers", servers)
+		return true, setRawKey(raw, key, servers)
 	})
 }
 
@@ -158,8 +214,8 @@ func putMCPServerAt(ctx context.Context, path, name string, cfg MCPServerConfig,
 // false when the name isn't defined there. An emptied mcpServers key is dropped.
 func RemoveMCPServerAt(ctx context.Context, path, name string) (removed bool, err error) {
 	err = updateRawSettings(ctx, path, os.ReadFile, func(raw map[string]json.RawMessage) (bool, error) {
-		var servers map[string]json.RawMessage
-		if err := rawKey(path, raw, "mcpServers", &servers); err != nil {
+		key, servers, err := mcpServersMember(path, raw)
+		if err != nil {
 			return false, err
 		}
 		if _, ok := servers[name]; !ok {
@@ -168,12 +224,119 @@ func RemoveMCPServerAt(ctx context.Context, path, name string) (removed bool, er
 		delete(servers, name)
 		removed = true
 		if len(servers) == 0 {
-			delete(raw, "mcpServers")
+			delete(raw, key)
 			return true, nil
 		}
-		return true, setRawKey(raw, "mcpServers", servers)
+		return true, setRawKey(raw, key, servers)
 	})
 	return removed, err
+}
+
+// mcpServersMember finds mcpServers under the one spelling normalizeMCPServers left, reusing it as reads match any case.
+func mcpServersMember(path string, raw map[string]json.RawMessage) (string, map[string]json.RawMessage, error) {
+	spellings := mcpServersSpellings(raw)
+	if len(spellings) == 0 {
+		return "mcpServers", nil, nil
+	}
+	for _, key := range spellings {
+		var servers map[string]json.RawMessage
+		if err := rawKey(path, raw, key, &servers); err != nil || len(spellings) == 1 {
+			return key, servers, err
+		}
+	}
+	return "", nil, fmt.Errorf("parsing mcpServers in %s: spelled %d ways", path, len(spellings))
+}
+
+func mcpServersSpellings(raw map[string]json.RawMessage) []string {
+	var spellings []string
+	for key := range raw {
+		if strings.EqualFold(key, "mcpServers") {
+			spellings = append(spellings, key)
+		}
+	}
+	return spellings
+}
+
+// normalizeMCPServers merges every spelling of mcpServers, and every repeat of one, into one member as reads see them, since a rewrite sorts keys and keeps only a repeated key's last value.
+// A spelling that is not an object changes nothing a decode sees, so it stays as written.
+func normalizeMCPServers(path string, raw map[string]json.RawMessage, data []byte) error {
+	spellings := mcpServersSpellings(raw)
+	if len(spellings) == 0 {
+		return nil
+	}
+	if key, ok := objectRepeatedAsNonObject(data); ok {
+		return fmt.Errorf("%s repeats the key %q with a value that is not an object last, so a rewrite would drop the servers before it; pw will not save over it; fix or remove it", path, key)
+	}
+	var file struct {
+		MCPServers rawServers `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return err
+	}
+	slices.Sort(spellings)
+	key := "mcpServers"
+	var objects []string
+	for _, spelling := range spellings {
+		var servers map[string]json.RawMessage
+		if json.Unmarshal(raw[spelling], &servers) != nil {
+			if spelling == key {
+				key = ""
+			}
+			continue
+		}
+		if len(spellings) == 1 && maps.EqualFunc(servers, file.MCPServers.entries, slices.Equal[json.RawMessage]) {
+			return nil
+		}
+		objects = append(objects, spelling)
+	}
+	if len(objects) == 0 {
+		return nil
+	}
+	if key == "" {
+		key = objects[0]
+	}
+	for _, spelling := range objects {
+		delete(raw, spelling)
+	}
+	if file.MCPServers.entries == nil {
+		return nil
+	}
+	return setRawKey(raw, key, file.MCPServers.entries)
+}
+
+// objectRepeatedAsNonObject finds a top-level mcpServers key, in any case, that holds an object and then, repeated, a value that is neither an object nor null.
+func objectRepeatedAsNonObject(data []byte) (string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return "", false
+	}
+	heldObject := map[string]bool{}
+	var lost []string
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return "", false
+		}
+		key, _ := tok.(string)
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return "", false
+		}
+		if !strings.EqualFold(key, "mcpServers") {
+			continue
+		}
+		var servers map[string]json.RawMessage
+		isObject := json.Unmarshal(value, &servers) == nil
+		lost = slices.DeleteFunc(lost, func(k string) bool { return k == key })
+		if !isObject && heldObject[key] {
+			lost = append(lost, key)
+		}
+		heldObject[key] = heldObject[key] || (isObject && servers != nil)
+	}
+	if len(lost) == 0 {
+		return "", false
+	}
+	return lost[0], true
 }
 
 func updateAllowRulesAt(ctx context.Context, workspace, path string, mutate func(rules []string) []string) error {
@@ -248,6 +411,10 @@ func updateRawSettings(ctx context.Context, path string, read func(string) ([]by
 		// A file containing JSON `null` unmarshals the map to nil.
 		if raw == nil {
 			raw = map[string]json.RawMessage{}
+		}
+		// A spelling that does not decode is left for the MCP writers to report.
+		if err := normalizeMCPServers(path, raw, data); err != nil {
+			return err
 		}
 	case err != nil && !os.IsNotExist(err):
 		return err

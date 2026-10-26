@@ -483,6 +483,9 @@ func assertCheckpointsFollow(t *testing.T, a *Agent, store *checkpointStore) {
 	if a.checkpoints != store {
 		t.Fatal("the store was replaced, so the tools still hold the old one")
 	}
+	if a.skillRuntime != nil && a.skillRuntime.sessionID != a.sessionId {
+		t.Errorf("skill activations record to %q, not the session %q", a.skillRuntime.sessionID, a.sessionId)
+	}
 	if got := a.checkpoints.list(); len(got) != 0 {
 		t.Errorf("checkpoints after the switch = %+v, want none from the earlier session", got)
 	}
@@ -502,5 +505,50 @@ func assertCheckpointsFollow(t *testing.T, a *Agent, store *checkpointStore) {
 	}
 	if got := a.checkpoints.list(); len(got) != 1 || got[0].Prompt != "new" {
 		t.Errorf("checkpoints = %+v, want only the new session's", got)
+	}
+}
+
+// Reading checkpoints creates and changes nothing; only a writer, a rewind included, ensures the tree.
+func TestCheckpointReadsLeaveTheTreeAlone(t *testing.T) {
+	setTestHome(t)
+	store := newCheckpointStore(NewSessionId(), t.TempDir())
+	dir, err := store.dirPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.list(); len(got) != 0 {
+		t.Errorf("list of a new store = %v", got)
+	}
+	if got := store.retainedOrder("1"); got != nil {
+		t.Errorf("retainedOrder of a new store = %v", *got)
+	}
+	if _, err := os.Stat(filepath.Dir(dir)); !os.IsNotExist(err) {
+		t.Fatalf("reading a new store made its session dir (stat: %v)", err)
+	}
+
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.json"), []byte(`[{"id":"1","retainedOrder":3}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.retainedOrder("1"); got == nil || *got != 3 {
+		t.Errorf("retainedOrder = %v, want 3", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "blobs")); !os.IsNotExist(err) {
+		t.Errorf("retainedOrder made the blobs dir (stat: %v)", err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o755 {
+		t.Errorf("retainedOrder changed the store dir: %v, %v", info, err)
+	}
+
+	if _, _, _, _, err := store.rewind("1", serverapi.RewindCode, nil); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("rewind left the store dir at %v, %v; want it owner-only", info, err)
 	}
 }

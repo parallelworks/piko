@@ -3,7 +3,6 @@ package code
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -31,7 +30,14 @@ type settingsLayer struct {
 	hooksOnly bool
 	// code names the files the user layer's settings come from, from the same read as load.
 	code settings.CodeSource
-	load func() (*settings.CodeSettings, error)
+	load func() layerSettings
+}
+
+// layerSettings is what a layer's file decoded to: with err set, settings holds at most its MCP servers.
+type layerSettings struct {
+	settings *settings.CodeSettings
+	skipped  settings.MCPServerErrors
+	err      error
 }
 
 const defaultUserSettingsLabel = "~/.config/pw/code.json"
@@ -53,18 +59,18 @@ func settingsLayers(workspace string) []settingsLayer {
 	}
 	var layers []settingsLayer
 	if p, err := configdirs.UserSettings(); err == nil {
-		layers = append(layers, settingsLayer{source: p, userLevel: true, hooksOnly: true, load: func() (*settings.CodeSettings, error) {
+		layers = append(layers, settingsLayer{source: p, userLevel: true, hooksOnly: true, load: func() layerSettings {
 			return loadUserSettings(p)
 		}})
 	}
 	layers = append(layers, settingsLayer{
-		source: userSource, userLevel: true, rules: permissions.SourceUser, code: source, load: func() (*settings.CodeSettings, error) {
+		source: userSource, userLevel: true, rules: permissions.SourceUser, code: source, load: func() layerSettings {
 			// Not LoadCode: it returns empty settings for a malformed file, and every layer reports why.
 			return parseUserSettings(userData, userErr)
 		}},
 	)
 	mcpPath := filepath.Join(workspace, ".mcp.json")
-	layers = append(layers, settingsLayer{source: mcpPath, load: func() (*settings.CodeSettings, error) {
+	layers = append(layers, settingsLayer{source: mcpPath, load: func() layerSettings {
 		return loadMCPServersOnly(workspace, mcpPath)
 	}})
 	for _, l := range []settingsLayer{
@@ -72,7 +78,7 @@ func settingsLayers(workspace string) []settingsLayer {
 		{source: settings.ProjectSettingsPath(workspace, "settings.local.json"), rules: permissions.SourceLocal},
 	} {
 		path := l.source
-		l.load = func() (*settings.CodeSettings, error) { return loadWorkspaceSettings(workspace, path) }
+		l.load = func() layerSettings { return loadWorkspaceSettings(workspace, path) }
 		layers = append(layers, l)
 	}
 	return layers
@@ -98,7 +104,7 @@ func LoadSettings(workspace string) settings.CodeSettings {
 		if !layer.userLevel && !trusted {
 			continue
 		}
-		if s, _ := layer.load(); s != nil {
+		if s := layer.load().settings; s != nil {
 			mergeCodeSettings(&base, s)
 		}
 	}
@@ -117,7 +123,7 @@ func LoadAllowRules(workspace string) []permissions.Rule {
 		if layer.hooksOnly || layer.rules == "" || (!layer.userLevel && !trusted) {
 			continue
 		}
-		s, _ := layer.load()
+		s := layer.load().settings
 		if s == nil {
 			continue
 		}
@@ -145,14 +151,17 @@ func ruleSourceLabel(workspace string, source permissions.RuleSource) string {
 func settingsParseWarnings(workspace string) []hooks.Warning {
 	var warns []hooks.Warning
 	for _, layer := range settingsLayers(workspace) {
-		s, loadErr := layer.load()
-		skipped, err := splitSettingsError(loadErr)
-		for _, name := range slices.Sorted(maps.Keys(skipped)) {
-			warns = append(warns, hooks.Warning{Source: layer.mcpServerFile(name),
-				Message: fmt.Sprintf("MCP server %q is skipped: %v", name, skipped[name])})
+		loaded := layer.load()
+		s, err := loaded.settings, loaded.err
+		// The agents dir's servers reach a session only through code.json's layer, which names any it skips.
+		if !layer.hooksOnly {
+			for _, name := range slices.Sorted(maps.Keys(loaded.skipped)) {
+				warns = append(warns, hooks.Warning{Source: layer.mcpServerFile(name),
+					Message: fmt.Sprintf("MCP server %q is skipped: %v", name, loaded.skipped[name])})
+			}
 		}
 		switch {
-		case err != nil && s != nil:
+		case err != nil && s != nil && !layer.hooksOnly:
 			warns = append(warns, hooks.Warning{Source: layer.source,
 				Message: fmt.Sprintf("settings file is ignored except its mcpServers: %v", err)})
 		case err != nil && !os.IsNotExist(err):
@@ -187,7 +196,7 @@ func settingsParseWarnings(workspace string) []hooks.Warning {
 func LoadHookLayers(workspace string) []hooks.Layer {
 	var out []hooks.Layer
 	for _, layer := range settingsLayers(workspace) {
-		s, _ := layer.load()
+		s := layer.load().settings
 		if s == nil {
 			continue
 		}
@@ -210,7 +219,7 @@ func MCPConfigPaths(workspace string) map[string]string {
 		if layer.hooksOnly || (!layer.userLevel && !trusted) {
 			continue
 		}
-		s, _ := layer.load()
+		s := layer.load().settings
 		if s == nil || len(s.MCPServers) == 0 {
 			continue
 		}
@@ -397,78 +406,53 @@ func setSavedSkillDisabled(skill Skill, disabled bool) error {
 }
 
 // The user's own file: symlinked dotfiles are fine and no digest covers it.
-func loadUserSettings(path string) (*settings.CodeSettings, error) {
+func loadUserSettings(path string) layerSettings {
 	return parseUserSettings(os.ReadFile(path))
 }
 
-func parseUserSettings(data []byte, err error) (*settings.CodeSettings, error) {
+func parseUserSettings(data []byte, err error) layerSettings {
 	if err != nil {
-		return nil, err
+		return layerSettings{err: err}
 	}
-	s, err := parseCodeSettings(data)
-	if s != nil {
-		s.FoldLegacyAllowedTools()
+	loaded := parseCodeSettings(data)
+	if loaded.settings != nil {
+		loaded.settings.FoldLegacyAllowedTools()
 	}
-	return s, err
+	return loaded
 }
 
 // Repository-controlled, so it applies only as the trust digest hashed it.
-func loadWorkspaceSettings(workspace, path string) (*settings.CodeSettings, error) {
+func loadWorkspaceSettings(workspace, path string) layerSettings {
 	data, err := settings.ReadWorkspaceSettingsFile(workspace, path)
 	if err != nil {
-		return nil, err
+		return layerSettings{err: err}
 	}
 	return parseCodeSettings(data)
 }
 
 // Other keys would let a repo set the mode or add hooks through the one file the prompt has no rules to itemize.
-func loadMCPServersOnly(workspace, path string) (*settings.CodeSettings, error) {
+func loadMCPServersOnly(workspace, path string) layerSettings {
 	data, err := settings.ReadWorkspaceSettingsFile(workspace, path)
 	if err != nil {
-		return nil, err
+		return layerSettings{err: err}
 	}
-	servers, err := settings.ParseMCPServers(data)
-	if _, skipped := errors.AsType[settings.MCPServerErrors](err); err != nil && !skipped {
-		return nil, err
+	decoded, err := settings.DecodeSettings(data)
+	if err != nil {
+		return layerSettings{err: err}
 	}
-	return &settings.CodeSettings{MCPServers: servers}, err
+	return layerSettings{settings: &settings.CodeSettings{MCPServers: decoded.Settings.MCPServers}, skipped: decoded.Skipped}
 }
 
 // The MCP servers decode apart from the rest, as pw code mcp reads them, so neither hides the other.
-func parseCodeSettings(data []byte) (*settings.CodeSettings, error) {
-	servers, mcpErr := settings.ParseMCPServers(data)
-	if _, skipped := errors.AsType[settings.MCPServerErrors](mcpErr); mcpErr != nil && !skipped {
-		return nil, mcpErr
+func parseCodeSettings(data []byte) layerSettings {
+	decoded, err := settings.DecodeSettings(data)
+	switch {
+	case err != nil:
+		return layerSettings{err: err}
+	case decoded.Err != nil && len(decoded.Settings.MCPServers) == 0:
+		return layerSettings{skipped: decoded.Skipped, err: decoded.Err}
 	}
-	var s settings.CodeSettings
-	if err := settings.DecodeWithoutMCPServers(data, &s); err != nil {
-		if len(servers) == 0 {
-			return nil, errors.Join(err, mcpErr)
-		}
-		return &settings.CodeSettings{MCPServers: servers}, errors.Join(err, mcpErr)
-	}
-	s.MCPServers = servers
-	return &s, mcpErr
-}
-
-// splitSettingsError separates the MCP servers parseCodeSettings skipped from why the rest of the file was ignored.
-func splitSettingsError(err error) (settings.MCPServerErrors, error) {
-	skipped, ok := errors.AsType[settings.MCPServerErrors](err)
-	if !ok {
-		return nil, err
-	}
-	var rest []error
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, e := range joined.Unwrap() {
-			if _, isSkipped := errors.AsType[settings.MCPServerErrors](e); !isSkipped {
-				rest = append(rest, e)
-			}
-		}
-	}
-	if len(rest) == 1 {
-		return skipped, rest[0]
-	}
-	return skipped, errors.Join(rest...)
+	return layerSettings{settings: &decoded.Settings, skipped: decoded.Skipped, err: decoded.Err}
 }
 
 func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSettings) {

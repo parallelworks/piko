@@ -274,7 +274,7 @@ func promptWorkspaceSettingsTrust(ws string) {
 	grants := map[string]*settings.CodeSettings{}
 	for _, layer := range settingsLayers(ws) {
 		if layer.rules != "" && slices.Contains(files, layer.source) {
-			grants[layer.source], _ = layer.load()
+			grants[layer.source] = layer.load().settings
 		}
 	}
 	for _, f := range files {

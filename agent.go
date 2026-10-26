@@ -4793,20 +4793,25 @@ func (a *Agent) windDownForSwitch(ctx context.Context) error {
 // finish because a background task was still writing the outgoing transcript.
 var errSwitchWritersBusy = errors.New("a background task is still writing; try again or stop it first")
 
+// switchSession points the agent and every store keyed by its session at id; the usage tracker resets apart, as it also clears the counters.
+func (a *Agent) switchSession(id string) {
+	a.sessionId = id
+	a.checkpoints.setSession(id)
+	a.skillRuntime.SetSessionID(id)
+}
+
 // ResumeLoadedSession adopts an already-loaded session and its messages, so a
 // caller that just read the file (e.g. the resume path) doesn't parse it twice.
 func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messages []parallelworks.ChatMessage, activations []SessionSkillActivation) {
 	a.WaitForTurn()
 	a.engine.ResetSkillAllowedTools()
-	a.skillRuntime.SetSessionID(session.Id)
 	skills := a.skillsSnapshot()
 	messages = sanitizeInactiveSkillMessages(messages, activations, skills)
 	a.skillRuntime.RestoreActive(activations, skills, messages)
 	// Adopting another conversation abandons this one's children; a surviving
 	// background child would deliver its result into the resumed session.
 	a.ClearSubagents(ctx)
-	a.sessionId = session.Id
-	a.checkpoints.setSession(session.Id)
+	a.switchSession(session.Id)
 	a.restoreDecisions(session)
 	a.restoreProjectInstructions(session)
 	// Restart the adopted session's retention clock: nothing else writes the

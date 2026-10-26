@@ -503,7 +503,7 @@ func readLegacyCode() (legacyCode, error) {
 		code, sharedFrom = sharedPWCodeNow()
 	}
 	if code != nil {
-		if err := json.Unmarshal(code, &CodeSettings{}); err != nil {
+		if _, err := decodeSettingsStrict(code); err != nil {
 			return legacyCode{source: sharedFrom}, fmt.Errorf("the code settings in %s are not valid pw code settings, so pw will not move them; fix or remove them: %w", sharedFrom, err)
 		}
 	}
@@ -591,8 +591,8 @@ func agentsDirSettings() (data []byte, path string) {
 	if err != nil {
 		return nil, ""
 	}
-	var parsed CodeSettings
-	if json.Unmarshal(data, &parsed) != nil || reflect.DeepEqual(parsed, CodeSettings{}) {
+	decoded, err := DecodeSettings(data)
+	if err != nil || decoded.Err != nil || (len(decoded.Skipped) == 0 && reflect.DeepEqual(decoded.Settings, CodeSettings{})) {
 		return nil, ""
 	}
 	return data, path
@@ -671,36 +671,22 @@ func loadCode() (CodeSettings, error) {
 }
 
 func decodeCode(data []byte, source string) (CodeSettings, error) {
-	var c CodeSettings
-	if data == nil {
-		return c, nil
-	}
 	// saveCode leaves mcpServers as the file has it, so a malformed server neither hides the rest nor blocks a save.
-	servers, err := ParseMCPServers(data)
-	if _, skipped := errors.AsType[MCPServerErrors](err); err == nil || skipped {
-		err = DecodeWithoutMCPServers(data, &c)
-	}
+	c, err := decodeSettingsStrict(data)
 	if err != nil {
 		return CodeSettings{}, fmt.Errorf("%s does not hold valid pw code settings, so pw will not save over it; fix or remove it: %w", source, err)
 	}
-	c.MCPServers = servers
 	c.FoldLegacyAllowedTools()
 	return c, nil
 }
 
-// DecodeWithoutMCPServers decodes every setting in data but mcpServers, which ParseMCPServers decodes apart.
-func DecodeWithoutMCPServers(data []byte, c *CodeSettings) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return err
+// decodeSettingsStrict is DecodeSettings failing on a setting that did not decode, though not on a skipped MCP server.
+func decodeSettingsStrict(data []byte) (CodeSettings, error) {
+	decoded, err := DecodeSettings(data)
+	if err == nil {
+		err = decoded.Err
 	}
-	// Keys match fields regardless of case, as ParseMCPServers matches mcpServers.
-	maps.DeleteFunc(raw, func(key string, _ json.RawMessage) bool { return strings.EqualFold(key, "mcpServers") })
-	rest, err := json.Marshal(raw)
-	if err != nil {
-		return err
-	}
-	return json.Unmarshal(rest, c)
+	return decoded.Settings, err
 }
 
 func modeledKeys(t reflect.Type) []string {
@@ -753,6 +739,9 @@ func saveCode(path string, data []byte, c CodeSettings) error {
 	// A file containing JSON `null` unmarshals the map to nil.
 	if raw == nil {
 		raw = map[string]json.RawMessage{}
+	}
+	if err := normalizeMCPServers(path, raw, data); err != nil {
+		return err
 	}
 
 	modeled, err := json.Marshal(c)

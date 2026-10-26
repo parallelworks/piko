@@ -150,6 +150,11 @@ func (s *checkpointStore) save(checkpoints []sessionCheckpoint) error {
 	if err != nil {
 		return err
 	}
+	return saveCheckpointsIn(dir, checkpoints)
+}
+
+// saveCheckpointsIn writes the index into dir, a tree dir() already ensured.
+func saveCheckpointsIn(dir string, checkpoints []sessionCheckpoint) error {
 	data, err := json.Marshal(checkpoints)
 	if err != nil {
 		return err
@@ -320,7 +325,7 @@ func (s *checkpointStore) beforeWrite(path string) error {
 		}
 	}
 	checkpoints[idx].Files[path] = checkpointFile{Exists: true, Mode: info.Mode().Perm(), Blob: blob}
-	return s.save(checkpoints)
+	return saveCheckpointsIn(dir, checkpoints)
 }
 
 func (s *checkpointStore) list() []rewindCheckpoint {
@@ -345,10 +350,6 @@ func (s *checkpointStore) list() []rewindCheckpoint {
 }
 
 func (s *checkpointStore) selected(id string) ([]sessionCheckpoint, int, error) {
-	// A rewind acts on the index and blobs, so only in a tree a writer would accept.
-	if _, err := s.dir(); err != nil {
-		return nil, 0, err
-	}
 	checkpoints, err := s.load()
 	if err != nil {
 		return nil, 0, err
@@ -361,7 +362,7 @@ func (s *checkpointStore) selected(id string) ([]sessionCheckpoint, int, error) 
 	return nil, 0, errors.New("checkpoint no longer exists")
 }
 
-func (s *checkpointStore) restoreFiles(checkpoints []sessionCheckpoint, start int) (int, error) {
+func restoreCheckpointFiles(dir string, checkpoints []sessionCheckpoint, start int) (int, error) {
 	states := map[string]checkpointFile{}
 	for i := start; i < len(checkpoints); i++ {
 		for path, state := range checkpoints[i].Files {
@@ -375,10 +376,6 @@ func (s *checkpointStore) restoreFiles(checkpoints []sessionCheckpoint, start in
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
-	dir, err := s.dirPath()
-	if err != nil {
-		return 0, err
-	}
 	restored := 0
 	for _, path := range paths {
 		state := states[path]
@@ -430,6 +427,11 @@ func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// A rewind acts on the index and blobs, so only in a tree a writer would accept.
+	dir, err := s.dir()
+	if err != nil {
+		return nil, nil, "", 0, err
+	}
 	checkpoints, idx, err := s.selected(id)
 	if err != nil {
 		return nil, nil, "", 0, err
@@ -437,7 +439,7 @@ func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages 
 	cp := checkpoints[idx]
 	restored := 0
 	if mode == serverapi.RewindCode || mode == serverapi.RewindCodeAndConversation {
-		restored, err = s.restoreFiles(checkpoints, idx)
+		restored, err = restoreCheckpointFiles(dir, checkpoints, idx)
 		if err != nil {
 			return nil, nil, "", restored, err
 		}
@@ -453,7 +455,7 @@ func (s *checkpointStore) rewind(id string, mode serverapi.RewindMode, messages 
 			checkpoints[i].Files = map[string]checkpointFile{}
 		}
 	}
-	if err := s.save(checkpoints); err != nil {
+	if err := saveCheckpointsIn(dir, checkpoints); err != nil {
 		return nil, nil, "", restored, err
 	}
 	return messages, append([]SessionSkillActivation(nil), cp.Activations...), cp.Prompt, restored, nil

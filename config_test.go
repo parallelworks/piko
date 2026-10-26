@@ -1181,3 +1181,48 @@ func soleMCPConfigPath(t *testing.T, workspace string) string {
 	}
 	return files[0]
 }
+
+// The agents dir's file feeds only hooks once code.json exists, so a mistyped setting there is reported as ignoring the whole file, its servers included.
+func TestMistypedSeedFileIsReportedIgnoredEntirely(t *testing.T) {
+	home := isolatedHome(t)
+	ws := t.TempDir()
+	seed := filepath.Join(home, ".config", "agents", "settings.json")
+	noSaveErr(t, settings.SaveCodeEffort("high"))
+	if err := os.MkdirAll(filepath.Dir(seed), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(seed, []byte(`{"subagentDepth":"3","mcpServers":{"ctx":{"command":"npx"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := LoadSettings(ws).MCPServers["ctx"]; ok {
+		t.Error("a server in the agents dir's file reached the session after code.json was made")
+	}
+	var entirely, except bool
+	for _, w := range settingsParseWarnings(ws) {
+		entirely = entirely || (w.Source == seed && strings.Contains(w.Message, "ignored entirely"))
+		except = except || strings.Contains(w.Message, "except its mcpServers")
+	}
+	if !entirely || except {
+		t.Errorf("warnings = %+v, want the seed file reported ignored entirely", settingsParseWarnings(ws))
+	}
+}
+
+// A malformed server in the agents dir's file is named once, by the layer that reads it.
+func TestMalformedSeedServerIsNamedOnce(t *testing.T) {
+	home := isolatedHome(t)
+	ws := t.TempDir()
+	seed := filepath.Join(home, ".config", "agents", "settings.json")
+	writeJSON(t, seed, map[string]any{"model": "m", "mcpServers": map[string]any{"good": map[string]any{"command": "g"}, "bad": map[string]any{"args": "x"}}})
+	if got := LoadSettings(ws).MCPServers; got["good"].Command != "g" {
+		t.Errorf("servers = %+v, want the seed's good server", got)
+	}
+	named := 0
+	for _, w := range settingsParseWarnings(ws) {
+		if w.Source == seed && strings.Contains(w.Message, `"bad"`) {
+			named++
+		}
+	}
+	if named != 1 {
+		t.Errorf("warnings = %+v, want bad named once", settingsParseWarnings(ws))
+	}
+}

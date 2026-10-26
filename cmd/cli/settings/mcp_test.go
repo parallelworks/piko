@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -742,5 +743,218 @@ func TestLoadCodeSkipsOnlyAMalformedServer(t *testing.T) {
 	data, _ := os.ReadFile(codePath)
 	if err := json.Unmarshal(data, &saved); err != nil || saved.Effort != "high" || saved.MCPServers["bad"].Args != "x" {
 		t.Errorf("code.json after a save = %s (%v), want the effort saved and bad kept as written", data, err)
+	}
+}
+
+// Settings decode from the file's own bytes, so a key spelled twice in different cases resolves to the later one, as a plain decode does.
+func TestDecodeSettingsKeepsTheFilesKeyOrder(t *testing.T) {
+	for data, want := range map[string]string{
+		`{"model":"first","Model":"second","mcpServers":{"bad":{"args":"x"}}}`: "second",
+		`{"Model":"first","model":"second","mcpServers":{"bad":{"args":"x"}}}`: "second",
+		`{"model":"first","mcpServers":{"bad":{"args":"x"}},"MODEL":"third"}`:  "third",
+	} {
+		decoded, err := DecodeSettings([]byte(data))
+		if err != nil || decoded.Err != nil {
+			t.Fatalf("DecodeSettings(%s) = %v, %v", data, err, decoded.Err)
+		}
+		if decoded.Settings.Model != want {
+			t.Errorf("DecodeSettings(%s).Model = %q, want %q", data, decoded.Settings.Model, want)
+		}
+	}
+	for data, want := range map[string]map[string]string{
+		`{"mcpServers":{"a":{"command":"a"},"b":{"command":"b1"}},"MCPServers":{"b":{"command":"b2"}}}`: {"a": "a", "b": "b2"},
+		`{"MCPServers":{"b":{"command":"b2"}},"mcpServers":{"a":{"command":"a"},"b":{"command":"b1"}}}`: {"a": "a", "b": "b1"},
+		`{"mcpServers":{"a":{"command":"a"}},"MCPSERVERS":null,"mcpservers":{"b":{"command":"b"}}}`:     {"b": "b"},
+	} {
+		var plain CodeSettings
+		if err := json.Unmarshal([]byte(data), &plain); err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := DecodeSettings([]byte(data))
+		got := map[string]string{}
+		for name, cfg := range decoded.Settings.MCPServers {
+			got[name] = cfg.Command
+		}
+		plainGot := map[string]string{}
+		for name, cfg := range plain.MCPServers {
+			plainGot[name] = cfg.Command
+		}
+		if err != nil || !maps.Equal(got, want) || !maps.Equal(plainGot, want) {
+			t.Errorf("servers in %s = %v (plain decode %v), %v; want %v", data, got, plainGot, err, want)
+		}
+	}
+}
+
+// A mistyped setting leaves the servers; a malformed server leaves the settings and the other servers.
+func TestDecodeSettingsDecodesEachServerApart(t *testing.T) {
+	decoded, err := DecodeSettings([]byte(`{"model":5,"mcpServers":{"good":{"command":"g"},"bad":{"args":"x"}}}`))
+	if err != nil || decoded.Err == nil {
+		t.Fatalf("DecodeSettings over a mistyped model = %v, %v; want the model's error alone", err, decoded.Err)
+	}
+	if decoded.Settings.MCPServers["good"].Command != "g" || decoded.Skipped["bad"] == nil || len(decoded.Settings.MCPServers) != 1 {
+		t.Errorf("decoded = %+v, want good kept and bad skipped", decoded)
+	}
+	for _, data := range []string{`{not json`, `[]`, `{"mcpServers":[]}`} {
+		if _, err := DecodeSettings([]byte(data)); err == nil {
+			t.Errorf("DecodeSettings(%s) = nil, want an error", data)
+		}
+	}
+}
+
+// Writers find mcpServers under any case as readers do, and change every spelling the same way.
+func TestMCPServerWritersFollowTheKeysSpelling(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	writeText(t, path, `{"MCPServers":{"a":{"command":"a"}}}`)
+	noSaveErr(t, UpsertMCPServerAt(t.Context(), path, "b", MCPServerConfig{Command: "b"}))
+	var raw map[string]json.RawMessage
+	data, _ := os.ReadFile(path)
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["mcpServers"]; ok || len(raw) != 1 {
+		t.Errorf("an upsert beside MCPServers = %s, want the existing spelling reused", data)
+	}
+	if servers, err := LoadMCPServersFrom(path); err != nil || servers["a"].Command != "a" || servers["b"].Command != "b" {
+		t.Errorf("servers after an upsert = %+v, %v; want a and b", servers, err)
+	}
+
+	writeText(t, path, `{"mcpServers":{"a":{"command":"a"},"keep":{"command":"k"}},"MCPServers":{"a":{"command":"a2"}}}`)
+	if err := AddMCPServerAt(t.Context(), path, "a", MCPServerConfig{Command: "new"}); !errors.Is(err, ErrMCPServerExists) {
+		t.Errorf("add over a server in the merged view = %v, want ErrMCPServerExists", err)
+	}
+	if removed, err := RemoveMCPServerAt(t.Context(), path, "a"); err != nil || !removed {
+		t.Fatalf("remove = %v, %v", removed, err)
+	}
+	if servers, err := LoadMCPServersFrom(path); err != nil || len(servers) != 1 || servers["keep"].Command != "k" {
+		t.Errorf("servers after removing a = %+v, %v; want only keep", servers, err)
+	}
+}
+
+// A write to a file that spells mcpServers more than one way merges them into one member first, so every name it did not touch resolves as before.
+func TestMCPServerWritesKeepWhatUntouchedNamesResolveTo(t *testing.T) {
+	for _, data := range []string{
+		`{"mcpServers":{"a":{"command":"a1"},"b":{"command":"b1"}},"MCPServers":{"a":{"command":"a2"}}}`,
+		`{"MCPServers":{"a":{"command":"a2"}},"mcpServers":{"a":{"command":"a1"},"b":{"command":"b1"}}}`,
+		`{"mcpServers":{"a":{"command":"a1"}},"MCPSERVERS":null,"mcpservers":{"b":{"command":"b1"}}}`,
+		`{"mcpservers":{"b":{"command":"b1"}},"mcpServers":{"a":{"command":"a1"}},"MCPSERVERS":null}`,
+		`{"mcpServers":{"a":{"command":"a1"},"c":{"command":"c1"}},"mcpServers":{"a":{"command":"a2"},"b":{"command":"b1"}}}`,
+	} {
+		for name, write := range map[string]func(path string) error{
+			"upsert": func(path string) error {
+				return UpsertMCPServerAt(t.Context(), path, "z", MCPServerConfig{Command: "z"})
+			},
+			"remove": func(path string) error {
+				_, err := RemoveMCPServerAt(t.Context(), path, "b")
+				return err
+			},
+			"allow rule": func(path string) error {
+				return updateAllowRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, func(rules []string) []string { return append(rules, "Read") })
+			},
+		} {
+			path := filepath.Join(t.TempDir(), ".agents", "settings.json")
+			writeText(t, path, data)
+			before, err := LoadMCPServersFrom(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := write(path); err != nil {
+				t.Fatalf("%s over %s = %v", name, data, err)
+			}
+			after, err := LoadMCPServersFrom(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for server, cfg := range before {
+				if server != "z" && server != "b" && after[server].Command != cfg.Command {
+					t.Errorf("%s over %s: %s resolves to %+v, was %+v", name, data, server, after[server], cfg)
+				}
+			}
+			if name == "upsert" && after["z"].Command != "z" {
+				t.Errorf("upsert over %s left no z: %+v", data, after)
+			}
+			written, _ := os.ReadFile(path)
+			if string(written) == data {
+				continue
+			}
+			var raw map[string]json.RawMessage
+			if err := json.Unmarshal(written, &raw); err != nil {
+				t.Fatal(err)
+			}
+			for key := range raw {
+				if strings.EqualFold(key, "mcpServers") && key != "mcpServers" {
+					t.Errorf("%s over %s left the spelling %s: %s", name, data, key, written)
+				}
+			}
+		}
+	}
+}
+
+// A spelling that is not an object makes reads fail, so a write other than an MCP one keeps it and what a plain decode of the rest resolves to.
+func TestAllowRuleWriteKeepsAMalformedSpelling(t *testing.T) {
+	plain := func(path string) map[string]MCPServerConfig {
+		data, _ := os.ReadFile(path)
+		var file struct {
+			MCPServers map[string]MCPServerConfig `json:"mcpServers"`
+		}
+		_ = json.Unmarshal(data, &file)
+		return file.MCPServers
+	}
+	for _, data := range []string{
+		`{"mcpServers":{"a":{"command":"a1"}},"mcpservers":5,"MCPServers":{"a":{"command":"a2"}}}`,
+		`{"MCPServers":{"a":{"command":"a1"}},"mcpServers":"x","mcpservers":{"a":{"command":"a2"}}}`,
+	} {
+		path := filepath.Join(t.TempDir(), ".agents", "settings.json")
+		writeText(t, path, data)
+		before := plain(path)
+		noSaveErr(t, updateAllowRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, func(rules []string) []string { return append(rules, "Read") }))
+		if after := plain(path); fmt.Sprint(after) != fmt.Sprint(before) {
+			t.Errorf("allow rule over %s: servers decode to %+v, were %+v", data, after, before)
+		}
+		if _, err := LoadMCPServersFrom(path); err == nil {
+			written, _ := os.ReadFile(path)
+			t.Errorf("allow rule over %s dropped the malformed spelling: %s", data, written)
+		}
+		if err := UpsertMCPServerAt(t.Context(), path, "z", MCPServerConfig{Command: "z"}); err == nil {
+			t.Errorf("upsert over %s with a malformed spelling succeeded", data)
+		}
+	}
+}
+
+// A settings save merges the spellings too, so the servers code.json resolves to stay the same.
+func TestCodeSaveKeepsWhatServersResolveTo(t *testing.T) {
+	home := xdgHome(t)
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	writeText(t, codePath, `{"MCPServers":{"a":{"command":"a2"}},"mcpServers":{"a":{"command":"a1"},"b":{"command":"b1"}}}`)
+	before := LoadCode().MCPServers
+	noSaveErr(t, SaveCodeEffort("high"))
+	if after := LoadCode().MCPServers; after["a"].Command != before["a"].Command || after["b"].Command != before["b"].Command || len(after) != len(before) {
+		t.Errorf("servers after a save = %+v, were %+v", after, before)
+	}
+	if data, _ := os.ReadFile(codePath); strings.Contains(string(data), "MCPServers") {
+		t.Errorf("code.json after a save kept a second spelling: %s", data)
+	}
+}
+
+// A repeated mcpServers key whose last value is not an object would lose the servers before it on a rewrite, so every write refuses and leaves the file as it was.
+func TestWritesRefuseARepeatedMCPServersKeyThatEndsMalformed(t *testing.T) {
+	const data = `{"mcpServers":{"a":{"command":"a"}},"permissions":{"allow":["Read"]},"mcpServers":5}`
+	for name, write := range map[string]func(path string) error{
+		"upsert": func(path string) error {
+			return UpsertMCPServerAt(t.Context(), path, "z", MCPServerConfig{Command: "z"})
+		},
+		"allow rule": func(path string) error {
+			return updateAllowRulesAt(t.Context(), filepath.Dir(filepath.Dir(path)), path, func(rules []string) []string { return append(rules, "Write") })
+		},
+	} {
+		path := filepath.Join(t.TempDir(), ".agents", "settings.json")
+		writeText(t, path, data)
+		err := write(path)
+		if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), `"mcpServers"`) {
+			t.Errorf("%s over a repeated malformed mcpServers = %v, want an error naming %s and the key", name, err, path)
+		}
+		if after, _ := os.ReadFile(path); string(after) != data {
+			t.Errorf("%s rewrote the file: %s", name, after)
+		}
 	}
 }

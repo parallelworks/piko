@@ -2,6 +2,7 @@ package settings
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1050,5 +1051,31 @@ func noSaveErr(t testing.TB, err error) {
 	t.Helper()
 	if err != nil {
 		t.Error(err)
+	}
+}
+
+// One malformed server in either older file hides no other: the seed, the fold and a remove all go ahead.
+func TestAMalformedServerInTheOlderFilesBlocksNothing(t *testing.T) {
+	home := xdgHome(t)
+	writeText(t, filepath.Join(home, ".config", agentsDirName, settingsFileName), `{"model":"agents-model","mcpServers":{"agents":{"command":"a"},"agentsBad":{"args":"x"}}}`)
+	writeText(t, filepath.Join(home, ".config", "pw", settingsFileName), `{"code":{"effort":"low","mcpServers":{"shared":{"command":"s"},"sharedBad":{"args":"x"}}}}`)
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+
+	if got := LoadCode(); got.Model != "agents-model" || got.Effort != "low" || got.MCPServers["agents"].Command != "a" || got.MCPServers["shared"].Command != "s" {
+		t.Fatalf("settings before the fold = %+v, want both files' settings and good servers", got)
+	}
+	servers, _, err := LoadCodeMCPServers()
+	if bad, ok := errors.AsType[MCPServerErrors](err); !ok || bad["agentsBad"] == nil || bad["sharedBad"] == nil || len(servers) != 2 {
+		t.Errorf("LoadCodeMCPServers = %+v, %v; want both good servers and both bad ones named", servers, err)
+	}
+	removed, err := RemoveMCPServerAt(t.Context(), codePath, "shared")
+	if err != nil || !removed {
+		t.Fatalf("remove across the fold = %v, %v", removed, err)
+	}
+	if got := LoadCode(); got.Model != "agents-model" || got.Effort != "low" || got.MCPServers["agents"].Command != "a" || len(got.MCPServers) != 1 {
+		t.Errorf("settings after the folding remove = %+v, want the rest kept", got)
+	}
+	if data, _ := os.ReadFile(codePath); !strings.Contains(string(data), "agentsBad") || !strings.Contains(string(data), "sharedBad") {
+		t.Errorf("code.json after the fold = %s, want the malformed servers kept as written", data)
 	}
 }
