@@ -641,7 +641,7 @@ func TestTypingBangEntersShellMode(t *testing.T) {
 // In shell mode ↑ and ↓ walk only shell commands; from a message they walk everything, switching the mode.
 func TestShellModeHistoryRecallsOnlyShellCommands(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
-	m.composer.inputHistory = []string{"fix it", "!make", "explain the diff", "!git status"}
+	m.composer.inputHistory = []InputEntry{{Text: "fix it"}, {Text: "!make"}, {Text: "explain the diff"}, {Text: "!git status"}}
 	m.composer.historyIdx = len(m.composer.inputHistory)
 	up, down := tea.KeyPressMsg{Code: tea.KeyUp}, tea.KeyPressMsg{Code: tea.KeyDown}
 

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
@@ -119,7 +120,7 @@ func TestInlinePasteReachesTheModelAndShowsAsItsPlaceholder(t *testing.T) {
 	require.NoError(t, err)
 	typed := saved.Placeholder + " summarize this"
 
-	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), typed))
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), typed, refsTo(saved)))
 	require.NotNil(t, done)
 	assert.Contains(t, rig.lastBody(t), "pasted line 00200", "the model did not get the paste inline")
 	assert.NotContains(t, rig.lastBody(t), "[Pasted text #1", "the model got the placeholder")
@@ -168,7 +169,7 @@ func TestLargePasteIsSentAsItsFile(t *testing.T) {
 	saved, err := runner.SaveTextAttachment(content)
 	require.NoError(t, err)
 
-	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "read "+saved.Placeholder))
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "read "+saved.Placeholder, refsTo(saved)))
 	require.NotNil(t, done)
 	body := rig.lastBody(t)
 	assert.NotContains(t, body, "pasted line 00400")
@@ -222,7 +223,7 @@ func TestPasteWithToolsOffGoesInlineOrIsRefused(t *testing.T) {
 	fits := numberedPaste(400) // 7,200 bytes: past the 4,000 a tools session inlines
 	saved, err := runner.SaveTextAttachment(fits)
 	require.NoError(t, err)
-	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), saved.Placeholder))
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), saved.Placeholder, refsTo(saved)))
 	require.NotNil(t, done)
 	assert.True(t, rig.sawInRequest("pasted line 00400"), "the paste did not reach the model inline")
 	assert.False(t, rig.sawInRequest("too large to include inline"))
@@ -274,13 +275,13 @@ func TestSessionStateReportsThePasteLimit(t *testing.T) {
 	assert.Equal(t, int64(80_000), ls.stateSnapshot().PasteInlineMaxBytes)
 }
 
-// A placeholder the session never saved, typed or left over from before
-// /clear, reaches the model as the text it is.
+// A ref the web sends for a placeholder the session never saved reaches the model as the text it is.
 func TestPasteRefWithoutASavedPasteStaysAsTyped(t *testing.T) {
 	rig := newPasteRig(t)
 	id := rig.newSession(t)
 	typed := "what is [Pasted text #7 +3 lines]?"
-	_, done := drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), typed))
+	refs := []serverapi.PasteRef{{Placeholder: "[Pasted text #7 +3 lines]", Id: 7}}
+	_, done := drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), typed, refs))
 	require.NotNil(t, done)
 	assert.Contains(t, rig.lastBody(t), typed)
 }
@@ -294,7 +295,7 @@ func TestPastedAtReferenceDoesNotPullInAFile(t *testing.T) {
 	saved, err := runner.SaveTextAttachment(numberedPaste(20) + "see @secret.txt\n")
 	require.NoError(t, err)
 
-	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), saved.Placeholder))
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), saved.Placeholder, refsTo(saved)))
 	require.NotNil(t, done)
 	body := rig.lastBody(t)
 	assert.Contains(t, body, "see @secret.txt")
@@ -312,7 +313,10 @@ func TestPasteOverTheLimitAtTurnTimeIsNotInlined(t *testing.T) {
 
 	a.setToolsDisabled(true)
 	refs := []serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id}}
-	pastes := a.resolvePastes(a.sessionPastes(refs, saved.Placeholder))
+	found, err := a.sessionPastes(refs, saved.Placeholder, false)
+	require.NoError(t, err)
+	pastes, err := a.resolvePastes(found)
+	require.NoError(t, err)
 	require.Len(t, pastes, 1)
 	assert.False(t, pastes[0].inline)
 	assert.Empty(t, pastes[0].text)
@@ -337,11 +341,6 @@ func TestPasteUploadToADaemonWithoutTheRoute(t *testing.T) {
 	_, err = newDaemonConn(rig.dial).uploadText(t.Context(), NewSessionId(), "pasted")
 	require.True(t, daemonErrStatus(err, http.StatusNotFound), "want the handler's 404, got %v", err)
 	assert.NotErrorIs(t, err, errPasteUploadUnsupported)
-}
-
-func TestPasteRefsSkipIdsTheDaemonRejects(t *testing.T) {
-	refs := (&ClientRunner{}).pasteRefs("[Pasted text #0 +2 lines] and [Pasted text #3 +2 lines]")
-	assert.Equal(t, []serverapi.PasteRef{{Placeholder: "[Pasted text #3 +2 lines]", Id: 3}}, refs)
 }
 
 func TestSessionPasteQuota(t *testing.T) {
@@ -461,7 +460,7 @@ func TestPasteInASkillInvocationKeepsTheActivation(t *testing.T) {
 	require.NoError(t, err)
 	typed := "/review " + saved.Placeholder
 
-	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), typed))
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), typed, refsTo(saved)))
 	require.NotNil(t, done)
 	assert.Contains(t, rig.lastBody(t), "pasted line 00050")
 
@@ -493,7 +492,177 @@ func TestAdoptedSessionSizesPastesAgainstTheModelsWindow(t *testing.T) {
 	content := numberedPaste(10_000) // 180,000 bytes: past the default's 51,200
 	saved, err := runner.SaveTextAttachment(content)
 	require.NoError(t, err)
-	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), saved.Placeholder))
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), saved.Placeholder, refsTo(saved)))
 	require.NotNil(t, done)
 	assert.Contains(t, rig.lastBody(t), "pasted line 10000", "the paste went as a file against the default window")
+}
+
+// A prompt recalled after /clear sends its own paste, not the new session's paste of the same number and size.
+func TestRecalledPasteSendsItsOwnTextAfterClear(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	saved, err := runner.SaveTextAttachment(strings.Repeat("original line\n", 40))
+	require.NoError(t, err)
+	_, err = runner.HandleSlashCommand(t.Context(), "clear", "")
+	require.NoError(t, err)
+	other, err := runner.SaveTextAttachment(strings.Repeat("different line\n", 40))
+	require.NoError(t, err)
+	require.Equal(t, saved.Placeholder, other.Placeholder, "the cleared session numbers its first paste the same")
+
+	recalled := serverapi.PasteRef{Placeholder: "[Pasted text #2 +40 lines]", Id: saved.Id, Session: saved.Session}
+	_, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), recalled.Placeholder+" summarize this", []serverapi.PasteRef{recalled}))
+	require.NotNil(t, done)
+	body := rig.lastBody(t)
+	assert.Contains(t, body, "original line")
+	assert.NotContains(t, body, "different line")
+}
+
+// A recalled paste whose session is gone fails the send instead of reaching the model as its placeholder.
+func TestRecalledPasteFromADeletedSessionIsRefused(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	saved, err := runner.SaveTextAttachment(numberedPaste(40))
+	require.NoError(t, err)
+	_, err = runner.HandleSlashCommand(t.Context(), "clear", "")
+	require.NoError(t, err)
+	dir, err := paths.CachePath("code-pastes", id)
+	require.NoError(t, err)
+	require.NoError(t, os.RemoveAll(dir))
+
+	var refused string
+	for evt := range runner.RunTurnStreaming(t.Context(), saved.Placeholder+" again", refsTo(saved)) {
+		if ev, ok := evt.(wireEvent); ok && ev.ev.Type == "error" {
+			refused = ev.ev.Content
+		}
+	}
+	assert.Equal(t, saved.Placeholder+" is no longer saved; paste it again", refused)
+	assert.False(t, rig.sawInRequest(saved.Placeholder), "the placeholder reached the model")
+}
+
+// A message held across /clear runs with its paste copied once into the new session, which needs no approval to read.
+func TestPasteHeldAcrossClearIsCopiedIntoTheNewSession(t *testing.T) {
+	setTestHome(t)
+	a := &Agent{sessionId: NewSessionId(), approvedReadDirs: newApprovedDirectories(nil)}
+	content := numberedPaste(3)
+	saved, err := a.SaveTextAttachment(content)
+	require.NoError(t, err)
+	pastes, err := a.sessionPastes([]serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id}}, saved.Placeholder, false)
+	require.NoError(t, err)
+	a.sessionId = NewSessionId()
+	require.False(t, a.ownsSavedPaste(saved.Path))
+
+	adopted, err := a.resolvePastes(pastes)
+	require.NoError(t, err)
+	require.Len(t, adopted, 1)
+	assert.Equal(t, saved.Placeholder, adopted[0].placeholder)
+	assert.True(t, a.ownsSavedPaste(adopted[0].path))
+	data, err := os.ReadFile(adopted[0].path)
+	require.NoError(t, err)
+	assert.Equal(t, content, string(data))
+
+	again, err := a.resolvePastes(pastes)
+	require.NoError(t, err)
+	require.Len(t, again, 1)
+	assert.Equal(t, adopted[0].path, again[0].path, "a second send copied the paste again")
+}
+
+// A paste that can't be copied in still reaches the model, recorded with no id a later recall could misread.
+func TestPasteThatCannotBeCopiedInRecordsNoId(t *testing.T) {
+	setTestHome(t)
+	a := &Agent{sessionId: NewSessionId(), approvedReadDirs: newApprovedDirectories(nil)}
+	saved, err := a.SaveTextAttachment(numberedPaste(3))
+	require.NoError(t, err)
+	pastes, err := a.sessionPastes([]serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id}}, saved.Placeholder, false)
+	require.NoError(t, err)
+	a.sessionId = NewSessionId()
+	full, err := paths.CacheFile("code-pastes", a.sessionId, "paste-1.txt")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(full, nil, 0o600))
+	require.NoError(t, os.Truncate(full, maxSessionPasteBytes))
+
+	resolved, err := a.resolvePastes(pastes)
+	require.NoError(t, err)
+	require.Len(t, resolved, 1)
+	assert.Equal(t, saved.Path, resolved[0].path)
+	_, records := expandPastes(saved.Placeholder, resolved)
+	require.Len(t, records, 1)
+	assert.Zero(t, records[0].Id)
+}
+
+func TestPasteRefToAnotherSession(t *testing.T) {
+	setTestHome(t)
+	a := &Agent{sessionId: NewSessionId(), approvedReadDirs: newApprovedDirectories(nil)}
+	saved, err := a.SaveTextAttachment("x\ny\n")
+	require.NoError(t, err)
+	a.sessionId = NewSessionId()
+	ref := serverapi.PasteRef{Placeholder: saved.Placeholder, Id: saved.Id, Session: saved.Session}
+
+	pastes, err := a.sessionPastes([]serverapi.PasteRef{ref}, saved.Placeholder, false)
+	require.NoError(t, err)
+	assert.Equal(t, saved.Path, pastes[0].path)
+
+	_, err = a.sessionPastes([]serverapi.PasteRef{ref}, saved.Placeholder, true)
+	require.ErrorIs(t, err, errInvalidRequest, "a remote origin copied another session's paste")
+
+	ref.Session = "../" + saved.Session
+	_, err = a.sessionPastes([]serverapi.PasteRef{ref}, saved.Placeholder, false)
+	require.ErrorIs(t, err, errInvalidSessionId)
+}
+
+// A message whose paste is deleted while it waits fails its turn, and the session says why.
+func TestPasteDeletedWhileQueuedFailsItsTurn(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	saved, err := rig.runner(t, id).SaveTextAttachment(numberedPaste(40))
+	require.NoError(t, err)
+	text := saved.Placeholder + " summarize"
+	pastes, err := ls.agent.sessionPastes([]serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id, Session: saved.Session}}, text, false)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(saved.Path))
+
+	_, err = ls.submit(turnPrompt{text: text, turnId: newTurnId(), pastes: pastes})
+	require.NoError(t, err)
+	waitFor(t, 5*time.Second, func() bool {
+		ls.mu.Lock()
+		defer ls.mu.Unlock()
+		return !ls.turnActive
+	}, "the failed turn kept the session busy")
+	assert.Equal(t, saved.Placeholder+" is no longer saved; paste it again", ls.failure())
+	assert.False(t, rig.sawInRequest(saved.Placeholder), "the placeholder reached the model")
+}
+
+// A draft shared from another window carries its pastes, so sending it from this window sends them.
+func TestDraftFromAnotherWindowSendsItsPastes(t *testing.T) {
+	rig := newPasteRig(t)
+	id := rig.newSession(t)
+	typing, sending := rig.runner(t, id), rig.runner(t, id)
+	saved, err := typing.SaveTextAttachment("draft line one\ndraft line two\n")
+	require.NoError(t, err)
+
+	typing.SetDraft(tui.InputEntry{Text: saved.Placeholder + " explain", Pastes: refsTo(saved)})
+	draft := awaitUI[tui.PeerDraftMsg](t, sending)
+	require.Equal(t, refsTo(saved), draft.Pastes)
+	_, done := drainTurn(t, sending.RunTurnStreaming(t.Context(), draft.Text, draft.Pastes))
+	require.NotNil(t, done)
+	assert.Contains(t, rig.lastBody(t), "draft line one")
+}
+
+// A daemon that predates PasteRef.Session rejects it and reads every ref as its own session's paste.
+func TestPasteRefsToAnOlderDaemonNameOnlyItsSession(t *testing.T) {
+	r := &ClientRunner{sessionId: "now"}
+	refs := []serverapi.PasteRef{
+		{Placeholder: "[Pasted text #1 +2 lines]", Id: 1, Session: "now"},
+		{Placeholder: "[Pasted text #2 +2 lines]", Id: 2, Session: "before"},
+	}
+	assert.Equal(t, []serverapi.PasteRef{{Placeholder: "[Pasted text #1 +2 lines]", Id: 1}}, r.wirePastes(refs))
+	r.state.PasteSessions = true
+	assert.Equal(t, refs, r.wirePastes(refs))
+}
+
+// refsTo is what a window sends for a paste it saved.
+func refsTo(saved tui.TextAttachment) []serverapi.PasteRef {
+	return []serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id, Session: saved.Session}}
 }

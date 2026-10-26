@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,7 +52,7 @@ const RootSessionID = rootSessionID
 // AgentRunner drives a session; package code's ClientRunner and childRunner implement it.
 type AgentRunner interface {
 	// RunTurnStreaming runs a turn and sends its events: AgentEvent values and ConfirmRequestMsg prompts.
-	RunTurnStreaming(ctx context.Context, prompt string, images ...ImageAttachment) <-chan any
+	RunTurnStreaming(ctx context.Context, prompt string, pastes []serverapi.PasteRef, images ...ImageAttachment) <-chan any
 	// SaveImageAttachment writes a pasted image into the session's cache folder
 	// and returns the file path the transcript placeholder links to.
 	SaveImageAttachment(seq int, data []byte, mime string) (string, error)
@@ -158,7 +159,7 @@ type AgentRunner interface {
 	CanResumeSession(id string) error
 	// QueueMessage hands text to the current session's own queue, behind its
 	// running turn, so it still runs there after this window switches away.
-	QueueMessage(text string) error
+	QueueMessage(text string, pastes []serverapi.PasteRef) error
 	// SessionLabel is the current session's display label, empty when it has
 	// neither a rename nor a generated name.
 	SessionLabel() string
@@ -169,9 +170,11 @@ type AgentRunner interface {
 	SearchFiles(query string) []string
 
 	// LoadInputHistory returns prompts previously submitted in this workspace.
-	LoadInputHistory() []string
+	LoadInputHistory() []InputEntry
 	// AppendInputHistory persists a submitted prompt for recall in later runs.
-	AppendInputHistory(text string)
+	AppendInputHistory(entry InputEntry)
+	// SessionId is the session this runner drives, which saved its transcript's pastes.
+	SessionId() string
 
 	HooksService
 	MCPService
@@ -201,11 +204,11 @@ type AgentRunner interface {
 	StopSubagent(id string)
 	// StopAllSubagents cancels every child subagent's in-flight turn.
 	StopAllSubagents()
-	DirectSubagent(ctx context.Context, id, text string) (noteID string, delivered bool, err error)
+	DirectSubagent(ctx context.Context, id, text string, pastes []serverapi.PasteRef) (noteID string, delivered bool, err error)
 	// Steer delivers a message into this session's running turn, injected at
 	// the next model-call boundary, and returns the id naming it. Reports false
 	// when no turn was live to take it, so the caller submits a normal turn instead.
-	Steer(ctx context.Context, text string) (noteID string, delivered bool, err error)
+	Steer(ctx context.Context, text string, pastes []serverapi.PasteRef) (noteID string, delivered bool, err error)
 	// WithdrawSteers takes back steered messages by id, returning those taken back; the model already has the rest.
 	WithdrawSteers(ctx context.Context, noteIDs []string) ([]string, error)
 	// SendNow has the running turn take the steered messages at once.
@@ -429,7 +432,7 @@ type Config struct {
 	// OnDraft, when set, receives the composer's text as it changes so other
 	// windows attached to the same session can mirror it live; the receiver
 	// owns debouncing. Nil (in-process, tests) disables mirroring.
-	OnDraft func(string)
+	OnDraft func(InputEntry)
 }
 
 // ResumedSession is what the window needs to show a session it resumed.
@@ -442,27 +445,46 @@ type ResumedSession struct {
 
 type SlashCommandInfo = serverapi.SlashCommand
 
-// appendHistory adds text unless it duplicates the last entry (bash ignoredups).
-func appendHistory(hist []string, text string) []string {
-	if n := len(hist); n > 0 && hist[n-1] == text {
-		return hist
-	}
-	return append(hist, text)
+// InputEntry is input text with the saved pastes its placeholders send, as ↑ history and shared drafts hold it.
+type InputEntry struct {
+	Text   string
+	Pastes []serverapi.PasteRef
 }
 
-// seedFromConversation appends a resumed conversation's typed user prompts,
-// skipping recorded command/shell blocks and any already in hist.
-func seedFromConversation(hist []string, items []HistoryItem) []string {
-	seen := make(map[string]bool, len(hist))
-	for _, h := range hist {
-		seen[h] = true
+// appendHistory adds e unless it duplicates the last entry (bash ignoredups).
+func appendHistory(hist []InputEntry, e InputEntry) []InputEntry {
+	if n := len(hist); n > 0 && hist[n-1].Text == e.Text && slices.Equal(hist[n-1].Pastes, e.Pastes) {
+		return hist
+	}
+	return append(hist, e)
+}
+
+// seedFromConversation appends a resumed conversation's typed user prompts, their pastes
+// tagged with session, skipping recorded command/shell blocks. A prompt already in hist
+// takes the resumed session's pastes rather than showing twice.
+func seedFromConversation(hist []InputEntry, items []HistoryItem, session string) []InputEntry {
+	at := make(map[string]int, len(hist))
+	for i, h := range hist {
+		at[h.Text] = i
 	}
 	for _, it := range items {
-		if it.Kind != "user" || isRecordedBlock(it.Text) || seen[it.Text] {
+		if it.Kind != "user" || isRecordedBlock(it.Text) {
 			continue
 		}
-		seen[it.Text] = true
-		hist = append(hist, it.Text)
+		var pastes []serverapi.PasteRef
+		for _, p := range it.Pastes {
+			if p.Id > 0 {
+				pastes = append(pastes, serverapi.PasteRef{Placeholder: p.Placeholder, Id: p.Id, Session: session})
+			}
+		}
+		i, seen := at[it.Text]
+		switch {
+		case !seen:
+			at[it.Text] = len(hist)
+			hist = append(hist, InputEntry{Text: it.Text, Pastes: pastes})
+		case len(pastes) > 0:
+			hist[i].Pastes = pastes
+		}
 	}
 	return hist
 }
@@ -495,9 +517,9 @@ func (p promptSpec) value(ctx context.Context) string {
 	return p.text
 }
 
-func runAgentTurn(agent AgentRunner, ctx context.Context, prompt promptSpec, images []ImageAttachment, session string) tea.Cmd {
+func runAgentTurn(agent AgentRunner, ctx context.Context, prompt promptSpec, pastes []serverapi.PasteRef, images []ImageAttachment, session string) tea.Cmd {
 	return func() tea.Msg {
-		events := agent.RunTurnStreaming(ctx, prompt.value(ctx), images...)
+		events := agent.RunTurnStreaming(ctx, prompt.value(ctx), pastes, images...)
 		return agentStartedMsg{events: events, session: session}
 	}
 }

@@ -243,7 +243,7 @@ func (p *eventPump) dispatch(ev serverapi.StreamEvent) {
 			// Another window's composer, live; this window's own echo is
 			// suppressed by the client id it stamped on the way up.
 			if ev.Client != r.clientId {
-				r.sendUI(tui.PeerDraftMsg{Text: ev.Content})
+				r.sendUI(tui.PeerDraftMsg{Text: ev.Content, Pastes: ev.PasteRefs})
 			}
 		case serverapi.EventShellProgress:
 			if ev.ShellProgress != nil {

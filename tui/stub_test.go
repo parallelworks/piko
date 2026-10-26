@@ -153,6 +153,7 @@ type stubAgent struct {
 	recapOff        bool                   // RecapEnabled returns its opposite, so the zero value is on
 	username        string                 // returned by Username/FetchUsername
 	turnPrompts     []string               // captures RunTurnStreaming prompts
+	turnPastes      [][]serverapi.PasteRef // captures RunTurnStreaming pastes
 	turnCtxs        []context.Context      // captures RunTurnStreaming contexts
 	subModel        string
 	stopped         []string // captures StopSubagent calls
@@ -231,8 +232,9 @@ func (s *stubAgent) DetachShellCommand(context.Context) (bool, error) {
 	return s.shellDetaches, nil
 }
 
-func (s *stubAgent) RunTurnStreaming(ctx context.Context, prompt string, _ ...ImageAttachment) <-chan any {
+func (s *stubAgent) RunTurnStreaming(ctx context.Context, prompt string, pastes []serverapi.PasteRef, _ ...ImageAttachment) <-chan any {
 	s.turnPrompts = append(s.turnPrompts, prompt)
+	s.turnPastes = append(s.turnPastes, pastes)
 	s.turnCtxs = append(s.turnCtxs, ctx)
 	ch := make(chan any)
 	close(ch)
@@ -253,7 +255,7 @@ func (s *stubAgent) SaveTextAttachment(text string) (TextAttachment, error) {
 	id := len(s.savedTexts)
 	return TextAttachment{
 		Id: id, Placeholder: serverapi.PastePlaceholder(id, text), Path: fmt.Sprintf("/tmp/stub/paste-%d.txt", id),
-		Lines: serverapi.PasteLines(text), Bytes: len(text),
+		Session: "stub", Lines: serverapi.PasteLines(text), Bytes: len(text),
 	}, nil
 }
 func (s *stubAgent) Model() string {
@@ -422,7 +424,7 @@ func (s *stubAgent) ResumeSession(_ context.Context, id string, moveHere bool) (
 	return ResumedSession{Workspace: s.resumeWorkspace, StartFeed: func() {}}, s.resumeErr
 }
 func (s *stubAgent) CanResumeSession(string) error { return s.canResumeErr }
-func (s *stubAgent) QueueMessage(text string) error {
+func (s *stubAgent) QueueMessage(text string, _ []serverapi.PasteRef) error {
 	s.handedOff = append(s.handedOff, text)
 	return nil
 }
@@ -458,8 +460,15 @@ func (s *stubAgent) ConversationHistory() []HistoryItem {
 	}
 	return []HistoryItem{{Kind: "user", Text: "prior question"}}
 }
-func (s *stubAgent) LoadInputHistory() []string  { return s.history }
-func (s *stubAgent) AppendInputHistory(t string) { s.appended = append(s.appended, t) }
+func (s *stubAgent) LoadInputHistory() []InputEntry {
+	var out []InputEntry
+	for _, t := range s.history {
+		out = append(out, InputEntry{Text: t})
+	}
+	return out
+}
+func (s *stubAgent) AppendInputHistory(e InputEntry) { s.appended = append(s.appended, e.Text) }
+func (s *stubAgent) SessionId() string               { return "" }
 func (s *stubAgent) SearchFiles(query string) []string {
 	var out []string
 	for _, f := range s.files {
@@ -519,13 +528,13 @@ func (s *stubAgent) SetAutoCompactWindow(int64)           {}
 func (s *stubAgent) StopSubagent(id string)               { s.stopped = append(s.stopped, id) }
 func (s *stubAgent) StopAllSubagents()                    { s.stopAllCount++ }
 func (s *stubAgent) ClearSubagents(context.Context)       { s.clearedCount++ }
-func (s *stubAgent) DirectSubagent(_ context.Context, id, text string) (string, bool, error) {
+func (s *stubAgent) DirectSubagent(_ context.Context, id, text string, _ []serverapi.PasteRef) (string, bool, error) {
 	s.directed = append(s.directed, id+"|"+text)
 	return text, s.directDelivered, nil
 }
 
 // Steer names each message by its text, so tests take back and match it by what was typed.
-func (s *stubAgent) Steer(_ context.Context, text string) (string, bool, error) {
+func (s *stubAgent) Steer(_ context.Context, text string, _ []serverapi.PasteRef) (string, bool, error) {
 	s.steered = append(s.steered, text)
 	return text, s.steerDelivered, s.steerErr
 }

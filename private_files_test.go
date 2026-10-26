@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/paths"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,7 +99,7 @@ func TestSubagentTranscriptIsPrivate(t *testing.T) {
 func TestInputHistoryIsPrivate(t *testing.T) {
 	setTestHome(t)
 	ws := t.TempDir()
-	require.NoError(t, AppendInputHistory(ws, "first prompt"))
+	require.NoError(t, AppendInputHistory(ws, tui.InputEntry{Text: "first prompt"}))
 
 	path, err := historyFilePath(ws)
 	require.NoError(t, err)
@@ -109,7 +110,7 @@ func TestInputHistoryIsPrivate(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o700), dirInfo.Mode().Perm())
 
-	require.NoError(t, AppendInputHistory(ws, "second prompt"))
+	require.NoError(t, AppendInputHistory(ws, tui.InputEntry{Text: "second prompt"}))
 	info, err = os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
@@ -124,7 +125,7 @@ func TestInputHistoryTightensWorldReadableFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("\"old prompt\"\n"), 0o644))
 	require.NoError(t, os.Chmod(path, 0o644))
 
-	require.NoError(t, AppendInputHistory(ws, "new prompt"))
+	require.NoError(t, AppendInputHistory(ws, tui.InputEntry{Text: "new prompt"}))
 
 	info, err := os.Stat(path)
 	require.NoError(t, err)
@@ -142,12 +143,12 @@ func TestRewriteHistoryStaysPrivateOverStaleTmpFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(path+".tmp", nil, 0o644))
 	require.NoError(t, os.Chmod(path+".tmp", 0o644))
 
-	require.NoError(t, rewriteHistory(path, []string{"kept prompt"}))
+	require.NoError(t, rewriteHistory(path, []tui.InputEntry{{Text: "kept prompt"}}))
 
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	assert.Equal(t, []string{"kept prompt"}, LoadInputHistory(ws))
+	assert.Equal(t, []tui.InputEntry{{Text: "kept prompt"}}, LoadInputHistory(ws))
 }
 
 func TestSessionTranscriptAppendPersistsWithoutRechmod(t *testing.T) {

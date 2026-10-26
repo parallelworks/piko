@@ -3,10 +3,12 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 func numberedLines(n int) string {
@@ -75,6 +77,9 @@ func TestCollapsedPasteIsSavedAndSentAsItsPlaceholder(t *testing.T) {
 		submit(t, m)
 		if len(stub.turnPrompts) != 1 || stub.turnPrompts[0] != placeholder+" summarize this" {
 			t.Fatalf("prompts = %q, want the placeholder only", stub.turnPrompts)
+		}
+		if want := []serverapi.PasteRef{{Placeholder: placeholder, Id: 1, Session: "stub"}}; !reflect.DeepEqual(stub.turnPastes[0], want) {
+			t.Fatalf("pastes sent = %v, want %v", stub.turnPastes[0], want)
 		}
 	}
 }
@@ -175,8 +180,8 @@ func TestSendRejectedBeforeReplyRestoresPaste(t *testing.T) {
 		t.Fatalf("textarea after failed send = %q, want the message back", got)
 	}
 	m = submit(t, m)
-	if len(stub.turnPrompts) != 2 || stub.turnPrompts[1] != stub.turnPrompts[0] {
-		t.Fatalf("the resend lost the paste: %q", stub.turnPrompts[len(stub.turnPrompts)-1][:40])
+	if len(stub.turnPrompts) != 2 || stub.turnPrompts[1] != stub.turnPrompts[0] || len(stub.turnPastes[1]) != 1 || !reflect.DeepEqual(stub.turnPastes[1], stub.turnPastes[0]) {
+		t.Fatalf("the resend lost the paste: %q with %v", stub.turnPrompts[len(stub.turnPrompts)-1][:40], stub.turnPastes)
 	}
 }
 
@@ -191,6 +196,115 @@ func TestErrorAfterReplyDoesNotRestore(t *testing.T) {
 	m = u.(FSModel)
 	if got := m.composer.textarea.Value(); got != "" {
 		t.Fatalf("textarea = %q, want empty after a turn that already replied", got)
+	}
+}
+
+// ↑ sends the paste a prompt was written with, even where its label already names another paste.
+func TestRecalledPasteSendsItsOwnPaste(t *testing.T) {
+	m, stub := pasteModel(t)
+	m = paste(t, m, numberedLines(40))
+	earlier := serverapi.PasteRef{Placeholder: "[Pasted text #1 +40 lines]", Id: 1, Session: "earlier"}
+	m.composer.inputHistory = []InputEntry{{Text: earlier.Placeholder + " again", Pastes: []serverapi.PasteRef{earlier}}}
+	m.composer.historyIdx = 1
+
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyUp})
+	if got := m.composer.textarea.Value(); got != "[Pasted text #2 +40 lines] again" {
+		t.Fatalf("recalled input = %q, want it renumbered past the pasted #1", got)
+	}
+	submit(t, m)
+	if want := []serverapi.PasteRef{{Placeholder: "[Pasted text #2 +40 lines]", Id: 1, Session: "earlier"}}; !reflect.DeepEqual(stub.turnPastes[0], want) {
+		t.Fatalf("pastes sent = %v, want %v", stub.turnPastes[0], want)
+	}
+}
+
+// A recalled or shared entry sends only its own pastes, and recalling it again shows it the same way.
+func TestBindEntryNeverLetsALabelNameTwoPastes(t *testing.T) {
+	own := serverapi.PasteRef{Placeholder: "[Pasted text #1 +40 lines]", Id: 1, Session: "now"}
+	short := "[Pasted text #1 +9 lines]"
+	cases := []struct {
+		name  string
+		entry InputEntry
+		shown string
+		sends []serverapi.PasteRef
+	}{
+		{"its label is free", InputEntry{Text: short + " fix", Pastes: []serverapi.PasteRef{{Placeholder: short, Id: 3, Session: "earlier"}}},
+			short + " fix", []serverapi.PasteRef{{Placeholder: short, Id: 3, Session: "earlier"}}},
+		{"its label names another paste", InputEntry{Text: own.Placeholder + " again", Pastes: []serverapi.PasteRef{{Placeholder: own.Placeholder, Id: 1, Session: "earlier"}}},
+			"[Pasted text #2 +40 lines] again", []serverapi.PasteRef{{Placeholder: "[Pasted text #2 +40 lines]", Id: 1, Session: "earlier"}}},
+		{"it names no paste for a label in use", InputEntry{Text: own.Placeholder + " typed"}, "[Pasted text #2 +40 lines] typed", nil},
+		{"its paste is untagged", InputEntry{Text: short + " old", Pastes: []serverapi.PasteRef{{Placeholder: short, Id: 1}}}, short + " old", nil},
+	}
+	for _, tc := range cases {
+		c := composer{pastes: map[string]serverapi.PasteRef{own.Placeholder: own}}
+		shown := c.bindEntry(tc.entry)
+		if shown != tc.shown || !reflect.DeepEqual(c.pasteRefs(shown), tc.sends) {
+			t.Errorf("%s: shown %q sending %v, want %q sending %v", tc.name, shown, c.pasteRefs(shown), tc.shown, tc.sends)
+		}
+		if again := c.bindEntry(tc.entry); again != shown {
+			t.Errorf("%s: recalled again as %q, want %q", tc.name, again, shown)
+		}
+		if got := c.pasteRefs(own.Placeholder); !reflect.DeepEqual(got, []serverapi.PasteRef{own}) {
+			t.Errorf("%s: this window's own paste now sends %v", tc.name, got)
+		}
+	}
+}
+
+// A new paste whose label the input already shows as text takes a new number, so the text stays text.
+func TestPasteRenumberedPastALabelShownAsText(t *testing.T) {
+	m, stub := pasteModel(t)
+	m.composer.setValue("[Pasted text #1 +40 lines] typed ")
+	m = paste(t, m, numberedLines(40))
+	if got := m.composer.textarea.Value(); got != "[Pasted text #1 +40 lines] typed [Pasted text #2 +40 lines] " {
+		t.Fatalf("input = %q, want the new paste as #2", got)
+	}
+	submit(t, m)
+	if want := []serverapi.PasteRef{{Placeholder: "[Pasted text #2 +40 lines]", Id: 1, Session: "stub"}}; !reflect.DeepEqual(stub.turnPastes[0], want) {
+		t.Fatalf("pastes sent = %v, want %v", stub.turnPastes[0], want)
+	}
+}
+
+// A shared draft sends the pastes it was written with, and this window shares only pastes it has bound.
+func TestSharedDraftCarriesItsPastes(t *testing.T) {
+	stub := &stubAgent{mode: "accept-edits"}
+	var mirrored []InputEntry
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub, OnDraft: func(e InputEntry) { mirrored = append(mirrored, e) }}), 80, 24)
+	ref := serverapi.PasteRef{Placeholder: "[Pasted text #4 +40 lines]", Id: 4, Session: "peer"}
+
+	u, _ := m.Update(PeerDraftMsg{Text: ref.Placeholder + " explain", Pastes: []serverapi.PasteRef{ref}})
+	m = submit(t, u.(FSModel))
+	if !reflect.DeepEqual(stub.turnPastes[0], []serverapi.PasteRef{ref}) {
+		t.Fatalf("pastes sent = %v, want the peer's %v", stub.turnPastes[0], ref)
+	}
+
+	mirrored = nil
+	fsKey(t, m, tea.KeyPressMsg{Code: 'x', Text: "[Pasted text #9 +2 lines] typed"})
+	if len(mirrored) != 1 || mirrored[0].Pastes != nil {
+		t.Fatalf("mirrored %v, want the typed placeholder shared as text", mirrored)
+	}
+}
+
+// A clear keeps only the pastes its queue still sends, so the next session's pastes show as the daemon numbers them.
+func TestResetPastesKeepsOnlyPastesStillShown(t *testing.T) {
+	kept := serverapi.PasteRef{Placeholder: "[Pasted text #2 +40 lines]", Id: 2, Session: "old"}
+	c := composer{pastes: map[string]serverapi.PasteRef{
+		"[Pasted text #1 +40 lines]": {Placeholder: "[Pasted text #1 +40 lines]", Id: 1, Session: "old"},
+		kept.Placeholder:             kept,
+	}}
+	c.resetPastes(kept.Placeholder + " queued")
+	if !reflect.DeepEqual(c.pastes, map[string]serverapi.PasteRef{kept.Placeholder: kept}) {
+		t.Fatalf("bindings after a reset = %v, want only the queued paste", c.pastes)
+	}
+}
+
+// A resumed prompt keeps its pastes' session, and one already loaded takes them instead of showing twice.
+func TestSeedFromConversationTagsPastesWithTheirSession(t *testing.T) {
+	placeholder := "[Pasted text #2 +9 lines]"
+	items := []HistoryItem{{Kind: "user", Text: placeholder + " fix", Pastes: []PasteView{{Placeholder: placeholder, Id: 2, Lines: 9}}}}
+	want := []InputEntry{{Text: placeholder + " fix", Pastes: []serverapi.PasteRef{{Placeholder: placeholder, Id: 2, Session: "resumed"}}}}
+	for _, loaded := range [][]InputEntry{nil, {{Text: placeholder + " fix"}}} {
+		if got := seedFromConversation(loaded, items, "resumed"); !reflect.DeepEqual(got, want) {
+			t.Errorf("seeded %v onto %v, want %v", got, loaded, want)
+		}
 	}
 }
 

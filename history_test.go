@@ -3,9 +3,21 @@ package code
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 )
+
+func inputTexts(entries []tui.InputEntry) []string {
+	var out []string
+	for _, e := range entries {
+		out = append(out, e.Text)
+	}
+	return out
+}
 
 func TestInputHistoryRoundTrip(t *testing.T) {
 	setTestHome(t)
@@ -17,12 +29,12 @@ func TestInputHistoryRoundTrip(t *testing.T) {
 
 	want := []string{"first", "second", "a\nmultiline"}
 	for _, p := range want {
-		if err := AppendInputHistory(ws, p); err != nil {
+		if err := AppendInputHistory(ws, tui.InputEntry{Text: p}); err != nil {
 			t.Fatalf("append %q: %v", p, err)
 		}
 	}
 
-	got := LoadInputHistory(ws)
+	got := inputTexts(LoadInputHistory(ws))
 	if len(got) != len(want) {
 		t.Fatalf("history = %v, want %v", got, want)
 	}
@@ -35,17 +47,17 @@ func TestInputHistoryRoundTrip(t *testing.T) {
 
 func TestInputHistoryPerWorkspaceIsolation(t *testing.T) {
 	setTestHome(t)
-	if err := AppendInputHistory("/ws/a", "alpha"); err != nil {
+	if err := AppendInputHistory("/ws/a", tui.InputEntry{Text: "alpha"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := AppendInputHistory("/ws/b", "beta"); err != nil {
+	if err := AppendInputHistory("/ws/b", tui.InputEntry{Text: "beta"}); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := LoadInputHistory("/ws/a"); len(got) != 1 || got[0] != "alpha" {
+	if got := inputTexts(LoadInputHistory("/ws/a")); len(got) != 1 || got[0] != "alpha" {
 		t.Errorf("/ws/a history = %v, want [alpha]", got)
 	}
-	if got := LoadInputHistory("/ws/b"); len(got) != 1 || got[0] != "beta" {
+	if got := inputTexts(LoadInputHistory("/ws/b")); len(got) != 1 || got[0] != "beta" {
 		t.Errorf("/ws/b history = %v, want [beta]", got)
 	}
 }
@@ -54,12 +66,12 @@ func TestInputHistoryLoadCap(t *testing.T) {
 	setTestHome(t)
 	ws := "/capped"
 	for i := range maxInputHistory + 50 {
-		if err := AppendInputHistory(ws, fmt.Sprintf("p%d", i)); err != nil {
+		if err := AppendInputHistory(ws, tui.InputEntry{Text: fmt.Sprintf("p%d", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	got := LoadInputHistory(ws)
+	got := inputTexts(LoadInputHistory(ws))
 	if len(got) != maxInputHistory {
 		t.Fatalf("loaded %d entries, want cap %d", len(got), maxInputHistory)
 	}
@@ -75,7 +87,7 @@ func TestInputHistoryCompactsOversizedFile(t *testing.T) {
 	setTestHome(t)
 	ws := "/compact"
 	for i := range 2*maxInputHistory + 10 {
-		if err := AppendInputHistory(ws, fmt.Sprintf("p%d", i)); err != nil {
+		if err := AppendInputHistory(ws, tui.InputEntry{Text: fmt.Sprintf("p%d", i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -95,5 +107,33 @@ func TestInputHistoryCompactsOversizedFile(t *testing.T) {
 	}
 	if lines := len(strings.Split(strings.TrimSpace(string(data)), "\n")); lines > maxInputHistory {
 		t.Errorf("file not compacted: %d lines on disk, want <= %d", lines, maxInputHistory)
+	}
+}
+
+// An entry naming no paste stays a bare string older builds read; one naming pastes round-trips them.
+func TestInputHistoryKeepsPastes(t *testing.T) {
+	setTestHome(t)
+	ws := "/pastes"
+	plain := tui.InputEntry{Text: "plain"}
+	pasted := tui.InputEntry{Text: "[Pasted text #1 +2 lines] fix", Pastes: []serverapi.PasteRef{{Placeholder: "[Pasted text #1 +2 lines]", Id: 1, Session: "s1"}}}
+	for _, e := range []tui.InputEntry{plain, pasted} {
+		if err := AppendInputHistory(ws, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := LoadInputHistory(ws); !reflect.DeepEqual(got, []tui.InputEntry{plain, pasted}) {
+		t.Fatalf("history = %v", got)
+	}
+	path, err := historyFilePath(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first, _, _ := strings.Cut(string(data), "\n"); first != `"plain"` {
+		t.Errorf("plain entry on disk = %s, want a bare string", first)
 	}
 }

@@ -217,9 +217,13 @@ type StateRefreshMsg struct{}
 // CommandsChangedMsg tells the palette to reload the session's commands from the runner.
 type CommandsChangedMsg struct{}
 
-// PeerDraftMsg mirrors another window's composer as it types; empty Text
-// clears the mirror (the peer submitted or erased the draft).
-type PeerDraftMsg struct{ Text string }
+// PeerDraftMsg mirrors another window's composer as it types, with the pastes
+// its placeholders send; empty Text clears the mirror (the peer submitted or
+// erased the draft).
+type PeerDraftMsg struct {
+	Text   string
+	Pastes []serverapi.PasteRef
+}
 
 // AmbientNoticeMsg is an out-of-band transcript notice from the session's
 // daemon (hook startup notes, connection warnings) that belongs to no turn.

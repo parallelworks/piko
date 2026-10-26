@@ -205,7 +205,7 @@ func TestMentionRunsFollowUpTurnOnIdleChild(t *testing.T) {
 	if m.composer.textarea.Value() != "" {
 		t.Errorf("composer still holds %q", m.composer.textarea.Value())
 	}
-	if n := len(m.composer.inputHistory); n == 0 || m.composer.inputHistory[n-1] != "@task-1 take another look at auth.go" {
+	if n := len(m.composer.inputHistory); n == 0 || m.composer.inputHistory[n-1].Text != "@task-1 take another look at auth.go" {
 		t.Errorf("input history = %v, want the mention recorded", m.composer.inputHistory)
 	}
 	m.switchSession(1)

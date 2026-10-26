@@ -19,7 +19,7 @@ type childRunner struct {
 
 var _ tui.AgentRunner = (*childRunner)(nil)
 
-func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, _ ...tui.ImageAttachment) <-chan any {
+func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, pastes []serverapi.PasteRef, _ ...tui.ImageAttachment) <-chan any {
 	r := c.root
 	ch := make(chan any, 256)
 	r.mu.Lock()
@@ -27,7 +27,7 @@ func (c *childRunner) RunTurnStreaming(ctx context.Context, prompt string, _ ...
 	r.mu.Unlock()
 	pump.beginSubmit()
 	session := r.currentSession()
-	resp, err := r.conn.subagentMessage(ctx, session, c.subId, prompt, r.pasteRefs(prompt))
+	resp, err := r.conn.subagentMessage(ctx, session, c.subId, prompt, r.wirePastes(pastes))
 	if err != nil {
 		pump.abortSubmit()
 		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error(), Id: c.subId}}
@@ -179,8 +179,10 @@ func (c *childRunner) ResumeSession(ctx context.Context, id string, moveHere boo
 	return c.root.ResumeSession(ctx, id, moveHere)
 }
 func (c *childRunner) CanResumeSession(id string) error { return c.root.CanResumeSession(id) }
-func (c *childRunner) QueueMessage(text string) error   { return c.root.QueueMessage(text) }
-func (c *childRunner) SessionLabel() string             { return c.root.SessionLabel() }
+func (c *childRunner) QueueMessage(text string, pastes []serverapi.PasteRef) error {
+	return c.root.QueueMessage(text, pastes)
+}
+func (c *childRunner) SessionLabel() string { return c.root.SessionLabel() }
 func (c *childRunner) ForkSession(prompt string) (tui.ForkResult, error) {
 	return c.root.ForkSession(prompt)
 }
@@ -206,13 +208,14 @@ func (c *childRunner) NewSession(workspace string, worktree bool) (tui.SessionIn
 func (c *childRunner) WatchSessions() (<-chan tui.SessionsChange, func(), error) {
 	return c.root.WatchSessions()
 }
-func (c *childRunner) AgentsKeymap() map[string][]string { return c.root.AgentsKeymap() }
-func (c *childRunner) AgentsGrouping() string            { return c.root.AgentsGrouping() }
-func (c *childRunner) SetAgentsGrouping(grouping string) { c.root.SetAgentsGrouping(grouping) }
-func (c *childRunner) SearchFiles(query string) []string { return c.root.SearchFiles(query) }
-func (c *childRunner) LoadInputHistory() []string        { return c.root.LoadInputHistory() }
-func (c *childRunner) AppendInputHistory(text string)    { c.root.AppendInputHistory(text) }
-func (c *childRunner) HookStatus() serverapi.HooksStatus { return c.root.HookStatus() }
+func (c *childRunner) AgentsKeymap() map[string][]string   { return c.root.AgentsKeymap() }
+func (c *childRunner) AgentsGrouping() string              { return c.root.AgentsGrouping() }
+func (c *childRunner) SetAgentsGrouping(grouping string)   { c.root.SetAgentsGrouping(grouping) }
+func (c *childRunner) SearchFiles(query string) []string   { return c.root.SearchFiles(query) }
+func (c *childRunner) LoadInputHistory() []tui.InputEntry  { return c.root.LoadInputHistory() }
+func (c *childRunner) AppendInputHistory(e tui.InputEntry) { c.root.AppendInputHistory(e) }
+func (c *childRunner) SessionId() string                   { return c.root.SessionId() }
+func (c *childRunner) HookStatus() serverapi.HooksStatus   { return c.root.HookStatus() }
 
 // A child's commands move into the main session's background shells, so its window manages those.
 func (c *childRunner) Shells(ctx context.Context) ([]serverapi.Shell, error) {
@@ -258,12 +261,12 @@ func (c *childRunner) SessionRetentionDays() int          { return c.root.Sessio
 func (c *childRunner) SetSessionRetentionDays(n int)      { c.root.SetSessionRetentionDays(n) }
 func (c *childRunner) AutoCompactWindow() int64           { return c.root.AutoCompactWindow() }
 func (c *childRunner) SetAutoCompactWindow(n int64)       { c.root.SetAutoCompactWindow(n) }
-func (c *childRunner) DirectSubagent(ctx context.Context, id, text string) (string, bool, error) {
-	return c.root.DirectSubagent(ctx, id, text)
+func (c *childRunner) DirectSubagent(ctx context.Context, id, text string, pastes []serverapi.PasteRef) (string, bool, error) {
+	return c.root.DirectSubagent(ctx, id, text, pastes)
 }
 
-func (c *childRunner) Steer(ctx context.Context, text string) (string, bool, error) {
-	return c.root.DirectSubagent(ctx, c.subId, text)
+func (c *childRunner) Steer(ctx context.Context, text string, pastes []serverapi.PasteRef) (string, bool, error) {
+	return c.root.DirectSubagent(ctx, c.subId, text, pastes)
 }
 
 func (c *childRunner) WithdrawSteers(ctx context.Context, noteIDs []string) ([]string, error) {

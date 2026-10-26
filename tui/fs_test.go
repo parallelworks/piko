@@ -3657,7 +3657,7 @@ func TestSeedFromConversationSkipsRecordedBlocks(t *testing.T) {
 		{Kind: "assistant", Text: "an answer"},
 		{Kind: "user", Text: "another prompt"},
 	}
-	got := seedFromConversation(nil, items)
+	got := historyTexts(seedFromConversation(nil, items, ""))
 	want := []string{"real prompt", "another prompt"}
 	if len(got) != len(want) {
 		t.Fatalf("seedFromConversation = %v, want %v", got, want)
@@ -3684,13 +3684,13 @@ func TestFSResumeSkipsRecordedBlocksFromHistory(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, ResumeHistory: true})
 	m = sizedFS(t, m, 80, 24)
 
-	for _, h := range m.composer.inputHistory {
+	for _, h := range historyTexts(m.composer.inputHistory) {
 		if strings.HasPrefix(h, "<command-input>") || strings.HasPrefix(h, "<shell-input>") {
 			t.Errorf("recorded block leaked into recall history: %q (all: %v)", h, m.composer.inputHistory)
 		}
 	}
 	found := false
-	for _, h := range m.composer.inputHistory {
+	for _, h := range historyTexts(m.composer.inputHistory) {
 		if h == "real prompt" {
 			found = true
 		}
@@ -4872,7 +4872,7 @@ func TestResumeShowsTheResumedSessionsProject(t *testing.T) {
 	if place := ansi.Strip(m.footerPlace()); !strings.Contains(place, "/elsewhere") {
 		t.Errorf("the status line reads %q, want the resumed project's path", place)
 	}
-	if !slices.Contains(m.composer.inputHistory, "deploy elsewhere") || slices.Contains(m.composer.inputHistory, "deploy here") {
+	if texts := historyTexts(m.composer.inputHistory); !slices.Contains(texts, "deploy elsewhere") || slices.Contains(texts, "deploy here") {
 		t.Errorf("input history = %v, want the resumed project's", m.composer.inputHistory)
 	}
 	if !m.reduceMotion || !m.mouseClicks {
@@ -7262,7 +7262,7 @@ func TestStreamingFinalRenderSurvivesFinalize(t *testing.T) {
 func TestSharedComposerAcrossWindows(t *testing.T) {
 	agent := &stubAgent{mode: "accept-edits"}
 	var mirrored []string
-	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, OnDraft: func(s string) { mirrored = append(mirrored, s) }})
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, OnDraft: func(e InputEntry) { mirrored = append(mirrored, e.Text) }})
 	m = sizedFS(t, m, 80, 24)
 	mirrored = nil
 
@@ -7840,4 +7840,12 @@ func TestFSInputClickMovesCaretOnWrappedRow(t *testing.T) {
 	if got := m.composer.textarea.Column(); got != 6 {
 		t.Errorf("caret column = %d, want 6", got)
 	}
+}
+
+func historyTexts(hist []InputEntry) []string {
+	out := make([]string, len(hist))
+	for i, e := range hist {
+		out[i] = e.Text
+	}
+	return out
 }

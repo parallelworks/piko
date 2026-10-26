@@ -2,7 +2,9 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -117,9 +119,89 @@ func (c *composer) cursorOffset() int {
 	return offset + len(string(runes[:min(c.textarea.Column(), len(runes))]))
 }
 
-func (c *composer) resetPastes() {
+// resetPastes drops pending uploads and every binding no text in keep shows.
+func (c *composer) resetPastes(keep ...string) {
 	c.uploads = nil
 	c.pasteSendWaiting = false
+	maps.DeleteFunc(c.pastes, func(label string, _ serverapi.PasteRef) bool {
+		return !slices.ContainsFunc(keep, func(text string) bool { return strings.Contains(text, label) })
+	})
+}
+
+// pasteRefs names the pastes text's placeholders are bound to here; any other placeholder goes as text.
+func (c *composer) pasteRefs(text string) []serverapi.PasteRef {
+	var refs []serverapi.PasteRef
+	for _, label := range serverapi.PastePlaceholderRe.FindAllString(text, -1) {
+		if ref, ok := c.pastes[label]; ok && !slices.Contains(refs, ref) {
+			refs = append(refs, ref)
+		}
+	}
+	return refs
+}
+
+// bindEntry binds a recalled or shared entry's pastes and returns its text as
+// this window labels them. A placeholder whose label already names another
+// paste here is renumbered, so it neither sends that paste nor loses its own.
+func (c *composer) bindEntry(e InputEntry) string {
+	next := c.pasteNumbersAbove(e.Text)
+	labels := map[string]string{}
+	for _, label := range serverapi.PastePlaceholderRe.FindAllString(e.Text, -1) {
+		if _, done := labels[label]; done {
+			continue
+		}
+		// An untagged ref is from a daemon that predates sessions on pastes, so it could name any session's paste.
+		i := slices.IndexFunc(e.Pastes, func(p serverapi.PasteRef) bool { return p.Placeholder == label && p.Id > 0 && p.Session != "" })
+		_, taken := c.pastes[label]
+		switch {
+		case i >= 0:
+			labels[label] = c.bindPaste(e.Pastes[i], "", next)
+		case taken:
+			labels[label] = renumberPaste(label, next())
+		default:
+			labels[label] = label
+		}
+	}
+	return serverapi.PastePlaceholderRe.ReplaceAllStringFunc(e.Text, func(label string) string { return labels[label] })
+}
+
+// bindPaste returns the label ref shows here: the one it already has, its
+// own, or a new number when its own names another paste or shows in text.
+func (c *composer) bindPaste(ref serverapi.PasteRef, text string, next func() int) string {
+	if ref.Session != "" {
+		for label, bound := range c.pastes {
+			if bound.Session == ref.Session && bound.Id == ref.Id {
+				return label
+			}
+		}
+	}
+	label := ref.Placeholder
+	if _, taken := c.pastes[label]; taken || strings.Contains(text, label) {
+		label = renumberPaste(label, next())
+	}
+	if c.pastes == nil {
+		c.pastes = map[string]serverapi.PasteRef{}
+	}
+	ref.Placeholder = label
+	c.pastes[label] = ref
+	return label
+}
+
+// pasteNumbersAbove counts up from the highest number a bound label or text shows.
+func (c *composer) pasteNumbersAbove(text string) func() int {
+	n := 0
+	for _, label := range append(slices.Collect(maps.Keys(c.pastes)), serverapi.PastePlaceholderRe.FindAllString(text, -1)...) {
+		v, _ := strconv.Atoi(serverapi.PastePlaceholderRe.FindStringSubmatch(label)[1])
+		n = max(n, v)
+	}
+	return func() int {
+		n++
+		return n
+	}
+}
+
+func renumberPaste(label string, n int) string {
+	loc := serverapi.PastePlaceholderRe.FindStringSubmatchIndex(label)
+	return label[:loc[2]] + strconv.Itoa(n) + label[loc[3]:]
 }
 
 func (m FSModel) pasteText(content string) (tea.Model, tea.Cmd) {
@@ -149,6 +231,11 @@ func (m FSModel) pasteSaved(msg pasteSavedMsg) (tea.Model, tea.Cmd) {
 		m.rebuild()
 		return m, nil
 	}
+	input := m.composer.value()
+	if m.composer.browsingHistory() {
+		input = m.composer.historyDraft
+	}
+	placeholder = m.composer.bindPaste(serverapi.PasteRef{Placeholder: placeholder, Id: msg.saved.Id, Session: msg.saved.Session}, input, m.composer.pasteNumbersAbove(input))
 	m.composer.replaceInInput(msg.standIn, placeholder)
 	if _, waiting := m.composer.uploadingPaste(m.composer.textarea.Value()); m.composer.pasteSendWaiting && !waiting {
 		m.composer.pasteSendWaiting = false

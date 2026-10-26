@@ -508,7 +508,7 @@ func TestExitHintLeavesNothingToResumeUnsaid(t *testing.T) {
 func TestExitHintResumesAnIdleSession(t *testing.T) {
 	rig := newClientTestRig(t)
 	id := rig.newSession(t)
-	drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), "hello"))
+	drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), "hello", nil))
 	conn := newDaemonConn(rig.dial)
 	testwait.Within(t, 5*time.Second, "the turn settles", func() bool {
 		d, err := conn.sessionDetail(t.Context(), id)
@@ -525,7 +525,7 @@ func TestExitHintResumesAnIdleSession(t *testing.T) {
 func TestExitHintNamesTheCommandLeftRunning(t *testing.T) {
 	rig := newClientTestRig(t)
 	id := rig.newSession(t)
-	drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), "hello"))
+	drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), "hello", nil))
 	conn := newDaemonConn(rig.dial)
 	testwait.Within(t, 5*time.Second, "the turn settles", func() bool {
 		d, err := conn.sessionDetail(t.Context(), id)
@@ -564,7 +564,7 @@ func TestExitHintSaysRunningWorkContinues(t *testing.T) {
 func TestAwaitTurnEndWaitsForTheStoppedTurn(t *testing.T) {
 	rig := newClientTestRig(t)
 	id := rig.newSession(t)
-	drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), "hello"))
+	drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), "hello", nil))
 	conn := newDaemonConn(rig.dial)
 	testwait.Within(t, 5*time.Second, "the turn settles", func() bool {
 		d, err := conn.sessionDetail(t.Context(), id)

@@ -101,9 +101,9 @@ type FSModel struct {
 
 	// Every window shares the composer's text: onDraft sends local edits, lastDraft is the last
 	// sent, and peerDraft holds a peer's text until the composer can take it (peerDraftPending).
-	onDraft          func(string)
+	onDraft          func(InputEntry)
 	lastDraft        string
-	peerDraft        string
+	peerDraft        InputEntry
 	peerDraftPending bool
 
 	// initialPrompt (--agent initialPrompt) is the first turn, queued if startup lands in a picker.
@@ -131,7 +131,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 	var resumeHist []HistoryItem
 	if cfg.ResumeHistory {
 		resumeHist = cfg.Agent.ConversationHistory()
-		history = seedFromConversation(history, resumeHist)
+		history = seedFromConversation(history, resumeHist, cfg.Agent.SessionId())
 	}
 
 	m := FSModel{
@@ -232,16 +232,16 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// the applied text from echoing back to its author.
 	if fm.peerDraftPending && fm.composerActive() {
 		fm.peerDraftPending = false
-		if fm.composer.value() != fm.peerDraft {
-			fm.composer.setValue(fm.peerDraft)
-			fm.lastDraft = fm.peerDraft
+		if draft := fm.composer.bindEntry(fm.peerDraft); fm.composer.value() != draft {
+			fm.composer.setValue(draft)
+			fm.lastDraft = draft
 		}
 	}
 	// Mirrors keystrokes to other windows; the sender debounces, so this is one compare per Update.
 	if draft := fm.composer.value(); draft != fm.lastDraft {
 		fm.lastDraft = draft
 		if fm.onDraft != nil {
-			fm.onDraft(draft)
+			fm.onDraft(InputEntry{Text: draft, Pastes: fm.composer.pasteRefs(draft)})
 		}
 	}
 	fm.relayout()
@@ -636,7 +636,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			root.unread = &unreadPrompt{item: prompt}
 		}
 		// A peer sent the shared draft; empty ours too, or it sits here ready to send twice.
-		m.peerDraft, m.peerDraftPending = "", false
+		m.peerDraft, m.peerDraftPending = InputEntry{}, false
 		if strings.TrimSpace(m.composer.value()) == msg.Text {
 			m.composer.clearDraft()
 			m.lastDraft = ""
@@ -646,7 +646,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case PeerDraftMsg:
 		// Update's tail applies it once the composer can take it.
-		m.peerDraft = msg.Text
+		m.peerDraft = InputEntry(msg)
 		m.peerDraftPending = true
 		return m, nil
 
@@ -1163,11 +1163,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Keep the agent's children: it drives the resumed session now, and clearing would end that session's.
 		m.resetToRootSession(false)
 		hist := m.agent.ConversationHistory()
-		m.composer.inputHistory = seedFromConversation(m.agent.LoadInputHistory(), hist)
+		m.composer.inputHistory = seedFromConversation(m.agent.LoadInputHistory(), hist, m.agent.SessionId())
 		m.composer.historyIdx = len(m.composer.inputHistory)
 		// Pending pastes are the previous session's; recalled prompts must not attach them here.
 		m.composer.resetImages()
-		m.composer.resetPastes()
+		m.composer.resetPastes(append([]string{m.composer.value()}, m.cur().queued...)...)
 		m.composer.seedImageCounter(hist)
 		m.clearSelection()
 		m.cur().items = nil
@@ -1482,7 +1482,7 @@ func (m *FSModel) startQueuedTurn(s *agentSession) tea.Cmd {
 		s.items = append(s.items, item)
 		s.lastSent = text
 		turnCtx := s.beginOwnTurn(m.ctx)
-		return tea.Batch(m.spinner.Tick, runAgentTurn(s.agent, turnCtx, prompt, nil, s.id))
+		return tea.Batch(m.spinner.Tick, runAgentTurn(s.agent, turnCtx, prompt, m.composer.pasteRefs(text), nil, s.id))
 	}
 	return nil
 }
@@ -1532,7 +1532,7 @@ func (m *FSModel) resetToRootSession(clearAgentChildren bool) {
 // redrawCleared repaints the window onto the fresh conversation a clear left.
 func (m *FSModel) redrawCleared(notice string) tea.Cmd {
 	m.composer.resetImages()
-	m.composer.resetPastes()
+	m.composer.resetPastes(append([]string{m.composer.value()}, m.cur().queued...)...)
 	m.clearSelection()
 	m.appendBanner(m.cur())
 	m.addNotice(notice, dimStyle)
@@ -2002,14 +2002,14 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 	s.unread = echo
 	turnCtx := s.beginOwnTurn(m.ctx)
 	m.rebuild()
-	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images, s.id))
+	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, m.composer.pasteRefs(prompt.text), images, s.id))
 }
 
 // steerCurrent delivers text into the running turn, or queues it if the turn just ended.
 func (m FSModel) steerCurrent(text string) (tea.Model, tea.Cmd) {
 	m.idleGen++
 	s := m.cur()
-	id, delivered, err := m.agent.Steer(m.ctx, text)
+	id, delivered, err := m.agent.Steer(m.ctx, text, m.composer.pasteRefs(text))
 	if err != nil {
 		// Queue it anyway: a failed delivery must not lose what was typed during a turn.
 		m.addNotice("Error: "+err.Error(), errorStyle)

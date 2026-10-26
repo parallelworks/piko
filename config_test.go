@@ -15,6 +15,7 @@ import (
 
 	"github.com/gofrs/flock"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/cmd/cli/settings"
 	"github.com/rs/zerolog"
 )
@@ -838,13 +839,13 @@ func TestReadingStateCreatesNoDirectory(t *testing.T) {
 	if err := saveTrustedHooksFingerprint(ws, "fingerprint"); err != nil {
 		t.Fatal(err)
 	}
-	if err := AppendInputHistory(ws, "hello"); err != nil {
+	if err := AppendInputHistory(ws, tui.InputEntry{Text: "hello"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := loadHooksTrust().Workspaces[ws]; got != "fingerprint" {
 		t.Errorf("trusted fingerprint after a save = %q, want fingerprint", got)
 	}
-	if got := LoadInputHistory(ws); !slices.Equal(got, []string{"hello"}) {
+	if got := inputTexts(LoadInputHistory(ws)); !slices.Equal(got, []string{"hello"}) {
 		t.Errorf("history after an append = %q, want hello", got)
 	}
 }

@@ -121,7 +121,7 @@ type composer struct {
 	// shell is shell mode: the input is a `!` command, its `!` shown by the prompt rather than typed in the text.
 	shell bool
 
-	inputHistory []string
+	inputHistory []InputEntry
 	historyIdx   int
 	historyDraft string
 	// historyShells limits a history walk begun in shell mode to shell commands.
@@ -136,6 +136,9 @@ type composer struct {
 	// reset, so a result arriving after a reset matches no stand-in.
 	uploads   map[string]bool
 	uploadSeq int
+	// pastes binds each paste placeholder this window shows to the saved paste
+	// it sends; a label never names two.
+	pastes map[string]serverapi.PasteRef
 	// pasteSendWaiting is set when Enter met a paste still uploading, so the
 	// upload finishing says the message can go.
 	pasteSendWaiting bool
@@ -238,10 +241,11 @@ func atLastRow(ta *textarea.Model) bool {
 }
 
 func (c *composer) recordHistory(r AgentRunner, text string) {
+	entry := InputEntry{Text: text, Pastes: c.pasteRefs(text)}
 	prev := len(c.inputHistory)
-	c.inputHistory = appendHistory(c.inputHistory, text)
+	c.inputHistory = appendHistory(c.inputHistory, entry)
 	if len(c.inputHistory) > prev {
-		r.AppendInputHistory(text)
+		r.AppendInputHistory(entry)
 	}
 	c.historyIdx = len(c.inputHistory)
 	c.historyDraft = ""
@@ -259,7 +263,7 @@ func (c *composer) historyPrev() bool {
 	for i := c.historyIdx - 1; i >= 0; i-- {
 		if c.recallable(i) {
 			c.historyIdx = i
-			c.setValue(c.inputHistory[i])
+			c.setValue(c.bindEntry(c.inputHistory[i]))
 			break
 		}
 	}
@@ -278,7 +282,7 @@ func (c *composer) historyNext() bool {
 	if c.historyIdx == len(c.inputHistory) {
 		c.setValue(c.historyDraft)
 	} else {
-		c.setValue(c.inputHistory[c.historyIdx])
+		c.setValue(c.bindEntry(c.inputHistory[c.historyIdx]))
 	}
 	c.textarea.MoveToBegin()
 	return true
@@ -286,7 +290,7 @@ func (c *composer) historyNext() bool {
 
 // recallable is false for a message in a walk begun in shell mode, which recalls only shell commands.
 func (c composer) recallable(i int) bool {
-	return !c.historyShells || isShellPrefix(c.inputHistory[i])
+	return !c.historyShells || isShellPrefix(c.inputHistory[i].Text)
 }
 
 // filteredCommands returns the commands whose name or an alias prefix-matches the slash command being typed.

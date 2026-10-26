@@ -1683,7 +1683,15 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	if len(p.pastes) > 0 {
 		ls.agent.ensureModelMetadata(ctx)
 	}
-	pastes := ls.agent.resolvePastes(p.pastes)
+	pastes, err := ls.agent.resolvePastes(p.pastes)
+	if err != nil {
+		// A paste deleted since the message queued fails the turn rather than reaching the model as its placeholder.
+		ls.handleTurnMessage(AgentStreamEvent{Type: "error", Content: err.Error()}, p.turnId)
+		ls.finishTurn()
+		ls.maybeEmitState()
+		ls.armGoalCheck()
+		return
+	}
 	// Emitted before expansion (which can run skill shell) so watchers show the
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no text and echo nothing.
@@ -1942,6 +1950,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		Attribution:            agent.AttributionEnabled(),
 		Goal:                   agent.GoalStatus(),
 		PasteInlineMaxBytes:    agent.pasteInlineMaxBytes(),
+		PasteSessions:          true,
 	}
 }
 
@@ -2063,7 +2072,10 @@ func (ls *liveSession) submitChildTurn(subId, text string, refs []serverapi.Past
 	if child == nil {
 		return "", errSessionNotFound
 	}
-	pastes := ls.agent.sessionPastes(refs, text)
+	pastes, err := ls.agent.sessionPastes(refs, text, remote)
+	if err != nil {
+		return "", err
+	}
 	if err := child.checkPasteSizes(pastes); err != nil {
 		return "", err
 	}
@@ -2097,7 +2109,12 @@ func (ls *liveSession) pumpChildTurn(child *Agent, subId, turnId, text string, p
 	if len(pastes) > 0 {
 		child.ensureModelMetadata(ls.ctx)
 	}
-	text, records := expandPastes(text, child.resolvePastes(pastes))
+	resolved, err := child.resolvePastes(pastes)
+	if err != nil {
+		ls.handleTurnMessage(AgentStreamEvent{Type: "error", Content: err.Error(), ID: subId}, turnId)
+		return
+	}
+	text, records := expandPastes(text, resolved)
 	for msg := range child.runTurnStreaming(ls.ctx, text, records, nil) {
 		// The child's own events carry no subagent id (it is the root of its own
 		// stream); stamping it here is what lets watchers route them to the

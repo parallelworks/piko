@@ -549,9 +549,10 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, err
 		}
 		ls.emitEphemeral(serverapi.StreamEvent{
-			Type:    serverapi.EventDraft,
-			Content: input.Body.Text,
-			Client:  input.Body.Client,
+			Type:      serverapi.EventDraft,
+			Content:   input.Body.Text,
+			Client:    input.Body.Client,
+			PasteRefs: input.Body.Pastes,
 		})
 		return &struct{}{}, nil
 	})
@@ -611,7 +612,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseForeignOwner(); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		id, delivered, err := ls.agent.steerWithPastes(input.Body.Text, input.Body.Pastes)
+		id, delivered, err := ls.agent.steerWithPastes(input.Body.Text, input.Body.Pastes, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
@@ -660,7 +661,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if remote {
 			child.engine.SetRemoteTurn(true)
 		}
-		id, delivered, err := ls.agent.directSubagentWithPastes(child, input.SubId, input.Body.Text, input.Body.Pastes)
+		id, delivered, err := ls.agent.directSubagentWithPastes(child, input.SubId, input.Body.Text, input.Body.Pastes, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}

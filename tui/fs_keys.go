@@ -628,7 +628,7 @@ func (m FSModel) allocationPicked(name string) (tea.Model, tea.Cmd) {
 	s.unread = echo
 	turnCtx := s.beginOwnTurn(m.ctx)
 	m.rebuild()
-	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, images, s.id))
+	return m, tea.Batch(m.spinner.Tick, runAgentTurn(m.agent, turnCtx, prompt, m.composer.pasteRefs(prompt.text), images, s.id))
 }
 
 // returnPendingPrompt puts a prompt that waited on an allocation back in the input: its echo stays.
@@ -708,7 +708,7 @@ func (m *FSModel) handOffQueued(root *agentSession) error {
 		return nil
 	}
 	for len(root.queued) > 0 {
-		if err := root.agent.QueueMessage(root.queued[0]); err != nil {
+		if err := root.agent.QueueMessage(root.queued[0], m.composer.pasteRefs(root.queued[0])); err != nil {
 			return err
 		}
 		root.queued = root.queued[1:]

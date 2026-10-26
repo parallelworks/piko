@@ -1,10 +1,12 @@
 package code
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/foundation/problem"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -25,9 +28,19 @@ const (
 )
 
 var (
-	errPasteQuota = fmt.Errorf("%w: this session's pastes already hold %d MiB; start a new session to paste more", errInvalidRequest, maxSessionPasteBytes>>20)
+	errPasteQuota = pasteRefused("this session's pastes already hold %d MiB; start a new session to paste more", maxSessionPasteBytes>>20)
 	pasteFileRe   = regexp.MustCompile(`^paste-(\d+)\.txt$`)
 )
+
+// pasteRefused is a paste the caller can fix, answered 422 rather than as a daemon failure.
+func pasteRefused(format string, args ...any) error {
+	return problem.Status(http.StatusUnprocessableEntity, fmt.Sprintf(format, args...)).WithCause(errInvalidRequest)
+}
+
+// errPasteGone fails the send, since the placeholder would otherwise reach the model as text.
+func errPasteGone(placeholder string) error {
+	return pasteRefused("%s is no longer saved; paste it again", placeholder)
+}
 
 // pasteRecord locates one expanded placeholder in the text the model got.
 type pasteRecord struct {
@@ -40,12 +53,18 @@ type pasteRecord struct {
 	Length      int    `json:"length"`
 }
 
-// sessionPaste is found at submit, so a message queued across /clear keeps its session's folder.
+// sessionPaste is found at submit and adopted when its turn starts, so a message queued across /clear keeps its paste.
 type sessionPaste struct {
 	placeholder string
 	id          int
+	session     string
 	path        string
 	size        int64
+}
+
+type adoptedPaste struct {
+	into, from string
+	id         int
 }
 
 // resolvedPaste is a paste sized for its turn's model; text is kept only when inline.
@@ -114,7 +133,7 @@ func (a *Agent) SaveTextAttachment(text string) (tui.TextAttachment, error) {
 		return tui.TextAttachment{}, err
 	}
 	return tui.TextAttachment{
-		Id: id, Placeholder: serverapi.PastePlaceholder(id, text), Path: path,
+		Id: id, Placeholder: serverapi.PastePlaceholder(id, text), Path: path, Session: session,
 		Lines: serverapi.PasteLines(text), Bytes: len(text),
 	}, nil
 }
@@ -150,7 +169,7 @@ func (a *Agent) checkPasteSize(bytes int64) error {
 		return nil
 	}
 	if limit := a.pasteInlineMaxBytes(); bytes > limit {
-		return fmt.Errorf("%w: this paste is %d KB, and with tools off this model takes pastes up to %d KB; turn tools on or pick a model with a larger context window", errInvalidRequest, bytes>>10, limit>>10)
+		return pasteRefused("this paste is %d KB, and with tools off this model takes pastes up to %d KB; turn tools on or pick a model with a larger context window", bytes>>10, limit>>10)
 	}
 	return nil
 }
@@ -165,54 +184,105 @@ func (a *Agent) checkPasteSizes(pastes []sessionPaste) error {
 	return nil
 }
 
-// sessionPastes finds the saved pastes refs name; a ref naming none, or absent from text, stays as typed.
-func (a *Agent) sessionPastes(refs []serverapi.PasteRef, text string) []sessionPaste {
+// sessionPastes finds the saved pastes refs name; a tagged ref must resolve, so a recalled paste is never swapped or dropped.
+func (a *Agent) sessionPastes(refs []serverapi.PasteRef, text string, remote bool) ([]sessionPaste, error) {
+	current := a.pasteSession()
 	var out []sessionPaste
 	for _, ref := range refs {
 		if ref.Id < 1 || !strings.Contains(text, ref.Placeholder) || slices.ContainsFunc(out, func(p sessionPaste) bool { return p.placeholder == ref.Placeholder }) {
 			continue
 		}
-		path, err := paths.CachePath("code-pastes", a.pasteSession(), fmt.Sprintf("paste-%d.txt", ref.Id))
-		if err != nil {
-			continue
+		session := cmp.Or(ref.Session, current)
+		if session != current {
+			if remote {
+				return nil, pasteRefused("%s was pasted in another session; paste it again here", ref.Placeholder)
+			}
+			if err := checkSessionId(session); err != nil {
+				return nil, err
+			}
 		}
-		info, err := os.Stat(path)
+		path, err := paths.CachePath("code-pastes", session, fmt.Sprintf("paste-%d.txt", ref.Id))
+		var info fs.FileInfo
+		if err == nil {
+			info, err = os.Stat(path)
+		}
 		if err != nil || !info.Mode().IsRegular() {
+			if ref.Session != "" {
+				return nil, errPasteGone(ref.Placeholder)
+			}
 			continue
 		}
-		out = append(out, sessionPaste{placeholder: ref.Placeholder, id: ref.Id, path: path, size: info.Size()})
+		out = append(out, sessionPaste{placeholder: ref.Placeholder, id: ref.Id, session: session, path: path, size: info.Size()})
 	}
-	return out
+	return out, nil
 }
 
-// resolvePastes picks inline or pointer per paste against the limit now, which tools or a model change can lower after submit, leaving any whose placeholder no longer matches its file as typed.
-func (a *Agent) resolvePastes(pastes []sessionPaste) []resolvedPaste {
+// adoptPaste copies another session's paste into this one, so the model's pointer outlives the session it came from.
+func (a *Agent) adoptPaste(p sessionPaste, text string) sessionPaste {
+	key := adoptedPaste{into: a.pasteSession(), from: p.session, id: p.id}
+	if key.from == key.into {
+		return p
+	}
+	a.adoptMu.Lock()
+	defer a.adoptMu.Unlock()
+	if prev, ok := a.adoptedPastes[key]; ok {
+		prev.placeholder = p.placeholder
+		return prev
+	}
+	saved, err := a.SaveTextAttachment(text)
+	if err != nil {
+		// The original still holds the right text, though reading it may ask
+		// first; no id, so a resumed recall can't name this session's paste by it.
+		p.id = 0
+		return p
+	}
+	adopted := sessionPaste{placeholder: p.placeholder, id: saved.Id, session: key.into, path: saved.Path, size: int64(saved.Bytes)}
+	if a.adoptedPastes == nil {
+		a.adoptedPastes = map[adoptedPaste]sessionPaste{}
+	}
+	a.adoptedPastes[key] = adopted
+	return adopted
+}
+
+// labelFits reports whether placeholder describes text whatever number a window relabeled it to.
+func labelFits(placeholder, text string) bool {
+	m := serverapi.PastePlaceholderRe.FindStringSubmatch(placeholder)
+	if m == nil {
+		return false
+	}
+	n, err := strconv.Atoi(m[1])
+	return err == nil && serverapi.PastePlaceholder(n, text) == placeholder
+}
+
+// resolvePastes adopts each paste and picks inline or pointer against the limit now, which tools or a model change can lower after submit; a deleted one fails, a mismatched label stays as typed.
+func (a *Agent) resolvePastes(pastes []sessionPaste) ([]resolvedPaste, error) {
 	if len(pastes) == 0 {
-		return nil
+		return nil, nil
 	}
 	limit := a.pasteInlineMaxBytes()
+	root := a.subagentRoot()
 	out := make([]resolvedPaste, 0, len(pastes))
 	for _, p := range pastes {
 		data, err := os.ReadFile(p.path)
 		if err != nil {
-			continue
+			return nil, errPasteGone(p.placeholder)
 		}
 		text := string(data)
-		if serverapi.PastePlaceholder(p.id, text) != p.placeholder {
+		if !labelFits(p.placeholder, text) {
 			continue
 		}
-		r := resolvedPaste{sessionPaste: p, lines: serverapi.PasteLines(text), bytes: len(text), inline: int64(len(text)) <= limit}
+		r := resolvedPaste{sessionPaste: root.adoptPaste(p, text), lines: serverapi.PasteLines(text), bytes: len(text), inline: int64(len(text)) <= limit}
 		if r.inline {
 			r.text = text
 		}
 		out = append(out, r)
 	}
-	return out
+	return out, nil
 }
 
 // steerWithPastes is Steer for direction naming saved pastes, held to a message's size checks.
-func (a *Agent) steerWithPastes(text string, refs []serverapi.PasteRef) (id string, delivered bool, err error) {
-	note, err := a.pasteNote(a, text, refs)
+func (a *Agent) steerWithPastes(text string, refs []serverapi.PasteRef, remote bool) (id string, delivered bool, err error) {
+	note, err := a.pasteNote(a, text, refs, remote)
 	if err != nil {
 		return "", false, err
 	}
@@ -221,8 +291,8 @@ func (a *Agent) steerWithPastes(text string, refs []serverapi.PasteRef) (id stri
 }
 
 // directSubagentWithPastes is DirectSubagent for direction naming saved pastes, sized for the child's model.
-func (a *Agent) directSubagentWithPastes(child *Agent, id, text string, refs []serverapi.PasteRef) (noteID string, delivered bool, err error) {
-	note, err := a.pasteNote(child, text, refs)
+func (a *Agent) directSubagentWithPastes(child *Agent, id, text string, refs []serverapi.PasteRef, remote bool) (noteID string, delivered bool, err error) {
+	note, err := a.pasteNote(child, text, refs, remote)
 	if err != nil {
 		return "", false, err
 	}
@@ -231,12 +301,19 @@ func (a *Agent) directSubagentWithPastes(child *Agent, id, text string, refs []s
 }
 
 // pasteNote expands the session's saved pastes refs name into direction for target, sized for target's model.
-func (a *Agent) pasteNote(target *Agent, text string, refs []serverapi.PasteRef) (userNote, error) {
-	pastes := a.sessionPastes(refs, text)
+func (a *Agent) pasteNote(target *Agent, text string, refs []serverapi.PasteRef, remote bool) (userNote, error) {
+	pastes, err := a.sessionPastes(refs, text, remote)
+	if err != nil {
+		return userNote{}, err
+	}
 	if err := target.checkPasteSizes(pastes); err != nil {
 		return userNote{}, err
 	}
-	expanded, records := expandPastes(text, target.resolvePastes(pastes))
+	resolved, err := target.resolvePastes(pastes)
+	if err != nil {
+		return userNote{}, err
+	}
+	expanded, records := expandPastes(text, resolved)
 	return userNote{text: expanded, pastes: records}, nil
 }
 

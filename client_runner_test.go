@@ -146,7 +146,7 @@ func TestClientRunnerStreamsOwnTurn(t *testing.T) {
 	id := rig.newSession(t)
 	runner := rig.runner(t, id)
 
-	chunks, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello"))
+	chunks, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello", nil))
 	if strings.Join(chunks, "") != "answer" {
 		t.Fatalf("streamed chunks = %q, want %q", strings.Join(chunks, ""), "answer")
 	}
@@ -609,7 +609,7 @@ func TestClientRunnerClearRepoints(t *testing.T) {
 	id := rig.newSession(t)
 	runner := rig.runner(t, id)
 
-	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello")); done == nil {
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello", nil)); done == nil {
 		t.Fatal("seed turn never finished")
 	}
 
@@ -748,7 +748,7 @@ func TestClientRunnerResumeSwitchesSessions(t *testing.T) {
 	rig := newClientTestRig(t)
 	first := rig.newSession(t)
 	runner := rig.runner(t, first)
-	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello")); done == nil {
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello", nil)); done == nil {
 		t.Fatal("seed turn never finished")
 	}
 
@@ -952,8 +952,8 @@ func TestDraftMirrorsToPeersOnly(t *testing.T) {
 	typist := rig.runner(t, id)
 	watcher := rig.runner(t, id)
 
-	typist.SetDraft("hel")
-	typist.SetDraft("hello wor")
+	typist.SetDraft(tui.InputEntry{Text: "hel"})
+	typist.SetDraft(tui.InputEntry{Text: "hello wor"})
 
 	draft := awaitUI[tui.PeerDraftMsg](t, watcher)
 	if draft.Text != "hello wor" {
@@ -970,7 +970,7 @@ func TestDraftMirrorsToPeersOnly(t *testing.T) {
 	}
 
 	// Clearing (what submit does when the composer resets) clears the mirror.
-	typist.SetDraft("")
+	typist.SetDraft(tui.InputEntry{Text: ""})
 	waitFor(t, 5*time.Second, func() bool {
 		select {
 		case msg := <-watcher.UIEvents():
@@ -1006,7 +1006,7 @@ func TestPickerSkipsSessionsNothingWasSaidIn(t *testing.T) {
 	rig := newClientTestRig(t)
 	abandoned := rig.newSession(t)
 	used := rig.newSession(t)
-	if _, done := drainTurn(t, rig.runner(t, used).RunTurnStreaming(t.Context(), "hello")); done == nil {
+	if _, done := drainTurn(t, rig.runner(t, used).RunTurnStreaming(t.Context(), "hello", nil)); done == nil {
 		t.Fatal("turn never finished")
 	}
 
@@ -1044,7 +1044,7 @@ func TestClientRunnerDoesNotEchoOwnMessage(t *testing.T) {
 	id := rig.newSession(t)
 	runner := rig.runner(t, id)
 
-	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello")); done == nil {
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello", nil)); done == nil {
 		t.Fatal("turn never finished")
 	}
 	for {
@@ -1065,7 +1065,7 @@ func TestClientRunnerSteer(t *testing.T) {
 	runner := rig.runner(t, id)
 	ls := rig.server.get(id)
 
-	_, delivered, err := runner.Steer(t.Context(), "look again")
+	_, delivered, err := runner.Steer(t.Context(), "look again", nil)
 	if err != nil || delivered {
 		t.Fatalf("idle session: delivered=%v err=%v, want false and no error", delivered, err)
 	}
@@ -1076,7 +1076,7 @@ func TestClientRunnerSteer(t *testing.T) {
 	ls.agent.turnMu.Lock()
 	ls.agent.turnDone = make(chan struct{})
 	ls.agent.turnMu.Unlock()
-	_, delivered, err = runner.Steer(t.Context(), "stop, wrong file")
+	_, delivered, err = runner.Steer(t.Context(), "stop, wrong file", nil)
 	if err != nil || !delivered {
 		t.Fatalf("mid-turn session: delivered=%v err=%v, want true and no error", delivered, err)
 	}
@@ -1180,7 +1180,7 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 		t.Fatal("child not registered")
 	}
 
-	_, delivered, err := runner.DirectSubagent(t.Context(), "task-1", "look again")
+	_, delivered, err := runner.DirectSubagent(t.Context(), "task-1", "look again", nil)
 	if err != nil || delivered {
 		t.Fatalf("idle child: delivered=%v err=%v, want false and no error", delivered, err)
 	}
@@ -1191,7 +1191,7 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 	child.turnMu.Lock()
 	child.turnDone = make(chan struct{})
 	child.turnMu.Unlock()
-	_, delivered, err = runner.DirectSubagent(t.Context(), "task-1", "focus on cmd/cli")
+	_, delivered, err = runner.DirectSubagent(t.Context(), "task-1", "focus on cmd/cli", nil)
 	if err != nil || !delivered {
 		t.Fatalf("mid-turn child: delivered=%v err=%v, want true and no error", delivered, err)
 	}
@@ -1200,7 +1200,7 @@ func TestClientRunnerDirectSubagent(t *testing.T) {
 	}
 	close(child.turnDone)
 
-	if _, _, err := runner.DirectSubagent(t.Context(), "task-9", "hello"); err == nil {
+	if _, _, err := runner.DirectSubagent(t.Context(), "task-9", "hello", nil); err == nil {
 		t.Fatal("direction to an unknown child must fail")
 	}
 }
@@ -1407,8 +1407,8 @@ func TestResumingIntoAnotherProjectTakesItsHistoryAndSettings(t *testing.T) {
 	if !runner.ReduceMotionEnabled() {
 		t.Error("reduce motion ignores the resumed project's settings")
 	}
-	runner.AppendInputHistory("deploy elsewhere")
-	if !slices.Contains(LoadInputHistory(elsewhere), "deploy elsewhere") || slices.Contains(LoadInputHistory(rig.ws), "deploy elsewhere") {
+	runner.AppendInputHistory(tui.InputEntry{Text: "deploy elsewhere"})
+	if !slices.Contains(inputTexts(LoadInputHistory(elsewhere)), "deploy elsewhere") || slices.Contains(inputTexts(LoadInputHistory(rig.ws)), "deploy elsewhere") {
 		t.Error("the prompt was recorded for the launch project, not the resumed one")
 	}
 }
@@ -1521,7 +1521,7 @@ func TestStopHandsBackThePromptTheWindowShowedNoReplyTo(t *testing.T) {
 
 	ctx, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
-	for evt := range rig.runner(t, id).RunTurnStreaming(ctx, "write a story") {
+	for evt := range rig.runner(t, id).RunTurnStreaming(ctx, "write a story", nil) {
 		if ev, ok := evt.(wireEvent); ok && ev.GetType() == "chunk" {
 			cancel(tui.ErrPromptUnread)
 		}
@@ -1765,7 +1765,7 @@ func forkRig(t *testing.T) (*clientTestRig, string, *ClientRunner) {
 	if err := runner.RenameSavedSession(id, "hello"); err != nil {
 		t.Fatal(err)
 	}
-	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello")); done == nil {
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello", nil)); done == nil {
 		t.Fatal("the first turn did not finish")
 	}
 	return rig, id, runner
@@ -1974,7 +1974,7 @@ func TestResumingBeforeAModelIsChosenDrivesTheResumedSession(t *testing.T) {
 	if !paletteLists(runner, "deploy") {
 		t.Fatalf("the palette lacks the resumed session's command: %v", runner.PaletteCommands())
 	}
-	drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello"))
+	drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello", nil))
 	if got := runner.currentSession(); got != id {
 		t.Fatalf("the first prompt went to a new session %s, not the resumed %s", got, id)
 	}
@@ -2007,7 +2007,7 @@ func TestSwitchingSessionsLeavesTheOutgoingTurnRunning(t *testing.T) {
 	conn := newDaemonConn(rig.dial)
 
 	ctx, cancel := context.WithCancel(t.Context())
-	runner.RunTurnStreaming(ctx, "hello")
+	runner.RunTurnStreaming(ctx, "hello", nil)
 	testwait.Within(t, 5*time.Second, "the outgoing turn runs", func() bool {
 		detail, err := conn.sessionDetail(t.Context(), outgoing)
 		return err == nil && detail.Status == serverapi.SessionStatusRunning

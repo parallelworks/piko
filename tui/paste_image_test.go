@@ -229,7 +229,7 @@ func TestResetImagesDropsPendingAndCounter(t *testing.T) {
 
 func TestAttachImageExitsHistoryBrowsing(t *testing.T) {
 	c := newTestComposer()
-	c.inputHistory = []string{"old prompt"}
+	c.inputHistory = []InputEntry{{Text: "old prompt"}}
 	c.historyIdx = 0 // browsing the recalled entry
 
 	if err := c.attachImage(&stubAgent{}, tinyPNG(t), "image/png"); err != nil {

@@ -200,6 +200,10 @@ type Agent struct {
 	// pasteMu serializes paste numbering, so two windows pasting at once never
 	// claim the same number.
 	pasteMu sync.Mutex
+	// adoptMu holds a copy of another session's paste start to finish, so two
+	// turns naming it make one copy; it guards adoptedPastes.
+	adoptMu       sync.Mutex
+	adoptedPastes map[adoptedPaste]sessionPaste
 	// held is a model, effort or allocation set while this agent's own turn runs,
 	// applied as the turn frees its slot; guarded by turnMu.
 	held *serverapi.SessionSettingsPatch
@@ -5026,16 +5030,6 @@ func splitMainMarker(text string) (string, bool) {
 		}
 	}
 	return text, false
-}
-
-// LoadInputHistory returns prompts previously submitted in this workspace.
-func (a *Agent) LoadInputHistory() []string {
-	return LoadInputHistory(a.workspace)
-}
-
-// AppendInputHistory persists a submitted prompt for this workspace.
-func (a *Agent) AppendInputHistory(text string) {
-	_ = AppendInputHistory(a.workspace, text)
 }
 
 // shellShortcutTimeout bounds a `!` shell command; a hung command is killed

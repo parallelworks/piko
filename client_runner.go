@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -76,7 +75,7 @@ type ClientRunner struct {
 	// suppressed; draft* debounce composer mirroring to one POST per pause.
 	clientId   string
 	draftMu    sync.Mutex
-	draftText  string
+	draft      tui.InputEntry
 	draftSent  string
 	draftTimer *time.Timer
 }
@@ -88,10 +87,10 @@ const draftDebounce = 150 * time.Millisecond
 // SetDraft mirrors this window's composer to the session's other watchers,
 // debounced; empty text clears the mirror (submit does this naturally when
 // the composer resets).
-func (r *ClientRunner) SetDraft(text string) {
+func (r *ClientRunner) SetDraft(draft tui.InputEntry) {
 	r.draftMu.Lock()
 	defer r.draftMu.Unlock()
-	r.draftText = text
+	r.draft = draft
 	if r.draftTimer != nil {
 		return
 	}
@@ -100,17 +99,21 @@ func (r *ClientRunner) SetDraft(text string) {
 
 func (r *ClientRunner) flushDraft() {
 	r.draftMu.Lock()
-	text := r.draftText
+	draft := r.draft
 	r.draftTimer = nil
-	unchanged := text == r.draftSent
+	unchanged := draft.Text == r.draftSent
 	if !unchanged {
-		r.draftSent = text
+		r.draftSent = draft.Text
 	}
 	r.draftMu.Unlock()
 	if unchanged || r.ctx.Err() != nil {
 		return
 	}
-	_ = r.conn.putDraft(r.ctx, r.currentSession(), serverapi.DraftRequest{Text: text, Client: r.clientId})
+	req := serverapi.DraftRequest{Text: draft.Text, Client: r.clientId}
+	if r.pasteSessions() {
+		req.Pastes = draft.Pastes
+	}
+	_ = r.conn.putDraft(r.ctx, r.currentSession(), req)
 }
 
 var _ tui.AgentRunner = (*ClientRunner)(nil)
@@ -374,7 +377,7 @@ func (r *ClientRunner) cachedPalette() *serverapi.Palette {
 
 // --- Turn driving ---
 
-func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, images ...tui.ImageAttachment) <-chan any {
+func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, pastes []serverapi.PasteRef, images ...tui.ImageAttachment) <-chan any {
 	ch := make(chan any, 256)
 	if err := r.ensureSession(); err != nil {
 		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error()}}
@@ -390,7 +393,7 @@ func (r *ClientRunner) RunTurnStreaming(ctx context.Context, prompt string, imag
 	}
 	pump.beginSubmit()
 	session := r.currentSession()
-	resp, err := r.conn.sendMessage(ctx, session, serverapi.MessageRequest{Text: prompt, Images: refs, Pastes: r.pasteRefs(prompt)})
+	resp, err := r.conn.sendMessage(ctx, session, serverapi.MessageRequest{Text: prompt, Images: refs, Pastes: r.wirePastes(pastes)})
 	if err != nil {
 		pump.abortSubmit()
 		ch <- wireEvent{serverapi.StreamEvent{Type: "error", Content: err.Error()}}
@@ -438,17 +441,25 @@ func (r *ClientRunner) SaveTextAttachment(text string) (tui.TextAttachment, erro
 	return *out, nil
 }
 
-// pasteRefs names the saved pastes whose placeholders text carries. The
-// daemon ignores any that are not its own, so a typed look-alike stays text.
-func (r *ClientRunner) pasteRefs(text string) []serverapi.PasteRef {
+func (r *ClientRunner) pasteSessions() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.state.PasteSessions
+}
+
+// wirePastes is pastes as the daemon takes them: an older one rejects the
+// session and reads every ref as its own session's paste.
+func (r *ClientRunner) wirePastes(pastes []serverapi.PasteRef) []serverapi.PasteRef {
+	if r.pasteSessions() {
+		return pastes
+	}
+	current := r.currentSession()
 	var refs []serverapi.PasteRef
-	for _, m := range serverapi.PastePlaceholderRe.FindAllStringSubmatch(text, -1) {
-		id, err := strconv.Atoi(m[1])
-		// The daemon validates ids as positive, so a typed "#0" would fail the whole message.
-		if err != nil || id < 1 || slices.ContainsFunc(refs, func(p serverapi.PasteRef) bool { return p.Placeholder == m[0] }) {
-			continue
+	for _, ref := range pastes {
+		if ref.Session == "" || ref.Session == current {
+			ref.Session = ""
+			refs = append(refs, ref)
 		}
-		refs = append(refs, serverapi.PasteRef{Placeholder: m[0], Id: id})
 	}
 	return refs
 }
@@ -1130,8 +1141,8 @@ func (r *ClientRunner) ResumeSession(ctx context.Context, id string, moveHere bo
 	}, nil
 }
 
-func (r *ClientRunner) QueueMessage(text string) error {
-	_, err := r.conn.sendMessage(r.ctx, r.currentSession(), serverapi.MessageRequest{Text: text})
+func (r *ClientRunner) QueueMessage(text string, pastes []serverapi.PasteRef) error {
+	_, err := r.conn.sendMessage(r.ctx, r.currentSession(), serverapi.MessageRequest{Text: text, Pastes: r.wirePastes(pastes)})
 	return err
 }
 
@@ -1229,10 +1240,12 @@ func (r *ClientRunner) SearchFiles(query string) []string {
 
 // Input recall history belongs to the human's machine: under attach you keep
 // your own, exactly like your shell history.
-func (r *ClientRunner) LoadInputHistory() []string { return LoadInputHistory(r.currentWorkspace()) }
+func (r *ClientRunner) LoadInputHistory() []tui.InputEntry {
+	return LoadInputHistory(r.currentWorkspace())
+}
 
-func (r *ClientRunner) AppendInputHistory(text string) {
-	_ = AppendInputHistory(r.currentWorkspace(), text)
+func (r *ClientRunner) AppendInputHistory(e tui.InputEntry) {
+	_ = AppendInputHistory(r.currentWorkspace(), e)
 }
 
 // --- Hooks / MCP ---
@@ -1390,8 +1403,8 @@ func (r *ClientRunner) SetAutoCompactWindow(n int64) {
 	r.patch(serverapi.SessionSettingsPatch{AutoCompactWindow: &n})
 }
 
-func (r *ClientRunner) Steer(ctx context.Context, text string) (string, bool, error) {
-	return r.conn.sessionDirection(ctx, r.currentSession(), text, r.pasteRefs(text))
+func (r *ClientRunner) Steer(ctx context.Context, text string, pastes []serverapi.PasteRef) (string, bool, error) {
+	return r.conn.sessionDirection(ctx, r.currentSession(), text, r.wirePastes(pastes))
 }
 
 func (r *ClientRunner) WithdrawSteers(ctx context.Context, noteIDs []string) ([]string, error) {
@@ -1402,8 +1415,8 @@ func (r *ClientRunner) SendNow(ctx context.Context) error {
 	return r.conn.sendNow(ctx, r.currentSession())
 }
 
-func (r *ClientRunner) DirectSubagent(ctx context.Context, id, text string) (string, bool, error) {
-	return r.conn.subagentDirection(ctx, r.currentSession(), id, text, r.pasteRefs(text))
+func (r *ClientRunner) DirectSubagent(ctx context.Context, id, text string, pastes []serverapi.PasteRef) (string, bool, error) {
+	return r.conn.subagentDirection(ctx, r.currentSession(), id, text, r.wirePastes(pastes))
 }
 
 func (r *ClientRunner) WithdrawSubagentDirections(ctx context.Context, id string, noteIDs []string) ([]string, error) {

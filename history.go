@@ -7,6 +7,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/tui"
 	"github.com/parallelworks/core/internal/paths"
 )
 
@@ -19,8 +21,33 @@ func historyFilePath(workspace string) (string, error) {
 	return paths.StatePath("code-history", hex.EncodeToString(sum[:8])+".jsonl")
 }
 
+// historyLine is an entry naming saved pastes; one naming none stays a bare string older builds read.
+type historyLine struct {
+	Text   string               `json:"text"`
+	Pastes []serverapi.PasteRef `json:"pastes"`
+}
+
+func historyRecord(e tui.InputEntry) any {
+	if len(e.Pastes) == 0 {
+		return e.Text
+	}
+	return historyLine{Text: e.Text, Pastes: e.Pastes}
+}
+
+func parseHistoryLine(line string) (tui.InputEntry, bool) {
+	var text string
+	if json.Unmarshal([]byte(line), &text) == nil {
+		return tui.InputEntry{Text: text}, true
+	}
+	var l historyLine
+	if json.Unmarshal([]byte(line), &l) != nil || l.Text == "" {
+		return tui.InputEntry{}, false
+	}
+	return tui.InputEntry{Text: l.Text, Pastes: l.Pastes}, true
+}
+
 // LoadInputHistory returns the workspace's prompts oldest-first, capped to the last maxInputHistory.
-func LoadInputHistory(workspace string) []string {
+func LoadInputHistory(workspace string) []tui.InputEntry {
 	path, err := historyFilePath(workspace)
 	if err != nil {
 		return nil
@@ -30,16 +57,11 @@ func LoadInputHistory(workspace string) []string {
 		return nil
 	}
 
-	var out []string
+	var out []tui.InputEntry
 	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
-		if line == "" {
-			continue
+		if e, ok := parseHistoryLine(line); ok {
+			out = append(out, e)
 		}
-		var text string
-		if err := json.Unmarshal([]byte(line), &text); err != nil {
-			continue // skip malformed lines
-		}
-		out = append(out, text)
 	}
 	if len(out) > maxInputHistory {
 		trimmed := out[len(out)-maxInputHistory:]
@@ -53,7 +75,7 @@ func LoadInputHistory(workspace string) []string {
 }
 
 // AppendInputHistory appends one prompt as a JSON line so multi-line inputs survive.
-func AppendInputHistory(workspace, text string) error {
+func AppendInputHistory(workspace string, e tui.InputEntry) error {
 	path, err := historyFilePath(workspace)
 	if err != nil {
 		return err
@@ -61,14 +83,14 @@ func AppendInputHistory(workspace, text string) error {
 	if err := paths.EnsureParent(path); err != nil {
 		return err
 	}
-	return appendJSONL(path, text)
+	return appendJSONL(path, historyRecord(e))
 }
 
 // rewriteHistory atomically replaces the file; recall history is non-critical if a crash interrupts it.
-func rewriteHistory(path string, entries []string) error {
+func rewriteHistory(path string, entries []tui.InputEntry) error {
 	var b strings.Builder
 	for _, e := range entries {
-		data, err := json.Marshal(e)
+		data, err := json.Marshal(historyRecord(e))
 		if err != nil {
 			return err
 		}

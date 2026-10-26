@@ -4228,7 +4228,7 @@ func TestRebuiltUserMessageMatchesTheLiveEcho(t *testing.T) {
 	ls.agent.queueHookContext("branch: canary")
 	ls.agent.CyclePermissionMode(t.Context())
 
-	if _, done := drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), "hi")); done == nil {
+	if _, done := drainTurn(t, rig.runner(t, id).RunTurnStreaming(t.Context(), "hi", nil)); done == nil {
 		t.Fatal("the turn never finished")
 	}
 

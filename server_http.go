@@ -670,7 +670,10 @@ func (s *appServer) sendMessage(ctx context.Context, id string, msg serverapi.Me
 		if err != nil {
 			return serverapi.MessageResponse{}, err
 		}
-		prompt.pastes = ls.agent.sessionPastes(msg.Pastes, msg.Text)
+		prompt.pastes, err = ls.agent.sessionPastes(msg.Pastes, msg.Text, remote)
+		if err != nil {
+			return serverapi.MessageResponse{}, err
+		}
 		if err := ls.agent.checkPasteSizes(prompt.pastes); err != nil {
 			return serverapi.MessageResponse{}, err
 		}
