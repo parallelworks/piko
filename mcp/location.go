@@ -3,6 +3,7 @@
 package mcp
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -27,14 +28,15 @@ type location struct {
 	fileOf func(name string) string
 	// servers are the user location's, from the same read as fileOf.
 	servers map[string]settings.MCPServerConfig
+	err     error
 }
 
 // locations returns every config file in load-precedence order (lowest first;
 // the last nonempty mcpServers map wins at load time).
 func locations(workspace string) ([]location, error) {
-	user, source, err := settings.LoadCodeSource()
-	if err != nil {
-		return nil, err
+	user, source, userErr := settings.LoadCodeMCPServers()
+	if source.File == "" && userErr != nil {
+		return nil, userErr
 	}
 	// Writes go to code.json even while an older file still supplies the servers read here.
 	global, err := settings.ReadPath()
@@ -42,7 +44,7 @@ func locations(workspace string) ([]location, error) {
 		return nil, err
 	}
 	return []location{
-		{Scope: scopeUser, Path: global, servers: user.MCPServers, fileOf: func(name string) string {
+		{Scope: scopeUser, Path: global, servers: user, err: userErr, fileOf: func(name string) string {
 			return source.Of("mcpServers", name)
 		}},
 		{Scope: scopeProject, Path: filepath.Join(workspace, ".mcp.json")},
@@ -72,21 +74,32 @@ func scopePath(scope, workspace string) (string, error) {
 }
 
 // loadAll reads the mcpServers map of every location; entries with no servers
-// have a nil map. Unreadable files are treated as empty (matching LoadSettings).
-func loadAll(locs []location) []map[string]settings.MCPServerConfig {
-	out := make([]map[string]settings.MCPServerConfig, len(locs))
+// have a nil map. Unreadable files are treated as empty (matching LoadSettings),
+// and skipped names each location's malformed servers.
+func loadAll(locs []location) (all []map[string]settings.MCPServerConfig, skipped []settings.MCPServerErrors) {
+	all = make([]map[string]settings.MCPServerConfig, len(locs))
+	skipped = make([]settings.MCPServerErrors, len(locs))
 	for i, loc := range locs {
-		if loc.Scope == scopeUser {
-			out[i] = loc.servers
+		servers, err := loc.servers, loc.err
+		if loc.Scope != scopeUser {
+			servers, err = settings.LoadMCPServersFrom(loc.Path)
+		}
+		if bad, ok := errors.AsType[settings.MCPServerErrors](err); ok {
+			skipped[i] = bad
+		} else if err != nil {
 			continue
 		}
-		servers, err := settings.LoadMCPServersFrom(loc.Path)
-		if err != nil {
-			continue
-		}
-		out[i] = servers
+		all[i] = servers
 	}
-	return out
+	return all, skipped
+}
+
+// file names the file server name comes from.
+func (l location) file(name string) string {
+	if l.fileOf != nil {
+		return l.fileOf(name)
+	}
+	return l.Path
 }
 
 // effectiveIndex returns the index of the location that supplies the runtime

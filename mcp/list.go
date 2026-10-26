@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strings"
@@ -48,18 +49,19 @@ func newListCmd() *cobra.Command {
 
 // serverEntry is one server with its source file, for get/list output.
 type serverEntry struct {
-	Name   string                   `json:"name"`
-	Scope  string                   `json:"scope"`
-	File   string                   `json:"file"`
-	Active bool                     `json:"active"`
-	Config settings.MCPServerConfig `json:"config"`
-	// location is the index of the server's location in locations().
+	Name     string                   `json:"name"`
+	Scope    string                   `json:"scope"`
+	File     string                   `json:"file"`
+	Active   bool                     `json:"active"`
+	Config   settings.MCPServerConfig `json:"config"`
 	location int
+	// skipped marks a server that does not decode: only remove acts on it.
+	skipped bool
 }
 
 // collectServers returns every configured server (optionally restricted to one
 // scope) in load-precedence order, with Active set per the effective file.
-func collectServers(workspace, scope string) ([]serverEntry, error) {
+func collectServers(workspace, scope string, warn io.Writer) ([]serverEntry, error) {
 	locs, err := locations(workspace)
 	if err != nil {
 		return nil, err
@@ -67,7 +69,7 @@ func collectServers(workspace, scope string) ([]serverEntry, error) {
 	if scope != "" && !slices.ContainsFunc(locs, func(l location) bool { return l.Scope == scope }) {
 		return nil, invalidScopeError(scope)
 	}
-	all := loadAll(locs)
+	all, skipped := loadAll(locs)
 	eff := effectiveIndex(all)
 
 	var out []serverEntry
@@ -76,21 +78,26 @@ func collectServers(workspace, scope string) ([]serverEntry, error) {
 			continue
 		}
 		for _, n := range slices.Sorted(maps.Keys(all[i])) {
-			file := loc.Path
-			if loc.fileOf != nil {
-				file = loc.fileOf(n)
-			}
 			out = append(out, serverEntry{
 				Name:     n,
 				Scope:    loc.Scope,
-				File:     file,
+				File:     loc.file(n),
 				Active:   i == eff,
 				Config:   all[i][n],
 				location: i,
 			})
 		}
+		for _, n := range slices.Sorted(maps.Keys(skipped[i])) {
+			fmt.Fprintf(warn, "warning: skipping MCP server %q in %s: %v\n", n, loc.file(n), skipped[i][n])
+			out = append(out, serverEntry{Name: n, Scope: loc.Scope, File: loc.file(n), location: i, skipped: true})
+		}
 	}
 	return out, nil
+}
+
+// decodedServers drops the servers collectServers could only name.
+func decodedServers(entries []serverEntry) []serverEntry {
+	return slices.DeleteFunc(entries, func(e serverEntry) bool { return e.skipped })
 }
 
 func runList(cmd *cobra.Command, scope, workspaceFlag, output string) error {
@@ -98,10 +105,11 @@ func runList(cmd *cobra.Command, scope, workspaceFlag, output string) error {
 	if err != nil {
 		return err
 	}
-	entries, err := collectServers(workspace, scope)
+	entries, err := collectServers(workspace, scope, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
+	entries = decodedServers(entries)
 
 	if output == "json" {
 		if entries == nil {

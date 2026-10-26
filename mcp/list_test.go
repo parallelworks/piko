@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +34,7 @@ func fixtureWorkspace(t *testing.T) string {
 func TestCollectServers(t *testing.T) {
 	ws := fixtureWorkspace(t)
 
-	entries, err := collectServers(ws, "")
+	entries, err := collectServers(ws, "", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +53,11 @@ func TestCollectServers(t *testing.T) {
 	}
 
 	// Scope filter narrows to one file; invalid scope errors.
-	entries, err = collectServers(ws, scopeUser)
+	entries, err = collectServers(ws, scopeUser, io.Discard)
 	if err != nil || len(entries) != 1 || entries[0].Name != "globalsrv" {
 		t.Errorf("user filter: %+v, %v", entries, err)
 	}
-	if _, err := collectServers(ws, "bogus"); err == nil {
+	if _, err := collectServers(ws, "bogus", io.Discard); err == nil {
 		t.Error("invalid scope should error")
 	}
 }
@@ -165,7 +166,7 @@ func TestCollectServersNamesTheFileEachUserServerComesFrom(t *testing.T) {
 	}
 
 	ws := t.TempDir()
-	entries, err := collectServers(ws, scopeUser)
+	entries, err := collectServers(ws, scopeUser, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

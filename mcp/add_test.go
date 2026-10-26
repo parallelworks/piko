@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -245,5 +247,92 @@ func TestAddReadsOnlyTheServersOfAWorkspaceFile(t *testing.T) {
 	}
 	if err := execMCP(nil, "add", "-w", ws, "other", "--", "o"); err != nil {
 		t.Fatalf("add of a new server beside a mistyped setting = %v", err)
+	}
+}
+
+// A mistyped setting elsewhere in the file does not hide an added server from list or remove.
+func TestAddListRemoveBesideAMistypedSetting(t *testing.T) {
+	for _, scope := range []string{scopeUser, scopeLocal} {
+		t.Run(scope, func(t *testing.T) {
+			config := t.TempDir()
+			isolatedConfig(t, config)
+			ws := t.TempDir()
+			file := filepath.Join(config, "pw", "code.json")
+			if scope == scopeLocal {
+				file = settings.ProjectSettingsPath(ws, "settings.local.json")
+			}
+			if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(`{"subagentDepth":"3"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := execMCP(nil, "add", "-w", ws, "--scope", scope, "ctx", "--", "npx"); err != nil {
+				t.Fatalf("add = %v", err)
+			}
+			var out bytes.Buffer
+			if err := execMCP(&out, "list", "-w", ws, "-o", "json"); err != nil {
+				t.Fatal(err)
+			}
+			var entries []serverEntry
+			if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+				t.Fatalf("invalid JSON output: %v\n%s", err, out.String())
+			}
+			if len(entries) != 1 || entries[0].Name != "ctx" || entries[0].Scope != scope || !entries[0].Active {
+				t.Fatalf("list after add = %+v, want the active %s server ctx", entries, scope)
+			}
+			if err := execMCP(nil, "remove", "-w", ws, "ctx"); err != nil {
+				t.Fatalf("remove = %v", err)
+			}
+			if servers, err := settings.LoadMCPServersFrom(file); err != nil || len(servers) != 0 {
+				t.Errorf("servers after remove = %v, %v; want none", servers, err)
+			}
+		})
+	}
+}
+
+// A malformed server is skipped with a warning naming it, and the file's other servers still list and remove.
+func TestListAndRemoveBesideAMalformedServer(t *testing.T) {
+	isolatedConfig(t, t.TempDir())
+	ws := t.TempDir()
+	local := settings.ProjectSettingsPath(ws, "settings.local.json")
+	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(local, []byte(`{"mcpServers":{"good":{"command":"g"},"bad":{"args":"x"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	cmd := NewCmd()
+	var stderr bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&stderr)
+	cmd.SetArgs([]string{"list", "-w", ws, "-o", "json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatal(err)
+	}
+	var entries []serverEntry
+	if err := json.Unmarshal(out.Bytes(), &entries); err != nil {
+		t.Fatalf("invalid JSON output: %v\n%s", err, out.String())
+	}
+	if len(entries) != 1 || entries[0].Name != "good" || !entries[0].Active {
+		t.Fatalf("list = %+v, want only the active server good", entries)
+	}
+	if !strings.Contains(stderr.String(), `"bad"`) {
+		t.Errorf("list warned %q, want a warning naming bad", stderr.String())
+	}
+	if err := execMCP(nil, "remove", "-w", ws, "good"); err != nil {
+		t.Fatalf("remove good = %v", err)
+	}
+	if data, _ := os.ReadFile(local); strings.Contains(string(data), "good") || !strings.Contains(string(data), "bad") {
+		t.Errorf("after remove the file holds %s, want only bad", data)
+	}
+	if err := execMCP(nil, "remove", "-w", ws, "bad"); err != nil {
+		t.Fatalf("remove bad, the server the warning names = %v", err)
+	}
+	if data, _ := os.ReadFile(local); strings.Contains(string(data), "bad") {
+		t.Errorf("after removing bad the file holds %s", data)
 	}
 }

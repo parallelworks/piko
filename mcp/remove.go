@@ -40,7 +40,7 @@ func runRemove(cmd *cobra.Command, name, scope, workspaceFlag string) error {
 	if err != nil {
 		return err
 	}
-	entries, err := collectServers(workspace, scope)
+	entries, err := collectServers(workspace, scope, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -68,11 +69,53 @@ func LoadMCPServersFrom(path string) (map[string]MCPServerConfig, error) {
 		}
 		return nil, err
 	}
-	var s CodeSettings
-	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, fmt.Errorf("parsing %s: %w", path, err)
+	servers, err := ParseMCPServers(data)
+	if err != nil {
+		return servers, fmt.Errorf("parsing %s: %w", path, err)
 	}
-	return s.MCPServers, nil
+	return servers, nil
+}
+
+// MCPServerErrors names each mcpServers entry that failed to decode.
+type MCPServerErrors map[string]error
+
+func (e MCPServerErrors) Error() string {
+	msgs := make([]string, 0, len(e))
+	for _, name := range slices.Sorted(maps.Keys(e)) {
+		msgs = append(msgs, fmt.Sprintf("MCP server %q is skipped: %v", name, e[name]))
+	}
+	return strings.Join(msgs, "; ")
+}
+
+// ParseMCPServers decodes only mcpServers, as the locked write does, so a mistyped setting elsewhere hides no server.
+// With MCPServerErrors it still returns the entries that decoded.
+func ParseMCPServers(data []byte) (map[string]MCPServerConfig, error) {
+	var s struct {
+		MCPServers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, err
+	}
+	if s.MCPServers == nil {
+		return nil, nil
+	}
+	servers := make(map[string]MCPServerConfig, len(s.MCPServers))
+	bad := MCPServerErrors{}
+	for name, raw := range s.MCPServers {
+		var cfg MCPServerConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			bad[name] = err
+			continue
+		}
+		servers[name] = cfg
+	}
+	if len(bad) > 0 {
+		return servers, bad
+	}
+	return servers, nil
 }
 
 // ErrMCPServerExists is AddMCPServerAt's refusal of a server the file already defines.

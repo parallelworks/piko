@@ -38,10 +38,11 @@ func runGet(cmd *cobra.Command, name, scope, workspaceFlag, output string) error
 	if err != nil {
 		return err
 	}
-	entries, err := collectServers(workspace, scope)
+	entries, err := collectServers(workspace, scope, cmd.ErrOrStderr())
 	if err != nil {
 		return err
 	}
+	entries = decodedServers(entries)
 	// Highest precedence wins; entries are in load order.
 	var found *serverEntry
 	for i := range entries {

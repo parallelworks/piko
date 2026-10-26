@@ -256,7 +256,7 @@ func warnShadowing(cmd *cobra.Command, workspace, target, name string) {
 	if err != nil {
 		return
 	}
-	all := loadAll(locs)
+	all, _ := loadAll(locs)
 	eff := effectiveIndex(all)
 	if eff < 0 {
 		return

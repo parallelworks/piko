@@ -707,3 +707,40 @@ func TestAddMCPServerAtRefusesAnExistingServer(t *testing.T) {
 		t.Errorf("the refused add wrote code.json (stat: %v)", err)
 	}
 }
+
+// One malformed server entry is skipped and named; the other servers in the file still load.
+func TestParseMCPServersSkipsAMalformedEntry(t *testing.T) {
+	servers, err := ParseMCPServers([]byte(`{"mcpServers":{"good":{"command":"g"},"bad":{"args":"x"}}}`))
+	var bad MCPServerErrors
+	if !errors.As(err, &bad) || len(bad) != 1 || bad["bad"] == nil {
+		t.Fatalf("err = %v, want one naming bad", err)
+	}
+	if !strings.Contains(err.Error(), `"bad"`) {
+		t.Errorf("error %q does not name the entry", err)
+	}
+	if len(servers) != 1 || servers["good"].Command != "g" {
+		t.Errorf("servers = %+v, want only good", servers)
+	}
+}
+
+// A malformed server in code.json hides only itself: the other settings still load, and a save keeps the entry as written.
+func TestLoadCodeSkipsOnlyAMalformedServer(t *testing.T) {
+	home := xdgHome(t)
+	codePath := filepath.Join(home, ".config", "pw", codeSettingsFileName)
+	writeText(t, codePath, `{"model":"m","mcpServers":{"good":{"command":"g"},"bad":{"args":"x"}}}`)
+
+	if got := LoadCode(); got.Model != "m" || len(got.MCPServers) != 1 || got.MCPServers["good"].Command != "g" {
+		t.Errorf("settings = %+v, want the model and only good", got)
+	}
+	noSaveErr(t, SaveCodeEffort("high"))
+	var saved struct {
+		Effort     string `json:"effort"`
+		MCPServers map[string]struct {
+			Args string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	data, _ := os.ReadFile(codePath)
+	if err := json.Unmarshal(data, &saved); err != nil || saved.Effort != "high" || saved.MCPServers["bad"].Args != "x" {
+		t.Errorf("code.json after a save = %s (%v), want the effort saved and bad kept as written", data, err)
+	}
+}

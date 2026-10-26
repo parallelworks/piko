@@ -3,7 +3,9 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -143,8 +145,16 @@ func ruleSourceLabel(workspace string, source permissions.RuleSource) string {
 func settingsParseWarnings(workspace string) []hooks.Warning {
 	var warns []hooks.Warning
 	for _, layer := range settingsLayers(workspace) {
-		s, err := layer.load()
+		s, loadErr := layer.load()
+		skipped, err := splitSettingsError(loadErr)
+		for _, name := range slices.Sorted(maps.Keys(skipped)) {
+			warns = append(warns, hooks.Warning{Source: layer.mcpServerFile(name),
+				Message: fmt.Sprintf("MCP server %q is skipped: %v", name, skipped[name])})
+		}
 		switch {
+		case err != nil && s != nil:
+			warns = append(warns, hooks.Warning{Source: layer.source,
+				Message: fmt.Sprintf("settings file is ignored except its mcpServers: %v", err)})
 		case err != nil && !os.IsNotExist(err):
 			warns = append(warns, hooks.Warning{Source: layer.source,
 				Message: fmt.Sprintf("settings file is ignored entirely: %v", err)})
@@ -192,9 +202,7 @@ func LoadHookLayers(workspace string) []hooks.Layer {
 	return out
 }
 
-// MCPConfigPaths maps each effective MCP server to the file it comes from
-// (local > project > .mcp.json > user precedence), or nil when none configure
-// any. Used for /mcp display, so it resolves to real file paths.
+// MCPConfigPaths resolves real file paths, not layer labels, since /mcp shows them.
 func MCPConfigPaths(workspace string) map[string]string {
 	trusted := settings.LoadCode().WorkspaceTrusted(workspace)
 	for _, layer := range slices.Backward(settingsLayers(workspace)) {
@@ -208,15 +216,19 @@ func MCPConfigPaths(workspace string) map[string]string {
 		}
 		files := make(map[string]string, len(s.MCPServers))
 		for name := range s.MCPServers {
-			files[name] = layer.source
-			// Named as pw code mcp list names the user's servers, since older files stand in until code.json exists.
-			if layer.code.File != "" {
-				files[name] = layer.code.Of("mcpServers", name)
-			}
+			files[name] = layer.mcpServerFile(name)
 		}
 		return files
 	}
 	return nil
+}
+
+// mcpServerFile names the file server name comes from as pw code mcp list names it, since older files stand in until code.json exists.
+func (l settingsLayer) mcpServerFile(name string) string {
+	if l.code.File != "" {
+		return l.code.Of("mcpServers", name)
+	}
+	return l.source
 }
 
 // SaveLastModel persists the last-used model via the shared settings package.
@@ -411,19 +423,52 @@ func loadWorkspaceSettings(workspace, path string) (*settings.CodeSettings, erro
 
 // Other keys would let a repo set the mode or add hooks through the one file the prompt has no rules to itemize.
 func loadMCPServersOnly(workspace, path string) (*settings.CodeSettings, error) {
-	s, err := loadWorkspaceSettings(workspace, path)
-	if s == nil {
+	data, err := settings.ReadWorkspaceSettingsFile(workspace, path)
+	if err != nil {
 		return nil, err
 	}
-	return &settings.CodeSettings{MCPServers: s.MCPServers}, nil
+	servers, err := settings.ParseMCPServers(data)
+	if _, skipped := errors.AsType[settings.MCPServerErrors](err); err != nil && !skipped {
+		return nil, err
+	}
+	return &settings.CodeSettings{MCPServers: servers}, err
 }
 
+// The MCP servers decode apart from the rest, as pw code mcp reads them, so neither hides the other.
 func parseCodeSettings(data []byte) (*settings.CodeSettings, error) {
+	servers, mcpErr := settings.ParseMCPServers(data)
+	if _, skipped := errors.AsType[settings.MCPServerErrors](mcpErr); mcpErr != nil && !skipped {
+		return nil, mcpErr
+	}
 	var s settings.CodeSettings
-	if err := json.Unmarshal(data, &s); err != nil {
+	if err := settings.DecodeWithoutMCPServers(data, &s); err != nil {
+		if len(servers) == 0 {
+			return nil, errors.Join(err, mcpErr)
+		}
+		return &settings.CodeSettings{MCPServers: servers}, errors.Join(err, mcpErr)
+	}
+	s.MCPServers = servers
+	return &s, mcpErr
+}
+
+// splitSettingsError separates the MCP servers parseCodeSettings skipped from why the rest of the file was ignored.
+func splitSettingsError(err error) (settings.MCPServerErrors, error) {
+	skipped, ok := errors.AsType[settings.MCPServerErrors](err)
+	if !ok {
 		return nil, err
 	}
-	return &s, nil
+	var rest []error
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, e := range joined.Unwrap() {
+			if _, isSkipped := errors.AsType[settings.MCPServerErrors](e); !isSkipped {
+				rest = append(rest, e)
+			}
+		}
+	}
+	if len(rest) == 1 {
+		return skipped, rest[0]
+	}
+	return skipped, errors.Join(rest...)
 }
 
 func mergeCodeSettings(base *settings.CodeSettings, override *settings.CodeSettings) {

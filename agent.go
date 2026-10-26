@@ -1902,7 +1902,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	turnStart := len(a.messages)
 	a.messagesMu.Unlock()
 	if !continuation && a.depth == 0 {
-		a.checkpoints.begin(userPrompt, turnStart, a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
+		a.checkpoints.startTurn(emit, userPrompt, turnStart, a.skillRuntime.ActiveRecords(), a.retained.nextOrder())
 		defer a.checkpoints.end()
 	}
 	stageUserMessage := func() {
@@ -4817,6 +4817,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	// background child would deliver its result into the resumed session.
 	a.ClearSubagents(ctx)
 	a.sessionId = session.Id
+	a.checkpoints.setSession(session.Id)
 	a.restoreDecisions(session)
 	a.restoreProjectInstructions(session)
 	// Restart the adopted session's retention clock: nothing else writes the

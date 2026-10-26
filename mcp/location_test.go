@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,14 +45,14 @@ func TestSymlinkedAgentsDirIsReadableButNotWritable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	entries, err := collectServers(ws, scopeAgents)
+	entries, err := collectServers(ws, scopeAgents, io.Discard)
 	if err != nil {
 		t.Fatalf("listing one scope must not apply the write boundary: %v", err)
 	}
 	if len(entries) != 1 || entries[0].Name != "pwn" {
 		t.Fatalf("entries = %+v", entries)
 	}
-	if _, err := collectServers(ws, "bogus"); err == nil {
+	if _, err := collectServers(ws, "bogus", io.Discard); err == nil {
 		t.Error("invalid scope should still error")
 	}
 	if _, err := scopePath(scopeAgents, ws); err == nil {
@@ -137,7 +138,8 @@ func TestUserServersAndTheirFilesComeFromOneRead(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(config, "pw", "code.json"), []byte(`{"mcpServers":{"n":{"command":"y"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	user := loadAll(locs)[0]
+	all, _ := loadAll(locs)
+	user := all[0]
 	if _, ok := user["s"]; !ok || len(user) != 1 {
 		t.Errorf("user servers = %v, want only s, which %s names", user, locs[0].fileOf("s"))
 	}

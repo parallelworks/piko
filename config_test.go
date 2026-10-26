@@ -332,6 +332,64 @@ func TestMalformedSettingsFileIsReported(t *testing.T) {
 	}
 }
 
+// A mistyped setting drops the rest of the file but not its MCP servers, which pw code mcp lists as active.
+func TestMistypedSettingKeepsTheMCPServers(t *testing.T) {
+	home := isolatedHome(t)
+	ws := t.TempDir()
+	userFile := filepath.Join(home, ".config", "pw", "code.json")
+	if err := os.MkdirAll(filepath.Dir(userFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userFile, []byte(`{"subagentDepth":"3","model":"m","mcpServers":{"ctx":{"command":"npx"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := LoadSettings(ws)
+	if loaded.MCPServers["ctx"].Command != "npx" {
+		t.Errorf("MCP servers = %+v, want ctx", loaded.MCPServers)
+	}
+	if loaded.Model != "" {
+		t.Errorf("model = %q, want the rest of the file ignored", loaded.Model)
+	}
+	if got := MCPConfigPaths(ws)["ctx"]; got != userFile {
+		t.Errorf("MCPConfigPaths[ctx] = %q, want %s", got, userFile)
+	}
+	var warned bool
+	for _, w := range settingsParseWarnings(ws) {
+		warned = warned || (w.Source == userFile && strings.Contains(w.Message, "ignored except its mcpServers"))
+	}
+	if !warned {
+		t.Errorf("the mistyped setting must be reported: %+v", settingsParseWarnings(ws))
+	}
+}
+
+// A malformed MCP server is skipped and named, and the rest of the file, its other servers included, still applies.
+func TestMalformedMCPServerSkipsOnlyItself(t *testing.T) {
+	home := isolatedHome(t)
+	ws := t.TempDir()
+	userFile := filepath.Join(home, ".config", "pw", "code.json")
+	if err := os.MkdirAll(filepath.Dir(userFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userFile, []byte(`{"model":"m","mcpServers":{"good":{"command":"g"},"bad":{"args":"x"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded := LoadSettings(ws)
+	if len(loaded.MCPServers) != 1 || loaded.MCPServers["good"].Command != "g" {
+		t.Errorf("MCP servers = %+v, want only good", loaded.MCPServers)
+	}
+	if loaded.Model != "m" {
+		t.Errorf("model = %q, want the rest of the file applied", loaded.Model)
+	}
+	var named, ignored bool
+	for _, w := range settingsParseWarnings(ws) {
+		named = named || (w.Source == userFile && strings.Contains(w.Message, `"bad"`))
+		ignored = ignored || strings.Contains(w.Message, "ignored")
+	}
+	if !named || ignored {
+		t.Errorf("warnings = %+v, want one naming bad and none ignoring the file", settingsParseWarnings(ws))
+	}
+}
+
 // No digest covers the user file, so a dotfiles symlink keeps working.
 func TestUserSettingsFileMayBeASymlink(t *testing.T) {
 	home := isolatedHome(t)

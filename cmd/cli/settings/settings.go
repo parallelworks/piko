@@ -348,15 +348,18 @@ func ReadSource() (CodeSource, error) {
 	return source, err
 }
 
-// LoadCodeSource is LoadCode with the files its settings come from, both from one read.
-func LoadCodeSource() (CodeSettings, CodeSource, error) {
+// LoadCodeMCPServers returns the user's MCP servers with the files they come from, both from one read, and MCPServerErrors for any it skipped.
+func LoadCodeMCPServers() (map[string]MCPServerConfig, CodeSource, error) {
 	data, source, err := ReadCode()
 	if source.File == "" {
-		return CodeSettings{}, CodeSource{}, err
+		return nil, CodeSource{}, err
 	}
-	// Like LoadCode, a file pw cannot read or decode yields zero settings.
-	c, _ := decodeCode(data, source.File)
-	return c, source, nil
+	// Like LoadCode, a file pw cannot read or decode yields no servers; only skipped entries are reported.
+	servers, err := ParseMCPServers(data)
+	if _, skipped := errors.AsType[MCPServerErrors](err); !skipped {
+		err = nil
+	}
+	return servers, source, err
 }
 
 // CodeSource names the files the code settings come from.
@@ -672,11 +675,32 @@ func decodeCode(data []byte, source string) (CodeSettings, error) {
 	if data == nil {
 		return c, nil
 	}
-	if err := json.Unmarshal(data, &c); err != nil {
+	// saveCode leaves mcpServers as the file has it, so a malformed server neither hides the rest nor blocks a save.
+	servers, err := ParseMCPServers(data)
+	if _, skipped := errors.AsType[MCPServerErrors](err); err == nil || skipped {
+		err = DecodeWithoutMCPServers(data, &c)
+	}
+	if err != nil {
 		return CodeSettings{}, fmt.Errorf("%s does not hold valid pw code settings, so pw will not save over it; fix or remove it: %w", source, err)
 	}
+	c.MCPServers = servers
 	c.FoldLegacyAllowedTools()
 	return c, nil
+}
+
+// DecodeWithoutMCPServers decodes every setting in data but mcpServers, which ParseMCPServers decodes apart.
+func DecodeWithoutMCPServers(data []byte, c *CodeSettings) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	// Keys match fields regardless of case, as ParseMCPServers matches mcpServers.
+	maps.DeleteFunc(raw, func(key string, _ json.RawMessage) bool { return strings.EqualFold(key, "mcpServers") })
+	rest, err := json.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(rest, c)
 }
 
 func modeledKeys(t reflect.Type) []string {
@@ -805,23 +829,14 @@ func sharedFileMode(path string) os.FileMode {
 	return 0o644
 }
 
-// setFileMode applies perm to a freshly created file whose mode the umask
-// narrowed. A failed chmod is ignored: network homes (NFS, SMB, some FUSE
-// mounts) can reject it outright, and losing the settings there is worse than
-// keeping the narrower mode the umask made.
+// A refused chmod is ignored: a network home can reject it, and the umask's narrower mode beats losing the settings.
 func setFileMode(path string, perm os.FileMode) {
 	if info, err := os.Stat(path); err == nil && info.Mode().Perm() != perm {
 		_ = os.Chmod(path, perm)
 	}
 }
 
-// writeFileAtomic replaces path with data at perm via a uniquely-named temp
-// file in the same directory: codeMu only serializes one process, and a unique
-// temp name lets concurrent pw code processes interleave writes and rename the
-// result into place. The rename installs a new inode, so it never follows a
-// symlink or FIFO sitting at path, and the data only ever exists in a temp
-// file created at perm, so a loose mode already on path never covers the new
-// content.
+// The rename installs a new inode, so a symlink, FIFO or loose mode at path never covers the new content.
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 	tmp, err := fsutil.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".", perm)
 	if err != nil {

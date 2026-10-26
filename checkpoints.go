@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/fsutil"
 	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
@@ -50,13 +52,24 @@ type checkpointStore struct {
 	sessionID string
 	workspace string
 	activeID  string
+	warnedOff bool
 }
 
+// newCheckpointStore is off until it has a session; the tools hold this one store across /clear and resume.
 func newCheckpointStore(sessionID, workspace string) *checkpointStore {
-	if sessionID == "" {
-		return nil
-	}
 	return &checkpointStore{sessionID: sessionID, workspace: workspace}
+}
+
+// setSession moves the store to sessionID, so checkpoints, /rewind and the checkpoints-off warning follow the conversation.
+func (s *checkpointStore) setSession(sessionID string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessionID = sessionID
+	s.activeID = ""
+	s.warnedOff = false
 }
 
 // dir returns the store's directory, creating it for a writer.
@@ -69,10 +82,38 @@ func (s *checkpointStore) dir() (string, error) {
 	if err := paths.EnsureDirOnce(filepath.Join(path, "blobs")); err != nil {
 		return "", err
 	}
+	if _, walked := tightenedCheckpointTrees.LoadOrStore(path, true); !walked {
+		tightenLooseCheckpointFiles(path)
+	}
 	return path, nil
 }
 
+var tightenedCheckpointTrees sync.Map
+
+// A rename cannot replace a directory; anything but a regular file at a name inside pw's own checkpoint tree is pw's to remove.
+func removeNonRegular(path string) error {
+	if info, err := os.Lstat(path); err != nil || info.Mode().IsRegular() {
+		return nil //nolint:nilerr // a missing entry needs no removal, and the write reports any other failure
+	}
+	return os.RemoveAll(path)
+}
+
+// An older pw wrote blobs and the index 0644, and older checkpoints still reference those blobs.
+func tightenLooseCheckpointFiles(dir string) {
+	_ = fsutil.TightenFile(filepath.Join(dir, "index.json"), 0o600)
+	entries, _ := os.ReadDir(filepath.Join(dir, "blobs"))
+	for _, entry := range entries {
+		// A stat is cheaper than the open a tightening takes, on a network home most of all.
+		if info, err := entry.Info(); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&^0o600 != 0 {
+			_ = fsutil.TightenFile(filepath.Join(dir, "blobs", entry.Name()), 0o600)
+		}
+	}
+}
+
 func (s *checkpointStore) dirPath() (string, error) {
+	if s.sessionID == "" {
+		return "", errors.New("this session has no checkpoints")
+	}
 	dir, err := sessionDirPath()
 	if err != nil {
 		return "", err
@@ -85,7 +126,12 @@ func (s *checkpointStore) load() ([]sessionCheckpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "index.json"))
+	index := filepath.Join(dir, "index.json")
+	// save replaces anything but a regular file at the index.
+	if info, err := os.Lstat(index); err == nil && !info.Mode().IsRegular() {
+		return nil, nil
+	}
+	data, err := os.ReadFile(index)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -108,7 +154,11 @@ func (s *checkpointStore) save(checkpoints []sessionCheckpoint) error {
 	if err != nil {
 		return err
 	}
-	if err := atomicWriteMode(filepath.Join(dir, "index.json"), data, 0o600); err != nil {
+	index := filepath.Join(dir, "index.json")
+	if err := removeNonRegular(index); err != nil {
+		return err
+	}
+	if err := atomicWriteMode(index, data, 0o600); err != nil {
 		return err
 	}
 	return pruneCheckpointBlobs(filepath.Join(dir, "blobs"), checkpoints)
@@ -140,15 +190,33 @@ func pruneCheckpointBlobs(dir string, checkpoints []sessionCheckpoint) error {
 	return nil
 }
 
-func (s *checkpointStore) begin(prompt string, messageCount int, activations []SessionSkillActivation, retainedOrder int) {
-	if s == nil {
+// startTurn begins a checkpoint, and the first time one cannot be made tells the user that /rewind will not restore files.
+func (s *checkpointStore) startTurn(emit turnEmitter, prompt string, messageCount int, activations []SessionSkillActivation, retainedOrder int) {
+	err := s.begin(prompt, messageCount, activations, retainedOrder)
+	if err == nil {
 		return
 	}
 	s.mu.Lock()
+	warned := s.warnedOff
+	s.warnedOff = true
+	s.mu.Unlock()
+	if !warned {
+		emit.warning(fmt.Sprintf("Checkpoints are off for this session, so /rewind cannot restore files: %v\n", err))
+	}
+}
+
+func (s *checkpointStore) begin(prompt string, messageCount int, activations []SessionSkillActivation, retainedOrder int) error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.sessionID == "" {
+		return nil
+	}
 	checkpoints, err := s.load()
 	if err != nil {
-		return
+		return err
 	}
 	id := strconv.FormatInt(time.Now().UnixNano(), 10)
 	checkpoints = append(checkpoints, sessionCheckpoint{
@@ -158,9 +226,11 @@ func (s *checkpointStore) begin(prompt string, messageCount int, activations []S
 	if len(checkpoints) > maxCheckpoints {
 		checkpoints = checkpoints[len(checkpoints)-maxCheckpoints:]
 	}
-	if s.save(checkpoints) == nil {
-		s.activeID = id
+	if err := s.save(checkpoints); err != nil {
+		return err
 	}
+	s.activeID = id
+	return nil
 }
 
 func (s *checkpointStore) end() {
@@ -228,15 +298,26 @@ func (s *checkpointStore) beforeWrite(path string) error {
 	}
 	blobPath := filepath.Join(dir, "blobs", blob)
 	switch blobInfo, err := os.Lstat(blobPath); {
-	case errors.Is(err, os.ErrNotExist) || (err == nil && !blobInfo.Mode().IsRegular()):
+	case errors.Is(err, os.ErrNotExist):
 		if err := atomicWriteMode(blobPath, data, 0o600); err != nil {
 			return err
 		}
 	case err != nil:
 		return err
-	case blobInfo.Mode().Perm() != 0o600:
-		// An older pw wrote blobs 0644.
-		_ = os.Chmod(blobPath, 0o600)
+	case !blobInfo.Mode().IsRegular():
+		if err := os.RemoveAll(blobPath); err != nil {
+			return err
+		}
+		if err := atomicWriteMode(blobPath, data, 0o600); err != nil {
+			return err
+		}
+	case blobInfo.Mode().Perm()&^0o600 != 0:
+		// One another user owns, or swapped for a symlink, cannot be narrowed in place.
+		if fsutil.TightenFile(blobPath, 0o600) != nil {
+			if err := atomicWriteMode(blobPath, data, 0o600); err != nil {
+				return err
+			}
+		}
 	}
 	checkpoints[idx].Files[path] = checkpointFile{Exists: true, Mode: info.Mode().Perm(), Blob: blob}
 	return s.save(checkpoints)
@@ -264,6 +345,10 @@ func (s *checkpointStore) list() []rewindCheckpoint {
 }
 
 func (s *checkpointStore) selected(id string) ([]sessionCheckpoint, int, error) {
+	// A rewind acts on the index and blobs, so only in a tree a writer would accept.
+	if _, err := s.dir(); err != nil {
+		return nil, 0, err
+	}
 	checkpoints, err := s.load()
 	if err != nil {
 		return nil, 0, err
