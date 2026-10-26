@@ -183,8 +183,8 @@ func (c *childRunner) QueueMessage(text string, pastes []serverapi.PasteRef) err
 	return c.root.QueueMessage(text, pastes)
 }
 func (c *childRunner) SessionLabel() string { return c.root.SessionLabel() }
-func (c *childRunner) ForkSession(prompt string) (tui.ForkResult, error) {
-	return c.root.ForkSession(prompt)
+func (c *childRunner) ForkSession(prompt string, pastes []serverapi.PasteRef) (tui.ForkResult, error) {
+	return c.root.ForkSession(prompt, pastes)
 }
 func (c *childRunner) RenameSavedSession(id, name string) error {
 	return c.root.RenameSavedSession(id, name)

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 func forkConfig(t *testing.T, stub *stubAgent) Config {
@@ -136,8 +138,7 @@ func TestForkWaitsForARunningSubagent(t *testing.T) {
 	}
 }
 
-// A paste is held by the daemon, so the copy is asked for with the placeholder
-// the composer shows rather than the text expanded into it.
+// The copy is asked for with the placeholder the composer shows and the paste it names.
 func TestForkSendsThePastePlaceholderToTheCopy(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", forkResult: ForkResult{Id: "20261008-fork"}}
 	m := paste(t, forkFS(t, stub), numberedLines(200))
@@ -145,5 +146,8 @@ func TestForkSendsThePastePlaceholderToTheCopy(t *testing.T) {
 	runFork(t, m, "/fork summarize [Pasted text #1 +200 lines]")
 	if !slices.Equal(stub.forks, []string{"summarize [Pasted text #1 +200 lines]"}) {
 		t.Fatalf("the copy was not asked for with the placeholder: %v", stub.forks)
+	}
+	if want := []serverapi.PasteRef{{Placeholder: "[Pasted text #1 +200 lines]", Id: 1, Session: "stub"}}; len(stub.forkPastes) != 1 || !slices.Equal(stub.forkPastes[0], want) {
+		t.Fatalf("pastes sent = %v, want %v", stub.forkPastes, want)
 	}
 }

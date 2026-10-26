@@ -1806,7 +1806,7 @@ func TestForkSessionStartsTheCopyOnItsPrompt(t *testing.T) {
 	_, id, runner := forkRig(t)
 	before := savedMessages(t, id)
 
-	res, err := runner.ForkSession("go on")
+	res, err := runner.ForkSession("go on", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1823,7 +1823,7 @@ func TestForkSessionWithoutAPromptLeavesTheCopyIdle(t *testing.T) {
 	rig, id, runner := forkRig(t)
 
 	for _, prompt := range []string{"", " \n"} {
-		res, err := runner.ForkSession(prompt)
+		res, err := runner.ForkSession(prompt, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1854,7 +1854,7 @@ func TestForkLeavesAClosedSessionsHeaderAlone(t *testing.T) {
 		ls.mu.Unlock()
 	})
 
-	if _, err := runner.ForkSession(""); err != nil {
+	if _, err := runner.ForkSession("", nil); err != nil {
 		t.Fatal(err)
 	}
 	if session, _, _, _ := LoadSession(id); session.PermissionMode == "read-only" {

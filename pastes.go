@@ -1,13 +1,16 @@
 package code
 
 import (
+	"bytes"
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -452,31 +455,208 @@ func displayMessage(msg parallelworks.ChatMessage) parallelworks.ChatMessage {
 		return msg
 	}
 	shown := displayText(promptText(msg), records)
+	return mapTextParts(msg, func(text string, prompt bool) string {
+		if prompt {
+			return shown
+		}
+		return text
+	})
+}
+
+// mapTextParts is msg with fn applied to each text part; prompt marks the one paste records index into.
+func mapTextParts(msg parallelworks.ChatMessage, fn func(text string, prompt bool) string) parallelworks.ChatMessage {
 	switch c := msg.Content.(type) {
 	case string:
-		msg.Content = shown
+		msg.Content = fn(c, true)
 	case []contentPart:
 		parts := slices.Clone(c)
+		prompt := true
 		for i := range parts {
 			if parts[i].Type == "text" {
-				parts[i].Text = shown
-				break
+				parts[i].Text = fn(parts[i].Text, prompt)
+				prompt = false
 			}
 		}
 		msg.Content = parts
 	case []any:
 		parts := slices.Clone(c)
+		prompt := true
 		for i, part := range parts {
-			if pm, ok := part.(map[string]any); ok && pm["type"] == "text" {
-				shownPart := maps.Clone(pm)
-				shownPart["text"] = shown
-				parts[i] = shownPart
-				break
+			pm, ok := part.(map[string]any)
+			text, isText := pm["text"].(string)
+			if !ok || pm["type"] != "text" || !isText {
+				continue
 			}
+			mapped := maps.Clone(pm)
+			mapped["text"] = fn(text, prompt)
+			parts[i] = mapped
+			prompt = false
 		}
 		msg.Content = parts
 	}
 	return msg
+}
+
+// linkSessionPastes hard-links the parent's pastes, which never change, into the
+// fork's folder, copying where linking fails; no folders means it saved none.
+func linkSessionPastes(parent, fork string) (fromDir, toDir string, err error) {
+	src, err := paths.CachePath("code-pastes", parent)
+	if err != nil {
+		return "", "", err
+	}
+	entries, err := os.ReadDir(src)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	dst, err := paths.CachePath("code-pastes", fork)
+	if err != nil {
+		return "", "", err
+	}
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return "", "", err
+	}
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		if os.Link(from, to) == nil {
+			continue
+		}
+		data, err := os.ReadFile(from)
+		if err != nil {
+			return "", "", err
+		}
+		if err := writeNewFile(to, data); err != nil {
+			return "", "", err
+		}
+	}
+	return src, dst, nil
+}
+
+// rebasePastes points msg's paths under fromDir at toDir and reports whether any moved, leaving a prompt's typed text alone.
+func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (parallelworks.ChatMessage, bool) {
+	from, to := fromDir+string(filepath.Separator), toDir+string(filepath.Separator)
+	changed := false
+	swap := func(text, old, repl string) string {
+		if !strings.Contains(text, old) {
+			return text
+		}
+		changed = true
+		return strings.ReplaceAll(text, old, repl)
+	}
+	records := messagePasteRecords(msg)
+	msg = mapTextParts(msg, func(text string, prompt bool) string {
+		if !prompt || len(records) == 0 {
+			return swap(text, from, to)
+		}
+		text, moved, ok := rebasePointers(text, from, to, records)
+		if ok {
+			records = moved
+			changed = true
+		}
+		return text
+	})
+	// Arguments are JSON, which doubles each backslash in a Windows path.
+	jsonFrom, jsonTo := strings.ReplaceAll(from, `\`, `\\`), strings.ReplaceAll(to, `\`, `\\`)
+	msg.ToolCalls = slices.Clone(msg.ToolCalls)
+	for i := range msg.ToolCalls {
+		msg.ToolCalls[i].Function.Arguments = swap(msg.ToolCalls[i].Function.Arguments, jsonFrom, jsonTo)
+	}
+	if msg.ReasoningContent != nil {
+		reasoning := swap(*msg.ReasoningContent, from, to)
+		msg.ReasoningContent = &reasoning
+	}
+	// Output items would replay the parent's paths; the rewritten chat shape stands in, as after a model switch.
+	if msg.ResponsesOutput != nil {
+		msg.ResponsesOutput = nil
+		changed = true
+	}
+	skills := skillActivationMessageRecords(msg)
+	for i := range skills {
+		skills[i] = rebaseSkillPrompt(skills[i], fromDir, toDir)
+	}
+	if changed {
+		msg.AdditionalProperties = maps.Clone(msg.AdditionalProperties)
+		markPasteRecords(&msg, records)
+		markSkillActivationRecords(&msg, skills)
+	}
+	return msg, changed
+}
+
+// rebaseSkillPrompt points rec's prompt at toDir as rebasePastes does the envelope it must match byte for byte.
+func rebaseSkillPrompt(rec SessionSkillActivation, fromDir, toDir string) SessionSkillActivation {
+	rec.Prompt = strings.ReplaceAll(rec.Prompt, fromDir+string(filepath.Separator), toDir+string(filepath.Separator))
+	return rec
+}
+
+// rebasePointers points each pointer record in text from from to to, moving the records after it.
+func rebasePointers(text, from, to string, records []pasteRecord) (string, []pasteRecord, bool) {
+	var b strings.Builder
+	out := slices.Clone(records)
+	last, shift, changed := 0, 0, false
+	for i, r := range records {
+		if r.Offset < last || r.Offset+r.Length > len(text) {
+			return text, records, false
+		}
+		b.WriteString(text[last:r.Offset])
+		span := text[r.Offset : r.Offset+r.Length]
+		if !r.Inline && strings.Contains(span, from) {
+			span = strings.Replace(span, from, to, 1)
+			changed = true
+		}
+		out[i].Offset, out[i].Length = r.Offset+shift, len(span)
+		shift += len(span) - r.Length
+		b.WriteString(span)
+		last = r.Offset + r.Length
+	}
+	b.WriteString(text[last:])
+	return b.String(), out, changed
+}
+
+// rebaseTranscriptPastes rewrites a copied transcript's lines that point under fromDir to point under toDir.
+func rebaseTranscriptPastes(path, fromDir, toDir string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	rewrote := false
+	for i, line := range lines {
+		var entry SessionMessage
+		if len(line) == 0 || json.Unmarshal(line, &entry) != nil {
+			continue
+		}
+		switch {
+		case entry.Message != nil:
+			markPasteRecords(entry.Message, entry.Pastes)
+			markSkillActivationRecords(entry.Message, entry.SkillActivations)
+			msg, changed := rebasePastes(*entry.Message, fromDir, toDir)
+			if !changed {
+				continue
+			}
+			entry.Message, entry.Pastes, entry.SkillActivations = &msg, messagePasteRecords(msg), skillActivationMessageRecords(msg)
+		case entry.SkillActivation != nil:
+			rec := rebaseSkillPrompt(*entry.SkillActivation, fromDir, toDir)
+			if rec.Prompt == entry.SkillActivation.Prompt {
+				continue
+			}
+			entry.SkillActivation = &rec
+		default:
+			continue
+		}
+		if lines[i], err = json.Marshal(entry); err != nil {
+			return err
+		}
+		rewrote = true
+	}
+	if !rewrote {
+		return nil
+	}
+	return writeFileAtomic(path, bytes.Join(lines, []byte("\n")), 0o600)
 }
 
 // userMessagePastes describes the pastes a transcript's user message shows.

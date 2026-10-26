@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -29,9 +30,16 @@ func (s *appServer) fork(ctx context.Context, id string, req serverapi.ForkReque
 		out.Output = "⑂ Forked this conversation into a new session in this same checkout."
 		return out, nil
 	}
+	// The copy holds the parent's pastes under the same ids.
+	pastes := slices.Clone(req.Pastes)
+	for i := range pastes {
+		if pastes[i].Session == id {
+			pastes[i].Session = copied.Id
+		}
+	}
 	// The remote gate let this request through on the parent's id, and the copy
 	// carries the parent's remote control, so the copy may take the same origin's prompt.
-	if _, err := s.sendMessage(ctx, copied.Id, serverapi.MessageRequest{Text: req.Prompt, TerminalEnv: req.TerminalEnv}, remote); err != nil {
+	if _, err := s.sendMessage(ctx, copied.Id, serverapi.MessageRequest{Text: req.Prompt, Pastes: pastes, TerminalEnv: req.TerminalEnv}, remote); err != nil {
 		out.Output = "⑂ Forked this conversation, but the copy didn't take your prompt: " + mapSessionErr(err).Error()
 		return out, nil
 	}
@@ -136,6 +144,22 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 	if err := SaveSession(fork); err != nil {
 		return nil, err
 	}
+	// The copied history points into the parent's pastes. The fork takes its
+	// own, so reading them asks nothing, they outlive the parent, and a new
+	// paste numbers on from the copied ones instead of repeating a placeholder.
+	fromDir, toDir, err := linkSessionPastes(id, fork.Id)
+	if err != nil {
+		discardForkedSession(fork.Id)
+		return nil, err
+	}
+	if fromDir != "" {
+		for i := range messages {
+			messages[i], _ = rebasePastes(messages[i], fromDir, toDir)
+		}
+		for i := range activations {
+			activations[i] = rebaseSkillPrompt(activations[i], fromDir, toDir)
+		}
+	}
 	if err := AppendMessagesBulk(fork.Id, messages); err != nil {
 		discardForkedSession(fork.Id)
 		return nil, err
@@ -147,6 +171,12 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 	if err := copySubagentTranscripts(id, fork.Id); err != nil {
 		discardForkedSession(fork.Id)
 		return nil, err
+	}
+	if fromDir != "" {
+		if err := rebaseSubagentPastes(fork.Id, fromDir, toDir); err != nil {
+			discardForkedSession(fork.Id)
+			return nil, err
+		}
 	}
 	for _, act := range activations {
 		appendSkillActivation(fork.Id, act)
@@ -223,6 +253,27 @@ func copySubagentTranscripts(from, to string) error {
 		return nil
 	})
 	return nil
+}
+
+// rebaseSubagentPastes points a fork's copied child transcripts at its own pastes.
+func rebaseSubagentPastes(forkId, fromDir, toDir string) error {
+	dir, err := SessionDir()
+	if err != nil {
+		return err
+	}
+	err = filepath.WalkDir(filepath.Join(dir, forkId), func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.IsDir() || filepath.Ext(path) != ".jsonl" {
+			return nil
+		}
+		return rebaseTranscriptPastes(path, fromDir, toDir)
+	})
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // discardForkedSession removes a half-built fork, whose id the caller never

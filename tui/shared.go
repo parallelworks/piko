@@ -164,7 +164,7 @@ type AgentRunner interface {
 	// neither a rename nor a generated name.
 	SessionLabel() string
 	// ForkSession runs /fork on the daemon; an error means no copy was made, and a refused prompt is told in Output.
-	ForkSession(prompt string) (ForkResult, error)
+	ForkSession(prompt string, pastes []serverapi.PasteRef) (ForkResult, error)
 	ConversationHistory() []HistoryItem
 	// SearchFiles returns workspace files matching query for the @ file picker.
 	SearchFiles(query string) []string

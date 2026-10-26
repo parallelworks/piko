@@ -1167,8 +1167,8 @@ func (r *ClientRunner) RenameSavedSession(id, name string) error {
 	return r.conn.rename(r.ctx, id, name)
 }
 
-func (r *ClientRunner) ForkSession(prompt string) (tui.ForkResult, error) {
-	return r.conn.forkSession(r.ctx, r.currentSession(), serverapi.ForkRequest{Prompt: prompt})
+func (r *ClientRunner) ForkSession(prompt string, pastes []serverapi.PasteRef) (tui.ForkResult, error) {
+	return r.conn.forkSession(r.ctx, r.currentSession(), serverapi.ForkRequest{Prompt: prompt, Pastes: r.wirePastes(pastes)})
 }
 
 func (r *ClientRunner) RewindCheckpoints() []serverapi.RewindCheckpoint {

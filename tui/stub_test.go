@@ -120,10 +120,11 @@ type stubAgent struct {
 	slashPrompts       map[string]string
 	resolvedSkills     []string
 	slashValidationErr error
-	paletteCommands    []SlashCommandInfo // returned by PaletteCommands
-	forks              []string           // captures ForkSession prompts
-	forkResult         ForkResult         // returned by ForkSession
-	forkErr            error              // returned by ForkSession
+	paletteCommands    []SlashCommandInfo     // returned by PaletteCommands
+	forks              []string               // captures ForkSession prompts
+	forkPastes         [][]serverapi.PasteRef // captures ForkSession pastes
+	forkResult         ForkResult             // returned by ForkSession
+	forkErr            error                  // returned by ForkSession
 	slashWait          <-chan struct{}
 	slashStarted       chan<- struct{}
 	slashResult        string
@@ -428,8 +429,9 @@ func (s *stubAgent) QueueMessage(text string, _ []serverapi.PasteRef) error {
 	s.handedOff = append(s.handedOff, text)
 	return nil
 }
-func (s *stubAgent) ForkSession(prompt string) (ForkResult, error) {
+func (s *stubAgent) ForkSession(prompt string, pastes []serverapi.PasteRef) (ForkResult, error) {
 	s.forks = append(s.forks, prompt)
+	s.forkPastes = append(s.forkPastes, pastes)
 	return s.forkResult, s.forkErr
 }
 func (s *stubAgent) SessionLabel() string                         { return s.sessionLabel }
