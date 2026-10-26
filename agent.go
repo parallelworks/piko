@@ -36,6 +36,7 @@ import (
 	"github.com/parallelworks/core/internal/jwt"
 	"github.com/parallelworks/core/internal/logger"
 	"github.com/parallelworks/core/internal/paths"
+	"github.com/parallelworks/core/internal/sleep"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
@@ -1482,19 +1483,7 @@ func streamRetryDelay(attempt int, sample float64) time.Duration {
 	return base + jitter
 }
 
-// sleepCtx waits d, returning early with ctx's error when it ends first.
-func sleepCtx(ctx context.Context, d time.Duration) error {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-var waitForStreamRetry = sleepCtx
+var waitForStreamRetry = sleep.For
 
 // sleepUntil waits for a wall-clock time. A monotonic timer stops while the
 // machine sleeps, so a long wait polls the clock instead. keepWaiting, when
@@ -1506,7 +1495,7 @@ func sleepUntil(ctx context.Context, at time.Time, keepWaiting func() bool) erro
 		if remaining <= 0 {
 			return nil
 		}
-		if err := sleepCtx(ctx, min(remaining, usageLimitPollPeriod)); err != nil {
+		if err := sleep.For(ctx, min(remaining, usageLimitPollPeriod)); err != nil {
 			return err
 		}
 		if keepWaiting != nil && !keepWaiting() {
