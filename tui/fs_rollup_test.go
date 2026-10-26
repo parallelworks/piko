@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -213,8 +214,8 @@ func TestRollupCollapsedRendersOneLine(t *testing.T) {
 	}
 }
 
-// A call still in flight is counted in the present-tense line and keeps its own
-// block under it; the calls that already finished are the ones the run folds.
+// A call still in flight keeps its own block under the run, which counts only
+// the calls that already finished.
 func TestRollupShowsTheRunningCall(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
@@ -223,10 +224,14 @@ func TestRollupShowsTheRunningCall(t *testing.T) {
 	m = s.(FSModel)
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
-	body := ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
-	if !strings.Contains(body, "Searching for 1 pattern, reading 1 file…") {
-		t.Errorf("the running call did not put the rollup in the present tense:\n%s", body)
+	lines := g.render(m.contentWidth())
+	if got := ansi.Strip(lines[0]); got != "  Read 1 file" {
+		t.Errorf("rollup line = %q, want only the finished call, aligned with the blocks", got)
 	}
+	if lines[1] != "" {
+		t.Errorf("the running call is not set apart from the line: %q", lines[1])
+	}
+	body := ansi.Strip(strings.Join(lines, "\n"))
 	if !strings.Contains(body, `Grep(slow)`) {
 		t.Errorf("running call not shown under the rollup:\n%s", body)
 	}
@@ -237,8 +242,8 @@ func TestRollupShowsTheRunningCall(t *testing.T) {
 	e, _ := m.Update(agentToolEndMsg{Name: "GrepSearch", Result: "hit\n"})
 	m = e.(FSModel)
 	body = ansi.Strip(strings.Join(g.render(m.contentWidth()), "\n"))
-	if strings.Contains(body, "Grep(slow)") {
-		t.Errorf("the call folded into the run only while it was still running:\n%s", body)
+	if body != "  Searched for 1 pattern, read 1 file" {
+		t.Errorf("the finished call did not fold into the run:\n%s", body)
 	}
 }
 
@@ -282,9 +287,8 @@ func TestRollupFoldsFailures(t *testing.T) {
 	}
 }
 
-// The run is the only thing on screen while it works, so it carries both the
-// spinner and, once a member has failed, the color that failure would have had.
-func TestRunningRollupAnimatesAndCarriesFailure(t *testing.T) {
+// While the run works its failed call has no red block, so the line carries the color.
+func TestRunningRollupCarriesFailure(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 100, 24)
 	m = runTools(t, m, [3]string{"ReadFile", `{"path":"a.go"}`, "     1\tx\n"})
@@ -296,18 +300,8 @@ func TestRunningRollupAnimatesAndCarriesFailure(t *testing.T) {
 	m = s.(FSModel)
 
 	g := m.cur().items[len(m.cur().items)-1].(*toolGroupItem)
-	if got := m.animateRunningRollup(); got != g {
-		t.Fatalf("the working run was not animated (got %v)", got)
-	}
-	if g.spinnerFrame == "" {
-		t.Error("no spinner frame stamped on the working run")
-	}
-	line := g.render(m.contentWidth())[0]
-	if !strings.HasPrefix(ansi.Strip(line), ansi.Strip(g.spinnerFrame)) {
-		t.Errorf("the run's line does not lead with the spinner:\n%s", line)
-	}
-	if !strings.Contains(line, errorStyle.Render("Reading 2 files, running 1 shell command…")) {
-		t.Errorf("a failed member left the working run uncolored:\n%s", line)
+	if line := g.render(m.contentWidth())[0]; line != "  "+errorStyle.Render("Read 1 file, ran 1 shell command") {
+		t.Errorf("a failed member left the working run uncolored:\n%q", line)
 	}
 }
 
@@ -744,6 +738,33 @@ func TestExpandedRunIsBanded(t *testing.T) {
 		if w := ansi.StringWidth(l); w != width {
 			t.Errorf("row %d width = %d, want %d (band must reach the edge)", i, w, width)
 		}
+	}
+}
+
+// An opened run shades only what its line counts; the call still running sits
+// below it, as it does under the collapsed line.
+func TestOpenRunLeavesTheRunningCallBelowIt(t *testing.T) {
+	g := &toolGroupItem{tools: []*toolItem{
+		{name: "ReadFile", args: `{"path":"a.go"}`, result: "     1\tx\n", done: true, collapsed: true},
+		{name: "Bash", args: `{"command":"sleep 30"}`, collapsed: true},
+	}}
+	bg := bandSGR()
+
+	lines := g.render(40)
+	gap := slices.Index(lines, "")
+	if gap < 0 {
+		t.Fatalf("no blank row between the run and the running call:\n%s", strings.Join(lines, "\n"))
+	}
+	for i, l := range lines {
+		if banded := strings.HasPrefix(l, bg); banded != (i < gap) {
+			t.Errorf("row %d banded = %v, want %v: %q", i, banded, i < gap, l)
+		}
+	}
+	if got := ansi.Strip(strings.Join(lines[gap+1:], "\n")); !strings.Contains(got, "Bash(sleep 30)") {
+		t.Errorf("the running call is not below the run:\n%s", got)
+	}
+	if got := g.memberAt(gap + 1); got != 1 {
+		t.Errorf("the running call's row resolves to member %d, want 1", got)
 	}
 }
 

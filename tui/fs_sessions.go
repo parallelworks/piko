@@ -658,23 +658,6 @@ func (m *FSModel) animateRunningBlocks() []*subagentItem {
 	return updated
 }
 
-// animateRunningRollup animates the tail run, the only one that can hold a call in flight.
-func (m *FSModel) animateRunningRollup() *toolGroupItem {
-	if m.reduceMotion {
-		return nil
-	}
-	items := m.cur().items
-	if len(items) == 0 {
-		return nil
-	}
-	g, ok := items[len(items)-1].(*toolGroupItem)
-	if !ok || !g.active() {
-		return nil
-	}
-	g.spinnerFrame = m.spinner.View()
-	return g
-}
-
 // stampRunningShell ages the viewed session's running `!`, returning its echo to repaint.
 func (m *FSModel) stampRunningShell() *shellEchoItem {
 	run := m.cur().shell

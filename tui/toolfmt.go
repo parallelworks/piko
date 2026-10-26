@@ -725,25 +725,23 @@ func contentLines(body string) ([]string, string) {
 // read. The final entry matches anything, so lookup always succeeds.
 var toolRollupCategories = []struct {
 	matches func(name string) bool
-	past    string
-	present string
+	verb    string
 	noun    string
 }{
 	// Grep and Glob share a clause: both take a pattern, and there is no
 	// directory-listing tool to justify a second search-shaped category.
-	{func(n string) bool { return n == "GrepSearch" || n == "GlobSearch" }, "searched for", "searching for", "pattern"},
-	{func(n string) bool { return n == "ReadFile" }, "read", "reading", "file"},
-	{func(n string) bool { return n == "Bash" }, "ran", "running", "shell command"},
-	{func(n string) bool { return n == "WebFetch" }, "fetched", "fetching", "URL"},
-	{func(n string) bool { return n == "Skill" }, "loaded", "loading", "skill"},
-	{func(n string) bool { return n == "SendMessage" }, "sent", "sending", "message"},
-	{func(n string) bool { return strings.HasPrefix(n, "mcp__") }, "called", "calling", "MCP tool"},
-	{func(string) bool { return true }, "ran", "running", "tool"},
+	{func(n string) bool { return n == "GrepSearch" || n == "GlobSearch" }, "searched for", "pattern"},
+	{func(n string) bool { return n == "ReadFile" }, "read", "file"},
+	{func(n string) bool { return n == "Bash" }, "ran", "shell command"},
+	{func(n string) bool { return n == "WebFetch" }, "fetched", "URL"},
+	{func(n string) bool { return n == "Skill" }, "loaded", "skill"},
+	{func(n string) bool { return n == "SendMessage" }, "sent", "message"},
+	{func(n string) bool { return strings.HasPrefix(n, "mcp__") }, "called", "MCP tool"},
+	{func(string) bool { return true }, "ran", "tool"},
 }
 
-// rollupSentence renders "Searched for 7 patterns, read 6 files", or the
-// present-tense "Searching for 7 patterns…" while a member is still running.
-func rollupSentence(names []string, active bool) string {
+// rollupSentence renders "Searched for 7 patterns, read 6 files".
+func rollupSentence(names []string) string {
 	counts := make([]int, len(toolRollupCategories))
 	for _, name := range names {
 		for i, c := range toolRollupCategories {
@@ -759,19 +757,12 @@ func rollupSentence(names []string, active bool) string {
 			continue
 		}
 		c := toolRollupCategories[i]
-		verb := c.past
-		if active {
-			verb = c.present
-		}
-		parts = append(parts, verb+" "+plural(n, c.noun))
+		parts = append(parts, c.verb+" "+plural(n, c.noun))
 	}
 	if len(parts) == 0 {
 		return ""
 	}
 	s := strings.Join(parts, ", ")
-	if active {
-		s += "…"
-	}
 	return strings.ToUpper(s[:1]) + s[1:]
 }
 

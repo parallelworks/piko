@@ -249,28 +249,26 @@ func TestToolSummaryOversizedResult(t *testing.T) {
 
 func TestRollupSentence(t *testing.T) {
 	tests := []struct {
-		name   string
-		names  []string
-		active bool
-		want   string
+		name  string
+		names []string
+		want  string
 	}{
-		{"empty", nil, false, ""},
-		{"one read", []string{"ReadFile"}, false, "Read 1 file"},
-		{"two reads", []string{"ReadFile", "ReadFile"}, false, "Read 2 files"},
-		{"grep and glob share a clause", []string{"GrepSearch", "GlobSearch"}, false, "Searched for 2 patterns"},
-		{"fixed clause order regardless of call order", []string{"Bash", "ReadFile", "GrepSearch"}, false, "Searched for 1 pattern, read 1 file, ran 1 shell command"},
+		{"empty", nil, ""},
+		{"one read", []string{"ReadFile"}, "Read 1 file"},
+		{"two reads", []string{"ReadFile", "ReadFile"}, "Read 2 files"},
+		{"grep and glob share a clause", []string{"GrepSearch", "GlobSearch"}, "Searched for 2 patterns"},
+		{"fixed clause order regardless of call order", []string{"Bash", "ReadFile", "GrepSearch"}, "Searched for 1 pattern, read 1 file, ran 1 shell command"},
 		{"the ticket's sentence", []string{
 			"GrepSearch", "GrepSearch", "GrepSearch", "GrepSearch", "GrepSearch", "GrepSearch", "GrepSearch",
 			"ReadFile", "ReadFile", "ReadFile", "ReadFile", "ReadFile", "ReadFile",
 			"Bash", "Bash", "Bash", "Bash", "Bash",
-		}, false, "Searched for 7 patterns, read 6 files, ran 5 shell commands"},
-		{"mcp and unknown", []string{"mcp__linear__get_issue", "Frobnicate"}, false, "Called 1 MCP tool, ran 1 tool"},
-		{"webfetch and skill", []string{"WebFetch", "Skill", "SendMessage"}, false, "Fetched 1 URL, loaded 1 skill, sent 1 message"},
-		{"a call still running reads in the present tense", []string{"GrepSearch", "Bash"}, true, "Searching for 1 pattern, running 1 shell command…"},
+		}, "Searched for 7 patterns, read 6 files, ran 5 shell commands"},
+		{"mcp and unknown", []string{"mcp__linear__get_issue", "Frobnicate"}, "Called 1 MCP tool, ran 1 tool"},
+		{"webfetch and skill", []string{"WebFetch", "Skill", "SendMessage"}, "Fetched 1 URL, loaded 1 skill, sent 1 message"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := rollupSentence(tt.names, tt.active); got != tt.want {
+			if got := rollupSentence(tt.names); got != tt.want {
 				t.Errorf("rollupSentence(%v) = %q, want %q", tt.names, got, tt.want)
 			}
 		})

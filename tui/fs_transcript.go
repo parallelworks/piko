@@ -882,9 +882,8 @@ func appendToolBlock(items []transcriptItem, t *toolItem) []transcriptItem {
 type toolGroupItem struct {
 	tools []*toolItem
 	// members is the run in order, thoughts included; ordinals and the rollup count tools alone.
-	members      []transcriptItem
-	collapsed    bool
-	spinnerFrame string
+	members   []transcriptItem
+	collapsed bool
 	// shown and owners, set by render, map a row to its member so a click finds one call.
 	shown  []transcriptItem
 	owners []int
@@ -911,19 +910,16 @@ func (g *toolGroupItem) setCollapsed(v bool)  { g.collapsed = v }
 func (g *toolGroupItem) isCollapsed() bool    { return g.collapsed }
 func (g *toolGroupItem) canCollapse(int) bool { return len(g.tools) > 0 }
 
-// visibleMembers of a collapsed run are its calls in flight, or a command scrolls past unseen.
-func (g *toolGroupItem) visibleMembers() []transcriptItem {
-	if !g.collapsed {
-		return g.allMembers()
-	}
-	// Even an opened finished call hides, or closing the run strands it; the choice is kept.
-	var live []transcriptItem
-	for _, t := range g.tools {
-		if !t.done {
+// partition splits off the calls in flight, which sit below the run until they finish and join its count.
+func (g *toolGroupItem) partition() (settled, live []transcriptItem) {
+	for _, it := range g.allMembers() {
+		if t, ok := it.(*toolItem); ok && !t.done {
 			live = append(live, t)
+			continue
 		}
+		settled = append(settled, it)
 	}
-	return live
+	return settled, live
 }
 
 func (g *toolGroupItem) active() bool {
@@ -944,44 +940,40 @@ func (g *toolGroupItem) failed() bool {
 	return false
 }
 
-func (g *toolGroupItem) marker() string {
-	if g.spinnerFrame != "" {
-		return g.spinnerFrame
-	}
-	return toolDotStyle.Render("●")
-}
-
 func (g *toolGroupItem) render(width int) []string {
-	g.shown = g.visibleMembers()
-
-	names := make([]string, 0, len(g.tools))
-	for _, t := range g.tools {
-		names = append(names, t.name)
+	settled, live := g.partition()
+	if g.collapsed {
+		// Even an opened finished call hides, or closing the run strands it; the choice is kept.
+		settled = nil
 	}
-	active := g.active()
+	g.shown = append(slices.Clip(settled), live...)
+
+	var finished []string
+	for _, t := range g.tools {
+		if t.done {
+			finished = append(finished, t.name)
+		}
+	}
 
 	var out []string
 	g.owners = nil
 	// The rollup line shows in both states: it is the click target, so an open run can close.
-	if s := rollupSentence(names, active); s != "" {
-		lead, style := "  ", toolResultStyle
-		if active {
-			// While the run works a failure has no red block, so the line carries the color.
-			lead = g.marker() + " "
-			if g.failed() {
-				style = errorStyle
-			}
+	if s := rollupSentence(finished); s != "" {
+		style := toolResultStyle
+		// While the run works a failure has no red block, so the line carries the color.
+		if g.active() && g.failed() {
+			style = errorStyle
 		}
-		out = append(out, lead+style.Render(s))
+		out = append(out, "  "+style.Render(s))
 		g.owners = append(g.owners, -1)
 	}
 
 	// Top-level separators, so an open run matches the ungrouped blocks it replaced.
-	body, owners := renderItemLines(g.shown, width)
+	body, owners := renderItemLines(settled, width)
 	out = append(out, body...)
 	g.owners = append(g.owners, owners...)
 
-	if len(out) == 0 {
+	if len(out) == 0 && len(live) == 0 {
 		// Hold a row so the separators bracket something and the line accounting holds.
 		out = append(out, "  "+dimStyle.Render("(no tool calls)"))
 		g.owners = append(g.owners, -1)
@@ -994,6 +986,20 @@ func (g *toolGroupItem) render(width int) []string {
 			out[i] = paintBackground(l, bg, max(width, 1))
 		}
 	}
+
+	body, owners = renderItemLines(live, width)
+	if len(out) > 0 && len(body) > 0 {
+		out = append(out, "")
+		g.owners = append(g.owners, -1)
+	}
+	out = append(out, body...)
+	for _, o := range owners {
+		if o >= 0 {
+			o += len(settled)
+		}
+		g.owners = append(g.owners, o)
+	}
+
 	return out
 }
 

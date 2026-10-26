@@ -502,9 +502,6 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			}
-			if g := m.animateRunningRollup(); g != nil && !m.repaintItem(g) {
-				m.rebuild()
-			}
 			if echo := m.stampRunningShell(); echo != nil && !m.repaintItem(echo) {
 				m.rebuild()
 			}
