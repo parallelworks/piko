@@ -2222,12 +2222,12 @@ func TestAWindowsFeedRedialsTheIdAClearMovedItTo(t *testing.T) {
 		t.Fatal(err)
 	}
 	newId := runner.SessionId()
-	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello")); done == nil {
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "hello", nil)); done == nil {
 		t.Fatal("the cleared session's first turn never finished")
 	}
 
 	rig.server.get(newId).dropSelf("test")
-	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "again")); done == nil {
+	if _, done := drainTurn(t, runner.RunTurnStreaming(t.Context(), "again", nil)); done == nil {
 		t.Error("a turn on the cleared session never reached the window whose feed reconnected once the daemon stopped hosting it")
 	}
 }

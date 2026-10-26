@@ -94,7 +94,7 @@ func TestStoppingAShellTellsTheModelAtItsNextTurn(t *testing.T) {
 // Every window's status line counts the running commands from the state the daemon pushes.
 func TestStateCountsTheRunningShells(t *testing.T) {
 	ls, _ := newShellsTestSession(t)
-	events, _, unwatch := ls.watch(0)
+	events, _, unwatch := ls.watch(0, false)
 	defer unwatch()
 
 	task := startBackgroundShell(t, ls, "sleep 30")
@@ -115,7 +115,7 @@ func awaitShellCount(t *testing.T, events <-chan serverapi.StreamEvent, want int
 // A shell starting pushes its count without rebuilding the settings in the state.
 func TestAShellChangeRereadsNoSettings(t *testing.T) {
 	ls, _ := newShellsTestSession(t)
-	events, _, unwatch := ls.watch(0)
+	events, _, unwatch := ls.watch(0, false)
 	defer unwatch()
 	ls.maybeEmitState()
 	path, err := settings.FilePath()
@@ -141,7 +141,7 @@ func TestAShellChangeRereadsNoSettings(t *testing.T) {
 // A shell change patches the snapshot a reader last fetched, so it never pushes state older than what GET returned.
 func TestAShellChangeBuildsOnTheStateLastRead(t *testing.T) {
 	ls, base := newShellsTestSession(t)
-	events, _, unwatch := ls.watch(0)
+	events, _, unwatch := ls.watch(0, false)
 	defer unwatch()
 	ls.maybeEmitState()
 	path, err := settings.FilePath()

@@ -72,7 +72,7 @@ func TestHeldTurnSettingsApplyBeforeTheNextTurnRuns(t *testing.T) {
 	if got := ls.agent.Model(); got != "o:p/next" {
 		t.Fatalf("model = %q, want the held one applied at the turn's start", got)
 	}
-	_, replay, unwatch := ls.watch(0)
+	_, replay, unwatch := ls.watch(0, false)
 	unwatch()
 	if !slices.ContainsFunc(replay, func(ev serverapi.StreamEvent) bool {
 		return ev.Type == serverapi.EventState && ev.State.Model == "o:p/next"

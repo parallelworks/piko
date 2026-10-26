@@ -244,7 +244,7 @@ func TestShellShowsItsOutputWhileItRuns(t *testing.T) {
 func TestShellOutputGoesOutOnlyWhenItChanges(t *testing.T) {
 	rig := newClientTestRigWithModel(t, newShellTurnServer(t).URL)
 	ls := rig.server.get(rig.newSession(t))
-	events, _, stop := ls.watch(0)
+	events, _, stop := ls.watch(0, false)
 	t.Cleanup(stop)
 	watch := ls.shellOutputWatcher("window-1", "reply-1")
 	watch(nil, 0)

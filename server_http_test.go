@@ -59,7 +59,7 @@ func TestInterruptedTurnEndsWithAFlaggedError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events, _, unwatch := ls.watch(0)
+	events, _, unwatch := ls.watch(0, false)
 	defer unwatch()
 
 	if status, body := postJSON(t, srv.URL+"/v1/sessions/"+id+"/messages", serverapi.MessageRequest{Text: "hello"}); status >= 300 {

@@ -487,13 +487,13 @@ func TestWatchClosedSessionAndStaleCursor(t *testing.T) {
 	}
 	ls.emit(serverapi.StreamEvent{Type: "notice", Content: "first"})
 
-	_, replay, _ := ls.watch(500)
+	_, replay, _ := ls.watch(500, false)
 	if len(replay) != 2 || replay[0].Type != serverapi.EventReplayTruncated || replay[1].Content != "first" {
 		t.Fatalf("a cursor past the current sequence must replay from the start behind a truncation marker, got %+v", replay)
 	}
 
 	ls.dropSelf("other")
-	events, _, unwatch := ls.watch(0)
+	events, _, unwatch := ls.watch(0, false)
 	defer unwatch()
 	select {
 	case _, ok := <-events:
@@ -1111,14 +1111,14 @@ func TestWatchSignalsTruncatedReplay(t *testing.T) {
 		ls.emit(serverapi.StreamEvent{Type: "chunk", Content: "x"})
 	}
 
-	_, replay, unwatch := ls.watch(10)
+	_, replay, unwatch := ls.watch(10, false)
 	defer unwatch()
 	if len(replay) == 0 || replay[0].Type != serverapi.EventReplayTruncated {
 		t.Fatalf("a cursor older than the buffer must lead with a truncation marker, got %+v", replay[0])
 	}
 
 	// A cursor still inside the buffer replays cleanly, with no marker.
-	_, fresh, unwatch2 := ls.watch(ls.seq - 5)
+	_, fresh, unwatch2 := ls.watch(ls.seq-5, false)
 	defer unwatch2()
 	if len(fresh) != 5 || fresh[0].Type == serverapi.EventReplayTruncated {
 		t.Fatalf("an in-window cursor should replay without a marker, got %d events %+v", len(fresh), fresh[0])
@@ -1375,7 +1375,7 @@ func TestSweepIdleEvictsOnlyQuietSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, unwatch := watched.watch(0)
+	_, _, unwatch := watched.watch(0, false)
 	defer unwatch()
 
 	// Nothing is old enough yet.
@@ -1542,7 +1542,7 @@ func TestSlowWatcherIsClosedNotSilentlySkipped(t *testing.T) {
 		approvals: map[string]*pendingApproval{},
 	}
 
-	events, _, unwatch := ls.watch(0)
+	events, _, unwatch := ls.watch(0, false)
 	defer unwatch()
 	for range 600 {
 		ls.emit(serverapi.StreamEvent{Type: "chunk", Content: "x"})
@@ -1799,7 +1799,7 @@ func TestSweepSparesWatchedSessionAwaitingApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, unwatch := ls.watch(0)
+	_, _, unwatch := ls.watch(0, false)
 	defer unwatch()
 
 	go func() {
@@ -2694,7 +2694,7 @@ func TestRemoteShellHookNoticesAreUnnumbered(t *testing.T) {
 		`echo '{"systemMessage":"heads up","hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}'`,
 	}})
 	ls := newRemoteShellSession(t, s, ws)
-	events, _, stop := ls.watch(0)
+	events, _, stop := ls.watch(0, false)
 	defer stop()
 
 	if status, body := postShell(t, srv.URL, ls.agent.sessionId, "echo hi", true); status != http.StatusForbidden {

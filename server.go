@@ -2407,7 +2407,7 @@ func (s *appServer) watchSession(id string, after int64) (<-chan serverapi.Strea
 	s.mu.Lock()
 	if ls := s.hostingLocked(id, after); ls != nil {
 		defer s.mu.Unlock()
-		return ls.watchFrom(after, id != ls.id)
+		return ls.watch(after, id != ls.id)
 	}
 	// shutdownAll has already drained the pending set it swapped out; a watcher
 	// registered after that would sit in the fresh map with nothing left to
@@ -2543,12 +2543,8 @@ func (ls *liveSession) withLastClearedLocked(replay []serverapi.StreamEvent, aft
 	return slices.Insert(replay, at, cleared)
 }
 
-func (ls *liveSession) watch(after int64) (<-chan serverapi.StreamEvent, []serverapi.StreamEvent, func()) {
-	return ls.watchFrom(after, false)
-}
-
-// watchFrom is watch for a feed that may have been followed off an id a /clear moved this session from.
-func (ls *liveSession) watchFrom(after int64, followed bool) (<-chan serverapi.StreamEvent, []serverapi.StreamEvent, func()) {
+// A followed feed came off an id a /clear moved this session from, so its replay also carries that clear.
+func (ls *liveSession) watch(after int64, followed bool) (<-chan serverapi.StreamEvent, []serverapi.StreamEvent, func()) {
 	ch := make(chan serverapi.StreamEvent, 256)
 	ls.mu.Lock()
 	if ls.closed {
