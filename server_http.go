@@ -195,13 +195,12 @@ func (s *appServer) registerRoutes(api huma.API) {
 			}
 			out = append(out, row)
 		}
-		// summaries omits what the store hides: the sessions nothing was ever said
-		// in. Being live is not a reason to list one, or every launch a terminal
-		// walked away from outranks the session the user came back for. A session
-		// mid-first-turn has written nothing yet and is still working, so it stays.
+		// summaries leaves out sessions nothing was said in. Locally an idle one
+		// stays hidden, or launches walked away from would top the list; a remote
+		// origin sees every one opened to it, since the /rc link resolves here.
 		appended := false
 		for id, ls := range live {
-			if seen[id] || ls.status() == serverapi.SessionStatusIdle || (remote && !ls.agent.RemoteControl()) {
+			if seen[id] || (remote && !ls.agent.RemoteControl()) || (!remote && ls.status() == serverapi.SessionStatusIdle) {
 				continue
 			}
 			sum := ls.summary()

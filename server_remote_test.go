@@ -145,26 +145,10 @@ func TestRemoteBridgeHidesAndRefusesClosedSessions(t *testing.T) {
 		}
 	}
 
-	listIds := func(base string) []string {
-		t.Helper()
-		status, body := do(t, http.MethodGet, base+"/v1/sessions", nil)
-		if status != http.StatusOK {
-			t.Fatalf("list: status %d, body %s", status, body)
-		}
-		var rows []serverapi.Session
-		if err := json.Unmarshal(body, &rows); err != nil {
-			t.Fatal(err)
-		}
-		ids := make([]string, 0, len(rows))
-		for _, row := range rows {
-			ids = append(ids, row.Id)
-		}
-		return ids
-	}
-	if got := listIds(remote.URL); len(got) != 1 || got[0] != openId {
+	if got := listIds(t, remote.URL); len(got) != 1 || got[0] != openId {
 		t.Fatalf("remote listing = %v, want only the opened session %s", got, openId)
 	}
-	if got := listIds(local.URL); len(got) != 2 {
+	if got := listIds(t, local.URL); len(got) != 2 {
 		t.Fatalf("local listing = %v, want both sessions", got)
 	}
 
@@ -211,9 +195,38 @@ func TestRemoteBridgeHidesAndRefusesClosedSessions(t *testing.T) {
 	if status, _ := do(t, http.MethodGet, remote.URL+"/v1/sessions/"+openId, nil); status != http.StatusForbidden {
 		t.Fatalf("evicted closed session through the bridge: status %d, want 403", status)
 	}
-	if got := listIds(remote.URL); len(got) != 1 || got[0] != closedId {
+	if got := listIds(t, remote.URL); len(got) != 1 || got[0] != closedId {
 		t.Fatalf("remote listing after eviction = %v, want only %s", got, closedId)
 	}
+}
+
+// The /rc link resolves through the remote listing, so it can't wait for a first message.
+func TestRemoteListingShowsAnOpenedSessionBeforeItsFirstMessage(t *testing.T) {
+	s, local := newTestServer(t)
+	remote := newTestRemoteBridge(t, local)
+	ws := t.TempDir()
+	closedId, openId := NewSessionId(), NewSessionId()
+	for id, open := range map[string]bool{closedId: false, openId: true} {
+		if _, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: ws, Model: "o:p/m", RemoteControl: new(open)}, false, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if got := listIds(t, remote.URL); len(got) != 1 || got[0] != openId {
+		t.Fatalf("remote listing = %v, want only the opened session %s", got, openId)
+	}
+	if got := listIds(t, local.URL); len(got) != 0 {
+		t.Fatalf("local listing = %v, want no untouched sessions", got)
+	}
+}
+
+func listIds(t *testing.T, base string) []string {
+	t.Helper()
+	var ids []string
+	for _, row := range getJSON[[]serverapi.Session](t, base+"/v1/sessions") {
+		ids = append(ids, row.Id)
+	}
+	return ids
 }
 
 func TestRunTrustedBridgeStatusLines(t *testing.T) {
