@@ -414,6 +414,9 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		if isClaudeModel(ls.agent.Model()) {
+			return nil, claudeUnsupported("shell shortcuts; ask Claude to run the command instead")
+		}
 		command := input.Body.Command
 		var resp serverapi.ShellResponse
 		var recorded, moved bool

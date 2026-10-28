@@ -28,6 +28,9 @@ type hookStatusMsg struct{ Text string }
 // Returned warnings should be shown once at startup.
 func newHookEngine(ctx context.Context, workspace string, agent *Agent) (*hooks.Engine, []hooks.Warning) {
 	cfg, warns := loadHookConfig(workspace)
+	if isClaudeModel(agent.Model()) {
+		cfg, warns = hooks.Config{}, nil
+	}
 	transcript, _ := sessionFilePath(agent.sessionId)
 	engine := hooks.NewEngine(ctx, cfg, hooks.Deps{
 		Workspace:      workspace,

@@ -3305,14 +3305,14 @@ func TestFSStoppingARoundTripCommandLeavesTheGoalRunning(t *testing.T) {
 	defer close(release)
 	stub := &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release, goalState: "active", goalCondition: "tests pass"}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
-	m.composer.textarea.SetValue("/usage")
+	m.composer.textarea.SetValue("/recap")
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m = next.(FSModel)
 	collectCmdMsgs(cmd)
 	if len(stub.goalCommands) != 0 || strings.Contains(rootTranscriptText(m), "goal paused") {
-		t.Fatalf("esc on /usage sent goal commands %q:\n%s", stub.goalCommands, rootTranscriptText(m))
+		t.Fatalf("esc on /recap sent goal commands %q:\n%s", stub.goalCommands, rootTranscriptText(m))
 	}
 }
 
@@ -3323,14 +3323,14 @@ func TestFSRoundTripCommandDuringAShellLeavesItsReplyLive(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release}
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub}), 80, 24)
 	m.cur().beginShell("make", func() {})
-	m.composer.textarea.SetValue("/usage")
+	m.composer.textarea.SetValue("/recap")
 	next, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
 	reply := make(chan any)
 	next, _ = m.Update(TurnStartedMsg{Session: rootSessionID, Events: reply})
 	m = next.(FSModel)
 	if m.cur().events == nil || m.cur().historyStale {
-		t.Fatal("the `!` reply was drained behind /usage instead of streaming")
+		t.Fatal("the `!` reply was drained behind /recap instead of streaming")
 	}
 }
 
@@ -3362,10 +3362,10 @@ func TestFSTurnThatStartsDuringACommandStreamsInTheWindow(t *testing.T) {
 	}
 }
 
-// /usage and /recap are round trips, so they run off the update loop: a slow
+// Round-trip commands run off the update loop: a slow
 // answer must not freeze the transcript or a prompt the turn raises.
 func TestFSRoundTripCommandsRunOffTheLoop(t *testing.T) {
-	for _, command := range []string{"/usage", "/recap"} {
+	for _, command := range []string{"/usage extra", "/recap"} {
 		t.Run(command, func(t *testing.T) {
 			release := make(chan struct{})
 			stub := &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release}

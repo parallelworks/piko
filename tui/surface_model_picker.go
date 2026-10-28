@@ -26,6 +26,18 @@ const (
 // modelCatalog is the fetched model list the root shares with the pickers it opens; models is nil until one lands.
 type modelCatalog struct{ models []parallelworks.ModelEntry }
 
+type localModelsLoadedMsg struct{ models []parallelworks.ModelEntry }
+
+type localModelProvider interface {
+	HasLocalModels() bool
+	LocalModels(context.Context, bool) ([]parallelworks.ModelEntry, error)
+}
+
+func hasSessionLocalModels(svc any) bool {
+	provider, ok := svc.(localModelProvider)
+	return ok && provider.HasLocalModels()
+}
+
 // modelPickerSurface is the /model picker, which shows a spinner until its list arrives.
 type modelPickerSurface struct {
 	picker
@@ -58,16 +70,32 @@ func (p *modelPickerSurface) loading() bool { return p.fetch.loading() }
 
 // refresh fetches the list again, and is how a picker opened without the catalog loads.
 func (p *modelPickerSurface) refresh() tea.Cmd {
+	if hasSessionLocalModels(p.svc) {
+		return p.fetchLocal(true)
+	}
 	return p.fetch.start(fetchModelsCmd(p.ctx, p.client))
 }
 
 // start opens on the catalog when it has a list, and fetches one when not.
 func (p *modelPickerSurface) start(c *modelCatalog) tea.Cmd {
+	if hasSessionLocalModels(p.svc) {
+		return p.fetchLocal(false)
+	}
 	if c.models != nil {
 		p.show(c.models)
 		return nil
 	}
 	return p.refresh()
+}
+
+func (p *modelPickerSurface) fetchLocal(refresh bool) tea.Cmd {
+	return p.fetch.start(func() tea.Msg {
+		models, err := p.svc.(localModelProvider).LocalModels(p.ctx, refresh)
+		if err != nil {
+			return modelsErrMsg{Err: err}
+		}
+		return localModelsLoadedMsg{models: models}
+	})
 }
 
 func (p *modelPickerSurface) show(models []parallelworks.ModelEntry) {
@@ -86,6 +114,10 @@ func (p *modelPickerSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	case modelsLoadedMsg:
 		if p.fetch.pending {
 			p.show(msg.Models)
+		}
+	case localModelsLoadedMsg:
+		if p.fetch.pending {
+			p.show(msg.models)
 		}
 	case modelsErrMsg:
 		// The root reports the error.

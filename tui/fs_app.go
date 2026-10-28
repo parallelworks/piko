@@ -191,7 +191,7 @@ func (m FSModel) ExitMovedShell() string { return m.exitMovedShell }
 
 func (m FSModel) Init() tea.Cmd {
 	cmds := []tea.Cmd{fetchUsernameCmd(m.ctx, m.agent), m.startup, tea.RequestBackgroundColor}
-	if m.agent.Model() != "" {
+	if m.agent.Model() != "" && !hasSessionLocalModels(m.agent) {
 		cmds = append(cmds, fetchModelMetadataCmd(m.ctx, m.client))
 	}
 	if m.initialPrompt != "" {
@@ -2488,6 +2488,10 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 // openOverlay opens the surface a bare overlay command names, if that overlay may open mid-turn.
 func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 	switch {
+	case name == "usage" && args == "":
+		s := newUsageSurface(m.ctx, m.agent)
+		m.openSurface(s)
+		return m, s.refresh(), true
 	case name == "model" && args == "":
 		model, cmd := m.openModelPicker(sessionModel)
 		return model, cmd, true

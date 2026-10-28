@@ -285,6 +285,9 @@ func (a *Agent) resolvePastes(pastes []sessionPaste) ([]resolvedPaste, error) {
 
 // steerWithPastes is Steer for direction naming saved pastes, held to a message's size checks.
 func (a *Agent) steerWithPastes(text string, refs []serverapi.PasteRef, remote bool) (id string, delivered bool, err error) {
+	if isClaudeModel(a.Model()) {
+		return "", false, claudeUnsupported("mid-turn steering; queue a message instead")
+	}
 	note, err := a.pasteNote(a, text, refs, remote)
 	if err != nil {
 		return "", false, err

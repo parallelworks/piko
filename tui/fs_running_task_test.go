@@ -573,7 +573,7 @@ func TestExitDuringARoundTripCommandStopsNoTurn(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release}}), 80, 24)
-	m.composer.textarea.SetValue("/usage")
+	m.composer.textarea.SetValue("/recap")
 	m = fsKey(t, fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter}), ctrlC)
 	requireSurface[*runningTaskSurface](t, m)
 

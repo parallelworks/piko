@@ -122,23 +122,25 @@ var shellsPillKeys = shellsPillKeyMap{
 	leave: key.NewBinding(key.WithKeys("esc")),
 }
 
-// browserKeyMap holds the drill-down keys the /mcp and /hooks browsers share.
+// browserKeyMap holds the shared panel navigation keys.
 type browserKeyMap struct {
-	up    key.Binding
-	down  key.Binding
-	open  key.Binding
-	back  key.Binding
-	close key.Binding
-	page  key.Binding
+	up      key.Binding
+	down    key.Binding
+	open    key.Binding
+	back    key.Binding
+	close   key.Binding
+	page    key.Binding
+	refresh key.Binding
 }
 
 var browserKeys = browserKeyMap{
-	up:    key.NewBinding(key.WithKeys("up", "k")),
-	down:  key.NewBinding(key.WithKeys("down", "j")),
-	open:  key.NewBinding(key.WithKeys("enter", "right", "l")),
-	back:  key.NewBinding(key.WithKeys("esc", "left", "h")),
-	close: key.NewBinding(key.WithKeys("q")),
-	page:  key.NewBinding(key.WithKeys("pgup", "pgdown")),
+	up:      key.NewBinding(key.WithKeys("up", "k")),
+	down:    key.NewBinding(key.WithKeys("down", "j")),
+	open:    key.NewBinding(key.WithKeys("enter", "right", "l")),
+	back:    key.NewBinding(key.WithKeys("esc", "left", "h")),
+	close:   key.NewBinding(key.WithKeys("q")),
+	page:    key.NewBinding(key.WithKeys("pgup", "pgdown")),
+	refresh: key.NewBinding(key.WithKeys("ctrl+r")),
 }
 
 // skillsKeyMap holds the /skills browser's list keys on top of the shared picker's.

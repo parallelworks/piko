@@ -1,14 +1,54 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
+
+type localModelService struct {
+	stubModels
+	refresh []bool
+}
+
+func (*localModelService) HasLocalModels() bool { return true }
+
+func (s *localModelService) LocalModels(_ context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
+	s.refresh = append(s.refresh, refresh)
+	return []parallelworks.ModelEntry{{ID: "claude-code/sonnet", Name: new("Sonnet 5.5")}}, nil
+}
+
+func TestModelPickerUsesSessionLocalCatalog(t *testing.T) {
+	svc := &localModelService{}
+	p := newModelPickerSurface(t.Context(), nil, svc, sessionModel, false)
+	cmd := p.start(&modelCatalog{models: []parallelworks.ModelEntry{{ID: "owner:provider/model"}}})
+	if cmd == nil || !p.loading() {
+		t.Fatal("local catalog did not load asynchronously")
+	}
+	for _, fetch := range cmd().(tea.BatchMsg) {
+		p.update(fetch())
+	}
+	if len(p.models) != 1 || p.models[0].ID != "claude-code/sonnet" {
+		t.Fatalf("models=%v", p.models)
+	}
+	if view := ansi.Strip(p.view(80, 20)); !strings.Contains(view, "Sonnet 5.5") {
+		t.Fatalf("runtime model name is missing from the picker: %s", view)
+	}
+	execCmds(p.refresh())
+	if len(svc.refresh) != 2 || svc.refresh[0] || !svc.refresh[1] {
+		t.Fatalf("initial load and refresh flags=%v", svc.refresh)
+	}
+	p.update(localModelsLoadedMsg{models: []parallelworks.ModelEntry{{ID: "claude-code/opus"}}})
+	if p.loading() || p.models[0].ID != "claude-code/opus" {
+		t.Fatalf("models=%v loading=%v", p.models, p.loading())
+	}
+}
 
 // loadedModelPicker shows models at the size a 24-row terminal gives the picker.
 func loadedModelPicker(t *testing.T, svc *stubModels, target modelTarget, models ...parallelworks.ModelEntry) *modelPickerSurface {

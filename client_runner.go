@@ -45,8 +45,9 @@ type ClientRunner struct {
 	sdkMu sync.Mutex
 	sdk   *parallelworks.Client
 
-	mu        sync.Mutex
-	sessionId string
+	mu            sync.Mutex
+	sessionId     string
+	resumeBackend string
 	// sessionWorkspace is where the session runs, which a resume can move away from workspace.
 	sessionWorkspace string
 	state            serverapi.SessionState
@@ -473,6 +474,9 @@ func (r *ClientRunner) wirePastes(pastes []serverapi.PasteRef) []serverapi.Paste
 func (r *ClientRunner) Model() string { return r.snapshotState().Model }
 
 func (r *ClientRunner) SetModel(model string) {
+	r.mu.Lock()
+	r.resumeBackend = ""
+	r.mu.Unlock()
 	if r.deferredPatch(serverapi.SessionSettingsPatch{Model: &model}) {
 		// The model was the one thing the deferred session waited on; create it
 		// now so the palette, hooks, and MCP servers come alive before the
@@ -1135,10 +1139,22 @@ func (r *ClientRunner) NewSession(workspace string, worktree bool) (tui.SessionI
 }
 
 func (r *ClientRunner) ResumeSession(ctx context.Context, id string, moveHere bool) (tui.ResumedSession, error) {
+	if backend := r.requestedResumeBackend(); backend != "" {
+		detail, err := r.conn.sessionDetail(ctx, id)
+		if err != nil {
+			return tui.ResumedSession{}, err
+		}
+		if err := checkSessionBackend(backend, detail.Model); err != nil {
+			return tui.ResumedSession{}, err
+		}
+	}
 	detail, start, err := r.attach(id, moveHere)
 	if err != nil {
 		return tui.ResumedSession{}, err
 	}
+	r.mu.Lock()
+	r.resumeBackend = ""
+	r.mu.Unlock()
 	return tui.ResumedSession{
 		Workspace: detail.Workspace,
 		Banner:    sessionBanner(detail.Workspace, r.CurrentClient().PlatformHost(), detail.WorkspaceUntrusted, r.remote),
@@ -1159,7 +1175,13 @@ func (r *ClientRunner) CanResumeSession(id string) error {
 	if detail.Status == serverapi.SessionStatusLiveElsewhere {
 		return fmt.Errorf("session is live on %s", detail.LiveHost)
 	}
-	return nil
+	return checkSessionBackend(r.requestedResumeBackend(), detail.Model)
+}
+
+func (r *ClientRunner) requestedResumeBackend() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.resumeBackend
 }
 
 // SessionLabel reads the cached state, so a rename from another window shows here.

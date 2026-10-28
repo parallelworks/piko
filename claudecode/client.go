@@ -1,0 +1,323 @@
+package claudecode
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/procgroup"
+)
+
+type Decision struct {
+	Behavior     string          `json:"behavior"`
+	Message      string          `json:"message,omitempty"`
+	UpdatedInput json.RawMessage `json:"updatedInput,omitempty"`
+	Warning      string          `json:"-"`
+	Stop         bool            `json:"-"`
+	Context      string          `json:"-"`
+}
+
+type Tool struct {
+	Name        string
+	Description string
+	Parameters  map[string]any
+	Execute     func(context.Context, json.RawMessage) (string, error)
+}
+
+type ToolRequest struct {
+	Name  string          `json:"tool_name"`
+	Input json.RawMessage `json:"input"`
+	ID    string          `json:"tool_use_id"`
+}
+
+type Config struct {
+	Binary       string
+	Env          []string
+	Workspace    string
+	Model        string
+	Effort       string
+	SessionID    string
+	Resume       bool
+	Instructions string
+	SystemPrompt string
+	Tools        []string
+	MaxTurns     int
+	MCPTools     []Tool
+	HookCommand  string
+	AddDirs      []string
+	Authorize    func(context.Context, ToolRequest) (Decision, error)
+}
+
+type diagnosticBuffer struct{ buffer bytes.Buffer }
+
+func (b *diagnosticBuffer) String() string { return b.buffer.String() }
+
+func (b *diagnosticBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if remaining := 8192 - b.buffer.Len(); remaining > 0 {
+		_, _ = b.buffer.Write(p[:min(len(p), remaining)])
+	}
+	return n, nil
+}
+
+type Block struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
+}
+
+type Event struct {
+	Type            string   `json:"type"`
+	Subtype         string   `json:"subtype"`
+	SessionID       string   `json:"session_id"`
+	ParentToolUseID *string  `json:"parent_tool_use_id"`
+	Result          string   `json:"result"`
+	IsError         bool     `json:"is_error"`
+	Errors          []string `json:"errors"`
+	Message         struct {
+		Content []Block `json:"content"`
+	} `json:"message"`
+	Event struct {
+		Type  string `json:"type"`
+		Delta struct {
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Thinking string `json:"thinking"`
+		} `json:"delta"`
+	} `json:"event"`
+	Usage struct {
+		Input       int64 `json:"input_tokens"`
+		Output      int64 `json:"output_tokens"`
+		CacheRead   int64 `json:"cache_read_input_tokens"`
+		CacheCreate int64 `json:"cache_creation_input_tokens"`
+	} `json:"usage"`
+}
+
+func environment(cfg Config) []string {
+	if cfg.Env != nil {
+		return cfg.Env
+	}
+	return os.Environ()
+}
+
+func command(ctx context.Context, cfg Config, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, cfg.Binary, args...)
+	cmd.Dir, cmd.Env = cfg.Workspace, environment(cfg)
+	procgroup.Set(cmd)
+	cmd.Cancel = func() error { return procgroup.Interrupt(cmd) }
+	cmd.WaitDelay = 5 * time.Second
+	return cmd
+}
+
+func scanEvents(input io.Reader) *bufio.Scanner {
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	return scanner
+}
+
+func startCommand(cmd *exec.Cmd) (*os.File, <-chan error, error) {
+	stdout, writer, err := os.Pipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd.Stdout = writer
+	if err := cmd.Start(); err != nil {
+		_ = writer.Close()
+		_ = stdout.Close()
+		return nil, nil, err
+	}
+	_ = writer.Close()
+	waited := make(chan error, 1)
+	go func() { err := cmd.Wait(); _ = procgroup.Kill(cmd); waited <- err }()
+	return stdout, waited, nil
+}
+
+func CheckSubscription(ctx context.Context, cfg Config) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cfg.Binary, "auth", "status")
+	cmd.Dir, cmd.Env = cfg.Workspace, environment(cfg)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) {
+			return errors.New("Claude Code is required; install it on the session host and make 'claude' available on the daemon's PATH")
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("Claude Code is not signed in; run 'claude auth login' on this machine: %w", err)
+	}
+	var status struct {
+		LoggedIn   bool   `json:"loggedIn"`
+		AuthMethod string `json:"authMethod"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &status); err != nil {
+		return fmt.Errorf("read Claude Code authentication status: %w", err)
+	}
+	if !status.LoggedIn || (status.AuthMethod != "claude.ai" && status.AuthMethod != "oauth_token") {
+		return fmt.Errorf("Claude subscription authentication is required (active method: %s); run 'claude auth login' and remove overriding API keys or provider settings", status.AuthMethod)
+	}
+	return nil
+}
+
+func Run(ctx context.Context, cfg Config, prompt string, emit func(Event) error) error {
+	if cfg.Binary == "" {
+		cfg.Binary = "claude"
+	}
+	if cfg.Authorize == nil || cfg.HookCommand == "" {
+		return errors.New("Claude Code requires a permission host")
+	}
+	if err := CheckSubscription(ctx, cfg); err != nil {
+		return err
+	}
+	return runCLI(ctx, cfg, prompt, emit)
+}
+
+func runCLI(ctx context.Context, cfg Config, prompt string, emit func(Event) error) error {
+	host, err := newPermissionHost(ctx, cfg.Authorize, cfg.MCPTools...)
+	if err != nil {
+		return err
+	}
+	defer host.close()
+	dir, err := os.MkdirTemp("", "pw-claude-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	settingsPath := filepath.Join(dir, "settings.json")
+	hook := map[string]any{"type": "command", "command": cfg.HookCommand, "timeout": 86400}
+	settings := map[string]any{
+		"disableAllHooks":           false,
+		"disableClaudeAiConnectors": true,
+		"autoMemoryEnabled":         false,
+		"syncClaudeAiPlugins":       false,
+		"hooks": map[string]any{
+			"SessionStart": []any{map[string]any{"hooks": []any{hook}}},
+			"PreToolUse":   []any{map[string]any{"hooks": []any{hook}}},
+		},
+	}
+	data, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(settingsPath, data, 0600); err != nil {
+		return err
+	}
+	mcpConfig, err := json.Marshal(map[string]any{"mcpServers": map[string]any{"pw": map[string]any{"type": "http", "url": host.url + "/mcp", "headers": map[string]string{"Authorization": "Bearer " + host.token}}}})
+	if err != nil {
+		return err
+	}
+	mcpPath := filepath.Join(dir, "mcp.json")
+	if err := os.WriteFile(mcpPath, mcpConfig, 0600); err != nil {
+		return err
+	}
+	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--setting-sources", "", "--settings", settingsPath,
+		"--strict-mcp-config", "--mcp-config", mcpPath, "--permission-prompt-tool", "mcp__pw__approve", "--permission-mode", "default",
+		"--system-prompt-snapshot", "off"}
+	tools := cfg.Tools
+	if tools == nil {
+		tools = []string{"Read", "Write", "Edit", "Glob", "Grep", "Bash", "AskUserQuestion"}
+	}
+	args = append(args, "--tools", strings.Join(tools, ","))
+	if cfg.MaxTurns > 0 {
+		args = append(args, "--max-turns", strconv.Itoa(cfg.MaxTurns))
+	}
+	if cfg.Resume {
+		args = append(args, "--resume", cfg.SessionID)
+	} else {
+		args = append(args, "--session-id", cfg.SessionID)
+	}
+	if cfg.Model != "" && cfg.Model != "default" {
+		args = append(args, "--model", cfg.Model)
+	}
+	if cfg.Effort != "" && cfg.Effort != "default" {
+		args = append(args, "--effort", cfg.Effort)
+	}
+	if cfg.Instructions != "" {
+		args = append(args, "--append-system-prompt", cfg.Instructions)
+	}
+	if cfg.SystemPrompt != "" {
+		promptPath := filepath.Join(dir, "system-prompt.txt")
+		if err := os.WriteFile(promptPath, []byte(cfg.SystemPrompt), 0600); err != nil {
+			return err
+		}
+		args = append(args, "--system-prompt-file", promptPath)
+	}
+	for _, dir := range cfg.AddDirs {
+		args = append(args, "--add-dir", dir)
+	}
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	cfg.Env = append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+host.url+"/hook", "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "MCP_TOOL_TIMEOUT=86400000")
+	cmd := command(runCtx, cfg, args...)
+	cmd.Stdin = strings.NewReader(prompt)
+	var diagnostics diagnosticBuffer
+	cmd.Stderr = &diagnostics
+	stdout, waited, err := startCommand(cmd)
+	if err != nil {
+		return fmt.Errorf("start Claude Code: %w", err)
+	}
+	defer stdout.Close()
+	scanner := scanEvents(stdout)
+	var streamErr error
+	resultSeen := false
+	for scanner.Scan() {
+		var event Event
+		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+			streamErr = fmt.Errorf("decode Claude Code event: %w", err)
+			break
+		}
+		if event.Type == "system" && event.Subtype == "init" && !host.ready.Load() {
+			streamErr = errors.New("Claude Code did not activate the required permission hook")
+			break
+		}
+		if event.Type == "result" {
+			resultSeen = true
+			if event.IsError {
+				streamErr = fmt.Errorf("Claude Code: %s", strings.Join(append(event.Errors, event.Result), " "))
+			}
+		}
+		if err := emit(event); err != nil {
+			streamErr = err
+			break
+		}
+	}
+	readErr := scanner.Err()
+	if streamErr != nil || readErr != nil {
+		cancelRun()
+	}
+	err = <-waited
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if streamErr != nil {
+		return streamErr
+	}
+	if readErr != nil {
+		return fmt.Errorf("read Claude Code output: %w", readErr)
+	}
+	if err != nil {
+		return fmt.Errorf("Claude Code exited unsuccessfully: %w: %s", err, strings.TrimSpace(diagnostics.String()))
+	}
+	if !resultSeen {
+		return errors.New("Claude Code exited without a result")
+	}
+	return nil
+}

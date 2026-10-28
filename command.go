@@ -42,6 +42,7 @@ import (
 
 var (
 	flagModel           string
+	flagBackend         string
 	flagEffort          string
 	flagAllocation      string
 	flagPrompt          string
@@ -94,6 +95,12 @@ var Cmd = &cobra.Command{
 		# Pick a model interactively
 		pw code
 
+		# Use a Claude Code subscription on this machine
+		pw code --backend claude-code
+
+		# Use a specific Claude subscription model
+		pw code --backend claude-code -m sonnet
+
 		# Start with a specific model (see 'pw ai models ls')
 		pw code alice:openai/gpt-5.2
 
@@ -136,9 +143,11 @@ var Cmd = &cobra.Command{
 
 func init() {
 	Cmd.AddCommand(mcp.Cmd)
+	Cmd.AddCommand(newClaudeHookCommand())
 	Cmd.AddCommand(newDaemonCmd())
 	Cmd.AddCommand(newAttachCmd())
 	Cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model ID, e.g. alice:openai/gpt-5.2 or org:openai/gpt-5.2 (run 'pw ai models ls' to list)")
+	Cmd.Flags().StringVar(&flagBackend, "backend", "", "Session backend: native or claude-code (uses the local Claude subscription login)")
 	Cmd.Flags().StringVar(&flagEffort, "effort", "", "Reasoning effort: default, none, minimal, low, medium, high, xhigh, or max (support varies by model)")
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
 	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Run one prompt non-interactively and exit; approvals are auto-denied, and the saved model and allocation apply when none is given")
@@ -393,6 +402,12 @@ func run(cmd *cobra.Command, args []string) error {
 	// Validate flags locally for fast failure; the daemon applies its own
 	// defaults (settings, agent definition, resumed header) and re-validates,
 	// so nothing merged here is sent — only what the user explicitly asked for.
+	if flagBackend == "native" && flagResume == "" && flagModel == "" && isClaudeModel(settings.Model) {
+		return errors.New("select a platform model with --model when switching to the native backend")
+	}
+	if flagModel, err = backendModel(flagBackend, flagModel, flagResume != ""); err != nil {
+		return err
+	}
 	if flagEffort != "" {
 		level, ok := serverapi.ParseEffort(flagEffort)
 		if !ok {
@@ -460,6 +475,7 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 
 	spec := sessionSpec{
+		backend:      flagBackend,
 		workspace:    ws,
 		resumeId:     resumeId,
 		resumePicker: resumePicker,
@@ -551,6 +567,7 @@ func RunAgentsInteractive(ctx context.Context) error {
 // to resume, or the create request for a new one (explicit flags only — the
 // daemon applies settings defaults itself).
 type sessionSpec struct {
+	backend      string
 	workspace    string
 	resumeId     string
 	resumePicker bool
@@ -734,6 +751,15 @@ func oneShotToolResult(name, args, result string, isError bool) string {
 func (spec sessionSpec) open(ctx context.Context, conn *daemonConn) (*serverapi.SessionDetail, error) {
 	if spec.resumeId == "" {
 		return conn.createSession(ctx, spec.create)
+	}
+	if spec.backend != "" {
+		detail, err := conn.sessionDetail(ctx, spec.resumeId)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkSessionBackend(spec.backend, detail.Model); err != nil {
+			return nil, err
+		}
 	}
 	detail, err := conn.attach(ctx, spec.resumeId, spec.workspace, false)
 	if err != nil {
@@ -1097,6 +1123,9 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	// A session that starts in bypass, by flag, setting, or resume, keeps it reachable.
 	inBypass := runner.PermissionModeString() == permissions.ModeBypass.String()
 	runner.mu.Lock()
+	if spec.resumePicker {
+		runner.resumeBackend = spec.backend
+	}
 	runner.bypassLaunch = spec.bypassCycle
 	runner.bypassCycle = runner.bypassCycle || spec.bypassCycle || inBypass
 	runner.mu.Unlock()

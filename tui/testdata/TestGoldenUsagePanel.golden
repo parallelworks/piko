@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+> add error handling to the config loader                                       
+                                                                                
+me:test/model                                                                   
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Provider usage
+
+  5-hour limit
+    [░░░░░░░░░░░░░░░░░░░░] 0.0% used
+    Resets Oct 28, 2026 at 9:00 PM CDT
+  
+  Weekly limit
+    [████████████████████] 99.0% used
+    Resets Oct 30, 2026 at 12:00 PM CDT
+  
+  Weekly scoped limit (Fable)
+    [░░░░░░░░░░░░░░░░░░░░] 0.0% used
+    Resets Oct 30, 2026 at 12:00 PM CDT
+
+↑/↓ scroll · pgup/pgdown page · ctrl+r refresh · esc close
+  me:test/model

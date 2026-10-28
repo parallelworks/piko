@@ -35,10 +35,11 @@ type Session struct {
 	Name     string `json:"name,omitempty"`      // user-assigned label via /rename
 	AutoName string `json:"auto_name,omitempty"` // harness-generated; Name outranks it
 
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Model     string    `json:"model"`
-	Workspace string    `json:"workspace"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	Model           string    `json:"model"`
+	ClaudeSessionID string    `json:"claude_session_id,omitempty"`
+	Workspace       string    `json:"workspace"`
 	// PermissionMode, Effort, and Allocation record what the session was
 	// running with; none of them is recoverable from the messages, and without
 	// them a daemon restart re-adopts a read-only session at the user's saved

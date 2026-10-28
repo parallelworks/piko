@@ -1,0 +1,259 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+func TestClaudeBackendModels(t *testing.T) {
+	for _, tt := range []struct {
+		backend, model string
+		resume         bool
+		want           string
+		fails          bool
+	}{
+		{"claude-code", "", false, "claude-code/default", false},
+		{"claude-code", "sonnet", false, "claude-code/sonnet", false},
+		{"claude-code", "claude-code/opus", false, "claude-code/opus", false},
+		{"claude-code", "", true, "", false},
+		{"native", "owner:provider/model", false, "owner:provider/model", false},
+		{"native", "", true, "", false},
+		{"unknown", "", false, "", true},
+		{"native", "claude-code/opus", false, "", true},
+		{"claude-code", "org:provider/model", false, "", true},
+		{"claude-code", "claude-code/", false, "", true},
+	} {
+		t.Run(tt.backend+tt.model, func(t *testing.T) {
+			got, err := backendModel(tt.backend, tt.model, tt.resume)
+			if (err != nil) != tt.fails || got != tt.want {
+				t.Fatalf("model=%q error=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestClaudePermissions(t *testing.T) {
+	for _, tt := range []struct {
+		name                     string
+		mode                     permissions.Mode
+		tool, input              string
+		remote, confirm, allowed bool
+	}{
+		{"edit", permissions.ModeAcceptEdits, "Write", `{"file_path":"file.txt","content":"ok"}`, false, false, true},
+		{"read-only edit", permissions.ModeReadOnly, "Write", `{"file_path":"file.txt","content":"ok"}`, false, true, false},
+		{"shell declined", permissions.ModeAcceptEdits, "Bash", `{"command":"go test ./..."}`, false, false, false},
+		{"shell approved", permissions.ModeAcceptEdits, "Bash", `{"command":"go test ./..."}`, false, true, true},
+		{"remote ignores allowlist", permissions.ModeAcceptEdits, "Bash", `{"command":"go test ./..."}`, true, false, false},
+		{"remote auto stays within ceiling", permissions.ModeAuto, "Bash", `{"command":"go test ./..."}`, true, false, false},
+		{"unknown tool", permissions.ModeBypass, "Agent", `{}`, false, true, false},
+		{"background shell", permissions.ModeBypass, "Bash", `{"command":"sleep 100","run_in_background":true}`, false, true, false},
+		{"outside declined", permissions.ModeAcceptEdits, "Read", `{"file_path":"/outside/file"}`, false, false, false},
+		{"configuration declined", permissions.ModeAcceptEdits, "Write", `{"file_path":".agents/settings.json","content":"{}"}`, false, false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: tt.mode, AllowRules: []permissions.Rule{{Raw: "Bash(go test *)", Source: permissions.SourceUser}}})
+			defer a.Close(t.Context())
+			a.engine.SetRemoteTurn(tt.remote)
+			a.engine.SetRemoteCeiling(permissions.ModeAcceptEdits)
+			a.confirmDangerous = func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{Allowed: tt.confirm} }
+			if tt.name != "remote ignores allowlist" {
+				a.engine.SetAllowlist(permissions.NewAllowlistRules(nil))
+			}
+			decision, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: tt.tool, Input: json.RawMessage(tt.input), ID: "test"})
+			if err != nil || (decision.Behavior == "allow") != tt.allowed {
+				t.Fatalf("decision=%+v error=%v", decision, err)
+			}
+		})
+	}
+}
+
+func TestClaudeQuestion(t *testing.T) {
+	a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+	defer a.Close(t.Context())
+	a.SetInteractiveCallbacks(nil, func(_ context.Context, q, header string, multi bool, options []serverapi.AskOption) (AskAnswer, error) {
+		if q != "Which?" || header != "Choice" || len(options) != 2 {
+			t.Fatalf("question=%q header=%q options=%v", q, header, options)
+		}
+		return AskAnswer{Text: "Beta"}, nil
+	}, nil)
+	d, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: "AskUserQuestion", Input: json.RawMessage(`{"questions":[{"question":"Which?","header":"Choice","options":[{"label":"Alpha"},{"label":"Beta"}]}]}`)})
+	if err != nil || d.Behavior != "allow" || !strings.Contains(string(d.UpdatedInput), `"Which?":"Beta"`) {
+		t.Fatalf("decision=%+v error=%v", d, err)
+	}
+}
+
+func TestClaudeCapabilityGuards(t *testing.T) {
+	rig := newClientTestRig(t)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "accept-edits"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, patch := range []serverapi.SessionSettingsPatch{{Model: new("owner:provider/model")}, {Allocation: new("budget")}, {SubagentDepth: new(2)}} {
+		if err := ls.applySettings(t.Context(), patch, false); err == nil {
+			t.Fatalf("accepted incompatible settings: %+v", patch)
+		}
+	}
+	if _, _, err := ls.agent.setGoalFrom("finish", false); err == nil {
+		t.Fatal("accepted a native goal")
+	}
+	if _, _, err := ls.agent.CompactConversation(t.Context(), ""); err == nil {
+		t.Fatal("accepted native compaction")
+	}
+	if _, err := forkSavedSession(ls.id, ""); err == nil {
+		t.Fatal("copied a Claude session without its native history")
+	}
+	if _, err := ls.agent.HandleSlashCommand(t.Context(), "model", "owner:provider/model"); err == nil {
+		t.Fatal("changed backend through slash command")
+	}
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new("claude-code/sonnet")}, false); err != nil {
+		t.Fatal(err)
+	}
+	if ls.agent.Model() != "claude-code/sonnet" {
+		t.Fatalf("model=%q", ls.agent.Model())
+	}
+}
+
+func TestClaudeAgentSubprocess(t *testing.T) {
+	if os.Getenv("PW_CLAUDE_AGENT_HELPER") != "1" {
+		return
+	}
+	args := os.Args
+	for len(args) > 0 && args[0] != "--" {
+		args = args[1:]
+	}
+	args = args[1:]
+	if args[0] == "auth" {
+		fmt.Println(`{"loggedIn":true,"authMethod":"claude.ai"}`)
+		os.Exit(0)
+	}
+	flag := func(name string) string {
+		for i, arg := range args {
+			if arg == name {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	if flag("--input-format") == "stream-json" {
+		var request struct {
+			RequestID string `json:"request_id"`
+			Request   struct {
+				Subtype string `json:"subtype"`
+				Skip    bool   `json:"skip_behaviors"`
+			} `json:"request"`
+		}
+		if json.NewDecoder(os.Stdin).Decode(&request) != nil {
+			os.Exit(3)
+		}
+		if path := os.Getenv("PW_CLAUDE_MODELS_COUNT"); path != "" {
+			f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+			if err != nil {
+				os.Exit(4)
+			}
+			_, _ = f.WriteString("fetch\n")
+			_ = f.Close()
+		}
+		if os.Getenv("PW_CLAUDE_MODELS_ERROR") == "1" {
+			fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"error\",\"request_id\":%q,\"error\":\"catalog unavailable\"}}\n", request.RequestID)
+			os.Exit(0)
+		}
+		models := os.Getenv("PW_CLAUDE_MODELS_JSON")
+		if models == "" {
+			models = `[{"value":"default","displayName":"Default (recommended)","resolvedModel":"claude-opus-test"},{"value":"claude-sonnet-test","displayName":"Sonnet test","supportsEffort":true,"supportedEffortLevels":["low","high"]}]`
+		}
+		fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":%q,\"response\":{\"models\":%s}}}\n", request.RequestID, models)
+		if usage := os.Getenv("PW_CLAUDE_USAGE_JSON"); usage != "" {
+			if json.NewDecoder(os.Stdin).Decode(&request) != nil || request.Request.Subtype != "get_usage" || !request.Request.Skip {
+				os.Exit(5)
+			}
+			fmt.Printf("{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":%q,\"response\":%s}}\n", request.RequestID, usage)
+		}
+		os.Exit(0)
+	}
+	if err := claudecode.ForwardHook(t.Context(), strings.NewReader(`{"hook_event_name":"SessionStart"}`), io.Discard); err != nil {
+		os.Exit(2)
+	}
+	id := flag("--session-id")
+	resumed := false
+	if id == "" {
+		id = flag("--resume")
+		resumed = true
+	}
+	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q}\n", id)
+	text := "first"
+	if resumed {
+		text = "resumed"
+	}
+	if scenario := os.Getenv("PW_CLAUDE_REVIEW_TEST"); scenario != "" {
+		policy, err := os.ReadFile(flag("--system-prompt-file"))
+		if err != nil || !strings.Contains(string(policy), "automatic approval reviewer for pw code") || flag("--tools") != "Read,Glob,Grep,Bash" || flag("--max-turns") != "8" || flag("--permission-mode") != "default" || flag("--system-prompt-snapshot") != "off" {
+			fmt.Fprintln(os.Stderr, "reviewer policy, tools or limits were not preserved")
+			os.Exit(3)
+		}
+		text = `{"outcome":"` + scenario + `","risk_level":"low","user_authorization":"high","rationale":"subscription review"}`
+	}
+	fmt.Printf("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", text)
+	fmt.Printf("{\"type\":\"result\",\"result\":%q,\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}\n", text)
+	os.Exit(0)
+}
+
+func TestClaudeDaemonResume(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	id := NewSessionId()
+	ls, err := rig.server.createSession(id, serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "accept-edits"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range ls.agent.RunTurnStreaming(t.Context(), "hello") {
+	}
+	header, messages, _, err := LoadSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if header.ClaudeSessionID == "" || len(messages) != 2 {
+		t.Fatalf("header=%+v messages=%v", header, messages)
+	}
+	externalID := header.ClaudeSessionID
+	rig.server.shutdownAll("other")
+	s := newAppServer(t.Context(), parallelworks.NewClient("http://127.0.0.1:1"), "test")
+	defer s.shutdownAll("other")
+	resumed, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range resumed.agent.RunTurnStreaming(t.Context(), "again") {
+	}
+	header, messages, _, err = LoadSession(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if header.ClaudeSessionID != externalID || len(messages) != 4 || fmt.Sprint(messages[3].Content) != "resumed" {
+		t.Fatalf("id=%q messages=%+v", header.ClaudeSessionID, messages)
+	}
+}
+
+func installClaudeTestBinary(t *testing.T) {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\nexec '"+strings.ReplaceAll(executable, "'", "'\\''")+"' -test.run=TestClaudeAgentSubprocess -- \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("PW_CLAUDE_AGENT_HELPER", "1")
+}

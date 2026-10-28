@@ -116,6 +116,9 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 		return nil, err
 	}
 
+	if isClaudeModel(session.Model) {
+		return nil, claudeUnsupported("fork")
+	}
 	now := time.Now()
 	// Suffix whichever label the fork will be listed under; a copy started on
 	// a prompt is named for it instead.

@@ -281,6 +281,17 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 // applySettings maps each present patch field onto exactly one agent setter.
 func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSettingsPatch, remote bool) error {
 	agent := ls.agent
+	if p.Model != nil && isClaudeModel(*p.Model) != isClaudeModel(agent.Model()) {
+		return invalid(problems.ModelInvalid, "start a new session to change its backend")
+	}
+	if isClaudeModel(agent.Model()) {
+		if p.SubagentModel != nil || p.SubagentsDisabled != nil || p.SubagentConcurrency != nil || p.SubagentDepth != nil || p.AutoCompactWindow != nil {
+			return claudeUnsupported("native agent configuration")
+		}
+		if p.Allocation != nil && *p.Allocation != "" {
+			return claudeUnsupported("allocations")
+		}
+	}
 	if remote && p.RemoteControl != nil {
 		return errRemoteControlLocal
 	}

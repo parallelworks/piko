@@ -535,6 +535,17 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if !strings.Contains(model, "/") {
 		return nil, invalid(problems.ModelInvalid, "invalid model format %q; expected 'owner:provider/model-name'", model)
 	}
+	if resumeSession != nil && isClaudeModel(model) != isClaudeModel(resumeSession.Model) {
+		return nil, invalid(problems.ModelInvalid, "start a new session to change its backend")
+	}
+	if isClaudeModel(model) {
+		if strings.TrimPrefix(model, claudeModelPrefix) == "" {
+			return nil, invalid(problems.ModelInvalid, "a Claude model or 'default' is required")
+		}
+		if req.Notebook != nil || req.NoTools || req.Agent != "" || req.AgentsJSON != "" {
+			return nil, claudeUnsupported("notebooks, custom agents and chat-only mode")
+		}
+	}
 
 	// A session this daemon unloaded for its own reasons comes back on what it
 	// was running: falling through to the user's current defaults would widen a
@@ -587,6 +598,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	default:
 		allocation = cfgSettings.Allocation
 	}
+	if isClaudeModel(model) && req.Allocation == "" {
+		allocation = ""
+	}
 
 	// Only a remote caller is refused here: a local create comes from the CLI,
 	// whose one-shot path rejects this up front and whose TUI prompts for an
@@ -638,6 +652,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		remoteControl = resumeSession.RemoteControl
 	case remote:
 		remoteControl = true
+	}
+	if isClaudeModel(model) && allocation != "" {
+		return nil, claudeUnsupported("allocations")
 	}
 	allowRules := LoadAllowRules(ws)
 	if remote {
@@ -753,6 +770,12 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		LogCtx:                 s.ctx,
 	}
 	var mainMCPNote string
+	if isClaudeModel(model) {
+		agentCfg.MCPServers = nil
+		agentCfg.Skills = nil
+		agentCfg.CustomCommands = nil
+		agentCfg.DisableTask = true
+	}
 	if mainDef != nil {
 		agentCfg.OnlyTools = mainDef.Tools
 		agentCfg.DenyTools = mainDef.Disallowed
@@ -967,17 +990,19 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			ls.emit(serverapi.StreamEvent{Type: "notice", Content: "hook: " + n})
 		}
 	}
-	agent.ConnectMCPBackground(sessionCtx, func(server string, toolCount, promptCount int, err error) {
-		// Typed so clients re-merge the prompt palette and update the /mcp
-		// browser off it; the human-readable line rides along for watchers that
-		// render only text.
-		status := serverapi.MCPStatus{Server: server, Tools: toolCount, Prompts: promptCount}
-		if err != nil {
-			status.Err = err.Error()
-			ls.emit(serverapi.StreamEvent{Type: "warning", Content: fmt.Sprintf("mcp %s: %v", server, err)})
-		}
-		ls.emit(serverapi.StreamEvent{Type: serverapi.EventMCPStatus, Mcp: &status})
-	})
+	if !isClaudeModel(model) {
+		agent.ConnectMCPBackground(sessionCtx, func(server string, toolCount, promptCount int, err error) {
+			// Typed so clients re-merge the prompt palette and update the /mcp
+			// browser off it; the human-readable line rides along for watchers that
+			// render only text.
+			status := serverapi.MCPStatus{Server: server, Tools: toolCount, Prompts: promptCount}
+			if err != nil {
+				status.Err = err.Error()
+				ls.emit(serverapi.StreamEvent{Type: "warning", Content: fmt.Sprintf("mcp %s: %v", server, err)})
+			}
+			ls.emit(serverapi.StreamEvent{Type: serverapi.EventMCPStatus, Mcp: &status})
+		})
+	}
 
 	s.mu.Lock()
 	if s.closed {

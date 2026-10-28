@@ -129,6 +129,7 @@ func (s *appServer) handler() http.Handler {
 	s.registerRemotePolicyRoutes(api)
 	s.registerRoutes(api)
 	s.registerStateRoutes(api)
+	s.registerModelRoutes(api)
 	s.registerControlRoutes(api)
 	router.Get("/v1/sessions/{id}/events", s.handleEventsWS)
 	router.Get("/v1/events", s.handleListEventsWS)

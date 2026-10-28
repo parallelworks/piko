@@ -42,6 +42,7 @@ import (
 
 // Agent orchestrates the agentic coding loop.
 type Agent struct {
+	claudeModels  claudeModelCache
 	client        *parallelworks.Client
 	username      string     // authenticated platform username, resolved lazily by FetchUsername
 	usernameMu    sync.Mutex // guards username: the fetch runs off the UI goroutine
@@ -1793,6 +1794,9 @@ var errPromptRetracted = errors.New("the turn was stopped before the model read 
 // pastes locates the saved pastes expanded into userPrompt, so the transcript
 // can show the message as typed.
 func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
+	if isClaudeModel(a.Model()) {
+		return a.runClaudeTurn(ctx, userPrompt, pastes, emit, images)
+	}
 	defer a.engine.ResetSkillAllowedTools()
 	hasPrompt, promptKept := userPrompt != "" || len(images) > 0, false
 	defer func() { a.promptDropped = hasPrompt && !promptKept }()
@@ -2553,6 +2557,9 @@ func (a *Agent) compactAndSave(ctx context.Context, emit turnEmitter) {
 // a refusal ("nothing to compact", "still working") is a normal result with no
 // error, and a caller showing progress must not present it as a compaction.
 func (a *Agent) CompactConversation(ctx context.Context, args string) (string, bool, error) {
+	if isClaudeModel(a.Model()) {
+		return "", false, claudeUnsupported("manual compaction")
+	}
 	// Claim the turn slot instead of sampling turnActive(): a delegated turn can run on a
 	// detached goroutine, so a bare check is TOCTOU and a follow-up's appends would be lost.
 	release, ok := a.tryBeginTurn()
@@ -2791,6 +2798,16 @@ func (a *Agent) SupportedEfforts() []string {
 }
 
 func (a *Agent) effortsFor(model string) []string {
+	if isClaudeModel(model) {
+		a.claudeModels.mu.Lock()
+		defer a.claudeModels.mu.Unlock()
+		for _, entry := range a.claudeModels.models {
+			if entry.ID == model {
+				return slices.Clone(entry.ReasoningEfforts)
+			}
+		}
+		return nil
+	}
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
 	return a.reasoningEfforts[model]
@@ -3717,6 +3734,9 @@ func (a *Agent) confirm(ctx context.Context, tool, command, reason string) Confi
 
 // UsageStatusLine returns a compact usage summary for the status bar.
 func (a *Agent) UsageStatusLine() string {
+	if isClaudeModel(a.Model()) {
+		return "Claude subscription · " + a.usage.StatusLine()
+	}
 	return a.usage.StatusLine()
 }
 
@@ -3729,6 +3749,9 @@ func (a *Agent) UsageTokens() (int64, int64) {
 // ensureModelMetadata resolves per-model pricing and capabilities once per
 // session; non-fatal — models without a rate contribute no cost.
 func (a *Agent) ensureModelMetadata(ctx context.Context) {
+	if isClaudeModel(a.Model()) {
+		return
+	}
 	a.modelMetadataMu.RLock()
 	loaded := a.modelMetadataLoaded
 	a.modelMetadataMu.RUnlock()
@@ -3895,6 +3918,9 @@ func (a *Agent) modelUsesResponses(ctx context.Context) bool {
 
 // ProviderUsageAvailable reports whether the active model's provider exposes usage information.
 func (a *Agent) ProviderUsageAvailable() bool {
+	if isClaudeModel(a.Model()) {
+		return true
+	}
 	a.modelMetadataMu.RLock()
 	defer a.modelMetadataMu.RUnlock()
 	_, ok := a.providerUsageModels[a.Model()]
@@ -4852,6 +4878,9 @@ func (a *Agent) RewindCheckpoints() []serverapi.RewindCheckpoint {
 }
 
 func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.RewindMode) (serverapi.RewindResponse, error) {
+	if isClaudeModel(a.Model()) {
+		return serverapi.RewindResponse{}, claudeUnsupported("rewind")
+	}
 	a.messagesMu.Lock()
 	a.wakeLocked()
 	messages := slices.Clone(a.messages)
@@ -5664,6 +5693,9 @@ func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original
 // ok is false for every other name, so the caller falls through to skills and
 // custom commands.
 func (a *Agent) ResolvePromptCommand(ctx context.Context, name, args string) (string, bool) {
+	if isClaudeModel(a.Model()) {
+		return "", false
+	}
 	c, ok := promptSlashCommand(name)
 	if !ok {
 		return "", false
@@ -5680,6 +5712,9 @@ func (a *Agent) ResolvePromptCommand(ctx context.Context, name, args string) (st
 // for the upcoming turn; ok is false for unknown, non-user-invocable, or
 // reserved-name skills, keeping dispatch and palette in agreement.
 func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bool) {
+	if isClaudeModel(a.Model()) {
+		return "", false
+	}
 	s, ok := a.skillsSnapshot()[name]
 	if !ok || s.Disabled || !s.UserInvocable || isReservedSlashName(name) {
 		return "", false
@@ -5695,6 +5730,9 @@ func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bo
 // authorship, so a project-dir command's allowed-tools and dynamic shell stay
 // disabled until the user runs /skills trust on it.
 func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (string, bool) {
+	if isClaudeModel(a.Model()) {
+		return "", false
+	}
 	skills, commands, _ := a.skillStateSnapshot()
 	if _, shadowed := skills[name]; shadowed {
 		return "", false
@@ -5720,6 +5758,9 @@ func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (st
 // SlashPromptNames lists every /name HasSlashPrompt would accept, so a wire
 // client can answer the same question from a palette snapshot.
 func (a *Agent) SlashPromptNames() []string {
+	if isClaudeModel(a.Model()) {
+		return nil
+	}
 	skills, commands, _ := a.skillStateSnapshot()
 	set := make(map[string]struct{}, len(skills)+len(commands))
 	for name := range skills {
@@ -5746,6 +5787,9 @@ func (a *Agent) SlashPromptNames() []string {
 // than printing — so the TUI can defer the possibly shell-executing expansion
 // to the cancellable turn goroutine.
 func (a *Agent) HasSlashPrompt(name string) bool {
+	if isClaudeModel(a.Model()) {
+		return false
+	}
 	if _, ok := promptSlashCommand(name); ok {
 		return true
 	}
@@ -5832,12 +5876,18 @@ func (a *Agent) ReloadSkills(ctx context.Context) string {
 // PaletteCommands returns the current built-in, skill, and custom command
 // palette entries, so the TUI can refresh after /skills reload.
 func (a *Agent) PaletteCommands() []serverapi.SlashCommand {
+	if isClaudeModel(a.Model()) {
+		return slices.DeleteFunc(slashCommandInfos(nil, nil), func(c serverapi.SlashCommand) bool { return !claudeCommandSupported(c.Name) })
+	}
 	skills, commands, _ := a.skillStateSnapshot()
 	return slashCommandInfos(commands, skills)
 }
 
 // HandleSlashCommand executes a slash command and returns the output.
 func (a *Agent) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
+	if isClaudeModel(a.Model()) && !claudeCommandSupported(name) {
+		return "", claudeUnsupported("/" + name)
+	}
 	// A Prompt built-in's output is a directive for the model, so dispatching it
 	// here would print the instructions at the user instead of running them.
 	if _, ok := promptSlashCommand(name); ok {
@@ -5845,7 +5895,7 @@ func (a *Agent) HandleSlashCommand(ctx context.Context, name, args string) (stri
 	}
 	cmds := SlashCommands()
 	handler, ok := cmds[name]
-	if name == "usage" {
+	if name == "usage" && !isClaudeModel(a.Model()) {
 		_, ok = a.providerUsageTarget(ctx)
 	}
 	if !ok {

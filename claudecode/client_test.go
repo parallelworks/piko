@@ -1,0 +1,456 @@
+package claudecode
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func fakeConfig(t *testing.T, scenario string) Config {
+	t.Helper()
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "claude")
+	script := "#!/bin/sh\nexec '" + strings.ReplaceAll(executable, "'", "'\\''") + "' -test.run=TestClaudeSubprocess -- \"$@\"\n"
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	return Config{Binary: binary, Workspace: dir, SessionID: "9fdd1f59-c989-4ff8-a5d9-777a9bfb23dd", Env: append(os.Environ(), "PW_CLAUDE_TEST_HELPER=1", "PW_CLAUDE_TEST_SCENARIO="+scenario), HookCommand: "unused",
+		Authorize: func(context.Context, ToolRequest) (Decision, error) { return Decision{Behavior: "allow"}, nil }}
+}
+
+func TestClaudeSubprocess(t *testing.T) {
+	if os.Getenv("PW_CLAUDE_TEST_HELPER") != "1" {
+		return
+	}
+	args := os.Args
+	for len(args) > 0 && args[0] != "--" {
+		args = args[1:]
+	}
+	args = args[1:]
+	scenario := os.Getenv("PW_CLAUDE_TEST_SCENARIO")
+	if len(args) > 0 && args[0] == "auth" {
+		method := "claude.ai"
+		if scenario == "api-key" {
+			method = "api_key"
+		}
+		fmt.Printf("{\"loggedIn\":true,\"authMethod\":%q}\n", method)
+		os.Exit(0)
+	}
+	flag := func(name string) string {
+		for i, arg := range args {
+			if arg == name && i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+		return ""
+	}
+	if flag("--output-format") != "stream-json" || flag("--setting-sources") != "" {
+		os.Exit(13)
+	}
+	if flag("--input-format") == "stream-json" {
+		runModelDiscoverySubprocess(t, scenario, flag)
+		os.Exit(0)
+	}
+	if scenario == "resume" && flag("--resume") == "" {
+		os.Exit(14)
+	}
+	if scenario != "no-hook" {
+		if err := ForwardHook(t.Context(), strings.NewReader(`{"hook_event_name":"SessionStart"}`), io.Discard); err != nil {
+			os.Exit(15)
+		}
+	}
+	id := flag("--session-id")
+	if id == "" {
+		id = flag("--resume")
+	}
+	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q}\n", id)
+	if scenario == "cancel" {
+		ctx, cancel := signal.NotifyContext(t.Context(), os.Interrupt)
+		defer cancel()
+		<-ctx.Done()
+		os.Exit(0)
+	}
+	if scenario == "malformed" {
+		fmt.Println("not json")
+		os.Exit(0)
+	}
+	if scenario == "oversized" {
+		fmt.Println(strings.Repeat("x", (16<<20)+1))
+		os.Exit(0)
+	}
+	if scenario == "exit" {
+		fmt.Fprint(os.Stderr, strings.Repeat("x", 9000))
+		os.Exit(12)
+	}
+	fmt.Println(`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}`)
+	if scenario == "missing-result" {
+		os.Exit(0)
+	}
+	if scenario == "error" {
+		fmt.Println(`{"type":"result","is_error":true,"errors":["usage limit reached"]}`)
+		os.Exit(1)
+	}
+	fmt.Println(`{"type":"result","result":"hello","usage":{"input_tokens":4,"output_tokens":2}}`)
+	os.Exit(0)
+}
+
+func TestRunCLI(t *testing.T) {
+	for _, scenario := range []string{"success", "resume", "api-key", "no-hook", "malformed", "oversized", "exit", "missing-result", "error"} {
+		t.Run(scenario, func(t *testing.T) {
+			cfg := fakeConfig(t, scenario)
+			cfg.Resume = scenario == "resume"
+			var events []Event
+			err := Run(t.Context(), cfg, "hello", func(e Event) error { events = append(events, e); return nil })
+			wantError := scenario != "success" && scenario != "resume"
+			if (err != nil) != wantError {
+				t.Fatalf("Run() error=%v, wantError=%v", err, wantError)
+			}
+			if !wantError && (len(events) != 3 || events[2].Result != "hello") {
+				t.Fatalf("events=%+v", events)
+			}
+			if scenario == "api-key" && len(events) != 0 {
+				t.Fatal("started inference with API credentials")
+			}
+			if scenario == "exit" && len(err.Error()) > 8500 {
+				t.Fatal("stderr diagnostics were not bounded")
+			}
+		})
+	}
+}
+
+func TestRunInterrupt(t *testing.T) {
+	cfg := fakeConfig(t, "cancel")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	err := Run(ctx, cfg, "hello", func(event Event) error {
+		if event.Type == "system" {
+			cancel()
+		}
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error=%v", err)
+	}
+}
+
+func TestPermissionHook(t *testing.T) {
+	var got ToolRequest
+	host, err := newPermissionHost(t.Context(), func(_ context.Context, input ToolRequest) (Decision, error) {
+		got = input
+		return Decision{Behavior: "deny", Message: "approval required"}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.close()
+	t.Setenv("PW_CODE_CLAUDE_HOOK_URL", host.url+"/hook")
+	t.Setenv("PW_CODE_CLAUDE_HOOK_TOKEN", host.token)
+	if err := ForwardHook(t.Context(), strings.NewReader(`{"hook_event_name":"SessionStart"}`), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	if err := ForwardHook(t.Context(), strings.NewReader(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"make"},"tool_use_id":"call1"}`), &output); err != nil {
+		t.Fatal(err)
+	}
+	var decision struct {
+		Output struct {
+			Decision string `json:"permissionDecision"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &decision); err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "Bash" || got.ID != "call1" || decision.Output.Decision != "deny" {
+		t.Fatalf("request=%+v, decision=%+v", got, decision)
+	}
+	t.Setenv("PW_CODE_CLAUDE_HOOK_TOKEN", "wrong")
+	if err := ForwardHook(t.Context(), strings.NewReader(`{}`), io.Discard); err == nil {
+		t.Fatal("accepted wrong token")
+	}
+	host.close()
+	if err := ForwardHook(t.Context(), strings.NewReader(`{}`), io.Discard); err == nil {
+		t.Fatal("lost permission host failed open")
+	}
+}
+
+func TestPermissionHostRequiresStartup(t *testing.T) {
+	host, err := newPermissionHost(t.Context(), func(context.Context, ToolRequest) (Decision, error) {
+		t.Error("authorized before startup")
+		return Decision{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer host.close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, host.url+"/hook", strings.NewReader(`{"hook_event_name":"PreToolUse"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+host.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("status=%d", resp.StatusCode)
+	}
+}
+
+func TestHookSubprocess(t *testing.T) {
+	if os.Getenv("PW_CLAUDE_LIVE_HOOK") != "1" {
+		return
+	}
+	if err := ForwardHook(t.Context(), os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
+func TestLiveClaudeCLI(t *testing.T) {
+	if os.Getenv("PW_TEST_CLAUDE_LIVE") != "1" {
+		t.Skip("set PW_TEST_CLAUDE_LIVE=1 to use a Claude subscription")
+	}
+	binary, err := exec.LookPath("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
+	cfg := Config{Binary: binary, Workspace: t.TempDir(), SessionID: "8de513c9-04fa-4f02-83dc-" + fmt.Sprintf("%012x", time.Now().UnixMilli()&0xffffffffffff),
+		Env: append(os.Environ(), "PW_CLAUDE_LIVE_HOOK=1"), HookCommand: "'" + executable + "' -test.run=TestHookSubprocess", Model: "haiku",
+		Authorize: func(_ context.Context, r ToolRequest) (Decision, error) {
+			t.Logf("tool: %s", r.Name)
+			return Decision{Behavior: "allow", UpdatedInput: r.Input}, nil
+		}}
+	var result string
+	err = Run(ctx, cfg, "Reply with exactly: pw-subscription-ok. Do not call any tools.", func(e Event) error {
+		if e.Type == "result" {
+			result = e.Result
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result, "pw-subscription-ok") {
+		t.Fatalf("result=%q", result)
+	}
+}
+
+func TestNativeClaudeProtocol(t *testing.T) {
+	if os.Getenv("PW_TEST_CLAUDE_PROTOCOL") != "1" {
+		t.Skip("set PW_TEST_CLAUDE_PROTOCOL=1 to test the installed Claude CLI with a synthetic model")
+	}
+	binary, err := exec.LookPath("claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []string{"Write", "AskUserQuestion", "Bash", "BashStop", "Read", "mcp__pw__ExitPlanMode"} {
+		t.Run(scenario, func(t *testing.T) {
+			tool := scenario
+			if scenario == "BashStop" {
+				tool = "Bash"
+			}
+			workspace := t.TempDir()
+			var called atomic.Bool
+			var requests atomic.Int32
+			var answered atomic.Bool
+			var submitted atomic.Bool
+			var updatedInstructions atomic.Bool
+			target := filepath.Join(workspace, "created.txt")
+			input := map[string]any{"file_path": target, "content": "from Claude"}
+			if tool == "Read" {
+				input = map[string]any{"file_path": target}
+				if err := os.WriteFile(target, []byte("review evidence"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tool == "mcp__pw__ExitPlanMode" {
+				input = map[string]any{"plan": "# Plan\n\nImplement and test."}
+			}
+			if tool == "AskUserQuestion" {
+				input = map[string]any{"questions": []any{map[string]any{"question": "Which option?", "header": "Choice", "options": []any{map[string]any{"label": "Alpha", "description": "First option"}, map[string]any{"label": "Beta", "description": "Second option"}}, "multiSelect": false}}}
+			}
+			if tool == "Bash" {
+				input = map[string]any{"command": "touch should-not-exist", "description": "Write a marker"}
+			}
+			model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/messages" {
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, `{"input_tokens":10}`)
+					return
+				}
+				requestBody, _ := io.ReadAll(r.Body)
+				if bytes.Contains(requestBody, []byte("phase-two-prompt")) {
+					updatedInstructions.Store(true)
+				}
+				if tool == "Read" {
+					var request struct {
+						Tools []struct {
+							Name string `json:"name"`
+						} `json:"tools"`
+					}
+					_ = json.Unmarshal(requestBody, &request)
+					if !bytes.Contains(requestBody, []byte("reviewer-policy-test")) {
+						t.Error("custom reviewer policy did not reach the model")
+					}
+					for _, available := range request.Tools {
+						if available.Name == "Write" || available.Name == "Edit" || available.Name == "AskUserQuestion" {
+							t.Errorf("restricted reviewer received tool %s", available.Name)
+						}
+					}
+				}
+				if tool == "AskUserQuestion" {
+					var request struct {
+						Messages []struct {
+							Content json.RawMessage `json:"content"`
+						} `json:"messages"`
+					}
+					_ = json.Unmarshal(requestBody, &request)
+					for _, message := range request.Messages {
+						var blocks []Block
+						if json.Unmarshal(message.Content, &blocks) != nil {
+							continue
+						}
+						for _, block := range blocks {
+							if block.Type == "tool_result" && bytes.Contains(block.Content, []byte("Beta")) {
+								answered.Store(true)
+							}
+						}
+					}
+				}
+				n := requests.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				send := func(name string, data any) {
+					encoded, _ := json.Marshal(data)
+					fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, encoded)
+				}
+				send("message_start", map[string]any{"type": "message_start", "message": map[string]any{"id": fmt.Sprintf("msg_%d", n), "type": "message", "role": "assistant", "model": "claude-haiku-4-5-20251001", "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": map[string]int{"input_tokens": 10, "output_tokens": 1}}})
+				reason := "end_turn"
+				if n == 1 {
+					reason = "tool_use"
+					send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "tool_use", "id": "toolu_test", "name": tool, "input": map[string]any{}}})
+					encoded, _ := json.Marshal(input)
+					send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(encoded)}})
+				} else {
+					send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
+					send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": "protocol-ok"}})
+				}
+				send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+				send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": reason, "stop_sequence": nil}, "usage": map[string]int{"output_tokens": 10}})
+				send("message_stop", map[string]any{"type": "message_stop"})
+			}))
+			defer model.Close()
+			environment := []string{}
+			for _, value := range os.Environ() {
+				name, _, _ := strings.Cut(value, "=")
+				if strings.HasPrefix(name, "ANTHROPIC_") || strings.HasPrefix(name, "CLAUDE_") || name == "CLAUDECODE" || name == "CLAUDE_CONFIG_DIR" {
+					continue
+				}
+				environment = append(environment, value)
+			}
+			environment = append(environment, "ANTHROPIC_API_KEY=pw-protocol-test-not-a-credential", "ANTHROPIC_BASE_URL="+model.URL, "CLAUDE_CONFIG_DIR="+t.TempDir(), "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "PW_CLAUDE_LIVE_HOOK=1")
+			cfg := Config{Binary: binary, Workspace: workspace, Model: "haiku", SessionID: fmt.Sprintf("8de513c9-04fa-4f02-83dc-%012x", time.Now().UnixNano()&0xffffffffffff), Env: environment, HookCommand: "'" + executable + "' -test.run=TestHookSubprocess",
+				Authorize: func(_ context.Context, request ToolRequest) (Decision, error) {
+					called.Store(true)
+					if request.Name != tool {
+						return Decision{Behavior: "deny", Message: "unexpected tool"}, nil
+					}
+					if tool == "Bash" {
+						return Decision{Behavior: "deny", Message: "user declined", Stop: scenario == "BashStop"}, nil
+					}
+					updated := request.Input
+					if tool == "AskUserQuestion" {
+						var v map[string]any
+						_ = json.Unmarshal(updated, &v)
+						v["answers"] = map[string]string{"Which option?": "Beta"}
+						updated, _ = json.Marshal(v)
+					}
+					return Decision{Behavior: "allow", UpdatedInput: updated}, nil
+				}}
+			cfg.Instructions = "phase-one-prompt"
+			if tool == "Read" {
+				cfg.Tools, cfg.SystemPrompt, cfg.MaxTurns = []string{"Read", "Glob", "Grep", "Bash"}, "reviewer-policy-test", 3
+			}
+			if tool == "mcp__pw__ExitPlanMode" {
+				cfg.MCPTools = []Tool{{Name: "ExitPlanMode", Description: "Submit a plan for pw code approval", Parameters: map[string]any{"type": "object", "properties": map[string]any{"plan": map[string]any{"type": "string"}}, "required": []string{"plan"}}, Execute: func(_ context.Context, args json.RawMessage) (string, error) {
+					submitted.Store(bytes.Contains(args, []byte("Implement and test")))
+					return "The user approved the plan and the session is now in auto mode.", nil
+				}}}
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			err := runCLI(ctx, cfg, "Use the requested tool then reply.", func(e Event) error { return nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !called.Load() {
+				t.Fatal("native tool bypassed permission host")
+			}
+			if tool == "Write" {
+				data, err := os.ReadFile(target)
+				if err != nil || string(data) != "from Claude" {
+					t.Fatalf("write: %q %v", data, err)
+				}
+				cfg.Resume = true
+				cfg.Instructions = "phase-two-prompt"
+				resumed := false
+				if err := runCLI(ctx, cfg, "Continue the conversation.", func(e Event) error {
+					if e.Type == "system" && e.Subtype == "init" {
+						resumed = e.SessionID == cfg.SessionID
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if !resumed {
+					t.Fatal("native Claude did not resume the recorded session")
+				}
+				if !updatedInstructions.Load() {
+					t.Fatal("resumed Claude retained stale permission instructions")
+				}
+			}
+			if tool == "Bash" {
+				if _, err := os.Stat(filepath.Join(workspace, "should-not-exist")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("denied command ran: %v", err)
+				}
+				if scenario == "BashStop" && requests.Load() != 1 {
+					t.Fatal("Claude continued after a turn-ending denial")
+				}
+			}
+			if tool == "AskUserQuestion" && !answered.Load() {
+				t.Fatal("question answer did not reach the model")
+			}
+			if tool == "mcp__pw__ExitPlanMode" && !submitted.Load() {
+				t.Fatal("native Claude did not invoke the pw plan tool")
+			}
+		})
+	}
+}
