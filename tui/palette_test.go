@@ -110,28 +110,6 @@ func TestMergeMCPPromptCommandsFollowsDispatchPrecedence(t *testing.T) {
 	}
 }
 
-func TestUsageCommandOnlyAppearsForSupportedModels(t *testing.T) {
-	agent := &stubAgent{}
-	input := newInputTextarea()
-	input.SetValue("/")
-	composer := composer{
-		textarea: input,
-		commands: []SlashCommandInfo{
-			{Name: "status"},
-			{Name: "usage"},
-		},
-	}
-
-	if got := composer.filteredCommands(agent); len(got) != 1 || got[0].Name != "status" {
-		t.Fatalf("unsupported model commands = %+v", got)
-	}
-
-	agent.providerUsage = true
-	if got := composer.filteredCommands(agent); len(got) != 2 {
-		t.Fatalf("supported model commands = %+v", got)
-	}
-}
-
 // aliasedCommands are the palette rows of the built-ins this package runs that take an alias.
 var aliasedCommands = []SlashCommandInfo{
 	{Name: "remote-control", Aliases: []string{"rc"}},
@@ -174,7 +152,7 @@ func TestResumeListsTheResumedSessionsCommands(t *testing.T) {
 	agent.paletteCommands = []SlashCommandInfo{{Name: "deploy"}}
 	next, _ = m.Update(resumeSessionResultMsg{from: switching, sel: SessionInfo{Id: "20240101-000000-abcd", Workspace: "/elsewhere"}, resumed: ResumedSession{StartFeed: func() {}}})
 	m = next.(FSModel)
-	if _, ok := m.composer.knownCommand(m.agent, "deploy"); !ok {
+	if _, ok := m.composer.knownCommand("deploy"); !ok {
 		t.Fatalf("the palette lacks the resumed session's command: %v", m.composer.commands)
 	}
 }

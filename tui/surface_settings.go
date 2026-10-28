@@ -16,7 +16,7 @@ import (
 
 type settingKind int
 
-// The zero value is reserved: settingsSurface.editRow uses it for "not editing".
+// The zero value is reserved: settingsListTab.editRow uses it for "not editing".
 const (
 	rowCycle settingKind = iota + 1
 	rowToggleAttribution
@@ -52,8 +52,34 @@ func boolOnOff(b bool) string {
 	return "off"
 }
 
-// settingsSurface is the /settings menu; its launcher rows push the model and allocation pickers.
-type settingsSurface struct {
+// settingsSurface is the Settings panel, which /settings, /status, /usage and /cost open.
+type settingsSurface struct{ tabbedPanel }
+
+// The Settings panel's tabs, in strip order.
+const (
+	settingsList = iota
+	settingsStatus
+	settingsUsage
+)
+
+// settingsRunner is what the Settings panel's tabs ask: the settings, and the commands Status and Usage run.
+type settingsRunner interface {
+	SettingsService
+	CommandService
+}
+
+// newSettingsSurface's tabs ask svc, the runner of the window the panel opens over, and root for the provider's usage.
+func newSettingsSurface(ctx context.Context, client *parallelworks.Client, svc settingsRunner, root CommandService, catalog *modelCatalog, mouseOn bool) *settingsSurface {
+	return &settingsSurface{tabbedPanel{name: "settings", tabs: []tab{
+		settingsList:   newSettingsListTab(ctx, client, svc, catalog, mouseOn),
+		settingsStatus: newCommandTab(ctx, "Status", tabCommand{svc: svc, name: "status"}),
+		// Only the root has a provider usage target, which a child's window shows too; its /usage loads the model list it needs.
+		settingsUsage: newCommandTab(ctx, "Usage", tabCommand{svc: svc, name: "cost"}, tabCommand{svc: root, name: "usage"}),
+	}}}
+}
+
+// settingsListTab is the Settings panel's first tab, the settings themselves; its launcher rows push the model and allocation pickers.
+type settingsListTab struct {
 	picker
 	ctx     context.Context
 	client  *parallelworks.Client
@@ -67,11 +93,11 @@ type settingsSurface struct {
 	// The widest of all the labels, not just the filtered ones, so the value column holds still while filtering.
 	labelWidth int
 	// From the last render, which keys and clicks measure against.
-	width, maxHeight int
+	width, height int
 }
 
-func newSettingsSurface(ctx context.Context, client *parallelworks.Client, svc SettingsService, catalog *modelCatalog, mouseOn bool) *settingsSurface {
-	s := &settingsSurface{
+func newSettingsListTab(ctx context.Context, client *parallelworks.Client, svc SettingsService, catalog *modelCatalog, mouseOn bool) *settingsListTab {
+	s := &settingsListTab{
 		picker:       newPickerWithSearch(0),
 		ctx:          ctx,
 		client:       client,
@@ -98,16 +124,14 @@ type (
 	reduceMotionMsg struct{ on bool }
 )
 
-func (*settingsSurface) id() string { return "settings" }
-
-func (s *settingsSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+func (s *settingsListTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	if msg, ok := msg.(tea.KeyPressMsg); ok {
 		return s.handleKey(msg)
 	}
 	return surfaceResult{}, nil
 }
 
-func (s *settingsSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
+func (s *settingsListTab) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
 	if s.editRow != 0 {
 		s.editKey(msg)
 		return surfaceResult{}, nil
@@ -123,12 +147,12 @@ func (s *settingsSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd
 	return surfaceResult{}, nil
 }
 
-func (s *settingsSurface) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
+func (s *settingsListTab) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
 	// The number editor replaces the row list, so a click would activate a hidden setting.
 	if s.editRow != 0 {
 		return surfaceResult{}, nil, false
 	}
-	clicked, took := s.listMouse(msg, row, searchPickerFirstRow(), s.rowBudget())
+	clicked, took := s.listMouse(msg, row, searchListTop(), s.rowBudget())
 	if clicked {
 		res, cmd := s.activate()
 		return res, cmd, true
@@ -137,7 +161,7 @@ func (s *settingsSurface) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.C
 }
 
 // items builds the rows from the current values, so a change made in the menu shows at once.
-func (s *settingsSurface) items() []settingRow {
+func (s *settingsListTab) items() []settingRow {
 	remote := s.svc.RemoteControlStatus()
 	return []settingRow{
 		{kind: rowCycle, label: "Permission mode", value: s.svc.PermissionModeString()},
@@ -160,7 +184,7 @@ func (s *settingsSurface) items() []settingRow {
 	}
 }
 
-func (s *settingsSurface) filtered() []settingRow {
+func (s *settingsListTab) filtered() []settingRow {
 	all := s.items()
 	if s.query() == "" {
 		return all
@@ -176,12 +200,12 @@ func (s *settingsSurface) filtered() []settingRow {
 }
 
 // refresh sizes the list to the rows the filter matches.
-func (s *settingsSurface) refresh() {
+func (s *settingsListTab) refresh() {
 	s.setRows(len(s.filtered()), func(int) string { return "" })
 }
 
 // activate applies the row under the cursor and persists it; a launcher row pushes its picker.
-func (s *settingsSurface) activate() (surfaceResult, tea.Cmd) {
+func (s *settingsListTab) activate() (surfaceResult, tea.Cmd) {
 	rows := s.filtered()
 	if len(rows) == 0 || s.cursor >= len(rows) {
 		return surfaceResult{}, nil
@@ -200,13 +224,13 @@ func (s *settingsSurface) activate() (surfaceResult, tea.Cmd) {
 	}
 }
 
-func (s *settingsSurface) pushModelPicker(target modelTarget) (surfaceResult, tea.Cmd) {
+func (s *settingsListTab) pushModelPicker(target modelTarget) (surfaceResult, tea.Cmd) {
 	p := newModelPickerSurface(s.ctx, s.client, s.svc, target, s.mouseOn && s.mouseClicks)
 	return surfaceResult{push: p}, p.start(s.catalog)
 }
 
 // change applies a toggle, cycle or numeric row, and returns the intent for any TUI state it moves.
-func (s *settingsSurface) change(kind settingKind) tea.Msg {
+func (s *settingsListTab) change(kind settingKind) tea.Msg {
 	switch kind {
 	case rowCycle:
 		s.svc.CyclePermissionMode(s.ctx)
@@ -276,7 +300,7 @@ func numberInputLimit(kind settingKind) int {
 }
 
 // editContext is the label and current value of the numeric row being edited.
-func (s *settingsSurface) editContext() (label, current string) {
+func (s *settingsListTab) editContext() (label, current string) {
 	switch s.editRow {
 	case rowNumberSubagentConcurrency:
 		return "Subagent concurrency", strconv.Itoa(s.svc.SubagentConcurrency())
@@ -288,7 +312,7 @@ func (s *settingsSurface) editContext() (label, current string) {
 	return "Subagent nesting depth", strconv.Itoa(s.svc.SubagentDepthLimit())
 }
 
-func (s *settingsSurface) editKey(msg tea.KeyPressMsg) {
+func (s *settingsListTab) editKey(msg tea.KeyPressMsg) {
 	switch {
 	case key.Matches(msg, pickerKeys.confirm):
 		s.applyEdit()
@@ -306,7 +330,7 @@ func (s *settingsSurface) editKey(msg tea.KeyPressMsg) {
 }
 
 // applyEdit applies the typed number and closes the box; empty or invalid input keeps the current value.
-func (s *settingsSurface) applyEdit() {
+func (s *settingsListTab) applyEdit() {
 	kind := s.editRow
 	value := strings.TrimSpace(s.edit.Value())
 	s.editRow = 0
@@ -333,44 +357,51 @@ func (s *settingsSurface) applyEdit() {
 	}
 }
 
-func (s *settingsSurface) editView(width int) string {
+func (s *settingsListTab) editView(width int) string {
 	label, current := s.editContext()
-	var body strings.Builder
-	body.WriteString("  " + label + dimStyle.Render("  (current "+current+")") + "\n")
 	s.edit.Placeholder = "type a number, empty keeps " + current
 	s.edit.SetWidth(max(width-lipgloss.Width(s.edit.Prompt), 1))
-	body.WriteString(searchBoxFocusedStyle.Width(width).Render(s.edit.View()) + "\n")
-	return panelView("Settings", body.String(), "enter apply · esc cancel", width)
+	return label + dimStyle.Render("  (current "+current+")") + "\n" + searchBoxFocusedStyle.Width(width).Render(s.edit.View())
 }
 
-// rowBudget leaves the panel's chrome (rule, title, search box, key hint) inside the host's budget.
-func (s *settingsSurface) rowBudget() int {
-	return max(s.maxHeight-8, 3)
+// rowBudget is the body under the search box, less the lines saying how many rows sit above and below once the list scrolls.
+func (s *settingsListTab) rowBudget() int {
+	budget := s.height - searchListTop()
+	lines := 0
+	for _, r := range s.rows {
+		lines += s.lineSpan(r)
+	}
+	if lines > budget {
+		budget -= 2
+	}
+	return max(budget, 3)
 }
 
-const settingsHint = "type to filter · ↑/↓ move · enter change · esc close"
+func (*settingsListTab) title() string { return "Settings" }
 
-func (s *settingsSurface) view(width, maxHeight int) string {
-	s.width, s.maxHeight = width, maxHeight
+func (s *settingsListTab) hint() string {
 	if s.editRow != 0 {
-		return strings.TrimSuffix(s.editView(width), "\n")
+		return "enter apply · esc cancel"
+	}
+	return "type to filter · ↑/↓ move · enter change · esc close"
+}
+
+func (s *settingsListTab) body(width, height int) string {
+	s.width, s.height = width, height
+	if s.editRow != 0 {
+		return s.editView(width)
 	}
 	rows := s.filtered()
 	s.measure(rows)
-	chrome := searchPickerChrome{
-		title:       "Settings",
-		placeholder: "Search settings…",
-		hint:        settingsHint,
-	}
-	return strings.TrimSuffix(searchPickerView(width, &s.picker, chrome, s.rowBudget(), dimStyle.Render("  no matches"), func(itemIdx int, selected bool) string {
+	return searchListView(width, &s.picker, "Search settings…", s.rowBudget(), dimStyle.Render("no matches"), func(itemIdx int, selected bool) string {
 		return settingRowView(rows[itemIdx], s.labelWidth, width, selected && !s.onSearch())
-	}, nil), "\n")
+	})
 }
 
 const settingsStackIndent = 4
 
 // measure gives each row its height at the last render's width, so windowing and clicks see wrapped rows.
-func (s *settingsSurface) measure(rows []settingRow) {
+func (s *settingsListTab) measure(rows []settingRow) {
 	s.rowHeight = func(itemIdx int) int {
 		if itemIdx < 0 || itemIdx >= len(rows) {
 			return 1
@@ -380,18 +411,12 @@ func (s *settingsSurface) measure(rows []settingRow) {
 }
 
 func settingRowView(it settingRow, labelWidth, width int, selected bool) string {
-	marker := "  "
-	label := it.label
 	value := it.value
 	if it.arrow {
 		value += "  →"
 	}
 	inlineWidth := 2 + labelWidth + 1 + lipgloss.Width(value)
-	if selected {
-		marker = boldStyle.Render("> ")
-		label = boldStyle.Underline(true).Render(label)
-		value = boldStyle.Render(value)
-	}
+	marker, label, value := rowMarker(selected), rowText(it.label, selected), rowText(value, selected)
 	if width > 0 && inlineWidth > width {
 		return stackedSettingRow(marker, label, value, width)
 	}

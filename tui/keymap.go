@@ -122,25 +122,23 @@ var shellsPillKeys = shellsPillKeyMap{
 	leave: key.NewBinding(key.WithKeys("esc")),
 }
 
-// browserKeyMap holds the shared panel navigation keys.
+// browserKeyMap holds the drill-down keys the /mcp and /hooks browsers share.
 type browserKeyMap struct {
-	up      key.Binding
-	down    key.Binding
-	open    key.Binding
-	back    key.Binding
-	close   key.Binding
-	page    key.Binding
-	refresh key.Binding
+	up    key.Binding
+	down  key.Binding
+	open  key.Binding
+	back  key.Binding
+	close key.Binding
+	page  key.Binding
 }
 
 var browserKeys = browserKeyMap{
-	up:      key.NewBinding(key.WithKeys("up", "k")),
-	down:    key.NewBinding(key.WithKeys("down", "j")),
-	open:    key.NewBinding(key.WithKeys("enter", "right", "l")),
-	back:    key.NewBinding(key.WithKeys("esc", "left", "h")),
-	close:   key.NewBinding(key.WithKeys("q")),
-	page:    key.NewBinding(key.WithKeys("pgup", "pgdown")),
-	refresh: key.NewBinding(key.WithKeys("ctrl+r")),
+	up:    key.NewBinding(key.WithKeys("up", "k")),
+	down:  key.NewBinding(key.WithKeys("down", "j")),
+	open:  key.NewBinding(key.WithKeys("enter", "right", "l")),
+	back:  key.NewBinding(key.WithKeys("esc", "left", "h")),
+	close: key.NewBinding(key.WithKeys("q")),
+	page:  key.NewBinding(key.WithKeys("pgup", "pgdown")),
 }
 
 // skillsKeyMap holds the /skills browser's list keys on top of the shared picker's.
@@ -156,6 +154,36 @@ var skillsKeys = skillsKeyMap{
 	details: key.NewBinding(key.WithKeys("right")),
 	sort:    key.NewBinding(key.WithKeys("t")),
 	search:  key.NewBinding(key.WithKeys("/")),
+}
+
+// panelKeyMap holds a tabbed panel's keys; every other key is its shown tab's.
+type panelKeyMap struct {
+	next key.Binding
+	prev key.Binding
+}
+
+var panelKeys = panelKeyMap{
+	next: key.NewBinding(key.WithKeys("tab")),
+	prev: key.NewBinding(key.WithKeys("shift+tab")),
+}
+
+// commandTabKeyMap holds the keys of a tab showing commands' answers.
+type commandTabKeyMap struct {
+	up       key.Binding
+	down     key.Binding
+	pageUp   key.Binding
+	pageDown key.Binding
+	refresh  key.Binding
+	close    key.Binding
+}
+
+var commandTabKeys = commandTabKeyMap{
+	up:       key.NewBinding(key.WithKeys("up", "k")),
+	down:     key.NewBinding(key.WithKeys("down", "j")),
+	pageUp:   key.NewBinding(key.WithKeys("pgup")),
+	pageDown: key.NewBinding(key.WithKeys("pgdown")),
+	refresh:  key.NewBinding(key.WithKeys("ctrl+r")),
+	close:    key.NewBinding(key.WithKeys("esc")),
 }
 
 // pickerKeyMap holds the list-picker keys picker.navigate matches.

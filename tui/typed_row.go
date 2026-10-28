@@ -5,6 +5,7 @@ import (
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -20,12 +21,12 @@ type typedRow struct {
 func newTypedRow(num, label string) typedRow {
 	ta := newTextarea(1, typedRowMaxHeight)
 	ta.Placeholder = label
-	prompt := "> " + num
-	ta.SetPromptFunc(len(prompt), func(info textarea.PromptInfo) string {
+	width := lipgloss.Width(pickerPointer + num)
+	ta.SetPromptFunc(width, func(info textarea.PromptInfo) string {
 		if info.LineNumber == 0 {
-			return boldStyle.Render(prompt)
+			return listRow(num, true)
 		}
-		return strings.Repeat(" ", len(prompt))
+		return strings.Repeat(" ", width)
 	})
 	return typedRow{num: num, input: ta}
 }

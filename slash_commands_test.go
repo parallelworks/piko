@@ -340,24 +340,12 @@ func TestEffortDroppedLatch(t *testing.T) {
 	}
 }
 
-func TestProviderUsageCommandAvailability(t *testing.T) {
-	agent := NewAgent(AgentConfig{Model: "bob:personal/gpt-5.6-sol"})
-	agent.SetModelCatalog([]parallelworks.ModelEntry{
-		{
-			ID:            "bob:personal/gpt-5.6-sol",
-			ProviderType:  new("custom"),
-			ProviderOwner: new("bob"),
-			ProviderName:  new("personal"),
-			SupportsUsage: new(true),
-		},
-	})
-	if !agent.ProviderUsageAvailable() {
-		t.Fatal("usage command should be available for a provider that supports usage")
-	}
-
-	agent.SetModel("bob:custom/gpt-5.6-sol")
-	if agent.ProviderUsageAvailable() {
-		t.Fatal("usage command should not be available for an unsupported model")
+func TestUsageSaysWhenTheProviderReportsNone(t *testing.T) {
+	agent := NewAgent(AgentConfig{Model: "bob:custom/gpt-5.6-sol"})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{{ID: "bob:custom/gpt-5.6-sol"}})
+	out, err := agent.HandleSlashCommand(t.Context(), "usage", "")
+	if err != nil || out != "This model's provider doesn't report usage." {
+		t.Errorf("/usage = %q, %v; want it to say the provider reports none", out, err)
 	}
 }
 
@@ -1205,5 +1193,43 @@ func TestHandleSkillsListsBuiltInWithoutAPath(t *testing.T) {
 	}
 	if agent.skillsSnapshot()["activate"].Disabled {
 		t.Error("enable did not take effect")
+	}
+}
+
+func TestStatusGroupsTheSessionWhatRunsItAndWhatItUsed(t *testing.T) {
+	a := NewAgent(AgentConfig{Model: "me:test/model", Workspace: t.TempDir()})
+	a.mcpStatus = map[string]*serverapi.MCPServer{
+		"alpha": {Name: "alpha", Connected: true},
+		"beta":  {Name: "beta", Err: "dial failed"},
+		"gamma": {Name: "gamma", Connecting: true},
+		"delta": {Name: "delta", Disabled: true},
+	}
+	out, err := handleStatus(t.Context(), a, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := strings.Split(strings.TrimSpace(out), "\n\n")
+	if len(groups) != 3 || !strings.HasPrefix(groups[0], "Version:") || !strings.HasPrefix(groups[1], "Model:") || !strings.HasPrefix(groups[2], "Messages:") {
+		t.Fatalf("want the session, its model and its usage in three groups:\n%s", out)
+	}
+	if !strings.Contains(groups[1], "MCP servers: 1 connected, 1 connecting, 1 disabled, 1 failed · /mcp\n") {
+		t.Errorf("want the MCP servers counted by state:\n%s", out)
+	}
+}
+
+func TestStatusLeavesOutMCPServersWhenNoneAreConfigured(t *testing.T) {
+	if out, _ := handleStatus(t.Context(), NewAgent(AgentConfig{Model: "me:test/model", Workspace: t.TempDir()}), ""); strings.Contains(out, "MCP servers") {
+		t.Errorf("with no MCP servers configured the row should be left out:\n%s", out)
+	}
+}
+
+// A child's /mcp lists the main session's servers, so its Status counts those too.
+func TestStatusInAChildsWindowCountsTheMainSessionsMCPServers(t *testing.T) {
+	root := NewAgent(AgentConfig{Model: "me:test/model", Workspace: t.TempDir()})
+	root.mcpStatus = map[string]*serverapi.MCPServer{"alpha": {Name: "alpha", Connected: true}}
+	child := NewAgent(AgentConfig{Model: "me:test/model", Workspace: t.TempDir()})
+	child.parentRoot = root
+	if out, _ := handleStatus(t.Context(), child, ""); !strings.Contains(out, "MCP servers: 1 connected · /mcp\n") {
+		t.Errorf("want the main session's MCP servers counted in a child's window:\n%s", out)
 	}
 }

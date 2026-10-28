@@ -194,7 +194,7 @@ func TestHooksSurfaceDetailScrolls(t *testing.T) {
 		t.Fatalf("a tall hook detail should scroll, not clamp:\n%s", v)
 	}
 	pressHooks(s, tea.KeyDown)
-	if v := view(); !strings.Contains(v, "  ↑ ") {
+	if v := view(); !strings.Contains(v, "\n↑ ") {
 		t.Fatalf("↓ should scroll the hook detail:\n%s", v)
 	}
 }
@@ -213,7 +213,7 @@ func TestHooksSurfaceListsFitMidScroll(t *testing.T) {
 		want  string
 	}{
 		{"event list", false, 30, "12:00:01 PreToolUse: ran 1 hook"},
-		{"matcher list", true, 20, "  > Tool18"},
+		{"matcher list", true, 20, pickerPointer + "Tool18"},
 	} {
 		s, view := hooksAt(status)
 		if tc.enter {

@@ -197,9 +197,9 @@ func (p *sessionPickerSurface) mouse(msg tea.MouseMsg, row int) (surfaceResult, 
 	return surfaceResult{}, nil, took
 }
 
-// firstRow is the list's first footer row, counted from the same head panel draws.
+// firstRow is the list's first row, counted from the same head panel draws.
 func (p *sessionPickerSurface) firstRow() int {
-	return 3 + strings.Count(p.listHead(min(p.width, sessionPickerWidth)), "\n")
+	return 2 + strings.Count(p.listHead(min(p.width, sessionPickerWidth)), "\n")
 }
 
 func (p *sessionPickerSurface) recompute() {
@@ -342,12 +342,12 @@ func (p *sessionPickerSurface) itemHeight(i int) int {
 
 // rowBudget gives the list everything the chrome leaves, since the picker owns the screen.
 func (p *sessionPickerSurface) rowBudget() int {
-	return max(p.maxHeight-6, 3)
+	return max(p.maxHeight-5, 3)
 }
 
 // pageStep is how far pgup/pgdn move the cursor: a screenful of a plain picker's list.
 func (p *sessionPickerSurface) pageStep() int {
-	return pickerRowBudget(p.maxHeight, 3)
+	return pickerRowBudget(p.maxHeight, 2)
 }
 
 // sessionPickerWidth caps the content column so it stays readable on wide terminals.
@@ -368,11 +368,11 @@ func (p *sessionPickerSurface) panel(width int) string {
 	body.WriteString(p.listHead(contentW))
 
 	if len(p.all) == 0 {
-		body.WriteString(dimStyle.Render("  No saved sessions. Press esc to start a new session.") + "\n")
+		body.WriteString(dimStyle.Render("No saved sessions. Press esc to start a new session.") + "\n")
 		return panelView(title, body.String(), p.hint(), width)
 	}
 	if len(p.filtered) == 0 {
-		body.WriteString(dimStyle.Render(fmt.Sprintf("  No sessions match %q", strings.TrimSpace(p.query()))) + "\n")
+		body.WriteString(dimStyle.Render(fmt.Sprintf("No sessions match %q", strings.TrimSpace(p.query()))) + "\n")
 		return panelView(title, body.String(), p.hint(), width)
 	}
 
@@ -387,7 +387,7 @@ func (p *sessionPickerSurface) panel(width int) string {
 func (p *sessionPickerSurface) listHead(width int) string {
 	head := p.headerRow(width) + "\n\n"
 	if p.notice != "" {
-		head += errorStyle.Render("  "+p.notice) + "\n\n"
+		head += errorStyle.Render(p.notice) + "\n\n"
 	}
 	return head
 }
@@ -444,11 +444,9 @@ func (p *sessionPickerSurface) rowLines(s SessionInfo, selected bool, width int)
 	var head string
 	switch {
 	case selected && p.renaming && s.Id == p.renameID:
-		head = boldStyle.Render(pickerPointer) + age + dot + p.renameField(width)
-	case selected:
-		head = boldStyle.Render(pickerPointer) + age + dot + boldStyle.Underline(true).Render(s.Title())
+		head = rowMarker(true) + age + dot + p.renameField(width)
 	default:
-		head = pickerNoPointer + age + dot + s.Title()
+		head = rowMarker(selected) + age + dot + rowText(s.Title(), selected)
 	}
 	if s.Archived {
 		head += dimStyle.Render(" · archived")
@@ -610,7 +608,7 @@ func (p *sessionPickerSurface) previewHint() string {
 
 // previewRowBudget caps visible preview lines so the transcript keeps some room.
 func (p *sessionPickerSurface) previewRowBudget() int {
-	return max(p.maxHeight-2, 3)
+	return max(p.maxHeight-1, 3)
 }
 
 func (p *sessionPickerSurface) previewView(width int) string {

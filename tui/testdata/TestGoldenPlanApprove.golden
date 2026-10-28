@@ -2,23 +2,23 @@
 me:test/model                                                                   
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Ready to code?
+  Ready to code?
 
-Here is the plan:
-────────────────────────────────────────────────────────────────────────────────
-Plan
+  Here is the plan:
+  ────────────────────────────────────────────────────────────────────────────
+  Plan
 
-1. Guard the parse.
-2. Return the error.
+  1. Guard the parse.
+  2. Return the error.
 
-────────────────────────────────────────────────────────────────────────────────
-The agent has a plan ready to execute. Would you like to proceed?
+  ────────────────────────────────────────────────────────────────────────────
+  The agent has a plan ready to execute. Would you like to proceed?
 
-> 1. Yes, clear context and use auto mode
-  2. Yes, use auto mode
-  3. Yes, auto-accept edits
-  4. Tell the agent what to change
-     shift+tab to approve with this feedback
+  ❯ 1. Yes, clear context and use auto mode
+    2. Yes, use auto mode
+    3. Yes, auto-accept edits
+    4. Tell the agent what to change
+       shift+tab to approve with this feedback
 
   ctrl+g edit the plan · …/guard-the-config-loader-20260810.md
   me:test/model

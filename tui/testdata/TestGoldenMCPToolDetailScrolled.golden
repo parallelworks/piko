@@ -1,6 +1,7 @@
 pw code                                                                         
                                                                                 
 you                                                                             
+> add error handling to the config loader                                       
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   ↑ 3 more
@@ -8,17 +9,16 @@ you
   Full name: mcp__github__create_pull_request
 
   Description:
-  Create a new pull request in a GitHub repository. The head branch must  
-  already be pushed; the pull request opens against the base branch, which
-  defaults to the repository's default branch when omitted.               
+    Create a new pull request in a GitHub repository. The head branch must  
+    already be pushed; the pull request opens against the base branch, which
+    defaults to the repository's default branch when omitted.               
 
   Parameters:
     ● base: string (required) — Branch to merge into
     ● body: string — Pull request description
     ● draft: boolean — Open as a draft
     ● head: string (required) — Branch containing the changes
-    ● maintainer_can_modify: boolean — Let maintainers push to the …
-  ↓ 3 more
+  ↓ 4 more
 
   ↑/↓ to scroll · Esc to back
   me:test/model

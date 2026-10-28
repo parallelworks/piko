@@ -13,12 +13,12 @@ Looking at the loader
 ⣾ Thinking…  (ctrl+c to interrupt)                                              
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Select a model  1 models · 1 providers
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ ⌕ Search models…                                                             │
-╰──────────────────────────────────────────────────────────────────────────────╯
-  Anthropic
-❯ claude-sonnet-5  me:anthropic/claude-sonnet-5
+  Select a model  1 models · 1 providers
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ⌕ Search models…                                                         │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+    Anthropic
+  ❯ claude-sonnet-5  me:anthropic/claude-sonnet-5
 
   type to filter · ↑/↓ move · enter select · ctrl+r refresh · esc close
   me:test/model

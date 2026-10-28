@@ -1663,7 +1663,7 @@ func TestChildTurnDeliversNoteQueuedMidTurn(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		once.Do(func() {
 			if child := childRef.Load(); child != nil {
-				child.queueNote("focus on cmd/cli")
+				child.queueUserNote(userNote{text: "focus on cmd/cli"})
 			}
 		})
 		w.Header().Set("Content-Type", "text/event-stream")

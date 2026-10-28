@@ -364,3 +364,37 @@ func TestEffortInlineArgBypassesSlider(t *testing.T) {
 		t.Fatalf("/effort with an argument must not open the slider, got %T", m.host.owner())
 	}
 }
+
+// The max stop's curtain washes the footer's margin too, as it does the status line under it.
+func TestEffortMaxCurtainDrawsEdgeToEdge(t *testing.T) {
+	e := newEffortSurface(&stubModels{effort: "max"}, false)
+	lines := strings.Split(framedView(e, 80, 12), "\n")
+	for i, line := range lines[1:] {
+		if w := ansi.StringWidth(line); w != 80 {
+			t.Errorf("row %d under the rule is %d wide, want the curtain across all 80 columns", i, w)
+		}
+	}
+	pressEffort(e, tea.KeyLeft)
+	if title := ansi.Strip(strings.Split(framedView(e, 80, 12), "\n")[2]); !strings.HasPrefix(title, strings.Repeat(" ", panelMargin)+"Effort") {
+		t.Errorf("below max the title row is %q, want it inset by the margin", title)
+	}
+}
+
+func TestEffortSliderHoldsStillMovingOntoMax(t *testing.T) {
+	for _, width := range []int{36, 80} {
+		e := newEffortSurface(&stubModels{effort: "max"}, false)
+		fasterAt := func() int {
+			for line := range strings.SplitSeq(ansi.Strip(framedView(e, width, 12)), "\n") {
+				if i := strings.Index(line, "Faster"); i >= 0 {
+					return i
+				}
+			}
+			return -1
+		}
+		atMax := fasterAt()
+		pressEffort(e, tea.KeyLeft)
+		if below := fasterAt(); below < 0 || below != atMax {
+			t.Errorf("at %d columns the slider starts at column %d on max and %d below it, want it to hold still", width, atMax, below)
+		}
+	}
+}

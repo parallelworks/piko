@@ -3916,17 +3916,6 @@ func (a *Agent) modelUsesResponses(ctx context.Context) bool {
 	return a.responsesModels[a.Model()]
 }
 
-// ProviderUsageAvailable reports whether the active model's provider exposes usage information.
-func (a *Agent) ProviderUsageAvailable() bool {
-	if isClaudeModel(a.Model()) {
-		return true
-	}
-	a.modelMetadataMu.RLock()
-	defer a.modelMetadataMu.RUnlock()
-	_, ok := a.providerUsageModels[a.Model()]
-	return ok
-}
-
 func (a *Agent) providerUsageTarget(ctx context.Context) (providerUsageTarget, bool) {
 	a.ensureModelMetadata(ctx)
 	a.modelMetadataMu.RLock()
@@ -4098,13 +4087,8 @@ func (n userNote) message() parallelworks.ChatMessage {
 	return m
 }
 
-// queueNote holds direction sent to this agent mid-turn until the next
+// queueUserNote holds direction sent to this agent mid-turn until the next
 // clean model-call boundary; undelivered notes lead off the agent's next turn.
-func (a *Agent) queueNote(text string) userNote {
-	return a.queueUserNote(userNote{text: text})
-}
-
-// queueUserNote is queueNote for direction whose text already expands saved pastes.
 func (a *Agent) queueUserNote(note userNote) userNote {
 	if a.parentRoot == nil {
 		m := note.message()
@@ -5895,9 +5879,6 @@ func (a *Agent) HandleSlashCommand(ctx context.Context, name, args string) (stri
 	}
 	cmds := SlashCommands()
 	handler, ok := cmds[name]
-	if name == "usage" && !isClaudeModel(a.Model()) {
-		_, ok = a.providerUsageTarget(ctx)
-	}
 	if !ok {
 		_, _, diagnostics := a.skillStateSnapshot()
 		if diagnostic, found := skillDiagnosticForName(diagnostics, name); found {

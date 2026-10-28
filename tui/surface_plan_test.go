@@ -531,7 +531,7 @@ func TestPlanRowAtYMatchesTheRenderedRows(t *testing.T) {
 				if wantY == 0 {
 					t.Fatalf("height %d: option %q is not on screen", height, label)
 				}
-				got, ok := planShown(m).rowAt(wantY - m.transcript.vp.Height())
+				got, ok := planShown(m).rowAt(wantY - surfaceTop(m))
 				if !ok || got != want {
 					t.Errorf("height %d, plan %q: rowAt(%d) = %d,%v — row %d is drawn there", height, plan, wantY, got, ok, want)
 				}

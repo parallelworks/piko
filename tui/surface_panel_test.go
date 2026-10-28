@@ -1,0 +1,332 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type fakeTab struct {
+	name   string
+	lines  int
+	result surfaceResult
+	got    []tea.Msg
+	rows   []int // the body rows its clicks landed on
+}
+
+func (f *fakeTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	f.got = append(f.got, msg)
+	return f.result, nil
+}
+
+func (f *fakeTab) body(int, int) string { return strings.Repeat(f.name+" line\n", f.lines) }
+func (f *fakeTab) title() string        { return f.name }
+func (f *fakeTab) hint() string         { return "esc close" }
+
+func (f *fakeTab) mouse(_ tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
+	f.rows = append(f.rows, row)
+	return surfaceResult{}, nil, true
+}
+
+func fakePanel(names ...string) (*tabbedPanel, []*fakeTab) {
+	p := &tabbedPanel{name: "panel"}
+	tabs := make([]*fakeTab, len(names))
+	for i, name := range names {
+		tabs[i] = &fakeTab{name: name, lines: 1}
+		p.tabs = append(p.tabs, tabs[i])
+	}
+	p.view(80, 20)
+	return p, tabs
+}
+
+func shown(t *fakeTab) int {
+	return len(slices.DeleteFunc(slices.Clone(t.got), func(msg tea.Msg) bool { return msg != tea.Msg(tabShownMsg{}) }))
+}
+
+func TestPanelTabAndShiftTabSwitchTabsAndWrap(t *testing.T) {
+	p, tabs := fakePanel("One", "Two", "Three")
+	for _, step := range []struct {
+		key  tea.KeyPressMsg
+		want int
+	}{
+		{tea.KeyPressMsg{Code: tea.KeyTab}, 1},
+		{tea.KeyPressMsg{Code: tea.KeyTab}, 2},
+		{tea.KeyPressMsg{Code: tea.KeyTab}, 0},
+		{tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}, 2},
+	} {
+		if p.update(step.key); p.active != step.want {
+			t.Fatalf("%s: shows tab %d, want %d", step.key, p.active, step.want)
+		}
+	}
+	// Each switch told the tab it showed, and no tab took a switch key.
+	for i, want := range []int{1, 1, 2} {
+		if got := shown(tabs[i]); got != want || len(tabs[i].got) != want {
+			t.Errorf("%s was shown %d times and got %d messages, want %d of each", tabs[i].name, got, len(tabs[i].got), want)
+		}
+	}
+}
+
+func TestPanelOtherKeysReachOnlyTheShownTab(t *testing.T) {
+	p, tabs := fakePanel("One", "Two")
+	p.update(tea.KeyPressMsg{Code: tea.KeyTab})
+	tabs[1].got = nil
+	keys := []tea.KeyPressMsg{{Code: tea.KeyEscape}, {Code: tea.KeyLeft}, {Code: tea.KeyRight}, {Code: 'x', Text: "x"}}
+	for _, k := range keys {
+		p.update(k)
+	}
+	keysElsewhere := slices.ContainsFunc(tabs[0].got, func(m tea.Msg) bool { _, ok := m.(tea.KeyPressMsg); return ok })
+	if len(tabs[1].got) != len(keys) || keysElsewhere {
+		t.Errorf("the shown tab got %v and the other %v, want every key on the shown one", tabs[1].got, tabs[0].got)
+	}
+}
+
+func TestPanelPassesTheTabsResultThrough(t *testing.T) {
+	p, tabs := fakePanel("One")
+	tabs[0].result = surfaceResult{push: &fakeSurface{name: "picker"}}
+	if got, _ := p.update(tea.KeyPressMsg{Code: tea.KeyEnter}); got != tabs[0].result {
+		t.Errorf("result %+v, want the tab's %+v", got, tabs[0].result)
+	}
+}
+
+func TestPanelMessagesReachEveryTabButOnlyTheShownOneActs(t *testing.T) {
+	p, tabs := fakePanel("One", "Two")
+	tabs[1].result = surfaceResult{close: true}
+	res, _ := p.update(asyncTickMsg{})
+	if res.close {
+		t.Error("a tab not shown closed the panel")
+	}
+	for _, tab := range tabs {
+		if len(tab.got) != 1 {
+			t.Errorf("%s got %v, want the message", tab.name, tab.got)
+		}
+	}
+}
+
+func TestPanelIsAsTallAsItsTallestTab(t *testing.T) {
+	p, tabs := fakePanel("Short", "Long")
+	tabs[1].lines = 5
+	short := p.view(80, 20)
+	p.update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if long := p.view(80, 20); strings.Count(long, "\n") != strings.Count(short, "\n") {
+		t.Errorf("the tabs drew %d and %d rows, want one height:\n%s\n---\n%s", strings.Count(short, "\n")+1, strings.Count(long, "\n")+1, short, long)
+	}
+	if tall := p.view(80, 40); strings.Count(tall, "\n") != strings.Count(short, "\n") {
+		t.Errorf("a taller terminal drew %d rows, want the %d its tallest tab needs:\n%s", strings.Count(tall, "\n")+1, strings.Count(short, "\n")+1, tall)
+	}
+}
+
+func TestPanelClicksSwitchTabsOnTheStripAndReachTheTabBelowIt(t *testing.T) {
+	p, tabs := fakePanel("One", "Two")
+	strip := ansi.Strip(strings.Split(p.view(80, 20), "\n")[1])
+	col := strings.Index(strip, "Two")
+	if _, _, took := p.mouse(tea.MouseClickMsg{Button: tea.MouseLeft, X: col}, 1); !took || p.active != 1 {
+		t.Fatalf("a click on Two's label: taken %v, shows tab %d; want Two shown", took, p.active)
+	}
+	p.mouse(tea.MouseClickMsg{Button: tea.MouseLeft, X: 0}, 3+4)
+	if !slices.Equal(tabs[1].rows, []int{4}) {
+		t.Errorf("a click on the body's fifth row reached Two at rows %v, want [4]", tabs[1].rows)
+	}
+}
+
+func TestPanelStripWrapsWholeLabels(t *testing.T) {
+	p, _ := fakePanel("Settings", "Status", "Usage")
+	rows := p.strip(26)
+	plain := make([]string, len(rows))
+	for i, row := range rows {
+		plain[i] = ansi.Strip(row)
+		if w := ansi.StringWidth(row); w > 26 {
+			t.Errorf("strip row %d is %d wide, want at most 26: %q", i, w, plain[i])
+		}
+	}
+	want := []string{" Settings   Status ", " Usage     tab/⇧tab switch"}
+	if !slices.Equal(plain, want) {
+		t.Errorf("strip = %q, want %q", plain, want)
+	}
+}
+
+type commandFunc func(name string) (string, error)
+
+func (f commandFunc) HandleSlashCommand(_ context.Context, name, _ string) (string, error) {
+	return f(name)
+}
+
+func answering(answers map[string]string) commandFunc {
+	return func(name string) (string, error) { return answers[name], nil }
+}
+
+// land runs a tab's work and hands it every answer, as the host's broadcast does.
+func land(tab *commandTab, cmd tea.Cmd) {
+	for _, msg := range collectCmdMsgs(cmd) {
+		tab.update(msg)
+	}
+}
+
+func TestCommandTabAsksWhenFirstShownAndAgainOnCtrlR(t *testing.T) {
+	var asked []string
+	viewed := commandFunc(func(name string) (string, error) {
+		asked = append(asked, name)
+		return "the " + name + " answer", nil
+	})
+	root := answering(map[string]string{"usage": "the root's usage"})
+	tab := newCommandTab(t.Context(), "Usage", tabCommand{svc: viewed, name: "cost"}, tabCommand{svc: root, name: "usage"})
+	_, cmd := tab.update(tabShownMsg{})
+	if body := ansi.Strip(tab.body(80, 10)); !strings.Contains(body, "Loading") {
+		t.Errorf("before the answers land the tab should say it's loading:\n%s", body)
+	}
+	land(tab, cmd)
+	if body := ansi.Strip(tab.body(80, 10)); body != "the cost answer\n\nthe root's usage" {
+		t.Errorf("body = %q, want each answer in order, a blank line between", body)
+	}
+	_, cmd = tab.update(tabShownMsg{})
+	land(tab, cmd)
+	if !slices.Equal(asked, []string{"cost"}) {
+		t.Errorf("showing the tab again asked %v, want the first answer kept", asked)
+	}
+	_, cmd = tab.update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	land(tab, cmd)
+	if !slices.Equal(asked, []string{"cost", "cost"}) {
+		t.Errorf("ctrl+r asked %v, want /cost asked again", asked)
+	}
+}
+
+// A change made in another tab, such as a new model on Settings, may change the answers, so they are asked for again.
+func TestCommandTabAsksAgainAfterAnotherTabTookInput(t *testing.T) {
+	var asked int
+	viewed := commandFunc(func(string) (string, error) { asked++; return "the status", nil })
+	status := newCommandTab(t.Context(), "Status", tabCommand{svc: viewed, name: "status"})
+	p := &tabbedPanel{tabs: []tab{status, &fakeTab{name: "Other"}}}
+	switchTo := func(k tea.KeyPressMsg) {
+		_, cmd := p.update(k)
+		land(status, cmd)
+	}
+	switchTo(tea.KeyPressMsg{Code: tea.KeyTab})
+	switchTo(tea.KeyPressMsg{Code: tea.KeyTab})
+	land(status, p.show(0))
+	if asked != 1 {
+		t.Fatalf("switching back and forth asked %d times, want the first answer kept", asked)
+	}
+	switchTo(tea.KeyPressMsg{Code: tea.KeyTab})
+	p.update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	switchTo(tea.KeyPressMsg{Code: tea.KeyTab})
+	if asked != 2 {
+		t.Errorf("after enter on the other tab, showing Status asked %d times in all, want it asked again", asked)
+	}
+}
+
+func TestCommandTabDropsAnswersItIsNotWaitingFor(t *testing.T) {
+	answer := "old"
+	viewed := commandFunc(func(string) (string, error) { return answer, nil })
+	tab := newCommandTab(t.Context(), "Status", tabCommand{svc: viewed, name: "status"})
+	_, stale := tab.update(tabShownMsg{})
+	staleMsgs := collectCmdMsgs(stale)
+	answer = "new"
+	_, refresh := tab.update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	land(tab, refresh)
+	for _, msg := range staleMsgs {
+		tab.update(msg)
+	}
+	other := newCommandTab(t.Context(), "Usage")
+	tab.update(commandTabMsg{from: other, gen: tab.gen, result: "another tab's"})
+	if body := ansi.Strip(tab.body(80, 10)); body != "new" {
+		t.Errorf("body = %q, want the refresh's answer over the stale run's and another tab's", body)
+	}
+}
+
+// untilCanceled answers only once its request is canceled.
+type untilCanceled struct{}
+
+func (untilCanceled) HandleSlashCommand(ctx context.Context, _, _ string) (string, error) {
+	<-ctx.Done()
+	return "", ctx.Err()
+}
+
+func TestCommandTabCancelsItsRunWhenThePanelClosesOrItRefreshes(t *testing.T) {
+	for name, stop := range map[string]func(*tabbedPanel){
+		"close":   func(p *tabbedPanel) { p.closed() },
+		"refresh": func(p *tabbedPanel) { p.update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			usage := newCommandTab(t.Context(), "Usage", tabCommand{svc: untilCanceled{}, name: "usage"})
+			p := &tabbedPanel{tabs: []tab{usage}}
+			cmd := p.show(0)
+			stop(p)
+			answers := 0
+			for _, msg := range collectCmdMsgs(cmd) {
+				if answer, ok := msg.(commandTabMsg); ok {
+					answers++
+					if !errors.Is(answer.err, context.Canceled) {
+						t.Errorf("the first run answered %v, want it canceled", answer.err)
+					}
+				}
+			}
+			if answers != 1 {
+				t.Errorf("the first run gave %d answers, want 1", answers)
+			}
+		})
+	}
+}
+
+func TestCommandTabStripsEscapeSequencesFromAnswers(t *testing.T) {
+	tab := newCommandTab(t.Context(), "Usage", tabCommand{svc: answering(map[string]string{"usage": "\x1b[2J5-hour limit\r"}), name: "usage"})
+	_, cmd := tab.update(tabShownMsg{})
+	land(tab, cmd)
+	if body := tab.body(80, 10); body != "[2J5-hour limit" {
+		t.Errorf("body = %q, want the escape and carriage return gone", body)
+	}
+}
+
+func TestCommandTabDrawsAFailedCommandAsAnError(t *testing.T) {
+	failing := commandFunc(func(string) (string, error) { return "", errors.New("daemon unreachable") })
+	tab := newCommandTab(t.Context(), "Status", tabCommand{svc: failing, name: "status"})
+	_, cmd := tab.update(tabShownMsg{})
+	land(tab, cmd)
+	if body := tab.body(80, 10); body != errorStyle.Render("Error: daemon unreachable") {
+		t.Errorf("body = %q, want the error in the error style", body)
+	}
+}
+
+func TestCommandTabScrollsAndOtherwisePagesTheTranscript(t *testing.T) {
+	long := strings.TrimSuffix(strings.Repeat("line\n", 20), "\n")
+	tab := newCommandTab(t.Context(), "Status", tabCommand{svc: answering(map[string]string{"status": long}), name: "status"})
+	_, cmd := tab.update(tabShownMsg{})
+	land(tab, cmd)
+	tab.body(80, 5)
+	if res, _ := tab.update(tea.KeyPressMsg{Code: tea.KeyPgDown}); res.page != "" || tab.scroll.offset == 0 {
+		t.Errorf("pgdown over a long answer: page %q, offset %d; want the tab scrolled", res.page, tab.scroll.offset)
+	}
+	short := newCommandTab(t.Context(), "Status", tabCommand{svc: answering(map[string]string{"status": "one line"}), name: "status"})
+	_, cmd = short.update(tabShownMsg{})
+	land(short, cmd)
+	short.body(80, 5)
+	if res, _ := short.update(tea.KeyPressMsg{Code: tea.KeyPgUp}); res.page != "pgup" {
+		t.Errorf("pgup with nothing to scroll: page %q, want the transcript paged", res.page)
+	}
+}
+
+// The host counts a click's column and row from the panel's own view, past its rule and margin.
+func TestFSClickOnATabLabelShowsThatTab(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", mouseClicks: true}}), 80, 24)
+	m.composer.textarea.SetValue("/status")
+	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = landAll(u.(FSModel), cmd)
+	var x, y int
+	for row, line := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+		if before, _, found := strings.Cut(line, "Usage"); found && strings.Contains(line, "tab/⇧tab") {
+			// The label's last cell, past "Usage", which a click counted from the screen's edge would miss.
+			x, y = ansi.StringWidth(before)+len("Usage"), row
+		}
+	}
+	if y == 0 {
+		t.Fatal("the tab strip is not on screen")
+	}
+	u, cmd = m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: y})
+	m = landAll(u.(FSModel), cmd)
+	if p := requireSurface[*settingsSurface](t, m); p.active != settingsUsage {
+		t.Errorf("a click on Usage's label shows tab %d, want Usage", p.active)
+	}
+}

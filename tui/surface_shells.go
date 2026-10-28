@@ -226,21 +226,21 @@ func (s *shellsSurface) view(width, maxHeight int) string {
 	} else if len(s.shells) == 0 {
 		hint = "esc close"
 	}
-	return panelRule(width) + "\n\n" + clampLines(body, maxHeight) + "\n" + dimStyle.Render("  "+hint)
+	return "\n" + clampLines(body, maxHeight) + "\n" + dimStyle.Render(hint)
 }
 
 func (s *shellsSurface) listView(w, rows int) string {
 	var out strings.Builder
-	out.WriteString("  " + boldStyle.Render("Background") + "\n")
+	out.WriteString(panelTitleStyle.Render("Background") + "\n")
 	if len(s.shells) > 0 {
-		out.WriteString("  " + dimStyle.Render(plural(len(s.shells), "active shell")) + "\n")
+		out.WriteString(dimStyle.Render(plural(len(s.shells), "active shell")) + "\n")
 	}
 	out.WriteString("\n")
 	if s.err != nil {
-		out.WriteString(errorStyle.Render("  "+sanitizeLabel(s.err.Error())) + "\n")
+		out.WriteString(errorStyle.Render(sanitizeLabel(s.err.Error())) + "\n")
 	}
 	if s.listed && len(s.shells) == 0 {
-		out.WriteString(dimStyle.Render("  No tasks currently running") + "\n")
+		out.WriteString(dimStyle.Render("No tasks currently running") + "\n")
 		return out.String()
 	}
 	start, end := visibleWindow(len(s.shells), s.cursor, rows-strings.Count(out.String(), "\n")-2)
@@ -249,16 +249,8 @@ func (s *shellsSurface) listView(w, rows int) string {
 	}
 	const meta = "  running"
 	for i := start; i < end; i++ {
-		marker := "  "
-		if i == s.cursor {
-			marker = "> "
-		}
-		command := ansi.Truncate(sanitizeLabel(s.shells[i].Command), max(w-lipgloss.Width(marker+meta), 8), "…")
-		row := marker + command
-		if i == s.cursor {
-			row = boldStyle.Render(row)
-		}
-		out.WriteString(row + dimStyle.Render(meta) + "\n")
+		command := ansi.Truncate(sanitizeLabel(s.shells[i].Command), max(w-lipgloss.Width(pickerPointer+meta), 8), "…")
+		out.WriteString(listRow(command, i == s.cursor) + dimStyle.Render(meta) + "\n")
 	}
 	if end < len(s.shells) {
 		out.WriteString(moreBelowLine(len(s.shells) - end))
@@ -274,27 +266,27 @@ func (s *shellsSurface) detailView(w, rows int) string {
 	}
 	sh := s.shells[i]
 	var out strings.Builder
-	out.WriteString("  " + boldStyle.Render("Shell details") + "\n\n")
-	out.WriteString("  " + boldStyle.Render("Status:") + " running\n")
-	out.WriteString("  " + boldStyle.Render("Runtime:") + " " + formatAgentDuration(s.now().Sub(sh.Started)) + "\n")
-	command := wrapPanelText(ansi.Truncate(sanitizeLabel(sh.Command), shellCommandLimit, "…"), w, len("  Command: "))
-	out.WriteString("  " + boldStyle.Render("Command:") + " " + command + "\n\n")
-	out.WriteString("  " + boldStyle.Render("Output:") + "\n")
+	out.WriteString(panelTitleStyle.Render("Shell details") + "\n\n")
+	out.WriteString(boldStyle.Render("Status:") + " running\n")
+	out.WriteString(boldStyle.Render("Runtime:") + " " + formatAgentDuration(s.now().Sub(sh.Started)) + "\n")
+	command := wrapPanelText(ansi.Truncate(sanitizeLabel(sh.Command), shellCommandLimit, "…"), w, len("Command: "))
+	out.WriteString(boldStyle.Render("Command:") + " " + command + "\n\n")
+	out.WriteString(boldStyle.Render("Output:") + "\n")
 	switch {
 	case s.output == nil:
-		out.WriteString(dimStyle.Render("  Loading output…") + "\n")
+		out.WriteString(dimStyle.Render("Loading output…") + "\n")
 	case s.output.Content == "":
-		out.WriteString(dimStyle.Render("  No output available") + "\n")
+		out.WriteString(dimStyle.Render("No output available") + "\n")
 	default:
 		// The box's two borders and the line under it.
 		fit := min(max(rows-strings.Count(out.String(), "\n")-3, 1), shellOutputLines)
 		lines := lastLines(s.output.Content, fit)
-		out.WriteString(outputBox(lines, fit, max(w-4, 10)))
+		out.WriteString(outputBox(lines, fit, max(w, 10)))
 		shown := "Showing " + plural(len(lines), "line")
 		if s.output.Bytes > len(s.output.Content) {
 			shown += " of " + formatSize(s.output.Bytes)
 		}
-		out.WriteString("  " + dimStyle.Italic(true).Render(shown) + "\n")
+		out.WriteString(dimStyle.Italic(true).Render(shown) + "\n")
 	}
 	return out.String()
 }
@@ -317,15 +309,15 @@ func lastLines(content string, n int) []string {
 func outputBox(lines []string, height, width int) string {
 	inner := width - 4
 	var b strings.Builder
-	b.WriteString("  ╭" + strings.Repeat("─", inner+2) + "╮\n")
+	b.WriteString("╭" + strings.Repeat("─", inner+2) + "╮\n")
 	for i := range height {
 		line := ""
 		if i < len(lines) {
 			line = ansi.Truncate(lines[i], inner, "…")
 		}
-		b.WriteString("  │ " + line + strings.Repeat(" ", inner-lipgloss.Width(line)) + " │\n")
+		b.WriteString("│ " + line + strings.Repeat(" ", inner-lipgloss.Width(line)) + " │\n")
 	}
-	b.WriteString("  ╰" + strings.Repeat("─", inner+2) + "╯\n")
+	b.WriteString("╰" + strings.Repeat("─", inner+2) + "╯\n")
 	return b.String()
 }
 

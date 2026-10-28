@@ -124,7 +124,7 @@ func (p *allocationPickerSurface) refilter() {
 
 // rowBudget caps the list so the transcript above keeps some space.
 func (p *allocationPickerSurface) rowBudget() int {
-	return pickerRowBudget(p.maxHeight, 4)
+	return pickerRowBudget(p.maxHeight, 3)
 }
 
 const allocationHint = "type to filter · ↑/↓ move · enter select · esc close"
@@ -134,9 +134,9 @@ func (p *allocationPickerSurface) view(width, maxHeight int) string {
 	if p.fetch.pending {
 		return p.fetch.view()
 	}
-	empty := dimStyle.Render("  No allocations available")
+	empty := dimStyle.Render("No allocations available")
 	if p.query() != "" {
-		empty = dimStyle.Render(fmt.Sprintf("  No allocations match %q", p.query()))
+		empty = dimStyle.Render(fmt.Sprintf("No allocations match %q", p.query()))
 	}
 	chrome := searchPickerChrome{
 		title:       "Select an allocation",
@@ -149,9 +149,6 @@ func (p *allocationPickerSurface) view(width, maxHeight int) string {
 		if alloc.Used != nil {
 			usage = dimStyle.Render(fmt.Sprintf(" ($%.2f / $%.2f used)", *alloc.Used, alloc.Total))
 		}
-		if selected && !p.onSearch() {
-			return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(alloc.Name) + usage
-		}
-		return pickerNoPointer + alloc.Name + usage
+		return listRow(alloc.Name, selected && !p.onSearch()) + usage
 	}, nil), "\n")
 }

@@ -21,10 +21,10 @@ const confirmRuleLead = "Yes, and don't ask again for: "
 const confirmTitle = "Permission approval required"
 
 // confirmLabelWidth is where Reason and Command values start, so wrapped lines hang under them.
-const confirmLabelWidth = 16
+const confirmLabelWidth = 14
 
-// confirmChromeLines: the rule, a blank, the title and the hint.
-const confirmChromeLines = 4
+// confirmChromeLines: a blank, the title and the hint.
+const confirmChromeLines = 3
 
 // confirmReasonLines caps a reason a model-authored path can grow, so the command keeps height.
 const confirmReasonLines = 4
@@ -222,18 +222,19 @@ func (c *confirmPrompt) view(width, maxHeight int) string {
 		command = target
 	}
 	var head strings.Builder
-	head.WriteString(dimStyle.Render("  Tool          ") + c.tool + "\n")
+	label := func(name string) string { return dimStyle.Render(fmt.Sprintf("%-*s", confirmLabelWidth, name)) }
+	head.WriteString(label("Tool") + c.tool + "\n")
 	if c.agent != "" {
-		head.WriteString(dimStyle.Render("  Agent         ") + sanitizeLabel(c.agent) + "\n")
+		head.WriteString(label("Agent") + sanitizeLabel(c.agent) + "\n")
 	}
 	// The request carries the mode, as a child may clamp it tighter and its session row may not exist yet.
 	mode := c.req.Mode
 	if mode == "" {
 		mode = c.modes.PermissionModeString()
 	}
-	head.WriteString(dimStyle.Render("  Mode          ") + mode + "\n")
+	head.WriteString(label("Mode") + mode + "\n")
 	reason := clampLines(wrapPanelText(c.reason, width, confirmLabelWidth), confirmReasonLines)
-	head.WriteString(dimStyle.Render("  Reason        ") + reason + "\n")
+	head.WriteString(label("Reason") + reason + "\n")
 
 	var tail strings.Builder
 	tail.WriteString(waitingLine(c.waiting))
@@ -247,15 +248,15 @@ func (c *confirmPrompt) view(width, maxHeight int) string {
 		opt := c.rowLabel(row)
 		switch {
 		case i != c.picker.cursor:
-			tail.WriteString(dimStyle.Render("  "+opt) + "\n")
+			tail.WriteString(dimStyle.Render(listRow(opt, false)) + "\n")
 		case row == confirmAllowRules:
 			hint = confirmRuleHint
 			if c.ruleErr != "" {
 				hint = c.ruleErr + " · edit the rule or esc deny"
 			}
-			tail.WriteString(boldStyle.Render("> "+confirmRuleLead) + c.rules.View() + "\n")
+			tail.WriteString(listRow(confirmRuleLead, true) + c.rules.View() + "\n")
 		default:
-			tail.WriteString(boldStyle.Render("> ") + boldStyle.Underline(true).Render(opt) + "\n")
+			tail.WriteString(listRow(opt, true) + "\n")
 		}
 	}
 	tail.WriteString("\n")
@@ -265,7 +266,7 @@ func (c *confirmPrompt) view(width, maxHeight int) string {
 	shown := clampLines(wrapPanelText(sanitizePanelText(command), width, confirmLabelWidth), max(maxHeight-rows, 2))
 
 	field, _, _ := c.subject()
-	body := head.String() + dimStyle.Render(fmt.Sprintf("  %-*s", confirmLabelWidth-2, field)) + shown + "\n" + tail.String()
+	body := head.String() + label(field) + shown + "\n" + tail.String()
 	return strings.TrimSuffix(panelView(confirmTitle, body, hint, width), "\n")
 }
 

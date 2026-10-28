@@ -40,7 +40,7 @@ type interrupter interface {
 	interrupt() (surfaceResult, tea.Cmd)
 }
 
-// clickable surfaces take the mouse at a row counted from the footer's top.
+// clickable surfaces take the mouse at a row and column counted from their own view's top left, past the host's rule and margin.
 type clickable interface {
 	mouse(msg tea.MouseMsg, row int) (res surfaceResult, cmd tea.Cmd, took bool)
 }
@@ -58,6 +58,9 @@ func notifyClosed(s surface) {
 		c.closed()
 	}
 }
+
+// edgeToEdge surfaces paint the footer's full width under the rule while they report true, keeping their own text at the margin.
+type edgeToEdge interface{ edgeToEdge() bool }
 
 // fullScreener surfaces take the whole screen, transcript and status line included.
 type fullScreener interface{ fullScreen() }
@@ -96,7 +99,7 @@ func waitingLine(n int) string {
 	if n == 0 {
 		return ""
 	}
-	return dimStyle.Render(fmt.Sprintf("  (%d more request(s) waiting)", n)) + "\n"
+	return dimStyle.Render(fmt.Sprintf("(%d more request(s) waiting)", n)) + "\n"
 }
 
 // promptShownMsg tells a prompt which session's window it appeared in.

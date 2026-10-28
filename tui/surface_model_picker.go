@@ -203,7 +203,7 @@ func (p *modelPickerSurface) refilter() {
 
 // rowBudget caps the list so the transcript above keeps some space.
 func (p *modelPickerSurface) rowBudget() int {
-	return pickerRowBudget(p.maxHeight, 4)
+	return pickerRowBudget(p.maxHeight, 3)
 }
 
 func (p *modelPickerSurface) view(width, maxHeight int) string {
@@ -211,9 +211,9 @@ func (p *modelPickerSurface) view(width, maxHeight int) string {
 	if p.fetch.pending {
 		return p.fetch.view()
 	}
-	empty := dimStyle.Render("  No models available")
+	empty := dimStyle.Render("No models available")
 	if p.query() != "" {
-		empty = dimStyle.Render(fmt.Sprintf("  No models match %q", p.query()))
+		empty = dimStyle.Render(fmt.Sprintf("No models match %q", p.query()))
 	}
 	chrome := searchPickerChrome{
 		title:       "Select a model",
@@ -225,7 +225,7 @@ func (p *modelPickerSurface) view(width, maxHeight int) string {
 	return strings.TrimSuffix(searchPickerView(width, &p.picker, chrome, p.rowBudget(), empty, func(itemIdx int, selected bool) string {
 		return renderModelItem(p.models[itemIdx], selected && !p.onSearch(), noTools)
 	}, func(h string) string {
-		return slashCmdStyle.Render("  " + h)
+		return groupHeadingStyle.Render("  " + h)
 	}), "\n")
 }
 
@@ -262,10 +262,7 @@ func renderModelItem(model parallelworks.ModelEntry, selected, noTools bool) str
 	if model.SupportsVision != nil && !*model.SupportsVision {
 		capability += dimStyle.Render("  text only")
 	}
-	if !selected {
-		return pickerNoPointer + name + id + capability
-	}
-	return boldStyle.Render(pickerPointer) + boldStyle.Underline(true).Render(name) + id + capability
+	return listRow(name, selected) + id + capability
 }
 
 // sortModelsByProvider makes each provider's models contiguous, in first-appearance order: rows group by adjacency.

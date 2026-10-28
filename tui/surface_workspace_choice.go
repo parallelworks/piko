@@ -90,9 +90,9 @@ func (c *workspaceChoice) view(width, _ int) string {
 	for i, opt := range options {
 		opt = wrapPanelText(opt, width, 2)
 		if i == c.cursor {
-			body.WriteString(boldStyle.Render("> ") + boldStyle.Underline(true).Render(opt) + "\n")
+			body.WriteString(listRow(opt, true) + "\n")
 		} else {
-			body.WriteString(dimStyle.Render("  "+opt) + "\n")
+			body.WriteString(dimStyle.Render(listRow(opt, false)) + "\n")
 		}
 	}
 	body.WriteString("\n")

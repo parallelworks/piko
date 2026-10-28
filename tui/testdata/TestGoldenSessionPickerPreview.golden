@@ -4,21 +4,21 @@ you
 > add error handling to the config loader                                       
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-add error handling to the config loader
-pw code
+  add error handling to the config loader
+  pw code
 
-you
-> add error handling to the config loader                                     
+  you
+  > add error handling to the config loader                                 
 
-me:test/model
-I'll guard the parse and return the error.
+  me:test/model
+  I'll guard the parse and return the error.
 
-  ● Update(config.go)
-    ⎿ Added 4 lines, removed 1 line
-      - return cfg                                                            
-      + if err != nil {                                                       
-      +     return nil, err                                                   
-      + }                                                                     
-      + return cfg, nil                                                       
+    ● Update(config.go)
+      ⎿ Added 4 lines, removed 1 line
+        - return cfg                                                        
+        + if err != nil {                                                   
+        +     return nil, err                                               
+        + }                                                                 
+        + return cfg, nil                                                   
   ↑/↓ scroll · ctrl+home/end top/bottom · ctrl+t/esc back · enter resume
   me:test/model

@@ -376,8 +376,8 @@ func TestFSCtrlCOverASurfaceKeepsTheDraft(t *testing.T) {
 func TestFSSurfaceViewReplacesTheInputBox(t *testing.T) {
 	m := surfaceFS(t, &fakeSurface{name: "fake"})
 	m.relayout()
-	if want := "fake 80x17\n"; !strings.HasPrefix(m.footerCache, want) {
-		t.Errorf("footer starts %q, want the surface at the host's budget", m.footerCache)
+	if want := panelRule(80) + "\n  fake 76x16\n"; !strings.HasPrefix(m.footerCache, want) {
+		t.Errorf("footer starts %q, want the rule, then the surface inset in the host's budget less the rule", m.footerCache)
 	}
 	if m.inputBoxTop != -1 {
 		t.Error("the input box is drawn under a surface")
@@ -542,17 +542,24 @@ func workingFS(t *testing.T, agent *stubAgent) FSModel {
 
 // These overlays open at once over a running turn; the turn and the queue are left alone.
 func TestFSOverlayCommandsOpenMidTurn(t *testing.T) {
-	for cmd, want := range map[string]string{
-		"/model":      "*tui.modelPickerSurface",
-		"/allocation": "*tui.allocationPickerSurface",
-		"/effort":     "*tui.effortSurface",
-		"/settings":   "*tui.settingsSurface",
-		"/mcp":        "*tui.mcpSurface",
-		"/hooks":      "*tui.hooksSurface",
+	for cmd, want := range map[string]struct{ surface, tab string }{
+		"/model":      {surface: "*tui.modelPickerSurface"},
+		"/allocation": {surface: "*tui.allocationPickerSurface"},
+		"/effort":     {surface: "*tui.effortSurface"},
+		"/settings":   {"*tui.settingsSurface", "Settings"},
+		"/status":     {"*tui.settingsSurface", "Status"},
+		"/usage":      {"*tui.settingsSurface", "Usage"},
+		"/usage now":  {"*tui.settingsSurface", "Usage"},
+		"/cost":       {"*tui.settingsSurface", "Usage"},
+		"/mcp":        {surface: "*tui.mcpSurface"},
+		"/hooks":      {surface: "*tui.hooksSurface"},
 	} {
 		m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits"}), cmd)
-		if got := fmt.Sprintf("%T", m.host.owner()); got != want {
-			t.Errorf("%s mid-turn: owner = %s, want %s", cmd, got, want)
+		if got := fmt.Sprintf("%T", m.host.owner()); got != want.surface {
+			t.Errorf("%s mid-turn: owner = %s, want %s", cmd, got, want.surface)
+		}
+		if p, ok := m.host.owner().(*settingsSurface); ok && p.tabs[p.active].title() != want.tab {
+			t.Errorf("%s opened Settings on its %s tab, want %s", cmd, p.tabs[p.active].title(), want.tab)
 		}
 		if q := m.cur().queued; len(q) != 0 {
 			t.Errorf("%s mid-turn queued %v", cmd, q)

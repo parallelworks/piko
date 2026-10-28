@@ -71,6 +71,30 @@ func (m FSModel) progressBar() *tea.ProgressBar {
 	return tea.NewProgressBar(tea.ProgressBarIndeterminate, 0)
 }
 
+// panelMargin is the columns a footer surface's content keeps from each edge.
+const panelMargin = 2
+
+// contentInset is the columns framedView leaves before a surface's content.
+func contentInset(s surface) int {
+	if e, ok := s.(edgeToEdge); ok && e.edgeToEdge() {
+		return 0
+	}
+	return panelMargin
+}
+
+// framedView draws a footer surface under the full-width rule, inset on each side by contentInset; the surface gets the rows under the rule.
+func framedView(s surface, width, maxHeight int) string {
+	inset := contentInset(s)
+	pad := strings.Repeat(" ", inset)
+	lines := strings.Split(s.view(max(width-2*inset, 1), max(maxHeight-1, 1)), "\n")
+	for i, line := range lines {
+		if line != "" {
+			lines[i] = pad + line
+		}
+	}
+	return panelRule(width) + "\n" + strings.Join(lines, "\n")
+}
+
 // footerView also returns the input box's footer-relative row, or -1 when it is not drawn.
 func (m FSModel) footerView() (string, int) {
 	if s := m.host.owner(); s != nil {
@@ -81,7 +105,7 @@ func (m FSModel) footerView() (string, int) {
 			}
 			return s.view(m.width, m.height-1) + "\n" + badge, -1
 		}
-		footer := s.view(m.width, m.host.budget(m.height)) + "\n"
+		footer := framedView(s, m.width, m.host.budget(m.height)) + "\n"
 		if badge != "" {
 			footer += badge + "\n"
 		}
@@ -95,7 +119,7 @@ func (m FSModel) footerView() (string, int) {
 		b.WriteString(m.transcript.searchBarView())
 	}
 	if m.paletteActive() {
-		b.WriteString(renderPaletteList(m.composer.filteredCommands(m.agent), &m.composer.palettePicker, m.width))
+		b.WriteString(renderPaletteList(m.composer.filteredCommands(), &m.composer.palettePicker, m.width))
 	} else if m.atPickerActive() {
 		b.WriteString(renderAtPickerList(m.composer.mentionMatches, m.composer.fileMatches, &m.composer.atPicker, m.width))
 	} else if m.emojiPickerActive() {
@@ -174,29 +198,40 @@ type searchPickerChrome struct {
 	hint        string
 }
 
-// searchPickerFirstRow is the footer row of a searchPickerView's list: under the rule, blank, title and search box.
+// searchPickerFirstRow is the row of a searchPickerView's list: under the blank, title and search box.
 func searchPickerFirstRow() int {
-	return 3 + searchFieldHeight()
+	return 2 + searchFieldHeight()
 }
 
 // searchPickerView renders a search-box list picker; renderHeader may be nil for a flat list.
 func searchPickerView(width int, p *picker, c searchPickerChrome, maxRows int, empty string, renderItem func(itemIdx int, selected bool) string, renderHeader func(h string) string) string {
 	var b strings.Builder
-	b.WriteString(panelRule(width) + "\n\n")
-	b.WriteString(boldStyle.Render(c.title))
+	b.WriteString("\n" + panelTitleStyle.Render(c.title))
 	if c.titleSuffix != "" {
 		b.WriteString(dimStyle.Render(c.titleSuffix))
 	}
 	b.WriteString("\n")
 	b.WriteString(searchField(p.onSearch(), p.search, c.placeholder, width) + "\n")
-	if p.count == 0 {
-		b.WriteString(empty + "\n")
-	} else {
-		p.writeRows(&b, maxRows, width, renderItem, renderHeader)
-	}
+	b.WriteString(listView(p, maxRows, width, empty, renderItem, renderHeader))
 	if c.hint != "" {
-		b.WriteString("\n" + dimStyle.Render("  "+c.hint) + "\n")
+		b.WriteString("\n" + dimStyle.Render(c.hint) + "\n")
 	}
+	return b.String()
+}
+
+func searchListView(width int, p *picker, placeholder string, maxRows int, empty string, renderItem func(itemIdx int, selected bool) string) string {
+	return searchField(p.onSearch(), p.search, placeholder, width) + "\n\n" + listView(p, maxRows, width, empty, renderItem, nil)
+}
+
+// searchListTop is the rows a searchListView draws above its list.
+func searchListTop() int { return searchFieldHeight() + 1 }
+
+func listView(p *picker, maxRows, width int, empty string, renderItem func(itemIdx int, selected bool) string, renderHeader func(h string) string) string {
+	if p.count == 0 {
+		return empty + "\n"
+	}
+	var b strings.Builder
+	p.writeRows(&b, maxRows, width, renderItem, renderHeader)
 	return b.String()
 }
 
@@ -296,7 +331,7 @@ func (m FSModel) inputView() string {
 		body = m.composer.highlightSelection(body)
 	}
 	// After the selection, so a drag never paints the hint as selected.
-	if hint, ok := m.composer.argumentHint(m.agent); ok && composing {
+	if hint, ok := m.composer.argumentHint(); ok && composing {
 		body = m.appendArgumentHint(body, hint)
 	}
 	return inputBoxView(m.width, body, m.inputAgent(), m.agent.SessionLabel(), m.composer.shell)
@@ -304,7 +339,7 @@ func (m FSModel) inputView() string {
 
 func (m FSModel) highlightInputCommands(body string) string {
 	known := func(name string) bool {
-		_, ok := m.composer.knownCommand(m.agent, name)
+		_, ok := m.composer.knownCommand(name)
 		return ok
 	}
 	rows := strings.Split(body, "\n")

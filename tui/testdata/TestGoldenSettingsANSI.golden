@@ -1,19 +1,17 @@
 [94m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[m
 
-[1mSettings[m
-[90m╭──────────────────────────────────────────────────────────────────────────────╮[m
-[90m│[m ⌕ [90mSearch settings…[m                                                           [90m│[m
-[90m╰──────────────────────────────────────────────────────────────────────────────╯[m
-[1m> [m[1;4;4mP[m[1;4;4me[m[1;4;4mr[m[1;4;4mm[m[1;4;4mi[m[1;4;4ms[m[1;4;4ms[m[1;4;4mi[m[1;4;4mo[m[1;4;4mn[m[4m [m[1;4;4mm[m[1;4;4mo[m[1;4;4md[m[1;4;4me[m                 [1maccept-edits[m
-  Co-authored-by trailer          off
-  Auto-scroll                     on
-  Reduce motion                   off
-  Mouse clicks                    off
-  Session recap                   on
-  Subagents                       on
-  Subagent concurrency            10
-  Subagent nesting depth          1
-[90m  ↓ 8 more[m
+  [30;104m Settings [m  Status   Usage                                   [1mtab/⇧tab[m [90mswitch[m
 
-[90m  type to filter · ↑/↓ move · enter change · esc close[m
+  [90m╭──────────────────────────────────────────────────────────────────────────╮[m
+  [90m│[m ⌕ [90mSearch settings…[m                                                       [90m│[m
+  [90m╰──────────────────────────────────────────────────────────────────────────╯[m
+
+  [94m❯ [m[94mPermission mode[m                 [94maccept-edits[m
+    Co-authored-by trailer          off
+    Auto-scroll                     on
+    Reduce motion                   off
+    Mouse clicks                    off
+    [90m↓ 12 more[m
+
+  [90mtype to filter · ↑/↓ move · enter change · esc close[m
   [38;2;250;225;177mme:test/model[m

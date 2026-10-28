@@ -10,15 +10,15 @@ Removing the build directory.
   ● Bash(rm -rf build)                                                          
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Permission approval required
+  Permission approval required
   Tool          Bash
   Mode          accept-edits
   Reason        recursive/force delete
   Command       rm -rf build
 
-> Yes, allow this command
-  No, deny this command
-  No, and provide feedback to the agent
+  ❯ Yes, allow this command
+    No, deny this command
+    No, and provide feedback to the agent
 
   ↑/↓ navigate · enter select · esc deny
   me:test/model

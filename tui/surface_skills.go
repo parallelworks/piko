@@ -26,13 +26,6 @@ type skillsChangedMsg struct {
 	err    error
 }
 
-func skillsCommandCmd(ctx context.Context, svc SkillsService, args string) tea.Cmd {
-	return func() tea.Msg {
-		result, err := svc.HandleSlashCommand(ctx, "skills", args)
-		return skillsChangedMsg{result: result, err: err}
-	}
-}
-
 // skillsSurface is /skills: a searchable list whose rows switch on and off, and a skill's details with its actions.
 type skillsSurface struct {
 	picker
@@ -175,7 +168,9 @@ func (s *skillsSurface) change(verb string, sk SkillInfo) tea.Cmd {
 		}
 		s.refilter()
 	}
-	return skillsCommandCmd(s.ctx, s.svc, verb+" "+sk.Name)
+	return runCommandCmd(s.ctx, s.svc, "skills", verb+" "+sk.Name, func(result string, err error) tea.Msg {
+		return skillsChangedMsg{result: result, err: err}
+	})
 }
 
 // skillActions are the changes a skill's details offer; a custom command can only change its trust.
@@ -302,16 +297,13 @@ func skillTokens(n int) string {
 }
 
 func skillRow(sk SkillInfo, nameWidth, width int, selected bool) string {
-	marker, name := "  ", truncateLine(sk.Name, nameWidth)
+	name := truncateLine(sk.Name, nameWidth)
 	pad := strings.Repeat(" ", nameWidth-lipgloss.Width(name))
-	if selected {
-		marker, name = boldStyle.Render("> "), boldStyle.Render(name)
-	}
 	icon := successStyle.Render("✔")
 	if sk.Disabled {
 		icon = dimStyle.Render("◯")
 	}
-	return truncateLine(marker+icon+" "+name+pad+"   "+dimStyle.Render(strings.Join(skillFacts(sk), " · ")), width)
+	return truncateLine(rowMarker(selected)+icon+" "+rowText(name, selected)+pad+"   "+dimStyle.Render(strings.Join(skillFacts(sk), " · ")), width)
 }
 
 func (s *skillsSurface) hint() string {
@@ -368,29 +360,29 @@ func (s *skillsSurface) countText(shown int) string {
 
 func (s *skillsSurface) emptyText() string {
 	if s.loadErr != nil {
-		return warnStyle.Render("  Couldn't load skills: " + s.loadErr.Error())
+		return warnStyle.Render("Couldn't load skills: " + s.loadErr.Error())
 	}
 	if s.query() != "" {
-		return dimStyle.Render(fmt.Sprintf("  No skills match %q", s.query()))
+		return dimStyle.Render(fmt.Sprintf("No skills match %q", s.query()))
 	}
-	return dimStyle.Render("  No skills found. Add one under .agents/skills/ in this project or your home folder.")
+	return dimStyle.Render("No skills found. Add one under .agents/skills/ in this project or your home folder.")
 }
 
 // footer is the problems no listed skill owns, the last change's answer and the key hint.
 func (s *skillsSurface) footer(width int) string {
 	var b strings.Builder
 	if problems := s.looseProblems(); len(problems) > 0 {
-		b.WriteString("\n" + warnStyle.Render("  ⚠ "+plural(len(problems), "skill problem")) + "\n")
+		b.WriteString("\n" + warnStyle.Render("⚠ "+plural(len(problems), "skill problem")) + "\n")
 		for i, p := range problems {
 			if i == maxSkillProblemLines {
-				b.WriteString(dimStyle.Render(fmt.Sprintf("    and %d more", len(problems)-i)) + "\n")
+				b.WriteString(dimStyle.Render(fmt.Sprintf("  and %d more", len(problems)-i)) + "\n")
 				break
 			}
-			b.WriteString(dimStyle.Render(truncateLine("    "+p.Path+": "+p.Reason, width)) + "\n")
+			b.WriteString(dimStyle.Render(truncateLine("  "+p.Path+": "+p.Reason, width)) + "\n")
 		}
 	}
 	b.WriteString(s.noteView(width))
-	b.WriteString("\n" + dimStyle.Render("  "+s.hint()) + "\n")
+	b.WriteString("\n" + dimStyle.Render(s.hint()) + "\n")
 	return b.String()
 }
 
@@ -398,8 +390,8 @@ func (s *skillsSurface) noteView(width int) string {
 	if s.note == "" {
 		return ""
 	}
-	lines := strings.Split(wrapText(s.note, width-2), "\n")
-	return "\n" + dimStyle.Render(indentLines(clipWrapped(lines, maxSkillNoteLines, width-2), "  ")) + "\n"
+	lines := strings.Split(wrapText(s.note, width), "\n")
+	return "\n" + dimStyle.Render(clipWrapped(lines, maxSkillNoteLines, width)) + "\n"
 }
 
 const (
@@ -422,29 +414,25 @@ func ownsProblem(sk SkillInfo, p serverapi.SkillProblem) bool {
 	return !sk.Command && sk.Path != "" && (p.Path == sk.Path || strings.HasPrefix(p.Path, sk.Path+string(filepath.Separator)))
 }
 
-// rowBudget is the list's share of the height: the rule, title and search box take 6 lines, then the footer.
+// rowBudget is the list's share of the height: the title and search box take 5 lines, then the footer.
 func (s *skillsSurface) rowBudget() int {
-	return max(s.maxHeight-6-strings.Count(s.footer(s.width), "\n"), 3)
+	return max(s.maxHeight-5-strings.Count(s.footer(s.width), "\n"), 3)
 }
 
 // detailView keeps the actions and the hint in place and scrolls what is above them.
 func (s *skillsSurface) detailView(sk SkillInfo, width, maxHeight int) string {
-	head := panelRule(width) + "\n\n" + boldStyle.Render("Skills") + dimStyle.Render(" › "+sk.Name) + "\n\n"
+	head := "\n" + panelTitleStyle.Render("Skills") + dimStyle.Render(" › "+sk.Name) + "\n\n"
 	actions := skillActions(sk)
 	var tail strings.Builder
 	if len(actions) > 0 {
 		tail.WriteString("\n")
 	}
 	for i, action := range actions {
-		if i == s.actionCursor {
-			tail.WriteString(boldStyle.Render("> "+action) + "\n")
-		} else {
-			tail.WriteString("  " + action + "\n")
-		}
+		tail.WriteString(listRow(action, i == s.actionCursor) + "\n")
 	}
 	if s.actionCursor >= 0 && s.actionCursor < len(actions) && actions[s.actionCursor] == "Trust" {
 		// Trust outlives this session, so its risk shows before enter, not only in the answer after.
-		tail.WriteString("\n" + warnStyle.Render(indentLines(wrapText(trustWarning, width-2), "  ")) + "\n")
+		tail.WriteString("\n" + warnStyle.Render(wrapText(trustWarning, width)) + "\n")
 	}
 	tail.WriteString(s.noteView(width) + "\n")
 	s.infoRows = maxHeight - strings.Count(head, "\n") - strings.Count(tail.String(), "\n") - 1
@@ -456,7 +444,7 @@ func (s *skillsSurface) detailView(sk SkillInfo, width, maxHeight int) string {
 	case len(actions) > 0 || s.info.limit > 0:
 		hint = "↑/↓ move · ← back"
 	}
-	return head + info + tail.String() + dimStyle.Render("  "+hint)
+	return head + info + tail.String() + dimStyle.Render(hint)
 }
 
 func (s *skillsSurface) skillInfo(sk SkillInfo, width int) string {
@@ -482,10 +470,10 @@ func (s *skillsSurface) skillInfo(sk SkillInfo, width int) string {
 		b.WriteString(mcpField("Context", dimStyle.Render(skillTokens(sk.Tokens)+" tokens")))
 	}
 	for _, note := range skillNotes(sk) {
-		b.WriteString(dimStyle.Render("  "+note) + "\n")
+		b.WriteString(dimStyle.Render(note) + "\n")
 	}
 	if sk.Description != "" {
-		b.WriteString("\n" + indentLines(wrapText(sk.Description, width-4), "  ") + "\n")
+		b.WriteString("\n" + wrapText(sk.Description, width) + "\n")
 	}
 	var problems []string
 	for _, p := range s.status.Problems {
@@ -494,7 +482,7 @@ func (s *skillsSurface) skillInfo(sk SkillInfo, width int) string {
 		}
 	}
 	if len(problems) > 0 {
-		b.WriteString("\n" + warnStyle.Render("  Problems") + "\n" + dimStyle.Render(indentLines(wrapText(strings.Join(problems, "\n"), width-4), "    ")) + "\n")
+		b.WriteString("\n" + warnStyle.Render("Problems") + "\n" + dimStyle.Render(indentLines(wrapText(strings.Join(problems, "\n"), width-2), "  ")) + "\n")
 	}
 	return b.String()
 }

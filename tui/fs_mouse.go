@@ -112,11 +112,36 @@ func (m FSModel) mouseOwner(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if !isWheel && !m.mouseClicks {
 		return m, nil
 	}
-	res, cmd, took := m.host.mouse(msg, msg.Mouse().Y-m.transcript.vp.Height())
+	row := msg.Mouse().Y - m.transcript.vp.Height()
+	s := m.host.owner()
+	if _, full := s.(fullScreener); !full {
+		// framedView draws the rule on the footer's first row and insets the surface after it.
+		msg, row = insetMouse(msg, contentInset(s)), row-1
+	}
+	res, cmd, took := m.host.mouse(msg, row)
 	if isWheel && !took {
 		m.transcript.wheel(wheel.Mouse().Button)
 	}
 	return m.applySurfaceResult(res, cmd)
+}
+
+// insetMouse counts a footer event's column from the surface's content, past the margin framedView draws.
+func insetMouse(msg tea.MouseMsg, dx int) tea.MouseMsg {
+	switch e := msg.(type) {
+	case tea.MouseClickMsg:
+		e.X -= dx
+		return e
+	case tea.MouseReleaseMsg:
+		e.X -= dx
+		return e
+	case tea.MouseMotionMsg:
+		e.X -= dx
+		return e
+	case tea.MouseWheelMsg:
+		e.X -= dx
+		return e
+	}
+	return msg
 }
 
 func (m FSModel) handleMouse(msg tea.Msg) (tea.Model, tea.Cmd) {

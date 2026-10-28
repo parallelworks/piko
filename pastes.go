@@ -420,14 +420,6 @@ func resolvedPasteViews(pastes []resolvedPaste) []serverapi.PasteView {
 	return out
 }
 
-func shiftPasteRecords(records []pasteRecord, by int) []pasteRecord {
-	out := slices.Clone(records)
-	for i := range out {
-		out[i].Offset += by
-	}
-	return out
-}
-
 func markPasteRecords(message *ChatMessageAlias, records []pasteRecord) {
 	if message == nil || len(records) == 0 {
 		return

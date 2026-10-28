@@ -1092,8 +1092,8 @@ func TestClientRunnerWithdrawSteers(t *testing.T) {
 	id := rig.newSession(t)
 	runner := rig.runner(t, id)
 	ls := rig.server.get(id)
-	peers := ls.agent.queueNote("yes").id
-	mine := ls.agent.queueNote("yes").id
+	peers := ls.agent.queueUserNote(userNote{text: "yes"}).id
+	mine := ls.agent.queueUserNote(userNote{text: "yes"}).id
 
 	withdrawn, err := runner.WithdrawSteers(t.Context(), []string{mine})
 	if err != nil || !slices.Equal(withdrawn, []string{mine}) {
@@ -1123,7 +1123,7 @@ func TestClientRunnerSendNowReachesTheRunningCall(t *testing.T) {
 	if fired.Load() {
 		t.Fatal("send now cut the running call with no message waiting")
 	}
-	agent.queueNote("also the tests")
+	agent.queueUserNote(userNote{text: "also the tests"})
 	if err := runner.SendNow(t.Context()); err != nil {
 		t.Fatal(err)
 	}

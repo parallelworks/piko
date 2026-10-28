@@ -334,7 +334,8 @@ const effortHint = "←/→ to adjust · enter to confirm · esc to cancel"
 
 func (e *effortSurface) curtainGeometry(width int) (originX, phase int) {
 	lay := effortSliderLayout(e.cursor, e.levels)
-	originX = max((width-lay.col)/2, 2) + lay.center
+	// Centred inside the margins, as the stops below max are, so the slider holds still moving onto max.
+	originX = panelMargin + max((width-2*panelMargin-lay.col)/2, 2) + lay.center
 	if e.reduceMotion {
 		// A motionless frame should show the settled curtain, never mid-bloom.
 		return originX, effortBurstTicks + 3
@@ -352,6 +353,9 @@ func (e *effortSurface) paintStatus(line string, width int) string {
 	return curtainOver(plain, 0, 8, originX, phase, effortCurtainHintInk, statusBarStyle) +
 		curtainBlocks(utf8.RuneCountInString(plain), width, 8, originX, phase)
 }
+
+// edgeToEdge lets the max stop's curtain wash the margin too, as it does the status line under it.
+func (e *effortSurface) edgeToEdge() bool { return effortMaxSelected(e.cursor, e.levels) }
 
 func (e *effortSurface) view(width, _ int) string {
 	return strings.TrimSuffix(e.panel(width), "\n")
@@ -379,10 +383,10 @@ func (e *effortSurface) panel(width int) string {
 	pad = originX - lay.center
 
 	var b strings.Builder
-	b.WriteString(panelRule(width) + "\n")
 	b.WriteString(curtainBlocks(0, width, 0, originX, phase) + "\n")
-	b.WriteString(curtainOver("Effort", 0, 1, originX, phase, effortCurtainTitleInk, boldStyle))
-	b.WriteString(curtainBlocks(len("Effort"), width, 1, originX, phase) + "\n")
+	b.WriteString(curtainBlocks(0, panelMargin, 1, originX, phase))
+	b.WriteString(curtainOver("Effort", panelMargin, 1, originX, phase, effortCurtainTitleInk, panelTitleStyle))
+	b.WriteString(curtainBlocks(panelMargin+len("Effort"), width, 1, originX, phase) + "\n")
 	// Rows 2..6 are body, with the slider on rows 3..5 and the marker on row 4.
 	for row := 2; row <= 6; row++ {
 		switch row {
@@ -419,7 +423,7 @@ func (e *effortSurface) panel(width int) string {
 		}
 		b.WriteString("\n")
 	}
-	hint := "  " + effortHint
+	hint := strings.Repeat(" ", panelMargin) + effortHint
 	b.WriteString(curtainOver(hint, 0, 7, originX, phase, effortCurtainHintInk, dimStyle))
 	b.WriteString(curtainBlocks(utf8.RuneCountInString(hint), width, 7, originX, phase) + "\n")
 	return b.String()

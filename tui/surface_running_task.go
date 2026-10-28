@@ -81,17 +81,12 @@ func (r *runningTaskSurface) view(width, _ int) string {
 		labelWidth = max(labelWidth, lipgloss.Width(o.label))
 	}
 	var b strings.Builder
-	b.WriteString(panelRule(width) + "\n")
-	b.WriteString(boldStyle.Render("Task is still running") + "\n")
+	b.WriteString("\n" + panelTitleStyle.Render("Task is still running") + "\n")
 	b.WriteString(dimStyle.Render("Choose what happens to the current task.") + "\n\n")
 	for i, o := range r.options {
-		marker, style := "  ", lipgloss.NewStyle()
-		if i == r.cursor {
-			marker, style = pickerPointer, lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
-		}
 		label := fmt.Sprintf("%d. %-*s", i+1, labelWidth, o.label)
-		description := textutil.Clip(o.description, max(width-lipgloss.Width(marker+label)-2, 10))
-		b.WriteString(marker + style.Render(label) + "  " + dimStyle.Render(description) + "\n")
+		description := textutil.Clip(o.description, max(width-lipgloss.Width(pickerPointer+label)-2, 10))
+		b.WriteString(listRow(label, i == r.cursor) + "  " + dimStyle.Render(description) + "\n")
 	}
 	b.WriteString("\n" + dimStyle.Render("↑/↓ choose · enter select · esc back"))
 	return b.String()

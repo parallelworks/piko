@@ -21,9 +21,6 @@ func TestClaudeUsageCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !ls.agent.ProviderUsageAvailable() || !ls.maybeEmitState().ProviderUsageAvailable {
-		t.Fatal("Claude usage was hidden from the client")
-	}
 	if !slices.ContainsFunc(ls.agent.PaletteCommands(), func(c serverapi.SlashCommand) bool { return c.Name == "usage" }) {
 		t.Fatal("Claude palette has no /usage command")
 	}

@@ -264,14 +264,14 @@ func (b *mcpSurface) hint() string {
 
 // view keeps the budget's last row for the blank above the hint, which clampLines counts.
 func (b *mcpSurface) view(width, maxHeight int) string {
-	return panelRule(width) + "\n\n" + clampLines(b.body(lineWidth(width), maxHeight-1), maxHeight) + "\n" + dimStyle.Render("  "+b.hint())
+	return "\n" + clampLines(b.body(lineWidth(width), maxHeight-1), maxHeight) + "\n" + dimStyle.Render(b.hint())
 }
 
 // body renders the browser at line width w within rows screen lines.
 func (b *mcpSurface) body(w, rows int) string {
 	if len(b.servers) == 0 {
-		return boldStyle.Render("MCP servers") + "\n\n" +
-			dimStyle.Render("  No MCP servers configured. Press esc to close.") + "\n"
+		return panelTitleStyle.Render("MCP servers") + "\n\n" +
+			dimStyle.Render("No MCP servers configured. Press esc to close.") + "\n"
 	}
 	switch b.depth {
 	case 0:
@@ -287,7 +287,7 @@ func (b *mcpSurface) body(w, rows int) string {
 
 func (b *mcpSurface) serverListView(w, rows int) string {
 	var out strings.Builder
-	head := boldStyle.Render("MCP servers") + "\n\n"
+	head := panelTitleStyle.Render("MCP servers") + "\n\n"
 	out.WriteString(head)
 	start, end := visibleWindow(len(b.servers), b.serverCursor, rows-strings.Count(head, "\n")-2)
 	if start > 0 {
@@ -295,16 +295,9 @@ func (b *mcpSurface) serverListView(w, rows int) string {
 	}
 	for i := start; i < end; i++ {
 		s := b.servers[i]
-		marker := "  "
-		if i == b.serverCursor {
-			marker = "> "
-		}
-		name := marker + s.Name
-		if i == b.serverCursor {
-			name = boldStyle.Render(name)
-		}
+		name := listRow(s.Name, i == b.serverCursor)
 		// Floor at 8: a negative maxErr would select the verbose detail variant.
-		status := mcpStatusText(s, max(w-lipgloss.Width(marker+s.Name)-1, 8))
+		status := mcpStatusText(s, max(w-lipgloss.Width(name)-1, 8))
 		out.WriteString(name)
 		out.WriteByte(' ')
 		out.WriteString(status)
@@ -322,7 +315,7 @@ func (b *mcpSurface) serverDetailView(w int) string {
 		return ""
 	}
 	var out strings.Builder
-	out.WriteString("  " + boldStyle.Render(s.Name+" MCP Server") + "\n\n")
+	out.WriteString(panelTitleStyle.Render(s.Name+" MCP Server") + "\n\n")
 	out.WriteString(mcpField("Status", mcpStatusText(*s, -1)))
 	if s.Transport != "" {
 		out.WriteString(mcpField("Transport", dimStyle.Render(s.Transport)))
@@ -342,36 +335,28 @@ func (b *mcpSurface) serverDetailView(w int) string {
 	}
 	out.WriteString(mcpField("Config location", dimStyle.Render(loc)))
 	if s.Connected {
-		out.WriteString("  " + boldStyle.Render("Tools: ") + dimStyle.Render(fmt.Sprintf("%d tools", len(s.Tools))) + "\n")
+		out.WriteString(boldStyle.Render("Tools: ") + dimStyle.Render(fmt.Sprintf("%d tools", len(s.Tools))) + "\n")
 		if n := len(s.Prompts); n > 0 {
-			out.WriteString("  " + boldStyle.Render("Prompts: ") + dimStyle.Render(fmt.Sprintf("%d prompts — run /mcp__%s__<name>", n, s.Name)) + "\n")
+			out.WriteString(boldStyle.Render("Prompts: ") + dimStyle.Render(fmt.Sprintf("%d prompts — run /mcp__%s__<name>", n, s.Name)) + "\n")
 		}
 	}
 
 	// Show the full error for a failed (not merely disabled) server.
 	if !s.Connected && !s.Disabled && s.Err != "" {
-		out.WriteString("\n  " + boldStyle.Render("Error:") + "\n")
+		out.WriteString("\n" + boldStyle.Render("Error:") + "\n")
 		out.WriteString(errorStyle.Render(mcpWrap(s.Err, w, 2)) + "\n")
 	}
 
 	out.WriteString("\n")
 	for i, act := range b.actions(s) {
-		cursor := "  "
-		if i == b.actionCursor {
-			cursor = "> "
-		}
-		if i == b.actionCursor {
-			out.WriteString(boldStyle.Render(cursor+act) + "\n")
-		} else {
-			out.WriteString(cursor + act + "\n")
-		}
+		out.WriteString(listRow(act, i == b.actionCursor) + "\n")
 	}
 	return out.String()
 }
 
-// mcpField renders "  Label:           value" with a bold label and the value as passed.
+// mcpField renders "Label:           value" with a bold label and the value as passed.
 func mcpField(label, value string) string {
-	return "  " + boldStyle.Render(fmt.Sprintf("%-17s", label+":")) + value + "\n"
+	return boldStyle.Render(fmt.Sprintf("%-17s", label+":")) + value + "\n"
 }
 
 func (b *mcpSurface) toolListView(w, rows int) string {
@@ -380,10 +365,10 @@ func (b *mcpSurface) toolListView(w, rows int) string {
 		return ""
 	}
 	var out strings.Builder
-	head := boldStyle.Render("MCP · "+s.Name) + "\n\n"
+	head := panelTitleStyle.Render("MCP · "+s.Name) + "\n\n"
 	out.WriteString(head)
 	if len(s.Tools) == 0 {
-		out.WriteString(dimStyle.Render("  No tools. Press esc to go back."))
+		out.WriteString(dimStyle.Render("No tools. Press esc to go back."))
 		out.WriteString("\n")
 		return out.String()
 	}
@@ -399,10 +384,7 @@ func (b *mcpSurface) toolListView(w, rows int) string {
 	b.tools.setRows(len(s.Tools), func(int) string { return "" })
 	b.tools.followCursor(budget)
 	b.tools.writeRows(&out, budget, w, func(i int, selected bool) string {
-		name := "  " + s.Tools[i].Name
-		if selected {
-			name = boldStyle.Render("> " + s.Tools[i].Name)
-		}
+		name := listRow(s.Tools[i].Name, selected)
 		if desc := descs[i][:b.tools.rowHeight(i)-1]; len(desc) > 0 {
 			name += "\n" + dimStyle.Render(indentLines(strings.Join(desc, "\n"), "    "))
 		}
@@ -419,19 +401,19 @@ func (b *mcpSurface) toolDetailView(w int) string {
 	t := s.Tools[b.tools.cursor]
 
 	var out strings.Builder
-	out.WriteString("  " + boldStyle.Render(t.Name) + "\n")
-	out.WriteString("  " + dimStyle.Render(s.Name) + "\n\n")
-	out.WriteString("  " + boldStyle.Render("Tool name: ") + dimStyle.Render(t.Name) + "\n")
-	out.WriteString("  " + boldStyle.Render("Full name: ") + dimStyle.Render(t.FullName) + "\n\n")
+	out.WriteString(panelTitleStyle.Render(t.Name) + "\n")
+	out.WriteString(dimStyle.Render(s.Name) + "\n\n")
+	out.WriteString(boldStyle.Render("Tool name: ") + dimStyle.Render(t.Name) + "\n")
+	out.WriteString(boldStyle.Render("Full name: ") + dimStyle.Render(t.FullName) + "\n\n")
 
-	out.WriteString("  " + boldStyle.Render("Description:") + "\n")
+	out.WriteString(boldStyle.Render("Description:") + "\n")
 	if t.Description != "" {
 		out.WriteString(dimStyle.Render(mcpWrap(t.Description, w, 2)) + "\n")
 	} else {
 		out.WriteString("  " + dimStyle.Render("(none)") + "\n")
 	}
 
-	out.WriteString("\n  " + boldStyle.Render("Parameters:") + "\n")
+	out.WriteString("\n" + boldStyle.Render("Parameters:") + "\n")
 	out.WriteString(mcpParamsView(t.Parameters, w))
 	return out.String()
 }
@@ -443,7 +425,7 @@ func mcpParamsView(params string, w int) string {
 	_ = json.Unmarshal([]byte(params), &schema)
 	props, _ := schema["properties"].(map[string]any)
 	if len(props) == 0 {
-		return "    " + dimStyle.Render("(none)") + "\n"
+		return "  " + dimStyle.Render("(none)") + "\n"
 	}
 	required := map[string]bool{}
 	if req, ok := schema["required"].([]any); ok {
@@ -464,14 +446,14 @@ func mcpParamsView(params string, w int) string {
 		p, _ := props[n].(map[string]any)
 		typ, _ := p["type"].(string)
 		pdesc, _ := p["description"].(string)
-		line := "    " + toolDotStyle.Render("●") + " " + boldStyle.Render(n)
+		line := "  " + toolDotStyle.Render("●") + " " + boldStyle.Render(n)
 		if typ != "" {
 			line += ": " + dimStyle.Render(typ)
 		}
 		if required[n] {
 			line += boldStyle.Render(" (required)")
 		}
-		descW := w - lipgloss.Width("    ● "+n+": "+typ+" (required)") - 3
+		descW := w - lipgloss.Width("  ● "+n+": "+typ+" (required)") - 3
 		if pdesc != "" && descW > 8 {
 			line += dimStyle.Render(" — " + truncateLine(pdesc, descW))
 		}

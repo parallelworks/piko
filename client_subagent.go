@@ -85,7 +85,6 @@ func (c *childRunner) SetModelCatalog(models []parallelworks.ModelEntry) {
 }
 func (c *childRunner) ToolCallingMode() string            { return c.root.ToolCallingMode() }
 func (c *childRunner) ToolsEffectivelyDisabled() bool     { return c.root.ToolsEffectivelyDisabled() }
-func (c *childRunner) ProviderUsageAvailable() bool       { return c.root.ProviderUsageAvailable() }
 func (c *childRunner) Effort() string                     { return c.root.Effort() }
 func (c *childRunner) SetEffort(effort string)            { c.root.SetEffort(effort) }
 func (c *childRunner) SupportedEfforts() []string         { return c.root.SupportedEfforts() }

@@ -8,17 +8,17 @@ I'll guard the parse and return the error.
                                                                                 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Hooks
-Hooks run your commands on lifecycle events. Configured in settings files; edi…
-⚠ Untrusted project hooks are NOT running — review them below, then run /hooks…
+  Hooks
+  Hooks run your commands on lifecycle events. Configured in settings files;…
+  ⚠ Untrusted project hooks are NOT running — review them below, then run /h…
 
->  1. PreToolUse - Before tool execution  3 hooks (1 untrusted)
-   2. Stop - Right before the agent concludes its response  1 hook
-   3. SessionEnd - When the session ends
-   4. TaskCreated - When a task is created  · dormant
+  ❯  1. PreToolUse - Before tool execution  3 hooks (1 untrusted)
+     2. Stop - Right before the agent concludes its response  1 hook
+     3. SessionEnd - When the session ends
+     4. TaskCreated - When a task is created  · dormant
 
-Recent activity:
-  12:00:01 PreToolUse: ran 1 hook
+  Recent activity:
+    12:00:01 PreToolUse: ran 1 hook
 
   ↑/↓ to navigate · Enter to open · PgUp/PgDn to page · Esc to close
   me:test/model

@@ -497,9 +497,6 @@ func (r *ClientRunner) ToolCallingMode() string { return r.snapshotState().ToolC
 func (r *ClientRunner) ToolsEffectivelyDisabled() bool {
 	return r.snapshotState().ToolsDisabled
 }
-func (r *ClientRunner) ProviderUsageAvailable() bool {
-	return r.snapshotState().ProviderUsageAvailable
-}
 
 func (r *ClientRunner) Effort() string { return r.snapshotState().Effort }
 

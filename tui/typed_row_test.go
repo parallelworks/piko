@@ -19,7 +19,7 @@ func TestTypedRowShowsItsLabelUntilTyped(t *testing.T) {
 	if got := ansi.Strip(r.view(false, 80)); got != "  3. Write my own answer…\n" {
 		t.Errorf("unfocused empty row = %q", got)
 	}
-	if got := ansi.Strip(r.view(true, 80)); !strings.HasPrefix(got, "> 3. ") || !strings.Contains(got, "Write my own answer…") {
+	if got := ansi.Strip(r.view(true, 80)); !strings.HasPrefix(got, pickerPointer+"3. ") || !strings.Contains(got, "Write my own answer…") {
 		t.Errorf("focused empty row = %q, want the label as its placeholder", got)
 	}
 	typeRow(&r, "use JWT")

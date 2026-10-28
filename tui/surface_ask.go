@@ -203,8 +203,8 @@ func (a *askPrompt) view(width, _ int) string {
 
 // rowAt must mirror view's layout.
 func (a *askPrompt) rowAt(y int) (int, bool) {
-	// Above the options: the rule, the header and the question, each with a blank line after it.
-	line := 4 + lipgloss.Height(wrapPanelText(a.header(), a.width, 0)) + lipgloss.Height(wrapPanelText(a.req.Question, a.width, 0))
+	// Above the options: a blank line, then the header and the question, each with a blank line after it.
+	line := 3 + lipgloss.Height(wrapPanelText(a.header(), a.width, 0)) + lipgloss.Height(wrapPanelText(a.req.Question, a.width, 0))
 	hit := func(h int) bool { return y >= line && y < line+h }
 	for i, opt := range a.req.Options {
 		h := askOptionHeight(opt.Label, opt.Description, a.width, askIndent(i, a.req.MultiSelect))
@@ -262,10 +262,6 @@ func askOptionHeight(label, desc string, width, indent int) int {
 }
 
 func askOptionRow(i, cursor int, label, desc string, multiSelect, checked bool, width int) string {
-	prefix := "  "
-	if i == cursor {
-		prefix = "> "
-	}
 	num := fmt.Sprintf("%d. ", i+1)
 	box := ""
 	if multiSelect {
@@ -275,12 +271,8 @@ func askOptionRow(i, cursor int, label, desc string, multiSelect, checked bool, 
 			box = "[ ] "
 		}
 	}
-	indent := len(prefix) + len(num) + len(box)
-	line := prefix + num + box + wrapPanelText(label, width, indent)
-	if i == cursor {
-		line = boldStyle.Render(prefix+num+box) + wrapUnderlined(label, width, indent)
-	}
-	out := line + "\n"
+	indent := lipgloss.Width(pickerPointer) + len(num) + len(box)
+	out := listRow(num+box+wrapPanelText(label, width, indent), i == cursor) + "\n"
 	if desc != "" {
 		pad := strings.Repeat(" ", indent)
 		out += dimStyle.Render(pad+wrapPanelText(desc, width, indent)) + "\n"

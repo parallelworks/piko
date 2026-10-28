@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+> add error handling to the config loader                                       
+                                                                                
+me:test/model                                                                   
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+   Settings   Status   Usage                                   tab/⇧tab switch
+
+  Version:     7.62.0
+  Session:     3f2a9c
+  Workspace:   /ws/core
+  Remote:      off
+
+  Model:       me:test/model
+  MCP servers: 1 connected, 1 failed · /mcp
+  Permissions: accept-edits
+
+  Messages:    4
+  ↓ 2 more
+
+  ↑/↓ scroll · ctrl+r refresh · esc close
+  me:test/model

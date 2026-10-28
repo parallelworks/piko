@@ -130,13 +130,12 @@ func TestInputBoxViewSessionNameChipFits(t *testing.T) {
 	}
 }
 
-func slashHighlightFS(t *testing.T, providerUsage bool) FSModel {
+func slashHighlightFS(t *testing.T) FSModel {
 	t.Helper()
-	agent := &stubAgent{mode: "accept-edits", providerUsage: providerUsage}
+	agent := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: []SlashCommandInfo{
 		{Name: "model", Usage: "/model [model-name]"},
 		{Name: "clear", Usage: "/clear"},
-		{Name: "usage", Usage: "/usage"},
 	}})
 	return sizedFS(t, m, 60, 20)
 }
@@ -157,7 +156,7 @@ func TestInputHighlightsKnownSlashCommand(t *testing.T) {
 		{"use /clear now", "/clear" + sgrReset + " now"},
 	}
 	for _, tc := range cases {
-		m := slashHighlightFS(t, false)
+		m := slashHighlightFS(t)
 		m.composer.textarea.SetValue(tc.value)
 		row := inputRows(m)[0]
 		switch {
@@ -165,16 +164,6 @@ func TestInputHighlightsKnownSlashCommand(t *testing.T) {
 			t.Errorf("%q: unknown command was painted:\n%q", tc.value, row)
 		case tc.painted != "" && !strings.Contains(row, slashCmdOn+tc.painted):
 			t.Errorf("%q: want %q painted:\n%q", tc.value, tc.painted, row)
-		}
-	}
-}
-
-func TestInputSlashHighlightHonorsUsageGate(t *testing.T) {
-	for _, available := range []bool{false, true} {
-		m := slashHighlightFS(t, available)
-		m.composer.textarea.SetValue("/usage")
-		if got := strings.Contains(inputRows(m)[0], slashCmdOn+"/usage"); got != available {
-			t.Errorf("providerUsage=%v: /usage painted = %v", available, got)
 		}
 	}
 }
@@ -188,7 +177,7 @@ func TestInputSlashHighlightKeepsCaretVisible(t *testing.T) {
 		{3, "d"},
 	}
 	for _, tc := range cases {
-		m := slashHighlightFS(t, false)
+		m := slashHighlightFS(t)
 		m.composer.textarea.SetValue("/model")
 		m.composer.textarea.SetCursorColumn(tc.col)
 		row := inputRows(m)[0]
@@ -216,7 +205,7 @@ func TestInputArgumentHint(t *testing.T) {
 		{"/model\nx", "> /model"},
 	}
 	for _, tc := range cases {
-		m := slashHighlightFS(t, false)
+		m := slashHighlightFS(t)
 		m.composer.textarea.SetValue(tc.value)
 		if got := strings.TrimRight(ansi.Strip(inputRows(m)[0]), " "); got != tc.want {
 			t.Errorf("%q: row = %q, want %q", tc.value, got, tc.want)
@@ -225,7 +214,7 @@ func TestInputArgumentHint(t *testing.T) {
 }
 
 func TestInputArgumentHintTruncatesToWidth(t *testing.T) {
-	m := slashHighlightFS(t, false)
+	m := slashHighlightFS(t)
 	m.composer.commands = []SlashCommandInfo{{Name: "model", Usage: "/model " + strings.Repeat("x", 200)}}
 	m.composer.textarea.SetValue("/model")
 	row := inputRows(m)[0]
@@ -238,7 +227,7 @@ func TestInputArgumentHintTruncatesToWidth(t *testing.T) {
 }
 
 func TestInputSlashHighlightSkipsNonCommands(t *testing.T) {
-	m := slashHighlightFS(t, false)
+	m := slashHighlightFS(t)
 	m.composer.setValue("!ls /model")
 	if row := inputRows(m)[0]; strings.Contains(row, slashCmdOn) || strings.Contains(row, "[model-name]") {
 		t.Errorf("a shell command's /model argument was treated as a command:\n%q", row)
@@ -246,7 +235,7 @@ func TestInputSlashHighlightSkipsNonCommands(t *testing.T) {
 }
 
 func TestInputArgumentHintStaysOutOfSelection(t *testing.T) {
-	m := slashHighlightFS(t, false)
+	m := slashHighlightFS(t)
 	m.composer.textarea.SetValue("/model")
 	m.composer.sel.shown = true
 	m.composer.sel.anchor, m.composer.sel.cursor = cell{}, cell{col: 40}

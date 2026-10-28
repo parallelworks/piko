@@ -15,10 +15,10 @@ I'll guard the parse and return the error.
       + return cfg, nil                                                         
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-MCP servers
+  MCP servers
 
-> github ✔ 2 tools
-  linear ✗ connection refused
+  ❯ github ✔ 2 tools
+    linear ✗ connection refused
 
   ↑/↓ to navigate · Enter to open · Esc to close
   me:test/model

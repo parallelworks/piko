@@ -2172,12 +2172,9 @@ func (m FSModel) landShellResult(msg shellResultMsg) (tea.Model, tea.Cmd) {
 
 // readOnlySlashCommands never mutate session state, so they run mid-turn instead of queueing.
 var readOnlySlashCommands = map[string]bool{
-	"cost":    true,
-	"status":  true,
 	"help":    true,
 	"diff":    true,
 	"version": true,
-	"usage":   true,
 	"recap":   true,
 }
 
@@ -2200,26 +2197,15 @@ type skillsCommandResultMsg struct {
 	err    error
 }
 
-// runSkillsCommandCmd runs off the loop: /skills may scan or hash bundles.
-func runSkillsCommandCmd(ctx context.Context, agent AgentRunner, args string, from *spinnerSurface) tea.Cmd {
-	return func() tea.Msg {
-		result, err := agent.HandleSlashCommand(ctx, "skills", args)
-		return skillsCommandResultMsg{from: from, args: args, result: result, err: err}
-	}
+// runCommandCmd runs a slash command off the loop and hands its answer to done.
+func runCommandCmd(ctx context.Context, svc CommandService, name, args string, done func(result string, err error) tea.Msg) tea.Cmd {
+	return func() tea.Msg { return done(svc.HandleSlashCommand(ctx, name, args)) }
 }
 
 type clearCommandResultMsg struct {
 	from   *switchSpinner
 	result string
 	err    error
-}
-
-// runClearCommandCmd runs off the loop: /clear's lease fsync and child wait would freeze the UI.
-func runClearCommandCmd(ctx context.Context, agent AgentRunner, args string, from *switchSpinner) tea.Cmd {
-	return func() tea.Msg {
-		result, err := agent.HandleSlashCommand(ctx, "clear", args)
-		return clearCommandResultMsg{from: from, result: result, err: err}
-	}
 }
 
 type resumeSessionResultMsg struct {
@@ -2268,18 +2254,9 @@ type offLoopCommandResultMsg struct {
 	err     error
 }
 
-// offLoopSlashCommands are round trips, to the platform or the model, and a slow one would freeze the transcript and any prompt the turn raises.
+// offLoopSlashCommands are round trips to the model, and a slow one would freeze the transcript and any prompt the turn raises.
 var offLoopSlashCommands = map[string]bool{
-	"usage": true,
 	"recap": true,
-}
-
-func runOffLoopCommandCmd(ctx context.Context, cancel context.CancelFunc, agent AgentRunner, name, args, session string, echo *userItem) tea.Cmd {
-	return func() tea.Msg {
-		defer cancel()
-		result, err := agent.HandleSlashCommand(ctx, name, args)
-		return offLoopCommandResultMsg{session: session, echo: echo, stopped: ctx.Err() != nil, result: result, err: err}
-	}
 }
 
 // echoCommand finalizes a streaming block first: a command answered mid-turn would otherwise echo above the rest of the reply.
@@ -2302,7 +2279,10 @@ func (m FSModel) runOffLoopCommand(name, args string) (tea.Model, tea.Cmd) {
 	}
 	m.transcript.setFollow(true)
 	m.rebuild()
-	return m, tea.Batch(spin, runOffLoopCommandCmd(ctx, cancel, m.agent, name, args, s.id, echo))
+	return m, tea.Batch(spin, runCommandCmd(ctx, m.agent, name, args, func(result string, err error) tea.Msg {
+		defer cancel()
+		return offLoopCommandResultMsg{session: s.id, echo: echo, stopped: ctx.Err() != nil, result: result, err: err}
+	}))
 }
 
 // landOffLoopCommand hangs the answer off its echo, wherever later items put it.
@@ -2381,7 +2361,7 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 	}
 	m.cur().lastSent = text
 	if cmdName, cmdArgs, isSlash := serverapi.SplitSlashInvocation(text); isSlash {
-		cmdName = m.composer.canonicalCommand(m.agent, cmdName)
+		cmdName = m.composer.canonicalCommand(cmdName)
 		if model, cmd, ok := m.openOverlay(cmdName, cmdArgs); ok {
 			return model, cmd
 		}
@@ -2440,9 +2420,12 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m.runOffLoopCommand(cmdName, cmdArgs)
 		}
 		if cmdName == "skills" {
+			// Off the loop: /skills may scan or hash bundles.
 			s := newSpinnerSurface("Updating skills...")
 			m.openSurface(s)
-			return m, s.start(runSkillsCommandCmd(m.ctx, target.agent, cmdArgs, s))
+			return m, s.start(runCommandCmd(m.ctx, target.agent, cmdName, cmdArgs, func(result string, err error) tea.Msg {
+				return skillsCommandResultMsg{from: s, args: cmdArgs, result: result, err: err}
+			}))
 		}
 		if cmdName == "compact" {
 			// A model round trip, so off the loop; the composer stays live to queue behind it.
@@ -2458,9 +2441,12 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.spinner.Tick, runCompactCommandCmd(ctx, target.agent, cmdArgs, target.id, target.compaction))
 		}
 		if cmdName == "clear" {
+			// Off the loop: /clear's lease fsync and child wait would freeze the UI.
 			s := newSwitchSpinner()
 			m.openSurface(s)
-			return m, s.start(runClearCommandCmd(m.ctx, target.agent, cmdArgs, s))
+			return m, s.start(runCommandCmd(m.ctx, target.agent, cmdName, cmdArgs, func(result string, err error) tea.Msg {
+				return clearCommandResultMsg{from: s, result: result, err: err}
+			}))
 		}
 		result, err := target.agent.HandleSlashCommand(m.ctx, cmdName, cmdArgs)
 		if err != nil {
@@ -2488,10 +2474,6 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 // openOverlay opens the surface a bare overlay command names, if that overlay may open mid-turn.
 func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 	switch {
-	case name == "usage" && args == "":
-		s := newUsageSurface(m.ctx, m.agent)
-		m.openSurface(s)
-		return m, s.refresh(), true
 	case name == "model" && args == "":
 		model, cmd := m.openModelPicker(sessionModel)
 		return model, cmd, true
@@ -2520,9 +2502,16 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 		root := m.sessions[0].agent
 		m.openSurface(newSessionPickerSurface(root, m.workspace, m.banner, root.Model(), scopeCwd))
 		return m, nil, true
+	// openSettings changes m, so each runs before m is returned, not in the same return.
 	case name == "settings":
-		m.openSettings()
-		return m, nil, true
+		cmd := m.openSettings(settingsList)
+		return m, cmd, true
+	case name == "status":
+		cmd := m.openSettings(settingsStatus)
+		return m, cmd, true
+	case name == "cost" || name == "usage":
+		cmd := m.openSettings(settingsUsage)
+		return m, cmd, true
 	case name == "effort" && args == "":
 		e := newEffortSurface(m.agent, m.reduceMotion)
 		m.openSurface(e)

@@ -187,14 +187,14 @@ func (b *hooksSurface) hint() string {
 // view keeps the budget's last row for the blank above the hint, which clampLines counts.
 func (b *hooksSurface) view(width, maxHeight int) string {
 	b.rows = maxHeight - 1
-	return panelRule(width) + "\n\n" + clampLines(b.body(lineWidth(width), b.rows), maxHeight) + "\n" + dimStyle.Render("  "+b.hint())
+	return "\n" + clampLines(b.body(lineWidth(width), b.rows), maxHeight) + "\n" + dimStyle.Render(b.hint())
 }
 
 // body renders the browser at line width w within maxLines screen lines.
 func (b *hooksSurface) body(w, maxLines int) string {
 	if !b.status.Available {
-		return boldStyle.Render("Hooks") + "\n\n" +
-			dimStyle.Render("  Hooks are not initialized for this session. Press esc to close.") + "\n"
+		return panelTitleStyle.Render("Hooks") + "\n\n" +
+			dimStyle.Render("Hooks are not initialized for this session. Press esc to close.") + "\n"
 	}
 	switch b.depth {
 	case 0:
@@ -217,7 +217,7 @@ func (b *hooksSurface) body(w, maxLines int) string {
 
 func (b *hooksSurface) eventListView(w, maxLines int) string {
 	var out strings.Builder
-	out.WriteString(boldStyle.Render("Hooks"))
+	out.WriteString(panelTitleStyle.Render("Hooks"))
 	out.WriteString("\n")
 	out.WriteString(oneLine(dimStyle.Render("Hooks run your commands on lifecycle events. Configured in settings files; edits apply after /hooks reload."), w) + "\n")
 	if b.status.Disabled {
@@ -271,15 +271,7 @@ func (b *hooksSurface) activityLines() []string {
 
 func (b *hooksSurface) eventRow(i int, selected bool) string {
 	e := b.status.Events[i]
-	marker := "  "
-	if selected {
-		marker = "> "
-	}
-	name := fmt.Sprintf("%s%2d. %s", marker, i+1, e.Name)
-	if selected {
-		name = boldStyle.Render(name)
-	}
-	line := name + dimStyle.Render(" - "+e.Description)
+	line := listRow(fmt.Sprintf("%2d. %s", i+1, e.Name), selected) + dimStyle.Render(" - "+e.Description)
 	total, untrusted := hookCount(e)
 	if total > 0 {
 		line += "  " + successStyle.Render(plural(total, "hook"))
@@ -299,9 +291,9 @@ func (b *hooksSurface) eventHeader() string {
 	if e == nil {
 		return ""
 	}
-	out := "  " + boldStyle.Render(e.Name) + dimStyle.Render(" - "+e.Description) + "\n"
+	out := panelTitleStyle.Render(e.Name) + dimStyle.Render(" - "+e.Description) + "\n"
 	if e.Dormant {
-		out += "  " + dimStyle.Render("Dormant: "+e.DormantNote) + "\n"
+		out += dimStyle.Render("Dormant: "+e.DormantNote) + "\n"
 	}
 	return out + "\n"
 }
@@ -313,9 +305,9 @@ func (b *hooksSurface) emptyEventView(w int) string {
 	}
 	var out strings.Builder
 	out.WriteString(b.eventHeader())
-	out.WriteString(dimStyle.Render("  No hooks configured for this event.") + "\n\n")
+	out.WriteString(dimStyle.Render("No hooks configured for this event.") + "\n\n")
 	msg := "Add one under the \"hooks\" key in ~/.config/pw/code.json or <workspace>/.agents/settings.json, then run /hooks reload."
-	out.WriteString(dimStyle.Render(mcpWrap(msg, w, 2)) + "\n")
+	out.WriteString(dimStyle.Render(mcpWrap(msg, w, 0)) + "\n")
 	return out.String()
 }
 
@@ -325,7 +317,7 @@ func (b *hooksSurface) matcherListView(w, maxLines int) string {
 		return ""
 	}
 	var out strings.Builder
-	header := b.eventHeader() + "  " + boldStyle.Render("Matchers") + dimStyle.Render(" (on "+e.MatcherField+"):") + "\n"
+	header := b.eventHeader() + boldStyle.Render("Matchers") + dimStyle.Render(" (on "+e.MatcherField+"):") + "\n"
 	out.WriteString(header)
 	budget := max(maxLines-strings.Count(header, "\n")-2, 1)
 	start, end := visibleWindow(len(e.Matchers), b.matcherCursor, budget)
@@ -334,15 +326,7 @@ func (b *hooksSurface) matcherListView(w, maxLines int) string {
 	}
 	for i := start; i < end; i++ {
 		m := e.Matchers[i]
-		marker := "  "
-		if i == b.matcherCursor {
-			marker = "> "
-		}
-		name := marker + m.Matcher
-		if i == b.matcherCursor {
-			name = boldStyle.Render(name)
-		}
-		line := "  " + name + "  " + dimStyle.Render(plural(len(m.Hooks), "hook"))
+		line := listRow(m.Matcher, i == b.matcherCursor) + "  " + dimStyle.Render(plural(len(m.Hooks), "hook"))
 		if n := untrustedCount(m.Hooks); n > 0 {
 			line += warnStyle.Render(fmt.Sprintf(" (%d untrusted)", n))
 		}
@@ -362,7 +346,7 @@ func (b *hooksSurface) hookListView(w, maxLines int) string {
 	var out strings.Builder
 	header := b.eventHeader()
 	if !b.skipsMatchers() && b.matcherCursor < len(e.Matchers) {
-		header += "  " + boldStyle.Render("Matcher: ") + e.Matchers[b.matcherCursor].Matcher + "\n\n"
+		header += boldStyle.Render("Matcher: ") + e.Matchers[b.matcherCursor].Matcher + "\n\n"
 	}
 	out.WriteString(header)
 	list := b.currentHooks()
@@ -373,18 +357,11 @@ func (b *hooksSurface) hookListView(w, maxLines int) string {
 	}
 	for i := start; i < end; i++ {
 		h := list[i]
-		marker := "  "
-		if i == b.hookCursor {
-			marker = "> "
-		}
-		line := marker + "[" + h.Type + "] " + h.Display
-		if i == b.hookCursor {
-			line = boldStyle.Render(line)
-		}
+		line := listRow("["+h.Type+"] "+h.Display, i == b.hookCursor)
 		if h.Untrusted {
 			line += warnStyle.Render("  ⊘ untrusted")
 		}
-		out.WriteString(oneLine("  "+line, w) + "\n")
+		out.WriteString(oneLine(line, w) + "\n")
 	}
 	if end < len(list) {
 		out.WriteString(moreBelowLine(len(list) - end))
@@ -412,9 +389,9 @@ func (b *hooksSurface) hookDetailView(w int) string {
 	out.WriteString(mcpField("Timeout", dimStyle.Render(timeout)))
 	out.WriteString(mcpField("Config location", dimStyle.Render(h.Source)))
 	if h.Untrusted {
-		out.WriteString("  " + warnStyle.Render("⊘ Untrusted project hook — not running until /hooks trust") + "\n")
+		out.WriteString(warnStyle.Render("⊘ Untrusted project hook — not running until /hooks trust") + "\n")
 	}
-	out.WriteString("\n  " + boldStyle.Render(hookBodyLabel(h.Type)+":") + "\n")
+	out.WriteString("\n" + boldStyle.Render(hookBodyLabel(h.Type)+":") + "\n")
 	out.WriteString(dimStyle.Render(mcpWrap(h.Display, w, 2)) + "\n")
 	return out.String()
 }

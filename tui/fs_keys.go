@@ -76,7 +76,7 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.paletteActive() {
-		cmds := m.composer.filteredCommands(m.agent)
+		cmds := m.composer.filteredCommands()
 		measurePalette(&m.composer.palettePicker, cmds, m.width)
 		if m.composer.palettePicker.navKey(msg.String(), len(cmds), maxPaletteRows) {
 			return m, nil
@@ -319,7 +319,7 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 		// /remote-control only flips a session-wide switch, so it need not wait either.
 		// /approve answers a denial from the turn in flight, whose retry it is meant for.
 		if cmdName, cmdArgs, ok := serverapi.SplitSlashInvocation(text); ok {
-			cmdName = m.composer.canonicalCommand(m.agent, cmdName)
+			cmdName = m.composer.canonicalCommand(cmdName)
 			switch cmdName {
 			case "approve":
 				return m.handleApproveCommand()
@@ -566,8 +566,11 @@ func (m FSModel) openAgentCenter() (tea.Model, tea.Cmd) {
 	return m, c.init()
 }
 
-func (m *FSModel) openSettings() {
-	m.openSurface(newSettingsSurface(m.ctx, m.client, m.agent, m.catalog, m.mouseOn))
+// openSettings opens the Settings panel on one of its tabs, whose work it returns.
+func (m *FSModel) openSettings(tab int) tea.Cmd {
+	s := newSettingsSurface(m.ctx, m.client, m.agent, m.sessions[0].agent, m.catalog, m.mouseOn)
+	m.openSurface(s)
+	return s.show(tab)
 }
 
 func (m FSModel) openModelPicker(target modelTarget) (tea.Model, tea.Cmd) {
@@ -725,7 +728,7 @@ func (m FSModel) leaveSessionPicker() (tea.Model, tea.Cmd) {
 }
 
 func (m FSModel) paletteActive() bool {
-	return m.composerActive() && m.composer.paletteTyping(m.agent)
+	return m.composerActive() && m.composer.paletteTyping()
 }
 
 func (m FSModel) atPickerActive() bool {

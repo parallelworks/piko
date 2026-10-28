@@ -8,17 +8,17 @@ I'll guard the parse and return the error.
                                                                                 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Skills · 3 skills, 1 command
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ ⌕ Search skills…                                                             │
-╰──────────────────────────────────────────────────────────────────────────────╯
-> ✔ code-review   built-in · ~240 tok
-  ✔ deploy        project · needs trust · ~1.2k tok
-  ✔ setup-env     project command · needs trust
-  ◯ notes         user · < 20 tok
+  Skills · 3 skills, 1 command
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ⌕ Search skills…                                                         │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+  ❯ ✔ code-review   built-in · ~240 tok
+    ✔ deploy        project · needs trust · ~1.2k tok
+    ✔ setup-env     project command · needs trust
+    ◯ notes         user · < 20 tok
 
   ⚠ 1 skill problem
-    /repo/.agents/skills/broken/SKILL.md: yaml: line 2: did not find expected n…
+    /repo/.agents/skills/broken/SKILL.md: yaml: line 2: did not find expected…
 
   enter/space toggle · → details · / search · t sort · esc close
   me:test/model

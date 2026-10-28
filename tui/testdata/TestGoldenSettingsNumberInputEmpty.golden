@@ -11,14 +11,14 @@ I'll guard the parse and return the error.
       - return cfg                                                              
       + if err != nil {                                                         
       +     return nil, err                                                     
-      + }                                                                       
-      + return cfg, nil                                                         
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Settings
+   Settings   Status   Usage                                   tab/⇧tab switch
+
   Subagent nesting depth  (current 1)
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ type a number, empty keeps 1                                                 │
-╰──────────────────────────────────────────────────────────────────────────────╯
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ type a number, empty keeps 1                                             │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
   enter apply · esc cancel
   me:test/model

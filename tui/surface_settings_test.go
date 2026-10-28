@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,17 +10,27 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-// loadedSettings renders the menu once at a terminal's size, as the host does before any key.
-func loadedSettings(t *testing.T, svc *stubSettings, width, height int) *settingsSurface {
+// loadedSettings renders the panel once at a terminal's size, as the host does before any key, and returns its list of settings.
+func loadedSettings(t *testing.T, svc *stubSettings, width, height int) *settingsListTab {
 	t.Helper()
-	s := newSettingsSurface(t.Context(), nil, svc, &modelCatalog{}, true)
+	p := newSettingsSurface(t.Context(), nil, svc, &stubAgent{}, &modelCatalog{}, true)
 	var h surfaceHost
-	s.view(width, h.budget(height))
-	return s
+	p.view(width, h.budget(height))
+	return p.tabs[settingsList].(*settingsListTab)
+}
+
+// requireSettingsList fails the test unless the Settings panel holds the footer on its list of settings, and returns that tab.
+func requireSettingsList(t *testing.T, m FSModel) *settingsListTab {
+	t.Helper()
+	p := requireSurface[*settingsSurface](t, m)
+	if p.active != settingsList {
+		t.Fatalf("the Settings panel shows its %s tab, want the settings", p.tabs[p.active].title())
+	}
+	return p.tabs[settingsList].(*settingsListTab)
 }
 
 // cursorOn puts the cursor on the row of the given kind.
-func cursorOn(t *testing.T, s *settingsSurface, kind settingKind) int {
+func cursorOn(t *testing.T, s *settingsListTab, kind settingKind) int {
 	t.Helper()
 	for i, r := range s.filtered() {
 		if r.kind == kind {
@@ -31,7 +42,7 @@ func cursorOn(t *testing.T, s *settingsSurface, kind settingKind) int {
 	return -1
 }
 
-func settingsType(s *settingsSurface, text string) {
+func settingsType(s *settingsListTab, text string) {
 	for _, r := range text {
 		s.update(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
@@ -176,7 +187,7 @@ func TestSettingsNumberBoxTakesNoClicks(t *testing.T) {
 	cursorOn(t, s, rowNumberSubagentConcurrency)
 	s.update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	// The box covers the rows, so a click on where attribution was must not toggle it.
-	if _, _, took := s.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, searchPickerFirstRow()+1); took || svc.attribution {
+	if _, _, took := s.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, searchListTop()+1); took || svc.attribution {
 		t.Errorf("a click under the number box was taken (%v) or toggled attribution (%v)", took, svc.attribution)
 	}
 }
@@ -229,22 +240,23 @@ func TestSettingsClickActivatesTheRow(t *testing.T) {
 	svc := &stubSettings{}
 	s := loadedSettings(t, svc, 80, 24)
 	// Rows: [Permission mode][Co-authored-by trailer]...
-	if _, _, took := s.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, searchPickerFirstRow()+1); !took || !svc.attribution {
+	if _, _, took := s.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, searchListTop()+1); !took || !svc.attribution {
 		t.Errorf("clicking the attribution row: taken %v, attribution %v; want it toggled", took, svc.attribution)
 	}
 }
 
 // valueColumns maps each drawn row with a value to the column the value starts in.
-func valueColumns(s *settingsSurface) map[string]int {
-	var h surfaceHost
+func valueColumns(s *settingsListTab) map[string]int {
 	cols := map[string]int{}
-	for line := range strings.SplitSeq(ansi.Strip(s.view(80, h.budget(40))), "\n") {
+	for line := range strings.SplitSeq(ansi.Strip(s.body(80, 30)), "\n") {
 		for _, r := range s.items() {
-			if r.value == "" || !strings.HasPrefix(line, "  "+r.label+" ") && !strings.HasPrefix(line, "> "+r.label+" ") {
-				continue
+			for _, marker := range []string{pickerNoPointer, pickerPointer} {
+				if r.value == "" || !strings.HasPrefix(line, marker+r.label+" ") {
+					continue
+				}
+				rest := line[len(marker)+len(r.label):]
+				cols[r.label] = ansi.StringWidth(line) - ansi.StringWidth(strings.TrimLeft(rest, " "))
 			}
-			rest := line[2+len(r.label):]
-			cols[r.label] = len(line) - len(strings.TrimLeft(rest, " "))
 		}
 	}
 	return cols
@@ -312,10 +324,7 @@ func TestSettingsLongRowsWrapAndMapClicks(t *testing.T) {
 	s := loadedSettings(t, &stubSettings{}, 32, 30)
 	target := cursorOn(t, s, rowToggleRemoteNewSessions)
 	s.scroll = target
-	// The root clips the key hint; the rows must wrap to fit on their own.
-	var h surfaceHost
-	view := strings.TrimSuffix(s.view(32, h.budget(30)), dimStyle.Render("  "+settingsHint))
-	for i, line := range strings.Split(view, "\n") {
+	for i, line := range strings.Split(s.body(32, s.height), "\n") {
 		if got := ansi.StringWidth(line); got > 32 {
 			t.Errorf("line %d width = %d, want <= 32: %q", i, got, ansi.Strip(line))
 		}
@@ -323,7 +332,7 @@ func TestSettingsLongRowsWrapAndMapClicks(t *testing.T) {
 
 	budget := s.rowBudget()
 	start, end, moreAbove := s.layout(budget)
-	y := searchPickerFirstRow()
+	y := searchListTop()
 	if moreAbove > 0 {
 		y++
 	}
@@ -349,7 +358,7 @@ func TestSettingsLongRowsWrapAndMapClicks(t *testing.T) {
 func TestSettingsWheelScrollUsesLineHeights(t *testing.T) {
 	s := loadedSettings(t, &stubSettings{}, 32, 20)
 	for range len(s.rows) * 2 {
-		s.mouse(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, searchPickerFirstRow())
+		s.mouse(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, searchListTop())
 	}
 	budget := s.rowBudget()
 	if got, want := s.scroll, s.maxScrollRow(budget); got != want {
@@ -357,5 +366,24 @@ func TestSettingsWheelScrollUsesLineHeights(t *testing.T) {
 	}
 	if start, end, _ := s.layout(budget); end != len(s.rows) {
 		t.Errorf("last settings window = [%d,%d), want it to reach %d rows", start, end, len(s.rows))
+	}
+}
+
+func TestSettingsUsageShowsTheWindowsCostAndTheRootsProviderUsage(t *testing.T) {
+	root := &stubAgent{mode: "accept-edits", slashResult: "the root's usage"}
+	child := &stubAgent{mode: "accept-edits", slashResult: "the child's cost"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: root}), 80, 24)
+	m.sessions = append(m.sessions, &agentSession{id: "task-1", name: "scan", agent: child})
+	m.sessionByID["task-1"] = m.sessions[1]
+	m.switchSession(1)
+	m.composer.textarea.SetValue("/usage")
+	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = landAll(u.(FSModel), cmd)
+	p := requireSurface[*settingsSurface](t, m)
+	if body := ansi.Strip(p.tabs[settingsUsage].body(80, 10)); p.active != settingsUsage || body != "the child's cost\n\nthe root's usage" {
+		t.Errorf("shows tab %d with %q, want Usage with the child's cost, then the root's usage", p.active, body)
+	}
+	if !slices.Equal(child.slashCalls, []string{"cost "}) || !slices.Equal(root.slashCalls, []string{"usage "}) {
+		t.Errorf("the viewed window answered %v and the root %v, want /cost from the window and /usage from the root", child.slashCalls, root.slashCalls)
 	}
 }

@@ -1,5 +1,4 @@
-> add error handling to the config loader                                       
-                                                                                
+> add error handling to the config loader                                     
 me:test/model                                                                   
 I'll guard the parse and return the error.                                      
                                                                                 
@@ -13,12 +12,13 @@ I'll guard the parse and return the error.
                                                                                 
 ⣾ Thinking…                                                                     
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Task is still running
-Choose what happens to the current task.
 
-❯ 1. Cancel task        Stop the current task and stay in pw code
-  2. Run in background  Exit pw code and leave the task running
-  3. Exit               Stop the current task and exit pw code
+  Task is still running
+  Choose what happens to the current task.
 
-↑/↓ choose · enter select · esc back
+  ❯ 1. Cancel task        Stop the current task and stay in pw code
+    2. Run in background  Exit pw code and leave the task running
+    3. Exit               Stop the current task and exit pw code
+
+  ↑/↓ choose · enter select · esc back
   me:test/model

@@ -1,12 +1,10 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
@@ -111,38 +109,26 @@ func (r *rewindSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 
 func (r *rewindSurface) view(width, maxHeight int) string {
 	var b strings.Builder
-	b.WriteString(panelRule(width) + "\n")
+	b.WriteString("\n")
 	if r.selected == nil {
-		b.WriteString("Rewind to an earlier prompt\n\n")
+		b.WriteString(panelTitleStyle.Render("Rewind to an earlier prompt") + "\n\n")
 		if len(r.checkpoints) == 0 {
-			b.WriteString(dimStyle.Render("  No checkpoints yet"))
+			b.WriteString(dimStyle.Render("No checkpoints yet"))
 			return b.String()
 		}
-		start := max(0, r.cursor-maxHeight+4)
-		end := min(len(r.checkpoints), start+max(maxHeight-3, 1))
+		start := max(0, r.cursor-maxHeight+5)
+		end := min(len(r.checkpoints), start+max(maxHeight-4, 1))
 		for i := start; i < end; i++ {
-			marker := "  "
-			style := lipgloss.NewStyle()
-			if i == r.cursor {
-				marker = pickerPointer
-				style = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
-			}
 			prompt := strings.Join(strings.Fields(r.checkpoints[i].Prompt), " ")
-			b.WriteString(marker + style.Render(textutil.Clip(prompt, max(width-6, 10))) + "\n")
+			b.WriteString(listRow(textutil.Clip(prompt, max(width-6, 10)), i == r.cursor) + "\n")
 		}
 		b.WriteString(dimStyle.Render("↑/↓ choose · enter continue · esc cancel"))
 		return b.String()
 	}
-	b.WriteString("Rewind options\n")
+	b.WriteString(panelTitleStyle.Render("Rewind options") + "\n")
 	b.WriteString(dimStyle.Render(textutil.Clip(strings.Join(strings.Fields(r.selected.Prompt), " "), max(width-4, 10))) + "\n\n")
 	for i, action := range r.actions() {
-		marker := "  "
-		style := lipgloss.NewStyle()
-		if i == r.action {
-			marker = pickerPointer
-			style = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
-		}
-		fmt.Fprintf(&b, "%s%s\n", marker, style.Render(action.label))
+		b.WriteString(listRow(action.label, i == r.action) + "\n")
 	}
 	b.WriteString(dimStyle.Render("↑/↓ choose · enter restore · esc back"))
 	return b.String()

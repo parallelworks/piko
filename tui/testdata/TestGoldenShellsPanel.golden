@@ -17,8 +17,8 @@ I'll guard the parse and return the error.
   Background
   2 active shells
 
-> go test -count=1 ./cmd/cli/cmd/code/...  running
-  npm run dev  running
+  ❯ go test -count=1 ./cmd/cli/cmd/code/...  running
+    npm run dev  running
 
   ↑/↓ select · enter view · x stop · esc close
   me:test/model

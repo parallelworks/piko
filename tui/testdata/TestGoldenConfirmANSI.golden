@@ -1,14 +1,14 @@
 [94m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━[m
 
-[1mPermission approval required[m
-[90m  Tool          [mBash
-[90m  Mode          [maccept-edits
-[90m  Reason        [mrecursive/force delete
-[90m  Command       [mrm -rf build
+  [1;94mPermission approval required[m
+  [90mTool          [mBash
+  [90mMode          [maccept-edits
+  [90mReason        [mrecursive/force delete
+  [90mCommand       [mrm -rf build
 
-[1m> [m[1;4;4mY[m[1;4;4me[m[1;4;4ms[m[1;4;4m,[m[4m [m[1;4;4ma[m[1;4;4ml[m[1;4;4ml[m[1;4;4mo[m[1;4;4mw[m[4m [m[1;4;4mt[m[1;4;4mh[m[1;4;4mi[m[1;4;4ms[m[4m [m[1;4;4mc[m[1;4;4mo[m[1;4;4mm[m[1;4;4mm[m[1;4;4ma[m[1;4;4mn[m[1;4;4md[m
-[90m  No, deny this command[m
-[90m  No, and provide feedback to the agent[m
+  [94m❯ [m[94mYes, allow this command[m
+  [90m  No, deny this command[m
+  [90m  No, and provide feedback to the agent[m
 
-[90m  ↑/↓ navigate · enter select · esc deny[m
+  [90m↑/↓ navigate · enter select · esc deny[m
   [38;2;250;225;177mme:test/model[m

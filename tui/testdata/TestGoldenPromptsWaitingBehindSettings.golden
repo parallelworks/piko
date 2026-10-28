@@ -2,22 +2,22 @@ pw code
                                                                                 
 you                                                                             
 > add error handling to the config loader                                       
+                                                                                
+me:test/model                                                                   
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Settings
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ ⌕ Search settings…                                                           │
-╰──────────────────────────────────────────────────────────────────────────────╯
-> Permission mode                 accept-edits
-  Co-authored-by trailer          off
-  Auto-scroll                     on
-  Reduce motion                   off
-  Mouse clicks                    off
-  Session recap                   on
-  Subagents                       on
-  Subagent concurrency            10
-  Subagent nesting depth          1
-  ↓ 8 more
+   Settings   Status   Usage                                   tab/⇧tab switch
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ⌕ Search settings…                                                       │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+  ❯ Permission mode                 accept-edits
+    Co-authored-by trailer          off
+    Auto-scroll                     on
+    Reduce motion                   off
+    Mouse clicks                    off
+    ↓ 12 more
 
   type to filter · ↑/↓ move · enter change · esc close
   2 requests waiting while this panel is open

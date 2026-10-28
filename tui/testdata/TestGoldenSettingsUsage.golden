@@ -6,19 +6,19 @@ you
 me:test/model                                                                   
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Provider usage
+   Settings   Status   Usage                                   tab/⇧tab switch
+
+  Token Usage:
+    Input:  18.2k tokens
+    Output: 1.4k tokens
+    Turns: 4
+
+  Provider usage · Max
 
   5-hour limit
     [░░░░░░░░░░░░░░░░░░░░] 0.0% used
     Resets Oct 28, 2026 at 9:00 PM CDT
-  
-  Weekly limit
-    [████████████████████] 99.0% used
-    Resets Oct 30, 2026 at 12:00 PM CDT
-  
-  Weekly scoped limit (Fable)
-    [░░░░░░░░░░░░░░░░░░░░] 0.0% used
-    Resets Oct 30, 2026 at 12:00 PM CDT
+  ↓ 4 more
 
-↑/↓ scroll · pgup/pgdown page · ctrl+r refresh · esc close
+  ↑/↓ scroll · ctrl+r refresh · esc close
   me:test/model

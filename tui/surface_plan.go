@@ -37,7 +37,7 @@ const planFeedbackHint = "shift+tab to approve with this feedback"
 
 const planFeedbackPlaceholder = "Tell the agent what to change"
 
-const planEditingHint = "  ⋯ waiting for the editor · esc to stop waiting"
+const planEditingHint = "⋯ waiting for the editor · esc to stop waiting"
 
 var planOptions = []string{
 	"Yes, clear context and use auto mode",
@@ -49,8 +49,8 @@ var planOptions = []string{
 var planFeedbackRow = len(planOptions) - 1
 
 const (
-	// planFixedRows is the top rule, a blank, the rule over the options, a blank and the hint line.
-	planFixedRows = 5
+	// planFixedRows is a blank, the rule over the options, a blank and the hint line.
+	planFixedRows = 4
 	// planMinWindow is the smallest plan window that keeps the question and the shift+tab hint.
 	planMinWindow = 3
 )
@@ -375,7 +375,7 @@ func (p *planPrompt) render(width int) {
 	w := max(width-2, 20)
 	body := strings.TrimRight(RenderMarkdown(p.body, w), "\n")
 	// One entry per screen row, a wrapped title too, or the window miscounts.
-	head := boldStyle.Render(wrapPanelText(planTitle, width, 0)) + "\n\n" + planIntro + "\n" + ruleLine(width)
+	head := panelTitleStyle.Render(wrapPanelText(planTitle, width, 0)) + "\n\n" + planIntro + "\n" + ruleLine(width)
 	p.lines = strings.Split(head+"\n"+body, "\n")
 	p.width = w
 }
@@ -394,7 +394,7 @@ func (p *planPrompt) optionsTopOffset(width, height int) int {
 	p.render(width)
 	start, end, above, below := p.window(p.budget(width, height))
 	_, explain := p.chromeRows(width, height)
-	rows := 2 + (end - start) + 1 // rule, blank, window, rule
+	rows := 1 + (end - start) + 1 // blank, window, rule
 	if explain {
 		rows += planQuestionRows(width)
 	}
@@ -445,7 +445,7 @@ func (p *planPrompt) view(width, height int) string {
 	start, end, above, below := p.window(p.budget(width, height))
 
 	var b strings.Builder
-	b.WriteString(panelRule(width) + "\n\n")
+	b.WriteString("\n")
 	if above {
 		b.WriteString(moreAboveLine(start))
 	}
@@ -488,11 +488,10 @@ func (p *planPrompt) hintLine(width int) string {
 	if path == "" {
 		return ""
 	}
-	const indent = "  "
 	if p.remote {
-		return indent + planRemoteHint(path, width-len(indent))
+		return planRemoteHint(path, width)
 	}
-	hint := indent + "ctrl+g edit the plan · "
+	hint := "ctrl+g edit the plan · "
 	return hint + planPathHint(path, width-len(hint))
 }
 

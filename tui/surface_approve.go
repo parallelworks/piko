@@ -5,7 +5,6 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
 )
 
@@ -45,24 +44,17 @@ func (s *approveSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 
 func (s *approveSurface) view(width, maxHeight int) string {
 	var b strings.Builder
-	b.WriteString(panelRule(width) + "\n")
-	b.WriteString(lipgloss.NewStyle().Bold(true).Render("Auto-review Denials") + "\n")
+	b.WriteString("\n" + panelTitleStyle.Render("Auto-review Denials") + "\n")
 	b.WriteString(dimStyle.Render("Select a denied action to approve.") + "\n\n")
 	actionWidth := max(min(40, width/2-4), 10)
 	rationaleWidth := max(width-actionWidth-6, 10)
 	b.WriteString(dimStyle.Render("  "+padRight("Action", actionWidth)+"  Rationale") + "\n")
-	start := max(0, s.cursor-maxHeight+6)
-	end := min(len(s.denials), start+max(maxHeight-5, 1))
+	start := max(0, s.cursor-maxHeight+7)
+	end := min(len(s.denials), start+max(maxHeight-6, 1))
 	for i := start; i < end; i++ {
-		marker := "  "
-		style := lipgloss.NewStyle()
-		if i == s.cursor {
-			marker = pickerPointer
-			style = lipgloss.NewStyle().Foreground(lipgloss.Color("12")).Bold(true)
-		}
 		d := s.denials[i]
 		action := padRight(textutil.Clip(strings.Join(strings.Fields(sanitizeLabel(d.Action)), " "), actionWidth), actionWidth)
-		b.WriteString(marker + style.Render(action) + "  " + dimStyle.Render(textutil.Clip(sanitizeLabel(d.Rationale), rationaleWidth)) + "\n")
+		b.WriteString(listRow(action, i == s.cursor) + "  " + dimStyle.Render(textutil.Clip(sanitizeLabel(d.Rationale), rationaleWidth)) + "\n")
 	}
 	b.WriteString(dimStyle.Render("enter select · esc back"))
 	return b.String()

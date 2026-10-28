@@ -305,7 +305,7 @@ func (s *signInSurface) view(width, maxHeight int) string {
 }
 
 func (s *signInSurface) rows(width int) []string {
-	inner := max(width-4, 10)
+	inner := max(width, 10)
 	var b strings.Builder
 	title := "Sign in"
 	if host := s.host(); host != "" {
@@ -314,7 +314,7 @@ func (s *signInSurface) rows(width int) []string {
 	b.WriteString(panelHeader(title, width) + "\n\n")
 	para := func(text string, style lipgloss.Style) {
 		for line := range strings.SplitSeq(ansi.Wrap(text, inner, ""), "\n") {
-			b.WriteString("  " + style.Render(line) + "\n")
+			b.WriteString(style.Render(line) + "\n")
 		}
 	}
 	for _, note := range s.notes {
@@ -330,7 +330,7 @@ func (s *signInSurface) rows(width int) []string {
 		para("Open this URL on any device (u to copy)", plainStyle)
 		b.WriteString(signInLink(s.device.VerificationUri, inner) + "\n\n")
 		para("Enter this code at the URL, then approve (c to copy)", plainStyle)
-		b.WriteString(indentLines(signInCodeStyle.Render(s.device.UserCode), "  ") + "\n")
+		b.WriteString(signInCodeStyle.Render(s.device.UserCode) + "\n")
 		b.WriteString("\n")
 	case s.browser != nil:
 		para("Browser didn't open? Use the URL below (c to copy)", plainStyle)
@@ -339,12 +339,12 @@ func (s *signInSurface) rows(width int) []string {
 	if s.failed != nil {
 		para("Sign-in failed: "+sanitizePanelText(authFailureText(s.failed)), errorStyle)
 	} else {
-		label := strings.ReplaceAll(ansi.Wrap(s.fetch.label, max(inner-2, 1), ""), "\n", "\n    ")
-		b.WriteString("  " + s.fetch.spinner.View() + " " + label + "\n")
+		label := strings.ReplaceAll(ansi.Wrap(s.fetch.label, max(inner-2, 1), ""), "\n", "\n  ")
+		b.WriteString(s.fetch.spinner.View() + " " + label + "\n")
 	}
 	b.WriteString("\n")
 	for line := range strings.SplitSeq(ansi.Wrap(s.hint(), inner, ""), "\n") {
-		b.WriteString("  " + line + "\n")
+		b.WriteString(line + "\n")
 	}
 	return strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n")
 }
@@ -390,7 +390,7 @@ func signInLink(url string, width int) string {
 	}
 	rows = strings.Split(hyperlink(url, strings.Join(rows, "\n")), "\n")
 	closeRowLinks(rows)
-	return indentLines(strings.Join(rows, "\n"), "  ")
+	return strings.Join(rows, "\n")
 }
 
 func (m FSModel) handleSignIn(msg signInMsg) (tea.Model, tea.Cmd) {

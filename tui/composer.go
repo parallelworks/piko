@@ -294,17 +294,13 @@ func (c composer) recallable(i int) bool {
 }
 
 // filteredCommands returns the commands whose name or an alias prefix-matches the slash command being typed.
-func (c composer) filteredCommands(r AgentRunner) []SlashCommandInfo {
-	return slices.DeleteFunc(filterCommands(c.commands, c.textarea.Value()), func(cmd SlashCommandInfo) bool { return commandHidden(r, cmd) })
+func (c composer) filteredCommands() []SlashCommandInfo {
+	return filterCommands(c.commands, c.textarea.Value())
 }
 
-func commandHidden(r AgentRunner, cmd SlashCommandInfo) bool {
-	return cmd.Name == "usage" && !r.ProviderUsageAvailable()
-}
-
-func (c composer) knownCommand(r AgentRunner, name string) (SlashCommandInfo, bool) {
+func (c composer) knownCommand(name string) (SlashCommandInfo, bool) {
 	for _, cmd := range c.commands {
-		if (cmd.Name == name || slices.Contains(cmd.Aliases, name)) && !commandHidden(r, cmd) {
+		if cmd.Name == name || slices.Contains(cmd.Aliases, name) {
 			return cmd, true
 		}
 	}
@@ -316,15 +312,15 @@ func (c *composer) reloadCommands(r AgentRunner) {
 }
 
 // canonicalCommand returns the command a typed name or alias runs.
-func (c composer) canonicalCommand(r AgentRunner, typed string) string {
-	if cmd, ok := c.knownCommand(r, typed); ok {
+func (c composer) canonicalCommand(typed string) string {
+	if cmd, ok := c.knownCommand(typed); ok {
 		return cmd.Name
 	}
 	return typed
 }
 
 // argumentHint shows until an argument is typed, and again after a trailing space.
-func (c composer) argumentHint(r AgentRunner) (string, bool) {
+func (c composer) argumentHint() (string, bool) {
 	value := c.textarea.Value()
 	if !strings.HasPrefix(value, "/") || strings.Contains(value, "\n") || c.textarea.LineInfo().Height != 1 {
 		return "", false
@@ -333,7 +329,7 @@ func (c composer) argumentHint(r AgentRunner) (string, bool) {
 		return "", false
 	}
 	name, _, _ := serverapi.SplitSlashInvocation(value)
-	cmd, ok := c.knownCommand(r, name)
+	cmd, ok := c.knownCommand(name)
 	if !ok {
 		return "", false
 	}
@@ -348,9 +344,9 @@ func (c *composer) insertPaletteSelection(name, suffix string) {
 }
 
 // paletteTyping reports a slash command being typed with matches to show; callers add the composerActive gate.
-func (c composer) paletteTyping(r AgentRunner) bool {
+func (c composer) paletteTyping() bool {
 	return !c.shell && !c.browsingHistory() && isSlashTyping(c.textarea.Value()) &&
-		c.textarea.Value() != c.paletteDismissedFor && len(c.filteredCommands(r)) > 0
+		c.textarea.Value() != c.paletteDismissedFor && len(c.filteredCommands()) > 0
 }
 
 // pathTyping returns the path the @ picker completes: an @ reference's, or in shell mode, where @ means nothing, a word holding a /.

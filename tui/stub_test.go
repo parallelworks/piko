@@ -94,7 +94,6 @@ type stubAgent struct {
 	supportedEfforts []string // returned by SupportedEfforts
 	appliedEffort    string   // EffectiveEffort returns this when set
 	effortInactive   bool     // EffectiveEffort reports the configured level as dropped
-	providerUsage    bool
 	toolCallingMode  string
 	noTools          bool
 	reauthCount      int                    // captures SignIn and ReauthenticateWithCredential calls
@@ -128,8 +127,9 @@ type stubAgent struct {
 	slashWait          <-chan struct{}
 	slashStarted       chan<- struct{}
 	slashResult        string
-	slashCalls         []string // captures HandleSlashCommand as "name args"
-	compactRefuses     bool     // CompactConversation returns its message with compacted=false
+	slashResults       map[string]string // per command, over slashResult
+	slashCalls         []string          // captures HandleSlashCommand as "name args"
+	compactRefuses     bool              // CompactConversation returns its message with compacted=false
 	rewindCheckpoints  []RewindCheckpoint
 	reviewDenials      []ReviewDenial
 	approvedDenial     string
@@ -274,14 +274,10 @@ func (s *stubAgent) SetModelCatalog(models []parallelworks.ModelEntry) {
 		if model.ID == s.Model() {
 			s.toolCallingMode = model.ToolCallingMode
 		}
-		if model.ID == s.Model() && model.SupportsUsage != nil && *model.SupportsUsage {
-			s.providerUsage = true
-		}
 	}
 }
 func (s *stubAgent) ToolCallingMode() string        { return s.toolCallingMode }
 func (s *stubAgent) ToolsEffectivelyDisabled() bool { return s.noTools }
-func (s *stubAgent) ProviderUsageAvailable() bool   { return s.providerUsage }
 func (s *stubAgent) Effort() string                 { return s.effort }
 func (s *stubAgent) SetEffort(e string)             { s.effort = e }
 func (s *stubAgent) SupportedEfforts() []string     { return s.supportedEfforts }
@@ -367,6 +363,9 @@ func (s *stubAgent) HandleSlashCommand(ctx context.Context, name, args string) (
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
+	}
+	if result, ok := s.slashResults[name]; ok {
+		return result, nil
 	}
 	if s.slashResult != "" {
 		return s.slashResult, nil
@@ -600,7 +599,10 @@ type stubSettings struct {
 	ceilingCycles  int
 }
 
-func (s *stubSettings) Model() string                { return s.model }
+func (s *stubSettings) Model() string { return s.model }
+func (s *stubSettings) HandleSlashCommand(context.Context, string, string) (string, error) {
+	return "", nil
+}
 func (s *stubSettings) SubagentModel() string        { return s.subagentModel }
 func (s *stubSettings) PermissionModeString() string { return s.mode }
 func (s *stubSettings) CyclePermissionMode(context.Context) string {

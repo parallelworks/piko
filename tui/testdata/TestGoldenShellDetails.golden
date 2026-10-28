@@ -1,6 +1,7 @@
 pw code                                                                         
                                                                                 
 you                                                                             
+> add error handling to the config loader                                       
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
   Shell details
@@ -14,7 +15,6 @@ you
   │ > next dev                                                              │
   │   ready on http://localhost:3000                                        │
   │   compiled /api/health in 120ms                                         │
-  │                                                                         │
   │                                                                         │
   │                                                                         │
   ╰─────────────────────────────────────────────────────────────────────────╯

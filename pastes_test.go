@@ -369,26 +369,17 @@ func TestDisplayTextRestoresPlaceholders(t *testing.T) {
 	assert.Equal(t, "garbled", displayText("garbled", records), "records that do not fit leave the text alone")
 }
 
-// steeredPasteFromMain is steeredPaste as the main session sends it: the marker
-// leads the text, so the paste records sit past it.
-func steeredPasteFromMain() userNote {
-	n := steeredPaste()
-	prefix := directionFromMainMarker + "\n"
-	n.text = prefix + n.text
-	n.pastes = shiftPasteRecords(n.pastes, len(prefix))
-	return n
-}
-
-func steeredPaste() userNote {
+// steeredPaste is direction naming a paste, led by prefix, such as the marker the main session sends.
+func steeredPaste(prefix string) userNote {
 	pastes := []resolvedPaste{{placeholder: "[Pasted text #1 +2 lines]", id: 1, lines: 2, bytes: 4, inline: true, text: "a\nb\n"}}
-	expanded, records := expandPastes("also [Pasted text #1 +2 lines]", pastes)
+	expanded, records := expandPastes(prefix+"also [Pasted text #1 +2 lines]", pastes)
 	return userNote{text: expanded, pastes: records}
 }
 
 // Direction a child is sent mid-turn keeps its placeholders through the note's marker.
 func TestSteeringNoteShowsItsPlaceholder(t *testing.T) {
 	a := &Agent{parentRoot: &Agent{}}
-	a.queueUserNote(steeredPasteFromMain())
+	a.queueUserNote(steeredPaste(directionFromMainMarker + "\n"))
 	a.deliverPendingUserNotes(turnEmitter{})
 
 	users := userItems(messagesToHistory(a.messages, nil))
@@ -403,7 +394,7 @@ func TestSteeringNoteShowsItsPlaceholder(t *testing.T) {
 // watchers are told of it as typed rather than with the paste expanded.
 func TestSteeredPasteReachesWatchersAsTyped(t *testing.T) {
 	a := &Agent{}
-	a.queueUserNote(steeredPaste())
+	a.queueUserNote(steeredPaste(""))
 	var handed []AgentStreamEvent
 	a.deliverPendingUserNotes(turnEmitter{onUserNote: func(n userNote) { handed = append(handed, userNoteEvent(n)) }})
 

@@ -64,7 +64,7 @@ func TestSkillsBrowserTogglesASkillWithEnterOrSpace(t *testing.T) {
 				t.Fatalf("ran %q, want skills enable notes", stub.slashCalls)
 			}
 			v := ansi.Strip(s.view(80, 30))
-			if !strings.Contains(v, "> ✔ notes") || !strings.Contains(v, "Enabled skill /notes.") {
+			if !strings.Contains(v, pickerPointer+"✔ notes") || !strings.Contains(v, "Enabled skill /notes.") {
 				t.Fatalf("the list does not show the change and its answer:\n%s", v)
 			}
 		})
@@ -89,7 +89,7 @@ func TestSkillsBrowserShowsARefusedChange(t *testing.T) {
 	selectSkill(t, s, "deploy")
 	pressSkills(t, s, tea.KeyPressMsg{Code: tea.KeyEnter})
 	v := ansi.Strip(s.view(80, 30))
-	if !strings.Contains(v, "> ✔ deploy") || !strings.Contains(strings.Join(strings.Fields(v), " "), refusal) {
+	if !strings.Contains(v, pickerPointer+"✔ deploy") || !strings.Contains(strings.Join(strings.Fields(v), " "), refusal) {
 		t.Fatalf("the refusal is missing or the row changed:\n%s", v)
 	}
 }
@@ -143,11 +143,11 @@ func TestSkillsBrowserDetailsScrollThenReachTheActions(t *testing.T) {
 		pressSkills(t, s, tea.KeyPressMsg{Code: tea.KeyDown})
 		v = ansi.Strip(s.view(80, 16))
 		sawDescription = sawDescription || strings.Contains(v, "release checklist")
-		if strings.Contains(v, "> Disable") {
+		if strings.Contains(v, pickerPointer+"Disable") {
 			break
 		}
 	}
-	if !sawDescription || !strings.Contains(v, "> Disable") || !strings.Contains(v, "enter apply") {
+	if !sawDescription || !strings.Contains(v, pickerPointer+"Disable") || !strings.Contains(v, "enter apply") {
 		t.Fatalf("↓ did not scroll to the description and then select an action:\n%s", v)
 	}
 }
@@ -220,7 +220,7 @@ func TestSkillsBrowserSecondPressSwitchesBack(t *testing.T) {
 	for range 2 {
 		_, cmd := s.update(tea.KeyPressMsg{Code: ' ', Text: " "})
 		pending = append(pending, cmd)
-		if v := ansi.Strip(s.view(80, 30)); len(pending) == 1 && !strings.Contains(v, "> ◯ deploy") {
+		if v := ansi.Strip(s.view(80, 30)); len(pending) == 1 && !strings.Contains(v, pickerPointer+"◯ deploy") {
 			t.Fatalf("the row did not switch off at once:\n%s", v)
 		}
 	}
@@ -242,7 +242,7 @@ func TestSkillsBrowserWarnsBeforeTrust(t *testing.T) {
 		t.Fatalf("the warning shows on Disable:\n%s", v)
 	}
 	pressSkills(t, s, tea.KeyPressMsg{Code: tea.KeyDown})
-	if v := strings.Join(strings.Fields(ansi.Strip(s.view(80, 30))), " "); !strings.Contains(v, "> Trust") || !strings.Contains(v, "can run any code") {
+	if v := strings.Join(strings.Fields(ansi.Strip(s.view(80, 30))), " "); !strings.Contains(v, pickerPointer+"Trust") || !strings.Contains(v, "can run any code") {
 		t.Fatalf("Trust is selected without its warning:\n%s", v)
 	}
 }
@@ -288,7 +288,7 @@ func TestFSSkillsChangeReloadsThePalette(t *testing.T) {
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	next, _ = next.(FSModel).Update(cmd())
 	m = next.(FSModel)
-	if _, ok := m.composer.knownCommand(m.agent, "notes"); !ok {
+	if _, ok := m.composer.knownCommand("notes"); !ok {
 		t.Fatalf("the palette was not reloaded: %v", m.composer.commands)
 	}
 }

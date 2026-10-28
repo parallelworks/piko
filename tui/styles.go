@@ -39,9 +39,12 @@ var (
 
 	remoteControlStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("10"))
 	shellsPillStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	tabActiveStyle     = centerSelectedStyle
+	selectedRowStyle   = accentStyle
+	panelTitleStyle    = accentStyle.Bold(true)
+	groupHeadingStyle  = lipgloss.NewStyle().Foreground(lipgloss.Color("6")).Bold(true)
 
 	centerSelectedStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("0")).Background(lipgloss.Color("12"))
-	centerTabActiveStyle    = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("15")).Background(lipgloss.Color("8"))
 	centerNeedsYouStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
 	centerReadyStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
 	centerSearchPromptStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
@@ -63,3 +66,24 @@ var (
 	// focused field, so it reads as the object the approval pane showed.
 	planBoxStyle = searchBoxFocusedStyle
 )
+
+// rowMarker is a list row's cursor marker, blank on the other rows to keep them aligned.
+func rowMarker(selected bool) string {
+	if selected {
+		return selectedRowStyle.Render(pickerPointer)
+	}
+	return pickerNoPointer
+}
+
+// rowText is a list row's main text, lit on the selected row.
+func rowText(text string, selected bool) string {
+	if selected {
+		return selectedRowStyle.Render(text)
+	}
+	return text
+}
+
+// listRow is a list row's marker and main text, lit on the selected row; any detail goes after it.
+func listRow(text string, selected bool) string {
+	return rowMarker(selected) + rowText(text, selected)
+}

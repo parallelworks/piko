@@ -30,10 +30,13 @@ func sizedFS(t *testing.T, m FSModel, w, h int) FSModel {
 	return updated.(FSModel)
 }
 
+// surfaceTop is the screen row of a footer surface's first line, under the host's rule.
+func surfaceTop(m FSModel) int { return m.transcript.vp.Height() + 1 }
+
 // pickerRowY is the absolute screen row of a footer picker's row at the given
 // item offset, mirroring the click mapping (the "↑ more" hint shifts rows down).
 func pickerRowY(m FSModel, moreAbove, offset int) int {
-	y := m.transcript.vp.Height() + searchPickerFirstRow()
+	y := surfaceTop(m) + searchPickerFirstRow()
 	if moreAbove > 0 {
 		y++
 	}
@@ -596,7 +599,7 @@ func TestFSAskModalWrapsLongText(t *testing.T) {
 
 func TestFSConfirmWrapsLongCommand(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
-	m = sizedFS(t, m, 40, 24)
+	m = sizedFS(t, m, 44, 24)
 	req := ConfirmRequestMsg{
 		Reason:  "This rewrites the entire repository history so it needs explicit approval before it runs",
 		Command: "git filter-branch --force --index-filter cat --prune-empty --tag-name-filter cat -- --all",
@@ -605,8 +608,8 @@ func TestFSConfirmWrapsLongCommand(t *testing.T) {
 
 	lines := strings.Split(m.View().Content, "\n")
 	for i, ln := range lines {
-		if w := ansi.StringWidth(ln); w > 40 {
-			t.Errorf("confirm line %d width %d exceeds 40: %q", i, w, ansi.Strip(ln))
+		if w := ansi.StringWidth(ln); w > 44 {
+			t.Errorf("confirm line %d width %d exceeds 44: %q", i, w, ansi.Strip(ln))
 		}
 	}
 	squashed := squashSpace(ansi.Strip(strings.Join(lines, "\n")))
@@ -2412,7 +2415,7 @@ func TestFSSettingsTogglesReachTheLiveModel(t *testing.T) {
 	m.rebuild()
 	m.transcript.vp.GotoTop()
 	m = submitFS(t, m, "/settings")
-	s := requireSurface[*settingsSurface](t, m)
+	s := requireSettingsList(t, m)
 
 	cursorOn(t, s, rowToggleAutoScroll)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -2574,7 +2577,7 @@ func TestFSPaletteShowsArgumentHints(t *testing.T) {
 	if !m.paletteActive() {
 		t.Fatal("palette should be active")
 	}
-	view := ansi.Strip(renderPaletteList(m.composer.filteredCommands(m.agent), &m.composer.palettePicker, m.width))
+	view := ansi.Strip(renderPaletteList(m.composer.filteredCommands(), &m.composer.palettePicker, m.width))
 	if !strings.Contains(view, "/deploy <env>") {
 		t.Errorf("palette does not render the argument hint:\n%s", view)
 	}
@@ -3167,38 +3170,30 @@ func TestFSTurnDoneDrainsQueuedSlashCommand(t *testing.T) {
 	}
 }
 
-// TestFSReadOnlyCommandRunsDuringTurn verifies that read-only slash commands
-// (e.g. /cost) execute immediately during a streaming turn instead of being
-// queued. The stub agent returns "ok" from HandleSlashCommand, so the result
-// should appear as a notice while the turn is still active.
+// A read-only command such as /version answers at once during a turn instead of queueing.
 func TestFSReadOnlyCommandRunsDuringTurn(t *testing.T) {
 	stub := &stubAgent{mode: "accept-edits"}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 	m = sizedFS(t, m, 80, 24)
 
-	// Simulate an active turn.
 	ch := make(chan any)
 	m.cur().cancelTurn = func() {}
 	started, _ := m.Update(agentStartedMsg{events: ch})
 	m = started.(FSModel)
 
-	// Type and submit /cost mid-turn.
-	for _, r := range "/cost" {
+	for _, r := range "/version" {
 		u, _ := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
 		m = u.(FSModel)
 	}
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 
-	// /cost should have run immediately — not queued.
 	if len(m.cur().queued) != 0 {
-		t.Errorf("expected /cost to run immediately, not queue; queued=%v", m.cur().queued)
+		t.Errorf("expected /version to run immediately, not queue; queued=%v", m.cur().queued)
 	}
-	// Still streaming — the command didn't disrupt the turn.
 	requirePhase(t, m, phaseTurn)
-	// The result ("ok") should be visible in the transcript.
 	transcript := ansi.Strip(m.View().Content)
 	if !strings.Contains(transcript, "ok") {
-		t.Errorf("expected /cost result in transcript, got:\n%s", transcript)
+		t.Errorf("expected /version result in transcript, got:\n%s", transcript)
 	}
 }
 
@@ -3362,48 +3357,44 @@ func TestFSTurnThatStartsDuringACommandStreamsInTheWindow(t *testing.T) {
 	}
 }
 
-// Round-trip commands run off the update loop: a slow
-// answer must not freeze the transcript or a prompt the turn raises.
-func TestFSRoundTripCommandsRunOffTheLoop(t *testing.T) {
-	for _, command := range []string{"/usage extra", "/recap"} {
-		t.Run(command, func(t *testing.T) {
-			release := make(chan struct{})
-			stub := &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release}
-			m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
-			m = sizedFS(t, m, 80, 24)
-			ch := make(chan any)
-			m.cur().cancelTurn = func() {}
-			started, _ := m.Update(agentStartedMsg{events: ch})
-			m = started.(FSModel)
+// /recap runs off the update loop, so a slow answer freezes neither the transcript nor a prompt the turn raises.
+func TestFSRoundTripCommandRunsOffTheLoop(t *testing.T) {
+	command := "/recap"
+	release := make(chan struct{})
+	stub := &stubAgent{mode: "accept-edits", slashResult: "the answer", slashWait: release}
+	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
+	m = sizedFS(t, m, 80, 24)
+	ch := make(chan any)
+	m.cur().cancelTurn = func() {}
+	started, _ := m.Update(agentStartedMsg{events: ch})
+	m = started.(FSModel)
 
-			m.composer.textarea.SetValue(command)
-			next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-			m = next.(FSModel)
-			if len(m.cur().queued) != 0 {
-				t.Fatalf("queued %v, want %s run during the turn", m.cur().queued, command)
-			}
-			if !strings.Contains(rootTranscriptText(m), "> "+command) {
-				t.Fatalf("%s is not echoed while it runs:\n%s", command, rootTranscriptText(m))
-			}
-			// The reply streams on below the echo while the command runs.
-			next, _ = m.Update(agentStreamChunkMsg{Content: "The reply goes on.", Session: rootSessionID})
-			m = next.(FSModel)
-
-			close(release)
-			for _, msg := range collectCmdMsgs(cmd) {
-				if _, ok := msg.(offLoopCommandResultMsg); ok {
-					next, _ = m.Update(msg)
-					m = next.(FSModel)
-				}
-			}
-			text := rootTranscriptText(m)
-			echo, answer, reply := strings.Index(text, "> "+command), strings.Index(text, "⎿ the answer"), strings.Index(text, "The reply goes on.")
-			if echo < 0 || answer < echo || reply < answer {
-				t.Errorf("want %s echoed with its answer under it, above the rest of the reply:\n%s", command, text)
-			}
-			requirePhase(t, m, phaseTurn)
-		})
+	m.composer.textarea.SetValue(command)
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(FSModel)
+	if len(m.cur().queued) != 0 {
+		t.Fatalf("queued %v, want %s run during the turn", m.cur().queued, command)
 	}
+	if !strings.Contains(rootTranscriptText(m), "> "+command) {
+		t.Fatalf("%s is not echoed while it runs:\n%s", command, rootTranscriptText(m))
+	}
+	// The reply streams on below the echo while the command runs.
+	next, _ = m.Update(agentStreamChunkMsg{Content: "The reply goes on.", Session: rootSessionID})
+	m = next.(FSModel)
+
+	close(release)
+	for _, msg := range collectCmdMsgs(cmd) {
+		if _, ok := msg.(offLoopCommandResultMsg); ok {
+			next, _ = m.Update(msg)
+			m = next.(FSModel)
+		}
+	}
+	text := rootTranscriptText(m)
+	echo, answer, reply := strings.Index(text, "> "+command), strings.Index(text, "⎿ the answer"), strings.Index(text, "The reply goes on.")
+	if echo < 0 || answer < echo || reply < answer {
+		t.Errorf("want %s echoed with its answer under it, above the rest of the reply:\n%s", command, text)
+	}
+	requirePhase(t, m, phaseTurn)
 }
 
 // A child's agent holds a model, effort or allocation until its task ends, so
@@ -6014,7 +6005,7 @@ func TestFSMouseClicksDefaultOffSelectionStillWorks(t *testing.T) {
 
 	// Through the menu, so the live sync onto the model is covered too.
 	m = submitFS(t, m, "/settings")
-	cursorOn(t, requireSurface[*settingsSurface](t, m), rowToggleMouseClicks)
+	cursorOn(t, requireSettingsList(t, m), rowToggleMouseClicks)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if !stub.mouseClicks {
 		t.Fatal("toggle did not persist the preference")
@@ -6810,12 +6801,12 @@ func TestFSEnterQueuesIntoRunningChild(t *testing.T) {
 	m = next.(FSModel)
 	m.switchSession(len(m.sessions) - 1)
 
-	m.composer.textarea.SetValue("/cost")
+	m.composer.textarea.SetValue("/version")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if len(childAgent.recordedCommands) != 0 {
 		t.Fatalf("slash output was recorded into a mid-task child: %v", childAgent.recordedCommands)
 	}
-	if q := m.cur().queued; len(q) != 1 || q[0] != "/cost" {
+	if q := m.cur().queued; len(q) != 1 || q[0] != "/version" {
 		t.Fatalf("queued = %v, want the command held until the task ends", q)
 	}
 
@@ -6984,7 +6975,7 @@ func TestFSPickerClosingReturnsToTheSettingsList(t *testing.T) {
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	requireSurface[*modelPickerSurface](t, m)
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
-	s := requireSurface[*settingsSurface](t, m)
+	s := requireSettingsList(t, m)
 	// Settings comes back as it was left, its row showing the pick.
 	if s.query() != "subagent" || s.cursor != 3 {
 		t.Errorf("settings came back with query %q and cursor %d, want where it was left", s.query(), s.cursor)
@@ -7019,7 +7010,7 @@ func TestFSAgentListYieldsKeysToModal(t *testing.T) {
 	m = next.(FSModel)
 	m.switcher.focused = true
 	m.switcher.cursor = 1
-	m.openSettings()
+	m.openSettings(settingsList)
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: 'x', Text: "x"})
 	if len(m.sessions) != 2 {
@@ -7028,7 +7019,7 @@ func TestFSAgentListYieldsKeysToModal(t *testing.T) {
 	if m.switcher.focused {
 		t.Error("the agent list kept the caret behind the modal")
 	}
-	if q := requireSurface[*settingsSurface](t, m).query(); q != "x" {
+	if q := requireSettingsList(t, m).query(); q != "x" {
 		t.Errorf("settings filter = %q, want the key to reach the menu", q)
 	}
 }

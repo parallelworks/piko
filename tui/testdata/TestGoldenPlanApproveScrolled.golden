@@ -1,24 +1,24 @@
 pw code                                                                         
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-  ↑ 12 more
-9. step 9
-10. step 10
-11. step 11
-12. step 12
-13. step 13
-14. step 14
-15. step 15
-  ↓ 25 more
+    ↑ 12 more
+  9. step 9
+  10. step 10
+  11. step 11
+  12. step 12
+  13. step 13
+  14. step 14
+  15. step 15
+    ↓ 25 more
 
-────────────────────────────────────────────────────────────────────────────────
-The agent has a plan ready to execute. Would you like to proceed?
+  ────────────────────────────────────────────────────────────────────────────
+  The agent has a plan ready to execute. Would you like to proceed?
 
-  1. Yes, clear context and use auto mode
-  2. Yes, use auto mode
-  3. Yes, auto-accept edits
-> 4. cover the resume path too                                                  
-     shift+tab to approve with this feedback
+    1. Yes, clear context and use auto mode
+    2. Yes, use auto mode
+    3. Yes, auto-accept edits
+  ❯ 4. cover the resume path too                                              
+       shift+tab to approve with this feedback
 
   ctrl+g edit the plan · /plans/p.md
   me:test/model

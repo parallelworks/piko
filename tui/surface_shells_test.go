@@ -150,12 +150,12 @@ func TestShellDetailsWrapALongCommand(t *testing.T) {
 
 	view := shellsView(s)
 	lines := strings.Split(view, "\n")
-	i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "  Command: echo") })
+	i := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "Command: echo") })
 	if i < 0 {
 		t.Fatalf("no command in the details:\n%s", view)
 	}
 	command := lines[i : i+slices.Index(lines[i:], "")]
-	if len(command) < 2 || !strings.HasPrefix(command[1], strings.Repeat(" ", len("  Command: "))+"&&") || !strings.HasSuffix(command[len(command)-1], "…") {
+	if len(command) < 2 || !strings.HasPrefix(command[1], strings.Repeat(" ", len("Command: "))+"echo") || !strings.HasSuffix(command[len(command)-1], "…") {
 		t.Errorf("want the command hung under its label and cut with …:\n%s", view)
 	}
 	for _, l := range lines {
@@ -177,7 +177,7 @@ func TestShellsPanelStopsTheSelectedCommand(t *testing.T) {
 	if !slices.Equal(svc.stopped, []string{"bash-2"}) {
 		t.Fatalf("stopped = %v, want the selected bash-2", svc.stopped)
 	}
-	if view := shellsView(s); strings.Contains(view, "go test") || !strings.Contains(view, "> npm run dev") {
+	if view := shellsView(s); strings.Contains(view, "go test") || !strings.Contains(view, pickerPointer+"npm run dev") {
 		t.Errorf("want bash-2 gone and bash-1 selected in its place:\n%s", view)
 	}
 }
@@ -190,7 +190,7 @@ func TestShellsPanelSelectionStaysOnItsCommand(t *testing.T) {
 	svc.shells = append(svc.shells, serverapi.Shell{ID: "bash-3", Command: "make watch", Started: shellsEpoch.Add(2 * time.Minute)})
 	relist(t, s)
 
-	if view := shellsView(s); !strings.Contains(view, "> npm run dev") {
+	if view := shellsView(s); !strings.Contains(view, pickerPointer+"npm run dev") {
 		t.Errorf("the selection left npm run dev:\n%s", view)
 	}
 }

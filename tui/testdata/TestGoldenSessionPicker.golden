@@ -11,14 +11,14 @@ I'll guard the parse and return the error.
       - return cfg                                                              
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Resume a previous session
-╭───────────────────────────────────╮                                         
-│ ⌕ Type to search…                 │  Scope: Cwd All    Sort: Updated Created
-╰───────────────────────────────────╯                                         
+  Resume a previous session
+  ╭───────────────────────────────╮                                         
+  │ ⌕ Type to search…             │  Scope: Cwd All    Sort: Updated Created
+  ╰───────────────────────────────╯                                         
 
-❯ 5m ago    add error handling to the config loader
-  3h ago    billing refactor
-                                                                     1 / 2 · 0%
+  ❯ 5m ago    add error handling to the config loader
+    3h ago    billing refactor
+                                                                   1 / 2 · 0%
   ↑/↓ browse · type to filter · tab → search · enter resume · esc back
   ctrl+o comfy · ctrl+g expand · F2 rename · ctrl+t preview
   me:test/model

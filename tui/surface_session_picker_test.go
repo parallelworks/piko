@@ -595,7 +595,7 @@ func TestFSSessionPickerHoverAndClick(t *testing.T) {
 		t.Fatalf("MouseMode = %v, want AllMotion so hover reaches the rows", got)
 	}
 	p := requireSurface[*sessionPickerSurface](t, m)
-	y := m.transcript.vp.Height() + p.firstRow() + 1 // second session (compact = one line each)
+	y := surfaceTop(m) + p.firstRow() + 1 // second session (compact = one line each)
 	mv, _ := m.Update(tea.MouseMotionMsg{Y: y})
 	m = mv.(FSModel)
 	if p.cursor != 1 {
@@ -607,7 +607,7 @@ func TestFSSessionPickerHoverAndClick(t *testing.T) {
 			hovered = ln
 		}
 	}
-	if !strings.HasPrefix(hovered, pickerPointer) {
+	if !strings.HasPrefix(hovered, strings.Repeat(" ", panelMargin)+pickerPointer) {
 		t.Errorf("the footer should repaint with the hovered row highlighted, got %q", hovered)
 	}
 	clicked, cmd := m.Update(tea.MouseClickMsg{Y: y, Button: tea.MouseLeft})
@@ -624,7 +624,7 @@ func TestFSSessionPickerWithClicksOff(t *testing.T) {
 		t.Fatalf("MouseMode = %v, want CellMotion", got)
 	}
 	p := requireSurface[*sessionPickerSurface](t, m)
-	y := m.transcript.vp.Height() + p.firstRow() + 1
+	y := surfaceTop(m) + p.firstRow() + 1
 	for _, msg := range []tea.Msg{tea.MouseMotionMsg{Y: y}, tea.MouseClickMsg{Y: y, Button: tea.MouseLeft}} {
 		next, _ := m.Update(msg)
 		m = next.(FSModel)

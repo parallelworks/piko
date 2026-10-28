@@ -175,11 +175,11 @@ func TestEscOnARunningChildHandsItsQueueBack(t *testing.T) {
 	u, _ := m.Update(SubagentEventMsg{Type: "subagent_start", ID: "task-1", Description: "scan"})
 	m = u.(FSModel)
 	m.switchSession(len(m.sessions) - 1)
-	m = submitFS(t, m, "/cost")
+	m = submitFS(t, m, "/version")
 
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
 
-	if got := m.composer.textarea.Value(); got != "/cost" {
+	if got := m.composer.textarea.Value(); got != "/version" {
 		t.Errorf("composer = %q, want the queued command back", got)
 	}
 	if m.cur().pendingCount() != 0 {

@@ -6,7 +6,7 @@ you
 me:test/model                                                                   
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Skills › deploy
+  Skills › deploy
 
   Usage:           /deploy <env>
   Status:          on
@@ -17,8 +17,8 @@ Skills › deploy
   Trust:           needed before its shell and allowed tools run
   ↓ 6 more
 
-  Disable
-  Trust
+    Disable
+    Trust
 
   ↑/↓ move · ← back
   me:test/model

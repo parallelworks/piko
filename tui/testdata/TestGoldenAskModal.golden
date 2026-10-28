@@ -8,17 +8,17 @@
       + return cfg, nil                                                         
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
-Approach
+  Approach
 
-Which auth method should we use?
+  Which auth method should we use?
 
-> 1. OAuth
-     Delegate to the provider
-  2. JWT
-     Self-issued tokens
-  3. Write my own answer…
-────────────────────────────────────────────────────────────────────────────────
-  4. Chat about this
+  ❯ 1. OAuth
+       Delegate to the provider
+    2. JWT
+       Self-issued tokens
+    3. Write my own answer…
+  ────────────────────────────────────────────────────────────────────────────
+    4. Chat about this
 
   ↑/↓ move · enter select · esc interrupt
   me:test/model

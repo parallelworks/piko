@@ -61,7 +61,6 @@ type AgentRunner interface {
 	SaveTextAttachment(text string) (TextAttachment, error)
 	SetModelCatalog(models []parallelworks.ModelEntry)
 	ToolCallingMode() string
-	ProviderUsageAvailable() bool
 	// EffectiveEffort returns the effort actually in force: the gateway-applied
 	// level when reported, and active=false when the configured level was
 	// dropped rather than applied.
@@ -338,10 +337,15 @@ type ShellService interface {
 	StopShell(ctx context.Context, id string) error
 }
 
+// CommandService is the part of AgentRunner that runs a slash command.
+type CommandService interface {
+	HandleSlashCommand(ctx context.Context, name, args string) (string, error)
+}
+
 // SkillsService is the part of AgentRunner the /skills browser drives; its changes run as /skills subcommands.
 type SkillsService interface {
+	CommandService
 	SkillsStatus() (SkillsStatus, error)
-	HandleSlashCommand(ctx context.Context, name, args string) (string, error)
 }
 
 // /plan's answer leaves one of five things for the window to do, crossing from

@@ -365,7 +365,7 @@ func (p *picker) resetTop() {
 
 // pickerRowBudget caps how many screen lines a footer picker's list may occupy
 // so the transcript above it keeps some room. reserve accounts for the panel
-// chrome (rule, header, search box, hints) framing the list.
+// chrome (header, search box, hints) framing the list.
 func pickerRowBudget(height, reserve int) int {
 	if height <= 0 {
 		return 12
@@ -499,7 +499,7 @@ func (p picker) rowAtY(y, firstRowY, maxVisible int) (int, bool) {
 	return 0, false
 }
 
-// listMouse wheels the window, hovers and clicks rows at a footer row; a wheel above it isn't taken.
+// listMouse wheels the window, hovers and clicks rows at a surface row; a wheel above it isn't taken.
 func (p *picker) listMouse(msg tea.MouseMsg, row, firstRow, maxVisible int) (clicked, took bool) {
 	switch e := msg.(type) {
 	case tea.MouseWheelMsg:
@@ -625,12 +625,13 @@ func (p picker) pageItems(dir, maxVisible int) int {
 	return max(n, 1)
 }
 
-func moreAboveLine(n int) string {
-	return dimStyle.Render(fmt.Sprintf("  ↑ %d more", n)) + "\n"
-}
+// moreAboveLine and moreBelowLine sit under a list's row text, past the marker column.
+func moreAboveLine(n int) string { return "  " + scrollMarker("↑", n) }
 
-func moreBelowLine(n int) string {
-	return dimStyle.Render(fmt.Sprintf("  ↓ %d more", n)) + "\n"
+func moreBelowLine(n int) string { return "  " + scrollMarker("↓", n) }
+
+func scrollMarker(arrow string, n int) string {
+	return dimStyle.Render(fmt.Sprintf("%s %d more", arrow, n)) + "\n"
 }
 
 // visibleWindow keeps the cursor inside budget rows, mirroring picker.followCursor.
@@ -678,7 +679,7 @@ func (s *lineScroll) window(text string, rows int) string {
 	start, end := s.offset, s.offset+rows
 	var b strings.Builder
 	if start > 0 {
-		b.WriteString(moreAboveLine(start))
+		b.WriteString(scrollMarker("↑", start))
 		end--
 	}
 	if end < len(lines) {
@@ -688,7 +689,7 @@ func (s *lineScroll) window(text string, rows int) string {
 		b.WriteString(ln + "\n")
 	}
 	if end < len(lines) {
-		b.WriteString(moreBelowLine(len(lines) - end))
+		b.WriteString(scrollMarker("↓", len(lines)-end))
 	}
 	return b.String()
 }

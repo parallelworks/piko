@@ -372,8 +372,8 @@ func TestMCPSurfaceFitsItsBudgetAtEveryPosition(t *testing.T) {
 		enters int
 		cursor string
 	}{
-		{"server list", 0, "> server_"},
-		{"tool list", 2, "> tool_"},
+		{"server list", 0, pickerPointer + "server_"},
+		{"tool list", 2, pickerPointer + "tool_"},
 		{"tool detail", 3, ""},
 	} {
 		for maxHeight := 3; maxHeight <= 17; maxHeight++ {
@@ -410,7 +410,7 @@ func TestMCPSurfaceToolDetailScrolls(t *testing.T) {
 	}
 	view := func() string { return ansi.Strip(s.view(80, 8)) }
 	top := view()
-	if strings.Contains(top, "Description:") || !strings.Contains(top, "  ↓ ") || !strings.Contains(top, "↑/↓ to scroll") {
+	if strings.Contains(top, "Description:") || !strings.Contains(top, "\n↓ ") || !strings.Contains(top, "↑/↓ to scroll") {
 		t.Fatalf("a tall detail should open at its top with a ↓ marker and the scroll hint:\n%s", top)
 	}
 	pressMCP(s, tea.KeyDown)
@@ -420,7 +420,7 @@ func TestMCPSurfaceToolDetailScrolls(t *testing.T) {
 	for range 20 {
 		pressMCP(s, tea.KeyDown)
 	}
-	if v := view(); strings.Contains(v, "  ↓ ") || !strings.Contains(v, "(none)") {
+	if v := view(); strings.Contains(v, "\n↓ ") || !strings.Contains(v, "(none)") {
 		t.Fatalf("scrolling past the end should stop on the last line:\n%s", v)
 	}
 	for range 20 {
