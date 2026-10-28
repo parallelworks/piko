@@ -573,6 +573,16 @@ func (m *FSModel) openSettings(tab int) tea.Cmd {
 	return s.show(tab)
 }
 
+func (m *FSModel) openPermissions() tea.Cmd {
+	denials := m.agent.ReviewDenials()
+	p := newPermissionsSurface(m.agent, denials, m.activeID() == rootSessionID)
+	m.openSurface(p)
+	if len(denials) > 0 {
+		return p.show(permissionsDenied)
+	}
+	return p.show(permissionsAllow)
+}
+
 func (m FSModel) openModelPicker(target modelTarget) (tea.Model, tea.Cmd) {
 	p := newModelPickerSurface(m.ctx, m.client, m.agent, target, m.mouseOn && m.mouseClicks)
 	m.openSurface(p)

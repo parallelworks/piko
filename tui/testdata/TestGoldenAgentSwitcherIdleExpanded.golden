@@ -18,7 +18,7 @@ I'll guard the parse and return the error.
    ○ Trace RabbitMQ topology  Done (7 tool uses)
    ⣾  Summarize Go files in cmd/cli  GrepSearch func
    ○ Survey packaging setup  Done (14 tool uses)
- › ○ Find AI chat interface  Done (9 tool uses)
+ ❯ ○ Find AI chat interface  Done (9 tool uses)
   enter view · esc collapse · x stop/dismiss · ctrl+x stop & clear all
   ⏵⏵ accept edits on (shift+tab to cycle)                       ? for shortcuts
   me:test/model

@@ -213,6 +213,14 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		return &struct{ Body []serverapi.ReviewDenial }{Body: ls.agent.ReviewDenials()}, nil
 	})
 
+	huma.Get(api, "/v1/sessions/{id}/permission-rules", func(ctx context.Context, input *clearInput) (*struct{ Body serverapi.PermissionRules }, error) {
+		ls, err := s.liveOnly(input.Id)
+		if err != nil {
+			return nil, err
+		}
+		return &struct{ Body serverapi.PermissionRules }{Body: permissionRules(ls.agent)}, nil
+	})
+
 	huma.Post(api, "/v1/sessions/{id}/review-denials/{denialId}/approve", func(ctx context.Context, input *approveDenialInput) (*struct{}, error) {
 		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
 		if err != nil {

@@ -31,6 +31,7 @@ const tabBodyRows = 30
 // tabbedPanel is a surface showing one of its tabs under a strip of their titles; named panels embed it.
 type tabbedPanel struct {
 	name   string // the panel's identity on the stack
+	title  string // drawn before the labels; empty for none
 	tabs   []tab
 	active int
 	// From the last render, which clicks measure against.
@@ -114,13 +115,40 @@ func (p *tabbedPanel) tellOthers() {
 	}
 }
 
-// view pads the shown tab's body to the tallest tab's, up to the budget, so a short panel stays short and switching tabs never moves what sits under it.
+// view pads the shown tab's body to the tallest tab's, and its hint to the tallest hint's, up to the budget, so a short panel stays short and switching tabs never moves what sits under it.
 func (p *tabbedPanel) view(width, maxHeight int) string {
-	t := p.tabs[p.active]
 	strip := p.strip(width)
-	// The hint takes its row and the blank one above it.
-	budget := max(min(maxHeight-2-len(strip)-2, tabBodyRows), 1)
-	// Every tab draws at the budget: one that fits shows all of itself, and a longer one fills the budget and scrolls.
+	// Around the body: a blank row, the strip and a blank row above it, and a blank row and the hint below.
+	room := maxHeight - 3 - len(strip)
+	hintRows := p.hintRows(width)
+	lines := p.bodies(width, room-hintRows)
+	// A body can change its tab's hint, such as whether there is anything to scroll, so a hint that now wraps to other rows draws them again.
+	if rows := p.hintRows(width); rows != hintRows {
+		hintRows = rows
+		lines = p.bodies(width, room-hintRows)
+	}
+	hint := strings.Split(wrapPanelText(p.tabs[p.active].hint(), width, 0), "\n")
+	for range hintRows - len(hint) {
+		lines = append(lines, "")
+	}
+	for i, line := range hint {
+		hint[i] = dimStyle.Render(line)
+	}
+	return "\n" + strings.Join(strip, "\n") + "\n\n" + strings.Join(lines, "\n") + "\n\n" + strings.Join(hint, "\n")
+}
+
+// hintRows is how many rows the tallest of the tabs' hints wraps to.
+func (p *tabbedPanel) hintRows(width int) int {
+	rows := 1
+	for _, t := range p.tabs {
+		rows = max(rows, strings.Count(wrapPanelText(t.hint(), width, 0), "\n")+1)
+	}
+	return rows
+}
+
+// bodies draws every tab at the budget, so one that fits shows all of itself and a longer one fills it and scrolls, and returns the shown tab's lines padded to the tallest's.
+func (p *tabbedPanel) bodies(width, budget int) []string {
+	budget = max(min(budget, tabBodyRows), 1)
 	var lines []string
 	height := 1
 	for i, tab := range p.tabs {
@@ -136,11 +164,10 @@ func (p *tabbedPanel) view(width, maxHeight int) string {
 	for len(lines) < height {
 		lines = append(lines, "")
 	}
-	// The hint is asked after the body, which may decide it, such as whether there is anything to scroll.
-	return "\n" + strings.Join(strip, "\n") + "\n\n" + strings.Join(lines, "\n") + "\n\n" + dimStyle.Render(t.hint())
+	return lines
 }
 
-// strip is the tabs' labels, a label that doesn't fit starting the next row whole, with the switch keys on the last row when they fit.
+// strip is the panel's title and its tabs' labels, a label that doesn't fit starting the next row whole, with the switch keys on the last row when they fit.
 func (p *tabbedPanel) strip(width int) []string {
 	titles := make([]string, len(p.tabs))
 	for i, t := range p.tabs {
@@ -148,6 +175,9 @@ func (p *tabbedPanel) strip(width int) []string {
 	}
 	rows := []string{""}
 	used := 0
+	if p.title != "" {
+		rows[0], used = panelTitleStyle.Render(p.title), lipgloss.Width(p.title)
+	}
 	p.labels = p.labels[:0]
 	for _, label := range tabLabels(titles, p.active) {
 		gap, w := 1, lipgloss.Width(label)

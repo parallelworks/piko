@@ -49,6 +49,11 @@ func (c *childRunner) ApproveReviewDenial(context.Context, string) error {
 	return errors.New("/approve is only available from the main session")
 }
 
+// PermissionRules are the root's, which a child's /permissions edits.
+func (c *childRunner) PermissionRules() (serverapi.PermissionRules, error) {
+	return c.root.PermissionRules()
+}
+
 func (c *childRunner) ConversationHistory() []serverapi.HistoryItem {
 	items, err := c.root.conn.subagentHistory(c.root.ctx, c.root.currentSession(), c.subId)
 	if err != nil {

@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+> add error handling to the config loader                                       
+                                                                                
+me:test/model                                                                   
+I'll guard the parse and return the error.                                      
+                                                                                
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Permissions  Recently denied   Allow                         tab/⇧tab switch
+
+  pw code won't ask before using allowed tools.
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ⌕ Search rules…                                                          │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+  ❯ Add a new rule…
+    bash(go test *)  local
+    Bash(make *)  project · local · this session
+    WebFetch(https://go.dev/*)  user
+
+  type to filter · ↑/↓ move · enter add · esc close
+  me:test/model

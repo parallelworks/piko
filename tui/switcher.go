@@ -345,14 +345,14 @@ func rowIndexOf(entries []switcherRow, session int) int {
 	return 0
 }
 
-// view: ● marks the viewed agent, and the › browse caret switches only on enter.
+// view: ● marks the viewed agent, and the ❯ browse caret switches only on enter.
 func (w switcher) view(sessions []*agentSession, active, height int, runningDot string) string {
 	entries := w.rows(sessions, active)
 	rows := make([]string, 0, len(entries))
 	for i, r := range entries {
 		caret := " "
 		if w.browsing() && i == w.cursor {
-			caret = boldStyle.Render("›")
+			caret = boldStyle.Render("❯")
 		}
 		if r.session < 0 {
 			// "…" and a "more" count, not ○, so the summary cannot read as an agent row.

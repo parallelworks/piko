@@ -458,6 +458,43 @@ func TestHandlePermissionsListsEachRuleOnce(t *testing.T) {
 	}
 }
 
+// The Permissions panel deletes by rule text, so a rule in two files is one entry naming both.
+func TestPermissionRulesListEachRuleWithItsScopes(t *testing.T) {
+	agent := newScopedPermissionsAgent(t, []string{"Bash(shared:*)"}, []string{"Bash(shared:*)", "Bash(make:*)"})
+
+	got := permissionRules(agent)
+	wantRules := []serverapi.PermissionRule{
+		{Rule: "Bash(shared:*)", Scopes: []string{"project", "local"}},
+		{Rule: "Bash(make:*)", Scopes: []string{"local"}},
+		{Rule: "Bash(git status:*)", Scopes: []string{"cli"}},
+	}
+	if !slices.EqualFunc(got.Rules, wantRules, func(a, b serverapi.PermissionRule) bool {
+		return a.Rule == b.Rule && slices.Equal(a.Scopes, b.Scopes)
+	}) {
+		t.Errorf("rules = %+v, want %+v", got.Rules, wantRules)
+	}
+	wantScopes := []serverapi.PermissionScope{
+		{Scope: "user", Path: userSettingsLabel()},
+		{Scope: "project", Path: settings.ProjectSettingsPath(agent.workspace, "settings.json")},
+		{Scope: "local", Path: settings.ProjectSettingsPath(agent.workspace, "settings.local.json")},
+	}
+	if !slices.Equal(got.Scopes, wantScopes) {
+		t.Errorf("scopes = %+v, want %+v", got.Scopes, wantScopes)
+	}
+}
+
+// Adding a user rule saves code.json, so the panel names it even while an older file still holds the rules.
+func TestPermissionRulesNameCodeJSONWhileAnOlderFileStandsIn(t *testing.T) {
+	home := setTestHome(t)
+	writeJSON(t, filepath.Join(home, ".config", "pw", "settings.json"), map[string]any{"code": map[string]any{"permissions": map[string]any{"allow": []string{"Bash(make:*)"}}}})
+	agent := NewAgent(AgentConfig{Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+
+	want := serverapi.PermissionScope{Scope: "user", Path: filepath.Join(home, ".config", "pw", "code.json")}
+	if got := permissionRules(agent).Scopes; len(got) == 0 || got[0] != want {
+		t.Errorf("scopes = %+v, want %+v first", got, want)
+	}
+}
+
 // A subagent window would label rules against the child's workspace and answer as though it persisted.
 func TestHandlePermissionsFromASubagentUsesTheSession(t *testing.T) {
 	root := newScopedPermissionsAgent(t, []string{"Bash(curl:*)"}, nil)
@@ -590,6 +627,17 @@ func TestRemoveAllowedRuleKeepsTheCopyAFileRefused(t *testing.T) {
 	if !slices.Contains(got, permissions.Rule{Raw: "Bash(both:*)", Source: permissions.SourceProject}) ||
 		slices.Contains(got, permissions.Rule{Raw: "Bash(both:*)", Source: permissions.SourceUser}) {
 		t.Errorf("the session must match the files: %v", got)
+	}
+}
+
+func TestHandlePermissionsRemoveTakesARuleNamedLikeANumberAsItsText(t *testing.T) {
+	agent := newScopedPermissionsAgent(t, []string{"Bash(curl:*)", "1"}, nil)
+	out, err := handlePermissions(t.Context(), agent, "remove 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved := fileAllowRules(t, settings.ProjectSettingsPath(agent.workspace, "settings.json")); !strings.HasPrefix(out, "Removed allow rule: 1") || !slices.Equal(saved, []string{"Bash(curl:*)"}) {
+		t.Errorf("remove 1 = %q and left %v, want the rule named 1 gone and Bash(curl:*), the first listed, kept", out, saved)
 	}
 }
 

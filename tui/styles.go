@@ -50,6 +50,8 @@ var (
 	centerSearchPromptStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("6"))
 	centerDialogStyle       = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("12")).Padding(0, 1)
 
+	dangerBoxStyle = centerDialogStyle.BorderForeground(lipgloss.Color("1"))
+
 	// Full-width bordered search input shared by the footer pickers. Focused shows
 	// an accent border matching the panel rule; blurred dims to signal that focus
 	// has moved to the row list.

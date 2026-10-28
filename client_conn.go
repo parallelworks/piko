@@ -327,6 +327,12 @@ func (c *daemonConn) reviewDenials(ctx context.Context, id string) ([]serverapi.
 	return out, nil
 }
 
+func (c *daemonConn) permissionRules(ctx context.Context, id string) (serverapi.PermissionRules, error) {
+	var out serverapi.PermissionRules
+	err := c.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(id)+"/permission-rules", nil, &out)
+	return out, err
+}
+
 func (c *daemonConn) approveReviewDenial(ctx context.Context, id, denialID string) error {
 	return c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/review-denials/"+url.PathEscape(denialID)+"/approve", nil, nil)
 }

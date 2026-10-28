@@ -230,7 +230,7 @@ func TestPalettePageDownLandsOnTheFirstCommandOffScreen(t *testing.T) {
 	m = fsKey(t, m, tea.KeyPressMsg{Code: '/', Text: "/"})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
 	m.relayout()
-	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "› /echo") {
+	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "❯ /echo") {
 		t.Fatalf("page down did not land on the first command past the screen:\n%s", v)
 	}
 }
@@ -244,7 +244,7 @@ func TestPaletteKeepsTheCursorOnScreenWhenRowsWrap(t *testing.T) {
 		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	}
 	m.relayout()
-	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "› /delta") {
+	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "❯ /delta") {
 		t.Fatalf("the selected command scrolled out of the palette:\n%s", v)
 	}
 }

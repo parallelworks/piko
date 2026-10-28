@@ -72,7 +72,7 @@ func TestTheShellsCountFollowsTheAgentList(t *testing.T) {
 	if !m.switcher.onShells() {
 		t.Fatal("↓ past the last row did not reach the count")
 	}
-	if footer := footerText(m); strings.Contains(footer, "›") {
+	if footer := footerText(m); strings.Contains(footer, "❯") {
 		t.Errorf("an agent row keeps the caret while the count has it:\n%s", footer)
 	}
 	m = pressKeys(t, m, upKey)

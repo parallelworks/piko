@@ -50,6 +50,14 @@ func userRulesLabel() string {
 	return defaultUserSettingsLabel
 }
 
+// Names code.json, which a save creates from any older file standing in for it.
+func userSettingsLabel() string {
+	if p, err := settings.ReadPath(); err == nil {
+		return p
+	}
+	return defaultUserSettingsLabel
+}
+
 func settingsLayers(workspace string) []settingsLayer {
 	// One read, so the label and the settings come from the same file.
 	userData, source, userErr := settings.ReadCode()

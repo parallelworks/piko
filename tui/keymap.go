@@ -214,12 +214,12 @@ var modelPickerKeys = modelPickerKeyMap{
 	refresh: key.NewBinding(key.WithKeys("ctrl+r")),
 }
 
-// runningTaskKeyMap holds the ctrl+c prompt's keys on top of the shared picker's.
-type runningTaskKeyMap struct {
+// choiceKeyMap holds a numbered choice's keys on top of the shared picker's.
+type choiceKeyMap struct {
 	pick key.Binding
 }
 
-var runningTaskKeys = runningTaskKeyMap{
+var choiceKeys = choiceKeyMap{
 	pick: key.NewBinding(key.WithKeys("1", "2", "3")),
 }
 

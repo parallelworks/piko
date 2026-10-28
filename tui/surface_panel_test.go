@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -12,11 +13,12 @@ import (
 )
 
 type fakeTab struct {
-	name   string
-	lines  int
-	result surfaceResult
-	got    []tea.Msg
-	rows   []int // the body rows its clicks landed on
+	name     string
+	lines    int
+	hintText string // "esc close" when empty
+	result   surfaceResult
+	got      []tea.Msg
+	rows     []int // the body rows its clicks landed on
 }
 
 func (f *fakeTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
@@ -26,7 +28,7 @@ func (f *fakeTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 
 func (f *fakeTab) body(int, int) string { return strings.Repeat(f.name+" line\n", f.lines) }
 func (f *fakeTab) title() string        { return f.name }
-func (f *fakeTab) hint() string         { return "esc close" }
+func (f *fakeTab) hint() string         { return cmp.Or(f.hintText, "esc close") }
 
 func (f *fakeTab) mouse(_ tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
 	f.rows = append(f.rows, row)
@@ -117,6 +119,29 @@ func TestPanelIsAsTallAsItsTallestTab(t *testing.T) {
 	}
 	if tall := p.view(80, 40); strings.Count(tall, "\n") != strings.Count(short, "\n") {
 		t.Errorf("a taller terminal drew %d rows, want the %d its tallest tab needs:\n%s", strings.Count(tall, "\n")+1, strings.Count(short, "\n")+1, tall)
+	}
+}
+
+// A hint wider than the panel wraps, and every tab's hint takes the tallest one's rows, so switching keeps one height.
+func TestPanelWrapsItsHintAndKeepsOneHeight(t *testing.T) {
+	p, tabs := fakePanel("One", "Two")
+	tabs[1].hintText = "↑/↓ scroll · ctrl+r refresh · esc close"
+	heights := make([]int, len(tabs))
+	for i := range tabs {
+		p.show(i)
+		view := p.view(16, 20)
+		for line := range strings.SplitSeq(view, "\n") {
+			if w := ansi.StringWidth(line); w > 16 {
+				t.Errorf("tab %d: line %q is %d wide, want at most 16", i, ansi.Strip(line), w)
+			}
+		}
+		heights[i] = strings.Count(view, "\n")
+	}
+	if !strings.Contains(ansi.Strip(p.view(16, 20)), "ctrl+r refresh ·\nesc close") {
+		t.Errorf("the hint did not wrap whole:\n%s", ansi.Strip(p.view(16, 20)))
+	}
+	if heights[0] != heights[1] {
+		t.Errorf("the tabs are %v rows tall, want one height", heights)
 	}
 }
 
@@ -328,5 +353,21 @@ func TestFSClickOnATabLabelShowsThatTab(t *testing.T) {
 	m = landAll(u.(FSModel), cmd)
 	if p := requireSurface[*settingsSurface](t, m); p.active != settingsUsage {
 		t.Errorf("a click on Usage's label shows tab %d, want Usage", p.active)
+	}
+}
+
+// requireOnScreen fails when the open surface, as the host frames it, runs past the screen's edge, or when any of want is off the screen; the screen itself cuts lines at its edge, so it can't show the first.
+func requireOnScreen(t *testing.T, m FSModel, want ...string) {
+	t.Helper()
+	for i, line := range strings.Split(framedView(m.host.owner(), m.width, m.host.budget(m.height)), "\n") {
+		if w := ansi.StringWidth(line); w > m.width {
+			t.Errorf("%d columns: line %d is %d wide: %q", m.width, i, w, ansi.Strip(line))
+		}
+	}
+	screen := ansi.Strip(m.View().Content)
+	for _, w := range want {
+		if !strings.Contains(screen, w) {
+			t.Errorf("%d columns: %q is off the screen:\n%s", m.width, w, screen)
+		}
 	}
 }

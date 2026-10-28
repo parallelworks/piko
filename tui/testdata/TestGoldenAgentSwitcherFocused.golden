@@ -18,7 +18,7 @@ I'll guard the parse and return the error.
 > Type a message (or /help for commands)...                                     
 ────────────────────────────────────────────────────────────────────────────────
    ● main
- › ⣾  Summarize Go files in cmd/dev  ReadFile main.go
+ ❯ ⣾  Summarize Go files in cmd/dev  ReadFile main.go
   ↑/↓ select · enter view · esc input · x stop/dismiss · ctrl+x stop & clear all
   ⏵⏵ accept edits on (shift+tab to cycle)                       ? for shortcuts
   me:test/model

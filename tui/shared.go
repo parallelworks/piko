@@ -179,6 +179,7 @@ type AgentRunner interface {
 	MCPService
 	ShellService
 	SkillsService
+	PermissionsService
 	// MCPPromptCommands returns palette entries for connected servers' prompts.
 	MCPPromptCommands() []SlashCommandInfo
 	// ResolveMCPPrompt renders the MCP prompt behind /mcp__<server>__<prompt>
@@ -346,6 +347,11 @@ type CommandService interface {
 type SkillsService interface {
 	CommandService
 	SkillsStatus() (SkillsStatus, error)
+}
+
+// PermissionsService is the part of AgentRunner the Permissions panel's Allow tab reads.
+type PermissionsService interface {
+	PermissionRules() (serverapi.PermissionRules, error)
 }
 
 // /plan's answer leaves one of five things for the window to do, crossing from

@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+> add error handling to the config loader                                       
+                                                                                
+me:test/model                                                                   
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ Delete allow rule?                                                       │
+  │                                                                          │
+  │   Bash(make *)                                                           │
+  │   From /ws/core/.agents/settings.json                                    │
+  │   From /ws/core/.agents/settings.local.json                              │
+  │   From --allowedTools, for this session only                             │
+  │                                                                          │
+  │ Are you sure you want to delete this rule?                               │
+  │                                                                          │
+  │   1. Yes                                                                 │
+  │ ❯ 2. No                                                                  │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+
+  ↑/↓ choose · enter select · esc back
+  me:test/model

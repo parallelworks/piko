@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -385,5 +386,31 @@ func TestSettingsUsageShowsTheWindowsCostAndTheRootsProviderUsage(t *testing.T) 
 	}
 	if !slices.Equal(child.slashCalls, []string{"cost "}) || !slices.Equal(root.slashCalls, []string{"usage "}) {
 		t.Errorf("the viewed window answered %v and the root %v, want /cost from the window and /usage from the root", child.slashCalls, root.slashCalls)
+	}
+}
+
+var moreBelow = regexp.MustCompile(`↓ \d+ more`)
+
+// Every tab fits the terminal down to 20 columns, the strip and the whole hint on screen, and a long answer scrolls to its last line.
+func TestSettingsPanelFitsNarrowTerminals(t *testing.T) {
+	for _, width := range []int{20, 40, 80} {
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", slashResults: settingsAnswers}}), width, 24)
+		m.composer.textarea.SetValue("/settings")
+		u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = landAll(u.(FSModel), cmd)
+		for _, tab := range []string{"Settings", "Status", "Usage"} {
+			p := requireSurface[*settingsSurface](t, m)
+			requireOnScreen(t, m, append([]string{"Settings", "Status", "Usage"}, strings.Fields(p.tabs[p.active].hint())...)...)
+			if tab == "Usage" {
+				for range 40 {
+					m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+				}
+				if screen := ansi.Strip(m.View().Content); moreBelow.MatchString(screen) || !strings.Contains(screen, "CDT") {
+					t.Errorf("%d columns: Usage never scrolls to its last line:\n%s", width, screen)
+				}
+			}
+			u, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+			m = landAll(u.(FSModel), cmd)
+		}
 	}
 }

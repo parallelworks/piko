@@ -328,6 +328,20 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return approveResultMsg{err: m.agent.ApproveReviewDenial(m.ctx, msg.denial.Id)}
 		}
 
+	case ruleChangeMsg:
+		return m, runCommandCmd(m.ctx, m.agent, "permissions", msg.args, func(result string, err error) tea.Msg {
+			return rulesChangedMsg{result: result, err: err}
+		})
+
+	case rulesChangedMsg:
+		if msg.err != nil {
+			m.addNotice("Could not change the allow rules: "+msg.err.Error(), errorStyle)
+		} else {
+			m.addNotice(msg.result, dimStyle)
+		}
+		m.rebuild()
+		return m, nil
+
 	case approveResultMsg:
 		if msg.err != nil {
 			m.addNotice("Could not approve: "+msg.err.Error(), errorStyle)
@@ -2502,7 +2516,10 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 		root := m.sessions[0].agent
 		m.openSurface(newSessionPickerSurface(root, m.workspace, m.banner, root.Model(), scopeCwd))
 		return m, nil, true
-	// openSettings changes m, so each runs before m is returned, not in the same return.
+	// openPermissions and openSettings change m, so each runs before m is returned, not in the same return.
+	case name == "permissions" && args == "":
+		cmd := m.openPermissions()
+		return m, cmd, true
 	case name == "settings":
 		cmd := m.openSettings(settingsList)
 		return m, cmd, true

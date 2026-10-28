@@ -3222,7 +3222,7 @@ func TestFSRenameRunsDuringTurn(t *testing.T) {
 
 // Commands a running turn tolerates run during it instead of queueing behind it.
 func TestFSMidTurnCommandsRunDuringTurn(t *testing.T) {
-	for _, text := range []string{"/model o:p/next", "/effort high", "/allocation research", "/hooks reload", "/permissions"} {
+	for _, text := range []string{"/model o:p/next", "/effort high", "/allocation research", "/hooks reload", "/permissions add Bash(ls *)"} {
 		stub := &stubAgent{mode: "accept-edits", slashResult: "ran " + text}
 		m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: stub})
 		m = sizedFS(t, m, 80, 24)

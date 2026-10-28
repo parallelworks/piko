@@ -573,7 +573,7 @@ func typeaheadRows(count int, p *picker, maxRows, width int, renderItem func(ite
 // unselected rows aligned under it.
 func typeaheadMarker(selected bool, style lipgloss.Style) string {
 	if selected {
-		return "  " + style.Render("› ")
+		return "  " + style.Render(pickerPointer)
 	}
 	return "    "
 }

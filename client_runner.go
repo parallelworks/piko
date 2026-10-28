@@ -1211,6 +1211,10 @@ func (r *ClientRunner) ReviewDenials() []serverapi.ReviewDenial {
 	return denials
 }
 
+func (r *ClientRunner) PermissionRules() (serverapi.PermissionRules, error) {
+	return r.conn.permissionRules(r.ctx, r.currentSession())
+}
+
 func (r *ClientRunner) ApproveReviewDenial(ctx context.Context, id string) error {
 	return r.conn.approveReviewDenial(ctx, r.currentSession(), id)
 }
