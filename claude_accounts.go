@@ -55,27 +55,40 @@ func (a *Agent) prepareClaudeAccount(ctx context.Context, name string) error {
 }
 
 func handleClaudeCode(ctx context.Context, a *Agent, args string) (string, error) {
+	return claudeAccountCommand(ctx, a, args, true)
+}
+
+func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bool) (string, error) {
 	words := strings.Fields(args)
 	if len(words) == 2 && words[0] == "use" {
 		if err := a.prepareClaudeAccount(ctx, words[1]); err != nil {
 			return "", err
 		}
-		held := a.changeTurnSettings(serverapi.SessionSettingsPatch{ClaudeAccount: new(words[1])})
+		held := a.changeTurnSettings(serverapi.SessionSettingsPatch{ClaudeAccount: new(words[1]), PersistClaudeAccount: persist})
 		message := "Claude Code account: " + words[1]
 		if held {
 			message += " (applies after this turn)"
 		}
 		return message, nil
 	}
+	if !persist {
+		return "", problems.HostOnly.New("sign in to Claude Code on the machine hosting the session")
+	}
 	return "Use /claude-code to manage accounts, /claude-code login <name> to sign in, or /claude-code use <name> to select an account.", nil
 }
 
-func readClaudeAccounts(ctx context.Context) ([]serverapi.ClaudeAccount, error) {
+func readClaudeAccounts(ctx context.Context, namesOnly bool) ([]serverapi.ClaudeAccount, error) {
 	names, err := claudecode.Accounts()
 	if err != nil {
 		return nil, err
 	}
 	out := make([]serverapi.ClaudeAccount, len(names))
+	if namesOnly {
+		for i, name := range names {
+			out[i] = serverapi.ClaudeAccount{Name: name}
+		}
+		return out, nil
+	}
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, 2)
 	for i, name := range names {
@@ -161,6 +174,7 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 
 	type input struct {
 		RemoteUser string `header:"X-PW-User"`
+		NamesOnly  bool   `query:"namesOnly"`
 	}
 	type output struct{ Body []serverapi.ClaudeAccount }
 	huma.Get(api, "/v1/claude-code/account-names", func(ctx context.Context, in *input) (*struct{ Body []string }, error) {
@@ -174,10 +188,25 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		return &struct{ Body []string }{Body: names}, nil
 	})
 	huma.Get(api, "/v1/claude-code/accounts", func(ctx context.Context, in *input) (*output, error) {
-		if in.RemoteUser != "" {
-			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
+		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
+			return nil, mapSessionErr(errRemoteStartOff)
 		}
-		accounts, err := readClaudeAccounts(ctx)
+		accounts, err := readClaudeAccounts(ctx, in.NamesOnly)
+		if err != nil {
+			return nil, err
+		}
+		return &output{Body: accounts}, nil
+	})
+	type sessionInput struct {
+		Id         string `path:"id"`
+		RemoteUser string `header:"X-PW-User"`
+		NamesOnly  bool   `query:"namesOnly"`
+	}
+	huma.Get(api, "/v1/sessions/{id}/claude-code/accounts", func(ctx context.Context, in *sessionInput) (*output, error) {
+		if _, err := s.steeredSession(in.Id, in.RemoteUser != ""); err != nil {
+			return nil, err
+		}
+		accounts, err := readClaudeAccounts(ctx, in.NamesOnly)
 		if err != nil {
 			return nil, err
 		}

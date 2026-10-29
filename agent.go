@@ -3097,7 +3097,9 @@ func (a *Agent) applyTurnSettings(p serverapi.SessionSettingsPatch) {
 		a.modelMu.Lock()
 		a.claudeAccount = *p.ClaudeAccount
 		a.modelMu.Unlock()
-		a.persistGlobal(func() error { return settings.SaveCodeClaudeAccount(*p.ClaudeAccount) })
+		if p.PersistClaudeAccount {
+			a.persistGlobal(func() error { return settings.SaveCodeClaudeAccount(*p.ClaudeAccount) })
+		}
 	}
 	if p.Model != nil {
 		a.SetModel(*p.Model)
@@ -3143,7 +3145,7 @@ func mergeHeld(prev *serverapi.SessionSettingsPatch, p serverapi.SessionSettings
 		held.Effort, held.PersistEffort = p.Effort, p.PersistEffort
 	}
 	if p.ClaudeAccount != nil {
-		held.ClaudeAccount = p.ClaudeAccount
+		held.ClaudeAccount, held.PersistClaudeAccount = p.ClaudeAccount, p.PersistClaudeAccount
 	}
 	if p.Allocation != nil {
 		held.Allocation, held.PersistAllocation = p.Allocation, p.PersistAllocation

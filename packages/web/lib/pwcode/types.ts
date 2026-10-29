@@ -91,6 +91,7 @@ export interface PwCodeApprovalRequest {
 /** The settings a session reports on its state frames, as far as a
  *  transcript's host reads them back. */
 export interface PwCodeSessionState {
+  claudeAccount?: string
   model: string
   allocation?: string
   permissionMode?: string

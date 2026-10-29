@@ -810,6 +810,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 	}
 	ls := s.get(id)
 	var summary SessionSummary
+	var claudeAccount string
 	var entries []SessionMessage
 	var compacted [][]SessionMessage
 	var decisions map[string]serverapi.ToolDecision
@@ -840,6 +841,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 			return nil, problem.Status(http.StatusNotFound, "session not found")
 		}
 		entries, decisions = parsed, session.decisions
+		claudeAccount = session.ClaudeAccount
 		summary, _ = summarizeEntries(session, parsed, hasContent)
 	}
 	var lease *SessionLease
@@ -847,9 +849,10 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 		lease, _ = ReadSessionLease(id)
 	}
 	summary.View = readSessionView(id)
-	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease)}
+	detail := &serverapi.SessionDetail{Session: s.wireSession(summary, ls, lease), ClaudeAccount: claudeAccount}
 	detail.Branch = workspaceBranch(detail.Workspace)
 	if ls != nil {
+		detail.ClaudeAccount = ls.agent.ClaudeAccount()
 		// Seq sampled before the history read: a turn finishing in between then
 		// replays past the cursor as a duplicate rather than vanishing from both.
 		ls.mu.Lock()

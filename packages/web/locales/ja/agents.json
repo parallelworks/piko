@@ -137,5 +137,25 @@
     "needsYou": "対応が必要",
     "waitingFor": "{when} 待機中",
     "answerInSession": "回答を待っています。セッションを開いて応答してください。"
+  },
+  "claude": {
+    "models": "Claude サブスクリプション",
+    "loadingModels": "Claude モデルを読み込み中…",
+    "refreshModels": "モデルを更新",
+    "accounts": "Claude Code アカウント",
+    "selected": "Claude Code · {account}",
+    "choose": "Claude Code アカウント",
+    "hostAccounts": "このマシンに設定されているアカウント。",
+    "loadingAccounts": "アカウントを読み込み中…",
+    "loadingUsage": "使用状況を読み込み中…",
+    "signedOut": "未ログイン",
+    "usageUnavailable": "使用状況を取得できません",
+    "current": "選択中のアカウント",
+    "loginOnHost": "アカウントの追加やログインには、このマシンの pw code で /claude-code を実行してください。",
+    "fiveHour": "5時間: {percent} 使用",
+    "week": "週間: {percent} 使用",
+    "resets": "{time} にリセット",
+    "platformModels": "プラットフォームのモデル",
+    "shortAccount": "アカウント"
   }
 }

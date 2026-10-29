@@ -137,5 +137,25 @@
     "needsYou": "Te necesita",
     "waitingFor": "esperando {when}",
     "answerInSession": "Esperando una respuesta. Abre la sesión para responder."
+  },
+  "claude": {
+    "models": "Suscripción a Claude",
+    "loadingModels": "Cargando modelos de Claude…",
+    "refreshModels": "Actualizar modelos",
+    "accounts": "Cuentas de Claude Code",
+    "selected": "Claude Code · {account}",
+    "choose": "Cuenta de Claude Code",
+    "hostAccounts": "Cuentas configuradas en esta máquina.",
+    "loadingAccounts": "Cargando cuentas…",
+    "loadingUsage": "Cargando uso…",
+    "signedOut": "Sin sesión iniciada",
+    "usageUnavailable": "Uso no disponible",
+    "current": "Cuenta seleccionada",
+    "loginOnHost": "Para añadir una cuenta o iniciar sesión, ejecuta /claude-code en pw code en esta máquina.",
+    "fiveHour": "5 h: {percent} utilizado",
+    "week": "Semana: {percent} utilizado",
+    "resets": "se restablece {time}",
+    "platformModels": "Modelos de la plataforma",
+    "shortAccount": "Cuenta"
   }
 }

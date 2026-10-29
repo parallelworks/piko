@@ -137,5 +137,25 @@
     "needsYou": "需要你处理",
     "waitingFor": "已等待 {when}",
     "answerInSession": "正在等待回答。打开会话进行回复。"
+  },
+  "claude": {
+    "models": "Claude 订阅",
+    "loadingModels": "正在加载 Claude 模型…",
+    "refreshModels": "刷新模型",
+    "accounts": "Claude Code 账户",
+    "selected": "Claude Code · {account}",
+    "choose": "Claude Code 账户",
+    "hostAccounts": "此计算机上已配置的账户。",
+    "loadingAccounts": "正在加载账户…",
+    "loadingUsage": "正在加载用量…",
+    "signedOut": "未登录",
+    "usageUnavailable": "用量不可用",
+    "current": "已选择的账户",
+    "loginOnHost": "如需添加账户或登录，请在此计算机的 pw code 中运行 /claude-code。",
+    "fiveHour": "5 小时已使用 {percent}",
+    "week": "本周已使用 {percent}",
+    "resets": "于 {time} 重置",
+    "platformModels": "平台模型",
+    "shortAccount": "账户"
   }
 }

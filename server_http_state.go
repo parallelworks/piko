@@ -154,6 +154,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 			return nil, err
 		}
 		return &stateOutput{Body: serverapi.SessionState{
+			ClaudeAccount:  detail.ClaudeAccount,
 			Model:          detail.Model,
 			Effort:         detail.Effort,
 			Allocation:     detail.Allocation,
@@ -282,8 +283,11 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSettingsPatch, remote bool) error {
 	agent := ls.agent
 	if p.ClaudeAccount != nil {
+		p.PersistClaudeAccount = !remote
 		if remote {
-			return problems.HostOnly.New("Claude accounts are managed on the session host")
+			if err := ls.refuseForeignOwner(); err != nil {
+				return err
+			}
 		}
 		if err := agent.prepareClaudeAccount(ctx, *p.ClaudeAccount); err != nil {
 			return err

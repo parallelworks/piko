@@ -296,9 +296,6 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		name := canonicalSlashName(strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/"))
-		if remote && name == "claude-code" {
-			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
-		}
 		switch name {
 		case "clear", "compact", "goal", "plan":
 			return nil, problems.CommandUnavailable.Newf("/%s has its own route; POST /v1/sessions/{id}/%s", name, name)
@@ -318,7 +315,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if remote && mutatesStandingGrants(name, input.Body.Args) {
 			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args)
 		}
-		output, err := ls.agent.HandleSlashCommand(ctx, name, input.Body.Args)
+		output, err := ls.runCommand(ctx, ls.agent, name, input.Body.Args, remote)
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
@@ -720,9 +717,6 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
 		name := canonicalSlashName(strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/"))
-		if input.RemoteUser != "" && name == "claude-code" {
-			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
-		}
 		switch name {
 		case "clear", "compact", "goal", "plan", "fork":
 			return nil, problems.CommandUnavailable.Newf("/%s is not available on a subagent", name)
@@ -730,7 +724,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if input.RemoteUser != "" && mutatesStandingGrants(name, input.Body.Args) {
 			return nil, problems.StandingGrant.Newf("/%s %s changes standing permissions and cannot run from a remote origin", name, input.Body.Args)
 		}
-		output, err := child.HandleSlashCommand(ctx, name, input.Body.Args)
+		output, err := ls.runCommand(ctx, child, name, input.Body.Args, input.RemoteUser != "")
 		if err != nil {
 			return nil, mapSessionErr(err)
 		}
@@ -891,4 +885,14 @@ func (s *appServer) steeredSession(id string, remote bool) (*liveSession, error)
 		return nil, mapSessionErr(err)
 	}
 	return ls, nil
+}
+
+func (ls *liveSession) runCommand(ctx context.Context, agent *Agent, name, args string, remote bool) (string, error) {
+	if remote && name == "claude-code" {
+		if err := ls.refuseForeignOwner(); err != nil {
+			return "", mapSessionErr(err)
+		}
+		return claudeAccountCommand(ctx, agent, args, false)
+	}
+	return agent.HandleSlashCommand(ctx, name, args)
 }

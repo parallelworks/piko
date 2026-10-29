@@ -81,8 +81,14 @@ func TestClaudeAccountSwitchWaitsForTurnAndSurvivesResume(t *testing.T) {
 		t.Fatal("approval reviewer uses another account")
 	}
 	reviewer.Close(t.Context())
-	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{ClaudeAccount: new("first")}, true); err == nil {
-		t.Fatal("a remote origin changed host credentials")
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{ClaudeAccount: new("first"), PersistClaudeAccount: true}, true); err != nil {
+		t.Fatal(err)
+	}
+	if settings.LoadCode().ClaudeAccount != "second" || ls.agent.ClaudeAccount() != "first" {
+		t.Fatal("remote account selection changed the host default or did not change the session")
+	}
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{ClaudeAccount: new("second")}, false); err != nil {
+		t.Fatal(err)
 	}
 	if err := runner.SelectClaudeAccount(t.Context(), "missing"); err == nil || ls.agent.ClaudeAccount() != "second" {
 		t.Fatal("missing profile changed the account")

@@ -516,9 +516,6 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		mainDef = &def
 	}
 
-	if remote && req.ClaudeAccount != "" {
-		return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
-	}
 	if resumeSession == nil && req.ClaudeAccount == "" {
 		req.ClaudeAccount = settings.LoadCode().ClaudeAccount
 	}

@@ -93,7 +93,10 @@ func (a *Agent) HasLocalModels() bool        { return true }
 func (r *ClientRunner) HasLocalModels() bool { return isClaudeModel(r.Model()) }
 
 func (a *Agent) LocalModels(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
-	account := a.ClaudeAccount()
+	return a.claudeAccountModels(ctx, refresh, a.ClaudeAccount())
+}
+
+func (a *Agent) claudeAccountModels(ctx context.Context, refresh bool, account string) ([]parallelworks.ModelEntry, error) {
 	cfg, err := claudecode.AccountConfig(account, false)
 	if err != nil {
 		return nil, err
@@ -119,8 +122,10 @@ func (r *ClientRunner) LocalModels(ctx context.Context, refresh bool) ([]paralle
 
 func (s *appServer) registerModelRoutes(api huma.API) {
 	type input struct {
-		Id      string `path:"id"`
-		Refresh bool   `query:"refresh"`
+		Id         string `path:"id"`
+		Refresh    bool   `query:"refresh"`
+		RemoteUser string `header:"X-PW-User"`
+		Account    string `query:"account"`
 	}
 	type output struct {
 		Body []parallelworks.ModelEntry
@@ -131,8 +136,8 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 		RemoteUser string `header:"X-PW-User"`
 	}
 	huma.Get(api, "/v1/claude-code/models", func(ctx context.Context, in *catalogInput) (*output, error) {
-		if in.RemoteUser != "" && in.Account != "" {
-			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
+		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
+			return nil, mapSessionErr(errRemoteStartOff)
 		}
 		account := in.Account
 		if account == "" {
@@ -150,7 +155,7 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/models", func(ctx context.Context, input *input) (*output, error) {
-		ls, err := s.liveOnly(input.Id)
+		ls, err := s.steeredSession(input.Id, input.RemoteUser != "")
 		if err != nil {
 			return nil, err
 		}
@@ -161,7 +166,11 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 		stop := context.AfterFunc(ls.ctx, cancel)
 		defer stop()
 		defer cancel()
-		models, err := ls.agent.LocalModels(ctx, input.Refresh)
+		account := input.Account
+		if account == "" {
+			account = ls.agent.ClaudeAccount()
+		}
+		models, err := ls.agent.claudeAccountModels(ctx, input.Refresh, account)
 		if err != nil {
 			return nil, err
 		}
