@@ -152,10 +152,16 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 	go func() {
 		defer close(ch)
 
+		target, err := resolveInferenceTarget(client, model, allocation)
+		if err != nil {
+			ch <- streamEvent{Err: err}
+			return
+		}
+
 		simpleMessages := toAgentChatMessages(messages)
 
 		reqBody := agentChatRequest{
-			Model:           model,
+			Model:           target.model,
 			Messages:        simpleMessages,
 			Stream:          true,
 			Tools:           tools,
@@ -187,9 +193,9 @@ func startStream(ctx context.Context, client *parallelworks.Client, model string
 		// platform-side and must not surface in the web chats UI (usage/cost is metered server-side
 		// regardless). Sessions reach the web Agents section by a different surface entirely — the
 		// summary registry plus live daemon tunnel — never through these headers.
-		headers := aiRequestHeaders(allocation)
+		headers := target.headers
 
-		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/chat/completions", bytes.NewReader(jsonBody), headers, opts...)
+		resp, err := target.client.Stream(ctx, "POST", target.prefix+"/chat/completions", bytes.NewReader(jsonBody), headers, opts...)
 		if err != nil {
 			log.Debug().Err(err).Msg("pw code: stream request failed")
 			ch <- streamEvent{Err: markTransportError(err)}

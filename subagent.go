@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/textutil"
@@ -1549,6 +1550,10 @@ func (a *Agent) reserveSubagentSlot() error {
 // shareModelMetadata seeds a child with the parent's already-fetched model
 // catalog and pricing so each spawn doesn't re-fetch them.
 func (a *Agent) shareModelMetadata(child *Agent) {
+	// An endpoint-only catalog cannot resolve a platform child's transport or context window.
+	if inference.IsModel(a.Model()) && !inference.IsModel(child.Model()) {
+		return
+	}
 	a.modelMetadataMu.RLock()
 	loaded := a.modelMetadataLoaded
 	responses := maps.Clone(a.responsesModels)

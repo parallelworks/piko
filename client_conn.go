@@ -232,6 +232,9 @@ func (c *daemonConn) terminalReport(ctx context.Context) map[string]string {
 }
 
 func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSessionRequest) (*serverapi.SessionDetail, error) {
+	if err := c.requireInferenceModel(ctx, req.Model); err != nil {
+		return nil, err
+	}
 	if req.ClaudeAccount != "" && req.ClaudeAccount != "default" {
 		status, err := c.status(ctx)
 		if err != nil {
@@ -253,6 +256,13 @@ func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSess
 }
 
 func (c *daemonConn) attach(ctx context.Context, id, workspace string, move bool) (*serverapi.SessionDetail, error) {
+	detail, err := c.sessionDetail(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.requireInferenceModel(ctx, detail.Model); err != nil {
+		return nil, err
+	}
 	var out serverapi.SessionDetail
 	in := struct {
 		Workspace     string            `json:"workspace,omitempty"`
@@ -381,6 +391,9 @@ func (c *daemonConn) planCommand(ctx context.Context, id, args, client string) (
 }
 
 func (c *daemonConn) command(ctx context.Context, id, name, args string) (string, error) {
+	if err := c.requireInferenceCommand(ctx, name, args); err != nil {
+		return "", err
+	}
 	var out serverapi.CommandResponse
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out); err != nil {
 		return "", err
@@ -509,6 +522,13 @@ func (c *daemonConn) putDraft(ctx context.Context, id string, draft serverapi.Dr
 }
 
 func (c *daemonConn) patchSettings(ctx context.Context, id string, patch serverapi.SessionSettingsPatch) (*serverapi.SessionState, error) {
+	for _, model := range []*string{patch.Model, patch.SubagentModel} {
+		if model != nil {
+			if err := c.requireInferenceModel(ctx, *model); err != nil {
+				return nil, err
+			}
+		}
+	}
 	var out serverapi.SessionState
 	if err := c.call(ctx, http.MethodPatch, "/v1/sessions/"+url.PathEscape(id)+"/settings", patch, &out); err != nil {
 		return nil, err
@@ -598,6 +618,9 @@ func (c *daemonConn) subagentSendNow(ctx context.Context, id, subId string) erro
 }
 
 func (c *daemonConn) subagentCommand(ctx context.Context, id, subId, name, args string) (string, error) {
+	if err := c.requireInferenceCommand(ctx, name, args); err != nil {
+		return "", err
+	}
 	var out serverapi.CommandResponse
 	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/subagents/"+url.PathEscape(subId)+"/commands", serverapi.CommandRequest{Name: name, Args: args}, &out); err != nil {
 		return "", err

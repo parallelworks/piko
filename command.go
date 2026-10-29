@@ -26,6 +26,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/parallelworks/core/cmd/cli/build"
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcp"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
@@ -76,6 +77,11 @@ var Cmd = &cobra.Command{
 
 		If no model is specified, you'll be prompted to choose one.
 		Run 'pw ai models ls' to list the model IDs available to you.
+		Save inference server configurations locally with 'pw code inference-servers add'.
+		Configurations are saved for your user on this machine in
+		~/.config/pw/inference-servers.json (honoring XDG_CONFIG_HOME).
+		When attaching remotely, configure servers on the machine running the session.
+		Their models use inference-server/<name>/<model-id> and require no ACTIVATE login.
 
 		Sessions are hosted by a per-user background daemon this command starts
 		automatically; the terminal is a client of it, so exiting detaches and a
@@ -107,6 +113,9 @@ var Cmd = &cobra.Command{
 
 		# One-shot prompt
 		pw code -p "find all TODO comments" alice:openai/gpt-5.2
+
+		# Use an inference server whose configuration is saved on this machine
+		pw code -m inference-server/lab/Qwen/Qwen3-Coder
 
 		# JSON output for automation
 		pw code -p "list Go files" -o json alice:openai/gpt-5.2
@@ -144,12 +153,13 @@ var Cmd = &cobra.Command{
 
 func init() {
 	Cmd.AddCommand(mcp.Cmd)
+	Cmd.AddCommand(inference.Command())
 	Cmd.AddCommand(newClaudeHookCommand())
 	Cmd.AddCommand(newDaemonCmd())
 	Cmd.AddCommand(newAttachCmd())
 	Cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model ID, e.g. alice:openai/gpt-5.2 or org:openai/gpt-5.2 (run 'pw ai models ls' to list)")
 	Cmd.Flags().StringVar(&flagAccount, "account", "", "Local Claude Code account profile for a new session")
-	Cmd.Flags().StringVar(&flagBackend, "backend", "", "Session backend: native (default) or claude-code (uses a local Claude subscription login)")
+	Cmd.Flags().StringVar(&flagBackend, "backend", "", "Session backend: native (default; ACTIVATE or locally configured inference servers) or claude-code (uses a local Claude subscription login)")
 	Cmd.Flags().StringVar(&flagEffort, "effort", "", "Reasoning effort: default, none, minimal, low, medium, high, xhigh, or max (support varies by model)")
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
 	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Run one prompt non-interactively and exit; approvals are auto-denied, and the saved model and allocation apply when none is given")
@@ -451,7 +461,7 @@ func run(cmd *cobra.Command, args []string) error {
 	}
 
 	// Get authenticated SDK client.
-	sdkClient, err := auth.GetSDKClient(cmd.Context())
+	sdkClient, err := codePlatformClient(cmd.Context())
 	if err != nil {
 		return err
 	}
@@ -476,6 +486,11 @@ func run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	conn := newDaemonConn(dial).reportTerminal(false)
+	if resumeId == "" && !resumePicker {
+		if err := conn.requireInferenceModel(cmd.Context(), cmp.Or(flagModel, settings.Model)); err != nil {
+			return err
+		}
+	}
 
 	if resumeId == "latest" {
 		sessions, err := conn.listSessions(cmd.Context())
@@ -527,14 +542,14 @@ func run(cmd *cobra.Command, args []string) error {
 		defer stop()
 		// Checked against the saved defaults the daemon would fall back to, so
 		// the refusal is immediate and doesn't cost a session build.
-		if flagModel == "" && settings.Model == "" && (mainAgentDef == nil || mainAgentDef.Model == "") {
+		if spec.needsModelAtLaunch(settings) {
 			return errors.New("model is required for one-shot mode. Specify as positional arg or --model flag.")
 		}
 		effectiveModel := cmp.Or(flagModel, settings.Model)
 		if mainAgentDef != nil && mainAgentDef.Model != "" && flagModel == "" {
 			effectiveModel = mainAgentDef.Model
 		}
-		if chats.IsOrgModel(effectiveModel) && flagAllocation == "" && settings.Allocation == "" {
+		if spec.resumeId == "" && chats.IsOrgModel(effectiveModel) && flagAllocation == "" && settings.Allocation == "" {
 			return fmt.Errorf("an allocation is required for org provider models. Use --allocation to specify one. Run '%s code' without --prompt to browse available allocations interactively.", auth.ProgramName())
 		}
 		return runOneShot(ctx, conn, spec)
@@ -561,7 +576,7 @@ func RunAgentsInteractive(ctx context.Context) error {
 	promptWorkspaceSettingsTrust(ws)
 	agentTypes = withBuiltInAgentDefs(LoadAgentDefs(definitionWorkspace(ws)))
 	mainAgentDef = nil
-	sdkClient, err := auth.GetSDKClient(ctx)
+	sdkClient, err := codePlatformClient(ctx)
 	if err != nil {
 		return err
 	}

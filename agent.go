@@ -25,6 +25,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
@@ -2172,6 +2173,12 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 				}
 				// 401 means expired/invalid credentials; the SDK won't retry, so nudge /auth.
 				if ctx.Err() == nil && isUnauthorizedError(result.Err) {
+					if inference.IsModel(requestModel) {
+						name, _, _ := inference.ParseModel(requestModel)
+						message := fmt.Sprintf("Inference server %s rejected its credential. Update its locally saved configuration on the session host with `pw code inference-servers auth %s`, or update its configured environment variable or token file.", name, name)
+						emit.notice("\n" + message + "\n")
+						return "", errors.New(message)
+					}
 					emit.notice("\n⚠️ Authentication failed: your sign-in, token or API key is expired or invalid.\nRun `/auth` to sign in again without leaving this session.\n")
 					return "", fmt.Errorf("authentication expired or invalid (run /auth to sign in again): %w", result.Err)
 				}
@@ -3793,6 +3800,10 @@ func (a *Agent) ensureModelMetadata(ctx context.Context) {
 	if loaded {
 		return
 	}
+	if inference.IsModel(a.Model()) {
+		a.SetModelCatalog(nil)
+		return
+	}
 	resp, err := a.currentClient().ListAiChatModels(ctx)
 	if err != nil {
 		return
@@ -3826,6 +3837,9 @@ func (a *Agent) refreshUnknownContextWindow(ctx context.Context) {
 
 // SetModelCatalog records model capabilities and pricing returned by the platform.
 func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
+	if endpoints, err := inference.Models(); err == nil {
+		models = append(slices.Clone(models), endpoints...)
+	}
 	pricing := make(map[string]ModelPricing)
 	responsesModels := make(map[string]bool)
 	toolCallingModes := make(map[string]string)

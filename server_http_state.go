@@ -282,6 +282,11 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 // applySettings maps each present patch field onto exactly one agent setter.
 func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSettingsPatch, remote bool) error {
 	agent := ls.agent
+	if p.SubagentModel != nil {
+		if err := validateEndpointModel(*p.SubagentModel); err != nil {
+			return err
+		}
+	}
 	if p.ClaudeAccount != nil {
 		p.PersistClaudeAccount = !remote
 		if remote {
@@ -322,6 +327,9 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		agent.SetRemoteControl(*p.RemoteControl)
 	}
 	if p.Model != nil {
+		if err := validateEndpointModel(*p.Model); err != nil {
+			return err
+		}
 		if !strings.Contains(*p.Model, "/") {
 			return invalid(problems.ModelInvalid, "invalid model format %q; expected 'owner:provider/model-name'", *p.Model)
 		}

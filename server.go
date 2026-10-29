@@ -570,6 +570,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if !strings.Contains(model, "/") {
 		return nil, invalid(problems.ModelInvalid, "invalid model format %q; expected 'owner:provider/model-name'", model)
 	}
+	if err := validateEndpointModel(model); err != nil {
+		return nil, err
+	}
 	if isClaudeModel(model) {
 		if resumeSession == nil {
 			if _, err := claudecode.AccountConfig(req.ClaudeAccount, false); err != nil {

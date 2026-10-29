@@ -54,6 +54,7 @@ type modelPickerSurface struct {
 	sources                      int
 	notes                        []string
 	platformModels, claudeModels []parallelworks.ModelEntry
+	endpointModels               []parallelworks.ModelEntry
 	hintRows                     int
 	maxHeight                    int // from the last render, which keys measure against
 }
@@ -77,7 +78,7 @@ func (p *modelPickerSurface) loading() bool { return p.fetch.loading() }
 // refresh fetches the list again, and is how a picker opened without the catalog loads.
 func (p *modelPickerSurface) refresh() tea.Cmd {
 	if p.unified() {
-		return p.fetchCombined()
+		return p.fetchCombined(true)
 	}
 	if hasSessionLocalModels(p.svc) {
 		return p.fetchLocal(true)
@@ -88,7 +89,7 @@ func (p *modelPickerSurface) refresh() tea.Cmd {
 // start opens on the catalog when it has a list, and fetches one when not.
 func (p *modelPickerSurface) start(c *modelCatalog) tea.Cmd {
 	if p.unified() {
-		return p.fetchCombined()
+		return p.fetchCombined(false)
 	}
 	if hasSessionLocalModels(p.svc) {
 		return p.fetchLocal(false)

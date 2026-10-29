@@ -121,6 +121,7 @@ func (r *ClientRunner) LocalModels(ctx context.Context, refresh bool) ([]paralle
 }
 
 func (s *appServer) registerModelRoutes(api huma.API) {
+	s.registerInferenceRoutes(api)
 	type input struct {
 		Id         string `path:"id"`
 		Refresh    bool   `query:"refresh"`

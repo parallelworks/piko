@@ -161,6 +161,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		policy := loadRemotePolicy()
 		return &statusOutput{Body: serverapi.Status{
 			ClaudeAccounts:          true,
+			InferenceServers:        true,
 			ProtocolVersion:         serverapi.ProtocolVersion,
 			Version:                 s.version,
 			Pid:                     os.Getpid(),

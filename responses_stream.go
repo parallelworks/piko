@@ -289,7 +289,13 @@ func startResponsesStream(ctx context.Context, client *parallelworks.Client, mod
 	go func() {
 		defer close(ch)
 
-		req := buildResponsesRequest(model, messages, tools, effort, summary)
+		target, err := resolveInferenceTarget(client, model, allocation)
+		if err != nil {
+			ch <- streamEvent{Err: err}
+			return
+		}
+
+		req := buildResponsesRequest(target.model, messages, tools, effort, summary)
 		jsonBody, err := marshalResponsesRequest(req)
 		if err != nil {
 			ch <- streamEvent{Err: fmt.Errorf("marshal request: %w", err)}
@@ -304,9 +310,9 @@ func startResponsesStream(ctx context.Context, client *parallelworks.Client, mod
 			Int("bodySize", len(jsonBody)).
 			Msg("pw code: sending responses request")
 
-		headers := aiRequestHeaders(allocation)
+		headers := target.headers
 
-		resp, err := client.Stream(ctx, "POST", "/api/openai/v1/responses", bytes.NewReader(jsonBody), headers, opts...)
+		resp, err := target.client.Stream(ctx, "POST", target.prefix+"/responses", bytes.NewReader(jsonBody), headers, opts...)
 		if err != nil {
 			log.Debug().Err(err).Msg("pw code: responses stream request failed")
 			ch <- streamEvent{Err: markTransportError(err)}
