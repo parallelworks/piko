@@ -296,6 +296,9 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, mapSessionErr(err)
 		}
 		name := canonicalSlashName(strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/"))
+		if remote && name == "claude-code" {
+			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
+		}
 		switch name {
 		case "clear", "compact", "goal", "plan":
 			return nil, problems.CommandUnavailable.Newf("/%s has its own route; POST /v1/sessions/{id}/%s", name, name)
@@ -717,6 +720,9 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 			return nil, problem.Status(http.StatusNotFound, "no such subagent")
 		}
 		name := canonicalSlashName(strings.TrimPrefix(strings.TrimSpace(input.Body.Name), "/"))
+		if input.RemoteUser != "" && name == "claude-code" {
+			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
+		}
 		switch name {
 		case "clear", "compact", "goal", "plan", "fork":
 			return nil, problems.CommandUnavailable.Newf("/%s is not available on a subagent", name)

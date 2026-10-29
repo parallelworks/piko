@@ -192,7 +192,7 @@ func (p *tabbedPanel) strip(width int) []string {
 		used += gap + w
 	}
 	hint := keyHint(keyLabel(panelKeys.next)+"/"+keyLabel(panelKeys.prev), "switch")
-	if pad := width - used - lipgloss.Width(hint); pad > 0 {
+	if pad := width - used - lipgloss.Width(hint); len(p.tabs) > 1 && pad > 0 {
 		rows[len(rows)-1] += strings.Repeat(" ", pad) + hint
 	}
 	p.stripRows = len(rows)

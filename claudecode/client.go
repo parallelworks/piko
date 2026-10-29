@@ -41,21 +41,23 @@ type ToolRequest struct {
 }
 
 type Config struct {
-	Binary       string
-	Env          []string
-	Workspace    string
-	Model        string
-	Effort       string
-	SessionID    string
-	Resume       bool
-	Instructions string
-	SystemPrompt string
-	Tools        []string
-	MaxTurns     int
-	MCPTools     []Tool
-	HookCommand  string
-	AddDirs      []string
-	Authorize    func(context.Context, ToolRequest) (Decision, error)
+	Binary         string
+	Env            []string
+	Workspace      string
+	Model          string
+	Effort         string
+	SessionID      string
+	TranscriptPath string
+	SessionStarted func(string, string)
+	Resume         bool
+	Instructions   string
+	SystemPrompt   string
+	Tools          []string
+	MaxTurns       int
+	MCPTools       []Tool
+	HookCommand    string
+	AddDirs        []string
+	Authorize      func(context.Context, ToolRequest) (Decision, error)
 }
 
 type diagnosticBuffer struct{ buffer bytes.Buffer }
@@ -148,33 +150,53 @@ func startCommand(cmd *exec.Cmd) (*os.File, <-chan error, error) {
 	return stdout, waited, nil
 }
 
-func CheckSubscription(ctx context.Context, cfg Config) error {
+type AuthStatus struct {
+	LoggedIn         bool   `json:"loggedIn"`
+	AuthMethod       string `json:"authMethod"`
+	Email            string `json:"email"`
+	SubscriptionType string `json:"subscriptionType"`
+}
+
+var ErrSignInRequired = errors.New("Claude Code is not signed in; open /claude-code and press l to sign in")
+
+func SubscriptionStatus(ctx context.Context, cfg Config) (AuthStatus, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	if cfg.Binary == "" {
+		cfg.Binary = "claude"
+	}
 	cmd := exec.CommandContext(ctx, cfg.Binary, "auth", "status")
 	cmd.Dir, cmd.Env = cfg.Workspace, environment(cfg)
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return errors.New("Claude Code is required; install it on the session host and make 'claude' available on the daemon's PATH")
+	status := AuthStatus{}
+	runErr := cmd.Run()
+	if runErr != nil {
+		if errors.Is(runErr, exec.ErrNotFound) {
+			return status, errors.New("Claude Code is required; install it on the session host and make 'claude' available on the daemon's PATH")
 		}
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return status, ctx.Err()
 		}
-		return fmt.Errorf("Claude Code is not signed in; run 'claude auth login' on this machine: %w", err)
-	}
-	var status struct {
-		LoggedIn   bool   `json:"loggedIn"`
-		AuthMethod string `json:"authMethod"`
 	}
 	if err := json.Unmarshal(out.Bytes(), &status); err != nil {
-		return fmt.Errorf("read Claude Code authentication status: %w", err)
+		return status, fmt.Errorf("read Claude Code authentication status: %w", errors.Join(runErr, err))
 	}
-	if !status.LoggedIn || (status.AuthMethod != "claude.ai" && status.AuthMethod != "oauth_token") {
-		return fmt.Errorf("Claude subscription authentication is required (active method: %s); run 'claude auth login' and remove overriding API keys or provider settings", status.AuthMethod)
+	if !status.LoggedIn {
+		return status, ErrSignInRequired
 	}
-	return nil
+	if runErr != nil {
+		return status, fmt.Errorf("read Claude Code authentication status: %w", runErr)
+	}
+	if status.AuthMethod != "claude.ai" && status.AuthMethod != "oauth_token" {
+		return status, fmt.Errorf("Claude subscription authentication is required (active method: %s); sign in with /claude-code and remove overriding API keys or provider settings", status.AuthMethod)
+	}
+	return status, nil
+}
+
+func CheckSubscription(ctx context.Context, cfg Config) error {
+	_, err := SubscriptionStatus(ctx, cfg)
+	return err
 }
 
 func Run(ctx context.Context, cfg Config, prompt string, emit func(Event) error) error {
@@ -191,7 +213,17 @@ func Run(ctx context.Context, cfg Config, prompt string, emit func(Event) error)
 }
 
 func runCLI(ctx context.Context, cfg Config, prompt string, emit func(Event) error) error {
-	host, err := newPermissionHost(ctx, cfg.Authorize, cfg.MCPTools...)
+	if cfg.Resume && cfg.TranscriptPath != "" {
+		info, err := os.Stat(cfg.TranscriptPath)
+		if err != nil {
+			return fmt.Errorf("Claude conversation transcript is unavailable: %w", err)
+		}
+		if !filepath.IsAbs(cfg.TranscriptPath) || !info.Mode().IsRegular() {
+			return errors.New("Claude conversation transcript must be an absolute path to a regular file")
+		}
+	}
+
+	host, err := newSessionPermissionHost(ctx, cfg.Authorize, cfg.SessionStarted, cfg.MCPTools...)
 	if err != nil {
 		return err
 	}
@@ -240,7 +272,11 @@ func runCLI(ctx context.Context, cfg Config, prompt string, emit func(Event) err
 		args = append(args, "--max-turns", strconv.Itoa(cfg.MaxTurns))
 	}
 	if cfg.Resume {
-		args = append(args, "--resume", cfg.SessionID)
+		resume := cfg.SessionID
+		if cfg.TranscriptPath != "" {
+			resume = cfg.TranscriptPath
+		}
+		args = append(args, "--resume", resume)
 	} else {
 		args = append(args, "--session-id", cfg.SessionID)
 	}

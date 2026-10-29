@@ -120,6 +120,12 @@ func (m FSModel) footerView() (string, int) {
 	}
 	if m.paletteActive() {
 		b.WriteString(renderPaletteList(m.composer.filteredCommands(), &m.composer.palettePicker, m.width))
+	} else if _, account := claudeAccountQuery(m.composer.value()); account && m.composer.value() != m.composer.paletteDismissedFor && m.composer.claudeCompletion.loading {
+		b.WriteString(dimStyle.Render("Loading Claude accounts…") + "\n")
+	} else if account && m.composer.value() != m.composer.paletteDismissedFor && m.composer.claudeCompletion.err != nil {
+		b.WriteString(dimStyle.Render(wrapPanelText(sanitizePanelText(m.composer.claudeCompletion.err.Error()), m.width, 0)) + "\n")
+	} else if name, completed := completedClaudeAccount(m.composer.value()); completed {
+		b.WriteString(dimStyle.Render(wrapPanelText(m.composer.claudeUsage.summary(name), m.width, 0)) + "\n")
 	} else if m.atPickerActive() {
 		b.WriteString(renderAtPickerList(m.composer.mentionMatches, m.composer.fileMatches, &m.composer.atPicker, m.width))
 	} else if m.emojiPickerActive() {

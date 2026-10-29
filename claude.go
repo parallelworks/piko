@@ -16,6 +16,7 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/internal/paths"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 	"github.com/spf13/cobra"
 )
@@ -74,7 +75,7 @@ func claudeUnsupported(feature string) error {
 
 func claudeCommandSupported(name string) bool {
 	switch name {
-	case "help", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "resume", "rename", "rc", "remote-control", "auth", "quit", "exit":
+	case "claude-code", "help", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "resume", "rename", "rc", "remote-control", "auth", "quit", "exit":
 		return true
 	}
 	return false
@@ -154,6 +155,9 @@ func (a *Agent) claudePermission(ctx context.Context, request claudecode.ToolReq
 	}
 	deny := func(message string) (claudecode.Decision, error) {
 		return claudecode.Decision{Behavior: "deny", Message: message}, nil
+	}
+	if a.ToolsEffectivelyDisabled() {
+		return deny("Tools are disabled in this session")
 	}
 	name := claudeToolName(request.Name)
 	registry := a.currentTools()
@@ -329,6 +333,9 @@ func (a *Agent) claudeConfig(ctx context.Context) claudecode.Config {
 	if a.fixedSystemPrompt == "" {
 		cfg.Instructions = a.projectInstructions(ctx, a.workspace) + "\n\n" + a.claudeModeInstructions()
 	}
+	if a.ToolsEffectivelyDisabled() {
+		return cfg
+	}
 	registry := a.currentTools()
 	for _, native := range []string{"Read", "Write", "Edit", "Glob", "Grep", "Bash", "AskUserQuestion"} {
 		if registry.tool(claudeToolName(native)) != nil {
@@ -348,6 +355,9 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	a.promptDropped = true
 	a.iterations = 0
 	a.reviewDenials.reset()
+	if a.notebook != nil {
+		return "", claudeUnsupported("notebooks")
+	}
 	if len(images) > 0 {
 		return "", errors.New("image attachments are not supported in Claude subscription sessions yet")
 	}
@@ -361,8 +371,18 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	if err != nil {
 		return "", err
 	}
+	messages := a.snapshotMessages()
+	mirrored := messages
+	appendMessage := func(message parallelworks.ChatMessage) {
+		mirrored = append(mirrored, message)
+		a.appendMessage(message)
+	}
+	digest := claudeHistoryDigest(messages)
 	a.headerMu.Lock()
 	resume := a.session != nil && a.session.ClaudeSessionID != ""
+	if resume && a.session.ClaudeHistoryDigest != "" && a.session.ClaudeHistoryDigest != digest {
+		resume = false
+	}
 	claudeID := ""
 	if resume {
 		claudeID = a.session.ClaudeSessionID
@@ -388,6 +408,48 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	kept := false
 	a.namePlanFile(ctx, displayText(prompt, pastes))
 	cfg := a.claudeConfig(ctx)
+	accountCfg, accountErr := claudecode.AccountConfig(a.ClaudeAccount(), false)
+	if accountErr != nil {
+		return "", accountErr
+	}
+	cfg.Env = accountCfg.Env
+	a.headerMu.Lock()
+	transcript := a.sessionHeaderLocked().ClaudeTranscriptPath
+	a.headerMu.Unlock()
+	if !resume {
+		transcript = ""
+	}
+	if resume && transcript == "" {
+		var transcriptErr error
+		transcript, transcriptErr = claudecode.FindTranscript(accountCfg, claudeID)
+		if transcriptErr != nil {
+			return "", transcriptErr
+		}
+	}
+	if !resume {
+		history, err := claudeHistory(messages)
+		if err != nil {
+			return "", err
+		}
+		if len(history) > 0 {
+			transcript, err = paths.CachePath("code-claude", a.SessionId(), claudeID+".jsonl")
+			if err != nil {
+				return "", err
+			}
+			cfg.SessionID = claudeID
+			if err := claudecode.WriteHistory(transcript, cfg, history); err != nil {
+				return "", err
+			}
+			resume = true
+		}
+	}
+	cfg.TranscriptPath = transcript
+	var transcriptMu sync.Mutex
+	cfg.SessionStarted = func(_ string, path string) {
+		transcriptMu.Lock()
+		defer transcriptMu.Unlock()
+		transcript = claudecode.TranscriptPath(cfg, path)
+	}
 	cfg.SessionID, cfg.Resume = claudeID, resume
 	cfg.HookCommand = "'" + strings.ReplaceAll(executable, "'", "'\\''") + "' code claude-hook"
 	cfg.Authorize = func(ctx context.Context, request claudecode.ToolRequest) (claudecode.Decision, error) {
@@ -420,6 +482,10 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			}
 			a.headerMu.Lock()
 			a.sessionHeaderLocked().ClaudeSessionID = claudeID
+			a.session.ClaudeHistoryDigest = digest
+			transcriptMu.Lock()
+			a.session.ClaudeTranscriptPath = transcript
+			transcriptMu.Unlock()
 			a.headerMu.Unlock()
 			if err := a.saveHeader(); err != nil {
 				return err
@@ -427,7 +493,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			if !kept {
 				kept = true
 				a.promptDropped = false
-				a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: prompt})
+				appendMessage(parallelworks.ChatMessage{Role: "user", Content: prompt})
 				a.recordProjectInstructions()
 				emit.promptRead()
 			}
@@ -466,7 +532,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			}
 			partial = false
 			if text.Len() > 0 || len(calls) > 0 {
-				a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: text.String(), ToolCalls: calls})
+				appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: text.String(), ToolCalls: calls})
 			}
 		case "user":
 			for _, block := range event.Message.Content {
@@ -478,7 +544,11 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 				name := toolNames[block.ToolUseID]
 				mu.Unlock()
 				emit.toolEnd(name, "", result, block.IsError)
-				a.appendMessage(parallelworks.ChatMessage{Role: "tool", Content: result, ToolCallID: new(block.ToolUseID)})
+				message := parallelworks.ChatMessage{Role: "tool", Content: claudeResultContent(block.Content), ToolCallID: new(block.ToolUseID)}
+				if block.IsError {
+					setMessageProperty(&message, "claude_tool_error", true)
+				}
+				appendMessage(message)
 			}
 		case "result":
 			input := event.Usage.Input + event.Usage.CacheRead + event.Usage.CacheCreate
@@ -488,11 +558,23 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 			if output.Len() == 0 && event.Result != "" && !event.IsError {
 				output.WriteString(event.Result)
 				emit.chunk(event.Result)
-				a.appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: event.Result})
+				appendMessage(parallelworks.ChatMessage{Role: "assistant", Content: event.Result})
 			}
 		}
 		return nil
 	})
+	if kept {
+		digest = claudeHistoryDigest(mirrored)
+		a.headerMu.Lock()
+		if err != nil {
+			// An interrupted process may have written native messages PW never received.
+			a.session.ClaudeSessionID = ""
+			a.session.ClaudeTranscriptPath = ""
+		}
+		a.session.ClaudeHistoryDigest = digest
+		a.headerMu.Unlock()
+		err = errors.Join(err, a.saveHeader())
+	}
 	return output.String(), err
 }
 

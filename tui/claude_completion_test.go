@@ -1,0 +1,136 @@
+package tui
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+)
+
+func landAccountNameCommands(t *testing.T, m FSModel, cmd tea.Cmd) FSModel {
+	t.Helper()
+	return landAccountCommands(t, m, cmd)
+}
+
+func accountCompletionModel(t *testing.T, width int) (FSModel, *accountTestAgent) {
+	t.Helper()
+	agent := accountFixture()
+	agent.accounts[1].Name = "giraffesyo@pw"
+	agent.paletteCommands = []SlashCommandInfo{{Name: "claude-code", Usage: "/claude-code [login <name>|use <name>]"}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: agent.PaletteCommands(), Banner: "pw code"}), width, 24)
+	m.claudeUsageCache().location = time.UTC
+	m.composer.textarea.SetValue("/claude-code us")
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
+	return landAccountNameCommands(t, next.(FSModel), cmd), agent
+}
+
+func TestClaudeAccountCompletionUsesPaletteAndTab(t *testing.T) {
+	m, agent := accountCompletionModel(t, 80)
+	if !m.paletteActive() || agent.nameRequests != 1 || m.host.owner() != nil {
+		t.Fatal("typing use did not show the account suggestions")
+	}
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "giraffesyo@pw") || !strings.Contains(text, "default") {
+		t.Fatalf("missing account choices:\n%s", text)
+	}
+	for _, r := range " gi" {
+		m = fsKey(t, m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	if choices := m.composer.filteredCommands(); len(choices) != 1 || choices[0].Usage != "giraffesyo@pw" || agent.nameRequests != 1 {
+		t.Fatal("filtering refetched or lost the account names")
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if m.composer.value() != "/claude-code use giraffesyo@pw " {
+		t.Fatalf("tab produced %q", m.composer.value())
+	}
+	text := ansi.Strip(m.View().Content)
+	if strings.Contains(text, "[login <name>|use <name>]") || !strings.Contains(text, "Fri Oct 30") || !strings.Contains(text, "week 20% used") {
+		t.Fatalf("completed account hint lost usage/reset data or showed generic syntax:\n%s", text)
+	}
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	if agent.account != "giraffesyo@pw" || len(agent.selections) != 1 {
+		t.Fatal("the completed command did not select the account")
+	}
+	requireSurface[*claudeAccountsSurface](t, m)
+}
+
+func TestClaudeAccountCompletionEnterAndBareUse(t *testing.T) {
+	for _, navigate := range []bool{false, true} {
+		m, agent := accountCompletionModel(t, 80)
+		if navigate {
+			m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+		}
+		next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = landAccountCommands(t, next.(FSModel), cmd)
+		panel := requireSurface[*claudeAccountsSurface](t, m)
+		if navigate {
+			if agent.account != "giraffesyo@pw" || len(agent.selections) != 1 {
+				t.Fatal("enter did not select the highlighted account")
+			}
+		} else if len(agent.selections) != 0 || panel.tabs[0].(*claudeAccountsTab).note != "" {
+			t.Fatal("bare use selected an account or showed a usage error")
+		}
+	}
+}
+
+func TestClaudeAccountCompletionCancelsAndIgnoresStaleReplies(t *testing.T) {
+	agent := accountFixture()
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+	m.claudeUsageCache().location = time.UTC
+	m.composer.textarea.SetValue("/claude-code us")
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
+	m = next.(FSModel)
+	m.composer.textarea.SetValue("other text")
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = landAccountNameCommands(t, next.(FSModel), cmd)
+	if m.paletteActive() || len(m.composer.claudeCompletion.names) != 0 || m.composer.value() != "other text" {
+		t.Fatal("stale account discovery replaced the current input")
+	}
+}
+
+func TestClaudeAccountCompletionErrorCanBeDismissed(t *testing.T) {
+	for _, width := range []int{80, 40} {
+		agent := accountFixture()
+		agent.nameError = errors.New("restart the pw code daemon to load account suggestions")
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), width, 24)
+		m.claudeUsageCache().location = time.UTC
+		m.composer.textarea.SetValue("/claude-code us")
+		next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
+		m = landAccountNameCommands(t, next.(FSModel), cmd)
+		if text := strings.Join(strings.Fields(ansi.Strip(m.View().Content)), " "); !strings.Contains(text, "restart the pw code daemon") || strings.Contains(text, "Open /claude-code") {
+			t.Fatalf("the daemon restart instruction was hidden:\n%s", text)
+		}
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+		if strings.Contains(strings.Join(strings.Fields(ansi.Strip(m.View().Content)), " "), "restart the pw code daemon") || m.composer.value() != "/claude-code use" {
+			t.Fatal("escape did not dismiss the account suggestions and preserve the draft")
+		}
+	}
+}
+
+func TestClaudeAccountPrefetchKeepsSlashCommandSelection(t *testing.T) {
+	agent := accountFixture()
+	agent.paletteCommands = []SlashCommandInfo{{Name: "claude-code"}, {Name: "clarify"}}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: agent.PaletteCommands()}), 80, 24)
+	m.composer.textarea.SetValue("/cl")
+	next, pending := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyDown})
+	selected := m.composer.filteredCommands()[m.composer.palettePicker.cursor].Name
+	cursor := m.composer.palettePicker.cursor
+	m = landAccountCommands(t, m, pending)
+	choices := m.composer.filteredCommands()
+	if len(choices) != 2 || m.composer.palettePicker.cursor != cursor || choices[m.composer.palettePicker.cursor].Name != selected {
+		t.Fatal("account prefetch moved the slash command selection")
+	}
+}
+
+func TestGoldenClaudeAccountCompletion(t *testing.T) {
+	m, _ := accountCompletionModel(t, 80)
+	snapshot(t, m)
+}
+func TestGoldenClaudeAccountCompletionNarrow(t *testing.T) {
+	m, _ := accountCompletionModel(t, 40)
+	snapshot(t, m)
+}

@@ -29,6 +29,10 @@ type permissionHost struct {
 }
 
 func newPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), tools ...Tool) (*permissionHost, error) {
+	return newSessionPermissionHost(ctx, authorize, nil, tools...)
+}
+
+func newSessionPermissionHost(ctx context.Context, authorize func(context.Context, ToolRequest) (Decision, error), started func(string, string), tools ...Tool) (*permissionHost, error) {
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -43,10 +47,12 @@ func newPermissionHost(ctx context.Context, authorize func(context.Context, Tool
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /hook", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
-			Event string          `json:"hook_event_name"`
-			Name  string          `json:"tool_name"`
-			Input json.RawMessage `json:"tool_input"`
-			ID    string          `json:"tool_use_id"`
+			Event          string          `json:"hook_event_name"`
+			Name           string          `json:"tool_name"`
+			Input          json.RawMessage `json:"tool_input"`
+			ID             string          `json:"tool_use_id"`
+			SessionID      string          `json:"session_id"`
+			TranscriptPath string          `json:"transcript_path"`
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&input); err != nil {
 			http.Error(w, "invalid hook input", http.StatusBadRequest)
@@ -54,6 +60,9 @@ func newPermissionHost(ctx context.Context, authorize func(context.Context, Tool
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if input.Event == "SessionStart" {
+			if started != nil {
+				started(input.SessionID, input.TranscriptPath)
+			}
 			h.ready.Store(true)
 			_ = json.NewEncoder(w).Encode(map[string]any{})
 			return

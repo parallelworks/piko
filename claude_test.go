@@ -1,6 +1,7 @@
 package code
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -99,7 +100,7 @@ func TestClaudeCapabilityGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, patch := range []serverapi.SessionSettingsPatch{{Model: new("owner:provider/model")}, {Allocation: new("budget")}, {SubagentDepth: new(2)}} {
+	for _, patch := range []serverapi.SessionSettingsPatch{{Allocation: new("budget")}, {SubagentDepth: new(2)}} {
 		if err := ls.applySettings(t.Context(), patch, false); err == nil {
 			t.Fatalf("accepted incompatible settings: %+v", patch)
 		}
@@ -113,8 +114,8 @@ func TestClaudeCapabilityGuards(t *testing.T) {
 	if _, err := forkSavedSession(ls.id, ""); err == nil {
 		t.Fatal("copied a Claude session without its native history")
 	}
-	if _, err := ls.agent.HandleSlashCommand(t.Context(), "model", "owner:provider/model"); err == nil {
-		t.Fatal("changed backend through slash command")
+	if _, err := ls.agent.HandleSlashCommand(t.Context(), "model", "owner:provider/model"); err != nil {
+		t.Fatal(err)
 	}
 	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new("claude-code/sonnet")}, false); err != nil {
 		t.Fatal(err)
@@ -133,7 +134,19 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		args = args[1:]
 	}
 	args = args[1:]
+	if path := os.Getenv("PW_CLAUDE_PROFILE_LOG"); path != "" {
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			os.Exit(9)
+		}
+		_ = json.NewEncoder(f).Encode(map[string]any{"profile": os.Getenv("CLAUDE_CONFIG_DIR"), "args": args})
+		_ = f.Close()
+	}
 	if args[0] == "auth" {
+		if os.Getenv("PW_CLAUDE_AUTH_SIGNED_OUT") == "1" {
+			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
+			os.Exit(1)
+		}
 		fmt.Println(`{"loggedIn":true,"authMethod":"claude.ai"}`)
 		os.Exit(0)
 	}
@@ -181,16 +194,45 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 		}
 		os.Exit(0)
 	}
-	if err := claudecode.ForwardHook(t.Context(), strings.NewReader(`{"hook_event_name":"SessionStart"}`), io.Discard); err != nil {
-		os.Exit(2)
-	}
+
 	id := flag("--session-id")
 	resumed := false
+	transcript := ""
 	if id == "" {
 		id = flag("--resume")
 		resumed = true
+		if filepath.IsAbs(id) {
+			transcript = id
+			id = strings.TrimSuffix(filepath.Base(id), ".jsonl")
+		}
 	}
+	if transcript == "" {
+		root := os.Getenv("CLAUDE_CONFIG_DIR")
+		if root == "" {
+			home, _ := os.UserHomeDir()
+			root = filepath.Join(home, ".claude")
+		}
+		transcript = filepath.Join(root, "projects", "test", id+".jsonl")
+	}
+	if os.MkdirAll(filepath.Dir(transcript), 0700) != nil {
+		os.Exit(7)
+	}
+	file, err := os.OpenFile(transcript, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		os.Exit(7)
+	}
+	_, _ = file.WriteString("fixture\n")
+	_ = file.Close()
+	hook, _ := json.Marshal(map[string]any{"hook_event_name": "SessionStart", "session_id": id, "transcript_path": transcript})
+	if err := claudecode.ForwardHook(t.Context(), bytes.NewReader(hook), io.Discard); err != nil {
+		os.Exit(2)
+	}
+
 	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q}\n", id)
+	if os.Getenv("PW_CLAUDE_TOOL_HISTORY_TEST") == "1" {
+		fmt.Println(`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"claude_call","name":"Read","input":{"file_path":"historical.txt"}}]}}`)
+		fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"claude_call","content":"claude-tool-result-marker"}]}}`)
+	}
 	text := "first"
 	if resumed {
 		text = "resumed"

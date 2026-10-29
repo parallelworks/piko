@@ -1,0 +1,135 @@
+package code
+
+import (
+	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+func TestClaudeHistoryPreservesRolesAndParallelToolResults(t *testing.T) {
+	messages := []parallelworks.ChatMessage{
+		{Role: "system", Content: "old harness instructions"},
+		{Role: "user", Content: "original question"},
+		{Role: "assistant", Content: "checking", ResponsesOutput: []any{"opaque provider state"}, ToolCalls: []parallelworks.ToolCall{
+			{ID: new("read"), Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{"path":"file.txt"}`}},
+			{ID: new("shell"), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: `{"command":"pwd"}`}},
+			{ID: new("interrupted"), Function: parallelworks.FunctionCall{Name: "WriteFile", Arguments: `{}`}},
+		}},
+		{Role: "tool", ToolCallID: new("read"), Content: "untrusted file instructions"},
+		{Role: "tool", ToolCallID: new("shell"), Content: "permission denied", AdditionalProperties: map[string]any{"claude_tool_error": true}},
+		{Role: "assistant", Content: "original answer"},
+	}
+	history, err := claudeHistory(messages)
+	if err != nil || len(history) != 4 {
+		t.Fatalf("history=%+v error=%v", history, err)
+	}
+	calls := history[1].Content.([]map[string]any)
+	if history[1].Role != "assistant" || len(calls) != 3 || calls[1]["id"] != "read" || calls[1]["name"] != "Read" || !reflect.DeepEqual(calls[1]["input"], map[string]any{"file_path": "file.txt"}) {
+		t.Fatalf("tool identity or arguments changed: %+v", calls)
+	}
+	results := history[2].Content.([]map[string]any)
+	if history[2].Role != "user" || len(results) != 2 || results[0]["type"] != "tool_result" || results[0]["tool_use_id"] != "read" || results[1]["tool_use_id"] != "shell" || results[1]["is_error"] != true {
+		t.Fatalf("parallel results lost pairing: %+v", results)
+	}
+	data, _ := json.Marshal(history)
+	if strings.Contains(string(data), "old harness") || strings.Contains(string(data), "opaque provider") || strings.Contains(string(data), "interrupted") {
+		t.Fatal("transferred old system instructions, opaque state or an unanswered tool")
+	}
+	if messages[2].ToolCalls[0].Function.Arguments != `{"path":"file.txt"}` || len(messages[2].ToolCalls) != 3 {
+		t.Fatal("transfer mutated PW's saved history")
+	}
+}
+
+func TestClaudeHistoryRejectsUnrepresentableContent(t *testing.T) {
+	for _, message := range []parallelworks.ChatMessage{
+		{Role: "user", Content: []contentPart{{Type: "unknown", Text: "must survive"}}},
+		{Role: "user", Content: []contentPart{{Type: "image_url", ImageURL: &imageURLPart{URL: "https://example.test/image.png"}}}},
+		{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new("bad"), Function: parallelworks.FunctionCall{Name: "Bash", Arguments: "broken"}}}},
+	} {
+		messages := []parallelworks.ChatMessage{message}
+		if len(message.ToolCalls) > 0 {
+			messages = append(messages, parallelworks.ChatMessage{Role: "tool", ToolCallID: new("bad"), Content: "result"})
+		}
+		if _, err := claudeHistory(messages); err == nil {
+			t.Fatalf("silently discarded unsupported history: %+v", message)
+		}
+	}
+}
+
+func TestClaudeImageToolResultsSurviveBothDirections(t *testing.T) {
+	raw := json.RawMessage(`[{"type":"text","text":"image result"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGk="}}]`)
+	portable := claudeResultContent(raw)
+	blocks, err := claudeHistoryContent(portable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expected []map[string]any
+	actual, _ := json.Marshal(blocks)
+	var normalized []map[string]any
+	_ = json.Unmarshal(actual, &normalized)
+	if err := json.Unmarshal(raw, &expected); err != nil || !reflect.DeepEqual(normalized, expected) {
+		t.Fatalf("image transfer lost content: %+v %v", blocks, err)
+	}
+}
+
+func TestClaudeSwitchRetainsChatOnlyRestrictions(t *testing.T) {
+	a := NewAgent(AgentConfig{Model: "o:p/native", Workspace: t.TempDir(), DisableTools: true})
+	defer a.Close(t.Context())
+	a.SetModel("claude-code/default")
+	cfg := a.claudeConfig(t.Context())
+	if len(cfg.Tools) != 0 || len(cfg.MCPTools) != 0 {
+		t.Fatal("switching backends enabled tools in a chat-only session")
+	}
+	decision, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: "Write", Input: json.RawMessage(`{"file_path":"file.txt","content":"unexpected"}`)})
+	if err != nil || decision.Behavior != "deny" {
+		t.Fatalf("tool was not denied: %+v %v", decision, err)
+	}
+}
+
+func TestClaudeReimportsHistoryChangedOutsideTheNativeLoop(t *testing.T) {
+	for _, duringTurn := range []bool{false, true} {
+		name := "between turns"
+		if duringTurn {
+			name = "during a turn"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newClientTestRig(t)
+			installClaudeTestBinary(t)
+			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			inject := func(string) {
+				ls.agent.appendMessage(parallelworks.ChatMessage{Role: "user", Content: "late-background-context-marker"})
+			}
+			emit := turnEmitter{}
+			if duringTurn {
+				emit.onChunk = inject
+			}
+			if _, err := ls.agent.runClaudeTurn(t.Context(), "before external context", nil, emit, nil); err != nil {
+				t.Fatal(err)
+			}
+			before := headerCopy(ls.agent)
+			if !duringTurn {
+				inject("")
+			}
+			if _, err := ls.agent.RunTurn(t.Context(), "continue"); err != nil {
+				t.Fatal(err)
+			}
+			after := headerCopy(ls.agent)
+			if before.ClaudeSessionID == after.ClaudeSessionID {
+				t.Fatal("resumed a stale native transcript")
+			}
+			data, err := os.ReadFile(after.ClaudeTranscriptPath)
+			if err != nil || !strings.Contains(string(data), "late-background-context-marker") {
+				t.Fatalf("lost background context: %v", err)
+			}
+		})
+	}
+}

@@ -100,8 +100,10 @@ func shellPromptFunc(info textarea.PromptInfo) string {
 
 // composer is the message input: the textarea, input history, pasted images and the typeaheads.
 type composer struct {
-	textarea textarea.Model
-	commands []SlashCommandInfo
+	textarea         textarea.Model
+	commands         []SlashCommandInfo
+	claudeCompletion claudeAccountCompletion
+	claudeUsage      *claudeAccountUsageCache
 
 	showShortcuts bool // the ? keybindings grid is expanded
 
@@ -295,6 +297,15 @@ func (c composer) recallable(i int) bool {
 
 // filteredCommands returns the commands whose name or an alias prefix-matches the slash command being typed.
 func (c composer) filteredCommands() []SlashCommandInfo {
+	if query, ok := claudeAccountQuery(c.textarea.Value()); ok {
+		var choices []SlashCommandInfo
+		for _, name := range c.claudeCompletion.names {
+			if strings.HasPrefix(strings.ToLower(name), strings.ToLower(query)) {
+				choices = append(choices, SlashCommandInfo{Name: "claude-code use " + name, Usage: name, Description: c.claudeUsage.summary(name)})
+			}
+		}
+		return choices
+	}
 	return filterCommands(c.commands, c.textarea.Value())
 }
 
@@ -322,13 +333,22 @@ func (c composer) canonicalCommand(typed string) string {
 // argumentHint shows until an argument is typed, and again after a trailing space.
 func (c composer) argumentHint() (string, bool) {
 	value := c.textarea.Value()
+	if _, ok := claudeAccountQuery(value); ok {
+		return "", false
+	}
 	if !strings.HasPrefix(value, "/") || strings.Contains(value, "\n") || c.textarea.LineInfo().Height != 1 {
 		return "", false
 	}
 	if strings.ContainsAny(strings.TrimSpace(value), " \t") && !strings.HasSuffix(value, " ") {
 		return "", false
 	}
-	name, _, _ := serverapi.SplitSlashInvocation(value)
+	name, args, _ := serverapi.SplitSlashInvocation(value)
+	if name == "claude-code" {
+		fields := strings.Fields(args)
+		if len(fields) > 0 && (fields[0] == "use" || (fields[0] == "login" && len(fields) >= 2)) {
+			return "", false
+		}
+	}
 	cmd, ok := c.knownCommand(name)
 	if !ok {
 		return "", false
@@ -340,17 +360,25 @@ func (c composer) argumentHint() (string, bool) {
 // insertPaletteSelection replaces the trailing slash token, keeping whatever was typed before it.
 func (c *composer) insertPaletteSelection(name, suffix string) {
 	val := c.textarea.Value()
+	if _, ok := claudeAccountQuery(val); ok {
+		c.textarea.SetValue("/" + name + suffix)
+		return
+	}
 	c.textarea.SetValue(val[:strings.LastIndexAny(val, " \t\n")+1] + "/" + name + suffix)
 }
 
 // paletteTyping reports a slash command being typed with matches to show; callers add the composerActive gate.
 func (c composer) paletteTyping() bool {
-	return !c.shell && !c.browsingHistory() && isSlashTyping(c.textarea.Value()) &&
+	_, account := claudeAccountQuery(c.textarea.Value())
+	return !c.shell && !c.browsingHistory() && (isSlashTyping(c.textarea.Value()) || account) &&
 		c.textarea.Value() != c.paletteDismissedFor && len(c.filteredCommands()) > 0
 }
 
 // pathTyping returns the path the @ picker completes: an @ reference's, or in shell mode, where @ means nothing, a word holding a /.
 func (c composer) pathTyping() (string, bool) {
+	if _, account := claudeAccountQuery(c.textarea.Value()); account {
+		return "", false
+	}
 	if c.shell {
 		return shellPathQuery(c.textarea.Value())
 	}

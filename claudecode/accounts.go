@@ -1,0 +1,149 @@
+package claudecode
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/parallelworks/core/internal/paths"
+)
+
+func AccountName(name string) string {
+	if name == "" {
+		return "default"
+	}
+	return name
+}
+
+func accountDirectory(name string) (string, error) {
+	if name == "" || name == "default" {
+		return "", errors.New("default uses your existing Claude login")
+	}
+	if len(name) > 64 || name == "." || name == ".." || strings.Trim(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.@") != "" {
+		return "", errors.New("account names must contain 1–64 letters, numbers, dots, @, hyphens or underscores, and cannot be . or ..")
+	}
+	return paths.ConfigPath("claude-code", "accounts", name)
+}
+
+func AccountConfig(name string, create bool) (Config, error) {
+	cfg := Config{Binary: "claude"}
+	if AccountName(name) == "default" {
+		return cfg, nil
+	}
+	dir, err := accountDirectory(name)
+	if err != nil {
+		return cfg, err
+	}
+	if create {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			return cfg, err
+		}
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return cfg, fmt.Errorf("Claude account %q is unavailable: %w", name, err)
+	}
+	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return cfg, fmt.Errorf("Claude account %q must be a local directory", name)
+	}
+	for _, value := range os.Environ() {
+		key, _, _ := strings.Cut(value, "=")
+		if key != "CLAUDE_CONFIG_DIR" && key != "CLAUDE_CODE_OAUTH_TOKEN" {
+			cfg.Env = append(cfg.Env, value)
+		}
+	}
+	cfg.Env = append(cfg.Env, "CLAUDE_CONFIG_DIR="+dir)
+	return cfg, nil
+}
+
+func Accounts() ([]string, error) {
+	root, err := paths.ConfigPath("claude-code", "accounts")
+	if err != nil {
+		return nil, err
+	}
+	names := []string{"default"}
+	entries, err := os.ReadDir(root)
+	if os.IsNotExist(err) {
+		return names, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Name() != "default" {
+			if _, err := accountDirectory(entry.Name()); err == nil {
+				names = append(names, entry.Name())
+			}
+		}
+	}
+	slices.Sort(names[1:])
+	return names, nil
+}
+
+func LoginCommand(ctx context.Context, name string) (*exec.Cmd, error) {
+	cfg, err := AccountConfig(name, true)
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, "claude", "auth", "login")
+	cmd.Env = environment(cfg)
+	return cmd, nil
+}
+
+func TranscriptPath(cfg Config, reported string) string {
+	// Explicit-path resume appends to its source; SessionStart reports a path in the selected profile instead.
+	if cfg.Resume && cfg.TranscriptPath != "" {
+		return cfg.TranscriptPath
+	}
+	if filepath.IsAbs(reported) && filepath.Base(reported) == cfg.SessionID+".jsonl" {
+		dir, err := configDirectory(cfg)
+		if err != nil {
+			return ""
+		}
+		rel, err := filepath.Rel(filepath.Join(dir, "projects"), reported)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return reported
+		}
+	}
+	return ""
+}
+
+func FindTranscript(cfg Config, id string) (string, error) {
+	if strings.ContainsAny(id, "/\\*?[]") || id == "" {
+		return "", errors.New("invalid Claude session identity")
+	}
+	dir, err := configDirectory(cfg)
+	if err != nil {
+		return "", err
+	}
+	matches, err := filepath.Glob(filepath.Join(dir, "projects", "*", id+".jsonl"))
+	if err != nil {
+		return "", err
+	}
+	if len(matches) != 1 {
+		return "", fmt.Errorf("cannot locate Claude conversation %s in its account; resume it with the original login first", id)
+	}
+	return filepath.Abs(matches[0])
+}
+
+func configDirectory(cfg Config) (string, error) {
+	dir := ""
+	for _, value := range environment(cfg) {
+		if k, v, ok := strings.Cut(value, "="); ok && k == "CLAUDE_CONFIG_DIR" {
+			dir = v
+		}
+	}
+	if dir != "" {
+		return filepath.Abs(dir)
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".claude"), nil
+}

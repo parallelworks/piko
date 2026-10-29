@@ -281,10 +281,19 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 // applySettings maps each present patch field onto exactly one agent setter.
 func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSettingsPatch, remote bool) error {
 	agent := ls.agent
-	if p.Model != nil && isClaudeModel(*p.Model) != isClaudeModel(agent.Model()) {
-		return invalid(problems.ModelInvalid, "start a new session to change its backend")
+	if p.ClaudeAccount != nil {
+		if remote {
+			return problems.HostOnly.New("Claude accounts are managed on the session host")
+		}
+		if err := agent.prepareClaudeAccount(ctx, *p.ClaudeAccount); err != nil {
+			return err
+		}
 	}
-	if isClaudeModel(agent.Model()) {
+	model := agent.nextModel()
+	if p.Model != nil {
+		model = *p.Model
+	}
+	if isClaudeModel(model) {
 		if p.SubagentModel != nil || p.SubagentsDisabled != nil || p.SubagentConcurrency != nil || p.SubagentDepth != nil || p.AutoCompactWindow != nil {
 			return claudeUnsupported("native agent configuration")
 		}
@@ -316,7 +325,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		if p.Allocation != nil {
 			allocation = *p.Allocation
 		}
-		if allocation == "" && chats.IsOrgModel(*p.Model) {
+		if allocation == "" && remote && chats.IsOrgModel(*p.Model) {
 			return invalid(problems.AllocationRequired, "an allocation is required for org provider models")
 		}
 	}
@@ -354,7 +363,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 
 // holdForTurn keeps p's model, effort and allocation for the next turn boundary while a turn runs.
 func (ls *liveSession) holdForTurn(p serverapi.SessionSettingsPatch) bool {
-	if p.Model == nil && p.Effort == nil && p.Allocation == nil {
+	if p.Model == nil && p.Effort == nil && p.Allocation == nil && p.ClaudeAccount == nil {
 		return false
 	}
 	ls.mu.Lock()

@@ -75,7 +75,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 
-	if m.paletteActive() {
+	_, accountCompletion := claudeAccountQuery(m.composer.value())
+	accountCompletion = accountCompletion && !m.composer.shell && !m.composer.browsingHistory() && m.composer.value() != m.composer.paletteDismissedFor
+	if m.paletteActive() || (accountCompletion && msg.String() == "esc") {
 		cmds := m.composer.filteredCommands()
 		measurePalette(&m.composer.palettePicker, cmds, m.width)
 		if m.composer.palettePicker.navKey(msg.String(), len(cmds), maxPaletteRows) {
@@ -89,6 +91,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		case "enter":
+			if query, ok := claudeAccountQuery(m.composer.value()); ok && query == "" && !m.composer.palettePicker.moved {
+				break
+			}
 			if m.composer.palettePicker.cursor < len(cmds) {
 				m.composer.insertPaletteSelection(cmds[m.composer.palettePicker.cursor].Name, "")
 				m.composer.palettePicker.cursor = 0

@@ -1,0 +1,451 @@
+package code
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/settings"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+func TestClaudeAccountSwitchWaitsForTurnAndSurvivesResume(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	for _, name := range []string{"first", "second"} {
+		if _, err := claudecode.AccountConfig(name, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logPath := filepath.Join(t.TempDir(), "profiles.jsonl")
+	t.Setenv("PW_CLAUDE_PROFILE_LOG", logPath)
+	t.Setenv("PW_CLAUDE_USAGE_JSON", claudeUsageFixture)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", ClaudeAccount: "first"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ls.agent.RunTurn(t.Context(), "first turn"); err != nil {
+		t.Fatal(err)
+	}
+	before := headerCopy(ls.agent)
+	if before.ClaudeTranscriptPath == "" {
+		t.Fatal("did not persist the native transcript path")
+	}
+	runner := rig.runner(t, ls.id)
+	previousReviewer := ls.agent.reviewerKey(t.Context())
+	startTestTurn(ls)
+	if err := runner.SelectClaudeAccount(t.Context(), "second"); err != nil {
+		t.Fatal(err)
+	}
+	if ls.agent.ClaudeAccount() != "first" {
+		t.Fatal("changed credentials under a running turn")
+	}
+	ls.finishTurn()
+	if ls.agent.reviewerKey(t.Context()) == previousReviewer {
+		t.Fatal("account switch reused an approval reviewer from the previous profile")
+	}
+	if ls.agent.ClaudeAccount() != "second" {
+		t.Fatal("did not apply the selected account at the boundary")
+	}
+	if _, err := ls.agent.RunTurn(t.Context(), "second turn"); err != nil {
+		t.Fatal(err)
+	}
+	header, messages, _, err := LoadSession(ls.id)
+	if err != nil || header.ClaudeAccount != "second" || header.ClaudeSessionID != before.ClaudeSessionID || header.ClaudeTranscriptPath != before.ClaudeTranscriptPath || len(messages) != 4 {
+		t.Fatalf("conversation changed: header=%+v messages=%d error=%v", header, len(messages), err)
+	}
+	if _, err := runner.HandleSlashCommand(t.Context(), "usage", ""); err != nil {
+		t.Fatal(err)
+	}
+	accounts, err := runner.ClaudeAccounts(t.Context())
+	if err != nil || len(accounts) != 3 {
+		t.Fatalf("accounts=%v %v", accounts, err)
+	}
+	for _, a := range accounts {
+		if a.Error != "" || a.FiveHourUsedPercent == nil || a.WeeklyUsedPercent == nil || *a.WeeklyUsedPercent != 99 {
+			t.Fatalf("account usage=%+v", a)
+		}
+	}
+	reviewer := ls.agent.newReviewer("")
+	if reviewer.ClaudeAccount() != "second" {
+		t.Fatal("approval reviewer uses another account")
+	}
+	reviewer.Close(t.Context())
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{ClaudeAccount: new("first")}, true); err == nil {
+		t.Fatal("a remote origin changed host credentials")
+	}
+	if err := runner.SelectClaudeAccount(t.Context(), "missing"); err == nil || ls.agent.ClaudeAccount() != "second" {
+		t.Fatal("missing profile changed the account")
+	}
+	runner.Close()
+	rig.server.shutdownAll("other")
+	server := newAppServer(t.Context(), parallelworks.NewClient("http://127.0.0.1:1"), "test")
+	defer server.shutdownAll("other")
+	resumed, err := server.createSession(ls.id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resumed.agent.ClaudeAccount() != "second" {
+		t.Fatal("daemon restart lost the selected account")
+	}
+	if _, err := resumed.agent.RunTurn(t.Context(), "after restart"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	usedSecond, explicitResume := false, false
+	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+		var entry struct {
+			Profile string   `json:"profile"`
+			Args    []string `json:"args"`
+		}
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			t.Fatal("invalid helper log")
+		}
+		if filepath.Base(entry.Profile) == "second" {
+			usedSecond = true
+			for i, arg := range entry.Args {
+				if arg == "--resume" && i+1 < len(entry.Args) && entry.Args[i+1] == before.ClaudeTranscriptPath {
+					explicitResume = true
+				}
+			}
+		}
+	}
+	if !usedSecond || !explicitResume {
+		t.Fatal("the selected profile and explicit transcript were not passed to Claude")
+	}
+}
+
+func TestNativeLaunchPreferencesStaySeparateFromClaude(t *testing.T) {
+	rig := newClientTestRig(t)
+	if err := SaveLastModel("o:p/native"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveLastModel("claude-code/haiku"); err != nil {
+		t.Fatal(err)
+	}
+	prefs := LoadSettings(rig.ws)
+	if nativeModelPreference(prefs) != "o:p/native" || claudeModelPreference(prefs) != "claude-code/haiku" {
+		t.Fatalf("preferences=%+v", prefs)
+	}
+	for _, backend := range []string{"", "native", "claude-code"} {
+		ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: backend}, false, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "o:p/native"
+		if backend == "claude-code" {
+			want = "claude-code/haiku"
+		}
+		if ls.agent.Model() != want {
+			t.Fatalf("backend %q selected %s", backend, ls.agent.Model())
+		}
+	}
+	legacy := settings.CodeSettings{Model: "claude-code/opus"}
+	if nativeModelPreference(legacy) != "" {
+		t.Fatal("an old Claude default escaped into native launch")
+	}
+	if err := settings.SaveCodeModel("claude-code/opus"); err != nil {
+		t.Fatal(err)
+	}
+	deferred := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
+	defer deferred.Close()
+	if deferred.SessionId() != "" || deferred.Model() != "" {
+		t.Fatal("a missing native model did not leave the initial picker pending")
+	}
+}
+
+func TestBackendSwitchKeepsConversationAndWaitsForTurn(t *testing.T) {
+	requests := make(chan []parallelworks.ChatMessage, 4)
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "completions") {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"data":[]}`)
+			return
+		}
+		var body struct {
+			Messages []parallelworks.ChatMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		for _, message := range body.Messages {
+			if message.Role == "user" && contentText(message.Content) == "new platform turn" {
+				requests <- body.Messages
+				break
+			}
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"platform-answer-marker\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer model.Close()
+	rig := newClientTestRigWithModel(t, model.URL)
+	installClaudeTestBinary(t)
+	id := rig.newSession(t)
+	runner := rig.runner(t, id)
+	ls := rig.server.get(id)
+	if _, err := ls.agent.RunTurn(t.Context(), "original conversation"); err != nil {
+		t.Fatal(err)
+	}
+	ls.agent.appendMessage(parallelworks.ChatMessage{Role: "assistant", ToolCalls: []parallelworks.ToolCall{{ID: new("platform_call"), Function: parallelworks.FunctionCall{Name: "ReadFile", Arguments: `{"path":"history.txt"}`}}}})
+	ls.agent.appendMessage(parallelworks.ChatMessage{Role: "tool", ToolCallID: new("platform_call"), Content: "platform-tool-result-marker"})
+	before := len(ls.agent.snapshotMessages())
+	startTestTurn(ls)
+	runner.SetModel("claude-code/default")
+	if isClaudeModel(ls.agent.Model()) {
+		t.Fatal("changed runtime under a running turn")
+	}
+	ls.finishTurn()
+	if runner.SessionId() != id || !isClaudeModel(ls.agent.Model()) || len(ls.agent.snapshotMessages()) != before {
+		t.Fatal("backend change replaced the conversation")
+	}
+	t.Setenv("PW_CLAUDE_TOOL_HISTORY_TEST", "1")
+	if _, err := ls.agent.RunTurn(t.Context(), "continue on Claude"); err != nil {
+		t.Fatal(err)
+	}
+	first := headerCopy(ls.agent)
+	data, err := os.ReadFile(first.ClaudeTranscriptPath)
+	if err != nil || !strings.Contains(string(data), "original conversation") || !strings.Contains(string(data), "platform-tool-result-marker") || !strings.Contains(string(data), `"tool_result"`) {
+		t.Fatalf("Claude did not import the original history: %v", err)
+	}
+	runner.SetModel("o:p/native")
+	if runner.SessionId() != id || ls.agent.Model() != "o:p/native" || headerCopy(ls.agent).ClaudeSessionID != "" {
+		t.Fatal("switch back lost the session or kept stale native history")
+	}
+	ls.agent.modelMetadataLoaded = true
+	if _, err := ls.agent.RunTurn(t.Context(), "new platform turn"); err != nil {
+		t.Fatal(err)
+	}
+	nativeMessages := <-requests
+	found := false
+	for _, message := range nativeMessages {
+		if message.Role == "tool" && message.ToolCallID != nil && *message.ToolCallID == "claude_call" && contentText(message.Content) == "claude-tool-result-marker" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("platform request lost Claude's tool result role or identity")
+	}
+	t.Setenv("PW_CLAUDE_TOOL_HISTORY_TEST", "")
+	runner.SetModel("claude-code/default")
+	if _, err := ls.agent.RunTurn(t.Context(), "back to Claude"); err != nil {
+		t.Fatal(err)
+	}
+	second := headerCopy(ls.agent)
+	data, err = os.ReadFile(second.ClaudeTranscriptPath)
+	if err != nil || second.ClaudeSessionID == first.ClaudeSessionID || !strings.Contains(string(data), "continue on Claude") || !strings.Contains(string(data), "new platform turn") {
+		t.Fatalf("repeated switching resumed stale history: %v", err)
+	}
+	header, messages, _, err := LoadSession(id)
+	if err != nil || header.Model != "claude-code/default" || len(messages) != 12 {
+		t.Fatalf("saved conversation changed: %d messages, %v", len(messages), err)
+	}
+	runner.Close()
+	rig.server.shutdownAll("other")
+	resumedServer := newAppServer(t.Context(), rig.sdk, "test")
+	defer resumedServer.shutdownAll("other")
+	resumed, err := resumedServer.createSession(id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if headerCopy(resumed.agent).ClaudeSessionID != second.ClaudeSessionID {
+		t.Fatal("restart lost native history identity")
+	}
+	if _, err := resumed.agent.RunTurn(t.Context(), "after restart"); err != nil {
+		t.Fatal(err)
+	}
+	if headerCopy(resumed.agent).ClaudeSessionID != second.ClaudeSessionID {
+		t.Fatal("unchanged history was imported twice after restart")
+	}
+}
+
+func TestClaudeCatalogWorksBeforeTheFirstSessionAndUsesProfileCaches(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	account := "giraffesyo@pw"
+	deferred := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
+	defer deferred.Close()
+	if models, err := deferred.LocalModels(t.Context(), false); err != nil || len(models) == 0 {
+		t.Fatalf("initial discovery=%v %v", models, err)
+	}
+	if _, err := claudecode.AccountConfig(account, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := deferred.SelectClaudeAccount(t.Context(), account); err != nil {
+		t.Fatal(err)
+	}
+	if deferred.ClaudeAccount() != account {
+		t.Fatal("initial account selection was lost")
+	}
+	deferred.SetModel("claude-code/default")
+	if deferred.Model() != "claude-code/default" || deferred.ClaudeAccount() != account {
+		t.Fatal("initial picker lost the selected Claude profile")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := deferred.LocalModels(ctx, true); err == nil {
+		t.Fatal("ignored canceled discovery")
+	}
+	if rig.server.claudeModels.forAccount(account) == rig.server.claudeModels.forAccount("default") {
+		t.Fatal("profile catalogs share one cache")
+	}
+}
+
+func TestNativeStartupOpensPickerWhenOnlyAClaudeDefaultExists(t *testing.T) {
+	old := mainAgentDef
+	mainAgentDef = nil
+	t.Cleanup(func() { mainAgentDef = old })
+	legacy := settings.CodeSettings{Model: "claude-code/haiku"}
+	for _, backend := range []string{"", "native"} {
+		spec := sessionSpec{create: serverapi.CreateSessionRequest{Backend: backend}}
+		if !spec.needsModelAtLaunch(legacy) {
+			t.Fatalf("backend %q did not open the model picker", backend)
+		}
+		if spec.needsModelAtLaunch(settings.CodeSettings{Model: "o:p/native"}) {
+			t.Fatal("forgot a saved native model")
+		}
+	}
+	if (sessionSpec{resumeId: "saved-claude"}).needsModelAtLaunch(legacy) {
+		t.Fatal("resume discarded its recorded backend")
+	}
+	if (sessionSpec{create: serverapi.CreateSessionRequest{Backend: "claude-code"}}).needsModelAtLaunch(legacy) {
+		t.Fatal("explicit Claude launch opened the native picker")
+	}
+}
+
+func TestClaudeStartedSessionCanUsePlatformToolsAndAllocation(t *testing.T) {
+	rig := newClientTestRig(t)
+	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new("org:platform/model")}, true); err == nil {
+		t.Fatal("remote model selection bypassed the allocation requirement")
+	}
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new("org:platform/model")}, false); err != nil {
+		t.Fatalf("local model selection could not open the allocation picker: %v", err)
+	}
+	if err := ls.applySettings(t.Context(), serverapi.SessionSettingsPatch{Allocation: new("research")}, false); err != nil {
+		t.Fatal(err)
+	}
+	if ls.agent.taskDisabled() || ls.agent.currentTools().tool("Task") == nil || ls.agent.Allocation() != "research" {
+		t.Fatal("Claude startup discarded platform configuration")
+	}
+}
+
+func TestNamedClaudeAccountRequiresDaemonSupport(t *testing.T) {
+	posted := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/status" {
+			fmt.Fprint(w, `{"protocolVersion":2}`)
+			return
+		}
+		posted = true
+		fmt.Fprint(w, `{}`)
+	}))
+	defer server.Close()
+	conn := newDaemonConn(func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(server.URL, "http://"))
+	})
+	_, err := conn.createSession(t.Context(), serverapi.CreateSessionRequest{Workspace: t.TempDir(), Model: "claude-code/default", ClaudeAccount: "work"})
+	if err == nil || !strings.Contains(err.Error(), "restart") || posted {
+		t.Fatalf("old daemon accepted an account it cannot isolate: %v", err)
+	}
+}
+
+func TestClaudeAccountsReportSignInRequired(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	t.Setenv("PW_CLAUDE_AUTH_SIGNED_OUT", "1")
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
+	defer runner.Close()
+	accounts, err := runner.ClaudeAccounts(t.Context())
+	if err != nil || len(accounts) != 1 || !accounts[0].SignInRequired {
+		t.Fatalf("sign-in state was lost over the daemon protocol: %+v %v", accounts, err)
+	}
+}
+
+func TestClaudeAccountsReportResetTimes(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		usage string
+		known bool
+	}{
+		{name: "structured", usage: claudeUsageFixture, known: true},
+		{name: "legacy", usage: `{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":0,"resets_at":"2026-10-29T02:00:00Z"},"seven_day":{"utilization":99,"resets_at":"2026-10-30T17:00:00Z"}}}`, known: true},
+		{name: "scoped only", usage: `{"rate_limits_available":true,"rate_limits":{"limits":[{"kind":"weekly_scoped","percent":12,"resets_at":"2026-10-30T17:00:00Z","scope":{"model":{"display_name":"Fable"}}}]}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rig := newClientTestRig(t)
+			installClaudeTestBinary(t)
+			t.Setenv("PW_CLAUDE_USAGE_JSON", test.usage)
+			runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
+			defer runner.Close()
+			accounts, err := runner.ClaudeAccounts(t.Context())
+			if err != nil || len(accounts) != 1 || accounts[0].Error != "" {
+				t.Fatalf("accounts=%+v %v", accounts, err)
+			}
+			a := accounts[0]
+			if !test.known {
+				if a.FiveHourUsedPercent != nil || a.WeeklyUsedPercent != nil || a.FiveHourResetsAt != nil || a.WeeklyResetsAt != nil {
+					t.Fatalf("scoped limit became a global quota: %+v", a)
+				}
+				return
+			}
+			if a.FiveHourUsedPercent == nil || *a.FiveHourUsedPercent != 0 || a.WeeklyUsedPercent == nil || *a.WeeklyUsedPercent != 99 || a.FiveHourResetsAt == nil || !a.FiveHourResetsAt.Equal(time.Date(2026, 10, 29, 2, 0, 0, 0, time.UTC)) || a.WeeklyResetsAt == nil || !a.WeeklyResetsAt.Equal(time.Date(2026, 10, 30, 17, 0, 0, 0, time.UTC)) {
+				t.Fatalf("usage/reset data was lost over the daemon protocol: %+v", a)
+			}
+		})
+	}
+}
+
+func TestClaudeAccountNamesOnlyReadSavedProfiles(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	logPath := filepath.Join(t.TempDir(), "claude-calls.jsonl")
+	t.Setenv("PW_CLAUDE_PROFILE_LOG", logPath)
+	if _, err := claudecode.AccountConfig("giraffesyo@pw", true); err != nil {
+		t.Fatal(err)
+	}
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws, Backend: "native"}, rig.ws, false)
+	defer runner.Close()
+	names, err := runner.ClaudeAccountNames(t.Context())
+	if err != nil || len(names) != 2 || names[0] != "default" || names[1] != "giraffesyo@pw" {
+		t.Fatalf("saved account names=%v %v", names, err)
+	}
+	if _, err := os.Stat(logPath); !os.IsNotExist(err) {
+		t.Fatal("account completion launched Claude to read authentication or usage")
+	}
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/claude-code/account-names", nil)
+	request.Header.Set("X-PW-User", "remote")
+	response := httptest.NewRecorder()
+	rig.server.handler().ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden || strings.Contains(response.Body.String(), "giraffesyo@pw") {
+		t.Fatal("remote account completion exposed host profiles")
+	}
+}
+
+func TestClaudeAccountCompletionNeedsDaemonWithNamesEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	runner := &ClientRunner{conn: newDaemonConn(func(ctx context.Context) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "tcp", strings.TrimPrefix(server.URL, "http://"))
+	})}
+	_, err := runner.ClaudeAccountNames(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "restart the pw code daemon") {
+		t.Fatalf("old daemon did not offer the restart action: %v", err)
+	}
+}

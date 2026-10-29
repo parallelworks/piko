@@ -130,6 +130,7 @@ func (s *appServer) handler() http.Handler {
 	s.registerRoutes(api)
 	s.registerStateRoutes(api)
 	s.registerModelRoutes(api)
+	s.registerClaudeAccountRoutes(api)
 	s.registerControlRoutes(api)
 	router.Get("/v1/sessions/{id}/events", s.handleEventsWS)
 	router.Get("/v1/events", s.handleListEventsWS)
@@ -159,6 +160,7 @@ func (s *appServer) registerRoutes(api huma.API) {
 		s.mu.Unlock()
 		policy := loadRemotePolicy()
 		return &statusOutput{Body: serverapi.Status{
+			ClaudeAccounts:          true,
 			ProtocolVersion:         serverapi.ProtocolVersion,
 			Version:                 s.version,
 			Pid:                     os.Getpid(),

@@ -35,11 +35,14 @@ type Session struct {
 	Name     string `json:"name,omitempty"`      // user-assigned label via /rename
 	AutoName string `json:"auto_name,omitempty"` // harness-generated; Name outranks it
 
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
-	Model           string    `json:"model"`
-	ClaudeSessionID string    `json:"claude_session_id,omitempty"`
-	Workspace       string    `json:"workspace"`
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
+	Model                string    `json:"model"`
+	ClaudeAccount        string    `json:"claude_account,omitempty"`
+	ClaudeTranscriptPath string    `json:"claude_transcript_path,omitempty"`
+	ClaudeSessionID      string    `json:"claude_session_id,omitempty"`
+	ClaudeHistoryDigest  string    `json:"claude_history_digest,omitempty"`
+	Workspace            string    `json:"workspace"`
 	// PermissionMode, Effort, and Allocation record what the session was
 	// running with; none of them is recoverable from the messages, and without
 	// them a daemon restart re-adopts a read-only session at the user's saved
@@ -567,9 +570,8 @@ func leaseHeldNow(dir, id, host string) bool {
 	return !lease.staleFor(host) || lease.sameProcess()
 }
 
-// sessionAttachmentCaches are the cache folders holding a session's pasted
-// images and texts, each keyed by session id.
-var sessionAttachmentCaches = []string{"code-images", "code-pastes"}
+// sessionAttachmentCaches holds per-session cache directories reclaimed with the transcript.
+var sessionAttachmentCaches = []string{"code-images", "code-pastes", "code-claude"}
 
 // unsavedAttachmentsStaleAfter is how long pastes made before a session had an
 // id are kept; nothing resumable refers to them.

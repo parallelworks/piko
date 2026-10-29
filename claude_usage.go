@@ -11,12 +11,17 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
-func handleClaudeUsage(ctx context.Context) (string, error) {
-	info, err := claudecode.GetUsage(ctx, claudecode.Config{})
+func handleClaudeUsage(ctx context.Context, account string) (string, error) {
+	cfg, err := claudecode.AccountConfig(account, false)
 	if err != nil {
 		return "", err
 	}
-	return formatClaudeUsage(info, time.Local)
+	info, err := claudecode.GetUsage(ctx, cfg)
+	if err != nil {
+		return "", err
+	}
+	text, err := formatClaudeUsage(info, time.Local)
+	return "Claude Code account: " + claudecode.AccountName(account) + "\n\n" + text, err
 }
 
 func formatClaudeUsage(info *claudecode.UsageInfo, location *time.Location) (string, error) {

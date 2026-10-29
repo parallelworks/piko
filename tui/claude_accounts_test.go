@@ -1,0 +1,290 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+type accountTestAgent struct {
+	stubAgent
+	account       string
+	accounts      []serverapi.ClaudeAccount
+	err           error
+	selections    []string
+	logins        []string
+	nameRequests  int
+	nameError     error
+	usageRequests int
+}
+
+func (s *accountTestAgent) ClaudeAccount() string { return s.account }
+func (s *accountTestAgent) ClaudeAccountNames(ctx context.Context) ([]string, error) {
+	s.nameRequests++
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if s.nameError != nil {
+		return nil, s.nameError
+	}
+	var names []string
+	for _, account := range s.accounts {
+		names = append(names, account.Name)
+	}
+	return names, nil
+}
+func (s *accountTestAgent) ClaudeAccounts(ctx context.Context) ([]serverapi.ClaudeAccount, error) {
+	s.usageRequests++
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return slices.Clone(s.accounts), s.err
+}
+func (s *accountTestAgent) SelectClaudeAccount(_ context.Context, name string) error {
+	s.selections = append(s.selections, name)
+	if s.err == nil {
+		s.account = name
+	}
+	return s.err
+}
+func (s *accountTestAgent) ClaudeLoginCommand(name string) (*exec.Cmd, error) {
+	s.logins = append(s.logins, name)
+	return nil, errors.New("fixture login unavailable")
+}
+func accountFixture() *accountTestAgent {
+	return &accountTestAgent{mode: "accept-edits", account: "default", accounts: []serverapi.ClaudeAccount{
+		{Name: "default", Email: "person@example.test", Plan: "max", FiveHourUsedPercent: new(30.0), WeeklyUsedPercent: new(99.0), FiveHourResetsAt: new(time.Date(2026, 10, 29, 2, 0, 0, 0, time.UTC)), WeeklyResetsAt: new(time.Date(2026, 10, 30, 17, 0, 0, 0, time.UTC)), Usage: "5-hour limit\n30% used\n\nWeekly limit\n99% used\nResets Oct 30, 2026 at 12:00 PM CDT"},
+		{Name: "work", Email: "person@work.example", Plan: "max", FiveHourUsedPercent: new(2.0), WeeklyUsedPercent: new(20.0), FiveHourResetsAt: new(time.Date(2026, 10, 29, 2, 0, 0, 0, time.UTC)), WeeklyResetsAt: new(time.Date(2026, 10, 30, 17, 0, 0, 0, time.UTC)), Usage: "5-hour limit\n2% used\n\nWeekly limit\n20% used\nResets Oct 30, 2026 at 12:00 PM CDT"},
+	}}
+}
+func landAccountCommands(t *testing.T, m FSModel, cmd tea.Cmd) FSModel {
+	t.Helper()
+	messages := collectCmdMsgs(cmd)
+	for i := 0; i < len(messages); i++ {
+		switch messages[i].(type) {
+		case claudeAccountsMsg, claudeAccountSelectedMsg, claudeAccountNamesMsg, claudeAccountUsageMsg:
+			next, follow := m.Update(messages[i])
+			m = next.(FSModel)
+			messages = append(messages, collectCmdMsgs(follow)...)
+		}
+	}
+	return m
+}
+func accountModel(t *testing.T, width int) (FSModel, *accountTestAgent) {
+	t.Helper()
+	agent := accountFixture()
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code"}), width, 24)
+	m.claudeUsageCache().location = time.UTC
+	m.composer.textarea.SetValue("/claude-code")
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	return landAccountCommands(t, next.(FSModel), cmd), agent
+}
+func TestClaudeAccountPanelSelectsWithoutChatAndShowsUsage(t *testing.T) {
+	m, agent := accountModel(t, 80)
+	panel := requireSurface[*claudeAccountsSurface](t, m)
+	before := len(m.cur().items)
+	if text := ansi.Strip(m.View().Content); !strings.Contains(text, "week 99% used") || !strings.Contains(text, "week 20% used") {
+		t.Fatalf("account usage missing:\n%s", text)
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	if agent.account != "work" || len(m.cur().items) != before {
+		t.Fatalf("account=%s transcript=%d", agent.account, len(m.cur().items))
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
+	if !panel.tabs[0].(*claudeAccountsTab).detail || !strings.Contains(ansi.Strip(m.View().Content), "Resets Oct 30") {
+		t.Fatal("could not open account reset details")
+	}
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.host.owner() != nil || !m.composer.textarea.Focused() {
+		t.Fatal("closing did not return to the composer")
+	}
+}
+func TestClaudeAccountPanelCanRetryErrorsAndNameAnAccount(t *testing.T) {
+	m, agent := accountModel(t, 40)
+	panel := requireSurface[*claudeAccountsSurface](t, m)
+	tab := panel.tabs[0].(*claudeAccountsTab)
+	agent.err = errors.New("account status unavailable")
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	if !strings.Contains(ansi.Strip(m.View().Content), "unavailable") {
+		t.Fatal("refresh error was hidden")
+	}
+	agent.err = nil
+	next, cmd = m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if !tab.edit {
+		t.Fatal("add did not open account name entry")
+	}
+	tab.name.SetValue("work")
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !strings.Contains(tab.note, "fixture login unavailable") {
+		t.Fatal("login failure was not shown")
+	}
+	for line := range strings.SplitSeq(ansi.Strip(m.View().Content), "\n") {
+		if lipgloss.Width(line) > 40 {
+			t.Fatal("panel overflowed the narrow terminal")
+		}
+	}
+}
+func TestGoldenClaudeAccounts(t *testing.T)       { m, _ := accountModel(t, 80); snapshot(t, m) }
+func TestGoldenClaudeAccountsNarrow(t *testing.T) { m, _ := accountModel(t, 40); snapshot(t, m) }
+
+func signedOutAccountModel(t *testing.T, width int) (FSModel, *accountTestAgent) {
+	t.Helper()
+	m, agent := accountModel(t, width)
+	agent.accounts[1] = serverapi.ClaudeAccount{Name: "giraffesyo@pw", SignInRequired: true, Error: "Claude Code is not signed in; use /claude-code to sign in: exit status 1"}
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	m = landAccountCommands(t, next.(FSModel), cmd)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	return m, agent
+}
+
+func TestGoldenClaudeAccountSignedOut(t *testing.T) {
+	m, _ := signedOutAccountModel(t, 80)
+	snapshot(t, m)
+}
+func TestGoldenClaudeAccountSignedOutNarrow(t *testing.T) {
+	m, _ := signedOutAccountModel(t, 40)
+	snapshot(t, m)
+}
+
+func TestClaudeSignedOutAccountShowsPanelSignInAction(t *testing.T) {
+	for _, width := range []int{80, 40} {
+		m, agent := signedOutAccountModel(t, width)
+		text := ansi.Strip(m.View().Content)
+		if !strings.Contains(text, "Press l to sign in") || strings.Contains(text, "needs attention") {
+			t.Fatalf("missing sign-in action:\n%s", text)
+		}
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		if len(agent.selections) != 0 || !strings.Contains(ansi.Strip(m.View().Content), "Press l to sign in") {
+			t.Fatal("selecting a signed-out account attempted to use it instead of showing the sign-in action")
+		}
+		panel := requireSurface[*claudeAccountsSurface](t, m)
+		tab := panel.tabs[0].(*claudeAccountsTab)
+		next, cmd := m.Update(claudeAccountSelectedMsg{from: tab, name: "giraffesyo@pw", err: errors.New("unexpected error occurred: Claude Code is not signed in")})
+		m = landAccountCommands(t, next.(FSModel), cmd)
+		if text := ansi.Strip(m.View().Content); strings.Contains(text, "unexpected error") || !strings.Contains(text, "Press l to sign in") {
+			t.Fatalf("failed post-login selection did not show the sign-in action:\n%s", text)
+		}
+		m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
+		text = ansi.Strip(m.View().Content)
+		if !strings.Contains(text, "Press l to sign in") || strings.Contains(text, "use /claude-code") || strings.Contains(text, "exit status") {
+			t.Fatalf("details showed the command-line authentication error:\n%s", text)
+		}
+		m = fsKey(t, m, tea.KeyPressMsg{Code: 'l', Text: "l"})
+		if len(agent.logins) != 1 || agent.logins[0] != "giraffesyo@pw" {
+			t.Fatal("the advertised sign-in key did not start login for this account")
+		}
+		if !strings.Contains(ansi.Strip(m.View().Content), "fixture login unavailable") {
+			t.Fatal("login launch failure was hidden in the details view")
+		}
+	}
+}
+
+type combinedTestModels struct {
+	stubModels
+	failure bool
+}
+
+func (*combinedTestModels) UsesUnifiedModelPicker() bool { return true }
+func (*combinedTestModels) HasLocalModels() bool         { return true }
+func (s *combinedTestModels) Model() string              { return s.model }
+func (s *combinedTestModels) LocalModels(context.Context, bool) ([]parallelworks.ModelEntry, error) {
+	if s.failure {
+		return nil, errors.New("sign in required")
+	}
+	return []parallelworks.ModelEntry{{ID: "claude-code/haiku", ToolCallingMode: "native"}}, nil
+}
+func TestCombinedPickerKeepsPlatformUsableWhileClaudeLoadsOrFails(t *testing.T) {
+	for _, failure := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"o:p/platform","tool_calling_mode":"native"}]}`))
+		}))
+		defer server.Close()
+		svc := &combinedTestModels{model: "claude-code/haiku", failure: failure}
+		p := newModelPickerSurface(t.Context(), parallelworks.NewClient(server.URL), svc, sessionModel, false)
+		cmd := p.start(&modelCatalog{})
+		batch := cmd().(tea.BatchMsg)
+		sources := batch[1]().(tea.BatchMsg)
+		p.update(sources[0]())
+		if p.loading() || len(p.models) != 1 || p.models[0].ID != "o:p/platform" {
+			t.Fatalf("platform waited for Claude: %+v", p.models)
+		}
+		p.update(sources[1]())
+		if failure {
+			if len(p.models) != 1 || len(p.notes) == 0 {
+				t.Fatal("Claude failure removed platform choices")
+			}
+		} else if len(p.models) != 2 {
+			t.Fatal("catalogs were not combined")
+		}
+		p.cursor = 0
+		for i, m := range p.models {
+			if m.ID == "o:p/platform" {
+				p.cursor = i
+			}
+		}
+		res, _ := p.pick()
+		if _, ok := res.intent.(settingMsg); !ok || svc.model != "o:p/platform" || svc.savedModel != "o:p/platform" {
+			t.Fatal("cross-backend pick did not change the current model")
+		}
+	}
+}
+func TestCombinedPickerIgnoresRefreshResultsFromOlderGeneration(t *testing.T) {
+	svc := &combinedTestModels{model: "o:p/platform"}
+	p := newModelPickerSurface(t.Context(), nil, svc, sessionModel, false)
+	p.refresh()
+	gen := p.gen
+	p.refresh()
+	p.update(pickerCatalogMsg{from: p, gen: gen, models: []parallelworks.ModelEntry{{ID: "stale:model/old"}}})
+	if len(p.models) != 0 || p.sources != 2 {
+		t.Fatal("stale catalog replaced the current request")
+	}
+	p.closed()
+}
+
+func TestBackendPickerKeepsConversationAndComposer(t *testing.T) {
+	agent := &stubAgent{model: "o:p/platform", mode: "accept-edits"}
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+	m.cur().items = append(m.cur().items, &userItem{text: "old task marker"})
+	m.composer.textarea.SetValue("pending prompt")
+	p := newModelPickerSurface(t.Context(), nil, agent, sessionModel, false)
+	p.models = []parallelworks.ModelEntry{{ID: "claude-code/haiku", ToolCallingMode: "native"}}
+	m.openSurface(p)
+	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if agent.setModel != "claude-code/haiku" || !strings.Contains(rootTranscriptText(m), "old task marker") || m.composer.value() != "pending prompt" {
+		t.Fatal("model switch replaced the conversation or composer")
+	}
+}
+
+func goldenCombinedPicker(t *testing.T, width int) FSModel {
+	t.Helper()
+	m := sizedFS(t, goldenFS(t), width, 24)
+	svc := &combinedTestModels{model: "person:platform/gpt-5.2"}
+	p := newModelPickerSurface(t.Context(), nil, svc, sessionModel, false)
+	p.gen = 1
+	p.sources = 2
+	p.update(pickerCatalogMsg{from: p, gen: 1, models: []parallelworks.ModelEntry{{ID: "person:platform/gpt-5.2", Name: new("GPT-5.2"), OwnedBy: "Platform", ToolCallingMode: "native"}}})
+	p.update(pickerCatalogMsg{from: p, gen: 1, claude: true, models: []parallelworks.ModelEntry{{ID: "claude-code/sonnet", Name: new("Sonnet"), OwnedBy: "Claude subscription", ToolCallingMode: "native"}, {ID: "claude-code/haiku", Name: new("Haiku"), OwnedBy: "Claude subscription", ToolCallingMode: "native"}}})
+	m.openSurface(p)
+	return m
+}
+func TestGoldenCombinedModels(t *testing.T)       { snapshot(t, goldenCombinedPicker(t, 80)) }
+func TestGoldenCombinedModelsNarrow(t *testing.T) { snapshot(t, goldenCombinedPicker(t, 40)) }

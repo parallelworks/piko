@@ -42,8 +42,10 @@ const privateFilePerm os.FileMode = 0o600
 
 // CodeSettings holds configuration for the pw code agent.
 type CodeSettings struct {
-	Model      string `json:"model,omitempty"`
-	Allocation string `json:"allocation,omitempty"`
+	ClaudeModel   string `json:"claudeModel,omitempty"`
+	ClaudeAccount string `json:"claudeAccount,omitempty"`
+	Model         string `json:"model,omitempty"`
+	Allocation    string `json:"allocation,omitempty"`
 	// Effort is the reasoning effort sent with requests (e.g. low/medium/high);
 	// empty leaves the provider default.
 	Effort         string `json:"effort,omitempty"`
@@ -1056,4 +1058,12 @@ func updateCodeList[T comparable](list func(*CodeSettings) *[]T, mutate func([]T
 		*saved = updated
 		return true
 	})
+}
+
+func SaveCodeClaudeAccount(account string) error {
+	return updateCode(func(c *CodeSettings) { c.ClaudeAccount = account })
+}
+
+func SaveCodeClaudeModel(model string) error {
+	return updateCode(func(c *CodeSettings) { c.ClaudeModel = model })
 }

@@ -46,6 +46,19 @@ func TestClaudeSubprocess(t *testing.T) {
 	args = args[1:]
 	scenario := os.Getenv("PW_CLAUDE_TEST_SCENARIO")
 	if len(args) > 0 && args[0] == "auth" {
+		switch scenario {
+		case "signed-out", "signed-out-zero":
+			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
+			if scenario == "signed-out" {
+				os.Exit(1)
+			}
+			os.Exit(0)
+		case "auth-failure":
+			os.Exit(2)
+		case "malformed-auth":
+			fmt.Println("invalid status")
+			os.Exit(0)
+		}
 		method := "claude.ai"
 		if scenario == "api-key" {
 			method = "api_key"
@@ -109,6 +122,18 @@ func TestClaudeSubprocess(t *testing.T) {
 	}
 	fmt.Println(`{"type":"result","result":"hello","usage":{"input_tokens":4,"output_tokens":2}}`)
 	os.Exit(0)
+}
+
+func TestSubscriptionStatusRecognizesSignedOutAccounts(t *testing.T) {
+	for _, scenario := range []string{"signed-out", "signed-out-zero", "auth-failure", "malformed-auth", "api-key"} {
+		t.Run(scenario, func(t *testing.T) {
+			_, err := SubscriptionStatus(t.Context(), fakeConfig(t, scenario))
+			wantSignIn := scenario == "signed-out" || scenario == "signed-out-zero"
+			if err == nil || errors.Is(err, ErrSignInRequired) != wantSignIn {
+				t.Fatalf("authentication error=%v, sign-in required=%v", err, wantSignIn)
+			}
+		})
+	}
 }
 
 func TestRunCLI(t *testing.T) {

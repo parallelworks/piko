@@ -42,6 +42,7 @@ import (
 
 var (
 	flagModel           string
+	flagAccount         string
 	flagBackend         string
 	flagEffort          string
 	flagAllocation      string
@@ -147,7 +148,8 @@ func init() {
 	Cmd.AddCommand(newDaemonCmd())
 	Cmd.AddCommand(newAttachCmd())
 	Cmd.Flags().StringVarP(&flagModel, "model", "m", "", "Model ID, e.g. alice:openai/gpt-5.2 or org:openai/gpt-5.2 (run 'pw ai models ls' to list)")
-	Cmd.Flags().StringVar(&flagBackend, "backend", "", "Session backend: native or claude-code (uses the local Claude subscription login)")
+	Cmd.Flags().StringVar(&flagAccount, "account", "", "Local Claude Code account profile for a new session")
+	Cmd.Flags().StringVar(&flagBackend, "backend", "", "Session backend: native (default) or claude-code (uses a local Claude subscription login)")
 	Cmd.Flags().StringVar(&flagEffort, "effort", "", "Reasoning effort: default, none, minimal, low, medium, high, xhigh, or max (support varies by model)")
 	Cmd.Flags().StringVar(&flagAllocation, "allocation", "", "Budget allocation name (required for org provider models)")
 	Cmd.Flags().StringVarP(&flagPrompt, "prompt", "p", "", "Run one prompt non-interactively and exit; approvals are auto-denied, and the saved model and allocation apply when none is given")
@@ -402,12 +404,24 @@ func run(cmd *cobra.Command, args []string) error {
 	// Validate flags locally for fast failure; the daemon applies its own
 	// defaults (settings, agent definition, resumed header) and re-validates,
 	// so nothing merged here is sent — only what the user explicitly asked for.
-	if flagBackend == "native" && flagResume == "" && flagModel == "" && isClaudeModel(settings.Model) {
-		return errors.New("select a platform model with --model when switching to the native backend")
+	if flagAccount != "" && flagResume != "" {
+		return errors.New("resume the session first, then select its Claude account with /claude-code")
 	}
-	if flagModel, err = backendModel(flagBackend, flagModel, flagResume != ""); err != nil {
+	effectiveBackend := flagBackend
+	if flagResume == "" {
+		if effectiveBackend == "" {
+			effectiveBackend = "native"
+		}
+		if effectiveBackend == "native" {
+			settings.Model = nativeModelPreference(settings)
+		} else if effectiveBackend == "claude-code" && flagModel == "" {
+			flagModel = claudeModelPreference(settings)
+		}
+	}
+	if flagModel, err = backendModel(effectiveBackend, flagModel, flagResume != ""); err != nil {
 		return err
 	}
+
 	if flagEffort != "" {
 		level, ok := serverapi.ParseEffort(flagEffort)
 		if !ok {
@@ -474,6 +488,10 @@ func run(cmd *cobra.Command, args []string) error {
 		resumeId = sessions[0].Id
 	}
 
+	account := flagAccount
+	if account == "" && effectiveBackend == "claude-code" {
+		account = settings.ClaudeAccount
+	}
 	spec := sessionSpec{
 		backend:      flagBackend,
 		workspace:    ws,
@@ -481,6 +499,8 @@ func run(cmd *cobra.Command, args []string) error {
 		resumePicker: resumePicker,
 		bypassCycle:  flagSkipPermissions,
 		create: serverapi.CreateSessionRequest{
+			Backend:        effectiveBackend,
+			ClaudeAccount:  account,
 			Workspace:      ws,
 			Model:          flagModel,
 			Effort:         flagEffort,
@@ -1101,7 +1121,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	createdId := ""
 	cfgSettings := LoadSettings(spec.workspace)
 	switch {
-	case spec.resumeId == "" && spec.create.Model == "" && cfgSettings.Model == "" && (mainAgentDef == nil || mainAgentDef.Model == ""):
+	case spec.needsModelAtLaunch(cfgSettings):
 		// No model anywhere yet: the TUI opens its model picker first, and the
 		// session is created the moment one is chosen (or the first prompt
 		// lands). Creating now would just be refused for the missing model.

@@ -41,15 +41,21 @@ func hasSessionLocalModels(svc any) bool {
 // modelPickerSurface is the /model picker, which shows a spinner until its list arrives.
 type modelPickerSurface struct {
 	picker
-	ctx       context.Context
-	client    *parallelworks.Client
-	svc       ModelService
-	target    modelTarget
-	clicks    bool // clicks are captured, so the hint offers them
-	fetch     listFetch
-	all       []parallelworks.ModelEntry
-	models    []parallelworks.ModelEntry // all, filtered by the query
-	maxHeight int                        // from the last render, which keys measure against
+	ctx                          context.Context
+	client                       *parallelworks.Client
+	svc                          ModelService
+	target                       modelTarget
+	clicks                       bool // clicks are captured, so the hint offers them
+	fetch                        listFetch
+	all                          []parallelworks.ModelEntry
+	models                       []parallelworks.ModelEntry // all, filtered by the query
+	cancel                       context.CancelFunc
+	gen                          int
+	sources                      int
+	notes                        []string
+	platformModels, claudeModels []parallelworks.ModelEntry
+	hintRows                     int
+	maxHeight                    int // from the last render, which keys measure against
 }
 
 func newModelPickerSurface(ctx context.Context, client *parallelworks.Client, svc ModelService, target modelTarget, clicks bool) *modelPickerSurface {
@@ -70,6 +76,9 @@ func (p *modelPickerSurface) loading() bool { return p.fetch.loading() }
 
 // refresh fetches the list again, and is how a picker opened without the catalog loads.
 func (p *modelPickerSurface) refresh() tea.Cmd {
+	if p.unified() {
+		return p.fetchCombined()
+	}
 	if hasSessionLocalModels(p.svc) {
 		return p.fetchLocal(true)
 	}
@@ -78,6 +87,9 @@ func (p *modelPickerSurface) refresh() tea.Cmd {
 
 // start opens on the catalog when it has a list, and fetches one when not.
 func (p *modelPickerSurface) start(c *modelCatalog) tea.Cmd {
+	if p.unified() {
+		return p.fetchCombined()
+	}
 	if hasSessionLocalModels(p.svc) {
 		return p.fetchLocal(false)
 	}
@@ -107,6 +119,8 @@ func (p *modelPickerSurface) show(models []parallelworks.ModelEntry) {
 
 func (p *modelPickerSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 	switch msg := msg.(type) {
+	case pickerCatalogMsg:
+		p.landCatalog(msg)
 	case tea.KeyPressMsg:
 		return p.handleKey(msg)
 	case spinner.TickMsg:
@@ -130,6 +144,9 @@ func (p *modelPickerSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 
 func (p *modelPickerSurface) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
 	if p.fetch.pending {
+		if p.unified() && key.Matches(msg, pickerKeys.dismiss) {
+			return surfaceResult{close: true}, nil
+		}
 		return surfaceResult{}, nil
 	}
 	if key.Matches(msg, modelPickerKeys.refresh) {
@@ -203,7 +220,7 @@ func (p *modelPickerSurface) refilter() {
 
 // rowBudget caps the list so the transcript above keeps some space.
 func (p *modelPickerSurface) rowBudget() int {
-	return pickerRowBudget(p.maxHeight, 3)
+	return pickerRowBudget(p.maxHeight, 3+max(p.hintRows-1, 0))
 }
 
 func (p *modelPickerSurface) view(width, maxHeight int) string {
@@ -215,11 +232,27 @@ func (p *modelPickerSurface) view(width, maxHeight int) string {
 	if p.query() != "" {
 		empty = dimStyle.Render(fmt.Sprintf("No models match %q", p.query()))
 	}
+	hint := modelHint(p.clicks)
+	if p.unified() {
+		hint = "↑/↓ move · enter select · ctrl+r refresh · esc close"
+	}
+	if p.sources > 0 {
+		hint = "Loading remaining models…\n" + hint
+	}
+	if len(p.notes) > 0 {
+		for _, note := range p.notes {
+			hint = truncateLine(note, width) + "\n" + hint
+		}
+	}
+	if p.unified() {
+		hint = wrapPanelText(hint, width, 0)
+		p.hintRows = strings.Count(hint, "\n") + 1
+	}
 	chrome := searchPickerChrome{
 		title:       "Select a model",
 		titleSuffix: fmt.Sprintf("  %d models · %d providers", len(p.models), countProviders(p.rows)),
 		placeholder: "Search models…",
-		hint:        modelHint(p.clicks),
+		hint:        hint,
 	}
 	noTools := p.svc.ToolsEffectivelyDisabled()
 	return strings.TrimSuffix(searchPickerView(width, &p.picker, chrome, p.rowBudget(), empty, func(itemIdx int, selected bool) string {

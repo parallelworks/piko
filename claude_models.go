@@ -14,14 +14,16 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/core/cmd/cli/settings"
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 type claudeModelCache struct {
-	mu      sync.Mutex
-	models  []parallelworks.ModelEntry
-	expires time.Time
-	fetch   *claudeModelFetch
+	mu       sync.Mutex
+	models   []parallelworks.ModelEntry
+	expires  time.Time
+	fetch    *claudeModelFetch
+	accounts map[string]*claudeModelCache
 }
 
 type claudeModelFetch struct {
@@ -30,7 +32,24 @@ type claudeModelFetch struct {
 	err    error
 }
 
+func (c *claudeModelCache) forAccount(account string) *claudeModelCache {
+	if claudecode.AccountName(account) == "default" {
+		return c
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.accounts == nil {
+		c.accounts = map[string]*claudeModelCache{}
+	}
+	if c.accounts[account] == nil {
+		c.accounts[account] = &claudeModelCache{}
+	}
+	return c.accounts[account]
+}
 func (c *claudeModelCache) load(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
+	return c.loadConfig(ctx, refresh, claudecode.Config{})
+}
+func (c *claudeModelCache) loadConfig(ctx context.Context, refresh bool, cfg claudecode.Config) ([]parallelworks.ModelEntry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -52,7 +71,7 @@ func (c *claudeModelCache) load(ctx context.Context, refresh bool) ([]parallelwo
 	fetch := &claudeModelFetch{done: make(chan struct{})}
 	c.fetch = fetch
 	c.mu.Unlock()
-	catalog, err := claudecode.DiscoverModels(ctx, claudecode.Config{})
+	catalog, err := claudecode.DiscoverModels(ctx, cfg)
 	if err == nil {
 		fetch.models = make([]parallelworks.ModelEntry, 0, len(catalog))
 		for _, model := range catalog {
@@ -70,16 +89,28 @@ func (c *claudeModelCache) load(ctx context.Context, refresh bool) ([]parallelwo
 	return slices.Clone(fetch.models), err
 }
 
-func (a *Agent) HasLocalModels() bool        { return isClaudeModel(a.Model()) }
+func (a *Agent) HasLocalModels() bool        { return true }
 func (r *ClientRunner) HasLocalModels() bool { return isClaudeModel(r.Model()) }
 
 func (a *Agent) LocalModels(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
-	return a.claudeModels.load(ctx, refresh)
+	account := a.ClaudeAccount()
+	cfg, err := claudecode.AccountConfig(account, false)
+	if err != nil {
+		return nil, err
+	}
+	return a.claudeModels.forAccount(account).loadConfig(ctx, refresh, cfg)
 }
 
 func (r *ClientRunner) LocalModels(ctx context.Context, refresh bool) ([]parallelworks.ModelEntry, error) {
 	var models []parallelworks.ModelEntry
-	err := r.conn.call(ctx, http.MethodGet, "/v1/sessions/"+url.PathEscape(r.SessionId())+"/models?refresh="+strconv.FormatBool(refresh), nil, &models)
+	path := "/v1/sessions/" + url.PathEscape(r.SessionId()) + "/models?refresh=" + strconv.FormatBool(refresh)
+	if r.SessionId() == "" {
+		path = "/v1/claude-code/models?refresh=" + strconv.FormatBool(refresh)
+		if !r.Remote() {
+			path += "&account=" + url.QueryEscape(r.ClaudeAccount())
+		}
+	}
+	err := r.conn.call(ctx, http.MethodGet, path, nil, &models)
 	if daemonRouteMissing(err) {
 		return nil, errors.New("the running pw code daemon predates Claude model discovery; restart it with the updated pw binary")
 	}
@@ -94,6 +125,30 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 	type output struct {
 		Body []parallelworks.ModelEntry
 	}
+	type catalogInput struct {
+		Refresh    bool   `query:"refresh"`
+		Account    string `query:"account"`
+		RemoteUser string `header:"X-PW-User"`
+	}
+	huma.Get(api, "/v1/claude-code/models", func(ctx context.Context, in *catalogInput) (*output, error) {
+		if in.RemoteUser != "" && in.Account != "" {
+			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
+		}
+		account := in.Account
+		if account == "" {
+			account = settings.LoadCode().ClaudeAccount
+		}
+		cfg, err := claudecode.AccountConfig(account, false)
+		if err != nil {
+			return nil, err
+		}
+		models, err := s.claudeModels.forAccount(account).loadConfig(ctx, in.Refresh, cfg)
+		if err != nil {
+			return nil, err
+		}
+		return &output{Body: models}, nil
+	})
+
 	huma.Get(api, "/v1/sessions/{id}/models", func(ctx context.Context, input *input) (*output, error) {
 		ls, err := s.liveOnly(input.Id)
 		if err != nil {
@@ -114,3 +169,6 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 		return &output{Body: models}, nil
 	})
 }
+
+func (*ClientRunner) UsesUnifiedModelPicker() bool { return true }
+func (*Agent) UsesUnifiedModelPicker() bool        { return true }

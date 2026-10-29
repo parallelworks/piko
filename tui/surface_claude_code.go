@@ -1,0 +1,392 @@
+package tui
+
+import (
+	"context"
+	"os/exec"
+	"strings"
+
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
+	"charm.land/bubbles/v2/textinput"
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+)
+
+type claudeAccountService interface {
+	claudeAccountNameService
+	ClaudeAccounts(context.Context) ([]serverapi.ClaudeAccount, error)
+	ClaudeAccount() string
+	SelectClaudeAccount(context.Context, string) error
+	ClaudeLoginCommand(string) (*exec.Cmd, error)
+}
+
+type claudeAccountsMsg struct {
+	from     *claudeAccountsTab
+	gen      int
+	accounts []serverapi.ClaudeAccount
+	err      error
+}
+type claudeAccountSelectedMsg struct {
+	from *claudeAccountsTab
+	name string
+	err  error
+}
+type claudeLoginDoneMsg struct {
+	from *claudeAccountsTab
+	name string
+	err  error
+}
+
+type claudeAccountsSurface struct{ tabbedPanel }
+
+func (*claudeAccountsSurface) interrupt() (surfaceResult, tea.Cmd) {
+	return surfaceResult{close: true}, nil
+}
+
+func newClaudeAccountsSurface(ctx context.Context, svc claudeAccountService, usage *claudeAccountUsageCache) *claudeAccountsSurface {
+	t := &claudeAccountsTab{ctx: ctx, svc: svc, usage: usage, fetch: newListFetch("Loading Claude accounts...")}
+	t.setRows(1, func(int) string { return "" })
+	return &claudeAccountsSurface{name: "claude-code", tabs: []tab{t}}
+}
+
+type claudeAccountsTab struct {
+	picker
+	ctx          context.Context
+	svc          claudeAccountService
+	fetch        listFetch
+	cancel       context.CancelFunc
+	gen          int
+	accounts     []serverapi.ClaudeAccount
+	note         string
+	edit         bool
+	name         textinput.Model
+	detail       bool
+	scroll       lineScroll
+	rows         int
+	selecting    bool
+	focusAccount string
+	usage        *claudeAccountUsageCache
+}
+
+func (*claudeAccountsTab) title() string { return "Claude Code" }
+func (t *claudeAccountsTab) hint() string {
+	if t.edit {
+		return "enter sign in · esc back"
+	}
+	if t.detail {
+		return "↑/↓ scroll · l sign in · esc back"
+	}
+	return "↑/↓ move · enter use · → usage\nl sign in · a add · ctrl+r refresh · esc close"
+}
+func (t *claudeAccountsTab) closed() {
+	if t.cancel != nil {
+		t.cancel()
+		t.cancel = nil
+	}
+}
+func (t *claudeAccountsTab) refresh() tea.Cmd {
+	t.closed()
+	if t.gen > 0 {
+		t.usage.invalidate()
+	}
+	ctx, cancel := context.WithCancel(t.ctx)
+	t.cancel = cancel
+	t.gen++
+	gen := t.gen
+	return t.fetch.start(func() tea.Msg {
+		defer cancel()
+		names, err := t.svc.ClaudeAccountNames(ctx)
+		accounts := make([]serverapi.ClaudeAccount, len(names))
+		for i, name := range names {
+			accounts[i] = serverapi.ClaudeAccount{Name: name}
+		}
+		return claudeAccountsMsg{from: t, gen: gen, accounts: accounts, err: err}
+	})
+}
+func (t *claudeAccountsTab) selectAccount(name string) tea.Cmd {
+	if t.selecting {
+		return nil
+	}
+	t.selecting = true
+	return func() tea.Msg {
+		err := t.svc.SelectClaudeAccount(t.ctx, name)
+		return claudeAccountSelectedMsg{from: t, name: name, err: err}
+	}
+}
+func (t *claudeAccountsTab) login(name string) tea.Cmd {
+	cmd, err := t.svc.ClaudeLoginCommand(name)
+	if err != nil {
+		t.note = err.Error()
+		t.detail = false
+		return nil
+	}
+	return tea.ExecProcess(cmd, func(err error) tea.Msg { return claudeLoginDoneMsg{from: t, name: name, err: err} })
+}
+func (t *claudeAccountsTab) add() tea.Cmd {
+	t.edit = true
+	t.name = newRuleInput("")
+	t.name.Placeholder = "work"
+	t.name.CharLimit = 64
+	t.note = ""
+	return t.name.Focus()
+}
+func (t *claudeAccountsTab) current() *serverapi.ClaudeAccount {
+	if t.cursor < 0 || t.cursor >= len(t.accounts) {
+		return nil
+	}
+	account := t.usage.account(t.accounts[t.cursor].Name)
+	return &account
+}
+func (t *claudeAccountsTab) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tabShownMsg:
+		if t.gen == 0 {
+			return surfaceResult{}, t.refresh()
+		}
+	case claudeAccountsMsg:
+		if msg.from == t && msg.gen == t.gen {
+			t.fetch.pending = false
+			if msg.err == nil {
+				t.accounts = msg.accounts
+			}
+			t.setRows(len(t.accounts)+1, func(int) string { return "" })
+			t.cursor = min(t.cursor, len(t.accounts))
+			if msg.err != nil {
+				t.note = msg.err.Error()
+			}
+			t.focusFromUsage()
+		}
+	case claudeAccountUsageMsg:
+		if msg.gen == t.usage.gen {
+			t.focusFromUsage()
+		}
+	case claudeAccountSelectedMsg:
+		if msg.from == t {
+			t.selecting = false
+			if msg.err != nil {
+				t.note = msg.err.Error()
+				t.focusAccount = msg.name
+				return surfaceResult{}, t.refresh()
+			} else {
+				t.note = "Using " + msg.name
+				if t.svc.ClaudeAccount() != msg.name {
+					t.note = "Will use " + msg.name + " after the current turn"
+				}
+			}
+		}
+	case claudeLoginDoneMsg:
+		if msg.from == t {
+			if msg.err != nil {
+				t.note = "Sign-in did not complete: " + msg.err.Error()
+				t.detail = false
+				return surfaceResult{}, t.refresh()
+			}
+			t.note = "Signed in to " + msg.name
+			return surfaceResult{}, tea.Batch(t.selectAccount(msg.name), t.refresh())
+		}
+	case spinner.TickMsg:
+		return surfaceResult{}, t.fetch.tick(msg)
+	case tea.KeyPressMsg:
+		return t.handleKey(msg)
+	}
+	return surfaceResult{}, nil
+}
+
+func (t *claudeAccountsTab) focusFromUsage() {
+	if t.focusAccount == "" || t.usage.loading || t.usage.loadedAt.IsZero() || len(t.accounts) == 0 {
+		return
+	}
+	for i, account := range t.accounts {
+		if account.Name == t.focusAccount {
+			t.cursor = i
+			if t.usage.account(account.Name).SignInRequired {
+				t.note = claudeSignInNotice
+			}
+			break
+		}
+	}
+	t.focusAccount = ""
+}
+func (t *claudeAccountsTab) handleKey(msg tea.KeyPressMsg) (surfaceResult, tea.Cmd) {
+	if t.edit {
+		switch msg.String() {
+		case "esc":
+			t.edit = false
+			return surfaceResult{}, nil
+		case "enter":
+			name := strings.TrimSpace(t.name.Value())
+			if name == "" {
+				t.note = "Enter an account name."
+				return surfaceResult{}, nil
+			}
+			t.edit = false
+			return surfaceResult{}, t.login(name)
+		}
+		var cmd tea.Cmd
+		t.name, cmd = t.name.Update(msg)
+		return surfaceResult{}, cmd
+	}
+	if t.detail {
+		switch msg.String() {
+		case "l":
+			if a := t.current(); a != nil {
+				return surfaceResult{}, t.login(a.Name)
+			}
+		case "esc", "left":
+			t.detail = false
+		case "up", "k":
+			t.scroll.move(-1)
+		case "down", "j":
+			t.scroll.move(1)
+		case "pgup":
+			t.scroll.move(-max(t.rows-1, 1))
+		case "pgdown":
+			t.scroll.move(max(t.rows-1, 1))
+		}
+		return surfaceResult{}, nil
+	}
+	switch {
+	case key.Matches(msg, pickerKeys.dismiss):
+		return surfaceResult{close: true}, nil
+	case msg.String() == "ctrl+r":
+		return surfaceResult{}, t.refresh()
+	case msg.String() == "a":
+		return surfaceResult{}, t.add()
+	}
+	if t.fetch.pending || t.selecting {
+		return surfaceResult{}, nil
+	}
+	switch msg.String() {
+	case "right":
+		if t.current() != nil {
+			t.detail = true
+			t.scroll = lineScroll{}
+		}
+		return surfaceResult{}, nil
+	case "l":
+		if a := t.current(); a != nil {
+			return surfaceResult{}, t.login(a.Name)
+		}
+	}
+	switch t.navigate(msg, pickerNav{budget: t.rows}) {
+	case pickerActivate:
+		return surfaceResult{}, t.activate()
+	case pickerDismiss:
+		return surfaceResult{close: true}, nil
+	}
+	return surfaceResult{}, nil
+}
+
+const claudeSignInNotice = "Not signed in. Press l to sign in."
+
+func (t *claudeAccountsTab) activate() tea.Cmd {
+	if a := t.current(); a != nil {
+		if a.SignInRequired {
+			t.note = claudeSignInNotice
+			return nil
+		}
+		return t.selectAccount(a.Name)
+	}
+	return t.add()
+}
+
+func (t *claudeAccountsTab) body(width, height int) string {
+	t.rows = max(height-2, 1)
+	if t.edit {
+		t.name.SetWidth(max(width-2, 1))
+		return "Account name\n" + t.name.View() + "\n\n" + dimStyle.Render(wrapPanelText(t.note, width, 0))
+	}
+	if t.detail {
+		if a := t.current(); a != nil {
+			facts := []string{a.Name}
+			for _, fact := range []string{a.Email, a.Plan} {
+				if fact != "" {
+					facts = append(facts, fact)
+				}
+			}
+			text := strings.Join(facts, "\n")
+			if a.Usage != "" {
+				text += "\n\n" + a.Usage
+			} else if a.Error == "" {
+				text += "\n\n" + t.usage.summary(a.Name)
+			}
+			if a.Error != "" {
+				if a.SignInRequired {
+					text += "\n\n" + claudeSignInNotice
+				} else {
+					text += "\n\n" + a.Error
+				}
+			}
+			return t.scroll.window(ansi.Wrap(sanitizePanelText(text), max(width, 1), ""), height)
+		}
+	}
+	if t.fetch.pending {
+		return t.fetch.view()
+	}
+	var b strings.Builder
+	t.rowHeight = func(i int) int { return strings.Count(t.accountRow(i, false, width), "\n") + 1 }
+	t.followCursor(t.rows)
+	t.writeRows(&b, t.rows, width, func(i int, selected bool) string { return t.accountRow(i, selected, width) }, nil)
+	note := t.note
+	if note == "" && t.usage.err != nil {
+		note = t.usage.err.Error()
+	}
+	if note == "" && t.usage.loading && len(t.usage.accounts) > 0 {
+		note = "Refreshing usage…"
+	}
+	if note != "" {
+		b.WriteString("\n" + dimStyle.Render(truncateLine(sanitizeLabel(note), width)))
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+func (t *claudeAccountsTab) accountRow(i int, selected bool, width int) string {
+	if i == len(t.accounts) {
+		return rowMarker(selected) + rowText("Add account…", selected)
+	}
+	a := t.usage.account(t.accounts[i].Name)
+	label := a.Name
+	if a.Name == t.svc.ClaudeAccount() {
+		label += " (selected)"
+	}
+	if a.Email != "" {
+		label += " · " + a.Email
+	}
+	if a.Plan != "" {
+		label += " · " + a.Plan
+	}
+	if a.SignInRequired {
+		label += " · not signed in"
+	} else if a.Error != "" {
+		label += " · needs attention"
+	}
+	summary := t.usage.summary(a.Name)
+	if a.SignInRequired {
+		summary = "Press l to sign in"
+	} else if a.Error != "" {
+		summary = "Usage unavailable · → details"
+	}
+	return rowMarker(selected) + rowText(ansi.Truncate(sanitizeLabel(label), max(width-2, 1), "…"), selected) + "\n  " + dimStyle.Render(wrapPanelText(summary, width, 2))
+}
+
+func (t *claudeAccountsTab) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
+	if t.edit {
+		return surfaceResult{}, nil, false
+	}
+	if wheel, ok := msg.(tea.MouseWheelMsg); ok && t.detail {
+		if wheel.Mouse().Button == tea.MouseWheelUp {
+			t.scroll.move(-wheelStep)
+		} else {
+			t.scroll.move(wheelStep)
+		}
+		return surfaceResult{}, nil, true
+	}
+	if t.detail {
+		return surfaceResult{}, nil, false
+	}
+	clicked, took := t.listMouse(msg, row, 0, t.rows)
+	if clicked {
+		return surfaceResult{}, t.activate(), true
+	}
+	return surfaceResult{}, nil, took
+}

@@ -19,6 +19,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
@@ -76,6 +77,7 @@ const (
 // appServer hosts live agent sessions and serves them to any number of
 // clients; it is the single writer for every session it runs.
 type appServer struct {
+	claudeModels      claudeModelCache
 	ctx               context.Context
 	client            *parallelworks.Client
 	version           string
@@ -514,6 +516,16 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		mainDef = &def
 	}
 
+	if remote && req.ClaudeAccount != "" {
+		return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
+	}
+	if resumeSession == nil && req.ClaudeAccount == "" {
+		req.ClaudeAccount = settings.LoadCode().ClaudeAccount
+	}
+	if req.Backend != "" && req.Backend != "native" && req.Backend != "claude-code" {
+		return nil, invalid(problems.ModelInvalid, "unknown backend %q", req.Backend)
+	}
+
 	// A resumed session's own model outranks the user's default: adoption happens
 	// on every message to a session that is not live here, so letting the default
 	// win would silently move a conversation onto another model.
@@ -525,7 +537,17 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		model = mainDef.Model
 	}
 	if model == "" {
-		model = cfgSettings.Model
+		if req.Backend == "claude-code" {
+			model = claudeModelPreference(cfgSettings)
+		} else {
+			model = nativeModelPreference(cfgSettings)
+		}
+	}
+	if req.Backend == "native" && isClaudeModel(model) {
+		return nil, invalid(problems.ModelInvalid, "select a platform model for the native backend")
+	}
+	if req.Backend == "claude-code" && !isClaudeModel(model) {
+		return nil, invalid(problems.ModelInvalid, "select a Claude Code model for the Claude Code backend")
 	}
 	if model == "" {
 		return nil, invalid(problems.ModelInvalid, "model is required: pass one or set a default with the interactive TUI")
@@ -535,10 +557,12 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	if !strings.Contains(model, "/") {
 		return nil, invalid(problems.ModelInvalid, "invalid model format %q; expected 'owner:provider/model-name'", model)
 	}
-	if resumeSession != nil && isClaudeModel(model) != isClaudeModel(resumeSession.Model) {
-		return nil, invalid(problems.ModelInvalid, "start a new session to change its backend")
-	}
 	if isClaudeModel(model) {
+		if resumeSession == nil {
+			if _, err := claudecode.AccountConfig(req.ClaudeAccount, false); err != nil {
+				return nil, err
+			}
+		}
 		if strings.TrimPrefix(model, claudeModelPrefix) == "" {
 			return nil, invalid(problems.ModelInvalid, "a Claude model or 'default' is required")
 		}
@@ -737,6 +761,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 
 	schedules := newScheduleManager(nil)
 	agentCfg := AgentConfig{
+		ClaudeAccount:          req.ClaudeAccount,
 		Client:                 s.sdkClient(),
 		Model:                  model,
 		Effort:                 effort,
@@ -770,12 +795,6 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		LogCtx:                 s.ctx,
 	}
 	var mainMCPNote string
-	if isClaudeModel(model) {
-		agentCfg.MCPServers = nil
-		agentCfg.Skills = nil
-		agentCfg.CustomCommands = nil
-		agentCfg.DisableTask = true
-	}
 	if mainDef != nil {
 		agentCfg.OnlyTools = mainDef.Tools
 		agentCfg.DenyTools = mainDef.Disallowed
@@ -990,7 +1009,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			ls.emit(serverapi.StreamEvent{Type: "notice", Content: "hook: " + n})
 		}
 	}
-	if !isClaudeModel(model) {
+	connectMCP := sync.OnceFunc(func() {
 		agent.ConnectMCPBackground(sessionCtx, func(server string, toolCount, promptCount int, err error) {
 			// Typed so clients re-merge the prompt palette and update the /mcp
 			// browser off it; the human-readable line rides along for watchers that
@@ -1002,7 +1021,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			}
 			ls.emit(serverapi.StreamEvent{Type: serverapi.EventMCPStatus, Mcp: &status})
 		})
+	})
+	agent.onModelChange = func(model string) {
+		if !isClaudeModel(model) {
+			connectMCP()
+		}
 	}
+	agent.onModelChange(model)
 
 	s.mu.Lock()
 	if s.closed {
@@ -1981,6 +2006,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 	effective, active := agent.EffectiveEffort()
 	name, autoName := agent.sessionLabels()
 	return serverapi.SessionState{
+		ClaudeAccount:        agent.ClaudeAccount(),
 		Name:                 name,
 		AutoName:             autoName,
 		Model:                agent.Model(),

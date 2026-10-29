@@ -121,6 +121,8 @@ func LoadSettings(workspace string) settings.CodeSettings {
 	if globalDisableShell != nil && *globalDisableShell {
 		base.DisableSkillShellExecution = globalDisableShell
 	}
+	base.ClaudeModel = user.ClaudeModel
+	base.ClaudeAccount = user.ClaudeAccount
 	return base
 }
 
@@ -250,6 +252,9 @@ func (l settingsLayer) mcpServerFile(name string) string {
 
 // SaveLastModel persists the last-used model via the shared settings package.
 func SaveLastModel(model string) error {
+	if isClaudeModel(model) {
+		return settings.SaveCodeClaudeModel(model)
+	}
 	return settings.SaveCodeModel(model)
 }
 

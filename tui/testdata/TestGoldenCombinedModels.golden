@@ -1,0 +1,24 @@
+pw code                                                                         
+                                                                                
+you                                                                             
+> add error handling to the config loader                                       
+                                                                                
+me:test/model                                                                   
+I'll guard the parse and return the error.                                      
+                                                                                
+  ● Update(config.go)                                                           
+    ⎿ Added 4 lines, removed 1 line                                             
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  Select a model  3 models · 2 providers
+  ╭──────────────────────────────────────────────────────────────────────────╮
+  │ ⌕ Search models…                                                         │
+  ╰──────────────────────────────────────────────────────────────────────────╯
+    Platform
+  ❯ GPT-5.2  person:platform/gpt-5.2
+    Claude subscription
+    Sonnet  claude-code/sonnet
+    Haiku  claude-code/haiku
+
+  ↑/↓ move · enter select · ctrl+r refresh · esc close
+  me:test/model

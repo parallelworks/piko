@@ -232,6 +232,16 @@ func (c *daemonConn) terminalReport(ctx context.Context) map[string]string {
 }
 
 func (c *daemonConn) createSession(ctx context.Context, req serverapi.CreateSessionRequest) (*serverapi.SessionDetail, error) {
+	if req.ClaudeAccount != "" && req.ClaudeAccount != "default" {
+		status, err := c.status(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if !status.ClaudeAccounts {
+			return nil, errors.New("restart the pw code daemon before selecting a Claude account")
+		}
+	}
+
 	var out serverapi.SessionDetail
 	if req.TerminalEnv == nil {
 		req.TerminalEnv = c.terminalReport(ctx)

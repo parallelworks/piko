@@ -206,6 +206,23 @@ func fetchUsernameCmd(ctx context.Context, agent AgentRunner) tea.Cmd {
 
 // Update relayouts after every message so the viewport height tracks the footer.
 func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case claudeAccountsMsg:
+		if panel, open := m.host.owner().(*claudeAccountsSurface); open && panel.tabs[0] == msg.from && msg.gen == msg.from.gen && msg.err == nil {
+			completion := &m.composer.claudeCompletion
+			completion.names = make([]string, len(msg.accounts))
+			for i, account := range msg.accounts {
+				completion.names[i] = account.Name
+			}
+			completion.loaded, completion.loadedAt, completion.err = true, time.Now(), nil
+		}
+	case claudeAccountUsageMsg:
+		m.claudeUsageCache().land(msg)
+	case claudeLoginDoneMsg:
+		cache := m.claudeUsageCache()
+		delete(cache.accounts, msg.name)
+		cache.invalidate()
+	}
 	hostCmd := m.broadcastToSurfaces(msg)
 	next, cmd := m.update(msg)
 	cmd = tea.Batch(hostCmd, cmd)
@@ -244,6 +261,8 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			fm.onDraft(InputEntry{Text: draft, Pastes: fm.composer.pasteRefs(draft)})
 		}
 	}
+	cmd = tea.Batch(cmd, fm.refreshClaudeAccountCompletions())
+	cmd = tea.Batch(cmd, fm.refreshClaudeUsage())
 	fm.relayout()
 	return fm, cmd
 }
@@ -1236,6 +1255,10 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		// Startup landed in a picker; the queued prompt submits when it closes.
 		m.cur().queued = append(m.cur().queued, prompt)
+		return m, nil
+
+	case claudeAccountNamesMsg:
+		m.landClaudeAccountNames(msg)
 		return m, nil
 
 	case usernameLoadedMsg:
@@ -2488,6 +2511,39 @@ func (m FSModel) submitMessage(text string) (tea.Model, tea.Cmd) {
 // openOverlay opens the surface a bare overlay command names, if that overlay may open mid-turn.
 func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 	switch {
+	case name == "claude-code":
+		svc, ok := m.sessions[0].agent.(claudeAccountService)
+		if !ok {
+			return m, nil, false
+		}
+		panel := newClaudeAccountsSurface(m.ctx, svc, m.claudeUsageCache())
+		completion := m.composer.claudeCompletion
+		if completion.loaded && completion.err == nil && time.Since(completion.loadedAt) < time.Minute {
+			t := panel.tabs[0].(*claudeAccountsTab)
+			t.accounts = make([]serverapi.ClaudeAccount, len(completion.names))
+			for i, name := range completion.names {
+				t.accounts[i] = serverapi.ClaudeAccount{Name: name}
+			}
+			t.setRows(len(t.accounts)+1, func(int) string { return "" })
+			t.gen = 1
+		}
+		m.openSurface(panel)
+		t := panel.tabs[0].(*claudeAccountsTab)
+		words := strings.Fields(args)
+		if len(words) > 0 && len(words) <= 2 && words[0] == "login" {
+			name := "default"
+			if len(words) == 2 {
+				name = words[1]
+			}
+			return m, t.login(name), true
+		}
+		if len(words) == 2 && words[0] == "use" {
+			return m, tea.Batch(panel.show(0), t.selectAccount(words[1])), true
+		}
+		if len(words) > 0 && (len(words) != 1 || words[0] != "use") {
+			t.note = "Usage: /claude-code [login <name>|use <name>]"
+		}
+		return m, panel.show(0), true
 	case name == "model" && args == "":
 		model, cmd := m.openModelPicker(sessionModel)
 		return model, cmd, true

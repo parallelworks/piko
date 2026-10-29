@@ -47,6 +47,7 @@ type Agent struct {
 	username      string     // authenticated platform username, resolved lazily by FetchUsername
 	usernameMu    sync.Mutex // guards username: the fetch runs off the UI goroutine
 	model         string
+	claudeAccount string
 	modelMu       sync.Mutex // guards model, effort, and disableTools: the TUI and task_id resumes write them while a turn goroutine reads
 	effort        string     // reasoning effort sent with requests; empty = provider default
 	effortDropped bool       // the current model rejected the configured effort; stop sending it
@@ -80,7 +81,8 @@ type Agent struct {
 	// turnHold, when set, keeps a model, effort or allocation change for the
 	// turn boundary. Only the daemon installs it: a change landing mid-turn
 	// would switch models under the request in flight.
-	turnHold turnSettingsHold
+	turnHold      turnSettingsHold
+	onModelChange func(string)
 	// allowMu serializes allowlist edits: each reads the rules and swaps in a
 	// new list, so two at once, such as an "always allow" answer and a
 	// /permissions edit mid-turn, would drop one.
@@ -311,6 +313,7 @@ type providerUsageTarget struct {
 
 // AgentConfig holds initialization parameters for a new Agent.
 type AgentConfig struct {
+	ClaudeAccount     string
 	Client            *parallelworks.Client
 	Model             string
 	Effort            string // reasoning effort for requests; empty = provider default
@@ -385,6 +388,7 @@ func NewAgent(cfg AgentConfig) *Agent {
 		addDirs:                cfg.AddDirs,
 		notebook:               cfg.Notebook,
 		engine:                 permissions.NewEngine(cfg.Mode, permissions.NewAllowlistRules(cfg.AllowRules)),
+		claudeAccount:          cfg.ClaudeAccount,
 		usage:                  &UsageTracker{sessionID: cfg.SessionId},
 		sessionId:              cfg.SessionId,
 		checkpoints:            newCheckpointStore(cfg.SessionId, cfg.Workspace),
@@ -2718,6 +2722,19 @@ func (a *Agent) SetModel(model string) {
 	a.appliedEffort = ""
 	a.modelMu.Unlock()
 	if changed {
+		if isClaudeModel(old) != isClaudeModel(model) {
+			a.messagesMu.Lock()
+			a.messages = repairToolCallPairing(a.messages)
+			a.messagesMu.Unlock()
+			// Platform turns advance PW's history independently of Claude's transcript.
+			a.headerMu.Lock()
+			if a.session != nil {
+				a.session.ClaudeSessionID = ""
+				a.session.ClaudeTranscriptPath = ""
+				a.session.ClaudeHistoryDigest = ""
+			}
+			a.headerMu.Unlock()
+		}
 		// Encrypted reasoning items are scoped to the provider/model that
 		// produced them; a different model must get plain chat-shaped history.
 		a.clearResponsesOutput()
@@ -2729,6 +2746,9 @@ func (a *Agent) SetModel(model string) {
 		a.usage.SetContextLimit(ContextWindowFor(seeded), seeded == 0)
 		a.modelMetadataMu.Unlock()
 		a.refreshLiveContextEstimate()
+		if a.onModelChange != nil {
+			a.onModelChange(model)
+		}
 	}
 	a.notifyConfigChange("model", "model", old, model)
 }
@@ -2799,9 +2819,10 @@ func (a *Agent) SupportedEfforts() []string {
 
 func (a *Agent) effortsFor(model string) []string {
 	if isClaudeModel(model) {
-		a.claudeModels.mu.Lock()
-		defer a.claudeModels.mu.Unlock()
-		for _, entry := range a.claudeModels.models {
+		cache := a.claudeModels.forAccount(a.ClaudeAccount())
+		cache.mu.Lock()
+		defer cache.mu.Unlock()
+		for _, entry := range cache.models {
 			if entry.ID == model {
 				return slices.Clone(entry.ReasoningEfforts)
 			}
@@ -3072,6 +3093,12 @@ func (a *Agent) SetAllocation(allocation string) {
 
 // applyTurnSettings sets what every request of a turn reads.
 func (a *Agent) applyTurnSettings(p serverapi.SessionSettingsPatch) {
+	if p.ClaudeAccount != nil {
+		a.modelMu.Lock()
+		a.claudeAccount = *p.ClaudeAccount
+		a.modelMu.Unlock()
+		a.persistGlobal(func() error { return settings.SaveCodeClaudeAccount(*p.ClaudeAccount) })
+	}
 	if p.Model != nil {
 		a.SetModel(*p.Model)
 		if p.PersistModel {
@@ -3089,6 +3116,9 @@ func (a *Agent) applyTurnSettings(p serverapi.SessionSettingsPatch) {
 		if p.PersistAllocation {
 			a.SaveAllocationPreference(*p.Allocation)
 		}
+	}
+	if p.Model != nil || p.ClaudeAccount != nil {
+		a.reportUnsaved(a.saveHeader())
 	}
 }
 
@@ -3112,6 +3142,9 @@ func mergeHeld(prev *serverapi.SessionSettingsPatch, p serverapi.SessionSettings
 	if p.Effort != nil {
 		held.Effort, held.PersistEffort = p.Effort, p.PersistEffort
 	}
+	if p.ClaudeAccount != nil {
+		held.ClaudeAccount = p.ClaudeAccount
+	}
 	if p.Allocation != nil {
 		held.Allocation, held.PersistAllocation = p.Allocation, p.PersistAllocation
 	}
@@ -3121,7 +3154,7 @@ func mergeHeld(prev *serverapi.SessionSettingsPatch, p serverapi.SessionSettings
 // holdForTurn keeps p while this agent's own turn holds its slot: a subagent's
 // task, a compaction or a `!` command, none of which the daemon's hold sees.
 func (a *Agent) holdForTurn(p serverapi.SessionSettingsPatch) bool {
-	if p.Model == nil && p.Effort == nil && p.Allocation == nil {
+	if p.Model == nil && p.Effort == nil && p.Allocation == nil && p.ClaudeAccount == nil {
 		return false
 	}
 	a.turnMu.Lock()
@@ -4684,6 +4717,7 @@ func (a *Agent) sessionHeaderLocked() *Session {
 	a.session.Id = a.sessionId
 	a.session.Name, a.session.AutoName = a.sessionLabels()
 	a.session.Model = a.Model()
+	a.session.ClaudeAccount = a.ClaudeAccount()
 	a.session.Workspace = a.workspace
 	if a.engine != nil {
 		a.session.PermissionMode = a.PermissionModeString()
@@ -4835,10 +4869,13 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	// baseline is a snapshot of these counters.
 	a.usage.resetForSession(session.Id)
 	a.usage.restoreUsage(session, true)
-	a.SeedSessionHeader(session)
+	a.modelMu.Lock()
+	a.claudeAccount = session.ClaudeAccount
+	a.modelMu.Unlock()
 	if session.Model != "" {
 		a.SetModel(session.Model)
 	}
+	a.SeedSessionHeader(session)
 	a.setToolsDisabled(a.disableToolsCfg)
 	sys := parallelworks.ChatMessage{Role: "system", Content: buildSystemPrompt(ctx, a.projectInstructions(ctx, a.workspace), a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), skills, a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix}
 	a.messagesMu.Lock()
