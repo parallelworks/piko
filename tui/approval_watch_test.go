@@ -67,7 +67,7 @@ func TestReplayedApprovalIsNotAnsweredOnAttach(t *testing.T) {
 
 	t.Run("ask", func(t *testing.T) {
 		ch := make(chan AskAnswer, 1)
-		model, _ := approvalFS(t).Update(AskUserRequestMsg{Question: "which?", Response: ch, Done: make(chan struct{})})
+		model, _ := approvalFS(t).Update(AskUserRequestMsg{Questions: oneQuestion("which?"), Response: ch, Done: make(chan struct{})})
 		if askShown(model.(FSModel)) == nil {
 			t.Errorf("owner = %T, want the question to open", model.(FSModel).host.owner())
 		}
@@ -112,7 +112,7 @@ func TestPromptClosesWhenAnotherWindowAnswers(t *testing.T) {
 		{
 			name: "ask",
 			open: func(done chan struct{}) tea.Msg {
-				return AskUserRequestMsg{Question: "which?", Response: make(chan AskAnswer, 1), Done: done}
+				return AskUserRequestMsg{Questions: oneQuestion("which?"), Response: make(chan AskAnswer, 1), Done: done}
 			},
 			shown: func(m FSModel) bool { return askShown(m) != nil },
 		},

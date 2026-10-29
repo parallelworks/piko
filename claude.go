@@ -173,12 +173,7 @@ func (a *Agent) claudePermission(ctx context.Context, request claudecode.ToolReq
 	}
 	if request.Name == "AskUserQuestion" {
 		var input struct {
-			Questions []struct {
-				Question    string                `json:"question"`
-				Header      string                `json:"header"`
-				MultiSelect bool                  `json:"multiSelect"`
-				Options     []serverapi.AskOption `json:"options"`
-			} `json:"questions"`
+			Questions []serverapi.AskQuestion `json:"questions"`
 		}
 		if err := json.Unmarshal(request.Input, &input); err != nil {
 			return claudecode.Decision{}, err
@@ -186,16 +181,21 @@ func (a *Agent) claudePermission(ctx context.Context, request claudecode.ToolReq
 		if len(input.Questions) == 0 || a.askUser == nil {
 			return deny("No question approval surface is available")
 		}
+		answer, err := a.recordingAskUser(a.askUser)(ctx, input.Questions)
+		if err != nil {
+			return claudecode.Decision{}, err
+		}
+		if answer.Chat {
+			return deny(askChatResult(answer.Answers))
+		}
 		answers := map[string]string{}
-		for _, q := range input.Questions {
-			answer, err := a.askUser(ctx, q.Question, q.Header, q.MultiSelect, q.Options)
-			if err != nil {
-				return claudecode.Decision{}, err
+		for _, ans := range answer.Answers {
+			if ans.Answered() {
+				answers[ans.Question] = ans.Joined()
 			}
-			if answer.Text == "" || answer.Chat {
-				return deny("The user did not answer this question")
-			}
-			answers[q.Question] = answer.Text
+		}
+		if len(answers) == 0 {
+			return deny(askResult(answer.Answers))
 		}
 		var updated map[string]json.RawMessage
 		if err := json.Unmarshal(request.Input, &updated); err != nil {

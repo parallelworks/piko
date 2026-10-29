@@ -1,0 +1,24 @@
+> add error handling to the config loader                                     
+      - return cfg                                                              
+      + if err != nil {                                                         
+      +     return nil, err                                                     
+      + }                                                                       
+      + return cfg, nil                                                         
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+   ☒ Auth   ☒ Regions   ☐ Q3   ✔ Submit                        tab/⇧tab switch
+
+  Review your answers
+
+  ⚠ You have not answered all questions
+  · Which auth method should we use?
+    → OAuth
+  · Which regions should it serve?
+    → us, eu
+
+  Ready to submit your answers?
+  ❯ 1. Submit answers
+    2. Cancel
+
+  ↑/↓ move · enter select · esc interrupt
+  me:test/model

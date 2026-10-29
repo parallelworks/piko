@@ -470,7 +470,7 @@ func (p *planPrompt) view(width, height int) string {
 			}
 			continue
 		}
-		b.WriteString(askOptionRow(i, p.picker.cursor, opt, "", false, false, width))
+		b.WriteString(askOptionRow(i, p.picker.cursor == i, opt, "", false, false, width))
 	}
 	// Below the rows, so the mouse's row math never counts it.
 	b.WriteString(waitingLine(p.waiting))

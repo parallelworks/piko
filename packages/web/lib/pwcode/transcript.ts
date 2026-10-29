@@ -344,12 +344,12 @@ export function historyToMessages(
               kind: 'approval',
               id,
               approvalKind: 'ask',
-              question: askQuestionFromArgs(args),
+              question: firstAskQuestion(args),
               canAllowDirectory: false,
             },
             index
           )
-          pending.push({ kind: 'ask', id })
+          pending.push(askPending(id, item.decision))
           return
         }
         if (name === 'ExitPlanMode') {
@@ -429,9 +429,36 @@ type PendingCall =
   | { kind: 'tool' }
   | { kind: 'hidden' }
   | { kind: 'subagent'; id: string }
-  | { kind: 'ask'; id: string }
+  | { kind: 'ask'; id: string; answer?: string }
 
 const BACKGROUND_STARTED_PREFIX = 'Started background subagent'
+
+/** The card shows one question, so a call that asked several shows its first. */
+function firstAskQuestion(args: string): string {
+  const question = askQuestionFromArgs(args)
+  if (question) {
+    return question
+  }
+  try {
+    const parsed = JSON.parse(args) as { questions?: { question?: string }[] }
+    return parsed.questions?.[0]?.question ?? ''
+  } catch {
+    return ''
+  }
+}
+
+/** A call that asked several settles with its first question's recorded answer, since its result reads them all to the model. */
+function askPending(
+  id: string,
+  d: PwCodeToolDecision | undefined
+): PendingCall {
+  const first = d?.status === 'approved' ? d.answers?.[0] : undefined
+  if (!first) {
+    return { kind: 'ask', id }
+  }
+  const answer = [...(first.picked ?? []), ...(first.text ? [first.text] : [])]
+  return { kind: 'ask', id, answer: answer.join(', ') }
+}
 
 function settleCall(
   parts: MessagePart[],
@@ -459,7 +486,7 @@ function settleCall(
     case 'ask':
       return parts.map(p =>
         p.kind === 'approval' && p.id === call.id
-          ? { ...p, resolved: true, answer: result.trim() }
+          ? { ...p, resolved: true, answer: call.answer ?? result.trim() }
           : p
       )
     default:

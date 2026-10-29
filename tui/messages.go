@@ -293,21 +293,19 @@ type MCPStatusMsg struct {
 
 type AskOption = serverapi.AskOption
 
-// AskAnswer answers an AskUserQuestion; Chat means "Chat about this", and empty Text without Chat a dismissal.
+type AskQuestion = serverapi.AskQuestion
+
+// AskAnswer answers an AskUserQuestion, one answer per question; Chat means "Chat about this".
 type AskAnswer struct {
-	Text string
-	Chat bool
+	Answers []serverapi.AskQuestionAnswer
+	Chat    bool
 }
 
-// AskUserRequestMsg is sent when the agent needs user input. When Options is
-// empty the TUI prompts for free text; otherwise it shows a selectable list.
+// AskUserRequestMsg is sent when the agent asks the user questions; a question with no options takes free text.
 type AskUserRequestMsg struct {
-	Question    string
-	Header      string
-	MultiSelect bool
-	Options     []AskOption
-	Response    chan<- AskAnswer
-	Done        <-chan struct{} // resolution signal, as on ConfirmRequestMsg
+	Questions []AskQuestion
+	Response  chan<- AskAnswer
+	Done      <-chan struct{} // resolution signal, as on ConfirmRequestMsg
 }
 
 // PlanDecision answers a plan review: Mode is where approval leaves plan mode for, Clear restarts from the plan alone, and Plan may carry ctrl+g's edit.

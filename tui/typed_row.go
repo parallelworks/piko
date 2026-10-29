@@ -15,30 +15,56 @@ const typedRowMaxHeight = 5
 // typedRow is a prompt option typed into in place, so a prompt never borrows the composer.
 type typedRow struct {
 	num   string // the row's "4. ", or "" on a prompt whose rows are unnumbered
+	boxed bool   // a multi-select row, ticked while it holds text
 	input textarea.Model
 }
 
 func newTypedRow(num, label string) typedRow {
 	ta := newTextarea(1, typedRowMaxHeight)
 	ta.Placeholder = label
-	width := lipgloss.Width(pickerPointer + num)
-	ta.SetPromptFunc(width, func(info textarea.PromptInfo) string {
+	r := typedRow{num: num, input: ta}
+	r.setPrompt()
+	return r
+}
+
+func newBoxedRow(num, label string) typedRow {
+	r := newTypedRow(num, label)
+	r.boxed = true
+	r.setPrompt()
+	return r
+}
+
+// prefix is what precedes the text: the row's number, then its box on a multi-select question.
+func (r *typedRow) prefix() string {
+	if !r.boxed {
+		return r.num
+	}
+	return r.num + askBox(r.value() != "")
+}
+
+func (r *typedRow) setPrompt() {
+	prefix := r.prefix()
+	width := lipgloss.Width(pickerPointer + prefix)
+	r.input.SetPromptFunc(width, func(info textarea.PromptInfo) string {
 		if info.LineNumber == 0 {
-			return listRow(num, true)
+			return listRow(prefix, true)
 		}
 		return strings.Repeat(" ", width)
 	})
-	return typedRow{num: num, input: ta}
 }
 
 // view draws one clipped line away from the cursor, so a long note costs the prompt rows only while it is being typed.
 func (r *typedRow) view(focused bool, width int) string {
+	prefix := r.prefix()
 	if !focused {
 		text := strings.ReplaceAll(r.input.Value(), "\n", " ")
 		if text == "" {
 			text = r.input.Placeholder
 		}
-		return dimStyle.Render("  "+r.num+ansi.Truncate(text, max(width-len("  "+r.num), 1), "...")) + "\n"
+		return dimStyle.Render("  "+prefix+ansi.Truncate(text, max(width-len("  "+prefix), 1), "...")) + "\n"
+	}
+	if r.boxed {
+		r.setPrompt() // the box ticks and clears with the text
 	}
 	r.setWidth(width)
 	return r.input.View() + "\n"

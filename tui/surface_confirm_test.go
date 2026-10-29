@@ -304,7 +304,7 @@ func TestFSRequestAnsweredElsewhereBeforeItsTurnHoldsNothingBack(t *testing.T) {
 	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "make deploy", Session: rootSessionID})
 	done, result := make(chan struct{}), make(chan ConfirmResult, 1)
 	next, _ := m.Update(ConfirmRequestMsg{Command: "go vet ./...", Agent: "audit", Session: "task-1", Result: result, Done: done})
-	next, _ = next.(FSModel).Update(AskUserRequestMsg{Question: "which?", Response: make(chan AskAnswer, 1)})
+	next, _ = next.(FSModel).Update(AskUserRequestMsg{Questions: oneQuestion("which?"), Response: make(chan AskAnswer, 1)})
 	close(done)
 
 	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter})

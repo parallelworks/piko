@@ -593,18 +593,11 @@ func (p *eventPump) handleApproval(req serverapi.ApprovalRequest) {
 		go func() {
 			select {
 			case res := <-response:
-				answer(serverapi.ApprovalAnswer{Text: res.Text, Chat: res.Chat})
+				answer(serverapi.ApprovalAnswer{Answers: res.Answers, Chat: res.Chat})
 			case <-ca.done:
 			}
 		}()
-		r.sendUI(tui.AskUserRequestMsg{
-			Question:    req.Question,
-			Header:      req.Header,
-			MultiSelect: req.MultiSelect,
-			Options:     req.Options,
-			Response:    response,
-			Done:        ca.done,
-		})
+		r.sendUI(tui.AskUserRequestMsg{Questions: req.Questions, Response: response, Done: ca.done})
 	case serverapi.ApprovalKindPlan:
 		response := make(chan tui.PlanDecision, 1)
 		go func() {

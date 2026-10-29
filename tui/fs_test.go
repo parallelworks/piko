@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -185,7 +186,7 @@ func TestFSMouseModeGatedByModal(t *testing.T) {
 
 	// Every overlay picker enables click/wheel/hover selection (AllMotion so hover
 	// motion is reported without a button held).
-	if got := askOnScreen(t, m, AskUserRequestMsg{Question: "which?"}).View().MouseMode; got != tea.MouseModeAllMotion {
+	if got := askOnScreen(t, m, AskUserRequestMsg{Questions: oneQuestion("which?")}).View().MouseMode; got != tea.MouseModeAllMotion {
 		t.Errorf("ask MouseMode = %v, want AllMotion", got)
 	}
 	if got := submitFS(t, m, "/settings").View().MouseMode; got != tea.MouseModeAllMotion {
@@ -573,14 +574,14 @@ func TestUserItemStickyLine(t *testing.T) {
 func TestFSAskModalWrapsLongText(t *testing.T) {
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}})
 	m = sizedFS(t, m, 40, 24)
-	req := AskUserRequestMsg{
+	req := AskUserRequestMsg{Questions: []AskQuestion{{
 		Header:   "Choosing an authentication and authorization approach",
 		Question: "Which authentication and authorization strategy should we adopt for this multi-tenant deployment?",
 		Options: []AskOption{{
 			Label:       "Delegate every request to the upstream identity provider over OAuth",
 			Description: "Slower but avoids storing any long-lived credentials on our side",
 		}},
-	}
+	}}}
 	m = askOnScreen(t, m, req)
 
 	lines := strings.Split(m.View().Content, "\n")
@@ -590,7 +591,8 @@ func TestFSAskModalWrapsLongText(t *testing.T) {
 		}
 	}
 	squashed := squashSpace(ansi.Strip(strings.Join(lines, "\n")))
-	for _, want := range []string{req.Header, req.Question, req.Options[0].Label, req.Options[0].Description} {
+	q := req.Questions[0]
+	for _, want := range []string{q.Header, q.Question, q.Options[0].Label, q.Options[0].Description} {
 		if !strings.Contains(squashed, squashSpace(want)) {
 			t.Errorf("wrapped ask output dropped %q; got:\n%s", want, squashed)
 		}
@@ -2130,7 +2132,7 @@ func TestFSDragClearedOnModalEntry(t *testing.T) {
 
 	ch := make(chan AskAnswer, 1)
 	m.cur().events = make(chan any)
-	a, _ := m.Update(AskUserRequestMsg{Question: "?", Response: ch})
+	a, _ := m.Update(AskUserRequestMsg{Questions: oneQuestion("?"), Response: ch})
 	m = a.(FSModel)
 	if m.transcript.sel.dragging {
 		t.Error("drag state not cleared when a modal took over the mouse")
@@ -2174,7 +2176,7 @@ func TestFSHidesAskUserQuestionToolCall(t *testing.T) {
 	}
 
 	respCh := make(chan AskAnswer, 1)
-	a, _ := m.Update(AskUserRequestMsg{Question: "Which auth method?", Header: "Auth", Response: respCh, Options: []AskOption{{Label: "OAuth"}, {Label: "JWT"}}})
+	a, _ := m.Update(AskUserRequestMsg{Questions: []AskQuestion{{Question: "Which auth method?", Header: "Auth", Options: []AskOption{{Label: "OAuth"}, {Label: "JWT"}}}}, Response: respCh})
 	m = fsKey(t, a.(FSModel), tea.KeyPressMsg{Code: tea.KeyEnter})
 
 	// A late tool_end must not resurrect a tool block.
@@ -2188,8 +2190,57 @@ func TestFSHidesAskUserQuestionToolCall(t *testing.T) {
 	if ans == nil {
 		t.Fatal("expected an askAnswerItem for the answered question")
 	}
-	if ans.question != "Which auth method?" || ans.answer != "OAuth" {
+	if ans.lines[0].question != "Which auth method?" || ans.lines[0].answer != "OAuth" {
 		t.Fatalf("unexpected answer block: %+v", ans)
+	}
+}
+
+// A recorded answer rebuilds every question from the record, whatever the model's result reads.
+func TestFSSeedHistoryRebuildsRecordedAnswers(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	answers := []serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"OAuth"}}, {Question: "Which regions?", Picked: []string{"us"}, Text: "apac too"}}
+	m.seedHistory([]HistoryItem{
+		{Kind: "tool_call", ToolName: "AskUserQuestion", Decision: &serverapi.ToolDecision{By: serverapi.DecisionByUser, Status: serverapi.DecisionApproved, Answers: answers}},
+		{Kind: "tool_result", Text: `Your questions have been answered: "Which auth method?"="OAuth", "Which regions?"="us, apac too".`},
+		{Kind: "tool_call", ToolName: "AskUserQuestion", Decision: &serverapi.ToolDecision{By: serverapi.DecisionByUser, Status: serverapi.DecisionDenied, Answers: answers[:1]}},
+		{Kind: "tool_result", Text: serverapi.AskChatResultPrefix},
+	})
+	var got [][]askAnswerLine
+	for _, it := range m.cur().items {
+		if a, ok := it.(*askAnswerItem); ok {
+			got = append(got, a.lines)
+		}
+	}
+	want := [][]askAnswerLine{
+		{{"Which auth method?", "OAuth"}, {"Which regions?", "us, apac too"}},
+		{{"Which auth method?", askChatLabel}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("answer blocks = %+v, want %+v", got, want)
+	}
+}
+
+// A call with no record, such as one interrupted, still names the first question it asked.
+func TestFSSeedHistoryNamesTheFirstQuestionOfAnUnrecordedAsk(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	m.seedHistory([]HistoryItem{
+		{Kind: "tool_call", ToolName: "AskUserQuestion", ToolArgs: `{"questions":[{"question":"Which auth method?"},{"question":"Which regions?"}]}`},
+		{Kind: "tool_result", Text: "The user interrupted before answering the question."},
+	})
+	if a := findAskAnswer(m.cur().items); a == nil || a.lines[0].question != "Which auth method?" {
+		t.Errorf("answer block = %+v, want the first question named", a)
+	}
+}
+
+// A window that opens while a question waits shows only its prompt, not an answered block above it.
+func TestFSSeedHistoryLeavesAWaitingQuestionToItsPrompt(t *testing.T) {
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	m.seedHistory([]HistoryItem{
+		{Kind: "assistant", Text: "Let me confirm."},
+		{Kind: "tool_call", ToolName: "AskUserQuestion", ToolArgs: `{"questions":[{"question":"Which auth method?"}]}`},
+	})
+	if a := findAskAnswer(m.cur().items); a != nil {
+		t.Errorf("a waiting question drew an answered block: %+v", a)
 	}
 }
 
@@ -2209,7 +2260,7 @@ func TestFSSeedHistoryRendersAnsweredQuestion(t *testing.T) {
 	if ans == nil {
 		t.Fatal("expected an askAnswerItem on resume")
 	}
-	if ans.question != "Which auth method?" || ans.answer != "OAuth" {
+	if ans.lines[0].question != "Which auth method?" || ans.lines[0].answer != "OAuth" {
 		t.Fatalf("unexpected resumed answer block: %+v", ans)
 	}
 }
@@ -2991,10 +3042,10 @@ func TestFSPromptPageKeysScrollTranscript(t *testing.T) {
 		{
 			name: "ask",
 			open: func(m FSModel) FSModel {
-				m = askOnScreen(t, m, AskUserRequestMsg{Question: "which?", Options: []AskOption{{Label: "yes"}, {Label: "no"}}})
+				m = askOnScreen(t, m, AskUserRequestMsg{Questions: oneQuestion("which?", AskOption{Label: "yes"}, AskOption{Label: "no"})})
 				return fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 			},
-			cursor: func(m FSModel) int { return askShown(m).picker.cursor },
+			cursor: func(m FSModel) int { return askShown(m).questions[0].picker.cursor },
 		},
 	} {
 		st := tc.name
@@ -6134,7 +6185,7 @@ func TestAskDefersBehindLiveConfirm(t *testing.T) {
 	m = u.(FSModel)
 
 	askResp := make(chan AskAnswer, 1)
-	u, _ = m.Update(AskUserRequestMsg{Question: "which?", Response: askResp})
+	u, _ = m.Update(AskUserRequestMsg{Questions: oneQuestion("which?"), Response: askResp})
 	m = u.(FSModel)
 
 	requireConfirm(t, m, "make deploy")
@@ -6293,7 +6344,7 @@ func TestInterruptTakesAQueuedQuestionWithIt(t *testing.T) {
 	m = readPrompt(t, beginTurn(t, m, "refactor the parser"))
 	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "make deploy", Session: rootSessionID})
 	resp := make(chan AskAnswer, 1)
-	next, _ := m.Update(AskUserRequestMsg{Question: "which?", Response: resp})
+	next, _ := m.Update(AskUserRequestMsg{Questions: oneQuestion("which?"), Response: resp})
 
 	m = fsKey(t, next.(FSModel), tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 
@@ -6310,7 +6361,7 @@ func TestInterruptTakesAQueuedQuestionWithIt(t *testing.T) {
 func TestClearTakesTheQuestionWithIt(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
 	resp := make(chan AskAnswer, 1)
-	m = askOnScreen(t, m, AskUserRequestMsg{Question: "stale?", Response: resp})
+	m = askOnScreen(t, m, AskUserRequestMsg{Questions: oneQuestion("stale?"), Response: resp})
 
 	next, _ := m.Update(SessionClearedMsg{Text: "Conversation cleared. Starting fresh."})
 	m = next.(FSModel)
@@ -6333,7 +6384,7 @@ func TestAskShowsWhileTheViewedShellRuns(t *testing.T) {
 	m = submitFS(t, m, "!make test")
 
 	askResp := make(chan AskAnswer, 1)
-	u, _ := m.Update(AskUserRequestMsg{Question: "which?", Response: askResp})
+	u, _ := m.Update(AskUserRequestMsg{Questions: oneQuestion("which?"), Response: askResp})
 	m = u.(FSModel)
 
 	if !strings.Contains(footerText(m), "which?") {
@@ -6514,7 +6565,7 @@ func TestBuildTranscriptItemsPairsAskInMixedBatch(t *testing.T) {
 			read = tl
 		}
 	}
-	if ask == nil || ask.answer != "the recursive one" {
+	if ask == nil || ask.lines[0].answer != "the recursive one" {
 		t.Fatalf("ask block = %+v, want the user's answer", ask)
 	}
 	if read == nil || read.result != "FILE CONTENTS" {

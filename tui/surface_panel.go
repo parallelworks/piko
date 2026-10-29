@@ -34,13 +34,8 @@ type tabbedPanel struct {
 	title  string // drawn before the labels; empty for none
 	tabs   []tab
 	active int
-	// From the last render, which clicks measure against.
-	stripRows int
-	labels    []labelSpan
+	strip  tabStrip
 }
-
-// labelSpan is where a tab's label sits: its row from the panel's top and its columns.
-type labelSpan struct{ row, from, to int }
 
 func (p *tabbedPanel) id() string { return p.name }
 
@@ -76,7 +71,7 @@ func (p *tabbedPanel) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 }
 
 func (p *tabbedPanel) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, bool) {
-	if header := 2 + p.stripRows; row >= header {
+	if header := 2 + p.strip.rows; row >= header {
 		if c, ok := p.tabs[p.active].(clickable); ok {
 			if _, click := msg.(tea.MouseClickMsg); click {
 				p.tellOthers()
@@ -90,11 +85,9 @@ func (p *tabbedPanel) mouse(msg tea.MouseMsg, row int) (surfaceResult, tea.Cmd, 
 		_, wheel := msg.(tea.MouseWheelMsg)
 		return surfaceResult{}, nil, !wheel
 	}
-	at := click.Mouse()
-	for i, l := range p.labels {
-		if at.Button == tea.MouseLeft && l.row == row && at.X >= l.from && at.X < l.to {
-			return surfaceResult{}, p.show(i), true
-		}
+	// The strip starts under the panel's blank first row.
+	if i, ok := p.strip.labelAt(row-1, click.Mouse().X); ok && click.Mouse().Button == tea.MouseLeft {
+		return surfaceResult{}, p.show(i), true
 	}
 	return surfaceResult{}, nil, true
 }
@@ -117,7 +110,11 @@ func (p *tabbedPanel) tellOthers() {
 
 // view pads the shown tab's body to the tallest tab's, and its hint to the tallest hint's, up to the budget, so a short panel stays short and switching tabs never moves what sits under it.
 func (p *tabbedPanel) view(width, maxHeight int) string {
-	strip := p.strip(width)
+	titles := make([]string, len(p.tabs))
+	for i, tab := range p.tabs {
+		titles[i] = tab.title()
+	}
+	strip := p.strip.draw(p.title, titles, p.active, width)
 	// Around the body: a blank row, the strip and a blank row above it, and a blank row and the hint below.
 	room := maxHeight - 3 - len(strip)
 	hintRows := p.hintRows(width)
@@ -167,19 +164,25 @@ func (p *tabbedPanel) bodies(width, budget int) []string {
 	return lines
 }
 
-// strip is the panel's title and its tabs' labels, a label that doesn't fit starting the next row whole, with the switch keys on the last row when they fit.
-func (p *tabbedPanel) strip(width int) []string {
-	titles := make([]string, len(p.tabs))
-	for i, t := range p.tabs {
-		titles[i] = t.title()
-	}
+// tabStrip lays out a strip of tab labels and finds the one under a click.
+type tabStrip struct {
+	// From the last draw, which clicks measure against.
+	rows   int
+	labels []labelSpan
+}
+
+// labelSpan is where a label sits: its row in the strip and its columns.
+type labelSpan struct{ row, from, to int }
+
+// draw is the title, then the labels with the active one lit, a label that doesn't fit starting the next row whole, and the switch keys on the last row when they fit.
+func (s *tabStrip) draw(title string, labels []string, active, width int) []string {
 	rows := []string{""}
 	used := 0
-	if p.title != "" {
-		rows[0], used = panelTitleStyle.Render(p.title), lipgloss.Width(p.title)
+	if title != "" {
+		rows[0], used = panelTitleStyle.Render(title), lipgloss.Width(title)
 	}
-	p.labels = p.labels[:0]
-	for _, label := range tabLabels(titles, p.active) {
+	s.labels = s.labels[:0]
+	for _, label := range tabLabels(labels, active) {
 		gap, w := 1, lipgloss.Width(label)
 		if used == 0 {
 			gap = 0
@@ -188,15 +191,24 @@ func (p *tabbedPanel) strip(width int) []string {
 			used, gap = 0, 0
 		}
 		rows[len(rows)-1] += strings.Repeat(" ", gap) + label
-		p.labels = append(p.labels, labelSpan{row: len(rows), from: used + gap, to: used + gap + w})
+		s.labels = append(s.labels, labelSpan{row: len(rows) - 1, from: used + gap, to: used + gap + w})
 		used += gap + w
 	}
 	hint := keyHint(keyLabel(panelKeys.next)+"/"+keyLabel(panelKeys.prev), "switch")
-	if pad := width - used - lipgloss.Width(hint); len(p.tabs) > 1 && pad > 0 {
+	if pad := width - used - lipgloss.Width(hint); len(labels) > 1 && pad > 0 {
 		rows[len(rows)-1] += strings.Repeat(" ", pad) + hint
 	}
-	p.stripRows = len(rows)
+	s.rows = len(rows)
 	return rows
+}
+
+func (s *tabStrip) labelAt(row, x int) (int, bool) {
+	for i, l := range s.labels {
+		if l.row == row && x >= l.from && x < l.to {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // commandTab shows its commands' answers, asked when it first shows, again on ctrl+r, and on the next show after another tab took input.

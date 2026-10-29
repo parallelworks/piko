@@ -1,0 +1,24 @@
+> add error handling to the config loader                                     
+      - return cfg                                                              
+      + if err != nil {                                                         
+      +     return nil, err                                                     
+      + }                                                                       
+      + return cfg, nil                                                         
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+   ☒ Auth   ☒ Regions   ☐ Q3   ✔ Submit                        tab/⇧tab switch
+
+  Which regions should it serve?
+
+    1. [x] us
+    2. [ ] eu
+    3. [ ] apac
+    4. [ ] Write my own answer…
+  ❯    Next
+  ────────────────────────────────────────────────────────────────────────────
+    5. Chat about this
+
+
+
+  ↑/↓ move · enter select · esc interrupt
+  me:test/model

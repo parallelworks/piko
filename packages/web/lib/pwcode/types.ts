@@ -44,6 +44,14 @@ export interface PwCodeToolDecision {
   note?: string
   rationale?: string
   at: string
+  answers?: PwCodeAskAnswer[] | null
+}
+
+/** One question's answer: the options picked and the user's own words. */
+export interface PwCodeAskAnswer {
+  question?: string
+  picked?: string[] | null
+  text?: string
 }
 
 export interface PwCodeHistoryItem {

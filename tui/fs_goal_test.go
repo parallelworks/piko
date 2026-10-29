@@ -150,7 +150,7 @@ func TestFSGoalIndicatorFallsBackWhereThereIsNoComposer(t *testing.T) {
 			return next.(FSModel)
 		},
 		"question": func(m FSModel) FSModel {
-			return askOnScreen(t, m, AskUserRequestMsg{Question: "which?"})
+			return askOnScreen(t, m, AskUserRequestMsg{Questions: oneQuestion("which?")})
 		},
 	} {
 		stub := &stubAgent{mode: "accept-edits", goalState: "active", goalCondition: "c"}

@@ -1382,7 +1382,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case askAnsweredMsg:
 		// On the asker: the root can ask over a child, whose transcript reseeds from history.
 		root := m.sessions[0]
-		root.items = append(root.items, &askAnswerItem{question: msg.question, answer: msg.answer})
+		root.items = append(root.items, &askAnswerItem{lines: msg.lines})
 		m.rebuild()
 		return m.nextConfirm()
 
@@ -2776,8 +2776,14 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				continue
 			}
 			if hiddenTranscriptTool(it.ToolName) {
+				if d := it.Decision; d != nil && len(d.Answers) > 0 {
+					// The record holds every answer; the result still needs a slot so later ones pair correctly.
+					out = append(out, &askAnswerItem{lines: askAnswerLines(d.Answers, d.Status == serverapi.DecisionDenied)})
+					pending = append(pending, &toolItem{})
+					continue
+				}
 				// The answer is in a later tool_result; its slot keeps a mixed batch paired.
-				blk := &askAnswerItem{question: askQuestionFromArgs(it.ToolArgs)}
+				blk := &askAnswerItem{lines: []askAnswerLine{{question: askQuestionFromArgs(it.ToolArgs)}}}
 				out = append(out, blk)
 				pending = append(pending, blk)
 				continue
@@ -2806,9 +2812,9 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			}
 			switch b := pending[0].(type) {
 			case *askAnswerItem:
-				b.answer = it.Text
+				b.lines[0].answer = it.Text
 				if strings.HasPrefix(it.Text, serverapi.AskChatResultPrefix) {
-					b.answer = askChatLabel
+					b.lines[0].answer = askChatLabel
 				}
 			case *subagentItem:
 				if strings.HasPrefix(it.Text, backgroundStartedPrefix) {
@@ -2824,6 +2830,12 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				b.isError = resultFailed(b.name, it.Text)
 			}
 			pending = pending[1:]
+		}
+	}
+	// A question with no result yet is still waiting, and its prompt shows it, not an answered block.
+	for _, slot := range pending {
+		if blk, ok := slot.(*askAnswerItem); ok {
+			out = slices.DeleteFunc(out, func(it transcriptItem) bool { return it == transcriptItem(blk) })
 		}
 	}
 	return out

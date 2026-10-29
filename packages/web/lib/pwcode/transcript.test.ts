@@ -152,6 +152,38 @@ describe('historyToMessages', () => {
     ])
   })
 
+  it('records the first of several questions with its recorded answer', () => {
+    const [msg] = historyToMessages([
+      item('tool_call', {
+        toolName: 'AskUserQuestion',
+        toolArgs:
+          '{"questions":[{"question":"Ship it?"},{"question":"When?"}]}',
+        decision: {
+          callId: 'c1',
+          by: 'user',
+          status: 'approved',
+          at: '2026-10-21T00:00:00Z',
+          answers: [
+            { question: 'Ship it?', picked: ['Yes'], text: 'after lunch' },
+            { question: 'When?' },
+          ],
+        },
+      }),
+      item('tool_result', {
+        text: 'The user answered: "Ship it?"="Yes, after lunch". Read the answers carefully.',
+      }),
+    ])
+    expect(msg?.parts).toEqual([
+      expect.objectContaining({
+        kind: 'approval',
+        approvalKind: 'ask',
+        question: 'Ship it?',
+        resolved: true,
+        answer: 'Yes, after lunch',
+      }),
+    ])
+  })
+
   it('reduces a delivered subagent report to its delivery line and drops a silent one', () => {
     const [msg] = historyToMessages([
       item('notice', {

@@ -82,15 +82,55 @@ func TestClaudePermissions(t *testing.T) {
 func TestClaudeQuestion(t *testing.T) {
 	a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
 	defer a.Close(t.Context())
-	a.SetInteractiveCallbacks(nil, func(_ context.Context, q, header string, multi bool, options []serverapi.AskOption) (AskAnswer, error) {
-		if q != "Which?" || header != "Choice" || len(options) != 2 {
-			t.Fatalf("question=%q header=%q options=%v", q, header, options)
+	asked := 0
+	a.SetInteractiveCallbacks(nil, func(_ context.Context, questions []serverapi.AskQuestion) (AskAnswer, error) {
+		asked++
+		if len(questions) != 2 || questions[0].Question != "Which?" || questions[0].Header != "Choice" || len(questions[0].Options) != 2 || !questions[1].MultiSelect {
+			t.Fatalf("questions=%+v", questions)
 		}
-		return AskAnswer{Text: "Beta"}, nil
+		return AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: "Which?", Picked: []string{"Beta"}}, {Question: "Checks?", Picked: []string{"Lint", "Test"}}}}, nil
 	}, nil)
-	d, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: "AskUserQuestion", Input: json.RawMessage(`{"questions":[{"question":"Which?","header":"Choice","options":[{"label":"Alpha"},{"label":"Beta"}]}]}`)})
-	if err != nil || d.Behavior != "allow" || !strings.Contains(string(d.UpdatedInput), `"Which?":"Beta"`) {
+	d, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: "AskUserQuestion", ID: "toolu_1", Input: json.RawMessage(`{"questions":[` +
+		`{"question":"Which?","header":"Choice","options":[{"label":"Alpha"},{"label":"Beta"}]},` +
+		`{"question":"Checks?","header":"Checks","multiSelect":true,"options":[{"label":"Lint"},{"label":"Test"}]}]}`)})
+	if err != nil || d.Behavior != "allow" || !strings.Contains(string(d.UpdatedInput), `"Which?":"Beta"`) || !strings.Contains(string(d.UpdatedInput), `"Checks?":"Lint, Test"`) {
 		t.Fatalf("decision=%+v error=%v", d, err)
+	}
+	if asked != 1 {
+		t.Errorf("asked %d times, want both questions in one prompt", asked)
+	}
+	if kept := a.decisions.snapshot()["toolu_1"].Answers; len(kept) != 2 {
+		t.Errorf("the call kept answers %+v, want both, so history rebuilds them", kept)
+	}
+}
+
+// A blank question is left out of the answers; only chat, or no answer at all, refuses the call.
+func TestClaudeQuestionSendsWhatWasAnswered(t *testing.T) {
+	beta := serverapi.AskQuestionAnswer{Question: "Which?", Picked: []string{"Beta"}}
+	blank := serverapi.AskQuestionAnswer{Question: "When?"}
+	for _, tc := range []struct {
+		name     string
+		answer   AskAnswer
+		behavior string
+		want     string // in the answers sent on, or opening the refusal
+	}{
+		{"one left blank", AskAnswer{Answers: []serverapi.AskQuestionAnswer{beta, blank}}, "allow", `"answers":{"Which?":"Beta"}`},
+		{"none answered", AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: "Which?"}, blank}}, "deny", "The user did not answer the questions."},
+		{"chat", AskAnswer{Answers: []serverapi.AskQuestionAnswer{beta, blank}, Chat: true}, "deny", serverapi.AskChatResultPrefix},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := NewAgent(AgentConfig{Model: "claude-code/default", Workspace: t.TempDir(), Mode: permissions.ModeAcceptEdits})
+			defer a.Close(t.Context())
+			a.SetInteractiveCallbacks(nil, func(context.Context, []serverapi.AskQuestion) (AskAnswer, error) { return tc.answer, nil }, nil)
+			d, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: "AskUserQuestion", Input: json.RawMessage(`{"questions":[` +
+				`{"question":"Which?","options":[{"label":"Alpha"},{"label":"Beta"}]},{"question":"When?"}]}`)})
+			if err != nil || d.Behavior != tc.behavior {
+				t.Fatalf("decision=%+v error=%v, want %s", d, err, tc.behavior)
+			}
+			if tc.behavior == "allow" && !strings.Contains(string(d.UpdatedInput), tc.want) || tc.behavior == "deny" && !strings.HasPrefix(d.Message, tc.want) {
+				t.Errorf("decision=%+v, want %q", d, tc.want)
+			}
+		})
 	}
 }
 

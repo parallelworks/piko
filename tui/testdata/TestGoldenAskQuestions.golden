@@ -1,0 +1,24 @@
+> add error handling to the config loader                                     
+  ● Update(config.go)                                                           
+    ⎿ Added 4 lines, removed 1 line                                             
+      - return cfg                                                              
+      + if err != nil {                                                         
+      +     return nil, err                                                     
+      + }                                                                       
+      + return cfg, nil                                                         
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+   ☐ Auth   ☐ Regions   ☐ Q3   ✔ Submit                        tab/⇧tab switch
+
+  Which auth method should we use?
+
+  ❯ 1. OAuth
+       Delegate to the provider
+    2. JWT
+       Self-issued tokens
+    3. Write my own answer…
+  ────────────────────────────────────────────────────────────────────────────
+    4. Chat about this
+
+  ↑/↓ move · enter select · esc interrupt
+  me:test/model

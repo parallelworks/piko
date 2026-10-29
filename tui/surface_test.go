@@ -688,7 +688,7 @@ func TestPromptsWaitingBehindTheAgentsListAreCounted(t *testing.T) {
 	m = next.(FSModel)
 	for _, msg := range []tea.Msg{
 		ConfirmRequestMsg{Command: "go vet ./...", Agent: "audit", Session: "task-1", Result: make(chan ConfirmResult, 1)},
-		AskUserRequestMsg{Question: "which?", Response: make(chan AskAnswer, 1)},
+		AskUserRequestMsg{Questions: oneQuestion("which?"), Response: make(chan AskAnswer, 1)},
 	} {
 		next, _ = m.Update(msg)
 		m = next.(FSModel)

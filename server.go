@@ -46,14 +46,30 @@ const eventBufferBytes = 8 << 20
 // variable-length fields matter against an 8MB budget.
 func eventPayloadBytes(ev serverapi.StreamEvent) int {
 	n := len(ev.Content) + len(ev.Args) + len(ev.Result) + len(ev.Name)
+	if ev.Decision != nil {
+		for _, a := range ev.Decision.Answers {
+			n += len(a.Question) + len(a.Text)
+			for _, label := range a.Picked {
+				n += len(label)
+			}
+		}
+	}
 	if ev.Approval == nil {
 		return n
 	}
-	// An AskUserQuestion envelope carries the question, its header, and every
+	// An AskUserQuestion envelope carries each question, its header, and every
 	// option; uncounted, a session that asks a lot holds them outside the budget.
 	n += len(ev.Approval.Command) + len(ev.Approval.Reason) +
-		len(ev.Approval.Question) + len(ev.Approval.Header)
-	for _, o := range ev.Approval.Options {
+		askQuestionBytes(serverapi.AskQuestion{Question: ev.Approval.Question, Header: ev.Approval.Header, Options: ev.Approval.Options})
+	for _, q := range ev.Approval.Questions {
+		n += askQuestionBytes(q)
+	}
+	return n
+}
+
+func askQuestionBytes(q serverapi.AskQuestion) int {
+	n := len(q.Question) + len(q.Header)
+	for _, o := range q.Options {
 		n += len(o.Label) + len(o.Description)
 	}
 	return n
@@ -888,14 +904,8 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 			agent.applyConfirmAnswer(ctx, command, reason, r)
 			return r
 		},
-		func(ctx context.Context, question, header string, multiSelect bool, options []serverapi.AskOption) (AskAnswer, error) {
-			answer, ok := ls.requestApproval(ctx, serverapi.ApprovalRequest{
-				Kind:        serverapi.ApprovalKindAsk,
-				Question:    question,
-				Header:      header,
-				MultiSelect: multiSelect,
-				Options:     options,
-			}, ctx.Done())
+		func(ctx context.Context, questions []serverapi.AskQuestion) (AskAnswer, error) {
+			answer, ok := ls.requestApproval(ctx, askRequest(ctx, questions), ctx.Done())
 			if !ok {
 				// A nil ctx error here means the session was torn down, not that the
 				// user dismissed the prompt, which is what an empty answer reports.
@@ -904,7 +914,7 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 				}
 				return AskAnswer{}, errSessionClosed
 			}
-			return AskAnswer{Text: answer.Text, Chat: answer.Chat}, nil
+			return AskAnswer{Answers: askAnswers(questions, answer), Chat: answer.Chat, AnsweredBy: answer.AnsweredBy}, nil
 		},
 		func(ctx context.Context, plan, path string) (PlanDecision, error) {
 			answer, ok := ls.requestApproval(ctx, serverapi.ApprovalRequest{

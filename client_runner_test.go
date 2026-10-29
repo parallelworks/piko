@@ -357,27 +357,26 @@ func TestClientRunnerAskRoundTrip(t *testing.T) {
 	runner := rig.runner(t, id)
 	ls := rig.server.get(id)
 
+	questions := []serverapi.AskQuestion{
+		{Question: "which auth method?", Options: []serverapi.AskOption{{Label: "OAuth", Description: "sign in through the provider"}, {Label: "API key"}}},
+		{Question: "which region?", MultiSelect: true, Options: []serverapi.AskOption{{Label: "us"}, {Label: "eu"}}},
+	}
 	got := make(chan serverapi.ApprovalAnswer, 1)
 	go func() {
-		answer, _ := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{
-			Kind: serverapi.ApprovalKindAsk, Question: "which auth method?",
-			Options: []serverapi.AskOption{{Label: "OAuth", Description: "sign in through the provider"}, {Label: "API key"}},
-		}, nil)
+		answer, _ := ls.requestApproval(t.Context(), serverapi.ApprovalRequest{Kind: serverapi.ApprovalKindAsk, Questions: questions}, nil)
 		got <- answer
 	}()
 
 	ask := awaitUI[tui.AskUserRequestMsg](t, runner)
-	if ask.Question != "which auth method?" || ask.Done == nil {
-		t.Fatalf("unexpected question: %+v", ask)
+	if !reflect.DeepEqual(ask.Questions, questions) || ask.Done == nil {
+		t.Fatalf("questions = %+v, want them as the agent asked", ask.Questions)
 	}
-	if len(ask.Options) != 2 || ask.Options[0] != (tui.AskOption{Label: "OAuth", Description: "sign in through the provider"}) || ask.Options[1].Label != "API key" {
-		t.Fatalf("options = %+v, want both as the agent offered them", ask.Options)
-	}
-	ask.Response <- tui.AskAnswer{Text: "OAuth"}
+	answers := []serverapi.AskQuestionAnswer{{Picked: []string{"OAuth"}}, {Picked: []string{"us", "eu"}, Text: "apac too"}}
+	ask.Response <- tui.AskAnswer{Answers: answers}
 	select {
 	case answer := <-got:
-		if answer.Text != "OAuth" {
-			t.Fatalf("answer = %+v", answer)
+		if !reflect.DeepEqual(answer.Answers, answers) {
+			t.Fatalf("answers = %+v, want %+v", answer.Answers, answers)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the question never resolved")

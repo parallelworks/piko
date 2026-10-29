@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 func askOnScreen(t *testing.T, m FSModel, req AskUserRequestMsg) FSModel {
@@ -18,6 +20,22 @@ func askOnScreen(t *testing.T, m FSModel, req AskUserRequestMsg) FSModel {
 	m = next.(FSModel)
 	requireSurface[*askPrompt](t, m)
 	return m
+}
+
+func oneQuestion(question string, options ...AskOption) []AskQuestion {
+	return []AskQuestion{{Question: question, Options: options}}
+}
+
+func askPicked(question string, labels ...string) AskAnswer {
+	return AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: question, Picked: labels}}}
+}
+
+func askTyped(question, text string) AskAnswer {
+	return AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: question, Text: text}}}
+}
+
+func askChat(question string) AskAnswer {
+	return AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: question}}, Chat: true}
 }
 
 func askShown(m FSModel) *askPrompt {
@@ -48,32 +66,94 @@ var (
 func TestAskPromptAnswersWithTheRowUnderTheCursor(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		multi  bool
 		keys   []tea.KeyPressMsg
 		answer AskAnswer
 		noted  string
 	}{
-		{"option", false, []tea.KeyPressMsg{askDown, askEnter}, AskAnswer{Text: "JWT"}, "JWT"},
-		{"digit", false, []tea.KeyPressMsg{{Code: '2', Text: "2"}, askEnter}, AskAnswer{Text: "JWT"}, "JWT"},
-		{"chat", false, []tea.KeyPressMsg{askDown, askDown, askDown, askEnter}, AskAnswer{Chat: true}, askChatLabel},
-		{"ticked", true, []tea.KeyPressMsg{askSpace, askDown, askSpace, askEnter}, AskAnswer{Text: "OAuth, JWT"}, "OAuth, JWT"},
-		{"none ticked", true, []tea.KeyPressMsg{askDown, askEnter}, AskAnswer{Text: "JWT"}, "JWT"},
+		{"option", []tea.KeyPressMsg{askDown, askEnter}, askPicked("Which auth method?", "JWT"), "JWT"},
+		{"digit", []tea.KeyPressMsg{{Code: '2', Text: "2"}, askEnter}, askPicked("Which auth method?", "JWT"), "JWT"},
+		{"chat", []tea.KeyPressMsg{askDown, askDown, askDown, askEnter}, askChat("Which auth method?"), askChatLabel},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			a, resp := testAsk(AskUserRequestMsg{Question: "Which auth method?", Options: authOptions, MultiSelect: tc.multi})
+			a, resp := testAsk(AskUserRequestMsg{Questions: oneQuestion("Which auth method?", authOptions...)})
 			res := pressAsk(a, tc.keys...)
 			requireAnswer(t, resp, tc.answer)
-			want := askAnsweredMsg{question: "Which auth method?", answer: tc.noted}
-			if !res.close || res.intent != want {
+			want := askAnsweredMsg{lines: []askAnswerLine{{question: "Which auth method?", answer: tc.noted}}}
+			if !res.close || !reflect.DeepEqual(res.intent, want) {
 				t.Errorf("result = %+v, want the question closed with %+v for the root to record", res, want)
 			}
 		})
 	}
 }
 
+func multiSelectQuestion() AskUserRequestMsg {
+	return AskUserRequestMsg{Questions: []AskQuestion{{Question: "Which auth method?", Options: authOptions, MultiSelect: true}}}
+}
+
+// Enter and space tick and untick a multi-select option, and only the row under the own answer sends the ticks.
+func TestAskPromptMultiSelectSendsFromItsConfirmRow(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		keys   []tea.KeyPressMsg
+		answer AskAnswer
+		noted  string
+	}{
+		{"ticked", []tea.KeyPressMsg{askEnter, askDown, askEnter, askEnter, askSpace, askDown, askDown, askEnter}, askPicked("Which auth method?", "OAuth", "JWT"), "OAuth, JWT"},
+		{"none ticked", []tea.KeyPressMsg{askDown, askDown, askDown, askEnter}, askPicked("Which auth method?"), ""},
+		{"chat keeps its number", []tea.KeyPressMsg{{Code: '4', Text: "4"}, askEnter}, askChat("Which auth method?"), askChatLabel},
+		{"a digit past chat names no row", []tea.KeyPressMsg{{Code: '5', Text: "5"}, askEnter, askDown, askDown, askDown, askEnter}, askPicked("Which auth method?", "OAuth"), "OAuth"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, resp := testAsk(multiSelectQuestion())
+			pressAsk(a, tc.keys[:len(tc.keys)-1]...)
+			requireUnanswered(t, resp)
+			res := pressAsk(a, tc.keys[len(tc.keys)-1])
+			requireAnswer(t, resp, tc.answer)
+			want := askAnsweredMsg{lines: []askAnswerLine{{question: "Which auth method?", answer: tc.noted}}}
+			if !res.close || !reflect.DeepEqual(res.intent, want) {
+				t.Errorf("result = %+v, want the question closed with %+v for the root to record", res, want)
+			}
+		})
+	}
+}
+
+// A multi-select question's typed row is ticked while it holds text, and enter there goes on to the confirm row.
+func TestAskPromptMultiSelectTicksItsTypedRow(t *testing.T) {
+	a, resp := testAsk(multiSelectQuestion())
+	pressAsk(a, askEnter, askDown, askDown)
+	a.paste("PASETO")
+	pressAsk(a, askEnter)
+	requireUnanswered(t, resp)
+	q := a.questions[0]
+	if view := ansi.Strip(a.view(80, 22)); !strings.Contains(view, "3. [x] PASETO") || q.picker.cursor != q.confirmRow() {
+		t.Fatalf("enter on the typed row left the cursor on row %d:\n%s", q.picker.cursor, view)
+	}
+	pressAsk(a, askEnter)
+	requireAnswer(t, resp, AskAnswer{Answers: []serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"OAuth"}, Text: "PASETO"}}})
+}
+
+func TestAskPromptMultiSelectClickTicksAndConfirms(t *testing.T) {
+	a, resp := testAsk(multiSelectQuestion())
+	a.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, askLine(t, a, "JWT"))
+	requireUnanswered(t, resp)
+	a.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, askLine(t, a, "Submit"))
+	requireAnswer(t, resp, askPicked("Which auth method?", "JWT"))
+}
+
+// askLine is the row of the prompt's view, at 40 columns, that shows text.
+func askLine(t *testing.T, a *askPrompt, text string) int {
+	t.Helper()
+	lines := strings.Split(ansi.Strip(a.view(40, 22)), "\n")
+	i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, text) })
+	if i < 0 {
+		t.Fatalf("%q is not drawn:\n%s", text, strings.Join(lines, "\n"))
+	}
+	return i
+}
+
 // A question with no options is one typed row, and an empty one is an answer still being written.
 func TestAskPromptWithoutOptionsTakesTypedText(t *testing.T) {
-	a, resp := testAsk(AskUserRequestMsg{Question: "Which auth method?"})
+	a, resp := testAsk(AskUserRequestMsg{Questions: oneQuestion("Which auth method?")})
 	if view := ansi.Strip(a.view(80, 22)); !strings.Contains(view, "Type your answer…") {
 		t.Fatalf("no typed row on the question:\n%s", view)
 	}
@@ -83,19 +163,19 @@ func TestAskPromptWithoutOptionsTakesTypedText(t *testing.T) {
 	requireUnanswered(t, resp)
 	a.paste("PASETO v4")
 	pressAsk(a, askEnter)
-	requireAnswer(t, resp, AskAnswer{Text: "PASETO v4"})
+	requireAnswer(t, resp, askTyped("Which auth method?", "PASETO v4"))
 }
 
 // A paste lands in the row being typed, so a stray one on an option answers nothing.
 func TestAskPromptPastesIntoItsTypedRow(t *testing.T) {
-	a, resp := testAsk(AskUserRequestMsg{Question: "Which auth method?", Options: authOptions})
+	a, resp := testAsk(AskUserRequestMsg{Questions: oneQuestion("Which auth method?", authOptions...)})
 	a.paste("PASETO")
-	if a.answer.value() != "" || len(resp) != 0 {
-		t.Fatalf("a paste on an option reached the own-answer row (%q) or answered", a.answer.value())
+	if a.questions[0].answer.value() != "" || len(resp) != 0 {
+		t.Fatalf("a paste on an option reached the own-answer row (%q) or answered", a.questions[0].answer.value())
 	}
 	pressAsk(a, askDown, askDown)
 	a.paste("PASETO\nv4")
-	if got := a.answer.value(); got != "PASETO\nv4" {
+	if got := a.questions[0].answer.value(); got != "PASETO\nv4" {
 		t.Errorf("own-answer row = %q, want the paste with its newline", got)
 	}
 }
@@ -106,7 +186,7 @@ func TestAskPromptCancelStopsTheMainTurn(t *testing.T) {
 		"esc":    func(a *askPrompt) surfaceResult { return pressAsk(a, tea.KeyPressMsg{Code: tea.KeyEscape}) },
 		"ctrl+c": func(a *askPrompt) surfaceResult { res, _ := a.interrupt(); return res },
 	} {
-		a, resp := testAsk(AskUserRequestMsg{Question: "Which auth method?", Options: authOptions})
+		a, resp := testAsk(AskUserRequestMsg{Questions: oneQuestion("Which auth method?", authOptions...)})
 		res := cancel(a)
 		if stop, ok := res.intent.(stopPromptOwnerMsg); !res.close || !ok || stop.session != rootSessionID {
 			t.Errorf("%s: result = %+v, want the question closed and the main turn stopped", name, res)
@@ -116,16 +196,16 @@ func TestAskPromptCancelStopsTheMainTurn(t *testing.T) {
 }
 
 func TestAskPromptLeavesPageKeysToTheTranscript(t *testing.T) {
-	a, resp := testAsk(AskUserRequestMsg{Question: "Which auth method?", Options: authOptions})
+	a, resp := testAsk(AskUserRequestMsg{Questions: oneQuestion("Which auth method?", authOptions...)})
 	res := pressAsk(a, askDown, tea.KeyPressMsg{Code: tea.KeyPgUp})
-	if res.page != "pgup" || a.picker.cursor != 1 || len(resp) != 0 {
-		t.Errorf("pgup: page %q, cursor %d, answered %d; want the transcript paged and the question untouched", res.page, a.picker.cursor, len(resp))
+	if res.page != "pgup" || a.questions[0].picker.cursor != 1 || len(resp) != 0 {
+		t.Errorf("pgup: page %q, cursor %d, answered %d; want the transcript paged and the question untouched", res.page, a.questions[0].picker.cursor, len(resp))
 	}
 }
 
 // Permission requests queue behind a question too, and it says how many wait.
 func TestAskPromptCountsTheRequestsBehindIt(t *testing.T) {
-	a, _ := testAsk(AskUserRequestMsg{Question: "Which auth method?", Options: authOptions})
+	a, _ := testAsk(AskUserRequestMsg{Questions: oneQuestion("Which auth method?", authOptions...)})
 	a.update(promptsWaitingMsg{n: 2})
 	if view := ansi.Strip(a.view(80, 22)); !strings.Contains(view, "(2 more request(s) waiting)") {
 		t.Errorf("view does not count the requests behind it:\n%s", view)
@@ -134,40 +214,28 @@ func TestAskPromptCountsTheRequestsBehindIt(t *testing.T) {
 
 // Wrapped labels and descriptions push the rows below them down; hover and clicks follow what is drawn.
 func TestAskPromptMouseFollowsWrappedRows(t *testing.T) {
-	a, resp := testAsk(AskUserRequestMsg{
-		Question: "Which authentication strategy should we adopt for this deployment?",
-		Options: []AskOption{
-			{Label: "Delegate every request to the upstream identity provider over OAuth", Description: "Slower but avoids storing any long-lived credentials on our side"},
-			{Label: "ZEBRA"},
-		},
-	})
-	lines := strings.Split(ansi.Strip(a.view(40, 22)), "\n")
-	row := func(text string) int {
-		t.Helper()
-		i := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, text) })
-		if i < 0 {
-			t.Fatalf("%q is not drawn:\n%s", text, strings.Join(lines, "\n"))
-		}
-		return i
-	}
-	zebra := row("ZEBRA")
-	if zebra <= row("Delegate")+2 {
-		t.Fatalf("the first option did not wrap:\n%s", strings.Join(lines, "\n"))
+	a, resp := testAsk(AskUserRequestMsg{Questions: oneQuestion("Which authentication strategy should we adopt for this deployment?",
+		AskOption{Label: "Delegate every request to the upstream identity provider over OAuth", Description: "Slower but avoids storing any long-lived credentials on our side"},
+		AskOption{Label: "ZEBRA"},
+	)})
+	zebra := askLine(t, a, "ZEBRA")
+	if zebra <= askLine(t, a, "Delegate")+2 {
+		t.Fatalf("the first option did not wrap:\n%s", ansi.Strip(a.view(40, 22)))
 	}
 
 	a.mouse(tea.MouseMotionMsg{}, zebra)
-	if a.picker.cursor != 1 {
-		t.Fatalf("hover on ZEBRA set cursor %d, want 1", a.picker.cursor)
+	if a.questions[0].picker.cursor != 1 {
+		t.Fatalf("hover on ZEBRA set cursor %d, want 1", a.questions[0].picker.cursor)
 	}
-	a.mouse(tea.MouseMotionMsg{}, row("credentials"))
-	if a.picker.cursor != 0 {
-		t.Errorf("hover on the first option's wrapped description set cursor %d, want 0", a.picker.cursor)
+	a.mouse(tea.MouseMotionMsg{}, askLine(t, a, "credentials"))
+	if a.questions[0].picker.cursor != 0 {
+		t.Errorf("hover on the first option's wrapped description set cursor %d, want 0", a.questions[0].picker.cursor)
 	}
 	if _, _, took := a.mouse(tea.MouseWheelMsg{Button: tea.MouseWheelDown}, -1); took {
 		t.Error("the question took a wheel over the transcript")
 	}
 	res, _, _ := a.mouse(tea.MouseClickMsg{Button: tea.MouseLeft}, zebra)
-	requireAnswer(t, resp, AskAnswer{Text: "ZEBRA"})
+	requireAnswer(t, resp, askPicked("Which authentication strategy should we adopt for this deployment?", "ZEBRA"))
 	if !res.close {
 		t.Error("the click answered but left the question up")
 	}
@@ -180,7 +248,7 @@ func TestFSQuestionsQueueWithPermissionRequests(t *testing.T) {
 	m = confirmOnScreen(t, m, ConfirmRequestMsg{Command: "make deploy", Session: rootSessionID})
 	for _, msg := range []tea.Msg{
 		ConfirmRequestMsg{Command: "go vet ./...", Agent: "audit", Session: "task-1", Result: make(chan ConfirmResult, 1)},
-		AskUserRequestMsg{Question: "which?", Response: make(chan AskAnswer, 1)},
+		AskUserRequestMsg{Questions: oneQuestion("which?"), Response: make(chan AskAnswer, 1)},
 		ConfirmRequestMsg{Command: "go build ./...", Agent: "build", Session: "task-2", Result: make(chan ConfirmResult, 1)},
 	} {
 		next, _ := m.Update(msg)
@@ -206,7 +274,7 @@ func TestFSQuestionIgnoresInFlightAnswerKeys(t *testing.T) {
 	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
 	m = beginTurn(t, m, "pick an auth method")
 	resp := make(chan AskAnswer, 1)
-	m = askOnScreen(t, m, AskUserRequestMsg{Question: "Which auth method?", Options: authOptions, Response: resp})
+	m = askOnScreen(t, m, AskUserRequestMsg{Questions: oneQuestion("Which auth method?", authOptions...), Response: resp})
 
 	m = fsKey(t, m, askDown)
 	m = fsKey(t, m, askEnter)
@@ -218,7 +286,7 @@ func TestFSQuestionIgnoresInFlightAnswerKeys(t *testing.T) {
 
 	advance(confirmKeyGrace)
 	fsKey(t, m, askEnter)
-	requireAnswer(t, resp, AskAnswer{Text: "JWT"})
+	requireAnswer(t, resp, askPicked("Which auth method?", "JWT"))
 }
 
 // The question is the main turn's, so its outcome goes there even when shown over a child's window.
@@ -231,7 +299,7 @@ func TestFSQuestionRecordsInTheMainTranscript(t *testing.T) {
 		m.sessionByID["task-1"] = child
 		m.switchSession(1)
 		done := make(chan struct{})
-		return askOnScreen(t, m, AskUserRequestMsg{Question: "Which auth method?", Options: authOptions, Done: done}), done
+		return askOnScreen(t, m, AskUserRequestMsg{Questions: oneQuestion("Which auth method?", authOptions...), Done: done}), done
 	}
 	inMainOnly := func(t *testing.T, m FSModel, what string, has func(*agentSession) bool) {
 		t.Helper()
@@ -255,4 +323,126 @@ func TestFSQuestionRecordsInTheMainTranscript(t *testing.T) {
 			})
 		})
 	})
+}
+
+// twoQuestions asks a single-select question, then a multi-select one.
+func twoQuestions() AskUserRequestMsg {
+	return AskUserRequestMsg{Questions: []AskQuestion{
+		{Question: "Which auth method?", Header: "Auth", Options: authOptions},
+		{Question: "Which regions?", Header: "Regions", MultiSelect: true, Options: []AskOption{{Label: "us"}, {Label: "eu"}}},
+	}}
+}
+
+var (
+	askTab      = tea.KeyPressMsg{Code: tea.KeyTab}
+	askShiftTab = tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+)
+
+func TestAskQuestionsSwitchWithTabOnly(t *testing.T) {
+	a, _ := testAsk(twoQuestions())
+	for _, step := range []struct {
+		key  tea.KeyPressMsg
+		want int
+	}{
+		{askTab, 1}, {askTab, 2}, {askTab, 0}, {askShiftTab, 2}, {askShiftTab, 1},
+		{tea.KeyPressMsg{Code: tea.KeyRight}, 1}, {tea.KeyPressMsg{Code: tea.KeyLeft}, 1},
+	} {
+		pressAsk(a, step.key)
+		if a.active != step.want {
+			t.Fatalf("after %s the prompt shows page %d, want %d", step.key, a.active, step.want)
+		}
+	}
+	// On a typed row ← and → move the caret, and tab still switches.
+	pressAsk(a, askDown, askDown)
+	a.paste("apac")
+	pressAsk(a, tea.KeyPressMsg{Code: tea.KeyLeft}, tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if got := a.questions[1].answer.value(); got != "apaxc" || a.active != 1 {
+		t.Fatalf("typed row = %q on page %d, want the caret moved and the page kept", got, a.active)
+	}
+	pressAsk(a, askTab)
+	if a.active != 2 {
+		t.Errorf("tab on a typed row shows page %d, want the review", a.active)
+	}
+}
+
+func TestAskQuestionsMoveOnAndSubmitEveryAnswer(t *testing.T) {
+	a, resp := testAsk(twoQuestions())
+	pressAsk(a, askDown, askEnter)
+	if a.active != 1 {
+		t.Fatalf("picking an answer shows page %d, want the next question", a.active)
+	}
+	pressAsk(a, askEnter, askDown, askEnter, askDown, askDown, askEnter)
+	if !a.onReview() {
+		t.Fatalf("the last answer shows page %d, want the review", a.active)
+	}
+	res := pressAsk(a, askEnter)
+	requireAnswer(t, resp, AskAnswer{Answers: []serverapi.AskQuestionAnswer{
+		{Question: "Which auth method?", Picked: []string{"JWT"}},
+		{Question: "Which regions?", Picked: []string{"us", "eu"}},
+	}})
+	want := askAnsweredMsg{lines: []askAnswerLine{{"Which auth method?", "JWT"}, {"Which regions?", "us, eu"}}}
+	if !res.close || !reflect.DeepEqual(res.intent, want) {
+		t.Errorf("result = %+v, want the prompt closed with %+v", res, want)
+	}
+}
+
+func TestAskQuestionsKeepTheirOwnRows(t *testing.T) {
+	a, _ := testAsk(twoQuestions())
+	pressAsk(a, askDown, askTab, askSpace, askShiftTab)
+	if a.questions[0].picker.cursor != 1 || a.questions[1].picker.cursor != 0 || !a.questions[1].selected[0] {
+		t.Errorf("cursors %d and %d, ticks %v; want each question's own", a.questions[0].picker.cursor, a.questions[1].picker.cursor, a.questions[1].selected)
+	}
+}
+
+func TestAskReviewSubmitsAnUnansweredQuestionBlank(t *testing.T) {
+	a, resp := testAsk(twoQuestions())
+	pressAsk(a, askEnter, askTab, askEnter)
+	requireAnswer(t, resp, AskAnswer{Answers: []serverapi.AskQuestionAnswer{
+		{Question: "Which auth method?", Picked: []string{"OAuth"}},
+		{Question: "Which regions?"},
+	}})
+}
+
+func TestAskReviewCancelInterrupts(t *testing.T) {
+	for _, keys := range [][]tea.KeyPressMsg{{askDown, askEnter}, {{Code: tea.KeyEscape}}} {
+		a, resp := testAsk(twoQuestions())
+		pressAsk(a, askShiftTab)
+		res := pressAsk(a, keys...)
+		if res.intent != (stopPromptOwnerMsg{session: rootSessionID}) || len(resp) != 0 {
+			t.Errorf("%v on the review: result %+v, answered %d; want the turn stopped unanswered", keys, res, len(resp))
+		}
+	}
+}
+
+func TestAskChatSendsTheAnswersSoFar(t *testing.T) {
+	a, resp := testAsk(twoQuestions())
+	pressAsk(a, askEnter, askDown, askDown, askDown, askDown, askEnter)
+	requireAnswer(t, resp, AskAnswer{Chat: true, Answers: []serverapi.AskQuestionAnswer{
+		{Question: "Which auth method?", Picked: []string{"OAuth"}},
+		{Question: "Which regions?"},
+	}})
+}
+
+func TestAskPillsSwitchOnAClick(t *testing.T) {
+	a, _ := testAsk(twoQuestions())
+	strip := strings.Split(ansi.Strip(a.view(80, 30)), "\n")[1]
+	col := ansi.StringWidth(strip[:strings.Index(strip, "Regions")])
+	if _, _, took := a.mouse(tea.MouseClickMsg{Button: tea.MouseLeft, X: col}, 1); !took || a.active != 1 {
+		t.Errorf("a click on the Regions pill in %q: taken %v, page %d; want the second question", strip, took, a.active)
+	}
+}
+
+// Pages pad to the tallest, so switching holds the rows under the prompt still, but never past its budget.
+func TestAskPagesPadToTheTallestWithinTheBudget(t *testing.T) {
+	req := twoQuestions()
+	req.Questions[0].Options = []AskOption{{Label: "a"}, {Label: "b"}, {Label: "c"}, {Label: "d"}, {Label: "e"}, {Label: "f"}}
+	a, _ := testAsk(req)
+	first := strings.Count(a.view(80, 40), "\n")
+	pressAsk(a, askTab)
+	if got := strings.Count(a.view(80, 40), "\n"); got != first {
+		t.Errorf("the second page is %d lines, want the first's %d", got+1, first+1)
+	}
+	if got := strings.Count(a.view(80, 13), "\n") + 1; got > 13 {
+		t.Errorf("the second page is %d lines in a budget of 13", got)
+	}
 }

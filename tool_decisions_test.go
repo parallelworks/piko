@@ -1,7 +1,10 @@
 package code
 
 import (
+	"context"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -90,5 +93,34 @@ func TestHistoryToolCallsCarryTheirId(t *testing.T) {
 	items := messagesToHistory(msgs, nil)
 	if len(items) != 1 || items[0].CallId != "call_1" {
 		t.Errorf("a tool_call names its call, got %+v", items)
+	}
+}
+
+func TestAnAnswerIsKeptOnItsCall(t *testing.T) {
+	answers := []serverapi.AskQuestionAnswer{{Question: "Which auth method?", Picked: []string{"OAuth"}}, {Question: "Which regions?", Text: "apac"}}
+	for _, tc := range []struct {
+		name   string
+		answer AskAnswer
+		want   *serverapi.ToolDecision
+	}{
+		{"answered from the browser", AskAnswer{Answers: answers, AnsweredBy: "ana"},
+			&serverapi.ToolDecision{CallId: "call_1", By: serverapi.DecisionByUser, Username: "ana", Status: serverapi.DecisionApproved, Answers: answers}},
+		{"chat", AskAnswer{Answers: answers, Chat: true},
+			&serverapi.ToolDecision{CallId: "call_1", By: serverapi.DecisionByUser, Username: "owner", Status: serverapi.DecisionDenied, Answers: answers}},
+		{"dismissed", AskAnswer{}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := NewAgent(AgentConfig{Model: "test-model", Workspace: t.TempDir()})
+			agent.username = "owner"
+			ask := agent.recordingAskUser(func(context.Context, []serverapi.AskQuestion) (AskAnswer, error) { return tc.answer, nil })
+			if _, err := ask(withToolCall(t.Context(), "call_1"), []serverapi.AskQuestion{{Question: "Which auth method?"}, {Question: "Which regions?"}}); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := agent.decisions.snapshot()["call_1"]
+			got.At = time.Time{}
+			if tc.want == nil && ok || tc.want != nil && !reflect.DeepEqual(got, *tc.want) {
+				t.Errorf("decision = %+v (kept %v), want %+v", got, ok, tc.want)
+			}
+		})
 	}
 }

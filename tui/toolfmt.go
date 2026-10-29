@@ -45,11 +45,16 @@ func toolHeaderFor(name string) ToolHeader {
 	return ToolHeader{Label: name}
 }
 
+// askQuestionFromArgs is an AskUserQuestion call's first question; a session saved before the tool took several holds one `question`.
 func askQuestionFromArgs(argsJSON string) string {
 	var a struct {
-		Question string `json:"question"`
+		Question  string        `json:"question"`
+		Questions []AskQuestion `json:"questions"`
 	}
 	_ = json.Unmarshal([]byte(argsJSON), &a)
+	if a.Question == "" && len(a.Questions) > 0 {
+		return a.Questions[0].Question
+	}
 	return a.Question
 }
 

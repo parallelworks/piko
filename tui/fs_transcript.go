@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -234,15 +235,25 @@ func (u *userItem) stickyLine(width int) string {
 
 // askAnswerItem renders an answered AskUserQuestion, standing in for the suppressed raw tool call.
 type askAnswerItem struct {
-	question string
-	answer   string
+	lines []askAnswerLine
 }
 
+type askAnswerLine struct{ question, answer string }
+
 func (a *askAnswerItem) render(int) []string {
-	header := "  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render("User answered the question:")
-	q := textutil.Clip(strings.ReplaceAll(a.question, "\n", " "), 100)
-	line := resultGutter() + toolResultStyle.Render("· "+q+" → "+a.answer)
-	return []string{header, line}
+	title := "User answered the question:"
+	if len(a.lines) > 1 {
+		title = "User answered the questions:"
+	}
+	out := []string{"  " + toolDotStyle.Render("●") + " " + toolNameStyle.Render(title)}
+	gutter := resultGutter()
+	for _, l := range a.lines {
+		q := textutil.Clip(strings.ReplaceAll(l.question, "\n", " "), 100)
+		answer := cmp.Or(l.answer, "No answer")
+		out = append(out, gutter+toolResultStyle.Render("· "+q+" → "+answer))
+		gutter = strings.Repeat(" ", lipgloss.Width(resultGutter()))
+	}
+	return out
 }
 
 // commandAnswerIndent is commandAnswerItem's gutter width, for fitting text to the columns left.

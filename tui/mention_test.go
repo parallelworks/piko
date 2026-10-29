@@ -444,17 +444,17 @@ func TestInputAgent(t *testing.T) {
 
 	m.composer.textarea.SetValue("")
 	resp := make(chan AskAnswer, 1)
-	u, _ := m.Update(AskUserRequestMsg{Question: "which file?", Response: resp})
+	u, _ := m.Update(AskUserRequestMsg{Questions: oneQuestion("which file?"), Response: resp})
 	m = answerFS(t, u.(FSModel), "config.go")
 	select {
 	case a := <-resp:
-		if a.Text != "config.go" {
-			t.Errorf("root question got %q, want the answer typed over the child window", a.Text)
+		if got := a.Answers[0].Text; got != "config.go" {
+			t.Errorf("root question got %q, want the answer typed over the child window", got)
 		}
 	default:
 		t.Fatal("an answer typed over a child window never reached the root's question")
 	}
-	if a := findAskAnswer(m.sessions[0].items); a == nil || a.answer != "config.go" {
+	if a := findAskAnswer(m.sessions[0].items); a == nil || a.lines[0].answer != "config.go" {
 		t.Errorf("answer recorded on main = %+v, want config.go", a)
 	}
 }

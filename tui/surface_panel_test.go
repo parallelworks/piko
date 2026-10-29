@@ -158,9 +158,9 @@ func TestPanelClicksSwitchTabsOnTheStripAndReachTheTabBelowIt(t *testing.T) {
 	}
 }
 
-func TestPanelStripWrapsWholeLabels(t *testing.T) {
-	p, _ := fakePanel("Settings", "Status", "Usage")
-	rows := p.strip(26)
+func TestTabStripWrapsWholeLabels(t *testing.T) {
+	var strip tabStrip
+	rows := strip.draw("", []string{"Settings", "Status", "Usage"}, 0, 26)
 	plain := make([]string, len(rows))
 	for i, row := range rows {
 		plain[i] = ansi.Strip(row)

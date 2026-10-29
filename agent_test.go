@@ -2979,7 +2979,7 @@ func TestOnlyTheRootIsOfferedAskUserQuestion(t *testing.T) {
 	ws := t.TempDir()
 	parentId := NewSessionId()
 	deny := func(context.Context, string, string, string) ConfirmResult { return ConfirmResult{} }
-	ask := func(context.Context, string, string, bool, []serverapi.AskOption) (AskAnswer, error) {
+	ask := func(context.Context, []serverapi.AskQuestion) (AskAnswer, error) {
 		return AskAnswer{}, nil
 	}
 
