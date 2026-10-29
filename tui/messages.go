@@ -232,6 +232,12 @@ type AmbientNoticeMsg struct {
 	Warn bool
 }
 
+// AnnouncementMsg is the message pw code shows when it starts; From names the organization when it is the organization's.
+type AnnouncementMsg struct {
+	From string
+	Text string
+}
+
 // RecapMsg is the main conversation's recap, written while the user was away.
 type RecapMsg struct {
 	Text string

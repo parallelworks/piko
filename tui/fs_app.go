@@ -31,6 +31,7 @@ type FSModel struct {
 
 	ctx           context.Context
 	banner        string
+	announcement  string
 	workspace     string
 	isPlanFile    func(string) bool
 	resumeCommand func(id string) string
@@ -691,6 +692,11 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.addNotice(strings.TrimSpace(msg.Text), style)
 		m.rebuild()
+		return m, nil
+
+	case AnnouncementMsg:
+		m.showAnnouncement(announcementText(msg))
+		m.rebuildAnchored()
 		return m, nil
 
 	case GoalProgressMsg:
@@ -1783,6 +1789,14 @@ func (m *FSModel) addNotice(text string, style lipgloss.Style) {
 
 func (m *FSModel) addNoticeTo(s *agentSession, text string, style lipgloss.Style) {
 	s.items = append(s.items, &noticeItem{text: text, style: style, local: true})
+}
+
+func announcementText(msg AnnouncementMsg) string {
+	text := sanitizePanelText(strings.TrimSpace(msg.Text))
+	if msg.From == "" {
+		return text
+	}
+	return dimStyle.Render("Message from "+sanitizeLabel(msg.From)+":") + "\n" + text
 }
 
 // setVerbose drops every session's per-block expansions: ctrl+o is a mode, not a per-block toggle.

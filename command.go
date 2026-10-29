@@ -1140,6 +1140,12 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		return err
 	}
 	defer runner.Close()
+	go func() {
+		orgName, org := fetchOrgSettings(ctx, sdkClient)
+		if msg := launchAnnouncement(cfgSettings, orgName, org); msg.Text != "" {
+			runner.sendUI(msg)
+		}
+	}()
 	// A session that starts in bypass, by flag, setting, or resume, keeps it reachable.
 	inBypass := runner.PermissionModeString() == permissions.ModeBypass.String()
 	runner.mu.Lock()

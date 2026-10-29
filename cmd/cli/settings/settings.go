@@ -94,6 +94,8 @@ type CodeSettings struct {
 	AutoScroll *bool `json:"autoScroll,omitempty"`
 	// ReduceMotion disables the working-spinner animation. nil defaults to off.
 	ReduceMotion *bool `json:"reduceMotion,omitempty"`
+	// Announcements are shown when pw code starts, one at random each launch.
+	Announcements []string `json:"announcements,omitempty"`
 	// Hooks holds raw per-event matcher groups; kept unparsed so the hooks
 	// package owns validation without an import cycle.
 	Hooks           map[string][]json.RawMessage `json:"hooks,omitempty"`

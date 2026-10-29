@@ -323,7 +323,18 @@ func (m *FSModel) appendBanner(s *agentSession) {
 	if m.banner == "" {
 		return
 	}
-	s.items = append(s.items, &bannerItem{text: m.banner})
+	s.items = append(s.items, &bannerItem{text: m.banner, announcement: m.announcement})
+}
+
+// showAnnouncement puts the startup announcement under the header, so every restore of the banner keeps it.
+func (m *FSModel) showAnnouncement(text string) {
+	m.announcement = text
+	for _, it := range m.session(rootSessionID).items {
+		if b, ok := it.(*bannerItem); ok {
+			b.announcement = text
+			return
+		}
+	}
 }
 
 // localItems keeps the UI-owned items, which a rebuild from history would drop for good.

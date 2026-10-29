@@ -352,7 +352,7 @@ func sanitizeLabel(s string) string {
 		switch {
 		case r == '\n' || r == '\t':
 			return ' '
-		case r < 0x20 || r == 0x7f:
+		case r < 0x20 || r == 0x7f || (0x80 <= r && r <= 0x9f):
 			return -1
 		}
 		return r
@@ -370,7 +370,7 @@ func sanitizePanelText(s string) string {
 			return ' '
 		case r == '\n':
 			return r
-		case r < 0x20 || r == 0x7f:
+		case r < 0x20 || r == 0x7f || (0x80 <= r && r <= 0x9f):
 			return -1
 		}
 		return r

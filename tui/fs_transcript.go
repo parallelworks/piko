@@ -27,10 +27,23 @@ const (
 	toolArgIndent = 4
 )
 
-type bannerItem struct{ text string }
+type bannerItem struct {
+	text string
+	// announcement is the startup announcement under the header; unlike the header's own lines, it can be long enough to wrap.
+	announcement string
+}
 
-func (b *bannerItem) render(int) []string {
-	return strings.Split(b.text, "\n")
+func (b *bannerItem) render(width int) []string {
+	lines := strings.Split(b.text, "\n")
+	if b.announcement == "" {
+		return lines
+	}
+	lines = append(lines, "")
+	bar := accentStyle.Render("▎") + " "
+	for line := range strings.SplitSeq(ansi.Wrap(b.announcement, max(width-ansi.StringWidth(bar), 1), ""), "\n") {
+		lines = append(lines, bar+line)
+	}
+	return lines
 }
 
 type noticeItem struct {
