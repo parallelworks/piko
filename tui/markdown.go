@@ -31,24 +31,13 @@ func DetectColorScheme() {
 	mdDark = lipgloss.HasDarkBackground(os.Stdin, os.Stdout)
 }
 
-// bandColor is the subtle grey behind the user's own messages and an expanded
-// tool run, chosen per background so it never renders dark-on-dark on a light
-// terminal.
-func bandColor() string {
+// bandSGR follows the terminal's background so the band never renders dark-on-dark.
+func bandSGR() string {
 	if mdDark {
-		return "237"
+		return "\x1b[48;5;237m"
 	}
-	return "253"
+	return "\x1b[48;5;253m"
 }
-
-// userBandStyle is the band behind the user's own messages. The foreground is
-// left to the terminal default, which contrasts with either band.
-func userBandStyle() lipgloss.Style {
-	return lipgloss.NewStyle().Background(lipgloss.Color(bandColor()))
-}
-
-// bandSGR is bandColor as a raw escape, for paintBackground.
-func bandSGR() string { return "\x1b[48;5;" + bandColor() + "m" }
 
 // markdownStyle strips heading hash markers and the document margin from the built-in glamour theme.
 func markdownStyle(dark bool) ansi.StyleConfig {

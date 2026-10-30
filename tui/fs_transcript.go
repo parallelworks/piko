@@ -190,47 +190,36 @@ func highlightSlashCommands(text string) string {
 	})
 }
 
-// messageBandLines wraps a message on a full-width "> " band.
 func messageBandLines(text string, width int) []string {
-	return bandLines(highlightSlashCommands(text), width, userBandStyle())
+	return bandLines(highlightSlashCommands(text), width, plainStyle)
 }
 
-// pendingBandLines dims a message the model has not read yet, on the same band.
 func pendingBandLines(text string, width int) []string {
-	return bandLines(text, width, userBandStyle().Foreground(dimStyle.GetForeground()))
+	return bandLines(text, width, dimStyle)
 }
 
-func bandLines(text string, width int, style lipgloss.Style) []string {
+// paintBackground, not a lipgloss background, so the band outlasts a /command's reset.
+func bandLines(text string, width int, fg lipgloss.Style) []string {
 	w := max(width, 4)
-	band := func(s string) string {
-		if pad := w - ansi.StringWidth(s); pad > 0 {
-			s += strings.Repeat(" ", pad)
-		}
-		return style.Render(s)
-	}
+	bg := bandSGR()
 	var out []string
 	prefix := "> "
 	for line := range strings.SplitSeq(text, "\n") {
 		for wrapped := range strings.SplitSeq(ansi.Wrap(line, w-2, ""), "\n") {
-			out = append(out, band(prefix+wrapped))
+			out = append(out, paintBackground(fg.Render(prefix+wrapped), bg, w))
 			prefix = "  "
 		}
 	}
 	return out
 }
 
-// stickyLine ellipsizes when the message continues past the line it can pin.
 func (u *userItem) stickyLine(width int) string {
 	head, rest, _ := strings.Cut(u.text, "\n")
 	if strings.TrimSpace(rest) != "" {
 		head += "…"
 	}
 	w := max(width, 4)
-	s := ansi.Truncate("> "+highlightSlashCommands(head), w, "…")
-	if pad := w - ansi.StringWidth(s); pad > 0 {
-		s += strings.Repeat(" ", pad)
-	}
-	return userBandStyle().Render(s)
+	return paintBackground(ansi.Truncate("> "+highlightSlashCommands(head), w, "…"), bandSGR(), w)
 }
 
 // askAnswerItem renders an answered AskUserQuestion, standing in for the suppressed raw tool call.
