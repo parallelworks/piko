@@ -14,7 +14,6 @@ import (
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
-	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 func TestClaudeBackendModels(t *testing.T) {
@@ -309,7 +308,7 @@ func TestClaudeDaemonResume(t *testing.T) {
 	}
 	externalID := header.ClaudeSessionID
 	rig.server.shutdownAll("other")
-	s := newAppServer(t.Context(), parallelworks.NewClient("http://127.0.0.1:1"), "test")
+	s := newAppServer(t.Context(), rig.sdk, "test")
 	defer s.shutdownAll("other")
 	resumed, err := s.createSession(id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
 	if err != nil {

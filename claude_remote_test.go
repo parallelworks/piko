@@ -1,6 +1,7 @@
 package code
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -76,5 +77,43 @@ func TestRemoteClaudeAccountsAndModelsRespectSessionPolicy(t *testing.T) {
 	call(http.MethodPost, "/v1/sessions", `{"workspace":"`+rig.ws+`","model":"claude-code/default","claudeAccount":"work@pw","permissionMode":"accept-edits"}`, http.StatusOK)
 	if settings.LoadCode().ClaudeAccount != "default" {
 		t.Fatal("remote creation changed the host's default account")
+	}
+}
+
+func TestClaudeAccountsRequireInstallationOnDaemonHost(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	t.Setenv("PATH", t.TempDir())
+	conn := newDaemonConn(rig.dial)
+	status, err := conn.status(t.Context())
+	if err != nil || status.ClaudeInstalled {
+		t.Fatalf("host without Claude: status=%+v error=%v", status, err)
+	}
+	for _, namesOnly := range []bool{true, false} {
+		if _, err := readClaudeAccounts(t.Context(), namesOnly); !errors.Is(err, claudecode.ErrNotInstalled) {
+			t.Fatalf("namesOnly=%v: %v", namesOnly, err)
+		}
+	}
+	agent := rig.server.get(id).agent
+	if _, err := agent.HandleSlashCommand(t.Context(), "claude-code", "use default"); !errors.Is(err, claudecode.ErrNotInstalled) {
+		t.Fatalf("account command without Claude: %v", err)
+	}
+	if agent.Model() != "o:p/m" {
+		t.Fatal("account command changed the session model")
+	}
+	for _, path := range []string{"/v1/claude-code/accounts?namesOnly=true", "/v1/sessions/" + id + "/claude-code/accounts?namesOnly=true"} {
+		recorder := httptest.NewRecorder()
+		rig.server.handler().ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		if recorder.Code == http.StatusOK {
+			t.Fatalf("%s returned accounts without Claude installed", path)
+		}
+	}
+	installClaudeTestBinary(t)
+	status, err = conn.status(t.Context())
+	if err != nil || !status.ClaudeInstalled {
+		t.Fatalf("host with Claude: status=%+v error=%v", status, err)
+	}
+	if _, err := readClaudeAccounts(t.Context(), true); err != nil {
+		t.Fatalf("installed Claude account names: %v", err)
 	}
 }

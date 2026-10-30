@@ -57,7 +57,8 @@ func claudeAccountQuery(value string) (string, bool) {
 
 func (m *FSModel) refreshClaudeAccountCompletions() tea.Cmd {
 	c := &m.composer.claudeCompletion
-	typing := claudeAccountPrefetch(m.composer.value())
+	_, available := m.composer.knownCommand("claude-code")
+	typing := available && claudeAccountPrefetch(m.composer.value())
 	if !typing || !m.composerActive() || m.composer.shell || m.composer.browsingHistory() {
 		if c.loading {
 			if c.cancel != nil {

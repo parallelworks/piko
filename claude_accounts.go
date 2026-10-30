@@ -24,6 +24,9 @@ func (a *Agent) ClaudeAccount() string {
 }
 
 func (a *Agent) prepareClaudeAccount(ctx context.Context, name string) error {
+	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
+		return err
+	}
 	cfg, err := claudecode.AccountConfig(name, false)
 	if err != nil {
 		return err
@@ -59,6 +62,9 @@ func handleClaudeCode(ctx context.Context, a *Agent, args string) (string, error
 }
 
 func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bool) (string, error) {
+	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
+		return "", err
+	}
 	words := strings.Fields(args)
 	if len(words) == 2 && words[0] == "use" {
 		if err := a.prepareClaudeAccount(ctx, words[1]); err != nil {
@@ -78,6 +84,9 @@ func claudeAccountCommand(ctx context.Context, a *Agent, args string, persist bo
 }
 
 func readClaudeAccounts(ctx context.Context, namesOnly bool) ([]serverapi.ClaudeAccount, error) {
+	if !claudecode.Installed() {
+		return nil, claudecode.ErrNotInstalled
+	}
 	names, err := claudecode.Accounts()
 	if err != nil {
 		return nil, err
@@ -156,6 +165,9 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		}
 	}
 	huma.Post(api, "/v1/claude-code/account", func(ctx context.Context, in *selectInput) (*struct{}, error) {
+		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+			return nil, err
+		}
 		if in.RemoteUser != "" {
 			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
 		}
@@ -178,6 +190,9 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 	}
 	type output struct{ Body []serverapi.ClaudeAccount }
 	huma.Get(api, "/v1/claude-code/account-names", func(ctx context.Context, in *input) (*struct{ Body []string }, error) {
+		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+			return nil, err
+		}
 		if in.RemoteUser != "" {
 			return nil, problems.HostOnly.New("Claude accounts are managed on the session host")
 		}
@@ -188,6 +203,9 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		return &struct{ Body []string }{Body: names}, nil
 	})
 	huma.Get(api, "/v1/claude-code/accounts", func(ctx context.Context, in *input) (*output, error) {
+		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+			return nil, err
+		}
 		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}
@@ -203,6 +221,9 @@ func (s *appServer) registerClaudeAccountRoutes(api huma.API) {
 		NamesOnly  bool   `query:"namesOnly"`
 	}
 	huma.Get(api, "/v1/sessions/{id}/claude-code/accounts", func(ctx context.Context, in *sessionInput) (*output, error) {
+		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+			return nil, err
+		}
 		if _, err := s.steeredSession(in.Id, in.RemoteUser != ""); err != nil {
 			return nil, err
 		}
@@ -270,6 +291,9 @@ func (r *ClientRunner) SelectClaudeAccount(ctx context.Context, name string) err
 func (r *ClientRunner) ClaudeLoginCommand(name string) (*exec.Cmd, error) {
 	if r.Remote() {
 		return nil, errors.New("sign in on the machine hosting the session")
+	}
+	if err := requireClaudeCode(r.ctx, r.CurrentClient()); err != nil {
+		return nil, err
 	}
 	return claudecode.LoginCommand(r.ctx, name)
 }

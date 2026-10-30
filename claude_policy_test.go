@@ -1,0 +1,113 @@
+package code
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/settings"
+	"github.com/parallelworks/foundation/problem"
+	"github.com/stretchr/testify/require"
+)
+
+func requireClaudeDisabled(t *testing.T, err error) {
+	t.Helper()
+	found, ok := errors.AsType[*problem.Problem](err)
+	require.True(t, ok, "expected a policy refusal, got %v", err)
+	require.Equal(t, problems.ClaudeDisabled.Code, found.Code)
+}
+
+func TestManagedClaudeRestrictionBlocksUseAndRefreshesBeforeTheNextTurn(t *testing.T) {
+	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
+	nativeID := rig.newSession(t)
+	native := rig.server.get(nativeID)
+	claude, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
+	require.NoError(t, err)
+	rig.claudeDisabled.Store(true)
+	_, err = rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
+	requireClaudeDisabled(t, err)
+	requireClaudeDisabled(t, native.applySettings(t.Context(), serverapi.SessionSettingsPatch{Model: new("claude-code/default")}, false))
+	_, err = native.agent.HandleSlashCommand(t.Context(), "model", "claude-code/default")
+	requireClaudeDisabled(t, err)
+	_, err = native.agent.HandleSlashCommand(t.Context(), "claude-code", "use default")
+	requireClaudeDisabled(t, err)
+	_, err = native.agent.LocalModels(t.Context(), true)
+	requireClaudeDisabled(t, err)
+	_, err = claude.agent.RunTurn(t.Context(), "must not run")
+	requireClaudeDisabled(t, err)
+	for _, path := range []string{"/v1/claude-code/accounts?namesOnly=true", "/v1/claude-code/models", "/v1/sessions/" + nativeID + "/claude-code/accounts"} {
+		recorder := httptest.NewRecorder()
+		rig.server.handler().ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil))
+		require.Equal(t, http.StatusForbidden, recorder.Code, path)
+	}
+	require.Equal(t, "o:p/m", native.agent.Model())
+	_, err = native.agent.RunTurn(t.Context(), "approved native model")
+	require.NoError(t, err)
+	rig.server.shutdownAll("other")
+	server := newAppServer(t.Context(), rig.sdk, "test")
+	defer server.shutdownAll("other")
+	_, err = server.createSession(claude.id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+	requireClaudeDisabled(t, err)
+	rig.claudeDisabled.Store(false)
+	_, err = server.createSession(claude.id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
+	require.NoError(t, err)
+}
+
+func TestLocalClaudeOptOutCannotBeOverriddenByWorkspaceSettings(t *testing.T) {
+	rig := newClientTestRig(t)
+	path, err := settings.FilePath()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(`{"disableClaudeCode":true}`), 0600))
+	require.NoError(t, os.MkdirAll(filepath.Join(rig.ws, ".agents"), 0700))
+	require.NoError(t, os.WriteFile(settings.ProjectSettingsPath(rig.ws, "settings.json"), []byte(`{"disableClaudeCode":false}`), 0600))
+	require.NoError(t, settings.SaveWorkspaceSettingsTrust(rig.ws, true))
+	require.True(t, *LoadSettings(rig.ws).DisableClaudeCode)
+	requireClaudeDisabled(t, requireClaudeCode(t.Context(), rig.sdk))
+	require.False(t, slices.ContainsFunc(slashCommandInfos(nil, nil), func(c serverapi.SlashCommand) bool { return c.Name == "claude-code" }))
+}
+
+func TestClaudePolicyLookupFailsClosed(t *testing.T) {
+	setTestHome(t)
+	installClaudeTestBinary(t)
+	sdk := orgSettingsServer(t, http.StatusServiceUnavailable, `{"error":"unavailable"}`)
+	require.Error(t, requireClaudeCode(t.Context(), sdk))
+	sdk = orgSettingsServer(t, http.StatusOK, `{"settings":{"disableClaudeCode":true}}`)
+	requireClaudeDisabled(t, requireClaudeCode(t.Context(), sdk))
+	sdk = orgSettingsServer(t, http.StatusOK, `{"settings":{"disableClaudeCode":false}}`)
+	require.NoError(t, requireClaudeCode(t.Context(), sdk))
+	var status serverapi.Status
+	require.NoError(t, json.Unmarshal([]byte(`{}`), &status))
+	require.False(t, status.ClaudeCodeAllowed)
+}
+
+func TestClaudeCommandsFollowManagedPolicyWithoutMutatingCachedPalette(t *testing.T) {
+	rig := newClientTestRig(t)
+	commands := []serverapi.SlashCommand{{Name: "claude-code"}, {Name: "model"}}
+	for _, disabled := range []bool{false, true, false} {
+		rig.claudeDisabled.Store(disabled)
+		choices := claudeCodeCommands(t.Context(), rig.sdk, commands)
+		require.Equal(t, !disabled, slices.ContainsFunc(choices, func(c serverapi.SlashCommand) bool { return c.Name == "claude-code" }))
+		require.Contains(t, choices, serverapi.SlashCommand{Name: "model"})
+		require.Len(t, commands, 2)
+	}
+	rig.claudeDisabled.Store(true)
+	runner := NewDeferredClientRunner(t.Context(), rig.dial, rig.sdk, serverapi.CreateSessionRequest{Workspace: rig.ws}, rig.ws, false)
+	t.Cleanup(runner.Close)
+	require.False(t, paletteLists(runner, "claude-code"))
+	require.True(t, paletteLists(runner, "model"))
+	id := rig.newSession(t)
+	recorder := httptest.NewRecorder()
+	rig.server.handler().ServeHTTP(recorder, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/sessions/"+id+"/palette", nil))
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var palette serverapi.Palette
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &palette))
+	require.False(t, slices.ContainsFunc(palette.Commands, func(c serverapi.SlashCommand) bool { return c.Name == "claude-code" }))
+}

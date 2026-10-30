@@ -826,7 +826,7 @@ func (r *ClientRunner) ValidateSlashPrompt(name, args string) error {
 }
 
 func (r *ClientRunner) PaletteCommands() []serverapi.SlashCommand {
-	return r.cachedPalette().Commands
+	return claudeCodeCommands(r.ctx, r.CurrentClient(), r.cachedPalette().Commands)
 }
 
 // ResolveSkill returns the typed invocation unchanged: expansion — shell

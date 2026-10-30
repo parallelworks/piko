@@ -138,23 +138,30 @@
     "answerInSession": "Waiting for an answer. Open the session to respond."
   },
   "claude": {
+    "disabled": "Claude Code is disabled by your organization. Use an approved platform or inference endpoint model.",
+    "notInstalled": "Claude Code is not installed on this agent host. Install it and make claude available on the daemon’s PATH to use /claude-code.",
     "models": "Claude subscription",
     "loadingModels": "Loading Claude models…",
     "refreshModels": "Refresh models",
     "accounts": "Claude Code accounts",
+    "close": "Close Claude Code accounts",
+    "noAccounts": "No Claude Code accounts are configured on this machine.",
     "selected": "Claude Code · {account}",
     "choose": "Claude Code account",
-    "hostAccounts": "Accounts configured on this machine.",
+    "hostAccounts": "Accounts on {host}",
     "loadingAccounts": "Loading accounts…",
     "loadingUsage": "Loading usage…",
     "signedOut": "Not signed in",
     "usageUnavailable": "Usage unavailable",
     "current": "Selected account",
-    "loginOnHost": "To add an account or sign in, run /claude-code in pw code on this machine.",
+    "loginOnHost": "To sign in, run /claude-code in pw code on this host.",
     "fiveHour": "5h {percent} used",
     "week": "Week {percent} used",
     "resets": "resets {time}",
     "platformModels": "Platform models",
-    "shortAccount": "Account"
+    "shortAccount": "Account",
+    "fiveHourColumn": "5h used",
+    "weekColumn": "Week used",
+    "resetsIn": "Resets in {time}"
   }
 }

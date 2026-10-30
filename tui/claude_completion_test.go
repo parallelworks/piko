@@ -78,7 +78,7 @@ func TestClaudeAccountCompletionEnterAndBareUse(t *testing.T) {
 
 func TestClaudeAccountCompletionCancelsAndIgnoresStaleReplies(t *testing.T) {
 	agent := accountFixture()
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: []SlashCommandInfo{{Name: "claude-code"}}}), 80, 24)
 	m.claudeUsageCache().location = time.UTC
 	m.composer.textarea.SetValue("/claude-code us")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
@@ -95,7 +95,7 @@ func TestClaudeAccountCompletionErrorCanBeDismissed(t *testing.T) {
 	for _, width := range []int{80, 40} {
 		agent := accountFixture()
 		agent.nameError = errors.New("restart the pw code daemon to load account suggestions")
-		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), width, 24)
+		m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: []SlashCommandInfo{{Name: "claude-code"}}}), width, 24)
 		m.claudeUsageCache().location = time.UTC
 		m.composer.textarea.SetValue("/claude-code us")
 		next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
@@ -133,4 +133,19 @@ func TestGoldenClaudeAccountCompletion(t *testing.T) {
 func TestGoldenClaudeAccountCompletionNarrow(t *testing.T) {
 	m, _ := accountCompletionModel(t, 40)
 	snapshot(t, m)
+}
+
+func TestClaudeAccountCompletionsDisappearWithTheCommand(t *testing.T) {
+	m, agent := accountCompletionModel(t, 80)
+	requests := agent.nameRequests
+	agent.paletteCommands = []SlashCommandInfo{{Name: "model"}}
+	m.composer.reloadCommands(agent)
+	m.composer.textarea.SetValue("/claude-code use ")
+	if choices := m.composer.filteredCommands(); len(choices) != 0 {
+		t.Fatalf("disabled command still offered cached accounts: %v", choices)
+	}
+	m = landAccountNameCommands(t, m, m.refreshClaudeAccountCompletions())
+	if agent.nameRequests != requests {
+		t.Fatal("disabled command fetched account names")
+	}
 }

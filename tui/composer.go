@@ -298,6 +298,9 @@ func (c composer) recallable(i int) bool {
 // filteredCommands returns the commands whose name or an alias prefix-matches the slash command being typed.
 func (c composer) filteredCommands() []SlashCommandInfo {
 	if query, ok := claudeAccountQuery(c.textarea.Value()); ok {
+		if _, available := c.knownCommand("claude-code"); !available {
+			return nil
+		}
 		var choices []SlashCommandInfo
 		for _, name := range c.claudeCompletion.names {
 			if strings.HasPrefix(strings.ToLower(name), strings.ToLower(query)) {

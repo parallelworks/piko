@@ -157,6 +157,13 @@ type AuthStatus struct {
 	SubscriptionType string `json:"subscriptionType"`
 }
 
+var ErrNotInstalled = errors.New("Claude Code is required; install it on the session host and make 'claude' available on the daemon's PATH")
+
+func Installed() bool {
+	_, err := exec.LookPath("claude")
+	return err == nil
+}
+
 var ErrSignInRequired = errors.New("Claude Code is not signed in; open /claude-code and press l to sign in")
 
 func SubscriptionStatus(ctx context.Context, cfg Config) (AuthStatus, error) {
@@ -173,7 +180,7 @@ func SubscriptionStatus(ctx context.Context, cfg Config) (AuthStatus, error) {
 	runErr := cmd.Run()
 	if runErr != nil {
 		if errors.Is(runErr, exec.ErrNotFound) {
-			return status, errors.New("Claude Code is required; install it on the session host and make 'claude' available on the daemon's PATH")
+			return status, ErrNotInstalled
 		}
 		if ctx.Err() != nil {
 			return status, ctx.Err()

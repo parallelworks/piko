@@ -42,10 +42,11 @@ const privateFilePerm os.FileMode = 0o600
 
 // CodeSettings holds configuration for the pw code agent.
 type CodeSettings struct {
-	ClaudeModel   string `json:"claudeModel,omitempty"`
-	ClaudeAccount string `json:"claudeAccount,omitempty"`
-	Model         string `json:"model,omitempty"`
-	Allocation    string `json:"allocation,omitempty"`
+	DisableClaudeCode *bool  `json:"disableClaudeCode,omitempty"`
+	ClaudeModel       string `json:"claudeModel,omitempty"`
+	ClaudeAccount     string `json:"claudeAccount,omitempty"`
+	Model             string `json:"model,omitempty"`
+	Allocation        string `json:"allocation,omitempty"`
 	// Effort is the reasoning effort sent with requests (e.g. low/medium/high);
 	// empty leaves the provider default.
 	Effort         string `json:"effort,omitempty"`

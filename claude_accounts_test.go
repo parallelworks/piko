@@ -95,7 +95,7 @@ func TestClaudeAccountSwitchWaitsForTurnAndSurvivesResume(t *testing.T) {
 	}
 	runner.Close()
 	rig.server.shutdownAll("other")
-	server := newAppServer(t.Context(), parallelworks.NewClient("http://127.0.0.1:1"), "test")
+	server := newAppServer(t.Context(), rig.sdk, "test")
 	defer server.shutdownAll("other")
 	resumed, err := server.createSession(ls.id, serverapi.CreateSessionRequest{Workspace: rig.ws}, true, false)
 	if err != nil {

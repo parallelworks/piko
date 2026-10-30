@@ -574,6 +574,9 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 		return nil, err
 	}
 	if isClaudeModel(model) {
+		if err := requireClaudeCode(s.ctx, s.sdkClient()); err != nil {
+			return nil, err
+		}
 		if resumeSession == nil {
 			if _, err := claudecode.AccountConfig(req.ClaudeAccount, false); err != nil {
 				return nil, err

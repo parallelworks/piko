@@ -16,6 +16,7 @@ func define(code problem.Code, status int, title, doc string, params ...string) 
 }
 
 var (
+	ClaudeDisabled     = define("claude_disabled", http.StatusForbidden, "Claude Code disabled", "The organization disabled Claude Code through managed settings. Use an approved platform or inference endpoint model.")
 	AboveRemoteCeiling = define("above_remote_ceiling", http.StatusForbidden, "Above the remote permission ceiling",
 		"The session runs, or would run, with permissions wider than a remote origin may drive. Continue it on the machine hosting it.")
 	RemoteControlOff = define("remote_control_off", http.StatusForbidden, "Remote control off",

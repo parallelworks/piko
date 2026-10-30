@@ -352,6 +352,9 @@ func (a *Agent) claudeConfig(ctx context.Context) claudecode.Config {
 }
 
 func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []pasteRecord, emit turnEmitter, images []ImageAttachment) (string, error) {
+	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
+		return "", err
+	}
 	a.promptDropped = true
 	a.iterations = 0
 	a.reviewDenials.reset()

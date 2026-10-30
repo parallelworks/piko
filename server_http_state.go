@@ -190,7 +190,7 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		}
 		agent := ls.agent
 		return &paletteOutput{Body: serverapi.Palette{
-			Commands:    agent.PaletteCommands(),
+			Commands:    claudeCodeCommands(ctx, agent.currentClient(), agent.PaletteCommands()),
 			MCPPrompts:  agent.MCPPromptCommands(),
 			Prompts:     agent.SlashPromptNames(),
 			ToolHeaders: agent.tools.ToolHeaders(),
@@ -307,6 +307,9 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		model = *p.Model
 	}
 	if isClaudeModel(model) {
+		if err := requireClaudeCode(ctx, agent.currentClient()); err != nil {
+			return err
+		}
 		if p.SubagentModel != nil || p.SubagentsDisabled != nil || p.SubagentConcurrency != nil || p.SubagentDepth != nil || p.AutoCompactWindow != nil {
 			return claudeUnsupported("native agent configuration")
 		}

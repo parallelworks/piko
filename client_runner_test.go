@@ -35,10 +35,11 @@ import (
 // clientTestRig hosts a real appServer over httptest plus a fake model
 // backend, and dials it the way a runner would dial the daemon socket.
 type clientTestRig struct {
-	server *appServer
-	dial   DaemonDialer
-	sdk    *parallelworks.Client
-	ws     string
+	server         *appServer
+	claudeDisabled *atomic.Bool
+	dial           DaemonDialer
+	sdk            *parallelworks.Client
+	ws             string
 }
 
 func newClientTestRig(t *testing.T) *clientTestRig {
@@ -56,12 +57,20 @@ func newClientTestRig(t *testing.T) *clientTestRig {
 func newClientTestRigWithModel(t *testing.T, modelURL string, opts ...parallelworks.ClientOption) *clientTestRig {
 	t.Helper()
 	setTestHome(t)
+	disabled := &atomic.Bool{}
+	opts = append(opts, parallelworks.WithMiddleware(func(req *http.Request, next parallelworks.RoundTripFunc) (*http.Response, error) {
+		if req.URL.Path != "/api/code/settings" {
+			return next(req)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"settings":{"disableClaudeCode":%t}}`, disabled.Load())))}, nil
+	}))
 	s := newAppServer(t.Context(), parallelworks.NewClient(modelURL, opts...), "test")
 	srv := httptest.NewTestServer(t, s.handler())
 	t.Cleanup(func() { s.shutdownAll("other") })
 	dial := srv.Client().Transport.(*http.Transport).DialContext
 	return &clientTestRig{
-		server: s,
+		server:         s,
+		claudeDisabled: disabled,
 		dial: func(ctx context.Context) (net.Conn, error) {
 			return dial(ctx, "tcp", "daemon")
 		},

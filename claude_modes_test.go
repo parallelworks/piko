@@ -3,6 +3,7 @@ package code
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"slices"
 	"strings"
@@ -60,7 +61,7 @@ func TestClaudeAutoReviewer(t *testing.T) {
 			setTestHome(t)
 			installClaudeTestBinary(t)
 			t.Setenv("PW_CLAUDE_REVIEW_TEST", verdict)
-			a := NewAgent(AgentConfig{Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
+			a := NewAgent(AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
 			defer a.Close(t.Context())
 			a.SetInteractiveCallbacks(func(context.Context, string, string, string) ConfirmResult {
 				t.Error("auto mode prompted a person")
@@ -85,7 +86,7 @@ func TestClaudeAutoReviewer(t *testing.T) {
 
 func TestClaudeReviewerRestrictions(t *testing.T) {
 	setTestHome(t)
-	a := NewAgent(AgentConfig{Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
+	a := NewAgent(AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
 	defer a.Close(t.Context())
 	reviewer := a.newReviewer("Read AGENTS.md carefully")
 	defer reviewer.Close(t.Context())
@@ -111,7 +112,7 @@ func TestClaudeAutoScopeReview(t *testing.T) {
 	for _, path := range []string{".agents/settings.json", "/outside/file.txt"} {
 		t.Run(path, func(t *testing.T) {
 			setTestHome(t)
-			a := NewAgent(AgentConfig{Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
+			a := NewAgent(AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
 			defer a.Close(t.Context())
 			called := false
 			a.currentTools().review.review = func(_ context.Context, req reviewRequest) reviewVerdict {
@@ -139,7 +140,7 @@ func TestClaudeReviewFailureAndDenialLimit(t *testing.T) {
 			setTestHome(t)
 			installClaudeTestBinary(t)
 			t.Setenv("PW_CLAUDE_REVIEW_TEST", verdict)
-			a := NewAgent(AgentConfig{Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
+			a := NewAgent(AgentConfig{Client: orgSettingsServer(t, http.StatusOK, `{"settings":{}}`), Model: "claude-code/sonnet", Workspace: t.TempDir(), Mode: permissions.ModeAuto})
 			defer a.Close(t.Context())
 			for i := range maxConsecutiveReviewDenials {
 				d, err := a.claudePermission(t.Context(), claudecode.ToolRequest{Name: "Bash", Input: json.RawMessage(`{"command":"go test ./..."}`), ID: "reviewed"})

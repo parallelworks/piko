@@ -138,23 +138,30 @@
     "answerInSession": "回答を待っています。セッションを開いて応答してください。"
   },
   "claude": {
+    "disabled": "組織により Claude Code が無効になっています。承認済みのプラットフォームモデルまたは推論エンドポイントのモデルを使用してください。",
+    "notInstalled": "このエージェントホストに Claude Code がインストールされていません。/claude-code を使うには、インストールしてデーモンの PATH で claude を利用できるようにしてください。",
     "models": "Claude サブスクリプション",
     "loadingModels": "Claude モデルを読み込み中…",
     "refreshModels": "モデルを更新",
     "accounts": "Claude Code アカウント",
+    "close": "Claude Code アカウントを閉じる",
+    "noAccounts": "このマシンには Claude Code アカウントが設定されていません。",
     "selected": "Claude Code · {account}",
     "choose": "Claude Code アカウント",
-    "hostAccounts": "このマシンに設定されているアカウント。",
+    "hostAccounts": "{host} のアカウント",
     "loadingAccounts": "アカウントを読み込み中…",
     "loadingUsage": "使用状況を読み込み中…",
     "signedOut": "未ログイン",
     "usageUnavailable": "使用状況を取得できません",
     "current": "選択中のアカウント",
-    "loginOnHost": "アカウントの追加やログインには、このマシンの pw code で /claude-code を実行してください。",
+    "loginOnHost": "ログインするには、このホストの pw code で /claude-code を実行してください。",
     "fiveHour": "5時間: {percent} 使用",
     "week": "週間: {percent} 使用",
     "resets": "{time} にリセット",
     "platformModels": "プラットフォームのモデル",
-    "shortAccount": "アカウント"
+    "shortAccount": "アカウント",
+    "fiveHourColumn": "5時間の使用量",
+    "weekColumn": "週間の使用量",
+    "resetsIn": "リセット: {time}"
   }
 }

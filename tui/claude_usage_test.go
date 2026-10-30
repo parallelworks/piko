@@ -13,7 +13,7 @@ import (
 func accountPanelBeforeUsage(t *testing.T) (FSModel, *accountTestAgent, tea.Cmd) {
 	t.Helper()
 	agent := accountFixture()
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: []SlashCommandInfo{{Name: "claude-code"}}}), 80, 24)
 	m.claudeUsageCache().location = time.UTC
 	m.composer.textarea.SetValue("/claude-code")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -49,7 +49,7 @@ func TestClaudeAccountPanelShowsNamesBeforeUsage(t *testing.T) {
 
 func TestClaudeAccountPrefetchStartsAtClaAndReusesCache(t *testing.T) {
 	agent := accountFixture()
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent}), 80, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Commands: []SlashCommandInfo{{Name: "claude-code"}}}), 80, 24)
 	m.claudeUsageCache().location = time.UTC
 	m.composer.textarea.SetValue("/cl")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
@@ -116,7 +116,7 @@ func wideAccountUsageModel(t *testing.T) FSModel {
 		agent.accounts[i].FiveHourUsedPercent = new(0.0)
 		agent.accounts[i].FiveHourResetsAt = nil
 	}
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code"}), 140, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent, Banner: "pw code", Commands: []SlashCommandInfo{{Name: "claude-code"}}}), 140, 24)
 	m.claudeUsageCache().location = time.UTC
 	m.composer.textarea.SetValue("/claude-code us")
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
@@ -125,6 +125,9 @@ func wideAccountUsageModel(t *testing.T) FSModel {
 
 func TestClaudeAccountUsageUsesAvailableWidthAndOmitsUnknownResets(t *testing.T) {
 	m := wideAccountUsageModel(t)
+	if len(m.composer.claudeCompletion.names) != 5 {
+		t.Fatal("account suggestions were not loaded")
+	}
 	text := ansi.Strip(m.View().Content)
 	if strings.Contains(text, "not reported") || strings.Contains(text, "more") {
 		t.Fatalf("missing reset text or tall rows crowded out accounts:\n%s", text)

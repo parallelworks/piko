@@ -19,6 +19,7 @@ import (
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/problems"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
@@ -162,6 +163,8 @@ func (s *appServer) registerRoutes(api huma.API) {
 		return &statusOutput{Body: serverapi.Status{
 			ClaudeAccounts:          true,
 			InferenceServers:        true,
+			ClaudeInstalled:         claudecode.Installed(),
+			ClaudeCodeAllowed:       !claudeCodeLocallyDisabled(),
 			ProtocolVersion:         serverapi.ProtocolVersion,
 			Version:                 s.version,
 			Pid:                     os.Getpid(),

@@ -97,6 +97,9 @@ func (a *Agent) LocalModels(ctx context.Context, refresh bool) ([]parallelworks.
 }
 
 func (a *Agent) claudeAccountModels(ctx context.Context, refresh bool, account string) ([]parallelworks.ModelEntry, error) {
+	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
+		return nil, err
+	}
 	cfg, err := claudecode.AccountConfig(account, false)
 	if err != nil {
 		return nil, err
@@ -137,6 +140,9 @@ func (s *appServer) registerModelRoutes(api huma.API) {
 		RemoteUser string `header:"X-PW-User"`
 	}
 	huma.Get(api, "/v1/claude-code/models", func(ctx context.Context, in *catalogInput) (*output, error) {
+		if err := requireClaudeCode(ctx, s.sdkClient()); err != nil {
+			return nil, err
+		}
 		if in.RemoteUser != "" && !loadRemotePolicy().remoteStart {
 			return nil, mapSessionErr(errRemoteStartOff)
 		}

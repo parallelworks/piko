@@ -123,6 +123,7 @@ func LoadSettings(workspace string) settings.CodeSettings {
 	}
 	base.ClaudeModel = user.ClaudeModel
 	base.ClaudeAccount = user.ClaudeAccount
+	base.DisableClaudeCode = user.DisableClaudeCode
 	return base
 }
 
