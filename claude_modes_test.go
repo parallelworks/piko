@@ -187,6 +187,7 @@ func TestClaudePlanRestart(t *testing.T) {
 }
 
 func TestClaudePlanWorkflow(t *testing.T) {
+	installClaudeTestBinary(t)
 	for _, approved := range []bool{false, true} {
 		t.Run(map[bool]string{false: "feedback", true: "approve"}[approved], func(t *testing.T) {
 			rig := newClientTestRig(t)

@@ -9,6 +9,7 @@ import (
 )
 
 func TestResumeSessionBackendFlag(t *testing.T) {
+	installClaudeTestBinary(t)
 	for _, model := range []string{"claude-code/opus", "owner:provider/model"} {
 		for _, requested := range []string{"", "claude-code", "native"} {
 			for _, saved := range []bool{false, true} {
@@ -49,6 +50,7 @@ func TestResumeSessionBackendFlag(t *testing.T) {
 }
 
 func TestResumePickerBackendFlag(t *testing.T) {
+	installClaudeTestBinary(t)
 	rig := newClientTestRig(t)
 	claude, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/opus"}, false, false)
 	if err != nil {
