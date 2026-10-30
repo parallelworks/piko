@@ -75,7 +75,7 @@ func claudeUnsupported(feature string) error {
 
 func claudeCommandSupported(name string) bool {
 	switch name {
-	case "claude-code", "help", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "resume", "rename", "rc", "remote-control", "auth", "quit", "exit":
+	case "claude-code", "help", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "compact", "goal", "resume", "rename", "rc", "remote-control", "auth", "quit", "exit":
 		return true
 	}
 	return false

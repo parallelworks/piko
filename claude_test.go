@@ -145,12 +145,6 @@ func TestClaudeCapabilityGuards(t *testing.T) {
 			t.Fatalf("accepted incompatible settings: %+v", patch)
 		}
 	}
-	if _, _, err := ls.agent.setGoalFrom("finish", false); err == nil {
-		t.Fatal("accepted a native goal")
-	}
-	if _, _, err := ls.agent.CompactConversation(t.Context(), ""); err == nil {
-		t.Fatal("accepted native compaction")
-	}
 	if _, err := forkSavedSession(ls.id, ""); err == nil {
 		t.Fatal("copied a Claude session without its native history")
 	}
@@ -197,6 +191,34 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 			}
 		}
 		return ""
+	}
+	for _, arg := range args {
+		if arg != "--no-session-persistence" || flag("--input-format") == "stream-json" {
+			continue
+		}
+		if flag("--tools") != "" || flag("--mcp-config") != `{"mcpServers":{}}` || flag("--resume") != "" || flag("--session-id") != "" || !strings.Contains(flag("--settings"), `"disableAllHooks":true`) {
+			os.Exit(10)
+		}
+		prompt, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			os.Exit(11)
+		}
+		if path := os.Getenv("PW_CLAUDE_COMPLETION_LOG"); path != "" {
+			system, _ := os.ReadFile(flag("--system-prompt-file"))
+			f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+			if err != nil {
+				os.Exit(12)
+			}
+			_ = json.NewEncoder(f).Encode(map[string]string{"profile": os.Getenv("CLAUDE_CONFIG_DIR"), "prompt": string(prompt), "system": string(system), "model": flag("--model"), "effort": flag("--effort")})
+			_ = f.Close()
+		}
+		text := os.Getenv("PW_CLAUDE_COMPLETION_REPLY")
+		if text == "" {
+			text = "helper reply"
+		}
+		fmt.Printf("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", text)
+		fmt.Printf("{\"type\":\"result\",\"result\":%q,\"usage\":{\"input_tokens\":4,\"cache_read_input_tokens\":3,\"cache_creation_input_tokens\":2,\"output_tokens\":2}}\n", text)
+		os.Exit(0)
 	}
 	if flag("--input-format") == "stream-json" {
 		var request struct {

@@ -8,9 +8,6 @@ import (
 
 // recap writes the recap a window asked for while its user is away; the request's context is its lifetime, so the window closing or turning recaps off stops it.
 func (ls *liveSession) recap(ctx context.Context) {
-	if isClaudeModel(ls.agent.Model()) {
-		return
-	}
 	conversation := ls.agent.snapshotMessages()
 	// Work that will start a turn on its own is about to outdate the recap.
 	if !recapDue(conversation) || ls.agent.pendingBackgroundAgents() > 0 || ls.agent.GoalStatus().Active ||

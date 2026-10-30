@@ -1,0 +1,82 @@
+package code
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
+)
+
+type completionSettings struct {
+	model      string
+	account    string
+	allocation string
+	workspace  string
+}
+
+func (a *Agent) completionSettings(model string) completionSettings {
+	a.modelMu.Lock()
+	defer a.modelMu.Unlock()
+	if model == "" {
+		model = a.model
+	} else if isClaudeModel(a.model) && !strings.Contains(model, "/") {
+		model = claudeModelPrefix + model
+	}
+	return completionSettings{model: model, account: a.claudeAccount, allocation: a.allocation, workspace: a.workspace}
+}
+
+func claudeCompletion(ctx context.Context, settings completionSettings, effort string, messages []parallelworks.ChatMessage, onProgress func()) StreamResult {
+	cfg, err := claudecode.AccountConfig(settings.account, false)
+	if err != nil {
+		return StreamResult{Err: err}
+	}
+	cfg.Model, cfg.Effort = strings.TrimPrefix(settings.model, claudeModelPrefix), effort
+	cfg.Workspace = settings.workspace
+	var system, prompt []string
+	for _, message := range messages {
+		text, ok := message.Content.(string)
+		if !ok || len(message.ToolCalls) > 0 {
+			return StreamResult{Err: errors.New("helper inference requires text-only messages")}
+		}
+		switch message.Role {
+		case "system":
+			system = append(system, text)
+		case "user":
+			prompt = append(prompt, text)
+		default:
+			return StreamResult{Err: errors.New("helper inference requires system and user messages")}
+		}
+	}
+	cfg.SystemPrompt = strings.Join(system, "\n\n")
+	var text strings.Builder
+	var result StreamResult
+	result.Err = claudecode.Complete(ctx, cfg, strings.Join(prompt, "\n\n"), func(event claudecode.Event) error {
+		if onProgress != nil {
+			onProgress()
+		}
+		if event.Type == "assistant" {
+			for _, block := range event.Message.Content {
+				if block.Type == "tool_use" {
+					return errors.New("Claude helper inference attempted a tool call")
+				}
+				if block.Type == "text" {
+					text.WriteString(block.Text)
+				}
+			}
+		}
+		if event.Type == "result" {
+			if text.Len() == 0 && !event.IsError {
+				text.WriteString(event.Result)
+			}
+			input := event.Usage.Input + event.Usage.CacheRead + event.Usage.CacheCreate
+			if input+event.Usage.Output > 0 {
+				result.Usage = &parallelworks.Usage{PromptTokens: input, CompletionTokens: event.Usage.Output, TotalTokens: input + event.Usage.Output}
+			}
+		}
+		return nil
+	})
+	result.Content = text.String()
+	return result
+}

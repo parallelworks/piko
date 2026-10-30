@@ -20,19 +20,19 @@ func (p promptCompleter) Complete(ctx context.Context, model, prompt string) (st
 func (p promptCompleter) complete(ctx context.Context, model, prompt string, onProgress func()) (string, error) {
 	a := p.agent
 	a.ensureModelMetadata(ctx)
-	// Runs on hook goroutines; read shared model state only under the lock.
-	a.modelMu.Lock()
-	if model == "" {
-		model = a.model
+	settings := a.completionSettings(model)
+	model = settings.model
+	recorder := a.usageRecorder(ctx, "hook")
+	messages := []parallelworks.ChatMessage{{Role: "user", Content: prompt}}
+	if isClaudeModel(model) {
+		result := claudeCompletion(ctx, settings, "", messages, onProgress)
+		recorder.record(model, result, messages, nil)
+		return result.Content, result.Err
 	}
-	allocation := a.allocation
-	a.modelMu.Unlock()
 	a.modelMetadataMu.RLock()
 	useResponses := a.responsesModels[model]
 	a.modelMetadataMu.RUnlock()
-	recorder := a.usageRecorder(ctx, "hook")
-	messages := []parallelworks.ChatMessage{{Role: "user", Content: prompt}}
-	result := collectStream(startTurnStream(ctx, a.currentClient(), model, messages, nil, allocation, "", turnTransport{responses: useResponses}), nil, nil, onProgress)
+	result := collectStream(startTurnStream(ctx, a.currentClient(), model, messages, nil, settings.allocation, "", turnTransport{responses: useResponses}), nil, nil, onProgress)
 	recorder.record(model, result, messages, nil)
 	return result.Content, result.Err
 }
@@ -46,12 +46,13 @@ type agentHookRunner struct{ agent *Agent }
 
 func (r agentHookRunner) RunHookAgent(ctx context.Context, prompt string) (bool, string, error) {
 	a := r.agent
-	model, allocation := a.modelSnapshot()
+	settings := a.completionSettings("")
 	verifier := NewAgent(AgentConfig{
 		Client:        a.currentClient(),
 		LogCtx:        a.logCtx,
-		Model:         model,
-		Allocation:    allocation,
+		Model:         settings.model,
+		ClaudeAccount: settings.account,
+		Allocation:    settings.allocation,
 		Workspace:     a.workspace,
 		Mode:          permissions.ModeReadOnly,
 		MaxTurnTokens: hookAgentTokenBudget,

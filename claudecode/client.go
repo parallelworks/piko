@@ -111,6 +111,21 @@ type Event struct {
 	} `json:"usage"`
 }
 
+func (e *Event) UnmarshalJSON(data []byte) error {
+	type wireEvent Event
+	frame := struct {
+		*wireEvent
+		Event json.RawMessage `json:"event"`
+	}{wireEvent: (*wireEvent)(e)}
+	if err := json.Unmarshal(data, &frame); err != nil {
+		return err
+	}
+	if e.Type == "stream_event" {
+		return json.Unmarshal(frame.Event, &e.Event)
+	}
+	return nil
+}
+
 func environment(cfg Config) []string {
 	if cfg.Env != nil {
 		return cfg.Env
@@ -306,11 +321,20 @@ func runCLI(ctx context.Context, cfg Config, prompt string, emit func(Event) err
 	for _, dir := range cfg.AddDirs {
 		args = append(args, "--add-dir", dir)
 	}
+	cfg.Env = append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+host.url+"/hook", "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "MCP_TOOL_TIMEOUT=86400000")
+	return streamCLI(ctx, cfg, args, strings.NewReader(prompt), func(event Event) error {
+		if event.Type == "system" && event.Subtype == "init" && !host.ready.Load() {
+			return errors.New("Claude Code did not activate the required permission hook")
+		}
+		return emit(event)
+	})
+}
+
+func streamCLI(ctx context.Context, cfg Config, args []string, input io.Reader, emit func(Event) error) error {
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
-	cfg.Env = append(environment(cfg), "PW_CODE_CLAUDE_HOOK_URL="+host.url+"/hook", "PW_CODE_CLAUDE_HOOK_TOKEN="+host.token, "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "MCP_TOOL_TIMEOUT=86400000")
 	cmd := command(runCtx, cfg, args...)
-	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Stdin = input
 	var diagnostics diagnosticBuffer
 	cmd.Stderr = &diagnostics
 	stdout, waited, err := startCommand(cmd)
@@ -325,10 +349,6 @@ func runCLI(ctx context.Context, cfg Config, prompt string, emit func(Event) err
 		var event Event
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
 			streamErr = fmt.Errorf("decode Claude Code event: %w", err)
-			break
-		}
-		if event.Type == "system" && event.Subtype == "init" && !host.ready.Load() {
-			streamErr = errors.New("Claude Code did not activate the required permission hook")
 			break
 		}
 		if event.Type == "result" {

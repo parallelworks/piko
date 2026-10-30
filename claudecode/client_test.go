@@ -81,10 +81,32 @@ func TestClaudeSubprocess(t *testing.T) {
 		runModelDiscoverySubprocess(t, scenario, flag)
 		os.Exit(0)
 	}
+	completion := false
+	for _, arg := range args {
+		completion = completion || arg == "--no-session-persistence"
+	}
+	if completion {
+		if flag("--tools") != "" || flag("--mcp-config") != `{"mcpServers":{}}` || flag("--resume") != "" || flag("--session-id") != "" || !strings.Contains(flag("--settings"), `"disableAllHooks":true`) {
+			os.Exit(16)
+		}
+		prompt, err := io.ReadAll(os.Stdin)
+		if err != nil || string(prompt) != "helper prompt" {
+			os.Exit(17)
+		}
+		if flag("--model") != "sonnet" || flag("--effort") != "low" {
+			os.Exit(18)
+		}
+		if scenario == "completion-system" {
+			data, err := os.ReadFile(flag("--system-prompt-file"))
+			if err != nil || string(data) != "helper instructions" {
+				os.Exit(19)
+			}
+		}
+	}
 	if scenario == "resume" && flag("--resume") == "" {
 		os.Exit(14)
 	}
-	if scenario != "no-hook" {
+	if scenario != "no-hook" && !completion {
 		if err := ForwardHook(t.Context(), strings.NewReader(`{"hook_event_name":"SessionStart"}`), io.Discard); err != nil {
 			os.Exit(15)
 		}
@@ -122,6 +144,61 @@ func TestClaudeSubprocess(t *testing.T) {
 	}
 	fmt.Println(`{"type":"result","result":"hello","usage":{"input_tokens":4,"output_tokens":2}}`)
 	os.Exit(0)
+}
+
+func TestCompleteIsolatedFromSessionToolsAndHooks(t *testing.T) {
+	for _, scenario := range []string{"success", "completion-system", "api-key", "signed-out", "cancel", "malformed", "exit", "missing-result", "error"} {
+		t.Run(scenario, func(t *testing.T) {
+			cfg := fakeConfig(t, scenario)
+			cfg.Model, cfg.Effort = "sonnet", "low"
+			cfg.Resume, cfg.TranscriptPath = true, "/must-not-resume"
+			cfg.Tools = []string{"Bash"}
+			cfg.MCPTools = []Tool{{Name: "must-not-execute"}}
+			cfg.Authorize = nil
+			if scenario == "completion-system" {
+				cfg.SystemPrompt = "helper instructions"
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var events []Event
+			err := Complete(ctx, cfg, "helper prompt", func(e Event) error {
+				events = append(events, e)
+				if scenario == "cancel" {
+					cancel()
+				}
+				return nil
+			})
+			wantError := scenario != "success" && scenario != "completion-system"
+			if (err != nil) != wantError {
+				t.Fatalf("completion error=%v, want error=%v", err, wantError)
+			}
+			if !wantError && (len(events) != 3 || events[2].Usage.Input != 4 || events[2].Result != "hello") {
+				t.Fatalf("completion events=%+v", events)
+			}
+			if (scenario == "api-key" || scenario == "signed-out") && len(events) > 0 {
+				t.Fatal("started helper inference without subscription credentials")
+			}
+		})
+	}
+}
+
+func TestEventDecodesProtocolSpecificEventFields(t *testing.T) {
+	for _, input := range []string{
+		`{"type":"system","subtype":"status","event":"ready"}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}`,
+	} {
+		var event Event
+		if err := json.Unmarshal([]byte(input), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Type == "stream_event" && event.Event.Delta.Text != "hello" {
+			t.Fatalf("lost streaming content: %+v", event)
+		}
+	}
+	var event Event
+	if err := json.Unmarshal([]byte(`{"type":"stream_event","event":"invalid"}`), &event); err == nil {
+		t.Fatal("accepted a malformed streaming event")
+	}
 }
 
 func TestSubscriptionStatusRecognizesSignedOutAccounts(t *testing.T) {

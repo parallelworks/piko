@@ -2576,9 +2576,6 @@ func (a *Agent) compactAndSave(ctx context.Context, emit turnEmitter) {
 // error, and a caller showing progress must not present it as a compaction. Its
 // text is the summary, or why nothing was compacted.
 func (a *Agent) CompactConversation(ctx context.Context, args string) (string, bool, error) {
-	if isClaudeModel(a.Model()) {
-		return "", false, claudeUnsupported("manual compaction")
-	}
 	// Claim the turn slot instead of sampling turnActive(): a delegated turn can run on a
 	// detached goroutine, so a bare check is TOCTOU and a follow-up's appends would be lost.
 	release, ok := a.tryBeginTurn()
@@ -2628,15 +2625,23 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 		}
 	}
 	originalCount := len(snapshot)
-	model := a.Model()
+	settings := a.completionSettings("")
+	model := settings.model
 	recorder := a.usageRecorder(ctx, "compaction")
+	var complete func(context.Context, []parallelworks.ChatMessage) StreamResult
+	if isClaudeModel(model) {
+		complete = func(ctx context.Context, messages []parallelworks.ChatMessage) StreamResult {
+			return claudeCompletion(ctx, settings, "", messages, nil)
+		}
+	}
 	compacted, summary, omittedSkills, _, err := CompactMessages(
 		ctx,
 		a.currentClient(),
 		model,
 		snapshot,
 		CompactOptions{
-			Allocation:    a.Allocation(),
+			Complete:      complete,
+			Allocation:    settings.allocation,
 			UseResponses:  a.modelUsesResponses(ctx),
 			ActiveSkills:  a.skillRuntime.ActiveRecords(),
 			Focus:         focus,
@@ -3265,13 +3270,6 @@ func (a *Agent) nextAllocation() string {
 		return *held.Allocation
 	}
 	return a.Allocation()
-}
-
-// modelSnapshot reads the model/allocation pair safely from hook goroutines.
-func (a *Agent) modelSnapshot() (model, allocation string) {
-	a.modelMu.Lock()
-	defer a.modelMu.Unlock()
-	return a.model, a.allocation
 }
 
 // SaveAllocationPreference persists the allocation choice to user config.
