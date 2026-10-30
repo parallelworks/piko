@@ -130,8 +130,9 @@ type composer struct {
 	historyShells bool
 
 	// images holds pasted images by placeholder until a submit takes them; imageSeq numbers them per session.
-	images   map[string]ImageAttachment
-	imageSeq int
+	images     map[string]ImageAttachment
+	imageSeq   int
+	imageFocus string
 
 	// uploads holds the stand-ins of pastes still uploading, each replaced by
 	// the daemon's placeholder once it has saved the paste. uploadSeq is never

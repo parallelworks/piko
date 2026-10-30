@@ -135,6 +135,9 @@ func (m FSModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.setVerbose(!m.transcript.verbose)
 		m.rebuildAnchored()
 		return m, nil
+	case key.Matches(msg, globalKeys.images) && m.nextDraftImage != "":
+		m.composer.imageFocus = m.nextDraftImage
+		return m, nil
 	case key.Matches(msg, globalKeys.todos):
 		m.todosHidden = !m.todosHidden
 		return m, nil

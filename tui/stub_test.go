@@ -73,8 +73,9 @@ type stubAgent struct {
 	centerActions    []string
 	agentsKeymap     map[string][]string
 	files            []string
-	history          []string                  // returned by LoadInputHistory
-	appended         []string                  // captures AppendInputHistory calls
+	history          []string // returned by LoadInputHistory
+	appended         []string // captures AppendInputHistory calls
+	turnImages       [][]ImageAttachment
 	savedImages      []ImageAttachment         // captures SaveImageAttachment calls
 	savedTexts       []string                  // captures SaveTextAttachment calls
 	saveTextErr      error                     // returned by SaveTextAttachment
@@ -234,8 +235,9 @@ func (s *stubAgent) DetachShellCommand(context.Context) (bool, error) {
 	return s.shellDetaches, nil
 }
 
-func (s *stubAgent) RunTurnStreaming(ctx context.Context, prompt string, pastes []serverapi.PasteRef, _ ...ImageAttachment) <-chan any {
+func (s *stubAgent) RunTurnStreaming(ctx context.Context, prompt string, pastes []serverapi.PasteRef, images ...ImageAttachment) <-chan any {
 	s.turnPrompts = append(s.turnPrompts, prompt)
+	s.turnImages = append(s.turnImages, images)
 	s.turnPastes = append(s.turnPastes, pastes)
 	s.turnCtxs = append(s.turnCtxs, ctx)
 	ch := make(chan any)

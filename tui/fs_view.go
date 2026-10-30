@@ -97,19 +97,31 @@ func framedView(s surface, width, maxHeight int) string {
 
 // footerView also returns the input box's footer-relative row, or -1 when it is not drawn.
 func (m FSModel) footerView() (string, int) {
+	footer := m.layoutFooter()
+	return footer.text, footer.inputTop
+}
+
+type footerLayout struct {
+	text      string
+	inputTop  int
+	images    []imagePlacement
+	nextImage string
+}
+
+func (m FSModel) layoutFooter() footerLayout {
 	if s := m.host.owner(); s != nil {
 		badge := m.waitingBadge()
 		if _, ok := s.(fullScreener); ok {
 			if badge == "" {
-				return s.view(m.width, m.height), -1
+				return footerLayout{text: s.view(m.width, m.height), inputTop: -1}
 			}
-			return s.view(m.width, m.height-1) + "\n" + badge, -1
+			return footerLayout{text: s.view(m.width, m.height-1) + "\n" + badge, inputTop: -1}
 		}
 		footer := framedView(s, m.width, m.host.budget(m.height)) + "\n"
 		if badge != "" {
 			footer += badge + "\n"
 		}
-		return footer + m.statusLineView(), -1
+		return footerLayout{text: footer + m.statusLineView(), inputTop: -1}
 	}
 	var b strings.Builder
 	if m.transcript.scrolledUp() {
@@ -142,15 +154,16 @@ func (m FSModel) footerView() (string, int) {
 	if b.Len() == 0 {
 		b.WriteString("\n")
 	}
-	inputTop := strings.Count(b.String(), "\n")
-	b.WriteString(m.inputView() + "\n")
+	header := b.String()
+	b.Reset()
+	input := m.inputView() + "\n"
 	if m.switcher.visible(m.sessions, m.active) {
 		b.WriteString(m.switcherView())
 	}
 
 	if m.cur().phase() == phaseIdle && m.composer.showShortcuts {
 		b.WriteString("\n" + shortcutsGrid(fullscreenShortcuts, m.width))
-		return b.String(), inputTop
+		return m.footerWithImages(header, input, b.String())
 	}
 
 	switch {
@@ -160,7 +173,7 @@ func (m FSModel) footerView() (string, int) {
 		b.WriteString(m.permissionLine() + "\n")
 	}
 	b.WriteString(m.statusLineView())
-	return b.String(), inputTop
+	return m.footerWithImages(header, input, b.String())
 }
 
 func (m FSModel) waitingBadge() string {

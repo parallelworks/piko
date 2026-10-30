@@ -36,6 +36,7 @@ var fullscreenShortcuts = []shortcut{
 	{"ctrl+r", "to follow output"},
 	{"ctrl+f", "to search"},
 	{"ctrl+v", "to paste images"},
+	{"alt+i", "to cycle images"},
 }
 
 // shortcutsGrid lays the shortcuts out column-major into up to three columns that

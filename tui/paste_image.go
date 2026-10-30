@@ -32,6 +32,7 @@ type ImageAttachment struct {
 	Path        string // session cache file, linked for click-to-open
 	Mime        string
 	Data        []byte
+	preview     *imageItem
 }
 
 var imagePlaceholderRe = regexp.MustCompile(`\[Image #(\d+)\]`)
@@ -87,7 +88,8 @@ func (c *composer) cacheImage(r AgentRunner, data []byte, mime string) (string, 
 	if c.images == nil {
 		c.images = map[string]ImageAttachment{}
 	}
-	c.images[placeholder] = ImageAttachment{Placeholder: placeholder, Path: path, Mime: mime, Data: fitted}
+	c.images[placeholder] = ImageAttachment{Placeholder: placeholder, Path: path, Mime: mime, Data: fitted, preview: newImageItem(fitted)}
+	c.imageFocus = placeholder
 	return placeholder, nil
 }
 
@@ -166,19 +168,23 @@ func (c *composer) noteBufferEdited() {
 	}
 }
 
+func (c composer) referencedImages(text string) []ImageAttachment {
+	var atts []ImageAttachment
+	seen := map[string]bool{}
+	for _, ph := range imagePlaceholderRe.FindAllString(text, -1) {
+		if img, ok := c.images[ph]; ok && !seen[ph] {
+			atts = append(atts, img)
+			seen[ph] = true
+		}
+	}
+	return atts
+}
+
 // takeImages consumes, in order, the images whose placeholders the sent text still holds.
 func (c *composer) takeImages(text string) []ImageAttachment {
-	if len(c.images) == 0 {
-		return nil
-	}
-	var atts []ImageAttachment
-	for _, ph := range imagePlaceholderRe.FindAllString(text, -1) {
-		img, ok := c.images[ph]
-		if !ok {
-			continue
-		}
-		atts = append(atts, img)
-		delete(c.images, ph)
+	atts := c.referencedImages(text)
+	for _, att := range atts {
+		delete(c.images, att.Placeholder)
 	}
 	return atts
 }
@@ -214,6 +220,7 @@ func (c *composer) restoreImages(atts []ImageAttachment) {
 func (c *composer) resetImages() {
 	c.images = nil
 	c.imageSeq = 0
+	c.imageFocus = ""
 }
 
 // linkifyImagePlaceholders links each sent placeholder to its file, so the transcript entry opens it on click.

@@ -25,21 +25,38 @@ type imageItem struct {
 	pixels image.Point
 }
 
+func newImageItem(data []byte) *imageItem {
+	if len(data) > 25<<20 {
+		return nil
+	}
+	data, err := clipimage.Fit(data, 256<<10, 640)
+	if err != nil {
+		return nil
+	}
+	bitmap, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil
+	}
+	return &imageItem{bitmap: bitmap, id: nextImageID.Add(1)}
+}
+
 func appendImageItems(items []transcriptItem, images []serverapi.ImageContent) []transcriptItem {
 	for _, img := range images {
-		if len(img.Data) > 25<<20 {
-			continue
-		}
-		data, err := clipimage.Fit(img.Data, 256<<10, 640)
-		if err != nil {
-			continue
-		}
-		bitmap, _, err := image.Decode(bytes.NewReader(data))
-		if err == nil {
-			items = append(items, &imageItem{bitmap: bitmap, id: nextImageID.Add(1)})
+		if item := newImageItem(img.Data); item != nil {
+			items = append(items, item)
 		}
 	}
 	return items
+}
+
+func imageSize(bitmap image.Image, cell image.Point, maxCols, maxRows int) (pixels image.Point, cols, rows int) {
+	if maxCols <= 0 || maxRows <= 0 {
+		return image.Point{}, 0, 0
+	}
+	b := bitmap.Bounds()
+	scale := min(1.0, float64(maxCols*cell.X)/float64(b.Dx()), float64(maxRows*cell.Y)/float64(b.Dy()))
+	pixels = image.Pt(max(1, int(float64(b.Dx())*scale)), max(1, int(float64(b.Dy())*scale)))
+	return pixels, int(math.Ceil(float64(pixels.X) / float64(cell.X))), int(math.Ceil(float64(pixels.Y) / float64(cell.Y)))
 }
 
 func (im *imageItem) render(width int) []string {
@@ -63,13 +80,7 @@ func (m *FSModel) layoutImages(items []transcriptItem) {
 		if protocol == graphicsNone {
 			continue
 		}
-		b := im.bitmap.Bounds()
-		maxW := min(max(m.width-5, 1), 60) * cell.X
-		maxH := 12 * cell.Y
-		scale := min(1.0, float64(maxW)/float64(b.Dx()), float64(maxH)/float64(b.Dy()))
-		im.pixels = image.Pt(max(1, int(float64(b.Dx())*scale)), max(1, int(float64(b.Dy())*scale)))
-		im.cols = int(math.Ceil(float64(im.pixels.X) / float64(cell.X)))
-		im.rows = int(math.Ceil(float64(im.pixels.Y) / float64(cell.Y)))
+		im.pixels, im.cols, im.rows = imageSize(im.bitmap, cell, min(m.width-5, 60), 12)
 	}
 }
 
@@ -99,6 +110,12 @@ func (m FSModel) imagePlacements() []imagePlacement {
 		bottom := min(top+im.rows, m.transcript.vp.Height())
 		if bottom > visibleTop {
 			placements = append(placements, imagePlacement{item: im, x: 4, y: visibleTop, skip: visibleTop - top, rows: bottom - visibleTop, pixels: im.pixels, cols: im.cols, cellHeight: m.imageOutput.cell.Y})
+		}
+	}
+	if m.host.owner() == nil {
+		for _, p := range m.draftImagePlacements {
+			p.y += m.transcript.vp.Height()
+			placements = append(placements, p)
 		}
 	}
 	return placements

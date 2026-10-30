@@ -13,6 +13,7 @@ type globalKeyMap struct {
 	follow      key.Binding
 	verbose     key.Binding
 	todos       key.Binding
+	images      key.Binding
 	search      key.Binding
 	jumpBottom  key.Binding
 	jumpTop     key.Binding
@@ -31,6 +32,7 @@ var globalKeys = globalKeyMap{
 	follow:      key.NewBinding(key.WithKeys("ctrl+r")),
 	verbose:     key.NewBinding(key.WithKeys("ctrl+o")),
 	todos:       key.NewBinding(key.WithKeys("ctrl+t")),
+	images:      key.NewBinding(key.WithKeys("alt+i")),
 	search:      key.NewBinding(key.WithKeys("ctrl+f")),
 	jumpBottom:  key.NewBinding(key.WithKeys("ctrl+end")),
 	jumpTop:     key.NewBinding(key.WithKeys("ctrl+home")),

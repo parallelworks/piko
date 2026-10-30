@@ -81,8 +81,10 @@ type FSModel struct {
 	mouseClicks bool // clicks/hover/drag act on the UI; off = wheel-only
 	copyNote    string
 	// Set by relayout for footer drags: inputBoxTop is the input's top-rule screen row, or -1.
-	inputBoxTop   int
-	inputBoxLines int
+	inputBoxTop          int
+	inputBoxLines        int
+	draftImagePlacements []imagePlacement
+	nextDraftImage       string
 
 	footerCache string // footer rendered once by relayout, reused by View
 	reflowGen   int    // guards debounced resize reflows against stale timers
@@ -1877,8 +1879,11 @@ func (m *FSModel) relayout() {
 	// A finishing child folds the list between keys, so re-anchor here, not at every mutation site.
 	m.switcher.reanchor(m.sessions, m.active, func() bool { return m.shellsPillShown() })
 	// View reuses this render, so the footer builds once per frame, not for measure and draw.
-	footer, inputTop := m.footerView()
-	m.footerCache = footer
+	footer := m.layoutFooter()
+	m.footerCache = footer.text
+	m.draftImagePlacements = footer.images
+	m.nextDraftImage = footer.nextImage
+	inputTop := footer.inputTop
 	m.transcript.resize(m.width, max(m.height-lipgloss.Height(m.footerCache), 1))
 	// The footer's line 0 sits at screen row vp.Height(), directly below the viewport.
 	if inputTop < 0 {
