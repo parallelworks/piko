@@ -1293,6 +1293,35 @@ func eventClient(t *testing.T, ls *liveSession, evType string) string {
 	return ""
 }
 
+// The asking window already shows its /compact; other windows and a resume rebuild it from history.
+func TestCompactNamesTheAskingWindowAndRecordsTheInvocation(t *testing.T) {
+	rig := newClientTestRig(t)
+	id := rig.newSession(t)
+	ls := rig.server.get(id)
+	ls.agent.SetMessages(compactTestMessages(strings.Repeat("old context ", 100), 8), nil)
+	runner := rig.runner(t, id)
+
+	summary, compacted, err := runner.CompactConversation(t.Context(), "keep the API")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !compacted || summary != "answer" {
+		t.Fatalf("CompactConversation = %q, %v; want the summary", summary, compacted)
+	}
+	if got := eventClient(t, ls, serverapi.EventHistoryChanged); got != runner.clientId {
+		t.Errorf("history change named window %q, want the compacting window %q", got, runner.clientId)
+	}
+	detail, err := rig.server.sessionDetail(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(detail.History, func(it serverapi.HistoryItem) bool {
+		return it.Kind == "compaction" && it.ToolName == "/compact keep the API" && it.Text == "answer"
+	}) {
+		t.Errorf("history = %+v, want the /compact with its summary", detail.History)
+	}
+}
+
 // A window that did not ask for the clear keeps drawing a transcript the daemon
 // has discarded unless the event reaches it.
 func TestClearReachesPeerWindows(t *testing.T) {

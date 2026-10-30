@@ -9,6 +9,7 @@ import {
   markQueued,
   pendingMessages,
   resolveApprovalEverywhere,
+  type CompactionNotice,
   type GoalNotice,
   type StreamEffect,
   type TranscriptState,
@@ -100,6 +101,7 @@ export function usePwCodeTranscript({
   withdraw,
   onEffect,
   goalNotice,
+  compactionNotice,
 }: {
   /** The session shown, so frames from the conversation it cleared are dropped. */
   sessionId?: string | undefined
@@ -115,6 +117,7 @@ export function usePwCodeTranscript({
   withdraw?: (turnId: string) => Promise<PwCodeWithdrawResult>
   onEffect: (effect: StreamEffect) => void
   goalNotice?: GoalNotice
+  compactionNotice?: CompactionNotice
 }): {
   transcript: TranscriptState | null
   sending: boolean
@@ -154,12 +157,18 @@ export function usePwCodeTranscript({
   onEffectRef.current = onEffect
   const goalNoticeRef = useRef(goalNotice)
   goalNoticeRef.current = goalNotice
+  const compactionNoticeRef = useRef(compactionNotice)
+  compactionNoticeRef.current = compactionNotice
 
   useEffect(() => {
     if (!detail) {
       return
     }
-    let next = initialTranscript(detail, goalNoticeRef.current)
+    let next = initialTranscript(
+      detail,
+      goalNoticeRef.current,
+      compactionNoticeRef.current
+    )
     // A snapshot without a lastSeq is the transcript on disk, which the socket
     // cannot be ahead of.
     const { lastSeq } = detail

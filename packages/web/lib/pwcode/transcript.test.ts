@@ -285,6 +285,30 @@ describe('historyToMessages', () => {
       { kind: 'notice', text: 'failed: model unavailable' },
     ])
   })
+
+  it('shows a /compact with its summary folded under it, as the terminal does', () => {
+    const messages = historyToMessages(
+      [
+        item('compaction', {
+          toolName: '/compact keep the API',
+          text: '# Summary',
+        }),
+        item('compaction', { text: '# Later' }),
+      ],
+      {
+        compactionNotice: {
+          command: 'Compacted',
+          automatic: 'Compacted the conversation',
+        },
+      }
+    )
+    expect(messages.map(m => m.role)).toEqual(['user', 'assistant'])
+    expect(messages[0]?.content).toBe('/compact keep the API')
+    expect(messages[1]?.parts).toEqual([
+      { kind: 'notice', text: 'Compacted', detail: '# Summary' },
+      { kind: 'notice', text: 'Compacted the conversation', detail: '# Later' },
+    ])
+  })
 })
 
 describe('initialTranscript', () => {

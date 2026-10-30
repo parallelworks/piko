@@ -2573,7 +2573,8 @@ func (a *Agent) compactAndSave(ctx context.Context, emit turnEmitter) {
 
 // CompactConversation compacts the history and reports whether it actually did:
 // a refusal ("nothing to compact", "still working") is a normal result with no
-// error, and a caller showing progress must not present it as a compaction.
+// error, and a caller showing progress must not present it as a compaction. Its
+// text is the summary, or why nothing was compacted.
 func (a *Agent) CompactConversation(ctx context.Context, args string) (string, bool, error) {
 	if isClaudeModel(a.Model()) {
 		return "", false, claudeUnsupported("manual compaction")
@@ -2597,7 +2598,7 @@ func (a *Agent) CompactConversation(ctx context.Context, args string) (string, b
 		}
 		return "Not enough messages to compact.", false, nil
 	}
-	return fmt.Sprintf("Compacted conversation. Summary:\n%s", summary), true, nil
+	return summary, true, nil
 }
 
 // compactConversation runs one compaction pass. trigger ("auto"/"manual")
@@ -2607,6 +2608,11 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	snapshot := a.snapshotMessages()
 	if tooShortToCompact(snapshot) {
 		return "", false, nil
+	}
+	// Taken before a PreCompact hook adds its context to the focus.
+	var command string
+	if trigger == "manual" {
+		command = slashInvocationText("compact", focus)
 	}
 	if a.hooks.HasHooks(hooks.PreCompact) {
 		out := a.dispatchHook(ctx, hooks.PreCompact, hooks.PreCompactInput(trigger, ""))
@@ -2649,7 +2655,7 @@ func (a *Agent) compactConversation(ctx context.Context, trigger, focus string) 
 	a.historyReplaced()
 	a.usage.SetLiveContextEstimate(estimateMessagesTokens(compacted))
 	a.skillRuntime.Deactivate(omittedSkills...)
-	PersistCompaction(a.sessionId, compacted, summary, originalCount, a.skillRuntime.ActiveRecords())
+	PersistCompaction(a.sessionId, compacted, SessionCompaction{Summary: summary, OriginalCount: originalCount, Command: command}, a.skillRuntime.ActiveRecords())
 	if a.hooks.HasHooks(hooks.PostCompact) {
 		a.hooks.DispatchAsync(hooks.PostCompact, hooks.PostCompactInput(trigger, summary, originalCount, len(compacted)))
 	}
@@ -4960,7 +4966,7 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.Re
 		a.replaceMessages(newMessages, activations)
 		a.rollbackRetained(newMessages, messages[len(newMessages):], retainedOrder)
 		a.persistRetainedSet()
-		PersistCompaction(a.sessionId, dropLeadingSystem(newMessages), rewindCompaction, len(messages), activations)
+		PersistCompaction(a.sessionId, dropLeadingSystem(newMessages), SessionCompaction{Summary: rewindCompaction, OriginalCount: len(messages)}, activations)
 	}
 	return serverapi.RewindResponse{Prompt: prompt, FilesRestored: restored, Mode: mode}, nil
 }
@@ -4970,9 +4976,15 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.Re
 // file — a view never materializes the buffer; only a turn (wake in runTurn)
 // does.
 func (a *Agent) ConversationHistory() []serverapi.HistoryItem {
+	return a.historyAfter(0)
+}
+
+// historyAfter is ConversationHistory without its first skip messages.
+func (a *Agent) historyAfter(skip int) []serverapi.HistoryItem {
 	a.messagesMu.Lock()
 	defer a.messagesMu.Unlock()
-	return messagesToHistory(a.conversationLocked(), a.decisions.snapshot())
+	msgs := dropLeadingSystem(a.conversationLocked())
+	return messagesToHistory(msgs[min(skip, len(msgs)):], a.decisions.snapshot())
 }
 
 // Compacted reports whether the conversation opens with a compaction summary,

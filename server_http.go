@@ -816,7 +816,7 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 	var summary SessionSummary
 	var claudeAccount string
 	var entries []SessionMessage
-	var compacted [][]SessionMessage
+	var compacted compactionLog
 	var decisions map[string]serverapi.ToolDecision
 	if ls != nil {
 		// A hosted session serves its history from memory, so parsing the
@@ -863,30 +863,30 @@ func (s *appServer) sessionDetail(id string) (*serverapi.SessionDetail, error) {
 		detail.LastSeq = ls.seq
 		detail.TurnId = ls.turnId
 		ls.mu.Unlock()
-		history := ls.agent.ConversationHistory()
+		var history []serverapi.HistoryItem
 		if ls.agent.Compacted() {
 			// Only now is the transcript worth parsing: it alone holds what
 			// compaction took out of the conversation.
 			if _, _, _, _, err := readSessionEntries(id, &compacted); err == nil {
-				history = append(compactedHistory(compacted, ls.agent.decisions.snapshot()), history...)
+				history = compactedHistory(compacted.spans, ls.agent.decisions.snapshot())
 			}
 		}
-		detail.History = wireHistory(history)
+		detail.History = wireHistory(append(history, ls.agent.historyAfter(compacted.skip)...))
 		detail.Approvals = ls.pendingApprovals()
 		detail.WorkspaceUntrusted = ls.untrustedDefs
 		return detail, nil
 	}
-	detail.History = wireHistory(append(compactedHistory(compacted, decisions), messagesToHistory(entriesToMessages(entries), decisions)...))
+	detail.History = wireHistory(append(compactedHistory(compacted.spans, decisions), messagesToHistory(entriesToMessages(entries[compacted.skip:]), decisions)...))
 	return detail, nil
 }
 
 // compactedHistory shows what each compaction took out of the conversation,
 // so a transcript still reads from the start.
-func compactedHistory(compacted [][]SessionMessage, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
+func compactedHistory(spans []compactedSpan, decisions map[string]serverapi.ToolDecision) []serverapi.HistoryItem {
 	var items []serverapi.HistoryItem
-	for _, entries := range compacted {
-		items = append(items, messagesToHistory(entriesToMessages(entries), decisions)...)
-		items = append(items, serverapi.HistoryItem{Kind: "notice", Text: "Compacted the conversation"})
+	for _, span := range spans {
+		items = append(items, messagesToHistory(entriesToMessages(span.messages), decisions)...)
+		items = append(items, serverapi.HistoryItem{Kind: "compaction", Text: span.marker.Summary, ToolName: span.marker.Command})
 	}
 	return items
 }

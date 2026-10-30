@@ -348,9 +348,9 @@ func (m FSModel) submitComposer() (tea.Model, tea.Cmd) {
 				return m.runInlineCommand(cmdName, cmdArgs)
 			}
 		}
-		// Plain text steers the turn in flight at its next boundary; other slash and `!`
-		// commands queue behind it, and everything queues behind a `!` or a command's round trip, which no model reads.
-		if m.cur().phase() != phaseShell && m.cur().command == nil && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
+		// Plain text steers the turn in flight at its next boundary; other slash and `!` commands queue behind it.
+		// Everything queues behind a `!`, a command's round trip or a compaction, which no model reads.
+		if m.cur().phase() != phaseShell && m.cur().command == nil && m.cur().compaction == nil && !strings.HasPrefix(text, "/") && !strings.HasPrefix(text, "!") {
 			return m.steerCurrent(text)
 		}
 		m.cur().queued = append(m.cur().queued, text)

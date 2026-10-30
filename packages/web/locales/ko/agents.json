@@ -116,7 +116,9 @@
     "goalAchieved": "✓ 목표 달성 ({elapsed} · {turns, plural, other {#턴}} · 토큰 {tokens}개)",
     "goalContinuing": "아직 목표에 도달하지 않음… 계속 진행 중",
     "goalCheckFailed": "목표 확인 실패: {error}. 목표는 그대로 설정되어 있으며 다음 턴이 끝난 후 다시 확인합니다.",
-    "goalUsageLimit": "사용량 한도에 도달했습니다. 목표는 {time}에 다시 확인합니다."
+    "goalUsageLimit": "사용량 한도에 도달했습니다. 목표는 {time}에 다시 확인합니다.",
+    "compacted": "압축됨",
+    "compactedAutomatically": "대화를 압축했습니다"
   },
   "permission": {
     "read-only": "읽기 전용",

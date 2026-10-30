@@ -1,6 +1,7 @@
 package code
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -228,6 +229,8 @@ type SessionCompaction struct {
 	// Kept counts the messages after the summary that were already in the
 	// transcript before this marker; nil in transcripts that predate it.
 	Kept *int `json:"kept,omitempty"`
+	// Command is the /compact invocation that asked for it; empty for an automatic compaction.
+	Command string `json:"command,omitempty"`
 }
 
 // rewindCompaction is the summary of the marker a rewind writes: its messages
@@ -792,7 +795,7 @@ func appendMessageEntry(sessionId string, msg parallelworks.ChatMessage, isCompa
 // records before the surviving history. Both must follow the marker, and the
 // record-first order makes a partial write fail closed: resume ignores an
 // activation whose authenticated envelope never landed.
-func PersistCompaction(sessionId string, compacted []parallelworks.ChatMessage, summary string, originalCount int, activations []SessionSkillActivation) {
+func PersistCompaction(sessionId string, compacted []parallelworks.ChatMessage, marker SessionCompaction, activations []SessionSkillActivation) {
 	if sessionId == "" {
 		return
 	}
@@ -802,7 +805,8 @@ func PersistCompaction(sessionId string, compacted []parallelworks.ChatMessage, 
 			kept++
 		}
 	}
-	_ = AppendCompaction(sessionId, SessionCompaction{Summary: summary, OriginalCount: originalCount, Kept: &kept})
+	marker.Kept = &kept
+	_ = AppendCompaction(sessionId, marker)
 	for _, act := range activations {
 		appendSkillActivation(sessionId, act)
 	}
@@ -864,10 +868,20 @@ func loadSessionEntries(sessionId string) (*Session, []SessionMessage, []Session
 	return readSessionEntries(sessionId, nil)
 }
 
-// readSessionEntries is loadSessionEntries that, given compacted, also collects
-// the stretches of conversation each compaction took out of the live context,
-// oldest first.
-func readSessionEntries(sessionId string, compacted *[][]SessionMessage) (*Session, []SessionMessage, []SessionSkillActivation, bool, error) {
+// compactionLog keeps what each compaction took out of the live conversation, so a transcript still reads from the start.
+type compactionLog struct {
+	spans []compactedSpan
+	// skip counts the opening summary and kept copies, which the last span already shows.
+	skip int
+}
+
+type compactedSpan struct {
+	messages []SessionMessage
+	marker   SessionCompaction
+}
+
+// readSessionEntries is loadSessionEntries that, given compacted, also fills it in.
+func readSessionEntries(sessionId string, compacted *compactionLog) (*Session, []SessionMessage, []SessionSkillActivation, bool, error) {
 	path, err := sessionFilePath(sessionId)
 	if err != nil {
 		return nil, nil, nil, false, err
@@ -886,15 +900,32 @@ func readSessionEntries(sessionId string, compacted *[][]SessionMessage) (*Sessi
 	var decisions map[string]serverapi.ToolDecision
 	var instructions map[string]string
 	hasContent := false
-	// A compaction marker written before Kept was recorded: what it kept is
-	// only known once the messages written after it have been read.
-	var unsettled []SessionMessage
-	legacy := false
-	settle := func() {
-		if legacy {
-			*compacted = append(*compacted, unsettled[:len(unsettled)-keptByContent(unsettled, messages)])
-			unsettled, legacy = nil, false
+	// A segment opens with its compaction's summary and copies of what it kept, which the span before shows.
+	// A marker older than Kept leaves the count to infer.
+	kept, keptFrom := 0, []SessionMessage(nil)
+	lead := func(segment []SessionMessage) int {
+		if len(segment) == 0 || !isCompactSummaryMessage(*segment[0].Message) {
+			return 0
 		}
+		if keptFrom != nil {
+			return 1 + keptByContent(keptFrom, segment)
+		}
+		return min(1+kept, len(segment))
+	}
+	// A turn line or recap that lands on a skipped kept copy moves to the original.
+	settle := func(segment []SessionMessage) int {
+		n := lead(segment)
+		if n < 2 || len(compacted.spans) == 0 {
+			return n
+		}
+		shown := compacted.spans[len(compacted.spans)-1].messages
+		copies := segment[1:n]
+		originals := shown[max(len(shown)-len(copies), 0):]
+		for i, c := range copies[len(copies)-len(originals):] {
+			originals[i].TurnEnd = cmp.Or(originals[i].TurnEnd, c.TurnEnd)
+			originals[i].Recap = cmp.Or(originals[i].Recap, c.Recap)
+		}
+		return n
 	}
 
 	for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
@@ -926,14 +957,27 @@ func readSessionEntries(sessionId string, compacted *[][]SessionMessage) (*Sessi
 			// re-appends the live activations so skills stay active across compaction.
 			// (Older files without re-appended records lose activation state here,
 			// which fails closed: the skill just needs re-invoking.)
-			if compacted != nil {
-				settle()
-				switch c := entry.Compaction; {
-				case c == nil || c.Summary == rewindCompaction:
-				case c.Kept != nil:
-					*compacted = append(*compacted, messages[:len(messages)-min(*c.Kept, len(messages))])
-				default:
-					unsettled, legacy = messages, true
+			switch c := entry.Compaction; {
+			case compacted == nil || c == nil:
+			case c.Summary == rewindCompaction:
+				// A rewind into what the last compaction kept takes those messages out of its span.
+				if c.Kept == nil || len(compacted.spans) == 0 {
+					break
+				}
+				if keptFrom != nil {
+					kept, keptFrom = keptByContent(keptFrom, messages), nil
+				}
+				if *c.Kept < kept {
+					last := &compacted.spans[len(compacted.spans)-1]
+					last.messages = last.messages[:len(last.messages)-min(kept-*c.Kept, len(last.messages))]
+					kept = *c.Kept
+				}
+			default:
+				compacted.spans = append(compacted.spans, compactedSpan{messages: messages[settle(messages):], marker: *c})
+				if c.Kept != nil {
+					kept, keptFrom = *c.Kept, nil
+				} else {
+					keptFrom = messages
 				}
 			}
 			messages = nil
@@ -970,7 +1014,7 @@ func readSessionEntries(sessionId string, compacted *[][]SessionMessage) (*Sessi
 		}
 	}
 	if compacted != nil {
-		settle()
+		compacted.skip = settle(messages)
 	}
 	activations = latestActivationsPerName(activations)
 

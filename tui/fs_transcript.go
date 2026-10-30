@@ -71,7 +71,7 @@ func (n *noticeItem) render(width int) []string {
 		return out
 	}
 	indent := strings.Repeat(" ", noticeDetailIndent)
-	return append(out, styledLines(dimStyle, indent, ansi.Wrap(n.detail, max(width-noticeDetailIndent, 1), ""))...)
+	return append(out, styledLines(plainStyle, indent, RenderMarkdown(n.detail, max(width-noticeDetailIndent, 1)))...)
 }
 
 // styledLines returns one entry per display line, or repaintItem's line accounting drifts.
@@ -88,13 +88,22 @@ const compactProgressCells = 24
 // compactItem's bar is indeterminate: one model round trip has no fraction to report.
 type compactItem struct {
 	start        time.Time
-	elapsed      time.Duration // frozen once the run ends
+	elapsed      time.Duration // frozen once the run is cancelled
 	phase        int
 	spinnerFrame string
 	done         bool
 	cancelled    bool
 	err          error
+	summary      string
+	expanded     bool
 }
+
+func (c *compactItem) setCollapsed(v bool)  { c.expanded = !v }
+func (c *compactItem) isCollapsed() bool    { return !c.expanded }
+func (c *compactItem) canCollapse(int) bool { return c.summary != "" }
+
+// attachesUp hangs the outcome off the /compact echo once the progress block closes.
+func (c *compactItem) attachesUp() bool { return c.done }
 
 // age is the live duration while the run is going and the frozen one after.
 func (c *compactItem) age() time.Duration {
@@ -104,9 +113,8 @@ func (c *compactItem) age() time.Duration {
 	return time.Since(c.start).Truncate(time.Second)
 }
 
-func (c *compactItem) finish(err error) {
-	c.elapsed = c.age()
-	c.done, c.err = true, err
+func (c *compactItem) finish(summary string, err error) {
+	c.done, c.summary, c.err = true, summary, err
 }
 
 func (c *compactItem) cancel() {
@@ -141,18 +149,26 @@ func (c *compactItem) progressTrack() string {
 	return string(cells)
 }
 
-func (c *compactItem) render(int) []string {
-	switch {
-	case c.cancelled:
-		return styledLines(dimStyle, "  ", fmt.Sprintf("Compaction cancelled after %s", c.elapsed))
-	case c.err != nil:
-		return styledLines(errorStyle, "  ", "Compaction failed: "+c.err.Error())
-	case c.done:
-		return styledLines(toolResultStyle, "  ", fmt.Sprintf("Compacted the conversation in %s", c.elapsed))
+func (c *compactItem) render(width int) []string {
+	if c.done {
+		return c.outcome(width).render(width)
 	}
 	header := "  " + c.glyph() + activityStyle.Render("Compacting conversation…")
 	meta := fmt.Sprintf("%s · esc to interrupt", c.age())
 	return []string{header, "    " + toolGutterStyle.Render(c.progressTrack()) + " " + dimStyle.Render(meta)}
+}
+
+func (c *compactItem) outcome(width int) *commandAnswerItem {
+	switch {
+	case c.cancelled:
+		return &commandAnswerItem{text: fmt.Sprintf("Compaction cancelled after %s", c.elapsed), style: dimStyle}
+	case c.err != nil:
+		return &commandAnswerItem{text: "Compaction failed: " + c.err.Error(), style: errorStyle}
+	case c.expanded:
+		summary := RenderMarkdown(c.summary, max(width-commandAnswerIndent, 1))
+		return &commandAnswerItem{text: dimStyle.Render("Compacted") + "\n" + summary, style: plainStyle}
+	}
+	return &commandAnswerItem{text: "Compacted (ctrl+o to see full summary)", style: dimStyle}
 }
 
 // stickyHeaderer pins a one-line summary of an item to the viewport top once it scrolls away.

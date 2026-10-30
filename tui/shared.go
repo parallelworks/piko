@@ -116,7 +116,7 @@ type AgentRunner interface {
 	// Slash command support
 	HandleSlashCommand(ctx context.Context, name, args string) (string, error)
 	// CompactConversation reports whether it compacted anything, so a refusal is
-	// not rendered as a completed compaction.
+	// not rendered as a completed compaction. Its text is the summary, or why nothing was compacted.
 	CompactConversation(ctx context.Context, args string) (string, bool, error)
 	// HasSlashPrompt reports whether /name dispatches to a skill or custom
 	// command rather than a built-in, so the expansion can be deferred.

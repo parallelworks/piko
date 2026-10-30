@@ -22,6 +22,7 @@ export {
   applyStreamEvent,
   approvalAnswerBody,
   approvalToPart,
+  type CompactionNotice,
   dropMessage,
   type GoalNotice,
   historyToMessages,

@@ -172,16 +172,32 @@ func TestSessionDetailKeepsEachTurnLineAfterItsTurn(t *testing.T) {
 			write: func(t *testing.T, id string) {
 				turn(t, id, line(1_000), user("one"), assistant("two"))
 				turn(t, id, line(2_000), user("three"), assistant("four"))
-				PersistCompaction(id, []parallelworks.ChatMessage{{Role: "system", Content: "sys"}, summary, user("three"), ended(assistant("four"), line(2_000))}, "summary", 4, nil)
+				PersistCompaction(id, []parallelworks.ChatMessage{{Role: "system", Content: "sys"}, summary, user("three"), ended(assistant("four"), line(2_000))}, SessionCompaction{Summary: "summary", OriginalCount: 4}, nil)
 			},
-			want: []string{"user:one", "assistant:two", "turn_end:1000", "notice:Compacted the conversation", "user:three", "assistant:four", "turn_end:2000"},
+			want: []string{"user:one", "assistant:two", "turn_end:1000", "user:three", "assistant:four", "turn_end:2000", "compaction:summary"},
+		},
+		{
+			name: "a compaction at a turn's end keeps the line written after it",
+			write: func(t *testing.T, id string) {
+				turn(t, id, line(1_000), user("one"), assistant("two"))
+				for _, msg := range []parallelworks.ChatMessage{user("three"), assistant("four")} {
+					if err := AppendMessageAs(id, msg, ""); err != nil {
+						t.Fatalf("AppendMessageAs: %v", err)
+					}
+				}
+				PersistCompaction(id, []parallelworks.ChatMessage{{Role: "system", Content: "sys"}, summary, user("three"), assistant("four")}, SessionCompaction{Summary: "summary", OriginalCount: 4}, nil)
+				if err := appendTurnEnd(id, line(2_000)); err != nil {
+					t.Fatalf("appendTurnEnd: %v", err)
+				}
+			},
+			want: []string{"user:one", "assistant:two", "turn_end:1000", "user:three", "assistant:four", "turn_end:2000", "compaction:summary"},
 		},
 		{
 			name: "a rewind drops the line of a turn it cut",
 			write: func(t *testing.T, id string) {
 				turn(t, id, line(1_000), user("one"), assistant("two"))
 				turn(t, id, line(2_000), user("three"), assistant("four"))
-				PersistCompaction(id, []parallelworks.ChatMessage{user("one"), ended(assistant("two"), line(1_000))}, rewindCompaction, 4, nil)
+				PersistCompaction(id, []parallelworks.ChatMessage{user("one"), ended(assistant("two"), line(1_000))}, SessionCompaction{Summary: rewindCompaction, OriginalCount: 4}, nil)
 			},
 			want: []string{"user:one", "assistant:two", "turn_end:1000"},
 		},

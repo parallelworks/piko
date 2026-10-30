@@ -251,7 +251,11 @@ export function toolDecision(d: PwCodeToolDecision): ToolDecision | null {
  *  React does not remount (and collapse) the whole transcript. */
 export function historyToMessages(
   history: PwCodeHistoryItem[],
-  options: { finalizeOpen?: boolean; goalNotice?: GoalNotice | undefined } = {}
+  options: {
+    finalizeOpen?: boolean
+    goalNotice?: GoalNotice | undefined
+    compactionNotice?: CompactionNotice | undefined
+  } = {}
 ): ChatMessage[] {
   const finalizeOpen = options.finalizeOpen ?? true
   const messages: ChatMessage[] = []
@@ -410,6 +414,24 @@ export function historyToMessages(
       case 'goal_view':
         append({ kind: 'notice', text: item.text ?? '' }, index)
         return
+      case 'compaction': {
+        if (item.toolName) {
+          flush(true)
+          messages.push(userMessage(item.toolName, false, `h-u-${index}`))
+        }
+        const notice = options.compactionNotice
+        if (notice) {
+          append(
+            {
+              kind: 'notice',
+              text: item.toolName ? notice.command : notice.automatic,
+              ...(item.text ? { detail: item.text } : {}),
+            },
+            index
+          )
+        }
+        return
+      }
       case 'goal_progress': {
         const text = goalText(parseGoalProgress(item.text), options.goalNotice)
         if (text) {
@@ -503,13 +525,15 @@ export function resumeCursor(detail: PwCodeSessionDetail): number {
 
 export function initialTranscript(
   detail: PwCodeSessionDetail,
-  goalNotice?: GoalNotice
+  goalNotice?: GoalNotice,
+  compactionNotice?: CompactionNotice
 ): TranscriptState {
   const running =
     detail.status === 'running' || detail.status === 'awaiting_approval'
   const messages = historyToMessages(detail.history ?? [], {
     finalizeOpen: !running,
     goalNotice,
+    compactionNotice,
   })
   let streaming: ChatMessage | null = null
   // A turn in flight keeps its history-seeded parts so open calls can complete.
@@ -826,6 +850,12 @@ function parseGoalProgress(
 
 /** How a /goal loop step reads, in the reader's language. */
 export type GoalNotice = (progress: PwCodeGoalProgress) => string
+
+/** How a compaction's line reads, in the reader's language; its summary opens under it. */
+export interface CompactionNotice {
+  command: string
+  automatic: string
+}
 
 /** A loop stopped with nothing to report files nothing in the terminal, and
  *  nothing here. */

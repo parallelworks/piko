@@ -376,9 +376,9 @@ func (c *daemonConn) rewind(ctx context.Context, id, checkpointID string, mode s
 	return &out, nil
 }
 
-func (c *daemonConn) compact(ctx context.Context, id, focus string) (*serverapi.CompactResponse, error) {
+func (c *daemonConn) compact(ctx context.Context, id, focus, client string) (*serverapi.CompactResponse, error) {
 	var out serverapi.CompactResponse
-	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/compact", serverapi.CompactRequest{Focus: focus}, &out); err != nil {
+	if err := c.call(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(id)+"/compact", serverapi.CompactRequest{Focus: focus, Client: client}, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil

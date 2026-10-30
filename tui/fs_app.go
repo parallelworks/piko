@@ -1050,12 +1050,13 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		compacted.compaction = nil
 		switch {
 		case msg.err != nil:
-			item.finish(msg.err)
+			item.finish("", msg.err)
 		case msg.compacted:
-			item.finish(nil)
-			// Compaction rewrote history behind the transcript, so the next switch-in must reseed.
-			compacted.dirty = true
-			m.addNoticeTo(compacted, msg.result, lipgloss.NewStyle())
+			item.finish(msg.result, nil)
+			// A child's window compacts the main conversation, and the daemon's change skips this client.
+			if root := m.session(rootSessionID); root != compacted {
+				root.historyStale = true
+			}
 		default:
 			// Nothing was compacted; drop the progress block so only the reason remains.
 			compacted.items = slices.DeleteFunc(compacted.items, func(it transcriptItem) bool { return it == transcriptItem(item) })
@@ -2782,6 +2783,14 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 			open = false
 			out = append(out, &userItem{text: it.ToolName, who: who},
 				&commandAnswerItem{text: it.Text, style: lipgloss.NewStyle()})
+		case "compaction":
+			// An automatic compaction has no /compact to hang off.
+			if it.ToolName == "" {
+				out = append(out, &noticeItem{text: "  Compacted the conversation", style: dimStyle, detail: it.Text})
+				continue
+			}
+			open = false
+			out = append(out, &userItem{text: it.ToolName, who: who}, &compactItem{done: true, summary: it.Text})
 		case "notice":
 			// The notice's full report is for the model; the child's Task block is our record.
 			if n := parseSubagentNotice(it.Text); n != nil {

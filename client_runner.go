@@ -800,7 +800,7 @@ func (r *ClientRunner) HandleSlashCommand(ctx context.Context, name, args string
 }
 
 func (r *ClientRunner) CompactConversation(ctx context.Context, args string) (string, bool, error) {
-	resp, err := r.conn.compact(ctx, r.currentSession(), args)
+	resp, err := r.conn.compact(ctx, r.currentSession(), args, r.clientId)
 	if err != nil {
 		return "", false, err
 	}

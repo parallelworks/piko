@@ -114,7 +114,7 @@ func TestSessionDetailShowsMessagesBeforeCompaction(t *testing.T) {
 		t.Helper()
 		compacted := append([]parallelworks.ChatMessage{{Role: "system", Content: "sys"}, summary}, kept...)
 		if !legacy {
-			PersistCompaction(id, compacted, "summary", 10, nil)
+			PersistCompaction(id, compacted, SessionCompaction{Summary: "summary", OriginalCount: 10}, nil)
 			return
 		}
 		if err := AppendCompaction(id, SessionCompaction{Summary: "summary", OriginalCount: 10}); err != nil {
@@ -147,7 +147,7 @@ func TestSessionDetailShowsMessagesBeforeCompaction(t *testing.T) {
 				compact(t, id, false, user("three"), assistant("four"))
 				appendAll(t, id, user("five"))
 			},
-			want: []string{"user:one", "assistant:two", "notice:Compacted the conversation", "user:three", "assistant:four", "user:five"},
+			want: []string{"user:one", "assistant:two", "user:three", "assistant:four", "compaction:summary", "user:five"},
 		},
 		{
 			name: "marker without kept",
@@ -156,7 +156,7 @@ func TestSessionDetailShowsMessagesBeforeCompaction(t *testing.T) {
 				compact(t, id, true, user("three"), assistant("four"))
 				appendAll(t, id, user("three"), assistant("four"))
 			},
-			want: []string{"user:one", "assistant:two", "notice:Compacted the conversation", "user:three", "assistant:four", "user:three", "assistant:four"},
+			want: []string{"user:one", "assistant:two", "user:three", "assistant:four", "compaction:summary", "user:three", "assistant:four"},
 		},
 		{
 			name: "compacted twice",
@@ -166,7 +166,7 @@ func TestSessionDetailShowsMessagesBeforeCompaction(t *testing.T) {
 				appendAll(t, id, user("three"), assistant("four"))
 				compact(t, id, true, assistant("four"))
 			},
-			want: []string{"user:one", "notice:Compacted the conversation", "assistant:two", "user:three", "notice:Compacted the conversation", "assistant:four"},
+			want: []string{"user:one", "assistant:two", "compaction:summary", "user:three", "assistant:four", "compaction:summary"},
 		},
 		{
 			name: "rewind drops what it cut",
@@ -174,9 +174,19 @@ func TestSessionDetailShowsMessagesBeforeCompaction(t *testing.T) {
 				appendAll(t, id, user("one"), assistant("two"))
 				compact(t, id, false, assistant("two"))
 				appendAll(t, id, user("three"), assistant("four"))
-				PersistCompaction(id, []parallelworks.ChatMessage{summary, assistant("two")}, rewindCompaction, 4, nil)
+				PersistCompaction(id, []parallelworks.ChatMessage{summary, assistant("two")}, SessionCompaction{Summary: rewindCompaction, OriginalCount: 4}, nil)
 			},
-			want: []string{"user:one", "notice:Compacted the conversation", "assistant:two"},
+			want: []string{"user:one", "assistant:two", "compaction:summary"},
+		},
+		{
+			name: "rewind into what a compaction kept",
+			write: func(t *testing.T, id string) {
+				appendAll(t, id, user("one"), assistant("two"), user("three"), assistant("four"))
+				compact(t, id, false, user("three"), assistant("four"))
+				PersistCompaction(id, []parallelworks.ChatMessage{summary, user("three")}, SessionCompaction{Summary: rewindCompaction, OriginalCount: 4}, nil)
+				appendAll(t, id, assistant("five"))
+			},
+			want: []string{"user:one", "assistant:two", "user:three", "compaction:summary", "assistant:five"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

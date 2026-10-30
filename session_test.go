@@ -137,7 +137,7 @@ func TestListSessionsExcludesCompactionSummaries(t *testing.T) {
 			{Role: "user", Content: compactSummaryMarker + "\n\n" + summary + "\n\n[End of summary. The conversation continues below with the most recent messages.]"},
 			{Role: "user", Content: fmt.Sprintf("real %d", i)},
 		}
-		PersistCompaction(id, compacted, summary, 10, nil)
+		PersistCompaction(id, compacted, SessionCompaction{Summary: summary, OriginalCount: 10}, nil)
 	}
 
 	summaries, _, err := ListSessionsAndLeases()
@@ -178,7 +178,7 @@ func TestSessionSkillActivationRoundTrip(t *testing.T) {
 	}
 	// Compaction re-appends the live activation records after its marker, which
 	// is what lets them survive: pre-marker records are dropped on load.
-	PersistCompaction(id, []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}, "summary", 5, runtime.ActiveRecords())
+	PersistCompaction(id, []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}, SessionCompaction{Summary: "summary", OriginalCount: 5}, runtime.ActiveRecords())
 
 	_, _, activations, err := LoadSession(id)
 	if err != nil {
@@ -340,7 +340,7 @@ func TestSessionSkillActivationsBoundedOnLoad(t *testing.T) {
 	}
 
 	// Compaction with no live activations drops the whole pre-marker log.
-	PersistCompaction(id, []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}, "summary", 1, nil)
+	PersistCompaction(id, []parallelworks.ChatMessage{{Role: "user", Content: "hi"}}, SessionCompaction{Summary: "summary", OriginalCount: 1}, nil)
 	if _, _, activations, err = LoadSession(id); err != nil || len(activations) != 0 {
 		t.Errorf("pre-compaction activations survived: %d records, err=%v", len(activations), err)
 	}

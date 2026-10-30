@@ -65,7 +65,7 @@ func TestUsagePersistenceAcrossResumeAndCompaction(t *testing.T) {
 	require.NotNil(t, record.Pricing)
 	assert.InDelta(t, 0.1, record.Pricing.CachedInputPerToken, 1e-9)
 
-	PersistCompaction(id, []parallelworks.ChatMessage{{Role: "user", Content: "summary"}}, "summary", 2, nil)
+	PersistCompaction(id, []parallelworks.ChatMessage{{Role: "user", Content: "summary"}}, SessionCompaction{Summary: "summary", OriginalCount: 2}, nil)
 	path, err := sessionFilePath(id)
 	require.NoError(t, err)
 	require.NoError(t, appendJSONL(path, SessionMessage{Type: "usage", Usage: &record, Timestamp: time.Now()}))

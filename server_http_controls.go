@@ -276,7 +276,7 @@ func (s *appServer) registerControlRoutes(api huma.API) {
 		if err := ls.refuseForeignOwner(); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		output, compacted, err := ls.compact(ctx, input.Body.Focus)
+		output, compacted, err := ls.compact(ctx, input.Body.Focus, input.Body.Client)
 		if err != nil {
 			if errors.Is(err, ErrTurnBusy) {
 				return nil, problems.SessionBusy.New("session is mid-turn; retry once it settles")
@@ -816,7 +816,7 @@ func mutatesStandingGrants(name, args string) bool {
 // fork use, so a turn cannot interleave with the history rewrite; queued
 // messages drain when it lifts. Watchers are told the history changed so they
 // refetch instead of trusting their cached transcript.
-func (ls *liveSession) compact(ctx context.Context, focus string) (string, bool, error) {
+func (ls *liveSession) compact(ctx context.Context, focus, client string) (string, bool, error) {
 	if err := ls.claimQuietWindow(); err != nil {
 		return "", false, err
 	}
@@ -827,7 +827,7 @@ func (ls *liveSession) compact(ctx context.Context, focus string) (string, bool,
 		return "", false, err
 	}
 	if compacted {
-		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "compact"})
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventHistoryChanged, Content: "compact", Client: client})
 		ls.maybeEmitState()
 	}
 	return output, compacted, nil

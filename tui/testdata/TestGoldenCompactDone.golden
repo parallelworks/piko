@@ -1,4 +1,7 @@
-> add error handling to the config loader                                     
+                                                                                
+you                                                                             
+> add error handling to the config loader                                       
+                                                                                
 me:test/model                                                                   
 I'll guard the parse and return the error.                                      
                                                                                 
@@ -12,10 +15,7 @@ I'll guard the parse and return the error.
                                                                                 
 you                                                                             
 > /compact                                                                      
-                                                                                
-  Compacted the conversation in 14s                                             
-                                                                                
-Conversation compacted: 151 messages summarized.                                
+  ⎿ Compacted (ctrl+o to see full summary)                                      
 
 ────────────────────────────────────────────────────────────────────────────────
 > Type a message (or /help for commands)...                                     

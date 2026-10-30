@@ -2714,9 +2714,10 @@ func TestFSSkillsCommandRunsOffUpdateLoop(t *testing.T) {
 func TestFSCompactRunsOffUpdateLoop(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
+	// The daemon accepts a steer mid-compaction, though nothing reads it.
 	agent := &stubAgent{
 		mode: "accept-edits", slashStarted: started, slashWait: release,
-		slashResult: "Compacted 40 messages into a summary.",
+		slashResult: "Compacted 40 messages into a summary.", steerDelivered: true,
 	}
 	m := NewFullscreenModel(Config{Ctx: t.Context(), Agent: agent})
 	m = sizedFS(t, m, 80, 24)
@@ -2752,8 +2753,8 @@ func TestFSCompactRunsOffUpdateLoop(t *testing.T) {
 	m = next.(FSModel)
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(FSModel)
-	if !slices.Equal(m.cur().queued, []string{"q"}) {
-		t.Errorf("input sent during compaction did not queue: %v", m.cur().queued)
+	if !slices.Equal(m.cur().queued, []string{"q"}) || len(agent.steered) > 0 {
+		t.Errorf("input sent during compaction queued %v and steered %v, want it queued", m.cur().queued, agent.steered)
 	}
 	close(release)
 
@@ -2768,14 +2769,19 @@ func TestFSCompactRunsOffUpdateLoop(t *testing.T) {
 	if m.cur().compaction != nil {
 		t.Error("progress block still marked running after the result landed")
 	}
+	if !transcriptHas(m.cur().items, "Compacted (ctrl+o to see full summary)") {
+		t.Error("the progress block did not close out as the compaction's outcome")
+	}
+	if len(m.cur().queued) > 0 || m.cur().phase() != phaseTurn {
+		t.Errorf("the queued input did not start a turn once compaction ended: queued %v", m.cur().queued)
+	}
+	if transcriptHas(m.cur().items, "Compacted 40 messages into a summary.") {
+		t.Error("the summary was printed into the transcript instead of folded under ctrl+o")
+	}
+	m.setVerbose(true)
+	m.rebuild()
 	if !transcriptHas(m.cur().items, "Compacted 40 messages into a summary.") {
-		t.Error("/compact result was not rendered")
-	}
-	if !transcriptHas(m.cur().items, "Compacted the conversation in") {
-		t.Error("progress block did not close out with its elapsed time")
-	}
-	if !m.cur().dirty {
-		t.Error("compacted session must be marked dirty so switch-in reseeds it")
+		t.Error("ctrl+o did not open the summary")
 	}
 }
 
@@ -2830,7 +2836,7 @@ func TestFSCompactCancelAbortsRequest(t *testing.T) {
 	}
 	next, _ = m.Update(late)
 	m = next.(FSModel)
-	if transcriptHas(m.cur().items, "Compacted 40 messages into a summary.") || m.cur().dirty {
+	if transcriptHas(m.cur().items, "Compacted (ctrl+o") {
 		t.Error("a cancelled compaction still applied its result")
 	}
 }
@@ -2881,7 +2887,7 @@ func TestFSCompactRefusalIsNotReportedAsSuccess(t *testing.T) {
 	next, _ := m.Update(result)
 	m = next.(FSModel)
 
-	if transcriptHas(m.cur().items, "Compacted the conversation in") {
+	if transcriptHas(m.cur().items, "Compacted (ctrl+o") {
 		t.Error("a refused compaction was rendered as a completed one")
 	}
 	if transcriptHas(m.cur().items, "Compacting conversation") {
@@ -2890,8 +2896,53 @@ func TestFSCompactRefusalIsNotReportedAsSuccess(t *testing.T) {
 	if !transcriptHas(m.cur().items, "Not enough messages to compact.") {
 		t.Error("the agent's reason was not shown")
 	}
-	if m.cur().dirty {
-		t.Error("a refused compaction must not mark the session for reseeding")
+}
+
+// A child's /compact compacts main, which rebuilds once opened; the child keeps its /compact line.
+func TestFSCompactFromChildWindow(t *testing.T) {
+	m, _ := childViewing(t, oneReadHistory)
+	m.session(rootSessionID).agent.(*stubAgent).convHistory = []HistoryItem{{Kind: "compaction", ToolName: "/compact", Text: "summary"}}
+	child := m.cur()
+	child.compaction = &compactItem{start: time.Now()}
+	child.items = append(child.items, &userItem{text: "/compact"}, child.compaction)
+	next, _ := m.Update(compactCommandResultMsg{item: child.compaction, session: child.id, result: "summary", compacted: true})
+	m = next.(FSModel)
+
+	m.switchSession(0)
+	if !transcriptHas(m.cur().items, "Compacted (ctrl+o to see full summary)") {
+		t.Error("the main window kept drawing the conversation from before the compaction")
+	}
+	m.switchSession(1)
+	if !transcriptHas(m.cur().items, "Compacted (ctrl+o to see full summary)") {
+		t.Error("the child's window lost its /compact outcome")
+	}
+}
+
+// A resume rebuilds a /compact as it looked live and an automatic compaction as one line.
+func TestCompactionRebuildsFromHistory(t *testing.T) {
+	items := buildTranscriptItems([]HistoryItem{
+		{Kind: "compaction", ToolName: "/compact keep the API", Text: "## Manual summary"},
+		{Kind: "compaction", Text: "## Automatic summary"},
+	}, "me:test/model", "dev", 80, "", nil)
+	for _, want := range []string{"/compact keep the API", "Compacted (ctrl+o to see full summary)", "Compacted the conversation"} {
+		if !transcriptHas(items, want) {
+			t.Errorf("rebuilt transcript lacks %q", want)
+		}
+	}
+	summaries := []string{"Manual summary", "Automatic summary"}
+	for _, summary := range summaries {
+		if transcriptHas(items, summary) {
+			t.Errorf("%q was printed instead of folded under ctrl+o", summary)
+		}
+	}
+	collapseChoices{}.applyTo(items, false)
+	for _, summary := range summaries {
+		if !transcriptHas(items, summary) {
+			t.Errorf("ctrl+o did not open %q", summary)
+		}
+	}
+	if transcriptHas(items, "## ") {
+		t.Error("an opened summary shows its markdown unrendered")
 	}
 }
 
