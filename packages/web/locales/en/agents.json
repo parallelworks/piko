@@ -16,7 +16,6 @@
     "renameLabel": "Session name",
     "renamePlaceholder": "Enter a new name",
     "renameAction": "Rename",
-    "renameBusy": "Wait until the current turn is finished",
     "moreOptions": "More options",
     "groupNeedsYou": "Needs you",
     "groupActive": "Active",
