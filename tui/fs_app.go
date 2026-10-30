@@ -65,8 +65,9 @@ type FSModel struct {
 	// sessionWorkspace is where the root session runs, which a resume can move away from the launch workspace.
 	sessionWorkspace string
 
-	transcript transcriptView
-	spinner    spinner.Model
+	imageOutput *ImageOutput
+	transcript  transcriptView
+	spinner     spinner.Model
 
 	width  int
 	height int
@@ -136,6 +137,7 @@ func NewFullscreenModel(cfg Config) FSModel {
 	}
 
 	m := FSModel{
+		imageOutput:      cfg.ImageOutput,
 		agent:            cfg.Agent,
 		composer:         composer{textarea: ta, commands: cfg.Commands, inputHistory: history, historyIdx: len(history)},
 		reduceMotion:     cfg.Agent.ReduceMotionEnabled(),
@@ -192,6 +194,9 @@ func (m FSModel) ExitMovedShell() string { return m.exitMovedShell }
 
 func (m FSModel) Init() tea.Cmd {
 	cmds := []tea.Cmd{fetchUsernameCmd(m.ctx, m.agent), m.startup, tea.RequestBackgroundColor}
+	if m.imageOutput != nil {
+		cmds = append(cmds, tea.Raw("\x1b[c\x1b[16t"))
+	}
 	if m.agent.Model() != "" && !hasSessionLocalModels(m.agent) {
 		cmds = append(cmds, fetchModelMetadataCmd(m.ctx, m.client))
 	}
@@ -223,6 +228,9 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cache := m.claudeUsageCache()
 		delete(cache.accounts, msg.name)
 		cache.invalidate()
+	}
+	if m.updateImageCapabilities(msg) {
+		m.rebuild()
 	}
 	hostCmd := m.broadcastToSurfaces(msg)
 	next, cmd := m.update(msg)
@@ -265,6 +273,7 @@ func (m FSModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd = tea.Batch(cmd, fm.refreshClaudeAccountCompletions())
 	cmd = tea.Batch(cmd, fm.refreshClaudeUsage())
 	fm.relayout()
+	cmd = tea.Batch(cmd, fm.syncImages())
 	return fm, cmd
 }
 
@@ -277,7 +286,7 @@ func (m *FSModel) broadcastToSurfaces(msg tea.Msg) tea.Cmd {
 	case agentStartedMsg, TurnStartedMsg, HistoryChangedMsg, SessionClearedMsg, ForeignMessageMsg, PeerDraftMsg,
 		StateRefreshMsg, AmbientNoticeMsg, GoalProgressMsg, HookStatusMsg,
 		agentStreamChunkMsg, agentReasoningMsg, agentRetractMsg, agentNoticeMsg, agentUserNoteMsg,
-		agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
+		agentImagesMsg, agentToolStartMsg, agentToolUpdateMsg, agentToolEndMsg, agentTurnDoneMsg, agentErrorMsg,
 		SubagentEventMsg, tea.FocusMsg, tea.BlurMsg, recapDueMsg, RecapMsg:
 		return nil
 	case ConfirmRequestMsg, AskUserRequestMsg, PlanRequestMsg, approvalResolvedMsg, planEditedMsg:
@@ -661,7 +670,7 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		root := m.sessions[0]
 		prompt := &userItem{text: msg.Text, who: m.agent.Username()}
-		root.items = append(root.items, prompt)
+		root.items = appendImageItems(append(root.items, prompt), msg.Images)
 		// While this window holds its own turn it won't adopt the peer's, so this isn't its turn's prompt.
 		if root.events == nil && root.cancelTurn == nil {
 			root.unread = &unreadPrompt{item: prompt}
@@ -821,6 +830,17 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			s.lastTool.hookModified = true
 			s.lastTool.collapsed = s.lastTool.collapsible(m.contentWidth())
 		}
+		if m.isActive(msg.Session) {
+			m.rebuild()
+		}
+		return m, readNextAgentEvent(s.events, msg.Session)
+
+	case agentImagesMsg:
+		s := m.session(msg.Session)
+		if s == nil || s.events == nil {
+			return m, nil
+		}
+		s.items = appendImageItems(s.items, msg.Images)
 		if m.isActive(msg.Session) {
 			m.rebuild()
 		}
@@ -1832,6 +1852,7 @@ func (m *FSModel) repaintItem(target transcriptItem) bool {
 
 func (m *FSModel) rebuild() {
 	s := m.cur()
+	m.layoutImages(s.items)
 	s.collapse.applyTo(s.items, !m.transcript.verbose)
 	m.transcript.rebuild(s.items, m.contentWidth(), m.lineW(), m.tailLines)
 }
@@ -1958,7 +1979,16 @@ func (m *FSModel) stopTurn(goalPausing bool) {
 
 // takeBackPrompt removes a prompt the model never read, which the window that sent it gets back to edit.
 func (m *FSModel) takeBackPrompt(s *agentSession, prompt *unreadPrompt) {
-	s.items = slices.DeleteFunc(s.items, func(it transcriptItem) bool { return it == transcriptItem(prompt.item) })
+	if start := slices.Index(s.items, transcriptItem(prompt.item)); start >= 0 {
+		end := start + 1
+		for end < len(s.items) {
+			if _, image := s.items[end].(*imageItem); !image {
+				break
+			}
+			end++
+		}
+		s.items = slices.Delete(s.items, start, end)
+	}
 	if prompt.typed == "" {
 		return
 	}
@@ -2038,6 +2068,11 @@ func (m FSModel) startTurn(echoUser string, prompt promptSpec, images []ImageAtt
 	if echoUser != "" {
 		echo = &unreadPrompt{item: &userItem{text: echoUser, who: m.agent.Username()}, typed: s.lastSent}
 		s.items = append(s.items, echo.item)
+		var previews []serverapi.ImageContent
+		for _, img := range images {
+			previews = append(previews, serverapi.ImageContent{Mime: img.Mime, Data: img.Data})
+		}
+		s.items = appendImageItems(s.items, previews)
 	}
 	m.transcript.setFollow(true)
 	if chats.IsOrgModel(m.agent.Model()) && m.agent.Allocation() == "" {
@@ -2717,7 +2752,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				continue
 			}
 			open = false
-			out = append(out, &userItem{text: it.Text, who: who, fromMain: it.FromMain})
+			out = appendImageItems(append(out, &userItem{text: it.Text, who: who, fromMain: it.FromMain}), it.Images)
 		case "turn_end":
 			if it.TurnEnd != nil {
 				out = append(out, newTurnEndItem(*it.TurnEnd, time.Now()))
@@ -2830,6 +2865,7 @@ func buildTranscriptItems(items []HistoryItem, model, who string, width int, wor
 				b.isError = resultFailed(b.name, it.Text)
 			}
 			pending = pending[1:]
+			out = appendImageItems(out, it.Images)
 		}
 	}
 	// A question with no result yet is still waiting, and its prompt shows it, not an answered block.

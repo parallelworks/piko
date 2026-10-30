@@ -39,7 +39,7 @@ func (t *ReadFileTool) Header() serverapi.ToolHeader {
 }
 
 func (t *ReadFileTool) Description() string {
-	return "Read a file's contents. Returns line-numbered output. Supports offset and limit for reading specific portions of large files."
+	return "Read a file's contents. Returns line-numbered text or attaches an image for viewing and an inline preview. Supports offset and limit for reading specific portions of large text files."
 }
 
 func (t *ReadFileTool) Parameters() map[string]any {

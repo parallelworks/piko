@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 )
 
 // Tool mirrors the method set of package code's ToolImpl so the returned
@@ -47,21 +48,30 @@ func (t *mcpTool) Parameters() map[string]any {
 }
 
 func (t *mcpTool) Execute(ctx context.Context, args json.RawMessage) (string, error) {
+	text, _, err := t.ExecuteContent(ctx, args)
+	return text, err
+}
+
+func (t *mcpTool) ExecuteContent(ctx context.Context, args json.RawMessage) (string, []serverapi.ImageContent, error) {
 	var argMap map[string]any
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &argMap); err != nil {
-			return "", fmt.Errorf("parse arguments: %w", err)
+			return "", nil, fmt.Errorf("parse arguments: %w", err)
 		}
 	}
 	res, err := t.session.CallTool(ctx, &mcp.CallToolParams{Name: t.toolName, Arguments: argMap})
 	if err != nil {
-		return "", fmt.Errorf("call %s: %w", t.Name(), err)
+		return "", nil, fmt.Errorf("call %s: %w", t.Name(), err)
 	}
 
 	var b strings.Builder
+	var images []serverapi.ImageContent
 	for _, c := range res.Content {
-		if tc, ok := c.(*mcp.TextContent); ok {
-			b.WriteString(tc.Text)
+		switch c := c.(type) {
+		case *mcp.TextContent:
+			b.WriteString(c.Text)
+		case *mcp.ImageContent:
+			images = append(images, serverapi.ImageContent{Data: c.Data, Mime: c.MIMEType})
 		}
 	}
 	if b.Len() == 0 && res.StructuredContent != nil {
@@ -72,9 +82,9 @@ func (t *mcpTool) Execute(ctx context.Context, args json.RawMessage) (string, er
 
 	// Return the error as text (not a Go error) so the model sees it and can self-correct.
 	if res.IsError {
-		return "MCP tool error: " + b.String(), nil
+		return "MCP tool error: " + b.String(), nil, nil
 	}
-	return b.String(), nil
+	return b.String(), images, nil
 }
 
 // toSchemaMap normalizes a server's InputSchema (usually map[string]any) into a

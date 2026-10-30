@@ -420,6 +420,7 @@ const emptySessionTitle = "(empty session)"
 
 // Config holds parameters for creating a new agent TUI.
 type Config struct {
+	ImageOutput      *ImageOutput
 	Ctx              context.Context // base context; turns derive cancellable children
 	Client           *parallelworks.Client
 	Agent            AgentRunner
@@ -537,6 +538,7 @@ func runAgentTurn(agent AgentRunner, ctx context.Context, prompt promptSpec, pas
 
 // AgentEvent is what readNextAgentEvent decodes; each sender pins it, since a renamed getter would still build and silently stop the pump.
 type AgentEvent interface {
+	GetImages() []serverapi.ImageContent
 	GetType() string
 	GetContent() string
 	GetName() string
@@ -610,6 +612,8 @@ func agentEventMsg(evt any, session string) tea.Msg {
 			if d := e.GetDecision(); d != nil {
 				return agentDecisionMsg{Decision: *d, Session: session}
 			}
+		case "images":
+			return agentImagesMsg{Images: e.GetImages(), Session: session}
 		case "tool_end":
 			return agentToolEndMsg{Name: e.GetName(), Result: e.GetResult(), IsError: e.GetIsError(), Session: session}
 		case "done":

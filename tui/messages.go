@@ -82,6 +82,11 @@ type agentToolStartMsg struct {
 	Session   string
 }
 
+type agentImagesMsg struct {
+	Images  []serverapi.ImageContent
+	Session string
+}
+
 // agentToolEndMsg signals a tool finished executing.
 type agentToolEndMsg struct {
 	Name    string
@@ -205,6 +210,7 @@ type SessionClearedMsg struct{ Text string }
 // ForeignMessageMsg carries a message another client submitted to the same
 // session, so every attached window shows the same conversation.
 type ForeignMessageMsg struct {
+	Images  []serverapi.ImageContent
 	Session string
 	Text    string
 }

@@ -1176,7 +1176,9 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 		sessionWorkspace, untrusted = detail.Workspace, detail.WorkspaceUntrusted
 	}
 
+	imageOutput := tui.NewImageOutput(os.Stdout)
 	cfg := tui.Config{
+		ImageOutput:      imageOutput,
 		Ctx:              ctx,
 		Client:           sdkClient,
 		Agent:            runner,
@@ -1198,7 +1200,7 @@ func runInteractive(ctx context.Context, dial DaemonDialer, sdkClient *parallelw
 	// The alt-screen renderer seeds the banner into the transcript itself (via
 	// cfg.Banner) rather than printing to stdout, which the alt-screen would wipe.
 	m := tui.NewFullscreenModel(cfg)
-	prog := tea.NewProgram(m, tea.WithContext(ctx))
+	prog := tea.NewProgram(m, tea.WithContext(ctx), tea.WithOutput(imageOutput))
 	restoreTabIcon := tui.SetTabIcon(os.Stdout)
 	defer restoreTabIcon()
 

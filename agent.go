@@ -1729,10 +1729,11 @@ func interruptedAssistantContent(result StreamResult) string {
 }
 
 type turnEmitter struct {
-	onChunk     func(string)
-	onReasoning func(string)
-	onToolStart func(name, args, callID string)
-	onToolEnd   func(name, args, result string, isError bool)
+	onToolImages func([]ImageAttachment)
+	onChunk      func(string)
+	onReasoning  func(string)
+	onToolStart  func(name, args, callID string)
+	onToolEnd    func(name, args, result string, isError bool)
 	// onProgress fires for every stream event, including ones that render
 	// nothing. Only a delegated turn's stall watchdog uses it.
 	onProgress func()
@@ -2361,6 +2362,9 @@ func (a *Agent) dispatchToolCalls(ctx context.Context, calls []parallelworks.Too
 		}
 		if emit.onToolEnd != nil {
 			emit.onToolEnd(tc.Function.Name, tc.Function.Arguments, outcomes[i].text, outcomes[i].isError)
+		}
+		if emit.onToolImages != nil && len(outcomes[i].images) > 0 {
+			emit.onToolImages(outcomes[i].images)
 		}
 	}
 	wg.Wait()
@@ -3992,6 +3996,7 @@ func (a *Agent) providerUsageTarget(ctx context.Context) (providerUsageTarget, b
 }
 
 type AgentStreamEvent struct {
+	Images     []serverapi.ImageContent
 	Type       string // "chunk", "reasoning", "notice", "warning", "tool_start", "tool_end", "decision", "done", "error", "subagent_start", "subagent_action", "subagent_end", "subagent_user_note", "subagent_decision"
 	Content    string
 	Name       string
@@ -4398,6 +4403,11 @@ func (a *Agent) runTurnStreaming(ctx context.Context, userPrompt string, pastes 
 				// channel, which this turn's own write outruns, and a deletion's hunk can
 				// only be found while the file is still pre-edit.
 				send(AgentStreamEvent{Type: "tool_start", Name: name, Args: args, CallID: callID, StartLine: serverapi.DiffStartLine(a.workspace, name, args)})
+			},
+			onToolImages: func(images []ImageAttachment) {
+				if previews := imagePreviews(images); len(previews) > 0 {
+					send(AgentStreamEvent{Type: "images", Images: previews})
+				}
 			},
 			onToolEnd: func(name, _, result string, isError bool) {
 				send(AgentStreamEvent{Type: "tool_end", Name: name, Result: result, IsError: isError})
@@ -5026,7 +5036,7 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 			return []serverapi.HistoryItem{item}
 		}
 		text, fromMain := splitMainMarker(text)
-		return []serverapi.HistoryItem{{Kind: "user", Text: text, FromMain: fromMain, Pastes: userMessagePastes(msg)}}
+		return []serverapi.HistoryItem{{Kind: "user", Text: text, FromMain: fromMain, Pastes: userMessagePastes(msg), Images: contentImagePreviews(msg.Content)}}
 	case "assistant":
 		var items []serverapi.HistoryItem
 		if msg.ReasoningContent != nil && strings.TrimSpace(*msg.ReasoningContent) != "" {
@@ -5044,7 +5054,7 @@ func messageHistory(msg parallelworks.ChatMessage, decisions map[string]serverap
 		}
 		return items
 	case "tool":
-		return []serverapi.HistoryItem{{Kind: "tool_result", Text: contentText(msg.Content)}}
+		return []serverapi.HistoryItem{{Kind: "tool_result", Text: contentText(msg.Content), Images: contentImagePreviews(msg.Content)}}
 	}
 	return nil
 }

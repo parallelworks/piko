@@ -46,6 +46,9 @@ const eventBufferBytes = 8 << 20
 // variable-length fields matter against an 8MB budget.
 func eventPayloadBytes(ev serverapi.StreamEvent) int {
 	n := len(ev.Content) + len(ev.Args) + len(ev.Result) + len(ev.Name)
+	for _, img := range ev.Images {
+		n += len(img.Data) + len(img.Mime)
+	}
 	if ev.Decision != nil {
 		for _, a := range ev.Decision.Answers {
 			n += len(a.Question) + len(a.Text)
@@ -1802,7 +1805,7 @@ func (ls *liveSession) pumpTurn(ctx context.Context, cancel context.CancelCauseF
 	// message as it was typed, at the moment the turn starts. Auto-wake
 	// continuations have no text and echo nothing.
 	if p.text != "" {
-		ls.emit(serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: p.text, Pastes: resolvedPasteViews(pastes)})
+		ls.emit(serverapi.StreamEvent{Type: serverapi.EventUserMessage, TurnId: p.turnId, Content: p.text, Pastes: resolvedPasteViews(pastes), Images: imagePreviews(p.images)})
 	}
 	text, records := ls.agent.expandTurnPastes(p.value(ctx), pastes)
 	ch := ls.beginTurnStream(ctx, text, records, p.images)
@@ -1915,7 +1918,7 @@ func (ls *liveSession) handleTurnMessage(msg any, turnId string) bool {
 	switch m := msg.(type) {
 	case AgentStreamEvent:
 		ev := serverapi.StreamEvent{
-			Type: m.Type, Content: m.Content, Name: m.Name, Args: m.Args,
+			Type: m.Type, Content: m.Content, Name: m.Name, Args: m.Args, Images: m.Images,
 			Result: m.Result, IsError: m.IsError, Iters: m.Iters, Id: m.ID,
 			Background: m.Background, Color: m.Color, AgentType: m.AgentType,
 			Interim: m.Interim, StartLine: m.StartLine, TurnId: turnId,

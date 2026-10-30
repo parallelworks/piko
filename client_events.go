@@ -17,6 +17,8 @@ type wireEvent struct{ ev serverapi.StreamEvent }
 
 var _ tui.AgentEvent = wireEvent{}
 
+func (e wireEvent) GetImages() []serverapi.ImageContent { return e.ev.Images }
+
 func (e wireEvent) GetType() string                      { return e.ev.Type }
 func (e wireEvent) GetContent() string                   { return e.ev.Content }
 func (e wireEvent) GetName() string                      { return e.ev.Name }
@@ -421,7 +423,7 @@ func (p *eventPump) echoForeignMessage(ev serverapi.StreamEvent) {
 	p.mu.Unlock()
 	// Message before TurnStartedMsg, so the user block lands above the
 	// activity it started.
-	r.sendUI(tui.ForeignMessageMsg{Session: tui.RootSessionID, Text: ev.Content})
+	r.sendUI(tui.ForeignMessageMsg{Session: tui.RootSessionID, Text: ev.Content, Images: ev.Images})
 	r.sendUI(r.watchedTurnStarted(ev.TurnId, turn.ch))
 }
 

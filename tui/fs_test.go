@@ -7648,10 +7648,12 @@ func TestReadNextAgentEventSkipsEventsItDoesNotRender(t *testing.T) {
 }
 
 type testStreamEvent struct {
+	images  []serverapi.ImageContent
 	typ     string
 	content string
 }
 
+func (e testStreamEvent) GetImages() []serverapi.ImageContent  { return e.images }
 func (e testStreamEvent) GetType() string                      { return e.typ }
 func (e testStreamEvent) GetContent() string                   { return e.content }
 func (e testStreamEvent) GetName() string                      { return "" }
