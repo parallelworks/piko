@@ -137,6 +137,7 @@ func TestClaudeAccountSwitchWaitsForTurnAndSurvivesResume(t *testing.T) {
 func TestNativeLaunchPreferencesStaySeparateFromClaude(t *testing.T) {
 	installClaudeTestBinary(t)
 	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
 	if err := SaveLastModel("o:p/native"); err != nil {
 		t.Fatal(err)
 	}
@@ -337,6 +338,7 @@ func TestNativeStartupOpensPickerWhenOnlyAClaudeDefaultExists(t *testing.T) {
 func TestClaudeStartedSessionCanUsePlatformToolsAndAllocation(t *testing.T) {
 	installClaudeTestBinary(t)
 	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default"}, false, false)
 	if err != nil {
 		t.Fatal(err)

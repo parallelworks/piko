@@ -15,6 +15,7 @@ func TestResumeSessionBackendFlag(t *testing.T) {
 			for _, saved := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/saved=%v", model, requested, saved), func(t *testing.T) {
 					rig := newClientTestRig(t)
+					installClaudeTestBinary(t)
 					ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: model}, false, false)
 					if err != nil {
 						t.Fatal(err)
@@ -52,6 +53,7 @@ func TestResumeSessionBackendFlag(t *testing.T) {
 func TestResumePickerBackendFlag(t *testing.T) {
 	installClaudeTestBinary(t)
 	rig := newClientTestRig(t)
+	installClaudeTestBinary(t)
 	claude, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/opus"}, false, false)
 	if err != nil {
 		t.Fatal(err)
