@@ -191,7 +191,6 @@ func TestClaudePlanWorkflow(t *testing.T) {
 	for _, approved := range []bool{false, true} {
 		t.Run(map[bool]string{false: "feedback", true: "approve"}[approved], func(t *testing.T) {
 			rig := newClientTestRig(t)
-			installClaudeTestBinary(t)
 			ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "plan"}, false, false)
 			if err != nil {
 				t.Fatal(err)

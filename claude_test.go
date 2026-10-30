@@ -136,7 +136,6 @@ func TestClaudeQuestionSendsWhatWasAnswered(t *testing.T) {
 func TestClaudeCapabilityGuards(t *testing.T) {
 	installClaudeTestBinary(t)
 	rig := newClientTestRig(t)
-	installClaudeTestBinary(t)
 	ls, err := rig.server.createSession(NewSessionId(), serverapi.CreateSessionRequest{Workspace: rig.ws, Model: "claude-code/default", PermissionMode: "accept-edits"}, false, false)
 	if err != nil {
 		t.Fatal(err)
