@@ -517,6 +517,10 @@ func (r *ClientRunner) EffectiveEffort() (string, bool) {
 
 func (r *ClientRunner) Allocation() string { return r.snapshotState().Allocation }
 
+func (r *ClientRunner) EffectiveAllocation() string {
+	return r.snapshotState().EffectiveAllocation
+}
+
 func (r *ClientRunner) SetAllocation(allocation string) {
 	r.patch(serverapi.SessionSettingsPatch{Allocation: &allocation})
 }

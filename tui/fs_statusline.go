@@ -132,7 +132,7 @@ func (m FSModel) statusLine() string {
 	if usage != "0 tokens" {
 		rightParts = append(rightParts, usage)
 	}
-	if allocation := m.agent.Allocation(); allocation != "" {
+	if allocation := m.agent.EffectiveAllocation(); allocation != "" {
 		rightParts = append(rightParts, "alloc: "+allocation)
 	}
 	switch {

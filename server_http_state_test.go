@@ -132,7 +132,7 @@ func TestSlashCommandSettingsWaitForTheRunningTurnToEnd(t *testing.T) {
 	startTestTurn(ls)
 
 	for _, c := range []struct{ name, args string }{
-		{"model", "o:p/next"},
+		{"model", "org:p/next"},
 		{"effort", "high"},
 		{"allocation", "research"},
 	} {
@@ -149,7 +149,7 @@ func TestSlashCommandSettingsWaitForTheRunningTurnToEnd(t *testing.T) {
 	}
 
 	ls.finishTurn()
-	want := turnSettings{model: "o:p/next", effort: "high", allocation: "research"}
+	want := turnSettings{model: "org:p/next", effort: "high", allocation: "research"}
 	if got := turnSettingsOf(ls); got != want {
 		t.Fatalf("after the turn = %+v, want %+v", got, want)
 	}
@@ -212,7 +212,7 @@ func TestSlashCommandSettingsWaitForTheAgentsOwnTurn(t *testing.T) {
 	}
 
 	for _, c := range []struct{ name, args string }{
-		{"model", "o:p/next"},
+		{"model", "org:p/next"},
 		{"effort", "high"},
 		{"allocation", "research"},
 	} {
@@ -229,7 +229,7 @@ func TestSlashCommandSettingsWaitForTheAgentsOwnTurn(t *testing.T) {
 	}
 
 	release()
-	want := turnSettings{model: "o:p/next", effort: "high", allocation: "research"}
+	want := turnSettings{model: "org:p/next", effort: "high", allocation: "research"}
 	if got := turnSettingsOf(ls); got != want {
 		t.Fatalf("after the slot freed = %+v, want %+v", got, want)
 	}

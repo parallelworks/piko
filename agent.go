@@ -24,6 +24,7 @@ import (
 
 	"github.com/parallelworks/core/cmd/cli/internal/clipimage"
 
+	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/inference"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/mcpclient"
@@ -302,6 +303,7 @@ type Agent struct {
 	contextRefreshModel string
 	contextRefreshTried bool
 	providerUsageModels map[string]providerUsageTarget
+	modelAllocations    map[string]string
 	modelMetadataMu     sync.RWMutex
 
 	hookAgentState // lifecycle hook engine + per-turn hook state (hooks_wiring.go)
@@ -1320,6 +1322,7 @@ func (a *Agent) finishReauthentication(ctx context.Context, subject string, err 
 		ag.contextRefreshModel = ""
 		ag.contextRefreshTried = false
 		ag.providerUsageModels = nil
+		ag.modelAllocations = nil
 		ag.modelMetadataMu.Unlock()
 		ag.usage.SetContextLimit(defaultContextWindow, true)
 	}
@@ -3091,6 +3094,16 @@ func (a *Agent) Allocation() string {
 	return a.allocation
 }
 
+func (a *Agent) EffectiveAllocation() string {
+	model := a.Model()
+	if chats.IsOrgModel(model) {
+		return a.Allocation()
+	}
+	a.modelMetadataMu.RLock()
+	defer a.modelMetadataMu.RUnlock()
+	return a.modelAllocations[model]
+}
+
 // SetAllocation updates the allocation for subsequent turns.
 func (a *Agent) SetAllocation(allocation string) {
 	a.modelMu.Lock()
@@ -3847,7 +3860,11 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	contextWindows := make(map[string]int64)
 	visionSupport := make(map[string]bool)
 	providerUsageModels := make(map[string]providerUsageTarget)
+	modelAllocations := make(map[string]string)
 	for _, m := range models {
+		if m.Allocation != nil && *m.Allocation != "" {
+			modelAllocations[m.ID] = *m.Allocation
+		}
 		if m.ContextWindow != nil && *m.ContextWindow > 0 {
 			contextWindows[m.ID] = *m.ContextWindow
 		}
@@ -3906,6 +3923,7 @@ func (a *Agent) SetModelCatalog(models []parallelworks.ModelEntry) {
 	}
 	a.apiContextWindow = window
 	a.providerUsageModels = providerUsageModels
+	a.modelAllocations = modelAllocations
 	a.modelMetadataLoaded = true
 	mode := toolCallingModes[model]
 	if model != a.contextRefreshModel {

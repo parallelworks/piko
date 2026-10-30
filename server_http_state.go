@@ -176,7 +176,11 @@ func (s *appServer) registerStateRoutes(api huma.API) {
 		if err := ls.applySettings(ctx, input.Body, remote); err != nil {
 			return nil, mapSessionErr(err)
 		}
-		return &stateOutput{Body: ls.maybeEmitState()}, nil
+		state := ls.maybeEmitState()
+		if input.Body.Model != nil {
+			ls.loadModelMetadata()
+		}
+		return &stateOutput{Body: state}, nil
 	})
 
 	huma.Get(api, "/v1/sessions/{id}/palette", func(ctx context.Context, input *sessionIdPath) (*paletteOutput, error) {

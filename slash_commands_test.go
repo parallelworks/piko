@@ -349,6 +349,35 @@ func TestUsageSaysWhenTheProviderReportsNone(t *testing.T) {
 	}
 }
 
+func TestEffectiveAllocationFollowsModel(t *testing.T) {
+	const bedrock = "grace:testbedrock/us.openai.gpt-6-astra"
+	agent := NewAgent(AgentConfig{Model: bedrock, Allocation: "team-alloc"})
+	agent.SetModelCatalog([]parallelworks.ModelEntry{
+		{ID: bedrock, ProviderOwner: new("grace"), ProviderName: new("testbedrock"), Allocation: new("provider-alloc")},
+		{ID: "org:openai/gpt-5"},
+	})
+
+	if got := agent.EffectiveAllocation(); got != "provider-alloc" {
+		t.Fatalf("user-owned model allocation = %q, want the provider's provider-alloc", got)
+	}
+	if got := agent.Allocation(); got != "team-alloc" {
+		t.Fatalf("the saved org allocation must survive, got %q", got)
+	}
+	if _, err := handleAllocation(t.Context(), agent, "other"); err == nil {
+		t.Fatal("picking an allocation for a user-owned model should be refused")
+	}
+
+	agent.SetModel("org:openai/gpt-5")
+	if got := agent.EffectiveAllocation(); got != "team-alloc" {
+		t.Fatalf("org model allocation = %q, want the saved team-alloc", got)
+	}
+
+	agent.SetModel("session:grace:box/llama")
+	if got := agent.EffectiveAllocation(); got != "" {
+		t.Fatalf("session model allocation = %q, want none", got)
+	}
+}
+
 func TestGoldenProviderUsage(t *testing.T) {
 	reset := time.Date(2026, time.July, 19, 12, 30, 0, 0, time.FixedZone("CDT", -5*60*60))
 	out := formatProviderUsage(&parallelworks.AiProviderUsage{

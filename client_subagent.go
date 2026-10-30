@@ -95,6 +95,7 @@ func (c *childRunner) SetEffort(effort string)            { c.root.SetEffort(eff
 func (c *childRunner) SupportedEfforts() []string         { return c.root.SupportedEfforts() }
 func (c *childRunner) EffectiveEffort() (string, bool)    { return c.root.EffectiveEffort() }
 func (c *childRunner) Allocation() string                 { return c.root.Allocation() }
+func (c *childRunner) EffectiveAllocation() string        { return c.root.EffectiveAllocation() }
 func (c *childRunner) SetAllocation(allocation string)    { c.root.SetAllocation(allocation) }
 func (c *childRunner) UsageStatusLine() string            { return c.root.UsageStatusLine() }
 func (c *childRunner) UsageTokens() (int64, int64)        { return c.root.UsageTokens() }

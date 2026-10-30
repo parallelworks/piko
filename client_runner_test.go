@@ -80,7 +80,10 @@ func (rig *clientTestRig) newSession(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig.server.get(detail.Id).agent.modelMetadataLoaded = true
+	agent := rig.server.get(detail.Id).agent
+	agent.modelMetadataMu.Lock()
+	agent.modelMetadataLoaded = true
+	agent.modelMetadataMu.Unlock()
 	return detail.Id
 }
 
@@ -209,9 +212,11 @@ func TestBackgroundResultWakesEveryWindowAfterTheTurn(t *testing.T) {
 	release := sync.OnceFunc(func() { close(held) })
 	var requests atomic.Int32
 	modelSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// A session loads its model's context window when it goes live, so the
-		// turn is no longer the first request this stub sees: hold the first
-		// completion rather than the metadata fetch ahead of it.
+		// The session's background model-catalog and context-window loads must not count as the turn's request.
+		if r.URL.Path == "/api/openai/v1/models" {
+			http.NotFound(w, r)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/chat/completions") && requests.Add(1) == 1 {
 			close(inFlight)
 			select {

@@ -21,4 +21,4 @@ I'll guard the parse and return the error.
     staging
 
   type to filter · ↑/↓ move · enter select · esc close
-  me:test/model
+  org:test/model

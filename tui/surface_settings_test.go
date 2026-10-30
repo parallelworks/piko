@@ -213,7 +213,7 @@ func TestSettingsLaunchersPushTheirPickers(t *testing.T) {
 		}
 	}
 
-	s := loadedSettings(t, &stubSettings{}, 80, 24)
+	s := loadedSettings(t, &stubSettings{model: "org:test/model"}, 80, 24)
 	s.catalog.models = []parallelworks.ModelEntry{{ID: "me:cheap/model"}}
 	cursorOn(t, s, rowLaunchModel)
 	res, cmd := s.update(tea.KeyPressMsg{Code: tea.KeyEnter})

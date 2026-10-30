@@ -295,6 +295,7 @@ func (s *stubAgent) EffectiveEffort() (string, bool) {
 	return s.effort, true
 }
 func (s *stubAgent) Allocation() string              { return "" }
+func (s *stubAgent) EffectiveAllocation() string     { return "" }
 func (s *stubAgent) SetAllocation(string)            {}
 func (s *stubAgent) UsageStatusLine() string         { return "0 tokens" }
 func (s *stubAgent) UsageTokens() (int64, int64)     { return s.inTok, s.outTok }
@@ -578,6 +579,7 @@ func (s *stubModels) SaveModelPreference(model string)           { s.savedModel 
 func (s *stubModels) SetSubagentModel(model string)              { s.subagentModel = model }
 func (s *stubModels) ToolsEffectivelyDisabled() bool             { return s.noTools }
 func (s *stubModels) Allocation() string                         { return s.allocation }
+func (s *stubModels) EffectiveAllocation() string                { return s.allocation }
 func (s *stubModels) SetAllocation(allocation string)            { s.allocation = allocation }
 func (s *stubModels) SaveAllocationPreference(allocation string) { s.savedAllocation = allocation }
 func (s *stubModels) Effort() string                             { return s.effort }

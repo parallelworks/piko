@@ -7037,7 +7037,7 @@ func TestFSPickerClosingReturnsToTheSettingsList(t *testing.T) {
 }
 
 func TestFSAllocationEscFromSettingsKeepsTheComposerBlurred(t *testing.T) {
-	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits"}}), 80, 24)
+	m := sizedFS(t, NewFullscreenModel(Config{Ctx: t.Context(), Agent: &stubAgent{mode: "accept-edits", model: "org:test/model"}}), 80, 24)
 	m = fsType(t, submitFS(t, m, "/settings"), "allocation")
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	m = fsKey(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})

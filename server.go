@@ -1075,6 +1075,13 @@ func (s *appServer) createSession(id string, req serverapi.CreateSessionRequest,
 	return ls, nil
 }
 
+func (ls *liveSession) loadModelMetadata() {
+	go func() {
+		ls.agent.ensureModelMetadata(ls.ctx)
+		ls.maybeEmitState()
+	}()
+}
+
 // checkSessionId rejects anything that is not a concrete stored session id;
 // "latest" resolves against the caller's store, which the daemon does not share.
 func checkSessionId(id string) error {
@@ -2022,6 +2029,7 @@ func (ls *liveSession) stateSnapshot() serverapi.SessionState {
 		Model:                agent.Model(),
 		Effort:               agent.Effort(),
 		Allocation:           agent.Allocation(),
+		EffectiveAllocation:  agent.EffectiveAllocation(),
 		PermissionMode:       agent.PermissionModeString(),
 		RemoteControl:        agent.RemoteControl(),
 		RemotePolicy:         ls.server.remotePolicySnapshot(),

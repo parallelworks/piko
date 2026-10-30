@@ -230,7 +230,9 @@ func TestBackendSwitchKeepsConversationAndWaitsForTurn(t *testing.T) {
 	if runner.SessionId() != id || ls.agent.Model() != "o:p/native" || headerCopy(ls.agent).ClaudeSessionID != "" {
 		t.Fatal("switch back lost the session or kept stale native history")
 	}
+	ls.agent.modelMetadataMu.Lock()
 	ls.agent.modelMetadataLoaded = true
+	ls.agent.modelMetadataMu.Unlock()
 	if _, err := ls.agent.RunTurn(t.Context(), "new platform turn"); err != nil {
 		t.Fatal(err)
 	}

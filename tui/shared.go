@@ -226,6 +226,7 @@ type ModelService interface {
 	// ToolsEffectivelyDisabled is true under the launch flag or after the model rejected tools at runtime.
 	ToolsEffectivelyDisabled() bool
 	Allocation() string
+	EffectiveAllocation() string
 	SetAllocation(allocation string)
 	SaveAllocationPreference(allocation string)
 	Effort() string

@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/parallelworks/core/cmd/cli/cmd/ai/chats"
 )
 
 type settingKind int
@@ -177,7 +178,7 @@ func (s *settingsListTab) items() []settingRow {
 		{kind: rowNumberSessionRetention, label: "Session retention", value: retentionValue(s.svc.SessionRetentionDays())},
 		{kind: rowNumberAutoCompactWindow, label: "Auto-compact window", value: autoCompactValue(s.svc.AutoCompactWindow())},
 		{kind: rowLaunchModel, label: "Model", value: s.svc.Model(), arrow: true},
-		{kind: rowLaunchAllocation, label: "Allocation", value: s.svc.Allocation(), arrow: true},
+		{kind: rowLaunchAllocation, label: "Allocation", value: s.svc.EffectiveAllocation(), arrow: chats.IsOrgModel(s.svc.Model())},
 		{kind: rowToggleRemoteNewSessions, label: "Remote control for new sessions", value: boolOnOff(remote.NewSessions)},
 		{kind: rowToggleRemoteStart, label: "Allow remote session start", value: boolOnOff(remote.RemoteStart)},
 		{kind: rowCycleRemoteCeiling, label: "Remote permission ceiling", value: remote.Ceiling},
@@ -216,6 +217,9 @@ func (s *settingsListTab) activate() (surfaceResult, tea.Cmd) {
 	case rowLaunchSubagentModel:
 		return s.pushModelPicker(subagentModel)
 	case rowLaunchAllocation:
+		if !chats.IsOrgModel(s.svc.Model()) {
+			return surfaceResult{}, nil
+		}
 		a := newAllocationPickerSurface(s.ctx, s.client, s.svc)
 		return surfaceResult{push: a}, a.refresh()
 	default:

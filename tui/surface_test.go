@@ -555,7 +555,10 @@ func TestFSOverlayCommandsOpenMidTurn(t *testing.T) {
 		"/mcp":         {surface: "*tui.mcpSurface"},
 		"/hooks":       {surface: "*tui.hooksSurface"},
 	} {
-		m := submitFS(t, workingFS(t, &stubAgent{mode: "accept-edits"}), cmd)
+		agent := &stubAgent{mode: "accept-edits"}
+		m := workingFS(t, agent)
+		agent.model = "org:test/model"
+		m = submitFS(t, m, cmd)
 		if got := fmt.Sprintf("%T", m.host.owner()); got != want.surface {
 			t.Errorf("%s mid-turn: owner = %s, want %s", cmd, got, want.surface)
 		}

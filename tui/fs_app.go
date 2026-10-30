@@ -2561,7 +2561,7 @@ func (m FSModel) openOverlay(name, args string) (tea.Model, tea.Cmd, bool) {
 	case name == "model" && args == "":
 		model, cmd := m.openModelPicker(sessionModel)
 		return model, cmd, true
-	case name == "allocation" && args == "":
+	case name == "allocation" && args == "" && chats.IsOrgModel(m.agent.Model()):
 		model, cmd := m.openAllocationPicker()
 		return model, cmd, true
 	case name == "mcp" && args == "":
