@@ -1155,6 +1155,15 @@ func (r *SkillRuntime) activatePending(rec SessionSkillActivation) (SessionSkill
 	return rec, true
 }
 
+// readmitPending stages an explicit invocation again after compaction for its retried request.
+func (r *SkillRuntime) readmitPending(rec SessionSkillActivation) (SessionSkillActivation, error) {
+	rec, admitted := r.activatePending(rec)
+	if !admitted {
+		return rec, errors.New("skill activation limit reached while retrying; clear the session or disable an active skill before invoking another")
+	}
+	return rec, nil
+}
+
 // expandPendingEnvelope rewrites the pending activation whose envelope reads
 // from so that it reads to instead, keeping its marker suffix.
 func (r *SkillRuntime) expandPendingEnvelope(from, to string) {
@@ -1204,15 +1213,15 @@ func (r *SkillRuntime) CommitActivation(marker string) string {
 
 // RollbackActivation restores the exact activation state from before a pending
 // explicit invocation when its request never reached the provider.
-func (r *SkillRuntime) RollbackActivation(marker string) {
+func (r *SkillRuntime) RollbackActivation(marker string) bool {
 	if r == nil || marker == "" {
-		return
+		return false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	pending, ok := r.pending[marker]
 	if !ok {
-		return
+		return false
 	}
 	delete(r.pending, marker)
 	if current, exists := r.active[pending.record.Name]; exists && current.marker == marker {
@@ -1222,6 +1231,7 @@ func (r *SkillRuntime) RollbackActivation(marker string) {
 			delete(r.active, pending.record.Name)
 		}
 	}
+	return true
 }
 
 // ActivePrompts returns the active skill prompts in activation order, oldest

@@ -62,7 +62,7 @@ func nativeClaudeAgent(t *testing.T, handler http.HandlerFunc, configure ...func
 	return a
 }
 
-func writeClaudeModelResponse(t *testing.T, w http.ResponseWriter, block map[string]any, reason string, sequence int32, wait func()) {
+func writeClaudeModelResponse(t *testing.T, w http.ResponseWriter, block map[string]any, reason string, sequence int32, wait func(), initialUsage ...map[string]int) {
 	t.Helper()
 	w.Header().Set("Content-Type", "text/event-stream")
 	send := func(name string, data any) {
@@ -73,7 +73,11 @@ func writeClaudeModelResponse(t *testing.T, w http.ResponseWriter, block map[str
 		}
 		_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, encoded)
 	}
-	send("message_start", map[string]any{"type": "message_start", "message": map[string]any{"id": fmt.Sprintf("msg_%d", sequence), "type": "message", "role": "assistant", "model": "claude-haiku-4-5-20251001", "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": map[string]int{"input_tokens": 10, "output_tokens": 0}}})
+	usage := map[string]int{"input_tokens": 10, "output_tokens": 0}
+	if len(initialUsage) > 0 {
+		usage = initialUsage[0]
+	}
+	send("message_start", map[string]any{"type": "message_start", "message": map[string]any{"id": fmt.Sprintf("msg_%d", sequence), "type": "message", "role": "assistant", "model": "claude-haiku-4-5-20251001", "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": usage}})
 	start := map[string]any{"type": block["type"]}
 	var delta map[string]any
 	if reason == "tool_use" {

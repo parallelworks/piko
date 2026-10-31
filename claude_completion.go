@@ -70,7 +70,7 @@ func claudeCompletion(ctx context.Context, settings completionSettings, effort s
 			if text.Len() == 0 && !event.IsError {
 				text.WriteString(event.Result)
 			}
-			if usage := claudeUsage(event); usage != nil {
+			if usage := claudeTokenUsage(event.Usage); usage.TotalTokens > 0 {
 				result.Usage = usage
 			}
 		}

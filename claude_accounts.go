@@ -23,6 +23,37 @@ func (a *Agent) ClaudeAccount() string {
 	return claudecode.AccountName(a.claudeAccount)
 }
 
+func (a *Agent) setClaudeAccount(name string) {
+	a.modelMu.Lock()
+	changed := claudecode.AccountName(a.claudeAccount) != claudecode.AccountName(name)
+	a.claudeAccount = name
+	a.modelMu.Unlock()
+	if !changed {
+		return
+	}
+	a.modelMetadataMu.Lock()
+	for model := range a.contextWindows {
+		if isClaudeModel(model) {
+			delete(a.contextWindows, model)
+		}
+	}
+	for model := range a.learnedWindows {
+		if isClaudeModel(model) {
+			delete(a.learnedWindows, model)
+		}
+	}
+	active := isClaudeModel(a.Model())
+	if active {
+		a.apiContextWindow = 0
+		a.modelMetadataLoaded = false
+	}
+	a.modelMetadataMu.Unlock()
+	if active {
+		a.usage.SetContextLimit(defaultContextWindow, true)
+		a.refreshLiveContextEstimate()
+	}
+}
+
 func (a *Agent) prepareClaudeAccount(ctx context.Context, name string) error {
 	if err := requireClaudeCode(ctx, a.currentClient()); err != nil {
 		return err

@@ -77,7 +77,7 @@ func claudeUnsupported(feature string) error {
 
 func claudeCommandSupported(name string) bool {
 	switch name {
-	case "claude-code", "help", "status", "recap", "diff", "version", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "compact", "goal", "resume", "rename", "rewind", "fork", "rc", "remote-control", "auth", "quit", "exit":
+	case "claude-code", "help", "status", "recap", "diff", "version", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "compact", "autocompact", "goal", "resume", "rename", "rewind", "fork", "rc", "remote-control", "auth", "quit", "exit":
 		return true
 	}
 	return false
@@ -316,6 +316,14 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	if prepared.continuation && delivered == 0 {
 		return "", nil
 	}
+	compaction := new(claudeCompaction)
+	pendingTokens := int64(0)
+	if !prepared.continuation {
+		pendingTokens = estimateMessagesTokens([]parallelworks.ChatMessage{prepared.message})
+	}
+	if _, err := compaction.beforeInput(ctx, a, &prepared, pendingTokens, false, emit); err != nil {
+		return "", err
+	}
 	var userMessage *parallelworks.ChatMessage
 	if !prepared.continuation {
 		if a.depth == 0 {
@@ -328,8 +336,34 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	var output strings.Builder
 	forceRebuild := false
 	for {
-		text, again, err := a.runClaudeExchange(ctx, userMessage, emit, forceRebuild)
+		text, again, err := a.runClaudeExchange(ctx, userMessage, emit, forceRebuild, compaction)
 		output.WriteString(text)
+		if err != nil && ctx.Err() == nil && isContextLengthError(err) && !compaction.overflowRetried {
+			compaction.overflowRetried = true
+			rejected := a.snapshotMessages()
+			if a.promptDropped && userMessage != nil {
+				rejected = append(rejected, *userMessage)
+			}
+			a.noteContextOverflow(a.Model(), estimateMessagesTokens(rejected))
+			var compacted bool
+			if a.promptDropped {
+				var compactErr error
+				compacted, compactErr = compaction.beforeInput(ctx, a, &prepared, 0, true, emit)
+				if compactErr != nil {
+					return output.String(), compactErr
+				}
+			} else {
+				_, compacted = compaction.maybe(ctx, a, 0, true, emit)
+			}
+			if compacted {
+				if !a.promptDropped {
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW reduced the conversation context after a context limit error. Continue the existing task using the summary and completed results above.")})
+					userMessage = nil
+				}
+				forceRebuild = true
+				continue
+			}
+		}
 		if err != nil || !again {
 			if err != nil && ctx.Err() == nil {
 				a.fireStopFailure(err)
@@ -343,7 +377,7 @@ func (a *Agent) runClaudeTurn(ctx context.Context, prompt string, pastes []paste
 	}
 }
 
-func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelworks.ChatMessage, emit turnEmitter, forceRebuild bool) (string, bool, error) {
+func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelworks.ChatMessage, emit turnEmitter, forceRebuild bool, compaction *claudeCompaction) (string, bool, error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return "", false, err
@@ -536,7 +570,8 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		wireNames[claudecode.ToolName(tool.Name)] = tool.Name
 	}
 	catalogDigest := claudeCatalogDigest(cfg.MCPTools)
-	accountCfg, accountErr := claudecode.AccountConfig(a.ClaudeAccount(), false)
+	requestAccount := a.ClaudeAccount()
+	accountCfg, accountErr := claudecode.AccountConfig(requestAccount, false)
 	if accountErr != nil {
 		return "", false, accountErr
 	}
@@ -672,12 +707,17 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 			}
 			boundarySeq = assistantSeq
 			mu.Unlock()
-			reason, stop, _ = a.finishToolBatch(boundaryCtx, calls, completed, emit)
-			if a.claudeCatalogChanged(catalogDigest) {
+			var pending int64
+			reason, stop, pending = a.finishToolBatch(boundaryCtx, calls, completed, emit)
+			if current := a.snapshotMessages(); len(current) > before {
+				pending += estimateMessagesTokens(current[before:])
+			}
+			replaced, _ := compaction.maybe(boundaryCtx, a, pending, false, emit)
+			if a.claudeCatalogChanged(catalogDigest) || replaced {
 				again = !stop
 				contextChanged = true
 				if !stop {
-					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("The available tools changed. Continue the existing task using the current tool catalog and the completed tool results above.")})
+					a.appendMessage(parallelworks.ChatMessage{Role: "user", Content: systemReminder("PW updated the conversation context or available tools. Continue the existing task using the current tool catalog, conversation summary and completed results above.")})
 				}
 			}
 			defer func() { batches[key] = claudecode.Decision{Stop: stop || again} }()
@@ -687,17 +727,23 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 				a.deliverBetweenRequests(notes, emit)
 			}
 			a.continueAfterStopHook(boundaryCtx, emit, request.LastAssistantMessage)
+			again = a.MessageCount() > before
+			if replaced, _ := compaction.maybe(boundaryCtx, a, 0, false, emit); replaced {
+				contextChanged = true
+			}
 			mu.Lock()
 			boundarySeq = assistantSeq
 			mu.Unlock()
 		}
 		after := a.snapshotMessages()
 		if len(after) > before {
-			mu.Lock()
-			mirrored = append(mirrored, after[before:]...)
-			mu.Unlock()
 			again = !stop
 			contextChanged = true
+		}
+		if contextChanged {
+			mu.Lock()
+			mirrored = after
+			mu.Unlock()
 		}
 		if reason != "" {
 			emit.notice("\n*" + reason + "*\n")
@@ -713,14 +759,14 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	}
 	parkReply()
 	requestModel := a.Model()
+	exchangeUsage := claudeExchangeUsage{account: requestAccount}
 	err = claudecode.Run(runCtx, cfg, input, func(event claudecode.Event) error {
 		if emit.onProgress != nil {
 			emit.onProgress()
 		}
-		if event.Type == "result" && event.ParentToolUseID == nil {
-			if usage := claudeUsage(event); usage != nil {
-				a.usageRecorder(ctx, "conversation").record(requestModel, StreamResult{Usage: usage}, nil, nil)
-			}
+		exchangeUsage.observe(a, event)
+		if event.Type == "system" && event.Subtype == "compact_boundary" {
+			return errors.New("Claude Code compacted outside PW's conversation. PW preserved its history and stopped the runtime; check Claude Code's managed compaction settings before continuing")
 		}
 		// Keep reading a cut or stopped run, so its final result still reports the usage it spent.
 		select {
@@ -885,6 +931,7 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 		}
 		return nil
 	})
+	exchangeUsage.finish(ctx, a, requestModel, cfg)
 	unparkReply()
 	sentNow := errors.Is(context.Cause(runCtx), errSentNow) && ctx.Err() == nil
 	if err != nil && pendingText.Len() > 0 && !sentNow && kept {
@@ -941,14 +988,6 @@ func (a *Agent) saveClaudeHeader() error {
 		return nil
 	}
 	return a.saveHeader()
-}
-
-func claudeUsage(event claudecode.Event) *parallelworks.Usage {
-	input := event.Usage.Input + event.Usage.CacheRead + event.Usage.CacheCreate
-	if input+event.Usage.Output == 0 {
-		return nil
-	}
-	return &parallelworks.Usage{PromptTokens: input, CompletionTokens: event.Usage.Output, TotalTokens: input + event.Usage.Output}
 }
 
 func claudeResultText(content json.RawMessage) string {

@@ -23,13 +23,15 @@ type SessionUsage struct {
 }
 
 type usageRecorder struct {
-	tracker    *UsageTracker
-	sessionID  string
-	generation uint64
-	purpose    string
-	ctx        context.Context
-	ancestors  []string
-	parent     *usageRecorder
+	tracker      *UsageTracker
+	sessionID    string
+	generation   uint64
+	purpose      string
+	ctx          context.Context
+	ancestors    []string
+	parent       *usageRecorder
+	preserveLive bool
+	estimated    bool
 }
 
 func (a *Agent) usageRecorder(ctx context.Context, purpose string) usageRecorder {
@@ -55,7 +57,7 @@ func (a *Agent) usageRecorder(ctx context.Context, purpose string) usageRecorder
 
 func (r usageRecorder) record(model string, result StreamResult, messages []parallelworks.ChatMessage, tools []parallelworks.Tool) {
 	usage := result.Usage
-	estimated := usage == nil
+	estimated := usage == nil || r.estimated
 	if usage == nil {
 		if result.Err != nil && !streamResultHasOutput(result) && result.Reasoning == "" {
 			return
@@ -72,7 +74,9 @@ func (r usageRecorder) record(model string, result StreamResult, messages []para
 		usage = &parallelworks.Usage{PromptTokens: input, CompletionTokens: output, TotalTokens: input + output}
 	}
 	if r.parent != nil {
-		r.parent.record(model, result, messages, tools)
+		parent := *r.parent
+		parent.estimated = parent.estimated || r.estimated
+		parent.record(model, result, messages, tools)
 	}
 	u := r.tracker
 	u.mu.Lock()
@@ -99,7 +103,7 @@ func (r usageRecorder) record(model string, result StreamResult, messages []para
 		u.mu.Unlock()
 		return
 	}
-	u.addRecord(record, true, r.purpose == "conversation")
+	u.addRecord(record, true, r.purpose == "conversation" && !r.preserveLive)
 	rollup := u.rollup
 	u.mu.Unlock()
 	rollup.rollupRecord(record)

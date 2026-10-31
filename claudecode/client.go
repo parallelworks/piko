@@ -117,25 +117,62 @@ type Event struct {
 	Error           json.RawMessage `json:"error"`
 	Errors          []string        `json:"errors"`
 	Message         struct {
-		Content []Block `json:"content"`
+		Content []Block     `json:"content"`
+		ID      string      `json:"id"`
+		Model   string      `json:"model"`
+		Usage   *TokenUsage `json:"usage"`
 	} `json:"message"`
 	Event struct {
 		Type         string `json:"type"`
 		Index        int    `json:"index"`
 		ContentBlock Block  `json:"content_block"`
-		Delta        struct {
+		Message      struct {
+			ID    string      `json:"id"`
+			Model string      `json:"model"`
+			Usage *TokenUsage `json:"usage"`
+		} `json:"message"`
+		Usage *TokenUsageUpdate `json:"usage"`
+		Delta struct {
 			Type        string `json:"type"`
 			Text        string `json:"text"`
 			Thinking    string `json:"thinking"`
 			PartialJSON string `json:"partial_json"`
 		} `json:"delta"`
 	} `json:"event"`
-	Usage struct {
-		Input       int64 `json:"input_tokens"`
-		Output      int64 `json:"output_tokens"`
-		CacheRead   int64 `json:"cache_read_input_tokens"`
-		CacheCreate int64 `json:"cache_creation_input_tokens"`
-	} `json:"usage"`
+	Usage      TokenUsage `json:"usage"`
+	ModelUsage map[string]struct {
+		ContextWindow int64 `json:"contextWindow"`
+	} `json:"modelUsage"`
+}
+
+type TokenUsage struct {
+	Input       int64 `json:"input_tokens"`
+	Output      int64 `json:"output_tokens"`
+	CacheRead   int64 `json:"cache_read_input_tokens"`
+	CacheCreate int64 `json:"cache_creation_input_tokens"`
+}
+
+type TokenUsageUpdate struct {
+	Input       *int64 `json:"input_tokens"`
+	Output      *int64 `json:"output_tokens"`
+	CacheRead   *int64 `json:"cache_read_input_tokens"`
+	CacheCreate *int64 `json:"cache_creation_input_tokens"`
+}
+
+func (u *TokenUsageUpdate) Apply(previous TokenUsage) TokenUsage {
+	if u.Input != nil {
+		previous.Input = *u.Input
+	}
+	if u.Output != nil {
+		previous.Output = *u.Output
+	}
+	if u.CacheRead != nil {
+		previous.CacheRead = *u.CacheRead
+	}
+	if u.CacheCreate != nil {
+		previous.CacheCreate = *u.CacheCreate
+	}
+	return previous
 }
 
 // APIFailure reports an assistant frame Claude Code wrote for a failed request rather than model output.
@@ -294,6 +331,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	settingsPath := filepath.Join(dir, "settings.json")
 	hook := map[string]any{"type": "command", "command": cfg.HookCommand, "timeout": 86400}
 	settings := map[string]any{
+		"env":                       map[string]string{"DISABLE_COMPACT": "1"},
 		"disableAllHooks":           false,
 		"disableClaudeAiConnectors": true,
 		"autoMemoryEnabled":         false,

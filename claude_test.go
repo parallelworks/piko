@@ -343,6 +343,20 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 	}
 
 	fmt.Printf("{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":%q}\n", id)
+	if events := os.Getenv("PW_CLAUDE_STREAM_EVENTS"); events != "" && claimClaudeFixture(os.Getenv("PW_CLAUDE_STREAM_ONCE")) {
+		var frames []json.RawMessage
+		if json.Unmarshal([]byte(events), &frames) != nil {
+			os.Exit(21)
+		}
+		for _, frame := range frames {
+			fmt.Println(string(frame))
+		}
+	}
+	if message := os.Getenv("PW_CLAUDE_CONTEXT_ERROR"); message != "" && claimClaudeFixture(os.Getenv("PW_CLAUDE_CONTEXT_ONCE")) {
+		fmt.Printf("{\"type\":\"assistant\",\"error\":\"invalid_request\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", message)
+		fmt.Printf("{\"type\":\"result\",\"is_error\":true,\"errors\":[%q]}\n", message)
+		os.Exit(1)
+	}
 	if os.Getenv("PW_CLAUDE_INPUT_PARTIAL") == "1" && claimClaudeFixture(os.Getenv("PW_CLAUDE_PARTIAL_ONCE")) {
 		ctx, stop := signal.NotifyContext(t.Context(), os.Interrupt)
 		defer stop()

@@ -101,6 +101,9 @@ func TestClaudeSubprocess(t *testing.T) {
 		if flag("--tools") != "" || flag("--mcp-config") != `{"mcpServers":{}}` || flag("--resume") != "" || flag("--session-id") != "" || !strings.Contains(flag("--settings"), `"disableAllHooks":true`) {
 			os.Exit(16)
 		}
+		if !strings.Contains(flag("--settings"), `"DISABLE_COMPACT":"1"`) {
+			os.Exit(21)
+		}
 		prompt, err := io.ReadAll(os.Stdin)
 		if err != nil || string(prompt) != "helper prompt" {
 			os.Exit(17)
@@ -113,6 +116,12 @@ func TestClaudeSubprocess(t *testing.T) {
 			if err != nil || string(data) != "helper instructions" {
 				os.Exit(19)
 			}
+		}
+	}
+	if !completion {
+		data, err := os.ReadFile(flag("--settings"))
+		if err != nil || !strings.Contains(string(data), `"DISABLE_COMPACT":"1"`) {
+			os.Exit(22)
 		}
 	}
 	if scenario == "resume" && flag("--resume") == "" {

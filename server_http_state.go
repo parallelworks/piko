@@ -310,7 +310,7 @@ func (ls *liveSession) applySettings(ctx context.Context, p serverapi.SessionSet
 		if err := requireClaudeCode(ctx, agent.currentClient()); err != nil {
 			return err
 		}
-		if p.SubagentModel != nil || p.SubagentsDisabled != nil || p.SubagentConcurrency != nil || p.SubagentDepth != nil || p.AutoCompactWindow != nil {
+		if p.SubagentModel != nil || p.SubagentsDisabled != nil || p.SubagentConcurrency != nil || p.SubagentDepth != nil {
 			return claudeUnsupported("native agent configuration")
 		}
 		if p.Allocation != nil && *p.Allocation != "" {

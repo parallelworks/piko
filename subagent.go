@@ -1551,8 +1551,10 @@ func (a *Agent) reserveSubagentSlot() error {
 // shareModelMetadata seeds a child with the parent's already-fetched model
 // catalog and pricing so each spawn doesn't re-fetch them.
 func (a *Agent) shareModelMetadata(child *Agent) {
-	// An endpoint-only catalog cannot resolve a platform child's transport or context window.
-	if inference.IsModel(a.Model()) && !inference.IsModel(child.Model()) {
+	// Metadata for a local provider cannot resolve another provider's model.
+	parentModel, childModel := a.Model(), child.Model()
+	if inference.IsModel(parentModel) && !inference.IsModel(childModel) ||
+		isClaudeModel(parentModel) && !isClaudeModel(childModel) {
 		return
 	}
 	a.modelMetadataMu.RLock()

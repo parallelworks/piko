@@ -2098,10 +2098,9 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 				if compactErr == nil && compacted {
 					contextLimitRetried = true
 					if isSkillInvocation {
-						var admitted bool
-						activation, admitted = a.skillRuntime.activatePending(activation)
-						if !admitted {
-							return "", errors.New("skill activation limit reached while retrying; clear the session or disable an active skill before invoking another")
+						var readmitErr error
+						if activation, readmitErr = a.skillRuntime.readmitPending(activation); readmitErr != nil {
+							return "", readmitErr
 						}
 					}
 					stageUserMessage()
@@ -3098,9 +3097,7 @@ func (a *Agent) SetAllocation(allocation string) {
 // applyTurnSettings sets what every request of a turn reads.
 func (a *Agent) applyTurnSettings(p serverapi.SessionSettingsPatch) {
 	if p.ClaudeAccount != nil {
-		a.modelMu.Lock()
-		a.claudeAccount = *p.ClaudeAccount
-		a.modelMu.Unlock()
+		a.setClaudeAccount(*p.ClaudeAccount)
 		if p.PersistClaudeAccount {
 			a.persistGlobal(func() error { return settings.SaveCodeClaudeAccount(*p.ClaudeAccount) })
 		}
@@ -4891,9 +4888,7 @@ func (a *Agent) ResumeLoadedSession(ctx context.Context, session *Session, messa
 	// baseline is a snapshot of these counters.
 	a.usage.resetForSession(session.Id)
 	a.usage.restoreUsage(session, true)
-	a.modelMu.Lock()
-	a.claudeAccount = session.ClaudeAccount
-	a.modelMu.Unlock()
+	a.setClaudeAccount(session.ClaudeAccount)
 	if session.Model != "" {
 		a.SetModel(session.Model)
 	}

@@ -91,10 +91,14 @@ func (u *UsageTracker) ReduceLiveContext(tokens int64) {
 }
 
 func (u *UsageTracker) SetLiveContextEstimate(tokens int64) {
+	u.SetLiveContext(tokens, true)
+}
+
+func (u *UsageTracker) SetLiveContext(tokens int64, estimated bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.LastInputTokens = tokens
-	u.lastInputEstimated = true
+	u.lastInputEstimated = estimated
 }
 
 // PricingSnapshot returns a copy of the installed rates, for seeding a subagent's tracker.
