@@ -67,6 +67,11 @@ func newHookTestEnv(t *testing.T, mode permissions.Mode, hooksJSON string, respo
 	var mu sync.Mutex
 	requests := &[]string{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/code/settings" {
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"settings":{}}`)
+			return
+		}
 		body := make([]byte, r.ContentLength)
 		_, _ = r.Body.Read(body)
 		mu.Lock()

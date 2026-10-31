@@ -321,7 +321,7 @@ func runCLI(ctx context.Context, cfg Config, content any, emit func(Event) error
 	}
 	args := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--setting-sources", "", "--settings", settingsPath,
 		"--strict-mcp-config", "--mcp-config", mcpPath, "--permission-prompt-tool", "mcp__pw__approve", "--permission-mode", "default",
-		"--system-prompt-snapshot", "off"}
+		"--system-prompt-snapshot", "off", "--disable-slash-commands"}
 	tools := cfg.Tools
 	if tools == nil {
 		tools = []string{"Read", "Write", "Edit", "Glob", "Grep", "Bash", "AskUserQuestion"}

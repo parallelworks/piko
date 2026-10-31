@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/claudecode"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/permissions"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,6 +88,55 @@ func writeClaudeModelResponse(t *testing.T, w http.ResponseWriter, block map[str
 	send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
 	send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": reason, "stop_sequence": nil}, "usage": map[string]int{"output_tokens": 10}})
 	send("message_stop", map[string]any{"type": "message_stop"})
+}
+
+func TestNativeClaudeAgentPromptLifecycle(t *testing.T) {
+	feedback := "stop-context-marker " + strings.Repeat("retain the full hook context ", 600)
+	var requests atomic.Int32
+	a := nativeClaudeAgent(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/messages" {
+			_, _ = fmt.Fprint(w, `{"input_tokens":10}`)
+			return
+		}
+		var request struct {
+			System   json.RawMessage `json:"system"`
+			Messages json.RawMessage `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		n := requests.Add(1)
+		assert.Contains(t, string(request.System), "# Using Tools")
+		assert.Contains(t, string(request.System), "PW-system-suffix")
+		assert.Contains(t, string(request.System), "deploy safely")
+		assert.Contains(t, string(request.Messages), "Deploy preview")
+		assert.Contains(t, string(request.Messages), "prompt-context-marker")
+		if n > 1 {
+			assert.Contains(t, string(request.Messages), feedback)
+		}
+		writeClaudeModelResponse(t, w, map[string]any{"type": "text", "text": fmt.Sprintf("answer %d", n)}, "end_turn", n, nil)
+	})
+	a.systemPromptSuffix = "\nPW-system-suffix"
+	_, prompt := pendingTestSkill(t, a)
+	require.NoError(t, os.WriteFile(filepath.Join(a.workspace, "feedback.json"), []byte(`{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":`+strconv.Quote(feedback)+`}}`), 0600))
+	config, warnings := hooks.ParseConfig([]hooks.Layer{{Source: "test", UserLevel: true, Hooks: map[string][]json.RawMessage{
+		"UserPromptExpansion": {json.RawMessage(`{"hooks":[{"command":"echo '{\"hookSpecificOutput\":{\"hookEventName\":\"UserPromptExpansion\",\"additionalContext\":\"prompt-context-marker\"}}'"}]}`)},
+		"Stop":                {json.RawMessage(`{"hooks":[{"command":"if [ ! -f once ]; then touch once; cat feedback.json; fi"}]}`)},
+	}}})
+	require.Empty(t, warnings)
+	engine := hooks.NewEngine(t.Context(), config, hooks.Deps{Workspace: a.workspace, SessionID: a.SessionId()})
+	a.AttachHooks(engine)
+	t.Cleanup(func() { engine.Shutdown(0) })
+	_, err := a.RunTurn(t.Context(), prompt)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, requests.Load())
+	_, messages, activations, err := LoadSession(a.SessionId())
+	require.NoError(t, err)
+	require.Len(t, activations, 1)
+	require.True(t, messageHasSkillActivation(messages[0], activations[0]))
+	require.Len(t, messages, 4)
+	require.Equal(t, "answer 2", contentText(messages[3].Content))
 }
 
 func TestNativeClaudeAgentSteering(t *testing.T) {

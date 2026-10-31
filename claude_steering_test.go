@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/parallelworks/core/cmd/cli/cmd/code/hooks"
+	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
 	"github.com/parallelworks/core/internal/testwait"
 	"github.com/stretchr/testify/require"
 )
@@ -109,6 +110,49 @@ func TestClaudeSteeringAtToolBoundaries(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestClaudeSteeringWithSavedPastes(t *testing.T) {
+	a, _ := claudeCompletionAgent(t)
+	slow := slowTool{started: make(chan struct{}), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(slow.release) })
+	defer release()
+	a.currentTools().register(slow)
+	t.Setenv("PW_CLAUDE_SHARED_CALLS", `[{"name":"Slow","input":{}}]`)
+	t.Setenv("PW_CLAUDE_SHARED_ONCE", filepath.Join(t.TempDir(), "once"))
+	logPath := filepath.Join(t.TempDir(), "exchanges.jsonl")
+	t.Setenv("PW_CLAUDE_EXCHANGE_LOG", logPath)
+	saved, err := a.SaveTextAttachment("first pasted instruction\nsecond pasted instruction\n")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	events := a.RunTurnStreaming(ctx, "begin the work")
+	select {
+	case <-slow.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the PW tool did not start")
+	}
+	typed := "also " + saved.Placeholder
+	id, delivered, err := a.steerWithPastes(typed, []serverapi.PasteRef{{Placeholder: saved.Placeholder, Id: saved.Id, Session: saved.Session}}, false)
+	require.NoError(t, err)
+	require.True(t, delivered)
+	release()
+	var notes []AgentStreamEvent
+	for event := range events {
+		if event, ok := event.(AgentStreamEvent); ok {
+			require.NotEqual(t, "error", event.Type, event.Content)
+			if event.Type == "user_note" {
+				notes = append(notes, event)
+			}
+		}
+	}
+	require.Len(t, notes, 1)
+	require.Equal(t, id, notes[0].NoteID)
+	require.Equal(t, typed, notes[0].Content)
+	require.Len(t, notes[0].Pastes, 1)
+	exchanges := readClaudeExchangeLog(t, logPath)
+	require.Len(t, exchanges, 2)
+	require.Contains(t, string(exchanges[1].Input), "second pasted instruction")
 }
 
 func TestClaudeSendNowDuringAReplyPreservesDirection(t *testing.T) {

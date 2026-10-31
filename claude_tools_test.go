@@ -280,8 +280,10 @@ func TestClaudeBackgroundResultContinuesWithoutAnotherUserPrompt(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, backgroundMessages)
+	before := a.snapshotMessages()
 	_, err = a.RunTurn(t.Context(), "")
-	require.ErrorContains(t, err, "no pending work")
+	require.NoError(t, err)
+	require.Equal(t, before, a.snapshotMessages())
 }
 
 func TestClaudeUsesNativeCommandControls(t *testing.T) {

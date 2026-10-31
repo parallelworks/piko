@@ -306,6 +306,12 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 			_ = f.Close()
 		}
 	}
+	if path := os.Getenv("PW_CLAUDE_SYSTEM_LOG"); path != "" {
+		data, err := os.ReadFile(flag("--system-prompt-file"))
+		if err != nil || os.WriteFile(path, data, 0600) != nil {
+			os.Exit(18)
+		}
+	}
 	id := flag("--session-id")
 	resumed := false
 	transcript := ""
@@ -393,6 +399,11 @@ func TestClaudeAgentSubprocess(t *testing.T) {
 	stop, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": text})
 	if err := claudecode.ForwardHook(t.Context(), bytes.NewReader(stop), io.Discard); err != nil {
 		os.Exit(15)
+	}
+	if os.Getenv("PW_CLAUDE_REPEAT_STOP") == "1" {
+		if err := claudecode.ForwardHook(t.Context(), bytes.NewReader(stop), io.Discard); err != nil {
+			os.Exit(19)
+		}
 	}
 	fmt.Printf("{\"type\":\"result\",\"result\":%q,\"usage\":{\"input_tokens\":4,\"output_tokens\":2}}\n", text)
 	os.Exit(0)

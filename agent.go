@@ -1825,7 +1825,6 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	typed := displayText(userPrompt, pastes)
 	a.namePlanFile(ctx, typed)
 	a.nameSession(ctx, typed)
-	beforeHooks := userPrompt
 	a.iterations = 0
 	a.stopHookActive = false
 	a.consecStopBlocks = 0
@@ -1838,71 +1837,22 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 	startIn, startOut := a.usage.ownSnapshot()
 	turnStartTokens := startIn + startOut
 
-	// Notices from async hook dispatches (SessionStart on /clear or resume)
-	// surface at the next turn boundary rather than vanishing.
-	for _, n := range a.drainHookNotices() {
-		emit.notice("*" + n + "*\n")
-	}
+	delivered := a.deliverTurnNotices(emit)
 
-	// Queued background-task completions land before this turn's prompt so the
-	// persisted order matches memory (the prompt itself is held out until the
-	// model accepts it).
-	delivered := a.deliverPendingSubagentResults()
-	delivered += a.deliverPendingUserNotes(emit)
-	if a.unsentShellRecord.Swap(false) {
-		delivered++
+	prepared, err := a.prepareTurnPrompt(ctx, userPrompt, pastes, images, emit)
+	if err != nil {
+		return "", err
 	}
-
-	// A custom slash command expanded on the TUI thread; its hook fires here,
-	// before UserPromptSubmit sees the expanded prompt.
-	if pc, ok := a.takePendingCommand(); ok && a.hooks.HasHooks(hooks.UserPromptExpansion) {
-		out := a.dispatchHook(ctx, hooks.UserPromptExpansion, hooks.UserPromptExpansionInput(pc.name, pc.args, userPrompt))
-		emitHookNotices(out, emit.notice)
-		if out.Block || !out.Continue {
-			msg := "Command /" + pc.name + " blocked by UserPromptExpansion hook: " + blockReason(out, "no reason given")
-			emit.notice("*" + msg + "*\n")
-			return "", promptBlockedError{msg}
-		}
-		if len(out.UpdatedInput) > 0 {
-			if p, ok := updatedPrompt(out.UpdatedInput); ok {
-				userPrompt = p
-			}
-		}
-		a.queueHookContext(out.AdditionalContext...)
-	}
-
-	// UserPromptSubmit sees the raw prompt so a rewrite feeds through @-ref
-	// expansion below. Root only: a child's task prompt is model-authored, not a
-	// user prompt.
-	if a.parentRoot == nil && a.hooks.HasHooks(hooks.UserPromptSubmit) {
-		out := a.dispatchHook(ctx, hooks.UserPromptSubmit, hooks.UserPromptSubmitInput(userPrompt))
-		emitHookNotices(out, emit.notice)
-		if out.Block || !out.Continue {
-			msg := "Prompt blocked by UserPromptSubmit hook: " + blockReason(out, "no reason given")
-			emit.notice("*" + msg + "*\n")
-			return "", promptBlockedError{msg}
-		}
-		if len(out.UpdatedInput) > 0 {
-			if p, ok := updatedPrompt(out.UpdatedInput); ok {
-				userPrompt = p
-			}
-		}
-		a.queueHookContext(out.AdditionalContext...)
-	}
-
-	// A continuation turn (empty prompt) runs on queued subagent notices or a
-	// `!` record alone; with nothing delivered there is no new input, so skip
-	// the request.
-	continuation := userPrompt == "" && len(images) == 0
+	userPrompt = prepared.prompt
+	continuation := prepared.continuation
 	if continuation && delivered == 0 {
 		return "", nil
 	}
 	userMsgSaved := true
 	contextLimitRetried := false
 	compactFailed := false
-	var userMsg parallelworks.ChatMessage
-	var activation SessionSkillActivation
-	var isSkillInvocation bool
+	userMsg := prepared.message
+	activation, isSkillInvocation := prepared.activation, prepared.skill
 	userMsgIndex := -1
 	a.messagesMu.Lock()
 	turnStart := len(a.messages)
@@ -1919,36 +1869,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 		turnStart = userMsgIndex
 		userMsgSaved = false
 	}
-	if userPrompt != beforeHooks {
-		// A hook rewrote the prompt, so the recorded offsets no longer apply.
-		pastes = nil
-	}
 	if !continuation {
-		activation, isSkillInvocation = activationRecordForEnvelope(a.skillRuntime.ActiveRecords(), userPrompt)
-		expanded, refImages := a.resolveTurnFileRefs(userPrompt, displayText(userPrompt, pastes), activation, isSkillInvocation)
-		images = append(images, refImages...)
-		var injected []string
-		for _, c := range a.drainHookContext() {
-			injected = append(injected, "<hook-context>"+c+"</hook-context>")
-		}
-		if notice := a.drainModeNotice(); notice != "" {
-			injected = append(injected, systemReminder(notice))
-		}
-		userMsg = parallelworks.ChatMessage{
-			Role:    "user",
-			Content: multimodalContent(expanded, images, injected...),
-		}
-		if a.parentRoot == nil {
-			markMessageId(&userMsg)
-		}
-		if isSkillInvocation {
-			markSkillActivationMessage(&userMsg, activation.Marker)
-			markSkillActivationName(&userMsg, activation.Name)
-			markSkillInvocationMessage(&userMsg, activation.Invocation)
-		}
-		markPasteRecords(&userMsg, pastes)
-		// Held in memory but not written to the session file until the model accepts
-		// it, so a model that rejects the image leaves no orphaned message behind.
 		stageUserMessage()
 	}
 	rollbackUnaccepted := func() {
@@ -1977,18 +1898,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 		if userMsgSaved {
 			return
 		}
-		feedback := ""
-		if isSkillInvocation {
-			// Persist the activation before its expanded message. A crash
-			// between the two leaves an orphan record that resume rejects,
-			// never an instruction-bearing message without lifecycle state.
-			if a.sessionId != "" {
-				a.ensureSessionHeader()
-			}
-			feedback = a.skillRuntime.CommitActivation(activation.Marker)
-		}
-		a.persistUserMessage(userMsg)
-		a.noteUserWords(userMsg)
+		feedback := a.acceptTurnPrompt(userMsg)
 		userMsgSaved = true
 		promptKept = true
 		markRead()
@@ -2215,11 +2125,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 			assistantMsg.Content = fmt.Sprintf("Agentic step limit of %d reached before a final summary was produced.", a.maxTurns)
 		}
 		a.appendMessage(assistantMsg)
-		// Root only: a child's text reaches the session as a scanned tool result,
-		// not a displayed message.
-		if a.parentRoot == nil && result.Content != "" && a.hooks.HasHooks(hooks.MessageDisplay) {
-			a.hooks.DispatchAsync(hooks.MessageDisplay, hooks.MessageDisplayInput(result.Content))
-		}
+		a.messageDisplayed(result.Content)
 
 		if len(result.ToolCalls) == 0 || finalizing {
 			if !finalizing && !emptyNudgeSent && a.iterations > 1 && len(toolDefs) > 0 &&
@@ -2231,22 +2137,7 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 			// A Stop hook at the natural end of a turn may ask to keep working;
 			// a finalizing turn skips it since the limit already forced the end.
 			if len(result.ToolCalls) == 0 && !finalizing {
-				if reason, blocked := a.fireStopHook(ctx, emit, result.Content); blocked {
-					var parts []string
-					if reason != "" {
-						parts = append(parts, systemReminder("Stop hook feedback:\n"+reason))
-					}
-					// Deliver the Stop hook's queued context now; the continued turn
-					// would otherwise only see it on the next user prompt.
-					for _, c := range a.drainHookContext() {
-						parts = append(parts, systemReminder(c))
-					}
-					var content strings.Builder
-					content.WriteString(strings.Join(parts, "\n\n"))
-					a.appendMessage(parallelworks.ChatMessage{
-						Role:    "user",
-						Content: content.String(),
-					})
+				if a.continueAfterStopHook(ctx, emit, result.Content) {
 					continue
 				}
 			}
@@ -3660,10 +3551,7 @@ func (a *Agent) SetReduceMotion(enabled bool) {
 // rebuildSystemPrompt regenerates the system prompt from current settings,
 // replacing the existing system message in place (or prepending one if absent).
 func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
-	prompt := a.fixedSystemPrompt
-	if prompt == "" {
-		prompt = buildSystemPrompt(ctx, a.projectInstructions(ctx, a.workspace), a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), a.skillsSnapshot(), a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix
-	}
+	prompt := a.systemPrompt(ctx)
 	a.messagesMu.Lock()
 	if len(a.messages) > 0 && a.messages[0].Role == "system" {
 		a.messages[0].Content = prompt
@@ -3673,6 +3561,14 @@ func (a *Agent) rebuildSystemPrompt(ctx context.Context) {
 	}
 	a.messagesMu.Unlock()
 	a.SetSystemPrompt(prompt)
+}
+
+func (a *Agent) systemPrompt(ctx context.Context) string {
+	prompt := a.fixedSystemPrompt
+	if prompt == "" {
+		prompt = buildSystemPrompt(ctx, a.projectInstructions(ctx, a.workspace), a.workspace, a.engine.Mode(), a.planPathForPrompt(), a.currentTools(), a.skillsSnapshot(), a.ToolsEffectivelyDisabled()) + a.systemPromptSuffix
+	}
+	return prompt
 }
 
 // Tools returns the tool registry.
@@ -5774,7 +5670,7 @@ func (a *Agent) ResolveScheduledPrompt(ctx context.Context, name, args, original
 // ok is false for every other name, so the caller falls through to skills and
 // custom commands.
 func (a *Agent) ResolvePromptCommand(ctx context.Context, name, args string) (string, bool) {
-	if isClaudeModel(a.Model()) {
+	if isClaudeModel(a.Model()) && !claudeCommandSupported(name) {
 		return "", false
 	}
 	c, ok := promptSlashCommand(name)
@@ -5793,9 +5689,6 @@ func (a *Agent) ResolvePromptCommand(ctx context.Context, name, args string) (st
 // for the upcoming turn; ok is false for unknown, non-user-invocable, or
 // reserved-name skills, keeping dispatch and palette in agreement.
 func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bool) {
-	if isClaudeModel(a.Model()) {
-		return "", false
-	}
 	s, ok := a.skillsSnapshot()[name]
 	if !ok || s.Disabled || !s.UserInvocable || isReservedSlashName(name) {
 		return "", false
@@ -5811,9 +5704,6 @@ func (a *Agent) ResolveSkill(ctx context.Context, name, args string) (string, bo
 // authorship, so a project-dir command's allowed-tools and dynamic shell stay
 // disabled until the user runs /skills trust on it.
 func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (string, bool) {
-	if isClaudeModel(a.Model()) {
-		return "", false
-	}
 	skills, commands, _ := a.skillStateSnapshot()
 	if _, shadowed := skills[name]; shadowed {
 		return "", false
@@ -5839,9 +5729,6 @@ func (a *Agent) ResolveCustomCommand(ctx context.Context, name, args string) (st
 // SlashPromptNames lists every /name HasSlashPrompt would accept, so a wire
 // client can answer the same question from a palette snapshot.
 func (a *Agent) SlashPromptNames() []string {
-	if isClaudeModel(a.Model()) {
-		return nil
-	}
 	skills, commands, _ := a.skillStateSnapshot()
 	set := make(map[string]struct{}, len(skills)+len(commands))
 	for name := range skills {
@@ -5855,7 +5742,7 @@ func (a *Agent) SlashPromptNames() []string {
 		}
 	}
 	for name, c := range SlashCommands() {
-		if c.Prompt && c.available() {
+		if c.Prompt && c.available() && (!isClaudeModel(a.Model()) || claudeCommandSupported(name)) {
 			set[name] = struct{}{}
 		}
 	}
@@ -5868,11 +5755,8 @@ func (a *Agent) SlashPromptNames() []string {
 // than printing — so the TUI can defer the possibly shell-executing expansion
 // to the cancellable turn goroutine.
 func (a *Agent) HasSlashPrompt(name string) bool {
-	if isClaudeModel(a.Model()) {
-		return false
-	}
 	if _, ok := promptSlashCommand(name); ok {
-		return true
+		return !isClaudeModel(a.Model()) || claudeCommandSupported(name)
 	}
 	if isReservedSlashName(name) {
 		return false
@@ -5957,16 +5841,19 @@ func (a *Agent) ReloadSkills(ctx context.Context) string {
 // PaletteCommands returns the current built-in, skill, and custom command
 // palette entries, so the TUI can refresh after /skills reload.
 func (a *Agent) PaletteCommands() []serverapi.SlashCommand {
-	if isClaudeModel(a.Model()) {
-		return slices.DeleteFunc(slashCommandInfos(nil, nil), func(c serverapi.SlashCommand) bool { return !claudeCommandSupported(c.Name) })
-	}
 	skills, commands, _ := a.skillStateSnapshot()
-	return slashCommandInfos(commands, skills)
+	commandsInfo := slashCommandInfos(commands, skills)
+	if isClaudeModel(a.Model()) {
+		commandsInfo = slices.DeleteFunc(commandsInfo, func(c serverapi.SlashCommand) bool {
+			return isReservedSlashName(c.Name) && !claudeCommandSupported(c.Name)
+		})
+	}
+	return commandsInfo
 }
 
 // HandleSlashCommand executes a slash command and returns the output.
 func (a *Agent) HandleSlashCommand(ctx context.Context, name, args string) (string, error) {
-	if isClaudeModel(a.Model()) && !claudeCommandSupported(name) {
+	if isClaudeModel(a.Model()) && isReservedSlashName(name) && !claudeCommandSupported(name) {
 		return "", claudeUnsupported("/" + name)
 	}
 	// A Prompt built-in's output is a directive for the model, so dispatching it

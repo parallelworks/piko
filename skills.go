@@ -1479,8 +1479,13 @@ func skillActivationMessageRecords(message ChatMessageAlias) []SessionSkillActiv
 
 func messageHasSkillActivation(message ChatMessageAlias, rec SessionSkillActivation) bool {
 	content := contentText(message.Content)
-	if message.Role == "tool" || message.Role == "user" && skillActivationMessageMarker(message) == rec.Marker {
+	if message.Role == "tool" {
 		return content == skillActivationEnvelope(rec)
+	}
+	if message.Role == "user" && skillActivationMessageMarker(message) == rec.Marker {
+		// resolveTurnFileRefs appends the invocation's @file contents to the envelope.
+		prompt, envelope := promptText(message), skillActivationEnvelope(rec)
+		return prompt == envelope || strings.HasPrefix(prompt, envelope+fileRefContentsMarker)
 	}
 	if message.Role != "user" || !strings.HasPrefix(content, compactSummaryMarker) {
 		return false
