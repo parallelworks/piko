@@ -170,9 +170,6 @@ func TestClaudeCapabilityGuards(t *testing.T) {
 			t.Fatalf("accepted incompatible settings: %+v", patch)
 		}
 	}
-	if _, err := forkSavedSession(ls.id, ""); err == nil {
-		t.Fatal("copied a Claude session without its native history")
-	}
 	if _, err := ls.agent.HandleSlashCommand(t.Context(), "model", "owner:provider/model"); err != nil {
 		t.Fatal(err)
 	}

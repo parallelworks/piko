@@ -12,6 +12,10 @@ import (
 	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
+func (s *Session) clearClaudeRuntime() {
+	s.ClaudeSessionID, s.ClaudeTranscriptPath, s.ClaudeHistoryDigest = "", "", ""
+}
+
 func claudeHistoryDigest(messages []parallelworks.ChatMessage) string {
 	portable := make([]parallelworks.ChatMessage, 0, len(messages))
 	for _, message := range messages {

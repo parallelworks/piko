@@ -77,7 +77,7 @@ func claudeUnsupported(feature string) error {
 
 func claudeCommandSupported(name string) bool {
 	switch name {
-	case "claude-code", "help", "status", "recap", "diff", "version", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "compact", "goal", "resume", "rename", "rc", "remote-control", "auth", "quit", "exit":
+	case "claude-code", "help", "status", "recap", "diff", "version", "settings", "agents", "hooks", "mcp", "tasks", "skills", "cost", "usage", "context", "model", "effort", "permissions", "plan", "approve", "clear", "compact", "goal", "resume", "rename", "rewind", "fork", "rc", "remote-control", "auth", "quit", "exit":
 		return true
 	}
 	return false
@@ -544,6 +544,13 @@ func (a *Agent) runClaudeExchange(ctx context.Context, userMessage *parallelwork
 	a.headerMu.Lock()
 	transcript := a.sessionHeaderLocked().ClaudeTranscriptPath
 	a.headerMu.Unlock()
+	previousTranscript := transcript
+	defer func() {
+		a.headerMu.Lock()
+		current := a.sessionHeaderLocked().ClaudeTranscriptPath
+		a.headerMu.Unlock()
+		a.pruneClaudeHistory(previousTranscript, current)
+	}()
 	if !resume {
 		transcript = ""
 	}

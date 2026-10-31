@@ -489,10 +489,8 @@ func mapTextParts(msg parallelworks.ChatMessage, fn func(text string, prompt boo
 	return msg
 }
 
-// linkSessionPastes hard-links the parent's pastes, which never change, into the
-// fork's folder, copying where linking fails; no folders means it saved none.
-func linkSessionPastes(parent, fork string) (fromDir, toDir string, err error) {
-	src, err := paths.CachePath("code-pastes", parent)
+func copySessionAttachments(cache, parent, fork string) (fromDir, toDir string, err error) {
+	src, err := paths.CachePath(cache, parent)
 	if err != nil {
 		return "", "", err
 	}
@@ -503,7 +501,7 @@ func linkSessionPastes(parent, fork string) (fromDir, toDir string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	dst, err := paths.CachePath("code-pastes", fork)
+	dst, err := paths.CachePath(cache, fork)
 	if err != nil {
 		return "", "", err
 	}
@@ -515,7 +513,8 @@ func linkSessionPastes(parent, fork string) (fromDir, toDir string, err error) {
 			continue
 		}
 		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
-		if os.Link(from, to) == nil {
+		// Saved pastes are immutable; image sequence numbers can be reused.
+		if cache == "code-pastes" && os.Link(from, to) == nil {
 			continue
 		}
 		data, err := os.ReadFile(from)
@@ -545,7 +544,7 @@ func rebasePastes(msg parallelworks.ChatMessage, fromDir, toDir string) (paralle
 		if !prompt || len(records) == 0 {
 			return swap(text, from, to)
 		}
-		text, moved, ok := rebasePointers(text, from, to, records)
+		text, moved, ok := rebasePointers(text, from, to, records, filepath.Base(filepath.Dir(fromDir)) == "code-images")
 		if ok {
 			records = moved
 			changed = true
@@ -586,31 +585,40 @@ func rebaseSkillPrompt(rec SessionSkillActivation, fromDir, toDir string) Sessio
 }
 
 // rebasePointers points each pointer record in text from from to to, moving the records after it.
-func rebasePointers(text, from, to string, records []pasteRecord) (string, []pasteRecord, bool) {
+func rebasePointers(text, from, to string, records []pasteRecord, surrounding bool) (string, []pasteRecord, bool) {
 	var b strings.Builder
 	out := slices.Clone(records)
-	last, shift, changed := 0, 0, false
+	last, changed := 0, false
 	for i, r := range records {
 		if r.Offset < last || r.Offset+r.Length > len(text) {
 			return text, records, false
 		}
-		b.WriteString(text[last:r.Offset])
+		prefix := text[last:r.Offset]
+		if surrounding && strings.Contains(prefix, from) {
+			prefix = strings.ReplaceAll(prefix, from, to)
+			changed = true
+		}
+		b.WriteString(prefix)
 		span := text[r.Offset : r.Offset+r.Length]
 		if !r.Inline && strings.Contains(span, from) {
 			span = strings.Replace(span, from, to, 1)
 			changed = true
 		}
-		out[i].Offset, out[i].Length = r.Offset+shift, len(span)
-		shift += len(span) - r.Length
+		out[i].Offset, out[i].Length = b.Len(), len(span)
 		b.WriteString(span)
 		last = r.Offset + r.Length
 	}
-	b.WriteString(text[last:])
+	tail := text[last:]
+	if surrounding && strings.Contains(tail, from) {
+		tail = strings.ReplaceAll(tail, from, to)
+		changed = true
+	}
+	b.WriteString(tail)
 	return b.String(), out, changed
 }
 
-// rebaseTranscriptPastes rewrites a copied transcript's lines that point under fromDir to point under toDir.
-func rebaseTranscriptPastes(path, fromDir, toDir string) error {
+// rebaseTranscriptPastes rewrites a copied transcript's lines that point under each pair's first directory to point under its second.
+func rebaseTranscriptPastes(path string, dirs [][2]string) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -626,13 +634,21 @@ func rebaseTranscriptPastes(path, fromDir, toDir string) error {
 		case entry.Message != nil:
 			markPasteRecords(entry.Message, entry.Pastes)
 			markSkillActivationRecords(entry.Message, entry.SkillActivations)
-			msg, changed := rebasePastes(*entry.Message, fromDir, toDir)
+			msg, changed := *entry.Message, false
+			for _, d := range dirs {
+				var moved bool
+				msg, moved = rebasePastes(msg, d[0], d[1])
+				changed = changed || moved
+			}
 			if !changed {
 				continue
 			}
 			entry.Message, entry.Pastes, entry.SkillActivations = &msg, messagePasteRecords(msg), skillActivationMessageRecords(msg)
 		case entry.SkillActivation != nil:
-			rec := rebaseSkillPrompt(*entry.SkillActivation, fromDir, toDir)
+			rec := *entry.SkillActivation
+			for _, d := range dirs {
+				rec = rebaseSkillPrompt(rec, d[0], d[1])
+			}
 			if rec.Prompt == entry.SkillActivation.Prompt {
 				continue
 			}

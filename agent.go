@@ -2728,9 +2728,7 @@ func (a *Agent) SetModel(model string) {
 			// Platform turns advance PW's history independently of Claude's transcript.
 			a.headerMu.Lock()
 			if a.session != nil {
-				a.session.ClaudeSessionID = ""
-				a.session.ClaudeTranscriptPath = ""
-				a.session.ClaudeHistoryDigest = ""
+				a.session.clearClaudeRuntime()
 			}
 			a.headerMu.Unlock()
 		}
@@ -4923,9 +4921,6 @@ func (a *Agent) RewindCheckpoints() []serverapi.RewindCheckpoint {
 }
 
 func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.RewindMode) (serverapi.RewindResponse, error) {
-	if isClaudeModel(a.Model()) {
-		return serverapi.RewindResponse{}, claudeUnsupported("rewind")
-	}
 	a.messagesMu.Lock()
 	a.wakeLocked()
 	messages := slices.Clone(a.messages)
@@ -4938,6 +4933,10 @@ func (a *Agent) Rewind(_ context.Context, checkpointID string, mode serverapi.Re
 	}
 	if mode == serverapi.RewindConversation || mode == serverapi.RewindCodeAndConversation {
 		a.replaceMessages(newMessages, activations)
+		if isClaudeModel(a.Model()) {
+			// A header with no digest would otherwise resume the transcript that still holds the discarded turns.
+			a.updateSessionHeader((*Session).clearClaudeRuntime)
+		}
 		a.rollbackRetained(newMessages, messages[len(newMessages):], retainedOrder)
 		a.persistRetainedSet()
 		PersistCompaction(a.sessionId, dropLeadingSystem(newMessages), SessionCompaction{Summary: rewindCompaction, OriginalCount: len(messages)}, activations)

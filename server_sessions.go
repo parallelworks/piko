@@ -116,9 +116,6 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 		return nil, err
 	}
 
-	if isClaudeModel(session.Model) {
-		return nil, claudeUnsupported("fork")
-	}
 	now := time.Now()
 	// Suffix whichever label the fork will be listed under; a copy started on
 	// a prompt is named for it instead.
@@ -141,8 +138,8 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 		UsageVersion: 1,
 		Id:           NewSessionId(), Name: name, AutoName: autoName, Model: session.Model, Workspace: session.Workspace,
 		PermissionMode: session.PermissionMode, Effort: session.Effort, Allocation: session.Allocation,
-		RemoteControl: session.RemoteControl,
-		CreatedAt:     now, UpdatedAt: now,
+		RemoteControl: session.RemoteControl, Owner: session.Owner, ClaudeAccount: session.ClaudeAccount,
+		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := SaveSession(fork); err != nil {
 		return nil, err
@@ -150,12 +147,17 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 	// The copied history points into the parent's pastes. The fork takes its
 	// own, so reading them asks nothing, they outlive the parent, and a new
 	// paste numbers on from the copied ones instead of repeating a placeholder.
-	fromDir, toDir, err := linkSessionPastes(id, fork.Id)
-	if err != nil {
-		discardForkedSession(fork.Id)
-		return nil, err
-	}
-	if fromDir != "" {
+	var attachments [][2]string
+	for _, cache := range []string{"code-pastes", "code-images"} {
+		fromDir, toDir, err := copySessionAttachments(cache, id, fork.Id)
+		if err != nil {
+			discardForkedSession(fork.Id)
+			return nil, err
+		}
+		if fromDir == "" {
+			continue
+		}
+		attachments = append(attachments, [2]string{fromDir, toDir})
 		for i := range messages {
 			messages[i], _ = rebasePastes(messages[i], fromDir, toDir)
 		}
@@ -175,11 +177,9 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 		discardForkedSession(fork.Id)
 		return nil, err
 	}
-	if fromDir != "" {
-		if err := rebaseSubagentPastes(fork.Id, fromDir, toDir); err != nil {
-			discardForkedSession(fork.Id)
-			return nil, err
-		}
+	if err := rebaseSubagentPastes(fork.Id, attachments); err != nil {
+		discardForkedSession(fork.Id)
+		return nil, err
 	}
 	for _, act := range activations {
 		appendSkillActivation(fork.Id, act)
@@ -198,7 +198,43 @@ func forkSavedSession(id, prompt string) (*Session, error) {
 			return nil, err
 		}
 	}
+	if session.PlanPath != "" {
+		fork.PlanPath, err = copyForkPlan(session.PlanPath, fork.Id)
+		if err != nil {
+			discardForkedSession(fork.Id)
+			return nil, err
+		}
+		if fork.PlanPath != "" {
+			if err := SaveSession(fork); err != nil {
+				_ = os.Remove(fork.PlanPath)
+				discardForkedSession(fork.Id)
+				return nil, err
+			}
+		}
+	}
 	return fork, nil
+}
+
+func copyForkPlan(from, id string) (string, error) {
+	plan, err := os.ReadFile(from)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	dir, err := PlanDir()
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, id+".md")
+	if err := writeNewFile(path, plan); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func forkName(title, prompt string) string {
@@ -235,6 +271,7 @@ func copySubagentTranscripts(from, to string) error {
 		}
 		header.Id = id
 		header.UsageVersion = 1
+		header.clearClaudeRuntime()
 		if err := SaveSession(header); err != nil {
 			return err
 		}
@@ -258,8 +295,11 @@ func copySubagentTranscripts(from, to string) error {
 	return nil
 }
 
-// rebaseSubagentPastes points a fork's copied child transcripts at its own pastes.
-func rebaseSubagentPastes(forkId, fromDir, toDir string) error {
+// rebaseSubagentPastes points a fork's copied child transcripts at its own attachments.
+func rebaseSubagentPastes(forkId string, dirs [][2]string) error {
+	if len(dirs) == 0 {
+		return nil
+	}
 	dir, err := SessionDir()
 	if err != nil {
 		return err
@@ -271,7 +311,7 @@ func rebaseSubagentPastes(forkId, fromDir, toDir string) error {
 		if e.IsDir() || filepath.Ext(path) != ".jsonl" {
 			return nil
 		}
-		return rebaseTranscriptPastes(path, fromDir, toDir)
+		return rebaseTranscriptPastes(path, dirs)
 	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
