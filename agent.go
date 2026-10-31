@@ -1183,6 +1183,16 @@ func isBadRequestError(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest
 }
 
+// isConnectionProblem reports whether a turn failed on the AI connection itself
+// (deleted, renamed, or unreachable), where switching models is the way out.
+func isConnectionProblem(err error) bool {
+	var apiErr *parallelworks.APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusBadGateway
+}
+
 const imageInputUnsupportedNotice = "\n⚠️ This model doesn't support image input. Remove the image and resend, or switch to a vision model with `/model`.\n"
 
 // imageTurnRejected reports whether a failed turn that carried image parts was
@@ -2156,6 +2166,10 @@ func (a *Agent) runTurn(ctx context.Context, userPrompt string, pastes []pasteRe
 					return "", fmt.Errorf("authentication expired or invalid (run /auth to sign in again): %w", result.Err)
 				}
 				if msg := ApiErrorMessage(result.Err); msg != "" {
+					// The connection, not the request, is broken; /model is the way out.
+					if ctx.Err() == nil && isConnectionProblem(result.Err) {
+						return "", errors.New(msg + ". Fix the connection, or pick another model with `/model`")
+					}
 					return "", errors.New(msg)
 				}
 				if signInErr, ok := errors.AsType[*auth.SignInError](result.Err); ok {

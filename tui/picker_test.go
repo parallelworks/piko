@@ -108,13 +108,13 @@ func TestModelRenderItemShowsToolCallingCapability(t *testing.T) {
 			t.Fatalf("%q does not contain %q", value, expected)
 		}
 	}
-	assertContains(renderModelItem(emulated, false, false), "emulated tools")
-	assertContains(renderModelItem(none, false, false), "unavailable")
-	assertContains(renderModelItem(textOnly, false, false), "text only")
-	if strings.Contains(renderModelItem(vision, false, false), "text only") {
+	assertContains(renderModelItem(emulated, false, false, false), "emulated tools")
+	assertContains(renderModelItem(none, false, false, false), "unavailable")
+	assertContains(renderModelItem(textOnly, false, false, false), "text only")
+	if strings.Contains(renderModelItem(vision, false, false, false), "text only") {
 		t.Fatal("a vision model must not be tagged text only")
 	}
-	assertContains(renderModelItem(none, false, true), "no tools")
+	assertContains(renderModelItem(none, false, true, false), "no tools")
 }
 
 // TestPickerFlatList checks a flat (headerless) list: one row per item, cursor

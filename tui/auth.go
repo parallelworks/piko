@@ -430,6 +430,7 @@ func (m FSModel) applyAuthResult(msg authResultMsg) (tea.Model, tea.Cmd) {
 		m.addNotice(msg.result, successStyle)
 		m.client = m.agent.CurrentClient()
 		m.catalog.models = nil
+		m.catalog.issues = nil
 	}
 	m.transcript.setFollow(true)
 	m.rebuild()

@@ -19,6 +19,7 @@ type pickerCatalogMsg struct {
 	claude   bool
 	endpoint bool
 	models   []parallelworks.ModelEntry
+	issues   []parallelworks.ProviderIssue
 	err      error
 }
 
@@ -42,6 +43,7 @@ func (p *modelPickerSurface) fetchCombined(refresh bool) tea.Cmd {
 	p.platformModels = nil
 	p.claudeModels = nil
 	p.endpointModels = nil
+	p.issues = nil
 	p.notes = nil
 	p.all = nil
 	p.models = nil
@@ -56,6 +58,7 @@ func (p *modelPickerSurface) fetchCombined(refresh bool) tea.Cmd {
 		msg.err = err
 		if err == nil {
 			msg.models = response.Data
+			msg.issues = response.ProviderIssues
 		}
 		return msg
 	}}
@@ -100,6 +103,7 @@ func (p *modelPickerSurface) landCatalog(msg pickerCatalogMsg) {
 		p.claudeModels = msg.models
 	} else {
 		p.platformModels = msg.models
+		p.issues = newProviderIssueSet(msg.issues)
 	}
 	p.all = sortModelsByProvider(slices.Concat(p.platformModels, p.claudeModels, p.endpointModels))
 	p.refilter()

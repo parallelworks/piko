@@ -644,7 +644,7 @@ func fetchModelsCmd(ctx context.Context, client *parallelworks.Client) tea.Cmd {
 		if err != nil {
 			return modelsErrMsg{Err: err}
 		}
-		return modelsLoadedMsg{Models: resp.Data}
+		return modelsLoadedMsg{Models: resp.Data, Issues: resp.ProviderIssues}
 	}
 }
 
@@ -657,7 +657,7 @@ func fetchModelMetadataCmd(ctx context.Context, client *parallelworks.Client) te
 		if err != nil {
 			return nil
 		}
-		return modelMetadataLoadedMsg{Models: resp.Data}
+		return modelMetadataLoadedMsg{Models: resp.Data, Issues: resp.ProviderIssues}
 	}
 }
 

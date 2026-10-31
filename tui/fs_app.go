@@ -978,11 +978,20 @@ func (m FSModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case modelsLoadedMsg:
 		m.agent.SetModelCatalog(msg.Models)
+		m.catalog.issues = newProviderIssueSet(msg.Issues)
 		m.catalog.models = msg.Models
 		return m, nil
 
 	case modelMetadataLoadedMsg:
 		m.agent.SetModelCatalog(msg.Models)
+		m.catalog.issues = newProviderIssueSet(msg.Issues)
+		if issue := m.activeModelIssue(msg.Models, m.catalog.issues); issue != nil {
+			m.addNotice("The connection behind "+m.agent.Model()+" is unavailable: "+providerIssueSummary(*issue)+". Chatting will fail until it is fixed; use /model to pick another.", warnStyle)
+			m.rebuild()
+		} else if m.activeModelMissing(msg.Models) {
+			m.addNotice(m.agent.Model()+" is no longer in your model list — its AI connection was renamed or deleted. Chatting will fail; use /model to pick another.", warnStyle)
+			m.rebuild()
+		}
 		return m, nil
 
 	case modelsErrMsg:

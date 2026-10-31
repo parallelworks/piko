@@ -24,7 +24,10 @@ const (
 )
 
 // modelCatalog is the fetched model list the root shares with the pickers it opens; models is nil until one lands.
-type modelCatalog struct{ models []parallelworks.ModelEntry }
+type modelCatalog struct {
+	models []parallelworks.ModelEntry
+	issues providerIssueSet
+}
 
 type localModelsLoadedMsg struct{ models []parallelworks.ModelEntry }
 
@@ -55,6 +58,7 @@ type modelPickerSurface struct {
 	notes                        []string
 	platformModels, claudeModels []parallelworks.ModelEntry
 	endpointModels               []parallelworks.ModelEntry
+	issues                       providerIssueSet // connections that cannot serve their models
 	hintRows                     int
 	maxHeight                    int // from the last render, which keys measure against
 }
@@ -95,6 +99,7 @@ func (p *modelPickerSurface) start(c *modelCatalog) tea.Cmd {
 		return p.fetchLocal(false)
 	}
 	if c.models != nil {
+		p.issues = c.issues
 		p.show(c.models)
 		return nil
 	}
@@ -128,6 +133,7 @@ func (p *modelPickerSurface) update(msg tea.Msg) (surfaceResult, tea.Cmd) {
 		return surfaceResult{}, p.fetch.tick(msg)
 	case modelsLoadedMsg:
 		if p.fetch.pending {
+			p.issues = newProviderIssueSet(msg.Issues)
 			p.show(msg.Models)
 		}
 	case localModelsLoadedMsg:
@@ -170,6 +176,9 @@ func (p *modelPickerSurface) pick() (surfaceResult, tea.Cmd) {
 		return surfaceResult{}, nil
 	}
 	selected := p.models[p.cursor]
+	if issue := p.issues.forModel(selected); issue != nil {
+		return surfaceResult{intent: noticeMsg{text: "This model is unavailable: " + providerIssueSummary(*issue) + ". Fix the connection's credentials or endpoint, then press ctrl+r to refresh.", style: warnStyle}}, nil
+	}
 	if selected.ToolCallingMode == "none" && !p.svc.ToolsEffectivelyDisabled() {
 		return surfaceResult{intent: noticeMsg{text: "This model does not support tools. Relaunch " + auth.ProgramName() + " with --no-tools to use it in chat-only mode, or use /model to pick a different model.", style: errorStyle}}, nil
 	}
@@ -257,10 +266,30 @@ func (p *modelPickerSurface) view(width, maxHeight int) string {
 	}
 	noTools := p.svc.ToolsEffectivelyDisabled()
 	return strings.TrimSuffix(searchPickerView(width, &p.picker, chrome, p.rowBudget(), empty, func(itemIdx int, selected bool) string {
-		return renderModelItem(p.models[itemIdx], selected && !p.onSearch(), noTools)
+		model := p.models[itemIdx]
+		return renderModelItem(model, selected && !p.onSearch(), noTools, p.issues.forModel(model) != nil)
 	}, func(h string) string {
-		return groupHeadingStyle.Render("  " + h)
+		header := groupHeadingStyle.Render("  " + h)
+		if issue := p.issueForLabel(h); issue != nil {
+			header += warnStyle.Render("  ⚠ " + providerIssueSummary(*issue))
+		}
+		return header
 	}), "\n")
+}
+
+// issueForLabel returns a group heading's problem, matched through the models under it.
+// Labels are display names, which can collide across connections, so every model under
+// the label is checked rather than only the first.
+func (p *modelPickerSurface) issueForLabel(label string) *parallelworks.ProviderIssue {
+	for _, model := range p.models {
+		if providerLabel(model) != label {
+			continue
+		}
+		if issue := p.issues.forModel(model); issue != nil {
+			return issue
+		}
+	}
+	return nil
 }
 
 // modelHint advertises mouse interactions only while clicks are actually captured.
@@ -272,12 +301,19 @@ func modelHint(mouse bool) string {
 }
 
 // renderModelItem shows the friendly name, the full ID dimmed so the exact identifier stays visible, and what the model can't do.
-func renderModelItem(model parallelworks.ModelEntry, selected, noTools bool) string {
+func renderModelItem(model parallelworks.ModelEntry, selected, noTools, unavailable bool) string {
 	name := modelShortName(model)
 	if model.Name != nil && *model.Name != "" && *model.Name != model.ID {
 		name = *model.Name
 	}
 	id := dimStyle.Render("  " + model.ID)
+	if unavailable {
+		// The pinned header carries the reason; the row only reads as unpickable.
+		if !selected {
+			return pickerNoPointer + dimStyle.Render(name) + id
+		}
+		return dimStyle.Render(pickerPointer+name) + id
+	}
 	capability := ""
 	switch model.ToolCallingMode {
 	case "emulated":

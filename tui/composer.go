@@ -9,6 +9,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/parallelworks/core/cmd/cli/cmd/code/serverapi"
+	"github.com/parallelworks/core/cmd/cli/internal/format"
+	parallelworks "github.com/parallelworks/sdk/go/v7"
 )
 
 const (
@@ -147,6 +149,71 @@ type composer struct {
 	pasteSendWaiting bool
 
 	sel selection
+}
+
+// providerIssueSet holds the connections the gateway could not use, keyed by providerIssueKey.
+type providerIssueSet map[string]parallelworks.ProviderIssue
+
+// providerIssueKey identifies a connection; display names can collide between owners.
+func providerIssueKey(owner, name string) string {
+	return owner + "\x00" + name
+}
+
+func newProviderIssueSet(issues []parallelworks.ProviderIssue) providerIssueSet {
+	set := make(providerIssueSet, len(issues))
+	for _, issue := range issues {
+		set[providerIssueKey(format.FmtStrPtr(issue.ProviderOwner), issue.ProviderName)] = issue
+	}
+	return set
+}
+
+// forModel returns the connection problem blocking a model, or nil.
+func (s providerIssueSet) forModel(model parallelworks.ModelEntry) *parallelworks.ProviderIssue {
+	if len(s) == 0 || model.ProviderName == nil {
+		return nil
+	}
+	issue, ok := s[providerIssueKey(format.FmtStrPtr(model.ProviderOwner), *model.ProviderName)]
+	if !ok {
+		return nil
+	}
+	return &issue
+}
+
+// activeModelIssue returns the problem blocking the current model, so the warning
+// lands before the user spends a turn discovering it.
+func (m FSModel) activeModelIssue(catalog []parallelworks.ModelEntry, issues providerIssueSet) *parallelworks.ProviderIssue {
+	current := m.agent.Model()
+	for _, model := range catalog {
+		if model.ID == current {
+			return issues.forModel(model)
+		}
+	}
+	return nil
+}
+
+// activeModelMissing reports whether the session's model vanished from the catalog, as a
+// renamed or deleted connection leaves behind. An empty catalog is a failed fetch, not a
+// missing model.
+func (m FSModel) activeModelMissing(catalog []parallelworks.ModelEntry) bool {
+	current := m.agent.Model()
+	if current == "" || len(catalog) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(catalog, func(model parallelworks.ModelEntry) bool {
+		return model.ID == current
+	})
+}
+
+// providerIssueSummary is the short reason a connection is unusable.
+func providerIssueSummary(issue parallelworks.ProviderIssue) string {
+	reason := "unreachable"
+	if issue.Status == "unauthorized" {
+		reason = "API key rejected"
+	}
+	if detail := strings.TrimSuffix(format.FmtStrPtr(issue.Message), "."); detail != "" {
+		return reason + " — " + detail
+	}
+	return reason
 }
 
 // setFocus drops Focus's blink command: the composer's cursor never blinks.

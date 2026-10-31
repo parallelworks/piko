@@ -3740,6 +3740,14 @@ func TestApiErrorMessage(t *testing.T) {
 			want: "",
 		},
 		{
+			// A streaming turn that fails before any content answers with an SSE
+			// error frame, not bare JSON.
+			name: "sse error frame",
+			err: &parallelworks.APIError{StatusCode: 502, Body: []byte(
+				"event: error\ndata: {\"error\":{\"message\":\"AI connection \\\"dave:genai\\\" rejected its credentials: API key locked\",\"type\":\"error\"}}\n")},
+			want: `AI connection "dave:genai" rejected its credentials: API key locked`,
+		},
+		{
 			name: "sse frame with an unparseable payload",
 			err:  &parallelworks.APIError{StatusCode: 502, Body: []byte("event: error\ndata: Bad Gateway\n")},
 			want: "",

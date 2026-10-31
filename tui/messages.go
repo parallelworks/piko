@@ -140,10 +140,12 @@ type idleNotifyMsg struct {
 // modelsLoadedMsg delivers the list of available models.
 type modelsLoadedMsg struct {
 	Models []parallelworks.ModelEntry
+	Issues []parallelworks.ProviderIssue
 }
 
 type modelMetadataLoadedMsg struct {
 	Models []parallelworks.ModelEntry
+	Issues []parallelworks.ProviderIssue
 }
 
 // modelsErrMsg signals an error fetching models.
